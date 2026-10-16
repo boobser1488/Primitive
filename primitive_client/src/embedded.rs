@@ -102,6 +102,7 @@ pub const TEXTURES: &[(&str, &[u8])] = &[
     ("plants/leaf_handful.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/plants/leaf_handful.png"))),
     ("plants/leaf_litter.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/plants/leaf_litter.png"))),
     ("plants/pit_cover.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/plants/pit_cover.png"))),
+    ("plants/lapnik.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/plants/lapnik.png"))),
     ("plants/straw.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/plants/straw.png"))),
     ("plants/hay.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/plants/hay.png"))),
     ("plants/haystack.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/plants/haystack.png"))),

@@ -108,7 +108,7 @@ fn a_lean_to_is_drawn_where_it_is_walked_into_whichever_way_it_faces() {
     const REACH: f32 = 7.0 * T;
     for facing in FACINGS {
         let model = drawn(facing);
-        assert!(model.len() > 4 * 6 * 60, "{facing:?}: the hut is {} corners, not a hut", model.len());
+        assert!(model.len() > 4 * 6 * 20, "{facing:?}: the hut is {} corners, not a hut", model.len());
         let boxes = collided(facing);
         let inside = |p: Vec3, grow: f32| boxes.iter().any(|&(lo, hi)| (p.cmpge(lo - grow) & p.cmple(hi + grow)).all());
         let mut loose = Vec::new();

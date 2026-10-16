@@ -6686,7 +6686,7 @@ const PINWHEEL: [([f32; 3], [f32; 3]); 4] = [
 /// The collider is still the slab's quarter block (`geometry::block_box`)
 /// and every box here is inside it but the side stones, a sixteenth over --
 /// nothing a foot notices.
-fn campfire_block(
+pub(crate) fn campfire_block(
     at: [f32; 3],
     block: BlockId,
     textures: &crate::engine::texture::FaceLayers,
@@ -9506,11 +9506,10 @@ impl Material {
             // Face 2, a side: the row's north is the front picture with the
             // hasp painted on, for the far chest that has no hasp box.
             Material::Chest => textures.layer_for_face(primitive_shared::types::BLOCK_CHEST, 2),
-            // The heap's picture, the litter with the earth between its
-            // leaves painted in (the pit cover's): the ground's own litter
-            // has holes in it now, and a thatch with daylight through it
-            // would be no roof.
-            Material::Leaves => textures.layer_for_face(primitive_shared::types::BLOCK_PIT_COVER, 0),
+            // The lean-to's own row: spruce boughs (`plants/lapnik.png`).
+            // It was the pit cover's leaf litter, which read as "осенние
+            // кленовые листья" on a shelter that is laid with boughs.
+            Material::Leaves => textures.layer_for_face(primitive_shared::types::BLOCK_LEAN_TO, 0),
         }
     }
 

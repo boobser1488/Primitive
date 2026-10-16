@@ -2962,10 +2962,51 @@ const NO_FOOTPRINT: f32 = 0.0;
 const MOTTLE_FADE_FROM: f32 = 0.5;
 const MOTTLE_FADE_TO: f32 = 1.5;
 
+// **How much of the moon a face sees: the sky straight over it, and no
+// other.** "Лунный свет проходит сквозь шалаш." The night's light -- the
+// beam and the fill, which are the moon's once the sun is down, and the
+// floor the moon lifts -- went by the sky level itself, and the sky level is
+// a flood: under a roof it is one less a cell in from the open, so the floor
+// of a lean-to with the meadow a cell away was 13 or 14 of 15 -- measured,
+// 86% as moonlit as the meadow, while by day the shadow map put the same
+// floor in shade. The moon casts no shadow map (see
+// `shadow::strength`), so the flood is the only thing that knows a roof is
+// there, and what it says about one is exactly this step: only a column
+// open to the sky keeps the full fifteen (`lighting`: the sky falls straight
+// down for nothing and loses a level a cell sideways). So the moon is taken
+// as falling straight down, as the flood's sun does, and a face sees it in
+// full at fifteen, half at fourteen -- a cell in under an eave -- and none
+// at thirteen.
+//
+// Rejected: *a shadow map from the moon*. It is the sun's pass run all night
+// for a light a tenth of the floor the night already has, on the phone the
+// pass is off on, and the sun's pass is skipped at night for exactly that
+// reason. Rejected too: *the lean-to's cells dark to the light engine*, which
+// darkens what stands in them by day as well; they are dimmed by two levels
+// only (`types::light_opacity`), which is what takes the column under them
+// off fifteen.
+fn moon_seen(sky_level: f32) -> f32 {
+    return smoothstep(13.0 / 15.0, 1.0, sky_level);
+}
+
+// How far into the night it is, 0 by day and 1 once the sun is a fifth under
+// the horizon: the ramp `Sky::night_floor` eases the moon in over, so the
+// light the moon is let through by and the floor it lifts change together.
+// The sun's height is read off the direction its light travels.
+fn moon_night() -> f32 {
+    return 1.0 - smoothstep(-0.2, 0.0, -globals.sun.y);
+}
+
 // `shade_lit`, told what sky the sun's share is scaled by -- which is the
 // flood fill's everywhere but where real shadows are cast (see `sun_sky`)
 // -- and how big a block is here, for `MOTTLE_FADE_FROM`.
-fn shade_lit_sky(in: VertexOutput, drawn: vec4<f32>, lambert: f32, sun_sky: f32, cell_px: f32) -> vec4<f32> {
+fn shade_lit_sky(in: VertexOutput, drawn: vec4<f32>, lambert: f32, sky_for_sun: f32, cell_px: f32) -> vec4<f32> {
+    // **At night the beam and the fill are the moon's** (`Sky::sun_intensity`
+    // is the moon's light once the sun is down), and the moon is seen only
+    // where the sky is seen straight up: see `moon_seen`.
+    let night = moon_night();
+    let sun_sky = mix(sky_for_sun, moon_seen(sky_for_sun), night);
+    let sky_fill = mix(in.light_terms.x, moon_seen(in.light_terms.x), night);
     // The cut of a turf hangs its mat's roots and moss over its picture
     // before anything lights it. See `cut_fringe`.
     var sampled = drawn;
@@ -3062,7 +3103,7 @@ fn shade_lit_sky(in: VertexOutput, drawn: vec4<f32>, lambert: f32, sun_sky: f32,
     // ...and the sky fills what the beam missed, in proportion to how
     // much sky the face can actually see. A cave has none, which is
     // exactly right.
-    let fill = sky_level * globals.sun.w * SKY_SHARE * globals.fill_color.rgb;
+    let fill = sky_fill * globals.sun.w * SKY_SHARE * globals.fill_color.rgb;
 
     // **A floor, not a tax.** This used to add the ambient to whatever
     // the sun and the sky had already given, and by day that is
@@ -3083,10 +3124,11 @@ fn shade_lit_sky(in: VertexOutput, drawn: vec4<f32>, lambert: f32, sun_sky: f32,
     // the real light is as faint as the floor -- which is night, which
     // is the place it was making bright.
     // **The moon's share of the night.** A moonless night takes the floor
-    // down under open sky and a full moon lifts it, in proportion to the sky
-    // a face can see, so a cave and the inside of a hut keep the floor they
-    // had. See `MOONLESS_FLOOR` in `sky.rs`.
-    light_floor = light_floor * (1.0 + globals.moon.w * sky_level);
+    // down under open sky and a full moon lifts it, **where the sky is seen
+    // straight up** (`moon_seen`), so a cave, the inside of a hut and the
+    // ground under a roof keep the floor they had. See `MOONLESS_FLOOR` in
+    // `sky.rs`.
+    light_floor = light_floor * (1.0 + globals.moon.w * moon_seen(sky_level));
     var light = max(direct + fill, globals.fog_params.z * light_floor);
     // Ambient occlusion darkens creases; strength is configurable so it
     // can be dialled down without touching the mesher.

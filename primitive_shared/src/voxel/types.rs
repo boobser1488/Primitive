@@ -7683,6 +7683,12 @@ pub fn collision_height(id: BlockId) -> f32 {
     if crate::lean_to::is_lean_to(id) {
         return crate::lean_to::extent(id).map_or(0.0, |(_, top)| top[1]);
     }
+    // ...and a model whose drawing stops short of its row's height is as
+    // tall as it is drawn (`geometry::model_top`): a nest is two sixteenths
+    // of twigs, and a body stood a hand over it.
+    if let Some(top) = crate::geometry::model_top(id) {
+        return top;
+    }
     block_height(id)
 }
 
@@ -10030,6 +10036,20 @@ pub fn light_opacity(id: BlockId) -> u8 {
     // own cell and the cells round it).
     if crate::build::stage_box(id).is_some() {
         return 0;
+    }
+    // **A lean-to's roof keeps the sky off what is under it**, by two
+    // levels, as leaves do: "лунный свет проходит сквозь шалаш". Its cells
+    // were furniture to the light engine and took nothing out, so the sky
+    // fell through the canopy at full strength onto the bed -- and the moon
+    // lights by the sky level (`moon_seen` in shader.wgsl), so under the
+    // canopy was as moonlit as the meadow, where the sun by day was put in
+    // shade by the shadow map. Every cell but the two a body lies in (the
+    // hollow under the canopy, `lean_to::is_bed_part`): those are the air the
+    // light comes into sideways from the open mouth, a level down a cell.
+    // Two and not the whole fifteen, so what stands under the roof is lit
+    // as shade and not as a shut box.
+    if crate::lean_to::is_lean_to(id) && !crate::lean_to::is_bed_part(id) {
+        return 2;
     }
     crate::blocks::definition(id).opacity
 }

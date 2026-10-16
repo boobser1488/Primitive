@@ -2540,14 +2540,16 @@ fn lean_to_at(s: &Scenario, cells: &[((i32, i32, i32), t::BlockId)]) -> bool {
     cells.iter().all(|&(c, want)| s.block(c) == Some(want))
 }
 
-/// **A debris hut, from the item to the heap it leaves**: put down in front
-/// of the player it is fifteen cells running away from them; walked at, it
-/// stops them at its mouth, because the hollow is lower than a body; lain
-/// down in, it keeps the rain off; and in the morning it falls in, all of
-/// it, to half its sticks and leaves.
+/// **A lean-to, from the item to the heap it leaves**: put down in front of
+/// the player it is fifteen cells running away from them; walked at, it lets
+/// them in under its canopy standing, and stops them where its back comes
+/// down; lain down in, it keeps the rain off; and in the morning it falls
+/// in, all of it, to half its sticks and leaves.
 ///
 /// "какого хера шалаш размером с 2 блока": it was two cells and a body
-/// walked straight through its roof. This plays the hut it became.
+/// walked straight through its roof. Then it was a debris hut a body was
+/// stopped at the mouth of, and walked up the sides of like stairs, and the
+/// owner asked to stand under it: "под навесом можно стоять".
 #[test]
 fn a_lean_to_keeps_its_sleeper_out_of_the_rain_and_falls_in_at_dawn() {
     let mut s = Scenario::new();
@@ -2573,22 +2575,28 @@ fn a_lean_to_keeps_its_sleeper_out_of_the_rain_and_falls_in_at_dawn() {
     assert_eq!(s.inventory.count(t::BLOCK_LEAN_TO), 0, "one item did not go to all fifteen cells");
     s.shot("lean_to");
 
-    // **Nobody walks in upright.** Straight at the mouth for two seconds: the
-    // player's middle never passes the mouth's end.
-    s.face(0.0);
-    s.hold(Action::Forward);
-    s.seconds(2.0);
-    s.release_all();
-    assert!(s.feet().x < (x0 + 2) as f64, "a standing body walked into the hut: {:?}", s.feet());
-    assert!(s.feet().x > (x0 + 1) as f64 + 0.3, "the mouth stopped the player a cell short: {:?}", s.feet());
-    s.shot("lean_to_mouth");
-
     // Caught out in it first: the rain is on the player.
     let name = s.name.clone();
     // A long ceiling, which costs nothing when the rain does its work: the
     // wetting is sampled on the server's ticks, and a server starved by a
     // full test run takes fewer of them in six seconds of frames.
     assert!(s.until(20.0, |s| s.server().wetness_of(&name).unwrap_or(0.0) > 0.1), "standing in the rain wet nobody");
+
+    // **In under the canopy, standing.** Straight at the mouth for two
+    // seconds: the player passes the mouth, stands under the roof -- not on
+    // top of the hut -- and is stopped where the back comes down, inside the
+    // hut and not through it.
+    s.face(0.0);
+    s.hold(Action::Forward);
+    s.seconds(2.0);
+    s.release_all();
+    let feet = s.feet();
+    assert!(feet.x > (x0 + 2) as f64 + 0.3, "the mouth stopped a standing body: {feet:?}");
+    assert!(feet.x < (x0 + 4) as f64, "a standing body walked through the back of the hut: {feet:?}");
+    // On the floor, through the boughs of the bed: they are trodden into,
+    // not stepped onto (`lean_to::BED_TOP`).
+    assert!((feet.y - (GROUND + 1) as f64).abs() < 0.05, "the player is not standing under the canopy: {feet:?}");
+    s.shot("lean_to_mouth");
 
     // In, and down: at the bed of leaves inside the mouth. **With the
     // night's roll rigged to spare them**: a lean-to with no fire is found

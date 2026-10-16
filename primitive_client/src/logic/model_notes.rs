@@ -720,91 +720,70 @@
 //!
 //! ## furniture/lean_to.bbmodel
 //!
-//! A debris hut (`types::BLOCK_LEAN_TO`), all fifteen of its cells in one
-//! file, written round its middle cell -- the anchor, 0..16 -- with its mouth
-//! toward +z where a bed's foot is, so turned by `bed_quarters` as a bed is.
-//! Three cells long (z -16..32), three wide (x -16..32), and a little under
-//! two high; `lean_to` argues the size and the shapes that lost.
+//! A shelter of spruce boughs (`types::BLOCK_LEAN_TO`), all fifteen of its
+//! cells in one file, written round its middle cell -- the anchor, 0..16 --
+//! with its mouth toward +z where a bed's foot is, so turned by
+//! `bed_quarters` as a bed is. Three cells long (z -16..32), three wide
+//! (x -16..32), two high over the front two rows; `lean_to` argues the size
+//! and the shapes that lost, the debris hut this file was before among them.
 //!
-//! **The shape is the manuals'**: a ridge pole propped in a fork at the mouth
-//! and laid down to the ground behind, ribs leaned on it from both sides, the
-//! leaves over the ribs, and a bed of them inside. A wedge, tall at the mouth
-//! and running down to a tail, because the least roof over a lying body is
-//! the one that follows it down to its feet.
+//! **The shape is a canopy a body stands under** -- "под навесом можно
+//! стоять" -- on four posts, with the sides and the back pitched down to the
+//! ground: the flat roof is where the headroom is, and the pitched sides are
+//! the walls a debris hut's A was all of.
 //!
-//! **Every piece of the thatch is one box turned about one axis** (`Swing`):
-//! a course of leaves lies along the rib plane, turned about the length of
-//! the hut, and the pole along the hut, turned about the width. A slope that
-//! falls both ways at once -- down the side and down the ridge -- is two
-//! turns, which a box of a block does not have; so the thatch is cut into
-//! slices half a cell long, each laid at the pitch the ridge has in its
-//! middle, and the steps between the slices are the heap of leaves getting
-//! lower toward the tail.
-//!
-//! **The file was written out of arithmetic** -- `hut.py` in the change that
-//! made it, not kept -- and the numbers that must agree with it are the
-//! slices in `lean_to::SLICES`, the collider. Move a course here and
+//! **Written by `tools/lean_to_model.py`, with the collider**: the script
+//! writes this file and prints `lean_to::BOXES`, fitted over these boxes, so
+//! the two are made together. Move a box here by hand and
 //! `a_lean_to_is_drawn_where_it_is_walked_into_whichever_way_it_faces` says
-//! which points of it now stand outside what a body walks into, or which
-//! wall of air is now too far from any leaf.
+//! which points of it stand outside what a body walks into; run the script
+//! instead.
 //!
-//! **The `inside` group is the hollow under the thatch**, not a chest's
-//! lining: the ribs, the lining of leaves between them, and the bed. It is
-//! always drawn, in a third of the sky (`mesh::lean_to_block`), because it
-//! is what anybody looking in at the mouth sees, and lit by the sky it was
-//! a sunlit floor inside a heap of leaves.
+//! **A pitched side is one turn about its foot**, and its three courses are
+//! laid end to end along the slope in that one turned frame: each a whole
+//! number of texels long from the same foot, so where one ends the next
+//! begins exactly, and no two share a plane over any area
+//! (`model_overlap`). The courses lower down reach further back, under the
+//! back's own courses, so the corner between a side and the back is boughs
+//! over boughs and not a slot of daylight.
 //!
-//! - **ridge pole**: Two sixteenths square, its top at twenty-one in the fork
-//!   and on the ground at z -13: the tail. Bark on, as every stick in a camp
-//!   is (`pole`).
+//! **The `inside` group is the bed of boughs**, drawn in a third of the sky
+//! (`mesh::lean_to_block`): it is the floor under the roof.
 //!
-//! - **fork leg left**: The fork is two poles crossed over the ridge in the
-//!   first ribs' plane, their tops four sixteenths out of the thatch -- the X
-//!   that says "shelter" from across a clearing, and the one piece of the
-//!   frame that shows from outside.
+//! - **post front left**: Two sixteenths square and thirty high, standing at
+//!   the canopy's corner; the two front posts are seven eighths apart, which
+//!   is the way in.
 //!
-//! - **rib 0 left**: Two sticks to a slice of thatch (one in the front slice,
-//!   the fork being the other), leaned from the ground to the pole at the
-//!   pole's own height where it touches, so the ribs shorten toward the tail
-//!   as the pole comes down. **Every piece on the left a texel further toward
-//!   the tail than its fellow on the right**: two sides' ends in one plane
-//!   where they cross at the ridge are two faces fighting over one plane
-//!   (`model_overlap`). It was a third of a sixteenth before the hut was laid
-//!   on the texel grid; the hut's boxes are turned whole, and their sizes and
-//!   written corners are whole texels now.
+//! - **crossbar front**: The pole the canopy rests on, laid across the tops
+//!   of two posts, its underside at thirty -- over a body's head standing on
+//!   the bed.
 //!
-//! - **lining 0 left**: A texel of leaves on the ribs: what is seen between
-//!   them from inside, in the shade with them.
+//! - **rafter 0**: Four sticks from crossbar to crossbar under the boughs:
+//!   what is seen of the roof from under it.
 //!
-//! - **thatch 0 left course 0**: The skirt, heaped at the foot of the ribs
-//!   and laid first. Four courses a side, each lying further out than the
-//!   one under it and over its top edge -- the way thatch is laid from the
-//!   eaves up so the rain runs off the upper onto the lower -- and so each
-//!   a step out of the slope: the depth the flat plates of the old tent did
-//!   not have. Each course lies a texel over the one under it.
+//! - **canopy**: A sixteenth of boughs over the frame, out to the sides'
+//!   tops and to the mouth.
 //!
-//! - **thatch 0 left course 3**: The top course, past the ridge, meeting the
-//!   other side's over it.
+//! - **side left course 0**: The skirt of a side, on the ground and reaching
+//!   furthest back; the one over it reaches less far, and the top one only
+//!   as far as the canopy.
 //!
-//! - **holding stick 0 0 left**: Two sticks a side a slice thrown over the
-//!   leaves to keep them in a wind, which every debris hut in a photograph
-//!   has. Green boughs were the first thought; the one green picture in the
-//!   atlas that is opaque is the branch roofing's, and its laths read as a
-//!   window frame on a slope.
+//! - **back course 0**: The back, from the ground at the tail up to the back
+//!   crossbar, in three courses that narrow as they rise, between the sides.
 //!
-//! - **ridge cap**: Leaves heaped along the top, following the pole, over the
-//!   steps the slices make at the ridge.
+//! - **side pole left front**: The poles the sides' boughs lie on, leaned
+//!   from the ground to the ends of the crossbars.
 //!
-//! - **tail heap 5**: The last slice is under a sixteenth of ridge: a low
-//!   heap over the butt of the pole.
+//! - **back pole 0**: Two poles leaned from the tail to the back crossbar
+//!   under the back's boughs.
 //!
-//! - **leaf bed**: Two sixteenths of leaves from the mouth to past the
-//!   middle, the collider's bed (`lean_to::BED_TOP`), so a sleeper lies on
-//!   what is drawn.
+//! - **holding stick left**: A stick thrown over each side to keep the
+//!   boughs on in a wind, which every shelter in a photograph has.
 //!
-//! - **leaf floor left**: The rest of the hollow's floor raked over, either side of
-//!   the bed and not under it (`model_overlap`), so the grass
-//!   under the hut does not show inside it.
+//! - **bed of boughs**: A sixteenth of boughs from under the back to the
+//!   mouth, the collider's bed (`lean_to::BED_TOP`), so a sleeper lies on
+//!   what is drawn -- a sixteenth and no more, so a body standing on it under
+//!   the canopy has its head under the crossbars.
 //!
 //! ## furniture/stool.bbmodel
 //!

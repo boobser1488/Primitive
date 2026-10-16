@@ -276,7 +276,7 @@ fn aiming_at_nothing_is_not_a_target() {
 fn there_is_no_overlay_without_a_target() {
     let mining = Mining::new();
     let (mut v, mut i) = (Vec::new(), Vec::new());
-    mining.build_overlay_into(glam::Vec3::ZERO, &mut v, &mut i);
+    mining.build_overlay_into(glam::Vec3::ZERO, None, &mut v, &mut i);
     assert!(v.is_empty() && i.is_empty());
 }
 
@@ -285,9 +285,10 @@ fn a_fresh_target_is_outlined_but_uncracked() {
     let mut mining = Mining::new();
     mining.update(Some((CELL, BLOCK_PLANKS)), true, 0.0, None, Quality::PLAIN);
     let (mut v, mut i) = (Vec::new(), Vec::new());
-    mining.build_overlay_into(glam::Vec3::ZERO, &mut v, &mut i);
-    // Six faces, four outline bars each, six indices per bar.
-    assert_eq!(i.len(), 6 * 4 * 6, "expected only the outline");
+    mining.build_overlay_into(glam::Vec3::ZERO, None, &mut v, &mut i);
+    // A bar along each of the twelve edges, and every bar a box of six
+    // faces of six indices.
+    assert_eq!(i.len(), 12 * 6 * 6, "expected only the outline");
     assert!(!v.is_empty());
 }
 
@@ -370,7 +371,11 @@ fn the_crack_overlay_is_cut_to_each_part_of_a_model_at_one_scale() {
                 "a face at most {largest:.3} across wears {worn:.3} of the cracks: squeezed"
             );
         }
-        small += usize::from(largest > 0.0 && largest <= 0.5);
+        // Half a block and the two bites its box is grown by: the smallest
+        // part of the table a crack is drawn on is its apron, half a block
+        // long -- the leg tops and the apron ends are buried in the board
+        // and the legs, and take none (`seen_faces`).
+        small += usize::from(largest > 0.0 && largest <= 0.5 + 2.0 * crate::engine::mesh::BITE / 16.0 + 1e-4);
     }
     assert!(small > 0, "no part of the table was half a block or less, so nothing here could have been squeezed");
 }
@@ -606,7 +611,7 @@ fn every_overlay_index_points_at_a_real_vertex() {
         mining.update(Some((CELL, BLOCK_PLANKS)), true, 1.0 / 60.0, None, Quality::PLAIN);
     }
     let (mut v, mut i) = (Vec::new(), Vec::new());
-    mining.build_overlay_into(glam::Vec3::ZERO, &mut v, &mut i);
+    mining.build_overlay_into(glam::Vec3::ZERO, None, &mut v, &mut i);
     assert!(!i.is_empty());
     assert!(i.iter().all(|&index| (index as usize) < v.len()));
     assert_eq!(i.len() % 3, 0, "indices must form whole triangles");
@@ -617,7 +622,7 @@ fn the_overlay_sits_on_the_block_it_targets() {
     let mut mining = Mining::new();
     mining.update(Some((CELL, BLOCK_PLANKS)), true, 0.5, None, Quality::PLAIN);
     let (mut v, mut i) = (Vec::new(), Vec::new());
-    mining.build_overlay_into(glam::Vec3::ZERO, &mut v, &mut i);
+    mining.build_overlay_into(glam::Vec3::ZERO, None, &mut v, &mut i);
 
     for vertex in &v {
         for axis in 0..3 {
@@ -662,7 +667,7 @@ fn the_block_outline_carries_no_picture() {
     let mut mining = Mining::default();
     mining.update(Some((CELL, BLOCK_DIRT)), true, 1.0 / 60.0, None, Quality::PLAIN);
     let (mut vertices, mut indices) = (Vec::new(), Vec::new());
-    mining.build_overlay_into(glam::Vec3::ZERO, &mut vertices, &mut indices);
+    mining.build_overlay_into(glam::Vec3::ZERO, None, &mut vertices, &mut indices);
     assert!(!vertices.is_empty(), "nothing was drawn round the target block");
     for v in &vertices {
         assert_eq!(
@@ -670,5 +675,293 @@ fn the_block_outline_carries_no_picture() {
             crate::net::remote_players::UNTEXTURED,
             "an outline corner asks for a texture",
         );
+    }
+}
+
+/// The outline round whatever `mining` is aimed at, as triangles that
+/// face the eye (`Ccw`, the actor pipeline culls the rest).
+fn outline_of(cell: (i32, i32, i32), block: BlockId) -> Vec<[glam::Vec3; 3]> {
+    let mut mining = Mining::new();
+    let tool = [None, Some(primitive_shared::types::BLOCK_IRON_AXE), Some(primitive_shared::types::BLOCK_IRON_PICKAXE)]
+        .into_iter()
+        .find(|&tool| primitive_shared::types::break_seconds_with(block, tool).is_some())
+        .flatten();
+    mining.update(Some((cell, block)), true, 0.0, tool, Quality::PLAIN);
+    assert_eq!(mining.target(), Some(cell), "{block} cannot be aimed at to be outlined");
+    let (mut v, mut i) = (Vec::new(), Vec::new());
+    mining.build_overlay_into(glam::Vec3::ZERO, None, &mut v, &mut i);
+    i.chunks_exact(3).map(|t| t.iter().map(|&k| glam::Vec3::from(v[k as usize].position)).collect::<Vec<_>>()).map(|t| [t[0], t[1], t[2]]).collect()
+}
+
+/// Where a ray from `from` along `dir` meets a triangle wound toward it.
+fn hit(from: glam::Vec3, dir: glam::Vec3, tri: &[glam::Vec3; 3]) -> Option<f32> {
+    let (e1, e2) = (tri[1] - tri[0], tri[2] - tri[0]);
+    if e1.cross(e2).dot(dir) >= 0.0 {
+        return None;
+    }
+    let p = dir.cross(e2);
+    let det = e1.dot(p);
+    if det.abs() < 1e-12 {
+        return None;
+    }
+    let t0 = from - tri[0];
+    let u = t0.dot(p) / det;
+    let q = t0.cross(e1);
+    let v = dir.dot(q) / det;
+    if !(-1e-6..=1.0 + 1e-6).contains(&u) || v < -1e-6 || u + v > 1.0 + 1e-6 {
+        return None;
+    }
+    Some(e2.dot(q) / det)
+}
+
+/// The six faces of a box as triangles wound outward.
+fn box_faces(lo: glam::Vec3, hi: glam::Vec3) -> Vec<[glam::Vec3; 3]> {
+    let mut out = Vec::new();
+    for face in 0..6 {
+        let (o, u, v, _) = face_basis(face);
+        let c = |cu: f32, cv: f32| glam::Vec3::from(std::array::from_fn::<f32, 3, _>(|i| lo[i] + (o[i] + u[i] * cu + v[i] * cv) * (hi[i] - lo[i])));
+        out.push([c(0.0, 0.0), c(1.0, 0.0), c(1.0, 1.0)]);
+        out.push([c(0.0, 0.0), c(1.0, 1.0), c(0.0, 1.0)]);
+    }
+    out
+}
+
+/// Whether the first thing a ray from outside meets on its way to
+/// `point` is the outline, rather than the block it is round.
+fn outline_first(outline: &[[glam::Vec3; 3]], solid: &[[glam::Vec3; 3]], point: glam::Vec3, toward_eye: glam::Vec3) -> bool {
+    let dir = -toward_eye.normalize();
+    let from = point - dir * 4.0;
+    let nearest = |tris: &[[glam::Vec3; 3]]| tris.iter().filter_map(|t| hit(from, dir, t)).fold(f32::MAX, f32::min);
+    let (line, block) = (nearest(outline), nearest(solid));
+    line < f32::MAX && line <= block + 1e-5
+}
+
+/// **Every edge of the outline is one solid line, and every corner is
+/// closed, from wherever the edge can be seen.**
+///
+/// "Контур выделенного блока рисуется по одной грани на сторону и не
+/// учитывает углы." The outline was four flat strips inside each face,
+/// each lifted off its face along that face's own normal; at an edge the
+/// strip over the top and the strip over the side were lifted two
+/// different ways, and the block's own edge showed between them -- two
+/// dark lines with a pale one in the middle, and a notch at every corner.
+/// So this looks at every point along the twelve edges, and at the eight
+/// corners, from every side the edge is seen from (anywhere between its
+/// two faces, and leaning along it), and asks what a ray meets first.
+#[test]
+fn every_edge_and_corner_of_the_outline_is_one_solid_line_from_every_side() {
+    use glam::Vec3;
+    let lo = Vec3::new(CELL.0 as f32, CELL.1 as f32, CELL.2 as f32);
+    let hi = lo + Vec3::ONE;
+    let outline = outline_of(CELL, BLOCK_PLANKS);
+    let solid = box_faces(lo, hi);
+    let axes = [Vec3::X, Vec3::Y, Vec3::Z];
+    let mut gaps = Vec::new();
+    for along in 0..3 {
+        let (a, b) = ((along + 1) % 3, (along + 2) % 3);
+        for (sa, sb) in [(-1.0f32, -1.0f32), (-1.0, 1.0), (1.0, -1.0), (1.0, 1.0)] {
+            let (na, nb) = (axes[a] * sa, axes[b] * sb);
+            for step in 1..20 {
+                let mut point = (lo + hi) * 0.5 + (na + nb) * 0.5;
+                point[along] = lo[along] + step as f32 / 20.0;
+                for degrees in [8.0f32, 30.0, 45.0, 60.0, 82.0] {
+                    let r = degrees.to_radians();
+                    for lean in [-0.5f32, 0.0, 0.5] {
+                        let eye = na * r.cos() + nb * r.sin() + axes[along] * lean;
+                        if !outline_first(&outline, &solid, point, eye) {
+                            gaps.push((point, eye));
+                        }
+                    }
+                }
+            }
+        }
+    }
+    for corner in 0..8 {
+        let sign = |bit: usize| if corner >> bit & 1 == 1 { 1.0f32 } else { -1.0 };
+        let normal = Vec3::new(sign(0), sign(1), sign(2));
+        let point = (lo + hi) * 0.5 + normal * 0.5;
+        for eye in [normal, normal + Vec3::new(sign(0), 0.0, 0.0) * 2.0, normal + Vec3::new(0.0, sign(1), 0.0) * 2.0, normal + Vec3::new(0.0, 0.0, sign(2)) * 2.0] {
+            if !outline_first(&outline, &solid, point, eye) {
+                gaps.push((point, eye));
+            }
+        }
+    }
+    assert!(gaps.is_empty(), "{} sights of an edge or a corner see the block through the outline, e.g. {:?}", gaps.len(), &gaps[..gaps.len().min(4)]);
+}
+
+/// **A model is outlined round its parts, not round its cell.**
+///
+/// "Контур мебели и 3D-моделей должен идти по модели." A table was
+/// outlined as the box of its row -- the whole cell, a metre cube of
+/// lines standing in the air round a board on four legs. So every corner
+/// of every face the mesher draws for a table, a chest, a chair, a jug
+/// and a barrel has to be inside a bar of the outline, and nothing of
+/// the outline may stand further from the model than a bar reaches.
+#[test]
+fn a_model_is_outlined_round_its_parts_and_not_round_its_cell() {
+    use glam::Vec3;
+    use primitive_shared::types::{faced, Facing, BLOCK_BARREL, BLOCK_CHAIR, BLOCK_CHEST, BLOCK_JUG, BLOCK_TABLE};
+    for block in [BLOCK_TABLE, faced(BLOCK_CHEST, Facing::East), faced(BLOCK_CHAIR, Facing::South), BLOCK_JUG, BLOCK_BARREL] {
+        let at = [CELL.0 as f32, CELL.1 as f32, CELL.2 as f32];
+        let faces = model_faces(block, CELL, at, None).expect("a model");
+        let outline = outline_of(CELL, block);
+        let (mut lo, mut hi) = (Vec3::splat(f32::MAX), Vec3::splat(f32::MIN));
+        for face in &faces {
+            for (corner, _) in face {
+                lo = lo.min(Vec3::from(*corner));
+                hi = hi.max(Vec3::from(*corner));
+            }
+        }
+        let reach = SURFACE_OFFSET * 2.0 + 1e-4;
+        for tri in &outline {
+            for p in tri {
+                assert!(
+                    (p.cmpge(lo - Vec3::splat(reach)) & p.cmple(hi + Vec3::splat(reach))).all(),
+                    "{block}: the outline stands at {p}, outside the model's {lo}..{hi}"
+                );
+            }
+        }
+        // A corner of a face is framed when a ray straight at it, from
+        // outside the face, meets the outline before it meets the face.
+        let solid: Vec<[Vec3; 3]> = faces
+            .iter()
+            .flat_map(|f| {
+                let c = f.map(|(p, _)| Vec3::from(p));
+                [[c[0], c[1], c[2]], [c[0], c[2], c[3]]]
+            })
+            .collect();
+        for face in &faces {
+            let c = face.map(|(p, _)| Vec3::from(p));
+            let normal = (c[1] - c[0]).cross(c[2] - c[1]).normalize();
+            for corner in c {
+                let a = (corner - (c[0] + c[1] + c[2] + c[3]) * 0.25).normalize() * 0.3;
+                // A corner another part stands in front of -- a leg's top
+                // inside the board -- is not anything's to frame.
+                let dir = -(normal + a).normalize();
+                let from = corner - dir * 4.0;
+                if solid.iter().filter_map(|t| hit(from, dir, t)).any(|d| d < 4.0 - 1e-3) {
+                    continue;
+                }
+                assert!(
+                    outline_first(&outline, &solid, corner, normal + a),
+                    "{block}: the corner {corner} of a face toward {normal} is not outlined"
+                );
+            }
+        }
+    }
+}
+
+/// **No crack is drawn on a face another part of the model is pressed
+/// against, or on the floor under it.**
+///
+/// "Мерцание наложенных текстур: трещины." Every box of a model is grown by a
+/// bite (`mesh::BITE`), so where two parts meet each face is buried two bites
+/// deep in the other -- which the depth test settles for the model itself.
+/// The cracks win the depth test by a bias (`crack_pipeline`), and two bites
+/// is inside the bias at most angles: the crack on the top of a leg came
+/// through the underside of the board, and the crack on the underside of a
+/// leg through the grass round its foot, coming and going as the head moved.
+/// `outline_repro::where_the_cracks_come_through` photographed it. So every
+/// crack quad on a model of whole boxes is asked: just in front of it, past
+/// the bites, is there another box of the model? There must not be.
+#[test]
+fn no_crack_is_drawn_where_another_part_of_the_model_covers_the_face() {
+    use glam::Vec3;
+    use primitive_shared::types::{faced, Facing, BLOCK_CHEST, BLOCK_STOOL, BLOCK_TABLE, BLOCK_WORKBENCH};
+    for block in [BLOCK_TABLE, BLOCK_STOOL, faced(BLOCK_CHEST, Facing::East), faced(BLOCK_WORKBENCH, Facing::South)] {
+        let at = [CELL.0 as f32, CELL.1 as f32, CELL.2 as f32];
+        let faces = model_faces(block, CELL, at, None).expect("a model");
+        assert_eq!(faces.len() % 6, 0, "{block}: not whole boxes");
+        // The model's boxes, six faces each as `push_box` emits them.
+        let boxes: Vec<(Vec3, Vec3)> = faces
+            .chunks_exact(6)
+            .map(|b| {
+                b.iter().flat_map(|f| f.iter().map(|(p, _)| Vec3::from(*p))).fold((Vec3::splat(f32::MAX), Vec3::splat(f32::MIN)), |(lo, hi), p| (lo.min(p), hi.max(p)))
+            })
+            .collect();
+        let mut mining = Mining::new();
+        let tool = [None, Some(primitive_shared::types::BLOCK_IRON_AXE)]
+            .into_iter()
+            .find(|&tool| primitive_shared::types::break_seconds_with(block, tool).is_some())
+            .flatten();
+        mining.update(Some((CELL, block)), true, 1.0 / 60.0, tool, Quality::PLAIN);
+        assert!(mining.break_stage().is_some(), "{block}: no damage to draw");
+        let (mut v, mut i) = (Vec::new(), Vec::new());
+        mining.build_break_mesh_into(glam::Vec3::ZERO, 7, &crate::engine::texture::FaceLayers::empty_for_test(), None, &mut v, &mut i);
+        assert!(!v.is_empty(), "{block}: no cracks at all");
+        let past = 3.0 * crate::engine::mesh::BITE / 16.0;
+        for quad in v.chunks_exact(4) {
+            let c = [0, 1, 2, 3].map(|k| Vec3::from(quad[k].position));
+            let normal = (c[1] - c[0]).cross(c[2] - c[1]).normalize();
+            let centre = (c[0] + c[1] + c[2] + c[3]) * 0.25;
+            assert!(!(normal.y < -0.999 && (centre.y - at[1]).abs() < past), "{block}: a crack under the model, on the floor at {centre}");
+            // Covered all over: every point of a grid on it, just in front.
+            let covered = (0..25).all(|k| {
+                let (u, v) = ((k % 5) as f32 * 0.2 + 0.1, (k / 5) as f32 * 0.2 + 0.1);
+                let front = c[0] + (c[1] - c[0]) * u + (c[3] - c[0]) * v + normal * past;
+                boxes.iter().any(|&(lo, hi)| (front.cmpgt(lo + Vec3::splat(1e-5)) & front.cmplt(hi - Vec3::splat(1e-5))).all())
+            });
+            assert!(!covered, "{block}: a crack at {centre} facing {normal} is under another part of the model");
+        }
+    }
+}
+
+/// **...and every face that can be seen keeps its crack.** The other half of
+/// `no_crack_is_drawn_where_another_part_of_the_model_covers_the_face`: the
+/// first way of finding a model's boxes took any six faces in a row that
+/// pointed six ways for a box, and one made of three of a jug's parts stood
+/// in front of the jug's whole side -- the side cracked in no picture. So
+/// every face any part of which is seen straight on from outside, with
+/// nothing of the model in front of it, has to be among the faces
+/// `seen_faces` keeps.
+#[test]
+fn every_face_of_a_model_that_can_be_seen_keeps_its_crack() {
+    use glam::Vec3;
+    use primitive_shared::types::{faced, Facing, BLOCK_BARREL, BLOCK_CHAIR, BLOCK_CHEST, BLOCK_JUG, BLOCK_STOOL, BLOCK_TABLE, BLOCK_WORKBENCH};
+    use primitive_shared::types::bed_half;
+    for block in [
+        BLOCK_TABLE,
+        BLOCK_STOOL,
+        BLOCK_JUG,
+        BLOCK_BARREL,
+        faced(BLOCK_CHEST, Facing::East),
+        faced(BLOCK_CHAIR, Facing::South),
+        faced(BLOCK_WORKBENCH, Facing::South),
+        bed_half(Facing::South, false),
+        bed_half(Facing::West, true),
+    ] {
+        let at = [CELL.0 as f32, CELL.1 as f32, CELL.2 as f32];
+        let faces = model_faces(block, CELL, at, None).expect("a model");
+        let kept = seen_faces(faces.clone(), at[1]);
+        let tris: Vec<[Vec3; 3]> = faces
+            .iter()
+            .flat_map(|f| {
+                let c = f.map(|(p, _)| Vec3::from(p));
+                [[c[0], c[1], c[2]], [c[0], c[2], c[3]]]
+            })
+            .collect();
+        for face in &faces {
+            let c = face.map(|(p, _)| Vec3::from(p));
+            let normal = (c[1] - c[0]).cross(c[2] - c[1]).normalize();
+            let centre = (c[0] + c[1] + c[2] + c[3]) * 0.25;
+            if normal.y < -0.999 && (centre.y - at[1]).abs() < 0.01 {
+                continue;
+            }
+            // Seen anywhere: a point of a five by five grid over it with
+            // nothing of the model in front of it.
+            let seen = (0..25).any(|k| {
+                let (u, v) = ((k % 5) as f32 * 0.2 + 0.1, (k / 5) as f32 * 0.2 + 0.1);
+                let point = c[0] + (c[1] - c[0]) * u + (c[3] - c[0]) * v;
+                let from = point + normal * 2.0;
+                tris.iter().filter_map(|t| hit(from, -normal, t)).fold(f32::MAX, f32::min) >= 2.0 - 1e-3
+            });
+            if !seen {
+                continue;
+            }
+            assert!(
+                kept.iter().any(|k| k.map(|(p, _)| p) == face.map(|(p, _)| p)),
+                "{block}: the face at {centre} toward {normal} is in plain sight and lost its crack"
+            );
+        }
     }
 }

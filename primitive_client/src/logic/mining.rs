@@ -13,9 +13,10 @@
 //! Two overlays, drawn by two different pipelines, because they are two
 //! different kinds of thing:
 //!
-//! * **The selection outline** is flat untextured geometry -- four thin
-//!   bars around each face -- and rides with the other players on the
-//!   actor pipeline.
+//! * **The selection outline** is flat untextured geometry -- a thin bar
+//!   along every edge of the target's boxes, closed at the corners (see
+//!   `frame_quad`) -- and rides with the other players on the actor
+//!   pipeline.
 //! * **The cracks** are `break.0.png` .. `break.4.png` laid over the
 //!   block's own texture: one quad per face, sampling the same texture
 //!   array the terrain does, blended by the transparent pipeline (which
@@ -36,8 +37,13 @@ use primitive_shared::types::{break_seconds_with, BlockId};
 use crate::net::remote_players::ActorVertex;
 use crate::ui::lang::Msg;
 
-/// Half-thickness of the selection outline.
-const OUTLINE_THICKNESS: f32 = 0.012;
+/// How wide the outline's band is on a face it frames, in blocks.
+///
+/// **In blocks, not in shares of the face.** It was a share, scaled by the
+/// box it framed: a full block's band was this wide and a table leg two
+/// sixteenths across got a band an eighth of it -- a line nobody could see
+/// round exactly the small parts an outline is for.
+const OUTLINE_WIDTH: f32 = 0.012;
 /// How far the selection outline floats off the block's surface.
 ///
 /// Without it the outline and the block face are exactly coplanar and
@@ -474,6 +480,10 @@ impl Mining {
     pub fn build_overlay_into(
         &self,
         origin: glam::Vec3,
+        // How far the lid of the chest under the crosshair is up, as for
+        // `build_break_mesh_into`: an open chest is outlined round the lid
+        // where the frame draws it.
+        lid: Option<f32>,
         vertices: &mut Vec<ActorVertex>,
         indices: &mut Vec<u32>,
     ) {
@@ -481,6 +491,37 @@ impl Mining {
         let Some((cell, block)) = self.target else {
             return;
         };
+        // **A model is outlined round its parts, not round its cell.** A
+        // table is a board on four legs, and the box round it is a metre
+        // cube of lines standing in the air round a thing that fills a
+        // third of it: "контур мебели должен идти по модели". Every face the
+        // mesher draws gets the frame a block's face gets, so each part is
+        // outlined where it is -- the same faces the cracks are cut from,
+        // asked of the same emitters (`model_quads`), so the two cannot
+        // come to disagree about where a part is.
+        //
+        // Rejected: *the silhouette alone*, the outline of the whole shape
+        // against what is behind it. It reads more quietly on a busy model,
+        // and it is a screen-space pass of its own -- a stencil or an edge
+        // filter over a depth picture -- for one object a frame, on a phone
+        // whose budget is already spent. The parts' frames are a few
+        // thousand triangles in a buffer that is drawn anyway.
+        // Lowered as the cracks lower it (`build_break_mesh_into`): a body
+        // lies on the lip under it.
+        let drop = if primitive_shared::types::is_corpse(block) {
+            self.target_box(cell, block).map_or(0.0, |(min, _)| (cell.1 as f32 - min[1]).max(0.0))
+        } else {
+            0.0
+        };
+        let at = [cell.0 as f32 - origin.x, cell.1 as f32 - origin.y - drop, cell.2 as f32 - origin.z];
+        let mut bars = Bars::default();
+        if let Some(quads) = model_quads(block, cell, at, lid) {
+            for quad in quads {
+                frame_quad(quad.map(glam::Vec3::from), &mut bars);
+            }
+            bars.emit(OUTLINE_COLOR, vertices, indices);
+            return;
+        }
         // The box the ray actually stopped at, not the cell it is in.
         // A metre cube drawn around a blade of grass is a box around
         // mostly nothing, and it lies about what a click will hit.
@@ -489,10 +530,8 @@ impl Mining {
         };
         let size = [max[0] - min[0], max[1] - min[1], max[2] - min[2]];
         let min = [min[0] - origin.x, min[1] - origin.y, min[2] - origin.z];
-
-        for face in 0..6 {
-            outline_face(min, size, face, vertices, indices);
-        }
+        frame_box(min, size, &mut bars);
+        bars.emit(OUTLINE_COLOR, vertices, indices);
     }
 
     /// Appends the crack overlay: the block's six faces, each covered by
@@ -717,6 +756,11 @@ impl Mining {
         // The cost the first choice was made to avoid is real and accepted:
         // a part too small to hold a crack shows the damage late.
         if let Some(faces) = model_faces(block, cell, at, lid) {
+            // Only where a face can be seen: see `seen_faces`.
+            #[cfg(test)]
+            let faces = if EVERY_FACE_CRACKS.load(std::sync::atomic::Ordering::Relaxed) { faces } else { seen_faces(faces, at[1]) };
+            #[cfg(not(test))]
+            let faces = seen_faces(faces, at[1]);
             for face in faces {
                 cracks_on_model_face(face, layer, vertices, indices);
             }
@@ -736,9 +780,211 @@ impl Mining {
     }
 }
 
+/// Every face of the model `block` is drawn as at `at`, as four corners, for
+/// the outline to frame -- or `None` for a block that is drawn as one box (a
+/// cube, a slab, a plant, a stone), which is outlined round that box.
+///
+/// The cracks' cases and the cracks' sources (`build_break_mesh_into`): a
+/// carcass and a body lie as the figure on its side, every other model is
+/// what the mesher's own emitters draw (`model_faces`). The one model that
+/// is not cracked part by part is outlined whole: **a lean-to is one thing**,
+/// put down and fallen in as all fifteen cells together, so the outline of
+/// the cell aimed at would frame a slice of a hut that comes down whole.
+fn model_quads(block: BlockId, cell: (i32, i32, i32), at: [f32; 3], lid: Option<f32>) -> Option<Vec<[[f32; 3]; 4]>> {
+    let mut quads = Vec::new();
+    if let Some(species) = primitive_shared::animals::Species::of_carcass(block) {
+        crate::logic::animal_model::fallen_quads(
+            species,
+            primitive_shared::animals::butchering_stage(block),
+            glam::Vec3::new(at[0] + 0.5, at[1], at[2] + 0.5),
+            crate::logic::animal_model::lying_yaw(block, cell.0, cell.1, cell.2),
+            &mut quads,
+        );
+        return Some(quads);
+    }
+    if primitive_shared::corpse::lies_along(block) {
+        let lie = primitive_shared::corpse::lie_of(block);
+        let feet = primitive_shared::corpse::lie_feet(lie);
+        crate::logic::player_model::dead_body_quads(
+            glam::Vec3::new(at[0] + feet[0], at[1] + feet[1], at[2] + feet[2]),
+            primitive_shared::corpse::lie_yaw(lie),
+            &mut quads,
+        );
+        return Some(quads);
+    }
+    if let Some(stage) = crate::logic::player_model::Dead::of(block) {
+        crate::logic::player_model::fallen_quads(
+            stage,
+            glam::Vec3::new(at[0] + 0.5, at[1], at[2] + 0.5),
+            crate::logic::animal_model::carcass_yaw(cell.0, cell.1, cell.2),
+            &mut quads,
+        );
+        return Some(quads);
+    }
+    if primitive_shared::lean_to::is_lean_to(block) {
+        let anchor = primitive_shared::lean_to::anchor(cell, block);
+        let at = [at[0] + (anchor.0 - cell.0) as f32, at[1] + (anchor.1 - cell.1) as f32, at[2] + (anchor.2 - cell.2) as f32];
+        let anchor_id = primitive_shared::lean_to::cell(primitive_shared::types::block_facing(block), 8);
+        let (mut vertices, mut indices) = (Vec::new(), Vec::new());
+        crate::engine::mesh::lean_to_block(at, anchor_id, model_layers(), 0xFF, &mut vertices, &mut indices);
+        let faces: Vec<ModelFace> = vertices.chunks_exact(4).map(|q| [0, 1, 2, 3].map(|n| (q[n].position, q[n].uv()))).collect();
+        return Some(seen_faces(faces, at[1]).into_iter().map(|face| face.map(|(corner, _)| corner)).collect());
+    }
+    model_faces(block, cell, at, lid).map(|faces| seen_faces(faces, at[1]).into_iter().map(|face| face.map(|(corner, _)| corner)).collect())
+}
+
+/// **The cracks on every face of a model, buried or not**, as they were
+/// before `seen_faces`: for `outline_repro`, which photographs both from one
+/// binary.
+#[cfg(test)]
+pub(crate) static EVERY_FACE_CRACKS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// The picture table models are asked for their shape with: the empty one,
+/// for the reason `model_faces` gives.
+fn model_layers() -> &'static crate::engine::texture::FaceLayers {
+    static LAYERS: std::sync::OnceLock<crate::engine::texture::FaceLayers> = std::sync::OnceLock::new();
+    LAYERS.get_or_init(crate::engine::texture::FaceLayers::empty_for_test)
+}
+
+/// The faces of a model that can be seen: every one but those **pressed
+/// against another part** or **inside one** -- the top of a leg inside the
+/// board it holds up, a stretcher's end in the leg it is let into -- and
+/// those **lying on the floor** under the model, face down.
+///
+/// "Мерцание наложенных текстур: трещины." Every box of a model is grown by a
+/// hair (`mesh::BITE`), so a face where two parts meet is buried two hairs
+/// deep in the part it touches -- which is what keeps the model itself from
+/// flickering, because the depth test throws the buried face away. The
+/// cracks are drawn by a pipeline that wins the depth test *by a bias*
+/// (`crack_pipeline`), and two hairs is well inside that bias at any angle
+/// but straight on: measured, a crack on a face buried two hairs deep comes
+/// through the face in front of it from about thirteen degrees off its
+/// normal. So the damage on the top of a table leg showed through the
+/// underside of the board, and the crack under each leg showed on the grass
+/// beside it, coming and going as the head moved -- a second crack picture
+/// multiplied over the first, in squares where no face is. Asked to draw no
+/// crack where no face can be seen, the bias has nothing to bring through.
+///
+/// Rejected: *a smaller bias*. It is the slope term that does it, and the
+/// slope term is what keeps the cracks on a face seen edge-on at all; and
+/// *no bias with the cracks lifted off the face*, the "cushion of air" the
+/// cracks were taken off (`SURFACE_OFFSET`).
+pub(crate) fn seen_faces(faces: Vec<ModelFace>, floor: f32) -> Vec<ModelFace> {
+    use glam::Vec3;
+    let corners = |f: &ModelFace| f.map(|(p, _)| Vec3::from(p));
+    let normal = |c: &[Vec3; 4]| (c[1] - c[0]).cross(c[2] - c[1]).normalize_or_zero();
+    // Two hairs and a little: the depth one face is buried in another.
+    let reach = 3.0 * crate::engine::mesh::BITE / 16.0;
+    let planes: Vec<([Vec3; 4], Vec3)> = faces.iter().map(|f| {
+        let c = corners(f);
+        (c, normal(&c))
+    }).collect();
+    // **The model's solids**: every run of six faces that closes a box, as
+    // `push_box` emits one -- three pairs of opposite faces -- kept as the six
+    // planes a point inside it is behind. A run that is not a box (a face
+    // left open at a bed's seam) is stepped past a face at a time.
+    let mut solids: Vec<(usize, [(Vec3, f32); 6])> = Vec::new();
+    let mut at = 0;
+    while at + 6 <= planes.len() {
+        let run = &planes[at..at + 6];
+        let paired = run.iter().all(|&(_, n)| n != Vec3::ZERO && run.iter().filter(|&&(_, m)| n.dot(m) < -0.999).count() == 1);
+        // ...and closed: every corner of the six on or behind all six planes.
+        // Six faces of three different boxes can pair their directions; they
+        // cannot close round one box, and a "box" made up of them stood in
+        // front of a jug's whole side and took its cracks away.
+        let closed = paired
+            && run.iter().all(|&(c, _)| c.iter().all(|p| run.iter().all(|&(d, m)| (*p - d[0]).dot(m) <= 1e-4)));
+        if closed {
+            solids.push((at, std::array::from_fn(|k| (run[k].1, run[k].1.dot(run[k].0[0])))));
+            at += 6;
+        } else {
+            at += 1;
+        }
+    }
+    let solid_of = |i: usize| solids.iter().position(|&(from, _)| (from..from + 6).contains(&i));
+    faces
+        .iter()
+        .enumerate()
+        .filter(|&(i, _)| {
+            let (c, n) = planes[i];
+            if n == Vec3::ZERO {
+                return false;
+            }
+            // Face down on the floor of its cell.
+            if n.y < -0.999 && c.iter().all(|p| (p.y - floor).abs() <= reach) {
+                return false;
+            }
+            // Inside other parts, however deep: just in front of the face,
+            // all over it -- a grid of points, not its middle, which on the
+            // top of a jug's body is under the neck while the rest of the top
+            // is in plain sight -- behind all six faces of some other box.
+            let own = solid_of(i);
+            let buried = (0..25).all(|k| {
+                let (u, v) = ((k % 5) as f32 * 0.2 + 0.1, (k / 5) as f32 * 0.2 + 0.1);
+                let front = c[0] + (c[1] - c[0]) * u + (c[3] - c[0]) * v + n * reach;
+                solids.iter().enumerate().any(|(k, (_, sides))| Some(k) != own && sides.iter().all(|&(m, d)| m.dot(front) < d - 1e-5))
+            });
+            if buried {
+                return false;
+            }
+            let area = quad_area(&c);
+            !planes.iter().enumerate().any(|(j, &(d, m))| {
+                if i == j || n.dot(m) > -0.999 {
+                    return false;
+                }
+                // Behind the other face -- inside the part it belongs to --
+                // by no more than the hairs.
+                let depth = (c[0] - d[0]).dot(m);
+                if !(-reach..=1e-5).contains(&depth) || c.iter().any(|p| ((*p - d[0]).dot(m) - depth).abs() > 1e-4) {
+                    return false;
+                }
+                shared_area(&c, &d, n) >= 0.9 * area
+            })
+        })
+        .map(|(_, f)| *f)
+        .collect()
+}
+
+/// The area of a flat quad.
+fn quad_area(c: &[glam::Vec3; 4]) -> f32 {
+    ((c[1] - c[0]).cross(c[2] - c[0]).length() + (c[2] - c[0]).cross(c[3] - c[0]).length()) * 0.5
+}
+
+/// The area two parallel quads share, seen along `normal`: each laid into the
+/// plane's own two axes, one clipped by the other (Sutherland-Hodgman).
+pub(crate) fn shared_area(a: &[glam::Vec3; 4], b: &[glam::Vec3; 4], normal: glam::Vec3) -> f32 {
+    use glam::Vec2;
+    let u = normal.any_orthonormal_vector();
+    let w = normal.cross(u);
+    let flat = |q: &[glam::Vec3; 4]| -> Vec<Vec2> { q.iter().map(|p| Vec2::new(u.dot(*p), w.dot(*p))).collect() };
+    let (a, b) = (flat(a), flat(b));
+    let orient = |poly: &[Vec2]| (0..poly.len()).map(|k| poly[k].perp_dot(poly[(k + 1) % poly.len()])).sum::<f32>();
+    let sign = orient(&b).signum();
+    let mut out = a;
+    for k in 0..b.len() {
+        let (e0, e1) = (b[k], b[(k + 1) % b.len()]);
+        let side = |p: Vec2| (e1 - e0).perp_dot(p - e0) * sign;
+        let input = std::mem::take(&mut out);
+        for j in 0..input.len() {
+            let (p, q) = (input[j], input[(j + 1) % input.len()]);
+            let (sp, sq) = (side(p), side(q));
+            if sp >= -1e-6 {
+                out.push(p);
+            }
+            if (sp >= -1e-6) != (sq >= -1e-6) {
+                out.push(p + (q - p) * (sp / (sp - sq)));
+            }
+        }
+        if out.len() < 3 {
+            return 0.0;
+        }
+    }
+    (orient(&out) * 0.5).abs()
+}
+
 /// One face of a model as the mesher drew it: four corners, each with the
 /// place in the block's picture it wears.
-type ModelFace = [([f32; 3], [f32; 2]); 4];
+pub(crate) type ModelFace = [([f32; 3], [f32; 2]); 4];
 
 /// The faces the mesher draws for `block` at `at`, if it draws it as boxes
 /// rather than as a cube, a cross or a flat quad -- and `None` otherwise.
@@ -765,8 +1011,7 @@ type ModelFace = [([f32; 3], [f32; 2]); 4];
 fn model_faces(block: BlockId, cell: (i32, i32, i32), at: [f32; 3], lid: Option<f32>) -> Option<Vec<ModelFace>> {
     use crate::engine::mesh;
     use primitive_shared::types as t;
-    static LAYERS: std::sync::OnceLock<crate::engine::texture::FaceLayers> = std::sync::OnceLock::new();
-    let layers = LAYERS.get_or_init(crate::engine::texture::FaceLayers::empty_for_test);
+    let layers = model_layers();
     let (mut vertices, mut indices) = (Vec::new(), Vec::new());
     let kind = t::block_kind(block);
     if matches!(kind, t::BLOCK_DRYING_RACK | t::BLOCK_HIDE_FRAME) {
@@ -808,6 +1053,12 @@ fn model_faces(block: BlockId, cell: (i32, i32, i32), at: [f32; 3], lid: Option<
         // fifteen for a blow at one would be a hut breaking where it was not
         // hit.
         return None;
+    } else if t::is_campfire(block) && primitive_shared::campfire::has_ring(block) {
+        // A campfire is its bed, its ring of stones and what lies in the
+        // ring (`mesh::campfire_block`), and the outline and the cracks go
+        // on those -- not on the slab its row collides as. Not the flame,
+        // which the mesher stands on the cell apart (`flame_block`).
+        mesh::campfire_block(at, block, layers, 0xFF, &mut vertices, &mut indices);
     } else if mesh::is_furniture(block) {
         mesh::furniture_block(at, block, false, layers, 0xFF, &mut vertices, &mut indices);
     } else {
@@ -907,89 +1158,144 @@ fn face_basis(face: usize) -> ([f32; 3], [f32; 3], [f32; 3], [f32; 3]) {
     }
 }
 
-/// Emits one rectangle lying in a block face's plane.
-///
-/// `corners` are in face-local (u, v) coordinates running 0..1 across the
-/// face, listed counter-clockwise as seen from outside.
-fn push_face_quad(
-    origin: [f32; 3],
-    size: [f32; 3],
-    face: usize,
-    corners: [(f32, f32); 4],
-    color: [f32; 3],
-    vertices: &mut Vec<ActorVertex>,
-    indices: &mut Vec<u32>,
-) {
-    let (face_origin, u, v, normal) = face_basis(face);
-    let base = vertices.len() as u32;
-    for (cu, cv) in corners {
-        // The unit cube the basis describes, scaled onto the block's
-        // own box. An outline that always drew a full cell would frame
-        // the empty air above a layer of snow and around a blade of
-        // grass, and it would lie about what a click is going to hit.
-        let local = [
-            face_origin[0] + u[0] * cu + v[0] * cv,
-            face_origin[1] + u[1] * cu + v[1] * cv,
-            face_origin[2] + u[2] * cu + v[2] * cv,
-        ];
-        // Flat: an outline and its cracks carry no picture, and the
-        // actor pipeline reads that off the texture coordinate. See
-        // `ActorVertex::flat`.
-        vertices.push(ActorVertex::flat(
-            [
-                origin[0] + local[0] * size[0] + normal[0] * SURFACE_OFFSET,
-                origin[1] + local[1] * size[1] + normal[1] * SURFACE_OFFSET,
-                origin[2] + local[2] * size[2] + normal[2] * SURFACE_OFFSET,
-            ],
-            color,
-            normal,
-        ));
-    }
-    indices.extend_from_slice(&[base, base + 1, base + 2, base, base + 2, base + 3]);
-}
-
-/// A frame of four thin bars around the edge of one face.
-fn outline_face(
-    origin: [f32; 3],
-    size: [f32; 3],
-    face: usize,
-    vertices: &mut Vec<ActorVertex>,
-    indices: &mut Vec<u32>,
-) {
-    let t = OUTLINE_THICKNESS;
-    let edges = [
-        [(0.0, 0.0), (1.0, 0.0), (1.0, t), (0.0, t)],
-        [(0.0, 1.0 - t), (1.0, 1.0 - t), (1.0, 1.0), (0.0, 1.0)],
-        [(0.0, t), (t, t), (t, 1.0 - t), (0.0, 1.0 - t)],
-        [(1.0 - t, t), (1.0, t), (1.0, 1.0 - t), (1.0 - t, 1.0 - t)],
-    ];
-    for edge in edges {
-        push_face_quad(origin, size, face, edge, OUTLINE_COLOR, vertices, indices);
+/// The outline of a box: every face framed, so all twelve edges carry a bar
+/// and every corner is closed. See `frame_quad`.
+fn frame_box(origin: [f32; 3], size: [f32; 3], bars: &mut Bars) {
+    for face in 0..6 {
+        let (face_origin, u, v, _) = face_basis(face);
+        // The unit cube the basis describes, scaled onto the box. An outline
+        // that always drew a full cell would frame the empty air above a
+        // layer of snow and around a blade of grass, and it would lie about
+        // what a click is going to hit.
+        let corner = |cu: f32, cv: f32| {
+            glam::Vec3::from(std::array::from_fn::<f32, 3, _>(|i| origin[i] + (face_origin[i] + u[i] * cu + v[i] * cv) * size[i]))
+        };
+        // Counter-clockwise from outside: `u x v` is the outward normal.
+        frame_quad([corner(0.0, 0.0), corner(1.0, 0.0), corner(1.0, 1.0), corner(0.0, 1.0)], bars);
     }
 }
 
-/// The same four edges in a colour of the caller's choosing.
+/// **A bar along each edge of one face, as a solid box lying on the edge** --
+/// `OUTLINE_WIDTH` in from it across the face, as deep into what the face
+/// belongs to, `SURFACE_OFFSET` out from it both ways, and that much past
+/// each end.
 ///
-/// Split out rather than adding a parameter to `outline_face`, because
-/// the crosshair's box is one colour by definition and the settle is
-/// the only thing that fades.
-fn outline_face_in(
-    origin: [f32; 3],
-    size: [f32; 3],
-    face: usize,
-    colour: [f32; 3],
-    vertices: &mut Vec<ActorVertex>,
-    indices: &mut Vec<u32>,
-) {
-    let t = OUTLINE_THICKNESS;
-    let edges = [
-        [(0.0, 0.0), (1.0, 0.0), (1.0, t), (0.0, t)],
-        [(0.0, 1.0 - t), (1.0, 1.0 - t), (1.0, 1.0), (0.0, 1.0)],
-        [(0.0, t), (t, t), (t, 1.0 - t), (0.0, 1.0 - t)],
-        [(1.0 - t, t), (1.0, t), (1.0, 1.0 - t), (1.0 - t, 1.0 - t)],
-    ];
-    for edge in edges {
-        push_face_quad(origin, size, face, edge, colour, vertices, indices);
+/// "Контур выделенного блока рисуется по одной грани на сторону и не
+/// учитывает углы." It used to be four flat strips laid inside each face and
+/// lifted off it along that face's own normal. Two faces meeting at an edge
+/// were then lifted two different ways, and between the strip floating over
+/// the top and the strip floating over the side was a gap the width of the
+/// lift, with the block's own edge showing through it: from anywhere but
+/// straight on, every edge of the outline was two dark lines with a pale one
+/// between them, and where three faces met the corner was a notch.
+///
+/// A bar that is a box reaches out past the edge as far as it reaches up off
+/// the face, so the bar of the top face and the bar of the side face are the
+/// same box -- one solid line along the edge, seen from any side -- and with
+/// the lift past each end the three bars at a corner overlap in a cube round
+/// it. The half sunk into the block is hidden by the block, which keeps the
+/// band where it was on each face rather than straddling the edge onto the
+/// next block's.
+///
+/// Any convex quad, square to the world or not: a model's turned parts (a
+/// leaning course of thatch, a carcass on its side) are framed in their own
+/// plane by the same arithmetic.
+fn frame_quad(corners: [glam::Vec3; 4], bars: &mut Bars) {
+    use glam::Vec3;
+    let normal = (corners[1] - corners[0]).cross(corners[2] - corners[1]).normalize_or_zero();
+    if normal == Vec3::ZERO {
+        return;
+    }
+    let centre = (corners[0] + corners[1] + corners[2] + corners[3]) * 0.25;
+    let e = SURFACE_OFFSET;
+    for k in 0..4 {
+        let (a, b) = (corners[k], corners[(k + 1) % 4]);
+        let length = (b - a).length();
+        if length < 1e-5 {
+            continue;
+        }
+        let along = (b - a) / length;
+        // Across the face, toward its middle.
+        let mut inward = normal.cross(along);
+        if inward.dot(centre - a) < 0.0 {
+            inward = -inward;
+        }
+        // A part narrower than three bands is not buried under its own
+        // frame: the band gives way to a share of it.
+        let across = 2.0 * inward.dot(centre - a);
+        let w = OUTLINE_WIDTH.min(across * 0.3).max(0.0);
+        let point = |s: f32, t: f32, n: f32| a + along * s + inward * t + normal * n;
+        let (s0, s1) = (-e, length + e);
+        let (t0, t1) = (-e, w);
+        let (n0, n1) = (-w, e);
+        bars.add([
+            point(s0, t0, n0),
+            point(s1, t0, n0),
+            point(s0, t1, n0),
+            point(s1, t1, n0),
+            point(s0, t0, n1),
+            point(s1, t0, n1),
+            point(s0, t1, n1),
+            point(s1, t1, n1),
+        ]);
+    }
+}
+
+/// The bars of an outline, each once.
+///
+/// **The two faces that meet at an edge give the same bar** -- that is what
+/// closes the edge (`frame_quad`) -- so a box framed face by face asks for
+/// each of its twelve bars twice, and a model of fifty boxes for twelve
+/// hundred bars of which six hundred are copies. Kept, the copies cost
+/// nothing on screen (the same triangles at the same depth lose the depth
+/// test to themselves) and half the actor buffer, rebuilt on every frame a
+/// block is being hit.
+#[derive(Default)]
+struct Bars {
+    bars: Vec<[glam::Vec3; 8]>,
+    seen: std::collections::HashSet<[i32; 24]>,
+}
+
+impl Bars {
+    fn add(&mut self, corners: [glam::Vec3; 8]) {
+        // The corners as a set, to a sixty-fourth of a sixteenth: the second
+        // face round an edge numbers them in another order.
+        let mut key: [[i32; 3]; 8] = corners.map(|c| (c * 1024.0).round().as_ivec3().to_array());
+        key.sort_unstable();
+        if self.seen.insert(std::array::from_fn(|i| key[i / 3][i % 3])) {
+            self.bars.push(corners);
+        }
+    }
+
+    fn emit(&self, colour: [f32; 3], vertices: &mut Vec<ActorVertex>, indices: &mut Vec<u32>) {
+        for &bar in &self.bars {
+            push_cuboid(bar, colour, vertices, indices);
+        }
+    }
+}
+
+/// A box of eight corners, numbered by bits (along, across, up), each face
+/// wound counter-clockwise from outside -- found by asking, not assumed,
+/// because which way round the three axes run depends on the face being
+/// framed, and the actor pipeline culls whatever is wound the other way.
+fn push_cuboid(p: [glam::Vec3; 8], colour: [f32; 3], vertices: &mut Vec<ActorVertex>, indices: &mut Vec<u32>) {
+    let centre = p.iter().copied().sum::<glam::Vec3>() / 8.0;
+    // Each face as its four corners in order round it.
+    const FACES: [[usize; 4]; 6] = [[0, 2, 6, 4], [1, 3, 7, 5], [0, 1, 5, 4], [2, 3, 7, 6], [0, 1, 3, 2], [4, 5, 7, 6]];
+    for face in FACES {
+        let mut q = face.map(|i| p[i]);
+        let mid = (q[0] + q[1] + q[2] + q[3]) * 0.25;
+        if (q[1] - q[0]).cross(q[2] - q[1]).dot(mid - centre) < 0.0 {
+            q.reverse();
+        }
+        let normal = (q[1] - q[0]).cross(q[2] - q[1]).normalize_or_zero();
+        let base = vertices.len() as u32;
+        for corner in q {
+            // Flat: an outline carries no picture, and the actor pipeline
+            // reads that off the texture coordinate. See `ActorVertex::flat`.
+            vertices.push(ActorVertex::flat(corner.to_array(), colour, normal.to_array()));
+        }
+        indices.extend_from_slice(&[base, base + 1, base + 2, base, base + 2, base + 3]);
     }
 }
 
@@ -1040,9 +1346,9 @@ impl Mining {
             SETTLE_COLOR[1] * fade,
             SETTLE_COLOR[2] * fade,
         ];
-        for face in 0..6 {
-            outline_face_in(min, size, face, colour, vertices, indices);
-        }
+        let mut bars = Bars::default();
+        frame_box(min, size, &mut bars);
+        bars.emit(colour, vertices, indices);
     }
 }
 

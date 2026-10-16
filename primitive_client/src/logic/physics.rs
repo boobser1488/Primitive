@@ -2891,12 +2891,21 @@ fn for_each_solid_tagged(
                 // boolean would stand a player in mid-air over their
                 // own pack. One function answers both, and it is the
                 // one the server answers placements with.
-                let Some((min, max)) =
-                    primitive_shared::geometry::block_box(block, bx, by, bz)
-                else {
-                    continue;
-                };
-                visit(min, max, false);
+                //
+                // **...and every box of it, not the box round them**
+                // (`geometry::for_each_block_box`, which is `block_box` for
+                // a block of one box). A cell of a lean-to is the boughs and
+                // posts it holds, a pile of logs is its logs, a standing
+                // torch is its pole; the box round them was a solid cube of
+                // the cell to this collider while the server's
+                // (`body_fits`) walked the boxes themselves. The lean-to was
+                // where it showed: fifteen cells each solid to its outermost
+                // bough, a stepped heap a body walked up the side of and
+                // could not walk under -- "коллизия сейчас пирамидой".
+                let near = |dx: i32, dy: i32, dz: i32| chunks.block_at(bx + dx, by + dy, bz + dz).unwrap_or(BLOCK_AIR);
+                primitive_shared::geometry::for_each_block_box(block, bx, by, bz, near, |bmin, bmax| {
+                    visit(bmin, bmax, false);
+                });
             }
         }
     }

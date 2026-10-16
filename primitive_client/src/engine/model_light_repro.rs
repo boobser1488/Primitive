@@ -130,6 +130,21 @@ fn world_leaving_out(
     extra: &[(usize, usize, usize, BlockId)],
     lids: &[(i32, i32, i32)],
 ) -> World {
+    let placed: Vec<((i32, i32, i32), BlockId)> =
+        features().into_iter().chain(extra.iter().copied()).map(|(x, y, z, block)| ((x as i32, y as i32, z as i32), block)).collect();
+    world_of(device, queue, textures, &placed, lids)
+}
+
+/// The nine chunks of grass with these blocks set anywhere in them, in world
+/// cells, and none of `features` -- for a tool that builds its own scene
+/// (`outline_repro`).
+fn world_of(
+    device: &wgpu::Device,
+    queue: &wgpu::Queue,
+    textures: &TextureManager,
+    placed: &[((i32, i32, i32), BlockId)],
+    lids: &[(i32, i32, i32)],
+) -> World {
     let mut chunks = ChunkManager::new(16);
     for cz in -1..=1 {
         for cx in -1..=1 {
@@ -143,9 +158,10 @@ fn world_leaving_out(
                     blocks[Chunk::index(x, 3, z)] = BLOCK_GRASS;
                 }
             }
-            if (cx, cz) == (0, 0) {
-                for (x, y, z, block) in features().into_iter().chain(extra.iter().copied()) {
-                    blocks[Chunk::index(x, y, z)] = block;
+            for &((gx, gy, gz), block) in placed {
+                let (x, z) = (gx - cx * CHUNK_SIZE_X as i32, gz - cz * CHUNK_SIZE_Z as i32);
+                if (0..CHUNK_SIZE_X as i32).contains(&x) && (0..CHUNK_SIZE_Z as i32).contains(&z) && gy >= 0 {
+                    blocks[Chunk::index(x as usize, gy as usize, z as usize)] = block;
                 }
             }
             chunks.insert(Chunk { pos, blocks });
@@ -342,6 +358,8 @@ struct Models {
     arms: DynamicMesh,
     held: DynamicMesh,
     held_items: DynamicMesh,
+    /// The breaking cracks, through the crack pipeline, for `outline_repro`.
+    cracks: Option<DynamicMesh>,
 }
 
 fn models(device: &wgpu::Device, g: &Geometry) -> Models {
@@ -354,6 +372,7 @@ fn models(device: &wgpu::Device, g: &Geometry) -> Models {
         arms: upload(device, &g.arms.0, &g.arms.1),
         held: upload(device, &g.held.0, &g.held.1),
         held_items: upload(device, &g.held_items.0, &g.held_items.1),
+        cracks: None,
     }
 }
 
@@ -485,6 +504,10 @@ struct Rig<'a> {
     hard: std::cell::Cell<bool>,
     /// What the plants cast (`ClientSettings::plant_shadows`).
     plants: std::cell::Cell<crate::engine::shadow::PlantShadows>,
+    /// The world's day, which places the moon (`Sky::on_time_sync`):
+    /// `None` is the frame with no moon at all, which every picture here but
+    /// `outline_repro`'s night was taken with.
+    moon_days: std::cell::Cell<Option<f32>>,
 }
 
 /// The map's side in texels: `SHADOW_RES` or the platform's default --
@@ -694,6 +717,7 @@ impl<'a> Rig<'a> {
             sample_view,
             depth_view,
             origin: std::cell::Cell::new(ORIGIN),
+            moon_days: std::cell::Cell::new(None),
         }
     }
 
@@ -710,7 +734,10 @@ impl<'a> Rig<'a> {
         let step = self.steps.iter().find(|s| s.quality == quality).expect("every step is built");
         let (eye, _) = camera;
         let settings = crate::settings::ClientSettings { lighting: quality, ..Default::default() };
-        let sky = crate::engine::sky::Sky::new(time_of_day, 900.0);
+        let mut sky = crate::engine::sky::Sky::new(time_of_day, 900.0);
+        if let Some(days) = self.moon_days.get() {
+            sky.on_time_sync(time_of_day, days);
+        }
         let sun = sky.sun_direction();
         let fog = crate::engine::fog::Fog::for_frame(&settings, &sky, RENDER_DISTANCE, true, None);
         let aspect = self.width as f32 / self.height as f32;
@@ -742,6 +769,9 @@ impl<'a> Rig<'a> {
         globals.horizon_glow = fog.glow.to_array();
         globals.sun_haze = fog.haze.to_array();
         globals.glow_dir = glow_dir(sun);
+        if self.moon_days.get().is_some() {
+            globals.moon = sky.moon_uniform();
+        }
         let light = shadows
             .then(|| crate::engine::shadow::strength(sun, 0.0))
             .filter(|strength| *strength > 0.0)
@@ -911,6 +941,11 @@ impl<'a> Rig<'a> {
             pass.set_bind_group(0, &self.globals_bind, &[]);
             pass.set_bind_group(1, &self.cloud_bind, &[]);
             pass.draw(0..3, 0..1);
+            // The cracks where `render` draws them: over the terrain, tested
+            // against its depth and multiplied into it (`crack_pipeline`).
+            if let Some(cracks) = &models.cracks {
+                draw_mesh(&mut pass, cracks, &step.look.crack_pipeline, &self.globals_bind, &self.texture_bind, None, Some(&self.zero_offset));
+            }
 
             // What draws each kind of model, and whether it reads the shadow:
             // `render`'s choice for this build, and the old pipelines for
@@ -2859,3 +2894,8 @@ fn what_an_arrow_looks_like_in_the_shade() {
 
 #[path = "shadow_edges_repro.rs"]
 mod shadow_edges;
+
+/// The block outline, the cracks and the lean-to, through this rig. See
+/// `outline_repro`.
+#[path = "outline_repro.rs"]
+mod outline_repro;
