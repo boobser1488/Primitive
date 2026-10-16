@@ -260,3 +260,47 @@ fn subscriptions_are_cleaned_up_on_disconnect() {
     assert_eq!(registry.subscribers(pos).len(), 0);
     assert_eq!(registry.subscription_count(), 0, "index must not leak entries");
 }
+
+/// **A pack the queue refused is still owed, and is sent once there is
+/// room.** "у вас этого нет" about a block of earth the bar showed: the
+/// snapshot that said it was spent landed on a full queue, the flag that
+/// says the client is owed one was already down, and nothing ever sent it
+/// again. See `send_inventory` and `resend_owed`.
+#[test]
+fn a_pack_the_full_queue_refused_is_sent_again_once_the_queue_has_room() {
+    use primitive_shared::types::BLOCK_DIRT;
+    let (tx, mut rx) = mpsc::channel::<Outgoing>(1);
+    let (chunk_tx, _crx) = mpsc::channel::<ChunkPos>(8);
+    let handle = Arc::new(PlayerHandle::new(
+        1,
+        "digger".to_string(),
+        "127.0.0.1:1".parse().unwrap(),
+        tx,
+        chunk_tx,
+        1000,
+        (0.0, 40.0, 0.0),
+        AntiCheat::new(crate::settings::AntiCheatSettings::default(), 8, (0.0, 40.0, 0.0)),
+    ));
+    // The queue full of something else -- in the game, chunks.
+    assert!(handle.send(ServerMessage::Ping { nonce: 1 }));
+    {
+        let mut state = handle.state.lock().unwrap();
+        state.inventory.add(BLOCK_DIRT, 1);
+        state.inventory_dirty = true;
+    }
+    crate::send_inventory(&handle);
+    assert!(handle.state.lock().unwrap().inventory_dirty, "a pack the queue refused was counted as told");
+    // Still full: nothing is tried, so nothing more is counted against them.
+    crate::resend_owed(std::slice::from_ref(&handle));
+    assert!(matches!(rx.try_recv(), Ok(Outgoing::Message(ServerMessage::Ping { .. }))));
+    assert!(rx.try_recv().is_err(), "something was sent into a queue that had no room");
+    // Room again, and the tick sends what is owed.
+    crate::resend_owed(std::slice::from_ref(&handle));
+    match rx.try_recv() {
+        Ok(Outgoing::Message(ServerMessage::InventoryState { inventory })) => {
+            assert_eq!(inventory.count(BLOCK_DIRT), 1, "the pack sent again is not the pack");
+        }
+        _ => panic!("the owed pack was never sent"),
+    }
+    assert!(!handle.state.lock().unwrap().inventory_dirty, "a pack that went is still owed");
+}

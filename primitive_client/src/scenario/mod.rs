@@ -218,6 +218,10 @@ mod mowing_tests;
 // astride under the eye. See `horse_tests`.
 #[cfg(test)]
 mod horse_tests;
+// A block of earth the bar showed and the server had spent: the pack a full
+// queue refused, sent again once there is room. See `earth_tests`.
+#[cfg(test)]
+mod earth_tests;
 
 /// One frame, as the game aims for it.
 pub const FRAME: f32 = 1.0 / 60.0;

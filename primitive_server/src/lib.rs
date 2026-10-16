@@ -947,6 +947,17 @@ impl Server {
         self.ctx.registry.handles().into_iter().find(|handle| handle.username == name)
     }
 
+    /// **The queue to `name` refuses everything while `behind` is set**, as
+    /// the queue of a client that has fallen behind does (`PlayerHandle::
+    /// fall_behind`). For the scenarios: what the server does when a
+    /// message to a player could not be sent is the thing under test, and a
+    /// really full queue cannot be held full from a test.
+    pub fn fall_behind_named(&self, name: &str, behind: bool) {
+        if let Some(handle) = self.named(name) {
+            handle.fall_behind(behind);
+        }
+    }
+
     /// `give`, to the player called `name`. Answers how many did not fit --
     /// all of them, if nobody is called that.
     pub fn give_to(&self, name: &str, block: primitive_shared::types::BlockId, count: u32) -> u32 {
@@ -3268,6 +3279,11 @@ async fn tick_loop(ctx: Arc<Context>) {
                 }
             }
         }
+
+        // **Whatever pack or clothes a full queue refused, again** --
+        // after the pick-ups, which are the commonest change to a pack a
+        // tick makes. See `resend_owed`.
+        resend_owed(&handles);
 
         // Where everybody is, sampled once and reused by the three
         // things that need it: the animals, which decide what to run
@@ -6893,9 +6909,49 @@ pub(crate) fn send_inventory(handle: &Arc<players::PlayerHandle>) {
             .then(|| state.discovered.kinds().to_vec());
         (inventory, learned)
     };
-    handle.send(ServerMessage::InventoryState { inventory });
+    // **A snapshot the queue refused is still owed.** The flag was taken
+    // down above, under the lock, and a send refused by a full queue
+    // (`PlayerHandle::send`) used to leave it down: the client went on
+    // drawing the pack it had, and nothing ever told it otherwise until the
+    // pack happened to change again. That was a block of earth in the hand
+    // that the server had already spent -- set down once, the snapshot
+    // saying so lost behind a queue full of chunks, and the second try
+    // answered "you are not carrying that" about a block the bar still
+    // showed. Put back up, the tick sends it again (`resend_owed`) as soon
+    // as there is room.
+    if !handle.send(ServerMessage::InventoryState { inventory }) {
+        handle.state.lock().unwrap_or_else(|e| e.into_inner()).inventory_dirty = true;
+    }
     if let Some(kinds) = learned {
         handle.send(ServerMessage::Discovered { kinds });
+    }
+}
+
+/// **The pack and the clothes a client is owed, sent again.** Once a tick,
+/// for every player whose queue has room: `send_inventory` and
+/// `send_equipment` leave their flag up when the queue refused the snapshot,
+/// and this is what makes a flag that is up a promise rather than a note.
+///
+/// Rejected: **sending the pack every few seconds whatever happened.** It
+/// would heal the same loss, a few seconds late, and cost a whole pack on
+/// the wire for every player every few seconds forever to cover a loss that
+/// happens to one of them when their link is full. Rejected too: **a
+/// reliable second queue for state.** Every message in the one queue keeps
+/// its order with the rest -- a pack arriving ahead of the block update that
+/// spent from it is a pack drawn against the wrong world for a frame -- and
+/// two queues would have to be ordered against each other by hand.
+pub(crate) fn resend_owed(handles: &[Arc<players::PlayerHandle>]) {
+    for handle in handles {
+        // Not into a queue that is still full: the try would only be
+        // refused again and counted against the player as one more drop
+        // (`slow_client_drop_threshold`), and a client that is behind
+        // would be pushed toward the kick by the very thing that is
+        // trying to help it.
+        if handle.room() == 0 {
+            continue;
+        }
+        send_inventory(handle);
+        send_equipment(handle);
     }
 }
 
@@ -9753,7 +9809,11 @@ pub(crate) fn send_equipment(handle: &Arc<players::PlayerHandle>) {
         state.equipment_dirty = false;
         state.equipment.clone()
     };
-    handle.send(ServerMessage::EquipmentState { equipment });
+    // Owed again if the queue refused it, for the pack's reason
+    // (`send_inventory`): a coat drawn on that the server took off.
+    if !handle.send(ServerMessage::EquipmentState { equipment }) {
+        handle.state.lock().unwrap_or_else(|e| e.into_inner()).equipment_dirty = true;
+    }
 }
 
 /// Leaves a pat of dung beside a player who is due, if there is anywhere to

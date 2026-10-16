@@ -484,6 +484,19 @@ async fn run_connection(
     });
     // ...and the (empty) inventory, so the bar is drawn from real state
     // rather than from the client's guess at what it starts with.
+    //
+    // **Owed whatever the flags say.** The player is on the registry from
+    // above `Welcome`, and the tick sends a pack it believes is owed
+    // (`resend_owed`) -- so it can send this one in the moment before
+    // `Welcome` goes, to a client that throws away everything that is not
+    // `Welcome` at the door, and take the flag down with it. Put up here,
+    // after `Welcome`, the pack this client keeps is always the one sent
+    // now.
+    {
+        let mut state = handle.state.lock().unwrap_or_else(|e| e.into_inner());
+        state.inventory_dirty = true;
+        state.equipment_dirty = true;
+    }
     crate::send_inventory(&handle);
     // ...and what they have on, for the same reason and with the same
     // contract.
@@ -1489,6 +1502,8 @@ async fn read_loop(
                     };
                     if !carrying {
                         handle.send(ServerMessage::Notice { what: primitive_shared::notice::Notice::NotCarryingThat });
+                        // The pack as it is, for the reason below.
+                        owe_the_pack(&handle);
                         continue;
                     }
                 } else {
@@ -1519,6 +1534,13 @@ async fn read_loop(
                     };
                     if !spent {
                         handle.send(ServerMessage::Notice { what: primitive_shared::notice::Notice::NotCarryingThat });
+                        // **...and the pack as it really is.** A client asks
+                        // to set down only what its bar shows in the hand,
+                        // so a refusal here is a bar that is wrong -- and the
+                        // refusal alone left it wrong: the block stayed in
+                        // the square, and every click after it was told the
+                        // same thing about the same block.
+                        owe_the_pack(&handle);
                         continue;
                     }
                     crate::send_inventory(&handle);
@@ -2865,6 +2887,14 @@ fn barred_while_downed(msg: &ClientMessage) -> bool {
     }
 }
 
+/// Sends the pack as the server has it, whether or not anything in it
+/// changed: the answer to a client that asked to spend something its bar
+/// shows and the pack does not hold (`Notice::NotCarryingThat`).
+fn owe_the_pack(handle: &Arc<PlayerHandle>) {
+    handle.state.lock().unwrap_or_else(|e| e.into_inner()).inventory_dirty = true;
+    crate::send_inventory(handle);
+}
+
 /// One swing of a dig: takes a slice off the block at `at` from the face
 /// the digger is working, and writes what is left back into the world.
 ///
@@ -3206,6 +3236,25 @@ fn request_chunk(ctx: &Arc<Context>, handle: &Arc<PlayerHandle>, pos: ChunkPos) 
     }
 }
 
+/// **How much of a player's outgoing queue the chunks leave alone**, in
+/// messages: room kept for everything that is play rather than scenery.
+///
+/// The chunk pump used to fill the queue to the brim and stop only at the
+/// refusal -- right for a chunk, which the client asks for again, and wrong
+/// for whatever was sent in the same moment: a block update, a notice, the
+/// pack after a placement all landed on a full queue and were refused, and
+/// none of those is ever asked for again. A client walking into new country,
+/// whose reader is busy packing chunks (`network::Incoming`), had its queue
+/// full for whole seconds at a time, and an edit made then was the world and
+/// the pack on that screen going their own way from the server's.
+///
+/// Sixty-four: a tick sends a player a handful of messages -- the animals
+/// near, the others' moves, a block or two -- and this is several ticks of
+/// them on top of a chunk budget. It costs the chunks nothing they need: a
+/// queue sixty-four short of full still has four hundred and more chunks in
+/// it, which is longer than the client takes to want the next one.
+pub(crate) const PLAY_HEADROOM: usize = 64;
+
 /// Serves one player's chunk requests at a fixed budget per tick, and
 /// prunes their subscriptions as they walk away from old chunks.
 async fn chunk_pump(
@@ -3281,10 +3330,17 @@ async fn chunk_pump(
 
         let mut sent = 0usize;
         let budget = ctx.settings.chunk_send_budget_per_tick;
+        // A quarter of the queue at most: an owner who shortened it to the
+        // floor the settings allow (sixteen) still gets chunks through.
+        let headroom = PLAY_HEADROOM.min(ctx.settings.outgoing_queue_capacity / 4);
         // Whatever is ready, in the order it was asked for. A chunk that
         // is not ready costs one cache probe and stays on the list.
         waiting.retain(|&pos| {
-            if sent >= budget {
+            // ...and not into the room kept for play (`PLAY_HEADROOM`).
+            // Asked before the chunk is taken out of the cache, so a chunk
+            // held back stays on the list and goes next tick as it is,
+            // rather than being dropped and asked for again.
+            if sent >= budget || handle.room() <= headroom {
                 return true;
             }
             let Some(chunk) = ctx.chunks.take(pos) else {

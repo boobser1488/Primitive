@@ -18,7 +18,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::net::{IpAddr, SocketAddr};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 use std::time::Instant;
 
@@ -424,6 +424,13 @@ pub struct PlayerHandle {
     sent: AtomicU64,
     dropped: AtomicU64,
     drop_threshold: u64,
+    /// **A test's door to a client that has fallen behind**
+    /// (`Server::fall_behind_named`): while set, every send is refused
+    /// exactly as a full queue refuses it. A full queue cannot be made on
+    /// demand -- the writer drains it on another thread while a test is
+    /// still filling it -- and what has to be tested is what the game does
+    /// with a refusal, which this is, to the byte.
+    behind: AtomicBool,
 
     kick: Notify,
     kick_reason: Mutex<Option<DisconnectReason>>,
@@ -534,6 +541,7 @@ impl PlayerHandle {
             sent: AtomicU64::new(0),
             dropped: AtomicU64::new(0),
             drop_threshold,
+            behind: AtomicBool::new(false),
             kick: Notify::new(),
             kick_reason: Mutex::new(None),
             form: Mutex::new(crate::net::gate::FormSlot::default()),
@@ -556,8 +564,27 @@ impl PlayerHandle {
         self.enqueue(Outgoing::Raw(frame))
     }
 
+    /// How many more messages the outgoing queue takes before it refuses
+    /// one. What the chunk pump leaves alone (`connection::PLAY_HEADROOM`).
+    pub fn room(&self) -> usize {
+        if self.behind.load(Ordering::Relaxed) {
+            return 0;
+        }
+        self.tx.capacity()
+    }
+
+    /// Sets the test door [`PlayerHandle::behind`] describes.
+    pub fn fall_behind(&self, behind: bool) {
+        self.behind.store(behind, Ordering::Relaxed);
+    }
+
     fn enqueue(&self, out: Outgoing) -> bool {
-        match self.tx.try_send(out) {
+        let refused = if self.behind.load(Ordering::Relaxed) {
+            Err(mpsc::error::TrySendError::Full(out))
+        } else {
+            self.tx.try_send(out)
+        };
+        match refused {
             Ok(()) => {
                 self.sent.fetch_add(1, Ordering::Relaxed);
                 true
