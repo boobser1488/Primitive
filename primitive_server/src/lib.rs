@@ -13035,7 +13035,7 @@ fn move_kind(
     side: Side,
     slot: u8,
 ) -> bool {
-    use primitive_shared::inventory::{quick_move_between, SLOTS};
+    use primitive_shared::inventory::quick_move_between;
     use primitive_shared::types::block_kind;
     let from: &primitive_shared::inventory::Inventory = match side {
         Side::Chest => chest,
@@ -13049,7 +13049,9 @@ fn move_kind(
     // compartment included, for the reason `chest_bulk_move` gives.
     let squares = match side {
         Side::Chest => chest.slots().len(),
-        Side::Pack => SLOTS,
+        // The pack's own length, rucksack and all: this was `SLOTS`,
+        // and a worn rucksack's compartment was skipped.
+        Side::Pack => pack.slots().len(),
     };
     for each in 0..squares {
         match side {
@@ -13161,13 +13163,15 @@ fn bulk_move(
     roles: Roles,
     to_chest: bool,
 ) -> bool {
-    use primitive_shared::inventory::{quick_move_between, SLOTS};
+    use primitive_shared::inventory::quick_move_between;
     let mut moved = false;
     // Out of a container, every square it has: TAKE ALL at a body
     // stopped at the fortieth, and the rucksack's compartment after
     // it was the one part of a dead player's things the button
     // did not reach.
-    let squares = if to_chest { SLOTS } else { chest.slots().len() };
+    // Into one, the same for the pack: STORE ALL stopped at the fortieth
+    // square too, and left a worn rucksack full.
+    let squares = if to_chest { pack.slots().len() } else { chest.slots().len() };
     for slot in 0..squares {
         moved |= if to_chest {
             shift_into_roles(pack, slot, chest, roles)

@@ -98,6 +98,48 @@ fn a_ctrl_click_sends_every_stack_of_one_kind_into_the_chest_and_nothing_else() 
     assert_eq!(in_chest, primitive_shared::types::stack_limit(BLOCK_COBBLESTONE) * 3);
 }
 
+/// Both gestures used to stop at the fortieth square, so whatever was in a
+/// worn rucksack's compartment stayed on the player's back.
+#[test]
+fn a_ctrl_click_and_store_all_reach_into_the_rucksack_too() {
+    use primitive_shared::protocol::Side;
+    use primitive_shared::types::{BLOCK_BERRIES, BLOCK_CHEST, BLOCK_COBBLESTONE};
+    let (ctx, handle) = a_world_and_a_player();
+    let chest = (AT.0 + 1, AT.1, AT.2);
+    assert!(ctx.world.set_block(chest.0, chest.1, chest.2, BLOCK_CHEST));
+    let fill = |handle: &Arc<players::PlayerHandle>, kind| {
+        let mut state = handle.state.lock().unwrap();
+        state.inventory = primitive_shared::inventory::Inventory::new();
+        state.inventory.open_backpack();
+        // The forty squares full of berries, so the cobble lands in the
+        // compartment after them.
+        state.inventory.add(BLOCK_BERRIES, primitive_shared::types::stack_limit(BLOCK_BERRIES) * primitive_shared::inventory::SLOTS as u32);
+        state.inventory.add(kind, 3);
+        (primitive_shared::inventory::SLOTS..primitive_shared::inventory::MAX_SLOTS)
+            .find(|&s| state.inventory.block_in(s) == Some(kind))
+            .expect("the cobble is not in the rucksack")
+    };
+    let in_rucksack = fill(&handle, BLOCK_COBBLESTONE);
+    open_chest(&ctx, &handle, chest);
+    chest_move_kind(&ctx, &handle, Side::Pack, in_rucksack as u8);
+    assert_eq!(handle.state.lock().unwrap().inventory.count(BLOCK_COBBLESTONE), 0, "a ctrl-click left the rucksack's cobble behind");
+    ctx.chests.lock().unwrap().edit(chest, |c| {
+        *c = primitive_shared::inventory::Inventory::chest();
+        true
+    });
+    fill(&handle, BLOCK_COBBLESTONE);
+    {
+        // The berries out again, or they would fill the chest first.
+        let mut state = handle.state.lock().unwrap();
+        for s in 0..primitive_shared::inventory::SLOTS {
+            let n = state.inventory.count_in(s);
+            state.inventory.take_from(s, n);
+        }
+    }
+    chest_bulk_move(&ctx, &handle, true);
+    assert_eq!(handle.state.lock().unwrap().inventory.count(BLOCK_COBBLESTONE), 0, "store-all left the rucksack's cobble behind");
+}
+
 /// A loaded world and a player standing at `AT`, full of water.
 fn a_world_and_a_player() -> (Arc<Context>, Arc<players::PlayerHandle>) {
     let ctx = test_context(ServerSettings::default(), RunOptions::embedded());
