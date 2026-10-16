@@ -216,7 +216,7 @@ fn a_file_written_by_a_meddler_is_repaired_rather_than_believed() {
     let dir = temp_dir("meddler");
     let bytes = bincode::serialize(&SaveFile {
         version: SAVE_FORMAT_VERSION,
-        racks: vec![(AT, f32::NAN), ((1, 1, 1), 40.0)],
+        racks: vec![(AT, f32::NAN, None), ((1, 1, 1), 40.0, None)],
     })
     .expect("serialise");
     std::fs::write(Drying::save_path(&dir), bytes).expect("write");

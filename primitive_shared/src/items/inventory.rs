@@ -247,6 +247,23 @@ impl Stack {
         self
     }
 
+    /// Whether this and `other` may be one stack.
+    ///
+    /// **The one rule every merge in the game asks**: the same block *and*
+    /// the same word in `damage`. The word is which object this is -- the
+    /// wear on a tool, what is in a jug, how well a loaf was made
+    /// (`quality`) -- and a merge keeps only one of the two words, so a
+    /// merge across two words rewrites one stack's facts into the other's.
+    /// `add_worn` always asked this; dragging, splitting, shift-clicking
+    /// and putting into a chest asked about the block alone and kept the
+    /// target's word, so nineteen plain loaves dropped on one fine loaf
+    /// became twenty fine ones -- a quality bench worked by dragging.
+    /// Where this says no, a gesture does what it does for two different
+    /// blocks: swaps, or refuses.
+    pub fn stacks_with(&self, other: &Stack) -> bool {
+        self.block == other.block && self.damage == other.damage
+    }
+
     /// How many swings *this* tool has in it, as opposed to how many the
     /// kind has.
     ///
@@ -1116,7 +1133,9 @@ impl Inventory {
             // axe onto another is a gesture with no outcome: both slots
             // hold an axe before and after, and swapping them would be a
             // packet and a redraw to change nothing anybody can see.
-            Some(target) if target.block == source.block => {
+            // ...and the same word: a plain loaf dropped on a fine one is a
+            // swap, as a loaf dropped on a stone is (`Stack::stacks_with`).
+            Some(target) if target.stacks_with(&source) => {
                 let limit = stack_limit(target.block);
                 let moved = (limit - target.count.min(limit)).min(source.count);
                 if moved == 0 {
@@ -1177,7 +1196,10 @@ impl Inventory {
         let limit = stack_limit(source.block);
         let room = match self.slots[to] {
             None => limit,
-            Some(target) if target.block == source.block => {
+            // Refused onto another word as onto another block: the split
+            // would otherwise land in the target's word and change what
+            // the part moved *is* (`Stack::stacks_with`).
+            Some(target) if target.stacks_with(&source) => {
                 limit - target.count.min(limit)
             }
             Some(_) => return false,
@@ -1231,7 +1253,10 @@ impl Inventory {
                 continue;
             };
             let limit = stack_limit(source.block);
-            if target.block != source.block || target.count >= limit {
+            // Onto the same word only (`Stack::stacks_with`); a fine loaf
+            // in the bar is passed over, and the plain ones go on to the
+            // next plain stack or an empty slot.
+            if !target.stacks_with(&source) || target.count >= limit {
                 continue;
             }
             let moved = (limit - target.count).min(left);
@@ -1286,15 +1311,18 @@ impl Inventory {
                 (stack.count > fits)
                     .then(|| Stack::worn(stack.block, stack.count - fits, stack.damage))
             }
-            Some(held) if held.block == stack.block => {
+            // The same word as well, or this is a different thing in the
+            // way (`Stack::stacks_with`) and handed back whole.
+            Some(held) if held.stacks_with(&stack) => {
                 let room = stack_limit(stack.block).saturating_sub(held.count);
                 let moved = room.min(stack.count);
                 held.count += moved;
                 (moved < stack.count)
                     .then(|| Stack::worn(stack.block, stack.count - moved, stack.damage))
             }
-            // A different block: the caller wanted a swap, and a swap is
-            // not this function's to decide -- see `move_between`.
+            // A different block, or a different word: the caller wanted a
+            // swap, and a swap is not this function's to decide -- see
+            // `move_between`.
             Some(_) => Some(stack),
         }
     }
@@ -1367,10 +1395,9 @@ impl Inventory {
         // used to total by block alone and rebuild with `Stack::new`,
         // which meant sorting a chest of half-spent pickaxes handed them
         // all back as new -- a repair bench you operate by pressing the
-        // sort button. Nothing durable stacks past one, so grouping by
-        // wear as well never splits a stack that used to merge: for
-        // everything that *does* stack the damage is zero (`sanitize`
-        // guarantees it) and the grouping is exactly the old one.
+        // sort button. The key is `Stack::stacks_with`'s, block and word,
+        // so the sort folds exactly what a drag would and no more: a fine
+        // loaf and a plain one stay two stacks here as everywhere.
         let mut totals: Vec<(BlockId, u32, u32)> = Vec::new();
         for stack in before.iter().flatten() {
             match totals
@@ -1440,7 +1467,7 @@ impl Inventory {
             if left == 0 {
                 return 0;
             }
-            if stack.block != block || stack.count >= limit || stack.damage != damage {
+            if !stack.stacks_with(&Stack::worn(block, 0, damage)) || stack.count >= limit {
                 continue;
             }
             let moved = (limit - stack.count).min(left);
@@ -1586,7 +1613,7 @@ impl Inventory {
                 return 0;
             }
             let Some(stack) = slot else { continue };
-            if stack.block != block || stack.count >= limit || stack.damage != damage {
+            if !stack.stacks_with(&Stack::worn(block, 0, damage)) || stack.count >= limit {
                 continue;
             }
             let moved = (limit - stack.count).min(left);
@@ -1794,12 +1821,18 @@ impl Inventory {
     /// plain subtraction says the same thing in release and panics in
     /// debug, and the caller is a question about space, not a place to
     /// discover a bad save.
+    ///
+    /// **Room for a fresh stack, which is what `add` puts.** Only the
+    /// stacks it would merge with count (`Stack::stacks_with`): a part-stack
+    /// of fine loaves is no room for plain ones, and counting it was a
+    /// promise of space that `add` then did not keep.
     pub fn has_room_for(&self, block: BlockId, amount: u32) -> bool {
+        let fresh = Stack::new(block, amount);
         let limit = stack_limit(block);
         let mut room: u32 = 0;
         for slot in &self.slots {
             room += match slot {
-                Some(stack) if stack.block == block => limit.saturating_sub(stack.count),
+                Some(stack) if stack.stacks_with(&fresh) => limit.saturating_sub(stack.count),
                 Some(_) => 0,
                 None => limit,
             };
@@ -1841,9 +1874,10 @@ pub fn move_between(
     };
     let target = to.slots().get(to_slot).copied().flatten();
     match target {
-        // A different block in the way: swap the two slots outright.
-        // Both are whole stacks, so nothing has to fit anywhere.
-        Some(target) if target.block != source.block => {
+        // A different block in the way, or the same one in a different
+        // word (`Stack::stacks_with`): swap the two slots outright. Both
+        // are whole stacks, so nothing has to fit anywhere.
+        Some(target) if !target.stacks_with(&source) => {
             from.take_slot(from_slot);
             to.take_slot(to_slot);
             from.put_in_slot(from_slot, target);
@@ -1927,7 +1961,7 @@ pub fn split_some_between(
         return false;
     };
     if let Some(target) = to.slots().get(to_slot).copied().flatten() {
-        if target.block != source.block {
+        if !target.stacks_with(&source) {
             return false;
         }
     }
