@@ -3474,6 +3474,7 @@ fn run(
                     // `frame::body`.
                     let really_running = frame::body::step(
                         dt,
+                        frame_time.as_secs_f32(),
                         now,
                         world_ready,
                         paused,
