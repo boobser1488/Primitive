@@ -539,6 +539,13 @@ pub enum Piece {
     TabBundle,
     TabRucksack,
     TabPath,
+    /// The other four meters' marks: a bolt, a pair of bubbles, a
+    /// crescent moon and a thermometer -- pictures where the five-cell
+    /// stamps were (`hud::PICTURE_STAMINA` and the rest).
+    Stamina,
+    Air,
+    Rest,
+    Warmth,
 }
 
 impl Piece {
@@ -547,7 +554,7 @@ impl Piece {
     /// the check against `texture::EXTRA_TEXTURES` and the harness that
     /// turns a vertex list back into pixels without a card.
     #[cfg(test)]
-    pub const ALL: [Piece; 7] = [
+    pub const ALL: [Piece; 11] = [
         Piece::Stomach,
         Piece::Drop,
         Piece::Heart,
@@ -555,6 +562,10 @@ impl Piece {
         Piece::TabBundle,
         Piece::TabRucksack,
         Piece::TabPath,
+        Piece::Stamina,
+        Piece::Air,
+        Piece::Rest,
+        Piece::Warmth,
     ];
 
     /// The file it is drawn in, under `assets/textures/`.

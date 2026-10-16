@@ -1659,6 +1659,9 @@ fn health_page(p: &mut Painter, vitals: &Vitals, injuries: &Injuries, language: 
         Msg::VitalHunger => crate::ui::hud::PICTURE_FOOD,
         Msg::VitalThirst => crate::ui::hud::PICTURE_WATER,
         Msg::VitalHealth => crate::ui::hud::PICTURE_HEALTH,
+        Msg::VitalStamina => crate::ui::hud::PICTURE_STAMINA,
+        Msg::VitalTiredness => crate::ui::hud::PICTURE_REST,
+        Msg::VitalWarmth => crate::ui::hud::PICTURE_WARMTH,
         _ => None,
     };
     let rows: [Row; 10] = [

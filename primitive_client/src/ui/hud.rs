@@ -86,7 +86,7 @@ const PANEL_BOTTOM: f32 = crate::ui::hotbar::BOTTOM - crate::ui::hotbar::PAD;
 const BAR_WIDTH: f32 = 0.56;
 
 /// Left edge of every gauge: inside the panel, past the column of marks
-/// that labels each meter (`band_icon`).
+/// that labels each meter (`band_mark`).
 const BAR_LEFT: f32 = PANEL_LEFT + PANEL_PAD + ICON_SIZE + ICON_GAP;
 
 /// The right edge of the panel: the meters, and room after them for the
@@ -289,6 +289,13 @@ pub const PICTURE_WATER: Option<Piece> = Some(Piece::Drop);
 /// ...and health's, a heart drawn by the same tool, for the body page --
 /// the one place health is shown now (`inventory_screen::health_page`).
 pub const PICTURE_HEALTH: Option<Piece> = Some(Piece::Heart);
+/// ...and the other four, drawn by the same tool so the six meters are
+/// one set: "сделай текстуры для всех иконок что нету". The five-cell
+/// stamps stay as what a picture falls back to (`draw_mark`).
+pub const PICTURE_STAMINA: Option<Piece> = Some(Piece::Stamina);
+pub const PICTURE_AIR: Option<Piece> = Some(Piece::Air);
+pub const PICTURE_REST: Option<Piece> = Some(Piece::Rest);
+pub const PICTURE_WARMTH: Option<Piece> = Some(Piece::Warmth);
 
 /// Air: a bubble with a smaller one leaving it. **Hollow on purpose** --
 /// a filled circle at this size is a dot, and a dot is not a bubble.
@@ -344,11 +351,11 @@ pub struct Gauge {
 /// lay it against what they can see. A legend in a different order from
 /// the thing it explains is worse than no legend at all.
 pub const GAUGE_LEGEND: &[Gauge] = &[
-    Gauge { icon: ICON_WARMTH, name: crate::ui::lang::Msg::GaugeWarmth, ink: WARMING_FILL, picture: None },
-    Gauge { icon: ICON_REST, name: crate::ui::lang::Msg::GaugeRest, ink: RESTED_FILL, picture: None },
-    Gauge { icon: ICON_AIR, name: crate::ui::lang::Msg::GaugeAir, ink: BREATH_FILL, picture: None },
+    Gauge { icon: ICON_WARMTH, name: crate::ui::lang::Msg::GaugeWarmth, ink: WARMING_FILL, picture: PICTURE_WARMTH },
+    Gauge { icon: ICON_REST, name: crate::ui::lang::Msg::GaugeRest, ink: RESTED_FILL, picture: PICTURE_REST },
+    Gauge { icon: ICON_AIR, name: crate::ui::lang::Msg::GaugeAir, ink: BREATH_FILL, picture: PICTURE_AIR },
     Gauge { icon: ICON_WATER, name: crate::ui::lang::Msg::GaugeWater, ink: WATER_FILL, picture: PICTURE_WATER },
-    Gauge { icon: ICON_STAMINA, name: crate::ui::lang::Msg::GaugeStamina, ink: STAMINA_FILL, picture: None },
+    Gauge { icon: ICON_STAMINA, name: crate::ui::lang::Msg::GaugeStamina, ink: STAMINA_FILL, picture: PICTURE_STAMINA },
     Gauge { icon: ICON_FOOD, name: crate::ui::lang::Msg::GaugeFood, ink: FED_FILL, picture: PICTURE_FOOD },
 ];
 
@@ -472,14 +479,12 @@ pub fn draw_icon_inked(painter: &mut Painter, icon: Icon, centre: (f32, f32), si
 /// It costs nothing -- the dark half underneath is what makes a mark
 /// legible over snow or a cave, and it is unchanged -- and it is the
 /// same move the pause screen's key makes, for the same reason.
-fn band_icon(painter: &mut Painter, track: Rect, icon: Icon, ink: [f32; 4]) {
-    band_mark(painter, track, icon, None, ink);
-}
-
-/// ...or its picture, for the two meters that have one (`PICTURE_FOOD`,
-/// `PICTURE_WATER`). In the meter's own colours rather than the strip's:
-/// a stomach is pink and a drop is blue whatever the strip is saying,
-/// and the strip beside it is where "running low" is said.
+///
+/// **Its picture where the meter has one**, which is every meter beside a
+/// strip now (`PICTURE_FOOD` and the rest), in the meter's own colours
+/// rather than the strip's: a stomach is pink and a bolt is amber whatever
+/// the strip is saying, and the strip beside it is where "running low" is
+/// said.
 fn band_mark(painter: &mut Painter, track: Rect, icon: Icon, picture: Option<Piece>, ink: [f32; 4]) {
     draw_mark(painter, icon, picture, (BAR_LEFT - ICON_GAP - ICON_SIZE / 2.0, track.centre_y()), ICON_SIZE, ink);
 }
@@ -750,7 +755,7 @@ pub fn stamina_bar(painter: &mut Painter, fraction: f32, exhausted: bool) {
         );
     }
     painter.border(track, BAR_EDGE_WIDTH, BAR_EDGE);
-    band_icon(painter, track, ICON_STAMINA, fill);
+    band_mark(painter, track, ICON_STAMINA, PICTURE_STAMINA, fill);
 }
 
 /// Draws the breath meter, above the seam.
@@ -781,7 +786,7 @@ pub fn breath_bar(painter: &mut Painter, fraction: f32) {
         );
     }
     painter.border(track, BAR_EDGE_WIDTH, BAR_EDGE);
-    band_icon(painter, track, ICON_AIR, BREATH_FILL);
+    band_mark(painter, track, ICON_AIR, PICTURE_AIR, BREATH_FILL);
 }
 
 /// Draws the hunger bar, directly under the stamina strip.
@@ -1142,7 +1147,7 @@ pub fn rest_bar(painter: &mut Painter, fatigue: f32) {
         );
     }
     painter.border(track, BAR_EDGE_WIDTH, BAR_EDGE);
-    band_icon(painter, track, ICON_REST, fill);
+    band_mark(painter, track, ICON_REST, PICTURE_REST, fill);
 }
 
 /// How tired a player has to be before the strip appears at all.

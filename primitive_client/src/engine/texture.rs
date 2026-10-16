@@ -643,6 +643,12 @@ pub const EXTRA_TEXTURES: &[&str] = &[
     "ui/tab_bundle.png",
     "ui/tab_rucksack.png",
     "ui/tab_path.png",
+    // ...and the other four meters' marks (`Piece::Stamina` and on), so all
+    // six read as one set rather than two pictures and four stamps.
+    "ui/stamina.png",
+    "ui/air.png",
+    "ui/rest.png",
+    "ui/warmth.png",
 ];
 
 /// How many sheets the fire is drawn from: one per crossing quad.
@@ -767,7 +773,7 @@ pub const EXTRA_UI_SKIN: usize = EXTRA_TEXTURES.len() - UI_SKIN_PIECES;
 /// not depend on the interface to know how long its own list is; the test
 /// `widgets::every_piece_of_the_skin_is_the_picture_the_atlas_loads_for_it`
 /// is what keeps the two agreeing.
-pub const UI_SKIN_PIECES: usize = 7;
+pub const UI_SKIN_PIECES: usize = 11;
 
 /// The first of `FLAME_FRAMES` pictures of the fire on a torch. The
 /// rest follow it, and they are a run in the array the same way the

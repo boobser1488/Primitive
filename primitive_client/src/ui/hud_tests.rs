@@ -476,7 +476,13 @@ fn hunger_and_thirst_are_marked_with_a_stomach_and_a_drop() {
     assert!(layers(&|p| nourishment_bar(p, 0.5)).contains(&Piece::Stomach), "hunger's strip has no stomach");
     assert!(layers(&|p| hydration_bar(p, 0.5)).contains(&Piece::Drop), "thirst's strip has no drop");
     let key: Vec<_> = GAUGE_LEGEND.iter().filter_map(|g| g.picture).collect();
-    assert_eq!(key, vec![Piece::Drop, Piece::Stomach], "the key draws other pictures than the strips");
+    assert_eq!(
+        key,
+        vec![Piece::Warmth, Piece::Rest, Piece::Air, Piece::Drop, Piece::Stamina, Piece::Stomach],
+        "the key draws other pictures than the strips"
+    );
+    // ...and every strip beside a meter draws its own picture.
+    assert!(layers(&|p| stamina_bar(p, 0.5, false)).contains(&Piece::Stamina), "stamina's strip has no bolt");
     // Without the skin, the cells: a mark is never simply missing.
     let mut bare = painter();
     nourishment_bar(&mut bare, 0.5);
