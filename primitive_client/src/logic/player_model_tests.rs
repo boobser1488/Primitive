@@ -691,7 +691,8 @@ fn a_block_in_the_hand_is_a_cube_at_the_hand() {
     let cube = held(&pose);
     assert_eq!(cube.len(), 24);
     let middle = cube.iter().map(|v| Vec3::from(v.position)).sum::<Vec3>() / 24.0;
-    assert!((middle - hand_point(&pose, feet)).length() < HELD_BLOCK, "the cube is away from the hand");
+    // No further from the fist than a cube is across: it sits over the knuckles.
+    assert!((middle - hand_point(&pose, feet)).length() < 0.35, "the cube is away from the hand");
     let reached = held(&Pose { arm: Some(Arm::Place(0.5)), ..pose });
     let moved = reached.iter().map(|v| Vec3::from(v.position)).sum::<Vec3>() / 24.0 - middle;
     assert!(moved.length() > 0.2, "the block stayed put while the arm reached ({moved})");

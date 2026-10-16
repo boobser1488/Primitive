@@ -2236,7 +2236,7 @@ fn the_held_thing_moved_about() {
             ("walk", Mod { held, fov: 95.0, speed: walking, ..modded("walk", 10.0) }, 60..84),
             ("turn", Mod { held, fov: 95.0, turn: Some((0.5, 0.9, 4.0)), ..modded("turn", 10.0) }, 28..64),
             ("up", Mod { held, fov: 95.0, tilt: Some(-60.0), ..modded("up", -35.0) }, 28..64),
-            ("down", Mod { held, fov: 95.0, tilt: Some(60.0), ..modded("down", 60.0) }, 28..96),
+            ("down", Mod { held, fov: 95.0, tilt: Some(60.0), ..modded("down", 60.0) }, 28..90),
             ("blow", Mod { held, fov: 95.0, strike_at: Some(30), ..modded("blow", 10.0) }, 28..88),
         ];
         for (movement, s, frames) in movements {

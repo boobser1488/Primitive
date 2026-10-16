@@ -87,7 +87,7 @@ use primitive_shared::lighting::LightMap;
 use primitive_shared::protocol::{PlayerState, Posture};
 
 use crate::logic::keyframes::{key, sample, Ease, Key, Reach};
-use crate::logic::player_model::{HAFT_UP, HEAD_WAY, SPEAR_CARRIED};
+use crate::logic::player_model::{EYE_BLOCK_ACROSS, EYE_BLOCK_UP, EYE_PALM_ACROSS, EYE_PALM_UP, HAFT_UP, HEAD_WAY, SPEAR_CARRIED};
 use crate::logic::player_pose::{Animator, Drive, Pose, Rig};
 use crate::net::remote_players::ActorVertex;
 
@@ -472,10 +472,9 @@ const DRAWING_ARM_NOCKING: Vec3 = Vec3::new(0.17, -0.85, 0.50);
 
 // How a haft and a spear stand in the fist at rest is the figure's hold
 // too (`player_model::HAFT_UP`, `SPEAR_CARRIED`): one hold for both fists.
-/// A thing in the palm stands upright over the knuckles, a little back
-/// towards the eye, its face to it.
-const PALM_UP: Vec3 = Vec3::new(0.0, 1.0, 0.25);
-const PALM_ACROSS: Vec3 = Vec3::new(1.0, 0.0, 0.35);
+// A thing in the palm stands upright over the knuckles, a little back
+// towards the eye, its face to it; a block too, turned to show two sides --
+// in both fists (`player_model::EYE_PALM_UP`, `EYE_BLOCK_UP`).
 
 // **A blow is decided by what is swung** ("анимации не учитывают предмет"):
 // the clocks are the hand's (`hand::BodyMotion`), the movement is the
@@ -1914,8 +1913,8 @@ impl OwnBody {
                     let fist = model::fist_of(right, sides[0]);
                     let (along, across) = match hold {
                         EyeHold::Spear => (SPEAR_CARRIED, Vec3::Y),
-                        EyeHold::Palm => (PALM_UP, PALM_ACROSS),
-                        EyeHold::Block | EyeHold::Empty => (Vec3::Y, Vec3::new(1.0, 0.0, -0.75)),
+                        EyeHold::Palm => (EYE_PALM_UP, EYE_PALM_ACROSS),
+                        EyeHold::Block | EyeHold::Empty => (EYE_BLOCK_UP, EYE_BLOCK_ACROSS),
                         EyeHold::Haft(_) => (HAFT_UP, HEAD_WAY),
                     };
                     // **Turned only as the arm is** ("ведёт себя как
@@ -1990,12 +1989,24 @@ impl OwnBody {
             // drawing hand's carried the bow to the figure's right fist and
             // let it jump to the left at the hand-over.
             let side = if bow.is_some() || arms[0].is_none() { 1 } else { 0 };
-            if let (Some(screen_arm), Some(figure)) = (arms[side].as_ref(), self.figure_seen(origin)) {
+            if let (Some(screen_arm), Some(figure), Some(still)) = (arms[side].as_ref(), self.figure_seen(origin), self.unswung(origin)) {
                 let unwidened = self.view_model_to_world(to_world, fov_y, level, eye, 1.0);
                 let fist = model::fist_of(screen_arm, sides[side]);
+                // **Where the figure holds it, turned as it is held with the
+                // arms not swung back** (`seen_rig`, `unswung`): the arms
+                // come forward from behind over the same degrees of look the
+                // hand-over takes, and a thing turned to the swung fist turned
+                // three and a half degrees for every degree of the look -- a
+                // pebble going round in the screen's fist on its way down.
+                // From forty degrees, where the hand-over ends, the two are
+                // one figure.
                 // The thing itself where both fists hold one; otherwise the
                 // fist, turned as the figure's forearm is.
-                let held_by_figure = self.pose.as_ref().and_then(|pose| model::held_anchor_on(pose, &figure, models));
+                let held_by_figure = self.pose.as_ref().and_then(|pose| {
+                    let at = model::held_anchor_on(pose, &figure, models)?;
+                    let (size, turn, _) = model::held_anchor_on(pose, &still, models)?.to_scale_rotation_translation();
+                    Some(Mat4::from_scale_rotation_translation(size, turn, at.transform_point3(Vec3::ZERO)))
+                });
                 let mut working_seen = glam::Quat::IDENTITY;
                 let (screen, held_by_figure) = match (carried.filter(|_| side == 0), held_by_figure) {
                     (Some(screen), Some(held_by_figure)) => {
@@ -2017,7 +2028,7 @@ impl OwnBody {
                         let (on_screen, on_figure) = measured.unwrap_or((fist, model::fist_of(&figure, sides[side])));
                         (
                             unwidened * Mat4::from_rotation_translation(screen_arm.orientation(fore), on_screen),
-                            Mat4::from_rotation_translation(figure.orientation(fore), on_figure),
+                            Mat4::from_rotation_translation(still.orientation(fore), on_figure),
                         )
                     }
                 };
@@ -2089,6 +2100,13 @@ impl OwnBody {
     fn figure_seen(&self, origin: Vec3) -> Option<crate::logic::player_model::Figure> {
         let (pose, feet) = (self.pose.as_ref()?, self.drawn_feet()?);
         Some(crate::logic::player_model::Figure::new(pose, &self.seen_rig(), (feet - origin.as_dvec3()).as_vec3()))
+    }
+
+    /// `figure_seen` with its arms where the body has them, not swung back
+    /// for the look (`seen_rig`): what the hand-over turns the thing to.
+    fn unswung(&self, origin: Vec3) -> Option<crate::logic::player_model::Figure> {
+        let (pose, feet) = (self.pose.as_ref()?, self.drawn_feet()?);
+        Some(crate::logic::player_model::Figure::new(pose, &self.carry, (feet - origin.as_dvec3()).as_vec3()))
     }
 
     /// **The body the sun sees**: the whole figure, head and arms and pack,

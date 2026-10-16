@@ -2031,6 +2031,13 @@ fn slow_look_down(rate: f32, fov_degrees: f32, dt: impl Fn(usize) -> f32) -> Vec
 /// its own bar, the screen's arm took it back, and the frame after that the
 /// figure's passed the plain bar again. Two arms of two shapes in turn,
 /// thirty times a second -- and at a debug build's twelve, a slower shake.
+///
+/// And it turns **no more than two and a half degrees for a degree of the
+/// look** ("камень в руке крутится как попало"): a block turned five and a
+/// half on the way to a figure's fist that held it a third of a right angle
+/// round from the eye's hold, and three and a half once both held it alike,
+/// because it was turned to the figure's fist as the arms came forward from
+/// behind (`player_model::in_the_fist`, `OwnBody::unswung`).
 #[test]
 fn a_slow_look_down_hands_the_arms_over_once_and_moves_what_is_held_one_way() {
     let uneven = [0.055, 0.09, 0.048, 0.1, 0.062, 0.04, 0.085, 0.07];
@@ -2061,7 +2068,7 @@ fn a_slow_look_down_hands_the_arms_over_once_and_moves_what_is_held_one_way() {
             }
             assert!(turned <= 2, "{pace} at {fov}: the thing held went up and down the frame {turned} times");
             assert!(worst.0 < 0.1, "{pace} at {fov}: the thing held moved {:.3} of the frame's half-height for a degree of the look", worst.0);
-            assert!(worst.1 < 8.0, "{pace} at {fov}: the thing held turned {:.1} degrees for a degree of the look", worst.1);
+            assert!(worst.1 < 2.5, "{pace} at {fov}: the thing held turned {:.1} degrees for a degree of the look", worst.1);
         }
     }
 }
