@@ -686,10 +686,13 @@ stall = { all = "terrain/planks.png", item = "furniture/stall_item.png" }
 # picture, and the one picture of each's own is the icon.
 sawhorse = { all = "terrain/planks.png", item = "furniture/sawhorse_item.png" }
 honing_stone = { all = "terrain/sandstone.png", item = "furniture/honing_stone_item.png" }
-# The lean-to: a model (`furniture/lean_to.bbmodel`, the whole shelter of
-# fifteen cells) of spruce boughs and the log's bark, so the face row is the
-# boughs -- the picture its every course and its canopy wear -- and the icon is
-# the one picture of its own: the shelter from its mouth, three quarters on.
+# The lean-to: a model (`furniture/lean_to.bbmodel`, the whole hut of fifteen
+# cells) of spruce boughs and the log's bark, so the face row is the boughs --
+# the picture its every course wears -- and the icon is the one picture of its
+# own: the hut from its mouth, three quarters on, the fork crossed over the
+# dark door and the heap running down to its tail, its litter recoloured to
+# boughs. The owner kept the hut's shape and asked for its picture and its
+# collider only (a canopy on posts was tried and turned down).
 # **Boughs, not leaf litter**: it wore the pit cover's litter, the earth
 # between the leaves painted in, and the owner's word for it was "осенние
 # кленовые листья". `plants/lapnik.png` is the fir crown's needles recoloured

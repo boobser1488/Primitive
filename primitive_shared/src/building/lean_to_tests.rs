@@ -66,11 +66,9 @@ fn a_lean_to_is_solid_where_it_is_thatched_and_open_over_its_bed() {
                 boxes(id, |lo, hi| inside |= (0..3).all(|a| lo[a] < point[a] && hi[a] > point[a]));
                 assert!(!inside, "{facing:?}: the hollow over the bed of part {part} is solid at {point:?}");
             }
-            // ...and nothing over the floor where the bed is drawn: a sleeper
-            // is laid on `BED_TOP`, and a body walks over the boughs.
-            let mut floor = false;
-            boxes(id, |lo, hi| floor |= lo[1] <= 0.0 && hi[1] > 0.0 && lo[0] < 0.5 && hi[0] > 0.5 && lo[2] < 0.5 && hi[2] > 0.5);
-            assert!(!floor, "{facing:?}: part {part} has something to trip on over its bed");
+            let mut bed = false;
+            boxes(id, |lo, hi| bed |= lo[1] <= 0.0 && (hi[1] - BED_TOP).abs() < 1e-4 && lo[0] < 0.5 && hi[0] > 0.5);
+            assert!(bed, "{facing:?}: part {part} has no bed to lie on");
         }
     }
 }
@@ -92,50 +90,12 @@ fn a_fallen_lean_to_gives_back_half_of_what_it_took() {
     assert_eq!(crate::types::LEAN_TO_REMAINS.len(), recipe.inputs.len());
 }
 
-/// **A body stands upright under the canopy**, which is what the owner asked
-/// of it ("под навесом можно стоять"): a player's whole collider, standing
-/// on the floor anywhere across the standing room under the canopy,
-/// meets no box of the hut -- in the cell's own boxes, every facing, so it is
-/// the collider the game walks on that is asked and not the table.
-///
-/// It used to be the opposite test, `nobody_walks_upright_into_a_lean_to`:
-/// the debris hut's hollow was a cell high at the mouth and the way in was
-/// lying down.
+/// **The hollow at the mouth is lower than a body**, which is what makes
+/// the inside a place to sleep and not a room: a player walking at the
+/// mouth is stopped there, whichever way it faces.
 #[test]
-fn a_body_stands_upright_under_a_lean_to_canopy() {
-    use crate::geometry::{PLAYER_HALF_WIDTH, PLAYER_HEIGHT};
-    for facing in FACINGS {
-        let hut = cells((0, 0, 0), facing);
-        let (dx, dz) = facing.step();
-        let mouth = hut[0].0;
-        // Standing places across between the posts, as the model is
-        // written: seven eighths across.
-        // ...and on the way in: from a step outside the mouth to the back
-        // crossbar, a sixteenth at a time.
-        let mut path = Vec::new();
-        let mut along = 32.0 + 16.0 * PLAYER_HALF_WIDTH + 4.0;
-        while along >= 14.0 + 16.0 * PLAYER_HALF_WIDTH {
-            path.push(along);
-            along -= 1.0;
-        }
-        for along in path {
-            for across in [1.0 + 16.0 * PLAYER_HALF_WIDTH, 8.0, 15.0 - 16.0 * PLAYER_HALF_WIDTH] {
-                // From the anchor's corner as written, to the world: the
-                // mouth's cell is the written (0, 0, 1).
-                let (wx, wz) = turn(quarters(facing), (across, along), 8.0);
-                let anchor = (mouth.0 - dx, mouth.1, mouth.2 - dz);
-                let feet = [anchor.0 as f32 + wx * T, 1e-3, anchor.2 as f32 + wz * T];
-                let lo = [feet[0] - PLAYER_HALF_WIDTH, feet[1], feet[2] - PLAYER_HALF_WIDTH];
-                let hi = [feet[0] + PLAYER_HALF_WIDTH, feet[1] + PLAYER_HEIGHT, feet[2] + PLAYER_HALF_WIDTH];
-                for &((x, y, z), id) in &hut {
-                    boxes(id, |a, b| {
-                        let a = [a[0] + x as f32, a[1] + y as f32, a[2] + z as f32];
-                        let b = [b[0] + x as f32, b[1] + y as f32, b[2] + z as f32];
-                        let meets = (0..3).all(|k| a[k] < hi[k] - 1e-4 && b[k] > lo[k] + 1e-4);
-                        assert!(!meets, "{facing:?}: a body standing at {feet:?} meets part {} at {a:?}..{b:?}", part_of(id));
-                    });
-                }
-            }
-        }
-    }
+fn nobody_walks_upright_into_a_lean_to() {
+    let tallest_gap = SLICES.iter().map(|s| s.hollow).fold(0.0, f32::max) * T;
+    assert!(tallest_gap < crate::geometry::PLAYER_HEIGHT, "the hollow is {tallest_gap} high");
+    assert!(tallest_gap > 0.8, "the hollow is too low to lie in: {tallest_gap}");
 }

@@ -1,38 +1,46 @@
-//! **The lean-to as a thing of fifteen cells**: a shelter of spruce boughs
-//! three cells long, three wide and two high, whose one model is drawn by the
-//! cell in its middle and whose every cell collides as the part of it it holds.
+//! **The lean-to as a thing of fifteen cells**: a debris hut three cells long,
+//! three wide and two high, whose one model is drawn by the cell in its
+//! middle and whose every cell collides as the part of the hut it holds.
 //!
-//! "какого хера шалаш размером с 2 блока и не имеет нормальной модели?" made
-//! it a debris hut -- a ridge propped in a fork and pitched to the ground, ribs,
-//! courses of leaves -- and the owner, having stood in front of one, asked for
-//! the other half of what a shelter is for: "коллизия сейчас пирамидой, нужна
-//! по форме модели: под навесом можно стоять", and boughs, not autumn leaves.
-//! So it is what the bushcraft manuals call a lean-to with a canopy: **four
-//! posts and two crossbars** holding a flat roof of boughs over the front, its
-//! **sides and back pitched down to the ground** in courses of boughs, a stick
-//! thrown over each side to hold them, and a **bed of boughs** inside.
+//! "какого хера шалаш размером с 2 блока и не имеет нормальной модели?" It
+//! was the straw pallet's two cells with a roof drawn over them -- a tent
+//! three quarters of a cell high that a sleeper's head and feet stuck out of,
+//! wearing leaves as flat plates. What it is now is what a debris hut is: a
+//! **ridge pole** propped in a **fork** at the mouth and running down to the
+//! ground behind, **ribs** of sticks leaned on it from both sides, a **thatch**
+//! of leaves laid over the ribs in courses from the ground up with sticks
+//! thrown over them to hold them down, and a **bed of leaves** inside -- the
+//! shape in every bushcraft manual and on Wikipedia's "Debris hut", because a wedge is
+//! the least thatch that keeps a body's warmth in.
 //!
 //! ## The size, and the shapes rejected
 //!
-//! **Three cells long, three wide, two high over the front two rows**, as the
-//! hut it replaces was, because the fifteen cells are written into every id
-//! (`PARTS`) and a hut that changed its cells would be a save that changed
-//! its meaning. The canopy's frame is thirty sixteenths up -- a body of 1.8 on
-//! the bed's sixteenth has its head at 29.8 -- over the mouth's row and the
-//! front of the anchor's, a cell and a fifth of standing room; behind that the
-//! back comes down to the ground across the tail, which has no top row, and
-//! the sides come down a cell out on either hand.
+//! **Three cells long**: a body is 1.8 and lies in the two front cells
+//! (`BED_HEAD` and the mouth are the straw pallet's two halves, so sleeping
+//! is the pallet's), and the third cell is the tail where the ridge comes
+//! down to the ground. **Three wide**: the ribs splay to a cell and a half
+//! across at the mouth, and a hut one cell wide was the tent this replaces.
+//! **Two high over its front two rows**: the fork stands a cell and a half,
+//! the thatch over it a little more than a body's height, and the back row
+//! is under a cell. The top row over the back cell would hold nothing.
 //!
-//! * *The debris hut it was* -- an A three wide to a ridge at 1.7. Under an A
-//!   the headroom falls off either side of the ridge as fast as the roof
-//!   does, and a body 0.6 across needs 1.8 over all of it: a ridge at 2.7,
-//!   three rows of cells. It was walked into as a heap -- columns stepping up
-//!   its sides that a body climbed like stairs.
-//! * *A lean-to proper*, one slope from a high front to the ground behind:
-//!   the same arithmetic along its length. A slope that is two cells high at
-//!   the front and on the ground three cells back is 1.6 a body's depth in.
-//! * **A flat canopy, sides and back pitched (chosen)**: the headroom is flat
-//!   where a body stands, and the pitched sides are the walls.
+//! * *A lean-to proper* -- one sloped roof on a ridge between two trees,
+//!   open along its side -- is the shelter of a fire in front of it, and
+//!   keeps rain off only the half nearest the roof. It is a camp for a
+//!   night in summer, not the shelter the rain and the cold here ask for.
+//! * *A hut you stand up in* would need a ridge at 2.7 blocks for a body of
+//!   1.8 to fit under an A three wide: three rows of cells, twenty-seven of
+//!   them, and a house's worth of thatch for one night.
+//! * *A hut you crawl into* would need a crawl -- a posture with its own
+//!   collider, its own camera and its own case in the anti-cheat. There is
+//!   no crouch in this game ("There is no crouch key", `physics`), and a
+//!   mechanic that big for one block is the wrong way round.
+//!
+//! So **the inside is for sleeping in**: the hollow under the ribs is left
+//! open to the collider (`boxes`), which is why it can be seen into and
+//! aimed at and a sleeper lies in it, and it is a cell high at the mouth --
+//! lower than a standing body, so nobody walks in. The gesture that lies a
+//! body down is the way in, as it is for a bed.
 //!
 //! ## Which cell is which
 //!
@@ -241,222 +249,104 @@ pub fn whole(at: (i32, i32, i32), id: BlockId, block_at: impl Fn((i32, i32, i32)
 
 // ---- what a body walks into ----
 //
-// **The model's own boxes where they are square to the world, and its
-// pitched courses as columns.** The posts, the bed and the canopy (with the
-// crossbars and rafters under it) are boxes in the file and boxes here. A
-// pitched course is a slab turned about its foot, and a collider is square
-// to the world, so each pitched side is the columns two sixteenths across
-// that it passes through, each from the lowest to the highest point of the
-// course over it: a shell the thickness of the boughs, with the air under it
-// left open. `tools/lean_to_model.py` writes the model and this table
-// together, fitted over every point of the model's boxes, and the client's
+// **The hut in half-cell slices along its length, each an A**: a flat top at
+// the highest thing drawn in the slice, sides pitched down to the ground as
+// far out as anything is drawn, and under them the hollow the same shape at
+// its own pitch -- a flat top at the underside of the ridge pole. The numbers
+// are the model's, fitted over every point of its faces when it was written
+// (the pitch that rides closest over the outside, the hollow that leaves the
+// most room under the inside), and the client's
 // `a_lean_to_is_drawn_where_it_is_walked_into_whichever_way_it_faces` holds
 // every face of the model inside what collides and every face of what
-// collides near the boughs, so an edit of one without the other goes red.
+// collides within seven sixteenths of the thatch, so an edit of the file in
+// Blockbench that forgets these goes red rather than into a wall of air.
 //
-// Rejected: *the pitched sides solid down to the ground*, the heap the debris
-// hut was walked into as. The space under a side is no room -- it is lower
-// than a body -- but solid it was a wall a hand inside the boughs, and a ray
-// at the bed through the side's open end stopped at the air over it.
+// **Columns two sixteenths across**, each one box from the hollow's roof to
+// the thatch's top (or from the ground, where the hollow has run out). The
+// roof pitches up to 1.7 in a sixteenth, so a column is a step of three and
+// a half sixteenths at most under a slope -- a hand's width of air a body is
+// stopped by, where a whole-cell step would be half a cell of it. Rejected:
+// the model's own boxes as colliders. A leaf course is a slab turned about
+// its length, and a collider is square to the world; the thatch would have to
+// be cut into cubes to be walked into, and a heap of leaves of cubes is what
+// the old model looked like.
+//
+// Rejected too: *the whole hollow solid*, a hut that is a heap to the
+// collider. The mouth would be a wall a hand's width in front of the dark
+// inside, a ray at the bed would stop at the air over it, and a sleeper
+// would be put down inside a solid.
 
-/// Every box of the whole lean-to as the model is written, (from, to) in
-/// sixteenths from the anchor cell's corner, with its mouth toward +z.
-/// Written by `tools/lean_to_model.py`.
-const BOXES: [([f32; 3], [f32; 3]); 166] = [
-    ([-1.00, 0.00, 29.00], [1.00, 30.00, 31.00]),
-    ([15.00, 0.00, 29.00], [17.00, 30.00, 31.00]),
-    ([-1.00, 0.00, 12.00], [1.00, 30.00, 14.00]),
-    ([15.00, 0.00, 12.00], [17.00, 30.00, 14.00]),
-    ([-2.00, 30.00, 12.00], [18.00, 32.00, 32.00]),
-    ([-14.00, 0.00, -12.00], [30.00, 1.75, -10.00]),
-    ([-14.00, 0.00, -10.00], [30.00, 4.50, -8.00]),
-    ([-14.00, 0.00, -8.00], [-12.00, 7.50, -6.00]),
-    ([28.00, 0.00, -8.00], [30.00, 7.50, -6.00]),
-    ([2.00, 1.00, -8.00], [6.00, 7.25, -6.00]),
-    ([10.00, 1.00, -8.00], [14.00, 7.25, -6.00]),
-    ([-8.00, 2.50, -8.00], [2.00, 7.25, -6.00]),
-    ([6.00, 2.50, -8.00], [10.00, 7.25, -6.00]),
-    ([14.00, 2.50, -8.00], [24.00, 7.25, -6.00]),
-    ([-10.00, 2.50, -8.00], [-8.00, 10.25, -6.00]),
-    ([24.00, 2.50, -8.00], [26.00, 10.25, -6.00]),
-    ([-12.00, 2.50, -8.00], [-10.00, 10.50, -6.00]),
-    ([26.00, 2.50, -8.00], [28.00, 10.50, -6.00]),
-    ([-16.00, 0.00, -8.00], [-14.00, 2.75, 32.00]),
-    ([30.00, 0.00, -8.00], [32.00, 2.75, 32.00]),
-    ([-14.00, 0.00, -6.00], [-12.00, 10.00, -4.00]),
-    ([28.00, 0.00, -6.00], [30.00, 10.00, -4.00]),
-    ([2.00, 3.50, -6.00], [6.00, 10.00, -4.00]),
-    ([10.00, 3.50, -6.00], [14.00, 10.00, -4.00]),
-    ([-12.00, 4.75, -6.00], [-10.00, 10.50, -4.00]),
-    ([26.00, 4.75, -6.00], [28.00, 10.50, -4.00]),
-    ([-8.00, 5.25, -6.00], [2.00, 10.00, -4.00]),
-    ([6.00, 5.25, -6.00], [10.00, 10.00, -4.00]),
-    ([14.00, 5.25, -6.00], [24.00, 10.00, -4.00]),
-    ([-10.00, 5.25, -6.00], [-8.00, 10.25, -4.00]),
-    ([24.00, 5.25, -6.00], [26.00, 10.25, -4.00]),
-    ([-14.00, 0.00, -4.00], [-12.00, 11.00, -2.00]),
-    ([28.00, 0.00, -4.00], [30.00, 11.00, -2.00]),
-    ([-12.00, 4.75, -4.00], [-10.00, 11.00, -2.00]),
-    ([26.00, 4.75, -4.00], [28.00, 11.00, -2.00]),
-    ([2.00, 6.25, -4.00], [6.00, 12.50, -2.00]),
-    ([10.00, 6.25, -4.00], [14.00, 12.50, -2.00]),
-    ([-10.00, 8.00, -4.00], [2.00, 12.50, -2.00]),
-    ([6.00, 8.00, -4.00], [10.00, 12.50, -2.00]),
-    ([14.00, 8.00, -4.00], [26.00, 12.50, -2.00]),
-    ([-12.00, 4.75, -2.00], [-10.00, 10.50, 0.00]),
-    ([26.00, 4.75, -2.00], [28.00, 10.50, 0.00]),
-    ([2.00, 9.00, -2.00], [6.00, 15.25, 0.00]),
-    ([10.00, 9.00, -2.00], [14.00, 15.25, 0.00]),
-    ([-10.00, 9.50, -2.00], [-8.00, 15.25, 0.00]),
-    ([24.00, 9.50, -2.00], [26.00, 15.25, 0.00]),
-    ([-8.00, 10.75, -2.00], [2.00, 15.25, 0.00]),
-    ([6.00, 10.75, -2.00], [10.00, 15.25, 0.00]),
-    ([14.00, 10.75, -2.00], [24.00, 15.25, 0.00]),
-    ([-14.00, 0.00, -2.00], [-12.00, 7.50, 32.00]),
-    ([28.00, 0.00, -2.00], [30.00, 7.50, 32.00]),
-    ([-10.00, 9.50, 0.00], [-8.00, 18.00, 2.00]),
-    ([24.00, 9.50, 0.00], [26.00, 18.00, 2.00]),
-    ([2.00, 11.75, 0.00], [6.00, 18.00, 2.00]),
-    ([10.00, 11.75, 0.00], [14.00, 18.00, 2.00]),
-    ([-4.00, 13.25, 0.00], [2.00, 18.00, 2.00]),
-    ([6.00, 13.25, 0.00], [10.00, 18.00, 2.00]),
-    ([14.00, 13.25, 0.00], [20.00, 18.00, 2.00]),
-    ([-6.00, 13.25, 0.00], [-4.00, 20.50, 2.00]),
-    ([20.00, 13.25, 0.00], [22.00, 20.50, 2.00]),
-    ([-8.00, 13.25, 0.00], [-6.00, 20.75, 2.00]),
-    ([22.00, 13.25, 0.00], [24.00, 20.75, 2.00]),
-    ([-12.00, 4.75, 0.00], [-10.00, 15.00, 14.00]),
-    ([26.00, 4.75, 0.00], [28.00, 15.00, 14.00]),
-    ([-10.00, 9.50, 2.00], [-8.00, 20.75, 4.00]),
-    ([24.00, 9.50, 2.00], [26.00, 20.75, 4.00]),
-    ([2.00, 14.25, 2.00], [6.00, 20.75, 4.00]),
-    ([10.00, 14.25, 2.00], [14.00, 20.75, 4.00]),
-    ([-8.00, 14.50, 2.00], [-6.00, 20.75, 4.00]),
-    ([22.00, 14.50, 2.00], [24.00, 20.75, 4.00]),
-    ([-6.00, 16.00, 2.00], [2.00, 20.75, 4.00]),
-    ([6.00, 16.00, 2.00], [10.00, 20.75, 4.00]),
-    ([14.00, 16.00, 2.00], [22.00, 20.75, 4.00]),
-    ([-10.00, 9.50, 4.00], [-8.00, 21.50, 6.00]),
-    ([24.00, 9.50, 4.00], [26.00, 21.50, 6.00]),
-    ([-8.00, 14.50, 4.00], [-6.00, 21.50, 6.00]),
-    ([22.00, 14.50, 4.00], [24.00, 21.50, 6.00]),
-    ([2.00, 17.00, 4.00], [6.00, 23.25, 6.00]),
-    ([10.00, 17.00, 4.00], [14.00, 23.25, 6.00]),
-    ([-6.00, 18.75, 4.00], [-2.00, 21.50, 6.00]),
-    ([18.00, 18.75, 4.00], [22.00, 21.50, 6.00]),
-    ([-2.00, 18.75, 4.00], [2.00, 23.25, 6.00]),
-    ([6.00, 18.75, 4.00], [10.00, 23.25, 6.00]),
-    ([14.00, 18.75, 4.00], [18.00, 23.25, 6.00]),
-    ([2.00, 19.75, 6.00], [6.00, 26.00, 8.00]),
-    ([10.00, 19.75, 6.00], [14.00, 26.00, 8.00]),
-    ([-2.00, 21.50, 6.00], [2.00, 26.00, 8.00]),
-    ([6.00, 21.50, 6.00], [10.00, 26.00, 8.00]),
-    ([14.00, 21.50, 6.00], [18.00, 26.00, 8.00]),
-    ([-8.00, 14.50, 6.00], [-6.00, 20.75, 12.00]),
-    ([22.00, 14.50, 6.00], [24.00, 20.75, 12.00]),
-    ([-6.00, 19.25, 6.00], [-4.00, 20.50, 12.00]),
-    ([20.00, 19.25, 6.00], [22.00, 20.50, 12.00]),
-    ([-10.00, 9.50, 6.00], [-8.00, 17.25, 14.00]),
-    ([24.00, 9.50, 6.00], [26.00, 17.25, 14.00]),
-    ([2.00, 22.50, 8.00], [6.00, 28.75, 10.00]),
-    ([10.00, 22.50, 8.00], [14.00, 28.75, 10.00]),
-    ([-2.00, 24.00, 8.00], [2.00, 28.75, 10.00]),
-    ([6.00, 24.00, 8.00], [10.00, 28.75, 10.00]),
-    ([14.00, 24.00, 8.00], [18.00, 28.75, 10.00]),
-    ([2.00, 25.00, 10.00], [6.00, 31.00, 12.00]),
-    ([10.00, 25.00, 10.00], [14.00, 31.00, 12.00]),
-    ([-2.00, 26.75, 10.00], [2.00, 31.00, 12.00]),
-    ([6.00, 26.75, 10.00], [10.00, 31.00, 12.00]),
-    ([14.00, 26.75, 10.00], [18.00, 31.00, 12.00]),
-    ([-8.00, 14.50, 12.00], [-6.00, 22.00, 14.00]),
-    ([22.00, 14.50, 12.00], [24.00, 22.00, 14.00]),
-    ([-6.00, 19.25, 12.00], [-4.00, 27.00, 14.00]),
-    ([20.00, 19.25, 12.00], [22.00, 27.00, 14.00]),
-    ([-4.00, 24.00, 12.00], [-2.00, 31.00, 14.00]),
-    ([18.00, 24.00, 12.00], [20.00, 31.00, 14.00]),
-    ([2.00, 27.75, 12.00], [6.00, 31.00, 14.00]),
-    ([10.00, 27.75, 12.00], [14.00, 31.00, 14.00]),
-    ([-2.00, 29.00, 12.00], [0.00, 31.00, 14.00]),
-    ([16.00, 29.00, 12.00], [18.00, 31.00, 14.00]),
-    ([0.00, 29.50, 12.00], [2.00, 31.00, 14.00]),
-    ([6.00, 29.50, 12.00], [10.00, 31.00, 14.00]),
-    ([14.00, 29.50, 12.00], [16.00, 31.00, 14.00]),
-    ([-12.00, 2.00, 14.00], [-10.00, 15.00, 18.00]),
-    ([26.00, 2.00, 14.00], [28.00, 15.00, 18.00]),
-    ([-10.00, 7.00, 14.00], [-8.00, 17.25, 18.00]),
-    ([24.00, 7.00, 14.00], [26.00, 17.25, 18.00]),
-    ([-8.00, 11.75, 14.00], [-6.00, 22.00, 18.00]),
-    ([22.00, 11.75, 14.00], [24.00, 22.00, 18.00]),
-    ([-6.00, 16.50, 14.00], [-4.00, 27.00, 18.00]),
-    ([20.00, 16.50, 14.00], [22.00, 27.00, 18.00]),
-    ([-4.00, 21.50, 14.00], [-2.00, 31.00, 18.00]),
-    ([18.00, 21.50, 14.00], [20.00, 31.00, 18.00]),
-    ([-2.00, 26.25, 14.00], [0.00, 30.75, 18.00]),
-    ([16.00, 26.25, 14.00], [18.00, 30.75, 18.00]),
-    ([-12.00, 4.75, 18.00], [-10.00, 15.00, 26.00]),
-    ([26.00, 4.75, 18.00], [28.00, 15.00, 26.00]),
-    ([-10.00, 9.50, 18.00], [-8.00, 17.25, 26.00]),
-    ([24.00, 9.50, 18.00], [26.00, 17.25, 26.00]),
-    ([-8.00, 14.50, 18.00], [-6.00, 22.00, 26.00]),
-    ([22.00, 14.50, 18.00], [24.00, 22.00, 26.00]),
-    ([-6.00, 19.25, 18.00], [-4.00, 27.00, 26.00]),
-    ([20.00, 19.25, 18.00], [22.00, 27.00, 26.00]),
-    ([-4.00, 24.00, 18.00], [-2.00, 31.00, 26.00]),
-    ([18.00, 24.00, 18.00], [20.00, 31.00, 26.00]),
-    ([-2.00, 29.00, 18.00], [0.00, 30.75, 26.00]),
-    ([16.00, 29.00, 18.00], [18.00, 30.75, 26.00]),
-    ([-12.00, 2.00, 26.00], [-10.00, 15.00, 30.00]),
-    ([26.00, 2.00, 26.00], [28.00, 15.00, 30.00]),
-    ([-10.00, 7.00, 26.00], [-8.00, 17.25, 30.00]),
-    ([24.00, 7.00, 26.00], [26.00, 17.25, 30.00]),
-    ([-8.00, 11.75, 26.00], [-6.00, 22.00, 30.00]),
-    ([22.00, 11.75, 26.00], [24.00, 22.00, 30.00]),
-    ([-6.00, 16.50, 26.00], [-4.00, 27.00, 30.00]),
-    ([20.00, 16.50, 26.00], [22.00, 27.00, 30.00]),
-    ([-4.00, 21.50, 26.00], [-2.00, 31.00, 30.00]),
-    ([18.00, 21.50, 26.00], [20.00, 31.00, 30.00]),
-    ([-2.00, 26.25, 26.00], [0.00, 30.75, 30.00]),
-    ([16.00, 26.25, 26.00], [18.00, 30.75, 30.00]),
-    ([-12.00, 4.75, 30.00], [-10.00, 15.00, 32.00]),
-    ([26.00, 4.75, 30.00], [28.00, 15.00, 32.00]),
-    ([-10.00, 9.50, 30.00], [-8.00, 17.25, 32.00]),
-    ([24.00, 9.50, 30.00], [26.00, 17.25, 32.00]),
-    ([-8.00, 14.50, 30.00], [-6.00, 22.00, 32.00]),
-    ([22.00, 14.50, 30.00], [24.00, 22.00, 32.00]),
-    ([-6.00, 19.25, 30.00], [-4.00, 27.00, 32.00]),
-    ([20.00, 19.25, 30.00], [22.00, 27.00, 32.00]),
-    ([-4.00, 24.00, 30.00], [-2.00, 31.00, 32.00]),
-    ([18.00, 24.00, 30.00], [20.00, 31.00, 32.00]),
-    ([-2.00, 29.00, 30.00], [0.00, 30.75, 32.00]),
-    ([16.00, 29.00, 30.00], [18.00, 30.75, 32.00]),
+/// One half-cell slice of the hut along its length, in sixteenths as the
+/// model is written: its extent along (z); the top of its thatch, how steeply
+/// its outside falls and how far from the ridge that fall meets the ground,
+/// and how far out anything is drawn at all; the top of the hollow, how
+/// steeply it falls and how far from the ridge it meets the floor.
+struct Slice {
+    along: (f32, f32),
+    roof: f32,
+    pitch: f32,
+    reach: f32,
+    width: f32,
+    hollow: f32,
+    hollow_pitch: f32,
+    hollow_reach: f32,
+}
+
+/// The ridge is over x = 8, the anchor cell's middle.
+const RIDGE: f32 = 8.0;
+
+const SLICES: [Slice; 6] = [
+    Slice { along: (24.0, 32.0), roof: 26.75, pitch: 1.615, reach: 23.5, width: 22.0, hollow: 15.5, hollow_pitch: 1.105, hollow_reach: 14.75 },
+    Slice { along: (16.0, 24.0), roof: 24.5, pitch: 1.16, reach: 23.75, width: 22.0, hollow: 11.5, hollow_pitch: 0.93, hollow_reach: 13.25 },
+    Slice { along: (8.0, 16.0), roof: 22.5, pitch: 1.495, reach: 20.5, width: 18.0, hollow: 7.75, hollow_pitch: 0.68, hollow_reach: 12.0 },
+    Slice { along: (0.0, 8.0), roof: 16.5, pitch: 0.825, reach: 22.5, width: 18.0, hollow: 4.0, hollow_pitch: 0.43, hollow_reach: 10.25 },
+    Slice { along: (-8.0, 0.0), roof: 14.25, pitch: 1.0, reach: 18.5, width: 14.0, hollow: 2.25, hollow_pitch: 0.39, hollow_reach: 6.25 },
+    Slice { along: (-16.0, -8.0), roof: 8.5, pitch: 0.32, reach: 29.0, width: 14.0, hollow: 2.25, hollow_pitch: 0.395, hollow_reach: 6.25 },
 ];
 
-/// The top of the bed of boughs over its cell's floor, in sixteenths.
-const BED: f32 = 1.0;
+/// How wide one column of the collider is, in sixteenths.
+const COLUMN: f32 = 2.0;
 
-/// The top of the bed of boughs over its cell's floor, in cells: where a
+/// The bed of leaves: how far either side of the ridge, how high, and from
+/// where to where along. Its own box, because the hollow's floor is the bed
+/// and not the ground: a column over it keeps the air over the bed open.
+const BED: (f32, f32, (f32, f32)) = (5.0, 2.0, (-6.0, 29.0));
+
+/// The leaves raked over the rest of the hollow's floor: how far either
+/// side of the ridge, how deep, and from where to where along. A carpet a
+/// body does not notice, collided so that what is drawn is.
+const CARPET: (f32, f32, (f32, f32)) = (12.5, 0.375, (-2.0, 29.5));
+
+/// The top of the bed of leaves over its cell's floor, in cells: where a
 /// sleeper lies (`lying_place` on the server).
-///
-/// **Drawn and not collided**: boughs a sixteenth deep are trodden into, and
-/// a ledge a sixteenth high is a step, which the collider takes by trying
-/// the whole step height over it -- and under a canopy there is not a
-/// body's height and half a cell of room. Collided, the bed stopped every
-/// player at the mouth (`a_lean_to_keeps_its_sleeper_out_of_the_rain_and_falls_in_at_dawn`).
-pub const BED_TOP: f32 = BED * T;
-
-/// How high the canopy's frame is, in cells: the headroom under it.
-pub const HEADROOM: f32 = 30.0 * T;
-
-// A body standing on the boughs of the bed fits under the frame: the whole
-// point of the canopy ("под навесом можно стоять"), so a number that broke it
-// does not build.
-const _: () = assert!(BED_TOP + crate::geometry::PLAYER_HEIGHT < HEADROOM);
+pub const BED_TOP: f32 = BED.1 * T;
 
 /// Every box of the whole hut as the model is written, in sixteenths from
 /// the anchor cell's corner.
 fn written_boxes(mut visit: impl FnMut([f32; 3], [f32; 3])) {
-    for (from, to) in BOXES {
-        visit(from, to);
+    for slice in &SLICES {
+        let (z0, z1) = slice.along;
+        let columns = (2.0 * 24.0 / COLUMN) as i32;
+        for i in 0..columns {
+            let u0 = -24.0 + i as f32 * COLUMN;
+            let u1 = u0 + COLUMN;
+            let near = if u0 < 0.0 && u1 > 0.0 { 0.0 } else { u0.abs().min(u1.abs()) };
+            let far = u0.abs().max(u1.abs());
+            let top = slice.roof.min(slice.pitch * (slice.reach - near));
+            if top <= 0.05 || near >= slice.width {
+                continue;
+            }
+            let hollow = slice.hollow.min(slice.hollow_pitch * (slice.hollow_reach - far));
+            let floor = if far <= BED.0 { BED.1 } else { 0.0 };
+            // Where the hollow has run down to within half a sixteenth of
+            // its floor, the column is solid from the ground: a gap that low
+            // is not a gap anything goes into.
+            let bottom = if hollow <= floor + 0.5 { 0.0 } else { hollow };
+            visit([RIDGE + u0, bottom, z0], [RIDGE + u1, top, z1]);
+        }
+    }
+    for (half, depth, (z0, z1)) in [BED, CARPET] {
+        visit([RIDGE - half, 0.0, z0], [RIDGE + half, depth, z1]);
     }
 }
 
