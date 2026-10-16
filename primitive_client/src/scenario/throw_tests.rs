@@ -35,12 +35,15 @@ fn nothing_flying(s: &Scenario) -> bool {
 }
 
 /// What one throw did: where it came to rest, how far that is across the
-/// ground from the thrower's feet, and whether anything was ever in the air
-/// for it (a drop is never in the air as a throw).
+/// ground from the thrower's feet, whether anything was ever in the air for
+/// it (a drop is never in the air as a throw), and how fast it was going
+/// across the ground the first frame the server had it in the air -- the
+/// speed out of the hand, less only a tick of drag, and none of gravity.
 struct Landed {
     at: (f64, f64, f64),
     far: f64,
     flew: bool,
+    across_speed: f32,
 }
 
 /// The drop key held for `seconds` (one frame, for nothing) and let go, the
@@ -58,10 +61,14 @@ fn hold_and_let_go(s: &mut Scenario, watcher: &mut Scenario, block: t::BlockId, 
     }
     s.release(Action::Drop);
     let mut flew = false;
+    let mut across_speed = None;
     let mut shots = 0;
     for frame in 0..(4.0 / FRAME) as usize {
         s.until_both(watcher, FRAME, |_, _| false);
         flew |= !nothing_flying(s);
+        if let Some((_, v, _)) = s.server().arrows().into_iter().find(|(_, _, stuck)| !stuck) {
+            across_speed.get_or_insert((v[0] * v[0] + v[2] * v[2]).sqrt());
+        }
         if frame % 3 == 0 && frame < 90 {
             shots += 1;
             watcher.shot(&format!("throw_hold/{name}_{shots:02}"));
@@ -75,7 +82,7 @@ fn hold_and_let_go(s: &mut Scenario, watcher: &mut Scenario, block: t::BlockId, 
     s.until_both(watcher, 1.0, |_, _| false);
     let lying = new_on_the_ground(s, block, &before);
     assert_eq!(lying.len(), 1, "a hold of {seconds} s left {} new {} on the ground", lying.len(), t::block_name(block));
-    Landed { at: lying[0], far: across(feet, lying[0]), flew }
+    Landed { at: lying[0], far: across(feet, lying[0]), flew, across_speed: across_speed.unwrap_or(0.0) }
 }
 
 /// **"Чем дольше держишь Q, тем дальше бросок."** A pebble let go after no
@@ -347,10 +354,22 @@ fn out_of_breath_a_throw_carries_half_as_far_and_a_blow_lands_half_as_hard() {
     thrower.until_both(&mut friend, 0.1, |_, _| false);
     assert!(thrower.stamina.current() < 0.2, "the bar did not empty: {}", thrower.stamina.current());
     let tired = hold_and_let_go(&mut thrower, &mut friend, t::BLOCK_PEBBLE, 1.05, "tired");
-    println!("a whole throw: {:.2} blocks fresh, {:.2} out of breath", fresh.far, tired.far);
+    println!(
+        "a whole throw: {:.2} blocks fresh, {:.2} out of breath; out of the hand at {:.2} and {:.2} across the ground",
+        fresh.far, tired.far, fresh.across_speed, tired.across_speed
+    );
     assert!(fresh.flew && tired.flew, "a throw was let fall rather than thrown");
+    // Half the speed out of the hand, which is the rule -- the up-and-down
+    // of the stray (`SCATTER_DEGREES`) does not touch the speed across the
+    // ground by more than a cosine of three degrees.
+    let speed = tired.across_speed / fresh.across_speed;
+    assert!((0.45..0.56).contains(&speed), "out of breath a throw left at {:.2}, a fresh one at {:.2}", tired.across_speed, fresh.across_speed);
+    // ...and about half as far. A throw straight out from the eye carries
+    // in proportion to its speed; the stray tips a whole throw up to three
+    // degrees up or down, which moves where a fresh stone lands by a block
+    // either way, hence the room.
     let ratio = tired.far / fresh.far;
-    assert!((0.38..0.65).contains(&ratio), "out of breath a throw carried {:.2} of a fresh one's {:.2}", tired.far, fresh.far);
+    assert!((0.3..0.7).contains(&ratio), "out of breath a throw carried {:.2} of a fresh one's {:.2}", tired.far, fresh.far);
 
     // The punch: fresh, then breathless, at the same chest.
     empty_handed(&mut thrower);
