@@ -123,7 +123,11 @@ fn ride(s: &mut Scenario, seconds: f32, log: &mut Ride, horse: primitive_shared:
         let eye = s.camera.eye();
         let moved = eye - last;
         let along = moved.x.hypot(moved.z);
-        let carried = speed.max(f64::from(horseback.body.speed())) * f64::from(FRAME);
+        // **The stride of the frame's own length** (`Scenario::took`), which
+        // is `FRAME` on the frame's clock: a frame that took a tenth of a
+        // second of the world carries the horse a tenth of a second's
+        // gallop, and only what is past that is a throw.
+        let carried = speed.max(f64::from(horseback.body.speed())) * f64::from(s.took.max(FRAME));
         log.worst_slip = log.worst_slip.max(along - carried);
         log.worst_pop = log.worst_pop.max(moved.y.abs());
         if moved.y.abs() > 0.1 {
@@ -217,6 +221,16 @@ fn a_rider_over_lips_and_round_bends_is_never_thrown_never_jolted_and_the_horse_
 /// Measured on a quiet machine the rider ended 3.7 blocks from the server's
 /// horse before that and 0.6 after; what is asserted is what holds on a
 /// busy one -- no correction, and no frame that throws the rider.
+///
+/// **It did not hold on a busy one**: four nights in four it threw the
+/// rider 4.4 to 4.9 blocks, because the pace could make up a half again
+/// and the frames were running three and four times long. The horse is
+/// carried by the frame's own length now, which here is the wall's
+/// (`Scenario::took`), and the reins resent by the wall, as `run` does --
+/// timed by the frame counter, a busy machine's quarter second of resend
+/// was past the server's second of patience (`REINS_TIMEOUT`) and its
+/// horse went slack under a galloping rider. The run that fails the same
+/// way every time is the next one.
 #[test]
 fn a_rider_galloping_against_a_server_on_its_own_clock_is_never_thrown() {
     let mut s = Scenario::with_a_server_on_its_own_clock(scenario_settings());
@@ -235,6 +249,43 @@ fn a_rider_galloping_against_a_server_on_its_own_clock_is_never_thrown() {
     report("against the wall clock", &log, &s);
     assert!(s.corrections.is_empty(), "the server corrected the rider: {:?}", s.corrections);
     assert!(log.worst_slip < 1.0, "the rider was thrown {:.2} past the horse's stride in a frame", log.worst_slip);
+}
+
+/// **The night's failure, made the same on every run.** The scenario above
+/// went red four nights in four on a machine full of other builds -- "the
+/// rider was thrown 4.77 past the horse's stride", 4.86, 4.37, 4.75 -- and
+/// green on a quiet one, because how far its frames fell behind the
+/// server's wall was whatever the load made it. Here every frame is four
+/// of the frames it aims for (`Scenario::with_long_frames`): on the wall,
+/// in the server's ticks, and in what `run` would measure -- while the body
+/// steps by `FRAME`, as `run`'s clamp has it step a frame longer than a
+/// tenth.
+///
+/// Before, the horse was carried by the clamped step too, a quarter of the
+/// time the server's horse had; the pace made up a half again of it at the
+/// most (`PACE_RANGE`) and the easing the rest at a twentieth a frame, so
+/// the server's horse drew away down the line until it was `SNAP_BEYOND`
+/// off and the rider was thrown onto it, four blocks and more, again and
+/// again. Carried by the frame's own length, the two horses go together.
+#[test]
+fn a_rider_whose_frames_run_four_times_long_is_carried_with_the_server_s_horse_and_never_thrown() {
+    let mut s = Scenario::with_long_frames(scenario_settings(), 4);
+    let (x0, z) = FIELD;
+    s.stand_at(feet_on(x0, z));
+    let horse = saddled_horse(&mut s, x0, z, false);
+    mount(&mut s, horse);
+    s.hold(Action::Forward);
+    s.hold(Action::Sprint);
+    let mut log = Ride::default();
+    ride(&mut s, 2.0, &mut log, horse);
+    s.hold(Action::Right);
+    ride(&mut s, 2.0, &mut log, horse);
+    s.release_all();
+    ride(&mut s, 1.0, &mut log, horse);
+    report("frames four times long", &log, &s);
+    assert!(s.corrections.is_empty(), "the server corrected the rider: {:?}", s.corrections);
+    assert!(log.worst_slip < 0.5, "the rider was thrown {:.2} past the horse's stride in a frame", log.worst_slip);
+    assert!(log.worst_apart < 2.5, "this client's horse got {:.2} from the server's", log.worst_apart);
 }
 
 /// A picture of the horse from five blocks off its right, for the sheet:
