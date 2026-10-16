@@ -66,6 +66,9 @@ pub mod lighting;
 pub mod lod;
 pub mod meadow;
 pub mod mesh;
+/// Every model held to the collider it is walked into as.
+#[cfg(test)]
+mod model_fit_tests;
 pub mod mesher;
 pub mod opt;
 pub mod particles;

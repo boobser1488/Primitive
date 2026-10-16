@@ -825,6 +825,11 @@ pub fn block_box(block: BlockId, bx: i32, by: i32, bz: i32) -> Option<([f32; 3],
         let (min, max) = palm_extent(block, |_, _, _| BLOCK_AIR)?;
         return Some(([x + min[0], y + min[1], z + min[2]], [x + max[0], y + max[1], z + max[2]]));
     }
+    // **A model narrower than its cell is walked into where it stands**
+    // (`model_footprint`), not at the walls of its cell.
+    if let Some((lo, hi)) = model_footprint(block) {
+        return Some(([x + lo.0, y, z + lo.1], [x + hi.0, y + height, z + hi.1]));
+    }
     // Most solids are their whole cell across, and saying so first
     // keeps the common path a pair of adds.
     let Some((near, far)) = collision_depth(block) else {
@@ -853,6 +858,79 @@ pub fn block_box(block: BlockId, bx: i32, by: i32, bz: i32) -> Option<([f32; 3],
         [x + x0, y, z + z0],
         [x + x1, y + height, z + z1],
     ))
+}
+
+/// What of its cell a model stands on, as ((x, z) low, (x, z) high) in cells,
+/// turned the way the block faces -- or `None` for a block that is as wide as
+/// its cell, or whose box is answered elsewhere.
+///
+/// "Найди, у каких моделей коллизия не совпадает с видом." These collided as
+/// their whole cell across, every one of them: a jug half a cell across was a
+/// metre of invisible wall, a stool a quarter of a cell of air on every side,
+/// an anvil a hand's width in front of its horn. A body could not stand
+/// beside a jug, or pass between two stools, where the eye said there was
+/// room. The numbers are the drawing's (`assets/models`, the client's
+/// emitters), in whole sixteenths, as each is drawn facing north; the
+/// client's `every_model_is_walked_into_where_it_is_drawn` holds every one
+/// of them, in every facing, to what the mesher draws.
+///
+/// **Not a table, a barrel or a mason's block**: they stand a sixteenth in
+/// from their cell's walls, and a sixteenth of air is not a wall anybody
+/// meets. **Not a chest, a stall or a cache** either, though each is drawn
+/// up to two sixteenths in from its cell or under its top: each has a whole
+/// top things are put on (`types::has_full_top`), and a collider narrower or
+/// lower than that top is a torch stood on a chest over air
+/// (`nothing_is_a_floor_that_has_no_whole_floor_at_the_top_of_its_cell`). Rejected: *the boxes of each model as its collider*, which is what
+/// the lean-to does (`lean_to::boxes`). A stool would be four legs a body
+/// walks between and a board it bumps its head on; the box round it is what
+/// a body meets of a stool.
+pub fn model_footprint(block: BlockId) -> Option<((f32, f32), (f32, f32))> {
+    use crate::types as t;
+    // (x0, z0, x1, z1) in sixteenths, drawn facing north.
+    let written: (f32, f32, f32, f32) = match block_kind(block) {
+        // The handle sticks out to the east of the body.
+        t::BLOCK_JUG => (4.0, 4.0, 14.0, 12.0),
+        t::BLOCK_NEST | t::BLOCK_NEST_EGGS => (2.0, 2.0, 14.0, 14.0),
+        t::BLOCK_STOOL => (3.0, 3.0, 13.0, 13.0),
+        // The seat and its legs; the back over the seat is not collided at
+        // all (a sitter's feet rest on the seat, `types::collision_height`).
+        t::BLOCK_CHAIR => (2.0, 2.0, 14.0, 13.0),
+        t::BLOCK_CAIRN => (3.0, 3.0, 13.0, 13.0),
+        t::BLOCK_ANVIL => (3.0, 3.0, 15.0, 13.0),
+        t::BLOCK_HONING_STONE => (2.0, 3.0, 15.0, 15.0),
+        t::BLOCK_POTTERS_WHEEL => (2.0, 2.0, 14.0, 15.0),
+        t::BLOCK_SAWHORSE => (1.0, 2.0, 15.0, 14.0),
+        t::BLOCK_WORKBENCH => (0.0, 0.0, 16.0, 14.0),
+        t::BLOCK_LEATHER_BENCH => (1.0, 1.0, 15.0, 14.0),
+        _ => return None,
+    };
+    // Turned as the mesher turns the model: a quarter from north to east
+    // carries (x, z) to (16 - z, x), and so on round.
+    let (mut x0, mut z0, mut x1, mut z1) = written;
+    for _ in 0..block_facing(block).quarters() {
+        (x0, z0, x1, z1) = (16.0 - z1, x0, 16.0 - z0, x1);
+    }
+    const T: f32 = 1.0 / 16.0;
+    Some(((x0 * T, z0 * T), (x1 * T, z1 * T)))
+}
+
+/// How tall a model is to what stands on it, in cells, where its drawing is
+/// lower than its table row says -- or `None` where the row is right.
+///
+/// A nest is two sixteenths of twigs and its row a quarter: a body stood a
+/// hand over it. The client's `every_model_is_walked_into_where_it_is_drawn`
+/// holds these to the drawing. **Not a chest or a cache**, which are drawn two
+/// sixteenths under their rows too: their tops are whole floors things are
+/// put on (`model_footprint`).
+pub fn model_top(block: BlockId) -> Option<f32> {
+    use crate::types as t;
+    let sixteenths = match block_kind(block) {
+        t::BLOCK_NEST => 2.0,
+        // The wheel, not the frame under it: thirteen sixteenths up.
+        t::BLOCK_POTTERS_WHEEL => 13.0,
+        _ => return None,
+    };
+    Some(sixteenths / 16.0)
 }
 
 /// The box a build/break ray may stop at, or `None` for something a ray

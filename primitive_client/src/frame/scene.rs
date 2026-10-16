@@ -477,7 +477,12 @@ pub fn build(
     }
     dynamic.figures_moved = dynamic.figure_watch.moved(&dynamic.figure_shadow_vertices);
     graphics.write_dynamic_mesh(&mut dynamic.figure_shadow_mesh, &dynamic.figure_shadow_vertices, &dynamic.figure_shadow_indices);
-    mining.build_overlay_into(render_origin, &mut dynamic.actor_vertices, &mut dynamic.actor_indices);
+    // The lid as the frame is drawing it, so the outline goes round the lid
+    // where it is. See `mining::model_faces`.
+    let open_lid = mining.target().and_then(|cell| {
+        chunks.open_lids().find(|&(at, _, _)| at == cell).map(|(_, _, swing)| swing)
+    });
+    mining.build_overlay_into(render_origin, open_lid, &mut dynamic.actor_vertices, &mut dynamic.actor_indices);
     // ...and the player's own torso and legs, in the same pass as
     // everybody else's: the same skin, the same light.
     // ...and its arms, with what the right hand holds in its fist, in

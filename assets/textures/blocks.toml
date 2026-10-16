@@ -686,14 +686,16 @@ stall = { all = "terrain/planks.png", item = "furniture/stall_item.png" }
 # picture, and the one picture of each's own is the icon.
 sawhorse = { all = "terrain/planks.png", item = "furniture/sawhorse_item.png" }
 honing_stone = { all = "terrain/sandstone.png", item = "furniture/honing_stone_item.png" }
-# The lean-to: a model (`furniture/lean_to.bbmodel`, the whole hut of fifteen
-# cells) of the leaf litter's own picture and the log's bark, so the face row
-# is the litter -- no layer of its own -- and the icon is the one picture of
-# its own: the hut from its mouth, three quarters on, the fork crossed over
-# the dark door and the heap running down to its tail. The litter with the
-# earth painted in (the pit cover's), since the ground's own has holes: a
-# thatch is a heap, and a heap has no daylight through it.
-lean_to = { all = "plants/pit_cover.png", item = "furniture/lean_to_item.png" }
+# The lean-to: a model (`furniture/lean_to.bbmodel`, the whole shelter of
+# fifteen cells) of spruce boughs and the log's bark, so the face row is the
+# boughs -- the picture its every course and its canopy wear -- and the icon is
+# the one picture of its own: the shelter from its mouth, three quarters on.
+# **Boughs, not leaf litter**: it wore the pit cover's litter, the earth
+# between the leaves painted in, and the owner's word for it was "осенние
+# кленовые листья". `plants/lapnik.png` is the fir crown's needles recoloured
+# into a laid heap -- the crown's holes filled with the shade of the layer
+# under them, a heap having no daylight through it -- with twigs across.
+lean_to = { all = "plants/lapnik.png", item = "furniture/lean_to_item.png" }
 
 # ---- the smith and the joiner ----
 #
