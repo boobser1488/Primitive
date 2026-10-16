@@ -134,7 +134,7 @@
 //! finishes chopping -- against the thousands the same tick spends on
 //! water and sand.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use primitive_shared::types::{
     block_kind, is_air, is_branch, is_collidable, is_liquid, oriented, Axis, BlockId,
@@ -555,11 +555,90 @@ pub fn fell(
     // lane is measured, so a comb at the stump's own height would block the
     // fall as the trunk it hangs on does. See [`take_the_hives`].
     take_the_hives(&mut plan, trunk.iter().chain(&limbs), &look);
+    // **...and the twigs growing out of its sides**, after the lane for the
+    // hives' reason. See [`take_the_stubs`].
+    take_the_stubs(&mut plan, &trunk, &limbs, wood, &look);
     // ...and the cut itself, which is not in the trunk: the walk starts a
     // cell above it. A hive hung on the very log the axe took is the tree's
     // as much as one two cells higher.
     hive_on_the_cut(&mut plan);
     plan
+}
+
+/// The twigs and boughs of this tree's own bark that grow out of the sides
+/// of a trunk that is coming down, and whatever piece of branch they carry,
+/// added to the plan as twigs.
+///
+/// **A fir grows stubs on its trunk below the crown**, and the trunk walk
+/// takes logs and the canopy box takes leaves -- a piece of branch is
+/// neither, so felling a fir left two twigs hanging in the air where the
+/// trunk had been, for as long as anybody looked. Pieces of branch are never
+/// placed by hand, so one beside a trunk grew there; only this wood's bark
+/// is taken, and only a run of pieces nothing else holds up, so a
+/// neighbour's limb reaching across stays where it is.
+fn take_the_stubs(
+    plan: &mut Felled,
+    trunk: &[(i32, i32, i32)],
+    limbs: &[(i32, i32, i32)],
+    wood: BlockId,
+    look: &impl Fn(i32, i32, i32) -> Option<BlockId>,
+) {
+    let (twig, bough) = primitive_shared::types::OWN_BARK
+        .iter()
+        .find(|&&(log, _, _)| block_kind(log) == block_kind(wood))
+        .map_or((primitive_shared::types::BLOCK_TWIG, primitive_shared::types::BLOCK_BOUGH), |&(_, twig, bough)| (twig, bough));
+    let ours = |block: BlockId| block_kind(block) == block_kind(twig) || block_kind(block) == block_kind(bough);
+    let tree: HashSet<(i32, i32, i32)> = trunk.iter().chain(limbs).copied().collect();
+    let mut taken: HashSet<(i32, i32, i32)> = HashSet::new();
+    for &(tx, ty, tz) in trunk.iter().chain(limbs) {
+        for (dx, dz) in DIRECTIONS {
+            let start = (tx + dx, ty, tz + dz);
+            if taken.contains(&start) || tree.contains(&start) || !look(start.0, start.1, start.2).is_some_and(ours) {
+                continue;
+            }
+            let mut pieces = vec![start];
+            let mut seen: HashSet<(i32, i32, i32)> = HashSet::from([start]);
+            let mut frontier = vec![start];
+            let mut held = false;
+            while let Some((cx, cy, cz)) = frontier.pop() {
+                match look(cx, cy - 1, cz) {
+                    Some(under) if !is_branch(under) && is_collidable(under) && !tree.contains(&(cx, cy - 1, cz)) => {
+                        held = true;
+                        break;
+                    }
+                    None => {
+                        held = true;
+                        break;
+                    }
+                    _ => {}
+                }
+                for (fx, fy, fz) in FACES {
+                    let near = (cx + fx, cy + fy, cz + fz);
+                    if tree.contains(&near) || seen.contains(&near) {
+                        continue;
+                    }
+                    if look(near.0, near.1, near.2).is_some_and(ours) {
+                        seen.insert(near);
+                        pieces.push(near);
+                        frontier.push(near);
+                        if pieces.len() > MOST_PIECES {
+                            held = true;
+                            break;
+                        }
+                    }
+                }
+                if held {
+                    break;
+                }
+            }
+            if held {
+                continue;
+            }
+            plan.twigs += pieces.len() as u32;
+            taken.extend(pieces.iter().copied());
+            plan.cleared.extend(pieces);
+        }
+    }
 }
 
 /// The wild hives stuck to the cells of a trunk that is coming down, added

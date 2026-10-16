@@ -42,6 +42,26 @@ fn a_felled_tree_takes_the_hive_off_its_own_trunk_and_leaves_the_neighbours_alon
     );
 }
 
+/// **The twigs growing out of a felled trunk come down with it.** A fir grows
+/// stubs below its crown, and felling one left two twigs hanging in the air
+/// over the stump. A twig on the tree beside it stays.
+#[test]
+fn a_felled_trunk_takes_the_twigs_off_its_sides_and_leaves_the_neighbours() {
+    use primitive_shared::types::BLOCK_TWIG;
+    let g = 20;
+    let world = Wood::new(g)
+        .tree(0, 0, 6)
+        .tree(4, 0, 6)
+        .put((1, g + 3, 0), BLOCK_TWIG)
+        .put((0, g + 4, -1), BLOCK_TWIG)
+        .put((3, g + 3, 0), BLOCK_TWIG)
+        .put((0, g + 1, 0), BLOCK_AIR);
+    let plan = fell((0, g + 1, 0), world.look(), None);
+    assert!(plan.cleared.contains(&(1, g + 3, 0)), "a twig was left hanging off the felled trunk");
+    assert!(plan.cleared.contains(&(0, g + 4, -1)), "a twig was left hanging off the felled trunk");
+    assert!(!plan.cleared.contains(&(3, g + 3, 0)), "felling one tree took a twig off the tree beside it");
+}
+
 /// A tree with nothing on it still reports no hives, and the comb's cell
 /// is never counted as crown: the lane is chosen before the hives are
 /// taken, so a hive cannot tip a tree over (see `fell`).
