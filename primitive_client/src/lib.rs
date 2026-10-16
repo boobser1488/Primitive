@@ -3762,11 +3762,21 @@ fn run(
                     // gone. The client's own prediction reads
                     // `input.hotbar_slot` directly and so was always a
                     // frame ahead of what the server had been told.
-                    if input.hotbar_slot != reported_slot {
+                    //
+                    // **Reported only once it is really on its way.** The
+                    // send is a try into a queue that refuses when full
+                    // (`NetworkHandle::send`), and the square used to be
+                    // counted as told either way: a refused change left
+                    // the server spending from the square before it for as
+                    // long as the player stayed on this one -- the bar
+                    // showing earth in the hand and the server answering
+                    // "you are not carrying that" from the square of
+                    // handfuls beside it. Refused, it is tried again next
+                    // frame.
+                    if input.hotbar_slot != reported_slot
+                        && net.send(ClientMessage::SelectSlot { slot: input.hotbar_slot as u8 })
+                    {
                         reported_slot = input.hotbar_slot;
-                        net.send(ClientMessage::SelectSlot {
-                            slot: reported_slot as u8,
-                        });
                         debug_stats.network_messages_out_this_second += 1;
                     }
 
