@@ -298,3 +298,82 @@ fn water_poured_just_before_a_save_still_runs_after_the_restart() {
     let after = settle(&again);
     assert!(after < full, "after the restart the poured water stood a full {after} eighths high beside dry floor");
 }
+
+#[test]
+fn a_crash_after_the_bags_came_off_a_horse_does_not_hang_the_load_on_it_twice() {
+    // **The autosave writes the packs and not the horses.** `autosave_loop`
+    // writes the profiles, the chests, the fires, the pits, the racks and
+    // the carcasses -- and never `herd.bin` or `rafts.bin`, which only a
+    // clean stop writes (`save_everything`). So after a crash the saddlebags
+    // are as the last clean stop left them while the packs are as the last
+    // autosave did: bags unloaded into a pack come back *both* in the pack
+    // and on the horse, and a load put into the bags comes back nowhere.
+    use crate::logic::falling::tests::TestWorld;
+    use primitive_shared::animals::Species;
+    use primitive_shared::types::{BLOCK_AIR, BLOCK_COPPER_ORE};
+    let dir = TempDir::new("herd_crash");
+    let settings = ServerSettings {
+        bind_addr: "127.0.0.1:0".to_string(),
+        world_dir: dir.0.display().to_string(),
+        plugin_dir: String::new(),
+        autosave_interval_secs: 5.0,
+        ..Default::default()
+    };
+    let ctx = build_context(settings, RunOptions::embedded()).expect("context");
+    let stand = (0.5f32, 41.0f32, 0.5f32);
+    let horse = {
+        let mut animals = ctx.animals.lock().unwrap();
+        let horse = animals.spawn(Species::Horse, stand).expect("a horse");
+        animals.keep_for_test(
+            horse,
+            primitive_shared::husbandry::Keeping { trust: 1.0, tame: true, ..primitive_shared::husbandry::Keeping::wild() },
+        );
+        let gear = animals.gear_for_test(horse).expect("gear");
+        gear.saddle = true;
+        let mut bags = Inventory::new();
+        bags.add(BLOCK_COPPER_ORE, 30);
+        gear.bags = Some(bags);
+        horse
+    };
+    let uuid = ctx.profiles.lock().unwrap().join("rider", stand, 20.0).uuid;
+    // The last clean stop: the bags on the horse, the rider's pack empty.
+    run_command(&ctx, "/save", commands::Permission::Operator, None);
+
+    // The bags come off into the rider's pack...
+    let load = ctx.animals.lock().unwrap().gear_for_test(horse).expect("gear").bags.take().expect("bags");
+    ctx.profiles.lock().unwrap().store(uuid, load, (0.5, 41.0, 0.5), 0.0, 0.0, 20.0, 20.0, 0, crate::profiles::StoredBody::default());
+    // ...one autosave runs, and the process dies before the next clean stop.
+    let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().expect("runtime");
+    runtime.block_on(async {
+        let _ = tokio::time::timeout(Duration::from_secs(8), autosave_loop(Arc::clone(&ctx), dir.0.clone())).await;
+    });
+    drop(ctx);
+
+    let again = reopened(&dir.0);
+    let in_packs: u32 = again.profiles.lock().unwrap().all().iter().map(|p| p.inventory.count(BLOCK_COPPER_ORE)).sum();
+    let world = TestWorld::default();
+    for z in -4..=4 {
+        for x in -4..=4 {
+            world.put(x, 40, z, BLOCK_STONE);
+            for y in 41..44 {
+                world.put(x, y, z, BLOCK_AIR);
+            }
+        }
+    }
+    let mut herd = crate::logic::animals::Animals::new();
+    herd.load_herd(&dir.0).expect("read");
+    herd.step(&world, &[(1, stand)], 0.05, 0.5);
+    let on_horses: u32 = herd
+        .ids()
+        .into_iter()
+        .filter_map(|id| herd.gear(id))
+        .filter_map(|gear| gear.bags.map(|bags| bags.count(BLOCK_COPPER_ORE)))
+        .sum();
+    assert_eq!(in_packs, 30, "the autosave did not keep the pack");
+    assert_eq!(
+        in_packs + on_horses,
+        30,
+        "thirty ore went into the world and {} came back from the crash: {in_packs} in the pack, {on_horses} on the horse",
+        in_packs + on_horses
+    );
+}
