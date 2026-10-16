@@ -709,6 +709,7 @@ impl LightMap {
         self.set(channel, start.0, start.1, start.2, 0, dirty);
 
         let holders = holder_table();
+        let mut lamps = Vec::new();
         let mut queue = VecDeque::from([(start, start_level)]);
         while let Some(((gx, gy, gz), level)) = queue.pop_front() {
             // **Nothing was lit by a cell that holds light** (`holds_light`),
@@ -763,10 +764,29 @@ impl LightMap {
                 if neighbour_level < level || sunbeam {
                     self.set(channel, nx, ny, nz, 0, dirty);
                     queue.push_back(((nx, ny, nz), neighbour_level));
+                    if channel == Channel::Block {
+                        let glow = src.block_at(nx, ny, nz).map_or(0, light_emission);
+                        if glow > 0 {
+                            lamps.push(((nx, ny, nz), glow));
+                        }
+                    }
                 } else {
                     refill.push_back((nx, ny, nz));
                 }
             }
+        }
+        // **A dimmer light the clearing swept over is still a light.** A
+        // torch beside a brighter stone reads lower than the stone, so the
+        // clearing took it for the stone's own spill and put it out -- and
+        // only a holder ever had its glow given back (above). Breaking the
+        // stone left the torch burning at nothing. Given back after the
+        // sweep, not during it, or the sweep would find it lit again and
+        // clear it a second time.
+        for ((x, y, z), glow) in lamps {
+            if self.get(channel, x, y, z) < glow {
+                self.set(channel, x, y, z, glow, dirty);
+            }
+            refill.push_back((x, y, z));
         }
         refill
     }

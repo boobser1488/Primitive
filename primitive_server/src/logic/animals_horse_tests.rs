@@ -342,3 +342,58 @@ fn a_saddled_horse_and_its_load_come_back_from_the_herd_file_and_a_version_one_f
     assert_eq!(Animals::seeded(20).load_herd(&dir).expect("read"), 1, "a version-one flock was lost");
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn a_horse_starved_wild_under_its_bags_does_not_take_the_load_out_of_the_save() {
+    // **The herd file is every animal with a keeping, and the tack is
+    // only on such an animal while it stays kept.** A tame horse left with
+    // nothing to eat goes wild (`Keeping::pass`, `LEAVES_BELOW`) and, its
+    // trust gone, is forgotten (`keep_the_kept`: `animal.keep = None`) --
+    // with its saddle and its loaded bags still on it. `save_herd` filters
+    // on `keep.is_some()`, so the next save writes a world without it, and
+    // nothing spills the gear when the keeping goes: thirty kilos of ore
+    // and the tack leave the game at the next restart (or the moment it is
+    // far enough from everybody to be despawned as the wild horse it is).
+    let world = TestWorld::default();
+    for z in -10..=10 {
+        for x in -10..=10 {
+            world.put(x, 20, z, BLOCK_STONE);
+            for y in 21..30 {
+                world.put(x, y, z, BLOCK_AIR);
+            }
+        }
+    }
+    let mut animals = Animals::seeded(21);
+    let horse = saddled_horse(&mut animals);
+    animals.keep_for_test(horse, Keeping { trust: 0.3, tame: true, hunger: 5.0, well_fed: 0.0, ..tame() });
+    let mut bags = primitive_shared::inventory::Inventory::new();
+    bags.add(BLOCK_COPPER_ORE, 12);
+    animals.gear_for_test(horse).expect("gear").bags = Some(bags);
+
+    animals.calendar(0.0);
+    animals.calendar(4.0);
+    animals.step(&world, &watcher(), 0.05, NOON);
+    // The premise: nobody's horse now.
+    assert!(animals.keeping(horse).is_none(), "the starved horse was not forgotten: {:?}", animals.keeping(horse));
+
+    let spilled: u32 = animals
+        .take_spilled()
+        .into_iter()
+        .flat_map(|(_, left)| left)
+        .filter(|(block, _, _)| *block == BLOCK_COPPER_ORE)
+        .map(|(_, n, _)| n)
+        .sum();
+    let dir = std::env::temp_dir().join(format!("primitive-horse-wild-{}", std::process::id()));
+    animals.save_herd(&dir).expect("written");
+    let mut again = Animals::seeded(22);
+    again.load_herd(&dir).expect("read");
+    again.step(&world, &[(RIDER, (2.0, 21.0, 0.5))], 0.05, NOON);
+    let _ = std::fs::remove_dir_all(&dir);
+    let saved: u32 = again
+        .ids()
+        .into_iter()
+        .filter_map(|id| again.gear(id))
+        .filter_map(|gear| gear.bags.map(|bags| bags.count(BLOCK_COPPER_ORE)))
+        .sum();
+    assert_eq!(spilled + saved, 12, "the ore went wild with the horse: {spilled} spilled, {saved} came back from the save");
+}

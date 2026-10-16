@@ -2382,6 +2382,26 @@ fn build_context_keyed(
             // mechanic is a thing the server runs and not a thing the
             // world contains.
             mechanics.register(Box::new(water::Water::soaking()));
+            // **The water a world comes back with, woken.** The flow's
+            // queue is the only record of which water is moving, and it is
+            // not saved: a jug poured or a dam broken just before a quit
+            // came back as a standing block of water beside dry floor, and
+            // stayed one until somebody edited a cell next to it. Every
+            // saved cell of water is looked at once; water that had
+            // settled is looked at and left, and a cell whose chunk is not
+            // loaded waits for it as any flow does (`Water`).
+            //
+            // Only the water edits, not the air ones: a dug-out world has
+            // tens of thousands of those, and a channel dug beside a lake
+            // just before a quit is a much smaller loss than a startup
+            // that queues a whole mine.
+            for pos in world.edited_chunks() {
+                for (at, block) in world.edits_in(pos) {
+                    if primitive_shared::fluid::depth(block) > 0 {
+                        mechanics.on_block_changed(at.0, at.1, at.2);
+                    }
+                }
+            }
             mechanics
         }),
         spills: std::sync::Mutex::new(water::Spills::new()),
@@ -4973,6 +4993,27 @@ async fn autosave_loop(ctx: Arc<Context>, dir: PathBuf) {
             }
         }
 
+        // ...and the kept animals and the rafts, which only a clean stop
+        // used to write. A horse's saddlebags are a pack the autosave
+        // above did not reach: bags emptied into a pack and then a crash
+        // came back with the load *both* in the pack and on the horse, and
+        // what was loaded onto a horse after the last clean stop came back
+        // from nowhere at all.
+        {
+            let logging = ctx.options.logging;
+            let ctx = Arc::clone(&ctx);
+            let dir = dir.clone();
+            let written = tokio::task::spawn_blocking(move || {
+                let herd = save_herd(&ctx, &dir);
+                save_rafts(&ctx, &dir);
+                herd
+            })
+            .await;
+            if let (true, Ok(Some(n))) = (logging, written) {
+                println!("[world] saved {n} kept animal(s)");
+            }
+        }
+
         // ...and whatever the mods are keeping, fourth and last, for the
         // fourth time for the same reason: a mod's state changes without
         // any block changing.
@@ -5719,6 +5760,10 @@ fn save_everything(ctx: &Arc<Context>, dir: &std::path::Path) -> Vec<String> {
             save_wildfire(ctx, dir);
             save_upheaval(ctx, dir);
             save_parched(ctx, dir);
+            // The pits too: the autosave wrote them and `/save` and a clean
+            // stop did not, so the pots in a kiln fired the hour before a
+            // quit were gone when the world came back.
+            save_pits(ctx, dir);
             let racks = save_racks(ctx, dir).unwrap_or(0);
             let carrion = save_carrion(ctx, dir).unwrap_or(0);
             let herd = save_herd(ctx, dir).unwrap_or(0);
@@ -5745,6 +5790,7 @@ fn save_everything(ctx: &Arc<Context>, dir: &std::path::Path) -> Vec<String> {
             save_wildfire(ctx, dir);
             save_upheaval(ctx, dir);
             save_parched(ctx, dir);
+            save_pits(ctx, dir);
             save_racks(ctx, dir);
             save_carrion(ctx, dir);
             save_herd(ctx, dir);

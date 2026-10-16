@@ -305,3 +305,44 @@ fn temp_dir(name: &str) -> PathBuf {
     std::fs::create_dir_all(&dir).expect("temp dir");
     dir
 }
+
+#[test]
+fn a_handful_of_grass_dried_most_of_the_way_does_not_cure_the_meat_hung_in_its_place() {
+    // **The progress is the rack's, not the thing's, and it is a fraction.**
+    // A larder takes grass (three minutes, `rack::HAY_SECONDS`) and meat
+    // (twelve, `CURE_SECONDS`), and `step` forgets the progress only when it
+    // finds the frame *empty* at a step. Two clicks inside one two-second
+    // interval -- the grass off, a salted haunch on -- carry the grass's
+    // nine tenths over to the haunch, and twelve minutes of curing are done
+    // in a minute and a bit: a larder worked by hanging grass first.
+    use primitive_shared::types::{BLOCK_FIBER, BLOCK_SALTED_MEAT};
+    let mut chests = Chests::new();
+    chests.edit(AT, |contents| {
+        contents.put_in_slot(HIDE_SLOT, Stack::new(BLOCK_FIBER, 1));
+    });
+    let mut drying = Drying::new();
+    let world = a_world_with_a_rack_at(AT);
+    let fires = Fires::new();
+    let mut seconds = 0;
+    while drying.progress_at(AT) < 0.9 {
+        drying.step(&world, &fires, &mut chests, Weather::Clear, 0.5, 1.0);
+        seconds += 1;
+        assert!(seconds < 3_600, "the grass never dried: {}", drying.progress_at(AT));
+    }
+
+    // Between two steps: the grass taken down, the meat hung up.
+    chests.edit(AT, |contents| {
+        contents.take_slot(HIDE_SLOT);
+        contents.put_in_slot(HIDE_SLOT, Stack::new(BLOCK_SALTED_MEAT, 1));
+    });
+    for _ in 0..STEP_INTERVAL_SECS.ceil() as usize {
+        drying.step(&world, &fires, &mut chests, Weather::Clear, 0.5, 1.0);
+    }
+
+    let meat = drying.progress_at(AT);
+    let cured = chests.contents(AT).count(primitive_shared::types::BLOCK_DRIED_SALTED_MEAT);
+    assert!(
+        cured == 0 && meat < 0.1,
+        "the haunch hung a moment ago is {meat:.2} of the way cured ({cured} came off) after {seconds} s of grass"
+    );
+}

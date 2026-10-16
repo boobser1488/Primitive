@@ -327,3 +327,23 @@ fn meat_set_down_in_daylight_wilderness_with_no_rat_about_is_untouched() {
     assert!(ctx.animals.lock().unwrap().where_the(primitive_shared::animals::Species::Rat).is_empty(), "a rat came out by day");
     assert_eq!(ctx.chests.lock().unwrap().contents(PANTRY).count(BLOCK_COOKED_MEAT), 1, "the meat went with nothing to take it");
 }
+
+#[test]
+fn a_throw_with_no_direction_keeps_the_knife_in_the_hand() {
+    // **`fight::throw` takes the thing out of the pack before it asks
+    // whether there is a flight at all.** `finite` lets a zero aim through
+    // (it is finite), `Flight::loose` answers `None` for a direction of no
+    // length -- and by then the knife is out of the slot, and the `if let`
+    // that would have put it in the air simply does nothing. No arrow, no
+    // dropped item, no knife: one packet deletes whatever is in the hand.
+    let (ctx, handle, _rx) = a_hunter();
+    hold(&handle, Some(Stack::worn(BLOCK_COPPER_KNIFE, 1, 3)));
+    assert!(primitive_shared::throwing::throwable(BLOCK_COPPER_KNIFE).is_some(), "the fixture needs something throwable");
+
+    crate::logic::fight::throw(&ctx, &handle, [0.0, 0.0, 0.0]);
+
+    let in_hand = handle.state.lock().unwrap().inventory.count(BLOCK_COPPER_KNIFE);
+    let flying = !ctx.arrows.lock().unwrap().is_empty();
+    let lying = on_the_ground(&ctx).iter().any(|&(block, _)| block == BLOCK_COPPER_KNIFE);
+    assert!(in_hand == 1 || flying || lying, "a throw with no direction deleted the knife");
+}

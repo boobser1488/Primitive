@@ -467,3 +467,101 @@ fn unloading_frees_the_memory() {
     assert!(!light.is_lit(pos));
     assert_eq!(light.loaded_chunks(), 0);
 }
+
+/// **Taking a bright light away puts out a dimmer one beside it.** A wall
+/// torch (12) one cell from a glowstone (14) stands in the glowstone's 13,
+/// which is brighter than its own flame. `remove` clears the glowstone's
+/// light outward and zeroes every neighbour dimmer than the cell it came
+/// from -- the torch included -- and only a cell that *holds* light is given
+/// its own emission back (`holders` in `remove`). A torch does not hold
+/// light, so its flame is cleared with the rest and nothing re-seeds it:
+/// the torch stands dark until something else is edited near it. The
+/// property test missed it because glowstone was its only source, and two
+/// equal sources never trip it.
+#[test]
+fn breaking_a_brighter_light_beside_a_torch_leaves_the_torch_burning() {
+    use crate::types::BLOCK_WALL_TORCH;
+    let edits = [((8, 31, 8), BLOCK_WALL_TORCH), ((9, 31, 8), BLOCK_GLOWSTONE), ((9, 31, 8), BLOCK_AIR)];
+    let pos = ChunkPos::new(0, 0);
+    let (mut world, mut light) = world_with(&[pos]);
+    for &((x, y, z), id) in &edits {
+        world.set(x, y, z, id);
+        light.set_block(&world, x, y, z, id);
+    }
+    let own = crate::types::light_emission(BLOCK_WALL_TORCH);
+    assert!(own > 0 && own < crate::types::light_emission(BLOCK_GLOWSTONE) - 1, "the fixture needs a dimmer flame");
+    assert_eq!(light.block(8, 31, 8), own, "the torch went out when the glowstone beside it was broken");
+}
+
+/// The property test above, with **every block the table knows** in the
+/// pool rather than eleven chosen ones -- in each of its four facings, and
+/// every cell of a lean-to -- and edits concentrated on the seams between
+/// four chunks. A block with an opacity, an emission or a shut side nobody
+/// thought to put in the hand-picked list is exactly the block that lights
+/// the world one way when it is placed and another when it is loaded.
+#[test]
+fn incremental_edits_of_every_kind_of_block_on_the_seams_match_a_full_recompute() {
+    use crate::types::Facing;
+    let mut pool: Vec<BlockId> = Vec::new();
+    for def in crate::blocks::BLOCKS {
+        for facing in [Facing::North, Facing::East, Facing::South, Facing::West] {
+            pool.push(crate::types::faced(def.id, facing));
+        }
+    }
+    for facing in [Facing::North, Facing::East, Facing::South, Facing::West] {
+        for part in 0..crate::lean_to::PARTS.len() as u8 {
+            pool.push(crate::lean_to::cell(facing, part));
+        }
+    }
+    pool.sort_unstable();
+    pool.dedup();
+
+    let positions = [ChunkPos::new(0, 0), ChunkPos::new(1, 0), ChunkPos::new(0, 1), ChunkPos::new(1, 1)];
+    for seed in [0x5eed_0001u64, 0x5eed_0002, 0x5eed_0003] {
+        let mut world = World::default();
+        for &p in &positions {
+            world.insert(slab(p));
+        }
+        let mut light = LightMap::new();
+        for &p in &positions {
+            light.load_chunk(&world, p);
+        }
+        let mut rng = seed;
+        for step in 0..600 {
+            // Within three cells of the seams at x = 16 and z = 16 most of
+            // the time, anywhere in the four chunks otherwise.
+            let near_seam = |r: u64| if r % 4 == 0 { (r / 4 % 32) as i32 } else { 13 + (r / 4 % 6) as i32 };
+            let gx = near_seam(lcg(&mut rng));
+            let gz = near_seam(lcg(&mut rng));
+            let gy = 26 + (lcg(&mut rng) % 10) as i32;
+            let id = match lcg(&mut rng) % 3 {
+                0 => BLOCK_AIR,
+                _ => pool[(lcg(&mut rng) as usize) % pool.len()],
+            };
+            world.set(gx, gy, gz, id);
+            light.set_block(&world, gx, gy, gz, id);
+
+            if step % 100 == 99 {
+                let mut fresh = LightMap::new();
+                for &p in &positions {
+                    fresh.load_chunk(&world, p);
+                }
+                for x in 0..32 {
+                    for z in 0..32 {
+                        for y in 0..CHUNK_SIZE_Y as i32 {
+                            let at = world.block_at(x, y, z).unwrap_or(BLOCK_AIR);
+                            assert_eq!(
+                                (light.sky(x, y, z), light.block(x, y, z)),
+                                (fresh.sky(x, y, z), fresh.block(x, y, z)),
+                                "seed {seed:#x}: (sky, block) light drifted at ({x},{y},{z}) holding {at} \
+                                 ({}) after {} edits",
+                                crate::blocks::definition(at).name,
+                                step + 1
+                            );
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

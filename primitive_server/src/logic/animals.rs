@@ -2689,6 +2689,21 @@ const JUMP_LATCH: f32 = 0.12;
 /// What a dead horse left, and where: see `Animals::take_spilled`.
 pub type Spilled = ((f64, f64, f64), Vec<(primitive_shared::types::BlockId, u32, u32)>);
 
+/// **An animal nobody keeps any more drops what it was wearing**, where it
+/// stands, as a dead horse does (`Animals::fell`). The herd file is every
+/// animal with a keeping (`Animals::save_herd`), so a horse starved wild
+/// under its saddle and loaded bags used to take the tack and the load out
+/// of the world at the next save -- or the moment it wandered far enough to
+/// be despawned as the wild horse it now was.
+fn shed_the_tack(animal: &mut Animal, spilled: &mut Vec<Spilled>) {
+    if let Some(gear) = animal.gear.take() {
+        let left = gear.left_behind();
+        if !left.is_empty() {
+            spilled.push((animal.position, left));
+        }
+    }
+}
+
 /// How long a rider's last reins keep asking without another.
 ///
 /// The client sends them every quarter second while the horse is asked to
@@ -6275,6 +6290,7 @@ impl Animals {
             }
             if keep.forgotten() {
                 animal.keep = None;
+                shed_the_tack(animal, &mut self.spilled);
             }
         }
     }
@@ -6340,6 +6356,7 @@ impl Animals {
                     take_bites(&stacks, eaten, &mut parked_bites, &mut self.hay_eaten);
                     if keep.forgotten() {
                         animal.keep = None;
+                        shed_the_tack(&mut animal, &mut self.spilled);
                     }
                 }
                 if youth::is_young(animal.growth) {
