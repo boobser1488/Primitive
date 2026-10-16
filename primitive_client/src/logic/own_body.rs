@@ -1548,7 +1548,17 @@ impl OwnBody {
     /// figure's on alternate footfalls -- the thing in one place, the arm
     /// holding it a different shape each time.
     fn figure_shows_it(&self) -> bool {
-        let floor = FLOOR - if self.figure_shows { FLOOR_SLACK } else { 0.0 };
+        // **Further down the frame, not less far**: `floor` is a share of the
+        // way from the middle to the bottom edge, so the slack is added. It
+        // was taken off -- the figure's own bar a little *higher* than the
+        // one it had just passed -- and from sixty degrees down to sixty-three
+        // a pebble went to the figure's fist on one frame, failed the figure's
+        // bar on the next and went back to the screen's, and passed the
+        // plain bar again on the one after: two arms of two shapes in turn,
+        // thirty times a second, and at a debug build's frame rate a shake
+        // ("при взгляде вниз рука трясётся и мерцает";
+        // `a_slow_look_down_hands_the_arms_over_once_and_moves_what_is_held_one_way`).
+        let floor = FLOOR + if self.figure_shows { FLOOR_SLACK } else { 0.0 };
         let (Some(pose), Some(feet)) = (self.pose.as_ref(), self.drawn_feet()) else {
             return true;
         };
