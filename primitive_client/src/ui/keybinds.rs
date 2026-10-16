@@ -95,12 +95,12 @@ pub enum Action {
     /// shield itself selected the use button raises it too. V, because it
     /// is under the left hand beside the movement keys and nothing had it.
     Guard,
-    /// **Throws one of what is in the hand** along the look: a stone, a
-    /// stick, a bone, a knife (`throwing::throwable`). F, beside the drop
-    /// key and the same gesture aimed further: Q lets a thing fall at your
-    /// feet, F sends it where you are looking. F was the fog's once, and the
-    /// fog went (see the note under `Respawn`), so nothing else wants it.
-    Throw,
+    // `Throw` was here, on F: one of what is in the hand along the look.
+    // It is the drop key held now (`logic::arms::Arms::step`) -- a tap lets
+    // a thing fall, a hold throws it, further the longer -- because a throw
+    // and a drop were two keys for one gesture aimed at two distances, and
+    // a hold is a dial where two keys were a switch. A settings file that
+    // still binds `throw` loads; the unknown name is passed over.
     /// **Held, the mouse turns the head alone** (`logic::free_look`): the
     /// body and the way the keys walk stay put, and the look goes as far
     /// round as a neck and shoulders carry it. Left Alt, the key a free look
@@ -121,7 +121,7 @@ pub enum Action {
 
 impl Action {
     /// Every action, in the order the controls screen lists them.
-    pub const ALL: [Action; 22] = [
+    pub const ALL: [Action; 21] = [
         Action::Forward,
         Action::Back,
         Action::Left,
@@ -140,7 +140,6 @@ impl Action {
         Action::Give,
         Action::ToggleHud,
         Action::Guard,
-        Action::Throw,
         Action::FreeLook,
         Action::Chat,
         Action::Command,
@@ -174,7 +173,6 @@ impl Action {
             Action::Give => Msg::GiveTab,
             Action::ToggleHud => Msg::ToggleHud,
             Action::Guard => Msg::Guard,
-            Action::Throw => Msg::Throw,
             Action::FreeLook => Msg::FreeLook,
             Action::Chat => Msg::OpenChat,
             Action::Command => Msg::OpenCommand,
@@ -202,7 +200,6 @@ impl Action {
             Action::Give => "give",
             Action::ToggleHud => "toggle_hud",
             Action::Guard => "guard",
-            Action::Throw => "throw",
             Action::FreeLook => "free_look",
             Action::Chat => "chat",
             Action::Command => "command",
@@ -238,7 +235,6 @@ impl Action {
             Action::Give => KeyCode::KeyG,
             Action::ToggleHud => KeyCode::Tab,
             Action::Guard => KeyCode::KeyV,
-            Action::Throw => KeyCode::KeyF,
             Action::FreeLook => KeyCode::AltLeft,
             Action::Chat => KeyCode::KeyT,
             // Where the slash is printed on the board the labels come

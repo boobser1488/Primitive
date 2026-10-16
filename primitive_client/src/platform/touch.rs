@@ -1593,9 +1593,12 @@ pub enum ActOnGlass {
     /// -- one thumb, because a phone's two would be the stick and this.
     Bags,
     /// **Something in the hand that flies, and nothing else at hand: the
-    /// throw.** A tap throws one along the look, which is the throw key (F,
-    /// `keybinds::Action::Throw`) under a thumb; the press is the throw, as
-    /// the key's is (`frame::arms::Thumbs::throw`).
+    /// throw.** Held, it is the drop key held under a thumb
+    /// (`frame::arms::Thumbs::throw`): the arm goes back for as long as the
+    /// thumb stays, the gauge at the crosshair fills as the bow's does, and
+    /// lifting it throws -- further the longer it was held, a whole throw
+    /// at a second (`throwing::charge`). A tap is the drop at the feet, as
+    /// the key's tap is.
     ///
     /// **Last, and not a button of its own.** A stone, a stick or a knife is
     /// in the hand most of the time, so a THROW button would stand on the
@@ -1752,8 +1755,8 @@ impl Touch {
         self.act_now() == ActOnGlass::Bow && self.act_held()
     }
 
-    /// Whether a thumb is on the act button as the throw: a level, whose
-    /// press is the throw (`frame::arms::Thumbs::throw`).
+    /// Whether a thumb is on the act button as the throw: a level, held
+    /// for the charge and let go for the throw (`frame::arms::Thumbs::throw`).
     pub fn is_throwing(&self) -> bool {
         self.act_now() == ActOnGlass::Throw && self.act_held()
     }

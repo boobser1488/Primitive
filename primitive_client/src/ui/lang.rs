@@ -1292,8 +1292,6 @@ pub enum Msg {
     Guard,
     /// The controls screen's name for the free-look key.
     FreeLook,
-    /// The controls screen's name for the throw key.
-    Throw,
     /// The act button on the glass as the throw: something throwable in the
     /// hand and nothing else at hand. See `platform::touch::ActOnGlass::Throw`.
     ThumbThrow,
@@ -1736,7 +1734,10 @@ pub const STRINGS: &[Line] = &[
     Line { msg: Msg::Jump,         en: "JUMP",         simple: "JUMP",       ru: "ПРЫЖОК", pl: "SKOK" },
     Line { msg: Msg::Sprint,       en: "SPRINT",       simple: "RUN",        ru: "БЕГ", pl: "SPRINT" },
     Line { msg: Msg::Rein,         en: "WALK / GET OFF", simple: "HORSE SLOW / GET DOWN", ru: "ШАГОМ / СПЕШИТЬСЯ", pl: "STĘPA / ZSIĄDŹ" },
-    Line { msg: Msg::DropItem,     en: "DROP ITEM",    simple: "DROP IT",  ru: "ВЫБРОСИТЬ", pl: "WYRZUĆ" },
+    // **The drop key is the throw too, held** (`logic::arms::Arms::step`):
+    // a tap lets it fall, a hold throws it further the longer it is held.
+    // There was a THROW row of its own, on F, until the two were one key.
+    Line { msg: Msg::DropItem,     en: "DROP / HOLD: THROW", simple: "DROP IT / HOLD TO THROW", ru: "ВЫБРОСИТЬ / ДЕРЖАТЬ: МЕТНУТЬ", pl: "WYRZUĆ / TRZYMAJ: RZUĆ" },
     Line { msg: Msg::ToggleStats,  en: "TOGGLE STATS", simple: "NUMBERS ON/OFF", ru: "СТАТИСТИКА", pl: "STATYSTYKI" },
     Line { msg: Msg::ToggleHud,    en: "HIDE INTERFACE", simple: "HIDE THE SCREEN ITEMS", ru: "СКРЫТЬ ИНТЕРФЕЙС", pl: "UKRYJ INTERFEJS" },
     Line { msg: Msg::Fullscreen,   en: "FULLSCREEN",   simple: "WHOLE SCREEN", ru: "ПОЛНЫЙ ЭКРАН", pl: "PEŁNY EKRAN" },
@@ -2478,7 +2479,6 @@ pub const STRINGS: &[Line] = &[
     // The arms. See `arms` and `frame::arms`.
     Line { msg: Msg::Guard,        en: "RAISE SHIELD", simple: "HOLD UP THE SHIELD", ru: "ПОДНЯТЬ ЩИТ", pl: "PODNIEŚ TARCZĘ" },
     Line { msg: Msg::FreeLook,     en: "LOOK AROUND", simple: "TURN ONLY YOUR HEAD", ru: "ОГЛЯДЕТЬСЯ", pl: "ROZEJRZYJ SIĘ" },
-    Line { msg: Msg::Throw,        en: "THROW",        simple: "THROW WHAT YOU HOLD", ru: "МЕТНУТЬ", pl: "RZUĆ" },
     Line { msg: Msg::ThumbThrow,   en: "THROW",        simple: "THROW",      ru: "БРОСОК", pl: "RZUT" },
     Line { msg: Msg::ThumbGuard,   en: "SHIELD",       simple: "SHIELD",     ru: "ЩИТ",   pl: "TARCZA" },
     Line { msg: Msg::ThumbDraw,    en: "BOW",          simple: "BOW",        ru: "ЛУК",   pl: "ŁUK" },

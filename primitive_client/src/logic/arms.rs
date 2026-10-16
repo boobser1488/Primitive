@@ -110,10 +110,20 @@ pub struct Wants {
     /// What is in the hand, if it is a thing a hand can throw
     /// (`throwing::throwable`).
     pub throwable: Option<BlockId>,
-    /// The throw key went down this frame: an edge.
-    pub throw_pressed: bool,
-    /// A thumb is on the act button as the throw: a level, whose edge is the
-    /// throw (`platform::touch::ActOnGlass::Throw`).
+    /// Anything at all in the hand: what the drop key has to let fall.
+    pub holding: bool,
+    /// The selected square of the bar, which is what a drop comes out of.
+    pub slot: usize,
+    /// The drop key is held (Q): a level. With a thing that flies in the
+    /// hand the hold is the throw's charge and letting go is the throw
+    /// (`Arms::step`); with anything else the press is the drop it always
+    /// was.
+    pub drop_held: bool,
+    /// The sprint key is held with it: the whole stack, let fall, as the
+    /// shift-click always was -- never thrown.
+    pub whole_stack: bool,
+    /// A thumb is on the act button as the throw: a level, the drop key's
+    /// hold under a thumb (`platform::touch::ActOnGlass::Throw`).
     pub throw_held: bool,
 }
 
@@ -124,8 +134,12 @@ pub enum Order {
     Draw(bool),
     /// Let go, along the look.
     Loose,
-    /// Throw one of what is in the hand, along the look.
-    Throw,
+    /// Throw one of what is in the hand, along the look, at this much of a
+    /// whole throw (`throwing::charge`).
+    Throw(f32),
+    /// Let fall at the feet what is in this square -- one, or the whole
+    /// stack -- as the drop key always did (`ClientMessage::DropSlot`).
+    Drop { slot: usize, whole_stack: bool },
 }
 
 impl Order {
@@ -135,7 +149,8 @@ impl Order {
             Order::Guard(up) => ClientMessage::Guard { up },
             Order::Draw(drawing) => ClientMessage::Draw { drawing },
             Order::Loose => ClientMessage::Loose { aim: [look.x, look.y, look.z] },
-            Order::Throw => ClientMessage::Throw { aim: [look.x, look.y, look.z] },
+            Order::Throw(power) => ClientMessage::Throw { aim: [look.x, look.y, look.z], power },
+            Order::Drop { slot, whole_stack } => ClientMessage::DropSlot { slot: slot as u8, whole_stack },
         }
     }
 }
@@ -177,9 +192,12 @@ pub struct Arms {
     /// When the last throw left the hand, for the wait between throws
     /// (`throwing::THROW_SECONDS`) and the shield that waits for the arm.
     last_throw: Option<Instant>,
-    /// The thumb on the act button as the throw last frame, for the edge a
-    /// throw goes on (`Wants::throw_held`).
-    throw_was_held: bool,
+    /// The drop key or the thumb on the act button as the throw, last
+    /// frame: for the edges the throw is charged and let go on.
+    throw_was_down: bool,
+    /// A throw being charged: seconds the key has been held, and what is
+    /// in the hand being wound back. See `step`.
+    charging: Option<(f32, BlockId)>,
 }
 
 impl Arms {
@@ -248,6 +266,22 @@ impl Arms {
             && self
                 .last_throw
                 .is_none_or(|at| now.saturating_duration_since(at).as_secs_f32() >= primitive_shared::throwing::THROW_SECONDS)
+    }
+
+    /// How much of a whole throw the hold so far is, once it is a throw at
+    /// all: under `throwing::DROPS_BELOW` it is a tap, and a tap is the
+    /// drop, so there is nothing to show yet. What the gauge at the
+    /// crosshair draws (`hud::line_gauge`), the bow's draw's own gauge.
+    pub fn throw_charge(&self) -> Option<f32> {
+        let (held, _) = self.charging?;
+        let power = primitive_shared::throwing::charge(held);
+        (power >= primitive_shared::throwing::DROPS_BELOW).then_some(power)
+    }
+
+    /// A throw being charged is let down without a throw: the hands were
+    /// taken off it (`frame::arms::step`).
+    pub fn let_down_throw(&mut self) {
+        self.charging = None;
     }
 
     /// Reads what the server said about this player's own arms. Answers
@@ -370,19 +404,60 @@ impl Arms {
         }
 
         // ---- the throw ----
-        // On the press: the key's edge, or the thumb's, read here as a level
-        // for the bow's reason (`fishing::Hold`). Nothing in the hand that
-        // flies, a ringing head, a drawn bow or a throw too soon after the
-        // last, and the press goes nowhere.
-        let thumb = wants.throw_held && !self.throw_was_held;
-        self.throw_was_held = wants.throw_held;
-        if (wants.throw_pressed || thumb) && wants.throwable.is_some() && self.may_throw(now) {
-            self.last_throw = Some(now);
-            if self.guarding {
-                self.guarding = false;
-                orders.push(Order::Guard(false));
+        // **One key, held: the longer, the further** (`throwing::charge`).
+        // The drop key and the thumb on the act button, read as a level for
+        // the bow's reason (`fishing::Hold`): held is the arm going back,
+        // let go is the throw. A tap is the drop it always was -- under
+        // `throwing::DROPS_BELOW` nothing flies -- so the key a player has
+        // pressed for years to put a stone down still puts it down.
+        //
+        // Rejected: **the drop on the press and the throw on a hold past
+        // it**, which is what keeping Q exactly as it was would have meant.
+        // Every throw would then have dropped a stone first. The press
+        // waits for the release to know which it was, which costs a tap a
+        // frame and nothing else.
+        //
+        // Nothing that flies in the hand, or the sprint key with it (the
+        // whole stack, which is let fall and never thrown), and the press is
+        // the drop at once, as it was.
+        let down = wants.drop_held || wants.throw_held;
+        let pressed = down && !self.throw_was_down;
+        let let_go = !down && self.throw_was_down;
+        self.throw_was_down = down;
+        // What was being wound back left the hand -- another square
+        // chosen, the stack thrown out from the pack -- and the charge goes
+        // with it: letting go would throw something the arm never lifted.
+        if self.charging.is_some_and(|(_, thing)| wants.throwable != Some(thing)) {
+            self.charging = None;
+        }
+        if pressed {
+            match wants.throwable {
+                Some(thing) if !wants.whole_stack => self.charging = Some((0.0, thing)),
+                _ if wants.drop_held && wants.holding => {
+                    orders.push(Order::Drop { slot: wants.slot, whole_stack: wants.whole_stack });
+                }
+                _ => {}
             }
-            orders.push(Order::Throw);
+        } else if let Some((held, _)) = self.charging.as_mut().filter(|_| down) {
+            *held += dt;
+        }
+        if let_go {
+            if let Some((held, _)) = self.charging.take() {
+                let power = primitive_shared::throwing::charge(held);
+                if power < primitive_shared::throwing::DROPS_BELOW {
+                    orders.push(Order::Drop { slot: wants.slot, whole_stack: false });
+                } else if self.may_throw(now) {
+                    // A ringing head, a drawn bow or a throw too soon after
+                    // the last, and the hold goes nowhere -- the server's
+                    // rule, asked first (`may_throw`).
+                    self.last_throw = Some(now);
+                    if self.guarding {
+                        self.guarding = false;
+                        orders.push(Order::Guard(false));
+                    }
+                    orders.push(Order::Throw(power));
+                }
+            }
         }
 
         // ---- the shield ----
@@ -423,9 +498,10 @@ impl Arms {
     /// from the hand -- `from_hand` is where the hand is, in view space, less
     /// where the flight starts -- and paired with the server's copy as a shot
     /// is (`entities::Entities::set_own_arrows`).
-    pub fn thrown(&mut self, eye: glam::DVec3, look: Vec3, thing: BlockId, from_hand: Vec3) {
+    pub fn thrown(&mut self, eye: glam::DVec3, look: Vec3, thing: BlockId, power: f32, from_hand: Vec3) {
         let Some(throw) = primitive_shared::throwing::throwable(thing) else { return };
-        if let Some(flight) = Flight::loose((eye.x, eye.y, eye.z), (look.x, look.y, look.z), throw.speed) {
+        let speed = primitive_shared::throwing::speed_at(throw.speed, power);
+        if let Some(flight) = Flight::loose((eye.x, eye.y, eye.z), (look.x, look.y, look.z), speed) {
             let forward = look.normalize_or_zero();
             let right = forward.cross(Vec3::Y).try_normalize().unwrap_or(Vec3::X);
             let up = right.cross(forward);

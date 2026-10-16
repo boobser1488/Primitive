@@ -340,7 +340,7 @@ fn a_throw_with_no_direction_keeps_the_knife_in_the_hand() {
     hold(&handle, Some(Stack::worn(BLOCK_COPPER_KNIFE, 1, 3)));
     assert!(primitive_shared::throwing::throwable(BLOCK_COPPER_KNIFE).is_some(), "the fixture needs something throwable");
 
-    crate::logic::fight::throw(&ctx, &handle, [0.0, 0.0, 0.0]);
+    crate::logic::fight::throw(&ctx, &handle, [0.0, 0.0, 0.0], 1.0);
 
     let in_hand = handle.state.lock().unwrap().inventory.count(BLOCK_COPPER_KNIFE);
     let flying = !ctx.arrows.lock().unwrap().is_empty();

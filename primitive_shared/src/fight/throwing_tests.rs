@@ -73,6 +73,28 @@ fn nothing_thrown_hits_harder_than_it_would_have_held() {
 }
 
 #[test]
+fn a_longer_hold_throws_faster_up_to_the_whole_throw_and_never_past_it() {
+    let pebble = throwable(t::BLOCK_PEBBLE).unwrap();
+    let mut last = 0.0;
+    for tenth in 0..=10 {
+        let speed = speed_at(pebble.speed, charge(tenth as f32 / 10.0));
+        assert!(speed > last, "a hold of {tenth} tenths threw at {speed}, no faster than {last}");
+        last = speed;
+    }
+    assert!((speed_at(pebble.speed, 1.0) - pebble.speed).abs() < 1e-5, "a whole throw is not the throw");
+    assert!((speed_at(pebble.speed, 0.0) - LEAST_SPEED).abs() < 1e-5);
+    // Past a second is a second; a hostile power is clamped, not obeyed.
+    assert_eq!(charge(5.0), 1.0);
+    assert_eq!(charge(f32::NAN), 0.0);
+    assert_eq!(speed_at(pebble.speed, 40.0), pebble.speed);
+    assert_eq!(speed_at(pebble.speed, f32::INFINITY), LEAST_SPEED);
+    assert_eq!(speed_at(pebble.speed, -1.0), LEAST_SPEED);
+    // A tap is a drop: under a frame of a slow phone is under the floor.
+    assert!(charge(0.1) < DROPS_BELOW);
+    assert!(charge(0.2) >= DROPS_BELOW);
+}
+
+#[test]
 fn a_thrown_thing_comes_to_rest_on_the_near_side_of_what_it_hit() {
     // Into a wall at x = 5, going east: it rests west of the face.
     let at = comes_to_rest((5.12, 10.5, 0.5), (12.0, -1.0, 0.0));

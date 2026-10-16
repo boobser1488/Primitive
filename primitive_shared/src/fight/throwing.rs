@@ -22,6 +22,16 @@
 //! **it falls**, and lies where it fell as the thing it was, to be picked
 //! up the way anything dropped is.
 //!
+//! ## How hard: a hold of the drop key
+//!
+//! There is one key for a thing leaving the hand, and how long it is held
+//! is how hard it goes ([`charge`], [`speed_at`]): a tap is the drop at the
+//! feet it always was, a second is the whole throw. There used to be two
+//! keys -- Q let a thing fall, F threw it as hard as an arm goes -- and so
+//! a stone tossed to the next tree was not a throw the game had. The hold
+//! is the one number the client says that the server cannot check, and the
+//! server holds it to a whole throw (`fight::throw` there).
+//!
 //! ## What is not thrown
 //!
 //! Anything that is a whole block -- a log, a stone, a chest -- and
@@ -72,6 +82,64 @@ pub const BOUNCES_BACK: f64 = 0.4;
 /// drawn -- by how far along it is, on every client alike (the client's
 /// `entities::turned_over`).
 pub const TURNS_PER_BLOCK: f32 = 0.6;
+
+/// Seconds the drop key is held for a whole throw (`charge`).
+///
+/// **A second, the owner's figure**: long enough that the three throws a
+/// player reaches for -- a stone at the feet, one to the next tree, one as
+/// far as it goes -- are three different holds a hand can tell apart, and
+/// short enough that the far one is still a throw and not an aim held
+/// while a wolf closes.
+pub const FULL_CHARGE_SECONDS: f32 = 1.0;
+
+/// Under this much of a whole throw, a throw is no throw: what is in the
+/// hand is let fall at the feet as the drop key always let it
+/// (`ClientMessage::DropSlot`) -- no flight, no blow, no breath spent.
+///
+/// **This is how a tap stays a drop.** The key that throws is the key that
+/// drops (Q; there used to be a second one, F, for the throw alone), and a
+/// tap is never shorter than a frame: without a floor, every drop would
+/// have been a little throw from the eye, with a blow in it and a cost
+/// for it. A seventh of a second is longer than any tap and shorter than
+/// any hold a player means.
+pub const DROPS_BELOW: f32 = 0.15;
+
+/// How fast the weakest throw leaves the hand, in blocks a second: the
+/// drop's own push, two and a fifth along the look and a little under one
+/// and a half up (`Items::spawn` on the server), so the throw just past
+/// [`DROPS_BELOW`] goes about as far as the drop just under it, and the
+/// hold reads as one dial from the feet to [`Throw::speed`] with no step in
+/// it.
+pub const LEAST_SPEED: f32 = 2.6;
+
+/// How much of a whole throw a hold of the drop key is: in proportion to
+/// the seconds held, and a whole throw at [`FULL_CHARGE_SECONDS`]. Not a
+/// number is nothing.
+pub fn charge(held_seconds: f32) -> f32 {
+    if !held_seconds.is_finite() {
+        return 0.0;
+    }
+    (held_seconds / FULL_CHARGE_SECONDS).clamp(0.0, 1.0)
+}
+
+/// How fast a throw at `power` of a whole one (0..1) leaves the hand, for
+/// a thing whose whole throw is `full`: from [`LEAST_SPEED`] at nothing to
+/// `full` at a whole throw, in a straight line.
+///
+/// **In speed and not in reach**, because speed is the one number the
+/// arrow's flight takes, and the hand the one thing that decides it. The
+/// reach follows the speed by the flight's own arithmetic -- about as its
+/// square for a lob, and in proportion for a throw from the eye straight
+/// out -- which is the hold getting dearer at its far end, as an arm does.
+///
+/// A power past 1 is a whole throw and never more (the server's half of
+/// the rule: a client cannot send a stronger arm than it has), and one
+/// that is not a number is the weakest.
+pub fn speed_at(full: f32, power: f32) -> f32 {
+    let power = if power.is_finite() { power.clamp(0.0, 1.0) } else { 0.0 };
+    let full = full.max(LEAST_SPEED);
+    LEAST_SPEED + (full - LEAST_SPEED) * power
+}
 
 /// What a throw of one thing is.
 #[derive(Debug, Clone, Copy, PartialEq)]

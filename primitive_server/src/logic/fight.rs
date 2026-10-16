@@ -357,8 +357,17 @@ pub(crate) fn loose(ctx: &Arc<Context>, handle: &Arc<players::PlayerHandle>, aim
 
 /// Throws one of what is in the hand along `aim`: off the server's own copy
 /// of the selected slot, from its own copy of the eye, at the speed
-/// `throwing::throwable` gives that thing -- the aim is the only number the
-/// client sends.
+/// `throwing::throwable` gives that thing at `power` of a whole throw
+/// (`throwing::speed_at`).
+///
+/// **The power is the one number the server takes on trust**, because it
+/// is how long a key was held and the server never saw the key. So it is
+/// held to 0..1 here, and all it can buy is a speed between the drop's and
+/// the whole throw's: a client that always claims 1 throws exactly as hard
+/// as the F key always did, no oftener (`Fighter::throws`), and never
+/// harder. Under `throwing::DROPS_BELOW` it is no throw at all but the drop
+/// at the feet (`drop_from_slot`), which is what a tap of the key always
+/// was -- no flight, no blow.
 ///
 /// **Refused in silence**, as a blow is (`melee_attack`): nothing to throw,
 /// a thing too heavy to throw, too soon after the last, a ringing head, a
@@ -368,7 +377,13 @@ pub(crate) fn loose(ctx: &Arc<Context>, handle: &Arc<players::PlayerHandle>, aim
 ///
 /// What flies is the `Arrows` flight (`arrows::Arrows::throw`), and what it
 /// lands as is the dropped stack it was, wear and all.
-pub(crate) fn throw(ctx: &Arc<Context>, handle: &Arc<players::PlayerHandle>, aim: [f32; 3]) {
+pub(crate) fn throw(ctx: &Arc<Context>, handle: &Arc<players::PlayerHandle>, aim: [f32; 3], power: f32) {
+    let power = if power.is_finite() { power.clamp(0.0, 1.0) } else { return };
+    if power < primitive_shared::throwing::DROPS_BELOW {
+        let slot = handle.state.lock().unwrap_or_else(|e| e.into_inner()).selected_slot;
+        crate::drop_from_slot(ctx, handle, slot, false);
+        return;
+    }
     let (slot, block) = {
         let state = handle.state.lock().unwrap_or_else(|e| e.into_inner());
         if state.vitals.is_dead() || state.sleeping_in.is_some() || state.fight.may_throw(Instant::now()).is_err() {
@@ -400,7 +415,8 @@ pub(crate) fn throw(ctx: &Arc<Context>, handle: &Arc<players::PlayerHandle>, aim
         // does not spend the arm's rest either.
         let (x, y, z) = state.position;
         let eye = (x, y + f64::from(primitive_shared::geometry::EYE_HEIGHT), z);
-        let Some(flight) = primitive_shared::archery::Flight::loose(eye, (aim[0], aim[1], aim[2]), throw.speed) else {
+        let speed = primitive_shared::throwing::speed_at(throw.speed, power);
+        let Some(flight) = primitive_shared::archery::Flight::loose(eye, (aim[0], aim[1], aim[2]), speed) else {
             return;
         };
         if state.fight.throws(now).is_err() {

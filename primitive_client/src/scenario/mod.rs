@@ -222,6 +222,11 @@ mod horse_tests;
 // queue refused, sent again once there is room. See `earth_tests`.
 #[cfg(test)]
 mod earth_tests;
+// The throw as a hold of the drop key: a tap at the feet, further the longer
+// it is held, where the stones land and what the server makes of the claim.
+// See `throw_tests`.
+#[cfg(test)]
+mod throw_tests;
 
 /// One frame, as the game aims for it.
 pub const FRAME: f32 = 1.0 / 60.0;

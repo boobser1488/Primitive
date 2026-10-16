@@ -701,7 +701,12 @@ pub type PlayerId = u64;
 /// burning wood draws its trunks as rows it has never heard of, and refuses
 /// every granite ring and every burnt-out one as an invented id.
 /// One number for all three, because none was released apart from the others.
-pub const PROTOCOL_VERSION: u32 = 72;
+///
+/// **73: a throw is a hold** -- `ClientMessage::Throw` carries `power`, how
+/// long the drop key was held (`throwing::charge`). A 72 server reads the
+/// power as the next message's bytes, and a 72 client sends a throw a 73
+/// server cannot read.
+pub const PROTOCOL_VERSION: u32 = 73;
 
 /// How many skins a player figure can wear. The pictures are the client's
 /// (`player_model::SKIN_FILES`); the number is here because the server is
@@ -2688,8 +2693,18 @@ pub enum ClientMessage {
     /// `throwing::throwable` of that, and it leaves from the server's own
     /// copy of the eye -- so a client cannot throw what it does not hold,
     /// throw it harder than an arm, or throw it from somewhere it is not.
+    ///
+    /// **...and how hard, since seventy-three**: `power` is how much of a
+    /// whole throw the hold of the drop key was (`throwing::charge`), 0..1.
+    /// The one number here the server cannot check -- it never saw the key
+    /// -- so it is held to 0..1 there, and what it buys is only a speed
+    /// between the drop's and `throwing::throwable`'s (`throwing::speed_at`):
+    /// a client that always says 1 throws exactly as hard as the F key
+    /// always threw, at the same rest between throws, and never harder.
+    /// Under `throwing::DROPS_BELOW` it is the drop at the feet.
     Throw {
         aim: [f32; 3],
+        power: f32,
     },
 }
 

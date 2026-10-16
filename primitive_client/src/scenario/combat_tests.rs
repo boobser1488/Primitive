@@ -457,11 +457,13 @@ fn one_shot_is_one_arrow_in_the_pack_on_the_server_and_on_both_screens() {
 
 // ---------------------------------------------------------------- throwing
 
-/// The throw key, pressed for one frame and let go, as a finger taps it.
-fn throw_key(s: &mut Scenario) {
-    s.hold(Action::Throw);
-    s.frame();
-    s.release(Action::Throw);
+/// The drop key held for a whole throw and let go (`throwing::FULL_CHARGE_SECONDS`
+/// and a little over, for the frame the release is read on), with `other`
+/// kept stepping beside it.
+fn whole_throw(s: &mut Scenario, other: &mut Scenario) {
+    s.hold(Action::Drop);
+    s.until_both(other, primitive_shared::throwing::FULL_CHARGE_SECONDS + 0.05, |_, _| false);
+    s.release(Action::Drop);
 }
 
 /// The thrown things a client draws this frame: (flying, all), and how far
@@ -494,7 +496,7 @@ fn a_thrown_stick_flies_an_arc_turning_over_and_lies_where_it_fell_until_it_is_p
     thrower.camera.pitch = 0.35;
     thrower.until_both(&mut watcher, 0.3, |_, _| false);
 
-    throw_key(&mut thrower);
+    whole_throw(&mut thrower, &mut watcher);
     let mut path = Vec::new();
     let (mut most_thrower, mut most_watcher, mut watcher_turns) = (0, 0, Vec::new());
     let mut shots = 0;
@@ -557,9 +559,10 @@ fn a_thrown_stick_flies_an_arc_turning_over_and_lies_where_it_fell_until_it_is_p
 }
 
 /// A pebble thrown at a person is a blow they feel; a log is not thrown at
-/// all; and the act button on the glass throws as the key does.
+/// all, only let fall; and the act button on the glass, held, throws as the
+/// key held does.
 #[test]
-fn a_pebble_thrown_at_a_person_hurts_them_a_log_stays_in_the_hand_and_the_glass_throws_too() {
+fn a_pebble_thrown_at_a_person_hurts_them_a_log_is_only_let_fall_and_the_glass_throws_too() {
     let mut thrower = Scenario::new();
     let mut target = thrower.join("target");
     let (x0, z) = FIELD;
@@ -574,34 +577,41 @@ fn a_pebble_thrown_at_a_person_hurts_them_a_log_stays_in_the_hand_and_the_glass_
     // At the chest, a little high for the drop.
     let chest = DVec3::new(target.feet().x, target.feet().y + 1.5, target.feet().z);
     thrower.look_at(chest);
-    throw_key(&mut thrower);
+    whole_throw(&mut thrower, &mut target);
     let hit = thrower.until_both(&mut target, 2.0, |_, t| !blows_taken(t).is_empty());
     assert!(hit, "a pebble thrown at a person six blocks off reached nobody");
     assert!(thrower.until_both(&mut target, 1.0, |_, t| t.health < full), "a pebble in the chest cost nothing");
     assert!(thrower.until_both(&mut target, 1.0, |s, _| s.inventory.count(t::BLOCK_PEBBLE) == 3));
 
-    // The act button on the glass, as the throw: a tap is one pebble.
+    // The act button on the glass, as the throw: held a second and lifted
+    // is one pebble, as hard as the key's.
     thrower.seconds(1.0);
     thrower.look_at(chest);
     thrower.thumbs.throw = true;
-    thrower.until_both(&mut target, 0.3, |_, _| false);
+    thrower.until_both(&mut target, primitive_shared::throwing::FULL_CHARGE_SECONDS + 0.05, |_, _| false);
     thrower.thumbs.throw = false;
     let thrown = thrower.until_both(&mut target, 1.0, |s, _| s.inventory.count(t::BLOCK_PEBBLE) == 2);
     assert!(thrown, "the throw on the glass threw nothing: {} pebbles", thrower.inventory.count(t::BLOCK_PEBBLE));
     thrower.until_both(&mut target, 1.0, |_, _| false);
     assert_eq!(thrower.inventory.count(t::BLOCK_PEBBLE), 2, "a thumb held on the glass threw more than once");
 
-    // A log is carried, not thrown: the key does nothing with one in hand.
+    // A log is carried, not thrown: held or not, the key lets it fall at
+    // the feet, as it always let anything fall.
     thrower.select(t::BLOCK_LOG);
     thrower.seconds(1.0);
-    throw_key(&mut thrower);
+    let feet = thrower.feet();
+    whole_throw(&mut thrower, &mut target);
     thrower.until_both(&mut target, 1.0, |_, _| false);
-    assert_eq!(thrower.inventory.count(t::BLOCK_LOG), 1, "a log left the hand");
+    assert_eq!(thrower.inventory.count(t::BLOCK_LOG), 0, "the key did not let the log go");
     assert!(
         thrower.server().arrows().iter().all(|(_, _, stuck)| *stuck),
         "something flew with a log in the hand: {:?}",
         thrower.server().arrows()
     );
+    let log = thrower.server().items_of(t::BLOCK_LOG);
+    assert_eq!(log.len(), 1, "the log is not on the ground: {log:?}");
+    let off = ((log[0].0 - feet.x).powi(2) + (log[0].2 - feet.z).powi(2)).sqrt();
+    assert!(off < 2.5, "a log let fall landed {off} blocks off: thrown, not dropped");
     no_corrections(&thrower);
     no_corrections(&target);
 }

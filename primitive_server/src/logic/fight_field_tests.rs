@@ -289,7 +289,7 @@ fn an_arrow_in_a_deers_leg_lames_it_and_one_in_its_flank_bleeds_it() {
 
 /// Throws what `thrower` holds along `aim` and flies it until it is down.
 fn throw_and_fly(ctx: &Arc<Context>, thrower: &Arc<players::PlayerHandle>, aim: [f32; 3]) {
-    throw(ctx, thrower, aim);
+    throw(ctx, thrower, aim, 1.0);
     let handles = ctx.registry.handles();
     for _ in 0..80 {
         tick_arrows(ctx, &handles, 0.05);
@@ -368,13 +368,13 @@ fn a_thrown_knife_lands_as_worn_as_it_left_and_comes_off_the_wall_it_hit() {
 fn a_log_is_not_thrown_and_a_second_throw_too_soon_is_refused() {
     use primitive_shared::types::{BLOCK_LOG, BLOCK_PEBBLE};
     let (ctx, thrower, _target) = a_throw(BLOCK_LOG, 1);
-    throw(&ctx, &thrower, [1.0, 0.2, 0.0]);
+    throw(&ctx, &thrower, [1.0, 0.2, 0.0], 1.0);
     assert!(ctx.arrows.lock().unwrap().is_empty(), "a log flew");
     assert_eq!(thrower.state.lock().unwrap().inventory.count_in(0), 1, "a refused throw took the log");
 
     let (ctx, thrower, _target) = a_throw(BLOCK_PEBBLE, 5);
-    throw(&ctx, &thrower, [1.0, 0.2, 0.0]);
-    throw(&ctx, &thrower, [1.0, 0.2, 0.0]);
+    throw(&ctx, &thrower, [1.0, 0.2, 0.0], 1.0);
+    throw(&ctx, &thrower, [1.0, 0.2, 0.0], 1.0);
     assert_eq!(ctx.arrows.lock().unwrap().len(), 1, "two throws in one instant both flew");
     assert_eq!(thrower.state.lock().unwrap().inventory.count_in(0), 4, "the refused throw cost a pebble");
     // ...and nothing from a ringing head, whatever the clock says.
@@ -383,7 +383,7 @@ fn a_log_is_not_thrown_and_a_second_throw_too_soon_is_refused() {
         state.fight = Fighter::default();
         state.fight.daze(Instant::now(), 2.0);
     }
-    throw(&ctx, &thrower, [1.0, 0.2, 0.0]);
+    throw(&ctx, &thrower, [1.0, 0.2, 0.0], 1.0);
     assert_eq!(ctx.arrows.lock().unwrap().len(), 1, "a dazed hand threw");
 }
 
@@ -407,4 +407,69 @@ fn a_thrown_stick_hurts_a_deer() {
     let after = ctx.animals.lock().unwrap().health(deer).expect("one stick killed a deer");
     assert!(after < before, "a stick thrown into a deer's flank did nothing: {before} -> {after}");
     assert_eq!(lying(&ctx, BLOCK_STICK).len(), 1, "the stick is not on the ground");
+}
+
+/// How fast the one thing in the server's air is going.
+fn flying_speed(ctx: &Arc<Context>) -> Option<f32> {
+    let arrows = ctx.arrows.lock().unwrap();
+    let flying: Vec<_> = arrows.iter().filter(|a| a.is_flying()).map(|a| a.state()).collect();
+    assert!(flying.len() <= 1, "more than one thing in the air: {flying:?}");
+    flying.first().map(|state| match state.kind {
+        primitive_shared::protocol::EntityKind::Arrow { velocity: [x, y, z], .. } => (x * x + y * y + z * z).sqrt(),
+        _ => unreachable!(),
+    })
+}
+
+/// **The hold is the client's word, and the word buys nothing past a whole
+/// throw.** The server never saw the key, so it cannot know how long it was
+/// held: a client claiming fifty times a whole throw throws a pebble exactly
+/// as hard as one claiming a whole one -- which is exactly as hard as the F
+/// key always threw -- and a power that is not a number is no throw at all.
+/// Under `throwing::DROPS_BELOW` it is the old drop key: the pebble at the
+/// feet, nothing in the air.
+#[test]
+fn a_client_claiming_more_than_a_whole_throw_throws_no_harder_than_one() {
+    use primitive_shared::throwing;
+    use primitive_shared::types::BLOCK_PEBBLE;
+    let whole = throwing::throwable(BLOCK_PEBBLE).unwrap().speed;
+    for claim in [1.0, 50.0, f32::MAX] {
+        let (ctx, thrower, _target) = a_throw(BLOCK_PEBBLE, 3);
+        throw(&ctx, &thrower, [1.0, 0.0, 0.0], claim);
+        let speed = flying_speed(&ctx).unwrap_or_else(|| panic!("a claim of {claim} threw nothing"));
+        assert!(speed <= whole + 1e-3, "a claim of {claim} threw at {speed}, a whole throw is {whole}");
+        assert!(speed > whole * 0.95, "a claim of {claim} threw at {speed}, a whole throw is {whole}");
+    }
+    // Not a number, and not a hold a hand can make: no throw, no drop, and
+    // nothing out of the pack for it.
+    for claim in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+        let (ctx, thrower, _target) = a_throw(BLOCK_PEBBLE, 3);
+        throw(&ctx, &thrower, [1.0, 0.0, 0.0], claim);
+        assert!(ctx.arrows.lock().unwrap().is_empty(), "a power of {claim} threw");
+        assert!(lying(&ctx, BLOCK_PEBBLE).is_empty(), "a power of {claim} dropped");
+        assert_eq!(thrower.state.lock().unwrap().inventory.count_in(0), 3);
+    }
+    // Half a throw is slower, and a tap is the drop at the feet.
+    let (ctx, thrower, _target) = a_throw(BLOCK_PEBBLE, 3);
+    throw(&ctx, &thrower, [1.0, 0.0, 0.0], 0.5);
+    let half = flying_speed(&ctx).expect("half a throw threw nothing");
+    assert!((half - throwing::speed_at(whole, 0.5)).abs() < 1e-3, "half a throw went at {half}");
+    let (ctx, thrower, _target) = a_throw(BLOCK_PEBBLE, 3);
+    throw(&ctx, &thrower, [1.0, 0.0, 0.0], 0.05);
+    assert!(ctx.arrows.lock().unwrap().is_empty(), "a tap threw");
+    assert_eq!(lying(&ctx, BLOCK_PEBBLE).len(), 1, "a tap did not let the pebble fall");
+    assert_eq!(thrower.state.lock().unwrap().inventory.count_in(0), 2);
+}
+
+/// **A whole throw claimed every time is the old throw's rate and no
+/// faster**: the rest between throws is the server's clock
+/// (`Fighter::throws`), whatever power is claimed.
+#[test]
+fn a_whole_throw_claimed_over_and_over_is_held_to_the_rest_between_throws() {
+    use primitive_shared::types::BLOCK_PEBBLE;
+    let (ctx, thrower, _target) = a_throw(BLOCK_PEBBLE, 9);
+    for _ in 0..8 {
+        throw(&ctx, &thrower, [1.0, 0.0, 0.0], 1.0);
+    }
+    assert_eq!(ctx.arrows.lock().unwrap().len(), 1, "eight whole throws in an instant: more than one flew");
+    assert_eq!(thrower.state.lock().unwrap().inventory.count_in(0), 8);
 }

@@ -80,7 +80,8 @@ pub fn build(
     stamina: &stamina::Stamina,
     sleep: &logic::posture::Sleep,
     rod_hold: &logic::fishing::Hold,
-    // How far the bow is drawn, if it is: drawn on the rod's gauge.
+    // How far the bow is drawn, if it is, or how far a throw has been
+    // wound back (`Arms::throw_charge`): drawn on the rod's gauge.
     bow_draw: Option<f32>,
     fishing_float: Option<logic::fishing::Float>,
     touch: &platform::touch::Touch,
@@ -336,7 +337,8 @@ pub fn build(
         // **...and the bow being drawn, on the same gauge**: a string drawn
         // back is a rod wound back, the same question -- how hard will this
         // go -- asked of the same place on the screen, so a player who has
-        // learnt one has learnt the other.
+        // learnt one has learnt the other. **...and a throw held back**,
+        // for the third time the same question: how far will this go.
         let charge = rod_hold.charge().or(bow_draw);
         if charge.is_some()
             || fishing_float.is_some_and(|float| float.phase == logic::fishing::Phase::Fighting)

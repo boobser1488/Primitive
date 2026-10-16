@@ -2552,12 +2552,12 @@ async fn read_loop(
                     crate::logic::fight::draw(&handle, false);
                 }
             }
-            // A throw: everything but the aim is the server's own
-            // (`fight::throw`), and an aim that is not a direction is no
-            // throw at all.
-            ClientMessage::Throw { aim } => {
+            // A throw: everything but the aim and how hard is the server's
+            // own (`fight::throw`), the power is held to a whole throw
+            // there, and an aim that is not a direction is no throw at all.
+            ClientMessage::Throw { aim, power } => {
                 if let Some(aim) = finite(aim) {
-                    crate::logic::fight::throw(&ctx, &handle, aim);
+                    crate::logic::fight::throw(&ctx, &handle, aim, power);
                 }
             }
 
