@@ -559,3 +559,89 @@ async fn a_player_in_deep_water_is_seen_swimming_and_out_of_it_standing() {
         .expect("a player whose water was gone went on being seen swimming");
     server.stop().await;
 }
+
+/// Whether two people the server put down are standing in one another:
+/// closer across the ground than the server's `PERSONAL_SPACE` (0.9) and
+/// overlapping in height.
+fn inside_each_other(a: (f32, f32, f32), b: (f32, f32, f32)) -> bool {
+    let (dx, dz) = (a.0 - b.0, a.2 - b.2);
+    (dx * dx + dz * dz).sqrt() < 0.9 && (a.1 - b.1).abs() < primitive_shared::geometry::PLAYER_HEIGHT
+}
+
+/// **Two new players of one server woke inside each other.** Every first
+/// visit was put on the one spawn column, so the second player's eyes were in
+/// the first one's head and their whole screen was the back of it until
+/// somebody walked away (the night check's `04_mp_player_head_in_face_full`).
+/// Joined one after another, and then two at once -- the race in which both
+/// handshakes read an empty spawn -- nobody may be put inside anybody, and
+/// nobody further than a step from the spawn.
+#[tokio::test]
+async fn players_who_join_one_server_never_wake_up_inside_each_other() {
+    let server = primitive_server::start(test_settings(), RunOptions::embedded())
+        .await
+        .expect("start");
+    let address = server.address().to_string();
+    let mut first = Client::connect_as(&address, "first").await;
+    first.settled().await;
+    let mut second = Client::connect_as(&address, "second").await;
+    second.settled().await;
+    let (third, fourth) = tokio::join!(Client::connect_as(&address, "third"), Client::connect_as(&address, "fourth"));
+    let everyone = [&first, &second, &third, &fourth];
+    for (i, a) in everyone.iter().enumerate() {
+        let (dx, dz) = (a.spawn.0 - first.spawn.0, a.spawn.2 - first.spawn.2);
+        assert!(
+            (dx * dx + dz * dz).sqrt() <= 4.0 * std::f32::consts::SQRT_2 + 0.01,
+            "player {i} was put {dx}, {dz} from the spawn: a step aside became another place"
+        );
+        for b in &everyone[i + 1..] {
+            assert!(
+                !inside_each_other(a.spawn, b.spawn),
+                "{} at {:?} and {} at {:?} were put inside each other",
+                a.id, a.spawn, b.id, b.spawn
+            );
+        }
+    }
+    server.stop().await;
+}
+
+/// **...and a death put them back inside each other.** A respawn goes to the
+/// same spawn column a first visit does, so somebody who died while a friend
+/// stood on the spawn got up in the friend's head.
+#[tokio::test]
+async fn a_player_who_respawns_does_not_get_up_inside_somebody_standing_on_the_spawn() {
+    let server = primitive_server::start(test_settings(), RunOptions::embedded())
+        .await
+        .expect("start");
+    let address = server.address().to_string();
+    // The first to join is put on the spawn itself, and stays there.
+    let mut friend = Client::connect_as(&address, "friend").await;
+    friend.settled().await;
+    let mut faller = Client::connect_as(&address, "faller").await;
+    faller.settled().await;
+    // Off the top of the world and down onto the faller's own place.
+    let (x, y, z) = faller.spawn;
+    let top = primitive_shared::types::CHUNK_SIZE_Y as f32 - 1.0;
+    for (sequence, (height, on_ground)) in [(top, false), (top * 0.5, false), (y, true)].into_iter().enumerate() {
+        faller
+            .send(ClientMessage::UpdateTransform { x: f64::from(x), y: f64::from(height), z: f64::from(z), yaw: 0.0, pitch: 0.0, on_ground, sequence: sequence as u32 + 1 })
+            .await;
+    }
+    faller
+        .wait_for(10, |m| matches!(m, ServerMessage::Died { .. }).then_some(()))
+        .await
+        .expect("the fall was not fatal");
+    faller.send(ClientMessage::Respawn).await;
+    let back = faller
+        .wait_for(10, |m| match m {
+            ServerMessage::Respawned { x, y, z } => Some((*x as f32, *y as f32, *z as f32)),
+            _ => None,
+        })
+        .await
+        .expect("the faller never got up");
+    assert!(
+        !inside_each_other(back, friend.spawn),
+        "the faller got up at {back:?}, inside the friend standing on the spawn at {:?}",
+        friend.spawn
+    );
+    server.stop().await;
+}

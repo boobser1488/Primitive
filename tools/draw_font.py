@@ -354,9 +354,17 @@ DRAWN = {
     "Э": C("""
         .#.####.. .##....#. .#......# ........# ........# ...######
         ........# ........# .#......# ..#....#. ...####.."""),
+    # **A stem, a bar, and an `O` two clear columns off.** It was a stem at
+    # column 1 and the `O`'s side at column 3, one column of air between
+    # them with the bar its only filling: the stem's slab feet ran into the
+    # `O`'s corners, the bar was one pixel in a one-pixel gap, and the tab
+    # `РЮКЗАК` read `PIOKЗAK` at every size (the night check's
+    # `08_ru_tab_rukzak_glyph_zoom.png`). Two columns of air are what the
+    # four reads of `hotbar.wgsl` keep apart at a pixel and a third a font
+    # pixel, and a two-pixel bar across them is still a bar.
     "Ю": C("""
-        ###.####. .#.#....# .#.#....# .#.#....# .#.#....# .###....#
-        .#.#....# .#.#....# .#.#....# .#.#....# ###.####."""),
+        ###..###. .#..#...# .#..#...# .#..#...# .#..#...# .####...#
+        .#..#...# .#..#...# .#..#...# .#..#...# ###..###."""),
     "Я": C("""
         ..####### .#.....#. .#.....#. .#.....#. ..#....#. ...#####.
         ...#...#. ..#....#. ..#....#. .#.....#. ##....###"""),
@@ -429,9 +437,11 @@ DRAWN = {
     "э": X("""
         ..#####.. .#.....#. .......#. ...#####. .......#. .......#.
         .#.....#. ..#####.."""),
+    # The small one for the capital's reason: two columns between the stem
+    # and the `o`, not one, or `юла` reads `iola`.
     "ю": X("""
-        ##..###.. .#.#...#. .#.#...#. .###...#. .#.#...#. .#.#...#.
-        .#.#...#. ##..###.."""),
+        ##...###. .#..#...# .#..#...# .####...# .#..#...# .#..#...#
+        .#..#...# ##...###."""),
     "я": X("""
         ..######. .#.....#. .#.....#. ..######. ...#...#. ..#....#.
         .#.....#. ##....###"""),

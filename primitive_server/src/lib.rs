@@ -393,6 +393,10 @@ pub struct Context {
     /// A test's simulated sleep, taken by the tick loop on its next tick.
     /// See `Server::stall_tick_loop_for`.
     stall: std::sync::Mutex<Option<Duration>>,
+    /// A test's late timer: every wake of the tick loop comes this many
+    /// microseconds after the tick was due, the way a loaded machine's
+    /// scheduler hands the thread back. See `Server::wake_every_tick_late_by`.
+    late_wake_us: AtomicU64,
     /// Present only when the ticks are somebody else's to hand out. See
     /// [`TickPacer`].
     pacer: Option<TickPacer>,
@@ -799,6 +803,15 @@ impl Server {
     #[doc(hidden)]
     pub fn stall_tick_loop_for(&self, how_long: Duration) {
         *self.ctx.stall.lock().unwrap_or_else(|e| e.into_inner()) = Some(how_long);
+    }
+
+    /// **Every tick from now on wakes `how_late` after it was due**, the way
+    /// a dedicated server's thread is handed back late by a scheduler busy
+    /// with something else. For the test that the world still runs at
+    /// the rate it promised; see `TickSchedule`.
+    #[doc(hidden)]
+    pub fn wake_every_tick_late_by(&self, how_late: Duration) {
+        self.ctx.late_wake_us.store(how_late.as_micros() as u64, Ordering::Relaxed);
     }
 
     /// Asks the server to stop, without waiting for it.
@@ -2439,7 +2452,8 @@ fn build_context_keyed(
         started: Instant::now(),
         paused: std::sync::atomic::AtomicBool::new(false),
         stall: std::sync::Mutex::new(None),
-        pacer: options.ticks_by_hand.then(TickPacer::new),
+        late_wake_us: AtomicU64::new(0),
+        pacer:options.ticks_by_hand.then(TickPacer::new),
     });
 
     Ok(ctx)
@@ -2610,11 +2624,181 @@ fn ask_for_a_finer_timer() {}
 ///
 /// Two seconds is forty ticks: no tick the server does is that slow, and
 /// forgiving a real hitch costs nothing -- a dead client gets two more
-/// seconds. Nothing is caught up either way: the ticker delays rather
-/// than bursts (`MissedTickBehavior::Delay`) and the world clock counts
-/// ticks, not the wall, so a night asleep is one tick late and not a day
-/// of simulation.
+/// seconds. **And it is the line between "late" and "away"** for the
+/// schedule too (`TickSchedule`): a wake less than this behind is caught
+/// up, a pause longer than it is not -- the world clock counts ticks, not
+/// the wall, so a night asleep is one tick late and not a day of
+/// simulation.
 const PAUSE_GAP: Duration = Duration::from_secs(2);
+
+/// When the next tick is due, kept on a grid of `period`s rather than
+/// counted from whenever the last one happened to run.
+///
+/// **A dedicated server on a busy machine ran the world at three quarters
+/// speed and said it was fine.** The night check put a compile on every
+/// core and watched the server report 12.5 to 17 ticks a second with
+/// `busy 0.0-0.3 ms` and `overruns 0` -- the same server on High priority
+/// held 20. The work was never late; the *wake* was. The tick loop was a
+/// `tokio::time::interval` with `MissedTickBehavior::Delay`, and Delay
+/// treats a wake more than five milliseconds late as a missed tick and
+/// starts the next period from *now*: every late wake was lost for good,
+/// and a scheduler that hands the thread back 15 ms late every time turns
+/// 50 ms ticks into 65 ms ones. The world is stepped by `tick_duration`
+/// whatever the wall says, so growth, fire and animals all ran slow, and
+/// snapshots reached clients at 15 Hz against the 20 promised in `Welcome`
+/// -- which a client sees as every animal stuttering (the second symptom
+/// `ask_for_a_finer_timer` describes, with a different cause).
+///
+/// So a late tick moves the *next* due time by one period from where it was
+/// due, not from when it ran: a wake 15 ms late is followed by a tick 35 ms
+/// later, and a hitch of half a second is followed by the ten ticks it
+/// owed, back to back. **Up to `PAUSE_GAP` and no further**: a debt past it
+/// is not a slow machine but a stopped process -- a laptop asleep, a phone
+/// in a pocket, a debugger -- and is dropped, the grid starting again from
+/// now. Catching up a night would be a day of simulation in a burst with
+/// nobody there to see it.
+///
+/// Rejected, the two other behaviours tokio offers:
+///
+/// * **`Burst`** catches up everything, the night included, unless the
+///   loop notices the gap and resets the interval -- the policy then lives
+///   half in tokio and half here, and tokio's own five-millisecond "not
+///   really late" allowance is a third rule nobody can see.
+/// * **`Skip`** keeps the grid and so fixes small late wakes, but drops
+///   every tick a hitch longer than a period swallowed: a machine that
+///   stalls the server 120 ms twice a second is back at 16 Hz.
+///
+/// Written as a plain struct over `Instant`s so the arithmetic is tested
+/// without a runtime or a wall (`tick_schedule_tests`).
+#[derive(Clone, Copy, Debug)]
+struct TickSchedule {
+    due: Instant,
+    period: Duration,
+}
+
+impl TickSchedule {
+    fn new(now: Instant, period: Duration) -> Self {
+        Self { due: now + period, period }
+    }
+
+    /// When the next tick should run. In the past while there is a debt.
+    fn due(&self) -> Instant {
+        self.due
+    }
+
+    /// A tick was woken for at `now`: the next one is a period after this
+    /// one was *due* -- or, if the loop is further behind than a pause,
+    /// a period from now with the debt forgiven.
+    fn woke(&mut self, now: Instant) {
+        self.due += self.period;
+        if now.saturating_duration_since(self.due) > PAUSE_GAP {
+            self.due = now + self.period;
+        }
+    }
+}
+
+#[cfg(test)]
+mod tick_schedule_tests {
+    use super::*;
+
+    const PERIOD: Duration = Duration::from_millis(50);
+
+    /// Runs the loop's arithmetic for `seconds` of wall, every wake coming
+    /// `late(i)` after it was asked for and every tick costing a third of a
+    /// millisecond, and counts the ticks.
+    fn ticks_in(seconds: u64, late: impl Fn(usize) -> Duration) -> usize {
+        let start = Instant::now();
+        let end = start + Duration::from_secs(seconds);
+        let mut schedule = TickSchedule::new(start, PERIOD);
+        let mut now = start;
+        let mut ran = 0;
+        loop {
+            // The loop asks to wake at `due`; a wake asked for in the past
+            // is immediate, and either way the scheduler adds its lateness.
+            now = now.max(schedule.due()) + late(ran);
+            if now > end {
+                return ran;
+            }
+            schedule.woke(now);
+            ran += 1;
+            now += Duration::from_micros(300);
+        }
+    }
+
+    #[test]
+    fn a_server_whose_every_wake_is_a_few_milliseconds_late_still_runs_twenty_ticks_a_second() {
+        // The night check's machine: the thread handed back 3 to 15 ms late,
+        // every time. Delay made that 12.5-17 ticks a second.
+        let pattern = [3, 8, 15, 12, 5, 9, 15, 4];
+        let ran = ticks_in(60, |i| Duration::from_millis(pattern[i % pattern.len()]));
+        assert!((1190..=1200).contains(&ran), "{ran} ticks in a minute of late wakes, not 1200");
+    }
+
+    #[test]
+    fn a_hitch_shorter_than_a_pause_is_made_up_and_does_not_shift_the_grid() {
+        // Half a second lost once a second -- a machine paging, a burst of
+        // somebody else's work -- and still twenty a second over a minute.
+        let ran = ticks_in(60, |i| if i % 20 == 0 { Duration::from_millis(500) } else { Duration::ZERO });
+        assert!((1190..=1200).contains(&ran), "{ran} ticks in a minute with a hitch a second, not 1200");
+        let start = Instant::now();
+        let mut schedule = TickSchedule::new(start, PERIOD);
+        schedule.woke(start + PERIOD + Duration::from_millis(500));
+        assert_eq!(schedule.due(), start + 2 * PERIOD, "a late tick moved the grid instead of being caught up");
+    }
+
+    #[test]
+    fn a_night_asleep_is_not_caught_up_in_a_burst_of_ticks() {
+        let start = Instant::now();
+        let mut schedule = TickSchedule::new(start, PERIOD);
+        let morning = start + Duration::from_secs(8 * 3600);
+        schedule.woke(morning);
+        assert_eq!(schedule.due(), morning + PERIOD, "the night was owed as ticks");
+        // ...and a stall just past the pause line is the same.
+        let mut schedule = TickSchedule::new(start, PERIOD);
+        let after = start + PERIOD + PAUSE_GAP + PERIOD + Duration::from_millis(1);
+        schedule.woke(after);
+        assert_eq!(schedule.due(), after + PERIOD);
+    }
+}
+
+/// **A dedicated server asks for a little more of the processor than a
+/// program the player started by hand.**
+///
+/// The schedule above makes up the ticks a busy machine delays; this makes
+/// fewer of them late in the first place, so snapshots reach clients evenly
+/// rather than in pairs. The night check's server held 20 ticks a second on
+/// High priority under the same load that had it at 12.5 on Normal.
+///
+/// Above normal and not High: High is the class Task Manager warns about,
+/// and a server that briefly wants a whole core (a burst of generation)
+/// should not be able to take the desktop's input away to get it. Never
+/// Realtime. **Only the standalone binary** -- the embedded server is a
+/// task inside the game client's process, and raising the class there
+/// would raise the renderer too, deciding something about the player's
+/// machine nobody asked for. And the process rather than the tick loop's
+/// thread, because the tick loop is a task on a multi-threaded runtime and
+/// is run by whichever worker picks it up: no one thread is "the tick
+/// thread" to raise.
+#[cfg(windows)]
+pub fn ask_for_a_dedicated_servers_share() {
+    const ABOVE_NORMAL_PRIORITY_CLASS: u32 = 0x0000_8000;
+    extern "system" {
+        fn GetCurrentProcess() -> isize;
+        fn SetPriorityClass(process: isize, class: u32) -> i32;
+    }
+    // SAFETY: the pseudo-handle of this process and a documented constant;
+    // a refusal leaves the server at Normal, which it ran at before.
+    let raised = unsafe { SetPriorityClass(GetCurrentProcess(), ABOVE_NORMAL_PRIORITY_CLASS) } != 0;
+    if !raised {
+        eprintln!("[server] the system kept this process at normal priority; ticks may be late under load");
+    }
+}
+
+/// Elsewhere a raised priority is `nice` with a negative number, which an
+/// ordinary user may not ask for; the schedule's catching up is the whole
+/// answer there.
+#[cfg(not(windows))]
+pub fn ask_for_a_dedicated_servers_share() {}
 
 /// Everything that measures a player by the wall, told the wall jumped.
 fn forgive_the_pause(ctx: &Context, gap: Duration) {
@@ -2634,8 +2818,9 @@ async fn tick_loop(ctx: Arc<Context>) {
     ask_for_a_finer_timer();
 
     let tick_duration = ctx.settings.tick_duration();
-    let mut ticker = tokio::time::interval(tick_duration);
-    ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    // On a grid, and caught up when late. See `TickSchedule` for the
+    // 15-tick world this replaced.
+    let mut schedule = TickSchedule::new(Instant::now(), tick_duration);
 
     let keepalive_every =
         ((ctx.settings.keepalive_interval_secs * ctx.settings.tick_rate_hz) as u64).max(1);
@@ -2731,10 +2916,14 @@ async fn tick_loop(ctx: Arc<Context>) {
         // Whose clock the tick is on: the wall's, or the caller's. See
         // `TickPacer`.
         match &ctx.pacer {
-            None => tokio::select! {
-                _ = ticker.tick() => {}
-                _ = ctx.shutdown_requested() => break,
-            },
+            None => {
+                let late = Duration::from_micros(ctx.late_wake_us.load(Ordering::Relaxed));
+                let wake = tokio::time::Instant::from_std(schedule.due() + late);
+                tokio::select! {
+                    _ = tokio::time::sleep_until(wake) => schedule.woke(Instant::now()),
+                    _ = ctx.shutdown_requested() => break,
+                }
+            }
             Some(pacer) => tokio::select! {
                 permit = pacer.asked.acquire() => match permit {
                     // Taken for good: the count of ticks run is the
@@ -16756,6 +16945,118 @@ pub(crate) fn melee_attack(
     report_vitals(ctx, &victim, landing.outcome);
 }
 
+/// How close across the ground the server will put somebody down beside
+/// somebody already standing there.
+///
+/// Wider than two bodies (`PLAYER_HALF_WIDTH` twice, 0.6), because the
+/// trouble was never only the collider: two new players of one server
+/// were both put down on the spawn column, one inside the other, and the
+/// second one's eyes were inside the first one's head -- the whole screen
+/// was the back of a black cube (`04_mp_player_head_in_face_full.png` of
+/// the night check). A neighbour a whole block off is a person you can
+/// see; one 0.7 off is still most of the view. Under a block, so that the
+/// next column over always counts as clear.
+const PERSONAL_SPACE: f64 = 0.9;
+
+/// How far round the wanted place a free column is looked for. The same
+/// reach as `World::OUT_OF_THE_TREES`: a step aside, never another spawn.
+const ROOM_BESIDE: i32 = 4;
+
+/// How far up or down from the wanted place a column beside it may stand
+/// and still count as "beside": a block and a half is a step a player
+/// takes without thinking; more is the top of a trunk or the bottom of a
+/// gully, which is a different place rather than the one next door.
+const STEP_BESIDE: f64 = 1.5;
+
+/// One placement at a time.
+///
+/// Two players can be in their handshakes at once -- every connection is
+/// its own task -- and each reading the registry before the other is in
+/// it is exactly the race that puts them in one spot again, just less
+/// often. Choosing and *being seen to have chosen* (written into the
+/// player's state) happen under this lock, so the second one to get it
+/// sees where the first was put.
+static PLACING: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+/// `wanted`, or the nearest column beside it where nobody else in the
+/// world is already standing.
+///
+/// **Two newcomers used to share one body.** Every first visit and every
+/// respawn is put at `World::spawn_point`, which is one column, and
+/// nothing looked at who was already on it: the second player of a
+/// server woke with their eyes in the first one's head and could see
+/// nothing but the inside of it until one of them walked off.
+///
+/// The ring is walked nearest first, a block at a time, and a column
+/// counts only if a player stands on it within `STEP_BESIDE` of the
+/// wanted height (`World::standing_height` -- the same question the spawn
+/// itself is answered by), so the step aside is never up a trunk or down a
+/// cliff. Nobody there is the common case and costs one look at each
+/// player; a crowd with no room in four blocks keeps the wanted place,
+/// which is no worse than it was.
+///
+/// Rejected: **spreading arrivals at random round the spawn**. It solves
+/// the overlap only usually, and two friends who join together land in
+/// arbitrarily different places every time. Rejected too: **pushing
+/// overlapping players apart in the tick loop**, which is what a physics
+/// engine would do -- the first frames of the world would still be the
+/// inside of a head, and the client, which is the one that moves its own
+/// body, would be corrected sideways the moment it arrived.
+pub(crate) fn beside_other_players(
+    ctx: &Arc<Context>,
+    wanted: (f64, f64, f64),
+    me: primitive_shared::protocol::PlayerId,
+) -> (f64, f64, f64) {
+    let others: Vec<(f64, f64, f64)> = ctx
+        .registry
+        .handles()
+        .into_iter()
+        .filter(|other| other.id != me)
+        .map(|other| other.state.lock().unwrap_or_else(|e| e.into_inner()).position)
+        .collect();
+    let taken = |at: (f64, f64, f64)| {
+        others.iter().any(|&(x, y, z)| {
+            let (dx, dz) = (x - at.0, z - at.2);
+            dx * dx + dz * dz < PERSONAL_SPACE * PERSONAL_SPACE
+                && (y - at.1).abs() < f64::from(primitive_shared::geometry::PLAYER_HEIGHT)
+        })
+    };
+    if !taken(wanted) {
+        return wanted;
+    }
+    let (gx, gz) = (wanted.0.floor() as i32, wanted.2.floor() as i32);
+    for r in 1..=ROOM_BESIDE {
+        for i in -r..=r {
+            for (x, z) in [(gx + i, gz - r), (gx + i, gz + r), (gx - r, gz + i), (gx + r, gz + i)] {
+                let y = f64::from(ctx.world.standing_height(x, z));
+                let at = (ctx.world.wrap().wrap(f64::from(x) + 0.5), y, f64::from(z) + 0.5);
+                if (y - wanted.1).abs() <= STEP_BESIDE && !taken(at) {
+                    return at;
+                }
+            }
+        }
+    }
+    wanted
+}
+
+/// Moves a player who is already in the registry off anybody they were
+/// put down inside, and says where they ended up. See
+/// `beside_other_players`; this is its locked half.
+pub(crate) fn make_room_for(
+    ctx: &Arc<Context>,
+    handle: &Arc<players::PlayerHandle>,
+    wanted: (f64, f64, f64),
+) -> (f64, f64, f64) {
+    let _one_at_a_time = PLACING.lock().unwrap_or_else(|e| e.into_inner());
+    let placed = beside_other_players(ctx, wanted, handle.id);
+    let mut state = handle.state.lock().unwrap_or_else(|e| e.into_inner());
+    state.position = placed;
+    // The anti-cheat measures the first move from here, not from the
+    // spot the player was never really at.
+    state.anticheat.reset_to(placed);
+    placed
+}
+
 /// Puts a dead player back in the world at full health.
 pub(crate) fn respawn_player(ctx: &Arc<Context>, handle: &Arc<players::PlayerHandle>) {
     let spawn = ctx.world.spawn_point();
@@ -16791,11 +17092,12 @@ pub(crate) fn respawn_player(ctx: &Arc<Context>, handle: &Arc<players::PlayerHan
     if let Some(at) = was_at_chest {
         tell_chest_lid(ctx, at);
     }
-    handle.send(ServerMessage::Respawned {
-        x: f64::from(spawn.0),
-        y: f64::from(spawn.1),
-        z: f64::from(spawn.2),
-    });
+    // ...and not inside whoever is standing on the spawn: two people who
+    // died to one wolf get up side by side, not one in the other's head.
+    // After the lock above is let go of, because finding room looks at
+    // everybody's state.
+    let (x, y, z) = make_room_for(ctx, handle, primitive_shared::geometry::wide(spawn));
+    handle.send(ServerMessage::Respawned { x, y, z });
     send_health(handle);
 }
 

@@ -607,8 +607,22 @@ fn fox(
             Mind::Wander
         };
         animal.attitude = Attitude::Stalking;
-        animal.wants_yaw = dz.atan2(dx);
-        animal.next_thought = rng.range(0.25, 0.5);
+        // **Through the door, not at the wall beside it.** Straight at the
+        // bird is right in the open and wrong at a hen house: a fox that came
+        // up a stride to one side of the door aimed through the jamb and
+        // stood pressed into the stone for the rest of the minute, while the
+        // grouse wandered out past it and away -- "a fox at the open door of
+        // a coop with a grouse in it came away with nothing", one run of the
+        // scenarios in three, the runs being the ones whose fox set off on a
+        // first heading that put it north of the doorway. Where the
+        // straight line is walled, the first step of the shortest way over
+        // the floor to the bird's cell (`way_to`) -- the search the carrying
+        // fox already makes for the way *out* (`way_to_the_sky`).
+        let distance = dx.hypot(dz);
+        let straight = dz.atan2(dx);
+        let walled = clear_run(world, animal, straight, distance.floor()) + 1.0 < distance.floor();
+        animal.wants_yaw = if walled { way_to(world, animal, prey_at).unwrap_or(straight) } else { straight };
+        animal.next_thought = if walled { rng.range(0.15, 0.3) } else { rng.range(0.25, 0.5) };
         return true;
     }
     animal.quarry = None;
@@ -701,6 +715,26 @@ fn way_out(world: &dyn BlockWorld, animal: &Animal, away: f32) -> f32 {
 /// own cell a line to that point stays inside the two cells, so it never
 /// crosses the jamb of the door it is going through.
 fn way_to_the_sky(world: &dyn BlockWorld, animal: &Animal) -> Option<f32> {
+    first_step(world, animal, |_, centre, stands| !roofed(world, (centre.0, stands, centre.2)))
+}
+
+/// **The first step over the floor toward `target`'s cell**: the same search
+/// as `way_to_the_sky`, ending at the cell the quarry stands in rather than
+/// at open sky. What takes a hunting fox through the door of a hen house
+/// instead of into the wall beside it; `None` if the cell is not within
+/// `SKY_SEARCH` cells of floor, which leaves the straight line.
+fn way_to(world: &dyn BlockWorld, animal: &Animal, target: (f32, f32, f32)) -> Option<f32> {
+    let goal = (target.0.floor() as i32, target.2.floor() as i32);
+    first_step(world, animal, |cell, _, _| cell == goal)
+}
+
+/// The heading at the centre of the first cell on the shortest way over the
+/// floor, a cell at a time by `footing`, to a cell `arrived` says yes to.
+fn first_step(
+    world: &dyn BlockWorld,
+    animal: &Animal,
+    arrived: impl Fn((i32, i32), (f32, f32, f32), f32) -> bool,
+) -> Option<f32> {
     let start = animal.at();
     let origin = (start.0.floor() as i32, start.2.floor() as i32);
     let mut seen = std::collections::HashSet::from([origin]);
@@ -716,7 +750,7 @@ fn way_to_the_sky(world: &dyn BlockWorld, animal: &Animal) -> Option<f32> {
                 continue;
             };
             let first = first.unwrap_or(next);
-            if !roofed(world, (centre.0, stands, centre.2)) {
+            if arrived(next, centre, stands) {
                 let (tx, tz) = (first.0 as f32 + 0.5, first.1 as f32 + 0.5);
                 return Some((tz - start.2).atan2(tx - start.0));
             }

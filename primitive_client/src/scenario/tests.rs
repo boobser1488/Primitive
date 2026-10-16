@@ -5455,6 +5455,11 @@ fn a_fox_takes_a_grouse_out_of_a_coop_left_open_and_carries_it_off() {
     use primitive_shared::animals::Species;
     use primitive_shared::horse::TACK_CARRYING;
     let mut s = Scenario::new();
+    // **Only the fox and the grouse.** A run that went red had two wild hares
+    // in the field beside the coop, and a hare in sight is quarry to a fox
+    // as much as a grouse is: whatever the scenario is asking, it is not
+    // asking about those.
+    s.server().hold_wild_spawning();
     let (x0, z) = FIELD;
     // **A coop**: stone walls round a three-by-three floor, a roof two blocks
     // up, and the door left open -- one cell wide, the full two high, on the

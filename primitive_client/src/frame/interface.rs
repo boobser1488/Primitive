@@ -283,9 +283,17 @@ pub fn build(
         // with either, and it costs nothing at all for
         // anybody who has ever held a flake.
         if journal.first_minute(inventory) {
+            // Told the window, so the line is never under a
+            // pixel a font pixel on a small one -- grown by
+            // the belt's growth below, so judged at that size.
+            let size = graphics.size;
             let mut painter = widgets::Painter::onto(
                 graphics.textures.font,
                 std::mem::take(ui_vertices),
+            )
+            .on_screen(
+                widgets::Screen::new(size.width, size.height)
+                    .grown_by(hud::belt_growth(ui_aspect, ui_scale, touch_controls)),
             );
             hud::first_minute_line(
                 &mut painter,
@@ -390,10 +398,12 @@ pub fn build(
         // sky's reading is a look and not an instrument.
         {
             let from = ui_vertices.len();
+            let size = graphics.size;
             let mut painter = widgets::Painter::onto(
                 graphics.textures.font,
                 std::mem::take(ui_vertices),
-            );
+            )
+            .on_screen(widgets::Screen::new(size.width, size.height).grown_by(ui_scale));
             let held_compass = inventory
                 .block_in(input.hotbar_slot)
                 .is_some_and(|held| primitive_shared::types::block_kind(held) == primitive_shared::types::BLOCK_WATER_COMPASS);

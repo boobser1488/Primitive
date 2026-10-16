@@ -399,6 +399,51 @@ fn a_fox_with_a_kill_in_the_back_corner_of_a_hen_house_finds_the_door() {
     }
 }
 
+/// **...and finds its way in.** A fox that came up beside the door rather
+/// than in front of it aimed straight at the bird, through the jamb, and
+/// stood pressed into the stone while the grouse walked out past it: the
+/// scenario of the open coop went red one run in three, always with the fox
+/// at the wall a stride north or south of the doorway. From either side of
+/// the door, close and a few strides back, it goes in and takes the bird.
+#[test]
+fn a_fox_beside_the_door_of_a_hen_house_goes_in_by_the_door_and_takes_the_grouse() {
+    let world = meadow(24);
+    for x in 0..5 {
+        for z in 0..5 {
+            let edge = x == 0 || x == 4 || z == 0 || z == 4;
+            for y in 21..=22 {
+                if edge && !(x == 0 && z == 2) {
+                    world.put(x, y, z, BLOCK_STONE);
+                }
+            }
+            world.put(x, 23, z, BLOCK_STONE);
+        }
+    }
+    for start in [(-0.6, 3.5), (-0.6, 1.5), (-3.5, 3.9), (-3.5, 1.1)] {
+        let mut animals = Animals::seeded(5);
+        let grouse = animals.spawn(Species::Fowl, (3.6, 21.0, 3.6)).expect("grouse");
+        let fox = animals.spawn(Species::Fox, (start.0, 21.0, start.1)).expect("fox");
+        {
+            let fox = animals.find_mut_for_test(fox).expect("fox");
+            fox.fed_for = 0.0;
+            fox.next_thought = 0.0;
+        }
+        let mut caught = false;
+        for _ in 0..200 {
+            // The bird sits in its corner: what is under test is the fox's
+            // way to it, not a grouse's luck.
+            animals.find_mut_for_test(grouse).expect("grouse").next_thought = 5.0;
+            animals.step(&world, &far_off(), 0.05, NOON);
+            if animals.find(grouse).is_none() {
+                caught = true;
+                break;
+            }
+        }
+        let at = animals.find(fox).expect("fox").at();
+        assert!(caught, "a fox starting at {start:?} beside a hen house's door never reached the grouse; it is at {at:?}");
+    }
+}
+
 #[test]
 fn a_fox_takes_meat_left_out_and_leaves_meat_by_a_fire_or_under_a_nose() {
     let world = meadow(24);

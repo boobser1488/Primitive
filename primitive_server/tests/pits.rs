@@ -22,7 +22,7 @@ use primitive_shared::net::{read_message, write_message};
 use primitive_shared::pit::{Stage, PIT_KILN_SECONDS};
 use primitive_shared::protocol::{ClientMessage, ServerMessage};
 use primitive_shared::types::{
-    BlockId, BLOCK_AIR, BLOCK_COBBLESTONE, BLOCK_DIRT, BLOCK_FLINT, BLOCK_FIBER, BLOCK_LOG,
+    BlockId, BLOCK_AIR, BLOCK_DIRT, BLOCK_FLINT, BLOCK_FIBER, BLOCK_LOG,
     BLOCK_VESSEL, BLOCK_VESSEL_RAW,
 };
 
@@ -143,7 +143,13 @@ async fn a_pit_kiln_is_dug_filled_lit_and_gives_back_fired_pottery_over_the_wire
     }
     server.place_block(pit.0, pit.1, pit.2, BLOCK_AIR);
     server.place_block(pit.0, pit.1 + 1, pit.2, BLOCK_AIR);
-    server.place_block(pit.0, pit.1 + 2, pit.2, BLOCK_COBBLESTONE);
+    // **A log, not a stone.** A lone cobblestone over open air is a roof
+    // with nothing beside it, and the collapse rule (`logic::falling`) lets
+    // it go the moment the hole under it is examined: it dropped into the
+    // cell over the pit and the strike was refused as smothered -- this
+    // test went red one run in six, whenever the server's ticks reached that
+    // hole before the flint did. A log laid in a roof is never let go.
+    server.place_block(pit.0, pit.1 + 2, pit.2, BLOCK_LOG);
 
     // A pot laid out until it is bone-dry: a wet one may crack in the fire
     // (`clay::crack_chance`), and this is the test of the kiln, not of luck.
