@@ -1525,6 +1525,15 @@ fn run(
         // because this thread is not inside the runtime -- see `main`.
         macro_rules! quit {
             () => {{
+                // **A window closed on the settings screen keeps what was
+                // set on it.** Leaving the screen is the save, and closing
+                // the window from it never left it: the volume or the
+                // interface size just changed came back as it was.
+                if settings_dirty {
+                    if let Err(e) = settings.save() {
+                        eprintln!("{e}");
+                    }
+                }
                 if let Some(net) = net.as_ref() {
                     net.send(ClientMessage::Disconnect);
                 }
