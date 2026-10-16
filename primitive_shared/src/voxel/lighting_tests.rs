@@ -530,7 +530,7 @@ fn incremental_edits_of_every_kind_of_block_on_the_seams_match_a_full_recompute(
         for step in 0..600 {
             // Within three cells of the seams at x = 16 and z = 16 most of
             // the time, anywhere in the four chunks otherwise.
-            let near_seam = |r: u64| if r % 4 == 0 { (r / 4 % 32) as i32 } else { 13 + (r / 4 % 6) as i32 };
+            let near_seam = |r: u64| if r.is_multiple_of(4) { (r / 4 % 32) as i32 } else { 13 + (r / 4 % 6) as i32 };
             let gx = near_seam(lcg(&mut rng));
             let gz = near_seam(lcg(&mut rng));
             let gy = 26 + (lcg(&mut rng) % 10) as i32;

@@ -146,13 +146,29 @@ pub fn damp_share(humidity: f32) -> f32 {
 /// and the skins in it handed back to the caller to be put where they
 /// live now -- see [`Drying::load`]. Refusing it would be refusing to
 /// start; ignoring it would be quietly eating whatever was on the racks.
-const SAVE_FORMAT_VERSION: u32 = 2;
+///
+/// **v3 says what the progress belongs to.** v2 kept the fraction alone,
+/// and a fraction with no owner was handed to whatever hung on the frame
+/// next (see [`Frame`]); a v2 file is read with the owner unknown, which
+/// is adopted by whatever is on the frame at the first step -- exactly
+/// what v2 believed, and no worse.
+const SAVE_FORMAT_VERSION: u32 = 3;
 
 #[derive(Serialize, Deserialize)]
 struct SaveFile {
     version: u32,
-    /// How far along each rack is, 0..1. A rack with nothing on it has
-    /// no entry.
+    /// How far along each rack is, 0..1, and the kind of thing it is that
+    /// far through (`None`: not known, see [`Frame::on`]). A rack with
+    /// nothing on it has no entry.
+    racks: Vec<(RackPos, f32, Option<BlockId>)>,
+}
+
+/// The file before the progress had an owner.
+#[derive(Deserialize)]
+struct SaveFileV2 {
+    /// Read past, as `SaveFileV1`'s is.
+    #[allow(dead_code)]
+    version: u32,
     racks: Vec<(RackPos, f32)>,
 }
 
@@ -176,7 +192,7 @@ struct SaveFileV1 {
 }
 
 /// How far along each rack is, as it goes to and comes off the disk.
-type SavedProgress = Vec<(RackPos, f32)>;
+type SavedProgress = Vec<(RackPos, f32, Option<BlockId>)>;
 /// The skins a rack file written before racks were containers had on
 /// its frames, and where they were. See [`Drying::load`].
 pub type SavedSkins = Vec<(RackPos, BlockId)>;
@@ -199,10 +215,30 @@ pub struct Stepped {
     pub finished: Vec<RackPos>,
 }
 
+/// One frame part way through something.
+///
+/// **The progress is a fraction, so it has to know what it is a fraction
+/// of.** It used to be the fraction alone, forgotten only when a step found
+/// the frame empty -- and two clicks inside one step's two seconds (the
+/// grass off, a salted haunch on) never left it empty, so the grass's nine
+/// tenths of three minutes became nine tenths of the haunch's twelve: a
+/// larder worked by hanging grass first. Now a step that finds a different
+/// kind on the frame from the one the fraction was earned by starts it at
+/// nothing, as an empty frame always did.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct Frame {
+    progress: f32,
+    /// The kind (`types::block_kind`) the progress was earned by. By kind,
+    /// so a haunch that ages on the frame (its variant bits) keeps its
+    /// curing. `None` when nobody knows -- a v2 file, or `set_progress` --
+    /// and then the first step adopts whatever is hanging there.
+    on: Option<BlockId>,
+}
+
 /// How far along every rack that is part way through a skin is.
 #[derive(Default)]
 pub struct Drying {
-    progress: HashMap<RackPos, f32>,
+    progress: HashMap<RackPos, Frame>,
     dirty: bool,
     /// Seconds since the last step. See [`STEP_INTERVAL_SECS`].
     since_step: f32,
@@ -238,7 +274,7 @@ impl Drying {
     /// A rack nothing has been laid on has no entry and reads as zero,
     /// which is what an empty frame is: not started.
     pub fn progress_at(&self, at: RackPos) -> f32 {
-        self.progress.get(&at).copied().unwrap_or(0.0)
+        self.progress.get(&at).map_or(0.0, |frame| frame.progress)
     }
 
     /// Sets how far along a rack is.
@@ -255,7 +291,7 @@ impl Drying {
         } else {
             0.0
         };
-        self.progress.insert(at, progress);
+        self.progress.insert(at, Frame { progress, on: None });
         self.dirty = true;
     }
 
@@ -347,11 +383,8 @@ impl Drying {
                 }
             }
             let contents = chests.contents(at);
-            if contents
-                .block_in(rack::HIDE_SLOT)
-                .and_then(cures_into)
-                .is_none()
-            {
+            let hanging = contents.block_in(rack::HIDE_SLOT);
+            if hanging.and_then(cures_into).is_none() {
                 // Nothing on the frame. The progress goes back to
                 // nothing rather than waiting: a frame that kept half a
                 // skin's worth of drying and applied it to whatever was
@@ -359,6 +392,22 @@ impl Drying {
                 // wait that never happened.
                 self.forget(at);
                 continue;
+            }
+            // Something else on the frame than the progress was earned by:
+            // it starts at nothing. See `Frame` for the larder this closes.
+            // Before the full-tray check, so a swap made while the tray is
+            // full is not carried over either.
+            let kind = hanging.map(primitive_shared::types::block_kind);
+            let frame = self.progress.entry(at).or_insert(Frame { progress: 0.0, on: kind });
+            if frame.on != kind {
+                // An owner nobody knew is adopted rather than reset: that
+                // is a frame read off a v2 file, and what hangs on it is
+                // what hung on it when it was saved.
+                if frame.on.is_some() {
+                    frame.progress = 0.0;
+                }
+                frame.on = kind;
+                self.dirty = true;
             }
             if rack::curing(&contents).is_none() {
                 // A skin on the frame and no room in the tray. **The
@@ -384,7 +433,7 @@ impl Drying {
             // exactly the moment there was something to say.
             stepped.advanced.push(at);
             let done = {
-                let progress = self.progress.entry(at).or_insert(0.0);
+                let progress = &mut self.progress.entry(at).or_insert(Frame { progress: 0.0, on: kind }).progress;
                 if rate > 0.0 {
                     // Per thing on the frame: a bundle of grass is a
                     // minute and a skin is twelve (`rack::cure_seconds`).
@@ -406,7 +455,7 @@ impl Drying {
             // between then and now.
             if chests.edit(at, rack::complete) {
                 self.cured += 1;
-                self.progress.insert(at, 0.0);
+                self.progress.insert(at, Frame { progress: 0.0, on: kind });
                 self.dirty = true;
                 stepped.finished.push(at);
             }
@@ -432,14 +481,14 @@ impl Drying {
     /// rename, so a crash mid-write cannot leave a truncated one.
     pub fn save(&mut self, dir: &Path) -> std::io::Result<usize> {
         std::fs::create_dir_all(dir)?;
-        let mut racks: Vec<(RackPos, f32)> = self
+        let mut racks: SavedProgress = self
             .progress
             .iter()
-            .map(|(&at, &progress)| (at, progress))
+            .map(|(&at, frame)| (at, frame.progress, frame.on))
             .collect();
         // Stable bytes for the same world, so a save with nothing
         // changed produces an identical file.
-        racks.sort_by_key(|&(at, _)| at);
+        racks.sort_by_key(|&(at, _, _)| at);
         let count = racks.len();
         let bytes = bincode::serialize(&SaveFile {
             version: SAVE_FORMAT_VERSION,
@@ -478,6 +527,11 @@ impl Drying {
                     .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))?;
                 (save.racks, Vec::new())
             }
+            2 => {
+                let old: SaveFileV2 = bincode::deserialize(&bytes)
+                    .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))?;
+                (old.racks.into_iter().map(|(at, progress)| (at, progress, None)).collect(), Vec::new())
+            }
             1 => {
                 let old: SaveFileV1 = bincode::deserialize(&bytes)
                     .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))?;
@@ -487,7 +541,7 @@ impl Drying {
                     if cures_into(rack.raw).is_none() {
                         continue; // a stone on a rack; it was never drying
                     }
-                    racks.push((at, rack.progress));
+                    racks.push((at, rack.progress, Some(primitive_shared::types::block_kind(rack.raw))));
                     skins.push((at, rack.raw));
                 }
                 (racks, skins)
@@ -502,7 +556,7 @@ impl Drying {
             }
         };
         self.progress.clear();
-        for (at, progress) in racks {
+        for (at, progress, on) in racks {
             // Repaired rather than trusted: this comes off a file an
             // operator can edit, and a rack at a progress of NaN is a
             // rack that never finishes. The conservative reading costs a
@@ -513,7 +567,7 @@ impl Drying {
             } else {
                 0.0
             };
-            self.progress.insert(at, progress);
+            self.progress.insert(at, Frame { progress, on });
         }
         // **A migrated file has to be written back.** Nothing else marks
         // this dirty at load, and a rack in an unloaded chunk is never

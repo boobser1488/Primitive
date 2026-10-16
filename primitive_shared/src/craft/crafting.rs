@@ -1355,6 +1355,47 @@ pub fn craft_made(
     if !feasibility(inventory, recipe, heat).is_ready() {
         return Crafted::Refused;
     }
+    // **Made on a copy, and kept only if every piece of it landed.**
+    // `feasibility` is the menu's question and cannot know the answer to
+    // this one: it asks about room for a *plain* stack of the recipe's
+    // block, and what is put is the judged one (`quality`), in the wood of
+    // the boards spent (`in_wood_of`). A judged stack merges only onto its
+    // own word (`Stack::stacks_with`), so a pack whose last room was a
+    // part-stack of plain salt meat was told it was ready, spent the meat
+    // and the salt, and the fine batch had nowhere to go -- `add_worn`
+    // answered what did not fit and nobody was listening. The check here
+    // is the craft itself, with the very stacks it puts: anything left
+    // over and the copy is thrown away, the pack untouched.
+    //
+    // Rejected: *a stricter `feasibility`* that counted only empty squares
+    // for anything judged. It would refuse the pack above whatever the
+    // roll, including the plain batch that would have fitted, and it would
+    // still be a second account of where things land, which is how this
+    // went wrong. Rejected too: *dropping the rest at the player's feet* --
+    // this crate has no ground to drop on, and a batch thrown on the floor
+    // of a cave is a batch lost in the dark. And *landing it unmarked*, as
+    // a full hearth tray does (`hearth::complete_made`): the hearth has to,
+    // or a batch would restart for ever, but a player at the bench is
+    // there to be told, and a grade quietly taken off is their work erased.
+    let mut trial = inventory.clone();
+    match make(&mut trial, recipe, attempt, quality) {
+        Some(crafted) => {
+            *inventory = trial;
+            crafted
+        }
+        None => Crafted::Refused,
+    }
+}
+
+/// The body of [`craft_made`], on an inventory that is a copy: `None` when
+/// anything made or handed back did not fit, and the copy is then the
+/// caller's to throw away.
+fn make(
+    inventory: &mut Inventory,
+    recipe: &Recipe,
+    attempt: Attempt,
+    quality: crate::quality::Quality,
+) -> Option<Crafted> {
     // The one stack a rework works, read before anything is taken: it has to
     // be *that* tool that comes back honed, not whichever axe `take_exact`
     // reaches first.
@@ -1381,9 +1422,9 @@ pub fn craft_made(
             }
         }
         if amount > 0 && !take_for(inventory, recipe, block, amount) {
-            // Cannot happen after the check above, and if it ever does,
-            // stopping here leaves less damage than carrying on.
-            return Crafted::Refused;
+            // Cannot happen after the check in `craft_made`, and if it
+            // ever does, the copy is dropped and nothing was spent.
+            return None;
         }
     }
     // **A recipe that cannot fail does not, whatever was rolled.** The
@@ -1391,13 +1432,14 @@ pub fn craft_made(
     // a row with no chance on it has made a mistake the player should
     // not pay a haft for.
     let failed = attempt == Attempt::Fails && recipe.failure > 0.0;
+    // Everything `add_worn` could not place. Anything at all, and the
+    // craft did not happen (see `craft_made`).
+    let mut spilled = 0;
     if !failed {
-        // The room was checked against exactly this state, so nothing
-        // is left over.
         match worked {
             Some((_, old)) => {
                 let back = reworked(recipe, old);
-                inventory.add_worn(back.block, back.count, back.damage);
+                spilled += inventory.add_worn(back.block, back.count, back.damage);
             }
             None => {
                 let made = in_rock_of(in_wood_of(recipe.output.0, &planks_before, inventory), &cobble_before, inventory);
@@ -1413,7 +1455,7 @@ pub fn craft_made(
                 } else {
                     0
                 };
-                inventory.add_worn(made, recipe.output.1, word);
+                spilled += inventory.add_worn(made, recipe.output.1, word);
             }
         }
     }
@@ -1426,7 +1468,10 @@ pub fn craft_made(
         if tool.is_some_and(|tool| crate::types::block_kind(tool) == crate::types::block_kind(block)) {
             continue;
         }
-        inventory.add(block, amount);
+        spilled += inventory.add(block, amount);
+    }
+    if spilled > 0 {
+        return None;
     }
     // **The tool is worn once whichever way the attempt went**, because it was
     // swung either way: a chisel that only blunted on the cuts that came out
@@ -1434,11 +1479,7 @@ pub fn craft_made(
     if let Some(slot) = tool_at {
         inventory.wear_tool(slot);
     }
-    if failed {
-        Crafted::Failed
-    } else {
-        Crafted::Made
-    }
+    Some(if failed { Crafted::Failed } else { Crafted::Made })
 }
 
 #[cfg(test)]

@@ -316,7 +316,7 @@ pub(crate) fn draw(handle: &Arc<players::PlayerHandle>, drawing: bool) {
 /// `arrow_to_loose` picks) and a point of the bow's wear.
 pub(crate) fn loose(ctx: &Arc<Context>, handle: &Arc<players::PlayerHandle>, aim: [f32; 3]) {
     let now = Instant::now();
-    let (eye, arrow, speed, bow_wear) = {
+    let (flight, arrow, bow_wear) = {
         let mut state = handle.state.lock().unwrap_or_else(|e| e.into_inner());
         if state.vitals.is_dead() {
             return;
@@ -330,16 +330,25 @@ pub(crate) fn loose(ctx: &Arc<Context>, handle: &Arc<players::PlayerHandle>, aim
             return;
         }
         let Some((from, arrow)) = arrow_to_loose(&state.inventory) else { return };
+        let (x, y, z) = state.position;
+        let eye = (x, y + f64::from(primitive_shared::geometry::EYE_HEIGHT), z);
+        let speed = arms::loose_speed(bow, power);
+        // **The flight first, and the arrow only once there is one.** This
+        // took the arrow and wore the bow and then asked `Flight::loose`,
+        // which answers `None` for an aim of no length -- and a zero aim is
+        // finite, so it passes every check before this one. One packet with
+        // `[0, 0, 0]` in it spent an arrow that never flew, as `throw` below
+        // deleted a knife the same way.
+        let Some(flight) = primitive_shared::archery::Flight::loose(eye, (aim[0], aim[1], aim[2]), speed) else {
+            return;
+        };
         state.inventory.take_from(from, 1);
         let wear = state.inventory.wear_tool(slot);
         state.inventory_dirty = true;
         state.gesture.made(primitive_shared::protocol::Action::Loose);
-        let (x, y, z) = state.position;
-        ((x, y + f64::from(primitive_shared::geometry::EYE_HEIGHT), z), arrow, arms::loose_speed(bow, power), wear)
+        (flight, arrow, wear)
     };
-    if let Some(flight) = primitive_shared::archery::Flight::loose(eye, (aim[0], aim[1], aim[2]), speed) {
-        ctx.arrows.lock().unwrap_or_else(|e| e.into_inner()).loose(handle.id, arrow, flight);
-    }
+    ctx.arrows.lock().unwrap_or_else(|e| e.into_inner()).loose(handle.id, arrow, flight);
     crate::send_inventory(handle);
     if matches!(bow_wear, primitive_shared::inventory::Wear::Broke) {
         handle.send(ServerMessage::Notice { what: primitive_shared::notice::Notice::ToolBroke });
@@ -369,7 +378,8 @@ pub(crate) fn throw(ctx: &Arc<Context>, handle: &Arc<players::PlayerHandle>, aim
         let Some(block) = state.inventory.block_in(slot) else { return };
         (slot, block)
     };
-    if primitive_shared::throwing::throwable(block).is_none() || !crate::item_dropped(ctx, handle.id, block, 1) {
+    let Some(throw) = primitive_shared::throwing::throwable(block) else { return };
+    if !crate::item_dropped(ctx, handle.id, block, 1) {
         return;
     }
     let now = Instant::now();
@@ -377,7 +387,23 @@ pub(crate) fn throw(ctx: &Arc<Context>, handle: &Arc<players::PlayerHandle>, aim
         let mut state = handle.state.lock().unwrap_or_else(|e| e.into_inner());
         // Read again under the lock that takes it: the slot may have changed
         // while the mods were asked.
-        if state.inventory.block_in(slot) != Some(block) || state.fight.throws(now).is_err() {
+        if state.inventory.block_in(slot) != Some(block) {
+            return;
+        }
+        // **The flight is built before anything leaves the hand**, and a
+        // throw with none is refused like any other. This used to take the
+        // knife out of the slot first and then ask `Flight::loose`, which
+        // answers `None` for an aim of no length -- a zero aim is finite, so
+        // nothing before it objected -- and the `if let` that would have put
+        // the knife in the air did nothing: one packet deleted whatever was
+        // in the hand, wear and all. Before `throws` too, so a refused throw
+        // does not spend the arm's rest either.
+        let (x, y, z) = state.position;
+        let eye = (x, y + f64::from(primitive_shared::geometry::EYE_HEIGHT), z);
+        let Some(flight) = primitive_shared::archery::Flight::loose(eye, (aim[0], aim[1], aim[2]), throw.speed) else {
+            return;
+        };
+        if state.fight.throws(now).is_err() {
             return;
         }
         let wear = state.inventory.slots().get(slot).copied().flatten().map_or(0, |stack| stack.damage);
@@ -387,14 +413,10 @@ pub(crate) fn throw(ctx: &Arc<Context>, handle: &Arc<players::PlayerHandle>, aim
         state.inventory_dirty = true;
         // Seen by everybody near: the arm goes over as a blow's does.
         state.gesture.made(primitive_shared::protocol::Action::Strike);
-        let (x, y, z) = state.position;
-        ((x, y + f64::from(primitive_shared::geometry::EYE_HEIGHT), z), wear)
+        (flight, wear)
     };
-    let (eye, wear) = thrown;
-    let Some(throw) = primitive_shared::throwing::throwable(block) else { return };
-    if let Some(flight) = primitive_shared::archery::Flight::loose(eye, (aim[0], aim[1], aim[2]), throw.speed) {
-        ctx.arrows.lock().unwrap_or_else(|e| e.into_inner()).throw(handle.id, block, wear, flight);
-    }
+    let (flight, wear) = thrown;
+    ctx.arrows.lock().unwrap_or_else(|e| e.into_inner()).throw(handle.id, block, wear, flight);
     crate::send_inventory(handle);
 }
 
