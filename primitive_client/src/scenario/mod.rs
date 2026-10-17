@@ -232,6 +232,10 @@ mod earth_tests;
 // See `throw_tests`.
 #[cfg(test)]
 mod throw_tests;
+// The first half hour walked as a newcomer walks it, on generated ground:
+// a stone, a tuft, a stick, a tree, a fire, a horse. See `newcomer_tests`.
+#[cfg(test)]
+mod newcomer_tests;
 
 /// One frame, as the game aims for it.
 pub const FRAME: f32 = 1.0 / 60.0;

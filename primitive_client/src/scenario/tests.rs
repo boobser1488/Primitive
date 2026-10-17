@@ -1844,7 +1844,7 @@ fn a_mark_written_down_is_still_there_when_the_player_comes_back_next_evening() 
 // ---------------------------------------------------------------- the stall
 
 /// The pack square holding `block`, as the screen's hit test finds it.
-fn pack_square(s: &Scenario, block: t::BlockId) -> (f32, f32) {
+pub(super) fn pack_square(s: &Scenario, block: t::BlockId) -> (f32, f32) {
     let slot = (0..crate::logic::inventory::SLOTS)
         .find(|&slot| s.inventory.block_in(slot).is_some_and(|b| t::block_kind(b) == t::block_kind(block)))
         .unwrap_or_else(|| panic!("no {} in the pack", t::block_name(block)));
@@ -1852,12 +1852,12 @@ fn pack_square(s: &Scenario, block: t::BlockId) -> (f32, f32) {
     (rect.centre_x(), rect.centre_y())
 }
 
-fn centre(rect: crate::ui::widgets::Rect) -> (f32, f32) {
+pub(super) fn centre(rect: crate::ui::widgets::Rect) -> (f32, f32) {
     (rect.centre_x(), rect.centre_y())
 }
 
 /// What the last `ChestState` a client was sent says is in the container.
-fn last_contents(s: &Scenario) -> primitive_shared::inventory::Inventory {
+pub(super) fn last_contents(s: &Scenario) -> primitive_shared::inventory::Inventory {
     s.heard
         .iter()
         .rev()
@@ -3014,7 +3014,7 @@ fn a_swimmer_beside_a_cut_in_a_pond_is_carried_toward_it() {
 // ---------------------------------------------------------------- the larder, the trapline and the pack
 
 /// Crafts the row called `name` once, from the pack, the way the menu does.
-fn craft(s: &mut Scenario, name: &str) {
+pub(super) fn craft(s: &mut Scenario, name: &str) {
     let index = primitive_shared::crafting::RECIPES
         .iter()
         .position(|r| r.name == name)
@@ -4206,7 +4206,7 @@ fn a_monkey_that_reaches_a_player_holding_food_takes_one_and_the_player_is_told(
 /// server's own state, because the line over the belt is drawn from the
 /// client's copy and a client that never got the list would show the wrong
 /// prompt forever.
-fn knowledge(s: &Scenario) -> primitive_shared::discovery::Discovered {
+pub(super) fn knowledge(s: &Scenario) -> primitive_shared::discovery::Discovered {
     s.heard
         .iter()
         .rev()
@@ -4610,7 +4610,7 @@ fn age_of(s: &Scenario) -> Option<primitive_shared::ladder::Age> {
 
 /// Puts the pack's stack of `block` into hearth square `slot` the way a
 /// player drags it: picked up off the pack, put down on the square.
-fn load_hearth(s: &mut Scenario, block: t::BlockId, slot: usize) {
+pub(super) fn load_hearth(s: &mut Scenario, block: t::BlockId, slot: usize) {
     let square = crate::ui::chest_screen::hearth_slot_rect(slot).expect("a hearth square");
     let from = pack_square(s, block);
     s.chest_click(from);

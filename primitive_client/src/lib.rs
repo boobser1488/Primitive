@@ -4646,6 +4646,25 @@ fn run(
                             handle_action! { Action::CreateWorld }
                             ime_probe_step = 5;
                         }
+                        // **...and landed, the way Escape on the orbit
+                        // does.** A new world on a planet's scale opens on
+                        // the orbit ("where to land"), not in the world,
+                        // and the probe used to stop there: the run sat on
+                        // a turning globe until its bench ran out, and a
+                        // check of the first minutes in a new world could
+                        // not get into one. The world's own search picks
+                        // the place, which is what a player who does not
+                        // care where they land is given.
+                        5 if elapsed >= Duration::from_secs(13) => {
+                            let world = menu.orbit.as_ref().map(|orbit| orbit.world);
+                            if let (true, Some(world)) = (menu.screen == Screen::Orbit, world) {
+                                println!("[ime-probe] landing anywhere from the orbit");
+                                let land = Action::LandAnywhere(world);
+                                menu.apply(land.clone());
+                                handle_action! { land }
+                            }
+                            ime_probe_step = 6;
+                        }
                         _ => {}
                     }
                 }

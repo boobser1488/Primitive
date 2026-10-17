@@ -461,3 +461,56 @@ fn a_galloping_horse_held_hard_round_draws_a_circle_twelve_blocks_out_and_a_walk
     assert!((RADIUS_TROT - 0.5..=RADIUS_TROT + 1.0).contains(&trot), "a trotting horse turns on a circle {trot:.2} out");
     assert!(gallop > RADIUS_GALLOP - 0.5, "a galloping horse turned on a circle {gallop:.2} out");
 }
+
+/// **A horse on a lip jumps the block beside it, at the server's tick and
+/// at the client's frame alike.** Generated country is laid in lips: a turf
+/// three quarters high (`dig::lowered`) beside rock or turf a whole block
+/// high is a rise of a block and a quarter, and the jump -- "a block and a
+/// bit" -- was a block and a quarter only on paper: gravity was taken off
+/// before the first step of the rise, so the feet came up `v * dt / 2` short
+/// of it, a block and a fifth at sixty frames a second and barely a block at
+/// the server's twenty. A ridden horse that met a boulder in the turf stood
+/// jumping at it for as long as the rider held the key. Found riding a new world (`newcomer_tests`), stuck thirty blocks
+/// from where it was mounted.
+#[test]
+fn a_horse_standing_on_a_lip_jumps_onto_the_block_beside_it_at_any_frame_rate() {
+    for dt in [0.05f32, 1.0 / 60.0, 1.0 / 144.0] {
+        let mut ground = Ground::flat();
+        for z in -3..=3 {
+            for x in -6..6 {
+                ground.0.insert((x, 20, z), crate::dig::lowered(BLOCK_GRASS, 3));
+            }
+            for x in 6..20 {
+                ground.0.insert((x, 20, z), BLOCK_STONE);
+                ground.0.insert((x, 21, z), BLOCK_GRASS);
+            }
+        }
+        let block = |x, y, z| ground.at(x, y, z);
+        // Against the rise, its forelegs at the face of it, as a rider who
+        // has walked into it finds the horse.
+        let mut body = Mount::standing(6.0 - f64::from(HALF_WIDTH) - 0.01, 20.75, 0.5, 0.0, GALLOP_SECONDS);
+        for _ in 0..(3.0 / dt) as usize {
+            let reins = Reins { jump: body.on_ground, ..on(Gait::Trot) };
+            step(&mut body, reins, Fettle::FRESH, &block, dt);
+        }
+        assert!(body.y >= 22.0 - 1e-3 && body.x > 7.0, "at {dt} s a step the horse never got up a block and a quarter: at {:.3}, {:.3}", body.x, body.y);
+
+        // ...and a wall two blocks over the lip is still a wall.
+        let mut ground = Ground::flat();
+        for z in -3..=3 {
+            for x in -6..6 {
+                ground.0.insert((x, 20, z), crate::dig::lowered(BLOCK_GRASS, 3));
+            }
+            for y in 20..=22 {
+                ground.0.insert((6, y, z), BLOCK_STONE);
+            }
+        }
+        let block = |x, y, z| ground.at(x, y, z);
+        let mut body = Mount::standing(6.0 - f64::from(HALF_WIDTH) - 0.01, 20.75, 0.5, 0.0, GALLOP_SECONDS);
+        for _ in 0..(3.0 / dt) as usize {
+            let reins = Reins { jump: body.on_ground, ..on(Gait::Trot) };
+            step(&mut body, reins, Fettle::FRESH, &block, dt);
+        }
+        assert!(body.x < 6.0, "at {dt} s a step the horse went over a wall two and a quarter blocks high: {:.3}, {:.3}", body.x, body.y);
+    }
+}

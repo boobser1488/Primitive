@@ -806,3 +806,28 @@ fn a_new_worlds_date_line_is_on_a_chunk_edge_and_every_chunk_over_it_comes_back_
     }
 }
 
+
+/// **ANYWHERE lands on land.** Three seeds in ten of the Earth-sized planet
+/// had no coast and no dry ground at all in the pattern `settled_near_zone`
+/// reads round the zone's parallel, and the world was laid at the pattern's
+/// centre anyway: the middle of an ocean, forty-five blocks of water over
+/// the bed, where the spawn search then read three kilometres of sea for
+/// five seconds and woke the player swimming with no shore in sight. Found
+/// by a new world made from the menu with ANYWHERE pressed (`nightB`,
+/// seed 2969700). When the zone's band has no ground, the search widens to
+/// the inhabited latitudes rather than giving up.
+#[test]
+fn a_new_earth_world_laid_anywhere_wakes_its_player_on_dry_land() {
+    for seed in [2969700u32, 777, 99999] {
+        let gen = WorldGen::laid_new(seed, Preset::Normal, Zone::Temperate, Scale::Planet, PlanetSize::Earth, None);
+        let lap = gen.lap().expect("a planet");
+        let at = gen.planet_origin();
+        let ground = gen.coarse_ground(lap.wrap(at.0), at.1);
+        assert!(ground > SEA_LEVEL, "seed {seed}: laid at {at:?}, whose ground is {ground} under a sea at {SEA_LEVEL}");
+    }
+    let gen = WorldGen::laid_new(2969700, Preset::Normal, Zone::Temperate, Scale::Planet, PlanetSize::Earth, None);
+    let spawn = gen.spawn_column();
+    let ground = gen.height_at(spawn.0, spawn.1);
+    assert!(ground > SEA_LEVEL, "seed 2969700 wakes its player at {spawn:?} over ground at {ground}, under the sea");
+}
+
