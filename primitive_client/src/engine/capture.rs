@@ -125,6 +125,35 @@ pub fn forced_eye() -> Option<glam::DVec3> {
     Some(glam::DVec3::new(x, y, z))
 }
 
+/// **`PRIMITIVE_EYE_DRIFT=<dx>,<dz>` carries the placed eye along**, in
+/// blocks a second on the wall clock from the moment the world is ready.
+///
+/// It exists for the measurement nobody could take: what streaming costs
+/// while the player *moves*. A bench that stands still integrates its
+/// chunks in the first seconds and then measures a world that has stopped
+/// arriving, and the stutter a player feels -- forty chunks landing in one
+/// frame at the edge of the view -- only happens on the move. Walking is
+/// a hand on a key, and this project's rule for a hand on a key is a hook.
+/// A camera drifting at a fixed height and rate crosses the same ground in
+/// every run, so a run before a change and a run after it stream the same
+/// chunks in the same order. Only alongside `PRIMITIVE_EYE`, and for its
+/// reason only in a world of one's own: a shared server would correct a
+/// camera flying over the trees, rightly.
+pub fn eye_drift() -> glam::DVec2 {
+    let Ok(raw) = std::env::var("PRIMITIVE_EYE_DRIFT") else {
+        return glam::DVec2::ZERO;
+    };
+    let mut parts = raw.split([',', ' ']).filter(|part| !part.trim().is_empty());
+    let mut next = || parts.next()?.trim().parse::<f64>().ok().filter(|v| v.is_finite());
+    match (next(), next()) {
+        (Some(dx), Some(dz)) => glam::DVec2::new(dx, dz),
+        _ => {
+            eprintln!("[eye] PRIMITIVE_EYE_DRIFT wants dx,dz in blocks a second");
+            glam::DVec2::ZERO
+        }
+    }
+}
+
 /// A view direction forced from the environment, and the sweep it turns
 /// through.
 ///

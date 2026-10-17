@@ -1281,6 +1281,7 @@ fn run(
     // *is* -- see `engine::capture::Look`.
     let forced_look = engine::capture::Look::from_env();
     let forced_eye = engine::capture::forced_eye();
+    let eye_drift = engine::capture::eye_drift();
     let look_frames = forced_look.as_ref().map_or(1, |look| look.frames);
     let mut shots_taken: u32 = 0;
 
@@ -3654,6 +3655,8 @@ fn run(
                     // frame so a camera held in the air is not a fall
                     // the server bills for. See `capture::forced_eye`.
                     if let Some(place) = forced_eye {
+                        let seconds = world_ready_since.map_or(0.0, |since| since.elapsed().as_secs_f64());
+                        let place = place + glam::DVec3::new(eye_drift.x, 0.0, eye_drift.y) * seconds;
                         player.position = place
                             - glam::DVec3::new(
                                 0.0,
