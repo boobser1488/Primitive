@@ -13,7 +13,7 @@ fn holding(block: BlockId) -> Outfit {
 /// and every blow, at every weight of head in the game, aimed anywhere a
 /// player can look, at every phase: the shoulder inside its natural arc,
 /// the haft never further back than a pick laid over the shoulder, and a
-/// chop's whole travel smaller than a strike's.
+/// chop's whole travel within the blow's.
 #[test]
 fn no_blow_ever_leaves_the_shoulder_s_natural_arc() {
     for heft in [0.0f32, 0.3, 0.6, 1.0] {
@@ -45,7 +45,9 @@ fn no_blow_ever_leaves_the_shoulder_s_natural_arc() {
             }
             let travel = chop_range.1 - chop_range.0;
             assert!(travel > 0.5, "a chop at heft {heft} hardly moves the arm ({:.0} degrees)", travel.to_degrees());
-            assert!(travel < 1.2, "a chop at heft {heft} swings the forearm {:.0} degrees", travel.to_degrees());
+            // The blow struck at somebody, which the digging rhythm now is
+            // (`chop`): wide, and not a windmill.
+            assert!(travel < 1.4, "a chop at heft {heft} swings the forearm {:.0} degrees", travel.to_degrees());
         }
     }
 }

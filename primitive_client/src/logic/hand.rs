@@ -316,23 +316,18 @@ const MODEL_SPAN: f32 = 0.28;
 /// bottom of the screen.
 const SHOULDER: Vec3 = Vec3::new(0.50, -0.62, -0.30);
 
-/// How long one blow takes, from rest back to rest.
-///
-/// Just under a third of a second: fast enough that holding the button
-/// down reads as repeated effort rather than one slow stir, slow enough
-/// that a single click is visible at all.
+/// How long the old corner view model's blow took, from rest back to rest:
+/// what a frozen photograph of a blow with no blow under way is a phase of
+/// (`Hand::freeze`), and what the corner hand's own arc is timed against.
 pub(crate) const SWING_SECONDS: f32 = 0.28;
-/// Where in that time the blow *lands*, **with nothing in the hand**.
-/// Everything before this is the windup and the strike, everything after
-/// is the recovery -- which is two and a half times as long, because
-/// that is what a swing feels like and an even one feels like waving.
-///
-/// What is actually held moves this later: see [`impact_at`].
-pub(crate) const IMPACT: f32 = 0.30;
+/// Where in a blow the head lands: the end of the wind-up, the server's own
+/// share (`combat::WINDUP_SHARE`). Everything before it is the arm drawn
+/// back and brought down; everything after, the recovery.
+pub(crate) const IMPACT: f32 = primitive_shared::combat::WINDUP_SHARE;
 
-/// How much longer a blow takes with the heaviest head in the game than
-/// with an empty hand: a third again, so [`SWING_SECONDS`]' 0.28 becomes
-/// 0.36 for an iron pick.
+/// How much longer a blow at a block takes with the heaviest head in the
+/// game than the tool's own swing (`dig_seconds`): a third again, so an iron
+/// pick works at 0.78 s a blow where a fist works at 0.6.
 ///
 /// **Why the blow's length carries the weight and not its amplitude
 /// alone.** A tool that swung at exactly the speed of a fist and merely
@@ -347,13 +342,6 @@ pub(crate) const IMPACT: f32 = 0.30;
 /// has to be felt between two tools held one after the other, not
 /// suffered for the length of a shift.
 const HEFT_SLOWS: f32 = 0.30;
-/// ...and how much later in its own blow the heavy head lands: 0.30 of
-/// the way through for a fist, 0.42 for an iron pick.
-///
-/// The windup and the recovery both grow in seconds -- the blow is
-/// longer *and* the landing is later in it -- which is the shape of a
-/// heavy swing: slow up, and a long time settling afterwards.
-const HEFT_LOADS: f32 = 0.12;
 /// ...and how much further the arm travels at full heft: a sixth again.
 ///
 /// Small on purpose. The item is held two thirds of a unit from the
@@ -442,22 +430,17 @@ const BOB_BLEND_PER_SEC: f32 = 6.0;
 /// a third of a second of movement and then a still spear the button did
 /// nothing with.
 ///
-/// **Everything else keeps the quick blow, and that is not an
-/// oversight.** A fist waits 0.6 s and an axe 0.85, and stretching their
-/// swings to match would make every swing at a block -- which is most of
-/// what this arm ever does -- a slow-motion one, when the blow there is a
-/// rhythm of work rather than a promise about the next hit. A thrust has
-/// a draw and a recovery a second can be spent on; a swing is a flick,
-/// and a second-long flick reads as underwater.
-///
-/// Blows the digging rhythm starts are [`SWING_SECONDS`] whatever is
-/// held, for the reason `Hand::update` gives.
+/// **And now everything else is its rate too.** It kept a quick blow of
+/// its own, 0.28 s whatever was held, on the argument that a second-long
+/// flick reads as underwater -- and a flick is what the owner sent back: "удар
+/// -- это замах и удар, а не «елозит рукой у живота»". A blow is drawn back
+/// for as long as the thing weighs (`combat::windup_seconds`, the server's
+/// own number, so the head comes down when the server takes the blow),
+/// brought down fast, and let come home: a stick in seven tenths of a
+/// second, a log in a second and a half. The blows of digging are the same
+/// blow (`dig_seconds`), timed to the work (`Hand::set_dig_pace`).
 pub fn blow_seconds(held: Option<BlockId>) -> f32 {
-    if held.is_some_and(primitive_shared::types::is_weapon) {
-        primitive_shared::combat::swing_seconds(held)
-    } else {
-        dig_seconds(held)
-    }
+    primitive_shared::combat::swing_seconds(held)
 }
 
 /// How heavy what is in the hand feels, 0 for a fist and 1 for the
@@ -519,23 +502,23 @@ pub fn heft(held: Option<BlockId>) -> f32 {
     (head * shape).clamp(0.0, 1.0)
 }
 
-/// How long one blow at a *block* takes with this in hand, in seconds.
+/// How long one blow at a *block* would take with this in hand, in
+/// seconds: the blow struck at a creature (`blow_seconds`), the same
+/// movement, and a heavier head a little slower at it.
 ///
-/// The digging rhythm, and therefore the rhythm the soundscape knocks at
-/// (`audio::soundscape::Soundscape::digging`) and the rate the arm
-/// starts its next blow at. Both read this rather than
-/// [`SWING_SECONDS`], so the knock cannot walk off the blow it belongs
-/// to when a heavier tool slows the arm down.
+/// The rhythm the arm works at, and the one a watcher's figure is shown
+/// working at (`player_pose::Animator`). The arm's own blows at a block are
+/// fitted to the block (`Hand::set_dig_pace`): as many of about this length
+/// as land the last one when the block gives.
 pub fn dig_seconds(held: Option<BlockId>) -> f32 {
-    SWING_SECONDS * (1.0 + HEFT_SLOWS * heft(held))
+    blow_seconds(held) * (1.0 + HEFT_SLOWS * heft(held))
 }
 
-/// How far through its own blow the head lands, 0..1.
-///
-/// See [`IMPACT`] for the shape this is a fraction of, and [`HEFT_LOADS`]
-/// for why a heavy head lands later in a blow that is already longer.
-pub(crate) fn impact_at(held: Option<BlockId>) -> f32 {
-    IMPACT + HEFT_LOADS * heft(held)
+/// How far through its own blow the head lands, 0..1: at the end of the
+/// wind-up (`IMPACT`), whatever is held -- the weight is in the blow's
+/// length, so a heavy head comes down later in seconds.
+pub(crate) fn impact_at(_held: Option<BlockId>) -> f32 {
+    IMPACT
 }
 
 /// How long after the click a blow with this in hand *lands*, in seconds:
@@ -673,6 +656,39 @@ impl Strikes {
     }
 }
 
+/// **How long each blow at a block is, for a bite of it that takes `bite`
+/// seconds**: as many blows of about the arm's own rhythm (`dig_seconds`)
+/// as fit the bite, so that the head comes down on the bite's last moment,
+/// and no quicker than `DIG_BLOW_LEAST`.
+///
+/// **The block gives when a blow lands** (`mining::Mining::update`, which
+/// holds a finished bite until the head comes down). With blows of their own
+/// length the last one of a bite fell anywhere in the arm's swing, and the
+/// bite was held back for up to a whole blow -- a dig a third slower. Fitted,
+/// the first bite of a hold is held for its first wind-up, which is what
+/// "удар срабатывает в конце замаха" asks, and every one after lands on a
+/// blow exactly. Weighed:
+///
+/// * *The bite sent when its time is up, the arm left to its own rhythm*:
+///   what it was -- the block went between blows, in the middle of a
+///   wind-up.
+/// * *Every blow its natural length, the bite held for the next one*: the
+///   same block in more time, for every tool.
+/// * **The blows stretched or squeezed to the bite** (chosen): a clod of
+///   earth by hand is three blows in its second and a half, a turf's
+///   quarter-second mow one quick one.
+pub fn dig_blow_seconds(held: Option<BlockId>, bite: Option<f32>) -> f32 {
+    let natural = dig_seconds(held);
+    match bite.filter(|bite| bite.is_finite() && *bite > 0.0) {
+        Some(bite) => (bite / (bite / natural).round().max(1.0)).max(DIG_BLOW_LEAST),
+        None => natural,
+    }
+}
+
+/// The quickest a blow at a block is let be, in seconds: a quarter of one,
+/// still a blow drawn back and brought down and not a twitch.
+const DIG_BLOW_LEAST: f32 = 0.25;
+
 /// One blow under way: how far into it the arm is, and how long it lasts.
 ///
 /// **The length travels with the blow**, because blows are not all one
@@ -709,11 +725,12 @@ impl Blow {
         }
     }
 
-    /// The same, at the *digging* rhythm: a spear held against a rock
-    /// face chops at a pick's pace rather than jabbing once a second.
+    /// The same, at the *digging* rhythm, fitted to a bite of the block
+    /// that takes `bite` seconds (`dig_blow_seconds`): a spear held against
+    /// a rock face chops at a pick's pace rather than jabbing once a second.
     /// See `Hand::update`.
-    fn digging(held: Option<BlockId>) -> Blow {
-        Blow { length: dig_seconds(held), ..Blow::of(held) }
+    fn digging(held: Option<BlockId>, bite: Option<f32>) -> Blow {
+        Blow { length: dig_blow_seconds(held, bite), ..Blow::of(held) }
     }
 
     /// 0 at the start of the blow and 1 at its end.
@@ -745,6 +762,12 @@ pub struct Hand {
     /// The heft of a blow whose head arrived this frame, waiting to be
     /// taken -- see [`Hand::take_landed`].
     landed: Option<f32>,
+    /// Whether a blow's head arrived in the last `update`: when a bite of a
+    /// block gives and the knock is heard (`Hand::struck_now`).
+    struck_now: bool,
+    /// How long a bite of the block being dug takes, seconds, if one is:
+    /// what the blows at it are fitted to (`Hand::set_dig_pace`).
+    dig_pace: Option<f32>,
     /// The bow: how far the string is drawn (eased), and the snap of a shot
     /// under way. See [`Hand::set_arms`].
     draw: f32,
@@ -1307,6 +1330,20 @@ impl Hand {
         self.aim = target;
     }
 
+    /// **How long a bite of the block under the crosshair takes**, seconds,
+    /// or nothing when no block is being dug: the blows at it are fitted to
+    /// it (`dig_blow_seconds`). Once a frame, before `update`.
+    pub fn set_dig_pace(&mut self, bite: Option<f32>) {
+        self.dig_pace = bite;
+    }
+
+    /// **Whether a blow's head came down in the last `update`**: when a
+    /// bite of the block gives (`mining::Mining::update`) and when the knock
+    /// is heard (`audio::soundscape`). Read, not taken: both ask it.
+    pub fn struck_now(&self) -> bool {
+        self.struck_now
+    }
+
     /// **A chop that bit into wood**, taken once a blow: how hard, by the
     /// heft of the head -- the one blow the view is moved by
     /// (`Shake::on_chop`), for the reason given there.
@@ -1329,6 +1366,7 @@ impl Hand {
         // A stall must not throw the arm through a whole blow in one
         // step; the same clamp physics and the camera shake use.
         let dt = dt.clamp(0.0, 0.1);
+        self.struck_now = false;
 
         match self.swing {
             Some(blow) => {
@@ -1342,6 +1380,7 @@ impl Hand {
                     && elapsed >= blow.impact * blow.length
                 {
                     self.landed = Some(blow.heft);
+                    self.struck_now = true;
                     let axe = held.is_some_and(|block| {
                         primitive_shared::blocks::definition(primitive_shared::types::block_kind(block)).work
                             == primitive_shared::blocks::Work::Wood
@@ -1368,12 +1407,12 @@ impl Hand {
                     // while the cracks run four times as fast. That pace
                     // is `dig_seconds` and not a constant, because what
                     // is in the hand has a weight -- see [`HEFT_SLOWS`].
-                    Some(Blow { elapsed: elapsed - blow.length, ..Blow::digging(held) })
+                    Some(Blow { elapsed: elapsed - blow.length, ..Blow::digging(held, self.dig_pace) })
                 } else {
                     None
                 };
             }
-            None if digging => self.swing = Some(Blow::digging(held)),
+            None if digging => self.swing = Some(Blow::digging(held, self.dig_pace)),
             None => {}
         }
         // **The arms come up for work and go down after it** (`ready`):

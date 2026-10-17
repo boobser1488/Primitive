@@ -1164,6 +1164,17 @@ impl Server {
         self.ctx.animals.lock().unwrap_or_else(|e| e.into_inner()).wounds(id)
     }
 
+    /// How much life a living animal has left, for a scenario that struck it.
+    pub fn animal_health(&self, id: primitive_shared::protocol::EntityId) -> Option<f32> {
+        self.ctx.animals.lock().unwrap_or_else(|e| e.into_inner()).health(id)
+    }
+
+    /// How many times the anticheat has flagged anybody since the server
+    /// started: what a scenario says stayed silent.
+    pub fn anticheat_flags(&self) -> u64 {
+        self.ctx.metrics.anticheat_flags.load(Ordering::Relaxed)
+    }
+
     /// Every arrow in the world, as the server has it: where its point is,
     /// which way it is going, and whether it has stopped.
     pub fn arrows(&self) -> Vec<ArrowSeen> {
@@ -10721,14 +10732,20 @@ pub(crate) fn attack_animal(
             return;
         }
         state.last_swing = Some(now);
+        // A wind-up the client announced has set the figure swinging already
+        // (`fight::wind_up`); asked before `lands`, which takes it.
+        let shown = state.fight.winding(now, held);
         // **A wind-up struck before it lands is a blow lost**, and a dazed
         // head strikes nothing: the swing's time is spent either way. See
         // `fight::Fighter::lands`.
         if state.fight.lands(now, held).is_err() {
             return;
         }
-        // Seen by everybody near, hit or miss: the arm moved either way.
-        state.gesture.made(primitive_shared::protocol::Action::Strike);
+        // Seen by everybody near, hit or miss: the arm moved either way --
+        // from the wind-up, or from here for a client that announced none.
+        if !shown {
+            state.gesture.made(primitive_shared::protocol::Action::Strike);
+        }
         // The blow's breath, as at a person (`melee_attack`).
         let cost = primitive_shared::breath::effort(held);
         let recovery = state.vitals.recovery();
@@ -16913,13 +16930,18 @@ pub(crate) fn melee_attack(
             return;
         }
         state.last_swing = Some(now);
+        // A wind-up the client announced has set the figure swinging already
+        // (`fight::wind_up`); asked before `lands`, which takes it.
+        let shown = state.fight.winding(now, held);
         // Struck while winding up, or dazed: the swing is spent and lands
         // nothing. See `fight::Fighter::lands`.
         if state.fight.lands(now, held).is_err() {
             return;
         }
         // Seen by everybody near, hit or miss: the arm moved either way.
-        state.gesture.made(primitive_shared::protocol::Action::Strike);
+        if !shown {
+            state.gesture.made(primitive_shared::protocol::Action::Strike);
+        }
         // **The blow's breath** (`breath::effort`), spent whether it lands
         // or not, and half the blow without breath for it (`Fighter::exert`).
         let cost = primitive_shared::breath::effort(held);

@@ -145,6 +145,7 @@ pub fn forced_eye() -> Option<glam::DVec3> {
 /// PRIMITIVE_LOOK_SWEEP="16x0.2"  # sixteen shots, a fifth of a degree apart
 /// PRIMITIVE_LOOK_SPIN=240        # or turning at 240 degrees a second
 /// PRIMITIVE_LOOK_SHAKE="40,3"    # or shaking 40 degrees either way, 3 times a second
+/// PRIMITIVE_LOOK_NOD="20,80,6"   # and the look coming down 20 degrees a second, to 80, from 6 s in
 /// ```
 ///
 /// Yaw is measured the way `Camera::forward` builds it: 0 looks along
@@ -180,6 +181,13 @@ pub struct Look {
     /// side: `PRIMITIVE_LOOK_SHAKE`. A spin never turns back, and what a
     /// player does with a mouse is turn back.
     pub shake: (f32, f32),
+    /// Degrees a second the look comes down at, on the wall clock, how far
+    /// down it stops, and how many seconds into the world it starts:
+    /// `PRIMITIVE_LOOK_NOD="20,80,6"`. "При взгляде вниз
+    /// рука трясётся и мерцает" happened while the look went down past the
+    /// arms' hand-over, and a look that only turns about the upright never
+    /// crosses it.
+    pub nod: (f32, f32, f32),
 }
 
 impl Look {
@@ -208,6 +216,14 @@ impl Look {
                 })
                 .filter(|(amplitude, rate)| amplitude.is_finite() && rate.is_finite())
                 .unwrap_or((0.0, 0.0)),
+            nod: std::env::var("PRIMITIVE_LOOK_NOD")
+                .ok()
+                .and_then(|v| {
+                    let mut parts = v.split(',').map(|part| part.trim().parse::<f32>().ok());
+                    Some((parts.next()??, parts.next()??, parts.next().flatten().unwrap_or(0.0)))
+                })
+                .filter(|(rate, to, from)| rate.is_finite() && to.is_finite() && from.is_finite())
+                .unwrap_or((0.0, 0.0, 0.0)),
         })
     }
 
@@ -215,6 +231,11 @@ impl Look {
     /// world.
     pub fn turned(&self, seconds: f32) -> f32 {
         self.spin * seconds + self.shake.0 * (std::f32::consts::TAU * self.shake.1 * seconds).sin()
+    }
+
+    /// Degrees the nod has brought the look down `seconds` into the world.
+    pub fn nodded(&self, seconds: f32) -> f32 {
+        (self.nod.0 * (seconds - self.nod.2)).clamp(0.0, self.nod.1.max(0.0))
     }
 
     /// Where the camera looks for shot `index`, in radians.

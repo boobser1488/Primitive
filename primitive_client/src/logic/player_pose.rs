@@ -686,45 +686,36 @@ fn aim(pose: &Pose) -> f32 {
     pose.pitch.clamp(-1.0, 0.8)
 }
 
-/// **One chop of the digging rhythm**, `phase` 0..1 from the bottom of one
-/// blow to the bottom of the next: drawn up over the first sixty per cent,
-/// brought down on a square over the rest, so the strike *accelerates* into
-/// the block.
+/// **One blow of the digging rhythm**, `phase` 0..1 of it: the blow struck
+/// at somebody (`swing`), over and over, the arm held up between them.
 ///
-/// **Written as where the haft points**, because the haft is what an eye
-/// follows and what was spinning. It works between `strike`, aimed where the
-/// player is looking -- low at a block by the feet, high at a branch -- and a
-/// top a radian and a bit above it, a heavier head a little further
-/// (`heft`), and never past `HAFT_REACH`. The arm is worked out back from
-/// the haft: the wrist lays it back, the elbow folds the hand up to the
-/// shoulder, and what is left is the upper arm's, which hardly moves --
-/// chopping is the forearm's work, and a whole straight arm thrown through
-/// the same arc three times a second was the windmill.
+/// It was a compact shape of its own -- the elbow and the wrist working with
+/// the upper arm held up, drawn up over sixty per cent and down over the
+/// rest -- because at the digging rhythm of the time, three blows a second,
+/// a whole blow from rest was an arm windmilling. The blows are as long as
+/// what is swung now (`hand::dig_seconds`: a fist six tenths of a second, a
+/// log a second and a half), and "для ломания блока и для удара по существу
+/// одно и то же движение": the watcher sees the same blow the striker's own
+/// arm makes at a block (`own_body::Swing`), drawn back and brought down.
+///
+/// **The arm never stops between two blows**: off the struck pose it comes
+/// a third of the way back up over the recovery, and the
+/// next wind-up takes it from there. The blow's own recovery is a weight
+/// going out of a still pose, and played over and over it held the haft
+/// still for over half of every blow -- a watcher saw the arm move on
+/// twenty-nine frames of fifty-nine.
 fn chop(phase: f32, heft: f32, aim: f32) -> Upper {
-    const DRAWN: f32 = 0.6;
-    let phase = phase.rem_euclid(1.0);
-    let up = if phase < DRAWN {
-        smoothstep(phase / DRAWN)
-    } else {
-        let u = (phase - DRAWN) / (1.0 - DRAWN);
+    const BETWEEN: f32 = 0.3;
+    let t = phase.rem_euclid(1.0);
+    let up = if t < SWING_WIND {
+        lerp(BETWEEN, 1.0, smoothstep(t / SWING_WIND))
+    } else if t < SWING_DOWN {
+        let u = (t - SWING_WIND) / (SWING_DOWN - SWING_WIND);
         1.0 - u * u
+    } else {
+        BETWEEN * smoothstep((t - SWING_DOWN) / (1.0 - SWING_DOWN))
     };
-    let heft = heft.clamp(0.0, 1.0);
-    let strike = 1.95 + 0.6 * aim;
-    let top = (strike + 1.0 + 0.35 * heft).min(HAFT_REACH - 0.05);
-    let haft = lerp(strike, top, up);
-    let wrist = lerp(-0.1, 0.25, up);
-    let elbow = lerp(0.3, 0.85, up);
-    let forearm = haft - HAFT_OFFSET - wrist;
-    Upper {
-        shoulder: [forearm - elbow, 0.05, 0.12],
-        elbow,
-        wrist,
-        lean: lerp(0.14, 0.04, up),
-        twist: -0.12 * up,
-        weight: 1.0,
-        both: 0.8,
-    }
+    swung(up, heft, aim)
 }
 
 /// **A blow at somebody**, 0..1: a quick wind-up, the strike, a long
@@ -732,21 +723,35 @@ fn chop(phase: f32, heft: f32, aim: f32) -> Upper {
 /// the same way, as the haft's angle held under the same reach.
 fn swing(t: f32, heft: f32, aim: f32) -> Upper {
     let t = t.clamp(0.0, 1.0);
-    const WIND: f32 = 0.3;
-    const DOWN: f32 = 0.5;
-    let heft = heft.clamp(0.0, 1.0);
-    let strike = 1.8 + 0.5 * aim;
-    let top = (strike + 1.5 + 0.3 * heft).min(HAFT_REACH - 0.02);
-    // `up` is how far toward the top of the blow the arm is: 0 struck, 1
-    // drawn back.
-    let up = if t < WIND {
-        smoothstep(t / WIND)
-    } else if t < DOWN {
-        let u = (t - WIND) / (DOWN - WIND);
+    let up = if t < SWING_WIND {
+        smoothstep(t / SWING_WIND)
+    } else if t < SWING_DOWN {
+        let u = (t - SWING_WIND) / (SWING_DOWN - SWING_WIND);
         1.0 - u * u
     } else {
         0.0
     };
+    Upper {
+        // In over the first tenth, out over the recovery.
+        weight: smoothstep(t / 0.1).min(smoothstep((1.0 - t) / (1.0 - SWING_DOWN))),
+        ..swung(up, heft, aim)
+    }
+}
+
+/// **Where in a blow the head comes down**: at the end of the wind-up the
+/// server times (`combat::WINDUP_SHARE`) -- the figure starts its blow when
+/// the striker does (`fight::wind_up` on the server) and lands it when the
+/// server takes it -- drawn back over most of the wind-up and brought down
+/// in the rest.
+const SWING_DOWN: f32 = primitive_shared::combat::WINDUP_SHARE;
+const SWING_WIND: f32 = SWING_DOWN * 0.7;
+
+/// The arm in a blow `up` of the way toward the top of it: 0 struck, 1
+/// drawn back -- written as the haft's angle held under the reach.
+fn swung(up: f32, heft: f32, aim: f32) -> Upper {
+    let heft = heft.clamp(0.0, 1.0);
+    let strike = 1.8 + 0.5 * aim;
+    let top = (strike + 1.5 + 0.3 * heft).min(HAFT_REACH - 0.02);
     let haft = lerp(strike, top, up);
     let wrist = lerp(-0.15, 0.35, up);
     let elbow = lerp(0.2, 0.95, up);
@@ -757,8 +762,7 @@ fn swing(t: f32, heft: f32, aim: f32) -> Upper {
         wrist,
         lean: lerp(0.18, -0.02, up),
         twist: lerp(0.12, -0.2, up),
-        // In over the first tenth, out over the recovery.
-        weight: smoothstep(t / 0.1).min(smoothstep((1.0 - t) / (1.0 - DOWN))),
+        weight: 1.0,
         both: 0.0,
     }
 }

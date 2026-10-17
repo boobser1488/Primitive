@@ -273,27 +273,44 @@ pub const KNIFE_REACH: f32 = 2.75;
 /// the swing: the **wind-up** is everything before it.
 ///
 /// A spear's is the point furthest out (`hand::LUNGE_HIT` on the client,
-/// which is this number); a club's is the top of the swing coming down.
-/// Everything else -- a fist, a knife, a tool -- lands on the click: its
-/// wind-up is inside a frame of network jitter and there is nothing to
-/// interrupt.
+/// which is this number); anything swung, the head coming down off the top
+/// of the swing.
 pub const WINDUP_SHARE: f32 = 0.42;
 
-/// How long after the click a blow with this in hand lands, in seconds.
+/// How long after the click a blow with this in hand lands, in seconds:
+/// the wind-up, a share of the swing (`WINDUP_SHARE`) -- so as long as the
+/// thing is heavy, which is what `swing_seconds` already says: a knife a
+/// sixth of a second, a fist a quarter, a stick a third, a log well over
+/// half of one.
 ///
-/// **This is the window in which a blow can be lost.** A striker hit
-/// while winding up loses the blow -- the server refuses a landing whose
-/// wind-up began before a blow on the striker did (`fight` on the server),
-/// and the client drops it first so the arm is seen to falter. That is
-/// what a slow weapon costs beyond its rate: the longer the wind-up, the
-/// longer the man with the knife has to get in first.
+/// **Every blow has one.** Only a spear and a club did: everything else
+/// landed on the click, its wind-up "inside a frame of network jitter",
+/// and on the screen a blow was the arm rubbing at the belly for a tenth
+/// of a second with the damage already done -- "удар -- это замах и удар,
+/// а не «елозит рукой у живота»". A blow is struck now: drawn back for as
+/// long as what is in the hand weighs, and landing when it comes down,
+/// where the client sends it and the server takes it. Three ways were
+/// weighed:
+///
+/// * *A wind-up on the screen only*, the blow still landing on the click:
+///   a deer that fell before the arm came down.
+/// * *The client holding the blow back with the server none the wiser*:
+///   the rate is measured between landings and would not notice, but a
+///   wind-up the server does not know of is a wind-up nobody can
+///   interrupt, and then it is decoration.
+/// * **The wind-up the server's** (chosen): the client says when it begins
+///   (`ClientMessage::WindUp`), the landing comes a wind-up later, and the
+///   rate between landings is the rate it always was -- the damage too.
+///
+/// **This is the window in which a blow can be lost.** A striker hit while
+/// winding up loses the blow -- the server refuses a landing whose wind-up
+/// began before a blow on the striker did (`fight` on the server), and the
+/// client drops it first so the arm is seen to falter. That is what weight
+/// costs beyond its rate: the longer the wind-up, the longer the man with
+/// the knife has to get in first -- and now a log swung at a wolf is a
+/// promise the wolf can break.
 pub fn windup_seconds(held: Option<BlockId>) -> f32 {
-    match held {
-        Some(id) if crate::types::is_weapon(id) || crate::arms::is_club(id) => {
-            swing_seconds(held) * WINDUP_SHARE
-        }
-        _ => 0.0,
-    }
+    swing_seconds(held) * WINDUP_SHARE
 }
 
 /// How much longer every swing takes with a hurt arm, at the worst.

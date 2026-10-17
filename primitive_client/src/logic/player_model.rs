@@ -1400,16 +1400,9 @@ const ROD_GRIP: f32 = 0.06;
 const ROD_LENGTH: f32 = 1.6;
 
 
-/// Something held in the palm: a hand's width across, at the fingers' end of
-/// the fist and in front of the knuckles.
-const PALM_ACROSS: f32 = 0.24;
-// ...and where, in the fist's frame: the locator `palm right` in `player.bbmodel`.
-
-/// A block in the hand, in blocks across, and where its middle is in the
-/// fist's frame, in model units: held out in front, smaller than a sprite
-/// because a cube has bulk where a plate has none.
-const HELD_BLOCK: f32 = 0.35;
-// ...and where: the locator `held block right` in `player.bbmodel`.
+// A thing in the palm and a block are held by the eye's hold in both fists
+// (`in_the_fist`): the locators `palm right` and `held block right` in
+// `player.bbmodel` are what the figure held them by before.
 
 /// How a thing in the hand is gripped. See the note at the head of this
 /// section.
@@ -1577,18 +1570,90 @@ pub(crate) fn held_sprite_transform_on(figure: &Figure, pose: &Pose, grip: Grip,
                 * Mat4::from_translation(-(low + drawn * ROD_GRIP))
         }
         Grip::Palm | Grip::Block => {
-            let [width, height] = model.silhouette();
-            let middle = (low + high) * 0.5;
-            // Upright and turned a little toward the front, so it is seen
-            // from ahead as well as from the side.
-            let normal = Vec3::new(0.8, 0.0, -0.6);
+            // **The eye's own hold, carried into the fist** (`in_the_fist`):
+            // its face to the holder's eye (`palm_at_rest`).
+            // ...and on the palm, clear of the hand round it: the fist's
+            // box is the forearm's, carried forward, and what was centred on
+            // its end was half inside it seen from the eye above.
+            let (along, across) = palm_at_rest(pose.outfit.holding);
+            let face = across.cross(along);
+            let proud = PARTS[FOREARM_RIGHT].size[2] * 0.5 * SCALE;
             fist_frame(figure, Side::Right)
-                * Mat4::from_translation(Vec3::from(figure_file().palm) * SCALE)
-                * laid_along(Vec3::X, Vec3::Y.cross(normal).normalize(), normal)
-                * Mat4::from_scale(Vec3::splat(PALM_ACROSS / width.max(height).max(1.0 / 16.0)))
-                * Mat4::from_translation(-middle)
+                * in_the_fist(pose.outfit.holding)
+                * Mat4::from_translation(face * proud)
+                * eye_held_transform(model, Grip::Palm, Vec3::ZERO, along, across)
         }
     }
+}
+
+/// **How a thing in the palm and a block stand in the eye's fist**, in the
+/// holder's own frame at rest (x right, y up, z back, as `HAFT_UP`): upright
+/// over the knuckles, a little back towards the eye, a palm thing's face to
+/// it and a block turned a little to show two of its sides. One hold for
+/// both fists, as the haft's is: the figure's has these carried into its
+/// fist's frame (`in_the_fist`).
+pub(crate) const EYE_PALM_UP: Vec3 = Vec3::new(0.0, 1.0, 0.25);
+pub(crate) const EYE_PALM_ACROSS: Vec3 = Vec3::new(1.0, 0.0, 0.35);
+pub(crate) const EYE_BLOCK_UP: Vec3 = Vec3::Y;
+pub(crate) const EYE_BLOCK_ACROSS: Vec3 = Vec3::new(1.0, 0.0, -0.75);
+
+/// **The holder's frame at rest, seen from the right fist's own**: the turn
+/// that lays the eye's hold (`EYE_PALM_UP`, `EYE_BLOCK_UP`) in the fist of a
+/// figure standing still with `held` -- the forearm carried forward
+/// (`player_pose::upper_body`) -- so that at rest the figure's thing stands
+/// exactly as the eye's does, and any turn of the forearm or the wrist after
+/// that turns it with the fist.
+///
+/// "Камень в руке крутится как попало, частично внутри руки". The figure
+/// had a hold of its own for a thing in the palm -- standing on the fist's
+/// side, its face turned out to the right and forward for somebody watching
+/// -- a quarter turn off the eye's, which shows its face to the eye. Looking
+/// down from ten degrees to forty, where the screen's fist carries what it
+/// holds to the figure's (`own_body::HANDOFF`), the pebble turned through
+/// that quarter turn in the screen's fist, edge on by thirty degrees and in
+/// through the arm holding it by forty; a block, which the figure held out
+/// square in front of the knuckles, turned a third of one. The haft had
+/// been given one hold for both fists for the same report about an axe
+/// (`HAFT_UP`); the palm and the block had not. Weighed:
+///
+/// * *The turn taken later in the hand-over*: the same quarter turn, faster.
+/// * *The screen's hold turned to the figure's*: a pebble seen edge on at
+///   every look, which is what the owner sent back.
+/// * **The eye's hold in both fists** (chosen): the thing turns between the
+///   two only by what the look and the figure's arm do -- the look's own
+///   tilt, and the arm's swing -- the way an axe does.
+fn in_the_fist(held: BlockId) -> Mat4 {
+    let (fist, to_holder) = fist_at_rest(held);
+    let (_, turn, _) = fist.to_scale_rotation_translation();
+    Mat4::from_quat((to_holder * turn).inverse())
+}
+
+/// The right fist's frame of a figure standing still with `held`, at its
+/// feet facing +x, and the turn from the world into the holder's own frame.
+fn fist_at_rest(held: BlockId) -> (Mat4, Quat) {
+    let pose = Pose { posture: Posture::Standing, outfit: Outfit { holding: held, ..Outfit::BARE }, ..Pose::default() };
+    let figure = Figure::new(&pose, &crate::logic::player_pose::rig(&pose), Vec3::ZERO);
+    (fist_frame(&figure, Side::Right), figure.body_turn().inverse())
+}
+
+/// **How a thing in the palm stands in a figure's fist at rest**, in the
+/// holder's frame: its face to the holder's own eye, its top away from it
+/// -- the eye's hold (`EYE_PALM_UP`), which shows the thing's face to the
+/// eye, where the eye sees it from. The screen's fist is out in front of the
+/// eye, so its face is to the back and its top up; the figure's is under
+/// the eye at the hip, so its face is up and its top forward.
+///
+/// The eye's hold *as it stands* (`EYE_PALM_UP`, upright) put in the
+/// figure's fist was a plate stood on end under the eye, which a look down
+/// sees edge on: the pebble turned to a sliver as the look came down to the
+/// figure's fist, and the last of the turn took it into the screen's arm.
+fn palm_at_rest(held: BlockId) -> (Vec3, Vec3) {
+    let (fist, to_holder) = fist_at_rest(held);
+    let at = to_holder * fist.transform_point3(Vec3::ZERO);
+    let face = (Vec3::Y * primitive_shared::geometry::EYE_HEIGHT - at).normalize_or(Vec3::Z);
+    let forward = Vec3::NEG_Z;
+    let top = (forward - face * forward.dot(face)).normalize_or(Vec3::Y);
+    (top, top.cross(face))
 }
 
 /// **How big a thing in the eye's own fist is drawn**: blocks to a whole
@@ -1612,7 +1677,11 @@ const EYE_HAFT_SHARE: f32 = 0.2;
 /// knuckles its middle sits; a small thing in the palm, how far over them.
 const EYE_BLOCK: f32 = 0.32;
 const EYE_BLOCK_LIFT: f32 = 0.17;
-const EYE_PALM_LIFT: f32 = 0.08;
+///
+/// **A thing in the palm stands on the knuckles, its drawing's foot just
+/// into them** -- not its middle on the fist, which put the lower half of a
+/// handful of pebbles inside the end of the arm ("частично внутри руки").
+const EYE_PALM_LIFT: f32 = 0.03;
 /// ...and a thing in the palm drawn smaller than a tool, blocks to a whole
 /// picture: a loaf, a fish, a mouthful is a hand's size, and at the scale
 /// of a haft a cut of meat brought to the mouth filled half the frame.
@@ -1643,7 +1712,7 @@ pub(crate) fn eye_held_transform(model: &crate::engine::item_model::ItemModel, g
             Mat4::from_translation(fist + along * EYE_PALM_LIFT)
                 * Mat4::from_mat3(turn)
                 * Mat4::from_scale(Vec3::splat(EYE_PALM_SCALE))
-                * Mat4::from_translation(-(low + high) * 0.5)
+                * Mat4::from_translation(-Vec3::new((low.x + high.x) * 0.5, low.y, 0.0))
         }
         _ => {
             let held = match (grip, model.grip) {
@@ -1714,9 +1783,12 @@ fn eye_block_frame(fist: Vec3, along: Vec3, across: Vec3) -> Mat4 {
     Mat4::from_translation(fist + up * EYE_BLOCK_LIFT) * Mat4::from_mat3(Mat3::from_cols(side, up, side.cross(up))) * Mat4::from_scale(Vec3::splat(EYE_BLOCK))
 }
 
-/// ...and in a figure's: out in front of the fist, `HELD_BLOCK` across.
-fn block_frame(figure: &Figure) -> Mat4 {
-    fist_frame(figure, Side::Right) * Mat4::from_translation(Vec3::from(figure_file().block) * SCALE) * Mat4::from_scale(Vec3::splat(HELD_BLOCK))
+/// ...and in a figure's: the eye's, carried into its fist (`in_the_fist`).
+/// It was its own -- square in front of the knuckles, `HELD_BLOCK` across --
+/// and turned a third of a right angle in the screen's fist as the look came
+/// down to the figure's.
+fn block_frame(figure: &Figure, held: BlockId) -> Mat4 {
+    fist_frame(figure, Side::Right) * in_the_fist(held) * eye_block_frame(Vec3::ZERO, EYE_BLOCK_UP, EYE_BLOCK_ACROSS)
 }
 
 /// **Where the thing in the eye's right fist is, as one frame**: the
@@ -1751,7 +1823,7 @@ pub(crate) fn held_anchor_on(pose: &Pose, figure: &Figure, models: Option<&crate
     }
     Some(match models.and_then(|m| m.item_model(block)).map(|model| (Grip::of(block, true), model)) {
         Some((grip, model)) if grip != Grip::Block => held_sprite_transform_on(figure, pose, grip, model),
-        _ => block_frame(figure),
+        _ => block_frame(figure, block),
     })
 }
 
@@ -1888,7 +1960,7 @@ pub(crate) fn append_held_on(
                 model = cube_model(block, layers);
             }
             let (low, high) = crate::engine::mesh::extent(&model.0);
-            let transform = block_frame(figure)
+            let transform = block_frame(figure, block)
                 * Mat4::from_scale(Vec3::splat(1.0 / (high - low).max_element().max(1.0 / 16.0)))
                 * Mat4::from_translation(-(low + high) * 0.5);
             crate::engine::mesh::place_carried(&model.0, &model.1, transform, lit, vertices, indices);

@@ -92,6 +92,7 @@ pub fn update(
             // rhythm and half its noise. See
             // `Frame::held`.
             held: worked.held,
+            landed: worked.landed,
         },
     );
     // The floor arriving, jolted into the view. The

@@ -1955,3 +1955,120 @@ fn a_quick_nod_brings_the_thing_held_down_after_it_and_does_not_throw_it() {
         }
     }
 }
+
+/// One frame of `slow_look_down`: whether the screen's arms drew, where the
+/// middle of the thing held is on the screen, and which way one edge of it
+/// points in the eye's view space.
+struct Tilted {
+    down: f32,
+    screen: bool,
+    middle: Vec2,
+    edge: Vec3,
+}
+
+/// **The look brought down steadily from level to eighty degrees**, at
+/// `rate` degrees a second, with frames `dt(frame)` long -- a sixtieth, or
+/// the uneven tenth and twentieth of a debug build -- holding a block, built
+/// as the frame builds it: the screen's fist while its arms are drawn, the
+/// figure's always.
+fn slow_look_down(rate: f32, fov_degrees: f32, dt: impl Fn(usize) -> f32) -> Vec<Tilted> {
+    use primitive_shared::types::BLOCK_COBBLESTONE;
+    let own = PlayerState { outfit: Outfit { holding: BLOCK_COBBLESTONE, ..Outfit::BARE }, ..me(Posture::Standing, Outfit::BARE) };
+    let fov = fov_degrees.to_radians();
+    let layers = crate::engine::texture::FaceLayers::empty_for_test();
+    let eye = eye_over(Posture::Standing, FEET, 0.0).as_vec3();
+    let mut body = OwnBody::new();
+    let (mut t, mut frame) = (0.0f32, 0usize);
+    let mut out = Vec::new();
+    while t < 0.3 + 80.0 / rate + 0.3 {
+        let step = dt(frame);
+        t += step;
+        frame += 1;
+        let down = ((t - 0.3).max(0.0) * rate).min(80.0);
+        let pitch = -down.to_radians();
+        body.step(step, &Moment { feet: FEET, look_yaw: 0.0, pitch, on_ground: true, own: Some(&own), horse_yaw: None, free_look: None, fov_y: fov });
+        body.step_hands_holding(step, Some(BLOCK_COBBLESTONE), EyeHold::Block);
+        let look = Vec3::new(pitch.cos(), pitch.sin(), 0.0);
+        let mut hands = FirstPersonHands::default();
+        let screen = body.screen_hands();
+        if screen {
+            body.build_hands_holding(
+                Vec3::ZERO,
+                &LightMap::new(),
+                Mat4::look_to_rh(eye, look, Vec3::Y).inverse(),
+                fov,
+                crate::logic::hand::BodyMotion::default(),
+                Some(BLOCK_COBBLESTONE),
+                EyeHold::Block,
+                &layers,
+                None,
+                &mut hands,
+            );
+        }
+        let (mut figure, mut figure_indices, mut items, mut item_indices) = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
+        body.build_held_into(Vec3::ZERO, &layers, &LightMap::new(), None, &mut figure, &mut figure_indices, &mut items, &mut item_indices);
+        let drawn: Vec<Vec3> = if screen { hands.held.0.iter() } else { figure.iter() }.map(|v| in_view(Vec3::from(v.position), eye, pitch)).collect();
+        assert_eq!(drawn.len(), 24, "at {down} degrees the block is drawn by {} fists", usize::from(!hands.held.0.is_empty()) + usize::from(!figure.is_empty()));
+        let centre = drawn.iter().copied().sum::<Vec3>() / drawn.len() as f32;
+        out.push(Tilted { down, screen, middle: on_screen(centre, fov), edge: (drawn[1] - drawn[0]).normalize() });
+    }
+    out
+}
+
+/// **"При взгляде вниз рука трясётся и мерцает"**: a look brought down
+/// slowly from level to eighty degrees, at sixty frames a second and at a
+/// debug build's uneven ten to twenty-five, at fields of seventy, ninety-five
+/// and a hundred and twenty. The arms pass from the screen's to the figure's
+/// **once**, and are never taken back while the look goes on down; the thing
+/// held moves down the frame and turns one way, a little on every frame,
+/// with no frame throwing it.
+///
+/// It went to the figure's fist and back on every other frame for three
+/// degrees of the look -- sixty to sixty-three for a pebble, forty-seven to
+/// fifty for a stick: the figure's hold on what it held was meant to have a
+/// little slack under the floor once it had it (`FLOOR_SLACK`), and had it
+/// over the floor instead, so the frame after it took the thing it was below
+/// its own bar, the screen's arm took it back, and the frame after that the
+/// figure's passed the plain bar again. Two arms of two shapes in turn,
+/// thirty times a second -- and at a debug build's twelve, a slower shake.
+///
+/// And it turns **no more than two and a half degrees for a degree of the
+/// look** ("камень в руке крутится как попало"): a block turned five and a
+/// half on the way to a figure's fist that held it a third of a right angle
+/// round from the eye's hold, and three and a half once both held it alike,
+/// because it was turned to the figure's fist as the arms came forward from
+/// behind (`player_model::in_the_fist`, `OwnBody::unswung`).
+#[test]
+fn a_slow_look_down_hands_the_arms_over_once_and_moves_what_is_held_one_way() {
+    let uneven = [0.055, 0.09, 0.048, 0.1, 0.062, 0.04, 0.085, 0.07];
+    for (pace, rate) in [("sixty a second", 20.0), ("a debug build's", 20.0), ("sixty a second, slower", 8.0)] {
+        for fov in [70.0, 95.0, 120.0] {
+            let frames = if pace.starts_with("sixty") { slow_look_down(rate, fov, |_| FRAME) } else { slow_look_down(rate, fov, |f| uneven[f % uneven.len()]) };
+            let handovers: Vec<f32> = frames.windows(2).filter(|w| w[0].screen != w[1].screen).map(|w| w[1].down).collect();
+            assert!(handovers.len() <= 1, "{pace} at {fov}: the arms changed hands {} times, at {handovers:?} degrees down", handovers.len());
+            assert!(frames.windows(2).all(|w| w[0].screen || !w[1].screen), "{pace} at {fov}: the screen's arm took the thing back from the figure");
+            // Down the frame and back up it once the figure holds it, and
+            // a frame's move no more than the look's own degree carries it.
+            let mut turned = 0;
+            let mut worst = (0.0f32, 0.0f32);
+            for w in frames.windows(3) {
+                let (a, b, c) = (w[0].middle.y, w[1].middle.y, w[2].middle.y);
+                if (b - a) * (c - b) < -1e-6 && (b - a).abs() > 2e-3 && (c - b).abs() > 2e-3 {
+                    turned += 1;
+                }
+                let moved = w[1].middle.distance(w[2].middle);
+                let spun = w[1].edge.angle_between(w[2].edge).to_degrees();
+                let look = (w[2].down - w[1].down).max(0.3);
+                if moved / look > worst.0 {
+                    worst.0 = moved / look;
+                }
+                if spun / look > worst.1 {
+                    worst.1 = spun / look;
+                }
+            }
+            assert!(turned <= 2, "{pace} at {fov}: the thing held went up and down the frame {turned} times");
+            assert!(worst.0 < 0.1, "{pace} at {fov}: the thing held moved {:.3} of the frame's half-height for a degree of the look", worst.0);
+            assert!(worst.1 < 2.5, "{pace} at {fov}: the thing held turned {:.1} degrees for a degree of the look", worst.1);
+        }
+    }
+}

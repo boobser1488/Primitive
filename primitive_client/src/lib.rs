@@ -2419,6 +2419,7 @@ fn run(
                                 digging: None,
                                 swinging: false,
                                 held: None,
+                                landed: false,
                             },
                         );
 
@@ -3323,9 +3324,10 @@ fn run(
                     // the number that was asked to move.
                     if let Some(look) = &forced_look {
                         let (yaw, pitch) = look.angles(shots_taken);
-                        let turned = look.turned(world_ready_since.map_or(0.0, |since| since.elapsed().as_secs_f32()));
+                        let seconds = world_ready_since.map_or(0.0, |since| since.elapsed().as_secs_f32());
+                        let turned = look.turned(seconds);
                         camera.yaw = yaw + turned.to_radians();
-                        camera.pitch = pitch;
+                        camera.pitch = pitch - look.nodded(seconds).to_radians();
                         camera.shake = Vec3::ZERO;
                         camera.shake_angles = Vec3::ZERO;
                     }
@@ -3681,6 +3683,17 @@ fn run(
                     // The deck under the feet came about: so does the body
                     // (`Animator::carried_round`), before it follows the look.
                     own_body.carried_round(riding.turned_this_frame());
+                    // `PRIMITIVE_HOLD` puts the thing in the figure's fist as
+                    // well as the screen's: the arms hand it from one to the
+                    // other as the look goes down, and a figure holding what
+                    // the slot really holds handed over a different thing.
+                    let own_line = remote_players.own_state().map(|own| {
+                        let mut own = *own;
+                        if let Some(held) = shown_in_hand(None) {
+                            own.outfit.holding = held;
+                        }
+                        own
+                    });
                     own_body.step(
                         dt,
                         &logic::own_body::Moment {
@@ -3688,7 +3701,7 @@ fn run(
                             look_yaw: camera.yaw,
                             pitch: camera.pitch,
                             on_ground: player.grounded,
-                            own: remote_players.own_state(),
+                            own: own_line.as_ref(),
                             horse_yaw: entities.horseback.as_ref().map(|horseback| horseback.body.yaw),
                             free_look: free_look.looking_about(camera.yaw, camera.pitch),
                             fov_y: camera.fov_y_radians,

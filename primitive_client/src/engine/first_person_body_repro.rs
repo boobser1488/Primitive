@@ -1658,7 +1658,9 @@ fn shoot_for_the_mod(s: &Mod, device: &wgpu::Device, rig: &Rig, world: &World, t
         if let Some(rate) = s.tilt {
             // Down from level at `rate` degrees a second from half a
             // second in, as a mouse brings the look down, to `down`.
-            pitch = -((frame as f32 / FPS - 0.5).max(0.0) * rate).min(s.down).to_radians();
+            // A negative rate brings it up, to a negative `down`.
+            let gone = (frame as f32 / FPS - 0.5).max(0.0) * rate;
+            pitch = -(if rate >= 0.0 { gone.min(s.down) } else { gone.max(s.down) }).to_radians();
         }
         let before = (frames - frame) as f32 / FPS;
         let feet = stand - Vec3::X * (before * s.speed);
@@ -2153,4 +2155,171 @@ fn the_held_thing_frame_by_frame() {
     }
     let frames = held_frames(&textures, BLOCK_STONE_AXE, Gait::Still, 95.0, None, 60, |f| (f.saturating_sub(10) as f32 * 60.0 / 18.0).min(60.0));
     print("nod 0-60 in 0.3 s", &frames[5..]);
+}
+
+/// **"При взгляде вниз рука трясётся и мерцает"**: the look brought down
+/// slowly from level to eighty degrees, one continuous run of the game's
+/// clocks (`OwnBody`, `Hand`), and every frame of it photographed -- at
+/// sixty frames a second, and at the uneven ten to twenty-five a debug
+/// build draws (`TILT_PACE=slow`), which is where the owner saw it.
+///
+/// ```text
+/// GPU_REPRO_DIR=C:/Users/Admin/Downloads/flatcraft-nightcheck/hand MOD_TAG=before TILT_HELD=pebble,empty \
+///     cargo test -p primitive_client --lib the_look_tilting_down_frame_by_frame -- --ignored --nocapture
+/// ```
+///
+/// `TILT_HELD` names things of `TILT_THINGS`, `TILT_RATE` the degrees a
+/// second (20), `TILT_EVERY` photographs every n-th frame (1; 0 prints
+/// without photographing), `TILT_PACE` is `60`, `slow` or both. Writes
+/// `{tag}-tilt-{thing}-{pace}-{frame}.png` and prints a line a frame: the
+/// look, which fist draws, and where on the screen the arm's middle and the
+/// thing's middle are.
+#[test]
+#[ignore = "a tool: needs a GPU; photographs a slow look down frame by frame to GPU_REPRO_DIR"]
+fn the_look_tilting_down_frame_by_frame() {
+    let Some((device, queue)) = crate::engine::test_gpu() else {
+        println!("no GPU adapter on this machine; skipping");
+        return;
+    };
+    let out = std::env::var("GPU_REPRO_DIR").unwrap_or_else(|_| ".".to_string());
+    let tag = std::env::var("MOD_TAG").unwrap_or_else(|_| "after".to_string());
+    std::fs::create_dir_all(&out).expect("output directory");
+    let textures = TextureManager::load(device, queue, assets(), 16).expect("textures load");
+    let world = world(device, queue, &textures);
+    let rig = Rig::new(device, queue, &textures, assets(), (960, 540), 4);
+    let wanted = std::env::var("TILT_HELD").unwrap_or_else(|_| "empty,pebble".to_string());
+    let rate: f32 = std::env::var("TILT_RATE").ok().and_then(|v| v.parse().ok()).unwrap_or(20.0);
+    let every: usize = std::env::var("TILT_EVERY").ok().and_then(|v| v.parse().ok()).unwrap_or(1);
+    let paces: Vec<String> = std::env::var("TILT_PACE").unwrap_or_else(|_| "60,slow".to_string()).split(',').map(str::to_string).collect();
+    for name in wanted.split(',') {
+        let held = TILT_THINGS.iter().find(|(n, _)| *n == name).unwrap_or_else(|| panic!("{name} is not in TILT_THINGS")).1;
+        for pace in &paces {
+            let frames = tilt_run(&textures, &world, &rig, device, held, rate, pace, every, |frame, picture| {
+                let path = format!("{out}/{tag}-tilt-{name}-{pace}-{frame:03}.png");
+                picture.save(&path).expect("write png");
+            });
+            println!("{name} at {pace}: {frames} frames");
+        }
+    }
+}
+
+/// **"Камень в руке крутится как попало, частично внутри руки, при повороте
+/// выходит из неё"**: what the fist holds, every other frame at sixty a
+/// second, through a walk, a turn swept and let go, a look up, a look down
+/// and a blow -- the things of `TILT_HELD` (`pebble,stick,pick,log,bow` by
+/// default), at the owner's field of ninety-five.
+///
+/// ```text
+/// GPU_REPRO_DIR=C:/Users/Admin/Downloads/flatcraft-nightcheck/hand MOD_TAG=before \
+///     cargo test -p primitive_client --lib the_held_thing_moved_about -- --ignored --nocapture
+/// ```
+///
+/// Writes `{tag}-moved-{thing}-{movement}-{frame}.png`.
+#[test]
+#[ignore = "a tool: needs a GPU; photographs what the fist holds through every movement to GPU_REPRO_DIR"]
+fn the_held_thing_moved_about() {
+    let Some((device, queue)) = crate::engine::test_gpu() else {
+        println!("no GPU adapter on this machine; skipping");
+        return;
+    };
+    let out = std::env::var("GPU_REPRO_DIR").unwrap_or_else(|_| ".".to_string());
+    let tag = std::env::var("MOD_TAG").unwrap_or_else(|_| "after".to_string());
+    std::fs::create_dir_all(&out).expect("output directory");
+    let textures = TextureManager::load(device, queue, assets(), 16).expect("textures load");
+    let world = world(device, queue, &textures);
+    let rig = Rig::new(device, queue, &textures, assets(), (960, 540), 4);
+    let wanted = std::env::var("TILT_HELD").unwrap_or_else(|_| "pebble,stick,pick,log,bow".to_string());
+    let walking = crate::logic::physics::DEFAULT_MOVE_SPEED;
+    for name in wanted.split(',') {
+        let held = TILT_THINGS.iter().find(|(n, _)| *n == name).unwrap_or_else(|| panic!("{name} is not in TILT_THINGS")).1;
+        let movements = [
+            ("walk", Mod { held, fov: 95.0, speed: walking, ..modded("walk", 10.0) }, 60..84),
+            ("turn", Mod { held, fov: 95.0, turn: Some((0.5, 0.9, 4.0)), ..modded("turn", 10.0) }, 28..64),
+            ("up", Mod { held, fov: 95.0, tilt: Some(-60.0), ..modded("up", -35.0) }, 28..64),
+            ("down", Mod { held, fov: 95.0, tilt: Some(60.0), ..modded("down", 60.0) }, 28..90),
+            ("blow", Mod { held, fov: 95.0, strike_at: Some(12), ..modded("blow", 10.0) }, 10..90),
+            ("dig", Mod { held, fov: 95.0, digging: true, ..modded("dig", 25.0) }, 10..90),
+        ];
+        let moves = std::env::var("TILT_MOVES").unwrap_or_default();
+        for (movement, s, frames) in movements.into_iter().filter(|(m, _, _)| moves.is_empty() || moves.split(',').any(|w| w == *m)) {
+            for frame in frames.step_by(2) {
+                let picture = shoot_for_the_mod(&Mod { stop: Some(frame), ..s }, device, &rig, &world, &textures);
+                let path = format!("{out}/{tag}-moved-{name}-{movement}-{frame:03}.png");
+                picture.save(&path).expect("write png");
+            }
+            println!("{name} {movement}");
+        }
+    }
+}
+
+/// What `the_look_tilting_down_frame_by_frame` can put in the fist.
+const TILT_THINGS: [(&str, BlockId); 9] = [
+    ("empty", primitive_shared::types::BLOCK_AIR),
+    ("pebble", primitive_shared::types::BLOCK_PEBBLE),
+    ("stick", primitive_shared::types::BLOCK_STICK),
+    ("pick", BLOCK_STONE_PICKAXE),
+    ("axe", BLOCK_STONE_AXE),
+    ("log", primitive_shared::types::BLOCK_LOG),
+    ("bow", primitive_shared::arms::BLOCK_BOW),
+    ("block", primitive_shared::types::BLOCK_COBBLESTONE),
+    ("flint", primitive_shared::types::BLOCK_FLINT),
+];
+
+/// The frame times of `TILT_PACE=slow`: a debug build's, uneven, ten to
+/// twenty-five a second.
+const SLOW_FRAMES: [f32; 8] = [0.055, 0.09, 0.048, 0.1, 0.062, 0.04, 0.085, 0.07];
+
+/// One run of `the_look_tilting_down_frame_by_frame`; how many frames.
+#[allow(clippy::too_many_arguments)]
+fn tilt_run(
+    textures: &TextureManager,
+    world: &World,
+    rig: &Rig,
+    device: &wgpu::Device,
+    held: BlockId,
+    rate: f32,
+    pace: &str,
+    every: usize,
+    mut save: impl FnMut(usize, image::RgbaImage),
+) -> usize {
+    let fov = 95.0f32;
+    rig.fov.set(fov);
+    let layers = textures.face_layers();
+    let own = me(Posture::Standing, dressed(held), STAND, 0.0, false);
+    let mut body = OwnBody::new();
+    let mut hand = crate::logic::hand::Hand::new();
+    let (mut t, mut frame) = (0.0f32, 0usize);
+    let to = 80.0f32;
+    let end = 0.5 + to / rate + 0.5;
+    while t < end {
+        let dt = if pace == "slow" { SLOW_FRAMES[frame % SLOW_FRAMES.len()] } else { 1.0 / FPS };
+        t += dt;
+        let down = ((t - 0.5).max(0.0) * rate).min(to);
+        let pitch = -down.to_radians();
+        let eye = Resting::Standing.eye(STAND.as_dvec3()).as_vec3();
+        body.step(
+            dt,
+            &Moment { feet: STAND.as_dvec3(), look_yaw: 0.0, pitch, on_ground: true, own: Some(&own), horse_yaw: None, free_look: None, fov_y: fov.to_radians() },
+        );
+        hand.update(dt, false, 0.0, true, Some(held));
+        body.step_hands(dt, Some(held), Some(textures));
+        let mut scratch = Geometry::default();
+        body.build_held_into(ORIGIN, &layers, &world.light, Some(textures), &mut scratch.entity.0, &mut scratch.entity.1, &mut scratch.item.0, &mut scratch.item.1);
+        let look = Vec3::new(pitch.cos(), pitch.sin(), 0.0);
+        let to_world = glam::Mat4::look_to_rh(eye - ORIGIN, look, Vec3::Y).inverse();
+        let mut g = Geometry::default();
+        draw_for_the_mod(&body, &hand, world, textures, eye, to_world, fov, held, &mut g);
+        let seen = |points: Vec<Vec3>| held_seen(&points, to_world, fov).map_or("-".to_string(), |h| format!("({:+.3},{:+.3})", h.middle.x, h.middle.y));
+        let arm = seen(g.arms.0.iter().map(|v| Vec3::from(v.position)).collect());
+        let screen_held = seen(g.held.0.iter().map(|v| Vec3::from(v.position)).chain(g.held_items.0.iter().map(|v| Vec3::from(v.position))).collect());
+        let figure_held = seen(g.entity.0.iter().map(|v| Vec3::from(v.position)).chain(g.item.0.iter().map(|v| Vec3::from(v.position))).collect());
+        println!("  {frame:3} t={t:.3} dt={dt:.3} down={down:5.1} screen={} arm={arm} held={screen_held} figure={figure_held}", u8::from(body.screen_hands()));
+        if every > 0 && frame % every == 0 {
+            let models = models(device, &g);
+            rig.frame(Look::After, Quality::Balanced, true, world, &models, (eye, eye + look), 0.5);
+            save(frame, rig.read());
+        }
+        frame += 1;
+    }
+    frame
 }

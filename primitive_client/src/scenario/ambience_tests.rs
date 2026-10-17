@@ -58,6 +58,7 @@ fn hear(s: &mut Scenario, sky: &mut crate::engine::sky::Sky) {
         digging: None,
         swinging: false,
         held: None,
+        landed: false,
     };
     s.soundscape.update(&s.audio, &frame);
     let heard = s.sim.heard();
