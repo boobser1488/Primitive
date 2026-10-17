@@ -656,7 +656,7 @@ const EQUIP_UP_SECONDS: f32 = 0.24;
 /// hand is twice that; past it is the forearm, which nothing held may be
 /// in (`seat_out_of_the_arm`). And how far clear of the forearm the
 /// thing's deepest corner is kept.
-const HAND_LENGTH: f32 = 3.0 / 16.0;
+pub(crate) const HAND_LENGTH: f32 = 3.0 / 16.0;
 const SEAT_CLEAR: f32 = 0.01;
 
 /// **A drawn bow, laid out on the frame** ("лук натянутый"): where the

@@ -1329,3 +1329,50 @@ fn a_head_turned_to_a_look_faces_that_look_and_not_the_other_way_round() {
         assert!(off.abs() < 0.05, "{posture:?}, a head turned {head_yaw:.2} faces {:.2} off the look", off);
     }
 }
+
+/// **A pebble in a figure's fist is in the fingers at the end of the hand**,
+/// not on the arm: its middle in the hand's box (the last
+/// `own_body::HAND_LENGTH` of the forearm), nothing of it up the arm past
+/// the wrist, and some of it out of the fist where it can be seen. The same
+/// for every thing in the palm, at rest and mid-stride.
+///
+/// "Выглядит как будто камень в кисти": the drawing's foot was stood on the
+/// fist's middle and lifted half the forearm's depth towards the eye, and a
+/// forearm carried forward points down -- the pebble lay level from the
+/// middle of the hand back over the wrist, three sixteenths of it up the
+/// arm and its middle three quarters of a sixteenth off the knuckles
+/// (`palm_in_fist`).
+#[test]
+fn a_pebble_in_a_figure_s_fist_is_in_the_fingers_past_the_wrist_and_not_on_the_forearm() {
+    use primitive_shared::types::{BLOCK_COOKED_MEAT, BLOCK_FLINT, BLOCK_PEBBLE};
+    let arm = &PARTS[FOREARM_RIGHT];
+    let low = Vec3::from(arm.at) - Vec3::from(arm.size) * 0.5;
+    let high = Vec3::from(arm.at) + Vec3::from(arm.size) * 0.5;
+    let wrist = low.y + crate::logic::own_body::HAND_LENGTH / SCALE;
+    // Half a sixteenth of slack round the hand: the fingers are the box.
+    let slack = 0.5;
+    for (block, path) in [(BLOCK_PEBBLE, "terrain/pebble.png"), (BLOCK_FLINT, "tools/flint.png"), (BLOCK_COOKED_MEAT, "food/cooked_meat.png")] {
+        let model = sprite(path);
+        assert_eq!(Grip::of(block, true), Grip::Palm, "{path} is not held in the palm");
+        for pose in [holding(block), Pose { speed: WALKING, ..holding(block) }] {
+            let figure = Figure::new(&pose, &rig(&pose), Vec3::new(3.0, 70.0, -8.0));
+            let transform = held_sprite_transform_on(&figure, &pose, Grip::Palm, &model);
+            let (mut items, mut item_indices) = (Vec::new(), Vec::new());
+            model.append_transformed(&mut items, &mut item_indices, transform, 0, 15, 0);
+            // Into the forearm's own units: y up the arm from its end, the
+            // hand below `wrist`.
+            let to_arm = (figure.root * figure.bones[FOREARM_RIGHT]).inverse();
+            let points: Vec<Vec3> = items.iter().map(|v| to_arm.transform_point3(Vec3::from(v.position))).collect();
+            let middle = points.iter().sum::<Vec3>() / points.len() as f32;
+            let case = format!("{path} at a speed of {}", pose.speed);
+            let in_hand = |p: Vec3, slack: f32| {
+                (0..3).all(|axis| p[axis] >= low[axis] - slack && p[axis] <= high[axis] + slack) && p.y <= wrist + slack
+            };
+            assert!(middle.y < wrist, "{case}: its middle is {:.2} sixteenths up the arm, past the wrist at {wrist}", middle.y - low.y);
+            assert!(in_hand(middle, slack), "{case}: its middle {middle} is not in the fist ({low} to {high}, the wrist at {wrist})");
+            let furthest = points.iter().map(|p| p.y).fold(f32::MIN, f32::max);
+            assert!(furthest <= wrist, "{case}: it reaches {:.2} sixteenths up the forearm past the wrist", furthest - wrist);
+            assert!(points.iter().any(|&p| !in_hand(p, 0.0)), "{case}: all of it is inside the fist, and nothing shows");
+        }
+    }
+}
