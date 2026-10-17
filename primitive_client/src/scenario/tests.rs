@@ -3515,6 +3515,10 @@ fn a_thing_set_down_on_a_lip_a_slab_and_a_stair_lies_on_it_and_is_picked_up_agai
         let aim = DVec3::new(f64::from(cell.0) + across, f64::from(cell.1) + f64::from(top), f64::from(cell.2) + 0.5);
         s.select(t::BLOCK_COPPER_KNIFE);
         s.look_at(aim);
+        // **Given the frames the cell takes to arrive.** Asked at once, it
+        // was asked of a chunk a busy machine had not meshed yet, and the
+        // full suite saw "not aiming" about one run in two.
+        s.until(2.0, |s| s.aimed().map(|(c, _)| c) == Some(cell));
         assert_eq!(s.aimed().map(|(c, _)| c), Some(cell), "not aiming at the {}", t::block_name(ground));
         let before = s.inventory.count(t::BLOCK_COPPER_KNIFE);
         s.hold(Action::Sprint);
