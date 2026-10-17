@@ -3195,9 +3195,10 @@ async fn tick_loop(ctx: Arc<Context>) {
                     .unwrap_or_else(|e| e.into_inner())
                     .set_weather(weather);
                 weather_changed(&ctx, weather);
-                if let Some(frame) = players::frame(&ServerMessage::WeatherSync { weather }) {
+                let sync = ServerMessage::WeatherSync { weather };
+                if let Some(frame) = players::frame(&sync) {
                     for handle in ctx.registry.handles() {
-                        handle.send_raw(Arc::clone(&frame));
+                        handle.send_frame(Arc::clone(&frame), &sync);
                     }
                 }
                 if ctx.options.logging {
@@ -3566,10 +3567,10 @@ async fn tick_loop(ctx: Arc<Context>) {
             }
         }
 
-        // **Whatever pack or clothes a full queue refused, again** --
-        // after the pick-ups, which are the commonest change to a pack a
-        // tick makes. See `resend_owed`.
-        resend_owed(&handles);
+        // **Whatever a full queue refused, again** -- after the pick-ups,
+        // which are the commonest change to a pack a tick makes. See
+        // `resend_owed`.
+        resend_owed(&ctx, &handles);
 
         // Where everybody is, sampled once and reused by the three
         // things that need it: the animals, which decide what to run
@@ -7329,10 +7330,15 @@ pub(crate) fn send_inventory(handle: &Arc<players::PlayerHandle>) {
     }
 }
 
-/// **The pack and the clothes a client is owed, sent again.** Once a tick,
-/// for every player whose queue has room: `send_inventory` and
-/// `send_equipment` leave their flag up when the queue refused the snapshot,
-/// and this is what makes a flag that is up a promise rather than a note.
+/// **Everything a client is owed, sent again.** Once a tick, for every
+/// player whose queue has room: what a full queue refused (`net::owed`), and
+/// the pack and the clothes whose flags `send_inventory` and `send_equipment`
+/// left up. This is what makes a refusal a delay rather than a loss.
+///
+/// **In the order a client needs them**: the cells first, because a pack
+/// that arrives ahead of the block it was spent on is a pack drawn against
+/// the wrong world; then where the body is; then the pack and the clothes;
+/// then every kept state, in `owed::Slot`'s order.
 ///
 /// Rejected: **sending the pack every few seconds whatever happened.** It
 /// would heal the same loss, a few seconds late, and cost a whole pack on
@@ -7342,7 +7348,7 @@ pub(crate) fn send_inventory(handle: &Arc<players::PlayerHandle>) {
 /// its order with the rest -- a pack arriving ahead of the block update that
 /// spent from it is a pack drawn against the wrong world for a frame -- and
 /// two queues would have to be ordered against each other by hand.
-pub(crate) fn resend_owed(handles: &[Arc<players::PlayerHandle>]) {
+pub(crate) fn resend_owed(ctx: &Arc<Context>, handles: &[Arc<players::PlayerHandle>]) {
     for handle in handles {
         // Not into a queue that is still full: the try would only be
         // refused again and counted against the player as one more drop
@@ -7352,9 +7358,75 @@ pub(crate) fn resend_owed(handles: &[Arc<players::PlayerHandle>]) {
         if handle.room() == 0 {
             continue;
         }
+        if handle.owes() {
+            resend_owed_cells(ctx, handle);
+            resend_owed_correction(handle);
+        }
         send_inventory(handle);
         send_equipment(handle);
+        if handle.owes_kept() {
+            let (at_station, loaded) = {
+                let state = handle.state.lock().unwrap_or_else(|e| e.into_inner());
+                (state.station.is_some(), state.loaded_chunks.clone())
+            };
+            handle.resend_kept(|slot| match (slot, slot.cell()) {
+                (crate::net::owed::Slot::Station, _) => at_station,
+                (_, Some(cell)) => loaded.contains(&ChunkPos::from_global(cell.0, cell.2).0),
+                _ => true,
+            });
+        }
     }
+}
+
+/// **The cells a client missed, as the world has them now** -- not as the
+/// lost messages had them, which may be two changes old. Only for chunks the
+/// client still holds: one it let go of comes back whole when it is asked
+/// for again.
+fn resend_owed_cells(ctx: &Arc<Context>, handle: &Arc<players::PlayerHandle>) {
+    let cells = handle.take_owed_cells();
+    if cells.is_empty() {
+        return;
+    }
+    let loaded = handle.state.lock().unwrap_or_else(|e| e.into_inner()).loaded_chunks.clone();
+    let changes: Vec<BlockChange> = cells
+        .into_iter()
+        .filter(|&(x, _, z)| loaded.contains(&ChunkPos::from_global(x, z).0))
+        .filter_map(|(x, y, z)| {
+            let block_id = ctx.world.cached_block(x, y, z)?;
+            Some(BlockChange { global_x: x, global_y: y, global_z: z, block_id })
+        })
+        .collect();
+    // A refusal of these is noted again by the send itself, cell by cell.
+    for batch in changes.chunks(OWED_CELLS_A_MESSAGE) {
+        if !handle.send(ServerMessage::BlockUpdates(batch.to_vec())) {
+            break;
+        }
+    }
+}
+
+/// How many cells one message sent again carries: a few tens of kilobytes,
+/// so that a storm of falling sand owed to a client is a handful of messages
+/// and not one that holds its writer up.
+const OWED_CELLS_A_MESSAGE: usize = 2048;
+
+/// **A correction the client never heard, as where the server has the body
+/// now.** Not the place the lost one named: the anticheat may have allowed
+/// the player on from it since, and putting them back there would be a
+/// second correction for nothing.
+fn resend_owed_correction(handle: &Arc<players::PlayerHandle>) {
+    let Some(reason) = handle.take_owed_correction() else {
+        return;
+    };
+    let at = {
+        let mut state = handle.state.lock().unwrap_or_else(|e| e.into_inner());
+        let at = state.position;
+        // `teleport`'s two, for its reasons: the anticheat judges from here,
+        // and a correction is not a fall.
+        state.anticheat.reset_to(at);
+        state.vitals.clear_fall();
+        at
+    };
+    handle.send(ServerMessage::PositionCorrection { x: at.0, y: at.1, z: at.2, reason });
 }
 
 /// Tells a player everything they have held. On join; after that
@@ -9547,11 +9619,12 @@ pub(crate) fn broadcast_changes(ctx: &Arc<Context>, changes: Vec<BlockChange>) {
         by_chunk.entry(pos).or_default().push(change);
     }
     for (pos, batch) in by_chunk {
-        let Some(frame) = players::frame(&ServerMessage::BlockUpdates(batch)) else {
+        let updates = ServerMessage::BlockUpdates(batch);
+        let Some(frame) = players::frame(&updates) else {
             continue;
         };
         for subscriber in ctx.registry.subscribers(pos) {
-            subscriber.send_raw(Arc::clone(&frame));
+            subscriber.send_frame(Arc::clone(&frame), &updates);
         }
     }
 }

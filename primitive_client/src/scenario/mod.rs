@@ -227,6 +227,11 @@ mod horse_tests;
 // queue refused, sent again once there is room. See `earth_tests`.
 #[cfg(test)]
 mod earth_tests;
+// Everything else a full queue refused -- a block, a chest, a death, a
+// correction, a horse, the coils, the anvil, the sky -- sent again once there
+// is room. See `owed_tests`.
+#[cfg(test)]
+mod owed_tests;
 // The throw as a hold of the drop key: a tap at the feet, further the longer
 // it is held, where the stones land and what the server makes of the claim.
 // See `throw_tests`.
