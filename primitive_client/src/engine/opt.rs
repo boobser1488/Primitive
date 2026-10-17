@@ -689,6 +689,14 @@ pub fn entity_watch() -> bool {
     *ON.get_or_init(|| flag_or("PRIMITIVE_OPT_ENTITY_WATCH", true))
 }
 
+/// **Whether the player's own figure retakes only the near shadow picture**
+/// (`shadow::NearCache::figure_due`): `PRIMITIVE_OPT_OWN_FIGURE_NEAR=0` is
+/// both pictures, as before.
+pub fn own_figure_near() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| flag_or("PRIMITIVE_OPT_OWN_FIGURE_NEAR", true))
+}
+
 /// Whether the sun's rays walk through a `BlockCursor`:
 /// `PRIMITIVE_OPT_SUN_CURSOR=0` is a map lookup a cell, as before.
 pub fn sun_cursor() -> bool {
@@ -1014,6 +1022,7 @@ pub fn announce() {
         (readout_every_frame(), "readout-every-frame"),
         (!entity_watch(), "no-entity-watch"),
         (!sun_cursor(), "no-sun-cursor"),
+        (!own_figure_near(), "no-own-figure-near"),
         (no_mottle(), "no-mottle"),
         (no_light(), "no-light"),
         (cheap_light(), "cheap-light"),

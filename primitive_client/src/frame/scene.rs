@@ -54,6 +54,10 @@ pub struct Dynamic {
     /// build (`renderer::Scene::figures_moved`).
     pub figures_moved: bool,
     figure_watch: FigureWatch,
+    /// The same for the player's own figure, the rest of the buffer
+    /// (`renderer::Scene::own_figure_moved`).
+    pub own_figure_moved: bool,
+    own_figure_watch: FigureWatch,
     /// The same, for `entity_mesh` (`renderer::Scene::entities_moved`).
     pub entities_moved: bool,
     entity_watch: FigureWatch,
@@ -107,6 +111,8 @@ impl Dynamic {
             figure_shadow_mesh: graphics.new_dynamic_mesh(),
             figures_moved: false,
             figure_watch: FigureWatch::default(),
+            own_figure_moved: false,
+            own_figure_watch: FigureWatch::default(),
             entities_moved: false,
             entity_watch: FigureWatch::default(),
             break_mesh: graphics.new_dynamic_mesh(),
@@ -476,14 +482,21 @@ pub fn build(
     dynamic.figure_shadow_vertices.clear();
     dynamic.figure_shadow_indices.clear();
     let casting = graphics.casts_shadows();
+    let mut others = 0;
     if casting {
         dynamic.figure_shadow_vertices.extend_from_slice(&dynamic.actor_vertices);
         dynamic.figure_shadow_indices.extend_from_slice(&dynamic.actor_indices);
+        others = dynamic.figure_shadow_vertices.len();
         if let Some(own_body) = own_body {
             own_body.build_shadow_into(render_origin, &mut dynamic.figure_shadow_vertices, &mut dynamic.figure_shadow_indices);
         }
     }
-    dynamic.figures_moved = dynamic.figure_watch.moved(&dynamic.figure_shadow_vertices);
+    // Everybody else, and the player's own figure, watched apart: the own
+    // one breathes, and only the near shadow picture has to follow it
+    // (`shadow::NearCache::figure_due`).
+    let (everybody_else, own_figure) = dynamic.figure_shadow_vertices.split_at(others);
+    dynamic.figures_moved = dynamic.figure_watch.moved(everybody_else);
+    dynamic.own_figure_moved = dynamic.own_figure_watch.moved(own_figure);
     graphics.write_dynamic_mesh(&mut dynamic.figure_shadow_mesh, &dynamic.figure_shadow_vertices, &dynamic.figure_shadow_indices);
     // The lid as the frame is drawing it, so the outline goes round the lid
     // where it is. See `mining::model_faces`.
