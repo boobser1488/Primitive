@@ -18,6 +18,9 @@
 use super::*;
 use primitive_shared::types as t;
 
+/// A thing to look for on the ground, by name, and what it is.
+type Wanted = (&'static str, fn(BlockId) -> bool);
+
 fn no_corrections(s: &Scenario) {
     assert!(s.corrections.is_empty(), "the server corrected {}: {:?}", s.name, s.corrections);
 }
@@ -155,12 +158,14 @@ fn a_newcomer_walks_the_generated_meadow_to_a_stone_a_tuft_and_a_stick_and_comes
     let knows = |s: &Scenario| super::tests::knowledge(s);
     assert_eq!(first_step(&knows(&s)), Some(FirstStep::Stone), "a player who woke up with nothing was not told about a stone");
 
-    let wanted: [(&str, BlockId, fn(BlockId) -> bool); 3] = [
-        ("stone", t::BLOCK_PEBBLE, |b| primitive_shared::ground::stands_in_for(t::BLOCK_PEBBLE, b)),
-        ("fibre", t::BLOCK_FIBER, |b| t::block_drop(b) == Some(t::BLOCK_FIBER)),
-        ("stick", t::BLOCK_STICK, |b| t::block_drop(b) == Some(t::BLOCK_STICK) || t::block_kind(b) == t::BLOCK_STICK),
+    // A stone of whatever rock the ground is: the pebbles lying on
+    // limestone are limestone pebbles (`ground::rubble_of`).
+    let wanted: [Wanted; 3] = [
+        ("stone", |b| primitive_shared::ground::stands_in_for(t::BLOCK_PEBBLE, b)),
+        ("fibre", |b| t::block_drop(b) == Some(t::BLOCK_FIBER)),
+        ("stick", |b| t::block_drop(b) == Some(t::BLOCK_STICK) || t::block_kind(b) == t::BLOCK_STICK),
     ];
-    for (n, (what, kind, test)) in wanted.into_iter().enumerate() {
+    for (n, (what, test)) in wanted.into_iter().enumerate() {
         // Looked for round the feet, and if there is none in sight, walked
         // on forty blocks the way a player sets off to look.
         let mut found = nearest(&s, 40, test);
@@ -183,7 +188,6 @@ fn a_newcomer_walks_the_generated_meadow_to_a_stone_a_tuft_and_a_stick_and_comes
         println!("[newcomer] {what}: {:?} at {cell:?}, walked there {walked}, feet {:?}", s.block(cell).map(t::block_name), s.feet());
         assert!(walked, "a newcomer could not walk to the {what} at {cell:?} from {:?}", s.feet());
         s.shot(&format!("newcomer/{:02}_at_the_{what}", n * 2 + 1));
-        let _ = kind;
         let before = s.inventory.total_items();
         assert!(break_it(&mut s, cell, 8.0), "the {what} at {cell:?} ({:?}) would not break by hand", s.block(cell).map(t::block_name));
         assert!(pick_up(&mut s, before), "the {what} broke and never came into the pack");
@@ -412,7 +416,7 @@ fn a_deer_is_stoned_run_down_struck_with_an_axe_butchered_roasted_and_eaten_and_
     let heard = s.heard.len();
     s.use_aimed();
     s.seconds(1.0);
-    println!("[hunt] after a drink: hydration {}; heard {:?}", s.body.hydration, &s.heard[heard..].iter().filter(|m| matches!(m, ServerMessage::Notice { .. } | ServerMessage::Said { .. })).collect::<Vec<_>>());
+    println!("[hunt] after a drink: hydration {}; heard {:?}", s.body.hydration, s.heard[heard..].iter().filter(|m| matches!(m, ServerMessage::Notice { .. } | ServerMessage::Said { .. })).collect::<Vec<_>>());
     s.shot("hunt/drink");
     no_corrections(&s);
 }
