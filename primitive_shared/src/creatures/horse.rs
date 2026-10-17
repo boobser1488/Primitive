@@ -262,7 +262,16 @@ pub const GRIP: f32 = 10.0;
 
 /// How high a jump lifts its feet, in blocks: a block and a bit, so a
 /// one-block wall or bank is cleared and a two-block wall is not.
-pub const JUMP_HEIGHT: f32 = 1.25;
+///
+/// **A block and a third, and it was a block and a quarter.** The country
+/// is laid in lips: turf three quarters high beside a whole block of rock or
+/// turf is a rise of a block and a quarter, and a jump of exactly that
+/// reaches the top with nothing to spare -- floating-point nothing, so the
+/// forelegs met the face at the top of every jump and a ridden horse stood
+/// at a boulder in a meadow, jumping, for as long as the rider held the key.
+/// A wall two blocks over that lip is still a wall
+/// (`a_horse_standing_on_a_lip_jumps_onto_the_block_beside_it_at_any_frame_rate`).
+pub const JUMP_HEIGHT: f32 = 1.35;
 /// Gravity, the animals' own (the server's `logic::animals::GRAVITY`).
 pub const GRAVITY: f32 = -22.0;
 /// The fastest it falls.
@@ -920,7 +929,14 @@ where
         body.on_ground = false;
     } else {
         if reins.jump && body.on_ground && body.wind >= JUMP_COST * 0.5 {
-            body.vy = (2.0 * -GRAVITY * JUMP_HEIGHT).sqrt();
+            // **Half a step of gravity on top**, because the step below takes
+            // gravity off before it moves: without it the feet came up
+            // `v * dt / 2` short of `JUMP_HEIGHT` -- a block and a fifth at
+            // sixty frames, barely a block at the server's twenty -- and the
+            // server's horse and the client's prediction jumped to different
+            // heights. With it the top of the jump is `JUMP_HEIGHT` at any
+            // frame rate, to a hair (`GRAVITY * dt * dt / 8`).
+            body.vy = (2.0 * -GRAVITY * JUMP_HEIGHT).sqrt() - GRAVITY * dt * 0.5;
             body.wind = (body.wind - JUMP_COST).max(0.0);
             body.on_ground = false;
         }

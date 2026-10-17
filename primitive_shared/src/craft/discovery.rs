@@ -119,9 +119,28 @@ impl Discovered {
         self.kinds.is_empty()
     }
 
-    /// Whether this kind of block has ever been in the pack.
+    /// Whether this kind of block -- or another rock's or wood's form of it --
+    /// has ever been in the pack.
+    ///
+    /// **A stone of the country is a stone.** The pebbles lying on granite
+    /// are granite pebbles (`ground::rubble_of`), and a forest of firs drops
+    /// fir logs; asked by the common id alone, a newcomer on granite with a
+    /// pocket of stones was told "stones lie on the ground" for ever, and the
+    /// path page never moved for a player who had only ever cut fir. What the
+    /// first steps and the ladder ask is whether the *thing* has been held,
+    /// and any rock's pebble is that thing. Which form a recipe's row takes
+    /// is a question about the row, and [`Discovered::of`] asks it there.
     pub fn has_held(&self, block: BlockId) -> bool {
-        self.kinds.binary_search(&block_kind(block)).is_ok()
+        let kind = block_kind(block);
+        self.held_exactly(kind)
+            || self.kinds.iter().any(|&held| {
+                held != kind && (crate::ground::stands_in_for(kind, held) || crate::wood::as_oak(held) == kind)
+            })
+    }
+
+    /// Whether exactly this kind has been in the pack.
+    fn held_exactly(&self, kind: BlockId) -> bool {
+        self.kinds.binary_search(&kind).is_ok()
     }
 
     /// Records one block. Answers whether that was news.
@@ -168,7 +187,11 @@ impl Discovered {
                 continue;
             }
             seen.push(kind);
-            if self.has_held(kind) {
+            // What the row would take in the pack, and nothing wider: a row
+            // that makes rubble takes only the common rubble it names
+            // (`crafting::other_ground`), so a granite pebble is no lead to
+            // it, while it is to an axe head.
+            if self.held_exactly(kind) || crate::crafting::stand_ins_for(recipe, kind).any(|other| self.held_exactly(other)) {
                 held += 1;
             } else {
                 missing_kinds += 1;

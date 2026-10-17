@@ -679,6 +679,16 @@ fn refused_slots(inventory: &Inventory, recipe: &Recipe, block: BlockId) -> Vec<
         .collect()
 }
 
+/// What else this row takes in the place of `block`: another wood's form of
+/// it, another rock's rubble or a soil, a better rung of a tool's ladder.
+/// The same list `count_for` counts, for the knowledge (`Discovered::of`) to
+/// read the row the way the craft does.
+pub fn stand_ins_for(recipe: &Recipe, block: BlockId) -> impl Iterator<Item = BlockId> + '_ {
+    other_woods(recipe, block)
+        .chain(other_ground(recipe, block))
+        .chain(other_tools(block).filter(move |_| used_tool(recipe) == Some(block)))
+}
+
 /// How many of `block` in this pack the recipe would take.
 fn count_for(inventory: &Inventory, recipe: &Recipe, block: BlockId) -> u32 {
     let refused: u32 = refused_slots(inventory, recipe, block)
@@ -686,12 +696,10 @@ fn count_for(inventory: &Inventory, recipe: &Recipe, block: BlockId) -> u32 {
         .map(|slot| inventory.count_in(slot))
         .sum();
     let own = inventory.count(block).saturating_sub(refused);
-    own + other_woods(recipe, block)
-        .chain(other_ground(recipe, block))
-        // ...and the better rungs of a tool's ladder, so a player who
-        // replaced their flint chisel with a bronze one does not find the
-        // rows it unlocked greyed out again. See `other_tools`.
-        .chain(other_tools(block).filter(|_| used_tool(recipe) == Some(block)))
+    // ...the better rungs of a tool's ladder among them, so a player who
+    // replaced their flint chisel with a bronze one does not find the rows
+    // it unlocked greyed out again. See `other_tools`.
+    own + stand_ins_for(recipe, block)
         .map(|stand_in| inventory.count(stand_in))
         .sum::<u32>()
 }

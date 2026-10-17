@@ -845,10 +845,63 @@ impl WorldGen {
             (LOWLAND.contains(&rise) && sea_near(x, z) && !self.with_exact_slow(x, z, || self.on_island(x, z))).then_some(())
         })
         .map(|(at, ())| at);
-        let found = coast.or(first_dry).unwrap_or(home);
+        // **No ground at all in the zone's band is not a reason to land in
+        // the sea.** Three seeds in ten of the Earth-sized planet read the
+        // whole pattern round the parallel and found nothing dry, and the
+        // world was laid at its centre regardless: an ocean forty-five
+        // blocks deep, where the spawn search then read three kilometres of
+        // water and woke the player swimming with no shore in sight. So the
+        // same pattern is asked again across the latitudes people live in,
+        // for the first dry ground, and the world's latitude is wherever
+        // that is -- a colder or a hotter start than the zone promised, but
+        // a start. Rejected: the unbounded `landing`, which is the 230 s
+        // this function exists to avoid; and the same circles again over a
+        // wider band, which were tried and still stepped over the land of a
+        // seed whose northern half is all sea -- thirty-two columns on a
+        // circle thousands of kilometres round is a sieve. A grid of every
+        // second degree, read nearest first, is at most eleven thousand
+        // columns of the overview and usually a handful.
+        let wider = || {
+            let circumference = f64::from(lap.circumference());
+            let home_latitude = f64::from(super::PLANET_ORIGIN_DEGREES) + f64::from(home.1) / lap.blocks_per_degree();
+            let home_longitude = f64::from(home.0) / circumference * 360.0 - 180.0;
+            let mut grid: Vec<(f64, f64, f64)> = (-LIVED_IN / 2..=LIVED_IN / 2)
+                .flat_map(|lat| (-90..90).map(move |lon| (f64::from(lat * 2), f64::from(lon * 2))))
+                .map(|(latitude, longitude)| {
+                    let east = (longitude - home_longitude + 540.0).rem_euclid(360.0) - 180.0;
+                    let far = (latitude - home_latitude).powi(2) + (east * latitude.to_radians().cos()).powi(2);
+                    (far, latitude, longitude)
+                })
+                .collect();
+            grid.sort_by(|a, b| a.0.total_cmp(&b.0));
+            // Low ground in the zone's own latitudes first -- the climate
+            // the player asked for, and ground the spawn search will take
+            // (at fifty-six degrees on the first seed found, the search read
+            // its three kilometres for fourteen seconds and settled on a
+            // hilltop) -- and only then any dry ground at all.
+            let zone = f64::from(self.origin_degrees);
+            let low = grid
+                .iter()
+                .filter(|&&(_, latitude, _)| (latitude - zone).abs() <= 8.0)
+                .map(|&(_, latitude, longitude)| planet_column(lap, latitude, longitude))
+                .find(|&(x, z)| LOWLAND.contains(&(self.coarse_ground(lap.wrap(x), z) - super::SEA_LEVEL)));
+            low.or_else(|| {
+                grid.iter()
+                    .map(|&(_, latitude, longitude)| planet_column(lap, latitude, longitude))
+                    .find(|&(x, z)| self.coarse_ground(lap.wrap(x), z) > super::SEA_LEVEL + 1)
+            })
+        };
+        let (found, moved) = match coast.or(first_dry) {
+            Some(at) => (at, false),
+            None => wider().map_or((home, false), |at| (at, true)),
+        };
         let chunk_x = crate::types::CHUNK_SIZE_X as i32;
         let chunk_z = crate::types::CHUNK_SIZE_Z as i32;
         self.planet_origin = (lap.wrap(found.0).div_euclid(chunk_x) * chunk_x, found.1.div_euclid(chunk_z) * chunk_z);
+        if moved {
+            let latitude = f64::from(super::PLANET_ORIGIN_DEGREES) + f64::from(self.planet_origin.1) / lap.blocks_per_degree();
+            self.origin_degrees = latitude.round() as i32;
+        }
         self
     }
 }
@@ -930,6 +983,11 @@ pub(super) fn near_first<T>(
 /// The row a latitude is on a planet, in blocks north of the planet's own
 /// row zero (`PLANET_ORIGIN_DEGREES`), rounded to a whole chunk for
 /// `planet_origin_z`'s reason.
+/// The latitudes ANYWHERE looks across, either side of the equator, when the
+/// zone's own band has no ground: past them is ice and the tundra in front
+/// of it, which is a landing nobody asked for by pressing ANYWHERE.
+const LIVED_IN: i32 = 60;
+
 pub(super) fn row_of(lap: Lap, degrees: i32) -> i32 {
     let chunk = f64::from(crate::types::CHUNK_SIZE_Z as i32);
     let blocks = f64::from(degrees - super::PLANET_ORIGIN_DEGREES) * lap.blocks_per_degree();

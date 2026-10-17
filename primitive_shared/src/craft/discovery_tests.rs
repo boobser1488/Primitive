@@ -130,3 +130,36 @@ fn every_recipe_in_the_game_can_become_known() {
         assert_eq!(everything.of(recipe), Knowledge::Known, "{} can never be known", recipe.name);
     }
 }
+
+/// **A stone of the country is a stone.** Where the ground is granite the
+/// pebbles lying on it are granite pebbles (`ground::rubble_of`), and a row
+/// that names a pebble takes one (`crafting::other_ground`) -- but the
+/// knowledge asked only after the common pebble by its id, so a newcomer on
+/// granite with a pocket of stones was told "stones lie on the ground" for
+/// ever and was never shown the axe head the stones in their hand would
+/// make. And a fir log is a log to have carried, for the same reason.
+#[test]
+fn a_granite_pebble_or_a_fir_log_in_the_hand_counts_as_the_stone_or_the_log_a_row_names() {
+    use crate::types::{BLOCK_FIR_LOG, BLOCK_GRANITE_PEBBLE, BLOCK_PEBBLE, BLOCK_STONE_AXE_HEAD};
+    let mut hands = Discovered::new();
+    let mut pack = Inventory::new();
+    pack.add(BLOCK_GRANITE_PEBBLE, 3);
+    assert!(hands.note_inventory(&pack), "picking up a granite pebble was not news");
+    assert!(hands.has_held(BLOCK_PEBBLE), "a granite pebble in the pack and no stone ever held");
+    assert_eq!(crate::ladder::first_step(&hands), Some(crate::ladder::FirstStep::Fibre), "a stone in hand and the game still asks for a stone");
+    let axe_head = recipe_making(BLOCK_STONE_AXE_HEAD, &[BLOCK_PEBBLE]);
+    assert_eq!(hands.of(axe_head), Knowledge::Known, "three granite pebbles make an axe head and the row is not known");
+
+    let mut hands = Discovered::new();
+    let mut pack = Inventory::new();
+    pack.add(BLOCK_FIR_LOG, 1);
+    hands.note_inventory(&pack);
+    assert!(hands.has_held(BLOCK_LOG), "a fir log carried and no log ever held");
+
+    // ...but a row that makes rubble takes only what it names: a granite
+    // pebble is no lead to splitting common cobble.
+    let mut hands = Discovered::new();
+    hands.note(BLOCK_GRANITE_PEBBLE);
+    let knapped = recipe_making(crate::types::BLOCK_COBBLESTONE, &[BLOCK_PEBBLE]);
+    assert_eq!(hands.of(knapped), Knowledge::Hidden, "granite pebbles were read as the common ones a rubble row names exactly");
+}
