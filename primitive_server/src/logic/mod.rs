@@ -73,7 +73,6 @@ pub mod rafts;
 pub mod horses;
 pub mod rng;
 pub mod shelters;
-pub mod stalls;
 pub mod rot;
 pub mod seals;
 pub mod simulation;

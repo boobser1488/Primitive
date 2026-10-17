@@ -5,7 +5,7 @@ use primitive_shared::inventory::Stack;
 use primitive_shared::protocol::{ContainerKind, HearthState, RackState};
 use primitive_shared::types::{
     BLOCK_CHEST, BLOCK_CORPSE, BLOCK_DRYING_RACK, BLOCK_GRAIN, BLOCK_KILN_LIT,
-    BLOCK_SADDLEBAGS, BLOCK_STALL, BLOCK_STONE,
+    BLOCK_SADDLEBAGS, BLOCK_STONE,
 };
 
 const AT: (i32, i32, i32) = (3, 40, 5);
@@ -87,7 +87,7 @@ fn every_container_drawn() -> Vec<Screen> {
                         language,
                         touch,
                         panel: panel_rect(layout),
-                        controls: controls_of(layout, screen.stall().is_some_and(|v| v.yours)),
+                        controls: controls_of(layout),
                         lines,
                         furniture,
                     });
@@ -99,7 +99,7 @@ fn every_container_drawn() -> Vec<Screen> {
 }
 
 /// Every control on a container screen of this shape.
-fn controls_of(layout: Layout, yours: bool) -> Vec<(&'static str, Rect)> {
+fn controls_of(layout: Layout) -> Vec<(&'static str, Rect)> {
     let mut controls: Vec<(&'static str, Rect)> = Vec::new();
     if layout.grid() {
         controls.push(("take all", bulk_button_rect(false)));
@@ -109,11 +109,6 @@ fn controls_of(layout: Layout, yours: bool) -> Vec<(&'static str, Rect)> {
     if matches!(layout, Layout::Body { .. }) {
         controls.push(("body tab", page_tab_rect(false)));
         controls.push(("rucksack tab", page_tab_rect(true)));
-    }
-    if layout == Layout::Stall {
-        for control in stall_controls(yours) {
-            controls.push(("stall control", stall_control_rect(control)));
-        }
     }
     controls
 }
@@ -202,32 +197,6 @@ fn every_container() -> Vec<(&'static str, ChestScreen)> {
             let _ = body.click(&a_pack(), Button::Left, false, false);
         }
         screens.push((name, body));
-    }
-
-    // A stall, seen by its owner -- who gets the price steppers, so
-    // this is the crowded one -- and by a buyer.
-    for (name, yours) in [("stall (owner)", true), ("stall (buyer)", false)] {
-        let mut stall = ChestScreen::new();
-        stall.show_stall(StallView {
-            at: AT,
-            owner: "wwwwwwwwwwwwwwwwwwwwwwww".to_string(),
-            yours,
-            offers: vec![
-                Some(Offer {
-                    give: primitive_shared::types::BLOCK_FLINT,
-                    give_count: 4,
-                    take: primitive_shared::types::BLOCK_HIDE,
-                    take_count: 1,
-                }),
-                None,
-                None,
-            ],
-        });
-        let mut counter = Inventory::chest();
-        counter.add_within(primitive_shared::stall::STOCK, primitive_shared::types::BLOCK_FLINT, 12);
-        counter.add_within(primitive_shared::stall::TAKINGS, primitive_shared::types::BLOCK_HIDE, 2);
-        stall.show(AT, counter, Some(BLOCK_STALL), ContainerKind::Stall, None, None);
-        screens.push((name, stall));
     }
 
     screens
@@ -325,16 +294,6 @@ fn no_control_on_a_container_is_drawn_over_anything_else() {
                 );
             }
             for cell in screen.of(Furniture::Cell) {
-                // **A square that *is* the control is not a control
-                // over a square.** A stall's price is a picture of
-                // the thing being asked for and you press the
-                // picture (`StallControl::Give`/`Take`), so its
-                // rectangle is the cell's rectangle exactly. What
-                // this guard is about is a *button* laid over a
-                // square somebody is meant to be able to click.
-                if holds(cell, *a, 1e-4) && holds(*a, cell, 1e-4) {
-                    continue;
-                }
                 assert!(
                     !crossing(*a, cell, 1e-4),
                     "{}: {name} at {a:?} covers the cell at {cell:?}",

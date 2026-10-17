@@ -19,9 +19,9 @@
 //!   `hearth::batch_seconds`. A player is doing something else meanwhile, so
 //!   the two do not add up to wall-clock time; both are bounded.
 //!
-//! Charcoal pits are counted apart, as pits dug and hour-long burns
+//! Charcoal pits are counted apart, as pits dug and separate burns
 //! (`pit::CHARCOAL_SECONDS`): they burn beside everything else, and adding
-//! each burn's hour onto the hearths' clock would count one afternoon six
+//! each burn's time onto the hearths' clock would count one afternoon six
 //! times over.
 //!
 //! What it does *not* model: a failed knapping beyond its expected cost (the
@@ -65,9 +65,9 @@ struct Walk {
     active: f32,
     /// Seconds hearths spent on batches.
     furnace: f32,
-    /// Charcoal pits burnt, and how many separate hour-long burns they took.
+    /// Charcoal pits burnt, and how many separate burns they took.
     /// Kept apart from `furnace`: pits burn beside everything else, so summing
-    /// their hours onto the hearths' would count one afternoon six times.
+    /// their burns onto the hearths' would count one afternoon six times.
     pits: u32,
     burns: u32,
     /// Raw material taken out of the world, by name.
@@ -205,7 +205,7 @@ impl Walk {
     }
 
     /// Burns `coal` charcoal in pits: two logs a lump, eight logs a pit, the
-    /// pits side by side so the hour is waited once.
+    /// pits side by side so the burn is waited once.
     fn char_in_pits(&mut self, coal: u32, axe: BlockId) {
         let logs = coal * 2;
         self.fell(logs, axe);
@@ -248,7 +248,7 @@ impl Walk {
         let (active, furnace) = self.minutes();
         let taken: Vec<String> = self.taken.iter().map(|(name, n)| format!("{name} {n:.0}")).collect();
         eprintln!(
-            "{rung:>18}: {active:6.1} min active, {furnace:6.1} min of hearth, {} pits in {} hour-long burns | {}",
+            "{rung:>18}: {active:6.1} min active, {furnace:6.1} min of hearth, {} pits in {} burns | {}",
             self.pits,
             self.burns,
             taken.join(", ")
@@ -439,7 +439,7 @@ fn the_ladder_from_bare_hands_to_steel_takes_hours_and_not_days() {
     assert!(bronze_active < 90.0, "{bronze_active:.0} minutes of hands-on work to a bronze pick");
     assert!(steel_active < 180.0, "{steel_active:.0} minutes of hands-on work to a steeled pick");
     assert!(steel_fire < 240.0, "{steel_fire:.0} minutes of hearth to a steeled pick");
-    assert!(w.burns <= 8, "{} separate hour-long charcoal burns: that is a week of waiting", w.burns);
+    assert!(w.burns <= 8, "{} separate charcoal burns: that is a week of waiting", w.burns);
     // The iron age eats a wood, and should: but a wood, not a forest.
     assert!((40.0..=250.0).contains(&logs), "{logs:.0} logs felled on the way to steel");
 }

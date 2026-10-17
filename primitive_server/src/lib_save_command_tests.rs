@@ -377,3 +377,52 @@ fn a_crash_after_the_bags_came_off_a_horse_does_not_hang_the_load_on_it_twice() 
         in_packs + on_horses
     );
 }
+
+/// **A world saved with a barter stall in it opens, with a chest where the
+/// stall stood and every thing that was on its counter and in its till still
+/// in it** -- and the stall's own file, `stalls.bin`, does not stop it
+/// opening, whatever is in it. The stall is gone from the game; a world that
+/// had one is not.
+#[test]
+fn an_old_world_with_a_barter_stall_opens_with_a_chest_holding_its_goods() {
+    use primitive_shared::types::{
+        block_facing, block_kind, Facing, BlockId, BLOCK_CHEST, BLOCK_FLINT, BLOCK_HIDE, ORIENTATION_SHIFT, RETIRED_STALL,
+    };
+    let dir = TempDir::new("old_stall");
+    let settings = || ServerSettings {
+        bind_addr: "127.0.0.1:0".to_string(),
+        world_dir: dir.0.display().to_string(),
+        plugin_dir: String::new(),
+        ..Default::default()
+    };
+    let at = (40, 120, -24);
+    {
+        // The world as a build with stalls left it: the stall's id in the
+        // overlay, facing east, its counter (squares 0..10) and its till
+        // (10..20) in the container store at its cell, and its owner's file
+        // beside them -- here a file no build could read, which is the worst
+        // a stall's file can be.
+        let old = build_context(settings(), RunOptions::embedded()).expect("context");
+        old.world.set_block(at.0, at.1, at.2, RETIRED_STALL | ((Facing::East as BlockId) << ORIENTATION_SHIFT));
+        old.chests.lock().unwrap().edit(at, |store| {
+            store.add_within(0..10, BLOCK_FLINT, 12);
+            store.add_within(10..20, BLOCK_HIDE, 2);
+        });
+        old.world.save(&dir.0).expect("world save");
+        save_chests(&old, &dir.0).expect("chest save");
+        std::fs::write(dir.0.join("stalls.bin"), b"an owner and three prices").expect("stalls.bin");
+    }
+
+    let new = build_context(settings(), RunOptions::embedded()).expect("a world with a stall in it would not open");
+    let (pos, _, _) = primitive_shared::types::ChunkPos::from_global(at.0, at.2);
+    new.world.insert(new.world.generate(pos));
+    let block = new.world.cached_block(at.0, at.1, at.2).expect("the stall's chunk");
+    assert_eq!(block_kind(block), BLOCK_CHEST, "the stall did not become a chest");
+    assert_eq!(block_facing(block), Facing::East, "the chest was turned from the way the stall faced");
+    let store = new.chests.lock().unwrap().contents(at);
+    assert_eq!(store.count(BLOCK_FLINT), 12, "the counter's flint did not come through");
+    assert_eq!(store.count(BLOCK_HIDE), 2, "the till's hide did not come through");
+    // ...and the next save writes the chest, so the next start has nothing
+    // to do.
+    assert!(new.world.has_unsaved_changes(), "the stall would be turned into a chest every start");
+}

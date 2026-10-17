@@ -36,7 +36,6 @@
 
 use serde::{Deserialize, Serialize};
 
-use primitive_shared::aptitude::{Aptitude, Word};
 use primitive_shared::notice::Notice;
 
 /// A language the interface can be read in.
@@ -1120,16 +1119,6 @@ pub enum Msg {
     QualityPlain,
     QualityGood,
     QualityFine,
-    // ---- what a player is good at (`aptitude`) ----
-    //
-    // Words with no screen yet: the traits are stored and grown on the
-    // server, and these are the words the screen that shows them will say,
-    // settled now so every language has them on the day it lands.
-    /// A trait's name.
-    Aptitude(Aptitude),
-    /// How good, in words: `craft` picks the ladder (a person is "good" at
-    /// running, an "apprentice" at pottery). See [`aptitude_word`].
-    AptitudeWord { craft: bool, word: Word },
     /// The word for the thing in your storeroom. Nothing in the
     /// interface names a live animal -- `animals::Species::name` is an
     /// identifier and says so -- but the rat is the first one a player
@@ -1169,30 +1158,6 @@ pub enum Msg {
     NorthRight,
     NorthBehind,
     NorthLeft,
-    // ---- the barter stall ----
-    //
-    // Its heading, the three places on its screen, its two verbs, the two
-    // footer lines -- one for the owner and one for everybody else, because
-    // the two are doing different things at the same counter -- and a line
-    // for each of the server's refusals (`stall::Refusal`).
-    Stall,
-    StallPrices,
-    StallYourPrices,
-    StallStock,
-    StallTakings,
-    StallTrade,
-    StallClear,
-    StallLeft,
-    StallHintOwner,
-    StallHintBuyer,
-    StallNotYours,
-    StallNoOffer,
-    StallOfferChanged,
-    StallSoldOut,
-    StallCannotPay,
-    StallNoRoom,
-    StallTillFull,
-    StallBadOffer,
     // ---- the sawhorse and the honing stone ----
     //
     // The two new stations' headings. Their jobs are names, like the anvil's.
@@ -1421,17 +1386,6 @@ const MISSING: Line = Line {
     pl: "???",
 };
 
-/// The words for how good a player is at `kind`, from its value (0..=1).
-///
-/// The one place a trait becomes words, so the screen that shows traits
-/// and anything else that mentions one -- a tooltip, a notice -- cannot
-/// disagree about where "good" begins. Numbers are never shown: see
-/// `primitive_shared::aptitude`.
-#[cfg_attr(not(test), allow(dead_code))] // the traits screen is not built yet
-pub fn aptitude_word(kind: Aptitude, value: f32) -> Msg {
-    Msg::AptitudeWord { craft: kind.is_craft(), word: primitive_shared::aptitude::word(value) }
-}
-
 /// Every line of interface text.
 #[rustfmt::skip]
 pub const STRINGS: &[Line] = &[
@@ -1443,31 +1397,6 @@ pub const STRINGS: &[Line] = &[
     Line { msg: Msg::QualityPlain, en: "plain work", simple: "ordinary",    ru: "обычная работа", pl: "zwykła robota" },
     Line { msg: Msg::QualityGood,  en: "good work",  simple: "well made",   ru: "хорошая работа", pl: "dobra robota" },
     Line { msg: Msg::QualityFine,  en: "fine work",  simple: "beautifully made", ru: "отличная работа", pl: "wyborna robota" },
-    // What a player is good at, and how good (`aptitude`). Two ladders of
-    // words: a person is weak or strong at running, a craft is learned
-    // from novice to master -- and "master" said of someone's speed
-    // would be the wrong word.
-    Line { msg: Msg::Aptitude(Aptitude::Speed), en: "speed", simple: "speed", ru: "скорость", pl: "szybkość" },
-    Line { msg: Msg::Aptitude(Aptitude::Stamina), en: "stamina", simple: "staying power", ru: "выносливость", pl: "wytrzymałość" },
-    Line { msg: Msg::Aptitude(Aptitude::Intellect), en: "intellect", simple: "wits", ru: "интеллект", pl: "intelekt" },
-    Line { msg: Msg::Aptitude(Aptitude::Combat), en: "combat", simple: "fighting", ru: "боевое умение", pl: "walka" },
-    Line { msg: Msg::Aptitude(Aptitude::Accuracy), en: "accuracy", simple: "aim", ru: "меткость", pl: "celność" },
-    Line { msg: Msg::Aptitude(Aptitude::Stone), en: "stonework", simple: "working stone", ru: "работа с камнем", pl: "kamieniarstwo" },
-    Line { msg: Msg::Aptitude(Aptitude::Wood), en: "woodwork", simple: "working wood", ru: "работа с деревом", pl: "stolarstwo" },
-    Line { msg: Msg::Aptitude(Aptitude::Clay), en: "pottery", simple: "working clay", ru: "гончарное дело", pl: "garncarstwo" },
-    Line { msg: Msg::Aptitude(Aptitude::Metal), en: "metalwork", simple: "working metal", ru: "работа с металлом", pl: "obróbka metalu" },
-    Line { msg: Msg::Aptitude(Aptitude::Leather), en: "leather and cloth", simple: "leather and cloth", ru: "кожа и ткань", pl: "skóra i tkanina" },
-    Line { msg: Msg::Aptitude(Aptitude::Food), en: "cooking", simple: "cooking", ru: "кулинария", pl: "gotowanie" },
-    Line { msg: Msg::AptitudeWord { craft: false, word: Word::Poor }, en: "poor", simple: "weak", ru: "слабо", pl: "słabo" },
-    Line { msg: Msg::AptitudeWord { craft: false, word: Word::Fair }, en: "fair", simple: "so-so", ru: "средне", pl: "przeciętnie" },
-    Line { msg: Msg::AptitudeWord { craft: false, word: Word::Good }, en: "good", simple: "good", ru: "хорошо", pl: "dobrze" },
-    Line { msg: Msg::AptitudeWord { craft: false, word: Word::Excellent }, en: "excellent", simple: "very good", ru: "отлично", pl: "bardzo dobrze" },
-    Line { msg: Msg::AptitudeWord { craft: false, word: Word::Superb }, en: "superb", simple: "outstanding", ru: "превосходно", pl: "znakomicie" },
-    Line { msg: Msg::AptitudeWord { craft: true, word: Word::Poor }, en: "novice", simple: "beginner", ru: "новичок", pl: "nowicjusz" },
-    Line { msg: Msg::AptitudeWord { craft: true, word: Word::Fair }, en: "apprentice", simple: "learning", ru: "ученик", pl: "uczeń" },
-    Line { msg: Msg::AptitudeWord { craft: true, word: Word::Good }, en: "journeyman", simple: "able", ru: "подмастерье", pl: "czeladnik" },
-    Line { msg: Msg::AptitudeWord { craft: true, word: Word::Excellent }, en: "skilled", simple: "skilled", ru: "умелец", pl: "biegły" },
-    Line { msg: Msg::AptitudeWord { craft: true, word: Word::Superb }, en: "master", simple: "master", ru: "мастер", pl: "mistrz" },
     Line { msg: Msg::AnimalRat,    en: "rat",        simple: "rat",         ru: "крыса", pl: "szczur" },
 
     Line { msg: Msg::Singleplayer, en: "SINGLEPLAYER", simple: "PLAY ALONE", ru: "ОДИНОЧНАЯ ИГРА", pl: "GRA JEDNOOSOBOWA" },
@@ -1933,8 +1862,8 @@ pub const STRINGS: &[Line] = &[
     Line { msg: Msg::VitalInjuries, en: "INJURIES",    simple: "WHAT HURTS", ru: "ТРАВМЫ", pl: "OBRAŻENIA" },
     Line { msg: Msg::NoBackpack,   en: "no rucksack on your back", simple: "you have no bag on your back", ru: "на спине нет рюкзака", pl: "nie masz plecaka na plecach" },
     // **Not "В СУНДУКЕ"**: the same caption heads a body, a horse's bags and
-    // a stall's counter, and a dead player's own things captioned "in the
-    // chest" is a label that is wrong three screens out of four.
+    // a cache, and a dead player's own things captioned "in the chest" is a
+    // label that is wrong three screens out of four.
     Line { msg: Msg::Stored,       en: "STORED",       simple: "INSIDE",     ru: "ВНУТРИ", pl: "W ŚRODKU" },
     Line { msg: Msg::Carried,      en: "CARRIED",      simple: "ON YOU",     ru: "ПРИ СЕБЕ", pl: "PRZY SOBIE" },
     Line { msg: Msg::StoreAll,     en: "STORE ALL ^",  simple: "PUT IN ^",   ru: "СЛОЖИТЬ ^", pl: "SCHOWAJ ^" },
@@ -2194,24 +2123,6 @@ pub const STRINGS: &[Line] = &[
     Line { msg: Msg::NorthBehind,  en: "north is behind you", simple: "north is behind you", ru: "север за спиной", pl: "północ za tobą" },
     Line { msg: Msg::NorthLeft,    en: "north is to your left", simple: "north is on your left", ru: "север слева", pl: "północ po lewej" },
 
-    Line { msg: Msg::Stall,        en: "STALL",        simple: "TRADING TABLE", ru: "ПРИЛАВОК", pl: "STRAGAN" },
-    Line { msg: Msg::StallPrices,  en: "PRICES",       simple: "SWAPS",      ru: "ЦЕНЫ", pl: "CENY" },
-    Line { msg: Msg::StallYourPrices, en: "YOUR PRICES", simple: "YOUR SWAPS", ru: "ВАШИ ЦЕНЫ", pl: "TWOJE CENY" },
-    Line { msg: Msg::StallStock,   en: "ON THE COUNTER", simple: "TO SWAP AWAY", ru: "НА ПРИЛАВКЕ", pl: "NA LADZIE" },
-    Line { msg: Msg::StallTakings, en: "TAKINGS",      simple: "PAID TO YOU", ru: "ВЫРУЧКА", pl: "UTARG" },
-    Line { msg: Msg::StallTrade,   en: "TRADE",        simple: "SWAP",       ru: "ОБМЕН", pl: "WYMIEŃ" },
-    Line { msg: Msg::StallClear,   en: "REMOVE",       simple: "REMOVE",     ru: "УБРАТЬ", pl: "USUŃ" },
-    Line { msg: Msg::StallLeft,    en: "left",         simple: "left",       ru: "в наличии", pl: "zostało" },
-    Line { msg: Msg::StallHintOwner, en: "hold a thing, tap a square to price it", simple: "pick up a thing, tap a square to ask for it", ru: "возьмите вещь и нажмите на клетку цены", pl: "weź rzecz i stuknij pole ceny" },
-    Line { msg: Msg::StallHintBuyer, en: "TRADE gives the price for the goods", simple: "SWAP gives what is asked for what is shown", ru: "ОБМЕН: цену отдаёте, товар берёте", pl: "WYMIEŃ: dajesz cenę, bierzesz towar" },
-    Line { msg: Msg::StallNotYours, en: "this stall is not yours", simple: "this is somebody else's table", ru: "это чужой прилавок", pl: "to nie twój stragan" },
-    Line { msg: Msg::StallNoOffer, en: "nothing is offered there", simple: "nothing to swap there", ru: "там ничего не предлагают", pl: "nic tam nie ma w ofercie" },
-    Line { msg: Msg::StallOfferChanged, en: "the price has just changed - look again", simple: "the swap just changed - look again", ru: "цена только что изменилась - посмотрите снова", pl: "cena właśnie się zmieniła - spójrz jeszcze raz" },
-    Line { msg: Msg::StallSoldOut, en: "sold out", simple: "none left", ru: "всё разобрали", pl: "wyprzedane" },
-    Line { msg: Msg::StallCannotPay, en: "you do not carry the price", simple: "you do not have what is asked", ru: "у вас нет того, что просят", pl: "nie masz tego, o co proszą" },
-    Line { msg: Msg::StallNoRoom,  en: "no room in your pack", simple: "your bag is full", ru: "нет места в рюкзаке", pl: "brak miejsca w plecaku" },
-    Line { msg: Msg::StallTillFull, en: "the takings are full - the owner must empty them", simple: "the table is full of payments - the owner must take them", ru: "выручке нет места - хозяину пора её забрать", pl: "utarg pełny - właściciel musi go zabrać" },
-    Line { msg: Msg::StallBadOffer, en: "that is not a price", simple: "that swap cannot be", ru: "такой цены быть не может", pl: "to nie jest cena" },
     Line { msg: Msg::SawhorseTitle, en: "SAWHORSE", simple: "SAWING TRESTLE", ru: "КОЗЛЫ", pl: "KOZIOŁ STOLARSKI" },
     Line { msg: Msg::HoningTitle, en: "HONING STONE", simple: "SHARPENING STONE", ru: "ТОЧИЛО", pl: "KAMIEŃ SZLIFIERSKI" },
     Line { msg: Msg::WoundBarked, en: "bound with willow bark, going down", simple: "willow bark on it, getting better fast", ru: "под ивовой корой, проходит", pl: "pod korą wierzby, ustępuje" },
@@ -2375,7 +2286,7 @@ pub const STRINGS: &[Line] = &[
     Line { msg: Msg::Notice(Notice::PitBurning), en: "the pit kiln is burning: {0} minutes until the pottery is fired", simple: "the pit kiln is burning: {0} minutes to go", ru: "яма для обжига горит: до готовности посуды {0} мин", pl: "dół do wypalania się pali: do wypalenia {0} min" },
     Line { msg: Msg::Notice(Notice::RainOnPit), en: "it is raining on the pit: a pit kiln in the open goes out in the rain", simple: "it is raining: a pit kiln without a roof goes out", ru: "на яму идёт дождь: под открытым небом обжиг гаснет", pl: "pada na dół: dół pod gołym niebem gaśnie w deszczu" },
     Line { msg: Msg::Notice(Notice::NothingToFire), en: "there is nothing in the pit to fire", simple: "the pit is empty", ru: "в яме нечего обжигать", pl: "w dole nie ma nic do wypalenia" },
-    Line { msg: Msg::Notice(Notice::PitAlight), en: "the pit kiln is alight: in an hour the pottery is fired", simple: "the pit kiln is lit: the pots are done in an hour", ru: "яма для обжига горит: через час посуда будет готова", pl: "dół do wypalania płonie: za godzinę ceramika będzie gotowa" },
+    Line { msg: Msg::Notice(Notice::PitAlight), en: "the pit kiln is alight: in fifteen minutes the pottery is fired", simple: "the pit kiln is lit: the pots are done in fifteen minutes", ru: "яма для обжига горит: через 15 минут посуда будет готова", pl: "dół do wypalania płonie: za 15 minut ceramika będzie gotowa" },
     Line { msg: Msg::Notice(Notice::PileNeedsFloor), en: "a log pile needs an empty cell with a floor under it", simple: "a log pile needs an empty space with ground under it", ru: "поленнице нужна пустая клетка с полом снизу", pl: "stos kłód potrzebuje pustego pola z podłożem pod spodem" },
     Line { msg: Msg::Notice(Notice::PileOpen), en: "the pile is burning open to the air: cover every face with earth or stone, or it burns to ash", simple: "the pile is burning in the open: cover every side with earth or stone, or it turns to ash", ru: "поленница горит на воздухе: закройте каждую грань землёй или камнем, иначе всё сгорит в золу", pl: "stos pali się na powietrzu: zakryj każdą ścianę ziemią lub kamieniem, inaczej spłonie na popiół" },
     Line { msg: Msg::Notice(Notice::CharcoalBurning), en: "the charcoal pit is burning: {0} minutes to go", simple: "the charcoal pit is burning: {0} minutes to go", ru: "углежогная яма горит: ещё {0} мин", pl: "mielerz się pali: jeszcze {0} min" },

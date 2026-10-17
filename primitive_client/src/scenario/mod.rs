@@ -411,7 +411,7 @@ pub struct Scenario {
 /// Why it is shared rather than one per client: two clients on one server
 /// are two people in one world, and the world cannot be at two times at
 /// once. A per-client counter gets both of the patterns tests use wrong
-/// -- interleaved (`until_both`, a trade at a stall) the world would age
+/// -- interleaved (`until_both`, a stack thrown to a friend) the world would age
 /// twice as fast as either player, and taking turns (a guest joins, does
 /// something while the host stands still, and leaves) the client standing
 /// still would find the world frozen the moment it started stepping
@@ -581,14 +581,15 @@ impl Scenario {
     /// connection, its own chunks, body, pack and screens, played frame by
     /// frame exactly as this one is.
     ///
-    /// Why it exists: a trade at a stall is between two people, and every
-    /// rule that matters about one -- who may touch the counter, what the
-    /// buyer sees when the owner changes a price -- is about what one client
-    /// is told because of what the *other* did. One client could only test
-    /// the server's half of that. Rejected: a second connection driven by
-    /// raw messages, with no screens. It would pass while the buyer's screen
-    /// drew a TRADE button in a place its click did not land, which is the
-    /// half of the stall a player touches.
+    /// Why it exists: what matters between two people in one world -- a
+    /// stack one of them throws, a horse one of them rides away --
+    /// is about what one client is told because of what the *other* did. One
+    /// client could only test the server's half of that. Rejected: a second
+    /// connection driven by raw messages, with no screens. It would pass
+    /// while the second player's screen drew a button in a place its click
+    /// did not land, which is the half a player touches. (It was written for
+    /// the barter stall, which is gone; the rider and the thrown stack still
+    /// use it.)
     ///
     /// Frames are the caller's to interleave (`until_both`): a client that
     /// is not stepped still has its socket read in the background, it just
@@ -1619,14 +1620,6 @@ impl Scenario {
                     }
                 }
                 ServerMessage::ChestClosed => self.chest_screen.close(),
-                ServerMessage::StallOffers { global_x, global_y, global_z, owner, yours, offers } => {
-                    self.chest_screen.show_stall(crate::ui::chest_screen::StallView {
-                        at: (*global_x, *global_y, *global_z),
-                        owner: owner.clone(),
-                        yours: *yours,
-                        offers: offers.clone(),
-                    });
-                }
                 ServerMessage::ChestLid { x, y, z, open } => {
                     if self.chunks.note_chest_lid((*x, *y, *z), *open) {
                         let pos = ChunkPos::from_world(*x, *z);

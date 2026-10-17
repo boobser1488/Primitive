@@ -263,11 +263,6 @@ pub struct PlayerRuntime {
     /// drawn from; see `primitive_shared::discovery`. Noted in
     /// `send_inventory`, the one path every change to the pack leaves by.
     pub discovered: primitive_shared::discovery::Discovered,
-    /// What this player has become: traits, bestiary, the recipe being
-    /// thought over. The server's own copy -- the client is not told it
-    /// yet, because nothing on its side reads it. See
-    /// `primitive_shared::mind` and `profiles::Profile::mind`.
-    pub mind: primitive_shared::mind::Mind,
     /// The bags this player died away from and has not emptied, oldest
     /// first. See `remember_bag` in `lib.rs` for why there is more than
     /// one and why there are at most four.
@@ -526,7 +521,6 @@ impl PlayerHandle {
                 sitting_on: None,
                 seat_facing: None,
                 discovered: primitive_shared::discovery::Discovered::new(),
-                mind: primitive_shared::mind::Mind::default(),
                 bags: Vec::new(),
                 trail: primitive_shared::trail::Trail::default(),
                 // On their feet on the ground: nobody joins aboard a raft,

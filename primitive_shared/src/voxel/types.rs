@@ -2787,14 +2787,44 @@ pub const BLOCK_MASON_BLOCK: BlockId = 618;
 pub const BLOCK_POTTERS_WHEEL: BlockId = 619;
 /// A low bench with a hide pinned across it. See `BLOCK_WORKBENCH`.
 pub const BLOCK_LEATHER_BENCH: BlockId = 620;
-/// **A barter stall**: a counter under a cloth awning, where a player leaves
-/// goods and a price for whoever comes by while they are away. What is on it
-/// lives in the container store like a chest's (`stall::STOCK`,
-/// `stall::TAKINGS`); who owns it and what it asks is the server's
-/// `logic::stalls`. See `stall` for the rules of a trade.
+
+// 665 was the barter stall: a counter under an awning where a player left
+// goods and a price for whoever came by while they were away. The owner
+// struck it out after the mechanics were weighed one against another: alone
+// in a world -- which is how most of this game is played -- it was a chest
+// with a price list nobody would ever read, a decision that never came up.
+// The number is not reused, for hay's reason above: a save from before may
+// still name it, and it must mean what [`retired_as`] says and nothing else.
+
+/// **The id the barter stall had.** Not a block: `blocks` has no row for
+/// it, nothing places it, and only [`retired_as`] reads it.
+pub const RETIRED_STALL: BlockId = 665;
+
+/// **What a kind the game no longer has is now**, for a save that still
+/// names it: `None` for every id that is still a block of its own.
 ///
-/// Id 665, in the gap after the drying goods: nothing reads a range there.
-pub const BLOCK_STALL: BlockId = 665;
+/// **A stall becomes a chest, facing the way it faced.** Its goods were
+/// already in the container store at its cell -- the counter in the first
+/// ten squares of a chest-sized inventory and the till in the next ten --
+/// so a chest in the same cell holds every one of them where it was, and
+/// nothing has to be moved, spilled or told. What does not carry over is
+/// the owner and the prices, which a chest has no use for (`stalls.bin` is
+/// left unread; see the server's `start`).
+///
+/// Rejected: **a workbench** -- a stall was boards, sticks and a cloth, and
+/// the bench is the nearer thing to make of it, but a bench is not a
+/// container, so its goods would have to be spilled on the ground of a world
+/// nobody is standing in, to rot or be lost under the snow before the
+/// player came back. **The goods dropped and the cell left empty** -- the
+/// same loss, and a hole where somebody's counter stood. A chest loses
+/// nothing and is what a stall nobody trades at already was.
+pub fn retired_as(id: BlockId) -> Option<BlockId> {
+    match block_kind(id) {
+        // The facing bits as they were: a chest turns in the same two.
+        RETIRED_STALL => Some(BLOCK_CHEST | (id & ORIENTATION_MASK)),
+        _ => None,
+    }
+}
 
 /// **A step**: the lower half of its cell whole, and the back quarter of the
 /// upper half -- two boxes, turned the way it was put down, its low side
@@ -4267,7 +4297,7 @@ pub const BLOCK_SNARE_SPRUNG: BlockId = 397;
 // ones. Block kinds are ten bits and the room under 700 is shared with
 // whatever else is being written beside this; the lowest gaps (36-38) are
 // the ids anybody else reaches for first, and two branches that both took
-// 36 would merge into a world where a saddle is a stall. The test
+// 36 would merge into a world where a saddle is a stool. The test
 // `the_horses_ids_are_its_own` holds them apart from every other id.
 
 /// A horse where it fell -- see `animals::Species::carcass` -- on the
@@ -5717,8 +5747,6 @@ pub const ALL_BLOCK_IDS: &[(BlockId, &str)] = &[
     (BLOCK_MASON_BLOCK, "mason_block"),
     (BLOCK_POTTERS_WHEEL, "potters_wheel"),
     (BLOCK_LEATHER_BENCH, "leather_bench"),
-    // A barter stall. See `BLOCK_STALL`.
-    (BLOCK_STALL, "stall"),
     // Steps, and the three roofs built out of steps and slabs. See
     // `BLOCK_TILE_ROOF`.
     (BLOCK_PLANK_STAIRS, "plank_stairs"),
@@ -6026,9 +6054,6 @@ pub const PLACEABLE_BLOCKS: &[BlockId] = &[
     // ...and a lean-to, put down like the pallet it is and taken back whole
     // until it has been slept in (`BLOCK_LEAN_TO`).
     BLOCK_LEAN_TO,
-    // ...and a stall, which comes back whole with its goods in the owner's
-    // pack or spilled for anybody else (`stall`).
-    BLOCK_STALL,
     // Steps and roofing, put down and taken back like the planks and the
     // cobbles they are cut from. See `BLOCK_TILE_ROOF`.
     BLOCK_STAKE,
@@ -7901,7 +7926,7 @@ pub fn set_down_drop(ground: BlockId) -> Option<f32> {
 }
 
 /// **A thing that stands on legs or a foot of its own**: a bed, a table, a
-/// chair, a stool, a chest, a workshop, the anvil, the stall, the sawhorse,
+/// chair, a stool, a chest, a workshop, the anvil, the sawhorse,
 /// the honing stone, a drying rack and a hide frame, a barrel and a jug.
 /// What is drawn, collided with and aimed at on the real top of the ground
 /// under it ([`standing_drop`], `geometry::standing_rest`).
@@ -7927,7 +7952,6 @@ pub fn is_standing_model(id: BlockId) -> bool {
             | BLOCK_CHAIR
             | BLOCK_CHEST
             | BLOCK_ANVIL
-            | BLOCK_STALL
             | BLOCK_SAWHORSE
             | BLOCK_HONING_STONE
             | BLOCK_DRYING_RACK

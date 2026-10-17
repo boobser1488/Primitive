@@ -54,20 +54,24 @@
 //!   grass gives, so eight of it is a meadow's walk and not eight minutes of
 //!   a rack the tanner also wants; an item made only to be burnt in one place
 //!   was a step between the meadow and the kiln that decided nothing.
-//! * **One real hour, not eight game hours.** [`PIT_KILN_SECONDS`]. Seven
-//!   minutes is a wait; an hour is a plan -- you light it before you go to
-//!   the hills and the pots are there when you come back, and whether the
-//!   sky will hold for an hour is a question you have to answer before you
-//!   spend sixteen armfuls of fuel on it.
+//! * **Fifteen real minutes, not eight game hours.** [`PIT_KILN_SECONDS`].
+//!   It was the player's hour first, and the hour was a plan on paper and a
+//!   chore in play: the pots were the first clay a player fires, at the
+//!   start of a world, and an hour of waiting for them was an hour of
+//!   nothing else to do yet. Fifteen minutes is still long enough to be a
+//!   plan -- light it and go for clay, flint or ore, and the pots are there
+//!   when you come back -- and whether the sky will hold for a quarter of an
+//!   hour is still a question you answer before you spend sixteen armfuls of
+//!   fuel on it.
 //!
 //! ## Where this departs from TerraFirmaCraft, and why
 //!
 //! * **The pottery is fired at the end, not heated on the way.** TFC walks
 //!   the items up a temperature curve because its heat is a number items
 //!   carry about with them. Nothing here carries heat out of a hearth, and
-//!   the player's rule is a sentence with a "then" in it: it burns for an
-//!   hour, and then the pottery is fired. So a kiln that goes out at
-//!   fifty-nine minutes has fired nothing.
+//!   the player's rule is a sentence with a "then" in it: it burns its
+//!   time, and then the pottery is fired. So a kiln that goes out at
+//!   fourteen minutes has fired nothing.
 //! * **Rain for [`RAIN_PUTS_OUT_SECONDS`], not the first drop.** TFC's
 //!   flame is a fire block that rain removes on a random tick, which in
 //!   practice is seconds. A short grace says the same thing and tells the
@@ -78,10 +82,10 @@
 //! * **Covering the pit smothers it.** TFC's rule, kept: the cell over a
 //!   kiln has to be open. A roof keeps the rain off as long as it is not
 //!   lying on the logs -- two cells up is a roof, one cell up is a lid.
-//! * **The charcoal pit burns for an hour too** ([`CHARCOAL_SECONDS`]), not
-//!   TFC's 18:8 against the kiln. At TFC's ratio a charcoal burn would take
-//!   two and a quarter hours, against a campfire that turns three logs into
-//!   a lump of charcoal in eight seconds -- and nobody would dig the pit.
+//! * **The charcoal pit burns as long as the kiln** ([`CHARCOAL_SECONDS`]),
+//!   not TFC's 18:8 against it. At TFC's ratio a charcoal burn would take
+//!   more than twice the kiln's, against a campfire that turns three logs
+//!   into a lump of charcoal in seconds -- and nobody would dig the pit.
 //!   What the pit is for is *yield*, not speed: see [`charcoal_from`].
 //! * **Yield is half a charcoal a log, always.** TFC rolls between a
 //!   quarter and a half. A roll a player cannot see is a roll they cannot
@@ -143,8 +147,12 @@ pub const LOGS_NEEDED: u8 = 8;
 
 /// How long a lit pit kiln burns before its pottery is fired, in seconds.
 ///
-/// **«горит 1 час реального времени».** The player's number, word for
-/// word, and not TerraFirmaCraft's eight game hours: see the module note.
+/// **Fifteen minutes of real time.** It was «горит 1 час реального
+/// времени», the player's number word for word, and the owner cut it to a
+/// quarter after weighing the mechanics one against another: an hour of
+/// waiting at the very start of a world, for the first pots, was a chore and
+/// not a decision. Not TerraFirmaCraft's eight game hours either: see the
+/// module note.
 ///
 /// **Real time is time the server is running.** A multiplayer server
 /// keeps running, so there it is the wall clock. A singleplayer server is
@@ -152,13 +160,16 @@ pub const LOGS_NEEDED: u8 = 8;
 /// with it: the seconds left are saved (`logic::pits` on the server) and
 /// counted down again from where they were. The rejected reading was the
 /// wall clock across a closed game -- light the kiln, quit, come back in
-/// an hour to finished pots -- which makes the hour a thing you wait out
-/// *without playing*, and is the one reading of "an hour" in which the rain
-/// can never reach it.
+/// a quarter of an hour to finished pots -- which makes the wait a thing you
+/// sit out *without playing*, and is the one reading of it in which the
+/// rain can never reach the kiln. **Not the game's clock either**: a night
+/// slept through moves the sky to morning and not the kiln
+/// (`pass_the_night` on the server steps nothing in the ground), so sleeping
+/// is not a way to fire pots.
 ///
-/// A double, because a float counting an hour down in twentieths of a
+/// A double, because a float counting minutes down in twentieths of a
 /// second loses whole seconds to rounding before it gets there.
-pub const PIT_KILN_SECONDS: f64 = 3600.0;
+pub const PIT_KILN_SECONDS: f64 = 900.0;
 
 /// How long rain has to fall on an open pit kiln before it is out.
 ///
@@ -170,11 +181,13 @@ pub const RAIN_PUTS_OUT_SECONDS: f32 = 20.0;
 
 /// How long a lit log pile takes to become charcoal, in seconds.
 ///
-/// **The kiln's hour**, and not TerraFirmaCraft's two and a quarter times
-/// it. See the module note: the pit is the way to more charcoal per log,
-/// not the way to charcoal soon, and at two hours against a campfire's
-/// eight seconds nobody would take it.
-pub const CHARCOAL_SECONDS: f64 = 3600.0;
+/// **The kiln's fifteen minutes**, and not TerraFirmaCraft's two and a
+/// quarter times it. See the module note: the pit is the way to more
+/// charcoal per log, not the way to charcoal soon. It was an hour, with the
+/// kiln, and cut with it: iron wants charcoal by the score, and an hour a
+/// burn made the pit the chore the campfire's third was supposed to be the
+/// alternative to.
+pub const CHARCOAL_SECONDS: f64 = 900.0;
 
 /// How long a lit log pile may stand with a face open before it has burnt
 /// to ash.
@@ -410,7 +423,7 @@ pub fn charcoal_in(block: BlockId) -> Option<u8> {
 ///
 /// **Against the campfire's third.** The "charcoal" recipe turns three
 /// logs into one lump in eight seconds at any fire; the pit turns two into
-/// one in an hour, with nothing to watch. Wood against time, and the
+/// one in a quarter of an hour, with nothing to watch. Wood against time, and the
 /// answer depends on where the player lives -- a forest camp burns logs at
 /// the fire, a steppe camp digs the pit. A single log gives nothing but
 /// ash, which is what one log smothered in a hole gives.

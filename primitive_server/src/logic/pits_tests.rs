@@ -43,7 +43,7 @@ fn build(pits: &mut Pits, world: &TestWorld, pottery: &[BlockId], fibre: u8, log
 }
 
 #[test]
-fn a_pit_kiln_with_pottery_eight_hay_and_eight_logs_fires_its_pottery_after_an_hour_and_not_a_minute_before() {
+fn a_pit_kiln_with_pottery_eight_fibre_and_eight_logs_fires_its_pottery_after_fifteen_minutes_and_not_a_minute_before() {
     let world = pit_world();
     let mut pits = Pits::new();
     build(&mut pits, &world, &[dry(BLOCK_VESSEL_RAW), dry(BLOCK_JUG_RAW)], 8, 8);
@@ -53,7 +53,7 @@ fn a_pit_kiln_with_pottery_eight_hay_and_eight_logs_fires_its_pottery_after_an_h
     assert_eq!(lit.spent, Some(BLOCK_FLINT), "a strike that lit the kiln did not spend the nodule");
     assert_eq!(Stage::of(world.get(AT.0, AT.1, AT.2)), Some(Stage::Burning), "{:?}", lit.said);
 
-    // Fifty-nine minutes, in the ticks a server takes and then all at
+    // Fourteen minutes, in the ticks a server takes and then all at
     // once: neither may fire anything.
     for _ in 0..600 {
         pits.step(&world, 0.05, 64);
@@ -62,11 +62,16 @@ fn a_pit_kiln_with_pottery_eight_hay_and_eight_logs_fires_its_pottery_after_an_h
     assert_eq!(Stage::of(world.get(AT.0, AT.1, AT.2)), Some(Stage::Burning), "it finished a minute early");
     assert_eq!(pits.pottery(AT), [dry(BLOCK_VESSEL_RAW), dry(BLOCK_JUG_RAW)]);
 
-    let stepped = pits.step(&world, 60.0, 64);
+    // The last minute and one tick more: six hundred twentieths of a
+    // second summed in floating point come to thirty only to within a
+    // rounding, so the kiln may end on the tick after the fifteenth
+    // minute -- as it would on a server -- and the test does not bet on
+    // which side of the line the rounding fell.
+    let stepped = pits.step(&world, 60.0 + 0.05, 64);
     assert_eq!(
         Stage::of(world.get(AT.0, AT.1, AT.2)),
         Some(Stage::Pottery { pieces: 2, fired: true }),
-        "an hour went by and nothing was fired"
+        "fifteen minutes went by and nothing was fired"
     );
     assert_eq!(stepped.changes.len(), 1, "the fired kiln was not announced");
     assert_eq!(pits.pottery(AT), [BLOCK_VESSEL, BLOCK_JUG]);
@@ -80,7 +85,7 @@ fn a_pit_kiln_with_pottery_eight_hay_and_eight_logs_fires_its_pottery_after_an_h
 }
 
 /// Builds a full kiln of `pottery` and `logs`, lights it and lets it
-/// burn its hour; answers the news it ended with.
+/// burn its whole time; answers the news it ended with.
 fn fire(pits: &mut Pits, world: &TestWorld, pottery: &[BlockId], logs: BlockId) -> &'static str {
     for &piece in pottery {
         pits.use_kiln(world, AT, Some(piece));
@@ -120,7 +125,7 @@ fn four_wet_pots_in_a_pit_kiln_come_out_with_some_cracked_and_four_dry_ones_all_
 }
 
 #[test]
-fn a_pit_kiln_laid_with_green_logs_burns_its_hour_and_fires_nothing() {
+fn a_pit_kiln_laid_with_green_logs_burns_its_time_and_fires_nothing() {
     let world = pit_world();
     let mut pits = Pits::new();
     let green = primitive_shared::wood::green(BLOCK_LOG);
@@ -239,18 +244,65 @@ fn a_burning_pit_kiln_survives_a_save_with_its_remaining_time() {
     let mut pits = Pits::new();
     build(&mut pits, &world, &[dry(BLOCK_VESSEL_RAW), dry(BLOCK_JUG_RAW)], 8, 8);
     pits.use_kiln(&world, AT, Some(BLOCK_FLINT));
-    pits.step(&world, 1234.5, 64);
+    // Part of the way through: a third of the burn and a half-second over,
+    // so what is saved is no round number.
+    pits.step(&world, PIT_KILN_SECONDS / 3.0 + 0.5, 64);
     let left = pits.kiln_seconds_left(AT).expect("burning");
+    assert!(left > 0.0 && left < PIT_KILN_SECONDS, "a third of the way through left {left}");
     assert!(pits.is_dirty(), "a burning kiln would not be written");
     assert_eq!(pits.save(&dir).expect("save"), 1);
 
     let mut restored = Pits::new();
     assert_eq!(restored.load(&dir).expect("load"), 1);
-    assert_eq!(restored.kiln_seconds_left(AT), Some(left), "the kiln came back with another hour");
+    assert_eq!(restored.kiln_seconds_left(AT), Some(left), "the kiln came back with another whole burn");
     assert_eq!(restored.pottery(AT), [dry(BLOCK_VESSEL_RAW), dry(BLOCK_JUG_RAW)], "the pottery forgot how dry it was");
     restored.step(&world, left + 0.1, 64);
     assert_eq!(restored.pottery(AT), [BLOCK_VESSEL, BLOCK_JUG], "the restored kiln never finished");
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// **A save from when both burnt an hour keeps what it had left, up to a
+/// whole burn of today's.** A kiln saved five minutes from done comes back
+/// five minutes from done and is fired when they are up, not a second
+/// before; one saved twenty minutes from done -- longer than any burn now --
+/// comes back with a whole burn; a log pile the same, by its own length.
+#[test]
+fn a_burn_saved_under_the_hour_comes_back_with_what_it_had_left_up_to_a_whole_burn() {
+    let dir = std::env::temp_dir().join(format!("primitive-pits-hour-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("mkdir");
+    // A real burning kiln in the world at `AT`, for the loaded map to time.
+    let world = pit_world();
+    let mut builder = Pits::new();
+    build(&mut builder, &world, &[dry(BLOCK_VESSEL_RAW)], 8, 8);
+    builder.use_kiln(&world, AT, Some(BLOCK_FLINT));
+    assert_eq!(Stage::of(world.get(AT.0, AT.1, AT.2)), Some(Stage::Burning));
+
+    let logs = || vec![BLOCK_LOG; LOGS_NEEDED as usize];
+    let far = (AT.0 + 10, AT.1, AT.2);
+    let pile = (AT.0 + 20, AT.1, AT.2);
+    let old = SaveFile {
+        version: SAVE_FORMAT_VERSION,
+        kilns: vec![
+            (AT, Kiln { pottery: vec![dry(BLOCK_VESSEL_RAW)], logs: logs(), burn: Some(Burn { left: 5.0 * 60.0, wet: 0.0 }) }),
+            (far, Kiln { pottery: vec![dry(BLOCK_JUG_RAW)], logs: logs(), burn: Some(Burn { left: 20.0 * 60.0, wet: 0.0 }) }),
+        ],
+        piles: vec![(pile, Pile { logs: logs(), burn: Some(PileBurn { left: 55.0 * 60.0, open: 0.0 }) })],
+    };
+    std::fs::write(Pits::save_path(&dir), bincode::serialize(&old).expect("serialize")).expect("write");
+
+    let mut pits = Pits::new();
+    assert_eq!(pits.load(&dir).expect("an old pits.bin did not load"), 3);
+    let _ = std::fs::remove_dir_all(&dir);
+    assert_eq!(pits.kiln_seconds_left(AT), Some(5.0 * 60.0), "five minutes left came back changed");
+    assert_eq!(pits.kiln_seconds_left(far), Some(PIT_KILN_SECONDS), "twenty minutes left came back as more than a burn");
+    assert_eq!(pits.pile_seconds_left(pile), Some(CHARCOAL_SECONDS), "fifty-five minutes left came back as more than a burn");
+
+    // ...and the kiln five minutes from done is done in five minutes.
+    pits.step(&world, 5.0 * 60.0 - 1.0, 64);
+    assert_eq!(Stage::of(world.get(AT.0, AT.1, AT.2)), Some(Stage::Burning), "it finished early");
+    pits.step(&world, 1.1, 64);
+    assert_eq!(pits.pottery(AT), [BLOCK_VESSEL], "the kiln saved five minutes from done never finished");
 }
 
 #[test]

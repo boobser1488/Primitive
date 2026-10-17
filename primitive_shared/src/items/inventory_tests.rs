@@ -1161,3 +1161,17 @@ fn an_overfull_stack_has_no_room_rather_than_panicking() {
     inventory.sanitize();
     assert_eq!(inventory.count(BLOCK_STONE), MAX_STACK);
 }
+
+/// **A barter stall carried in a pack or left in a chest comes back a
+/// chest**, the same number of them, when the inventory is read off a disk
+/// (`types::retired_as`).
+#[test]
+fn a_stall_in_an_old_pack_or_chest_is_read_back_as_a_chest() {
+    let mut chest = Inventory::chest();
+    chest.put_in_slot(3, Stack::new(crate::types::RETIRED_STALL, 2));
+    chest.put_in_slot(4, Stack::new(crate::types::BLOCK_FLINT, 5));
+    chest.sanitize();
+    assert_eq!(chest.block_in(3), Some(crate::types::BLOCK_CHEST), "a stall stayed a stall");
+    assert_eq!(chest.count_in(3), 2, "the stalls were not counted over as chests");
+    assert_eq!(chest.count_in(4), 5, "the flint beside the stall changed");
+}

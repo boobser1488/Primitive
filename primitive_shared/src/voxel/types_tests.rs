@@ -405,3 +405,23 @@ fn a_lit_campfire_is_carried_as_a_campfire_and_a_flame_as_nothing() {
     // A lit torch in the hand is a thing a player holds on purpose.
     assert!(!is_passing_state(BLOCK_TORCH_LIT));
 }
+
+/// **A barter stall out of an old save is a chest, facing the way it
+/// faced**, and nothing that is still a block is retired. The stall's id is
+/// the only thing that names it now (`RETIRED_STALL`), and it is no block.
+#[test]
+fn a_retired_stall_comes_back_a_chest_facing_the_way_it_faced_and_nothing_else_is_retired() {
+    assert!(!crate::blocks::is_defined(RETIRED_STALL), "the stall's id is a block again");
+    for facing in [Facing::North, Facing::East, Facing::South, Facing::West] {
+        let stall = RETIRED_STALL | ((facing as BlockId) << ORIENTATION_SHIFT);
+        let now = retired_as(stall).expect("a stall out of an old save was left as it was");
+        assert_eq!(block_kind(now), BLOCK_CHEST, "a stall became something other than a chest");
+        assert!(is_known_block(now), "a stall facing {facing:?} became an id the game could not write");
+        assert_eq!(block_facing(now), facing, "the chest a stall became was turned");
+    }
+    for kind in 0..1024 {
+        if crate::blocks::is_defined(kind) {
+            assert_eq!(retired_as(kind), None, "{} is a block and was retired", block_name(kind));
+        }
+    }
+}

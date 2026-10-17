@@ -96,10 +96,10 @@ fn every_model_is_walked_into_where_it_is_drawn() {
         // Over the top, what stands above where a body stands is let off: a
         // chair's back over its seat, the flames of a fire, a sawhorse's legs
         // crossed over the beam, the tools on a bench.
-        // A chest, a stall and a cache have a whole top things are put on
+        // A chest and a cache have a whole top things are put on
         // (`types::has_full_top`), and their collider is that top: a chest's
-        // lid two sixteenths under it, a stall's drape two in from its front.
-        let floor_on_top = matches!(kind, t::BLOCK_CHEST | t::BLOCK_STALL | t::BLOCK_CACHE_BUNDLE | t::BLOCK_CACHE_POT);
+        // lid two sixteenths under it.
+        let floor_on_top = matches!(kind, t::BLOCK_CHEST | t::BLOCK_CACHE_BUNDLE | t::BLOCK_CACHE_POT);
         let tall_on_top = matches!(
             kind,
             t::BLOCK_CHAIR | t::BLOCK_SAWHORSE | t::BLOCK_WORKBENCH | t::BLOCK_CAMPFIRE_LIT | t::BLOCK_FIREPIT_LIT

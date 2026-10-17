@@ -67,7 +67,7 @@ fn a_mouse_at_a_chest_never_sees_a_fingers_bar() {
 
 /// **From every square of every container, the bar stays inside the
 /// panel, off the square it is about, a finger per button, and answers
-/// where it is drawn** -- a chest, a hearth, a rack, a jug, a stall and
+/// where it is drawn** -- a chest, a hearth, a rack, a jug and
 /// saddlebags, from both sides.
 #[test]
 fn a_fingers_bar_stays_in_the_panel_and_off_its_square_in_every_container() {
@@ -77,7 +77,6 @@ fn a_fingers_bar_stays_in_the_panel_and_off_its_square_in_every_container() {
             ContainerKind::Hearth(primitive_shared::hearth::Kind::Kiln),
             ContainerKind::Rack,
             ContainerKind::Vessel,
-            ContainerKind::Stall,
             ContainerKind::Saddlebags,
         ] {
             let mut screen = on_glass(kind);

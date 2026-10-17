@@ -371,12 +371,6 @@ async fn run_connection(
         state.discovered = restored.discovered.clone();
         state.bags = restored.bags.clone();
         state.trail = restored.trail.clone();
-        // The mind, and on a first visit to this world -- or the first since
-        // traits existed -- the small birth roll. Seeded by the world and the
-        // player, so it is the same person every time here and a slightly
-        // different one on another server (`aptitude::seed_for`).
-        state.mind = restored.mind.clone();
-        state.mind.aptitudes.ensure(primitive_shared::aptitude::seed_for(ctx.world.seed(), restored.uuid.0));
     }
     let handle = Arc::new(player);
     // One session per identity, decided under the registry's own lock.
@@ -1623,15 +1617,6 @@ async fn read_loop(
                     continue;
                 }
                 ctx.metrics.block_edits.fetch_add(1, Ordering::Relaxed);
-                // **An ore, a rock or a flower broken out of the world goes
-                // into the journal** (`bestiary::handled_by_breaking`).
-                // After the write, so a refused break teaches nothing.
-                if block_id == BLOCK_AIR {
-                    if let Some(subject) = was.and_then(primitive_shared::bestiary::handled_by_breaking) {
-                        let mut state = handle.state.lock().unwrap_or_else(|e| e.into_inner());
-                        state.mind.bestiary.learn(subject, primitive_shared::bestiary::Knowledge::Handled);
-                    }
-                }
                 // A jug set down takes what was poured into it along, into
                 // the container store at its cell. After the write, so a
                 // refused placement never leaves grain in a cell with no
@@ -1670,11 +1655,6 @@ async fn read_loop(
                             crate::notify_mechanics(&ctx, below.0, below.1, below.2);
                         }
                     }
-                }
-                // A stall put down is the placer's. After the write, for the
-                // jug's reason: a refused placement owns nothing.
-                if block_id != BLOCK_AIR && crate::is_stall(written) {
-                    crate::stall_placed(&ctx, &handle, (global_x, global_y, global_z));
                 }
                 // **A wet thing put down starts drying where it stands**, on
                 // the wet walls' clock (`logic::walls`; `wet`, "Put down wet").
@@ -1771,12 +1751,6 @@ async fn read_loop(
                         // `tip_out_water`.
                         if primitive_shared::types::is_set_down(broken) {
                             crate::tip_out_water(&ctx, broken, (global_x, global_y, global_z));
-                        }
-                        // A stall taken down by its owner goes into their
-                        // pack first, so the spill below finds nothing; one
-                        // broken by anybody else spills. See `stall_broken`.
-                        if crate::is_stall(broken) {
-                            crate::stall_broken(&ctx, &handle, (global_x, global_y, global_z));
                         }
                         if primitive_shared::types::is_container(broken)
                             && !primitive_shared::types::opens_as_vessel(broken)
@@ -2763,14 +2737,6 @@ async fn read_loop(
                 crate::tend_animal(&ctx, &handle, animal);
             }
 
-            ClientMessage::StallOffer { row, offer } => {
-                crate::stall_offer(&ctx, &handle, row, offer);
-            }
-
-            ClientMessage::StallBuy { row, offer } => {
-                crate::stall_buy(&ctx, &handle, row, offer);
-            }
-
             ClientMessage::Build { global_x, global_y, global_z, along_x } => {
                 build_in_place(&ctx, &handle, (global_x, global_y, global_z), along_x);
             }
@@ -2912,8 +2878,6 @@ fn barred_while_downed(msg: &ClientMessage) -> bool {
         | ClientMessage::Rein { .. }
         | ClientMessage::OpenBags { .. }
         | ClientMessage::TendAnimal { .. }
-        | ClientMessage::StallOffer { .. }
-        | ClientMessage::StallBuy { .. }
         // ...and nobody knifes a tree from the floor.
         | ClientMessage::Blaze { .. }
         // Nobody on the ground lifts anybody else off it.

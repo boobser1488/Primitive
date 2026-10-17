@@ -1103,7 +1103,48 @@ impl World {
         if cleared > 0 {
             println!("[world] {cleared} cell(s) of two-cell lean-tos from an older build are gone");
         }
+        let retired = self.replace_retired_blocks();
+        if retired > 0 {
+            println!("[world] {retired} block(s) the game no longer has are what they became (a barter stall is a chest)");
+        }
         Ok(count)
+    }
+
+    /// **Every block the game no longer has becomes what it is now**, as the
+    /// world is read (`types::retired_as`). Answers how many.
+    ///
+    /// The barter stall is the one there is: each becomes a chest in its own
+    /// cell, facing the way it faced. The container store keys by the cell,
+    /// so the counter and the till -- the first twenty squares of the
+    /// chest-sized inventory the stall kept there -- are the chest's squares
+    /// now, with nothing spilled and nothing to be told. Only edits are
+    /// asked, because nothing generates a stall.
+    ///
+    /// **Here, once, for the frames' reason** (`frame_lone_racks`): rewritten
+    /// lazily, an untouched old stall would stay a block with no row in
+    /// `blocks`, which draws as nothing anybody made and breaks into nothing.
+    fn replace_retired_blocks(&self) -> usize {
+        let mut old = Vec::new();
+        {
+            let edits = self.edits.read().unwrap_or_else(|e| e.into_inner());
+            for (pos, cells) in edits.iter() {
+                for (&index, &block) in cells {
+                    let Some(now) = primitive_shared::types::retired_as(block) else {
+                        continue;
+                    };
+                    let index = index as usize;
+                    let x = index % CHUNK_SIZE_X;
+                    let z = (index / CHUNK_SIZE_X) % CHUNK_SIZE_Z;
+                    let y = index / (CHUNK_SIZE_X * CHUNK_SIZE_Z);
+                    let at = (pos.x * CHUNK_SIZE_X as i32 + x as i32, y as i32, pos.z * CHUNK_SIZE_Z as i32 + z as i32);
+                    old.push((at, now));
+                }
+            }
+        }
+        for &((x, y, z), now) in &old {
+            self.set_block(x, y, z, now);
+        }
+        old.len()
     }
 
     /// **A lean-to of two cells, from a build before the hut had fifteen, is

@@ -876,7 +876,7 @@ pub fn block_box(block: BlockId, bx: i32, by: i32, bz: i32) -> Option<([f32; 3],
 ///
 /// **Not a table, a barrel or a mason's block**: they stand a sixteenth in
 /// from their cell's walls, and a sixteenth of air is not a wall anybody
-/// meets. **Not a chest, a stall or a cache** either, though each is drawn
+/// meets. **Not a chest or a cache** either, though each is drawn
 /// up to two sixteenths in from its cell or under its top: each has a whole
 /// top things are put on (`types::has_full_top`), and a collider narrower or
 /// lower than that top is a torch stood on a chest over air

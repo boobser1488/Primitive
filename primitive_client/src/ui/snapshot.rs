@@ -281,54 +281,6 @@ fn ui_snapshot() {
         }
     }
 
-    // A stall, seen by the person who owns it -- which is the crowded
-    // state: three rows of prices with a pair of steppers on each side of
-    // every one of them, a name across the top, and a hint line under the
-    // grid. **The one container screen this folder never had a picture
-    // of**, and the one with the most controls per square inch of any
-    // screen in the game; its guard
-    // (`chest_screen::layout_guards`) says nothing collides, and a
-    // picture is what says whether it can be read.
-    {
-        use crate::ui::chest_screen::StallView;
-        use primitive_shared::stall::{Offer, STOCK, TAKINGS};
-        for (name, language) in [("stall", Language::English), ("stall_ru", Language::Russian)] {
-            let mut stall = ChestScreen::new();
-            stall.show_stall(StallView {
-                at: (0, 0, 0),
-                owner: "ada".to_string(),
-                yours: true,
-                offers: vec![
-                    Some(Offer {
-                        give: BLOCK_FLINT,
-                        give_count: 4,
-                        take: primitive_shared::types::BLOCK_HIDE,
-                        take_count: 1,
-                    }),
-                    None,
-                    None,
-                ],
-            });
-            let mut counter = Inventory::chest();
-            counter.add_within(STOCK, BLOCK_FLINT, 12);
-            counter.add_within(TAKINGS, primitive_shared::types::BLOCK_HIDE, 2);
-            stall.show(
-                (0, 0, 0),
-                counter,
-                Some(primitive_shared::types::BLOCK_STALL),
-                ContainerKind::Stall,
-                None,
-                None,
-            );
-            write_grown(
-                &format!("{out}/{name}.png"),
-                &stall.build(font, &layers, &pack, language),
-                font,
-                stall.grow_by(snapshot_layout()),
-            );
-        }
-    }
-
     // A jug, looked into in the hand, part full -- and in Russian, whose
     // "what may go in" line is the longest either language has for it.
     // Opened the way the game opens one: from a pack slot, with nothing
@@ -2340,58 +2292,6 @@ fn edge(a: (f32, f32), b: (f32, f32), c: (f32, f32)) -> f32 {
     (b.0 - a.0) * (c.1 - a.1) - (b.1 - a.1) * (c.0 - a.0)
 }
 
-/// The barter stall, as its owner and as a buyer see it, in English and
-/// Russian: the owner halfway through a second price, the buyer's pointer on
-/// TRADE.
-///
-/// ```text
-/// UI_SNAPSHOT_DIR=shots/stall cargo test -p primitive_client --lib \
-///     stall_snapshot -- --ignored --nocapture
-/// UI_SNAPSHOT_SIZE=2712x1220 UI_SNAPSHOT_SCALE=1.65 PRIMITIVE_TOUCH_UI=1 \
-///     UI_SNAPSHOT_DIR=shots/stall/phone cargo test -p primitive_client --lib \
-///     stall_snapshot -- --ignored --nocapture
-/// ```
-#[test]
-#[ignore = "a tool: writes PNGs of the stall for a person to look at"]
-fn stall_snapshot() {
-    wear_the_skin();
-    use crate::ui::chest_screen::{stall_control_rect, StallControl, StallView};
-    use primitive_shared::stall::{Offer, STOCK, TAKINGS};
-    use primitive_shared::types::{BLOCK_HIDE, BLOCK_STALL};
-
-    let out = std::env::var("UI_SNAPSHOT_DIR").unwrap_or_else(|_| ".".to_string());
-    std::fs::create_dir_all(&out).expect("output directory");
-    let font = FontAtlas::for_size(32, 1_000);
-    let layers = FaceLayers::empty_for_test();
-    let mut pack = a_playing_pack();
-    pack.add(BLOCK_HIDE, 3);
-    let at = (0, 0, 0);
-    let offers = vec![
-        Some(Offer { give: BLOCK_FLINT, give_count: 4, take: BLOCK_HIDE, take_count: 1 }),
-        Some(Offer { give: BLOCK_STONE_AXE, give_count: 1, take: BLOCK_RAW_MEAT, take_count: 6 }),
-        None,
-    ];
-    let mut store = Inventory::chest();
-    store.add_within(STOCK, BLOCK_FLINT, 22);
-    store.add_within(STOCK, BLOCK_STONE_AXE, 1);
-    store.add_within(TAKINGS, BLOCK_HIDE, 2);
-    for (yours, name) in [(true, "owner"), (false, "buyer")] {
-        for (language, tag) in [(Language::English, "en"), (Language::Russian, "ru")] {
-            let mut screen = ChestScreen::new();
-            screen.show_stall(StallView { at, owner: "Ada".to_string(), yours, offers: offers.clone() });
-            screen.show(at, store.clone(), Some(BLOCK_STALL), ContainerKind::Stall, None, None);
-            let point = stall_control_rect(StallControl::Action(0));
-            screen.set_cursor(Some((point.centre_x(), point.centre_y())));
-            write_grown(
-                &format!("{out}/stall_{name}_{tag}.png"),
-                &screen.build(font, &layers, &pack, language),
-                font,
-                screen.grow_by(snapshot_layout()),
-            );
-        }
-    }
-}
-
 /// Every screen a player can open, in English and in Russian, at whatever
 /// size `UI_SNAPSHOT_SIZE` says -- the audit's before-and-after.
 ///
@@ -2509,7 +2409,7 @@ fn ui_audit_snapshot() {
             shot("inv_recipe_tip", &screen.build(font, &layers, &pack, 0.7, language), pack_scale);
         }
 
-        // Containers: chest, body with its rucksack page, bags, hearth, rack, stall.
+        // Containers: chest, body with its rucksack page, bags, hearth, rack.
         let container = |kind: ContainerKind, contents: Inventory, block, name: &str, hover: Option<(f32, f32)>| {
             let mut screen = ChestScreen::new();
             screen.show((0, 0, 0), contents, Some(block), kind, None, None);
@@ -2552,21 +2452,6 @@ fn ui_audit_snapshot() {
                 Some(RackState { progress: 0.38, rate: 0.0, wet: true, near_fire: false }),
             );
             shot("rack", &rack.build(font, &layers, &pack, language), rack.grow_by(snapshot_layout()));
-        }
-        {
-            use crate::ui::chest_screen::StallView;
-            use primitive_shared::stall::{Offer, STOCK};
-            let mut store = Inventory::chest();
-            store.add_within(STOCK, BLOCK_FLINT, 22);
-            let mut stall = ChestScreen::new();
-            stall.show_stall(StallView {
-                at: (0, 0, 0),
-                owner: "Ada".to_string(),
-                yours: false,
-                offers: vec![Some(Offer { give: BLOCK_FLINT, give_count: 4, take: primitive_shared::types::BLOCK_HIDE, take_count: 1 }), None, None],
-            });
-            stall.show((0, 0, 0), store, Some(primitive_shared::types::BLOCK_STALL), ContainerKind::Stall, None, None);
-            shot("stall_buyer", &stall.build(font, &layers, &pack, language), stall.grow_by(snapshot_layout()));
         }
 
         // The four stations, at rest and mid-run.
