@@ -1,0 +1,296 @@
+//! **Everything a world is besides its generator, in one list, written one
+//! way.**
+//!
+//! A world on disk is some twenty files: the block overlay, the players, the
+//! chests, the fires, the pits, the racks, the herd, the clock and the rest.
+//! Each used to have a function of its own and each of the three callers --
+//! the autosave, `/save`, and a clean stop -- kept its own list of which to
+//! call. They drifted, every time, and each drift was a thing a player lost:
+//!
+//! * `/save` wrote the blocks and not the chests or the packs;
+//! * the pits were in the autosave and not in `/save` or the stop, so the
+//!   pots fired in a kiln the hour before a quit were gone;
+//! * the herd and the rafts were only written by a clean stop, so a crash
+//!   after the saddlebags came off a horse came back with the load in the
+//!   pack *and* on the horse;
+//! * and some stores were only written because another store's function
+//!   wrote them as well -- the peat, the walls drying and the caches rode in
+//!   `save_racks`, what is growing rode in `save_parched` -- so whoever kept
+//!   a list kept a list that did not say what it wrote.
+//!
+//! Now there is one list (`STORES`) and one walk over it (`save_stores`),
+//! and all three callers walk it. A store is one file and one function; a
+//! failure is reported the same way for every one of them; and the test
+//! beside this (`stores_tests`) names every field of the server's `Context`,
+//! so a new store cannot be added to the server without being put in this
+//! list or written down as not saved, with the reason.
+//!
+//! Rejected: **a trait on every store type** (`fn is_dirty`, `fn save`).
+//! It would put the persistence of the server into fifteen modules that
+//! today only know how to write themselves, and the list would still have to
+//! exist somewhere -- the trait says how, not which. Rejected too: **each
+//! caller keeping its own list, carefully.** That is what there was.
+
+use std::path::Path;
+use std::sync::{Arc, Mutex};
+
+use crate::Context;
+
+/// Which of the three writes this is. Only the block overlay cares: it is
+/// the one store whose writing costs anything (a world's every edit), so
+/// the autosave leaves it alone while nothing has changed, and `/save` and a
+/// stop write it whatever -- an operator who typed `/save` is told the
+/// world's edits were written because they were.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(crate) enum Occasion {
+    Autosave,
+    /// `/save`, typed or from a mod.
+    Command,
+    /// A clean stop.
+    Stop,
+}
+
+/// What a store's write came to: how many records went (`None` for nothing
+/// to write -- a store that has not changed), or why it could not.
+pub(crate) type Written = std::io::Result<Option<usize>>;
+
+/// One file beside the world, and how it is written.
+pub(crate) struct Store {
+    /// The file, in the world's directory.
+    pub file: &'static str,
+    /// What one record is called, for the line that says what was saved.
+    pub records: &'static str,
+    pub write: fn(&Arc<Context>, &Path, Occasion) -> Written,
+}
+
+/// **Every store, in the order it is written.** The players first: they are
+/// the cheapest to write and the most annoying to lose, and writing them
+/// copies every connected player into their profile -- their pack among it --
+/// before the containers that pack was filled from are written. The block
+/// overlay next, then everything that changes without a block changing.
+pub(crate) const STORES: &[Store] = &[
+    Store { file: "players.bin", records: "profile(s)", write: profiles },
+    Store { file: "edits.bin", records: "block edit(s)", write: edits },
+    Store { file: "chests.bin", records: "chest(s)", write: chests },
+    Store { file: "fires.bin", records: "fire(s)", write: fires },
+    Store { file: "wildfire.bin", records: "thing(s) alight", write: wildfire },
+    Store { file: "upheaval.txt", records: "warning(s) of the ground", write: upheaval },
+    Store { file: "parched.txt", records: "thirsty field(s)", write: parched },
+    Store { file: "ripening.txt", records: "growing thing(s)", write: ripening },
+    Store { file: "pits.bin", records: "pit kiln(s) and log pile(s)", write: pits },
+    Store { file: "racks.bin", records: "rack(s)", write: racks },
+    Store { file: "peat.bin", records: "sod(s) of peat", write: peat },
+    Store { file: "walls.bin", records: "wall(s) drying", write: walls },
+    Store { file: "caches.bin", records: "cache(s)", write: caches },
+    Store { file: "carrion.bin", records: "carcass(es)", write: carrion },
+    Store { file: "herd.bin", records: "kept animal(s)", write: herd },
+    Store { file: "traps.bin", records: "fish trap(s)", write: traps },
+    Store { file: "haunts.bin", records: "haunt(s)", write: haunts },
+    Store { file: "rafts.bin", records: "raft(s)", write: rafts },
+    #[cfg(feature = "mods")]
+    Store { file: "mods.bin", records: "mod(s)' state", write: mods },
+    Store { file: "clock.txt", records: "clock", write: clock },
+];
+
+/// What one walk wrote, store by store, in `STORES` order.
+pub(crate) struct Saved(pub Vec<(&'static Store, Written)>);
+
+impl Saved {
+    /// How many records of the store writing `file` went, nought for none.
+    pub fn count(&self, file: &str) -> usize {
+        self.0
+            .iter()
+            .find(|(store, _)| store.file == file)
+            .and_then(|(_, written)| written.as_ref().ok().copied().flatten())
+            .unwrap_or(0)
+    }
+
+    /// Every store that could not be written, as a line saying so.
+    pub fn failures(&self) -> Vec<String> {
+        self.0
+            .iter()
+            .filter_map(|(store, written)| written.as_ref().err().map(|e| format!("{} save failed: {e}", store.file)))
+            .collect()
+    }
+}
+
+/// **Writes every store**, each on its own: one that fails is said on
+/// stderr and the rest are written all the same -- half a save is bad, and a
+/// save abandoned at the first error is worse.
+pub(crate) fn save_stores(ctx: &Arc<Context>, dir: &Path, occasion: Occasion) -> Saved {
+    // A world nobody has edited yet may have no directory: the overlay's own
+    // write used to be what made it, and it is skipped while clean.
+    let _ = std::fs::create_dir_all(dir);
+    Saved(
+        STORES
+            .iter()
+            .map(|store| {
+                #[cfg(test)]
+                walked::note(dir, occasion, store.file);
+                let written = (store.write)(ctx, dir, occasion);
+                if let Err(e) = &written {
+                    eprintln!("[world] {} save failed: {e}", store.file);
+                }
+                (store, written)
+            })
+            .collect(),
+    )
+}
+
+/// **Which stores each walk visited, by directory** -- for the test that
+/// every store is written by every one of the three callers. By directory
+/// because tests run side by side and each writes its own.
+#[cfg(test)]
+pub(crate) mod walked {
+    use super::Occasion;
+    use std::path::{Path, PathBuf};
+    use std::sync::Mutex;
+
+    static WALKED: Mutex<Vec<(PathBuf, Occasion, &'static str)>> = Mutex::new(Vec::new());
+
+    pub fn note(dir: &Path, occasion: Occasion, file: &'static str) {
+        WALKED.lock().unwrap_or_else(|e| e.into_inner()).push((dir.to_path_buf(), occasion, file));
+    }
+
+    /// The files written into `dir` on `occasion`, in the order they were.
+    pub fn files(dir: &Path, occasion: Occasion) -> Vec<&'static str> {
+        WALKED
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .iter()
+            .filter(|(d, o, _)| d == dir && *o == occasion)
+            .map(|&(_, _, file)| file)
+            .collect()
+    }
+}
+
+/// A store with a dirty flag of its own: nothing when nothing changed.
+fn when_dirty<T>(lock: &Mutex<T>, dirty: impl Fn(&T) -> bool, save: impl FnOnce(&mut T) -> std::io::Result<usize>) -> Written {
+    let mut store = lock.lock().unwrap_or_else(|e| e.into_inner());
+    if !dirty(&store) {
+        return Ok(None);
+    }
+    save(&mut store).map(Some)
+}
+
+/// The players: everyone still connected written into their profile as
+/// they stand, so a crash or a stop does not roll them back to wherever
+/// they last logged out -- for a long session a lot of walking.
+pub(crate) fn profiles(ctx: &Arc<Context>, dir: &Path, _: Occasion) -> Written {
+    for handle in ctx.registry.handles() {
+        crate::store_profile(ctx, &handle);
+    }
+    ctx.profiles.lock().unwrap_or_else(|e| e.into_inner()).save(dir)
+}
+
+/// The block overlay. See `Occasion` for why the autosave alone asks
+/// whether it changed.
+fn edits(ctx: &Arc<Context>, dir: &Path, occasion: Occasion) -> Written {
+    if occasion == Occasion::Autosave && !ctx.world.has_unsaved_changes() {
+        return Ok(None);
+    }
+    ctx.world.save(dir).map(Some)
+}
+
+fn chests(ctx: &Arc<Context>, dir: &Path, _: Occasion) -> Written {
+    when_dirty(&ctx.chests, |c| c.is_dirty(), |c| c.save(dir))
+}
+
+fn fires(ctx: &Arc<Context>, dir: &Path, _: Occasion) -> Written {
+    when_dirty(&ctx.fires, |f| f.is_dirty(), |f| f.save(dir))
+}
+
+fn wildfire(ctx: &Arc<Context>, dir: &Path, _: Occasion) -> Written {
+    when_dirty(&ctx.wildfire, |w| w.is_dirty(), |w| w.save(dir))
+}
+
+fn upheaval(ctx: &Arc<Context>, dir: &Path, _: Occasion) -> Written {
+    when_dirty(&ctx.upheaval, |u| u.is_dirty(), |u| u.save(dir))
+}
+
+/// The fields' thirst in a drought. **Every save**: it grows every second a
+/// dry field stands, and the file is a line a thirsty crop.
+fn parched(ctx: &Arc<Context>, dir: &Path, _: Occasion) -> Written {
+    ctx.growth.lock().unwrap_or_else(|e| e.into_inner()).save_parched(dir).map(Some)
+}
+
+/// How far through its stage everything growing is (`Growth::left_carry`),
+/// on the thirst's terms.
+fn ripening(ctx: &Arc<Context>, dir: &Path, _: Occasion) -> Written {
+    ctx.growth.lock().unwrap_or_else(|e| e.into_inner()).save_ripening(dir).map(Some)
+}
+
+fn pits(ctx: &Arc<Context>, dir: &Path, _: Occasion) -> Written {
+    when_dirty(&ctx.pits, |p| p.is_dirty(), |p| p.save(dir))
+}
+
+fn racks(ctx: &Arc<Context>, dir: &Path, _: Occasion) -> Written {
+    when_dirty(&ctx.drying, |r| r.is_dirty(), |r| r.save(dir))
+}
+
+fn peat(ctx: &Arc<Context>, dir: &Path, _: Occasion) -> Written {
+    when_dirty(&ctx.peat, |p| p.is_dirty(), |p| p.save(dir))
+}
+
+fn walls(ctx: &Arc<Context>, dir: &Path, _: Occasion) -> Written {
+    when_dirty(&ctx.walls, |w| w.is_dirty(), |w| w.save(dir))
+}
+
+fn caches(ctx: &Arc<Context>, dir: &Path, _: Occasion) -> Written {
+    when_dirty(&ctx.caches, |c| c.is_dirty(), |c| c.save(dir))
+}
+
+fn carrion(ctx: &Arc<Context>, dir: &Path, _: Occasion) -> Written {
+    when_dirty(&ctx.carrion, |c| c.is_dirty(), |c| c.save(dir))
+}
+
+/// The kept animals. **Every save, with no dirty flag**: a flock moves every
+/// tick, so "nothing changed" is never true of it, and the file is a few
+/// dozen records.
+fn herd(ctx: &Arc<Context>, dir: &Path, _: Occasion) -> Written {
+    ctx.animals.lock().unwrap_or_else(|e| e.into_inner()).save_herd(dir).map(Some)
+}
+
+fn traps(ctx: &Arc<Context>, dir: &Path, _: Occasion) -> Written {
+    when_dirty(&ctx.fishing, |f| f.is_dirty(), |f| f.save(dir))
+}
+
+/// Where the players live, for the rats. Every save: it changes whenever
+/// anybody stands anywhere.
+fn haunts(ctx: &Arc<Context>, dir: &Path, _: Occasion) -> Written {
+    ctx.vermin.lock().unwrap_or_else(|e| e.into_inner()).save(dir).map(Some)
+}
+
+fn rafts(ctx: &Arc<Context>, dir: &Path, _: Occasion) -> Written {
+    when_dirty(&ctx.rafts, |r| r.is_dirty(), |r| r.save(dir))
+}
+
+/// What each mod handed the host to keep (`crate::ModSaveFile`). Opaque
+/// bytes keyed by mod name, written atomically like everything else here.
+#[cfg(feature = "mods")]
+fn mods(ctx: &Arc<Context>, dir: &Path, _: Occasion) -> Written {
+    let blobs = ctx.mods.lock().unwrap_or_else(|e| e.into_inner()).take_dirty_blobs();
+    if blobs.is_empty() {
+        return Ok(None);
+    }
+    let count = blobs.len();
+    let payload = crate::ModSaveFile { version: crate::MOD_SAVE_VERSION, blobs };
+    let bytes = bincode::serialize(&payload).map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))?;
+    let final_path = dir.join("mods.bin");
+    let tmp_path = final_path.with_extension("bin.tmp");
+    std::fs::write(&tmp_path, &bytes)?;
+    std::fs::rename(&tmp_path, &final_path)?;
+    Ok(Some(count))
+}
+
+/// The world's age in days, hour in the fraction (`crate::clock_path`).
+/// Every save: it is one line of text, and a crash that lost it wound the
+/// season and the hour back under a world that had moved on.
+fn clock(ctx: &Arc<Context>, dir: &Path, _: Occasion) -> Written {
+    std::fs::write(crate::clock_path(dir), format!("{}\n", ctx.clock.world_days()))?;
+    Ok(Some(1))
+}
+
+#[cfg(test)]
+#[path = "stores_tests.rs"]
+mod tests;

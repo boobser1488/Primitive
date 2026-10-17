@@ -48,6 +48,9 @@ pub mod settings;
 // the rest. See `game` for why it exists beside the mods and the plugins.
 pub mod game;
 pub mod my_rules;
+/// Everything beside the world that is written to a file, in one list
+/// walked by the autosave, `/save` and a clean stop alike. See `stores`.
+mod stores;
 
 // The old flat paths, kept because they are this crate's public surface:
 // the client and the tests say `primitive_server::items`, and moving a
@@ -103,7 +106,7 @@ pub struct WorldClock {
 
 impl WorldClock {
     /// `start_world_days` is the world's age in days with the hour in
-    /// the fraction -- what `save_time_of_day` wrote -- and a plain
+    /// the fraction -- what `stores::clock` wrote -- and a plain
     /// hour-of-day from an older save reads as day zero, which is what it
     /// always was.
     fn new(start_world_days: f32, day_length_seconds: f32) -> Self {
@@ -3184,9 +3187,10 @@ async fn tick_loop(ctx: Arc<Context>) {
                     .unwrap_or_else(|e| e.into_inner())
                     .set_weather(weather);
                 weather_changed(&ctx, weather);
-                if let Some(frame) = players::frame(&ServerMessage::WeatherSync { weather }) {
+                let sync = ServerMessage::WeatherSync { weather };
+                if let Some(frame) = players::frame(&sync) {
                     for handle in ctx.registry.handles() {
-                        handle.send_raw(Arc::clone(&frame));
+                        handle.send_frame(Arc::clone(&frame), &sync);
                     }
                 }
                 if ctx.options.logging {
@@ -3555,10 +3559,10 @@ async fn tick_loop(ctx: Arc<Context>) {
             }
         }
 
-        // **Whatever pack or clothes a full queue refused, again** --
-        // after the pick-ups, which are the commonest change to a pack a
-        // tick makes. See `resend_owed`.
-        resend_owed(&handles);
+        // **Whatever a full queue refused, again** -- after the pick-ups,
+        // which are the commonest change to a pack a tick makes. See
+        // `resend_owed`.
+        resend_owed(&ctx, &handles);
 
         // Where everybody is, sampled once and reused by the three
         // things that need it: the animals, which decide what to run
@@ -5135,184 +5139,35 @@ async fn autosave_loop(ctx: Arc<Context>, dir: PathBuf) {
             _ = ticker.tick() => {}
             _ = ctx.shutdown_requested() => break,
         }
-        // Players first: their packs and places of exit are cheap to
-        // write and are what a crash would be most annoying to lose.
+        // **Every store, from the one list** (`stores::STORES`) -- the same
+        // walk `/save` and a clean stop take, so there is no store the
+        // autosave writes and they do not, or the other way about. That is
+        // how the pits, the herd and the rafts were each lost to one of the
+        // three in turn.
         //
-        // On a blocking worker, like the world save below it. Writing a
-        // file from an async task parks a runtime thread that is also
-        // driving player sockets and the tick loop -- which in
-        // singleplayer is the same process as the game, so it shows up
-        // as the world stuttering every autosave.
-        {
-            let logging = ctx.options.logging;
+        // On a blocking worker: writing files from an async task parks a
+        // runtime thread that is also driving player sockets and the tick
+        // loop -- which in singleplayer is the same process as the game, so
+        // it shows up as the world stuttering every autosave.
+        let saved = {
             let ctx = Arc::clone(&ctx);
             let dir = dir.clone();
-            let written = tokio::task::spawn_blocking(move || save_profiles(&ctx, &dir)).await;
-            if let (true, Ok(Some(n))) = (logging, written) {
-                println!("[players] saved {n} profile(s)");
-            }
-        }
-
-        // Chests before the world's own guard below: they change
-        // without any block changing, so a world whose overlay is clean
-        // would otherwise never write them.
-        {
-            let logging = ctx.options.logging;
-            let ctx = Arc::clone(&ctx);
-            let dir = dir.clone();
-            let written = tokio::task::spawn_blocking(move || {
-                save_chests(&ctx, &dir)
-            })
-            .await;
-            if let (true, Ok(Some(n))) = (logging, written) {
-                println!("[world] saved {n} chest(s)");
-            }
-        }
-
-        // ...and the fires, for exactly the reason the chests are here:
-        // a fire burns down without a single block changing, so a world
-        // whose overlay is clean would never write one.
-        {
-            let logging = ctx.options.logging;
-            let ctx = Arc::clone(&ctx);
-            let dir = dir.clone();
-            let written = tokio::task::spawn_blocking(move || save_fires(&ctx, &dir)).await;
-            if let (true, Ok(Some(n))) = (logging, written) {
-                println!("[world] saved {n} fire(s)");
-            }
-        }
-
-        // ...and what is alight, for the fires' reason: a burning wall
-        // burns down without a block changing until it is char.
-        {
-            let ctx = Arc::clone(&ctx);
-            let dir = dir.clone();
-            let _ = tokio::task::spawn_blocking(move || save_wildfire(&ctx, &dir)).await;
-        }
-
-        // ...and the ground's warnings, for the same reason: a slope warns
-        // for two hours without a block changing until it goes.
-        {
-            let ctx = Arc::clone(&ctx);
-            let dir = dir.clone();
-            let _ = tokio::task::spawn_blocking(move || save_upheaval(&ctx, &dir)).await;
-        }
-
-        // ...and the fields' thirst in a drought, which a restart must not
-        // reset (`Growth::save_parched`).
-        {
-            let ctx = Arc::clone(&ctx);
-            let dir = dir.clone();
-            let _ = tokio::task::spawn_blocking(move || save_parched(&ctx, &dir)).await;
-        }
-
-        // ...and the pits, for the fires' reason and one more: a kiln's
-        // hour counts down without a block changing, and it is the hour a
-        // player already waited. See `logic::pits` on why it stays dirty.
-        {
-            let logging = ctx.options.logging;
-            let ctx = Arc::clone(&ctx);
-            let dir = dir.clone();
-            let written = tokio::task::spawn_blocking(move || save_pits(&ctx, &dir)).await;
-            if let (true, Ok(Some(n))) = (logging, written) {
-                println!("[world] saved {n} pit kiln(s) and log pile(s)");
-            }
-        }
-
-        // ...and where the fish traps are. The fish are in the blocks; this
-        // is the list the clock fills them from. See `logic::fishing`.
-        {
-            let ctx = Arc::clone(&ctx);
-            let dir = dir.clone();
-            let _ = tokio::task::spawn_blocking(move || save_traps(&ctx, &dir)).await;
-        }
-
-        // ...and the racks, third for the same reason. A hide cures
-        // without a block changing anywhere.
-        {
-            let logging = ctx.options.logging;
-            let ctx = Arc::clone(&ctx);
-            let dir = dir.clone();
-            let written = tokio::task::spawn_blocking(move || save_racks(&ctx, &dir)).await;
-            if let (true, Ok(Some(n))) = (logging, written) {
-                println!("[world] saved {n} rack(s)");
-            }
-        }
-
-        // ...and the carcasses and the calendar, which only a clean stop
-        // used to write. See `autosave_calendar`.
-        {
-            let logging = ctx.options.logging;
-            let ctx = Arc::clone(&ctx);
-            let dir = dir.clone();
-            let written = tokio::task::spawn_blocking(move || autosave_calendar(&ctx, &dir)).await;
-            if let (true, Ok((Some(n), _))) = (logging, written) {
-                println!("[world] saved {n} carcass(es)");
-            }
-        }
-
-        // ...and the kept animals and the rafts, which only a clean stop
-        // used to write. A horse's saddlebags are a pack the autosave
-        // above did not reach: bags emptied into a pack and then a crash
-        // came back with the load *both* in the pack and on the horse, and
-        // what was loaded onto a horse after the last clean stop came back
-        // from nowhere at all.
-        {
-            let logging = ctx.options.logging;
-            let ctx = Arc::clone(&ctx);
-            let dir = dir.clone();
-            let written = tokio::task::spawn_blocking(move || {
-                let herd = save_herd(&ctx, &dir);
-                save_rafts(&ctx, &dir);
-                herd
-            })
-            .await;
-            if let (true, Ok(Some(n))) = (logging, written) {
-                println!("[world] saved {n} kept animal(s)");
-            }
-        }
-
-        // ...and whatever the mods are keeping, fourth and last, for the
-        // fourth time for the same reason: a mod's state changes without
-        // any block changing.
-        #[cfg(feature = "mods")]
-        {
-            let logging = ctx.options.logging;
-            let ctx = Arc::clone(&ctx);
-            let dir = dir.clone();
-            let written = tokio::task::spawn_blocking(move || save_mod_blobs(&ctx, &dir)).await;
-            if let (true, Ok(Some(n))) = (logging, written) {
-                println!("[mods] saved state for {n} mod(s)");
-            }
-        }
-
-        if !ctx.world.has_unsaved_changes() {
+            tokio::task::spawn_blocking(move || stores::save_stores(&ctx, &dir, stores::Occasion::Autosave)).await
+        };
+        let Ok(saved) = saved else {
+            eprintln!("[world] autosave task failed");
             continue;
-        }
-        let world = Arc::clone(&ctx.world);
-        let dir = dir.clone();
-        // Serialising the overlay is blocking I/O; keep it off the async
-        // workers that are driving player sockets.
-        match tokio::task::spawn_blocking(move || world.save(&dir)).await {
-            Ok(Ok(n)) => println!("[world] autosaved {n} block edit(s)"),
-            Ok(Err(e)) => eprintln!("[world] autosave failed: {e}"),
-            Err(e) => eprintln!("[world] autosave task failed: {e}"),
+        };
+        for (store, written) in &saved.0 {
+            match (store.file, written) {
+                ("edits.bin", Ok(Some(n))) => println!("[world] autosaved {n} block edit(s)"),
+                (_, Ok(Some(n))) if ctx.options.logging && *n > 0 => println!("[world] saved {n} {}", store.records),
+                _ => {}
+            }
         }
     }
 }
 
-/// Writes the chests out, quietly doing nothing if none changed.
-///
-/// Synchronous, like the profiles and unlike the world: it is a handful
-/// of inventories, and the lock is one nobody else is holding for long.
-///
-/// Answers how many were written -- `None` for "nothing to do", which is
-/// what an idle server does every autosave, and also for a write that
-/// failed, which has already said so on stderr. The count is for the
-/// caller to report; this no longer prints one itself, because the two
-/// callers want it in different shapes (a line in the autosave log, and
-/// a sentence back to whoever typed `/save`) and printing both meant
-/// saying it twice.
 /// **The prints of one tick**: every walking body's feet counted, the prints
 /// they leave stamped, and -- once a fifth of a second -- the new ones sent to
 /// the players who hold their chunks, one message each. See `logic::tracks`.
@@ -5390,173 +5245,6 @@ fn step_tracks(ctx: &Arc<Context>, handles: &[Arc<players::PlayerHandle>], dt: f
     }
 }
 
-fn save_chests(ctx: &Arc<Context>, dir: &std::path::Path) -> Option<usize> {
-    let mut chests = ctx.chests.lock().unwrap_or_else(|e| e.into_inner());
-    if !chests.is_dirty() {
-        return None;
-    }
-    match chests.save(dir) {
-        Ok(n) => Some(n),
-        Err(e) => {
-            eprintln!("[world] chest save failed: {e}");
-            None
-        }
-    }
-}
-
-/// Writes the rafts, on the fires' terms: nothing if none moved.
-fn save_rafts(ctx: &Arc<Context>, dir: &std::path::Path) -> Option<usize> {
-    let mut rafts = ctx.rafts.lock().unwrap_or_else(|e| e.into_inner());
-    if !rafts.is_dirty() {
-        return None;
-    }
-    match rafts.save(dir) {
-        Ok(n) => Some(n),
-        Err(e) => {
-            eprintln!("[world] raft save failed: {e}");
-            None
-        }
-    }
-}
-
-/// Writes how old the carcasses are, on the fires' terms exactly.
-/// Writes the kept animals. **Every save, with no dirty flag**: a flock
-/// moves every tick, so "nothing changed" is never true of it, and the file
-/// is a few dozen records.
-fn save_herd(ctx: &Arc<Context>, dir: &std::path::Path) -> Option<usize> {
-    let animals = ctx.animals.lock().unwrap_or_else(|e| e.into_inner());
-    match animals.save_herd(dir) {
-        Ok(n) => Some(n),
-        Err(e) => {
-            eprintln!("[world] kept animal save failed: {e}");
-            None
-        }
-    }
-}
-
-fn save_carrion(ctx: &Arc<Context>, dir: &std::path::Path) -> Option<usize> {
-    let mut carrion = ctx.carrion.lock().unwrap_or_else(|e| e.into_inner());
-    if !carrion.is_dirty() {
-        return None;
-    }
-    match carrion.save(dir) {
-        Ok(n) => Some(n),
-        Err(e) => {
-            eprintln!("[world] carrion save failed: {e}");
-            None
-        }
-    }
-}
-
-/// Writes the fires, on exactly the same terms as the chests: nothing at
-/// all if none of them changed since the last save.
-/// Writes what is alight and the standing torches, on the fires' terms.
-fn save_wildfire(ctx: &Arc<Context>, dir: &std::path::Path) -> Option<usize> {
-    let mut wildfire = ctx.wildfire.lock().unwrap_or_else(|e| e.into_inner());
-    if !wildfire.is_dirty() {
-        return None;
-    }
-    match wildfire.save(dir) {
-        Ok(n) => Some(n),
-        Err(e) => {
-            eprintln!("[world] save of what is burning failed: {e}");
-            None
-        }
-    }
-}
-
-/// Writes the fields' thirst in a drought. Every save, not only a dirty one:
-/// the thirst grows every second a dry field stands, and the file is a line
-/// a thirsty crop -- or nothing at all.
-fn save_parched(ctx: &Arc<Context>, dir: &std::path::Path) -> Option<usize> {
-    let growth = ctx.growth.lock().unwrap_or_else(|e| e.into_inner());
-    // ...and how far through its stage everything growing is, on the same
-    // two calls for the same reason (`Growth::left_carry`).
-    if let Err(e) = growth.save_ripening(dir) {
-        eprintln!("[world] save of what is growing failed: {e}");
-    }
-    match growth.save_parched(dir) {
-        Ok(n) => Some(n),
-        Err(e) => {
-            eprintln!("[world] save of the fields' thirst failed: {e}");
-            None
-        }
-    }
-}
-
-/// Writes the ground's warnings and watched halls, on the fires' terms.
-fn save_upheaval(ctx: &Arc<Context>, dir: &std::path::Path) -> Option<usize> {
-    let mut upheaval = ctx.upheaval.lock().unwrap_or_else(|e| e.into_inner());
-    if !upheaval.is_dirty() {
-        return None;
-    }
-    match upheaval.save(dir) {
-        Ok(n) => Some(n),
-        Err(e) => {
-            eprintln!("[world] save of the ground's warnings failed: {e}");
-            None
-        }
-    }
-}
-
-fn save_fires(ctx: &Arc<Context>, dir: &std::path::Path) -> Option<usize> {
-    let mut fires = ctx.fires.lock().unwrap_or_else(|e| e.into_inner());
-    if !fires.is_dirty() {
-        return None;
-    }
-    match fires.save(dir) {
-        Ok(n) => Some(n),
-        Err(e) => {
-            eprintln!("[world] fire save failed: {e}");
-            None
-        }
-    }
-}
-
-/// Writes the list of fish traps, on the carrion's terms: only when it
-/// changed.
-fn save_traps(ctx: &Arc<Context>, dir: &std::path::Path) -> Option<usize> {
-    let mut fishing = ctx.fishing.lock().unwrap_or_else(|e| e.into_inner());
-    if !fishing.is_dirty() {
-        return None;
-    }
-    match fishing.save(dir) {
-        Ok(n) => Some(n),
-        Err(e) => {
-            eprintln!("[world] trap save failed: {e}");
-            None
-        }
-    }
-}
-
-/// Writes the pit kilns and log piles, on the fires' terms.
-fn save_pits(ctx: &Arc<Context>, dir: &std::path::Path) -> Option<usize> {
-    let mut pits = ctx.pits.lock().unwrap_or_else(|e| e.into_inner());
-    if !pits.is_dirty() {
-        return None;
-    }
-    match pits.save(dir) {
-        Ok(n) => Some(n),
-        Err(e) => {
-            eprintln!("[world] pit save failed: {e}");
-            None
-        }
-    }
-}
-
-/// Writes the map of where the players live. Every save, not only when
-/// something changed: it changes whenever anybody stands anywhere.
-fn save_haunts(ctx: &Arc<Context>, dir: &std::path::Path) -> Option<usize> {
-    let vermin = ctx.vermin.lock().unwrap_or_else(|e| e.into_inner());
-    match vermin.save(dir) {
-        Ok(n) => Some(n),
-        Err(e) => {
-            eprintln!("[world] save of where the players live failed: {e}");
-            None
-        }
-    }
-}
-
 /// What each mod saved, in one file beside the world's.
 ///
 /// **Opaque bytes, keyed by mod name.** The host has no idea what is in
@@ -5606,93 +5294,6 @@ fn load_mod_blobs(dir: &std::path::Path) -> std::io::Result<Vec<(String, Vec<u8>
     }
 }
 
-/// Writes them, quietly doing nothing if none changed.
-#[cfg(feature = "mods")]
-fn save_mod_blobs(ctx: &Arc<Context>, dir: &std::path::Path) -> Option<usize> {
-    let blobs = {
-        let mut host = ctx.mods.lock().unwrap_or_else(|e| e.into_inner());
-        host.take_dirty_blobs()
-    };
-    if blobs.is_empty() {
-        return None;
-    }
-    let count = blobs.len();
-    let payload = ModSaveFile {
-        version: MOD_SAVE_VERSION,
-        blobs,
-    };
-    let Ok(bytes) = bincode::serialize(&payload) else {
-        eprintln!("[mods] could not serialise saved mod state");
-        return None;
-    };
-    if std::fs::create_dir_all(dir).is_err() {
-        return None;
-    }
-    let final_path = dir.join("mods.bin");
-    let tmp_path = final_path.with_extension("bin.tmp");
-    // Atomic, like every other save here: a temp file and a rename, so
-    // a crash mid-write cannot leave a truncated one.
-    if std::fs::write(&tmp_path, &bytes).is_err() || std::fs::rename(&tmp_path, &final_path).is_err()
-    {
-        eprintln!("[mods] could not write saved mod state");
-        return None;
-    }
-    Some(count)
-}
-
-/// Writes the racks, on exactly the same terms as the fires: nothing at
-/// all if none of them changed since the last save.
-fn save_racks(ctx: &Arc<Context>, dir: &std::path::Path) -> Option<usize> {
-    // **The peat on the ground goes with the racks**, every place the racks
-    // are written: it is the same kind of wait and it is lost the same way
-    // by a restart. Its own file (`peat.bin`), and its own dirty flag.
-    {
-        let mut sods = ctx.peat.lock().unwrap_or_else(|e| e.into_inner());
-        if sods.is_dirty() {
-            if let Err(e) = sods.save(dir) {
-                eprintln!("[world] peat save failed: {e}");
-            }
-        }
-    }
-    // ...and the walls drying, on the same terms (`walls.bin`).
-    {
-        let mut wet = ctx.walls.lock().unwrap_or_else(|e| e.into_inner());
-        if wet.is_dirty() {
-            if let Err(e) = wet.save(dir) {
-                eprintln!("[world] walls save failed: {e}");
-            }
-        }
-    }
-    // ...and what is buried (`caches.bin`). Every change marks it, and a
-    // cache lost to a crash is a stack lost, so it goes with every save.
-    {
-        let mut caches = ctx.caches.lock().unwrap_or_else(|e| e.into_inner());
-        if caches.is_dirty() {
-            if let Err(e) = caches.save(dir) {
-                eprintln!("[world] caches save failed: {e}");
-            }
-        }
-    }
-    let mut racks = ctx.drying.lock().unwrap_or_else(|e| e.into_inner());
-    if !racks.is_dirty() {
-        return None;
-    }
-    match racks.save(dir) {
-        Ok(n) => Some(n),
-        Err(e) => {
-            eprintln!("[world] rack save failed: {e}");
-            None
-        }
-    }
-}
-
-/// Writes the player profiles, quietly doing nothing if none changed.
-///
-/// Synchronous, unlike the world save: the file is a few kilobytes even
-/// with a hundred players in it, and the lock it takes is one every
-/// join and part already takes.
-///
-/// Answers how many were written, on the same terms as `save_chests`.
 /// Where the world's own hour is kept.
 ///
 /// **One number, written as text.** Everything else beside a world is a
@@ -5778,59 +5379,6 @@ fn load_time_of_day(dir: &std::path::Path) -> Option<f32> {
     let text = std::fs::read_to_string(clock_path(dir)).ok()?;
     let parsed: f32 = text.trim().parse().ok()?;
     (parsed.is_finite() && parsed >= 0.0).then_some(parsed)
-}
-
-/// Writes the hour down, and returns what was written so the save line
-/// can say it.
-fn save_time_of_day(ctx: &Arc<Context>, dir: &std::path::Path) -> f32 {
-    let now = ctx.clock.world_days();
-    if let Err(e) = std::fs::write(clock_path(dir), format!("{now}\n")) {
-        eprintln!("[world] could not save the clock: {e}");
-    }
-    now
-}
-
-/// The two things beside a world that the autosave used to leave out:
-/// how old the carcasses are, and what day it is.
-///
-/// **Written on every autosave, not only by `/save` and a clean stop.**
-/// The loop wrote the profiles, the chests, the fires, the racks and the
-/// overlay, and left these two to `save_everything` alone. A server that
-/// crashed or was killed therefore came back with every edit of the last
-/// few minutes and the calendar of its last clean shutdown -- the season
-/// and the hour wound back by however long it had been up, under a world
-/// that had moved on -- and with every carcass left since then reading
-/// as fresh. The clock is one line of text and a carcass a few bytes, so
-/// leaving them out never saved anything.
-///
-/// Answers the carcasses written, on `save_carrion`'s terms, and the day
-/// the clock was written at.
-fn autosave_calendar(ctx: &Arc<Context>, dir: &std::path::Path) -> (Option<usize>, f32) {
-    // A world nobody has edited yet may have no directory: the overlay's
-    // own save is what makes it, and that is skipped while it is clean.
-    // Best effort, because the write below says so itself if it fails.
-    let _ = std::fs::create_dir_all(dir);
-    // The map of where the players live rides along for the same reason:
-    // a crash that lost it cost the rats their way back to the house.
-    save_haunts(ctx, dir);
-    (save_carrion(ctx, dir), save_time_of_day(ctx, dir))
-}
-
-fn save_profiles(ctx: &Arc<Context>, dir: &std::path::Path) -> Option<usize> {
-    // Everyone still connected is written as they stand, so a crash or
-    // a `/stop` does not roll them back to wherever they last logged
-    // out -- which for a long session is a lot of walking.
-    for handle in ctx.registry.handles() {
-        store_profile(ctx, &handle);
-    }
-    let mut profiles = ctx.profiles.lock().unwrap_or_else(|e| e.into_inner());
-    match profiles.save(dir) {
-        Ok(written) => written,
-        Err(e) => {
-            eprintln!("[players] save failed: {e}");
-            None
-        }
-    }
 }
 
 /// Copies one connected player's state into their profile.
@@ -5986,7 +5534,7 @@ async fn shutdown(ctx: &Arc<Context>, world_dir: Option<PathBuf>) {
     // A tree still in the air lands before the world is saved.
     land_trees(ctx, u64::MAX);
     if let Some(dir) = world_dir {
-        for line in save_everything(ctx, &dir) {
+        for line in save_everything(ctx, &dir, stores::Occasion::Stop) {
             if ctx.options.logging {
                 println!("[world] {line}");
             }
@@ -6036,14 +5584,12 @@ async fn shutdown(ctx: &Arc<Context>, world_dir: Option<PathBuf>) {
 /// like this always has: two callers that must agree, written twice.
 /// Now there is one caller's worth of code and two callers.
 ///
-/// Order matters and is the same order `shutdown` used. Profiles first,
-/// because they are the cheapest to write and the most annoying to lose;
-/// the world next; chests last, because a chest can change without any
-/// block changing and the world's own dirty flag would not know it.
-/// Each is independently guarded, so a failure to write one does not
-/// take the other two down with it -- half a save is bad, but a save
-/// abandoned at the first error is worse.
-fn save_everything(ctx: &Arc<Context>, dir: &std::path::Path) -> Vec<String> {
+/// Which files there are, and in what order they go, is not decided here
+/// any more: it is `stores::STORES`, walked by the autosave as well, so the
+/// three writes cannot drift apart again. A failure to write one store is
+/// said in the answer and does not stop the rest -- half a save is bad, but
+/// a save abandoned at the first error is worse.
+fn save_everything(ctx: &Arc<Context>, dir: &std::path::Path, occasion: stores::Occasion) -> Vec<String> {
     let mut said = Vec::new();
     // **Before anything is written: put down whatever is in the air.**
     // A falling block is an entity in memory, the cell it left is
@@ -6064,56 +5610,25 @@ fn save_everything(ctx: &Arc<Context>, dir: &std::path::Path) -> Vec<String> {
         // hole where the sand used to be.
         broadcast_changes(ctx, grounded);
     }
-    let profiles = save_profiles(ctx, dir);
-    match ctx.world.save(dir) {
-        Ok(blocks) => {
-            // One line naming all three, because the whole bug was an
-            // operator being told "the world is saved" when two thirds
-            // of it were not.
-            let chests = save_chests(ctx, dir).unwrap_or(0);
-            let fires = save_fires(ctx, dir).unwrap_or(0);
-            save_wildfire(ctx, dir);
-            save_upheaval(ctx, dir);
-            save_parched(ctx, dir);
-            // The pits too: the autosave wrote them and `/save` and a clean
-            // stop did not, so the pots in a kiln fired the hour before a
-            // quit were gone when the world came back.
-            save_pits(ctx, dir);
-            let racks = save_racks(ctx, dir).unwrap_or(0);
-            let carrion = save_carrion(ctx, dir).unwrap_or(0);
-            let herd = save_herd(ctx, dir).unwrap_or(0);
-            save_traps(ctx, dir);
-            save_haunts(ctx, dir);
-            let rafts = save_rafts(ctx, dir).unwrap_or(0);
-            #[cfg(feature = "mods")]
-            save_mod_blobs(ctx, dir);
-            let clock = save_time_of_day(ctx, dir);
-            // One line naming every part of it, because the whole bug
-            // this format is answering was an operator being told "the
-            // world is saved" when two thirds of it were not.
-            said.push(format!(
-                "saved {blocks} block edit(s), {chests} chest(s), {fires} fire(s),                  {racks} rack(s), {carrion} carcass(es), {herd} kept animal(s), {rafts} raft(s), {} profile(s) and the clock at {clock:.3} to {}",
-                profiles.unwrap_or(0),
-                dir.display()
-            ));
-        }
-        Err(e) => {
-            said.push(format!("world save failed: {e}"));
-            save_chests(ctx, dir);
-            save_fires(ctx, dir);
-            save_wildfire(ctx, dir);
-            save_upheaval(ctx, dir);
-            save_parched(ctx, dir);
-            save_pits(ctx, dir);
-            save_racks(ctx, dir);
-            save_carrion(ctx, dir);
-            save_herd(ctx, dir);
-            save_traps(ctx, dir);
-            save_haunts(ctx, dir);
-            save_rafts(ctx, dir);
-            save_time_of_day(ctx, dir);
-        }
-    }
+    // Every store, from the one list, whatever failed: see `stores`.
+    let saved = stores::save_stores(ctx, dir, occasion);
+    said.extend(saved.failures());
+    // One line naming every part of it, because the whole bug this format
+    // is answering was an operator being told "the world is saved" when two
+    // thirds of it were not.
+    said.push(format!(
+        "saved {} block edit(s), {} chest(s), {} fire(s), {} rack(s), {} carcass(es), {} kept animal(s), {} raft(s), {} profile(s) and the clock at {:.3} to {}",
+        saved.count("edits.bin"),
+        saved.count("chests.bin"),
+        saved.count("fires.bin"),
+        saved.count("racks.bin"),
+        saved.count("carrion.bin"),
+        saved.count("herd.bin"),
+        saved.count("rafts.bin"),
+        saved.count("players.bin"),
+        ctx.clock.world_days(),
+        dir.display()
+    ));
     said
 }
 
@@ -6803,7 +6318,9 @@ pub fn run_command(
                     // is an operator is the kind of thing nobody notices
                     // until they need it.
                     if let Some(dir) = ctx.world_dir.clone() {
-                        save_profiles(ctx, &dir);
+                        if let Err(e) = stores::profiles(ctx, &dir, stores::Occasion::Command) {
+                            eprintln!("[players] save failed: {e}");
+                        }
                     }
                     // The other party hears about it too. Being quietly
                     // promoted and finding out by guessing is no way to
@@ -6865,7 +6382,7 @@ pub fn run_command(
         // the one thing it must not do is leave the chests and the packs
         // behind -- see `save_everything`.
         Response::Save => match &ctx.world_dir {
-            Some(dir) => save_everything(ctx, dir),
+            Some(dir) => save_everything(ctx, dir, stores::Occasion::Command),
             None => vec!["persistence is disabled (world_dir is empty)".to_string()],
         },
 
@@ -7295,10 +6812,15 @@ pub(crate) fn send_inventory(handle: &Arc<players::PlayerHandle>) {
     }
 }
 
-/// **The pack and the clothes a client is owed, sent again.** Once a tick,
-/// for every player whose queue has room: `send_inventory` and
-/// `send_equipment` leave their flag up when the queue refused the snapshot,
-/// and this is what makes a flag that is up a promise rather than a note.
+/// **Everything a client is owed, sent again.** Once a tick, for every
+/// player whose queue has room: what a full queue refused (`net::owed`), and
+/// the pack and the clothes whose flags `send_inventory` and `send_equipment`
+/// left up. This is what makes a refusal a delay rather than a loss.
+///
+/// **In the order a client needs them**: the cells first, because a pack
+/// that arrives ahead of the block it was spent on is a pack drawn against
+/// the wrong world; then where the body is; then the pack and the clothes;
+/// then every kept state, in `owed::Slot`'s order.
 ///
 /// Rejected: **sending the pack every few seconds whatever happened.** It
 /// would heal the same loss, a few seconds late, and cost a whole pack on
@@ -7308,7 +6830,7 @@ pub(crate) fn send_inventory(handle: &Arc<players::PlayerHandle>) {
 /// its order with the rest -- a pack arriving ahead of the block update that
 /// spent from it is a pack drawn against the wrong world for a frame -- and
 /// two queues would have to be ordered against each other by hand.
-pub(crate) fn resend_owed(handles: &[Arc<players::PlayerHandle>]) {
+pub(crate) fn resend_owed(ctx: &Arc<Context>, handles: &[Arc<players::PlayerHandle>]) {
     for handle in handles {
         // Not into a queue that is still full: the try would only be
         // refused again and counted against the player as one more drop
@@ -7318,9 +6840,75 @@ pub(crate) fn resend_owed(handles: &[Arc<players::PlayerHandle>]) {
         if handle.room() == 0 {
             continue;
         }
+        if handle.owes() {
+            resend_owed_cells(ctx, handle);
+            resend_owed_correction(handle);
+        }
         send_inventory(handle);
         send_equipment(handle);
+        if handle.owes_kept() {
+            let (at_station, loaded) = {
+                let state = handle.state.lock().unwrap_or_else(|e| e.into_inner());
+                (state.station.is_some(), state.loaded_chunks.clone())
+            };
+            handle.resend_kept(|slot| match (slot, slot.cell()) {
+                (crate::net::owed::Slot::Station, _) => at_station,
+                (_, Some(cell)) => loaded.contains(&ChunkPos::from_global(cell.0, cell.2).0),
+                _ => true,
+            });
+        }
     }
+}
+
+/// **The cells a client missed, as the world has them now** -- not as the
+/// lost messages had them, which may be two changes old. Only for chunks the
+/// client still holds: one it let go of comes back whole when it is asked
+/// for again.
+fn resend_owed_cells(ctx: &Arc<Context>, handle: &Arc<players::PlayerHandle>) {
+    let cells = handle.take_owed_cells();
+    if cells.is_empty() {
+        return;
+    }
+    let loaded = handle.state.lock().unwrap_or_else(|e| e.into_inner()).loaded_chunks.clone();
+    let changes: Vec<BlockChange> = cells
+        .into_iter()
+        .filter(|&(x, _, z)| loaded.contains(&ChunkPos::from_global(x, z).0))
+        .filter_map(|(x, y, z)| {
+            let block_id = ctx.world.cached_block(x, y, z)?;
+            Some(BlockChange { global_x: x, global_y: y, global_z: z, block_id })
+        })
+        .collect();
+    // A refusal of these is noted again by the send itself, cell by cell.
+    for batch in changes.chunks(OWED_CELLS_A_MESSAGE) {
+        if !handle.send(ServerMessage::BlockUpdates(batch.to_vec())) {
+            break;
+        }
+    }
+}
+
+/// How many cells one message sent again carries: a few tens of kilobytes,
+/// so that a storm of falling sand owed to a client is a handful of messages
+/// and not one that holds its writer up.
+const OWED_CELLS_A_MESSAGE: usize = 2048;
+
+/// **A correction the client never heard, as where the server has the body
+/// now.** Not the place the lost one named: the anticheat may have allowed
+/// the player on from it since, and putting them back there would be a
+/// second correction for nothing.
+fn resend_owed_correction(handle: &Arc<players::PlayerHandle>) {
+    let Some(reason) = handle.take_owed_correction() else {
+        return;
+    };
+    let at = {
+        let mut state = handle.state.lock().unwrap_or_else(|e| e.into_inner());
+        let at = state.position;
+        // `teleport`'s two, for its reasons: the anticheat judges from here,
+        // and a correction is not a fall.
+        state.anticheat.reset_to(at);
+        state.vitals.clear_fall();
+        at
+    };
+    handle.send(ServerMessage::PositionCorrection { x: at.0, y: at.1, z: at.2, reason });
 }
 
 /// Tells a player everything they have held. On join; after that
@@ -9506,11 +9094,12 @@ pub(crate) fn broadcast_changes(ctx: &Arc<Context>, changes: Vec<BlockChange>) {
         by_chunk.entry(pos).or_default().push(change);
     }
     for (pos, batch) in by_chunk {
-        let Some(frame) = players::frame(&ServerMessage::BlockUpdates(batch)) else {
+        let updates = ServerMessage::BlockUpdates(batch);
+        let Some(frame) = players::frame(&updates) else {
             continue;
         };
         for subscriber in ctx.registry.subscribers(pos) {
-            subscriber.send_raw(Arc::clone(&frame));
+            subscriber.send_frame(Arc::clone(&frame), &updates);
         }
     }
 }
@@ -19874,8 +19463,7 @@ mod clock_tests {
 
         let ctx = test_context(ServerSettings::default(), RunOptions::embedded());
         ctx.clock.set_time_of_day(0.83);
-        let written = save_time_of_day(&ctx, &dir);
-        assert!((written - 0.83).abs() < 1e-4, "it wrote {written}");
+        stores::save_stores(&ctx, &dir, stores::Occasion::Command);
 
         assert!(
             load_time_of_day(&dir).is_some_and(|read| (read - 0.83).abs() < 1e-4),
@@ -19917,8 +19505,9 @@ mod clock_tests {
 
         // Into a directory that does not exist yet, which is what a world
         // nobody has edited looks like at its first autosave.
-        let (carcasses, day) = autosave_calendar(&ctx, &dir);
-        assert_eq!(carcasses, Some(1), "the autosave did not write the carcass down");
+        let saved = stores::save_stores(&ctx, &dir, stores::Occasion::Autosave);
+        let day = ctx.clock.world_days();
+        assert_eq!(saved.count("carrion.bin"), 1, "the autosave did not write the carcass down");
         assert!(
             load_time_of_day(&dir).is_some_and(|read| (read - day).abs() < 1e-3),
             "the autosave did not write the day down"

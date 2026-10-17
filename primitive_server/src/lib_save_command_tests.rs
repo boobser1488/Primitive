@@ -408,8 +408,7 @@ fn an_old_world_with_a_barter_stall_opens_with_a_chest_holding_its_goods() {
             store.add_within(0..10, BLOCK_FLINT, 12);
             store.add_within(10..20, BLOCK_HIDE, 2);
         });
-        old.world.save(&dir.0).expect("world save");
-        save_chests(&old, &dir.0).expect("chest save");
+        crate::stores::save_stores(&old, &dir.0, crate::stores::Occasion::Command);
         std::fs::write(dir.0.join("stalls.bin"), b"an owner and three prices").expect("stalls.bin");
     }
 

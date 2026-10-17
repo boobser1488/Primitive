@@ -930,7 +930,7 @@ pub(crate) fn broadcast_near(ctx: &Arc<Context>, at: (f64, f64, f64), message: S
             dx * dx + dy * dy + dz * dz <= radius * radius
         };
         if near {
-            handle.send_raw(Arc::clone(&frame));
+            handle.send_frame(Arc::clone(&frame), &message);
         }
     }
 }

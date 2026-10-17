@@ -269,6 +269,10 @@ fn subscriptions_are_cleaned_up_on_disconnect() {
 #[test]
 fn a_pack_the_full_queue_refused_is_sent_again_once_the_queue_has_room() {
     use primitive_shared::types::BLOCK_DIRT;
+    let ctx = crate::test_context(
+        crate::settings::ServerSettings { world_preset: primitive_shared::worldgen::Preset::Test, ..Default::default() },
+        crate::RunOptions::embedded(),
+    );
     let (tx, mut rx) = mpsc::channel::<Outgoing>(1);
     let (chunk_tx, _crx) = mpsc::channel::<ChunkPos>(8);
     let handle = Arc::new(PlayerHandle::new(
@@ -291,11 +295,11 @@ fn a_pack_the_full_queue_refused_is_sent_again_once_the_queue_has_room() {
     crate::send_inventory(&handle);
     assert!(handle.state.lock().unwrap().inventory_dirty, "a pack the queue refused was counted as told");
     // Still full: nothing is tried, so nothing more is counted against them.
-    crate::resend_owed(std::slice::from_ref(&handle));
+    crate::resend_owed(&ctx, std::slice::from_ref(&handle));
     assert!(matches!(rx.try_recv(), Ok(Outgoing::Message(ServerMessage::Ping { .. }))));
     assert!(rx.try_recv().is_err(), "something was sent into a queue that had no room");
     // Room again, and the tick sends what is owed.
-    crate::resend_owed(std::slice::from_ref(&handle));
+    crate::resend_owed(&ctx, std::slice::from_ref(&handle));
     match rx.try_recv() {
         Ok(Outgoing::Message(ServerMessage::InventoryState { inventory })) => {
             assert_eq!(inventory.count(BLOCK_DIRT), 1, "the pack sent again is not the pack");

@@ -60,6 +60,14 @@ pub enum Outgoing {
     Raw(Arc<[u8]>),
 }
 
+/// What the outgoing queue did with one entry. Not a `Result`: a full queue
+/// hands the entry back, and an entry is a whole message.
+enum Queued {
+    Taken,
+    Full(Outgoing),
+    Closed,
+}
+
 /// A broadcastable message as ready-to-send bytes, shared by `Arc`.
 ///
 /// `None` only if serialisation failed, which for our own protocol types
@@ -434,6 +442,9 @@ pub struct PlayerHandle {
     /// still filling it -- and what has to be tested is what the game does
     /// with a refusal, which this is, to the byte.
     behind: AtomicBool,
+    /// **What a full queue refused that the client is still owed**: see
+    /// `net::owed`. Taken by every send, around the queue and nothing else.
+    owed: Mutex<crate::net::owed::Owed>,
 
     kick: Notify,
     kick_reason: Mutex<Option<DisconnectReason>>,
@@ -546,6 +557,7 @@ impl PlayerHandle {
             dropped: AtomicU64::new(0),
             drop_threshold,
             behind: AtomicBool::new(false),
+            owed: Mutex::new(crate::net::owed::Owed::default()),
             kick: Notify::new(),
             kick_reason: Mutex::new(None),
             form: Mutex::new(crate::net::gate::FormSlot::default()),
@@ -557,15 +569,30 @@ impl PlayerHandle {
     /// Deliberately never `.await`s: this is called from the tick loop
     /// and from other players' request handlers, and one unresponsive
     /// socket must not be able to stall either.
+    ///
+    /// **A refusal is not the end of a state.** What the queue refuses is
+    /// noted as owed (`net::owed`) and sent again once there is room
+    /// (`resend_owed`), so a caller that ignores the answer -- nearly all of
+    /// them, and rightly -- loses nothing the client keeps a picture of.
     pub fn send(&self, msg: ServerMessage) -> bool {
-        self.enqueue(Outgoing::Message(msg))
+        self.enqueue(Outgoing::Message(msg), None)
     }
 
     /// Queues bytes that were serialised once for many recipients. Same
     /// contract as `send`, including the drop accounting -- a slow client
     /// is a slow client whichever shape its messages take.
+    ///
+    /// **Owes nothing when refused**: the bytes cannot be read back. For a
+    /// chunk, the keepalive and the clock, which come round again by
+    /// themselves; anything else goes through `send_frame`.
     pub fn send_raw(&self, frame: Arc<[u8]>) -> bool {
-        self.enqueue(Outgoing::Raw(frame))
+        self.enqueue(Outgoing::Raw(frame), None)
+    }
+
+    /// `send_raw`, for bytes made from `msg`: a refusal owes what `send`'s
+    /// would have.
+    pub fn send_frame(&self, frame: Arc<[u8]>, msg: &ServerMessage) -> bool {
+        self.enqueue(Outgoing::Raw(frame), Some(msg))
     }
 
     /// How many more messages the outgoing queue takes before it refuses
@@ -582,18 +609,52 @@ impl PlayerHandle {
         self.behind.store(behind, Ordering::Relaxed);
     }
 
-    fn enqueue(&self, out: Outgoing) -> bool {
-        let refused = if self.behind.load(Ordering::Relaxed) {
-            Err(mpsc::error::TrySendError::Full(out))
+    fn try_queue(&self, out: Outgoing) -> Queued {
+        if self.behind.load(Ordering::Relaxed) {
+            return Queued::Full(out);
+        }
+        match self.tx.try_send(out) {
+            Ok(()) => Queued::Taken,
+            Err(mpsc::error::TrySendError::Full(out)) => Queued::Full(out),
+            Err(mpsc::error::TrySendError::Closed(_)) => Queued::Closed,
+        }
+    }
+
+    fn enqueue(&self, out: Outgoing, framed_from: Option<&ServerMessage>) -> bool {
+        // **The ledger is held across the queue**, so a state sent again
+        // (`resend_kept`) and a newer one sent from another thread cannot
+        // pass each other between the two: whichever takes this first is
+        // queued first.
+        let mut owed = self.owed.lock().unwrap_or_else(|e| e.into_inner());
+        // What a success would pay, read before the message goes. Cloned
+        // only while something is owed, which is only while a client is
+        // catching up.
+        let paying = if owed.is_empty() {
+            None
         } else {
-            self.tx.try_send(out)
+            match &out {
+                Outgoing::Message(msg) => Some(msg.clone()),
+                Outgoing::Raw(_) => framed_from.cloned(),
+            }
         };
-        match refused {
-            Ok(()) => {
+        match self.try_queue(out) {
+            Queued::Taken => {
                 self.sent.fetch_add(1, Ordering::Relaxed);
+                if let Some(msg) = paying {
+                    owed.sent(&msg);
+                }
                 true
             }
-            Err(mpsc::error::TrySendError::Full(_)) => {
+            Queued::Full(out) => {
+                match out {
+                    Outgoing::Message(msg) => owed.refused(msg),
+                    Outgoing::Raw(_) => {
+                        if let Some(msg) = framed_from {
+                            owed.refused(msg.clone());
+                        }
+                    }
+                }
+                drop(owed);
                 let dropped = self.dropped.fetch_add(1, Ordering::Relaxed) + 1;
                 if dropped >= self.drop_threshold {
                     self.request_kick(DisconnectReason::Other(
@@ -602,7 +663,56 @@ impl PlayerHandle {
                 }
                 false
             }
-            Err(mpsc::error::TrySendError::Closed(_)) => false,
+            Queued::Closed => false,
+        }
+    }
+
+    /// Whether anything is owed at all.
+    pub fn owes(&self) -> bool {
+        !self.owed.lock().unwrap_or_else(|e| e.into_inner()).is_empty()
+    }
+
+    /// Whether any kept state is owed (`owed::Slot`).
+    pub fn owes_kept(&self) -> bool {
+        self.owed.lock().unwrap_or_else(|e| e.into_inner()).has_kept()
+    }
+
+    /// The cells whose block messages were refused, taken: the caller reads
+    /// the world and sends them again (`resend_owed`).
+    pub fn take_owed_cells(&self) -> Vec<crate::net::owed::Cell> {
+        self.owed.lock().unwrap_or_else(|e| e.into_inner()).take_cells()
+    }
+
+    /// The reason of a refused correction, taken.
+    pub fn take_owed_correction(&self) -> Option<String> {
+        self.owed.lock().unwrap_or_else(|e| e.into_inner()).take_correction()
+    }
+
+    /// **Every kept state owed, sent again** in `Slot` order, for as long as
+    /// the queue takes them; what it refuses stays owed. `keep` says which
+    /// are still worth saying (a station screen for a player no longer at
+    /// the station is not).
+    ///
+    /// A refusal here is not counted against the player: it is this trying
+    /// again, not a new message lost, and a client already behind would be
+    /// pushed toward the kick by the thing that is trying to help it.
+    pub fn resend_kept(&self, keep: impl Fn(crate::net::owed::Slot) -> bool) {
+        let mut owed = self.owed.lock().unwrap_or_else(|e| e.into_inner());
+        let mut kept: std::collections::VecDeque<_> = owed.take_kept().into();
+        while let Some((slot, msg)) = kept.pop_front() {
+            if !keep(slot) {
+                continue;
+            }
+            match self.try_queue(Outgoing::Message(msg)) {
+                Queued::Taken => {
+                    self.sent.fetch_add(1, Ordering::Relaxed);
+                }
+                Queued::Full(Outgoing::Message(msg)) => {
+                    owed.put_back(std::iter::once((slot, msg)).chain(kept));
+                    return;
+                }
+                Queued::Full(Outgoing::Raw(_)) | Queued::Closed => return,
+            }
         }
     }
 
@@ -1028,7 +1138,7 @@ impl Registry {
     pub fn broadcast(&self, msg: ServerMessage) {
         let Some(frame) = frame(&msg) else { return };
         for handle in self.handles() {
-            handle.send_raw(Arc::clone(&frame));
+            handle.send_frame(Arc::clone(&frame), &msg);
         }
     }
 
@@ -1036,7 +1146,7 @@ impl Registry {
         let Some(frame) = frame(&msg) else { return };
         for handle in self.handles() {
             if handle.id != except {
-                handle.send_raw(Arc::clone(&frame));
+                handle.send_frame(Arc::clone(&frame), &msg);
             }
         }
     }
@@ -1385,3 +1495,7 @@ mod entity_grid_tests {
 #[cfg(test)]
 #[path = "players_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "players_owed_tests.rs"]
+mod owed_tests;
