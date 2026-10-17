@@ -2419,6 +2419,7 @@ fn run(
                                 digging: None,
                                 swinging: false,
                                 held: None,
+                                landed: false,
                             },
                         );
 
@@ -3687,7 +3688,7 @@ fn run(
                     // other as the look goes down, and a figure holding what
                     // the slot really holds handed over a different thing.
                     let own_line = remote_players.own_state().map(|own| {
-                        let mut own = own.clone();
+                        let mut own = *own;
                         if let Some(held) = shown_in_hand(None) {
                             own.outfit.holding = held;
                         }

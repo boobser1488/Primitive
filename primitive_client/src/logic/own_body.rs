@@ -512,6 +512,13 @@ struct Swing {
     rebound: Reach,
 }
 
+/// **The head comes down because the arm does**: at the hit the shoulder is
+/// up and the fist down and forward, so the arm -- and the haft with it --
+/// points down at what is struck. The shoulder went down with the fist, as
+/// a hand pushed forward does: the haft stood as upright at the hit as at
+/// rest, and a blow read as the arm sliding the tool across the frame and
+/// back ("елозит рукой"), with nothing coming down on anything.
+///
 /// **A chop, as an axe is swung at a trunk** ("рубка как в The Forest"):
 /// back and up over the right shoulder, the forearm rolled out so the head
 /// leans back to the right; then down across to the left into the
@@ -519,17 +526,17 @@ struct Swing {
 /// the wood; a short jump back off it or, into air, on down and across by
 /// its own weight.
 const CHOP: Swing = Swing {
-    wind: Reach { fist: Vec3::new(0.16, 0.30, 0.12), shoulder: Vec3::new(0.03, 0.06, 0.05), roll: -0.30 },
-    hit: Reach { fist: Vec3::new(-0.20, -0.12, -0.18), shoulder: Vec3::new(-0.03, -0.05, -0.08), roll: 0.22 },
-    through: Reach { fist: Vec3::new(-0.30, -0.25, -0.15), shoulder: Vec3::new(-0.04, -0.07, -0.08), roll: 0.32 },
+    wind: Reach { fist: Vec3::new(0.16, 0.40, 0.18), shoulder: Vec3::new(0.04, 0.09, 0.08), roll: -0.35 },
+    hit: Reach { fist: Vec3::new(-0.20, -0.12, -0.18), shoulder: Vec3::new(-0.10, 0.20, -0.02), roll: 0.22 },
+    through: Reach { fist: Vec3::new(-0.30, -0.25, -0.15), shoulder: Vec3::new(-0.12, 0.24, 0.0), roll: 0.32 },
     rebound: Reach { fist: Vec3::new(0.03, 0.05, 0.04), shoulder: Vec3::new(0.0, 0.02, 0.02), roll: -0.10 },
 };
 /// **A pick comes down from over the head**, straight, into the face: the
 /// shoulder up and back for it and then down into the blow, hardly rolled.
 const OVERHEAD: Swing = Swing {
-    wind: Reach { fist: Vec3::new(0.02, 0.32, 0.10), shoulder: Vec3::new(0.0, 0.07, 0.06), roll: -0.08 },
-    hit: Reach { fist: Vec3::new(-0.08, -0.14, -0.20), shoulder: Vec3::new(-0.01, -0.06, -0.09), roll: 0.05 },
-    through: Reach { fist: Vec3::new(-0.08, -0.27, -0.13), shoulder: Vec3::new(-0.01, -0.08, -0.08), roll: 0.05 },
+    wind: Reach { fist: Vec3::new(0.03, 0.42, 0.16), shoulder: Vec3::new(0.0, 0.10, 0.08), roll: -0.08 },
+    hit: Reach { fist: Vec3::new(-0.08, -0.14, -0.20), shoulder: Vec3::new(-0.04, 0.22, -0.02), roll: 0.05 },
+    through: Reach { fist: Vec3::new(-0.08, -0.27, -0.13), shoulder: Vec3::new(-0.04, 0.26, 0.0), roll: 0.05 },
     rebound: Reach { fist: Vec3::new(0.0, 0.06, 0.05), shoulder: Vec3::new(0.0, 0.02, 0.02), roll: 0.0 },
 };
 /// **A spade is driven in low and forward** and levered, not swung over.
@@ -549,21 +556,46 @@ const SLASH: Swing = Swing {
     through: Reach { fist: Vec3::new(-0.24, -0.10, -0.10), shoulder: Vec3::new(-0.03, -0.03, -0.05), roll: 0.50 },
     rebound: Reach { fist: Vec3::new(0.03, 0.02, 0.03), shoulder: Vec3::ZERO, roll: -0.10 },
 };
-/// **A block is pushed, not swung**, and an empty fist or a thing in the
-/// palm punches, straight in: drawn back a little and driven along the
-/// look. A block tipped forward in the fist as it was struck once, which an
-/// arm with no wrist drawn showed as the block sliding round the knuckles.
+/// **A block is pushed, not swung**, and an empty fist punches, straight
+/// in: drawn back to the shoulder and driven along the look. A block tipped
+/// forward in the fist as it was struck once, which an arm with no wrist
+/// drawn showed as the block sliding round the knuckles.
+///
+/// **Drawn back to be seen** ("удар -- это замах и удар, а не «елозит рукой
+/// у живота»"): the punch was cocked seven hundredths of a block and driven
+/// sixteen, all inside the bottom corner of the frame in a tenth of a
+/// second -- a hand rubbing at the belly. It is drawn back a quarter of a
+/// block towards the shoulder over the wind-up and driven out to the
+/// crosshair, the shoulder going in behind it.
 const PUSH: Swing = Swing {
-    wind: Reach { fist: Vec3::new(0.02, 0.02, 0.06), shoulder: Vec3::new(0.0, 0.0, 0.02), roll: 0.0 },
-    hit: Reach { fist: Vec3::new(-0.05, 0.02, -0.17), shoulder: Vec3::new(-0.01, 0.0, -0.05), roll: 0.0 },
-    through: Reach { fist: Vec3::new(-0.06, 0.0, -0.20), shoulder: Vec3::new(-0.01, 0.0, -0.06), roll: 0.0 },
-    rebound: Reach { fist: Vec3::new(0.0, 0.01, 0.04), shoulder: Vec3::ZERO, roll: 0.0 },
+    wind: Reach { fist: Vec3::new(0.05, 0.06, 0.20), shoulder: Vec3::new(0.01, 0.02, 0.07), roll: 0.0 },
+    hit: Reach { fist: Vec3::new(-0.10, 0.08, -0.22), shoulder: Vec3::new(-0.03, 0.01, -0.07), roll: 0.0 },
+    through: Reach { fist: Vec3::new(-0.12, 0.05, -0.26), shoulder: Vec3::new(-0.03, 0.0, -0.08), roll: 0.0 },
+    rebound: Reach { fist: Vec3::new(0.0, 0.02, 0.06), shoulder: Vec3::ZERO, roll: 0.0 },
 };
 const PUNCH: Swing = Swing {
-    wind: Reach { fist: Vec3::new(0.03, -0.02, 0.07), shoulder: Vec3::new(0.0, 0.0, 0.02), roll: -0.15 },
-    hit: Reach { fist: Vec3::new(-0.08, 0.04, -0.16), shoulder: Vec3::new(-0.02, 0.0, -0.05), roll: 0.10 },
-    through: Reach { fist: Vec3::new(-0.10, 0.03, -0.19), shoulder: Vec3::new(-0.02, 0.0, -0.06), roll: 0.10 },
-    rebound: Reach { fist: Vec3::new(0.01, 0.01, 0.04), shoulder: Vec3::ZERO, roll: 0.0 },
+    wind: Reach { fist: Vec3::new(0.08, 0.04, 0.24), shoulder: Vec3::new(0.02, 0.01, 0.08), roll: -0.25 },
+    hit: Reach { fist: Vec3::new(-0.14, 0.12, -0.24), shoulder: Vec3::new(-0.04, 0.02, -0.08), roll: 0.15 },
+    through: Reach { fist: Vec3::new(-0.17, 0.10, -0.28), shoulder: Vec3::new(-0.04, 0.01, -0.09), roll: 0.15 },
+    rebound: Reach { fist: Vec3::new(0.02, 0.02, 0.06), shoulder: Vec3::ZERO, roll: 0.0 },
+};
+/// **A stone in the fist comes down on what it hits**, as a hammer does:
+/// up over the shoulder, and down into the crosshair.
+const HAMMER: Swing = Swing {
+    wind: Reach { fist: Vec3::new(0.08, 0.34, 0.16), shoulder: Vec3::new(0.02, 0.08, 0.07), roll: -0.20 },
+    hit: Reach { fist: Vec3::new(-0.10, -0.06, -0.22), shoulder: Vec3::new(-0.05, 0.16, -0.02), roll: 0.10 },
+    through: Reach { fist: Vec3::new(-0.12, -0.16, -0.18), shoulder: Vec3::new(-0.06, 0.20, 0.0), roll: 0.12 },
+    rebound: Reach { fist: Vec3::new(0.0, 0.05, 0.04), shoulder: Vec3::new(0.0, 0.02, 0.02), roll: 0.0 },
+};
+/// **A log or a block of stone is heaved**: lifted high over the head --
+/// the whole of the arm, the shoulder with it -- and brought down hard and
+/// low. Slow up (`combat::improvised_swing`, a second and a half a heave),
+/// and the widest of all.
+const HEAVE: Swing = Swing {
+    wind: Reach { fist: Vec3::new(0.02, 0.48, 0.20), shoulder: Vec3::new(0.0, 0.14, 0.10), roll: -0.05 },
+    hit: Reach { fist: Vec3::new(-0.10, -0.24, -0.24), shoulder: Vec3::new(-0.03, 0.12, -0.04), roll: 0.05 },
+    through: Reach { fist: Vec3::new(-0.12, -0.34, -0.18), shoulder: Vec3::new(-0.03, 0.16, -0.02), roll: 0.05 },
+    rebound: Reach { fist: Vec3::new(0.0, 0.06, 0.05), shoulder: Vec3::new(0.0, 0.02, 0.02), roll: 0.0 },
 };
 /// **How much of a chop anything else makes**: a tool that is not an axe
 /// at a trunk, and anything else with a haft -- a stick, a club -- at
@@ -573,7 +605,13 @@ const CHOP_LIGHT: (f32, f32) = (0.45, 0.85);
 /// Where in the run-up to the head's arrival the wind-up ends: the rest
 /// is the blow itself, gathering speed. And how much of the recovery the
 /// rebound off wood takes, and the follow-through into air.
-const WIND_SHARE: f32 = 0.55;
+///
+/// **The wind-up is most of the run-up** -- seven tenths of it, arriving
+/// eased so the arm is seen to stop at the top -- and the blow itself the
+/// last three tenths, gathering speed: what an eye reads as a blow struck
+/// rather than a hand moved. At a half it was the same distance at half the
+/// speed both ways, which read as neither.
+const WIND_SHARE: f32 = 0.7;
 const REBOUND_SHARE: f32 = 0.15;
 const THROUGH_SHARE: f32 = 0.3;
 /// **A longer thing swings a wider arc**: the blow's places are for this
@@ -1031,10 +1069,15 @@ fn eye_hold(held: Option<primitive_shared::types::BlockId>, models: Option<&crat
 /// is swung and what it meets (`hand::Stroke::target`).
 fn stroke_swing(held: Option<primitive_shared::types::BlockId>, hold: EyeHold, stroke: &crate::logic::hand::Stroke) -> (Swing, f32) {
     use primitive_shared::blocks::Work;
-    match hold {
-        EyeHold::Block => return (PUSH, 1.0),
-        EyeHold::Palm | EyeHold::Empty => return (PUNCH, 1.0),
-        EyeHold::Haft(_) | EyeHold::Spear => {}
+    use primitive_shared::combat::Heft;
+    // **By what the thing is to a blow** (`combat::heft`): a log heaved, a
+    // stone brought down, anything soft or nothing at all punched.
+    match (hold, primitive_shared::combat::heft(held)) {
+        (EyeHold::Block | EyeHold::Palm, Heft::Heavy) => return (HEAVE, 1.0),
+        (EyeHold::Block | EyeHold::Palm, Heft::Stone) => return (HAMMER, 1.0),
+        (EyeHold::Block, _) => return (PUSH, 1.0),
+        (EyeHold::Palm | EyeHold::Empty, _) => return (PUNCH, 1.0),
+        (EyeHold::Haft(_) | EyeHold::Spear, _) => {}
     }
     let def = held.map(|block| primitive_shared::blocks::definition(primitive_shared::types::block_kind(block)));
     let tool = def.filter(|def| def.tool.is_some()).map(|def| def.work);
@@ -1078,7 +1121,7 @@ impl Swing {
         };
         [
             key(0.0, Reach::REST, Ease::Linear),
-            key(WIND_SHARE * impact, self.wind, Ease::OutQuad),
+            key(WIND_SHARE * impact, self.wind, Ease::InOutQuad),
             key(impact, self.hit, Ease::InQuad),
             last,
             key(1.0, Reach::REST, Ease::InOutCubic),

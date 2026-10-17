@@ -119,6 +119,9 @@ pub struct Mining {
     mown_this_hold: Vec<(i32, i32, i32)>,
     /// The last refusal said, and when: see `refuse`.
     refusal_said: Option<(Msg, Instant)>,
+    /// Whether the arm's blow came down this frame, when the bite is to wait
+    /// for it; nothing when it is not (`set_blow`).
+    blow: Option<bool>,
 }
 
 /// How long the same refusal waits before it is said again, in seconds:
@@ -342,6 +345,12 @@ impl Mining {
         if self.progress < 1.0 {
             return None;
         }
+        // **The block gives when the blow lands** (`set_blow`): a bite whose
+        // time is up waits, full, for the head to come down.
+        if self.blow == Some(false) {
+            self.progress = 1.0;
+            return None;
+        }
         // Finished. Clear immediately so a held button does not send a
         // second break for the same cell before the server answers.
         self.finished_carefully = self.careful;
@@ -353,6 +362,25 @@ impl Mining {
         }
         self.reset();
         Some(cell)
+    }
+
+    /// **Whether the arm's blow came down this frame**, said before
+    /// [`Mining::update`] by a caller whose arm swings at the block
+    /// (`hand::Hand::struck_now`): a bite whose time is up is then sent on
+    /// the blow, not between two -- "удар срабатывает в конце замаха, а не в
+    /// момент нажатия", and for a block as for a creature. The blows are
+    /// fitted to the bite (`hand::dig_blow_seconds`), so after the first
+    /// wind-up of a hold nothing waits. Nothing said, a bite goes the moment
+    /// its time is up, as it did.
+    pub fn set_blow(&mut self, landed: Option<bool>) {
+        self.blow = landed;
+    }
+
+    /// How long a bite of `block` takes with `tool` of `quality` at this
+    /// moment, careful or not: what the arm's blows at it are fitted to.
+    pub fn bite_seconds(&self, block: BlockId, tool: Option<BlockId>, quality: primitive_shared::quality::Quality) -> Option<f32> {
+        let seconds = primitive_shared::dig::swing_seconds_made(block, tool, quality)?;
+        Some(if self.careful_wanted { seconds * primitive_shared::garden::UPROOT_FACTOR } else { seconds })
     }
 
     /// Whether the next swing is a careful one: the sprint key held at a

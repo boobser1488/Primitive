@@ -605,3 +605,141 @@ fn a_pebble_thrown_at_a_person_hurts_them_a_log_stays_in_the_hand_and_the_glass_
     no_corrections(&thrower);
     no_corrections(&target);
 }
+
+// ---- a blow is a wind-up and a blow ----
+
+/// A sheep on the field two and a half blocks ahead of a player holding a
+/// stick, looked at in the middle of its body: the scenario, the sheep, and
+/// its life before anything was done to it.
+fn a_sheep_ahead_of_a_stick() -> (Scenario, primitive_shared::protocol::EntityId, f32) {
+    use primitive_shared::animals::Species;
+    let mut s = Scenario::new();
+    s.server().hold_wild_spawning();
+    let (x0, z) = FIELD;
+    s.stand_at(feet_on(x0, z));
+    s.give(t::BLOCK_STICK, 1);
+    s.select(t::BLOCK_STICK);
+    s.face(0.0);
+    s.frames(10);
+    let sheep = s.server().spawn_animal(Species::Sheep, (x0 as f32 + 2.5, GROUND as f32 + 1.0, z as f32 + 0.5)).expect("a sheep");
+    // Until this client has been told of it: the crosshair finds only what
+    // the client draws.
+    assert!(s.until(3.0, |s| s.in_view.iter().any(|e| e.id == sheep)), "the sheep never reached the client");
+    let pose = s.server().animal_pose(sheep).expect("the sheep stands");
+    s.look_at(DVec3::new(pose.centre.0, pose.centre.1, pose.centre.2));
+    s.frame();
+    let full = s.server().animal_health(sheep).expect("the sheep is alive");
+    (s, sheep, full)
+}
+
+/// **"Удар -- это замах и удар, а не «елозит рукой у живота»"**: a stick
+/// swung at a sheep with one click, the way a player swings it. Nothing
+/// happens to the sheep while the stick is drawn back; the blow lands when
+/// it comes down -- the stick's wind-up after the click
+/// (`combat::windup_seconds`), which the server times from the
+/// `ClientMessage::WindUp` the click sent -- and it takes off the sheep
+/// what a stick struck the old way, on the click, takes off another: the
+/// server's own sum for a stick on a sheep, on whichever part the blow met
+/// (a sheep turns its head, and a head takes half again). Nobody is
+/// corrected and the anticheat says nothing.
+#[test]
+fn a_stick_swung_at_a_sheep_lands_when_it_comes_down_for_what_a_stick_always_did() {
+    let stick = Some(t::BLOCK_STICK);
+    let windup = primitive_shared::combat::windup_seconds(stick);
+    // What a stick takes off a sheep, part by part: the server's sum
+    // (`hunting_damage` is a stick's `improvised_damage`, worth what the
+    // part is worth, through the sheep's hide).
+    let worth: Vec<f32> = Part::ALL
+        .iter()
+        .map(|&part| {
+            let blow = primitive_shared::combat::on_part(part, primitive_shared::combat::improvised_damage(t::BLOCK_STICK));
+            primitive_shared::animals::Species::Sheep.hurt_by(blow)
+        })
+        .collect();
+    let a_stick_s = |took: f32| worth.iter().any(|w| (took - w).abs() < w * 0.01);
+
+    // The old blow, as a client that sends it on the click would: what a
+    // stick takes off a sheep.
+    let (mut old, sheep, full) = a_sheep_ahead_of_a_stick();
+    let aim = old.camera.forward();
+    old.send(ClientMessage::AttackEntityAimed { target: sheep, aim: [aim.x, aim.y, aim.z] });
+    assert!(old.until(2.0, |s| s.server().animal_health(sheep).is_some_and(|h| h < full)), "the old blow landed on nothing");
+    let old_took = full - old.server().animal_health(sheep).unwrap_or(full);
+    assert!(a_stick_s(old_took), "a stick on the click took {old_took} off a sheep, which is no part's worth of {worth:?}");
+    drop(old);
+
+    // The blow as it is swung now.
+    let (mut s, sheep, full) = a_sheep_ahead_of_a_stick();
+    let flags = s.server().anticheat_flags();
+    s.input.mouse_grabbed = true;
+    s.input.breaking = true;
+    s.frame();
+    s.input.breaking = false;
+    let mut landed = None;
+    for frame in 1..=180u32 {
+        s.frame();
+        if s.server().animal_health(sheep).is_some_and(|h| h < full) {
+            landed = Some(frame as f32 * FRAME);
+            break;
+        }
+    }
+    let at = landed.expect("the stick came down on nothing");
+    assert!(at >= windup - FRAME, "the sheep was struck {at:.3}s after the click, before the stick came down at {windup:.3}s");
+    assert!(at <= windup + 0.3, "the sheep was struck {at:.3}s after the click, long after the stick came down at {windup:.3}s");
+    let took = full - s.server().animal_health(sheep).unwrap_or(full);
+    assert!(a_stick_s(took), "the stick took {took} off the sheep, which is no part's worth of {worth:?} (on the click: {old_took})");
+    // ...and the next blow is not refused for coming too soon after this one.
+    s.seconds(primitive_shared::combat::swing_seconds(stick));
+    let pose = s.server().animal_pose(sheep).expect("the sheep is still about");
+    s.look_at(DVec3::new(pose.centre.0, pose.centre.1, pose.centre.2));
+    let before = s.server().animal_health(sheep).unwrap_or(full);
+    swing(&mut s, 1);
+    assert!(s.until(1.0, |s| s.server().animal_health(sheep).is_some_and(|h| h < before)), "a second blow a swing later was refused");
+    assert_eq!(s.server().anticheat_flags(), flags, "the anticheat flagged a blow struck off its wind-up");
+    no_corrections(&s);
+}
+
+/// **...and at the ground it is the same blow** ("для ломания блока и для
+/// удара по существу одно и то же движение"): the button held on the turf
+/// in front of the feet with a stick, the first bite comes away when a blow
+/// comes down -- its time spent and the first wind-up after it, not the
+/// moment its time is up (`Mining::set_blow`, `hand::dig_blow_seconds`) --
+/// and the next bite on the blow after, with no corrections and nothing for
+/// the anticheat.
+#[test]
+fn a_stick_at_the_ground_takes_each_bite_as_a_blow_comes_down() {
+    let stick = Some(t::BLOCK_STICK);
+    let mut s = Scenario::new();
+    s.server().hold_wild_spawning();
+    let (x0, z) = FIELD;
+    s.stand_at(feet_on(x0, z));
+    s.give(t::BLOCK_STICK, 1);
+    s.select(t::BLOCK_STICK);
+    s.frames(10);
+    let cell = (x0 + 2, GROUND, z);
+    let block = s.block(cell).expect("the ground is there");
+    s.look_at_face(cell, (0, 1, 0));
+    s.frame();
+    assert_eq!(s.aimed().map(|(at, _)| at), Some(cell), "the crosshair is not on the turf");
+    let bite = primitive_shared::dig::swing_seconds(block, stick).expect("a stick gets into turf");
+    let blow = crate::logic::hand::dig_blow_seconds(stick, Some(bite));
+    let first = bite + blow * crate::logic::hand::impact_at(stick);
+    let flags = s.server().anticheat_flags();
+    s.input.mouse_grabbed = true;
+    s.input.breaking = true;
+    let mut gone = None;
+    for frame in 1..=600u32 {
+        s.frame();
+        if s.block(cell) != Some(block) {
+            gone = Some(frame as f32 * FRAME);
+            break;
+        }
+    }
+    s.input.breaking = false;
+    let at = gone.expect("the turf never gave");
+    assert!(at >= first - 2.0 * FRAME, "the first bite came away at {at:.3}s, before the blow came down at {first:.3}s");
+    assert!(at <= first + 0.3, "the first bite came away at {at:.3}s, long after the blow came down at {first:.3}s");
+    s.frames(20);
+    assert_eq!(s.server().anticheat_flags(), flags, "the anticheat flagged a bite taken on a blow");
+    no_corrections(&s);
+}

@@ -133,6 +133,8 @@ fn a_swing_that_lands_is_heard_by_the_owners_hook_on_the_knock_and_one_at_the_ai
         digging,
         swinging,
         held: None,
+        // A frame this long has a blow come down in it.
+        landed: dt > 0.0,
     };
     crate::game::HEARD.with(|h| h.borrow_mut().clear());
     ear.digging(&audio, &frame(None, false, 0.0));
@@ -1183,9 +1185,11 @@ fn a_heavier_tool_knocks_slower_and_lower_than_a_light_one() {
         dig_seconds(iron) > dig_seconds(flint),
         "an iron pick swung at a flint knife's rate"
     );
+    // A knife is quicker than a fist (`combat::KNIFE_COOLDOWN_SECS`); a log
+    // is the heave a fist is not.
     assert!(
-        dig_seconds(flint) > dig_seconds(None),
-        "a tool swung at a fist's rate"
+        dig_seconds(Some(primitive_shared::types::BLOCK_LOG)) > dig_seconds(None),
+        "a log swung at a fist's rate"
     );
     let (_, flint_gain, flint_pitch) = tool_voice(flint, Material::Stone).expect("a flint knife has a voice");
     let (_, iron_gain, iron_pitch) = tool_voice(iron, Material::Stone).expect("an iron pick has a voice");
@@ -1350,6 +1354,7 @@ fn rain_as_heard(weather: Weather, shelter: Shelter, seconds: f32) -> Vec<f32> {
             digging: None,
             swinging: false,
             held: None,
+            landed: false,
         };
         scape.ambience(&audio, &frame);
         let played = std::mem::take(&mut *audio.played.lock().unwrap());
@@ -1459,6 +1464,7 @@ fn a_snowfall_plays_none_of_the_rain() {
                 digging: None,
                 swinging: false,
                 held: None,
+                landed: false,
             };
             scape.ambience(&audio, &frame);
             rain += std::mem::take(&mut *audio.played.lock().unwrap())

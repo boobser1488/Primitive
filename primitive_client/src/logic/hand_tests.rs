@@ -1218,7 +1218,7 @@ fn a_swing_leaves_rest_and_comes_back_to_it() {
     // travels and that it is over when it says it is.
     let mut peak: f32 = 0.0;
     for _ in 0..40 {
-        hand.update(SWING_SECONDS / 20.0, false, 0.0, true, None);
+        hand.update(blow_seconds(None) / 20.0, false, 0.0, true, None);
         peak = peak.max(hand.swing());
     }
     assert!(peak > 0.9, "the arm barely moved: peak {peak}");
@@ -1245,19 +1245,22 @@ fn a_heavier_head_takes_longer_to_swing_and_lands_later_in_its_own_blow() {
     );
     assert!(iron <= 1.0, "the heaviest head is off the scale at {iron}");
 
-    // ...and both clocks follow it.
+    // ...and the digging rhythm follows it.
     assert!(dig_seconds(Some(BLOCK_IRON_PICKAXE)) > dig_seconds(Some(BLOCK_FLINT_KNIFE)));
-    assert!(impact_at(Some(BLOCK_IRON_PICKAXE)) > impact_at(None));
-    // The windup and the recovery both grow in *seconds*, which is
-    // the shape of a heavy swing: slow up, and a long time settling
-    // afterwards. A blow of a fixed length with a later impact would
-    // give the heavy tool a *shorter* recovery, which reads as the
-    // arm snapping back.
-    let windup = |held| dig_seconds(held) * impact_at(held);
-    let recovery = |held| dig_seconds(held) * (1.0 - impact_at(held));
-    let iron = Some(BLOCK_IRON_PICKAXE);
-    assert!(windup(iron) > windup(None), "the heavy head came up as fast as a fist");
-    assert!(recovery(iron) > recovery(None), "the heavy head came home as fast as a fist");
+    assert!(dig_seconds(Some(BLOCK_IRON_PICKAXE)) > dig_seconds(None));
+    // The wind-up and the recovery both grow in *seconds* with what is
+    // swung, which is the shape of a heavy swing: slow up, and a long time
+    // settling afterwards -- and the wind-up is the server's own
+    // (`combat::windup_seconds`), so the head comes down when the blow is
+    // taken. A stick is quick and a log slow.
+    let windup = |held| blow_seconds(held) * impact_at(held);
+    let recovery = |held| blow_seconds(held) * (1.0 - impact_at(held));
+    let (stick, log) = (Some(primitive_shared::types::BLOCK_STICK), Some(primitive_shared::types::BLOCK_LOG));
+    for held in [None, stick, log, Some(BLOCK_FLINT_KNIFE), Some(BLOCK_STONE_AXE)] {
+        assert!((windup(held) - primitive_shared::combat::windup_seconds(held)).abs() < 1e-5, "{held:?} comes down off the server's wind-up");
+    }
+    assert!(windup(log) > windup(stick) && windup(stick) > windup(Some(BLOCK_FLINT_KNIFE)), "a log came up as fast as a stick");
+    assert!(recovery(log) > recovery(stick), "the log came home as fast as a stick");
 }
 
 #[test]
@@ -1281,7 +1284,7 @@ fn a_blow_lands_exactly_once_and_when_the_arm_is_down() {
     }
     assert_eq!(landings.len(), 1, "a blow landed {} times", landings.len());
     let (at, weight) = landings[0];
-    let wanted = dig_seconds(iron) * impact_at(iron);
+    let wanted = blow_seconds(iron) * impact_at(iron);
     assert!(
         (at - wanted).abs() <= step * 2.0,
         "the blow landed at {at}s against an arm that is down at {wanted}s"
@@ -1295,8 +1298,13 @@ fn a_blow_that_landed_during_a_stall_is_still_reported() {
     // A dropped frame is the one time a player actually notices the
     // view not flinching, so a landing swallowed by a long `dt`
     // would be the bug this is for.
+    // A step is clamped to a tenth of a second, so the stall that crosses
+    // the head's arrival is the third.
     let mut hand = Hand::new();
     hand.strike(None);
+    hand.update(1.0, false, 0.0, true, None);
+    hand.update(1.0, false, 0.0, true, None);
+    assert!(hand.take_landed().is_none(), "a fist came down before its wind-up was over");
     hand.update(1.0, false, 0.0, true, None);
     assert!(hand.take_landed().is_some(), "the stall swallowed the blow");
 }
@@ -1311,8 +1319,9 @@ fn the_blow_lands_early_and_recovers_late() {
         swing_curve(IMPACT * 0.5, IMPACT) > 0.6,
         "the strike is too slow to leave rest"
     );
+    let third_home = IMPACT + (1.0 - IMPACT) / 3.0;
     assert!(
-        swing_curve(0.5, IMPACT) < 0.6,
+        swing_curve(third_home, IMPACT) < 0.6,
         "the recovery is as fast as the strike, which reads as a pendulum"
     );
     assert_eq!(swing_curve(0.0, IMPACT), 0.0);
@@ -1389,14 +1398,16 @@ fn a_thrust_on_screen_lasts_exactly_as_long_as_the_spear_is_refused_for() {
         (lasted - refused_for).abs() <= step + 1e-4,
         "the thrust lasted {lasted}s against a {refused_for}s cooldown"
     );
-    // ...and a pick's swing is still the quick one.
-    // ...and a pick's swing is still the quick one: within a third
-    // of a fist's, which is all the weight of its head is worth.
-    let pick = blow_seconds(Some(BLOCK_STONE_PICKAXE));
-    assert_eq!(pick, dig_seconds(Some(BLOCK_STONE_PICKAXE)));
+    // ...and so is every blow: a pick's is its rate, and its blows at a
+    // block within a third again of it, which is all the weight of its head
+    // is worth.
+    let pick = Some(BLOCK_STONE_PICKAXE);
+    assert_eq!(blow_seconds(pick), primitive_shared::combat::swing_seconds(pick));
     assert!(
-        pick > SWING_SECONDS && pick < SWING_SECONDS * (1.0 + HEFT_SLOWS) + 1e-6,
-        "a stone pick's blow is {pick}s against a fist's {SWING_SECONDS}s"
+        dig_seconds(pick) > blow_seconds(pick) && dig_seconds(pick) < blow_seconds(pick) * (1.0 + HEFT_SLOWS) + 1e-6,
+        "a stone pick works at {}s a blow against its swing's {}s",
+        dig_seconds(pick),
+        blow_seconds(pick)
     );
 }
 
@@ -1416,7 +1427,9 @@ fn a_thrust_lands_when_its_point_is_furthest_out() {
         "the blow is sent at {} of full extension, not at the point's furthest",
         hand.lunge()
     );
-    assert_eq!(impact_seconds(None), 0.0, "a punch waits for a peak it does not have");
+    // ...and a punch lands off its own wind-up, a quarter of a second.
+    let punch = impact_seconds(None);
+    assert!(punch > 0.2 && punch < 0.3, "a punch lands {punch}s after the click");
 }
 
 #[test]
@@ -1455,13 +1468,18 @@ fn a_click_during_a_thrust_starts_nothing_and_queues_nothing() {
 }
 
 #[test]
-fn a_punch_lands_on_the_click_and_a_spear_put_away_mid_thrust_lands_nothing() {
+fn a_punch_lands_off_its_wind_up_and_a_spear_put_away_mid_thrust_lands_nothing() {
     use primitive_shared::types::BLOCK_FLINT_SPEAR;
     let start = Instant::now();
     let at = |seconds: f32| start + Duration::from_secs_f32(seconds);
 
+    // "Удар срабатывает в конце замаха, а не в момент нажатия."
     let mut fist = Strikes::default();
-    assert_eq!(fist.frame(at(0.0), true, None), Beat { starts: true, lands: true });
+    assert_eq!(fist.frame(at(0.0), true, None), Beat { starts: true, lands: false });
+    assert!(fist.winding(Beat { starts: true, lands: false }, None), "the server is not told a punch is drawn back");
+    let lands = impact_seconds(None);
+    assert_eq!(fist.frame(at(lands - 0.02), false, None), Beat::default(), "the punch landed before it came down");
+    assert_eq!(fist.frame(at(lands + 0.001), false, None), Beat { starts: false, lands: true });
 
     let spear = Some(BLOCK_FLINT_SPEAR);
     let mut strikes = Strikes::default();

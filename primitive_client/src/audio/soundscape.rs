@@ -95,18 +95,17 @@ const TWIG_GAIN: f32 = 0.22;
 pub(super) const SWIM_GAP: (f32, f32) = (1.05, 1.45);
 
 // The rhythm of a swing that is still going is the arm's own -- see
-// `Soundscape::digging`. It is deliberately not tied to the mining
-// progress: a block that takes six seconds and one that takes a quarter
-// of one are the same arm.
+// `Soundscape::digging`: the knock is the blow coming down
+// (`Frame::landed`).
 //
 // It was a constant of its own here, 0.26 against an arm at 0.28, so the
 // knock walked a fiftieth of a second further off the blow with every
 // swing and was landing on the backswing within seven -- a rhythm that
 // sounds and looks out of step without anybody being able to say which
 // is wrong. Then it was `hand::SWING_SECONDS`, which was right until a
-// blow's length started depending on what is in the hand. It is
-// `hand::dig_seconds(held)` now, which is the same number the arm is
-// actually drawn at.
+// blow's length started depending on what is in the hand, and then
+// `hand::dig_seconds(held)`, right until the blows were fitted to the
+// block being dug. Now there is no second clock to walk off the first.
 
 /// Landing softer than this makes no sound at all -- it is walking off a
 /// kerb.
@@ -267,6 +266,9 @@ pub struct Frame<'a> {
     /// different noise from a flint one, and before this the tool was
     /// silent and only the rock was heard.
     pub held: Option<BlockId>,
+    /// Whether the arm's blow came down this frame (`hand::Hand::struck_now`):
+    /// the knock, which is the blow, and the block giving on it.
+    pub landed: bool,
 }
 
 /// The timers, and what they were last frame.
@@ -290,7 +292,6 @@ pub struct Soundscape {
     was_submerged: bool,
     was_in_water: bool,
 
-    dig_left: f32,
     swim_left: f32,
     bubble_left: f32,
     fire_left: f32,
@@ -449,7 +450,6 @@ impl Soundscape {
             fall_speed: 0.0,
             was_submerged: false,
             was_in_water: false,
-            dig_left: 0.0,
             swim_left: 0.0,
             bubble_left: 0.0,
             fire_left: 0.0,
@@ -736,26 +736,16 @@ impl Soundscape {
     /// The rhythm of a swing that has not finished yet, whether or not
     /// it is hitting anything.
     fn digging(&mut self, audio: &Audio, frame: &Frame<'_>) {
-        // **The arm's own clock, and not a constant beside it.** A heavy
-        // head swings slower (`hand::dig_seconds`) and lands later in
-        // its own blow (`hand::impact_at`); a knock at a fixed rate
-        // would walk off the arm within a few swings of picking up an
-        // iron pick, which is the same bug the note above `SWIM_GAP`
-        // describes from the first time it happened.
-        let blow = crate::logic::hand::dig_seconds(frame.held);
-        if frame.digging.is_none() && !frame.swinging {
-            // Ready to strike when the next swing *lands*, rather than up
-            // to a quarter-second later -- and not the instant it starts,
-            // which was a knock a twelfth of a second before the blow it
-            // belongs to.
-            self.dig_left = blow * crate::logic::hand::impact_at(frame.held);
+        // **On the arm's blow itself** (`Frame::landed`), and not on a clock
+        // of its own beside it. It was the arm's rhythm counted again here
+        // (`hand::dig_seconds`), which was right while every blow at a block
+        // was that long; the blows are fitted to the block now
+        // (`hand::dig_blow_seconds`), and a knock counted at the natural
+        // rhythm walked off them within two -- the same bug the note above
+        // `SWIM_GAP` describes from the first time it happened.
+        if (frame.digging.is_none() && !frame.swinging) || !frame.landed {
             return;
         }
-        self.dig_left -= frame.dt;
-        if self.dig_left > 0.0 {
-            return;
-        }
-        self.dig_left = blow;
 
         let Some(cell) = frame.digging else {
             // Air, or something a bare hand will never get through. The

@@ -147,10 +147,19 @@ impl Fighter {
         self.draw = None;
     }
 
-    /// A slow blow has begun.
+    /// A blow has begun: its wind-up (`combat::windup_seconds`).
     pub fn wind_up(&mut self, now: Instant) {
         self.windup = Some(now);
         self.guard_since = None;
+    }
+
+    /// Whether a wind-up the client announced is under way, for a blow with
+    /// `held` landing `now`: the figure everybody sees was set swinging when
+    /// it began (`wind_up` below), and a landing that set it swinging again
+    /// would start the same blow twice.
+    pub fn winding(&self, now: Instant, held: Option<BlockId>) -> bool {
+        let longest = Duration::from_secs_f32(combat::windup_seconds(held) + combat::swing_seconds(held));
+        self.windup.is_some_and(|at| now.saturating_duration_since(at) <= longest)
     }
 
     /// Whether a blow may land now, with this in hand, and the rate check
@@ -282,13 +291,21 @@ pub(crate) fn guard(handle: &Arc<players::PlayerHandle>, up: bool) {
     state.fight.raise(Instant::now());
 }
 
-/// A slow blow has begun.
+/// A blow has begun: drawn back now, landing a wind-up from now.
+///
+/// **Seen by everybody near from here**, not from the landing: the figure
+/// draws the blow back and brings it down (`player_pose::swing`) over the
+/// time the striker's own arm does, so it has to start when the striker's
+/// does. Started at the landing, every other player's blow was wound up
+/// after it had already hit.
 pub(crate) fn wind_up(handle: &Arc<players::PlayerHandle>) {
     let mut state = handle.state.lock().unwrap_or_else(|e| e.into_inner());
-    if state.vitals.is_dead() {
+    let now = Instant::now();
+    if state.vitals.is_dead() || state.fight.is_dazed(now) {
         return;
     }
-    state.fight.wind_up(Instant::now());
+    state.fight.wind_up(now);
+    state.gesture.made(primitive_shared::protocol::Action::Strike);
 }
 
 /// The string drawn, or let down.

@@ -59,12 +59,35 @@ fn a_client_that_never_says_it_is_winding_up_is_judged_as_though_it_did() {
     assert_eq!(fighter.lands(at(now, 0.5), spear), Err(Refused::Interrupted));
 }
 
+/// **A punch is drawn back too** (`combat::windup_seconds`): a quarter of a
+/// second in which a blow on the boxer loses it -- and a blow on them before
+/// they began, or after it landed, does not.
 #[test]
-fn a_fist_has_no_wind_up_to_interrupt() {
+fn a_fist_s_short_wind_up_is_lost_to_a_blow_inside_it_and_to_none_outside() {
     let now = Instant::now();
+    let windup = combat::windup_seconds(None);
+    assert!(windup > 0.15 && windup < 0.3, "a fist winds up for {windup} s");
     let mut fighter = Fighter::default();
-    fighter.hurt(now);
-    assert_eq!(fighter.lands(now, None), Ok(()));
+    fighter.wind_up(now);
+    fighter.hurt(at(now, windup * 0.5));
+    assert_eq!(fighter.lands(at(now, windup), None), Err(Refused::Interrupted));
+    let later = at(now, 2.0);
+    let mut fighter = Fighter::default();
+    fighter.hurt(later);
+    fighter.wind_up(at(later, 0.05));
+    assert_eq!(fighter.lands(at(later, 0.05 + windup), None), Ok(()));
+}
+
+/// **A log is drawn back longer than a stick, and a stick than a knife**:
+/// the wind-up is what the thing in the hand weighs.
+#[test]
+fn the_wind_up_lasts_as_long_as_the_thing_swung_is_heavy() {
+    use primitive_shared::types::{BLOCK_FLINT_KNIFE, BLOCK_LOG, BLOCK_STICK};
+    let knife = combat::windup_seconds(Some(BLOCK_FLINT_KNIFE));
+    let stick = combat::windup_seconds(Some(BLOCK_STICK));
+    let log = combat::windup_seconds(Some(BLOCK_LOG));
+    assert!(knife < stick && stick < log, "knife {knife}, stick {stick}, log {log}");
+    assert!(log > 1.5 * stick, "a log came up in {log} s against a stick's {stick}");
 }
 
 #[test]

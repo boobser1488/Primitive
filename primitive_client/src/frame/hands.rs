@@ -53,6 +53,8 @@ pub struct Worked {
     /// be said this frame (`mining::why_it_will_not_break`, held to one
     /// saying a while by `Mining::refuse`).
     pub refused: Option<crate::ui::lang::Msg>,
+    /// Whether the arm's blow came down this frame: the knock.
+    pub landed: bool,
 }
 
 /// One frame of the hands.
@@ -242,13 +244,17 @@ pub fn step(
             )
         });
     mining.set_careful(careful);
-    let dug = mining.update(
-        aim,
-        can_mine && input.breaking,
-        dt * stamina.dig_rate() * body.injuries.strength_factor(),
-        held_tool,
-        tool_quality,
+    // **A block gives when the blow lands, as a creature is struck when it
+    // does** (`Mining::set_blow`): the arm's blows are fitted to how long a
+    // bite of it takes at this pace (`Hand::set_dig_pace`), and a bite whose
+    // time is up waits for the head to come down -- the one this hand's
+    // last frame brought down.
+    let pace = stamina.dig_rate() * body.injuries.strength_factor();
+    hand.set_dig_pace(
+        aim.and_then(|(_, block)| mining.bite_seconds(block, held_tool, tool_quality)).map(|seconds| seconds / pace.max(1e-3)),
     );
+    mining.set_blow(Some(hand.struck_now()));
+    let dug = mining.update(aim, can_mine && input.breaking, dt * pace, held_tool, tool_quality);
     // ...and the server is told the moment a careful dig starts, because the
     // server is what holds its finish to the time (`ClientMessage::Uproot`).
     if let Some(cell) = mining.take_uproot_begun() {
@@ -423,5 +429,5 @@ pub fn step(
         hand.freeze(phase);
     }
 
-    Worked { can_mine, aim, struck, held: held_now, refused }
+    Worked { can_mine, aim, struck, held: held_now, refused, landed: hand.struck_now() }
 }

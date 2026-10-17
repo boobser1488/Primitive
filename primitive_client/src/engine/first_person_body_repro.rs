@@ -2237,9 +2237,11 @@ fn the_held_thing_moved_about() {
             ("turn", Mod { held, fov: 95.0, turn: Some((0.5, 0.9, 4.0)), ..modded("turn", 10.0) }, 28..64),
             ("up", Mod { held, fov: 95.0, tilt: Some(-60.0), ..modded("up", -35.0) }, 28..64),
             ("down", Mod { held, fov: 95.0, tilt: Some(60.0), ..modded("down", 60.0) }, 28..90),
-            ("blow", Mod { held, fov: 95.0, strike_at: Some(30), ..modded("blow", 10.0) }, 28..88),
+            ("blow", Mod { held, fov: 95.0, strike_at: Some(12), ..modded("blow", 10.0) }, 10..90),
+            ("dig", Mod { held, fov: 95.0, digging: true, ..modded("dig", 25.0) }, 10..90),
         ];
-        for (movement, s, frames) in movements {
+        let moves = std::env::var("TILT_MOVES").unwrap_or_default();
+        for (movement, s, frames) in movements.into_iter().filter(|(m, _, _)| moves.is_empty() || moves.split(',').any(|w| w == *m)) {
             for frame in frames.step_by(2) {
                 let picture = shoot_for_the_mod(&Mod { stop: Some(frame), ..s }, device, &rig, &world, &textures);
                 let path = format!("{out}/{tag}-moved-{name}-{movement}-{frame:03}.png");
