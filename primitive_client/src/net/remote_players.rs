@@ -384,9 +384,25 @@ fn posed_outfit() -> Outfit {
 /// ```text
 /// PRIMITIVE_POSE_GESTURE=dig|strike|place|eat|drink|cast|mow
 /// PRIMITIVE_POSE_PHASE=0.4      # how far into it, 0..1
+/// PRIMITIVE_POSE_PHASE=spread   # or each figure a step further into it
+/// PRIMITIVE_POSE_SIDE=1         # every figure side-on, the rank a film strip
+/// PRIMITIVE_POSE_PITCH=-1.1     # where they look, radians, up positive
+/// PRIMITIVE_POSE_CROUCH=1       # down at work at the feet, 0..1
 /// ```
-fn posed_arm() -> Option<Arm> {
-    let phase = env_f32("PRIMITIVE_POSE_PHASE").unwrap_or(0.4).clamp(0.0, 1.0);
+///
+/// **A blow is read side-on and through the whole of it** ("игрок
+/// сгибается назад, когда ломает"): a rank turned a quarter further round
+/// each showed one phase from four sides, and a body that leans back over
+/// the wind-up is a thing seen in profile and between two phases. With
+/// `spread` and `SIDE` the rank is a film strip of one blow; with `PITCH`
+/// and `CROUCH` it is the blow at a block by the feet, which is where the
+/// player breaking ground is looking.
+fn posed_arm(index: u32, count: u32) -> Option<Arm> {
+    let phase = match std::env::var("PRIMITIVE_POSE_PHASE").as_deref() {
+        Ok("spread") => index as f32 / count.max(1) as f32,
+        _ => env_f32("PRIMITIVE_POSE_PHASE").unwrap_or(0.4),
+    }
+    .clamp(0.0, 1.0);
     Some(match std::env::var("PRIMITIVE_POSE_GESTURE").as_deref() {
         Ok("dig") => Arm::Chop { phase, raised: 1.0 },
         Ok("strike") => Arm::Swing(phase),
@@ -930,7 +946,13 @@ impl RemotePlayers {
             let at = feet + forward * DISTANCE + across * offset;
             // A quarter turn further round for each: the front, both profiles
             // and the back in one frame.
-            let yaw = camera_yaw + std::f32::consts::PI + index as f32 * std::f32::consts::FRAC_PI_2;
+            let side_on = std::env::var_os("PRIMITIVE_POSE_SIDE").is_some();
+            let yaw = if side_on {
+                camera_yaw + std::f32::consts::FRAC_PI_2
+            } else {
+                camera_yaw + std::f32::consts::PI + index as f32 * std::f32::consts::FRAC_PI_2
+            };
+            let pitch = env_f32("PRIMITIVE_POSE_PITCH").unwrap_or(0.0);
             let phase = env_f32("PRIMITIVE_POSE_STRIDE").unwrap_or(index as f32 / count.max(1) as f32);
             let posture = match std::env::var("PRIMITIVE_POSE_POSTURE").as_deref() {
                 Ok("sitting") => Posture::Sitting,
@@ -948,7 +970,9 @@ impl RemotePlayers {
                 speed,
                 outfit,
                 posture,
-                arm: posed_arm(),
+                arm: posed_arm(index, count),
+                pitch,
+                crouch: env_f32("PRIMITIVE_POSE_CROUCH").unwrap_or(0.0).clamp(0.0, 1.0),
                 heft: crate::logic::hand::heft((outfit.holding != primitive_shared::types::BLOCK_AIR).then_some(outfit.holding)),
                 skin,
                 ..Pose::default()
@@ -959,7 +983,7 @@ impl RemotePlayers {
                 y: f64::from(at.y),
                 z: f64::from(at.z),
                 yaw,
-                pitch: 0.0,
+                pitch,
                 on_ground: true,
                 outfit,
                 posture,

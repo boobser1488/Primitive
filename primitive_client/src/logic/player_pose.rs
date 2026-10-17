@@ -746,6 +746,11 @@ fn swing(t: f32, heft: f32, aim: f32) -> Upper {
 const SWING_DOWN: f32 = primitive_shared::combat::WINDUP_SHARE;
 const SWING_WIND: f32 = SWING_DOWN * 0.7;
 
+/// How far the trunk still leans forward at the top of a wind-up, in
+/// radians: a few degrees, so the body straightens to draw the blow back and
+/// stays over the work.
+const SWUNG_UPRIGHT: f32 = 0.05;
+
 /// The arm in a blow `up` of the way toward the top of it: 0 struck, 1
 /// drawn back -- written as the haft's angle held under the reach.
 fn swung(up: f32, heft: f32, aim: f32) -> Upper {
@@ -760,7 +765,15 @@ fn swung(up: f32, heft: f32, aim: f32) -> Upper {
         shoulder: [forearm - elbow, 0.1, 0.15],
         elbow,
         wrist,
-        lean: lerp(0.18, -0.02, up),
+        // **Drawn up straighter for the wind-up, and never back past
+        // upright** ("игрок почему-то сгибается назад, когда ломает"). The
+        // top of the wind-up was two hundredths behind the hips, from a
+        // tenth and a half in front at the blow: the trunk rocked back eleven
+        // degrees on every blow, three a second at a block, and ended each
+        // rock leaning back -- read from the side as the body bending away
+        // from the work. Somebody raising a pick straightens; they do not
+        // lean back from what they are about to hit.
+        lean: lerp(0.18, SWUNG_UPRIGHT, up),
         twist: lerp(0.12, -0.2, up),
         weight: 1.0,
         both: 0.0,

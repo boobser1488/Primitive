@@ -1275,6 +1275,17 @@ pub(crate) fn view_shoulder(side: crate::logic::player_pose::Side, rest: Vec3, f
     rest + from.normalize() * crate::logic::player_model::arm_reach(side)
 }
 
+/// **`PRIMITIVE_OWN_DIG=1` puts the player's own figure to work**, as if a
+/// block were being broken, without a block or a click: the figure under
+/// the eye is the one thing a photograph of a dig through the player's own
+/// eye has to show, and it digs only while the server echoes a mouse held
+/// on a block -- which nobody can hold from the environment. It moves the
+/// drawn figure and nothing else. Read once.
+fn digging_by_env() -> bool {
+    static DIG: OnceLock<bool> = OnceLock::new();
+    *DIG.get_or_init(|| std::env::var("PRIMITIVE_OWN_DIG").is_ok_and(|v| v.trim() == "1"))
+}
+
 /// The setting, or what `PRIMITIVE_FIRST_PERSON_BODY` (`0` or `1`) says
 /// over it -- a phone cannot be driven through a menu, and a measurement
 /// with the body and without it has to differ in this one thing.
@@ -1373,7 +1384,7 @@ impl OwnBody {
             on_ground: moment.on_ground,
             posture: own.posture,
             outfit: own.outfit,
-            working: own.gesture.digging,
+            working: own.gesture.digging || digging_by_env(),
             guard: arms.guard,
             shield: arms.shield(),
             draw: arms.draw,
@@ -1381,7 +1392,7 @@ impl OwnBody {
             limp_left: own.limp_left,
             // The one crouch the game has, by the rule another player's is
             // drawn by (`RemotePlayer::follow`): down at work at the feet.
-            crouch: own.gesture.digging && body_pitch < -0.95,
+            crouch: (own.gesture.digging || digging_by_env()) && body_pitch < -0.95,
             skin: own.skin,
             free_look: false,
             steer: None,
