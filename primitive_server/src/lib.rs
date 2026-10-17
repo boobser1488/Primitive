@@ -6878,11 +6878,28 @@ fn resend_owed_cells(ctx: &Arc<Context>, handle: &Arc<players::PlayerHandle>) {
             Some(BlockChange { global_x: x, global_y: y, global_z: z, block_id })
         })
         .collect();
-    // A refusal of these is noted again by the send itself, cell by cell.
-    for batch in changes.chunks(OWED_CELLS_A_MESSAGE) {
+    send_owed_cells(handle, &changes);
+}
+
+/// The owed cells in batches, stopping at the first the queue refuses.
+///
+/// **What was not tried is owed again.** A refusal of a batch is noted by
+/// the send itself, cell by cell -- but the batches after it were taken out
+/// of the ledger with the rest and never sent, and they used to be dropped
+/// there: a queue with room for one batch of a long backlog sent that one
+/// and lost the others, and the blocks on that player's screen stayed what
+/// they were. Not sent into the full queue either: every refusal is counted
+/// against the player (`slow_client_drop_threshold`).
+pub(crate) fn send_owed_cells(handle: &Arc<players::PlayerHandle>, changes: &[BlockChange]) {
+    let mut batches = changes.chunks(OWED_CELLS_A_MESSAGE);
+    for batch in batches.by_ref() {
         if !handle.send(ServerMessage::BlockUpdates(batch.to_vec())) {
             break;
         }
+    }
+    let rest: Vec<BlockChange> = batches.flatten().copied().collect();
+    if !rest.is_empty() {
+        handle.owe_again(ServerMessage::BlockUpdates(rest));
     }
 }
 

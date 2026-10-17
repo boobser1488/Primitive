@@ -308,3 +308,32 @@ fn a_pack_the_full_queue_refused_is_sent_again_once_the_queue_has_room() {
     }
     assert!(!handle.state.lock().unwrap().inventory_dirty, "a pack that went is still owed");
 }
+
+/// A queue with room for one batch of a long backlog of owed cells sends
+/// that one and keeps the rest owed. The batches after the first refusal
+/// used to be dropped, and those blocks never reached the client.
+#[test]
+fn owed_cells_the_queue_had_no_room_for_stay_owed_whether_tried_or_not() {
+    use primitive_shared::protocol::BlockChange;
+    let (tx, mut rx) = mpsc::channel::<Outgoing>(1);
+    let (chunk_tx, _crx) = mpsc::channel::<ChunkPos>(8);
+    let handle = Arc::new(PlayerHandle::new(
+        1,
+        "digger".to_string(),
+        "127.0.0.1:1".parse().unwrap(),
+        tx,
+        chunk_tx,
+        1000,
+        (0.0, 40.0, 0.0),
+        AntiCheat::new(crate::settings::AntiCheatSettings::default(), 8, (0.0, 40.0, 0.0)),
+    ));
+    // Three batches and one more cell: the queue takes the first.
+    let changes: Vec<BlockChange> = (0..(3 * 2048 + 1))
+        .map(|i| BlockChange { global_x: i, global_y: 40, global_z: 0, block_id: 0 })
+        .collect();
+    crate::send_owed_cells(&handle, &changes);
+    assert!(matches!(rx.try_recv(), Ok(Outgoing::Message(ServerMessage::BlockUpdates(b))) if b.len() == 2048));
+    let owed = handle.take_owed_cells();
+    assert_eq!(owed.len(), 2 * 2048 + 1, "cells that never left were dropped");
+    assert!(owed.contains(&(3 * 2048, 40, 0)), "the last cell is not owed");
+}

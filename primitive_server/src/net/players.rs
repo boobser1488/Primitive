@@ -683,6 +683,13 @@ impl PlayerHandle {
         self.owed.lock().unwrap_or_else(|e| e.into_inner()).take_cells()
     }
 
+    /// Notes `message` as owed without trying the queue, as a refusal of it
+    /// would have: for what a caller took out of the ledger and did not get
+    /// round to sending (`send_owed_cells`).
+    pub fn owe_again(&self, message: ServerMessage) {
+        self.owed.lock().unwrap_or_else(|e| e.into_inner()).refused(message);
+    }
+
     /// The reason of a refused correction, taken.
     pub fn take_owed_correction(&self) -> Option<String> {
         self.owed.lock().unwrap_or_else(|e| e.into_inner()).take_correction()
