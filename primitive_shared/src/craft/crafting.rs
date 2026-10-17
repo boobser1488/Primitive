@@ -51,11 +51,17 @@ pub enum Station {
     /// in this world's progression that could not have happened.
     ///
     /// So there is a second fire, built out of the riverbank, and it is
-    /// what every ingot now goes through. What it costs the player is a
-    /// clay pit, a load of charcoal and a decision about where to put
-    /// the thing; what it buys is that the order they climb the ladder
-    /// in is the order it was actually climbed: fire, then pottery, then
-    /// metal. See `types::BLOCK_KILN`.
+    /// where metal is *worked*: bronze alloyed, steel cemented, every
+    /// metal tool forged or cast (`crafting/forge.rs`). It is not where
+    /// every ingot comes from, which this note once said and stopped being
+    /// true: copper and tin are smelted in a crucible over any fire -- the
+    /// pot concentrates the heat, which is why the kiln is needed to make
+    /// the pot and not to use it (`crafting/heat.rs`) -- and iron comes out
+    /// of the bloomery (`Station::Bloomery`). What the kiln costs the
+    /// player is a clay pit, a load of charcoal and a decision about where
+    /// to put the thing; what it buys is that the order they climb the
+    /// ladder in is the order it was actually climbed: fire, then pottery,
+    /// then metal. See `types::BLOCK_KILN`.
     Forge,
     /// Beside a lit **bloomery**. Iron, and only iron.
     ///

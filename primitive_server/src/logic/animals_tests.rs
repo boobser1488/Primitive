@@ -29,6 +29,48 @@ fn player(at: (f32, f32, f32)) -> Vec<(primitive_shared::protocol::PlayerId, (f3
     vec![(1, at)]
 }
 
+/// **A palm is a tree to a monkey.** Its trunk is a branch to every other
+/// rule and its crown is fronds, and the monkey that lives in the palm grove
+/// stood frightened at the foot of one -- see `is_palm`.
+#[test]
+fn a_frightened_monkey_goes_up_a_palm_as_it_goes_up_any_trunk() {
+    let world = meadow(8);
+    for y in 21..27 {
+        world.put(2, y, 0, primitive_shared::types::BLOCK_PALM_TRUNK);
+    }
+    world.put(2, 27, 0, primitive_shared::types::BLOCK_PALM_FRONDS);
+    let mut animals = Animals::seeded(5);
+    let id = animals.spawn(Species::Monkey, (1.55, 21.0, 0.5)).expect("a monkey");
+    let monkey = animals.find_mut_for_test(id).expect("the monkey");
+    monkey.yaw = 0.0;
+    monkey.mind = Mind::Flee;
+    assert_eq!(climbing(monkey, &world), Some(TRUNK_CLIMB_SPEED), "a frightened monkey against a palm did not climb it");
+    monkey.position = (2.5, 27.0, 0.5);
+    assert_eq!(climbing(monkey, &world), Some(TRUNK_CLIMB_SPEED), "a monkey in a palm's crown let go of it");
+    // ...and played, up a palm as the generator grows one -- leaning a cell
+    // sideways at each bend, which a monkey going straight up its column let
+    // go of and fell from: kept frightened at the foot of it, it is in the
+    // crown a few seconds later.
+    let world = meadow(8);
+    let palm = primitive_shared::worldgen::palm_cells(0x0802, (0, 1));
+    for &((dx, dy, dz), block) in &palm {
+        world.put(6 + dx, 20 + dy, dz, block);
+    }
+    let crown = palm.iter().map(|&((_, dy, _), _)| 20 + dy).max().expect("a palm") as f64;
+    let mut animals = Animals::seeded(5);
+    let id = animals.spawn(Species::Monkey, (5.55, 21.0, 0.5)).expect("a monkey");
+    let mut heights = Vec::new();
+    for _ in 0..160 {
+        assert!(animals.scare(id, (-6.0, 21.0, 0.5)), "a monkey would not be frightened");
+        animals.step(&world, &player((-6.0, 21.0, 0.5)), 0.05, 0.5);
+        heights.push(animals.pose(id).map(|p| (p.centre.1 * 10.0).round() / 10.0));
+    }
+    assert!(
+        heights.last().copied().flatten().is_some_and(|y| y > crown - 2.0),
+        "a frightened monkey at the foot of a palm whose crown is at {crown} never got up into it: {heights:?}"
+    );
+}
+
 #[test]
 fn a_frightened_monkey_goes_up_the_trunk_it_is_against_and_a_calm_one_comes_down() {
     // **The whole of the climb, as the two answers `climbing` gives.**

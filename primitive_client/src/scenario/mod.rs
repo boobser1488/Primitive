@@ -232,6 +232,10 @@ mod earth_tests;
 // is room. See `owed_tests`.
 #[cfg(test)]
 mod owed_tests;
+// A monkey up a palm and a gull in the air, shot at and thrown at: what the
+// manual says of them, played. See `aloft_tests`.
+#[cfg(test)]
+mod aloft_tests;
 // The throw as a hold of the drop key: a tap at the feet, further the longer
 // it is held, where the stones land and what the server makes of the claim.
 // See `throw_tests`.

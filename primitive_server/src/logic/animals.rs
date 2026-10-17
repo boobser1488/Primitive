@@ -8114,21 +8114,58 @@ fn climbing(animal: &Animal, world: &dyn BlockWorld) -> Option<f32> {
     if !animal.species.climbs() {
         return None;
     }
+    hold(animal, world)?;
+    Some(if animal.mind == Mind::Flee { TRUNK_CLIMB_SPEED } else { -TRUNK_DESCEND_SPEED })
+}
+
+/// **The column of timber a climber has a hand on**, if any: its own middle,
+/// the cell its nose is in -- a monkey against a trunk is not standing inside
+/// it, and half a block ahead is inside the next cell for anything this size
+/// -- or, failing both, a cell beside it at the same height.
+///
+/// The cells beside are for a palm. Its trunk leans, a cell sideways at each
+/// bend (`worldgen::palm_cells`), and a monkey going straight up the column
+/// it started in let go at the first bend, with the trunk one cell over and
+/// no longer in front of its nose, and fell back to the sand. A hand reaches
+/// a trunk beside the body; the climb draws the body over to it
+/// (`walk`'s climbing arm).
+fn hold(animal: &Animal, world: &dyn BlockWorld) -> Option<(i32, i32)> {
     let (x, y, z) = animal.at();
-    // Its own middle and the cell its nose is in: a monkey against a trunk
-    // is not standing inside it. Half a block ahead is inside the next cell
-    // for anything this size.
     let (sin, cos) = animal.yaw.sin_cos();
     let ahead = (x + cos * 0.6, z + sin * 0.6);
-    let holds = [(x, z), ahead].into_iter().any(|(cx, cz)| {
-        world
-            .block(cx.floor() as i32, y.floor() as i32, cz.floor() as i32)
-            .is_some_and(is_cover)
-    });
-    if !holds {
-        return None;
+    let level = y.floor() as i32;
+    let timber = |cx: i32, cz: i32| world.block(cx, level, cz).is_some_and(|block| is_cover(block) || is_palm(block));
+    let (own, nose) = ((x.floor() as i32, z.floor() as i32), (ahead.0.floor() as i32, ahead.1.floor() as i32));
+    if timber(own.0, own.1) {
+        return Some(own);
     }
-    Some(if animal.mind == Mind::Flee { TRUNK_CLIMB_SPEED } else { -TRUNK_DESCEND_SPEED })
+    if timber(nose.0, nose.1) {
+        return Some(nose);
+    }
+    [(1, 0), (-1, 0), (0, 1), (0, -1), (1, 1), (1, -1), (-1, 1), (-1, -1)]
+        .into_iter()
+        .map(|(dx, dz)| (own.0 + dx, own.1 + dz))
+        .find(|&(cx, cz)| timber(cx, cz))
+}
+
+/// How hard a climber is drawn to the trunk it holds, in blocks a second for
+/// each block it is off the middle of it: half a block off is a scramble at
+/// the climbing speed, and on the trunk it is still.
+const TRUNK_DRAW: f32 = 4.0;
+
+/// **A palm's trunk and crown, which a climber holds on to** as it holds on
+/// to timber (`is_cover`). A palm's trunk is a *branch* to every rule in the
+/// game (`types::is_branch`) and its crown is fronds rather than leaves, so
+/// `is_cover` has never heard of either -- and a monkey frightened at the
+/// foot of a palm stood on the sand at the foot of it, in the one grove the
+/// troop lives in. Found by `scenario::aloft_tests`, which went to shoot a
+/// monkey in a palm's crown and could not get one up there. Here rather than
+/// in `is_cover`, which is also what a deer hides in and a hare crouches in:
+/// a palm grove on a beach is not a wood to them, and nothing about that was
+/// wrong.
+fn is_palm(block: primitive_shared::types::BlockId) -> bool {
+    use primitive_shared::types::{block_kind, BLOCK_PALM_COCONUTS, BLOCK_PALM_FRONDS, BLOCK_PALM_TRUNK};
+    matches!(block_kind(block), BLOCK_PALM_TRUNK | BLOCK_PALM_FRONDS | BLOCK_PALM_COCONUTS)
 }
 
 /// How close a monkey has to get to a person to have their dinner off them,
@@ -10818,6 +10855,25 @@ fn walk(animal: &mut Animal, world: &dyn BlockWorld, dt: f32) -> f32 {
         // of it; what happens here is only that the timber replaces gravity
         // while a hand is on it, which is what a climb is.
         animal.velocity.1 = up;
+        // **...and on the way up the hands keep the body at the wood.** An
+        // oak's log stopped a fleeing monkey by being solid, so its climb
+        // never needed this; a palm's trunk is a pole a body runs past
+        // (`types::is_branch`), and the monkey that took hold of one ran on
+        // through it, let go a third of a block up and stood in the sand
+        // (`a_frightened_monkey_goes_up_a_palm_as_it_goes_up_any_trunk`).
+        // Coming down it walks off as it likes.
+        // Drawn over to the trunk it has hold of, a palm's that leans away
+        // included (`hold`), at no more than a scramble.
+        if up > 0.0 {
+            let (x, _, z) = animal.at();
+            let (toward_x, toward_z) = hold(animal, world).map_or((0.0, 0.0), |(cx, cz)| {
+                (cx as f32 + 0.5 - x, cz as f32 + 0.5 - z)
+            });
+            let pull = (toward_x.hypot(toward_z) * TRUNK_DRAW).min(TRUNK_CLIMB_SPEED);
+            let length = toward_x.hypot(toward_z).max(1e-3);
+            animal.velocity.0 = toward_x / length * pull;
+            animal.velocity.2 = toward_z / length * pull;
+        }
     } else {
         animal.velocity.1 = (animal.velocity.1 + GRAVITY * dt).max(TERMINAL_VELOCITY);
     }
