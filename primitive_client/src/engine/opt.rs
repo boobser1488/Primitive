@@ -673,6 +673,14 @@ pub fn section_cull_given(override_: Option<bool>, multi_draw: bool) -> bool {
     override_.unwrap_or(multi_draw)
 }
 
+/// **The F3 page built on every frame the stats are on**, as it was before
+/// it was built only for its readers: `PRIMITIVE_OPT_READOUT_EVERY_FRAME=1`.
+/// See `frame::readout::gather`.
+pub fn readout_every_frame() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| flag_or("PRIMITIVE_OPT_READOUT_EVERY_FRAME", false))
+}
+
 /// **The atlas fetch, taken away.** Every terrain fragment gets
 /// `FLAT_ALBEDO` and the shading runs on it unchanged.
 ///
@@ -988,6 +996,7 @@ pub fn announce() {
     }
     for (set, name) in [
         (no_texture(), "no-texture"),
+        (readout_every_frame(), "readout-every-frame"),
         (no_mottle(), "no-mottle"),
         (no_light(), "no-light"),
         (cheap_light(), "cheap-light"),

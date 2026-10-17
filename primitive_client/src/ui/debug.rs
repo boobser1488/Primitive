@@ -556,6 +556,13 @@ impl DebugStats {
             .collect()
     }
 
+    /// Whether `maybe_dump_console` would print now: the stats are on and a
+    /// second has passed since the last line.
+    pub fn console_due(&self, now: Instant) -> bool {
+        self.console_enabled
+            && self.last_console_dump.is_none_or(|last| now.duration_since(last) >= Duration::from_secs(1))
+    }
+
     /// Call once per frame; only actually prints once a second when
     /// `console_enabled` is on.
     pub fn maybe_dump_console(&mut self, info: &FrameInfo) {

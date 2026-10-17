@@ -4139,6 +4139,7 @@ fn run(
                     let (info, heat) = frame::readout::gather(
                         now,
                         &settings,
+                        debug_panel_allowed,
                         &window,
                         &graphics,
                         &player,
@@ -4179,7 +4180,14 @@ fn run(
                     // rather than in the readout because ending the run
                     // is the event loop's, not a readout's. See
                     // `bench_seconds`.
-                    if info.is_some() {
+                    //
+                    // **Every world frame, not only the ones with a
+                    // readout.** It asked `info.is_some()`, which was every
+                    // frame of a bench while the readout was built every
+                    // frame the stats were on; built only for its readers now
+                    // (`readout::gather`), a clock gated on it would start and
+                    // stop up to a quarter of a second late.
+                    {
                         if let Some(seconds) = bench_seconds {
                             let started = *bench_started.get_or_insert_with(Instant::now);
                             // **`PRIMITIVE_MSAA_SWEEP=<seconds>` steps
