@@ -1763,6 +1763,10 @@ pub struct Scene<'a> {
     /// shadow picture is retaken for it. See `frame::scene::FigureWatch`.
     pub figures_moved: bool,
     pub entity_mesh: Option<&'a DynamicMesh>,
+    /// Whether `entity_mesh` is not what it was a build ago -- the same
+    /// question `figures_moved` asks of the figures, and for the same
+    /// picture. See `frame::scene::FigureWatch`.
+    pub entities_moved: bool,
     pub item_mesh: Option<&'a DynamicMesh>,
     pub break_mesh: Option<&'a DynamicMesh>,
     /// Rain, chips and sparks. Its own pipeline; see `particle_pipeline`.
@@ -4292,6 +4296,7 @@ impl GraphicsState {
             figure_shadow_mesh,
             figures_moved,
             entity_mesh,
+            entities_moved,
             item_mesh,
             break_mesh,
             particle_mesh,
@@ -4399,7 +4404,24 @@ impl GraphicsState {
                 // were -- just after respawning, typically -- had their own
                 // shadow retaken only when the sun stepped, two or three
                 // times a second: a shadow that walked in jerks.
-                entity_mesh.is_some_and(|mesh| !mesh.is_empty())
+                //
+                // **And the animals are asked whether they moved, not
+                // whether they are there.** "Any entity in the world" was
+                // the rule, and in the bench world that was four things
+                // lying still: the picture was retaken thirty times a
+                // second for nothing. Measured on a GTX 1050 Ti with the
+                // player's own figure off (`PRIMITIVE_FIRST_PERSON_BODY=0`,
+                // so nothing else moved): the shadow stage 0.33 ms a frame
+                // against 0.02, and the frame's p95 12.7 ms against 4.7.
+                // Compared as the figures are (`FigureWatch`); one that goes
+                // -- picked up, walked off -- is a change too, so its shadow
+                // leaves with it, where "is there one" kept the shadow of the
+                // last one in the picture until the sun stepped.
+                (if crate::engine::opt::entity_watch() {
+                    entities_moved
+                } else {
+                    entity_mesh.is_some_and(|mesh| !mesh.is_empty())
+                })
                     || (figures_moved && figure_shadow_mesh.is_some_and(|mesh| !mesh.is_empty())),
                 f64::from(params.elapsed_seconds),
             )),

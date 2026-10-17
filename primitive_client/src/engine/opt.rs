@@ -681,6 +681,14 @@ pub fn readout_every_frame() -> bool {
     *ON.get_or_init(|| flag_or("PRIMITIVE_OPT_READOUT_EVERY_FRAME", false))
 }
 
+/// **Whether the shadow picture is retaken for animals that moved** rather
+/// than for animals that are there: `PRIMITIVE_OPT_ENTITY_WATCH=0` is the
+/// rule before. See the shadow plan in `renderer::render`.
+pub fn entity_watch() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| flag_or("PRIMITIVE_OPT_ENTITY_WATCH", true))
+}
+
 /// Whether the sun's rays walk through a `BlockCursor`:
 /// `PRIMITIVE_OPT_SUN_CURSOR=0` is a map lookup a cell, as before.
 pub fn sun_cursor() -> bool {
@@ -1004,6 +1012,7 @@ pub fn announce() {
     for (set, name) in [
         (no_texture(), "no-texture"),
         (readout_every_frame(), "readout-every-frame"),
+        (!entity_watch(), "no-entity-watch"),
         (!sun_cursor(), "no-sun-cursor"),
         (no_mottle(), "no-mottle"),
         (no_light(), "no-light"),
