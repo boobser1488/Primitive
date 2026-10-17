@@ -356,3 +356,58 @@ fn a_free_look_turns_the_head_a_hundred_degrees_and_never_the_body() {
     }
     assert!((animator.pose().yaw + 0.5).abs() < 0.05, "the body faces {} and the keys walk -0.5", animator.pose().yaw);
 }
+
+/// The trunk's lean off upright as the figure draws it, in radians, forward
+/// positive: the torso box's own up, seen from the side the figure faces.
+fn drawn_lean(pose: &Pose, rig: &Rig) -> f32 {
+    use crate::logic::player_model::{Figure, TORSO};
+    // Faced along +x (`Figure::new`: a yaw of nought looks along +X).
+    let figure = Figure::new(&Pose { yaw: 0.0, ..*pose }, rig, glam::Vec3::ZERO);
+    let up = figure.orientation(TORSO) * glam::Vec3::Y;
+    up.x.atan2(up.y)
+}
+
+/// **"Игрок почему-то сгибается назад, когда ломает."** Every blow at a
+/// block -- the digging rhythm and the blow struck with it, with a bare
+/// fist, a stick, a pick and an axe, looking ahead or down at the feet and
+/// crouched to them -- keeps the trunk from upright forward: drawn up
+/// straighter for the wind-up, and never past upright behind. The wind-up
+/// used to take the trunk two hundredths of a radian behind the hips, from
+/// a tenth and a half in front of them at the blow: an eleven-degree rock
+/// back on every blow, three times a second, that ended leaning back. Asked
+/// of the figure as drawn (`Figure`) and of the rig the animator eases
+/// toward a watcher's screen, so neither the pose nor its easing can do it.
+#[test]
+fn a_body_breaking_a_block_never_leans_back_past_upright() {
+    use primitive_shared::types::{BLOCK_AIR, BLOCK_STICK};
+    for held in [BLOCK_AIR, BLOCK_STICK, BLOCK_STONE_PICKAXE, BLOCK_STONE_AXE, BLOCK_IRON_PICKAXE] {
+        let hand = Some(held).filter(|&b| b != BLOCK_AIR);
+        let heft = crate::logic::hand::heft(hand);
+        for (pitch, crouch) in [(0.6f32, 0.0f32), (0.0, 0.0), (-0.7, 0.0), (-1.2, 1.0)] {
+            for i in 0..=100 {
+                let t = i as f32 / 100.0;
+                for arm in [Arm::Chop { phase: t, raised: 1.0 }, Arm::Swing(t)] {
+                    let pose = Pose { arm: Some(arm), heft, pitch, crouch, outfit: holding(held), ..Pose::default() };
+                    let lean = drawn_lean(&pose, &rig(&pose));
+                    assert!(
+                        lean >= -1e-4,
+                        "{arm:?} with {held} looking {pitch:+.1}, crouched {crouch}: the trunk leans {:.1} degrees back",
+                        -lean.to_degrees()
+                    );
+                }
+            }
+            // ...and through the animator, as a friend's screen eases it.
+            let mut animator = Animator::new();
+            let drive = Drive { outfit: holding(held), working: true, pitch, crouch: crouch > 0.0, ..Drive::default() };
+            for frame in 0..600 {
+                animator.step(1.0 / 60.0, &drive);
+                if frame % 50 == 0 {
+                    animator.begin(primitive_shared::protocol::Action::Strike, hand);
+                }
+                let shown = animator.shown(1.0 / 60.0);
+                let lean = drawn_lean(&animator.pose(), &shown);
+                assert!(lean >= -1e-4, "{held} looking {pitch:+.1}: frame {frame} of a dig leans {:.1} degrees back", -lean.to_degrees());
+            }
+        }
+    }
+}
