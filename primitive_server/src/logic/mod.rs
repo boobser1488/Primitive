@@ -27,6 +27,7 @@
 //! | `vermin`    | rats: where a player lives, and what gets into the stores |
 //! | `upheaval`  | slopes that slide, roofs that sag, quakes: the warnings and the events |
 //! | `drought`   | the dry summer on the ground: turf yellowing, earth cracking, water going down |
+//! | `tracks`    | the prints in snow, sand, mud and earth: who left them, and who is sent them |
 //! | `plugins`   | scripted hooks into all of the above                  |
 //! | `mods`      | native libraries, and the stable API they talk to     |
 //!
@@ -79,6 +80,7 @@ pub mod simulation;
 pub mod smelting;
 pub mod snowfall;
 pub mod survival;
+pub mod tracks;
 pub mod tumbleweeds;
 pub mod upheaval;
 pub mod drought;

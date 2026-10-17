@@ -180,6 +180,7 @@ pub fn gather(
         lighting_jobs: mesher.lighting_in_flight(),
         remote_players: remote_players.len(),
         entities: entities.len(),
+        prints: entities.tracks.len(),
         clock: sky.clock_string(),
         season: primitive_shared::season::Season::at(sky.world_days()).name(),
         sun_intensity: sky.sun_intensity(),

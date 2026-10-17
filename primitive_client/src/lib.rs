@@ -3368,6 +3368,9 @@ fn run(
                     // (`Entities::set_world_clock`).
                     entities.set_world_clock(sky.world_days());
                     entities.tick(dt);
+                    // The prints wear on here as they do on the server, by the
+                    // same rule under the sky it last named (`logic::tracks`).
+                    entities.tracks.wear(dt, weather);
                     // Into a buffer that lives across frames. It is
                     // empty in singleplayer and a handful of entries
                     // otherwise, but this runs every frame, and a heap
@@ -4391,6 +4394,7 @@ fn run(
                             entity_mesh: Some(&dynamic.entity_mesh),
                             item_mesh: Some(&dynamic.item_mesh),
                             break_mesh: Some(&dynamic.break_mesh),
+                            track_mesh: Some(&dynamic.track_mesh),
                             particle_mesh: Some(&dynamic.particle_mesh),
                             particles_behind_water: dynamic.particles_behind_water,
                             hand_mesh: Some(&dynamic.hand_mesh),
@@ -7213,6 +7217,9 @@ fn drain_network(
             ServerMessage::WeatherSync { weather: new } => {
                 *weather = new;
             }
+
+            // Prints in the ground, a batch at a time: see `logic::tracks`.
+            ServerMessage::Tracks(prints) => entities.tracks.receive(&prints, net.wrap),
 
             // **A bolt: the light now, the noise when it gets here.**
             // Two systems and one message, which is the whole of what

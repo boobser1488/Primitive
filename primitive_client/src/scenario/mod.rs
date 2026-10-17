@@ -201,6 +201,11 @@ mod keeping_tests;
 // struck and killed, snakes on a step. See `snake_tests`.
 #[cfg(test)]
 mod snake_tests;
+// Prints in the ground: a walk over snow and sand, a trail seen by a second
+// player, a trail melting, the animals' feet, a deer tracked down. See
+// `tracks_tests`.
+#[cfg(test)]
+mod tracks_tests;
 // A grouse put up and chased, and the carcasses animals leave: walked into,
 // stood on and clicked where they are drawn. See `bird_tests`.
 #[cfg(test)]
@@ -1166,6 +1171,9 @@ impl Scenario {
         self.remote.keep_the_dead(&self.chunks);
         self.chunks.set_body_figures(crate::net::remote_players::body_figures(&self.remote, &self.chunks));
         self.sim.tick_at(now, FRAME);
+        // The prints wear on as `run` wears them, under the server's sky.
+        let weather = self.server().weather();
+        self.sim.tracks.wear(FRAME, weather);
         // The view's own motion, for what the ground does to it: no stride
         // (a scenario's walk is not what is being looked at), the shaking.
         self.shake.update(FRAME, 0.0, self.player.grounded, false);
@@ -1714,6 +1722,10 @@ impl Scenario {
                     self.in_view = states.clone();
                     // Snapshots are twenty a second: not kept in `heard`.
                     continue;
+                }
+                // Into the frame's own store, as `drain_network` puts them.
+                ServerMessage::Tracks(prints) => {
+                    self.sim.tracks.receive(prints, self.net.wrap);
                 }
                 _ => {}
             }

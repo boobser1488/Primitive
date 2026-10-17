@@ -559,6 +559,23 @@ pub const EXTRA_TEXTURES: &[&str] = &[
     // layer more. Drawn by `tools/draw_bow_stave.py`, worn by the boxes
     // `tools/build_bow_models.py` cuts. Here for the knives' reason above.
     "arms/bow_stave.png",
+    // **The prints a foot leaves** (`primitive_shared::tracks::Shape`), each
+    // as its shade and then its normal map, in `Shape::ALL` order -- what
+    // `FaceLayers::track` counts on. Drawn by `tools/draw_tracks.py`. Here
+    // for the knives' reason above: after the bow, before the lodes, so
+    // nothing counted from either end moves.
+    "tracks/bare.png",
+    "tracks/bare_normal.png",
+    "tracks/shod.png",
+    "tracks/shod_normal.png",
+    "tracks/hoof.png",
+    "tracks/hoof_normal.png",
+    "tracks/cloven.png",
+    "tracks/cloven_normal.png",
+    "tracks/paw.png",
+    "tracks/paw_normal.png",
+    "tracks/claw.png",
+    "tracks/claw_normal.png",
     // **Every lode drawn in its own rock** (`lode::Host`), in
     // `LODES_IN_ROCK` order, and the gossan's green-stained face after them
     // (`lode_picture`). Before the sealed jugs, whose index is counted back
@@ -856,6 +873,15 @@ pub const LODES_IN_ROCK: [(BlockId, primitive_shared::lode::Host); 12] = {
 /// The first of the lodes' run in `EXTRA_TEXTURES`, and the green gossan
 /// straight after it. Counted back from the sealed jugs.
 pub const EXTRA_LODES: usize = EXTRA_SEALED - LODES_IN_ROCK.len() - 1;
+
+/// **The prints' pictures**: a shade and a normal map for every
+/// `tracks::Shape`, in its order, just before the lodes. Counted back from
+/// them, which are counted back from the interface's run, for the reason
+/// every index past the woods is.
+pub const EXTRA_TRACKS: usize = EXTRA_LODES - TRACK_PICTURES;
+
+/// Two pictures a shape: the shade and the normal map.
+pub const TRACK_PICTURES: usize = 2 * primitive_shared::tracks::Shape::ALL.len();
 pub const EXTRA_GOSSAN_GREEN: usize = EXTRA_SEALED - 1;
 
 /// **The picture a block's faces wear when its variant names it** -- a lode
@@ -1277,6 +1303,13 @@ impl FaceLayers {
     #[inline]
     pub fn extra(&self, index: usize) -> u32 {
         self.extra.get(index).copied().unwrap_or(0)
+    }
+
+    /// **The two layers a print of `shape` is drawn from**: its shade and its
+    /// normal map (`EXTRA_TRACKS`, `engine::tracks`).
+    pub fn track(&self, shape: primitive_shared::tracks::Shape) -> (u32, u32) {
+        let at = EXTRA_TRACKS + 2 * usize::from(shape.index());
+        (self.extra(at), self.extra(at + 1))
     }
 
     /// The picture a riser of turf wears where the turf goes on past it

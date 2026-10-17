@@ -79,6 +79,7 @@ fn sample_info() -> FrameInfo {
         lighting_jobs: 2,
         remote_players: 0,
         entities: 0,
+        prints: 0,
         particles: 0,
         clock: "12:00".to_string(),
         season: "spring",

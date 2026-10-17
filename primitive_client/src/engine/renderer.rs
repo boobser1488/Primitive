@@ -480,6 +480,9 @@ struct LookPipelines {
     chunk_pipeline: wgpu::RenderPipeline,
     transparent_pipeline: wgpu::RenderPipeline,
     crack_pipeline: wgpu::RenderPipeline,
+    /// The prints in the ground, multiplying it (`engine::tracks`). Here
+    /// for the cracks' reason: it is made from the terrain's module.
+    track_pipeline: wgpu::RenderPipeline,
     cutout_pipeline: wgpu::RenderPipeline,
     /// The cut-out drawn in two goes inside `opt::cutout_prepass`'s line.
     cutout_prepass: CutoutPrepass,
@@ -921,10 +924,23 @@ impl LookPipelines {
             multisample,
         );
 
+        let track_pipeline = crate::engine::tracks::pipeline(
+            device,
+            "track pipeline",
+            chunk_pipeline_layout,
+            &chunk_shader,
+            "vs_track",
+            "fs_track",
+            config.format,
+            depth_format(),
+            multisample,
+        );
+
         Self {
             chunk_pipeline,
             transparent_pipeline,
             crack_pipeline,
+            track_pipeline,
             cutout_pipeline,
             cutout_prepass,
             item_pipeline,
@@ -1527,6 +1543,9 @@ pub struct GraphicsState {
     /// with depth writes off -- the second pass, for water.
     transparent_pipeline: wgpu::RenderPipeline,
     crack_pipeline: wgpu::RenderPipeline,
+    /// The prints in the ground when the frame has no shadows; the shadowed
+    /// frame's is `ShadowMap::track`. See `engine::tracks`.
+    track_pipeline: wgpu::RenderPipeline,
     actor_pipeline: wgpu::RenderPipeline,
     /// The picture other players wear. See `player_skin`.
     player_skin_bind_group: wgpu::BindGroup,
@@ -1759,6 +1778,9 @@ pub struct Scene<'a> {
     pub entity_mesh: Option<&'a DynamicMesh>,
     pub item_mesh: Option<&'a DynamicMesh>,
     pub break_mesh: Option<&'a DynamicMesh>,
+    /// The prints in the ground (`engine::tracks`), in their own vertex
+    /// format.
+    pub track_mesh: Option<&'a DynamicMesh>,
     /// Rain, chips and sparks. Its own pipeline; see `particle_pipeline`.
     pub particle_mesh: Option<&'a DynamicMesh>,
     /// How many of `particle_mesh`'s indices, from its start, are on the
@@ -2717,6 +2739,7 @@ impl GraphicsState {
             chunk_pipeline,
             transparent_pipeline,
             crack_pipeline,
+            track_pipeline,
             cutout_pipeline,
             cutout_prepass,
             item_pipeline,
@@ -2910,6 +2933,7 @@ impl GraphicsState {
             cloud_bind_group,
             transparent_pipeline,
             crack_pipeline,
+            track_pipeline,
             actor_pipeline,
             player_skin_bind_group,
             hand_pipeline,
@@ -3362,6 +3386,7 @@ impl GraphicsState {
         self.chunk_pipeline = look.chunk_pipeline;
         self.transparent_pipeline = look.transparent_pipeline;
         self.crack_pipeline = look.crack_pipeline;
+        self.track_pipeline = look.track_pipeline;
         self.cutout_pipeline = look.cutout_pipeline;
         self.cutout_prepass = look.cutout_prepass;
         self.item_pipeline = look.item_pipeline;
@@ -4287,6 +4312,7 @@ impl GraphicsState {
             entity_mesh,
             item_mesh,
             break_mesh,
+            track_mesh,
             particle_mesh,
             particles_behind_water,
             hand_mesh,
@@ -5480,6 +5506,28 @@ impl GraphicsState {
                     pass.draw_indexed(0..cracks.index_count, 0, 0..1);
                     draw_calls += 1;
                 }
+            }
+
+            // The prints in the ground, for the cracks' reason and at the
+            // cracks' place: they multiply the ground already drawn, so they
+            // come after it and before the water, which blends over a print
+            // on a river bank as it does over the bank. The shadowed twin on
+            // a shadowed frame, which is what takes their relief away in a
+            // shadow. See `engine::tracks`.
+            if let Some(prints) = track_mesh.filter(|mesh| !mesh.is_empty() && !params.speck_hunt) {
+                match (shadowed, shadow_group) {
+                    (Some(map), Some(group)) => {
+                        pass.set_pipeline(&map.track);
+                        pass.set_bind_group(2, group, &[]);
+                    }
+                    _ => pass.set_pipeline(&self.track_pipeline),
+                }
+                pass.set_bind_group(0, &self.globals_bind_group, &[]);
+                pass.set_bind_group(1, &self.texture_bind_group, &[]);
+                pass.set_vertex_buffer(0, prints.vertex_buffer.slice(..));
+                pass.set_index_buffer(prints.index_buffer.slice(..), wgpu::IndexFormat::Uint32);
+                pass.draw_indexed(0..prints.index_count, 0, 0..1);
+                draw_calls += 1;
             }
 
             // The particles with water between them and the eye, before

@@ -643,6 +643,11 @@ pub struct Saddled {
 #[derive(Default)]
 pub struct Entities {
     entities: HashMap<EntityId, Entity>,
+    /// **The prints in the ground** the server has sent (`logic::tracks`):
+    /// here because this is where everything the server says about the
+    /// world that is not a block lives, and the frame already hands this to
+    /// everything that draws.
+    pub tracks: crate::logic::tracks::Prints,
     /// The world's clock as the sky last told it, in days: where a newly
     /// seen animal's own clock starts (`Entity::age`). See `set_world_clock`.
     world_clock: f32,

@@ -199,6 +199,21 @@ pub(super) fn render_as(
     let sky = crate::engine::sky::Sky::new(hour, 900.0);
     let camera = camera(scenario);
     crate::engine::renderer::offscreen_repro::OFFSCREEN_ITEMS.with(|cell| *cell.borrow_mut() = items);
+    // **...and the prints in the ground**, as this client holds them, through
+    // the game's own builder and pipeline (`engine::tracks`), about the eye's
+    // block as the items are.
+    let mut tracks = (Vec::new(), Vec::new());
+    crate::engine::tracks::build_into(
+        &scenario.sim.tracks.drawn((scenario.camera.position.x, scenario.camera.position.z)),
+        eye_block.as_vec3(),
+        |x, y, z| scenario.chunks.block_at(x, y, z),
+        &light,
+        &layers,
+        scenario.sim.tracks.wrap(),
+        &mut tracks.0,
+        &mut tracks.1,
+    );
+    crate::engine::renderer::offscreen_repro::OFFSCREEN_TRACKS.with(|cell| *cell.borrow_mut() = tracks);
     let mut png = crate::engine::renderer::offscreen_repro::draw_scene(
         device,
         queue,

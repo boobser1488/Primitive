@@ -35,6 +35,11 @@ use primitive_shared::lighting::LightMap;
 use primitive_shared::types::ChunkPos;
 use std::collections::{HashMap, VecDeque};
 
+/// **How often the prints are rebuilt for their fade alone.** A quarter of a
+/// second: a print fades over minutes, so a step a quarter of a second long
+/// is a two-hundredth of its plainness -- under a level of the screen's.
+const TRACK_FADE_STEP: std::time::Duration = std::time::Duration::from_millis(250);
+
 /// **Every buffer the moving geometry is rebuilt into**, on the CPU and
 /// on the card, kept from frame to frame.
 ///
@@ -55,6 +60,8 @@ pub struct Dynamic {
     pub figures_moved: bool,
     figure_watch: FigureWatch,
     pub break_mesh: DynamicMesh,
+    /// The prints in the ground (`engine::tracks`), in their own format.
+    pub track_mesh: DynamicMesh,
     pub hand_mesh: DynamicMesh,
     /// The player's own arms (`OwnBody::build_hands_into`), drawn with the
     /// hand (`renderer::Scene::arms_mesh`).
@@ -86,6 +93,11 @@ pub struct Dynamic {
     /// is flat geometry on the actor pipeline.
     break_vertices: Vec<mesh::Vertex>,
     break_indices: Vec<u32>,
+    track_vertices: Vec<engine::tracks::TrackVertex>,
+    track_indices: Vec<u32>,
+    /// What the prints were last built from -- the set's generation and the
+    /// origin -- and when, for the fade's own clock (`TRACK_FADE_STEP`).
+    tracks_built: Option<(u64, glam::Vec3, std::time::Instant)>,
     /// The player's own arm. Its vertices are in view space rather than
     /// in the world -- see `logic::hand` -- which is why it is a buffer
     /// of its own rather than more geometry in the item one.
@@ -105,6 +117,7 @@ impl Dynamic {
             figures_moved: false,
             figure_watch: FigureWatch::default(),
             break_mesh: graphics.new_dynamic_mesh(),
+            track_mesh: graphics.new_dynamic_mesh(),
             hand_mesh: graphics.new_dynamic_mesh(),
             arms_mesh: graphics.new_dynamic_mesh(),
             own_held_mesh: graphics.new_dynamic_mesh(),
@@ -122,6 +135,9 @@ impl Dynamic {
             figure_shadow_indices: Vec::new(),
             break_vertices: Vec::new(),
             break_indices: Vec::new(),
+            track_vertices: Vec::new(),
+            track_indices: Vec::new(),
+            tracks_built: None,
             hand_vertices: Vec::new(),
             hand_indices: Vec::new(),
             own_hands: Default::default(),
@@ -533,6 +549,32 @@ pub fn build(
         &dynamic.break_indices,
     );
     } // figures_rebuild_due
+
+    // **The prints in the ground**: rebuilt the frame one arrives or melts,
+    // the frame the origin moves, and otherwise a few times a second for the
+    // slow fade of all of them -- five hundred quads is a few microseconds,
+    // but at a thousand frames a second a few microseconds is a habit.
+    let tracks_now = (entities.tracks.generation(), render_origin);
+    let tracks_due = match dynamic.tracks_built {
+        None => true,
+        Some((generation, origin, at)) => (generation, origin) != tracks_now || at.elapsed() >= TRACK_FADE_STEP,
+    };
+    if rebuild_due && tracks_due {
+        dynamic.tracks_built = Some((tracks_now.0, tracks_now.1, std::time::Instant::now()));
+        let eye = (camera.position.x, camera.position.z);
+        let drawn = entities.tracks.drawn(eye);
+        engine::tracks::build_into(
+            &drawn,
+            render_origin,
+            |x, y, z| chunks.block_at(x, y, z),
+            light,
+            face_layers,
+            entities.tracks.wrap(),
+            &mut dynamic.track_vertices,
+            &mut dynamic.track_indices,
+        );
+        graphics.write_dynamic_mesh(&mut dynamic.track_mesh, &dynamic.track_vertices, &dynamic.track_indices);
+    }
 
     // The fires' shadows walk the blocks round the player,
     // read again only when the eye has walked out of the

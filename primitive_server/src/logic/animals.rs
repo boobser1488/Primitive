@@ -3142,6 +3142,16 @@ pub enum Struck {
     Killed { species: Species, at: (f32, f32, f32) },
 }
 
+/// One living animal's feet, for the prints it leaves (`Animals::walkers`).
+#[derive(Debug, Clone, Copy)]
+pub struct Walking {
+    pub id: EntityId,
+    pub species: Species,
+    pub growth: f32,
+    pub feet: (f64, f64, f64),
+    pub on_ground: bool,
+}
+
 /// Everything alive in the world.
 pub struct Animals {
     animals: Vec<Animal>,
@@ -3933,6 +3943,18 @@ impl Animals {
     /// Everything to draw: the living, and the dead still going down.
     pub fn states(&self) -> Vec<EntityState> {
         self.animals.iter().chain(&self.falling).map(|a| a.state()).collect()
+    }
+
+    /// **Every living animal's feet**, for the prints they leave
+    /// (`logic::tracks`): which animal, what it is, how grown, where it
+    /// stands and whether it is standing on anything. The dying are left
+    /// out -- a body coming down is not walking -- and so are the parked,
+    /// which are nowhere anybody is.
+    pub fn walkers(&self) -> Vec<Walking> {
+        self.animals
+            .iter()
+            .map(|a| Walking { id: a.id, species: a.species, growth: a.growth, feet: a.position, on_ground: a.on_ground })
+            .collect()
     }
 
     /// Turns an animal to a stated heading. Tests only: which way one

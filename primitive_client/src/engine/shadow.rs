@@ -1149,6 +1149,9 @@ pub struct ShadowMap {
     /// `cutout` over the depth `renderer::CutoutPrepass::depth` laid down:
     /// `LessEqual`, no depth write. See `opt::cutout_prepass`.
     pub cutout_shade: wgpu::RenderPipeline,
+    /// The prints in the ground on a shadowed frame (`fs_track_shadowed`):
+    /// their relief is the sun's, and goes where the sun does.
+    pub track: wgpu::RenderPipeline,
     /// Where each caster chunk is, one entry per draw -- the shadow
     /// pass's own copy of `chunk_offsets`, because it draws a different
     /// set of chunks from the camera's in a different order.
@@ -1578,6 +1581,20 @@ impl ShadowMap {
             false,
             wgpu::CompareFunction::LessEqual,
         );
+        // The prints in the ground, reading the map for how much of the sun's
+        // beam reaches each one: the same state as the plain one, so the two
+        // are one function (`engine::tracks::pipeline`).
+        let track = crate::engine::tracks::pipeline(
+            device,
+            "shadowed track pipeline",
+            &receiver_layout,
+            &shader,
+            "vs_track",
+            "fs_track_shadowed",
+            colour_format,
+            depth_format,
+            wgpu::MultisampleState { count: sample_count, mask: !0, alpha_to_coverage_enabled: false },
+        );
 
         let offsets = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("shadow caster offsets"),
@@ -1623,6 +1640,7 @@ impl ShadowMap {
             solid,
             cutout,
             cutout_shade,
+            track,
             offsets,
             indirect,
             lamp_cells,

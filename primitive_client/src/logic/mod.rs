@@ -9,6 +9,7 @@
 //! | `mining`        | how long a block takes to break, and what is aimed at |
 //! | `inventory`     | what the hotbar has in it (the server owns the truth) |
 //! | `entities`      | dropped items and falling blocks, between snapshots |
+//! | `tracks`        | the prints in the ground the server has sent, ageing |
 //! | `fishing`       | the float on the water, and what to say instead of a cast |
 //! | `hand`          | the player's own arm, and what it is holding      |
 //! | `player_model`  | what another player looks like, and how they move |
@@ -37,6 +38,7 @@ pub mod models;
 mod model_notes;
 pub mod obj_export;
 pub mod own_body;
+pub mod tracks;
 pub mod chunk_manager;
 pub mod entities;
 pub mod fishing;

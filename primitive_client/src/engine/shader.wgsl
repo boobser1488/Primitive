@@ -2880,6 +2880,174 @@ fn fs_crack(in: VertexOutput) -> @location(0) vec4<f32> {
     return vec4<f32>(mix(vec3<f32>(1.0), sampled.rgb, sampled.a), 1.0);
 }
 
+// ---- prints in the ground (`engine::tracks`) ----
+//
+// **They draw nothing either: they say how much darker or lighter the
+// ground already drawn gets**, as the cracks above do, so a print in sand is
+// the sand's colour in the sand's light. The pipeline doubles the multiply
+// (`dst * src * 2`), so a half here is "no change" -- and the shade read out
+// of the picture is divided by `TRACK_NEUTRAL` to make its flat grey exactly
+// one. See `engine::tracks` for why a multiply and not a picture of a print.
+
+struct TrackInput {
+    @location(0) position: vec3<f32>,
+    @location(1) uv: vec2<f32>,
+    // Which way across the ground the picture's u runs, then its v (x, z).
+    @location(2) axes: vec4<f32>,
+    // The shade's layer, and the normal map's above sixteen bits.
+    @location(3) layers: u32,
+    // Sky light, block light, and how plain the print still is (0..255).
+    @location(4) look: u32,
+};
+
+struct TrackOutput {
+    // Invariant for `VertexOutput`'s reason.
+    @invariant @builtin(position) clip_position: vec4<f32>,
+    // Centroid for `VertexOutput`'s reason: the sampler repeats, and a
+    // coordinate a hair outside the quad would fetch the far edge.
+    @location(0) @interpolate(perspective, centroid) uv: vec2<f32>,
+    @location(1) @interpolate(flat) layers: u32,
+    @location(2) view_distance: f32,
+    // Sky light, block light, plainness.
+    @location(3) @interpolate(flat) light: vec3<f32>,
+    @location(4) @interpolate(flat) axes: vec4<f32>,
+    // Where the sun's shadow map is read, and where the voxels' sun walk
+    // starts from: only the shadowed entry point reads them.
+    @location(5) shadow_coord: vec3<f32>,
+    @location(6) at: vec3<f32>,
+};
+
+// What a byte of 188 decodes to through the atlas's sRGB curve: the grey
+// `tools/draw_tracks.py` writes for "no change", in the shade and in both
+// halves of the normal map. Must match `NEUTRAL_BYTE` there.
+const TRACK_NEUTRAL: f32 = 0.50289;
+// How many texels wide the edge between two of a print's texels is drawn
+// once the print is about to melt: a fresh print is as crisp as the ground's
+// own pixels and an old one is soft, which is the other half of reading its
+// age after its paleness. See `sample_print` and `tracks::strength`.
+const TRACK_AGE_SOFT: f32 = 1.0;
+// The light a flat patch of ground gets that is not the sun's beam, in the
+// beam's own units: what the relief's ratio is taken against. About the
+// fill and the floor of `shade_lit_sky` at noon; it only sets how deep the
+// shaded wall of a print goes, and the pictures chose it.
+const TRACK_FILL: f32 = 0.32;
+
+@vertex
+fn vs_track(in: TrackInput) -> TrackOutput {
+    var out: TrackOutput;
+    let world = in.position;
+    out.clip_position = about_the_eye(curved(world));
+    // **Pulled toward the eye by twice a decal's nudge** (`DECAL_DEPTH`): a
+    // print lies flush on the snow cover, which is itself a nudged decal, and
+    // has to win against it as surely as the cover wins against the turf.
+    let over = max(abs(globals.camera_pos.y - world.y), 0.05);
+    out.clip_position.z = out.clip_position.z - 2.0 * DECAL_SCALE * (DECAL_DEPTH + DECAL_SLOPE / over) * out.clip_position.w;
+    out.uv = in.uv;
+    out.layers = in.layers;
+    out.view_distance = length(world - globals.camera_pos.xyz);
+    out.light = vec3<f32>(
+        f32(in.look & 15u) / 15.0,
+        f32((in.look >> 4u) & 15u) / 15.0,
+        f32((in.look >> 8u) & 255u) / 255.0,
+    );
+    out.axes = in.axes;
+    // The ground's own lift off its face for the map (`shadow_bias.x`), so a
+    // print is in shadow exactly where the snow round it is.
+    let lifted = world + vec3<f32>(0.0, globals.shadow_bias.x, 0.0);
+    out.shadow_coord = (globals.shadow_view_proj * vec4<f32>(lifted, 1.0)).xyz;
+    out.at = world + vec3<f32>(0.0, LAMP_LIFT, 0.0);
+    return out;
+}
+
+// **A print's picture, fetched as crisply as a block's**: `sample_block`'s
+// snap to the texel under magnification (`crisp_uv`), which a print needs
+// more than a block does -- its sixteen texels are spread over a third of a
+// block, and fetched plainly they were the one smeared thing on a ground of
+// hard-edged pixels. `soft` widens the ramp between texels to that many
+// texels, which is how an old print is drawn blurred with no second fetch.
+//
+// Gradients taken here, before anything branches, so callers fetch first.
+fn sample_print(uv: vec2<f32>, layer: u32, soft: f32) -> vec4<f32> {
+    let resolution = globals.texture_params.x;
+    let ddx = dpdx(uv);
+    let ddy = dpdy(uv);
+    if (resolution <= 0.0) {
+        return textureSampleGrad(block_textures, block_sampler, uv, i32(layer), ddx, ddy);
+    }
+    let ramp = max(sqrt(ddx * ddx + ddy * ddy) * resolution, vec2<f32>(max(soft, 1e-5)));
+    let snapped = crisp_uv(uv, resolution, min(ramp, vec2<f32>(1.0)));
+    let spread = select(vec2<f32>(1.0), vec2<f32>(0.0), ramp < vec2<f32>(1.0));
+    return textureSampleGrad(block_textures, block_sampler, snapped, i32(layer), ddx * spread, ddy * spread);
+}
+
+// The factor, given the two fetches and how much of the sun's beam reaches
+// this patch of ground (one in the open, less in a shadow).
+fn track_factor(in: TrackOutput, shade: vec4<f32>, tilt: vec4<f32>, sun_reach: f32) -> vec4<f32> {
+    let plain = in.light.z;
+    // The packed floor and the dark walls, faded with age.
+    let albedo = mix(1.0, shade.r / TRACK_NEUTRAL, plain);
+    // The tilt of the ground at this texel, in the picture's own frame, and
+    // turned onto the ground the way the foot pointed. Flattened with age:
+    // an old print is shallow as well as pale.
+    let across = (tilt.rg - vec2<f32>(TRACK_NEUTRAL)) * 2.0 * plain;
+    let up = sqrt(max(1.0 - dot(across, across), 0.0));
+    let normal = normalize(vec3<f32>(
+        in.axes.x * across.x + in.axes.z * across.y,
+        up,
+        in.axes.y * across.x + in.axes.w * across.y,
+    ));
+    // **How much more or less of the beam the tilted texel catches than the
+    // flat ground it is drawn over** -- the ground's own half-Lambert, asked
+    // of both, so a print at dawn throws long shade off its walls and one at
+    // noon barely any, and at night (when `half_lambert` has no direction)
+    // none. Under open sky only, and only as far as the beam reaches.
+    //
+    // **In colour, not only in amount**: the beam is the sun's colour and the
+    // rest is the sky's fill (`sun_color`, `fill_color`, both at luminance
+    // one), so a wall turned from a low sun keeps the blue of the sky and
+    // loses the warm of the sun -- the blue shade in a footprint in snow at
+    // evening -- where a grey ratio would only have made it darker.
+    let beam = globals.sun.w * in.light.x * sun_reach * SUN_SHARE;
+    let fill = TRACK_FILL * globals.fill_color.rgb;
+    let sun = beam * globals.sun_color.rgb;
+    let relief = (fill + sun * half_lambert(normal)) / max(fill + sun * half_lambert(vec3<f32>(0.0, 1.0, 0.0)), vec3<f32>(1e-4));
+    var factor = albedo * relief;
+    // ...and nothing at all in the fog, which the ground under it already
+    // wears: a multiply would darken the fog itself. The same ramp
+    // `shade_lit_sky` draws it with.
+    if (globals.extra.w > 0.5 && !SKIP_FOG) {
+        let fog_start = globals.fog_params.x;
+        let fog_end = max(globals.fog_params.y, fog_start + 1.0);
+        let t = clamp((in.view_distance - fog_start) / (fog_end - fog_start), 0.0, 1.0);
+        factor = mix(factor, vec3<f32>(1.0), t * t);
+    }
+    return vec4<f32>(clamp(factor, vec3<f32>(0.0), vec3<f32>(2.0)) * 0.5, 1.0);
+}
+
+@fragment
+fn fs_track(in: TrackOutput) -> @location(0) vec4<f32> {
+    // Both fetches before anything branches: they take the pixel quad's
+    // derivatives.
+    let soft = (1.0 - in.light.z) * TRACK_AGE_SOFT;
+    let shade = sample_print(in.uv, in.layers & 65535u, soft);
+    let tilt = sample_print(in.uv, in.layers >> 16u, soft);
+    return track_factor(in, shade, tilt, 1.0);
+}
+
+// `fs_track`, where the sun casts shadows: the beam's share is what the
+// shadow map leaves of it, so a print in the player's shadow keeps its shade
+// and loses the relief only the sun gives it.
+@fragment
+fn fs_track_shadowed(in: TrackOutput) -> @location(0) vec4<f32> {
+    let soft = (1.0 - in.light.z) * TRACK_AGE_SOFT;
+    let shade = sample_print(in.uv, in.layers & 65535u, soft);
+    let tilt = sample_print(in.uv, in.layers >> 16u, soft);
+    let lambert = half_lambert(vec3<f32>(0.0, 1.0, 0.0));
+    let shadowed = shadowed_lambert(lambert, in.light.x, in.shadow_coord, in.view_distance, in.at, true);
+    let reach = clamp((shadowed - LAMBERT_FLOOR) / max(lambert - LAMBERT_FLOOR, 1e-4), 0.0, 1.0);
+    return track_factor(in, shade, tilt, reach);
+}
+
 // **Told the footprint rather than taking it**: `fs_cutout` throws its
 // holes away with `discard` before it gets here, and a derivative taken
 // after that is one taken where some of the quad has gone.

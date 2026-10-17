@@ -285,6 +285,9 @@ pub struct Context {
     pub rafts: std::sync::Mutex<rafts::Rafts>,
     /// Arrows in the air and stuck in things. See `logic::arrows`.
     pub arrows: std::sync::Mutex<logic::arrows::Arrows>,
+    /// The prints in snow, sand, mud and earth: who left them, and who is
+    /// sent them. Never saved. See `logic::tracks`.
+    pub tracks: std::sync::Mutex<logic::tracks::Tracks>,
     /// The weather, for the whole world. See `logic::weather`.
     pub sky: std::sync::Mutex<weather::Sky>,
     /// The clock on the next bolt. Its own field beside the sky rather
@@ -1197,6 +1200,44 @@ impl Server {
     /// wind the server's does (`raft::wind`).
     pub fn weather(&self) -> primitive_shared::weather::Weather {
         self.ctx.sky.lock().unwrap_or_else(|e| e.into_inner()).weather()
+    }
+
+    /// Every print in the ground, with the wear it has. See `logic::tracks`.
+    pub fn tracks(&self) -> Vec<primitive_shared::tracks::Print> {
+        self.ctx.tracks.lock().unwrap_or_else(|e| e.into_inner()).all()
+    }
+
+    /// Lays prints down as they are, with the wear each carries, to be sent
+    /// with the next batch: a scenario's crowded snowfield, five hundred
+    /// prints more than anybody could walk in a test.
+    pub fn lay_tracks(&self, prints: &[primitive_shared::tracks::Print]) {
+        let mut tracks = self.ctx.tracks.lock().unwrap_or_else(|e| e.into_inner());
+        for print in prints {
+            tracks.keep(*print);
+        }
+    }
+
+    /// Puts an animal down at `to` without its own legs: what a scenario walks
+    /// a python with, a hand's breadth a tick, to show that what it crosses
+    /// keeps nothing of it -- a snake that will not go where a test wants it
+    /// would otherwise prove nothing by leaving nothing.
+    pub fn put_animal(&self, id: primitive_shared::protocol::EntityId, to: (f64, f64, f64)) -> bool {
+        self.ctx.animals.lock().unwrap_or_else(|e| e.into_inner()).teleport(id, to)
+    }
+
+    /// Makes an animal bolt away from `from`, as a fire lit beside it does
+    /// (`Animals::scare`): a scenario's way to send a deer running across a
+    /// snowfield. Answers whether it ran -- an animal that fights does not.
+    pub fn scare_animal(&self, id: primitive_shared::protocol::EntityId, from: (f32, f32, f32)) -> bool {
+        self.ctx.animals.lock().unwrap_or_else(|e| e.into_inner()).scare(id, from)
+    }
+
+    /// **Wears every print by `seconds` of still air at once**: what a
+    /// scenario does to see five minutes of melting without walking five
+    /// minutes, as `advance_growth` grows a field. The client's copies are
+    /// aged by the scenario's own hand (`logic::tracks::Trail::advance`).
+    pub fn advance_tracks(&self, seconds: f32) {
+        self.ctx.tracks.lock().unwrap_or_else(|e| e.into_inner()).advance(seconds);
     }
 
     /// How long the player called `name` is still ill, for a scenario about
@@ -2463,6 +2504,7 @@ fn build_context_keyed(
         animals: std::sync::Mutex::new(herd),
         rafts: std::sync::Mutex::new(rafts),
         arrows: std::sync::Mutex::new(logic::arrows::Arrows::new()),
+        tracks: std::sync::Mutex::new(logic::tracks::Tracks::new()),
         sky: std::sync::Mutex::new(weather::Sky::new()),
         storm: std::sync::Mutex::new(lightning::Storm::new()),
         chests: std::sync::Mutex::new(chests),
@@ -4111,6 +4153,14 @@ async fn tick_loop(ctx: Arc<Context>) {
         // See `logic::fight::tick_arrows`.
         logic::fight::tick_arrows(&ctx, &handles, tick_duration.as_secs_f32());
 
+        // --- prints in the ground ---
+        //
+        // After every body has moved this tick -- the players, the animals,
+        // the horses under their riders -- so a footfall goes where the foot
+        // now is, and before the snapshots for no reason but tidiness: the
+        // prints go out on their own clock (`tracks::FLUSH_SECONDS`).
+        step_tracks(&ctx, &handles, tick_duration.as_secs_f32());
+
         // Falling blocks, dropped items and animals, bucketed the same
         // way the players are: built once per tick, queried once per
         // player, so the cost is what is actually near people rather
@@ -5276,6 +5326,83 @@ async fn autosave_loop(ctx: Arc<Context>, dir: PathBuf) {
 /// callers want it in different shapes (a line in the autosave log, and
 /// a sentence back to whoever typed `/save`) and printing both meant
 /// saying it twice.
+/// **The prints of one tick**: every walking body's feet counted, the prints
+/// they leave stamped, and -- once a fifth of a second -- the new ones sent to
+/// the players who hold their chunks, one message each. See `logic::tracks`.
+///
+/// Who walks: a player on their feet on the ground -- not flying, swimming,
+/// riding, rowing, sitting, asleep, down or dead -- in whatever their feet
+/// are wearing; and every living animal on the ground, by its species and
+/// how grown it is (`tracks::Gait::of`, which says no for a fish and for
+/// every snake).
+fn step_tracks(ctx: &Arc<Context>, handles: &[Arc<players::PlayerHandle>], dt: f32) {
+    use logic::tracks::Mover;
+    use primitive_shared::tracks::Gait;
+    let weather = ctx.sky.lock().unwrap_or_else(|e| e.into_inner()).weather();
+    let wrap = ctx.world.wrap();
+    let animals = ctx.animals.lock().unwrap_or_else(|e| e.into_inner()).walkers();
+    struct Person {
+        id: PlayerId,
+        feet: (f64, f64, f64),
+        walking: bool,
+        gait: Gait,
+    }
+    let people: Vec<Person> = handles
+        .iter()
+        .map(|handle| {
+            let state = handle.state.lock().unwrap_or_else(|e| e.into_inner());
+            let shod = state.equipment.in_slot(primitive_shared::equipment::Slot::Feet).is_some();
+            let walking = state.on_ground
+                && !state.flying
+                && !state.swimming
+                && state.riding.is_none()
+                && state.aboard.is_none()
+                && state.rowing.is_none()
+                && state.sitting_on.is_none()
+                && state.sleeping_in.is_none()
+                && !state.vitals.is_dead()
+                && !state.vitals.is_downed();
+            Person { id: handle.id, feet: state.position, walking, gait: Gait::person(shod, state.equipment.snowshoes()) }
+        })
+        .collect();
+    let block_at = |x: i32, y: i32, z: i32| ctx.world.cached_block(x, y, z);
+    let mut tracks = ctx.tracks.lock().unwrap_or_else(|e| e.into_inner());
+    tracks.wear(dt, weather);
+    // On their feet, so the trail is laid round where they stand and not
+    // round the spawn they are falling onto.
+    if let Some(first) = people.first().filter(|p| p.walking) {
+        tracks.lay_bench_trail(first.feet, wrap, block_at);
+    }
+    for person in &people {
+        tracks.walk(Mover::Player(person.id), person.feet, dt, person.walking, Some(person.gait), wrap, block_at);
+    }
+    for animal in &animals {
+        let gait = Gait::of(animal.species, animal.growth);
+        tracks.walk(Mover::Animal(animal.id), animal.feet, dt, animal.on_ground, gait, wrap, block_at);
+    }
+    tracks.forget(|who| match who {
+        Mover::Player(id) => people.iter().any(|p| p.id == *id),
+        Mover::Animal(id) => animals.iter().any(|a| a.id == *id),
+    });
+    if !tracks.flush_due(dt) {
+        return;
+    }
+    let batch = tracks.take_fresh();
+    drop(tracks);
+    // **Each player's share in one message**: the prints of every chunk it
+    // holds, gathered across chunks before anything is sent.
+    let mut shares: std::collections::HashMap<PlayerId, (Arc<players::PlayerHandle>, Vec<primitive_shared::tracks::Print>)> =
+        std::collections::HashMap::new();
+    for (pos, prints) in batch {
+        for handle in ctx.registry.subscribers(pos) {
+            shares.entry(handle.id).or_insert_with(|| (Arc::clone(&handle), Vec::new())).1.extend_from_slice(&prints);
+        }
+    }
+    for (_, (handle, prints)) in shares {
+        handle.send(ServerMessage::Tracks(prints));
+    }
+}
+
 fn save_chests(ctx: &Arc<Context>, dir: &std::path::Path) -> Option<usize> {
     let mut chests = ctx.chests.lock().unwrap_or_else(|e| e.into_inner());
     if !chests.is_dirty() {
