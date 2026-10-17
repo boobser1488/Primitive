@@ -878,7 +878,52 @@ pub struct Player {
     /// ran at a fraction of the current and a swimmer with the current at
     /// more than both together, depending on the frame rate.
     pub current: (f32, f32),
+
+    /// **A python's coils round this body** (`ServerMessage::Held`): where it
+    /// is held and how far from there it may go. `update` keeps the body
+    /// inside them, and a body pressing out against them is straining
+    /// (`take_struggle`), which is what the server is told.
+    ///
+    /// **Kept here, not by the server putting the body back.** It used to be
+    /// the server alone: the client walked on as though nothing held it, got
+    /// a block out, and was moved back -- four or five `PositionCorrection`s
+    /// a second for as long as the hold lasted, each a snap of most of a
+    /// block, and the friend watching saw the same jerking. The server still
+    /// puts back a body that is well past the hold, for a client that does
+    /// not keep to it.
+    ///
+    /// Rejected: the walk refused outright while held, the body frozen. The
+    /// coils give a little and the body twists in them; a player who can
+    /// move a step and is stopped there feels held, and one whose keys do
+    /// nothing at all thinks the game has hung.
+    pub coils: Option<Coils>,
 }
+
+/// A python's hold on the player, as the server last said it: see
+/// [`Player::coils`].
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Coils {
+    /// Where the body is held, feet.
+    pub at: DVec3,
+    /// How far from `at` it may go, across the ground, in blocks.
+    pub reach: f32,
+    /// How much of the way out the player is, 0..1: the server's count of
+    /// the blows on the python and the pulls against it.
+    pub freed: f32,
+    /// Seconds of pressing out against the rim not yet told to the server.
+    pub pulled_for: f32,
+}
+
+/// How long a press against the coils is before it is told
+/// (`ClientMessage::Struggle`), in seconds: half the server's
+/// `snakes::STRUGGLE_EVERY`, so that a message which arrives a tick early
+/// for the server's count is followed by one that does not, and a player who
+/// pulls without stopping is counted at the full rate.
+pub const STRUGGLE_TOLD_EVERY: f32 = 0.125;
+
+/// How near the rim of the coils a body has to be, as a fraction of their
+/// reach, for a push out of them to be a pull against them.
+const COILS_RIM: f32 = 0.95;
 
 impl Player {
     pub fn new(spawn: DVec3, move_speed: f32) -> Self {
@@ -905,6 +950,51 @@ impl Player {
             decks: Vec::new(),
             treading: false,
             current: (0.0, 0.0),
+            coils: None,
+        }
+    }
+
+    /// **Inside the coils** (`coils`), after the body has moved: put back
+    /// onto their rim if it went past it, its speed out of them taken away,
+    /// and the time spent pressing out against them counted.
+    ///
+    /// Across the ground only. A python does not hold a body up off the
+    /// ground or down in the water, and the server measures its hold across
+    /// the ground too.
+    fn keep_to_the_coils(&mut self, wish_dir: Vec3, dt: f32) {
+        let Some(coils) = self.coils.as_mut() else {
+            return;
+        };
+        let reach = f64::from(coils.reach.max(0.05));
+        let out = DVec3::new(self.position.x - coils.at.x, 0.0, self.position.z - coils.at.z);
+        let far = out.length();
+        if far > reach {
+            let back = out * (reach / far);
+            self.position.x = coils.at.x + back.x;
+            self.position.z = coils.at.z + back.z;
+            let outward = (back / reach).as_vec3();
+            let along = self.velocity.dot(outward);
+            if along > 0.0 {
+                self.velocity -= outward * along;
+            }
+        }
+        let outward = if far > 1e-6 { (out / far).as_vec3() } else { Vec3::ZERO };
+        let pressing = far >= reach * f64::from(COILS_RIM) && wish_dir.dot(outward) > 0.3;
+        if pressing {
+            coils.pulled_for += dt;
+        }
+    }
+
+    /// Whether a pull against the coils is due to be told to the server
+    /// (`ClientMessage::Struggle`): once a `STRUGGLE_TOLD_EVERY` of pressing
+    /// out against them. Asked by the frame after the body has moved.
+    pub fn take_struggle(&mut self) -> bool {
+        match self.coils.as_mut() {
+            Some(coils) if coils.pulled_for >= STRUGGLE_TOLD_EVERY => {
+                coils.pulled_for = 0.0;
+                true
+            }
+            _ => false,
         }
     }
 
@@ -1003,6 +1093,7 @@ impl Player {
         self.step(&frame, &others, wish_dir, look, jump_pressed, jump_held, sprinting, dt);
         self.others = others;
         self.position = frame.world(self.at);
+        self.keep_to_the_coils(wish_dir, dt);
     }
 
     #[allow(clippy::too_many_arguments)]

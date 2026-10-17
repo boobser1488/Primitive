@@ -6282,6 +6282,35 @@ pub(crate) fn stamp_transform(last: u32, now: Instant) -> u32 {
 ///
 /// Same argument for `PositionCorrection`: the anticheat can snap a
 /// player across a chunk boundary into terrain that is not loaded here.
+/// **A python's hold, as the server says it** (`ServerMessage::Held`): the
+/// body kept inside it (`physics::Player::coils`) and the line on the screen
+/// that says so, or the line that says it is over. One function for the
+/// game's frame and the scenarios', which is what keeps them the same.
+pub(crate) fn told_held(
+    player: &mut Player,
+    language: ui::lang::Language,
+    notice: &mut Option<(String, Instant)>,
+    at: Option<(f64, f64, f64)>,
+    reach: f32,
+    freed: f32,
+) {
+    let was_held = player.coils.is_some();
+    player.coils = at.map(|at| logic::physics::Coils {
+        at: glam::DVec3::new(at.0, at.1, at.2),
+        reach,
+        freed,
+        pulled_for: player.coils.map_or(0.0, |coils| coils.pulled_for),
+    });
+    let line = match at {
+        Some(_) => language
+            .text(ui::lang::Msg::HeldByPython)
+            .replace("{pct}", &format!("{:.0}", (freed.clamp(0.0, 1.0) * 100.0).floor())),
+        None if was_held => language.text(ui::lang::Msg::PythonLetGo).to_string(),
+        None => return,
+    };
+    *notice = Some((line, Instant::now()));
+}
+
 fn respawn_gate(chunks: &ChunkManager, x: f64, z: f64, world_ready: &mut bool) {
     *world_ready = chunks.is_area_ready(ChunkManager::chunk_for_world_pos(x, z));
 }
@@ -6972,6 +7001,10 @@ fn drain_network(
             // A rack refused something because it is the other rack's work.
             // Said here, in the player's language, where every refusal
             // lands (the banner the `Error` arm writes).
+            ServerMessage::Held { at, reach, freed } => {
+                told_held(player, language, notice, at, reach, freed);
+            }
+
             ServerMessage::RackRefused { rack } => {
                 let line = match rack {
                     primitive_shared::rack::Trade::Larder => ui::lang::Msg::LarderRefusesSkins,

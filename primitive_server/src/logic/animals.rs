@@ -255,7 +255,7 @@ pub use wounds::{Pose, Wounds};
 mod hoard;
 mod ostrich;
 mod snakes;
-pub(crate) use snakes::GRIP_HOLD;
+pub(crate) use snakes::{Held, GRIP_HOLD};
 use primitive_shared::horse;
 use primitive_shared::husbandry;
 use primitive_shared::youth;
@@ -1944,6 +1944,8 @@ struct Figure {
     held: Option<primitive_shared::types::BlockId>,
     /// How far their smell carries: see `PlayerSign::reek`.
     reek: f32,
+    /// Up on a horse this tick (`Ride`): see `snakes::within_coils`.
+    mounted: bool,
 }
 
 /// One player's movement over the running `GAIT_WINDOW`.
@@ -2916,6 +2918,13 @@ impl Animal {
         let moving = self.velocity.0.hypot(self.velocity.2) > STANDING_STILL;
         match self.attitude {
             Attitude::Dying => Attitude::Dying,
+            // **A python's coils are round somebody in the water too**, and
+            // outrank its being afloat: shown swimming, a python holding a
+            // person at the edge of a pond was drawn as a snake lying beside
+            // them, nobody heard it take hold (`posing_cry` is on the
+            // attitude), and the friend who came to help saw nothing to hit.
+            // See `a_python_holding_somebody_in_the_water_is_shown_holding_them`.
+            Attitude::Gripping => Attitude::Gripping,
             // **Wings open**: off the ground, or on it opening them to go
             // (`WINGS_OPEN_SECONDS`). Before the water, so a duck taking off
             // from a pond spreads on the pond.
@@ -3249,7 +3258,7 @@ pub struct Animals {
     edits: Vec<woods::Edit>,
     /// Who a python has hold of this tick, and where they are held
     /// (`take_holds`).
-    holds: Vec<(PlayerId, (f64, f64, f64))>,
+    holds: Vec<snakes::Held>,
     /// Foxes with their jaws on meat, and where it lay (`take_meat_taken`).
     meat_taken: Vec<(EntityId, (f32, f32, f32))>,
     /// Line-of-sight rays cast since the world started. Test-only, for the
@@ -3350,7 +3359,7 @@ impl Animals {
 
     /// Who a python has hold of, and where: the tick loop keeps each of them
     /// there (`GRIP_HOLD`). Drained every tick.
-    pub fn take_holds(&mut self) -> Vec<(PlayerId, (f64, f64, f64))> {
+    pub fn take_holds(&mut self) -> Vec<snakes::Held> {
         std::mem::take(&mut self.holds)
     }
 
@@ -4224,7 +4233,7 @@ impl Animals {
         // nothing may touch `self` while the animals are being walked.
         let mut thefts: Vec<(PlayerId, EntityId)> = Vec::new();
         // ...and who the pythons hold, for the tick loop (`take_holds`).
-        let mut holds: Vec<(PlayerId, (f64, f64, f64))> = Vec::new();
+        let mut holds: Vec<snakes::Held> = Vec::new();
         // **What the world itself does to an animal, this tick.** Three
         // things a player already answers to (`logic::survival`) and
         // nothing here ever did: a fall from height, standing in fire,
@@ -4475,6 +4484,7 @@ impl Animals {
                 asleep: sign.is_some_and(|s| s.asleep),
                 held: sign.and_then(|s| s.held),
                 reek: sign.map_or(1.0, |s| s.reek.clamp(1.0, primitive_shared::equipment::TAR_REEK)),
+                mounted: self.animals.iter().any(|a| a.ride.as_ref().is_some_and(|ride| ride.rider == who)),
             });
         }
         figures

@@ -36,9 +36,10 @@
 //!   holds it there for `COBRA_PATIENCE` before it strikes, so a person who
 //!   backs off at the hood is let go.
 //! * **The python** lies still and takes hold (`seize`), and what it has hold
-//!   of is held -- pulled back to where it was seized (`GRIP_HOLD`, the tick
-//!   loop's) and squeezed every `SQUEEZE_EVERY` -- until it has taken
-//!   `GRIP_BREAK` of blows, from the one it holds or from a friend.
+//!   of is held -- kept within `GRIP_HOLD` of where it was seized, by the
+//!   held player's own client once told so, and squeezed every
+//!   `SQUEEZE_EVERY` -- until it has taken `GRIP_BREAK` of blows and pulls,
+//!   from the one it holds or from a friend.
 //! * **The rat snake** is quick for a snake, bites hard and has no venom, and
 //!   hunts rats.
 
@@ -134,8 +135,8 @@ pub(super) fn prey_bite(species: Species) -> f32 {
 /// and a frog across the marsh is not dinner.
 const HUNTS_WITHIN: f32 = 8.0;
 
-/// A python's hold on somebody: who, where they were seized (where both of
-/// them stay), the time to the next squeeze, and how much of a beating it has
+/// A python's hold on somebody: who, where they were seized (what the hold
+/// is measured from), the time to the next squeeze, and how much of a beating it has
 /// taken since it took hold.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(super) struct Grip {
@@ -377,14 +378,26 @@ fn seize(animal: &mut Animal, f: &Figure) {
     animal.next_thought = 0.25;
 }
 
-/// Whether a python could close its coils on `f`: near enough in height, and
-/// the middle of the body in the open from its head (`COILS_REACH_UP`).
+/// Whether a python could close its coils on `f`: near enough in height, the
+/// middle of the body in the open from its head (`COILS_REACH_UP`) -- and on
+/// its own feet.
+///
+/// **Not a rider.** A python took hold of a person riding past it, at the
+/// saddle's height, which is within its reach upward: the tick loop then
+/// put the rider back to the point fifteen times in a second while the
+/// horse carried them on, until the anticheat took them for a speeder and
+/// they were off the horse on the ground -- held by coils still hanging in
+/// the air at the height of the saddle they had left. A horse's legs are
+/// between a python and its rider; the rider passes. See
+/// `a_python_lets_a_rider_go_past`.
 fn within_coils(world: &dyn BlockWorld, animal: &Animal, f: &Figure) -> bool {
-    (f.at.1 - animal.at().1).abs() <= COILS_REACH_UP && sees(world, animal, (f.at.0, f.at.1 + 0.9, f.at.2))
+    !f.mounted && (f.at.1 - animal.at().1).abs() <= COILS_REACH_UP && sees(world, animal, (f.at.0, f.at.1 + 0.9, f.at.2))
 }
 
-/// Who a python holds and the point it holds them to.
-type Held = (PlayerId, (f64, f64, f64));
+/// Who a python holds, the point it holds them to, and how much of the way
+/// out of it they are (`Grip::taken` over `GRIP_BREAK`), for the line on
+/// their screen (`ServerMessage::Held`).
+pub(crate) type Held = (PlayerId, (f64, f64, f64), f32);
 
 /// **One tick of a python's hold**: the squeeze, when it is due, as a blow on
 /// the one held; and where they are held, for the tick loop to keep them
@@ -399,12 +412,21 @@ pub(super) fn hold(
     let Some(mut grip) = animal.grip else {
         return (None, None);
     };
-    if !players.iter().any(|&(id, _)| id == grip.who) {
+    let Some(&(_, them)) = players.iter().find(|&&(id, _)| id == grip.who) else {
         release(animal);
         return (None, None);
-    }
-    // Where it took hold is where both of them stay.
-    animal.position = grip.at;
+    };
+    // **Its coils are where the body in them is**: on the one held, as far
+    // as the hold lets them go from where it took hold, and on the ground it
+    // took hold on. It used to stay on the point itself while the one held
+    // twisted up to `GRIP_HOLD` away from it -- and a body pulling against
+    // the hold is at the rim the whole time, so what the friend who came to
+    // help saw was a ring of coils with nobody in it and the person standing
+    // beside it. See `a_python_s_coils_go_with_the_body_they_hold`.
+    let (dx, dz) = (f64::from(them.0) - grip.at.0, f64::from(them.2) - grip.at.2);
+    let off = dx.hypot(dz);
+    let keep = if off > f64::from(GRIP_HOLD) { f64::from(GRIP_HOLD) / off } else { 1.0 };
+    animal.position = (grip.at.0 + dx * keep, grip.at.1, grip.at.2 + dz * keep);
     animal.velocity = (0.0, 0.0, 0.0);
     animal.attitude = Attitude::Gripping;
     grip.squeeze_in -= dt;
@@ -421,7 +443,7 @@ pub(super) fn hold(
         None
     };
     animal.grip = Some(grip);
-    (blow, Some((grip.who, grip.at)))
+    (blow, Some((grip.who, grip.at, (grip.taken / GRIP_BREAK).clamp(0.0, 1.0))))
 }
 
 /// What a blow on a snake does that a blow on anything else does not: a

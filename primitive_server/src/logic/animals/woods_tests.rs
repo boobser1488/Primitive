@@ -40,7 +40,7 @@ fn far_off() -> Vec<(PlayerId, (f32, f32, f32))> {
 }
 
 fn figure(at: (f32, f32, f32), loudness: f32) -> Figure {
-    Figure { who: 1, at, loudness, visibility: 1.0, facing: None, wounded: false, asleep: false, held: None, reek: 0.0 }
+    Figure { who: 1, at, loudness, visibility: 1.0, facing: None, wounded: false, asleep: false, held: None, reek: 0.0, mounted: false }
 }
 
 /// The living animal `id`, to change or to hand to a function.

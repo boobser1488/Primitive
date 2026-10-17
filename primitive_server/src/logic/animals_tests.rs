@@ -4905,7 +4905,7 @@ fn herd_of_a_hundred_and_twenty_animals_grazing_unwatched() {
 /// in the open, by day, standing, whole.
 fn figure_at(at: (f32, f32, f32), speed: f32) -> Figure {
     let gait = Gait::of_speed(speed);
-    Figure { who: 1, at, loudness: gait.loudness(), visibility: gait.visibility(), facing: None, wounded: false, asleep: false, held: None, reek: 1.0 }
+    Figure { who: 1, at, loudness: gait.loudness(), visibility: gait.visibility(), facing: None, wounded: false, asleep: false, held: None, reek: 1.0, mounted: false }
 }
 
 /// The furthest a person moving at `speed` is noticed by one of these,

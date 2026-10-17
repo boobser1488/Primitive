@@ -108,7 +108,7 @@ fn a_python_holds_who_it_seizes_until_it_has_taken_enough_blows() {
     let mut held = false;
     for _ in 0..40 {
         animals.step(&world, &[player], 0.05, NOON);
-        held |= animals.take_holds().iter().any(|&(who, _)| who == 1);
+        held |= animals.take_holds().iter().any(|&(who, _, _)| who == 1);
     }
     assert!(held, "the python took hold of nobody");
     // Punches: each is what a fist gets through its hide.
@@ -186,8 +186,68 @@ fn a_python_never_seizes_a_person_behind_a_wall_or_on_the_floor_above_it() {
     assert!(animals.find(id).expect("python").grip.is_some(), "a python in the open seized nobody");
 }
 
-/// **Pulling away gets a person out, slowly.** Every pull past the hold that
-/// the server puts back counts, at most four a second: a person who only
+/// **A python's coils go with the body they hold**, as far as the hold lets
+/// the body go. They stayed on the point where it took hold while the one
+/// held twisted up to `GRIP_HOLD` from it -- and a body pulling against the
+/// hold is at its rim the whole time, so a friend saw a ring of coils with
+/// nobody in it and the person standing beside it.
+#[test]
+fn a_python_s_coils_go_with_the_body_they_hold() {
+    let world = meadow(24);
+    let mut animals = Animals::seeded(5);
+    let id = animals.spawn(Species::Python, (0.5, 21.0, 0.5)).expect("python");
+    let mut player = (1, (1.5, 21.0, 0.5));
+    for _ in 0..40 {
+        animals.step(&world, &[player], 0.05, NOON);
+    }
+    let at = animals.find(id).expect("python").grip.expect("the python took hold of nobody").at;
+    // A twist inside the hold: the coils are on the body.
+    player.1 = (at.0 as f32 + 0.4, 21.0, at.2 as f32);
+    animals.step(&world, &[player], 0.05, NOON);
+    let coils = animals.find(id).expect("python").position;
+    assert!(
+        (coils.0 - f64::from(player.1 .0)).abs() < 0.01 && (coils.2 - at.2).abs() < 0.01,
+        "a body 0.4 from where it was seized had the coils at {coils:?}, seized at {at:?}"
+    );
+    // A pull past it: the coils at the rim, on the side the body is.
+    player.1 = (at.0 as f32 + 2.0, 21.0, at.2 as f32);
+    animals.step(&world, &[player], 0.05, NOON);
+    let coils = animals.find(id).expect("python").position;
+    assert!(
+        (coils.0 - at.0 - f64::from(GRIP_HOLD)).abs() < 0.01 && (coils.1 - at.1).abs() < 0.01,
+        "a body pulling past the hold had the coils at {coils:?}, seized at {at:?}"
+    );
+}
+
+/// **A python holding somebody in the water shows it**: the coils, not a
+/// swimming snake (`Animal::attitude_now`, where being afloat outranked every
+/// other pose and hid the hold from everybody looking).
+#[test]
+fn a_python_holding_somebody_in_the_water_shows_its_coils() {
+    let world = meadow(24);
+    for z in -4..=4 {
+        for x in -4..=4 {
+            world.put(x, 18, z, BLOCK_STONE);
+            world.put(x, 19, z, primitive_shared::types::BLOCK_WATER);
+            world.put(x, 20, z, primitive_shared::types::BLOCK_WATER);
+        }
+    }
+    let mut animals = Animals::seeded(5);
+    let id = animals.spawn(Species::Python, (0.5, 19.6, 0.5)).expect("python");
+    let player = (1, (1.5, 19.6, 0.5));
+    for _ in 0..60 {
+        animals.step(&world, &[player], 0.05, NOON);
+    }
+    let python = animals.find(id).expect("python");
+    assert!(python.grip.is_some(), "a python in the water took hold of nobody beside it");
+    assert!(python.afloat, "the python was not in the water, which proves nothing");
+    let EntityKind::Animal { attitude, .. } = python.state().kind else { unreachable!() };
+    assert_eq!(attitude, Attitude::Gripping, "a python holding somebody in the water was shown {attitude:?}");
+}
+
+/// **Pulling away gets a person out, slowly.** Every pull against the hold --
+/// said by the client (`ClientMessage::Struggle`) or put back by the server
+/// -- counts, at most four a second: a person who only
 /// pulls is free within about four seconds and not in one.
 #[test]
 fn a_person_who_keeps_pulling_against_a_python_gets_free_in_a_few_seconds() {

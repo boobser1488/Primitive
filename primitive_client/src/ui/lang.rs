@@ -1309,6 +1309,14 @@ pub enum Msg {
     /// owner could not find the way off a horse; a key nobody is told about
     /// is a key that does not exist.
     HowToGetDown,
+    /// **A python has the player in its coils** (`ServerMessage::Held`):
+    /// what is happening, the two ways out, and how far along the way out
+    /// they are -- `{pct}`, a whole number of per cent. Said again while the
+    /// hold lasts. The hold used to say nothing at all but the anticheat's
+    /// "moved back", in English, four times a second.
+    HeldByPython,
+    /// ...and it has let go.
+    PythonLetGo,
     /// A bow drawn with no arrow in the pack.
     NoArrows,
     /// The act button with no role yet -- the layout editor, where the one
@@ -2484,6 +2492,8 @@ pub const STRINGS: &[Line] = &[
     Line { msg: Msg::ThumbDraw,    en: "BOW",          simple: "BOW",        ru: "ЛУК",   pl: "ŁUK" },
     Line { msg: Msg::ThumbRein,    en: "REIN",         simple: "SLOW/OFF",   ru: "ПОВОД", pl: "WODZE" },
     Line { msg: Msg::ThumbBags,    en: "BAGS",         simple: "BAGS",       ru: "СУМЫ",  pl: "JUKI" },
+    Line { msg: Msg::HeldByPython, en: "a python has you: pull away, or hit it ({pct}%)", simple: "a big snake holds you: walk away or hit it ({pct}%)", ru: "вас держит питон: вырывайтесь или бейте его ({pct}%)", pl: "trzyma cię pyton: wyrywaj się albo go bij ({pct}%)" },
+    Line { msg: Msg::PythonLetGo, en: "the python has let you go", simple: "the snake let you go", ru: "питон вас отпустил", pl: "pyton cię puścił" },
     Line { msg: Msg::HowToGetDown, en: "{key}: walk on; pressed alone, the horse stops and you get down", simple: "{key}: go slow; press it alone to stop the horse and get down", ru: "{key}: шагом; нажать одну - лошадь встанет, и вы спешитесь", pl: "{key}: stępa; wciśnięty sam - koń stanie i zsiądziesz" },
     Line { msg: Msg::NoArrows,     en: "No arrows",    simple: "You have no arrows", ru: "Нет стрел", pl: "Brak strzał" },
     Line { msg: Msg::ThumbAct,     en: "BOW/DIG UP",   simple: "BOW/DIG UP", ru: "ЛУК/ВЫКОПАТЬ", pl: "ŁUK/WYKOP" },

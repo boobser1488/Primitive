@@ -171,3 +171,153 @@ fn a_grass_snake_on_a_bank_slides_off_into_the_water() {
     }
     assert!(went, "a grass snake on the bank of a pond did not go into it: {:?}", s.server().animal_position(snake));
 }
+
+/// **A held player is never moved back, is told what holds them, and pulls
+/// free**; the friend watching sees the coils round them all the while.
+///
+/// The hold used to be the server's alone: the held player's client walked
+/// on as though nothing held it and was put back every time it got past the
+/// hold -- nineteen `PositionCorrection`s in the four and a half seconds it
+/// took to pull free, a snap of most of a block four times a second, the
+/// only word on the screen the anticheat's "moved back", and the python's
+/// coils left on the point where it took hold while the body pulled at the
+/// rim beside them. Now the client is told (`ServerMessage::Held`), keeps
+/// its body inside the hold, and says when it pulls (`ClientMessage::Struggle`).
+#[test]
+fn a_held_player_is_never_moved_back_and_pulls_free() {
+    use crate::ui::keybinds::Action;
+    let mut host = Scenario::new();
+    let mut friend = host.join("friend");
+    host.server().hold_wild_spawning();
+    host.server().set_time_of_day(0.5);
+    let (x0, z) = FIELD;
+    host.stand_at(feet_on(x0, z));
+    friend.stand_at(feet_on(x0 + 3, z + 4));
+    host.until_both(&mut friend, 0.5, |_, _| false);
+    let name = host.name.clone();
+    let python = host
+        .server()
+        .spawn_animal(Species::Python, (x0 as f32 + 1.5, (GROUND + 1) as f32, z as f32 + 0.5))
+        .expect("no python would come");
+    let held = host.until_both(&mut friend, 6.0, |h, _| seen_animal(h, python).is_some_and(|(_, a)| a == Attitude::Gripping));
+    assert!(held, "a python with a person beside it took no hold");
+    let seized = host.server().position_named(&name).expect("the host");
+    let told = |s: &Scenario| s.player.coils.is_some() && s.notice.as_ref().is_some_and(|(line, _)| line.contains('%'));
+    assert!(host.until_both(&mut friend, 1.0, |h, _| told(h)), "the held player was never told they are held: {:?}", host.notice);
+    let corrections = host.corrections.len();
+    host.face(std::f32::consts::PI);
+    host.hold(Action::Forward);
+    let mut seconds = 0.0;
+    let mut apart = 0.0f64;
+    let mut frame = 0;
+    while seen_animal(&host, python).is_some_and(|(_, a)| a == Attitude::Gripping) && seconds < 12.0 {
+        host.frame();
+        friend.frame();
+        seconds += FRAME;
+        frame += 1;
+        // Where the friend draws the held body, and where the coils: after
+        // the first half second, so the snapshots have caught up with the
+        // first step into the hold.
+        if seconds > 0.5 {
+            if let (Some(body), Some((coils, _))) = (friend.remote.iter_positions().next(), seen_animal(&friend, python)) {
+                apart = apart.max((body.x - coils.x).hypot(body.z - coils.z));
+            }
+        }
+        if frame % 30 == 0 {
+            host.shot(&format!("snakes/held_eye_{:02}", frame / 30));
+            if let Some((at, _)) = seen_animal(&friend, python) {
+                photograph(
+                    &mut friend,
+                    at + DVec3::new(-2.6, 2.2, 3.0),
+                    at + DVec3::new(0.0, 0.6, 0.0),
+                    &format!("snakes/held_friend_{:02}", frame / 30),
+                );
+            }
+        }
+    }
+    assert!(
+        host.corrections.len() == corrections,
+        "the held player was moved back {} times: {:?}",
+        host.corrections.len() - corrections,
+        &host.corrections[corrections..]
+    );
+    assert!((2.5..=8.0).contains(&seconds), "pulling against the coils got a person out in {seconds:.2} s");
+    assert!(apart < 0.3, "the friend saw the coils {apart:.2} from the body they held");
+    let walked = host.until_both(&mut friend, 3.0, |h, _| {
+        h.server().position_named(&name).is_some_and(|p| (p.0 - seized.0).hypot(p.2 - seized.2) > 2.0)
+    });
+    host.release(Action::Forward);
+    assert!(walked, "the freed player still could not walk away");
+    assert!(host.player.coils.is_none(), "the freed player is still kept in the coils");
+    assert_eq!(host.corrections.len(), corrections, "the freed player was moved back: {:?}", &host.corrections[corrections..]);
+}
+
+/// **A python lets a rider go past**, the horse's legs between them. It took
+/// hold of the rider at the saddle's height, then the server put them back
+/// to the point every few frames while the horse carried them on -- fifteen
+/// corrections in a second, then the anticheat's own for speed -- until they
+/// were off the horse and on the ground, held by coils hanging a block up
+/// in the air where the saddle had been.
+#[test]
+fn a_python_lets_a_rider_go_past() {
+    use crate::ui::keybinds::Action;
+    let mut s = Scenario::new();
+    s.server().hold_wild_spawning();
+    s.server().set_time_of_day(0.5);
+    let (x0, z) = FIELD;
+    s.stand_at(feet_on(x0, z));
+    let horse = super::tests::saddled_horse(&mut s, x0, z, false);
+    super::tests::mount(&mut s, horse);
+    s.seconds(0.5);
+    assert!(s.horseback.is_some(), "never got up on the horse");
+    // A stride to the side of the line the horse walks, two ahead of it.
+    let python = s
+        .server()
+        .spawn_animal(Species::Python, (x0 as f32 + 4.5, (GROUND + 1) as f32, z as f32 + 1.2))
+        .expect("no python would come");
+    s.face(0.0);
+    s.hold(Action::Forward);
+    s.hold(Action::Rein);
+    let corrections = s.corrections.len();
+    let mut gripped = false;
+    for frame in 0..(60 * 4) {
+        s.frame();
+        gripped |= seen_animal(&s, python).is_some_and(|(_, a)| a == Attitude::Gripping);
+        if frame == 50 {
+            if let Some((at, _)) = seen_animal(&s, python) {
+                photograph(&mut s, at + DVec3::new(-1.0, 3.2, 4.0), at, "snakes/a_rider_goes_past");
+            }
+        }
+    }
+    s.release_all();
+    assert!(!gripped, "a python took hold of a rider on a horse");
+    assert!(s.horseback.is_some(), "the rider was pulled off the horse");
+    assert_eq!(s.corrections.len(), corrections, "the rider was moved back: {:?}", &s.corrections[corrections..]);
+}
+
+/// **A python holding somebody in the water is shown holding them**, and
+/// holds them as it does on land. It was shown swimming -- being afloat
+/// outranked every other pose (`Animal::attitude_now`) -- so a person seized
+/// in a pond saw a snake lying in the water beside them, heard nothing take
+/// hold, and a friend who came to help saw nothing to strike at.
+#[test]
+fn a_python_holding_somebody_in_the_water_is_shown_holding_them() {
+    let mut s = Scenario::new();
+    s.server().hold_wild_spawning();
+    s.server().set_time_of_day(0.5);
+    let (x0, z) = FIELD;
+    s.stand_at(feet_on(x0 - 6, z));
+    s.fill((x0 - 3, GROUND - 1, z - 3), (x0 + 4, GROUND, z + 3), t::BLOCK_WATER);
+    s.stand_at((x0 as f64 + 0.5, GROUND as f64 - 0.5, z as f64 + 0.5));
+    s.seconds(0.5);
+    let python = s
+        .server()
+        .spawn_animal(Species::Python, (x0 as f32 + 2.0, GROUND as f32 - 1.0, z as f32 + 0.5))
+        .expect("no python would come");
+    let held = s.until(6.0, |s| seen_animal(s, python).is_some_and(|(_, a)| a == Attitude::Gripping));
+    if let Some((at, _)) = seen_animal(&s, python) {
+        photograph(&mut s, at + DVec3::new(-2.4, 2.4, 2.4), at, "snakes/held_in_the_water");
+    }
+    assert!(held, "a python beside a person in the water was never seen holding them: {:?}", seen_animal(&s, python));
+    assert!(s.player.coils.is_some(), "the person held in the water was never told so");
+}

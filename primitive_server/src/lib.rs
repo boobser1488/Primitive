@@ -3938,7 +3938,7 @@ async fn tick_loop(ctx: Arc<Context>) {
             }
             // ...and who the pythons have hold of, kept where they are held.
             let holds = ctx.animals.lock().unwrap_or_else(|e| e.into_inner()).take_holds();
-            hold_the_held(&ctx, holds);
+            hold_the_held(&ctx, holds, tick_duration.as_secs_f32());
             // ...and what the woods' animals did to the world -- a stick of a
             // beaver's dam, a bear's mouthful of a berry bush or a hive, a
             // fox's of a carcass -- and the meat the foxes took off the ground,
@@ -18852,18 +18852,57 @@ fn kicked(ctx: &Arc<Context>, victim: &Arc<players::PlayerHandle>, from: (f32, f
 }
 
 /// **Who a python has hold of is held.** Each tick the pythons say who and
-/// where (`Animals::take_holds`), and anybody further than `GRIP_HOLD` from
-/// where they were seized is put back: they can turn and swing, which is the
-/// quick way free, and every pull against it counts toward the slow one.
-fn hold_the_held(ctx: &Arc<Context>, holds: Vec<(PlayerId, (f64, f64, f64))>) {
-    for (who, at) in holds {
-        let Some(handle) = ctx.registry.get(who) else {
-            continue;
+/// where (`Animals::take_holds`), and the one held is told so
+/// (`ServerMessage::Held`): their own client keeps the body within
+/// `GRIP_HOLD` of the point and says when it pulls against it
+/// (`ClientMessage::Struggle`, counted in `struggle_against_the_coils`).
+/// They can turn and swing, which is the quick way free, and every pull
+/// counts toward the slow one.
+///
+/// **Told, not put back.** It used to say nothing: the client walked on as
+/// though nothing held it, and every time it got past `GRIP_HOLD` it was put
+/// back -- nineteen `PositionCorrection`s in the four and a half seconds it
+/// took to pull free, a snap of most of a block four times a second, the
+/// friend watching seeing the same, and the only word on the screen the
+/// anticheat's "moved back". See `a_held_player_is_never_moved_back_and_pulls_free`.
+/// The putting back is still here, past `HOLD_SLACK`, for a client that
+/// does not keep to the coils -- an older one, or one that will not.
+fn hold_the_held(ctx: &Arc<Context>, holds: Vec<logic::animals::Held>, dt: f32) {
+    for handle in ctx.registry.handles() {
+        let hold = holds.iter().find(|&&(who, _, _)| who == handle.id).map(|&(_, at, freed)| (at, freed));
+        let (dead, far, tell) = {
+            let mut state = handle.state.lock().unwrap_or_else(|e| e.into_inner());
+            let dead = state.vitals.is_dead();
+            let far = hold.is_some_and(|(at, _)| {
+                let (dx, dz) = (state.position.0 - at.0, state.position.2 - at.2);
+                dx.hypot(dz) > f64::from(logic::animals::GRIP_HOLD + HOLD_SLACK)
+            });
+            // **On change, and once a second while it lasts**: the line on
+            // the screen that says what is happening is a notice, and a
+            // notice goes when it is not said again (`hud::NOTICE_SECONDS`).
+            // The progress is rounded to a twentieth, so a hold being
+            // beaten on is not a message every tick.
+            let rounded = |held: Option<((f64, f64, f64), f32)>| held.map(|(at, freed)| (at, (freed * 20.0).round()));
+            let now = hold.filter(|_| !dead);
+            state.held_told_ago += dt;
+            let tell = if rounded(state.held) != rounded(now) || (now.is_some() && state.held_told_ago >= HELD_RETOLD) {
+                state.held = now;
+                state.held_told_ago = 0.0;
+                Some(now)
+            } else {
+                None
+            };
+            (dead, far, tell)
         };
-        let (dead, far) = {
-            let state = handle.state.lock().unwrap_or_else(|e| e.into_inner());
-            let (dx, dz) = (state.position.0 - at.0, state.position.2 - at.2);
-            (state.vitals.is_dead(), dx.hypot(dz) > f64::from(logic::animals::GRIP_HOLD))
+        if let Some(held) = tell {
+            handle.send(ServerMessage::Held {
+                at: held.map(|(at, _)| at),
+                reach: logic::animals::GRIP_HOLD,
+                freed: held.map_or(0.0, |(_, freed)| freed),
+            });
+        }
+        let Some((at, _)) = hold else {
+            continue;
         };
         // **Not the dead.** The tick loop hands the animals everybody, dead
         // or alive, so a python went on holding a body that died in it, and
@@ -18871,16 +18910,50 @@ fn hold_the_held(ctx: &Arc<Context>, holds: Vec<(PlayerId, (f64, f64, f64))>) {
         // the spawn point -- squeezed to death again, and again. See
         // `a_python_lets_go_of_a_person_who_dies_in_its_coils`.
         if dead {
-            ctx.animals.lock().unwrap_or_else(|e| e.into_inner()).let_go_of(who);
+            ctx.animals.lock().unwrap_or_else(|e| e.into_inner()).let_go_of(handle.id);
             continue;
         }
         if far {
             // ...and the pull counts toward getting free (`snakes::STRUGGLE`).
-            ctx.animals.lock().unwrap_or_else(|e| e.into_inner()).struggle(who);
+            ctx.animals.lock().unwrap_or_else(|e| e.into_inner()).struggle(handle.id);
             teleport(&handle, at.0, at.1, at.2, "held by a python");
         }
     }
 }
+
+/// How far past `GRIP_HOLD` a held body may be before it is put back, in
+/// blocks. The client keeps itself inside the hold, but it is told of it a
+/// tick or two after the seizing, and a body that was walking has gone on a
+/// little by then: put back for that, the first thing a player felt of the
+/// coils would be the snap they no longer have.
+const HOLD_SLACK: f32 = 0.35;
+
+/// How often a hold that has not changed is said again, in seconds: well
+/// inside the time a notice stays up.
+const HELD_RETOLD: f32 = 1.0;
+
+/// **A pull against the coils** (`ClientMessage::Struggle`): counted toward
+/// the python letting go, from a body at the rim of the hold -- which is
+/// where a client that keeps to the coils is while its player pushes out of
+/// them. One that says it from the middle is not pulling. At most one counts
+/// a `snakes::STRUGGLE_EVERY`, however often it is said.
+pub(crate) fn struggle_against_the_coils(ctx: &Arc<Context>, handle: &Arc<players::PlayerHandle>) {
+    let at_the_rim = {
+        let state = handle.state.lock().unwrap_or_else(|e| e.into_inner());
+        state.held.is_some_and(|(at, _)| {
+            let (dx, dz) = (state.position.0 - at.0, state.position.2 - at.2);
+            dx.hypot(dz) >= f64::from(logic::animals::GRIP_HOLD * STRUGGLE_RIM)
+        })
+    };
+    if at_the_rim {
+        ctx.animals.lock().unwrap_or_else(|e| e.into_inner()).struggle(handle.id);
+    }
+}
+
+/// How far out of the middle of the hold a body must be for a pull to count,
+/// as a fraction of `GRIP_HOLD`: inside the rim the client keeps it to,
+/// because the server hears where the body is a little after it got there.
+const STRUGGLE_RIM: f32 = 0.7;
 
 /// Tells a client whether it is asleep, if that has changed since last
 /// time. The same on-change contract `send_body` has, and for the same

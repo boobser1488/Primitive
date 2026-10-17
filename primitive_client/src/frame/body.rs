@@ -540,6 +540,13 @@ pub fn step(
             left -= step;
             first = false;
         }
+        // **A pull against a python's coils, said** (`Player::take_struggle`):
+        // the body is kept inside them, so the server can no longer see it
+        // pull. On a phone this is the stick pushed out of the hold, as it is
+        // the keys on a desk -- the way out needs no button of its own.
+        if player.take_struggle() {
+            net.send(ClientMessage::Struggle);
+        }
 
         // Billed for the sprint the player actually got,
         // not the one they asked for: physics refuses it

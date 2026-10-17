@@ -233,6 +233,14 @@ pub struct PlayerRuntime {
     /// What was last said about that, so the message is sent on change
     /// only -- the same contract as `body_reported`.
     pub asleep_reported: bool,
+    /// **The python's hold on this player, as it was last told them**
+    /// (`ServerMessage::Held`): where they are held, how much of the way out
+    /// they were, and how long ago it was said. `hold_the_held` sends the
+    /// hold when it changes and once a second while it lasts, and the
+    /// `Struggle` the client sends back is counted only from a body at the
+    /// rim of this point.
+    pub held: Option<((f64, f64, f64), f32)>,
+    pub held_told_ago: f32,
     /// The stool this player sat down on, if they are still on it.
     ///
     /// **Sitting is not a lock and never became one.** It is a claim
@@ -513,6 +521,8 @@ impl PlayerHandle {
                 sleeping_in: None,
                 asleep_since: None,
                 asleep_reported: false,
+                held: None,
+                held_told_ago: 0.0,
                 sitting_on: None,
                 seat_facing: None,
                 discovered: primitive_shared::discovery::Discovered::new(),
