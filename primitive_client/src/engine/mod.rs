@@ -27,6 +27,7 @@
 //! | `sections` | which sixteen-block sections of them sight can reach     |
 //! | `sky`      | the time of day, and the colours that follow from it    |
 //! | `shadow`   | the sun's shadow map, when the player has asked for one |
+//! | `tracks`   | the prints in the ground, multiplying the ground they lie on |
 //! | `lighting` | how much colour the light carries, step by step          |
 //! | `opt`      | the frame-cost experiments, one environment switch each  |
 //! | `font`     | the bitmap glyphs the UI layer draws with               |
@@ -86,6 +87,7 @@ pub mod sun_fx;
 pub mod moon_face;
 pub mod stars;
 pub mod texture;
+pub mod tracks;
 pub mod water;
 
 /// One graphics device, shared by every test that needs one.

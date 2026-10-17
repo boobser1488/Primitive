@@ -24,6 +24,10 @@ fn shader_functions() -> Vec<(String, String)> {
 /// the top of every plant, flame and campfire was held on its middle row
 /// and drawn as solid stripes. Anything that needs the size asks the
 /// texture (`textureDimensions`).
+///
+/// The snapping is two functions now, and both read it as the switch it is:
+/// a block's (`sample_block`) and a footprint's (`sample_print`), which takes
+/// the plain fetch when it is nought exactly as the block's does.
 #[test]
 fn only_the_snapping_reads_the_filtering_switch() {
     let readers: Vec<String> = shader_functions()
@@ -31,7 +35,11 @@ fn only_the_snapping_reads_the_filtering_switch() {
         .filter(|(_, body)| body.lines().any(|l| !l.trim_start().starts_with("//") && l.contains("texture_params.x")))
         .map(|(name, _)| name)
         .collect();
-    assert_eq!(readers, vec!["sample_block".to_string()], "texture_params.x is zero with anisotropy off");
+    assert_eq!(
+        readers,
+        vec!["sample_block".to_string(), "sample_print".to_string()],
+        "texture_params.x is zero with anisotropy off"
+    );
 }
 
 /// **A face still magnified along one texture axis is snapped.** The

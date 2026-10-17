@@ -3455,6 +3455,13 @@ async fn chunk_pump(
             for message in crate::open_lids_in(&ctx, pos) {
                 handle.send(message);
             }
+            // ...and the prints in its ground, aged: a player who walks into
+            // a snowfield a deer crossed four minutes ago is sent a
+            // four-minute trail (`logic::tracks`).
+            let prints = ctx.tracks.lock().unwrap_or_else(|e| e.into_inner()).in_chunk(pos);
+            if !prints.is_empty() {
+                handle.send(ServerMessage::Tracks(prints));
+            }
             ctx.metrics.chunks_sent.fetch_add(1, Ordering::Relaxed);
             sent += 1;
             false

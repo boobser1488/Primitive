@@ -176,6 +176,11 @@ pub struct FrameInfo {
     pub lighting_jobs: usize,
     pub remote_players: usize,
     pub entities: usize,
+    /// How many prints in the ground this client holds (`logic::tracks`):
+    /// beside the entities, for the same question, and because a bench run
+    /// with `PRIMITIVE_TRACKS_LAID` has to say on its face that the prints
+    /// it was measuring were there.
+    pub prints: usize,
     /// How many particles are alive. Beside the entity count because it
     /// answers the same question -- "what is this frame drawing" -- and
     /// because a storm is the one thing that can put a thousand extra
@@ -521,7 +526,7 @@ impl DebugStats {
             "[F3] fps={:.0} frame(avg/p95/p99)={:.1}/{:.1}/{:.1}ms still={:.0}% | chunks loaded={} pending={} \
              mesh_queue={} arrivals={} lighting={} | meshed/s={} mesh_time/s={:.1}ms | \
              integrated/s={} chunk_time/s={:.1}ms upload/s={:.1}ms | \
-             players={} entities={} draws={} tris={}k/{}k cut={}k culled={} walks={}/{:.1}ms detail={}/{}/{} | \
+             players={} entities={} prints={} draws={} tris={}k/{}k cut={}k culled={} walks={}/{:.1}ms detail={}/{}/{} | \
              net in/out per s={}/{} | corrections={} stale_meshes={} |              frame sim/encode/wait/present={:.3}/{:.3}/{:.3}/{:.3}ms gpu={} aniso={}x msaa={}x sky/{} present={} |              gpu stages: {} | {}x{} ({:.1} Mpx) | time={} {} sun={:.0}% |              mem blocks={:.1}MB light={:.1}MB arena={:.1}/{:.1}MB",
             self.fps(),
             self.frame_times.iter().sum::<Duration>().as_secs_f32() * 1000.0
@@ -541,6 +546,7 @@ impl DebugStats {
             self.upload_time_ms_this_second,
             info.remote_players,
             info.entities,
+            info.prints,
             info.draw_calls,
             info.solid_indices / 3000,
             info.solid_indices_in_view / 3000,

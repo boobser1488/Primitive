@@ -85,6 +85,9 @@ struct Scene {
     texture_bind: wgpu::BindGroup,
     solid: wgpu::RenderPipeline,
     cutout: wgpu::RenderPipeline,
+    /// The prints' own pipeline, from the same module and layout: what the
+    /// game builds with `engine::tracks::pipeline`.
+    tracks: wgpu::RenderPipeline,
     vertices: wgpu::Buffer,
     indices: wgpu::Buffer,
     index_count: u32,
@@ -193,6 +196,17 @@ fn scene(device: &wgpu::Device, textures: &TextureManager, vertices: &[Vertex], 
         texture_bind,
         solid: pipeline("fs_solid"),
         cutout: pipeline("fs_cutout"),
+        tracks: crate::engine::tracks::pipeline(
+            device,
+            "atlas split tracks",
+            &layout,
+            &shader,
+            "vs_track",
+            "fs_track",
+            wgpu::TextureFormat::Rgba8UnormSrgb,
+            depth_format(),
+            wgpu::MultisampleState::default(),
+        ),
         vertices: device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
             label: Some("atlas split vertices"),
             contents: bytemuck::cast_slice(vertices),
@@ -234,6 +248,19 @@ fn scene(device: &wgpu::Device, textures: &TextureManager, vertices: &[Vertex], 
 
 /// One frame of `scene`, solid or cutout; with `read` the picture comes back.
 fn frame(device: &wgpu::Device, queue: &wgpu::Queue, scene: &Scene, cutout: bool, read: bool) -> Option<image::RgbaImage> {
+    frame_with(device, queue, scene, cutout, read, None)
+}
+
+/// `frame`, with prints drawn over the floor: their vertex and index
+/// buffers and how many indices.
+fn frame_with(
+    device: &wgpu::Device,
+    queue: &wgpu::Queue,
+    scene: &Scene,
+    cutout: bool,
+    read: bool,
+    prints: Option<(&wgpu::Buffer, &wgpu::Buffer, u32)>,
+) -> Option<image::RgbaImage> {
     let target_view = scene.target.create_view(&Default::default());
     let depth_view = scene.depth.create_view(&Default::default());
     let mut encoder = device.create_command_encoder(&Default::default());
@@ -260,6 +287,12 @@ fn frame(device: &wgpu::Device, queue: &wgpu::Queue, scene: &Scene, cutout: bool
         pass.set_vertex_buffer(1, scene.instance.slice(..));
         pass.set_index_buffer(scene.indices.slice(..), wgpu::IndexFormat::Uint32);
         pass.draw_indexed(0..scene.index_count, 0, 0..1);
+        if let Some((vertices, indices, count)) = prints {
+            pass.set_pipeline(&scene.tracks);
+            pass.set_vertex_buffer(0, vertices.slice(..));
+            pass.set_index_buffer(indices.slice(..), wgpu::IndexFormat::Uint32);
+            pass.draw_indexed(0..count, 0, 0..1);
+        }
     }
     if !read {
         queue.submit(std::iter::once(encoder.finish()));
@@ -388,4 +421,89 @@ fn what_a_split_atlas_draws() {
     }
     println!("pictures in {out}");
     assert_eq!(differing_total, 0, "the split atlas drew a different picture from the whole one");
+}
+
+/// **A print on a phone is the print it is on a desktop.** Every shape, both
+/// feet, laid over the floor and drawn through the atlas whole and through
+/// the atlas split at 256 layers an array -- GLES's floor, which is where the
+/// prints' pictures (`texture::EXTRA_TRACKS`) land past the first array. The
+/// two pictures must be the same to the byte, and the prints must have
+/// changed the floor, or the comparison was of two empty floors.
+#[test]
+fn prints_drawn_through_an_atlas_split_at_256_are_the_pictures_drawn_through_it_whole() {
+    use crate::engine::tracks::{build_into, TrackVertex};
+    use primitive_shared::tracks::{Print, Shape};
+    use wgpu::util::DeviceExt;
+    let Some((device, queue)) = crate::engine::test_gpu() else {
+        println!("no GPU adapter on this machine; skipping");
+        return;
+    };
+    let assets = std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets"));
+    let whole = TextureManager::load(device, queue, assets, 16).expect("textures load");
+    let split = TextureManager::load_split_at(device, queue, assets, 16, MIN_PER_ARRAY).expect("textures load split");
+    assert_eq!(whole.split.arrays, 1, "this device splits the atlas on its own: {:?}", whole.split);
+    let layers = whole.face_layers();
+    let past_first = Shape::ALL.iter().any(|&shape| {
+        let (shade, normal) = layers.track(shape);
+        split.split.locate(shade).0 > 0 || split.split.locate(normal).0 > 0
+    });
+    assert!(past_first, "no print's picture is past the first array, so the split decides nothing here");
+
+    // The floor of `floor`, every cell bare earth, which keeps a print.
+    let (vertices, indices) = floor(&whole);
+    let one = scene(device, &whole, &vertices, &indices);
+    let many = scene(device, &split, &vertices, &indices);
+    let mut prints = Vec::new();
+    for (i, &shape) in Shape::ALL.iter().enumerate() {
+        for foot in 0..2u8 {
+            let at = (2.5 + i as f64 * 2.2, 3.0 + f64::from(foot) * 2.5);
+            let turn = (i as f32 * 0.7 + f32::from(foot)).sin_cos();
+            prints.push((Print::at(at, 0, (turn.1, turn.0), shape, 1.6, foot, 20.0 * f32::from(foot)), 20.0 * f32::from(foot)));
+        }
+    }
+    let mut light = LightMap::new();
+    let mut chunks = ChunkManager::new(4);
+    let mut blocks = vec![BLOCK_AIR; CHUNK_VOLUME];
+    for z in 0..CHUNK_SIZE_Z {
+        for x in 0..CHUNK_SIZE_X {
+            blocks[Chunk::index(x, 0, z)] = BLOCK_DIRT;
+        }
+    }
+    chunks.insert(Chunk { pos: ChunkPos::new(0, 0), blocks });
+    light.load_chunk(&chunks, ChunkPos::new(0, 0));
+    let (mut track_vertices, mut track_indices): (Vec<TrackVertex>, Vec<u32>) = (Vec::new(), Vec::new());
+    build_into(
+        &prints,
+        Vec3::ZERO,
+        |x, y, z| chunks.block_at(x, y, z),
+        &light,
+        &layers,
+        primitive_shared::wrap::Wrap::default(),
+        &mut track_vertices,
+        &mut track_indices,
+    );
+    assert_eq!(track_indices.len(), 6 * prints.len(), "a print was not laid on the floor");
+    let vertex_buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+        label: Some("split prints"),
+        contents: bytemuck::cast_slice(&track_vertices),
+        usage: wgpu::BufferUsages::VERTEX,
+    });
+    let index_buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+        label: Some("split print indices"),
+        contents: bytemuck::cast_slice(&track_indices),
+        usage: wgpu::BufferUsages::INDEX,
+    });
+    let drawn = Some((&vertex_buffer, &index_buffer, track_indices.len() as u32));
+    let bare = frame_with(device, queue, &one, false, true, None).expect("picture");
+    let a = frame_with(device, queue, &one, false, true, drawn).expect("picture");
+    let b = frame_with(device, queue, &many, false, true, drawn).expect("picture");
+    let changed = bare.pixels().zip(a.pixels()).filter(|(p, q)| p != q).count();
+    let differing = a.pixels().zip(b.pixels()).filter(|(p, q)| p.0[..3] != q.0[..3]).count();
+    if let Ok(out) = std::env::var("GPU_REPRO_DIR") {
+        let _ = std::fs::create_dir_all(&out);
+        let _ = a.save(format!("{out}/prints_one_array.png"));
+        let _ = b.save(format!("{out}/prints_split_256.png"));
+    }
+    assert!(changed > 5000, "the prints changed {changed} pixels of the floor");
+    assert_eq!(differing, 0, "{differing} pixels of the prints differ between the split atlas and the whole one");
 }

@@ -28,7 +28,7 @@
 //!
 //! | folder      | what is in it |
 //! |-------------|---------------|
-//! | `world/`    | `worldgen`, `ground`, `lode`, `fluid`, `dripstone`, `shore`, `placenames`, `wrap`, `season`, `weather`, `moon`, `lightning`, `drought`, `upheaval`, `meadow`, `showcase` |
+//! | `world/`    | `worldgen`, `ground`, `lode`, `fluid`, `dripstone`, `shore`, `placenames`, `wrap`, `season`, `weather`, `moon`, `lightning`, `drought`, `upheaval`, `meadow`, `showcase`, `tracks` |
 //! | `voxel/`    | `types`, `blocks`, `packed`, `lighting`, `geometry`, `dig`, `weathering` |
 //! | `plants/`   | `plant_spot`, `plant_form`, `garden`, `wood`, `branch`, `palm`, `opuntia` |
 //! | `fire/`     | `hearth`, `pit`, `wildfire` |
@@ -70,7 +70,7 @@ pub mod fight;
 pub mod building;
 pub mod wire;
 
-pub use world::{worldgen, ground, lode, fluid, dripstone, shore, placenames, wrap, season, weather, moon, lightning, drought, upheaval, meadow, showcase};
+pub use world::{worldgen, ground, lode, fluid, dripstone, shore, placenames, wrap, season, weather, moon, lightning, drought, upheaval, meadow, showcase, tracks};
 pub use voxel::{types, blocks, packed, lighting, geometry, dig, weathering};
 pub use plants::{plant_spot, plant_form, garden, wood, branch, palm, opuntia, fall};
 pub use fire::{campfire, hearth, pit, wildfire};

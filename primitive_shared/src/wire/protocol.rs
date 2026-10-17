@@ -709,7 +709,11 @@ pub type PlayerId = u64;
 /// of it told back (`breath`). A 72 server reads the power as the next
 /// message's bytes, and a 72 client handed `Exerted` reads a variant it has
 /// never heard of. One number for both, because neither was released apart.
-pub const PROTOCOL_VERSION: u32 = 73;
+///
+/// **74: prints in the ground** -- `ServerMessage::Tracks` appended: the
+/// footprints the server stamps on snow, sand, mud and earth (`tracks`). A
+/// 73 client handed one reads a variant it has never heard of.
+pub const PROTOCOL_VERSION: u32 = 74;
 
 /// How many skins a player figure can wear. The pictures are the client's
 /// (`player_model::SKIN_FILES`); the number is here because the server is
@@ -3682,6 +3686,14 @@ pub enum ServerMessage {
     Exerted {
         spent: f32,
     },
+    /// **Prints in the ground** (`tracks`): the ones stamped since the last
+    /// batch in chunks this client holds, or every one in a chunk it has
+    /// just been sent. Never one message a footfall: the server gathers a
+    /// fifth of a second's prints and sends each player the ones in its own
+    /// chunks (`logic::tracks::Tracks::flush`). Each carries the wear it
+    /// already has, so the client ages it on from there. Appended on
+    /// seventy-four.
+    Tracks(Vec<crate::tracks::Print>),
 }
 
 impl ClientMessage {
@@ -3832,6 +3844,13 @@ impl ServerMessage {
                 }
             }
             ServerMessage::TreeFall(fall) => fall.move_cells(near_block),
+            // A print's column, moved whole: its place in the column is a
+            // fraction of the block and does not move with it.
+            ServerMessage::Tracks(prints) => {
+                for print in prints {
+                    near_block(&mut print.x);
+                }
+            }
             ServerMessage::Snapshot { states, .. } => {
                 for state in states {
                     near(&mut state.x);

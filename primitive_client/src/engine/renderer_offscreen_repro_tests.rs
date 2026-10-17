@@ -10768,6 +10768,16 @@ thread_local! {
         const { std::cell::RefCell::new((Vec::new(), Vec::new())) };
 }
 
+thread_local! {
+    /// The prints in the ground (`engine::tracks`) for the next `draw_scene`
+    /// on this thread, about the same origin as `OFFSCREEN_ITEMS`. Taken by
+    /// the draw. A scenario's picture of a trail draws them through the
+    /// game's own pipeline (`tracks::pipeline`), plain, as a frame without
+    /// shadows does -- this tool has no shadow map.
+    pub(crate) static OFFSCREEN_TRACKS: std::cell::RefCell<(Vec<crate::engine::tracks::TrackVertex>, Vec<u32>)> =
+        const { std::cell::RefCell::new((Vec::new(), Vec::new())) };
+}
+
 /// The same frame, with the four things a *tool* has to be able to
 /// change: how big it is, what hour it is, how far the fog is held
 /// back, and -- the one that matters -- **which terrain shader is
@@ -11265,6 +11275,32 @@ pub(crate) fn draw_scene_in_water(
         (pipeline, vertices, indices, item_indices.len() as u32)
     });
 
+    let (track_vertices, track_indices) = OFFSCREEN_TRACKS.with(|tracks| std::mem::take(&mut *tracks.borrow_mut()));
+    let tracks = (!track_indices.is_empty()).then(|| {
+        let pipeline = crate::engine::tracks::pipeline(
+            device,
+            "scene track pipeline",
+            &chunk_layout,
+            &chunk_shader,
+            "vs_track",
+            "fs_track",
+            format,
+            depth_format(),
+            multisample,
+        );
+        let vertices = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            label: Some("scene track vertices"),
+            contents: bytemuck::cast_slice(&track_vertices),
+            usage: wgpu::BufferUsages::VERTEX,
+        });
+        let indices = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            label: Some("scene track indices"),
+            contents: bytemuck::cast_slice(&track_indices),
+            usage: wgpu::BufferUsages::INDEX,
+        });
+        (pipeline, vertices, indices, track_indices.len() as u32)
+    });
+
     let target = device.create_texture(&wgpu::TextureDescriptor {
         label: Some("menu backdrop target"),
         size: wgpu::Extent3d { width, height, depth_or_array_layers: 1 },
@@ -11380,6 +11416,18 @@ pub(crate) fn draw_scene_in_water(
             // water, as the frame orders them.
             if stage == 2 {
                 if let Some((pipeline, vertices, indices, count)) = &items {
+                    pass.set_pipeline(pipeline);
+                    pass.set_bind_group(0, &globals_bind, &[]);
+                    pass.set_bind_group(1, &texture_bind, &[]);
+                    pass.set_vertex_buffer(0, vertices.slice(..));
+                    pass.set_index_buffer(indices.slice(..), wgpu::IndexFormat::Uint32);
+                    pass.draw_indexed(0..*count, 0, 0..1);
+                }
+            }
+            // The prints, over everything that writes depth and under the
+            // water, where the frame draws them.
+            if stage == 3 {
+                if let Some((pipeline, vertices, indices, count)) = &tracks {
                     pass.set_pipeline(pipeline);
                     pass.set_bind_group(0, &globals_bind, &[]);
                     pass.set_bind_group(1, &texture_bind, &[]);

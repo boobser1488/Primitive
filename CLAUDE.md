@@ -181,6 +181,11 @@ PRIMITIVE_MENU_ROLL=<n>                 stand the menu's backdrop on the same
                                         after of one picture
 PRIMITIVE_PACK=<page>                   open the pack on body, pack, rucksack
                                         or learn two seconds into the world
+PRIMITIVE_TRACKS_LAID=<n>               lay up to n footprints of every shape
+                                        and age on the soft ground either side
+                                        of the first player, once, and print
+                                        how many: the bench's and the
+                                        photograph's trampled snowfield
 PRIMITIVE_IME_TYPE=<text>               type <text> into a new world's name,
                                         the way an input method commits it,
                                         and create the world
