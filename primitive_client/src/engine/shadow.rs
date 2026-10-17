@@ -909,6 +909,27 @@ impl ShadowCache {
         }
     }
 
+    /// **Whether the main picture has to be retaken for the player's own
+    /// figure**, or the near one alone will do (`NearCache::figure_due`).
+    /// Asked before `plan`, of the picture already taken.
+    ///
+    /// The near one alone will do while the figure as the main picture holds
+    /// it -- where the eye was when it was taken, `slid` from here, spread
+    /// over its reach and over its height sheared along the beam -- lies
+    /// inside the part of the near picture the receivers read alone, with
+    /// the near picture's centre up to `NEAR_RECENTRE` off the eye. Then the
+    /// main picture's copy of the figure is never read, and retaking it is a
+    /// whole shadow pass for nothing. A low sun shears a standing figure
+    /// across tens of blocks of picture, and then it is retaken as before.
+    pub fn figure_needs_main(&self, eye: DVec3, radius: f32, resolution: u32) -> bool {
+        let (Some(drawn), Some(near_half)) = (self.drawn, near_half_blocks(radius, resolution)) else {
+            return true;
+        };
+        let (sx, sz) = shear(drawn.sun.beam());
+        let spread = FIGURE_REACH + FIGURE_HEIGHT * sx.hypot(sz);
+        drawn.slid(eye) + NEAR_RECENTRE + spread > NEAR_FULL * near_half
+    }
+
     /// The geometry inside a world-space box changed: the next frame
     /// retakes the picture if anything in the box could cast into it.
     ///
@@ -1023,7 +1044,33 @@ pub fn near_resolution(resolution: u32) -> u32 {
 #[derive(Debug, Default)]
 pub struct NearCache {
     drawn: Option<NearDrawn>,
+    /// When the near picture was last retaken for the player's own figure
+    /// alone (`figure_due`).
+    figure_at: Option<f64>,
 }
+
+/// The near picture's half-width in blocks for a main one of `radius` blocks
+/// and `resolution` texels, or `None` where there is no near picture: the
+/// arithmetic of `NearCache::plan`, asked before there is a light to plan
+/// with.
+pub fn near_half_blocks(radius: f32, resolution: u32) -> Option<f64> {
+    let main_half = f64::from(radius + MARGIN);
+    let near_resolution = f64::from(near_resolution(resolution));
+    let ratio = (main_half * near_resolution / (f64::from(resolution.max(1)) * NEAR_HALF)).round();
+    (ratio >= 2.0).then(|| main_half * near_resolution / (f64::from(resolution.max(1)) * ratio))
+}
+
+/// Where the receivers stop reading the near picture alone, as a share of
+/// its half-width: `NEAR_BLEND.x` in `shader.wgsl`, which
+/// `the_near_picture_s_own_share_is_the_shader_s` holds to this.
+pub const NEAR_FULL: f64 = 0.78;
+
+/// How far the player's own figure reaches from the eye across the ground,
+/// in blocks -- an arm out and what it holds -- and over how much height,
+/// from the feet to a tool raised over the head. Generous: they only decide
+/// when the main picture is retaken anyway (`ShadowCache::figure_needs_main`).
+const FIGURE_REACH: f64 = 2.0;
+const FIGURE_HEIGHT: f64 = 2.5;
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 struct NearDrawn {
@@ -1096,6 +1143,54 @@ impl NearCache {
             [main.softness_texels / near_resolution as f32, (2.0 * half) as f32, 0.0, 0.0],
         ];
         Some(NearPlan { view, redraw, uniform })
+    }
+
+    /// **Whether the near picture alone is to be retaken for the player's
+    /// own figure this frame**: at most once a [`MOVING_CASTERS_EVERY`], as
+    /// the main one is for anything that moves.
+    ///
+    /// **The main picture does not need the player's own figure, and it was
+    /// retaken thirty times a second for it.** The figure breathes
+    /// (`player_pose::BREATH`), so a player standing still is a moving
+    /// caster, and the whole world was drawn again from the sun thirty times
+    /// a second -- in the bench world on a GTX 1050 Ti, 0.42 ms of the
+    /// average frame and every sixth frame 2.4 ms longer than the rest, which
+    /// was the frame's p95. Now: the shadow stage 0.03 ms, the p95 8.4-9.1 ms
+    /// down to 5.9-6.4, the near picture retaken thirty times a second and
+    /// the main one twice (`[F3]`'s `shadow pictures/s`). But nothing reads
+    /// the main picture where
+    /// the figure is: in the picture's own plane the figure stands where the
+    /// eye stands, the eye is never more than [`NEAR_RECENTRE`] from the
+    /// near picture's centre, and the receivers take the near picture alone
+    /// out to `NEAR_BLEND.x` of its half -- nineteen blocks at the usual
+    /// twenty-five (`near_place` in `shader.wgsl`). A shadow cast along the
+    /// beam is in the same place in the picture as the figure casting it,
+    /// however long it lies on the ground, so a stale figure in the main
+    /// picture is never looked at. The near picture is drawn over a few
+    /// chunks rather than the whole radius (`LightView::might_shade`).
+    ///
+    /// Only the player's own figure: another player, or an animal, can be
+    /// anywhere in the radius, and the main picture is still retaken for
+    /// them as before.
+    ///
+    /// **A frame that retakes the main picture retakes the figure with it**
+    /// (`main_redrawn`), and counts as this thirtieth's picture of it. The
+    /// first version kept its own clock beside the main one's, and with an
+    /// animal walking near -- the main picture retaken thirty times a second
+    /// for it -- the near one was taken sixty times a second, thirty with
+    /// the main one and thirty more for the figure a frame later, which was
+    /// more than before this existed (`shadow pictures/s` read 31/61).
+    pub fn figure_due(&mut self, now: f64, main_redrawn: bool) -> bool {
+        if main_redrawn {
+            self.figure_at = Some(now);
+            return false;
+        }
+        let tick = |seconds: f64| (seconds / MOVING_CASTERS_EVERY).floor();
+        let due = self.figure_at.is_none_or(|at| now < at || tick(now) > tick(at));
+        if due {
+            self.figure_at = Some(now);
+        }
+        due
     }
 
     pub fn forget(&mut self) {

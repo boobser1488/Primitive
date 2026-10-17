@@ -789,6 +789,79 @@ fn a_near_texel_is_a_whole_quarter_of_a_main_one_or_finer() {
     }
 }
 
+/// `near_half_blocks` is asked before there is a light to plan with, so it
+/// has to be the plan's own arithmetic: there is a near picture exactly where
+/// it says, and it is as wide as it says.
+#[test]
+fn the_near_picture_s_width_is_known_before_it_is_planned() {
+    for (resolution, radius) in [(2048, 96.0f32), (8192, 192.0), (4096, 128.0), (1024, 64.0), (512, 400.0), (8192, 16.0)] {
+        let eye = Vec3::new(5.0, 70.0, 5.0);
+        let main = LightView::new(sun_at(0.62), eye, Vec3::ZERO, radius, resolution, 1.0);
+        let near = NearCache::default().plan(&main, true, eye, resolution);
+        let half = near_half_blocks(radius, resolution);
+        assert_eq!(near.is_some(), half.is_some(), "{resolution} over {radius}");
+        if let (Some(near), Some(half)) = (near, half) {
+            assert!((f64::from(near.uniform[1][1]) - 2.0 * half).abs() < 1e-3, "{resolution} over {radius}: {} against {half}", near.uniform[1][1]);
+        }
+    }
+}
+
+/// `NEAR_FULL` decides when the main picture can keep a stale figure, and the
+/// shader decides where the main picture is read: they have to be one number.
+#[test]
+fn the_near_picture_s_own_share_is_the_shader_s() {
+    let shader = include_str!("shader.wgsl");
+    let wanted = format!("const NEAR_BLEND: vec2<f32> = vec2<f32>({NEAR_FULL:.2},");
+    assert!(shader.contains(&wanted), "shader.wgsl has no `{wanted}`");
+}
+
+/// **A player standing under a high sun retakes the near picture alone for
+/// their own figure**; one who has walked off where the main picture was
+/// taken, or stands under a low sun that shears the figure across the
+/// picture, retakes the main one as before -- the two cases where the main
+/// picture's copy of the figure could be read.
+#[test]
+fn only_the_near_picture_follows_a_still_player_s_own_figure() {
+    let origin = Vec3::new(1_000_064.0, 0.0, -2_000_000.0);
+    let eye = Vec3::new(1_000_060.0, 72.6, -1_999_995.0);
+    for (hour, still_needs_main) in [(0.5, false), (0.62, false), (0.27, true)] {
+        let mut cache = ShadowCache::default();
+        assert!(cache.figure_needs_main(eye.as_dvec3(), 192.0, 8192), "with no picture yet the main one has to be taken");
+        cache.plan(sun_at(hour), eye.as_dvec3(), origin, 192.0, 8192, 1.0, false, 0.0);
+        assert_eq!(cache.figure_needs_main(eye.as_dvec3(), 192.0, 8192), still_needs_main, "standing at {hour}");
+        let walked = eye + Vec3::new(10.0, 0.0, 10.0);
+        assert!(cache.figure_needs_main(walked.as_dvec3(), 192.0, 8192), "walked off at {hour}");
+    }
+    // ...and with no near picture at all, the main one is the only one.
+    let mut cache = ShadowCache::default();
+    cache.plan(sun_at(0.5), eye.as_dvec3(), origin, 16.0, 8192, 1.0, false, 0.0);
+    assert!(cache.figure_needs_main(eye.as_dvec3(), 16.0, 8192));
+}
+
+/// The near picture alone is retaken for the figure no more often than the
+/// main one is for anything that moves: once a thirtieth of the clock.
+#[test]
+fn the_near_picture_follows_the_figure_thirty_times_a_second_at_any_frame_rate() {
+    let mut near = NearCache::default();
+    let taken = (0..240).filter(|frame| near.figure_due(f64::from(*frame) / 240.0, false)).count();
+    assert!((30..=31).contains(&taken), "{taken} pictures in a second at 240 frames");
+}
+
+/// With the main picture retaken thirty times a second for an animal, the
+/// figure rides along with it rather than taking a second near picture of
+/// its own a frame later.
+#[test]
+fn a_main_picture_taken_this_thirtieth_is_the_figure_s_picture_too() {
+    let mut near = NearCache::default();
+    let tick = |frame: u32| (f64::from(frame) / 240.0 / (1.0 / 30.0)).floor();
+    let mut extra = 0;
+    for frame in 0..240u32 {
+        let main = frame == 0 || tick(frame) > tick(frame - 1);
+        extra += usize::from(near.figure_due(f64::from(frame) / 240.0, main));
+    }
+    assert_eq!(extra, 0, "the figure took {extra} near pictures of its own beside the main one's");
+}
+
 /// The near picture moves in whole near texels in the main picture's axes,
 /// so a still block keeps its place inside its near texel while the eye
 /// walks and the near picture is retaken round it.

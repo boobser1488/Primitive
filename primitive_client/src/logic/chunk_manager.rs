@@ -29,6 +29,83 @@ fn is_body(id: BlockId) -> bool {
     primitive_shared::types::block_kind(id) == primitive_shared::types::BLOCK_CORPSE
 }
 
+/// **The hash of a chunk's position, for the map every block lookup goes
+/// through.**
+///
+/// `block_at` is a hash of a `ChunkPos` and a read out of the chunk, and
+/// the read is the cheap half: the standard map hashes with SipHash, a
+/// keyed hash built to stand up to an adversary choosing the keys, which
+/// on two `i32`s is most of the lookup. And the lookups are not few: the
+/// sun's rays alone (`sun_fx::seen_through`) walk two thousand cells a
+/// frame, the body's collision and the sound's ear walk more, all of it
+/// on the main thread, all of it now in the frame the player waits for
+/// (`GraphicsState::acquire` waits for the card before the frame starts,
+/// so the CPU's part of a frame is no longer hidden behind the GPU's).
+///
+/// This is FxHash's step -- rotate, xor, multiply by a large odd number --
+/// which is what rustc keys its own tables with. **Safe here because of
+/// who chooses the keys**: the client's own chunk map holds what the
+/// server sent, and a server that wanted to slow its own player down
+/// would not need colliding keys to do it. The server's tables, keyed by
+/// what strangers on a socket ask for, keep SipHash.
+///
+/// **And for the one walk long enough to want it, a cursor too**
+/// (`BlockCursor`): a hasher makes every lookup cheaper, a cursor makes most
+/// of a ray's lookups not happen. Measured on the sun's rays in the bench
+/// world (`[cpu]`'s `sun`): 0.073-0.080 ms a frame on SipHash, 0.047 on
+/// this, 0.031-0.042 through the cursor. A cursor alone was the other way
+/// to write it, and wins nothing on a scattered read, of which the frame
+/// makes thousands.
+#[derive(Clone)]
+pub struct ChunkHasher(u64, Option<std::collections::hash_map::DefaultHasher>);
+
+impl Default for ChunkHasher {
+    fn default() -> Self {
+        static SIP: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+        let sip = *SIP.get_or_init(|| std::env::var("PRIMITIVE_OPT_SIPHASH").is_ok_and(|v| v.trim() == "1"));
+        ChunkHasher(0, sip.then(std::collections::hash_map::DefaultHasher::new))
+    }
+}
+
+impl std::hash::Hasher for ChunkHasher {
+    fn finish(&self) -> u64 {
+        match &self.1 {
+            Some(sip) => sip.finish(),
+            None => self.0,
+        }
+    }
+
+    fn write(&mut self, bytes: &[u8]) {
+        if let Some(sip) = &mut self.1 {
+            sip.write(bytes);
+            return;
+        }
+        for &byte in bytes {
+            self.add(u64::from(byte));
+        }
+    }
+
+    // `#[derive(Hash)]` on `ChunkPos` writes its two coordinates as two
+    // `i32`s: this is the whole of the work a lookup does.
+    fn write_i32(&mut self, value: i32) {
+        if let Some(sip) = &mut self.1 {
+            sip.write_i32(value);
+            return;
+        }
+        self.add(u64::from(value as u32));
+    }
+}
+
+impl ChunkHasher {
+    #[inline]
+    fn add(&mut self, word: u64) {
+        self.0 = (self.0.rotate_left(5) ^ word).wrapping_mul(0x51_7c_c1_b7_27_22_0a_95);
+    }
+}
+
+/// The map's hasher, built fresh (and empty) for every map.
+pub type ChunkHash = std::hash::BuildHasherDefault<ChunkHasher>;
+
 pub struct ChunkManager {
     /// Behind an `Arc` so a chunk can be handed to a worker thread
     /// without copying it.
@@ -47,7 +124,10 @@ pub struct ChunkManager {
     /// `primitive_shared::packed` for the measurement and the form. The
     /// network thread packs a chunk before it ever reaches the frame (see
     /// `network::Incoming`), so nothing here pays for it.
-    loaded: HashMap<ChunkPos, std::sync::Arc<PackedChunk>>,
+    ///
+    /// **Hashed by [`ChunkHasher`], not by the standard map's SipHash.**
+    /// See there for what that is worth and why it is safe here.
+    loaded: HashMap<ChunkPos, std::sync::Arc<PackedChunk>, ChunkHash>,
     /// Chunks that have arrived from the server but haven't been
     /// integrated yet (integration is budgeted -- see `integrate_chunks`
     /// in main.rs).
@@ -191,6 +271,40 @@ impl Column<'_> {
     }
 }
 
+/// **`block_at` for a walk**: the same answer, with the chunk the last
+/// cell was in kept so the next cell in it is not looked up again.
+///
+/// `Column`'s move for a line that is not vertical. A ray toward the sun
+/// (`sun_fx::seen_through`) crosses two hundred cells and a dozen chunks,
+/// and asking the map for the chunk at every cell is asking it the same
+/// question sixteen times running. A `Cell` rather than `&mut self` so it
+/// can stand behind the `Fn` the walks are written against.
+pub struct BlockCursor<'a> {
+    chunks: &'a ChunkManager,
+    last: std::cell::Cell<Option<(ChunkPos, Option<&'a PackedChunk>)>>,
+}
+
+impl<'a> BlockCursor<'a> {
+    /// Exactly `ChunkManager::block_at`: air above and below the world,
+    /// `None` in a chunk that is not loaded.
+    #[inline]
+    pub fn block_at(&self, gx: i32, gy: i32, gz: i32) -> Option<BlockId> {
+        if gy < 0 || gy as usize >= CHUNK_SIZE_Y {
+            return Some(BLOCK_AIR);
+        }
+        let (pos, lx, lz) = ChunkPos::from_global(gx, gz);
+        let chunk = match self.last.get() {
+            Some((at, kept)) if at == pos => kept,
+            _ => {
+                let found = self.chunks.loaded.get(&pos).map(|c| &**c);
+                self.last.set(Some((pos, found)));
+                found
+            }
+        };
+        chunk.map(|c| c.get(lx, gy as usize, lz))
+    }
+}
+
 /// The eight neighbours, in a fixed order.
 pub const NEIGHBOUR_OFFSETS: [(i32, i32); 8] = [
     (-1, -1),
@@ -206,7 +320,7 @@ pub const NEIGHBOUR_OFFSETS: [(i32, i32); 8] = [
 impl ChunkManager {
     pub fn new(render_distance: i32) -> Self {
         Self {
-            loaded: HashMap::new(),
+            loaded: HashMap::default(),
             arrived: HashSet::new(),
             pending: HashMap::new(),
             render_distance: render_distance.max(1),
@@ -907,6 +1021,11 @@ impl ChunkManager {
     #[allow(dead_code)] // the natural single-cell query; physics reads columns
     pub fn is_solid(&self, gx: i32, gy: i32, gz: i32) -> bool {
         matches!(self.block_at(gx, gy, gz), Some(id) if is_collidable(id))
+    }
+
+    /// A [`BlockCursor`] over the loaded world.
+    pub fn cursor(&self) -> BlockCursor<'_> {
+        BlockCursor { chunks: self, last: std::cell::Cell::new(None) }
     }
 
     /// One vertical column of the world, found once and then read

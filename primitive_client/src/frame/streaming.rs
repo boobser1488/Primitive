@@ -134,6 +134,9 @@ pub fn mesh(
     // budget threaded through as an argument is a budget that can be
     // handed to the wrong phase.
     let mesh_ms = streaming_budget(settings.mesh_budget_ms, dt, world_ready);
+    // `[cpu]`: the sky's tick and the weather, which run between the two
+    // halves of streaming, end here.
+    debug_stats.split(3);
 
     // Which chunks are near enough to deserve their
     // detail back, and which have fallen far enough to
@@ -186,6 +189,7 @@ pub fn mesh(
             dirty_set,
         );
     }
+    debug_stats.split(4);
     dispatch_meshing(
         urgent,
         dirty,
@@ -204,6 +208,7 @@ pub fn mesh(
         mesh_ms,
         debug_stats,
     );
+    debug_stats.split(5);
     collect_worker_results(
         mesher,
         graphics,
@@ -221,5 +226,5 @@ pub fn mesh(
         mesh_ms,
         debug_stats,
     );
-
+    debug_stats.split(6);
 }

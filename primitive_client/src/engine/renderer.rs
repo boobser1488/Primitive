@@ -1737,6 +1737,12 @@ pub struct GraphicsState {
     /// the main thread, and whether it runs once a second or every frame
     /// is the whole of its price. See `update_section_walk`.
     pub section_walks: u32,
+    /// How many times the sun's shadow pictures have been taken since the
+    /// start, the main one and the near one (`shadow::ShadowCache`,
+    /// `shadow::NearCache`): the `[F3]` line's `shadow pictures/s`. The near
+    /// pass carries no GPU marks of its own, so its cost hides in `wait`,
+    /// and a count is the only way to see how often it is paid.
+    pub shadow_pictures: (u32, u32),
     pub section_walk_ms: f32,
     /// How long the last frame spent recording draws, and how long it
     /// then spent handing them over. Split because they answer different
@@ -1771,11 +1777,21 @@ pub struct Scene<'a> {
     /// own included, and nothing else of `actor_mesh`. Drawn only into the
     /// shadow map, so with the shadows off it is never read.
     pub figure_shadow_mesh: Option<&'a DynamicMesh>,
-    /// Whether `figure_shadow_mesh` is not what it was a build ago: a
-    /// figure that moves is a moving caster as an animal is, and the
-    /// shadow picture is retaken for it. See `frame::scene::FigureWatch`.
+    /// Whether the other figures in `figure_shadow_mesh` -- everybody's but
+    /// the player's own -- are not what they were a build ago: a figure that
+    /// moves is a moving caster as an animal is, and the shadow picture is
+    /// retaken for it. See `frame::scene::FigureWatch`.
     pub figures_moved: bool,
+    /// Whether the player's own figure, the last part of
+    /// `figure_shadow_mesh`, moved -- counted apart from everybody else's,
+    /// because only the near shadow picture has to follow it
+    /// (`shadow::NearCache::figure_due`).
+    pub own_figure_moved: bool,
     pub entity_mesh: Option<&'a DynamicMesh>,
+    /// Whether `entity_mesh` is not what it was a build ago -- the same
+    /// question `figures_moved` asks of the figures, and for the same
+    /// picture. See `frame::scene::FigureWatch`.
+    pub entities_moved: bool,
     pub item_mesh: Option<&'a DynamicMesh>,
     pub break_mesh: Option<&'a DynamicMesh>,
     /// The prints in the ground (`engine::tracks`), in their own vertex
@@ -3005,6 +3021,7 @@ impl GraphicsState {
             cutout_indices_last_frame: 0,
             chunks_culled_last_frame: 0,
             section_walks: 0,
+            shadow_pictures: (0, 0),
             section_walk_ms: 0.0,
             encode_time_last_frame: std::time::Duration::ZERO,
             present_time_last_frame: std::time::Duration::ZERO,
@@ -4309,7 +4326,9 @@ impl GraphicsState {
             actor_mesh,
             figure_shadow_mesh,
             figures_moved,
+            own_figure_moved,
             entity_mesh,
+            entities_moved,
             item_mesh,
             break_mesh,
             track_mesh,
@@ -4405,6 +4424,14 @@ impl GraphicsState {
             .map(|map| map.resolution)
             .filter(|_| !params.speck_hunt);
         let strength = crate::engine::shadow::strength(params.sun_direction, params.overcast);
+        // The player's own figure moved, and only the near picture need
+        // follow it. See `NearCache::figure_due`; asked of the picture as it
+        // stands, before this frame's plan can retake it.
+        let own_figure_near_only = own_figure_moved
+            && crate::engine::opt::own_figure_near()
+            && resolution.is_some_and(|resolution| {
+                !self.shadow_cache.figure_needs_main(camera.position, self.shadow_radius, resolution)
+            });
         let shadow_plan = match resolution {
             Some(resolution) if strength > 0.0 => Some(self.shadow_cache.plan(
                 params.sun_direction,
@@ -4418,8 +4445,26 @@ impl GraphicsState {
                 // were -- just after respawning, typically -- had their own
                 // shadow retaken only when the sun stepped, two or three
                 // times a second: a shadow that walked in jerks.
-                entity_mesh.is_some_and(|mesh| !mesh.is_empty())
-                    || (figures_moved && figure_shadow_mesh.is_some_and(|mesh| !mesh.is_empty())),
+                //
+                // **And the animals are asked whether they moved, not
+                // whether they are there.** "Any entity in the world" was
+                // the rule, and in the bench world that was four things
+                // lying still: the picture was retaken thirty times a
+                // second for nothing. Measured on a GTX 1050 Ti with the
+                // player's own figure off (`PRIMITIVE_FIRST_PERSON_BODY=0`,
+                // so nothing else moved): the shadow stage 0.33 ms a frame
+                // against 0.02, and the frame's p95 12.7 ms against 4.7.
+                // Compared as the figures are (`FigureWatch`); one that goes
+                // -- picked up, walked off -- is a change too, so its shadow
+                // leaves with it, where "is there one" kept the shadow of the
+                // last one in the picture until the sun stepped.
+                (if crate::engine::opt::entity_watch() {
+                    entities_moved
+                } else {
+                    entity_mesh.is_some_and(|mesh| !mesh.is_empty())
+                })
+                    || ((figures_moved || (own_figure_moved && !own_figure_near_only))
+                        && figure_shadow_mesh.is_some_and(|mesh| !mesh.is_empty())),
                 f64::from(params.elapsed_seconds),
             )),
             _ => None,
@@ -4430,7 +4475,11 @@ impl GraphicsState {
         // (`shadow::NearCache`): retaken with the main one, and when the eye
         // has walked off its centre.
         let near_plan = match (&light, &self.shadows) {
-            (Some(light), Some(map)) => self.near_cache.plan(light, shadow_drawn, camera_rel, map.resolution),
+            (Some(light), Some(map)) => {
+                let for_figure = own_figure_near_only
+                    && self.near_cache.figure_due(f64::from(params.elapsed_seconds), shadow_drawn);
+                self.near_cache.plan(light, shadow_drawn || for_figure, camera_rel, map.resolution)
+            }
             _ => None,
         };
         let (shadow_view_proj, shadow_params, mut shadow_bias) = match (&light, &self.shadows) {
@@ -4565,6 +4614,8 @@ impl GraphicsState {
             .write_buffer(&self.globals_buffer, 0, bytemuck::bytes_of(&globals));
         // The near picture's casters read the same globals through its own
         // camera: a copy, written only on a frame that takes the picture.
+        self.shadow_pictures.0 += u32::from(shadow_drawn);
+        self.shadow_pictures.1 += u32::from(near_plan.as_ref().is_some_and(|near| near.redraw));
         let near_drawn = match (&near_plan, self.shadows.is_some()) {
             (Some(near), true) if near.redraw => {
                 let near_globals = Globals { shadow_view_proj: near.view.view_proj.to_cols_array_2d(), ..globals };

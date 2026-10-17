@@ -1281,6 +1281,7 @@ fn run(
     // *is* -- see `engine::capture::Look`.
     let forced_look = engine::capture::Look::from_env();
     let forced_eye = engine::capture::forced_eye();
+    let eye_drift = engine::capture::eye_drift();
     let look_frames = forced_look.as_ref().map_or(1, |look| look.frames);
     let mut shots_taken: u32 = 0;
 
@@ -2966,6 +2967,8 @@ fn run(
                         woke_at = Some(now);
                     }
                     debug_stats.record_frame(frame_time);
+                    // `[cpu]`: `sim`, phase by phase. See `DebugStats::cpu_phase_ms`.
+                    debug_stats.split_start(now);
 
                     let mut disconnected: Option<String> = None;
                     drain_network(
@@ -3036,6 +3039,7 @@ fn run(
                         Some(&mut chat),
                         &audio,
                     );
+                    debug_stats.split(0);
 
                     // The screens the messages just drained caused: the
                     // cairn's name, the morning, dying, a chest or a
@@ -3066,6 +3070,7 @@ fn run(
                         &mut chest_lid,
                         &mut debug_stats,
                     );
+                    debug_stats.split(1);
 
                     // The session ended without the player asking. Tear
                     // it down here, at the top of the frame, rather than
@@ -3090,6 +3095,7 @@ fn run(
                         &mut journal.explored,
                         &mut debug_stats,
                     );
+                    debug_stats.split(2);
 
                     sky.tick(dt);
                     // What a line said now will be stamped with. Once a
@@ -3349,6 +3355,7 @@ fn run(
                         net.send(ClientMessage::FreeLook { on: free_look.is_held() });
                         debug_stats.network_messages_out_this_second += 1;
                     }
+                    debug_stats.split(7);
                     menu.tick(dt);
 
                     remote_players.tick(dt);
@@ -3477,6 +3484,7 @@ fn run(
                     // the stamina bill -- one frame of the body, and
                     // whether the player is really running. See
                     // `frame::body`.
+                    debug_stats.split(8);
                     let really_running = frame::body::step(
                         dt,
                         frame_time.as_secs_f32(),
@@ -3513,6 +3521,7 @@ fn run(
                         &mut arms,
                         &mut debug_stats,
                     );
+                    debug_stats.split(9);
                     // The weather, the particles, the small life, the
                     // wind and the line in the water -- after the body
                     // and before the camera draws them. See
@@ -3542,6 +3551,7 @@ fn run(
                         &mut bleed_in,
                         &mut debug_stats,
                     );
+                    debug_stats.split(10);
                     // The eye of a body that is sitting or lying is not at
                     // standing height: see `logic::posture`. Only the view
                     // moves -- the aim still comes from `eye_position`,
@@ -3657,6 +3667,8 @@ fn run(
                     // frame so a camera held in the air is not a fall
                     // the server bills for. See `capture::forced_eye`.
                     if let Some(place) = forced_eye {
+                        let seconds = world_ready_since.map_or(0.0, |since| since.elapsed().as_secs_f64());
+                        let place = place + glam::DVec3::new(eye_drift.x, 0.0, eye_drift.y) * seconds;
                         player.position = place
                             - glam::DVec3::new(
                                 0.0,
@@ -3728,6 +3740,7 @@ fn run(
                     const HEALTH_GHOST_DRAIN_PER_SEC: f32 = 8.0;
                     recent_health =
                         (recent_health - HEALTH_GHOST_DRAIN_PER_SEC * dt).max(health);
+                    debug_stats.split(11);
 
                     request_and_unload(
                         &mut chunks,
@@ -3738,6 +3751,7 @@ fn run(
                         &mut graphics,
                         &mut debug_stats,
                     );
+                    debug_stats.split(12);
 
                     // On a raft, the feet are sent as a place on its deck; see
                     // `ClientMessage::Deck` for why a world position is the
@@ -3898,6 +3912,7 @@ fn run(
 
                     // What the world sounds like this frame, read off
                     // everything above it. See `frame::sound`.
+                    debug_stats.split(13);
                     frame::sound::update(
                         dt,
                         &settings,
@@ -3921,6 +3936,7 @@ fn run(
                         &mut soundscape,
                         &mut shake,
                     );
+                    debug_stats.split(14);
 
                     input.end_frame();
 
@@ -4026,6 +4042,7 @@ fn run(
                     // the same reason as the curve: only this caller knows
                     // the planet (`engine::stars`).
                     params.stars = sky.star_uniform(worldgen.latitude_degrees(player.position.z.floor() as i32));
+                    debug_stats.split(15);
                     // **The heat haze** (`engine::haze`): the hot ground
                     // under a high sun, and the fires the smoke rises from.
                     // Only this caller knows all of it -- the air the server
@@ -4078,6 +4095,7 @@ fn run(
                     // ghosts and the shafts, and how much of the light the
                     // blocks between the eye and the sun leave. Only this
                     // caller has the chunks, the sky and the fog together.
+                    debug_stats.split(16);
                     let sun_level = engine::opt::sun_effects(settings.sun_effects);
                     params.sun_fx = if sun_level == engine::sun_fx::SunEffects::Off {
                         engine::sun_fx::SunFx::default()
@@ -4090,8 +4108,16 @@ fn run(
                         // sky, sun and all, is what is there.
                         let reach = if params.fog_enabled { params.fog_end.min(params.view_distance) } else { params.view_distance };
                         let top = primitive_shared::types::CHUNK_SIZE_Y as i32;
+                        // Through a cursor: seven rays of two hundred cells,
+                        // each a dozen chunks long, are two thousand lookups
+                        // of a few hundred chunks. See `BlockCursor`.
+                        let cursor = chunks.cursor();
                         let seen = |toward: glam::Vec3| {
-                            engine::sun_fx::seen_through(eye, toward, reach, top, |x, y, z| chunks.block_at(x, y, z))
+                            if engine::opt::sun_cursor() {
+                                engine::sun_fx::seen_through(eye, toward, reach, top, |x, y, z| cursor.block_at(x, y, z))
+                            } else {
+                                engine::sun_fx::seen_through(eye, toward, reach, top, |x, y, z| chunks.block_at(x, y, z))
+                            }
                         };
                         let sun_toward = -sky.sun_direction();
                         let moon_toward = -sky.moon_direction();
@@ -4111,6 +4137,7 @@ fn run(
                         };
                         engine::sun_fx::effects(sun_level, &conditions, sun_seen, moon_seen)
                     };
+                    debug_stats.split(17);
                     let loading = if world_ready {
                         None
                     } else {
@@ -4123,6 +4150,7 @@ fn run(
                     let (info, heat) = frame::readout::gather(
                         now,
                         &settings,
+                        debug_panel_allowed,
                         &window,
                         &graphics,
                         &player,
@@ -4156,13 +4184,21 @@ fn run(
                         &mut last_heat,
                         &mut heat_was_open,
                     );
+                    debug_stats.split(18);
                     // The bench clock starts on the first frame with a
                     // world in front of it, not at launch: loading one
                     // takes seconds and none of them are frame time. Here
                     // rather than in the readout because ending the run
                     // is the event loop's, not a readout's. See
                     // `bench_seconds`.
-                    if info.is_some() {
+                    //
+                    // **Every world frame, not only the ones with a
+                    // readout.** It asked `info.is_some()`, which was every
+                    // frame of a bench while the readout was built every
+                    // frame the stats were on; built only for its readers now
+                    // (`readout::gather`), a clock gated on it would start and
+                    // stop up to a quarter of a second late.
+                    {
                         if let Some(seconds) = bench_seconds {
                             let started = *bench_started.get_or_insert_with(Instant::now);
                             // **`PRIMITIVE_MSAA_SWEEP=<seconds>` steps
@@ -4282,6 +4318,7 @@ fn run(
                     // Laid out only when something on it changed, and it
                     // says whether it did -- which is what tells the
                     // renderer to re-upload. See `frame::interface`.
+                    debug_stats.split(19);
                     journal.set_detailed_numbers(settings.detailed_numbers);
                     let ui_rebuilt = frame::interface::build(
                         now,
@@ -4333,6 +4370,7 @@ fn run(
                         &mut ui_key,
                         &mut ui_vertices,
                     );
+                    debug_stats.split(20);
 
                     // The moving geometry, on the rebuild clock, and the
                     // lamp volume that lights it. See `frame::scene`.
@@ -4378,6 +4416,7 @@ fn run(
                         &mut chunk_versions,
                         &mut dynamic,
                     );
+                    debug_stats.split(21);
 
                     // Everything above was this frame's own work; what
                     // follows is the renderer's. See
@@ -4391,6 +4430,8 @@ fn run(
                             actor_mesh: Some(&dynamic.actor_mesh),
                             figure_shadow_mesh: Some(&dynamic.figure_shadow_mesh),
                             figures_moved: dynamic.figures_moved,
+                            own_figure_moved: dynamic.own_figure_moved,
+                            entities_moved: dynamic.entities_moved,
                             entity_mesh: Some(&dynamic.entity_mesh),
                             item_mesh: Some(&dynamic.item_mesh),
                             break_mesh: Some(&dynamic.break_mesh),
@@ -8117,7 +8158,11 @@ fn dispatch_meshing(
         // a mountain's bands start nearer than a meadow's
         // (`lod::band_start`).
         let mut cache = mesher.take_cache();
+        let filling = ui::debug::cpu_split_on().then(Instant::now);
         cache.fill(pos, chunks, light);
+        if let Some(filling) = filling {
+            debug_stats.fill_ms_this_second += filling.elapsed().as_secs_f32() * 1000.0;
+        }
         // What is in the pit kilns here, which the blocks do not say.
         cache.set_pottery(chunks.pit_pottery_in(pos));
         // ...and which chests here have their lid in the frame's hands
