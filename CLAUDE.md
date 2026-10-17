@@ -184,7 +184,27 @@ PRIMITIVE_PACK=<page>                   open the pack on body, pack, rucksack
 PRIMITIVE_IME_TYPE=<text>               type <text> into a new world's name,
                                         the way an input method commits it,
                                         and create the world
+PRIMITIVE_EYE_DRIFT=<dx>,<dz>           carry PRIMITIVE_EYE along at so many
+                                        blocks a second: streaming measured
+                                        on the move, the same ground every run
+PRIMITIVE_CPU_SPLIT=1                   a [cpu] line beside [F3]: the frame's
+                                        own `sim` phase by phase, and what the
+                                        mesh dispatch spent copying
 ```
+
+`sim`, `encode` and `present` add straight onto the GPU's time now, because
+the frame waits for the card before it starts (`GraphicsState::acquire`):
+a tenth of a millisecond out of the CPU's part is a tenth off every frame.
+`[cpu]` is where that tenth is found, without a profiler -- this machine has
+none and a phone never will. The `[F3]` line's `shadow pictures/s
+main/near` counts how often the sun's two shadow pictures were retaken; the
+near one carries no GPU marks, so its cost hides in `wait` and the count is
+how it is seen.
+
+The bench world is not still: animals wander in and out of it on the
+server's clock, and one walking near the player retakes the shadow picture
+thirty times a second (`entities=` and `shadow pictures/s` say when). Compare
+runs with the same animals in them, or seconds without any.
 
 **The frame-cost switches** (`engine/opt.rs`), one per hypothesis, so that a
 run with one and a run without it differ in exactly one thing. They exist
@@ -238,7 +258,27 @@ PRIMITIVE_OPT_HAZE=1              the heat haze drawn at that strength over
                                   the setting say (`=0` never): the haze
                                   pass priced in any world, since nothing
                                   is hot in the bench world at its hour
+PRIMITIVE_OPT_OWN_FIGURE_NEAR=0   the player's own breathing figure retakes
+                                  the main shadow picture again, not only
+                                  the near one (`NearCache::figure_due`)
+PRIMITIVE_OPT_ENTITY_WATCH=0      the shadow picture retaken for animals
+                                  that are there rather than ones that moved
+PRIMITIVE_OPT_SUN_CURSOR=0        the sun's rays look the chunk up again at
+                                  every cell (`BlockCursor`)
+PRIMITIVE_OPT_SIPHASH=1           the client's chunk map back on SipHash
+                                  (`ChunkHasher`)
+PRIMITIVE_OPT_READOUT_EVERY_FRAME=1  the F3 page built on every frame the
+                                  stats are on, as benches paid for it
 ```
+
+**With shadows on, the four `NO_` switches measure nothing.** The terrain is
+then drawn by the `_shadowed` entry points (`fs_solid_shadowed`,
+`fs_cutout_shadowed`), which the ablations do not reach: on the GTX 1050 Ti
+with soft shadows every one of them read 4.20-4.24 ms against 4.21 stock.
+Turn the shadows off to use them. With shadows on, the shadows themselves
+are the thing to price: off, the frame's GPU time went 4.21 ms to 2.82 --
+the map pass 0.38, and what reading it costs the cut-out (0.67) and the
+solid pass (0.34).
 
 The four `NO_` switches make the picture wrong on purpose: they are
 instruments, not settings, and they exist because the device said shading is
