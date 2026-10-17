@@ -35,7 +35,6 @@
 //! | `craft/`    | `crafting`, `discovery`, `ladder`, `quality`, `minigame`, `tools`, `clay`, `ferment`, `seal` |
 //! | `creatures/` | `animals`, `youth`, `husbandry`, `horse`, `bees`, `vermin`, `snare`, `pitfall`, `fishing` |
 //! | `survival/` | `body`, `food`, `comfort`, `shelter`, `wet`, `injury`, `downed`, `load`, `haunt` |
-//! | `mind/`     | `aptitude`, `bestiary`, `pondering` |
 //! | `items/`    | `inventory`, `equipment`, `cache`, `trail` |
 //! | `fight/`    | `combat`, `hit`, `archery`, `arms`, `throwing` |
 //! | `building/` | `build`, `lean_to`, `rack`, `raft`, `spikes`, `saltpan` |
@@ -64,7 +63,6 @@ pub mod fire;
 pub mod craft;
 pub mod creatures;
 pub mod survival;
-pub mod mind;
 pub mod items;
 pub mod fight;
 pub mod building;
@@ -77,7 +75,6 @@ pub use fire::{campfire, hearth, pit, wildfire};
 pub use craft::{crafting, discovery, ladder, quality, minigame, tools, clay, ferment, seal};
 pub use creatures::{animals, youth, husbandry, horse, bees, vermin, snare, pitfall, fishing, carcass};
 pub use survival::{body, breath, food, comfort, shelter, wet, injury, downed, load, haunt, corpse};
-pub use mind::{aptitude, bestiary, pondering};
 pub use items::{inventory, equipment, cache, trail};
 pub use fight::{combat, hit, archery, arms, throwing};
 pub use building::{build, lean_to, rack, raft, spikes, saltpan};

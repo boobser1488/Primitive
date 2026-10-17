@@ -767,49 +767,80 @@ fn a_player_who_left_while_down_comes_back_down_where_they_lay() {
     assert_eq!(back.died_at, None, "a body that is down was finished as a death");
 }
 
+/// A profile as format 14 wrote one, with a mind of every shape it could
+/// hold: rolled traits, a creature and a block in the bestiary, and a recipe
+/// half thought over. `name` and `stones` tell two of them apart.
+fn a_version_fourteen_profile(name: &str, stones: u32) -> ProfileV14 {
+    let mut inventory = Inventory::new();
+    inventory.add(BLOCK_STONE, stones);
+    ProfileV14 {
+        uuid: Uuid::of_name(name),
+        username: name.to_string(),
+        inventory,
+        position: (10.5, 40.0, -3.5),
+        yaw: 0.5,
+        pitch: -0.25,
+        health: 12.0,
+        selected_slot: 2,
+        joins: 7,
+        operator: true,
+        nourishment: 9.0,
+        equipment: Equipment::new(),
+        hydration: 8.0,
+        body_c: primitive_shared::body::NEUTRAL_C,
+        wetness: 0.0,
+        sick_for: 0.0,
+        injuries: Injuries::default(),
+        fatigue: 0.3,
+        discovered: vec![BLOCK_STONE],
+        bags: vec![(1, 2, 3)],
+        trail: Trail::default(),
+        downed: None,
+        mind: MindV14 {
+            aptitudes: (true, vec![(3, [0.42, 0.1, 0.9, 12.0]), (7, [0.3, 0.05, 0.8, 0.0])]),
+            bestiary: vec![(SubjectV14::Creature(0), 2), (SubjectV14::Block(BLOCK_STONE), 0)],
+            pondering: Some((BLOCK_STONE, 0.4)),
+        },
+    }
+}
+
+/// **A world saved while players had traits and a bestiary comes back with
+/// everything else they had, and the mind left behind.** Two players, so a
+/// mind read one byte short or one byte long would shear the second one --
+/// her pack, her place, her name -- and the test would say so.
 #[test]
-fn what_a_player_has_become_survives_a_restart() {
-    use primitive_shared::aptitude::{Aptitude, Aptitudes};
-    use primitive_shared::bestiary::{Knowledge, Subject};
-    let dir = scratch("mind");
+fn a_version_fourteen_file_comes_back_with_everything_and_its_mind_left_behind() {
+    let dir = scratch("v14");
     std::fs::create_dir_all(&dir).expect("mkdir");
+    let old = vec![a_version_fourteen_profile("elder", 4), a_version_fourteen_profile("younger", 9)];
+    let bytes = bincode::serialize(&SaveFileV14 { version: VERSION_WITH_A_MIND, profiles: old }).expect("serialize");
+    std::fs::write(Profiles::path(&dir), bytes).expect("write");
+
     let mut profiles = Profiles::new();
-    let joined = profiles.restore("thinker", SPAWN, 20.0);
-    assert_eq!(joined.mind, Mind::default(), "a first visit arrived knowing something");
-    let mut mind = Mind { aptitudes: Aptitudes::rolled(9), ..Mind::default() };
-    mind.aptitudes.practise(Aptitude::Clay, 5.0);
-    mind.bestiary.learn(Subject::Creature(primitive_shared::animals::Species::Hare), Knowledge::Handled);
-    mind.pondering = Some(primitive_shared::pondering::Pondering { recipe: BLOCK_STONE, progress: 0.4 });
-    profiles.remember_mind(joined.uuid, &mind);
+    assert_eq!(profiles.load(&dir).expect("a version 14 file did not load"), 2);
+    assert!(!profiles.is_unreadable());
+    for (name, stones) in [("elder", 4), ("younger", 9)] {
+        let back = profiles.restore(name, SPAWN, 20.0);
+        assert_eq!(back.position, (10.5, 40.0, -3.5), "{name} came back somewhere else");
+        assert_eq!(back.inventory.count(BLOCK_STONE), stones, "{name}'s pack came back changed");
+        assert_eq!(back.bags, vec![(1, 2, 3)], "{name}'s bags were lost");
+        assert_eq!(back.health, 12.0, "{name}'s health was read out of the mind");
+        assert!(profiles.is_operator(Uuid::of_name(name)), "{name} lost the operator bit");
+    }
+
+    // ...and the next save is the new format, which a restart reads as it
+    // was written.
     profiles.save(&dir).expect("save");
-    profiles.remember_mind(joined.uuid, &mind);
-    assert_eq!(profiles.save(&dir).expect("save"), None, "an unchanged mind was written again");
-
-    let mut after = Profiles::new();
-    assert_eq!(after.load(&dir).expect("load"), 1);
-    let restored = after.restore("thinker", SPAWN, 20.0);
+    let version: u32 = bincode::deserialize(&std::fs::read(Profiles::path(&dir)).expect("read")).expect("version");
+    assert_eq!(version, SAVE_FORMAT_VERSION, "the profiles were written back in the old format");
+    let mut again = Profiles::new();
+    assert_eq!(again.load(&dir).expect("the new format did not load"), 2);
+    assert_eq!(again.restore("younger", SPAWN, 20.0).inventory.count(BLOCK_STONE), 9);
     let _ = std::fs::remove_dir_all(&dir);
-    assert_eq!(restored.mind, mind, "the mind came back changed");
 }
 
 #[test]
-fn a_player_saved_dead_comes_back_with_a_deaths_share_of_their_training_gone() {
-    use primitive_shared::aptitude::{Aptitude, Aptitudes};
-    let mut profiles = Profiles::new();
-    let joined = profiles.restore("fallen", SPAWN, 20.0);
-    let mut mind = Mind { aptitudes: Aptitudes::rolled(2), ..Mind::default() };
-    mind.aptitudes.practise(Aptitude::Combat, 10.0);
-    profiles.remember_mind(joined.uuid, &mind);
-    profiles.store(joined.uuid, Inventory::new(), (0.0, 30.0, 0.0), 0.0, 0.0, 0.0, 10.0, 0, StoredBody::default());
-    let back = profiles.restore("fallen", SPAWN, 20.0);
-    let mut expected = mind.aptitudes.clone();
-    expected.on_death();
-    assert_eq!(back.mind.aptitudes, expected, "quitting on the death screen was a death for free");
-    assert!(back.mind.aptitudes.value(Aptitude::Combat) < mind.aptitudes.value(Aptitude::Combat));
-}
-
-#[test]
-fn a_version_thirteen_file_comes_back_with_everything_and_an_unrolled_mind() {
+fn a_version_thirteen_file_comes_back_with_everything() {
     let dir = scratch("v13");
     std::fs::create_dir_all(&dir).expect("mkdir");
     let mut inventory = Inventory::new();
@@ -849,6 +880,4 @@ fn a_version_thirteen_file_comes_back_with_everything_and_an_unrolled_mind() {
     assert_eq!(back.inventory.count(BLOCK_STONE), 4);
     assert_eq!(back.bags, vec![(1, 2, 3)]);
     assert!(profiles.is_operator(Uuid::of_name("elder")));
-    assert!(!back.mind.aptitudes.is_rolled(), "an old player was handed a roll nobody made");
-    assert!(back.mind.bestiary.is_empty());
 }

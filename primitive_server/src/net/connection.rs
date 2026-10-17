@@ -371,12 +371,6 @@ async fn run_connection(
         state.discovered = restored.discovered.clone();
         state.bags = restored.bags.clone();
         state.trail = restored.trail.clone();
-        // The mind, and on a first visit to this world -- or the first since
-        // traits existed -- the small birth roll. Seeded by the world and the
-        // player, so it is the same person every time here and a slightly
-        // different one on another server (`aptitude::seed_for`).
-        state.mind = restored.mind.clone();
-        state.mind.aptitudes.ensure(primitive_shared::aptitude::seed_for(ctx.world.seed(), restored.uuid.0));
     }
     let handle = Arc::new(player);
     // One session per identity, decided under the registry's own lock.
@@ -1623,15 +1617,6 @@ async fn read_loop(
                     continue;
                 }
                 ctx.metrics.block_edits.fetch_add(1, Ordering::Relaxed);
-                // **An ore, a rock or a flower broken out of the world goes
-                // into the journal** (`bestiary::handled_by_breaking`).
-                // After the write, so a refused break teaches nothing.
-                if block_id == BLOCK_AIR {
-                    if let Some(subject) = was.and_then(primitive_shared::bestiary::handled_by_breaking) {
-                        let mut state = handle.state.lock().unwrap_or_else(|e| e.into_inner());
-                        state.mind.bestiary.learn(subject, primitive_shared::bestiary::Knowledge::Handled);
-                    }
-                }
                 // A jug set down takes what was poured into it along, into
                 // the container store at its cell. After the write, so a
                 // refused placement never leaves grain in a cell with no

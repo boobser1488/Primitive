@@ -104,28 +104,6 @@ fn every_notice_the_server_sends_has_words_in_every_language() {
     }
 }
 
-/// **Every trait has a name and every value a word**, in every language,
-/// on both ladders -- so the screen that shows them, when it comes, cannot
-/// open on a `???`.
-#[test]
-fn every_trait_and_every_word_for_it_is_said_in_every_language() {
-    for kind in Aptitude::ALL {
-        for step in 0..=10 {
-            let word = aptitude_word(kind, step as f32 / 10.0);
-            for language in Language::ALL {
-                assert_ne!(language.text(Msg::Aptitude(kind)), "???", "{kind:?} has no name in {language:?}");
-                assert_ne!(language.text(word), "???", "{word:?} has no words in {language:?}");
-            }
-        }
-    }
-    // A craft's words are not a person's: "master" said of speed was the
-    // reason for two ladders.
-    assert_ne!(
-        Language::English.text(aptitude_word(Aptitude::Clay, 0.9)),
-        Language::English.text(aptitude_word(Aptitude::Speed, 0.9))
-    );
-}
-
 #[test]
 fn no_message_is_listed_twice() {
     // A duplicate row makes the second one dead, and the two say
