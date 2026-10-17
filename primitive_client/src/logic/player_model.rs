@@ -1401,8 +1401,9 @@ const ROD_LENGTH: f32 = 1.6;
 
 
 // A thing in the palm and a block are held by the eye's hold in both fists
-// (`in_the_fist`): the locators `palm right` and `held block right` in
-// `player.bbmodel` are what the figure held them by before.
+// (`in_the_fist`): the locator `held block right` in `player.bbmodel` is
+// what the figure held a block by before; `palm right` is where a thing in
+// the palm's middle is (`palm_in_fist`).
 
 /// How a thing in the hand is gripped. See the note at the head of this
 /// section.
@@ -1571,17 +1572,13 @@ pub(crate) fn held_sprite_transform_on(figure: &Figure, pose: &Pose, grip: Grip,
         }
         Grip::Palm | Grip::Block => {
             // **The eye's own hold, carried into the fist** (`in_the_fist`):
-            // its face to the holder's eye (`palm_at_rest`).
-            // ...and on the palm, clear of the hand round it: the fist's
-            // box is the forearm's, carried forward, and what was centred on
-            // its end was half inside it seen from the eye above.
+            // its face to the holder's eye (`palm_at_rest`), its middle in
+            // the fingers (`palm_in_fist`).
             let (along, across) = palm_at_rest(pose.outfit.holding);
-            let face = across.cross(along);
-            let proud = PARTS[FOREARM_RIGHT].size[2] * 0.5 * SCALE;
             fist_frame(figure, Side::Right)
+                * Mat4::from_translation(palm_in_fist())
                 * in_the_fist(pose.outfit.holding)
-                * Mat4::from_translation(face * proud)
-                * eye_held_transform(model, Grip::Palm, Vec3::ZERO, along, across)
+                * eye_held_transform(model, Grip::Palm, -along * palm_middle(model), along, across)
         }
     }
 }
@@ -1649,11 +1646,51 @@ fn fist_at_rest(held: BlockId) -> (Mat4, Quat) {
 /// figure's fist, and the last of the turn took it into the screen's arm.
 fn palm_at_rest(held: BlockId) -> (Vec3, Vec3) {
     let (fist, to_holder) = fist_at_rest(held);
-    let at = to_holder * fist.transform_point3(Vec3::ZERO);
+    let at = to_holder * fist.transform_point3(palm_in_fist());
     let face = (Vec3::Y * primitive_shared::geometry::EYE_HEIGHT - at).normalize_or(Vec3::Z);
     let forward = Vec3::NEG_Z;
     let top = (forward - face * forward.dot(face)).normalize_or(Vec3::Y);
     (top, top.cross(face))
+}
+
+/// **Where in a figure's fist the middle of a thing in the palm is**, in
+/// blocks in the fist's own frame (`fist_frame`): the locator `palm right`
+/// in `player.bbmodel`, half a sixteenth short of the hand's end on the face the
+/// knuckles look out of -- where the fingers close over it.
+///
+/// "Выглядит как будто камень в кисти": looking down at the figure's fist, a
+/// pebble lay across the back of the wrist and on the skin of the forearm,
+/// and the fist at the end of the arm was empty. The hold stood the
+/// drawing's *foot* on the fist's middle -- the fist's frame is on the
+/// forearm's centre line, a sixteenth and a half up from its end -- and
+/// lifted it half the forearm's depth towards the eye to clear the box. But
+/// a carried forearm points forward and *down*, half a right angle under
+/// the level, and the drawing lies near level, face up: started from the
+/// middle of the hand and lifted, it ran back along the arm nearly three
+/// sixteenths, half a sixteenth past the wrist, its middle three quarters
+/// of a sixteenth off the knuckles -- the eye above saw it on the arm.
+///
+/// Weighed:
+///
+/// * *Its middle on the fist's middle*, the drawing in the hand. Inside a
+///   box four deep it is all inside but two slivers out of the sides: a
+///   fist with nothing in it, which is what the lift was put in for.
+/// * *Its middle on the end of the hand.* The hand points down, so the
+///   knuckles' edge stands out over its end: seen from above, the front
+///   half is under the knuckles and the back half in the hand.
+/// * **Its middle on that edge, the palm's locator** (chosen): the half
+///   ahead of the knuckles stands out of the fist in front of them, the
+///   half behind is in the fingers, and none of it reaches the wrist.
+fn palm_in_fist() -> Vec3 {
+    Vec3::from(figure_file().palm) * SCALE
+}
+
+/// How far along `along` a thing in the palm's middle is from the point
+/// `eye_held_transform` stands its foot on, in blocks: what puts its middle,
+/// and not its foot, on `palm_in_fist`.
+fn palm_middle(model: &crate::engine::item_model::ItemModel) -> f32 {
+    let (low, high) = model.drawn_box();
+    EYE_PALM_LIFT + (high[1] - low[1]) * EYE_PALM_SCALE * 0.5
 }
 
 /// **How big a thing in the eye's own fist is drawn**: blocks to a whole
