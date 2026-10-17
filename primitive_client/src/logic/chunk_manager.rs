@@ -271,6 +271,40 @@ impl Column<'_> {
     }
 }
 
+/// **`block_at` for a walk**: the same answer, with the chunk the last
+/// cell was in kept so the next cell in it is not looked up again.
+///
+/// `Column`'s move for a line that is not vertical. A ray toward the sun
+/// (`sun_fx::seen_through`) crosses two hundred cells and a dozen chunks,
+/// and asking the map for the chunk at every cell is asking it the same
+/// question sixteen times running. A `Cell` rather than `&mut self` so it
+/// can stand behind the `Fn` the walks are written against.
+pub struct BlockCursor<'a> {
+    chunks: &'a ChunkManager,
+    last: std::cell::Cell<Option<(ChunkPos, Option<&'a PackedChunk>)>>,
+}
+
+impl<'a> BlockCursor<'a> {
+    /// Exactly `ChunkManager::block_at`: air above and below the world,
+    /// `None` in a chunk that is not loaded.
+    #[inline]
+    pub fn block_at(&self, gx: i32, gy: i32, gz: i32) -> Option<BlockId> {
+        if gy < 0 || gy as usize >= CHUNK_SIZE_Y {
+            return Some(BLOCK_AIR);
+        }
+        let (pos, lx, lz) = ChunkPos::from_global(gx, gz);
+        let chunk = match self.last.get() {
+            Some((at, kept)) if at == pos => kept,
+            _ => {
+                let found = self.chunks.loaded.get(&pos).map(|c| &**c);
+                self.last.set(Some((pos, found)));
+                found
+            }
+        };
+        chunk.map(|c| c.get(lx, gy as usize, lz))
+    }
+}
+
 /// The eight neighbours, in a fixed order.
 pub const NEIGHBOUR_OFFSETS: [(i32, i32); 8] = [
     (-1, -1),
@@ -987,6 +1021,11 @@ impl ChunkManager {
     #[allow(dead_code)] // the natural single-cell query; physics reads columns
     pub fn is_solid(&self, gx: i32, gy: i32, gz: i32) -> bool {
         matches!(self.block_at(gx, gy, gz), Some(id) if is_collidable(id))
+    }
+
+    /// A [`BlockCursor`] over the loaded world.
+    pub fn cursor(&self) -> BlockCursor<'_> {
+        BlockCursor { chunks: self, last: std::cell::Cell::new(None) }
     }
 
     /// One vertical column of the world, found once and then read

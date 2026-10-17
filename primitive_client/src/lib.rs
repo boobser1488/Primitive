@@ -4105,8 +4105,16 @@ fn run(
                         // sky, sun and all, is what is there.
                         let reach = if params.fog_enabled { params.fog_end.min(params.view_distance) } else { params.view_distance };
                         let top = primitive_shared::types::CHUNK_SIZE_Y as i32;
+                        // Through a cursor: seven rays of two hundred cells,
+                        // each a dozen chunks long, are two thousand lookups
+                        // of a few hundred chunks. See `BlockCursor`.
+                        let cursor = chunks.cursor();
                         let seen = |toward: glam::Vec3| {
-                            engine::sun_fx::seen_through(eye, toward, reach, top, |x, y, z| chunks.block_at(x, y, z))
+                            if engine::opt::sun_cursor() {
+                                engine::sun_fx::seen_through(eye, toward, reach, top, |x, y, z| cursor.block_at(x, y, z))
+                            } else {
+                                engine::sun_fx::seen_through(eye, toward, reach, top, |x, y, z| chunks.block_at(x, y, z))
+                            }
                         };
                         let sun_toward = -sky.sun_direction();
                         let moon_toward = -sky.moon_direction();

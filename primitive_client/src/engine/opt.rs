@@ -681,6 +681,13 @@ pub fn readout_every_frame() -> bool {
     *ON.get_or_init(|| flag_or("PRIMITIVE_OPT_READOUT_EVERY_FRAME", false))
 }
 
+/// Whether the sun's rays walk through a `BlockCursor`:
+/// `PRIMITIVE_OPT_SUN_CURSOR=0` is a map lookup a cell, as before.
+pub fn sun_cursor() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| flag_or("PRIMITIVE_OPT_SUN_CURSOR", true))
+}
+
 /// **The atlas fetch, taken away.** Every terrain fragment gets
 /// `FLAT_ALBEDO` and the shading runs on it unchanged.
 ///
@@ -997,6 +1004,7 @@ pub fn announce() {
     for (set, name) in [
         (no_texture(), "no-texture"),
         (readout_every_frame(), "readout-every-frame"),
+        (!sun_cursor(), "no-sun-cursor"),
         (no_mottle(), "no-mottle"),
         (no_light(), "no-light"),
         (cheap_light(), "cheap-light"),
