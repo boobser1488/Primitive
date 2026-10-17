@@ -2774,6 +2774,105 @@ fn ray_enters_block(
     }
 }
 
+/// **How far a shape can be carried from `feet` along `back` before any of
+/// it goes into something solid**, up to `want`: the room behind the player
+/// for the body the eye sees of itself (`own_body::OwnBody::drawn_feet`).
+/// `points` are the shape's corners from `feet`, `back` is across the ground.
+///
+/// "Игрок может задом войти в блок." The collider never could -- it is a
+/// square round the eye and nothing about it has a front -- but the figure
+/// drawn under the eye is stood back off it along the way the body faces
+/// (`own_body::SHOULDERS_INSIDE_THE_FRAME`), 0.41 at ninety degrees and 0.61
+/// at a hundred and twenty, and its heels were that far behind a collider
+/// already against the wall: backing into a wall, a step, a slab, a shelter
+/// or a chest put the legs and the back of the body into it, and walking
+/// forwards never could, because forwards the body is behind the eye.
+///
+/// **A point already inside something is left out**, and that is what makes
+/// the answer steady: an elbow touching a wall at the side, a sole a
+/// hair under the floor, are inside before the body has been moved at all,
+/// and no setback takes them out. Asked of every box they cross they would
+/// meet the next cell of the same wall at its seam, and the body would jump
+/// forward at every seam walked past. Touching is not inside, so a sole on
+/// the floor slides along it and never meets it.
+///
+/// A ray a point -- the body is carried along one line, so each corner sweeps
+/// a segment and the first box any segment enters is where the room ends.
+/// Rejected: *the collider's square swept back*. It is not the body's
+/// shape: a quarter turn of the shoulders to a wall at forty-five degrees
+/// meets it a tenth of a block from where the square does, and the square is
+/// as wide as the arms where the legs are narrower.
+pub fn room_behind(chunks: &ChunkManager, feet: DVec3, points: &[Vec3], back: Vec3, want: f32) -> f32 {
+    let back = Vec3::new(back.x, 0.0, back.z).normalize_or_zero();
+    if want.is_nan() || want <= 0.0 {
+        return 0.0;
+    }
+    if points.is_empty() || back == Vec3::ZERO {
+        return want;
+    }
+    let frame = Local::around(chunks, feet);
+    let at = frame.local(feet);
+    let (mut low, mut high) = (Vec3::splat(f32::MAX), Vec3::splat(f32::MIN));
+    for &point in points {
+        let (from, to) = (at + point, at + point + back * want);
+        low = low.min(from.min(to));
+        high = high.max(from.max(to));
+    }
+    let mut boxes = Vec::new();
+    for_each_solid(&frame, low - Vec3::splat(CONTACT_SKIN), high + Vec3::splat(CONTACT_SKIN), |bmin, bmax| {
+        boxes.push((Vec3::from(bmin), Vec3::from(bmax)));
+    });
+    let inside = |p: Vec3, (bmin, bmax): (Vec3, Vec3)| {
+        (0..3).all(|a| p[a] > bmin[a] + CONTACT_SKIN && p[a] < bmax[a] - CONTACT_SKIN)
+    };
+    let mut room = want;
+    for &point in points {
+        let from = at + point;
+        if boxes.iter().any(|&b| inside(from, b)) {
+            continue;
+        }
+        for &(bmin, bmax) in &boxes {
+            // The slab test, strict on the box's faces as `inside` is: a ray
+            // along a face is not in the box.
+            let (mut enter, mut leave) = (0.0f32, room);
+            let crosses = (0..3).all(|a| {
+                if back[a].abs() < 1e-6 {
+                    return from[a] > bmin[a] + CONTACT_SKIN && from[a] < bmax[a] - CONTACT_SKIN;
+                }
+                let (t0, t1) = ((bmin[a] - from[a]) / back[a], (bmax[a] - from[a]) / back[a]);
+                enter = enter.max(t0.min(t1));
+                leave = leave.min(t0.max(t1));
+                enter < leave
+            });
+            if crosses && enter < room {
+                room = enter;
+            }
+        }
+    }
+    // **Off the face, not on it**: a box drawn in the plane of a wall's face
+    // fights it for every pixel, and the back of a shirt flickering through
+    // the stone is the same complaint again.
+    if room < want {
+        (room - BACK_OFF_THE_FACE).max(0.0)
+    } else {
+        want
+    }
+}
+
+/// How far in front of a wall `room_behind` leaves the body it stops: a
+/// fiftieth, which no depth buffer confuses with the wall at the distances
+/// the eye sees its own back from, and which no player can see as a gap.
+const BACK_OFF_THE_FACE: f32 = 0.02;
+
+/// Every box the collider would walk into in `min`..`max`, as it gathers
+/// them: a test's measure of what is solid, which is the collider's own.
+#[cfg(test)]
+pub fn solids_in(chunks: &impl Solids, min: Vec3, max: Vec3) -> Vec<(Vec3, Vec3)> {
+    let mut boxes = Vec::new();
+    for_each_solid(chunks, min, max, |bmin, bmax| boxes.push((Vec3::from(bmin), Vec3::from(bmax))));
+    boxes
+}
+
 /// The player's collider as a world-space box.
 fn player_box(feet: Vec3) -> (Vec3, Vec3) {
     (
