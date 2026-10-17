@@ -708,7 +708,10 @@ pub type PlayerId = u64;
 /// client's tank reported to the server, and what a blow or a throw took out
 /// of it told back (`breath`). A 72 server reads the power as the next
 /// message's bytes, and a 72 client handed `Exerted` reads a variant it has
-/// never heard of. One number for both, because neither was released apart.
+/// never heard of. And `ClientMessage::Struggle` and `ServerMessage::Held`
+/// after them: a player in a python's coils told so, and the pull against
+/// them said rather than walked. One number for all of it, because none of
+/// it was released apart.
 pub const PROTOCOL_VERSION: u32 = 73;
 
 /// How many skins a player figure can wear. The pictures are the client's
@@ -2725,6 +2728,20 @@ pub enum ClientMessage {
     Breath {
         left: f32,
     },
+    /// **"I am pulling against the coils"**: sent while this player is held
+    /// (`ServerMessage::Held`), at the rim of the hold and pushing out of
+    /// it, a few times a second (`physics::Player::take_struggle`).
+    /// Appended on seventy-three.
+    ///
+    /// **Said, because it can no longer be seen.** The server used to count
+    /// a struggle each time it had to put the held player back -- which
+    /// meant a client that walked on as if nothing held it and was pulled
+    /// back four or five times a second, every pull a `PositionCorrection`.
+    /// A client that keeps its body inside the coils itself never strays to
+    /// be put back, so the pull it is making has to be told. It buys nothing
+    /// the walk did not: the server counts at most one a
+    /// `snakes::STRUGGLE_EVERY`, and only from a body at the rim.
+    Struggle,
 }
 
 /// Messages the server sends to the client.
@@ -3682,6 +3699,22 @@ pub enum ServerMessage {
     Exerted {
         spent: f32,
     },
+    /// **A python has this player in its coils** (`at`: where they are held,
+    /// `reach`: how far from it the body may go), or has let go (`at`
+    /// `None`). `freed` is how much of the way out the player is, 0..1, from
+    /// the blows on the python and the pulls against it together. Appended
+    /// on seventy-three.
+    ///
+    /// Sent when it changes and once a second while it holds (`hold_the_held`
+    /// on the server), so the line that says so on the screen stays up for
+    /// as long as the squeezing does. The client keeps its body inside the
+    /// hold (`physics::Player::coils`) instead of walking out of it and
+    /// being put back, which is what it did before it was told.
+    Held {
+        at: Option<(f64, f64, f64)>,
+        reach: f32,
+        freed: f32,
+    },
 }
 
 impl ClientMessage {
@@ -3780,6 +3813,7 @@ impl ClientMessage {
             | ClientMessage::Loose { .. }
             | ClientMessage::Throw { .. }
             | ClientMessage::Breath { .. }
+            | ClientMessage::Struggle
             // Slots in the pack, not places in the world.
             | ClientMessage::SealJug { .. }
             | ClientMessage::BreakSeal { .. }
@@ -3844,6 +3878,8 @@ impl ServerMessage {
                 }
             }
             ServerMessage::PositionCorrection { x: at, .. } | ServerMessage::Respawned { x: at, .. } => near(at),
+            ServerMessage::Held { at: Some(at), .. } => near(&mut at.0),
+            ServerMessage::Held { at: None, .. } => {}
             ServerMessage::Blood { at, .. }
             | ServerMessage::Staked { at, .. }
             | ServerMessage::Mounted { at, .. }

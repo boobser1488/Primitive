@@ -2567,6 +2567,9 @@ async fn read_loop(
                 let recovery = state.vitals.recovery();
                 state.fight.breath_said(std::time::Instant::now(), recovery, left);
             }
+            // A pull against a python's coils, counted from the rim of the
+            // hold only (`struggle_against_the_coils`).
+            ClientMessage::Struggle => crate::struggle_against_the_coils(&ctx, &handle),
 
             // Only the figure other people see; nothing in the world moves
             // on it. See `ClientMessage::Digging`.
@@ -2813,6 +2816,9 @@ fn barred_while_downed(msg: &ClientMessage) -> bool {
         // ...and the breath, which a body on the ground is still getting
         // back, and which can only ever cost the one who says it.
         | ClientMessage::Breath { .. }
+        // ...and the pull against a python's coils: a body on the ground in
+        // them is still being squeezed, and writhing is what it has left.
+        | ClientMessage::Struggle
         | ClientMessage::Disconnect
         | ClientMessage::Handshake(_)
         | ClientMessage::Login { .. }

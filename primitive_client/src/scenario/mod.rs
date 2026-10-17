@@ -1342,6 +1342,11 @@ impl Scenario {
             && (self.jump_edge || self.input.action_pressed(&self.settings.keybinds, Action::Jump));
         let jump_held = !frozen && self.input.action_down(&self.settings.keybinds, Action::Jump);
         self.player.update(&self.chunks, &[], wish, self.camera.forward(), jump_pressed, jump_held, sprinting, FRAME);
+        // ...and the pull against a python's coils, said, as `frame::body`
+        // says it.
+        if self.player.take_struggle() {
+            self.net.send(ClientMessage::Struggle);
+        }
         // **The breath, refilled and spent by the run, as `frame::body` has
         // it.** A harness whose tank only ever went down could not play a
         // blow struck once the breath had come back -- and the server holds
@@ -1552,6 +1557,9 @@ impl Scenario {
                 }
                 ServerMessage::Ping { nonce } => {
                     self.net.send(ClientMessage::Pong { nonce: *nonce });
+                }
+                ServerMessage::Held { at, reach, freed } => {
+                    crate::told_held(&mut self.player, self.settings.language, &mut self.notice, *at, *reach, *freed);
                 }
                 ServerMessage::InventoryState { inventory } => {
                     let mut state = inventory.clone();
