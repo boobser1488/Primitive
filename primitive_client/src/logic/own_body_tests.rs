@@ -2072,3 +2072,105 @@ fn a_slow_look_down_hands_the_arms_over_once_and_moves_what_is_held_one_way() {
         }
     }
 }
+
+/// How high up the frame the eye's own trunk -- the chest, the hips and the
+/// legs, with what is worn on them and the pack (`OwnBody::trunk`) --
+/// reaches through a look `look_yaw`, `pitch` and a field `fov` high: 0 the
+/// bottom edge, 1 the top; nothing when none of it is in the frame. Over the
+/// drawn triangles, each clipped at the near plane and cut to the frame.
+fn trunk_top(body: &OwnBody, look_yaw: f32, pitch: f32, fov: f32) -> Option<f32> {
+    let (corners, indices) = body.trunk(Vec3::ZERO);
+    let eye = eye_over(Posture::Standing, FEET, 0.0).as_vec3();
+    let look = Vec3::new(look_yaw.cos() * pitch.cos(), pitch.sin(), look_yaw.sin() * pitch.cos());
+    let view = Mat4::look_to_rh(eye, look, Vec3::Y);
+    let lerp3 = |a: Vec3, b: Vec3, t: f32| a.lerp(b, t);
+    let mut top: Option<f32> = None;
+    for tri in indices.chunks(3) {
+        let tri: Vec<Vec3> = tri.iter().map(|&i| view.transform_point3(corners[i as usize])).collect();
+        let seen: Vec<Vec2> = clip_by(&tri, |p| -p.z - NEAR, lerp3).into_iter().map(|p| on_screen(p, fov)).collect();
+        if seen.len() < 3 {
+            continue;
+        }
+        if let Some(high) = in_the_frame(&seen).iter().map(|p| (p.y + 1.0) * 0.5).reduce(f32::max) {
+            top = Some(top.map_or(high, |t| t.max(high)));
+        }
+    }
+    top
+}
+
+/// **A blow moves the arms, and never the body under the eye** ("когда
+/// ломаешь, игрок отклоняется назад, будто жопу подставляет"). At every look
+/// from thirty degrees up to straight down, through the three fields the
+/// slider is checked at, empty handed and with a pick and an axe, dressed
+/// and carrying a pack, the digging rhythm and blows struck one after
+/// another: on every frame of them the chest, the hips and the legs are
+/// where they stood the moment before the first blow, corner for corner, and
+/// so no higher in the frame than they were -- nothing of them comes into a
+/// look that did not see them standing.
+///
+/// It went red three ways: every stroke leaned the trunk forward and back,
+/// and the figure, stood back by the top of its own chest, slid its legs a
+/// tenth of a block back and forth under a look down with it; a dig at the
+/// feet crouched it and took it a third of a block back, the hips under the
+/// eye; and a blow's twist swung the chest's corners round. See
+/// `still_under_the_blow`.
+#[test]
+fn a_blow_moves_the_arms_and_never_the_body_under_the_eye() {
+    use primitive_shared::protocol::Action;
+    use primitive_shared::types::{BLOCK_AIR, BLOCK_LEATHER_TUNIC, BLOCK_RUCKSACK, BLOCK_STONE_AXE, BLOCK_STONE_PICKAXE, BLOCK_WOOL_LEGGINGS};
+    let mut wrong = Vec::new();
+    for fov_degrees in [70.0f32, 95.0, 120.0] {
+        let fov = fov_degrees.to_radians();
+        for down in [-30.0f32, 0.0, 30.0, 45.0, 60.0, 75.0, 89.0] {
+            let pitch = -down.to_radians();
+            for held in [BLOCK_AIR, BLOCK_STONE_PICKAXE, BLOCK_STONE_AXE] {
+                for striking in [false, true] {
+                    let mut outfit = Outfit { holding: held, ..Outfit::BARE };
+                    outfit.worn[Slot::Chest.index()] = BLOCK_LEATHER_TUNIC;
+                    outfit.worn[Slot::Legs.index()] = BLOCK_WOOL_LEGGINGS;
+                    outfit.worn[Slot::Back.index()] = BLOCK_RUCKSACK;
+                    let mut own = me(Posture::Standing, outfit);
+                    let mut body = OwnBody::new();
+                    let step = |body: &mut OwnBody, own: &PlayerState| {
+                        body.step(FRAME, &Moment { feet: FEET, look_yaw: 0.0, pitch, on_ground: true, own: Some(own), horse_yaw: None, free_look: None, fov_y: fov });
+                    };
+                    for _ in 0..60 {
+                        step(&mut body, &own);
+                    }
+                    let (before, _) = body.trunk(Vec3::ZERO);
+                    let top_before = trunk_top(&body, 0.0, pitch, fov);
+                    // To work: the rhythm at a block, or a blow struck every
+                    // half second -- each begun as the server's line says it.
+                    own.gesture.digging = !striking;
+                    let mut moved = 0.0f32;
+                    let mut highest = top_before;
+                    for frame in 0..150 {
+                        if striking && frame % 30 == 0 {
+                            own.gesture.last = Action::Strike;
+                            own.gesture.count = own.gesture.count.wrapping_add(1);
+                        }
+                        step(&mut body, &own);
+                        let (now, _) = body.trunk(Vec3::ZERO);
+                        assert_eq!(now.len(), before.len());
+                        moved = before.iter().zip(&now).map(|(a, b)| a.distance(*b)).fold(moved, f32::max);
+                        highest = match (highest, trunk_top(&body, 0.0, pitch, fov)) {
+                            (a, None) => a,
+                            (None, b) => b,
+                            (Some(a), Some(b)) => Some(a.max(b)),
+                        };
+                    }
+                    let higher = match (top_before, highest) {
+                        (_, None) => false,
+                        (None, Some(_)) => true,
+                        (Some(a), Some(b)) => b > a + 1e-3,
+                    };
+                    if moved > 1e-3 || higher {
+                        let work = if striking { "blows" } else { "digging" };
+                        wrong.push(format!("{work} with {held}, {down} degrees down at {fov_degrees}: the body moved {moved:.3}, its top in the frame {top_before:?} -> {highest:?}"));
+                    }
+                }
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{} of 126 moved the body under the eye:\n{}", wrong.len(), wrong.join("\n"));
+}
