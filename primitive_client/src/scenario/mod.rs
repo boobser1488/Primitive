@@ -245,6 +245,11 @@ mod throw_tests;
 // a stone, a tuft, a stick, a tree, a fire, a horse. See `newcomer_tests`.
 #[cfg(test)]
 mod newcomer_tests;
+// Walking backwards into a wall, a step, a slab, a shelter and furniture:
+// what the collider, the eye and the body drawn under the eye do. See
+// `backing_tests`.
+#[cfg(test)]
+mod backing_tests;
 
 /// One frame, as the game aims for it.
 pub const FRAME: f32 = 1.0 / 60.0;
@@ -1217,6 +1222,13 @@ impl Scenario {
                 fov_y: self.camera.fov_y_radians,
             },
         );
+        // ...and out of the walls behind it, as `run` keeps it --
+        // `PRIMITIVE_SCENARIO_BODY_IN_WALLS=1` leaves it where it was before
+        // that, the "before" of `backing_tests` from the same binary.
+        if std::env::var_os("PRIMITIVE_SCENARIO_BODY_IN_WALLS").is_none() {
+            let (chunks, feet) = (&self.chunks, self.player.position);
+            self.own_body.stand_clear(FRAME, |corners, back, want| crate::logic::physics::room_behind(chunks, feet, corners, back, want));
+        }
 
         // **This one keeps the wall, and it is the keepalive that says
         // why.** Everything else the frame times is the client talking to

@@ -3722,6 +3722,12 @@ fn run(
                             fov_y: camera.fov_y_radians,
                         },
                     );
+                    // ...and no further back than the walls behind leave it
+                    // room for, measured from the collider and not the
+                    // trailed feet: "игрок может задом войти в блок".
+                    own_body.stand_clear(dt, |corners, back, want| {
+                        logic::physics::room_behind(&chunks, player.position, corners, back, want)
+                    });
 
                     // The view is settled here, which is the only place
                     // it can be compared with the last one. See

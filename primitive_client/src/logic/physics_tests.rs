@@ -1490,3 +1490,39 @@ fn a_layer_laid_under_a_standing_player_lifts_the_view_as_gently_as_a_step() {
     // frame at the sharpest, where the snap was the whole quarter.
     assert!(worst(|h| h.1) < 0.08, "the view was put on the layer in one frame: {:.3} a frame", worst(|h| h.1));
 }
+
+// ------------------------------------------------------- room behind
+
+/// The legs and back of a body, as corners from its feet: a column of them a
+/// fifth of a block behind, from the shins to the shoulders.
+fn backs_of_the_legs() -> Vec<Vec3> {
+    (1..=15).map(|i| Vec3::new(-0.2, i as f32 * 0.1, 0.0)).collect()
+}
+
+/// "Игрок может задом войти в блок": a body stood back off a collider that
+/// is against a wall goes no further back than the wall, less the gap that
+/// keeps its back off the wall's face.
+#[test]
+fn a_body_with_its_back_to_a_wall_is_given_only_the_room_in_front_of_it() {
+    let chunks = floor_with(4, 8, BLOCK_STONE);
+    // Feet 0.35 from the wall's face at x = 5: the legs' backs at 0.15 from it.
+    let feet = DVec3::new(5.35, 10.0, 8.5);
+    let room = room_behind(&chunks, feet, &backs_of_the_legs(), -Vec3::X, 0.41);
+    assert!((room - (0.15 - BACK_OFF_THE_FACE)).abs() < 1e-3, "room {room:.3}, where 0.13 was free");
+    // Facing the wall, the same body has all the room it wants behind it.
+    let room = room_behind(&chunks, DVec3::new(4.0 - 0.35, 10.0, 8.5), &backs_of_the_legs(), -Vec3::X, 0.41);
+    assert_eq!(room, 0.41, "nothing is behind a body facing the wall");
+}
+
+/// A sole on the floor slides along it, and a corner already in something
+/// before the body is moved -- a sole a hair into the floor, an elbow in the
+/// wall beside -- is not what the room is measured by: otherwise the body
+/// would be stopped at the next seam of the same floor.
+#[test]
+fn corners_on_or_already_in_the_floor_do_not_take_the_room_away() {
+    let chunks = floor_world();
+    let feet = DVec3::new(8.5, 10.0, 8.5);
+    let soles = [Vec3::new(-0.1, 0.0, 0.05), Vec3::new(-0.1, -0.01, -0.05)];
+    let room = room_behind(&chunks, feet, &soles, -Vec3::X, 0.6);
+    assert_eq!(room, 0.6, "the floor took {:.3} of the room", 0.6 - room);
+}

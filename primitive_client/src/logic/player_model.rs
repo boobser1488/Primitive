@@ -878,6 +878,18 @@ pub fn append_first_person(pose: &Pose, rig: &Rig, feet: Vec3, arms: bool, verti
     append_figure_parts(&figure, pose, [1.0, 1.0, 1.0], keep, vertices, indices);
 }
 
+/// **The eight corners of the torso, posed**, for a figure stood at `feet`:
+/// the one box no stride swings, which the eye's own body is kept out of
+/// walls by as it leans (`own_body::OwnBody::stand_clear`).
+pub(crate) fn torso_corners(pose: &Pose, rig: &Rig, feet: Vec3) -> [Vec3; 8] {
+    let torso = &PARTS[TORSO];
+    let figure = Figure::new(pose, rig, feet);
+    std::array::from_fn(|i| {
+        let half = |bit: usize, axis: usize| torso.size[axis] * if i & (1 << bit) == 0 { -0.5 } else { 0.5 };
+        figure.place(TORSO, Vec3::new(torso.at[0] + half(0, 0), torso.at[1] + half(1, 1), torso.at[2] + half(2, 2)))
+    })
+}
+
 /// **The middle of the chest's top front edge, posed**, for a figure stood
 /// at `feet`: the edge a look straight down meets first, which the eye's
 /// own body is stood back by (`own_body::OwnBody::drawn_feet`). Posed,
