@@ -86,6 +86,16 @@ fn a_branch_a_stone_and_a_log_hurt_an_animal_more_than_a_fist_and_less_than_a_sp
 }
 
 #[test]
+fn an_axe_hurts_an_animal_half_again_what_a_knife_of_its_metal_does_and_less_than_a_spear_of_it() {
+    use primitive_shared::types::{BLOCK_COPPER_AXE, BLOCK_IRON_AXE, BLOCK_IRON_SPEAR, BLOCK_STONE_AXE};
+    let ratio = hunting_damage(Some(BLOCK_COPPER_AXE)) / hunting_damage(Some(BLOCK_COPPER_KNIFE));
+    assert!((ratio - 1.5).abs() < 1e-4, "a copper axe hits {ratio} times a copper knife");
+    // The first axe a player makes is no worse at a deer than the first knife.
+    assert!(hunting_damage(Some(BLOCK_STONE_AXE)) >= hunting_damage(Some(BLOCK_FLINT_KNIFE)), "a stone axe is weaker than a flint knife");
+    assert!(hunting_damage(Some(BLOCK_IRON_AXE)) < hunting_damage(Some(BLOCK_IRON_SPEAR)), "an iron axe out-hunts an iron spear");
+}
+
+#[test]
 fn a_spear_hurts_more_than_any_knife() {
     // The spear is a weapon and the knives are tools that will do
     // for a hunt: it stands above the whole ladder of them, the iron

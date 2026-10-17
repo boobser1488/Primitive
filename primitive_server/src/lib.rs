@@ -11340,6 +11340,15 @@ fn hunting_damage(held: Option<primitive_shared::types::BlockId>) -> f32 {
     // punch; now it is the thing's own shape and weight, the same figure a
     // person takes from it (`combat::Heft`).
     let Some(tier) = def.tool else { return primitive_shared::combat::improvised_damage(held) };
+    // **An axe is a chopping head on a haft: half again a knife of its
+    // metal**, edge and bluntness counted the same way. It fell through to
+    // the pick's line below -- "a haft with a stone on the end", 2.25, a
+    // third of a flint knife -- and a stone axe took over ten seconds of
+    // steady blows to bring a deer down ("топор урон увеличь"). Still under
+    // a spear of the same metal, which is what a hunt is for.
+    if is_an_axe(held) {
+        return MELEE_DAMAGE * 3.0 * primitive_shared::tools::blade_factor(tier, held);
+    }
     if def.work == Work::Plant {
         // An edge, and a good one is a better one -- and a blunt one a
         // worse one. The metal's factor is the hunt's own table rather than
@@ -11351,6 +11360,12 @@ fn hunting_damage(held: Option<primitive_shared::types::BlockId>) -> f32 {
         // not by much.
         MELEE_DAMAGE * 1.5
     }
+}
+
+/// An axe of any metal, by kind.
+fn is_an_axe(held: primitive_shared::types::BlockId) -> bool {
+    use primitive_shared::types::{block_kind, BLOCK_BRONZE_AXE, BLOCK_COPPER_AXE, BLOCK_IRON_AXE, BLOCK_STONE_AXE};
+    matches!(block_kind(held), BLOCK_STONE_AXE | BLOCK_COPPER_AXE | BLOCK_BRONZE_AXE | BLOCK_IRON_AXE)
 }
 
 /// What a person's swing leaves on another person, by what is in the hand.
