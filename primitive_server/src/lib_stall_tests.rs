@@ -192,8 +192,7 @@ fn a_stall_survives_a_save_round_trip_with_its_offers_stock_and_takings() {
 
     let dir = std::env::temp_dir().join(format!("primitive_stall_save_{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
-    save_chests(&ctx, &dir);
-    save_stalls(&ctx, &dir);
+    crate::stores::save_stores(&ctx, &dir, crate::stores::Occasion::Command);
 
     let mut chests = containers::Chests::new();
     let mut stalls = stalls::Stalls::new();
