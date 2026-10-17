@@ -51,6 +51,7 @@
 //! | `PRIMITIVE_OPT_CUTOUT_PREPASS=3` | the cut-out within 3 chunks drawn depth first, then shaded over its depth; for a tile-based GPU (no gain on a desktop, see the cut-out pass in `renderer::render`) |
 //! | `PRIMITIVE_OPT_HAZE=1` | the heat haze drawn at that strength (0..1) over the ground whatever the weather, the hour and the setting say, or `=0` never drawn -- the haze pass priced in any world |
 //! | `PRIMITIVE_OPT_CROWN_INSIDES=1000` | see-through crowns keep their insides to the edge of the world, for the "before" of `lod::CROWN_INSIDES_CHUNKS` |
+//! | `PRIMITIVE_OPT_HOLLOW_ROCK=1` | the near shadow picture's solid casters as they were, faces turned away from the sun only: the "before" of `shadow::NEAR_SOLID_CASTER_CULL`, lines of sun in a lit tunnel and all |
 //!
 //! The last three change nothing about how the game draws -- they are the
 //! three settings the frame is most sensitive to, made reachable without a
@@ -697,6 +698,18 @@ pub fn own_figure_near() -> bool {
     *ON.get_or_init(|| flag_or("PRIMITIVE_OPT_OWN_FIGURE_NEAR", true))
 }
 
+/// **The near shadow picture's solid casters as they were before the rock
+/// was closed**: `PRIMITIVE_OPT_HOLLOW_ROCK=1` draws only the faces turned
+/// away from the sun into it, picked by direction group, as the main picture
+/// still is drawn -- half its solid triangles, and the lines of sun along
+/// every edge of a lit tunnel (`shadow::NEAR_SOLID_CASTER_CULL`). The
+/// picture is wrong on purpose: it is the before of the `shadow` stage's
+/// price, on a desktop and on a phone.
+pub fn hollow_rock() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| flag_or("PRIMITIVE_OPT_HOLLOW_ROCK", false))
+}
+
 /// Whether the sun's rays walk through a `BlockCursor`:
 /// `PRIMITIVE_OPT_SUN_CURSOR=0` is a map lookup a cell, as before.
 pub fn sun_cursor() -> bool {
@@ -1023,6 +1036,7 @@ pub fn announce() {
         (!entity_watch(), "no-entity-watch"),
         (!sun_cursor(), "no-sun-cursor"),
         (!own_figure_near(), "no-own-figure-near"),
+        (hollow_rock(), "hollow-rock"),
         (no_mottle(), "no-mottle"),
         (no_light(), "no-light"),
         (cheap_light(), "cheap-light"),

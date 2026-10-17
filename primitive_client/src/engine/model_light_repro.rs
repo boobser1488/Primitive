@@ -2899,3 +2899,7 @@ mod shadow_edges;
 /// `outline_repro`.
 #[path = "outline_repro.rs"]
 mod outline_repro;
+
+/// A mine under the sun, soft, hard and unshadowed. See `mine_seam_repro`.
+#[path = "mine_seam_repro.rs"]
+mod mine_seam;

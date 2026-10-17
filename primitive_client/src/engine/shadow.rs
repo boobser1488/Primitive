@@ -410,9 +410,71 @@ pub const LEAF_CASTER_CULL: Option<wgpu::Face> = Some(wgpu::Face::Back);
 /// rule it had.
 pub const ENTITY_CASTER_CULL: Option<wgpu::Face> = None;
 
-/// Which faces of solid terrain are drawn into the depth picture: those
-/// turned away from the sun. See the module note on acne.
+/// Which faces of solid terrain are drawn into the main depth picture: those
+/// turned away from the sun. See the module note on acne, and
+/// [`NEAR_SOLID_CASTER_CULL`] for the near picture, which draws them all.
 pub const SOLID_CASTER_CULL: Option<wgpu::Face> = Some(wgpu::Face::Front);
+
+/// Which faces of solid terrain are drawn into the near picture
+/// ([`NearCache`]): **all of them** -- those turned away from the sun where
+/// they are, and those looking at it [`LEAF_PUSH_BLOCKS`] behind themselves
+/// (`vs_shadow`).
+///
+/// **With the faces turned away from the sun alone, rock is hollow in the
+/// picture.** A beam that goes into the ground through a sunlit top and
+/// never comes out into air crosses no face turned away from the sun, so the
+/// texel it stands for holds nothing and says "sun" at any depth. Nothing is
+/// lit by such a texel directly -- there is rock all the way down it -- but
+/// the filter reads its neighbours too: on a wall of a tunnel lit through a
+/// shaft, the lookups past the edge of the ceiling, past the corner of a
+/// mouth and past the foot of a wall landed in the rock beside them and
+/// counted sun. Under ground that is a full beam (`sun_sky` takes the whole
+/// sky wherever the sun gets through), against a wall lit by a few
+/// sixteenths of sky: a line of light along every edge of the tunnel, a few
+/// pixels wide and twenty-five to forty levels over the stone beside it
+/// ("в углах и у блоков есть полоска света",
+/// `what_a_mine_looks_like_in_the_sun`). The outdoor half of the same thing
+/// is the seam at the foot of a wall on its shaded side, which the near
+/// picture had narrowed and not closed; it is closed now too.
+///
+/// **Both, and not the lit faces alone, the way the leaves are drawn**: a
+/// lit face pushed most of a block back stops casting anything thinner than
+/// the push, so a slab, a step of a path or a table would lose its shadow
+/// at its own foot. The faces turned away from the sun keep that, exactly as
+/// before; the lit ones only fill what was hollow.
+///
+/// **The near picture only, because of what it costs.** Drawn into both, the
+/// pass's solid triangles doubled and so nearly did the pass: on the GTX
+/// 1050 Ti in the bench world at the owner's 8192 and 192 blocks, with the
+/// pictures retaken thirty times a second for the animals in view, the
+/// `shadow` stage went from 2.2-2.5 ms a frame to 4.5-4.8 and the frame
+/// from 6.6-7.4 ms to 9.7-10.7. The main picture covers a radius of a couple
+/// of hundred blocks and the near one forty-eight blocks across, so it is
+/// the main one that holds those triangles, and the main one is read only
+/// past the twenty-odd blocks the near one covers -- where its filter's
+/// reach is under a pixel at noon and two or three in a low sun, at a
+/// distance a tunnel lit by its sky is rarely looked into from. Drawn into
+/// the near one alone, the same runs read 2.06-2.25 ms against 2.08-2.28
+/// before, and a frame of 6.58 ms against 6.37-6.55: noise
+/// (`PRIMITIVE_OPT_HOLLOW_ROCK`, two runs of each in turn).
+///
+/// Rejected: **a deeper normal offset or a narrower filter on the
+/// receivers**, which move the line or thin it and leave the rock hollow --
+/// the near picture already did that once for the foot of a wall; and
+/// **clearing the picture to "shade" instead of "sun"**, which shades the
+/// open sky wherever nothing stands.
+pub const NEAR_SOLID_CASTER_CULL: Option<wgpu::Face> = None;
+
+/// **The rule `NEAR_SOLID_CASTER_CULL` replaced, for a before from the same
+/// binary**: `PRIMITIVE_OPT_HOLLOW_ROCK=1` draws the near picture's solid
+/// casters as the main picture's are drawn -- faces turned away from the sun
+/// only, picked by direction group -- so the mine's lines are photographed
+/// (`what_a_mine_looks_like_in_the_sun`) and what closing the rock costs is
+/// read off the `[F3]` line's `shadow` stage, against this build and nothing
+/// else. See `opt::hollow_rock`.
+pub fn hollow_rock() -> bool {
+    crate::engine::opt::hollow_rock()
+}
 
 /// **Whether a crown is drawn into the picture with its holes**, or as
 /// whole cells: with them at [`Mode::Soft`], without them at
@@ -1015,7 +1077,9 @@ pub fn near_resolution(resolution: u32) -> u32 {
 /// top, which is not drawn (`SOLID_CASTER_CULL`), and out through its
 /// bottom, which the mesher never made -- so lookups that reach a texel and
 /// a half past the foot of a wall count light there, and the foot of every
-/// wall has a seam of sun along it (`where_soft_shadows_leak`).
+/// wall has a seam of sun along it (`where_soft_shadows_leak`). (In the near
+/// picture that footprint is not empty any more: it draws the lit faces too,
+/// pushed behind themselves -- [`NEAR_SOLID_CASTER_CULL`].)
 ///
 /// So the few dozen blocks the player looks at shadows in are drawn again,
 /// from the same sun, into a picture four times as dense, and read instead
@@ -1221,6 +1285,10 @@ pub struct ShadowMap {
     /// Solid terrain into the depth picture: back faces only. See the
     /// module note on acne for why that is the whole fix.
     pub solid_caster: wgpu::RenderPipeline,
+    /// Solid terrain into the near picture: every face, the lit ones pushed
+    /// behind themselves, so that rock is not hollow where the player looks
+    /// at it. See [`NEAR_SOLID_CASTER_CULL`].
+    pub near_solid_caster: wgpu::RenderPipeline,
     /// Leaves and the entities, cut out by their texture's alpha and
     /// drawn from both sides -- see [`LEAF_CASTER_CULL`] for why a canopy
     /// needs both.
@@ -1508,22 +1576,29 @@ impl ShadowMap {
             bind_group_layouts: &[globals_layout],
             push_constant_ranges: &[],
         });
-        let solid_caster = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-            label: Some("shadow solid caster"),
-            layout: Some(&solid_caster_layout),
-            vertex: wgpu::VertexState {
-                module: &shader,
-                entry_point: "vs_shadow",
-                buffers: &[Vertex::layout(), Vertex::instance_layout()],
-            },
-            // Depth and nothing else: no fragment stage at all, so the
-            // driver has nothing to run per texel.
-            fragment: None,
-            primitive: caster_primitive(SOLID_CASTER_CULL),
-            depth_stencil: Some(caster_depth.clone()),
-            multisample: wgpu::MultisampleState::default(),
-            multiview: None,
-        });
+        let solid_caster_culling = |label: &str, cull_mode: Option<wgpu::Face>| {
+            device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                label: Some(label),
+                layout: Some(&solid_caster_layout),
+                vertex: wgpu::VertexState {
+                    module: &shader,
+                    entry_point: "vs_shadow",
+                    buffers: &[Vertex::layout(), Vertex::instance_layout()],
+                },
+                // Depth and nothing else: no fragment stage at all, so the
+                // driver has nothing to run per texel.
+                fragment: None,
+                primitive: caster_primitive(cull_mode),
+                depth_stencil: Some(caster_depth.clone()),
+                multisample: wgpu::MultisampleState::default(),
+                multiview: None,
+            })
+        };
+        let solid_caster = solid_caster_culling("shadow solid caster", SOLID_CASTER_CULL);
+        let near_solid_caster = solid_caster_culling(
+            "shadow near solid caster",
+            if hollow_rock() { SOLID_CASTER_CULL } else { NEAR_SOLID_CASTER_CULL },
+        );
         let textured_caster_layout =
             device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
                 label: Some("shadow cutout caster layout"),
@@ -1727,6 +1802,7 @@ impl ShadowMap {
             near_indirect,
             bind_group,
             solid_caster,
+            near_solid_caster,
             cutout_caster,
             whole_leaf_caster,
             entity_caster,
@@ -1803,8 +1879,8 @@ impl ShadowMap {
     }
 
     /// Where a direction-group test should put its eye so that it keeps
-    /// exactly the faces turned away from the sun -- the ones this pass
-    /// draws -- for a chunk whose corner is at `chunk_min` (world).
+    /// exactly the faces turned away from the sun -- the ones the main
+    /// picture draws -- for a chunk whose corner is at `chunk_min` (world).
     ///
     /// `renderer::solid_ranges_facing` decides which groups an eye can
     /// see; an eye far out along the beam sees precisely the faces whose

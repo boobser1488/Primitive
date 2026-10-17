@@ -3500,11 +3500,14 @@ impl ShadowPass<'_> {
     /// list: a tree behind the player throws its shadow in front of
     /// them in the evening, and the camera has culled it.
     ///
-    /// **Which faces**: those turned away from the sun, chosen by
-    /// direction group before a vertex is fetched (see
-    /// `ShadowMap::group_eye`) and by the pipeline's front-face culling
-    /// for the rest. The module note in `engine::shadow` says why back
-    /// faces are the whole cure for acne.
+    /// **Which faces**: into the main picture, those turned away from the
+    /// sun, chosen by direction group before a vertex is fetched (see
+    /// `ShadowMap::group_eye`) and by the pipeline's front-face culling for
+    /// the rest. The module note in `engine::shadow` says why back faces are
+    /// the whole cure for acne. Into the near picture, every solid face, the
+    /// ones looking at the sun most of a block behind themselves, so that
+    /// rock is not hollow where the player looks at it
+    /// (`shadow::NEAR_SOLID_CASTER_CULL`).
     ///
     /// **What is left out, on purpose**:
     ///
@@ -3602,17 +3605,26 @@ impl ShadowPass<'_> {
             self.queue.write_buffer(offsets_buffer, 0, bytemuck::cast_slice(&offsets));
         }
 
-        // The solid ranges, by direction group, as the main pass builds
-        // them -- one indirect call where the driver takes it.
+        // The solid ranges -- one indirect call where the driver takes it.
+        // Into the main picture, the faces turned away from the sun, by
+        // direction group as the main pass builds them; into the near one,
+        // every solid face, the whole solid range of a chunk end to end
+        // (`shadow::NEAR_SOLID_CASTER_CULL` says why, and why only there).
+        let closed = near && !crate::engine::shadow::hollow_rock();
         let ranges_of = |offset: &[f32; 4], mesh: &GpuMesh| {
-            let chunk_min = [offset[0] + origin.x, offset[1] + origin.y, offset[2] + origin.z];
-            solid_ranges_facing(
-                crate::engine::shadow::ShadowMap::group_eye(light.direction, chunk_min),
-                chunk_min,
-                &mesh.solid_groups,
-                (mesh.up_faces_from, mesh.down_faces_to),
-                None,
-            )
+            if !closed {
+                let chunk_min = [offset[0] + origin.x, offset[1] + origin.y, offset[2] + origin.z];
+                return solid_ranges_facing(
+                    crate::engine::shadow::ShadowMap::group_eye(light.direction, chunk_min),
+                    chunk_min,
+                    &mesh.solid_groups,
+                    (mesh.up_faces_from, mesh.down_faces_to),
+                    None,
+                );
+            }
+            let mut all = Ranges::new();
+            all.push(0, mesh.solid_groups[6]);
+            all
         };
         let mut sub_draws: Vec<IndirectDraw> = Vec::new();
         if self.multi_draw {
@@ -3635,7 +3647,7 @@ impl ShadowPass<'_> {
 
         let mut draws = 0u32;
         let mut pass = map.begin_pass(encoder, timestamps, near);
-        pass.set_pipeline(&map.solid_caster);
+        pass.set_pipeline(if near { &map.near_solid_caster } else { &map.solid_caster });
         pass.set_bind_group(0, globals, &[]);
         pass.set_vertex_buffer(0, self.arena.vertex_buffer.slice(..));
         pass.set_vertex_buffer(1, offsets_buffer.slice(..));
