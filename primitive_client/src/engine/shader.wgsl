@@ -4432,7 +4432,26 @@ fn fs_cutout_shadowed(
 fn vs_shadow(in: VertexInput) -> @builtin(position) vec4<f32> {
     // The same bend the picture has (`swayed`), or a crown's shadow would
     // stand still under a crown that shivers.
-    return globals.shadow_view_proj * vec4<f32>(swayed(in), 1.0);
+    var clip = globals.shadow_view_proj * vec4<f32>(swayed(in), 1.0);
+    // **Into the near picture a face that looks at the sun is drawn too,
+    // most of a block behind itself** (`shadow::NEAR_SOLID_CASTER_CULL`;
+    // the main picture's pipeline culls such faces, so this never fires
+    // there). With the faces turned away from the sun alone, rock is hollow
+    // in the picture: a beam that goes into the ground through a sunlit top
+    // and never comes out into air wrote nothing, so the texels over every
+    // buried solid said "sun", and the filter's lookups from a mine's wall
+    // that reached a texel past the edge of the ceiling counted light there
+    // -- a bright line along every edge of a lit tunnel ("в углах и у блоков
+    // есть полоска света", `what_a_mine_looks_like_in_the_sun`). Pushed back
+    // by the leaves' push (`shadow_bias.z`), the lit face meets the
+    // comparison a lit face meets against its block's far side, and does not
+    // shade itself; anything further down the same beam than that is behind
+    // the face, which is what a shadow is.
+    let normal = face_normal(((in.packed & LIGHT_MASK) >> 10u) & 7u);
+    if (dot(normal, globals.sun.xyz) < 0.0) {
+        clip.z = clip.z + globals.shadow_bias.z;
+    }
+    return clip;
 }
 
 struct ShadowCutoutOutput {
