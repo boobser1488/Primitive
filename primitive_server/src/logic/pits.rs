@@ -2,7 +2,7 @@
 //! pile, how long each has left to burn, and what puts them out.
 //!
 //! The rules both sides agree on -- the stages, what a pit is, what counts
-//! as cover, how long the hour is and why -- are in `primitive_shared::pit`,
+//! as cover, how long a burn is and why -- are in `primitive_shared::pit`,
 //! with TerraFirmaCraft's versions of all three structures. This is the
 //! part only the authority has: the clock, the contents and the gestures.
 //!
@@ -30,8 +30,8 @@
 //! **Dirty for as long as anything burns.** The fires let their fuel burn
 //! down without marking the map, because a fire that comes back after a
 //! crash with a few more minutes of wood is a fire nobody notices. A kiln
-//! that came back with its whole hour is a kiln whose player was robbed of
-//! the hour they already waited, so while anything is burning the autosave
+//! that came back with its whole burn is a kiln whose player was robbed of
+//! the minutes they already waited, so while anything is burning the autosave
 //! writes the file -- a few dozen bytes a kiln.
 
 use std::collections::HashMap;
@@ -639,8 +639,8 @@ impl Pits {
     /// rain or a broken wall reaches, and finishes what has burnt through.
     ///
     /// `dt` is seconds the server has been running since the last call --
-    /// the definition of the hour, see `pit::PIT_KILN_SECONDS` -- and it
-    /// may be any size: a test hands it an hour at once.
+    /// the definition of the burn, see `pit::PIT_KILN_SECONDS` -- and it
+    /// may be any size: a test hands it a whole burn at once.
     pub fn step(&mut self, world: &dyn BlockWorld, dt: f64, budget: usize) -> Stepped {
         let mut stepped = Stepped::default();
         let look = |x, y, z| world.block(x, y, z);
@@ -686,7 +686,7 @@ impl Pits {
             };
             burning = true;
             let Some(block) = world.block(at.0, at.1, at.2) else {
-                // Nobody has the chunk: the hour goes on, and the ending
+                // Nobody has the chunk: the burn goes on, and the ending
                 // waits for somebody to come and see it.
                 burn.left = (burn.left - dt).max(0.0);
                 continue;
@@ -728,7 +728,7 @@ impl Pits {
             kiln.burn = None;
             // **Green wood never gets the pit hot enough**, the hearth's
             // rule (`hearth::GREEN_HEAT`) for the fire in the ground: more
-            // than half the logs green and the hour was a smoky one that
+            // than half the logs green and the burn was a smoky one that
             // fired nothing. Half and not any, so one green log in eight is
             // a mistake the rest of the wood covers -- "on its own" is the
             // rule, not "in any amount".
@@ -901,9 +901,22 @@ impl Pits {
                 format!("pits.bin is version {}, this build reads {SAVE_FORMAT_VERSION}", save.version),
             ));
         }
-        // Off a disk an operator can edit: an hour that is not a number
+        // Off a disk an operator can edit: a time that is not a number
         // would burn for ever, and a fifth pot is a pot out of nothing.
-        let sane = |left: f64| if left.is_finite() { left.clamp(0.0, PIT_KILN_SECONDS.max(CHARCOAL_SECONDS)) } else { 0.0 };
+        //
+        // **No more than a whole burn left, each by its own length.** That
+        // is also what carries a save from when both burnt an hour: the
+        // seconds left are what was saved, so a kiln a quarter of an hour
+        // from done is a quarter of an hour from done, and one lit five
+        // minutes before the save -- fifty-five to go under the hour --
+        // comes back with a whole burn of today's fifteen and not with
+        // fifty-five. Rejected: **scaling the time left by the new length
+        // over the old** (55 of 60 becoming 13.75 of 15). It needs to know
+        // which rule wrote the file, which the file does not say, and it
+        // would shorten a burn that was already shorter than today's whole
+        // one -- the kiln a player had nearly waited out, waited out again
+        // in a smaller unit.
+        let sane = |left: f64, whole: f64| if left.is_finite() { left.clamp(0.0, whole) } else { 0.0 };
         self.kilns = save
             .kilns
             .into_iter()
@@ -913,7 +926,7 @@ impl Pits {
                 kiln.logs.retain(|&log| pit::is_log(log));
                 kiln.logs.truncate(LOGS_NEEDED as usize);
                 if let Some(burn) = kiln.burn.as_mut() {
-                    burn.left = sane(burn.left);
+                    burn.left = sane(burn.left, PIT_KILN_SECONDS);
                     burn.wet = if burn.wet.is_finite() { burn.wet.max(0.0) } else { 0.0 };
                 }
                 (at, kiln)
@@ -926,7 +939,7 @@ impl Pits {
                 pile.logs.retain(|&log| pit::is_log(log));
                 pile.logs.truncate(PILE_LOGS_MAX as usize);
                 if let Some(burn) = pile.burn.as_mut() {
-                    burn.left = sane(burn.left);
+                    burn.left = sane(burn.left, CHARCOAL_SECONDS);
                     burn.open = if burn.open.is_finite() { burn.open.max(0.0) } else { 0.0 };
                 }
                 (at, pile)
