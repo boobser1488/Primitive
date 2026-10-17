@@ -796,6 +796,7 @@ pub const TEXTURES: &[(&str, &[u8])] = &[
     // a run of their own is that no block names them and the order is
     // the lookup. See `EXTRA_UI_SKIN`.
     ("ui/stomach.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/ui/stomach.png"))),
+    ("ui/app_icon.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/ui/app_icon.png"))),
     ("ui/stamina.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/ui/stamina.png"))),
     ("ui/air.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/ui/air.png"))),
     ("ui/rest.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/ui/rest.png"))),
