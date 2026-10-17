@@ -3564,9 +3564,10 @@ pub fn load_window_icon(assets_dir: &Path) -> Option<(Vec<u8>, u32, u32)> {
 
 /// The texture that doubles as the application icon.
 /// The game's own icon -- the window's, the taskbar's and the Android
-/// launcher's: a knapped flint hand-axe on a fire-lit ground, thirty-two
-/// by thirty-two. It was the workbench's side, a block picture standing in
-/// for a mark the game did not have yet.
+/// launcher's: a campfire in its ring of field stones on a block of turf,
+/// thirty-two by thirty-two, drawn isometric. It was the workbench's side,
+/// a block picture standing in for a mark the game did not have yet, and
+/// for a day a flint hand-axe the owner swapped for the fire.
 pub const ICON_FILE: &str = "ui/app_icon.png";
 
 /// Writes the game's icon out as a square PNG of the given size.
