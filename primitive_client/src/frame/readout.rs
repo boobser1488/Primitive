@@ -211,6 +211,7 @@ pub fn gather(
         cutout_indices: graphics.cutout_indices_last_frame,
         chunks_culled: graphics.chunks_culled_last_frame,
         section_walks: (graphics.section_walks, graphics.section_walk_ms),
+        shadow_pictures: graphics.shadow_pictures,
         // What the mesher actually built, counted here
         // because `chunk_lod` is where the answer is: one
         // `Detail` per loaded chunk, holding the level it

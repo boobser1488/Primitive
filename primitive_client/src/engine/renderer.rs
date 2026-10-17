@@ -1718,6 +1718,12 @@ pub struct GraphicsState {
     /// the main thread, and whether it runs once a second or every frame
     /// is the whole of its price. See `update_section_walk`.
     pub section_walks: u32,
+    /// How many times the sun's shadow pictures have been taken since the
+    /// start, the main one and the near one (`shadow::ShadowCache`,
+    /// `shadow::NearCache`): the `[F3]` line's `shadow pictures/s`. The near
+    /// pass carries no GPU marks of its own, so its cost hides in `wait`,
+    /// and a count is the only way to see how often it is paid.
+    pub shadow_pictures: (u32, u32),
     pub section_walk_ms: f32,
     /// How long the last frame spent recording draws, and how long it
     /// then spent handing them over. Split because they answer different
@@ -2981,6 +2987,7 @@ impl GraphicsState {
             cutout_indices_last_frame: 0,
             chunks_culled_last_frame: 0,
             section_walks: 0,
+            shadow_pictures: (0, 0),
             section_walk_ms: 0.0,
             encode_time_last_frame: std::time::Duration::ZERO,
             present_time_last_frame: std::time::Duration::ZERO,
@@ -4539,6 +4546,8 @@ impl GraphicsState {
             .write_buffer(&self.globals_buffer, 0, bytemuck::bytes_of(&globals));
         // The near picture's casters read the same globals through its own
         // camera: a copy, written only on a frame that takes the picture.
+        self.shadow_pictures.0 += u32::from(shadow_drawn);
+        self.shadow_pictures.1 += u32::from(near_plan.as_ref().is_some_and(|near| near.redraw));
         let near_drawn = match (&near_plan, self.shadows.is_some()) {
             (Some(near), true) if near.redraw => {
                 let near_globals = Globals { shadow_view_proj: near.view.view_proj.to_cols_array_2d(), ..globals };

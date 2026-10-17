@@ -84,6 +84,59 @@ pub struct DebugStats {
     /// The last aim recorded, kept across the per-second reset: clearing
     /// it would count the first frame of every second as a repeat.
     last_aim: Option<(f32, f32)>,
+    /// `sim` cut into the frame's own phases, in milliseconds this second:
+    /// the `[cpu]` line, printed beside `[F3]` when `PRIMITIVE_CPU_SPLIT=1`.
+    ///
+    /// **Since the frame waits for the card before it starts**
+    /// (`GraphicsState::acquire`), the CPU's part of a frame is no longer
+    /// hidden behind the GPU's: a frame is `sim + encode + gpu + present`
+    /// laid end to end, and a tenth of a millisecond taken out of `sim` is a
+    /// tenth taken off every frame. `sim` alone says how much there is and
+    /// not where; this says where, with the machine's own clock rather than
+    /// a profiler, which a phone does not have and this repository does not
+    /// ship. Off, it is one branch a phase.
+    pub cpu_phase_ms: [f32; CPU_PHASES.len()],
+    cpu_phase_mark: Option<Instant>,
+    /// What the mesh dispatch spent copying neighbourhoods
+    /// (`Neighbourhood::fill`), this second -- the part of `mesh_time/s`
+    /// that is a copy rather than a decision.
+    pub fill_ms_this_second: f32,
+    /// `FrameInfo::shadow_pictures` at the last console line, so the line
+    /// can say how many were taken in the second since.
+    shadow_pictures_before: (u32, u32),
+}
+
+/// The phases `[cpu]` splits a frame's `sim` into, in the order the frame
+/// runs them. Each is the time from the mark before it to its own.
+pub const CPU_PHASES: [&str; 22] = [
+    "net", "screens", "integrate", "sky", "restripe", "dispatch", "collect", "look", "entities", "body", "effects",
+    "own", "request", "hands", "sound", "eye", "haze", "sun", "readout", "origin", "ui", "scene",
+];
+
+/// Whether `[cpu]` is on: `PRIMITIVE_CPU_SPLIT=1`. Read once.
+pub fn cpu_split_on() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var("PRIMITIVE_CPU_SPLIT").is_ok_and(|v| v.trim() == "1"))
+}
+
+impl DebugStats {
+    /// Starts a frame's split at the moment `sim` starts.
+    pub fn split_start(&mut self, at: Instant) {
+        if cpu_split_on() {
+            self.cpu_phase_mark = Some(at);
+        }
+    }
+
+    /// Ends phase `index` of `CPU_PHASES` now.
+    pub fn split(&mut self, index: usize) {
+        if !cpu_split_on() {
+            return;
+        }
+        let now = Instant::now();
+        if let Some(mark) = self.cpu_phase_mark.replace(now) {
+            self.cpu_phase_ms[index] += (now - mark).as_secs_f32() * 1000.0;
+        }
+    }
 }
 
 /// The latitude as the F3 panel prints it, separator included: whole
@@ -213,6 +266,8 @@ pub struct FrameInfo {
     /// How many section walks have run, and their milliseconds, since
     /// the renderer was made (`Renderer::section_walks`).
     pub section_walks: (u32, f32),
+    /// `GraphicsState::shadow_pictures`, counted from the start.
+    pub shadow_pictures: (u32, u32),
     /// How many loaded chunks were meshed at each detail level: full
     /// detail, then the two coarse bands (`engine::lod`).
     ///
@@ -522,7 +577,7 @@ impl DebugStats {
              mesh_queue={} arrivals={} lighting={} | meshed/s={} mesh_time/s={:.1}ms | \
              integrated/s={} chunk_time/s={:.1}ms upload/s={:.1}ms | \
              players={} entities={} draws={} tris={}k/{}k cut={}k culled={} walks={}/{:.1}ms detail={}/{}/{} | \
-             net in/out per s={}/{} | corrections={} stale_meshes={} |              frame sim/encode/wait/present={:.3}/{:.3}/{:.3}/{:.3}ms gpu={} aniso={}x msaa={}x sky/{} present={} |              gpu stages: {} | {}x{} ({:.1} Mpx) | time={} {} sun={:.0}% |              mem blocks={:.1}MB light={:.1}MB arena={:.1}/{:.1}MB",
+             net in/out per s={}/{} | corrections={} stale_meshes={} |              frame sim/encode/wait/present={:.3}/{:.3}/{:.3}/{:.3}ms gpu={} aniso={}x msaa={}x sky/{} present={} |              gpu stages: {} | {}x{} ({:.1} Mpx) | time={} {} sun={:.0}% |              mem blocks={:.1}MB light={:.1}MB arena={:.1}/{:.1}MB |              shadow pictures/s main/near={}/{}",
             self.fps(),
             self.frame_times.iter().sum::<Duration>().as_secs_f32() * 1000.0
                 / self.frame_times.len().max(1) as f32,
@@ -576,7 +631,25 @@ impl DebugStats {
             info.light_bytes as f64 / MEGABYTE,
             info.arena_bytes.0 as f64 / MEGABYTE,
             info.arena_bytes.1 as f64 / MEGABYTE,
+            info.shadow_pictures.0.wrapping_sub(self.shadow_pictures_before.0),
+            info.shadow_pictures.1.wrapping_sub(self.shadow_pictures_before.1),
         );
+        self.shadow_pictures_before = info.shadow_pictures;
+        if cpu_split_on() {
+            let frames = self.phase_frames.max(1) as f32;
+            let phases = CPU_PHASES
+                .iter()
+                .zip(self.cpu_phase_ms)
+                .map(|(name, ms)| format!("{name} {:.3}", ms / frames))
+                .collect::<Vec<_>>()
+                .join(" ");
+            println!(
+                "[cpu] per frame: {phases} | fill {:.1}ms/s over {} meshed",
+                self.fill_ms_this_second, self.chunks_meshed_this_second
+            );
+            self.cpu_phase_ms = [0.0; CPU_PHASES.len()];
+            self.fill_ms_this_second = 0.0;
+        }
 
         self.chunks_meshed_this_second = 0;
         self.mesh_time_ms_this_second = 0.0;

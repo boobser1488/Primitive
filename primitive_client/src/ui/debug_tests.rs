@@ -63,6 +63,7 @@ fn percentiles_do_not_panic_on_an_empty_history() {
 fn sample_info() -> FrameInfo {
     FrameInfo {
         section_walks: (0, 0.0),
+        shadow_pictures: (0, 0),
         position: Vec3::new(1.25, 40.0, -3.5),
         chunk: ChunkPos::new(0, -1),
         grounded: true,
