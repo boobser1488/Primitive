@@ -977,21 +977,6 @@
 //! - **hide flap**: The hide hangs over the front edge a texel in front of it,
 //!   and its top meets the hide on the table without running over it.
 //!
-//! ## furniture/stall.bbmodel
-//!
-//! A barter stall: a counter on four legs with a cloth over it and hanging down
-//! the front, a shelf under it, and an awning on two posts at the back. Front
-//! toward north, the drape's side, where a buyer stands.
-//!
-//! - **cloth drape**: A texel in front of the counter, its top level with the
-//!   cloth on the counter's and meeting it edge to edge -- the two share no
-//!   plane facing one way over any patch (`model_overlap`).
-//!
-//! - **awning**: Held on the back posts alone and reaching over the counter: a
-//!   buyer's head is under it, and two posts at the front would stand where
-//!   they stand. It stays in its cell (under a roof, a taller one would put its
-//!   corners through the thatch).
-//!
 //! ## misc/drying_rack.bbmodel
 //!
 //! Draws a drying rack: the frame always, the skin if it has one (see `mesh::rack_block`).

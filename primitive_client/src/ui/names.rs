@@ -780,7 +780,6 @@ pub const BLOCKS: &[Name] = &[
     Name { id: "mason_block", en: "Mason's block", simple: "Stone work block", ru: "Колода каменотёса", pl: "Blok kamieniarski" },
     Name { id: "potters_wheel", en: "Potter's wheel", simple: "Clay wheel", ru: "Гончарный круг", pl: "Koło garncarskie" },
     Name { id: "leather_bench", en: "Leather bench", simple: "Leather table", ru: "Кожевенный стол", pl: "Stół rymarski" },
-    Name { id: "stall", en: "Barter stall", simple: "Trading table", ru: "Меновой прилавок", pl: "Stragan wymienny" },
     Name { id: "anvil", en: "Anvil", simple: "Anvil", ru: "Наковальня", pl: "Kowadło" },
     Name { id: "stone_hammer", en: "Stone hammer", simple: "Stone hammer", ru: "Каменный молот", pl: "Kamienny młot" },
     Name { id: "bronze_hammer", en: "Bronze hammer", simple: "Bronze hammer", ru: "Бронзовый молот", pl: "Brązowy młot" },

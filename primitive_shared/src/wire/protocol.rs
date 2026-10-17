@@ -545,8 +545,8 @@ pub type PlayerId = u64;
 /// id 694 (`types::BLOCK_BOWL_MILK`). 57 still, which no release speaks.
 /// ...and the barter stall: `StallOffer` and `StallBuy` out, `StallOffers`
 /// and `StallRefused` back, `ContainerKind::Stall`, all appended, a block at
-/// id 665 (`types::BLOCK_STALL`) and a recipe at the end of `RECIPES`. 57
-/// still, for the same reason.
+/// id 665 and a recipe at the end of `RECIPES`. 57 still, for the same
+/// reason. (All of it taken out again at 75.)
 /// ...and the horse: `Mount`, `Dismount`, `Rein` and `OpenBags` out,
 /// `Mounted` back, `ContainerKind::Saddlebags`, `Posture::Mounted`, a `tack`
 /// byte on `EntityKind::Animal`, and a species appended to `Species` (its
@@ -716,7 +716,15 @@ pub type PlayerId = u64;
 /// **74: prints in the ground** -- `ServerMessage::Tracks` appended: the
 /// footprints the server stamps on snow, sand, mud and earth (`tracks`). A
 /// 73 client handed one reads a variant it has never heard of.
-pub const PROTOCOL_VERSION: u32 = 74;
+///
+/// **75: the barter stall is gone** -- `ClientMessage::StallOffer` and
+/// `StallBuy`, `ServerMessage::StallOffers` and `StallRefused`, and
+/// `ContainerKind::Stall` taken out, which moves the tag of every variant
+/// after each of them. A 74 client would read a 75 server's `Mounted` as
+/// `StallOffers`, and a 74 server a 75 client's `Build` as `StallOffer`.
+/// The block's id (665, `types::RETIRED_STALL`) and its recipe row (250) are
+/// kept unused rather than given to anything else, so only the messages move.
+pub const PROTOCOL_VERSION: u32 = 75;
 
 /// How many skins a player figure can wear. The pictures are the client's
 /// (`player_model::SKIN_FILES`); the number is here because the server is
@@ -802,10 +810,6 @@ pub enum ContainerKind {
     /// A jug set down on something: one slot of loose goods, up to
     /// `inventory::JUG_UNITS`. See `types::opens_as_vessel`.
     Vessel,
-    /// A barter stall: a counter and a till (`stall::STOCK`,
-    /// `stall::TAKINGS`) under the offers `ServerMessage::StallOffers`
-    /// carries. Appended, so every earlier kind keeps its tag.
-    Stall,
     /// A horse's saddlebags: `horse::BAGS_SLOTS` squares, opened from beside
     /// the horse (`ClientMessage::OpenBags`). The position a `ChestState`
     /// carries for it is the horse's cell when it was opened, and means
@@ -2418,24 +2422,6 @@ pub enum ClientMessage {
     TendAnimal {
         animal: EntityId,
     },
-    /// **The owner of the open stall setting row `row`'s price**, or taking
-    /// it down with `None`. Against the stall the player has open, like every
-    /// container gesture, so it carries no position; refused for anybody but
-    /// the owner (`stall::Refusal::NotYours`).
-    StallOffer {
-        row: u8,
-        offer: Option<crate::stall::Offer>,
-    },
-    /// **One lot of row `row` of the open stall, at the price `offer`.**
-    ///
-    /// The offer the buyer *saw* rides along, and one that differs from the
-    /// stall's is refused (`stall::Refusal::OfferChanged`): a row number
-    /// alone would be taken at whatever the row says when the message
-    /// arrives, and the owner may have changed it under the buyer's hand.
-    StallBuy {
-        row: u8,
-        offer: crate::stall::Offer,
-    },
     /// **A stage of a wall, or a handful of a heap, laid in the cell**: with
     /// whatever is in the selected slot, onto whatever is there
     /// (`build::lay`). The client names the cell and nothing else it could
@@ -2560,8 +2546,8 @@ pub enum ClientMessage {
         count: u16,
     },
     /// `ChestMove` with the number said: `count` of `from` onto `to`,
-    /// either side. The finger's split in a chest, a hearth, a rack, a
-    /// stall or saddlebags, for `SplitSomeSlot`'s reason.
+    /// either side. The finger's split in a chest, a hearth, a rack or
+    /// saddlebags, for `SplitSomeSlot`'s reason.
     ChestMoveSome {
         from: (Side, u8),
         to: (Side, u8),
@@ -3437,27 +3423,6 @@ pub enum ServerMessage {
     Shelter {
         reading: crate::shelter::Reading,
     },
-    /// **Whose stall this is and what it asks**, sent just before every
-    /// `ChestState` of a stall, to each player at it.
-    ///
-    /// Its own message rather than more fields on `ChestState`, which every
-    /// container sends and all but one would carry as nothing. `yours` is
-    /// said per player, because it is the answer to "may I change this" and
-    /// the client cannot work it out from a name: two players may share
-    /// one. Appended, so it rides fifty-seven's bump.
-    StallOffers {
-        global_x: i32,
-        global_y: i32,
-        global_z: i32,
-        owner: String,
-        yours: bool,
-        offers: Vec<Option<crate::stall::Offer>>,
-    },
-    /// A stall said no, and why (`stall::Refusal`). The reason rather than
-    /// a sentence, for `RackRefused`'s reason. Appended.
-    StallRefused {
-        why: crate::stall::Refusal,
-    },
     /// **You are riding this horse, or you are not** (`None`), and what it
     /// has in it for the ride.
     ///
@@ -3807,8 +3772,6 @@ impl ClientMessage {
             | ClientMessage::ReelIn
             | ClientMessage::Disconnect
             | ClientMessage::TendAnimal { .. }
-            | ClientMessage::StallOffer { .. }
-            | ClientMessage::StallBuy { .. }
             | ClientMessage::Mount { .. }
             | ClientMessage::Dismount
             | ClientMessage::Rein { .. }
@@ -3908,7 +3871,7 @@ impl ServerMessage {
                     near(&mut at.0);
                 }
             }
-            ServerMessage::ChestState { global_x, .. } | ServerMessage::StallOffers { global_x, .. } => near_block(global_x),
+            ServerMessage::ChestState { global_x, .. } => near_block(global_x),
             ServerMessage::BodyWorn { x: at, .. }
             | ServerMessage::PitPottery { x: at, .. }
             | ServerMessage::SetDownItem { x: at, .. }
@@ -3968,7 +3931,6 @@ impl ServerMessage {
             | ServerMessage::Caught { .. }
             | ServerMessage::RackRefused { .. }
             | ServerMessage::Shelter { .. }
-            | ServerMessage::StallRefused { .. }
             | ServerMessage::Notice { .. }
             | ServerMessage::Downed { .. }
             | ServerMessage::Said { .. }

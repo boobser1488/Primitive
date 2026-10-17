@@ -461,8 +461,13 @@ const fn assemble<const N: usize>(stations: &[(Station, &[Row])]) -> [Recipe; N]
 // back into a tuft of living grass, which the owner struck out ("удали крафт
 // травы из волокна") -- a tuft is dug out of a meadow with its root, never
 // made from the string it gave.
+//
+// "stall" is the one row here retired for a different reason: not a thing
+// made out of what it could never be, but the barter stall, which the owner
+// struck out of the game altogether (`types::RETIRED_STALL`). Its row stays
+// for its number, like the rest.
 const RETIRED: &[&str] =
-    &["beam", "mulch", "turf", "thatch", "knapped stone", "flint knapping", "bundle leaves", "grass tuft"];
+    &["beam", "mulch", "turf", "thatch", "knapped stone", "flint knapping", "bundle leaves", "grass tuft", "stall"];
 
 /// Whether this row is one of the retired ones: kept for its index, never
 /// offered, never made.

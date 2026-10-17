@@ -55,7 +55,7 @@ pub mod my_rules;
 pub use logic::{
     animals, anticheat, carrion, chunkgen, climate, commands, containers, drying, falling, felling,
     fire, growth, peat, walls,
-    items, lightning, plugins, profiles, rafts, horses, rng, simulation, smelting, stalls, survival, water, weather,
+    items, lightning, plugins, profiles, rafts, horses, rng, simulation, smelting, survival, water, weather,
     world,
 };
 #[cfg(feature = "mods")]
@@ -301,11 +301,6 @@ pub struct Context {
     /// unchanged. What differs is which slots take what, and that is
     /// `primitive_shared::hearth`.
     pub chests: std::sync::Mutex<containers::Chests>,
-    /// Who owns each barter stall and what it asks. The goods on one are in
-    /// `chests`, at the stall's cell; see `logic::stalls` for why the two
-    /// halves are kept apart. **Locked after `chests`**, never before: a
-    /// trade holds the buyer, the store and this at once, in that order.
-    pub stalls: std::sync::Mutex<stalls::Stalls>,
     /// Hides on racks, and how far along each of them is.
     ///
     /// Its own field rather than a `CellMechanic`, for the reason the
@@ -1087,8 +1082,7 @@ impl Server {
         }
     }
 
-    /// What is in the container at a cell, as the server has it -- a
-    /// stall's counter and till included. Read-only.
+    /// What is in the container at a cell, as the server has it. Read-only.
     pub fn container_at(&self, x: i32, y: i32, z: i32) -> primitive_shared::inventory::Inventory {
         self.ctx.chests.lock().unwrap_or_else(|e| e.into_inner()).contents((x, y, z))
     }
@@ -2216,17 +2210,13 @@ fn build_context_keyed(
     // ...and the rafts, where they were left. A world saved before rafts
     // has none. See `Rafts::load` for why a file that cannot be read is
     // said out loud rather than read as an empty lake.
-    // ...and who owns each stall, from its own file. See `logic::stalls`
-    // for why an unreadable one is said out loud.
-    let mut stall_owners = stalls::Stalls::new();
-    if let Some(dir) = &world_dir {
-        match stall_owners.load(dir) {
-            Ok(0) => {}
-            Ok(n) if options.logging => println!("[world] restored {n} stall(s)"),
-            Ok(_) => {}
-            Err(e) => eprintln!("[world] could not load stalls: {e}"),
-        }
-    }
+    // **`stalls.bin` is not read, and not removed.** It was who owned each
+    // barter stall and what it asked; the stall is gone (`World::load` turns
+    // each one standing into a chest), and a chest has no owner and no price,
+    // so there is nothing in that file a world of this build could use. Left
+    // on the disk rather than deleted, because a file this server never opens
+    // cannot break a load, and deleting a player's file to tidy up is a thing
+    // nobody can undo.
 
     let mut rafts = rafts::Rafts::new();
     if let Some(dir) = &world_dir {
@@ -2508,7 +2498,6 @@ fn build_context_keyed(
         sky: std::sync::Mutex::new(weather::Sky::new()),
         storm: std::sync::Mutex::new(lightning::Storm::new()),
         chests: std::sync::Mutex::new(chests),
-        stalls: std::sync::Mutex::new(stall_owners),
         drying: std::sync::Mutex::new(racks),
         peat: std::sync::Mutex::new(sods),
         walls: std::sync::Mutex::new(wet_walls),
@@ -5172,9 +5161,7 @@ async fn autosave_loop(ctx: Arc<Context>, dir: PathBuf) {
             let ctx = Arc::clone(&ctx);
             let dir = dir.clone();
             let written = tokio::task::spawn_blocking(move || {
-                let chests = save_chests(&ctx, &dir);
-                save_stalls(&ctx, &dir);
-                chests
+                save_chests(&ctx, &dir)
             })
             .await;
             if let (true, Ok(Some(n))) = (logging, written) {
@@ -5412,24 +5399,6 @@ fn save_chests(ctx: &Arc<Context>, dir: &std::path::Path) -> Option<usize> {
         Ok(n) => Some(n),
         Err(e) => {
             eprintln!("[world] chest save failed: {e}");
-            None
-        }
-    }
-}
-
-/// Writes who owns the stalls, on the chests' terms: nothing if nothing
-/// changed. Beside the chests in every save, because a stall is half in
-/// each file and a save that wrote one half is a stall whose prices and
-/// goods are from two different moments.
-fn save_stalls(ctx: &Arc<Context>, dir: &std::path::Path) -> Option<usize> {
-    let mut stalls = ctx.stalls.lock().unwrap_or_else(|e| e.into_inner());
-    if !stalls.is_dirty() {
-        return None;
-    }
-    match stalls.save(dir) {
-        Ok(n) => Some(n),
-        Err(e) => {
-            eprintln!("[world] stall save failed: {e}");
             None
         }
     }
@@ -6103,7 +6072,6 @@ fn save_everything(ctx: &Arc<Context>, dir: &std::path::Path) -> Vec<String> {
             // operator being told "the world is saved" when two thirds
             // of it were not.
             let chests = save_chests(ctx, dir).unwrap_or(0);
-            save_stalls(ctx, dir);
             let fires = save_fires(ctx, dir).unwrap_or(0);
             save_wildfire(ctx, dir);
             save_upheaval(ctx, dir);
@@ -6133,7 +6101,6 @@ fn save_everything(ctx: &Arc<Context>, dir: &std::path::Path) -> Vec<String> {
         Err(e) => {
             said.push(format!("world save failed: {e}"));
             save_chests(ctx, dir);
-            save_stalls(ctx, dir);
             save_fires(ctx, dir);
             save_wildfire(ctx, dir);
             save_upheaval(ctx, dir);
@@ -12031,15 +11998,6 @@ pub(crate) fn open_chest(
         return;
     }
     unseal_ruin_chest(ctx, at);
-    // **A stall nobody owns is claimed by the first player to open it.** A
-    // player's placement records its owner (`stall_placed`), so the only
-    // stalls without one were written by something else -- a mod, an
-    // operator's tool, a world edited by hand -- and a stall nobody may
-    // price is a counter nobody can use. The first to reach it is the only
-    // person the server can tell apart from everybody else.
-    if is_stall(ctx.world.cached_block(at.0, at.1, at.2).unwrap_or(0)) {
-        ctx.stalls.lock().unwrap_or_else(|e| e.into_inner()).claim(at, &handle.username);
-    }
     // **Asked before the screen is opened**, so a mod that refuses is a
     // lock rather than a screen that closes itself half a second later.
     // With nothing held, which is why the position was read and the lock
@@ -12062,183 +12020,6 @@ pub(crate) fn open_chest(
     }
     tell_chest_lid(ctx, at);
     send_chest_state(ctx, handle, at);
-}
-
-// ---- the barter stall ----
-//
-// **A chest with an owner and a price list.** Everything a chest does -- the
-// screen, the store, the save, the spill -- a stall does by being a
-// container (`primitive_shared::stall`); what is here is the three things a
-// chest does not have: who put it down, what it asks, and a trade.
-
-/// Is this block a barter stall?
-pub(crate) fn is_stall(block: primitive_shared::types::BlockId) -> bool {
-    primitive_shared::types::block_kind(block) == primitive_shared::types::BLOCK_STALL
-}
-
-/// Sends one player at a stall whose it is and what it asks, if the
-/// container at `at` is a stall. Nothing for anything else.
-fn tell_stall_offers(ctx: &Arc<Context>, handle: &Arc<players::PlayerHandle>, at: containers::ChestPos) {
-    if !is_stall(ctx.world.cached_block(at.0, at.1, at.2).unwrap_or(0)) {
-        return;
-    }
-    let stall = ctx.stalls.lock().unwrap_or_else(|e| e.into_inner()).get(at).cloned();
-    let Some(stall) = stall else {
-        return;
-    };
-    handle.send(ServerMessage::StallOffers {
-        global_x: at.0,
-        global_y: at.1,
-        global_z: at.2,
-        yours: stall.owner == handle.username,
-        owner: stall.owner,
-        offers: stall.offers,
-    });
-}
-
-/// A stall has just been put down by this player: it is theirs.
-///
-/// **Whatever was stored at the cell is spilled first**, for
-/// `set_down_vessel`'s reason: not every path that replaces a container
-/// empties it, and an orphan left there would be read as this stall's stock
-/// -- somebody's chest turning up for sale on a stranger's counter.
-pub(crate) fn stall_placed(ctx: &Arc<Context>, handle: &Arc<players::PlayerHandle>, at: containers::ChestPos) {
-    let orphan = ctx.chests.lock().unwrap_or_else(|e| e.into_inner()).take(at);
-    if let Some(orphan) = orphan {
-        spill_inventory(ctx, &orphan, (at.0 as f32 + 0.5, at.1 as f32 + 1.0, at.2 as f32 + 0.5));
-    }
-    ctx.stalls.lock().unwrap_or_else(|e| e.into_inner()).place(at, &handle.username);
-}
-
-/// A player has broken a stall. Called before the container spill.
-///
-/// **Its owner takes it down; anybody else breaks it open.** The owner's
-/// counter and till go into their pack -- what does not fit falls at the
-/// stall, which is the only other place it can go -- and the spill that
-/// follows finds nothing. Anybody else's break leaves the goods where
-/// they are, and the spill tips them out like a chest's.
-///
-/// That second half is the decision, and the three ways it could have gone:
-///
-/// * **Unbreakable by anybody but the owner** -- rejected. A block nobody can
-///   remove is a claim on land: a stall dropped in somebody's doorway, or on
-///   the one ford across a river, would stand there for ever. Nothing else in
-///   this world is anybody's by law, and the stall would be the first thing
-///   that was.
-/// * **Breakable, and the goods lost** -- rejected. That punishes the owner
-///   for somebody else's act and rewards nobody, which is spite with no
-///   decision in it.
-/// * **Breakable, and the goods spilled** -- chosen. A stall is a counter, not
-///   a safe: what is on it can be taken by force by anybody willing to be
-///   seen doing it, as a chest can. What that asks of the owner is the
-///   question the stall exists to ask -- how much to put out, and where. A
-///   little flint by the road; the winter's copper in a chest at home.
-pub(crate) fn stall_broken(ctx: &Arc<Context>, handle: &Arc<players::PlayerHandle>, at: containers::ChestPos) {
-    let owned = ctx.stalls.lock().unwrap_or_else(|e| e.into_inner()).is_owner(at, &handle.username);
-    if !owned {
-        return;
-    }
-    close_chest_for_everyone(ctx, at);
-    let Some(goods) = ctx.chests.lock().unwrap_or_else(|e| e.into_inner()).take(at) else {
-        return;
-    };
-    let mut left_over = primitive_shared::inventory::Inventory::chest();
-    {
-        let mut state = handle.state.lock().unwrap_or_else(|e| e.into_inner());
-        for stack in goods.slots().iter().flatten() {
-            // As the thing it is, wear and all: see `stall::trade`.
-            let left = state.inventory.add_worn(stack.block, stack.count, stack.damage);
-            if left > 0 {
-                left_over.add_worn(stack.block, left, stack.damage);
-            }
-        }
-        state.inventory_dirty = true;
-    }
-    send_inventory(handle);
-    refresh_carried_weight(handle);
-    if !left_over.is_empty() {
-        spill_inventory(ctx, &left_over, (at.0 as f32 + 0.5, at.1 as f32 + 0.5, at.2 as f32 + 0.5));
-    }
-}
-
-/// The owner of the open stall setting, or taking down, one row's price.
-pub(crate) fn stall_offer(
-    ctx: &Arc<Context>,
-    handle: &Arc<players::PlayerHandle>,
-    row: u8,
-    offer: Option<primitive_shared::stall::Offer>,
-) {
-    // The owner, within reach, alive, at a stall: `usable_chest` is every
-    // one of those, and says `NotYours` to anybody else.
-    let Some(at) = usable_chest(ctx, handle) else {
-        return;
-    };
-    if !is_stall(ctx.world.cached_block(at.0, at.1, at.2).unwrap_or(0)) {
-        return;
-    }
-    let set = ctx.stalls.lock().unwrap_or_else(|e| e.into_inner()).set_offer(at, row as usize, offer);
-    if set {
-        // Everybody at it, the owner included: a buyer looking at the old
-        // price has to see the new one before their click is refused for it.
-        broadcast_chest_state(ctx, at);
-    } else {
-        handle.send(ServerMessage::StallRefused { why: primitive_shared::stall::Refusal::BadOffer });
-    }
-}
-
-/// A player taking one lot of row `row` at the open stall, at the price
-/// they saw.
-///
-/// **Atomic by its locks**: the buyer's own state, then the container store,
-/// then the stall records -- the order every container gesture takes the
-/// first two in -- held together from the check to the write. Two buyers
-/// reaching for the last lot at once are two calls here, and the store's
-/// lock makes one of them run whole before the other begins: the second
-/// finds the counter short and is refused having paid nothing
-/// (`stall::trade` works on copies). A buyer whose connection drops has
-/// either been through here or not; there is no half of a trade held
-/// anywhere between two messages, because there is no second message. And
-/// a stall broken mid-trade cannot be: the break takes the store's lock to
-/// spill it, so it lands before or after, and a trade after it finds no
-/// stall (`reachable_chest`).
-pub(crate) fn stall_buy(
-    ctx: &Arc<Context>,
-    handle: &Arc<players::PlayerHandle>,
-    row: u8,
-    seen: primitive_shared::stall::Offer,
-) {
-    use primitive_shared::stall::Refusal;
-    let Some(at) = reachable_chest(ctx, handle) else {
-        return;
-    };
-    if !is_stall(ctx.world.cached_block(at.0, at.1, at.2).unwrap_or(0)) {
-        return;
-    }
-    let result = {
-        let mut state = handle.state.lock().unwrap_or_else(|e| e.into_inner());
-        let mut chests = ctx.chests.lock().unwrap_or_else(|e| e.into_inner());
-        let stalls = ctx.stalls.lock().unwrap_or_else(|e| e.into_inner());
-        match stalls.get(at).and_then(|stall| stall.offer(row as usize)) {
-            None => Err(Refusal::NoOffer),
-            Some(offer) if offer != seen => Err(Refusal::OfferChanged),
-            Some(offer) => {
-                let result = chests.edit(at, |store| primitive_shared::stall::trade(&offer, store, &mut state.inventory));
-                if result.is_ok() {
-                    state.inventory_dirty = true;
-                }
-                result
-            }
-        }
-    };
-    match result {
-        Ok(()) => {
-            finish_chest_gesture(ctx, handle, at);
-            refresh_carried_weight(handle);
-        }
-        Err(why) => {
-            handle.send(ServerMessage::StallRefused { why });
-        }
-    }
 }
 
 // ---- the anvil and the potter's wheel ----
@@ -12707,11 +12488,6 @@ fn describe_container(
             }),
         );
     }
-    // A stall's offers travel in a message of their own, just before this
-    // one (`tell_stall_offers`): what is in it is all `ChestState` carries.
-    if is_stall(block) {
-        return (ContainerKind::Stall, None, None);
-    }
     // A jug has nothing going on inside it but what is in it: no fire and
     // no weather, so only its kind travels, which is what gives it a
     // one-slot screen rather than forty squares with some seeds in one.
@@ -12763,7 +12539,6 @@ fn send_chest_state(
         chests.contents(at)
     };
     let (kind, hearth, rack) = describe_container(ctx, at, &inventory);
-    tell_stall_offers(ctx, handle, at);
     handle.send(ServerMessage::ChestState {
         global_x: at.0,
         global_y: at.1,
@@ -13001,7 +12776,6 @@ fn broadcast_chest_state(ctx: &Arc<Context>, at: containers::ChestPos) {
             state.open_chest == Some(at)
         };
         if watching {
-            tell_stall_offers(ctx, &handle, at);
             handle.send(ServerMessage::ChestState {
                 global_x: at.0,
                 global_y: at.1,
@@ -13076,9 +12850,6 @@ enum Roles {
     /// A set-down jug: one slot, loose goods only, a jug's measure of
     /// them. See `inventory::VESSEL_SLOT`.
     Vessel,
-    /// A barter stall: the counter takes anything, the till nothing by hand
-    /// (`stall::accepts`). Who may touch either is `usable_chest`'s.
-    Stall,
     /// A horse's saddlebags: a chest's rules over `horse::BAGS_SLOTS`
     /// squares. Never read off a cell -- the bags are on a horse, not in the
     /// world -- so `roles_at` never answers it; `horses::with_open_bags`
@@ -13102,9 +12873,6 @@ fn roles_at(ctx: &Arc<Context>, at: containers::ChestPos) -> Roles {
     }
     if primitive_shared::types::opens_as_vessel(block) {
         return Roles::Vessel;
-    }
-    if is_stall(block) {
-        return Roles::Stall;
     }
     if primitive_shared::types::is_corpse(block) {
         return Roles::Body;
@@ -13168,7 +12936,6 @@ impl Roles {
                 slot == primitive_shared::inventory::VESSEL_SLOT
                     && primitive_shared::inventory::jug_room(None, block) > 0
             }
-            Roles::Stall => primitive_shared::stall::accepts(slot, block),
         }
     }
 }
@@ -13242,7 +13009,7 @@ pub(crate) fn chest_move(
     {
         return;
     }
-    let Some(at) = usable_chest(ctx, handle) else {
+    let Some(at) = reachable_chest(ctx, handle) else {
         return;
     };
     let (from_side, from_slot) = (from.0, from.1 as usize);
@@ -13398,7 +13165,7 @@ pub(crate) fn chest_quick_move(
     {
         return;
     }
-    let Some(at) = usable_chest(ctx, handle) else {
+    let Some(at) = reachable_chest(ctx, handle) else {
         return;
     };
     let slot = slot as usize;
@@ -13440,7 +13207,7 @@ pub(crate) fn chest_move_kind(ctx: &Arc<Context>, handle: &Arc<players::PlayerHa
     if horses::with_open_bags(ctx, handle, |pack, bags| move_kind(pack, bags, Roles::Bags, side, slot)).is_some() {
         return;
     }
-    let Some(at) = usable_chest(ctx, handle) else {
+    let Some(at) = reachable_chest(ctx, handle) else {
         return;
     };
     let roles = roles_at(ctx, at);
@@ -13523,8 +13290,6 @@ fn shift_into_roles(
         }
         Roles::Hearth(_) => hearth_target(container, stack.block),
         Roles::Rack(trade) => rack_target(trade, stack.block),
-        // Onto the counter, the only place a hand puts anything.
-        Roles::Stall => Some(primitive_shared::stall::STOCK),
         Roles::Bags => Some(0..primitive_shared::horse::BAGS_SLOTS),
         Roles::Cache(slots) => Some(0..slots),
         // A jug's slot, capped at a jug's measure -- `add_within` would
@@ -13570,7 +13335,7 @@ pub(crate) fn chest_bulk_move(
     if horses::with_open_bags(ctx, handle, |pack, bags| bulk_move(pack, bags, Roles::Bags, to_chest)).is_some() {
         return;
     }
-    let Some(at) = usable_chest(ctx, handle) else {
+    let Some(at) = reachable_chest(ctx, handle) else {
         return;
     };
     let roles = roles_at(ctx, at);
@@ -13618,7 +13383,7 @@ fn bulk_move(
 /// or slide the leather back onto the frame. Their slots mean things; a
 /// chest's are forty of the same.
 pub(crate) fn chest_sort(ctx: &Arc<Context>, handle: &Arc<players::PlayerHandle>) {
-    let Some(at) = usable_chest(ctx, handle) else {
+    let Some(at) = reachable_chest(ctx, handle) else {
         return;
     };
     // A body tidies like a chest; `sort_all` keeps its rucksack's
@@ -13633,27 +13398,6 @@ pub(crate) fn chest_sort(ctx: &Arc<Context>, handle: &Arc<players::PlayerHandle>
     if changed {
         broadcast_chest_state(ctx, at);
     }
-}
-
-/// The chest this player may act on right now, if any.
-///
-/// **A stall is somebody's**, and every gesture that moves a thing in or
-/// out of a container comes through here -- so this is where anybody but
-/// its owner is refused, once, rather than in each of six gestures. A
-/// buyer's one gesture at a stall is `stall_buy`, which asks
-/// `reachable_chest` instead.
-fn usable_chest(
-    ctx: &Arc<Context>,
-    handle: &Arc<players::PlayerHandle>,
-) -> Option<containers::ChestPos> {
-    let at = reachable_chest(ctx, handle)?;
-    if is_stall(ctx.world.cached_block(at.0, at.1, at.2).unwrap_or(0))
-        && !ctx.stalls.lock().unwrap_or_else(|e| e.into_inner()).is_owner(at, &handle.username)
-    {
-        handle.send(ServerMessage::StallRefused { why: primitive_shared::stall::Refusal::NotYours });
-        return None;
-    }
-    Some(at)
 }
 
 /// The container this player has open, if they can still reach it.
@@ -15980,9 +15724,6 @@ pub(crate) fn spill_pit(ctx: &Arc<Context>, at: (i32, i32, i32), broken: primiti
 
 pub(crate) fn spill_chest(ctx: &Arc<Context>, at: containers::ChestPos) {
     close_chest_for_everyone(ctx, at);
-    // Whatever took the cell, a stall's owner and prices go with it. See
-    // `Stalls::forget`.
-    ctx.stalls.lock().unwrap_or_else(|e| e.into_inner()).forget(at);
     // A mod breaking a ruin chest nobody has opened gets what was in it;
     // the player's break unseals before it writes the cell, which this
     // line could not do for it.
@@ -20306,12 +20047,6 @@ mod chest_lid_tests;
 #[path = "lib_station_round_trip_tests.rs"]
 mod station_round_trip_tests;
 
-/// The barter stall on the server: who may do what at one, and that a trade
-/// moves exactly the goods it names -- once -- whoever else is reaching for
-/// them. The rule of a trade itself is `primitive_shared::stall`'s.
-#[cfg(test)]
-#[path = "lib_stall_tests.rs"]
-mod stall_tests;
 
 #[cfg(test)]
 #[path = "lib_downed_help_tests.rs"]

@@ -1243,13 +1243,13 @@ pub(super) const ROWS: &[Row] = &[
         (BLOCK_WATER_COMPASS, 1))
         .returns(&[(BLOCK_LODESTONE, 1), (BLOCK_JUG, 1)]),
 
-    // **A barter stall** (`types::BLOCK_STALL`): a counter of boards on
-    // sticks, under a bolt of cloth. The cloth is the price of it, and
-    // deliberately: a stall is worth building once there is somebody to
-    // trade with, which on a server is about when flax is first spun --
-    // and a stone-age player with nothing to sell has no use for one yet.
-    // Appended, because a recipe's place here is its number on the wire.
-    r(250, "stall", &[(BLOCK_PLANKS, 3), (BLOCK_STICK, 4), (BLOCK_CLOTH, 1)], (BLOCK_STALL, 1)),
+    // **The barter stall's row, retired with the stall** (`crafting::RETIRED`,
+    // `types::RETIRED_STALL`). Kept for its number, which is its identity on
+    // the wire and in a mod's hands; it is never offered and never made. What
+    // it names as its result is what a stall out of an old save becomes, a
+    // chest (`types::retired_as`): the stall's own id is no block any more,
+    // and a row naming one would be the only unknown block in the table.
+    r(250, "stall", &[(BLOCK_PLANKS, 3), (BLOCK_STICK, 4), (BLOCK_CLOTH, 1)], (BLOCK_CHEST, 1)),
 
     // ---- building in stages (`build`) ----
     //

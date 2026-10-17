@@ -5453,41 +5453,13 @@ fn release_cursor(window: &dyn platform::Window, input: &mut input::InputState) 
     input.mouse_grabbed = false;
 }
 
-/// What the crosshair is on, as (cell, block in it).
-/// Shuts the chest screen and says so.
-///
-/// The message matters as much as the screen does: until the server
-/// hears it, this player is still counted as standing at that chest and
-/// is still sent an update every time anyone else changes it.
-/// Shuts the station screen and tells the server, which drops the seat it
-/// was holding -- and with it any run the player walked out on.
-///
-/// `close_chest`'s shape, for `close_chest`'s reason: a screen that traps the
-/// player when the connection drops traps them at the worst moment, so the
-/// local close happens whether or not there is anybody to tell.
-/// The line a stall's refusal is said in.
-fn stall_refusal(why: primitive_shared::stall::Refusal) -> ui::lang::Msg {
-    use primitive_shared::stall::Refusal;
-    use ui::lang::Msg;
-    match why {
-        Refusal::NotYours => Msg::StallNotYours,
-        Refusal::NoOffer => Msg::StallNoOffer,
-        Refusal::OfferChanged => Msg::StallOfferChanged,
-        Refusal::SoldOut => Msg::StallSoldOut,
-        Refusal::CannotPay => Msg::StallCannotPay,
-        Refusal::NoRoom => Msg::StallNoRoom,
-        Refusal::TillFull => Msg::StallTillFull,
-        Refusal::BadOffer => Msg::StallBadOffer,
-    }
-}
-
 /// What a click on a container screen asks the server, or `None` for the
 /// one intent that asks nothing (`Close`, which `close_chest` handles).
 ///
 /// **One function, for the frame and the scenarios both.** It was a `match`
 /// written inline in the frame, and the scenario harness plays the same
 /// clicks: two copies of it would be two answers to "what does a click on
-/// TRADE send", and a scenario passing on the one the game does not use.
+/// SORT send", and a scenario passing on the one the game does not use.
 fn chest_intent_message(intent: chest_screen::Intent) -> Option<ClientMessage> {
     use chest_screen::Intent;
     let byte = |n: usize| n.min(u8::MAX as usize) as u8;
@@ -5506,12 +5478,22 @@ fn chest_intent_message(intent: chest_screen::Intent) -> Option<ClientMessage> {
         Intent::BulkMove { to_chest } => ClientMessage::ChestBulkMove { to_chest },
         Intent::MoveKind(side, slot) => ClientMessage::ChestMoveKind { side, slot: byte(slot) },
         Intent::Sort => ClientMessage::SortChest,
-        Intent::SetOffer { row, offer } => ClientMessage::StallOffer { row: byte(row), offer },
-        Intent::Buy { row, offer } => ClientMessage::StallBuy { row: byte(row), offer },
         Intent::Close => return None,
     })
 }
 
+/// What the crosshair is on, as (cell, block in it).
+/// Shuts the chest screen and says so.
+///
+/// The message matters as much as the screen does: until the server
+/// hears it, this player is still counted as standing at that chest and
+/// is still sent an update every time anyone else changes it.
+/// Shuts the station screen and tells the server, which drops the seat it
+/// was holding -- and with it any run the player walked out on.
+///
+/// `close_chest`'s shape, for `close_chest`'s reason: a screen that traps the
+/// player when the connection drops traps them at the worst moment, so the
+/// local close happens whether or not there is anybody to tell.
 fn close_station(
     screen: &mut station_screen::StationScreen,
     net: Option<&network::NetworkHandle>,
@@ -6906,17 +6888,6 @@ fn drain_network(
                 chest_screen.close();
             }
 
-            // Whose stall this is and what it asks, just before its
-            // `ChestState`. See `ChestScreen::show_stall`.
-            ServerMessage::StallOffers { global_x, global_y, global_z, owner, yours, offers } => {
-                chest_screen.show_stall(chest_screen::StallView {
-                    at: (global_x, global_y, global_z),
-                    owner: primitive_shared::protocol::sanitize_username(&owner),
-                    yours,
-                    offers,
-                });
-            }
-
             // A refusal or a piece of news as a code (`notice`), said in the
             // player's language where every refusal lands. A refusal also
             // ends a station run, as the `Error` arm's does: the server ended
@@ -6941,11 +6912,6 @@ fn drain_network(
                     }
                     *notice = Some((text, Instant::now()));
                 }
-            }
-
-            // A stall said no. In words, where every refusal lands.
-            ServerMessage::StallRefused { why } => {
-                *notice = Some((language.text(stall_refusal(why)).to_string(), Instant::now()));
             }
 
             ServerMessage::Breath { fraction } => {

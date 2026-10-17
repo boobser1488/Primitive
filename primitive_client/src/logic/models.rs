@@ -156,8 +156,6 @@ pub(crate) enum Prop {
     StakeWall,
     /// A skin laced into a standing frame of poles (`types::BLOCK_HIDE_FRAME`).
     HideFrame,
-    /// A counter under a cloth awning (`types::BLOCK_STALL`).
-    Stall,
     /// A beam on four legs with a board being sawn (`types::BLOCK_SAWHORSE`).
     Sawhorse,
     /// A slab of stone on a stump (`types::BLOCK_HONING_STONE`).
@@ -168,7 +166,7 @@ pub(crate) enum Prop {
 }
 
 impl Prop {
-    pub(crate) const ALL: [Prop; 22] = [
+    pub(crate) const ALL: [Prop; 21] = [
         Prop::BedHead,
         Prop::BedFoot,
         Prop::StrawBedHead,
@@ -187,7 +185,6 @@ impl Prop {
         Prop::Stake,
         Prop::StakeWall,
         Prop::HideFrame,
-        Prop::Stall,
         Prop::Sawhorse,
         Prop::HoningStone,
         Prop::LeanTo,
@@ -214,7 +211,6 @@ impl Prop {
             Prop::Stake => "misc/stake.bbmodel",
             Prop::StakeWall => "misc/stake_wall.bbmodel",
             Prop::HideFrame => "misc/hide_frame.bbmodel",
-            Prop::Stall => "furniture/stall.bbmodel",
             Prop::Sawhorse => "workstations/sawhorse.bbmodel",
             Prop::HoningStone => "workstations/honing_stone.bbmodel",
             Prop::LeanTo => "furniture/lean_to.bbmodel",

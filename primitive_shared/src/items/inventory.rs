@@ -856,6 +856,15 @@ impl Inventory {
             if let Some(stack) = slot.filter(|s| crate::types::is_passing_state(s.block)) {
                 *slot = crate::types::carried_form(stack.block).map(|thing| Stack::new(thing, stack.count));
             }
+            // **A thing the game no longer has comes back as what it is
+            // now** (`types::retired_as`): a barter stall carried in a pack
+            // or left in a chest is a chest. The kind alone, because a
+            // carried chest faces nowhere.
+            if let Some(stack) = *slot {
+                if let Some(now) = crate::types::retired_as(stack.block) {
+                    *slot = Some(Stack::new(crate::types::block_kind(now), stack.count));
+                }
+            }
             match slot {
                 Some(stack) if stack.count == 0 => *slot = None,
                 Some(stack) => {

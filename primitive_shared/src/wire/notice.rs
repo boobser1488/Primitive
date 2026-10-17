@@ -8,8 +8,9 @@
 //! will not stand for the knife" -- and a game that ships in Russian and
 //! Polish told a Russian player why their fire would not light in English.
 //! The words belong to the player's language, which only the client knows;
-//! the server knows only *which* thing happened. `rack::Trade`,
-//! `stall::Refusal` and `ServerMessage::Caught` already worked this way, each
+//! the server knows only *which* thing happened. `rack::Trade`, the barter
+//! stall's refusals (the stall is gone) and `ServerMessage::Caught` already
+//! worked this way, each
 //! with a message of its own; this is the one message for everything else,
 //! so a new refusal is one variant here and one row in the client's
 //! `ui::lang` rather than a new message on the wire.
