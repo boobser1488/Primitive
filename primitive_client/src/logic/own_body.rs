@@ -950,7 +950,14 @@ fn wrap(angle: f32) -> f32 {
 #[derive(Debug, Default)]
 pub struct OwnBody {
     animator: Animator,
+    /// The figure as everybody else is shown it this frame, crouch, lean and
+    /// all: what the sun sees (`build_shadow_into`).
+    whole: Rig,
+    /// ...and as the eye's own figure is drawn in it: the same arms on the
+    /// trunk and legs of the moment before the blow (`still_under_the_blow`).
     rig: Rig,
+    /// That trunk and those legs, eased frame to frame as `whole` is.
+    still: Option<Rig>,
     /// The pose to draw, or nothing: before the server has said who this
     /// player is, while they lie dead, and in bed.
     pose: Option<Pose>,
@@ -1312,6 +1319,60 @@ fn eye_over_feet(posture: Posture) -> f32 {
     resting.eye(DVec3::ZERO).y as f32
 }
 
+/// **The eye's own figure at work: the arms of the blow on the trunk and
+/// legs of the moment before it** -- `rig` with everything below the
+/// shoulders taken from the same pose with no blow, no work and no crouch.
+///
+/// "Когда ломаешь, игрок отклоняется назад, будто жопу подставляет." A blow
+/// and the digging rhythm lean the trunk a tenth of a radian forward and
+/// back on every stroke and turn it a fifth, and a dig at the feet drops the
+/// figure into a crouch (`player_pose::swung`, `Drive::crouch`). The figure
+/// is stood back by the top of its own chest (`stood_back`), so every one of
+/// those moved the whole body under the eye: on each blow the legs and boots
+/// slid a tenth of a block back and returned, three times a second, and the
+/// crouch took the body a third of a block back and folded it -- looking
+/// down a shaft at the block being dug, the belt in the middle of the
+/// frame, the thighs running up it and the hips under the eye where the
+/// standing figure's legs had been. Measured by
+/// `a_blow_moves_the_arms_and_never_the_body_under_the_eye`: at the owner's
+/// ninety-five degrees the stand-back went from 0.43 standing to 0.47..0.56
+/// through the strokes and to 0.78..0.89 crouched at the feet, and some
+/// corner of the trunk moved 0.15 of a block in every blow and 0.52 in a dig
+/// at the feet. It never rose higher in the frame -- the stand-back saw to
+/// that -- it slid away and back under the eye, and that is what was seen.
+///
+/// Three ways were weighed:
+///
+/// * *Stand the figure back by the pose before the blow, and leave the
+///   blow's lean on it*: the legs stay put, and the chest leaned forward
+///   comes over them into a look straight down -- the slab the stand-back
+///   exists to keep out of the frame, rocking on every stroke.
+/// * *Leave the lean and the crouch to everybody else and draw no body at
+///   all while digging*: the arms holding the pick are the figure's from
+///   forty degrees down (`HANDOFF`), and would hang from nothing.
+/// * **The trunk and the legs of the moment before the blow, the arms of
+///   the blow** (chosen): what `steady_carry` already does to a stride. A
+///   person swinging at the ground in front of them does not see their own
+///   back move; they see their arms. Everybody else's picture of the same
+///   player -- and the shadow (`whole`) -- leans, twists and crouches as
+///   before; only the figure the eye looks down at stands as it stood.
+///
+/// What it costs: from inside, the arms of a blow swing from shoulders
+/// that do not lean into it, so the fist at the bottom of a dig at the feet
+/// is a little higher than the crouched figure's -- the arms still reach
+/// the work they are aimed at (`player_pose::aim`).
+///
+/// The still body is eased toward its own target as the animator eases the
+/// whole one (`Rig::toward`), from the same start: with no blow, no work and
+/// no crouch the two targets are one, so a walk, a run and a look down are
+/// drawn exactly as they were. Returns the rig to draw, and the eased still
+/// one to carry to the next frame.
+fn still_under_the_blow(pose: &Pose, whole: &Rig, last_still: Option<Rig>, dt: f32) -> (Rig, Rig) {
+    let target = crate::logic::player_pose::rig(&Pose { arm: None, crouch: 0.0, ..*pose });
+    let still = last_still.map_or(*whole, |last| last.toward(&target, dt));
+    (Rig { shoulder: whole.shoulder, elbow: whole.elbow, wrist: whole.wrist, ..still }, still)
+}
+
 /// **Which way the body faces when that is not the look's to say**, as the
 /// others are shown it: astride, the horse's way, at once -- a body easing
 /// round behind a turning horse is legs through its flanks; in bed, along
@@ -1408,7 +1469,7 @@ impl OwnBody {
         self.animator.step(dt, &drive);
         // The screen's arms sway with the eye's look: they are the eye's.
         self.sway.step(dt, Vec2::new(moment.look_yaw, moment.pitch), velocity, moment.on_ground);
-        self.rig = self.animator.shown(dt);
+        self.whole = self.animator.shown(dt);
         let mut pose = Pose {
             outfit: own.outfit,
             posture: own.posture,
@@ -1420,6 +1481,9 @@ impl OwnBody {
         if let Some(yaw) = facing {
             pose.yaw = yaw;
         }
+        let (rig, still) = still_under_the_blow(&pose, &self.whole, self.still, dt);
+        self.rig = rig;
+        self.still = Some(still);
         self.pose = Some(pose);
         self.feet = moment.feet;
         self.look_yaw = moment.look_yaw;
@@ -1690,6 +1754,20 @@ impl OwnBody {
     #[cfg(test)]
     pub fn pose(&self) -> Option<&Pose> {
         self.pose.as_ref()
+    }
+
+    /// **The body less its arms, as `build_into` draws it**: the chest, the
+    /// hips and the legs with what is worn on them, measured from `origin`
+    /// -- the boxes no blow is meant to bring into the frame. Triangles, as
+    /// corners and indices.
+    #[cfg(test)]
+    pub fn trunk(&self, origin: Vec3) -> (Vec<Vec3>, Vec<u32>) {
+        let (Some(pose), Some(feet)) = (self.pose.as_ref(), self.drawn_feet()) else {
+            return (Vec::new(), Vec::new());
+        };
+        let (mut vertices, mut indices) = (Vec::new(), Vec::new());
+        crate::logic::player_model::append_first_person(pose, &self.seen_rig(), (feet - origin.as_dvec3()).as_vec3(), false, &mut vertices, &mut indices);
+        (vertices.iter().map(|v| Vec3::from(v.position)).collect(), indices)
     }
 
     /// **A run's swing of the right arm** (`PUMP_FIST`), in the view
@@ -2172,7 +2250,7 @@ impl OwnBody {
         let (Some(pose), Some(feet)) = (self.pose.as_ref(), self.drawn_feet()) else {
             return;
         };
-        crate::logic::player_model::append_rigged(pose, &self.rig, (feet - origin.as_dvec3()).as_vec3(), [1.0; 3], vertices, indices);
+        crate::logic::player_model::append_rigged(pose, &self.whole, (feet - origin.as_dvec3()).as_vec3(), [1.0; 3], vertices, indices);
     }
 }
 
