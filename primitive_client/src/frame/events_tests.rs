@@ -199,3 +199,50 @@ fn a_wandered_finger_left_on_a_closed_screen_does_not_refuse_every_later_tap() {
         );
     }
 }
+
+/// **The map is let go of when the button is**, and until then the land
+/// under the cursor stays under it.
+///
+/// Played through the release the frame plays (`on_mouse_release`),
+/// because the journal's own `release` was always right: what was wrong
+/// was that `on_mouse_button` returned on every button-up before it got
+/// to the journal, so the drag a press began never ended, and a free
+/// mouse with no button held went on sliding the map wherever it moved.
+#[test]
+fn a_released_button_lets_go_of_the_map() {
+    use crate::ui::journal::{body_rect, Journal, Outcome, Tab};
+    use crate::ui::map_screen::PlayerMark;
+    let aspect = 16.0 / 9.0;
+    let mark = PlayerMark { x: 40.0, z: -12.0, yaw: 0.3, known: true };
+    let mut journal = Journal::new();
+    journal.set_carries_map(true);
+    assert!(journal.toggle(Tab::Map), "the map did not open");
+    let mut menu = Menu::new(crate::ui::menu::ServerList::default());
+    let body = body_rect(aspect);
+    let ground = |journal: &Journal, at: (f32, f32)| journal.map_view().to_world(body, journal.placed(mark), at);
+
+    let grabbed = (body.centre_x() - 0.2, body.centre_y() + 0.1);
+    journal.set_cursor(Some(grabbed), aspect, mark);
+    let under = ground(&journal, grabbed);
+    assert_ne!(journal.press(aspect, mark), Outcome::Closed, "a press on the map shut the journal and took the mouse");
+
+    // Dragged in a few steps, as the mouse reports it.
+    let mut at = grabbed;
+    for _ in 0..5 {
+        at = (at.0 + 0.07, at.1 - 0.03);
+        journal.set_cursor(Some(at), aspect, mark);
+        let now = ground(&journal, at);
+        assert!(
+            (now.0 - under.0).abs() < 0.05 && (now.1 - under.1).abs() < 0.05,
+            "the ground grabbed at {under:?} is not under the cursor any more: {now:?}",
+        );
+    }
+
+    on_mouse_release(MouseButton::Left, &mut menu, &mut journal);
+    let left = journal.map_view();
+    for _ in 0..5 {
+        at = (at.0 - 0.09, at.1 + 0.05);
+        journal.set_cursor(Some(at), aspect, mark);
+    }
+    assert_eq!(journal.map_view(), left, "the map went on following a mouse with no button held");
+}

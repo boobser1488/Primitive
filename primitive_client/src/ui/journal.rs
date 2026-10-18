@@ -521,10 +521,17 @@ impl Journal {
     /// Which page is showing, if the journal is open.
     ///
     /// For the tests and the scenarios, which assert on which page a press
-    /// opened; the frame draws from `self` and never needs to ask.
-    #[cfg(test)]
+    /// opened, and for `PRIMITIVE_MAP`, which keeps the map up; the frame
+    /// draws from `self` and never needs to ask.
     pub fn page(&self) -> Option<Tab> {
         self.open
+    }
+
+    /// What the map is looking at, for the tests that ask where a drag
+    /// left the land.
+    #[cfg(test)]
+    pub fn map_view(&self) -> MapView {
+        self.map
     }
 
     /// Whether the way out of this visit is back into the pack. See

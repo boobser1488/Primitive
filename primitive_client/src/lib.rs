@@ -1369,6 +1369,24 @@ fn run(
         };
         Some(tab)
     });
+    // `PRIMITIVE_MAP=<open|drag>` opens the map once the world has stood
+    // two seconds, and with `drag` holds the mouse down on it and sweeps it
+    // to and fro across the page for as long as the run lasts -- through
+    // `Journal::set_cursor` and `Journal::press`, the calls the mouse
+    // makes. **What the map costs is only a question while it moves**: a
+    // still map is laid out once and then not again (`Journal::ui_key`), so
+    // a frame measured over an open map that nobody touches measures the
+    // world behind it. Opened whether or not this player has a map in the
+    // pack, because what is being measured is the page, not the rule.
+    let map_hook: Option<bool> = std::env::var("PRIMITIVE_MAP").ok().and_then(|how| match how.trim() {
+        "open" | "1" => Some(false),
+        "drag" => Some(true),
+        other => {
+            eprintln!("[map] no way of opening it called \"{other}\"");
+            None
+        }
+    });
+    let mut map_drag_from: Option<Instant> = None;
     if let Ok(wanted) = std::env::var("PRIMITIVE_AUTOSTART") {
         let index = worlds
             .list()
@@ -2304,6 +2322,40 @@ fn run(
                             }
                             if held >= 32.0 {
                                 open_pack = None;
+                            }
+                        }
+                    }
+
+                    if let (Some(drag), Some(since)) = (map_hook, world_ready_since) {
+                        if net.is_some() && since.elapsed().as_secs_f32() >= 2.0 {
+                            if paused {
+                                handle_action!(Action::Resume);
+                            }
+                            let mark = player_mark(player.position.as_vec3(), camera.yaw);
+                            let aspect = graphics.aspect();
+                            if journal.page() != Some(ui::journal::Tab::Map) {
+                                chat.close();
+                                journal.set_carries_map(true);
+                                if journal.toggle(ui::journal::Tab::Map) {
+                                    release_cursor(&window, &mut input);
+                                    input.release_all();
+                                    println!("[map] open, {} chunks surveyed", journal.explored.surveyed());
+                                }
+                                map_drag_from = None;
+                            } else if drag {
+                                // Straight across and back, a third of the
+                                // page each way every two seconds: steady
+                                // enough that every frame moves the land.
+                                let body = ui::journal::body_rect(aspect);
+                                let (mid, reach) = (body.centre_x(), body.width() / 6.0);
+                                let started = *map_drag_from.get_or_insert_with(|| {
+                                    journal.set_cursor(Some((mid, body.centre_y())), aspect, mark);
+                                    let _ = journal.press(aspect, mark);
+                                    Instant::now()
+                                });
+                                let phase = (started.elapsed().as_secs_f32() / 2.0).fract();
+                                let along = if phase < 0.5 { phase * 4.0 - 1.0 } else { 3.0 - phase * 4.0 };
+                                journal.set_cursor(Some((mid + along * reach, body.centre_y())), aspect, mark);
                             }
                         }
                     }
@@ -4478,6 +4530,10 @@ fn run(
                 input.release_all();
                 touch.release_all();
                 pointer.release();
+                // ...and the map, for the same reason: a button let go
+                // over another window is a release this one never hears,
+                // and the map would come back stuck to a free mouse.
+                journal.release();
             }
 
             // **Ask again for whatever the interface already wanted.**
