@@ -86,6 +86,11 @@ pub struct Stepped {
     /// felling is the server's and needs its world, which this file never
     /// holds, so the cells are handed out and not acted on here.
     pub burnt_through: Vec<Cell>,
+    /// **A tree's wood that has finished burning** -- charred where it
+    /// stood, or burnt through -- for the server to ask whether the whole
+    /// tree is out now (`felling::burnt_tree`): the moment a burnt tree
+    /// snaps or goes over. Handed out for `burnt_through`'s reason.
+    pub wood_out: Vec<Cell>,
 }
 
 /// **Takes down the leaves round `around` that nothing holds any more**
@@ -136,6 +141,12 @@ pub struct Wildfire {
     dirty: bool,
     /// Hearths burning green or wet fuel. See `set_smouldering`.
     smouldering: HashSet<Cell>,
+    /// The burnt trees already settled -- snapped, felled or left standing
+    /// (`felling::burnt_tree`) -- by the cell of their foot, so a snag is cut
+    /// once and not again a piece shorter every time something beside it
+    /// goes out. **Not saved**: what was decided is on the blocks, and a
+    /// settled tree is char, which never burns again to be asked about.
+    settled: HashSet<Cell>,
     /// The world's age in days, for the season's dryness
     /// (`wildfire::seasoning`). Zero until the tick loop says otherwise,
     /// which is the spring a world opens in -- so a `Wildfire` nobody has
@@ -281,6 +292,12 @@ impl Wildfire {
     /// Seconds of resin left in the torch at `at`.
     pub fn torch_seconds_left(&self, at: Cell) -> Option<f32> {
         self.torches.get(&at).copied()
+    }
+
+    /// Takes the burnt tree standing on `foot` as settled; says whether it
+    /// was not yet. See `settled`.
+    pub fn settle(&mut self, foot: Cell) -> bool {
+        self.settled.insert(foot)
     }
 
     /// Seconds a burning block has left.
@@ -630,6 +647,12 @@ impl Wildfire {
                 // twig its leaves and whatever grows on past it, a leaf the
                 // leaves it joined to a limb. The leaves are looked at
                 // here; the wood is the server's to fell.
+                // **A tree's wood that is out** -- a piece charred or burnt
+                // through, or a trunk's log charred -- is handed out, and the
+                // server asks whether its tree is out with it.
+                if primitive_shared::types::is_branch(block) || block_kind(block) == primitive_shared::types::BLOCK_BURNING_LOG {
+                    out.wood_out.push(cell);
+                }
                 if primitive_shared::types::is_air(left) {
                     if primitive_shared::types::is_branch(block) {
                         out.burnt_through.push(cell);
