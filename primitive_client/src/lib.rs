@@ -50,20 +50,33 @@
 // Everything below is what is left over: the entry point itself, the
 // settings file, the crash handler, and the assets baked into the
 // binary. They belong to no layer because every layer uses them.
+//
+// **Public, all of them, since the Rust mods** (`rustmod`, `docs/modding.md`).
+// A Rust mod is compiled against this crate and given the client's own
+// structures, and a structure in a private module is one it can be handed
+// and cannot name. Public is not a promise of stability here -- the stamp
+// already refuses a mod built against any other source -- it is the
+// difference between a mod that can wrap the player's step and one that
+// can only watch it.
+// ...and the sound, until a mod has a reason to reach it: its players
+// and clips were written for one caller and say so in their names
+// (`next`, `len`), which clippy reads as a promise to the world.
 mod audio;
-mod engine;
+pub mod engine;
+// ...but the frame's order, which is `run`'s and speaks in `run`'s own
+// private bookkeeping: a mod has the frame through `rustmod::Frame`.
 mod frame;
-mod platform;
-mod logic;
-mod net;
-mod ui;
+pub mod platform;
+pub mod logic;
+pub mod net;
+pub mod ui;
 
 // What the game calls itself; `--features unbranded` is a build that
 // calls itself something else. See the module.
 pub mod brand;
 mod crash;
 mod embedded;
-mod settings;
+pub mod settings;
 // The short way in for presentation, and the owner's one hook into it.
 // See `game` for why it can show and sound but never change the world.
 mod game;
@@ -71,6 +84,15 @@ mod my_client;
 // The real game played by a script -- see the module note.
 #[cfg(test)]
 mod scenario;
+// Native Rust mods, the client's half: the chains, the frame, the passes.
+// Public, because a mod is compiled against it. See `docs/modding.md`.
+pub mod rustmod;
+
+// **This crate under the name a mod calls it by.** A mod writes
+// `primitive::logic::physics::Player`; a scenario compiles that same mod's
+// source into this crate (`scenario::mods_tests`) and needs the same path
+// to mean the same thing here, where the crate is otherwise `crate`.
+extern crate self as primitive;
 
 // Every layer meets here, and only here -- so the modules are pulled in
 // by name and the file below reads the way it did before the split. The
@@ -417,6 +439,9 @@ fn refusal_text(reason: &primitive_shared::protocol::DisconnectReason, language:
         DisconnectReason::ServerPassword { wrong: true } => {
             language.text(ui::lang::Msg::ServerPasswordWrong).to_string()
         }
+        // The server's list names each mod and both versions; what is
+        // translated is the sentence it hangs from.
+        DisconnectReason::Mods(why) => format!("{} {why}", language.text(ui::lang::Msg::ModsDiffer)),
         other => format!("server refused the connection: {other}"),
     }
 }
@@ -680,6 +705,9 @@ fn run(
     })?;
 
     println!("assets dir: {}", assets_dir.display());
+    // **The Rust mods, before the renderer**: a mod's blocks have pictures,
+    // and the atlas is built once, in `GraphicsState::new`. See `rustmod`.
+    rustmod::load_for_process(&settings::resolve_mods_dir());
     // The likeliest failure a player will ever hit, and the one worth
     // naming: no usable GPU, or drivers too old for the backend.
     let mut graphics = pollster::block_on(GraphicsState::new(
@@ -698,6 +726,10 @@ fn run(
         settings.lighting,
     ))
     .map_err(|e| anyhow::anyhow!("graphics could not start: {e}"))?;
+    // ...and their passes over the frame, compiled once (`engine::mod_pass`).
+    for line in graphics.set_mod_passes(&rustmod::process_hooks().passes) {
+        println!("[rust mods] {line}");
+    }
     // Not a constructor argument: the sky target has to be built from
     // the surface size, which the state only knows about itself.
     graphics.set_sky_scale(settings.sky_scale);
@@ -2619,6 +2651,9 @@ fn run(
                                         glam::DVec3::new(welcome.spawn.0, welcome.spawn.1, welcome.spawn.2),
                                         settings.move_speed,
                                     );
+                                    // The Rust mods' chain over the body's step,
+                                    // if any mod wraps it (`rustmod::player_step`).
+                                    player.chain = rustmod::process_hooks().step_chain();
                                     camera = Camera::new(player.eye_position(), graphics.aspect());
                                     camera.fov_y_radians = settings.fov_degrees.to_radians();
                                     // **On the test world's plaza, facing
@@ -2739,6 +2774,9 @@ fn run(
                                     // the host of a world without a key being
                                     // pressed (`ui::debug::may_know_position`).
                                     ask_if_operator(Some(&handle));
+                                    // The Rust mods' frame and channels ride on
+                                    // the socket they are about (`rustmod`).
+                                    handle.mods = std::sync::Arc::clone(rustmod::process_hooks());
                                     net = Some(handle);
                                     grab_cursor(&window, &mut input);
                                 }
@@ -3099,6 +3137,14 @@ fn run(
                         Some(&mut chat),
                         &audio,
                     );
+                    // The Rust mods' frame (`rustmod`), after the socket so
+                    // a message just heard is already in the player, before
+                    // the body so what a mod changes is what this frame
+                    // steps. One test of an empty list when there are none.
+                    if !net.mods.frame.is_empty() {
+                        let mods = std::sync::Arc::clone(&net.mods);
+                        mods.run_frame(&mut rustmod::Frame { player: &mut player, camera: &mut camera, net, dt });
+                    }
                     debug_stats.split(0);
 
                     // The screens the messages just drained caused: the
@@ -7460,6 +7506,13 @@ fn drain_network(
                 // a server bug, not something to act on.
             }
 
+            // A Rust mod's own message, to whichever mod took the channel
+            // (`rustmod::ClientHooks::deliver`); nothing for one nobody did.
+            ServerMessage::Mod { channel, bytes } => {
+                let mods = std::sync::Arc::clone(&net.mods);
+                mods.deliver(&mut rustmod::Heard { player: &mut *player, net: &*net }, &channel, &bytes);
+            }
+
             // Whether this player has the give page at all. Asked every
             // time the journal opens -- see `ask_if_operator`.
             ServerMessage::Operator { yes } => journal.set_operator(yes),
@@ -8904,6 +8957,9 @@ fn spawn_connect(
         username: username.clone(),
         server_password: typed_password.unwrap_or_else(|| keyring.password(&address)),
         device_key: keyring.device_key(&address, &username),
+        // The Rust mods both ends must run; a server whose list differs
+        // says which at the door (`DisconnectReason::Mods`).
+        mods: rustmod::process_set().door(),
     };
     let trust = network::Trust::Remembered(keyring.known_key(&address));
     let (lobby, lobby_ui) = network::lobby();
@@ -8959,8 +9015,12 @@ fn spawn_singleplayer(
             // operator** (`World::commands`). Off, the server is what a
             // shared one is to a guest: the chat's operator commands are
             // refused, and so is the give page, which asks the same rule.
+            // **The mods this process loaded at startup**, handed to the
+            // world rather than loaded again by it: one library, both
+            // halves, the same blocks numbered once (`rustmod`).
             let options = primitive_server::RunOptions {
                 local_operator: commands,
+                rust_mods: Some(rustmod::process_set()),
                 ..primitive_server::RunOptions::embedded()
             };
             let server = primitive_server::start(server_settings, options)
@@ -8969,7 +9029,8 @@ fn spawn_singleplayer(
 
             let address = server.address().to_string();
             let trust = network::Trust::Exactly(server.public_key());
-            match network::connect(&address, &network::Login::named(&username), trust, None).await {
+            let login = network::Login { mods: rustmod::process_set().door(), ..network::Login::named(&username) };
+            match network::connect(&address, &login, trust, None).await {
                 Ok(connection) => Ok(Session {
                     connection,
                     local_server: Some(server),

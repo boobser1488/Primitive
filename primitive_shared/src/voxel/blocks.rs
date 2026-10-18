@@ -13900,9 +13900,25 @@ pub fn definition(id: BlockId) -> &'static BlockDef {
     }
     let row = INDEX[kind] as usize;
     if row >= BLOCKS.len() {
-        return &UNKNOWN;
+        return not_in_the_table(kind as BlockId);
     }
     &BLOCKS[row]
+}
+
+/// **A kind the game's own table has no row for**: a block a native mod
+/// added (`rustmod::MOD_KINDS`), or nothing.
+///
+/// Out of line and cold, and reached only from the branch that used to
+/// return `UNKNOWN` directly -- so a world without mods takes the same
+/// two array reads to every block it ever did, and the mods' table is
+/// looked at only for an id the game itself does not know.
+#[cold]
+#[inline(never)]
+fn not_in_the_table(kind: BlockId) -> &'static BlockDef {
+    match crate::rustmod::mod_block(kind) {
+        Some(block) => &block.def,
+        None => &UNKNOWN,
+    }
 }
 
 /// How many kinds the index covers. Comfortably past the last id in the
@@ -13968,7 +13984,7 @@ const _: () = {
 #[inline]
 pub fn is_defined(id: BlockId) -> bool {
     let kind = block_kind(id);
-    kind == BLOCK_AIR || BLOCKS.iter().any(|b| b.id == kind)
+    kind == BLOCK_AIR || BLOCKS.iter().any(|b| b.id == kind) || crate::rustmod::mod_block(kind).is_some()
 }
 
 #[cfg(test)]

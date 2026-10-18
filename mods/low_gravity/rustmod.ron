@@ -1,0 +1,8 @@
+// A Rust mod's folder: this file says "the library beside me is a Rust mod"
+// (the C loader reads `mod.ron` and leaves this folder alone). Everything
+// else -- the version, which side it runs on, what it was built against --
+// is stamped into the library itself, where it cannot drift from the code.
+(
+    name: "low_gravity",
+    enabled: true,
+)

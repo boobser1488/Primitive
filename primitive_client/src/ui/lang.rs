@@ -1355,6 +1355,9 @@ pub enum Msg {
     /// Why the server sent the player away at its door.
     NotVerified,
     TooManyAttempts,
+    /// The door's word when the native Rust mods on the two ends differ;
+    /// the server's own list of which follows it (`rustmod::compare`).
+    ModsDiffer,
     // ---- how a player looks (`player_model::SKINS`) ----
     /// The settings row and the screen where the skin is chosen.
     Appearance,
@@ -2465,6 +2468,7 @@ pub const STRINGS: &[Line] = &[
     Line { msg: Msg::KeyNow, en: "now", simple: "now", ru: "сейчас", pl: "teraz" },
     Line { msg: Msg::TrustNewKey, en: "TRUST NEW KEY", simple: "TRUST IT", ru: "ПРИНЯТЬ КЛЮЧ", pl: "ZAUFAJ" },
     Line { msg: Msg::NotVerified, en: "the server did not let you in: its sign-in window was not answered", simple: "the server did not let you in", ru: "сервер вас не впустил: окно входа осталось без ответа", pl: "serwer cię nie wpuścił: okno logowania zostało bez odpowiedzi" },
+    Line { msg: Msg::ModsDiffer, en: "the mods on this server and yours are not the same:", simple: "you need the same mods as this server:", ru: "моды на сервере и у вас не совпадают:", pl: "mody na serwerze i u ciebie się różnią:" },
     Line { msg: Msg::TooManyAttempts, en: "too many wrong passwords; try again in", simple: "too many wrong passwords; wait and try again in", ru: "слишком много неверных паролей; попробуйте снова через", pl: "za dużo błędnych haseł; spróbuj ponownie za" },
     // How a player looks. See `player_model::SKINS` and `tools/skins.py`.
     Line { msg: Msg::Appearance, en: "LOOK", simple: "HOW YOU LOOK", ru: "ОБЛИК", pl: "WYGLĄD" },

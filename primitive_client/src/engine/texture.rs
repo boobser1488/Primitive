@@ -2147,9 +2147,13 @@ impl TextureManager {
 
         let resolution = config.resolution.clamp(1, 512);
 
+        // ...and past them, the blocks the Rust mods added
+        // (`rustmod::MOD_KINDS`), which the game's list cannot name.
+        let mod_blocks = primitive_shared::rustmod::mod_blocks();
         let max_block_id = ALL_BLOCK_IDS
             .iter()
             .map(|&(id, _)| id)
+            .chain(mod_blocks.iter().map(|b| b.def.id))
             .max()
             .unwrap_or(0);
 
@@ -2425,6 +2429,26 @@ impl TextureManager {
                         images.push(tiles[slot].clone());
                         (images.len() - 1) as u32
                     };
+            }
+        }
+
+        // **The Rust mods' blocks**: one picture each, on every face, the
+        // icon falling back to a face as a block without an `item` picture
+        // does. After the game's own layers, so a mod moves no layer the
+        // game already had -- and before the check below, because a mod's
+        // block is terrain like any other.
+        for block in &mod_blocks {
+            let picture = RgbaImage::from_raw(16, 16, block.look.picture.clone())
+                .unwrap_or_else(|| placeholder_texture(16));
+            let picture = if resolution == 16 {
+                picture
+            } else {
+                image::imageops::resize(&picture, resolution, resolution, image::imageops::FilterType::Nearest)
+            };
+            images.push(picture);
+            let layer = (images.len() - 1) as u32;
+            for face in 0..FACES {
+                face_layers[block.def.id as usize * SLOTS + face] = layer;
             }
         }
 

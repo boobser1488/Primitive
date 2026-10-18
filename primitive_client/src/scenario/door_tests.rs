@@ -101,6 +101,7 @@ impl Door {
             username: name.to_string(),
             server_password: String::new(),
             device_key: device_key.to_string(),
+            mods: Vec::new(),
         };
         let trust = network::Trust::Remembered(Some(self.server().public_key()));
         let (lobby, lobby_ui) = network::lobby();
@@ -328,6 +329,7 @@ impl Knock {
             &self.name,
             door.tick_hz,
             Arc::clone(&door.clock),
+            crate::rustmod::ClientHooks::none(),
         );
         (scenario, key)
     }

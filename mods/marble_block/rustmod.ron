@@ -1,0 +1,5 @@
+// See `low_gravity/rustmod.ron` for what this file is.
+(
+    name: "marble_block",
+    enabled: true,
+)

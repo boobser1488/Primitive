@@ -1440,6 +1440,10 @@ pub struct GraphicsState {
     /// Where to write the next frame, if somebody has asked for one.
     /// Cleared by taking it -- see `engine::capture`.
     pending_shot: Option<std::path::PathBuf>,
+    /// **The Rust mods' passes over the frame** (`engine::mod_pass`), or
+    /// `None` -- every frame of a game without them, which then takes not
+    /// one instruction of this.
+    mod_passes: Option<crate::engine::mod_pass::ModPasses>,
     surface: wgpu::Surface<'static>,
     /// The instance the surface came from.
     ///
@@ -3004,6 +3008,7 @@ impl GraphicsState {
             texture_bind_group_layout,
             anisotropy,
             pending_shot: None,
+            mod_passes: None,
             present_modes: surface_caps.present_modes,
             gpu_timing,
             // Off until asked for: the sky is the one thing in the
@@ -3326,6 +3331,19 @@ impl GraphicsState {
     /// are dropped, so a player with the row off holds none of it -- and a
     /// frame with nothing hot in it costs nothing either way (see
     /// `render`).
+    /// Compiles the Rust mods' passes over the frame; what it says, a
+    /// line a pass. A pass that does not compile is left out, not fatal.
+    pub fn set_mod_passes(&mut self, passes: &[crate::rustmod::ModPass]) -> Vec<String> {
+        if passes.is_empty() {
+            self.mod_passes = None;
+            return Vec::new();
+        }
+        let (built, report) =
+            crate::engine::mod_pass::ModPasses::new(&self.device, self.config.format, &self.textures, passes);
+        self.mod_passes = (!built.is_empty()).then_some(built);
+        report
+    }
+
     pub fn set_heat_haze(&mut self, on: bool) {
         match (on, self.heat_haze.is_some()) {
             (true, false) => {
@@ -5974,6 +5992,14 @@ impl GraphicsState {
             pass.set_bind_group(0, bind_group, &[]);
             pass.draw(0..3, 0..1);
             draw_calls += 1;
+        }
+
+        // **The Rust mods' passes**, over the finished window: after the
+        // blit, so a mod sees the frame the player sees, whatever the
+        // resolution scale. See `engine::mod_pass` for why here and not
+        // inside the world.
+        if let Some(passes) = &mut self.mod_passes {
+            draw_calls += passes.apply(&self.device, &self.queue, &mut encoder, &output.texture, &surface_view);
         }
 
         self.draw_calls_last_frame = draw_calls;

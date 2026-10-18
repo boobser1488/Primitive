@@ -254,6 +254,11 @@ mod newcomer_tests;
 // `backing_tests`.
 #[cfg(test)]
 mod backing_tests;
+// The Rust mods in `mods/`, compiled in from their own source and played on
+// both ends: the low jump, the column, the ping, the sepia, the door. See
+// `mods_tests`.
+#[cfg(test)]
+mod mods_tests;
 
 /// One frame, as the game aims for it.
 pub const FRAME: f32 = 1.0 / 60.0;
@@ -558,7 +563,24 @@ impl Scenario {
         Self::started(settings, WorldClock::new(1, true))
     }
 
+    /// The same, with **Rust mods** (`rustmod`) on both ends: the server is
+    /// started with `mods` as the game hands its own to a local world, and
+    /// this client builds its chains from the same set and says them at the
+    /// door. The mods are compiled into the test (`mods_tests`), not loaded
+    /// from a library -- everything after the `dlopen` is the game's.
+    pub fn with_mods(settings: primitive_server::settings::ServerSettings, mods: &'static crate::rustmod::RustModSet) -> Self {
+        Self::started_with(settings, WorldClock::new(1, false), mods)
+    }
+
     fn started(settings: primitive_server::settings::ServerSettings, clock: WorldClock) -> Self {
+        Self::started_with(settings, clock, crate::rustmod::RustModSet::empty())
+    }
+
+    fn started_with(
+        settings: primitive_server::settings::ServerSettings,
+        clock: WorldClock,
+        mods: &'static crate::rustmod::RustModSet,
+    ) -> Self {
         let by_hand = !clock.by_wall;
         let tick_hz = settings.tick_rate_hz;
         let runtime = tokio::runtime::Builder::new_multi_thread()
@@ -566,8 +588,10 @@ impl Scenario {
             .enable_all()
             .build()
             .expect("runtime");
-        let options = primitive_server::RunOptions::embedded();
+        let options = primitive_server::RunOptions { rust_mods: Some(mods), ..primitive_server::RunOptions::embedded() };
         let options = if by_hand { options.ticks_by_hand() } else { options };
+        let hooks = crate::rustmod::ClientHooks::build(mods);
+        let login = network::Login { mods: hooks.door.clone(), ..network::Login::named("scenario") };
         let (server, connection) = runtime.block_on(async {
             let server = primitive_server::start(settings, options)
                 .await
@@ -577,7 +601,7 @@ impl Scenario {
             // world is joined (`spawn_singleplayer`).
             let connection = network::connect(
                 &server.address().to_string(),
-                &network::Login::named("scenario"),
+                &login,
                 network::Trust::Exactly(server.public_key()),
                 None,
             )
@@ -592,7 +616,29 @@ impl Scenario {
             "scenario",
             tick_hz,
             std::sync::Arc::new(clock),
+            hooks,
         )
+    }
+
+    /// **Somebody without this server's mods knocks**: a connection with
+    /// no Rust mods at all, and what the game would put on its screen when
+    /// the server sends it away (`refusal_text`) -- or `None` if it was let
+    /// in, which for a server with mods both ends need is the bug.
+    pub fn knock_without_mods(&self, language: crate::ui::lang::Language) -> Option<String> {
+        let server = self.server.as_ref().expect("a scenario without a server has no door");
+        let address = server.address().to_string();
+        let key = server.public_key();
+        let result = self.runtime.block_on(network::connect(
+            &address,
+            &network::Login::named("vanilla"),
+            network::Trust::Exactly(key),
+            None,
+        ));
+        match result {
+            Ok(_) => None,
+            Err(network::ConnectError::Refused(reason)) => Some(crate::refusal_text(&reason, language)),
+            Err(other) => Some(other.to_string()),
+        }
     }
 
     /// **A second player on the same server**, called `name`: its own
@@ -620,10 +666,12 @@ impl Scenario {
             .build()
             .expect("runtime");
         let address = server.address().to_string();
+        let hooks = std::sync::Arc::clone(&self.net.mods);
+        let login = network::Login { mods: hooks.door.clone(), ..network::Login::named(name) };
         let connection = runtime
             .block_on(network::connect(
                 &address,
-                &network::Login::named(name),
+                &login,
                 network::Trust::Exactly(server.public_key()),
                 None,
             ))
@@ -632,7 +680,7 @@ impl Scenario {
         // frames are the same frames; a second counter starting at zero
         // would be a second player living in a world that is already an
         // hour old. See `WorldClock`.
-        Self::connected(runtime, server, connection, name, self.tick_hz, std::sync::Arc::clone(&self.clock))
+        Self::connected(runtime, server, connection, name, self.tick_hz, std::sync::Arc::clone(&self.clock), hooks)
     }
 
     fn connected(
@@ -642,9 +690,13 @@ impl Scenario {
         name: &str,
         tick_hz: f32,
         clock: std::sync::Arc<WorldClock>,
+        hooks: std::sync::Arc<crate::rustmod::ClientHooks>,
     ) -> Self {
         let welcome = connection.welcome;
         let mut connection_handle = connection.handle;
+        // The Rust mods' frame and channels, on the socket as `run` puts
+        // them (`NetworkHandle::mods`).
+        connection_handle.mods = std::sync::Arc::clone(&hooks);
         // **The date line, as the game learns it**: from a generator built
         // off the `Welcome`, as `lib.rs` builds its own (`NetworkHandle::wrap`).
         // Only for a planet -- a plane's wrap is the identity, and building a
@@ -664,7 +716,9 @@ impl Scenario {
         }
         let spawn = DVec3::new(welcome.spawn.0, welcome.spawn.1, welcome.spawn.2);
         let settings = ClientSettings::default();
-        let player = Player::new(spawn, settings.move_speed);
+        let mut player = Player::new(spawn, settings.move_speed);
+        // ...and their chain over the body's step, as `run` sets it.
+        player.chain = hooks.step_chain();
         let mut camera = Camera::new(player.eye_position(), 16.0 / 9.0);
         camera.yaw = 0.0;
         let now = Instant::now();
@@ -1167,6 +1221,17 @@ impl Scenario {
             None,
             &self.audio,
         );
+        // The Rust mods' frame, where `run` runs it: after the game's own
+        // hook, before the body.
+        if !self.net.mods.frame.is_empty() {
+            let mods = std::sync::Arc::clone(&self.net.mods);
+            mods.run_frame(&mut crate::rustmod::Frame {
+                player: &mut self.player,
+                camera: &mut self.camera,
+                net: &self.net,
+                dt: FRAME,
+            });
+        }
         // The map's own streaming phase, as the frame runs it -- with no
         // budget, because a scenario has no frame to be late for and a
         // half-surveyed map is a test that passes on a fast machine.
@@ -1748,6 +1813,11 @@ impl Scenario {
                 // Into the frame's own store, as `drain_network` puts them.
                 ServerMessage::Tracks(prints) => {
                     self.sim.tracks.receive(prints, self.net.wrap);
+                }
+                // A Rust mod's own message, as `drain_network` hands it on.
+                ServerMessage::Mod { channel, bytes } => {
+                    let mods = std::sync::Arc::clone(&self.net.mods);
+                    mods.deliver(&mut crate::rustmod::Heard { player: &mut self.player, net: &self.net }, channel, bytes);
                 }
                 _ => {}
             }

@@ -147,6 +147,12 @@ pub struct World {
     /// matters -- one read per chunk, against a writer that runs once at
     /// startup.
     decorator: RwLock<Option<Decorator>>,
+    /// **The Rust mods' terrain** (`rustmod::generate_chunk`), when one
+    /// wraps it: set once, by the server that owns this world, before the
+    /// first chunk. A `OnceLock` where the decorator has an `RwLock`
+    /// because a world is made per server and this is never set twice --
+    /// and an empty cell is the game's own generator, one load a chunk.
+    generator: std::sync::OnceLock<crate::rustmod::generate_chunk::Hook>,
     /// How many edits there have ever been, and where the last
     /// [`RECENT_EDITS`] of them were: what a cache of something worked out
     /// *from* the blocks asks to find out whether it is stale
@@ -322,6 +328,7 @@ impl World {
             epoch: Instant::now(),
             coarse_now: AtomicU64::new(0),
             decorator: RwLock::new(None),
+            generator: std::sync::OnceLock::new(),
             edit_serial: AtomicU64::new(0),
             recent_edits: std::sync::Mutex::new(std::collections::VecDeque::with_capacity(RECENT_EDITS)),
             arrivals: std::sync::Mutex::new(Vec::new()),
@@ -443,6 +450,13 @@ impl World {
     /// full**, and a decorator that drew on anything else would produce
     /// a world that changes shape when you walk away from it and come
     /// back.
+    /// Puts the Rust mods' terrain chain in front of the generator. Once:
+    /// a second call is ignored, since a world that changed generators
+    /// half way would be two worlds.
+    pub fn set_generator(&self, chain: crate::rustmod::generate_chunk::Hook) {
+        let _ = self.generator.set(chain);
+    }
+
     pub fn set_decorator(&self, decorator: Decorator) {
         let mut slot = self.decorator.write().unwrap_or_else(|e| e.into_inner());
         *slot = Some(decorator);
@@ -806,7 +820,10 @@ impl World {
     /// of the edit overlay. Safe (and intended) to call from a blocking
     /// worker thread.
     pub fn generate(&self, pos: ChunkPos) -> Chunk {
-        let mut chunk = self.gen.generate_chunk(pos);
+        let mut chunk = match self.generator.get() {
+            Some(chain) => chain.call(crate::rustmod::native_generate_chunk, &self.gen, pos),
+            None => self.gen.generate_chunk(pos),
+        };
         // **Between the generator and the overlay, and that order is the
         // whole of it.** A decorator that ran after the edits would
         // bulldoze whatever the player has built there since; one that

@@ -31,6 +31,17 @@ members = [
     # репозитории и открывается на ходу, по имени файла. Иначе сборка
     # игры зависела бы от каталога, которого на чужой машине нет.
     "mods/dypt",
+    # **The Rust mods** (`docs/modding.md`): compiled against the game's own
+    # crates rather than against `primitive_modapi`, and in the workspace for
+    # the greeter's reason, which bites harder here -- a Rust mod touches the
+    # game's structures by name, so a renamed field breaks it, and it should
+    # break the build rather than a player's game. One each for a rule of
+    # the body on both ends, a block, a wire of its own, and a pass over
+    # the frame.
+    "mods/low_gravity",
+    "mods/marble_block",
+    "mods/ping_pong",
+    "mods/sepia",
 ]
 
 [workspace.package]

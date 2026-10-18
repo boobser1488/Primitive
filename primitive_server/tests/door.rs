@@ -280,7 +280,7 @@ async fn a_line_of_chat_and_a_password_never_cross_the_wire_where_a_listener_cou
     let (proxy, tape) = recording_proxy(server.address()).await;
     let address = proxy.to_string();
 
-    let login = |name: &str| Login { username: name.into(), server_password: password.clone(), device_key: String::new() };
+    let login = |name: &str| Login { username: name.into(), server_password: password.clone(), device_key: String::new(), mods: Vec::new() };
     let mut alice = Client::knock(&address, login("alice-on-the-wire")).await;
     assert!(matches!(first_word(&mut alice).await, ServerMessage::Welcome { .. }));
     let mut bob = Client::knock(&address, login("bob-on-the-wire")).await;
@@ -326,7 +326,7 @@ async fn a_server_with_a_password_turns_away_none_and_wrong_and_lets_in_right() 
 
     let mut wrong = Client::knock(
         &address,
-        Login { username: "guest".into(), server_password: "not-it".into(), device_key: String::new() },
+        Login { username: "guest".into(), server_password: "not-it".into(), device_key: String::new(), mods: Vec::new() },
     )
     .await;
     assert!(matches!(
@@ -336,7 +336,7 @@ async fn a_server_with_a_password_turns_away_none_and_wrong_and_lets_in_right() 
 
     let mut right = Client::knock(
         &address,
-        Login { username: "guest".into(), server_password: password, device_key: String::new() },
+        Login { username: "guest".into(), server_password: password, device_key: String::new(), mods: Vec::new() },
     )
     .await;
     assert!(matches!(first_word(&mut right).await, ServerMessage::Welcome { .. }));
@@ -478,6 +478,7 @@ async fn a_device_that_signed_in_once_comes_straight_in_and_a_new_one_is_asked()
         username: "traveller".into(),
         server_password: String::new(),
         device_key: key.to_string(),
+        mods: Vec::new(),
     };
     // The same device: no window at all.
     let mut again = loop {

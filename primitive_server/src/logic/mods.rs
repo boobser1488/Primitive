@@ -547,6 +547,10 @@ impl ModHost {
             .filter_map(|e| e.ok())
             .map(|e| e.path())
             .filter(|p| p.is_dir())
+            // A Rust mod's folder is the Rust loader's (`crate::rustmod`):
+            // its library has no C entry point, and its marker is not a
+            // `mod.ron` -- reading it here would only be a line saying so.
+            .filter(|p| !p.join(crate::rustmod::MANIFEST_FILE).is_file())
             .collect();
         folders.sort(); // a deterministic starting order under the sort
 

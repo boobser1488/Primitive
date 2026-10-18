@@ -70,6 +70,18 @@ fn settings() -> crate::settings::ClientSettings {
     settings
 }
 
+/// The graphics card and the atlas every picture is drawn with, loaded once
+/// per process: `None` without a card.
+pub(super) fn gpu() -> Option<(&'static wgpu::Device, &'static wgpu::Queue, &'static TextureManager)> {
+    let (device, queue) = crate::engine::test_gpu()?;
+    static TEXTURES: OnceLock<TextureManager> = OnceLock::new();
+    let textures = TEXTURES.get_or_init(|| {
+        let assets = Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets"));
+        TextureManager::load(device, queue, assets, settings().anisotropy).expect("textures load")
+    });
+    Some((device, queue, textures))
+}
+
 /// What `write` writes, without the file: `None` without a graphics card.
 pub(super) fn render(scenario: &Scenario, specks: &[(glam::DVec3, f32, primitive_shared::types::BlockId)]) -> Option<image::RgbaImage> {
     render_as(scenario, specks, false)
@@ -87,14 +99,9 @@ pub(super) fn render_as(
     specks: &[(glam::DVec3, f32, primitive_shared::types::BlockId)],
     live: bool,
 ) -> Option<image::RgbaImage> {
-    let (device, queue) = crate::engine::test_gpu()?;
-    static TEXTURES: OnceLock<TextureManager> = OnceLock::new();
+    let (device, queue, textures) = gpu()?;
     let read = |name: &str| std::env::var(name).ok().and_then(|v| v.parse::<f32>().ok());
     let settings = settings();
-    let textures = TEXTURES.get_or_init(|| {
-        let assets = Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets"));
-        TextureManager::load(device, queue, assets, settings.anisotropy).expect("textures load")
-    });
     // The meshes, with the real face layers this time: the ones the
     // assertions read use empty layers because they ask where, not what.
     let layers = textures.face_layers();

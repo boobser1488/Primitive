@@ -2048,7 +2048,8 @@ fn cover_of(id: BlockId) -> u8 {
 /// meshes every block there is on a floor and holds this to it.
 pub(crate) fn drawn_as_model(id: BlockId) -> bool {
     use primitive_shared::types as t;
-    is_cross(id)
+    mod_model(id).is_some()
+        || is_cross(id)
         || is_flat(id)
         || t::is_carcass(id)
         || t::is_bones(id)
@@ -4247,6 +4248,20 @@ pub fn build_mesh(
                             vertices,
                             indices,
                         );
+                        continue;
+                    }
+
+                    // **A Rust mod's block with a model** (`rustmod::BlockLook`):
+                    // its boxes, its one picture on every face. Asked by the id
+                    // alone and ending in `continue`, as every model here must
+                    // (`plain_cube`); a kind under the mods' range is one compare.
+                    if let Some(boxes) = mod_model(id) {
+                        let light = model_light(cache, cell, y, cover_table);
+                        let (sky, block_light) = (light & 0x0F, (light >> 4) & 0x0F);
+                        let layer = textures.layer_for_face(id, 0);
+                        for (from, to) in boxes {
+                            push_box([x as f32, y as f32, z as f32], *from, *to, 0, layer, true, sky, block_light, vertices, indices);
+                        }
                         continue;
                     }
 
@@ -7792,6 +7807,19 @@ pub(crate) fn coconut_block(
 /// a border is joined across it. See `branch_block`.
 fn branch_joins(cache: &Neighbourhood, cell: usize, y: i32) -> BranchJoins {
     primitive_shared::branch::joins(|dx, dy, dz| cache.block_near(cell, y, dx, dy, dz))
+}
+
+/// The boxes of a Rust mod's block, when it has a model rather than a cube
+/// (`rustmod::BlockLook::boxes`). `None` for every block of the game's own
+/// at the cost of one compare: the mods' kinds are the top of the range.
+#[inline]
+pub(crate) fn mod_model(id: BlockId) -> Option<&'static [([f32; 3], [f32; 3])]> {
+    let kind = primitive_shared::types::block_kind(id);
+    if kind < primitive_shared::rustmod::MOD_KINDS.start {
+        return None;
+    }
+    let block = primitive_shared::rustmod::mod_block(kind)?;
+    (!block.look.boxes.is_empty()).then_some(block.look.boxes.as_slice())
 }
 
 pub(crate) fn nest_block(

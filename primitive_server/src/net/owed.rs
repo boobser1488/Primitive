@@ -193,7 +193,11 @@ fn kind_of(message: &ServerMessage) -> Kind {
         | M::ArrowStruck { .. }
         | M::Upheaval { .. }
         | M::TreeFall(_)
-        | M::Tracks(_) => Kind::Event,
+        | M::Tracks(_)
+        // A native mod's own message: the game cannot know whether it is a
+        // state or an event, and an event is the answer that never resends
+        // something the mod did not ask to be resent.
+        | M::Mod { .. } => Kind::Event,
         // Who is here: a name missed is a chat line missed, and the figure
         // itself comes and goes with the snapshot.
         M::PlayerJoined { .. } | M::PlayerLeft { .. } | M::PlayerPresent { .. } => Kind::Event,

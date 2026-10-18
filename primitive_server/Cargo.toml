@@ -35,7 +35,7 @@ plugins = ["dep:rhai"]
 # installs a mod: it is the person playing, on their own machine, into a
 # folder they can see. The feature stays separable because a build
 # without it links no `libloading` at all, which is what Android wants.
-mods = ["dep:libloading", "dep:primitive_modapi"]
+mods = ["dep:libloading", "dep:primitive_modapi", "dep:ron"]
 # The default `server_name` says "Voxel Game" instead of "Primitive".
 # Asked for by `primitive_client/unbranded`, which is where it is
 # explained; on its own here so the standalone server of an unbranded
@@ -54,6 +54,9 @@ blake2 = { workspace = true }
 getrandom = { workspace = true }
 rhai = { version = "1.16", features = ["sync"], optional = true }
 libloading = { workspace = true, optional = true }
+# A Rust mod's `rustmod.ron` (`rustmod::loader`), read with what the C
+# mods' `mod.ron` is already read with.
+ron = { workspace = true, optional = true }
 primitive_modapi = { path = "../primitive_modapi", optional = true }
 
 [dev-dependencies]

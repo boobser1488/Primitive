@@ -48,6 +48,10 @@ pub mod settings;
 // the rest. See `game` for why it exists beside the mods and the plugins.
 pub mod game;
 pub mod my_rules;
+// Native Rust mods: the loader, the door, the chains. Not behind the `mods`
+// feature, because the chains live on every `Context` -- a server on a phone
+// has them too, all of them the game's own functions. Only the loader is.
+pub mod rustmod;
 /// Everything beside the world that is written to a file, in one list
 /// walked by the autosave, `/save` and a clean stop alike. See `stores`.
 mod stores;
@@ -339,6 +343,11 @@ pub struct Context {
     /// of the API.
     #[cfg(feature = "mods")]
     pub mods: std::sync::Mutex<mods::ModHost>,
+    /// **The Rust mods' chains and lists** (`rustmod`), built once from
+    /// `options.rust_mods` and never changed: read without a lock on every
+    /// transform, every chunk and every tick. Empty, every chain is the
+    /// game's own function.
+    pub rust: rustmod::ServerHooks,
     /// Scripted plugins. One mutex around the whole host: hooks are
     /// short, and running two scripts concurrently would make plugin
     /// authors reason about data races in a scripting language.
@@ -550,6 +559,15 @@ pub struct RunOptions {
     /// Off everywhere a person plays; see [`TickPacer`] and
     /// [`Server::ask_for_ticks`].
     pub ticks_by_hand: bool,
+    /// **The native Rust mods this server runs** (`rustmod`), already
+    /// loaded: what a client hands the world it embeds, so a mod is opened
+    /// once per process and both halves of it come from the one library.
+    /// `None` is "load them yourself from `mod_dir`", which is what the
+    /// standalone binary does.
+    ///
+    /// A `&'static` because a mod set is never unloaded (see
+    /// `rustmod::RustModSet`), and because it keeps this struct `Copy`.
+    pub rust_mods: Option<&'static rustmod::RustModSet>,
 }
 
 impl RunOptions {
@@ -566,6 +584,7 @@ impl RunOptions {
             console: true,
             logging: true,
             ticks_by_hand: false,
+            rust_mods: None,
         }
     }
 
@@ -581,6 +600,7 @@ impl RunOptions {
             console: false,
             logging: false,
             ticks_by_hand: false,
+            rust_mods: None,
         }
     }
 
@@ -1760,6 +1780,14 @@ pub async fn start(settings: ServerSettings, options: RunOptions) -> anyhow::Res
         .map_err(|e| anyhow::anyhow!("could not bind {}: {e}", settings.bind_addr))?;
     let address = listener.local_addr()?;
 
+    // The Rust mods, before the context: their chains are part of it
+    // (`Context::rust`), and the first chunk this world makes already goes
+    // through them.
+    let mut options = options;
+    if options.rust_mods.is_none() {
+        options.rust_mods = Some(load_rust_mods(&settings, options));
+    }
+
     let ctx = build_context(settings, options)?;
 
     if options.logging {
@@ -2508,6 +2536,7 @@ fn build_context_keyed(
         smelting: std::sync::Mutex::new(smelting::Smelting::new()),
         #[cfg(feature = "mods")]
         mods: std::sync::Mutex::new(mods::ModHost::new()),
+        rust: rustmod::ServerHooks::build(options.rust_mods.unwrap_or(rustmod::RustModSet::empty())),
         plugins: std::sync::Mutex::new(plugins::PluginHost::new()),
         rules: game::rules::the_owners(),
         profiles: std::sync::Mutex::new(profiles),
@@ -2522,7 +2551,33 @@ fn build_context_keyed(
         pacer:options.ticks_by_hand.then(TickPacer::new),
     });
 
+    // The terrain through the mods' chain, when one wraps it. Before
+    // anything asks for a chunk: the spawn area is queued only after this
+    // returns.
+    if !ctx.rust.generate_chunk.is_native() {
+        ctx.world.set_generator(ctx.rust.generate_chunk.clone());
+    }
+
     Ok(ctx)
+}
+
+/// The Rust mods for a server started without a set: `mod_dir`'s, on a build
+/// that can load them, or none. Says what it loaded the way the C mods'
+/// load does -- out loud on a dedicated server, and in a local world only
+/// when there was something there to say.
+fn load_rust_mods(settings: &ServerSettings, options: RunOptions) -> &'static rustmod::RustModSet {
+    #[cfg(feature = "mods")]
+    if options.mods && !settings.mod_dir.trim().is_empty() {
+        let set = rustmod::load_dir(std::path::Path::new(&settings.mod_dir), None);
+        if options.logging || !set.report.is_empty() {
+            for line in &set.report {
+                println!("[rust mods] {line}");
+            }
+        }
+        return set;
+    }
+    let _ = (settings, options);
+    rustmod::RustModSet::empty()
 }
 
 /// Hands new sockets to `connection::handle_connection` and nothing else.
@@ -3035,6 +3090,11 @@ async fn tick_loop(ctx: Arc<Context>) {
         // ...and the owner's rules that asked for every tick, which no
         // plugin may (see above). Nothing is held here; see `game::rules`.
         game::rules::tick(&ctx);
+        // ...and the Rust mods that asked for every tick (`rustmod`). Native
+        // code with the whole `Context` in its hands, and no lock held.
+        for (_, on_tick) in &ctx.rust.tick {
+            on_tick(&ctx, tick);
+        }
 
         // --- felled trees landing ---
         // On the tick their fall is over (`fall::landing_ticks`): the logs a
@@ -6230,10 +6290,14 @@ pub fn run_command(
             };
             // Named the way the game names it, so `/give cobblestone`
             // works and `/give 11` is not a thing anyone has to know.
-            let Some(&(id, _)) = primitive_shared::types::ALL_BLOCK_IDS
+            // ...and a block a Rust mod added by the name it gave it: the
+            // game's list is a constant and cannot know it (`rustmod`).
+            let found = primitive_shared::types::ALL_BLOCK_IDS
                 .iter()
                 .find(|&&(_, name)| name == block)
-            else {
+                .map(|&(id, _)| id)
+                .or_else(|| primitive_shared::rustmod::mod_block_named(&block));
+            let Some(id) = found else {
                 return vec![format!("no block called '{block}'")];
             };
             // **`/give campfire_lit` gives a campfire.** A passing state is a

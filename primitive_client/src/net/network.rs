@@ -71,6 +71,11 @@ pub struct NetworkHandle {
     /// one range. A plane until told otherwise, which is every world but a
     /// planet's.
     pub wrap: primitive_shared::wrap::Wrap,
+    /// **The Rust mods of this client** (`rustmod::ClientHooks`): their
+    /// frame and their channels, kept on the socket they talk through so a
+    /// process with two clients (a scenario's two players) keeps two sets.
+    /// None at all until the game says otherwise.
+    pub mods: std::sync::Arc<crate::rustmod::ClientHooks>,
 }
 
 /// What the socket hands the game loop.
@@ -404,6 +409,7 @@ pub async fn connect(
             from_game: from_game_tx,
             to_game: to_game_rx,
             wrap: primitive_shared::wrap::Wrap::PLANE,
+            mods: crate::rustmod::ClientHooks::none(),
         },
         welcome,
         server_key,
