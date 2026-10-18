@@ -550,6 +550,25 @@ fn ui_snapshot() {
                 write_grown(&format!("{out}/{stem}{tag}.png"), &vertices, font, scale);
             }
         }
+        // ...and a step further up, bronze held and iron next: the path
+        // page's other long how-to (`ladder_screen::how_to`), the one that
+        // names the copper pick, the bog iron and the bloomery.
+        let smith = primitive_shared::discovery::Discovered::from_kinds([
+            primitive_shared::types::BLOCK_PEBBLE,
+            primitive_shared::types::BLOCK_COPPER_INGOT,
+            primitive_shared::types::BLOCK_BRONZE_INGOT,
+            primitive_shared::types::BLOCK_VESSEL,
+        ]);
+        for (language, tag) in [(Language::English, ""), (Language::Russian, "_ru")] {
+            let mut screen = InventoryScreen::new();
+            screen.open = true;
+            screen.sync(&stuffed);
+            screen.set_tab(Tab::Learn);
+            let mut vertices = Vec::new();
+            let learning = crate::ui::ladder_screen::Learning { discovered: &smith, keys: &keys };
+            screen.build_into(font, &layers, &stuffed, &equipment, &snapshot_wounds(), &vitals, learning, language, &mut vertices);
+            write_grown(&format!("{out}/pack_path_iron{tag}.png"), &vertices, font, scale);
+        }
     }
 
     // ...and the pack, which is the screen a player is in most.

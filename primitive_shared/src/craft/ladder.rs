@@ -168,7 +168,7 @@ pub const LADDER: [Rung; 7] = [
         // cannot break yet, for a fire they could already have lit. The
         // real first fire is sticks and a log dropped on the ground and
         // struck with flint; the page says how to lay it under the list
-        // (`ladder_screen::how_to_lay`).
+        // (`ladder_screen::how_to`).
         wants: &[BLOCK_STICK, BLOCK_LOG, BLOCK_FLINT],
         found: Found::Woods,
     },

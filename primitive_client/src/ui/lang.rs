@@ -1027,8 +1027,15 @@ pub enum Msg {
     LadderWants,
     /// Said once, at the foot, for a player who has climbed all seven.
     LadderDone,
-    /// How the fire rung's firepit is laid: `ladder_screen::how_to_lay`.
+    /// How the fire rung's firepit is laid: `ladder_screen::how_to`.
     LadderLayFirepit,
+    /// ...and the three metal rungs, where the players who wrote in got
+    /// stuck: what to look for, where, and with what. See
+    /// `ladder_screen::how_to`, which says what each clause is checked
+    /// against.
+    LadderHowCopper,
+    LadderHowBronze,
+    LadderHowIron,
     AgeBareHands,
     AgeFlint,
     AgeFire,
@@ -2080,6 +2087,21 @@ pub const STRINGS: &[Line] = &[
     Line { msg: Msg::LadderWants,  en: "WHAT IT TAKES", simple: "WHAT YOU NEED", ru: "ЧТО НУЖНО", pl: "CZEGO TRZEBA" },
     Line { msg: Msg::LadderDone,   en: "the whole ladder is behind you", simple: "you have done all of it", ru: "весь путь пройден", pl: "cała droga za tobą" },
     Line { msg: Msg::LadderLayFirepit, en: "drop three sticks and a log on the ground and strike them with flint", simple: "put 3 sticks and 1 log on the ground, then hit them with flint", ru: "бросьте на землю три палки и бревно и ударьте по ним кремнём", pl: "rzuć na ziemię trzy patyki i kłodę i uderz w nie krzemieniem" },
+    Line { msg: Msg::LadderHowCopper,
+        en: "green lumps on a hillside lie over copper ore; it melts in a fired pot and mould over any fire",
+        simple: "green stones on a hill mean copper under them - melt it in a fired pot on any fire",
+        ru: "зелёные камни на склоне лежат над медной рудой; её плавят в обожжённом горшке с формой на любом огне",
+        pl: "zielone grudki na zboczu leżą nad rudą miedzi; topi się ją w wypalonym tyglu z formą na każdym ogniu" },
+    Line { msg: Msg::LadderHowBronze,
+        en: "tin is dark pebbles on the river banks of tin country; smelt it like copper, then four copper and one tin go in the pot at a kiln",
+        simple: "tin is dark stones by rivers far away - melt it like copper, then 4 copper and 1 tin at a clay oven",
+        ru: "олово - тёмные камешки на берегах рек оловянного края; его плавят как медь, а четыре меди с одним оловом сплавляют только у горна",
+        pl: "cyna to ciemne kamyki na brzegach rzek krainy cyny; wytop ją jak miedź, a cztery miedzi z jedną cyną stop tylko przy piecu" },
+    Line { msg: Msg::LadderHowIron,
+        en: "iron ore needs a copper pick or better, or gather rusty stones by rivers and bogs; iron is not melted but won in a bloomery of fired brick",
+        simple: "break iron ore with a copper pick or better, or pick up rusty stones by water - then use an iron furnace made of bricks",
+        ru: "железную руду берёт кирка не хуже медной, или соберите ржавые камни у рек и болот; железо не плавят, а получают в домнице из обожжённого кирпича",
+        pl: "rudę żelaza bierze kilof co najmniej miedziany, albo zbierz rdzawe kamienie przy rzekach i bagnach; żelaza się nie topi, daje je dymarka z wypalonej cegły" },
     Line { msg: Msg::AgeBareHands, en: "BARE HANDS",     simple: "JUST HANDS", ru: "ГОЛЫЕ РУКИ", pl: "GOŁE RĘCE" },
     Line { msg: Msg::AgeFlint,     en: "FLINT",          simple: "FLINT",      ru: "КРЕМЕНЬ", pl: "KRZEMIEŃ" },
     Line { msg: Msg::AgeFire,      en: "FIRE",           simple: "FIRE",       ru: "ОГОНЬ", pl: "OGIEŃ" },

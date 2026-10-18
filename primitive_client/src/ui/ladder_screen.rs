@@ -398,46 +398,109 @@ fn wants_block(
     // somebody holding three of the four has told them nothing.
     let still: Vec<BlockId> = rung.still_to_find(held).collect();
     let row = widgets::cell_height(size::body()) + 0.024;
-    for &want in rung.wants {
-        if top - row < pane.y0 {
+    // **In two columns when one would push the how-to off the pane.** The
+    // metal rungs want four things and say the most under them, and one
+    // column of four rows left the copper line cut off at the pane's foot
+    // on a desktop, never mind a phone. Two columns halve the rows at the
+    // cost of the names' width -- fitted down, never elided to nothing --
+    // and are taken only when the line needs the room: the fire's three
+    // rows and its line fit in one, as they always did.
+    let how = how_to(rung.age).map(|msg| language.text(msg));
+    let fits = |columns: usize| {
+        let rows = rung.wants.len().div_ceil(columns) as f32;
+        how.is_none_or(|text| lines_fit(top - rows * row - 0.010, pane, text))
+    };
+    let columns = if fits(1) { 1 } else { 2 };
+    let column_width = (pane.width() - GAP * (columns as f32 - 1.0)) / columns as f32;
+    for (index, &want) in rung.wants.iter().enumerate() {
+        let (line, column) = (index / columns, index % columns);
+        let row_top = top - line as f32 * row;
+        if row_top - row < pane.y0 {
             break;
         }
+        let left = pane.x0 + column as f32 * (column_width + GAP);
         let have = still.iter().all(|&s| block_kind(s) != block_kind(want));
-        let icon = Rect::new(pane.x0, top - row + 0.010, pane.x0 + row - 0.012, top);
+        let icon = Rect::new(left, row_top - row + 0.010, left + row - 0.012, row_top);
         textured(p, icon, icon_layer(layers, want), tint(want, have));
         let ink = if have { GOOD } else { widgets::ink::text() };
         p.text(
             &widgets::fit(
                 &crate::ui::names::block(want, language),
                 size::body(),
-                pane.width() - row - 0.03,
+                column_width - row - 0.03,
             ),
             icon.x1 + 0.020,
-            top - 0.012,
+            row_top - 0.012,
             size::body(),
             ink,
         );
-        top -= row;
     }
+    top -= rung.wants.len().div_ceil(columns) as f32 * row;
 
-    // How the things are put together, for the one rung whose making is
-    // not a recipe in the book. See `how_to_lay`.
-    if let Some(msg) = how_to_lay(rung.age) {
+    // How the things are found and put together, for the rungs where the
+    // list alone left players stuck. See `how_to`.
+    if let Some(text) = how {
         top -= 0.010;
-        return wrapped(p, pane.x0, &mut top, pane, language.text(msg), widgets::ink::faded());
+        return wrapped(p, pane.x0, &mut top, pane, text, widgets::ink::faded());
     }
     true
 }
 
-/// The line under a rung's list that says how its things become the rung.
+/// Whether `text`, wrapped to `pane` from `top` down, would be written to
+/// its last line -- the question [`wrapped`] answers by drawing, asked
+/// before anything is drawn. Built from the same wrap and the same step, so
+/// the two cannot come to disagree about where the pane's foot is.
+fn lines_fit(top: f32, pane: Rect, text: &str) -> bool {
+    let columns = ((pane.x1 - pane.x0) / widgets::measure("m", size::body())).max(8.0) as usize;
+    let step = widgets::cell_height(size::body()) + 0.008;
+    let lines = widgets::wrap(text, columns).len();
+    lines == 0 || top - (lines - 1) as f32 * step - widgets::cell_height(size::body()) >= pane.y0
+}
+
+/// The line under a rung's list that says how its things are found and
+/// how they become the rung.
 ///
-/// **Only the fire has one**, because only the fire is not made in the
-/// book: the firepit's sticks and log are dropped on the ground and struck
-/// with flint (`strike_firepit` on the server), and a player shown three
-/// icons with no recipe behind them was left to guess. Every other rung's
-/// things go into a recipe the book already explains.
-pub fn how_to_lay(age: Age) -> Option<Msg> {
-    (age == Age::Fire).then_some(Msg::LadderLayFirepit)
+/// **The fire had the only one**, on the argument that every other rung's
+/// things go into a recipe the book already explains -- and the firepit is
+/// the one rung not made in the book (sticks and a log dropped and struck
+/// with flint: `strike_firepit` on the server). That argument was true of
+/// the *making* and wrong about the *finding*, and the players who wrote in
+/// were stuck at the finding: one "stuck in the copper age", and the book
+/// cannot name tin for somebody who has never held it (`discovery`'s note
+/// on leads), let alone say it lies on river banks a long walk from home.
+///
+/// **The three metal rungs, and each line answers where it was measured to
+/// go wrong**, every clause checked against the code that makes it true:
+///
+/// * **Copper** -- what to look for, because nothing in the ground says
+///   "ore" until it is dug: the green float over a lode (`lode::float_of`,
+///   malachite) and the fired pot and mould at *any* fire (`heat.rs`,
+///   "copper ingot", a campfire will do).
+/// * **Bronze** -- where tin is and what it looks like (stream tin, dark
+///   pebbles on the banks of tin country: `worldgen::STREAM_TIN_SPACING`,
+///   never near home: `far_tin_country`), that it is smelted on its own
+///   first ("tin ingot"), and that the alloy is poured only at a kiln
+///   (`forge.rs`, "bronze ingot") -- a player with four ingots and a tin
+///   at the campfire they smelted copper on is a player told nothing by a
+///   recipe that will not appear.
+/// * **Iron** -- what breaks the ore (`Tier::Copper`, the one tier in the
+///   game that is a gate rather than a speed), the way round it that needs
+///   no mine (bog iron: rusty stones on banks and in bogs, `hands.rs`,
+///   "iron dust"), and that iron is not melted at all but won in a
+///   bloomery of fired brick (`heat.rs`, "bloomery").
+///
+/// Rejected: *a line for every rung.* Bare hands, flint and clay are the
+/// first hour and their things lie in the meadow and by the river, which
+/// the found-line (`found_text`) already says; a pane that explained the
+/// obvious would teach the player to stop reading the pane.
+pub fn how_to(age: Age) -> Option<Msg> {
+    match age {
+        Age::Fire => Some(Msg::LadderLayFirepit),
+        Age::Copper => Some(Msg::LadderHowCopper),
+        Age::Bronze => Some(Msg::LadderHowBronze),
+        Age::Iron => Some(Msg::LadderHowIron),
+        Age::BareHands | Age::Flint | Age::Clay => None,
+    }
 }
 
 /// What to do now, the two buttons nothing names, and what has turned up.
