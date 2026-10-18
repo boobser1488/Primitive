@@ -2409,3 +2409,179 @@ fn the_elbow_at_every_fold() {
         println!("{path}");
     }
 }
+
+/// What `the_back_to_things_and_a_dig_as_the_eye_sees_them` stands the
+/// player against, in world cells on the grass (y = 4): a wall three high,
+/// a corner of two, a chest, and a stair with a wall behind it.
+fn backed_world() -> Vec<((i32, i32, i32), BlockId)> {
+    let mut placed = Vec::new();
+    for y in 4..=6 {
+        for z in 0..=4 {
+            placed.push(((7, y, z), BLOCK_COBBLESTONE));
+        }
+        for z in 8..=12 {
+            placed.push(((7, y, z), BLOCK_COBBLESTONE));
+        }
+        for x in 8..=11 {
+            placed.push(((x, y, 8), BLOCK_COBBLESTONE));
+        }
+        for z in 19..=21 {
+            placed.push(((6, y, z), BLOCK_COBBLESTONE));
+        }
+    }
+    placed.push(((7, 4, 16), primitive_shared::types::BLOCK_CHEST));
+    placed.push(((7, 4, 20), primitive_shared::types::BLOCK_COBBLESTONE_STAIRS));
+    placed
+}
+
+/// Where the player stands in `backed_world`, and which way they face: the
+/// collider's back a hundredth off what is behind it; in the open, nothing.
+const BACKED: [(&str, Vec3, f32); 5] = [
+    ("open", Vec3::new(20.5, GROUND, 2.5), 0.0),
+    ("wall", Vec3::new(8.31, GROUND, 2.5), 0.0),
+    ("corner", Vec3::new(8.31, GROUND, 9.31), std::f32::consts::FRAC_PI_4),
+    ("chest", Vec3::new(8.31, GROUND, 16.5), 0.0),
+    ("stair", Vec3::new(8.31, GROUND, 20.5), 0.0),
+];
+
+/// Keeps the body out of what is behind it, once a frame after `step`, as
+/// the frame does.
+fn keep_out_of_the_blocks(body: &mut OwnBody, world: &World, feet: Vec3) {
+    body.leave_out_the_buried(1.0 / FPS, |corners| crate::logic::physics::box_in_solid(&world.chunks, feet.as_dvec3(), f64::from(feet.y), corners));
+}
+
+/// **The back to a wall, a corner, a chest and a stair, and a dig at a wall
+/// and in the open, frame by frame** -- "если стоять рядом со стеной, то можно
+/// увидеть то, что на картинке" (the shoulders across the bottom of the
+/// frame), and "иногда при ломании тело будто вперёд отодвигается".
+///
+/// ```text
+/// GPU_REPRO_DIR=C:/absolute/dir BACKED_TAG=after \
+///     cargo test -p primitive_client --lib the_back_to_things_and_a_dig_as_the_eye_sees_them -- --ignored --nocapture
+/// ```
+///
+/// Each place looked at straight ahead, 45 degrees down and 89; then the
+/// digging rhythm with a pick at a wall and in the open, 60 and 89 degrees
+/// down, every fourth frame for four fifths of a second. `BACKED_TAG`
+/// names the run (`before`, `after`), and with both in the directory the
+/// sheets `спиной.png` and `ломание.png` put them side by side.
+#[test]
+#[ignore = "a tool: needs a GPU; photographs the eye's body with its back to things, and through a dig"]
+fn the_back_to_things_and_a_dig_as_the_eye_sees_them() {
+    let Some((device, queue)) = crate::engine::test_gpu() else {
+        println!("no GPU adapter on this machine; skipping");
+        return;
+    };
+    let out = std::env::var("GPU_REPRO_DIR").unwrap_or_else(|_| ".".to_string());
+    let tag = std::env::var("BACKED_TAG").unwrap_or_else(|_| "now".to_string());
+    std::fs::create_dir_all(&out).expect("output directory");
+    let textures = TextureManager::load(device, queue, assets(), 16).expect("textures load");
+    let world = world_of(device, queue, &textures, &backed_world(), &[]);
+    let rig = Rig::new(device, queue, &textures, assets(), (960, 540), 4);
+    rig.fov.set(std::env::var("FIRST_PERSON_FOV").ok().and_then(|v| v.parse().ok()).unwrap_or(95.0));
+    let layers = textures.face_layers();
+    let pick = BLOCK_STONE_PICKAXE;
+    let outfit = dressed(pick);
+    let picture = |body: &OwnBody, hand: &crate::logic::hand::Hand, eye: Vec3, look_yaw: f32, pitch: f32| {
+        let mut g = Geometry::default();
+        body.build_into(ORIGIN, &world.light, &mut g.actor.0, &mut g.actor.1);
+        body.build_shadow_into(ORIGIN, &mut g.figures.0, &mut g.figures.1);
+        hand.set_body_holds(true);
+        hand.build_into(
+            true,
+            Some(pick),
+            &layers,
+            Some(&textures),
+            crate::logic::entities::sampled_light(eye.as_dvec3(), &world.light),
+            None,
+            &mut g.hand.0,
+            &mut g.hand.1,
+        );
+        let look = Vec3::new(look_yaw.cos() * pitch.cos(), pitch.sin(), look_yaw.sin() * pitch.cos());
+        let to_world = glam::Mat4::look_to_rh(eye - ORIGIN, look, Vec3::Y).inverse();
+        // One pair of arms, as `frame::scene` draws them: the screen's, or
+        // the figure's holding the pick in its own fist.
+        if body.screen_hands() {
+            let mut hands = crate::logic::own_body::FirstPersonHands::default();
+            body.build_hands_into(
+                ORIGIN,
+                &world.light,
+                to_world,
+                rig.fov.get().to_radians(),
+                hand.body_motion(Some(pick)),
+                Some(pick),
+                &layers,
+                Some(&textures),
+                &mut hands,
+            );
+            g.arms = hands.arms;
+            g.held = hands.held;
+            g.held_items = hands.items;
+        }
+        body.build_held_into(ORIGIN, &layers, &world.light, Some(&textures), &mut g.entity.0, &mut g.entity.1, &mut g.item.0, &mut g.item.1);
+        let models = models(device, &g);
+        rig.frame(Look::After, Quality::Balanced, true, &world, &models, (eye, eye + look), 0.5);
+        rig.read()
+    };
+    let save = |name: &str, shot: image::RgbaImage| {
+        let path = format!("{out}/{tag}-{name}.png");
+        shot.save(&path).expect("write png");
+        println!("{path}");
+    };
+    let dt = 1.0 / FPS;
+    let mut still_rows = Vec::new();
+    let mut dig_rows = Vec::new();
+    for (place, feet, yaw) in BACKED {
+        let eye = Resting::Standing.eye(feet.as_dvec3()).as_vec3();
+        let mut row = Vec::new();
+        for down in [0.0f32, 45.0, 89.0] {
+            let pitch = -down.to_radians();
+            let own = me(Posture::Standing, outfit, feet, yaw, false);
+            let mut body = OwnBody::new();
+            let mut hand = crate::logic::hand::Hand::new();
+            for _ in 0..90 {
+                body.step(dt, &Moment { feet: feet.as_dvec3(), look_yaw: yaw, pitch, on_ground: true, own: Some(&own), horse_yaw: None, free_look: None, fov_y: rig.fov.get().to_radians() });
+                keep_out_of_the_blocks(&mut body, &world, feet);
+                hand.update(dt, false, 0.0, true, Some(pick));
+                body.step_hands(dt, Some(pick), Some(&textures));
+            }
+            let name = format!("{place}-{down:.0}");
+            save(&name, picture(&body, &hand, eye, yaw, pitch));
+            row.push(name);
+        }
+        still_rows.push(row);
+        if place != "open" && place != "wall" {
+            continue;
+        }
+        // **The dig, frame by frame**: the rhythm at a block, as the
+        // server's line and the hand's own clock say it.
+        for down in [60.0f32, 89.0] {
+            let pitch = -down.to_radians();
+            let mut own = me(Posture::Standing, outfit, feet, yaw, false);
+            let mut body = OwnBody::new();
+            let mut hand = crate::logic::hand::Hand::new();
+            let mut row = Vec::new();
+            for frame in 0..(90 + 48) {
+                let digging = frame >= 90;
+                own.gesture.digging = digging;
+                body.step(dt, &Moment { feet: feet.as_dvec3(), look_yaw: yaw, pitch, on_ground: true, own: Some(&own), horse_yaw: None, free_look: None, fov_y: rig.fov.get().to_radians() });
+                keep_out_of_the_blocks(&mut body, &world, feet);
+                hand.update(dt, digging, 0.0, true, Some(pick));
+                body.step_hands(dt, Some(pick), Some(&textures));
+                if frame >= 90 && (frame - 90) % 4 == 0 {
+                    let name = format!("dig-{place}-{down:.0}-f{:02}", frame - 90);
+                    save(&name, picture(&body, &hand, eye, yaw, pitch));
+                    row.push(name);
+                }
+            }
+            dig_rows.push(row);
+        }
+    }
+    for (sheet_name, rows) in [("спиной", &still_rows), ("ломание", &dig_rows)] {
+        if let Some(sheet) = compose_before_after(&out, rows, None) {
+            let path = format!("{out}/{sheet_name}.png");
+            sheet.save(&path).expect("write the sheet");
+            println!("{path}");
+        }
+    }
+}

@@ -1037,20 +1037,36 @@ fn append_figure_parts(
 /// the head gone the top of the chest is the top of a closed box -- the
 /// shoulders, which a look straight down finds at the bottom of the frame
 /// as a person finds their own -- never an opening into the figure.
-pub fn append_first_person(pose: &Pose, rig: &Rig, feet: Vec3, arms: bool, vertices: &mut Vec<ActorVertex>, indices: &mut Vec<u32>) {
+///
+/// `left_out` is a bit a part -- the pack at `PART_COUNT` -- of what is not
+/// drawn at all, whole box and all that is worn on it: what the eye's body
+/// has in a wall (`own_body::OwnBody::leave_out_the_buried`).
+pub fn append_first_person(
+    pose: &Pose,
+    rig: &Rig,
+    feet: Vec3,
+    arms: bool,
+    left_out: u32,
+    vertices: &mut Vec<ActorVertex>,
+    indices: &mut Vec<u32>,
+) {
     let figure = Figure::new(pose, rig, feet);
-    let keep = |part: usize, _face: usize| match PARTS.get(part).map(|p| p.bone) {
-        Some(Bone::Head) => false,
-        Some(Bone::Upper(_) | Bone::Fore(_)) => arms,
-        _ => true,
+    let keep = |part: usize, _face: usize| {
+        left_out & (1 << part) == 0
+            && match PARTS.get(part).map(|p| p.bone) {
+                Some(Bone::Head) => false,
+                Some(Bone::Upper(_) | Bone::Fore(_)) => arms,
+                _ => true,
+            }
     };
     // White, for `build_actor_mesh_into`'s reason: the skin is drawn as it is.
     append_figure_parts(&figure, pose, [1.0, 1.0, 1.0], keep, vertices, indices);
 }
 
 /// **The eight corners of the torso, posed**, for a figure stood at `feet`:
-/// the one box no stride swings, which the eye's own body is kept out of
-/// walls by as it leans (`own_body::OwnBody::stand_clear`).
+/// the one box no stride swings, which the tests hold still under the eye
+/// through a blow and against a wall (`own_body::OwnBody::drawn_torso`).
+#[cfg(test)]
 pub(crate) fn torso_corners(pose: &Pose, rig: &Rig, feet: Vec3) -> [Vec3; 8] {
     let torso = &PARTS[TORSO];
     let figure = Figure::new(pose, rig, feet);
@@ -1058,6 +1074,43 @@ pub(crate) fn torso_corners(pose: &Pose, rig: &Rig, feet: Vec3) -> [Vec3; 8] {
         let half = |bit: usize, axis: usize| torso.size[axis] * if i & (1 << bit) == 0 { -0.5 } else { 0.5 };
         figure.place(TORSO, Vec3::new(torso.at[0] + half(0, 0), torso.at[1] + half(1, 1), torso.at[2] + half(2, 2)))
     })
+}
+
+/// **Every box `append_first_person` can draw, with the part it is left out
+/// by**, for a figure stood at `feet`: each part but the head whole (a
+/// garment's bands are slices of their part, inside it), the pack, and each
+/// piece standing off the body (`worn_trims`) under the part its faces are
+/// kept by -- the pack for what is slung behind. Eight corners a box, bit 0
+/// across it, bit 1 up it, bit 2 along it, as `torso_corners` gives them.
+/// What `own_body::OwnBody::leave_out_the_buried` asks the walls about.
+pub(crate) fn first_person_boxes(pose: &Pose, rig: &Rig, feet: Vec3) -> Vec<(usize, [Vec3; 8])> {
+    let figure = Figure::new(pose, rig, feet);
+    let corners = |part: usize, min: [f32; 3], max: [f32; 3]| -> [Vec3; 8] {
+        std::array::from_fn(|i| {
+            let pick = |bit: usize, axis: usize| if i & (1 << bit) == 0 { min[axis] } else { max[axis] };
+            figure.place(part, Vec3::new(pick(0, 0), pick(1, 1), pick(2, 2)))
+        })
+    };
+    let mut boxes = Vec::new();
+    for (index, part) in PARTS.iter().enumerate() {
+        if part.bone == Bone::Head {
+            continue;
+        }
+        let min = std::array::from_fn(|a| part.at[a] - part.size[a] * 0.5);
+        let max = std::array::from_fn(|a| part.at[a] + part.size[a] * 0.5);
+        boxes.push((index, corners(index, min, max)));
+    }
+    if pose.outfit.worn_in(Slot::Back) != BLOCK_AIR {
+        let (min, max) = pack_box(&pose.outfit);
+        boxes.push((PACK, corners(TORSO, min, max)));
+    }
+    for (t, _) in worn_trims(&pose.outfit) {
+        let host = if t.behind { PACK } else { t.part };
+        if host != HEAD {
+            boxes.push((host, corners(t.part, t.min, t.max)));
+        }
+    }
+    boxes
 }
 
 /// **The middle of the chest's top front edge, posed**, for a figure stood

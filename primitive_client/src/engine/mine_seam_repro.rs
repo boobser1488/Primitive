@@ -202,3 +202,126 @@ fn against_the_blocks(soft: &image::RgbaImage, hard: &image::RgbaImage) -> (imag
     }
     (diff, lighter, darker, worst)
 }
+
+/// **A step of grass in the sun, Soft against Hard**: "швы на некоторых
+/// блоках" -- a black line along the foot of a grass block standing a block
+/// over the meadow. A platform three blocks square and a lone block on the
+/// grass, looked at from four sides at ten, noon and half past three; the
+/// Soft frame against the Hard one, every pixel it darkens or lightens more
+/// than `LIGHTER` counted and painted. `SEAM_TAG` names the run, so the rule
+/// before the rock was closed (`PRIMITIVE_OPT_HOLLOW_ROCK=1`) and now sit
+/// side by side.
+///
+/// ```text
+/// GPU_REPRO_DIR=C:/absolute/dir SEAM_TAG=now \
+///     cargo test -p primitive_client --lib a_step_of_grass_in_the_sun -- --ignored --nocapture
+/// ```
+#[test]
+#[ignore = "a tool: needs a GPU; photographs the foot of a step of grass in the sun, soft and hard"]
+fn a_step_of_grass_in_the_sun() {
+    let Some((device, queue)) = crate::engine::test_gpu() else {
+        println!("no GPU adapter on this machine; skipping");
+        return;
+    };
+    let out = std::env::var("GPU_REPRO_DIR").unwrap_or_else(|_| ".".to_string());
+    let tag = std::env::var("SEAM_TAG").unwrap_or_else(|_| "now".to_string());
+    std::fs::create_dir_all(&out).expect("output directory");
+    let textures = TextureManager::load(device, queue, assets(), 8).expect("textures load");
+    let mut placed = Vec::new();
+    for z in 8..=10 {
+        for x in 8..=10 {
+            placed.push(((x, 4, z), BLOCK_GRASS));
+        }
+    }
+    placed.push(((14, 4, 9), BLOCK_GRASS));
+    let world = world_of(device, queue, &textures, &placed, &[]);
+    let rig = Rig::new(device, queue, &textures, assets(), (1920, 1080), 1);
+    rig.fov.set(95.0);
+    let nothing = models(device, &Geometry::default());
+    let seats = [
+        ("east", Vec3::new(13.0, 5.8, 9.5), Vec3::new(11.0, 4.3, 9.5)),
+        ("west", Vec3::new(5.5, 5.8, 9.2), Vec3::new(8.0, 4.3, 9.4)),
+        ("south", Vec3::new(9.4, 5.8, 13.0), Vec3::new(9.5, 4.3, 11.0)),
+        ("north", Vec3::new(9.6, 5.8, 5.5), Vec3::new(9.5, 4.3, 8.0)),
+        ("lone", Vec3::new(16.5, 5.6, 11.5), Vec3::new(14.5, 4.2, 9.5)),
+    ];
+    let (mut all_lighter, mut all_darker) = (0, 0);
+    for (when, t) in [("1000", 10.0f32 / 24.0), ("1200", 0.5), ("1530", 15.5 / 24.0)] {
+        for (name, eye, at) in seats {
+            let (soft, hard) = soft_and_hard(&rig, &world, &nothing, (eye, at), t);
+            let (diff, lighter, darker, _) = against_the_blocks(&soft, &hard);
+            soft.save(format!("{out}/{tag}-step_{name}_{when}_soft.png")).expect("write png");
+            diff.save(format!("{out}/{tag}-step_{name}_{when}_diff.png")).expect("write png");
+            println!("{tag} {name} {when}: {lighter} pixels lighter than the blocks, {darker} darker");
+            all_lighter += lighter;
+            all_darker += darker;
+        }
+    }
+    println!("{tag}: {all_lighter} lighter, {all_darker} darker in all");
+}
+
+/// **What the near shadow picture costs over real ground**, its pass alone,
+/// in milliseconds a pass: the generator's own ground round chunk (0, 0) of
+/// the owner's seed, seven columns square, with a mine dug in it -- a shaft
+/// from the grass down twenty-five blocks and a gallery sixteen long off
+/// its foot -- the eye on the grass beside the shaft and down in the
+/// gallery, at ten, noon and half past three. Four hundred passes a reading,
+/// three readings, the least kept: a GPU another program is using makes a
+/// reading longer, never shorter.
+///
+/// ```text
+/// cargo test -p primitive_client --release --lib what_the_near_picture_costs_over_real_ground -- --ignored --nocapture
+/// PRIMITIVE_OPT_HOLLOW_ROCK=1 cargo test ...   # the faces turned away from the sun alone
+/// ```
+#[test]
+#[ignore = "a tool: needs a GPU; times the near shadow picture's pass over real ground"]
+fn what_the_near_picture_costs_over_real_ground() {
+    let Some((device, queue)) = crate::engine::test_gpu() else {
+        println!("no GPU adapter on this machine; skipping");
+        return;
+    };
+    let textures = TextureManager::load(device, queue, assets(), 8).expect("textures load");
+    let generator = WorldGen::new(413_877_900);
+    let mut chunks = ChunkManager::new(16);
+    let ring = |r: i32| -> Vec<ChunkPos> { (-r..=r).flat_map(|z| (-r..=r).map(move |x| ChunkPos::new(x, z))).collect() };
+    for pos in ring(4) {
+        chunks.insert(generator.generate_chunk(pos));
+    }
+    let ground = generator.height_at(8, 8);
+    let foot = ground - 25;
+    // The mine: a shaft at (8, 8) and a gallery along +x off its foot.
+    let mut dig: Vec<(i32, i32, i32)> = Vec::new();
+    for y in foot..=ground {
+        dig.push((8, y, 8));
+    }
+    for x in 8..24 {
+        dig.push((x, foot, 8));
+        dig.push((x, foot + 1, 8));
+    }
+    for (x, y, z) in dig {
+        let pos = ChunkPos::new(x.div_euclid(16), z.div_euclid(16));
+        let mut chunk = chunks.get(pos).expect("generated").clone();
+        chunk.set(x.rem_euclid(16) as usize, y as usize, z.rem_euclid(16) as usize, BLOCK_AIR);
+        chunks.insert(chunk);
+    }
+    let world = meshed_world(device, queue, &textures, chunks, &ring(4), &ring(3), &generator, &[]);
+    let rig = Rig::new(device, queue, &textures, assets(), (640, 360), 1);
+    let nothing = models(device, &Geometry::default());
+    rig.shadow_repeats.set(400);
+    let rule = if crate::engine::shadow::hollow_rock() { "hollow" } else { "closed" };
+    for (place, eye, at) in [
+        ("field", Vec3::new(10.5, ground as f32 + 2.6, 8.5), Vec3::new(20.0, ground as f32, 12.0)),
+        ("mine", Vec3::new(14.5, foot as f32 + 1.6, 8.5), Vec3::new(22.0, foot as f32 + 1.0, 8.5)),
+    ] {
+        for (when, t) in [("10:00", 10.0f32 / 24.0), ("12:00", 0.5), ("15:30", 15.5 / 24.0)] {
+            let (mut main, mut near) = (f64::MAX, f64::MAX);
+            for _ in 0..3 {
+                rig.frame(Look::After, Quality::High, true, &world, &nothing, (eye, at), t);
+                main = main.min(rig.shadow_ms.get());
+                near = near.min(rig.near_ms.get());
+            }
+            println!("[near cost] {rule:<6} {place:<5} {when}: near {near:.3} ms a pass, main {main:.3}");
+        }
+    }
+    rig.shadow_repeats.set(0);
+}

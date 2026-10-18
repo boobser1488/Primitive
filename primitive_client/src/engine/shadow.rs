@@ -458,6 +458,35 @@ pub const SOLID_CASTER_CULL: Option<wgpu::Face> = Some(wgpu::Face::Front);
 /// before, and a frame of 6.58 ms against 6.37-6.55: noise
 /// (`PRIMITIVE_OPT_HOLLOW_ROCK`, two runs of each in turn).
 ///
+/// **And under ground it costs nothing either**, asked again after a mine
+/// at noon read `shadow 4.288` on the owner's `[F3]` line. The same GTX
+/// 1050 Ti, the owner's settings (r15, 192 blocks, near picture 4096), the
+/// owner's seed, the near picture retaken thirty times a second; the stage's
+/// median over the last fourteen seconds of forty, two quiet rounds each,
+/// before and after in turn from one binary:
+///
+/// ```text
+///                         hollow (before)   closed (now)
+/// on the ground, 14:40    0.23 / 0.42 ms    0.30 / 0.41 ms
+/// 25 under it, 14:40      0.29 / 0.31 ms    0.37 / 0.27 ms
+/// ```
+///
+/// and offline, the pass alone four hundred times over the generator's
+/// ground with a mine dug in it
+/// (`mine_seam::what_the_near_picture_costs_over_real_ground`): 0.44-1.12 ms
+/// a pass before, 0.45-1.25 after, the same within the spread. What the
+/// near pass pays for is the picture -- clearing and writing sixteen million
+/// texels -- and not the few tens of thousands of triangles the lit faces
+/// add. **What did read four milliseconds** was a GPU somebody else was
+/// using: with a second copy of the game open beside the bench, the
+/// `shadow` stage alone rose to 2-9 ms under both rules, the hollow one
+/// included, while `sky` and `ui` beside it stayed where they were -- the
+/// first pass of the frame is where another program's work lands. Cutting
+/// the lit faces to the sections the sky reaches was written and measured:
+/// 12-20% fewer triangles in the near picture, no time, and a line of sun
+/// back wherever a shaft runs more than fifteen blocks along the sun's own
+/// slant; it was taken out again.
+///
 /// Rejected: **a deeper normal offset or a narrower filter on the
 /// receivers**, which move the line or thin it and leave the rock hollow --
 /// the near picture already did that once for the foot of a wall; and

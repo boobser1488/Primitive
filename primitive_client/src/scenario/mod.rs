@@ -1295,12 +1295,12 @@ impl Scenario {
                 fov_y: self.camera.fov_y_radians,
             },
         );
-        // ...and out of the walls behind it, as `run` keeps it --
-        // `PRIMITIVE_SCENARIO_BODY_IN_WALLS=1` leaves it where it was before
-        // that, the "before" of `backing_tests` from the same binary.
+        // ...and what of it is in a wall left out, as `run` leaves it --
+        // `PRIMITIVE_SCENARIO_BODY_IN_WALLS=1` draws all of it, walls or not,
+        // the "before" of `backing_tests` from the same binary.
         if std::env::var_os("PRIMITIVE_SCENARIO_BODY_IN_WALLS").is_none() {
-            let (chunks, feet) = (&self.chunks, self.player.position);
-            self.own_body.stand_clear(FRAME, |corners, back, want| crate::logic::physics::room_behind(chunks, feet, corners, back, want));
+            let (chunks, drawn_at, floor) = (&self.chunks, self.player.position - self.trail(), self.player.position.y);
+            self.own_body.leave_out_the_buried(FRAME, |corners| crate::logic::physics::box_in_solid(chunks, drawn_at, floor, corners));
         }
 
         // **This one keeps the wall, and it is the keepalive that says

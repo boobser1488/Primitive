@@ -1491,38 +1491,69 @@ fn a_layer_laid_under_a_standing_player_lifts_the_view_as_gently_as_a_step() {
     assert!(worst(|h| h.1) < 0.08, "the view was put on the layer in one frame: {:.3} a frame", worst(|h| h.1));
 }
 
-// ------------------------------------------------------- room behind
+// ------------------------------------------------------- a box in a wall
 
-/// The legs and back of a body, as corners from its feet: a column of them a
-/// fifth of a block behind, from the shins to the shoulders.
-fn backs_of_the_legs() -> Vec<Vec3> {
-    (1..=15).map(|i| Vec3::new(-0.2, i as f32 * 0.1, 0.0)).collect()
+/// An upright box from `min` to `max`, turned `turn` radians about the
+/// upright through `about`, as `box_in_solid` takes its corners: bit 0
+/// across, bit 1 up, bit 2 along.
+fn turned_box(min: Vec3, max: Vec3, about: Vec3, turn: f32) -> [Vec3; 8] {
+    let spin = glam::Quat::from_rotation_y(turn);
+    std::array::from_fn(|i| {
+        let pick = |bit: usize, a: usize| if i & (1 << bit) == 0 { min[a] } else { max[a] };
+        about + spin * (Vec3::new(pick(0, 0), pick(1, 1), pick(2, 2)) - about)
+    })
 }
 
-/// "Игрок может задом войти в блок": a body stood back off a collider that
-/// is against a wall goes no further back than the wall, less the gap that
-/// keeps its back off the wall's face.
+/// "Игрок может задом войти в блок": a box of the body drawn under the eye
+/// that reaches past a wall's face is in the wall, and one level with the
+/// face, or a hair off it, is beside it.
 #[test]
-fn a_body_with_its_back_to_a_wall_is_given_only_the_room_in_front_of_it() {
+fn a_box_of_the_body_past_a_wall_s_face_is_in_it_and_one_on_the_face_is_not() {
+    // A stone at (4, 10, 8): its east face at x = 5.
     let chunks = floor_with(4, 8, BLOCK_STONE);
-    // Feet 0.35 from the wall's face at x = 5: the legs' backs at 0.15 from it.
-    let feet = DVec3::new(5.35, 10.0, 8.5);
-    let room = room_behind(&chunks, feet, &backs_of_the_legs(), -Vec3::X, 0.41);
-    assert!((room - (0.15 - BACK_OFF_THE_FACE)).abs() < 1e-3, "room {room:.3}, where 0.13 was free");
-    // Facing the wall, the same body has all the room it wants behind it.
-    let room = room_behind(&chunks, DVec3::new(4.0 - 0.35, 10.0, 8.5), &backs_of_the_legs(), -Vec3::X, 0.41);
-    assert_eq!(room, 0.41, "nothing is behind a body facing the wall");
+    let feet = DVec3::new(5.3, 10.0, 8.5);
+    let back = |reach: f32| turned_box(Vec3::new(-0.3 - reach, 0.4, -0.2), Vec3::new(-0.05, 1.2, 0.2), Vec3::ZERO, 0.0);
+    assert!(box_in_solid(&chunks, feet, feet.y, &back(0.05)), "a back five hundredths into the wall is not in it");
+    assert!(!box_in_solid(&chunks, feet, feet.y, &back(0.0)), "a back on the wall's face is in it");
+    assert!(!box_in_solid(&chunks, feet, feet.y, &back(-0.01)), "a back a hundredth off the face is in it");
 }
 
-/// A sole on the floor slides along it, and a corner already in something
-/// before the body is moved -- a sole a hair into the floor, an elbow in the
-/// wall beside -- is not what the room is measured by: otherwise the body
-/// would be stopped at the next seam of the same floor.
+/// The ground the feet stand on is not a wall: a sole a hair into the turf,
+/// mid-stride, is the stride's -- and so is the top of a step the body has
+/// just gone up, drawn a step's trail below the collider.
 #[test]
-fn corners_on_or_already_in_the_floor_do_not_take_the_room_away() {
+fn the_ground_under_the_soles_is_not_a_wall_for_the_body() {
     let chunks = floor_world();
     let feet = DVec3::new(8.5, 10.0, 8.5);
-    let soles = [Vec3::new(-0.1, 0.0, 0.05), Vec3::new(-0.1, -0.01, -0.05)];
-    let room = room_behind(&chunks, feet, &soles, -Vec3::X, 0.6);
-    assert_eq!(room, 0.6, "the floor took {:.3} of the room", 0.6 - room);
+    let sole = turned_box(Vec3::new(-0.1, -0.015, -0.1), Vec3::new(0.1, 0.2, 0.1), Vec3::ZERO, 0.3);
+    assert!(!box_in_solid(&chunks, feet, feet.y, &sole), "a sole a hair into the floor is in it");
+    // Drawn a quarter below the collider after a step up: the floor the
+    // collider stands on is still the ground...
+    let trailing = DVec3::new(8.5, 9.75, 8.5);
+    let shin = turned_box(Vec3::new(-0.1, 0.0, -0.1), Vec3::new(0.1, 0.5, 0.1), Vec3::ZERO, 0.0);
+    assert!(!box_in_solid(&chunks, trailing, feet.y, &shin), "the floor the collider stands on is a wall for a trailing body");
+    // ...and a body a quarter into a floor it does not stand on is in it.
+    assert!(box_in_solid(&chunks, trailing, trailing.y, &shin), "a shin a quarter into a floor is not in it");
+}
+
+/// **The corner of a wall pushed into the middle of a turned shirt's back**
+/// has no corner of the shirt inside it, and is in it all the same: the
+/// test is the boxes against each other, not the corners.
+#[test]
+fn the_corner_of_a_wall_in_the_middle_of_a_turned_box_is_found() {
+    // A stone at (4, 10, 8): its corner edge, upright, at x = 5, z = 9.
+    let chunks = floor_with(4, 8, BLOCK_STONE);
+    let feet = DVec3::new(5.0, 10.0, 9.0);
+    // A box a quarter deep and six tenths across, from the feet, its back
+    // square to the diagonal out of the corner, and the corner `into` past
+    // that back.
+    let shirt = |into: f32| {
+        let out = Vec3::new(1.0, 0.0, 1.0).normalize();
+        let middle = out * (0.125 - into);
+        turned_box(middle + Vec3::new(-0.3, 0.5, -0.125), middle + Vec3::new(0.3, 1.2, 0.125), middle, std::f32::consts::FRAC_PI_4)
+    };
+    let stone = |c: &Vec3| (-1.0..0.0).contains(&c.x) && (-1.0..0.0).contains(&c.z);
+    assert_eq!(shirt(0.05).iter().filter(|c| stone(c)).count(), 0, "the fixture is wrong: a corner of the shirt is in the stone");
+    assert!(box_in_solid(&chunks, feet, feet.y, &shirt(0.05)), "a wall's corner five hundredths into a shirt's back is not in it");
+    assert!(!box_in_solid(&chunks, feet, feet.y, &shirt(-0.02)), "a shirt two hundredths off a wall's corner is in it");
 }

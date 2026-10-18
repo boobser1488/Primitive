@@ -167,49 +167,60 @@ fn world_of(
             chunks.insert(Chunk { pos, blocks });
         }
     }
+    let columns: Vec<ChunkPos> = (-1..=1).flat_map(|cz| (-1..=1).map(move |cx| ChunkPos::new(cx, cz))).collect();
+    meshed_world(device, queue, textures, chunks, &columns, &columns, &WorldGen::new(0), lids)
+}
+
+/// `chunks` lit over `lit` and meshed over `meshed`, uploaded the way the
+/// game uploads them: a `World` for the rig.
+#[allow(clippy::too_many_arguments)]
+fn meshed_world(
+    device: &wgpu::Device,
+    queue: &wgpu::Queue,
+    textures: &TextureManager,
+    chunks: ChunkManager,
+    lit: &[ChunkPos],
+    meshed: &[ChunkPos],
+    generator: &WorldGen,
+    lids: &[(i32, i32, i32)],
+) -> World {
     let mut light = LightMap::new();
-    for cz in -1..=1 {
-        for cx in -1..=1 {
-            light.load_chunk(&chunks, ChunkPos::new(cx, cz));
-        }
+    for &pos in lit {
+        light.load_chunk(&chunks, pos);
     }
-    let generator = WorldGen::new(0);
     let layers = textures.face_layers();
     let mut arena = crate::engine::arena::Arena::new(device, std::mem::size_of::<Vertex>() as u64);
     let mut meshes = HashMap::new();
-    for cz in -1..=1 {
-        for cx in -1..=1 {
-            let pos = ChunkPos::new(cx, cz);
-            let mut cache = Neighbourhood::default();
-            cache.fill(pos, &chunks, &light);
-            cache.set_swung_lids(lids.to_vec());
-            let mut buffers = MeshBuffers::default();
-            build_mesh(pos, &cache, &layers, &generator, &mut buffers);
-            if buffers.indices.is_empty() {
-                continue;
-            }
-            // `GraphicsState::set_chunk_mesh`, field for field.
-            let (vertex_block, index_block) = arena
-                .upload(device, queue, &buffers.vertices, &buffers.indices)
-                .expect("the scene fits the arena");
-            let count = buffers.indices.len() as u32;
-            meshes.insert(
-                pos,
-                GpuMesh {
-                    vertex_block,
-                    index_block,
-                    num_indices: count,
-                    solid_indices: buffers.solid_index_count.min(count),
-                    leaf_end: buffers.leaf_end.min(count),
-                    sprite_end: buffers.sprite_end.min(count),
-                    leaves_solid: buffers.leaves_solid,
-                    solid_groups: buffers.solid_groups.map(|end| end.min(count)),
-                    up_faces_from: buffers.up_faces_from,
-                    down_faces_to: buffers.down_faces_to,
-                    top: buffers.top,
-                },
-            );
+    for &pos in meshed {
+        let mut cache = Neighbourhood::default();
+        cache.fill(pos, &chunks, &light);
+        cache.set_swung_lids(lids.to_vec());
+        let mut buffers = MeshBuffers::default();
+        build_mesh(pos, &cache, &layers, generator, &mut buffers);
+        if buffers.indices.is_empty() {
+            continue;
         }
+        // `GraphicsState::set_chunk_mesh`, field for field.
+        let (vertex_block, index_block) = arena
+            .upload(device, queue, &buffers.vertices, &buffers.indices)
+            .expect("the scene fits the arena");
+        let count = buffers.indices.len() as u32;
+        meshes.insert(
+            pos,
+            GpuMesh {
+                vertex_block,
+                index_block,
+                num_indices: count,
+                solid_indices: buffers.solid_index_count.min(count),
+                leaf_end: buffers.leaf_end.min(count),
+                sprite_end: buffers.sprite_end.min(count),
+                leaves_solid: buffers.leaves_solid,
+                solid_groups: buffers.solid_groups.map(|end| end.min(count)),
+                up_faces_from: buffers.up_faces_from,
+                down_faces_to: buffers.down_faces_to,
+                top: buffers.top,
+            },
+        );
     }
     World { arena, meshes, light, chunks }
 }
@@ -491,6 +502,9 @@ struct Rig<'a> {
     shadow_repeats: std::cell::Cell<u32>,
     cast_figures: std::cell::Cell<bool>,
     shadow_ms: std::cell::Cell<f64>,
+    /// ...and the near picture's pass the same number of times, after it,
+    /// into `near_ms` (`mine_seam::what_the_near_picture_costs_over_real_ground`).
+    near_ms: std::cell::Cell<f64>,
     /// Seconds on the clock the fire is animated by (`sky_params.z`): a
     /// fixed forty unless a picture wants another frame of the flicker.
     clock: std::cell::Cell<f32>,
@@ -695,6 +709,7 @@ impl<'a> Rig<'a> {
             shadow_repeats: std::cell::Cell::new(0),
             cast_figures: std::cell::Cell::new(true),
             shadow_ms: std::cell::Cell::new(0.0),
+            near_ms: std::cell::Cell::new(0.0),
             clock: std::cell::Cell::new(40.0),
             fov: std::cell::Cell::new(FOV_DEGREES),
             hard: std::cell::Cell::new(false),
@@ -855,6 +870,35 @@ impl<'a> Rig<'a> {
             self.queue.submit([encoder.finish()]);
             self.device.poll(wgpu::Maintain::Wait);
             self.shadow_ms.set(started.elapsed().as_secs_f64() * 1000.0 / f64::from(repeats));
+            if let Some(near) = &near {
+                let pass = ShadowPass {
+                    queue: self.queue,
+                    map: &step.map,
+                    globals: &self.globals_bind,
+                    textures: &self.texture_bind,
+                    arena: &world.arena,
+                    zero_offset: &self.zero_offset,
+                    multi_draw: self
+                        .device
+                        .features()
+                        .contains(wgpu::Features::MULTI_DRAW_INDIRECT | wgpu::Features::INDIRECT_FIRST_INSTANCE),
+                    chunks: &world.meshes,
+                    mode: if self.hard.get() { crate::engine::shadow::Mode::Hard } else { crate::engine::shadow::Mode::Soft },
+                    cast_leaves: true,
+                    plants: self.plants.get(),
+                };
+                // One submit a pass: the near pass writes its sub-draws into
+                // one buffer, and many passes in one encoder would all read
+                // the last writing.
+                let started = std::time::Instant::now();
+                for _ in 0..repeats {
+                    let mut encoder = self.device.create_command_encoder(&Default::default());
+                    pass.draw_near(&mut encoder, &near.view, &self.near_globals_bind, eye, self.origin.get(), Some(&models.entity), figures);
+                    self.queue.submit([encoder.finish()]);
+                }
+                self.device.poll(wgpu::Maintain::Wait);
+                self.near_ms.set(started.elapsed().as_secs_f64() * 1000.0 / f64::from(repeats));
+            }
         }
         let mut encoder = self.device.create_command_encoder(&Default::default());
         if let Some(light) = &light {
