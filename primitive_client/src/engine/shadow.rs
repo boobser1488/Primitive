@@ -538,6 +538,78 @@ pub fn leaf_caster_is_cut_out(mode: Mode) -> bool {
     mode != Mode::Hard
 }
 
+/// **Which level of a leaf's picture its holes are cut from in a shadow
+/// picture whose texel is `texel` blocks**, for pictures `picture_texels`
+/// wide: the finest level whose texels are no smaller than the shadow
+/// picture's -- and the holes are its texels, fetched whole
+/// (`caster_alpha` in `shader.wgsl`), not a filtered alpha.
+///
+/// "Тени от листвы как векторные блики и пятна": the sand inside a palm's
+/// shadow at 08:19 was a grey ripple like light under water. Every caster
+/// with holes -- the crowns, the fronds, the tufts -- took its alpha
+/// `textureSampleLevel` at level 1, and a level above nought is
+/// *minification*, so the block sampler's linear filter answered: the alpha
+/// between eight texels a block was blended bilinearly, and the cut-off drew
+/// the contour of that blend -- round-cornered curves that follow no texel.
+/// In the main picture (ten texels a block) a contour is a texel and nobody
+/// could see its shape. The near picture is eight times as dense, eighty
+/// texels a block on a desktop, and draws it exactly: under a frond's
+/// diagonal leaflets the ground got smooth wavy bands, stretched three to one
+/// along a morning sun, while the frond overhead was drawn in square texels
+/// (`crisp_uv`). The shadow of pixel art was not pixel art. The grass at
+/// noon -- "гладкие светлые пятна на пиксельной траве" -- was the same
+/// contours from the tufts.
+///
+/// **Half of it.** With the holes made of texels the palm's shadow was still
+/// a ripple: its leaflets hang on tilted planes, and a low sun lays each of
+/// their texels on the sand as a sliver -- geometry, not filtering. The other
+/// half is on the receiving side, `texel_snapped` in `shader.wgsl`.
+///
+/// **Level nought in the near picture, a texel each.** A leaf's sixteen
+/// texels a block over eighty of the picture's are five texels of the map
+/// to one of the leaf's, so the shadow is the leaf's own squares -- turned
+/// into the parallelograms a low sun makes of them, which is geometry and
+/// right -- and holds still while the sun steps. In the main picture the
+/// same rule picks the level it always used, one, at the desktop's ten
+/// texels a block; at the player's 8192 over 192 blocks (twenty a block) it
+/// picks nought, which is still no finer than the picture.
+///
+/// Rejected:
+///
+/// * **Nearest on the sampler** -- one sampler serves the whole terrain and
+///   is linear on every axis because anisotropy demands it
+///   (`texture::build_sampler`); a second sampler is a binding in a layout
+///   every pipeline over the atlas shares (`AtlasSplit::layout_entries`).
+///   `textureLoad` needs neither.
+/// * **Level nought everywhere** -- what the mip level was moved off: in the
+///   main picture sixteen leaf texels fall on ten map texels, a different
+///   half of the holes survives each step of the sun, and the dapple under a
+///   tree changes pattern rather than position.
+/// * **Wider soft filtering on leaf shadows** -- blurs the ripple into a
+///   smudge; it does not make the shadow the shape of the leaf.
+/// * **Leaves cast as whole cells, as at the Hard step** -- a palm's frond is
+///   a sprite and not a cell, and Soft keeps its lace because the dapple is
+///   the look that was asked for ([`leaf_caster_is_cut_out`]).
+///
+/// [`leaf_caster_is_cut_out`]: leaf_caster_is_cut_out
+pub fn leaf_shadow_level(texel: f32, picture_texels: u32) -> f32 {
+    // How many leaf texels at level nought fall on one texel of the map; the
+    // level halves that until it is one or fewer.
+    let crowded = (texel * picture_texels.max(1) as f32).max(1.0);
+    crowded.log2().ceil().min(4.0)
+}
+
+/// What the casters are told about a picture's leaves: its level, or below
+/// nought for the filtered fetch from level one the casters used before
+/// (`opt::smooth_leaf_shadow`).
+pub fn leaf_shadow_uniform(texel: f32, picture_texels: u32) -> f32 {
+    if crate::engine::opt::smooth_leaf_shadow() {
+        -1.0
+    } else {
+        leaf_shadow_level(texel, picture_texels)
+    }
+}
+
 /// How far a leaf face that looks at the sun is drawn behind itself in the
 /// depth picture, in blocks.
 ///
