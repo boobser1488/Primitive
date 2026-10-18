@@ -270,11 +270,12 @@ impl Animals {
     }
 
     /// The nearest living animal a segment of an arrow's flight meets, and
-    /// how far along it (0..1).
-    pub fn arrow_meets(&self, from: (f64, f64, f64), to: (f64, f64, f64)) -> Option<(EntityId, f32)> {
+    /// how far along it (0..1) -- passing over `except`, the horse under the
+    /// one who shot it (`arrows::Body::riding`).
+    pub fn arrow_meets(&self, from: (f64, f64, f64), to: (f64, f64, f64), except: Option<EntityId>) -> Option<(EntityId, f32)> {
         self.animals
             .iter()
-            .filter(|a| a.health > 0.0)
+            .filter(|a| a.health > 0.0 && Some(a.id) != except)
             .filter_map(|a| {
                 let pose = a.pose();
                 primitive_shared::archery::segment_meets_turned_box(from, to, pose.centre, pose.yaw, pose.half)

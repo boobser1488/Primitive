@@ -646,3 +646,59 @@ fn a_blow_costs_breath_and_a_blow_with_none_for_it_lands_at_half() {
         assert!((weary - fresh * 0.5).abs() < 0.02, "a breathless blow with {held:?} took {weary}, a fresh one {fresh}");
     }
 }
+
+/// **The arrow that kills a deer falls out with it**, or breaks on the roll
+/// any arrow into flesh has. It was asked to lodge in an animal already
+/// taken out of the living (`Animals::fell`), which answered "broke" for
+/// every one: the arrow that brought the deer down was the one arrow of the
+/// hunt that was never found.
+#[test]
+fn the_arrow_that_kills_a_deer_falls_to_the_ground_with_it() {
+    use primitive_shared::animals::Species;
+    let ctx = a_field();
+    let (archer, archer_rx) = someone(&ctx, 1, 2.5, 8.5, 0.0);
+    std::mem::forget(archer_rx);
+    hold(&archer, BLOCK_BOW);
+    archer.state.lock().unwrap().inventory.put_in_slot(5, Stack::new(BLOCK_FLINT_ARROW, 1));
+    // Rolls that never break a flint arrow into flesh, so what is tested is
+    // the kill and not the dice.
+    let seed = (0u64..).find(|s| (1..8).all(|n| primitive_shared::injury::roll(s + n) > 0.9)).unwrap();
+    ctx.arrows.lock().unwrap().set_seed(seed);
+    let deer = ctx.animals.lock().unwrap().spawn(Species::Deer, (9.5, FLOOR as f32 + 1.0, 8.5)).expect("a deer");
+    ctx.animals.lock().unwrap().turn_for_test(deer, -std::f32::consts::FRAC_PI_2);
+    // Run nearly to death already: a sliver of life left for the arrow.
+    {
+        let mut animals = ctx.animals.lock().unwrap();
+        while animals.health(deer).expect("the deer died before the arrow") > 1.5 {
+            let struck = animals.strike(deer, (8.5, FLOOR as f32 + 1.0, 8.5), 3.0, 0.25);
+            assert!(matches!(struck, crate::logic::animals::Struck::Hurt), "the deer was not left a sliver: {struck:?}");
+        }
+    }
+    let flank = ctx.animals.lock().unwrap().pose(deer).expect("the deer").centre;
+    let eye = {
+        let s = archer.state.lock().unwrap();
+        (s.position.0, s.position.1 + f64::from(primitive_shared::geometry::EYE_HEIGHT), s.position.2)
+    };
+    shoot(&ctx, &archer, [(flank.0 - eye.0) as f32, (flank.1 + 0.2 - eye.1) as f32, (flank.2 - eye.2) as f32]);
+    assert!(ctx.animals.lock().unwrap().health(deer).is_none(), "the arrow did not kill the deer");
+    assert_eq!(lying(&ctx, BLOCK_FLINT_ARROW).len(), 1, "the arrow that killed the deer is nowhere: not on the ground, not in the air");
+}
+
+/// **A thing thrown at what is gone by the time it lands still comes down**,
+/// and so does an arrow: the animal it met was killed by another blow in the
+/// same tick, or the person it met has left. Both used to go with them.
+#[test]
+fn a_stone_and_an_arrow_that_meet_an_animal_already_gone_lie_where_they_met_it() {
+    use crate::logic::arrows::Struck as Met;
+    use primitive_shared::types::BLOCK_PEBBLE;
+    let ctx = a_field();
+    let gone = primitive_shared::protocol::entity_id(primitive_shared::protocol::EntitySource::Animal, 999_999);
+    let at = (6.5, f64::from(FLOOR) + 1.5, 8.5);
+    thrown_lands(&ctx, BLOCK_PEBBLE, 0, 1, Met::Animal(gone), at, (10.0, 0.0, 0.0));
+    assert_eq!(lying(&ctx, BLOCK_PEBBLE).len(), 1, "a stone thrown at an animal already dead vanished");
+    thrown_lands(&ctx, BLOCK_PEBBLE, 0, 1, Met::Player(424_242), at, (10.0, 0.0, 0.0));
+    assert_eq!(lying(&ctx, BLOCK_PEBBLE).len(), 2, "a stone thrown at a person who has left vanished");
+    let arrow = ctx.arrows.lock().unwrap().stick(1, BLOCK_FLINT_ARROW, at, (6, FLOOR + 1, 8));
+    arrow_in_animal(&ctx, arrow, BLOCK_FLINT_ARROW, gone, at, (30.0, 0.0, 0.0));
+    assert_eq!(lying(&ctx, BLOCK_FLINT_ARROW).len(), 1, "an arrow into an animal already dead vanished");
+}

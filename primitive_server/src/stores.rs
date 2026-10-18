@@ -114,10 +114,24 @@ impl Saved {
     }
 }
 
+/// Held for the whole of a walk over `STORES` (`save_stores`). One for the
+/// process rather than one a world: two worlds open in one process are a
+/// test's affair, and making one of them wait a save's length costs nothing.
+static WALKING: Mutex<()> = Mutex::new(());
+
 /// **Writes every store**, each on its own: one that fails is said on
 /// stderr and the rest are written all the same -- half a save is bad, and a
 /// save abandoned at the first error is worse.
 pub(crate) fn save_stores(ctx: &Arc<Context>, dir: &Path, occasion: Occasion) -> Saved {
+    // **One walk at a time.** The autosave walks on a blocking worker and is
+    // not waited for: a stop that came while it was writing, or a `/save`
+    // typed then, walked the same list beside it -- two writers of the one
+    // `edits.bin.tmp`, the second truncating it under the first, which went
+    // on writing at its own offset into the file that was then renamed into
+    // place. A world could come back with a store that would not read, and
+    // an unreadable store is read as an empty one. Whoever comes second
+    // waits, and then writes what is true by then.
+    let _one_at_a_time = WALKING.lock().unwrap_or_else(|e| e.into_inner());
     // A world nobody has edited yet may have no directory: the overlay's own
     // write used to be what made it, and it is skipped while clean.
     let _ = std::fs::create_dir_all(dir);
@@ -160,6 +174,17 @@ pub(crate) mod walked {
             .iter()
             .filter(|(d, o, _)| d == dir && *o == occasion)
             .map(|&(_, _, file)| file)
+            .collect()
+    }
+
+    /// Which walk wrote each file into `dir`, in the order they were written.
+    pub fn occasions(dir: &Path) -> Vec<Occasion> {
+        WALKED
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .iter()
+            .filter(|(d, _, _)| d == dir)
+            .map(|&(_, occasion, _)| occasion)
             .collect()
     }
 }

@@ -5668,6 +5668,42 @@ fn a_frog_at_the_marsh_goes_quiet_when_a_player_walks_up_at_night() {
     assert!(distance > 5.0, "the frog only went quiet with the player {distance:.1} blocks off, on top of it");
 }
 
+/// **A frog sitting in the pond goes quiet too.** The server hushed it, but
+/// a body afloat was shown `Swimming` whatever its mind said, and the chorus
+/// is sung by every frog not shown `Alert` (`soundscape::calls`): a frog in
+/// the water sang on with a player standing over it -- the marsh's one
+/// warning gone wherever the frogs were in it, which is where frogs are.
+/// It was the marsh scenario above going red one run in three: the frog had
+/// wandered off the bank into the water.
+#[test]
+fn a_frog_in_the_pond_goes_quiet_when_a_player_walks_up_at_night() {
+    use primitive_shared::animals::Species;
+    use primitive_shared::protocol::Attitude;
+    let mut s = Scenario::new();
+    s.server().set_time_of_day(0.9);
+    let (x0, z) = FIELD;
+    s.stand_at(feet_on(x0, z));
+    s.seconds(1.0);
+    dig_a_pond(&mut s, x0 + 18, z - 5, 11, 12);
+    let frog = s
+        .server()
+        .spawn_animal(Species::Frog, (x0 as f32 + 23.5, GROUND as f32 - 0.5, z as f32 + 0.5))
+        .expect("no frog would come");
+    s.seconds(3.0);
+    assert!(
+        seen_animal(&s, frog).is_some_and(|(_, attitude, _)| attitude == Attitude::Swimming),
+        "the frog is not sitting in the pond: {:?}",
+        seen_animal(&s, frog)
+    );
+    s.face(0.0);
+    s.hold(Action::Forward);
+    let hushed = s.until(8.0, |s| seen_animal(s, frog).is_some_and(|(_, attitude, _)| attitude == Attitude::Alert));
+    s.release(Action::Forward);
+    assert!(hushed, "a frog in the pond went on singing with a player walking up to it: {:?}", seen_animal(&s, frog));
+    let distance = seen_animal(&s, frog).map_or(0.0, |(at, _, _)| apart_on_the_ground(at, s.feet()));
+    assert!(distance > 5.0, "the frog in the pond only went quiet with the player {distance:.1} blocks off");
+}
+
 #[test]
 fn a_beaver_in_its_pond_goes_under_when_a_player_comes_along_the_bank() {
     use primitive_shared::animals::Species;

@@ -756,3 +756,48 @@ fn a_stick_at_the_ground_takes_each_bite_as_a_blow_comes_down() {
     assert_eq!(s.server().anticheat_flags(), flags, "the anticheat flagged a bite taken on a blow");
     no_corrections(&s);
 }
+
+/// **A rider shoots and throws past their own horse.** A wolf at the
+/// forefeet is aimed at from the saddle a little way down and ahead -- and
+/// the horse under the rider is a box from its hooves to above its head,
+/// reaching nearly two blocks forward of the saddle. The arrow and the
+/// stone used to meet that box at once: the rider's own horse took the
+/// arrow, a "стрела в собственную лошадь" that no other archer would ever
+/// see, and the shot at the wolf went nowhere.
+#[test]
+fn a_rider_shoots_and_throws_at_the_ground_ahead_and_never_hits_their_own_horse() {
+    use crate::ui::keybinds::Action;
+    let mut s = Scenario::new();
+    s.server().hold_wild_spawning();
+    s.server().console_command("/weather clear");
+    an_archer(&mut s, arms::BLOCK_FLINT_ARROW, 2);
+    s.give(t::BLOCK_PEBBLE, 2);
+    let (x0, z) = FIELD;
+    let horse = super::tests::saddled_horse(&mut s, x0, z, false);
+    super::tests::mount(&mut s, horse);
+    let whole = s.server().animal_health(horse).expect("the horse");
+    // Three blocks ahead of the saddle, on the ground: where a wolf at the
+    // horse's forefeet would be.
+    let ahead = |s: &Scenario| DVec3::new(s.feet().x + 3.0, f64::from(GROUND) + 1.2, s.feet().z);
+    s.select(arms::BLOCK_BOW);
+    let mark = ahead(&s);
+    s.look_at(mark);
+    s.frame();
+    s.shot("rider/aimed_at_the_ground_ahead");
+    draw_and_loose(&mut s, 1.0);
+    let stuck = s.until(3.0, |s| s.server().arrows().iter().any(|(_, _, stuck)| *stuck));
+    assert_eq!(s.server().animal_health(horse), Some(whole), "the rider's arrow went into their own horse");
+    assert!(stuck, "the arrow aimed at the ground ahead never stuck in it: {:?}", s.server().arrows());
+    s.select(t::BLOCK_PEBBLE);
+    let before = s.server().items_of(t::BLOCK_PEBBLE).len();
+    let mark = ahead(&s);
+    s.look_at(mark);
+    s.hold(Action::Drop);
+    s.seconds(0.6);
+    s.release(Action::Drop);
+    let lying = s.until(3.0, |s| s.server().items_of(t::BLOCK_PEBBLE).len() > before);
+    assert_eq!(s.server().animal_health(horse), Some(whole), "the rider's stone struck their own horse");
+    assert!(lying, "the stone thrown at the ground ahead never came to lie on it");
+    assert!(s.horseback.is_some(), "the rider came off the horse");
+    no_corrections(&s);
+}

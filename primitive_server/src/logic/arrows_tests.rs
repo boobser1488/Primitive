@@ -98,7 +98,7 @@ fn an_arrow_shot_at_a_person_meets_them_and_not_the_archer() {
     let mut arrows = Arrows::new();
     let flight = Flight::loose((0.5, 41.6, 0.5), (1.0, 0.0, 0.0), 36.0).unwrap();
     arrows.loose(1, arms::BLOCK_FLINT_ARROW, flight);
-    let bodies = [Body { id: 1, feet: (0.5, 40.0, 0.5) }, Body { id: 2, feet: (8.5, 40.0, 0.5) }];
+    let bodies = [Body { id: 1, feet: (0.5, 40.0, 0.5), riding: None }, Body { id: 2, feet: (8.5, 40.0, 0.5), riding: None }];
     let events = fly_until_still(&mut arrows, &Open, &bodies);
     let hit = events.iter().find_map(|e| match e {
         Event::Player { victim, at, .. } => Some((*victim, *at)),

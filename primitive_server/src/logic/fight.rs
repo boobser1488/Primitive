@@ -224,11 +224,18 @@ impl Fighter {
             return Ok(());
         }
         let longest = Duration::from_secs_f32(windup + swing);
+        // **No later than a wind-up before the landing**, whatever the
+        // client said. It took the announced moment as it came, so a
+        // `WindUp` sent a hair before the landing -- after the blow that
+        // should have cost it -- made a wind-up nobody could interrupt: the
+        // one lie that bought more than saying nothing. Never moves an
+        // honest one, which began a whole wind-up before it lands.
+        let latest = now.checked_sub(Duration::from_secs_f32(windup)).unwrap_or(now);
         let began = self
             .windup
             .take()
             .filter(|at| now.saturating_duration_since(*at) <= longest)
-            .unwrap_or_else(|| now.checked_sub(Duration::from_secs_f32(windup)).unwrap_or(now));
+            .map_or(latest, |at| at.min(latest));
         match self.last_hurt {
             Some(hurt) if hurt >= began && hurt <= now => Err(Refused::Interrupted),
             _ => Ok(()),
@@ -618,7 +625,7 @@ pub(crate) fn tick_arrows(ctx: &Arc<Context>, handles: &[Arc<players::PlayerHand
         .iter()
         .filter_map(|h| {
             let state = h.state.lock().unwrap_or_else(|e| e.into_inner());
-            (!state.vitals.is_dead()).then_some(Body { id: h.id, feet: state.position })
+            (!state.vitals.is_dead()).then_some(Body { id: h.id, feet: state.position, riding: state.riding })
         })
         .collect();
     let wind = {
@@ -794,6 +801,13 @@ fn thrown_lands(
             broadcast_near(ctx, at, ServerMessage::ArrowStruck { x: at.0 as f32, y: at.1 as f32, z: at.2 as f32, into });
             at
         }
+        // **Whatever it met, it comes down.** The two below used to `return`
+        // when what it met was gone by the time the tick got to it -- the
+        // person left, the animal killed by another blow this same tick --
+        // and the thing thrown went with them: a knife thrown at a deer a
+        // friend's arrow dropped first was never seen again.
+        Struck::Player(victim) if ctx.registry.get(victim).is_none() => at,
+        Struck::Animal(animal) if ctx.animals.lock().unwrap_or_else(|e| e.into_inner()).pose(animal).is_none() => at,
         Struck::Player(victim) => {
             let Some(handle) = ctx.registry.get(victim) else { return };
             let (feet, yaw) = {
@@ -859,10 +873,16 @@ fn arrow_in_animal(
     let damage = arms::arrow_damage(head, speed_of(velocity));
     let doses = arms::arrow_doses(block);
     let poison = if doses > 0 { combat::POISON_SECONDS } else { 0.0 };
-    let (struck, part, lodged) = {
+    let (struck, part, lodged, fell) = {
         let mut animals = ctx.animals.lock().unwrap_or_else(|e| e.into_inner());
         let Some(pose) = animals.pose(animal) else {
-            ctx.arrows.lock().unwrap_or_else(|e| e.into_inner()).remove(arrow);
+            // **Gone since its step**: killed by something else this same
+            // tick. The arrow met nothing, and falls where it was -- it used
+            // to be taken out of the world without a trace.
+            let gone = ctx.arrows.lock().unwrap_or_else(|e| e.into_inner()).take(arrow);
+            if let Some(block) = gone {
+                ctx.items.lock().unwrap_or_else(|e| e.into_inner()).spawn(block, 1, at, (0.0, 0.0, 0.0), None, Instant::now());
+            }
             return;
         };
         let part = primitive_shared::hit::animal_part_at(pose.species, at, pose.centre, pose.yaw, pose.half);
@@ -877,22 +897,33 @@ fn arrow_in_animal(
             part,
         );
         let mut arrows = ctx.arrows.lock().unwrap_or_else(|e| e.into_inner());
-        let lodged = arrows.lodge(arrow, animal, &animals);
+        // **The arrow that kills falls out with the body**, or breaks on the
+        // roll it would have had going in. It used to be asked to lodge, in
+        // an animal `Animals::fell` had already taken out of the living --
+        // which answered "broke" for every one: the arrow that brought a
+        // deer down was the one arrow of the hunt that was never found.
+        let killed = matches!(struck, crate::logic::animals::Struck::Killed { .. });
+        let (lodged, fell) = if killed {
+            (false, arrows.fall_out_of_the_dead(arrow))
+        } else {
+            (arrows.lodge(arrow, animal, &animals), None)
+        };
         // A dose is spent in the animal; the arrow that falls out of it
         // later carries what is left.
         if doses > 0 && lodged {
             arrows.retype(arrow, arms::spend_dose(block));
         }
-        (struck, part, lodged)
+        let fell = fell.map(|whole| if doses > 0 { arms::spend_dose(whole) } else { whole });
+        (struck, part, lodged, fell)
     };
+    if let Some(whole) = fell {
+        ctx.items.lock().unwrap_or_else(|e| e.into_inner()).spawn(whole, 1, at, (0.0, 0.0, 0.0), None, Instant::now());
+    }
     if matches!(struck, crate::logic::animals::Struck::Missed) {
         return;
     }
-    broadcast_near(
-        ctx,
-        at,
-        ServerMessage::ArrowStruck { x: at.0 as f32, y: at.1 as f32, z: at.2 as f32, into: if lodged { INTO_FLESH } else { BROKE } },
-    );
+    let into = if lodged || fell.is_some() { INTO_FLESH } else { BROKE };
+    broadcast_near(ctx, at, ServerMessage::ArrowStruck { x: at.0 as f32, y: at.1 as f32, z: at.2 as f32, into });
     broadcast_near(ctx, at, ServerMessage::Flinch { player: None, entity: Some(animal), part: part.index() as u8, blocked: false });
 }
 

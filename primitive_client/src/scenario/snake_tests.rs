@@ -321,3 +321,64 @@ fn a_python_holding_somebody_in_the_water_is_shown_holding_them() {
     assert!(held, "a python beside a person in the water was never seen holding them: {:?}", seen_animal(&s, python));
     assert!(s.player.coils.is_some(), "the person held in the water was never told so");
 }
+
+/// **A person in a python's coils cannot climb onto a horse out of them.**
+/// The mount used to be granted: the rider was put on the saddle with the
+/// coils still round them, and then the server put them back to the point
+/// of the hold every time the horse carried them past it -- the snap
+/// `a_python_lets_a_rider_go_past` was written against, from the other side.
+/// A horse is not a way out of the coils; the knife and the pull are.
+#[test]
+fn a_person_in_a_python_s_coils_cannot_climb_onto_a_horse_out_of_them() {
+    use crate::ui::keybinds::Action;
+    let mut s = Scenario::new();
+    s.server().hold_wild_spawning();
+    s.server().set_time_of_day(0.5);
+    let (x0, z) = FIELD;
+    s.stand_at(feet_on(x0, z));
+    // A friend beside the field, who sees what the server has.
+    let mut friend = s.join("friend");
+    friend.stand_at(feet_on(x0 + 1, z + 9));
+    s.until_both(&mut friend, 0.5, |_, _| false);
+    let python = s
+        .server()
+        .spawn_animal(Species::Python, (x0 as f32 - 1.0, (GROUND + 1) as f32, z as f32 + 0.5))
+        .expect("no python would come");
+    let held = s.until_both(&mut friend, 6.0, |s, _| seen_animal(s, python).is_some_and(|(_, a)| a == Attitude::Gripping));
+    assert!(held, "a python with a person beside it took no hold");
+    assert!(s.until_both(&mut friend, 1.0, |s, _| s.player.coils.is_some()), "the held player was never told they are held");
+    // The horse brought up beside the held player only now, so the one thing
+    // between them and the saddle is the coils: a horse left to graze while
+    // the python closed in wandered out of reach, and its refusal proved
+    // nothing.
+    let feet = s.feet();
+    let horse = super::tests::saddled_horse(&mut s, feet.x.floor() as i32, feet.z.floor() as i32, false);
+    let corrections = s.corrections.len();
+    s.send(ClientMessage::Mount { horse });
+    // From beside them and from the held player's eye, every other frame:
+    // the snap back to the coils is what this was, and it is a thing seen in
+    // motion.
+    let filming = std::env::var("PRIMITIVE_SCENARIO_SHOTS").is_ok();
+    for frame in 0..(3.0 / FRAME) as usize {
+        if frame == (1.0 / FRAME) as usize {
+            s.face(0.0);
+            s.hold(Action::Forward);
+            s.hold(Action::Rein);
+        }
+        s.frame();
+        friend.frame();
+        if filming && frame % 2 == 0 {
+            let at = DVec3::new(x0 as f64 + 1.0, f64::from(GROUND) + 1.0, z as f64 + 0.5);
+            photograph(&mut friend, at + DVec3::new(-1.0, 2.4, 6.5), at, &format!("coils/side_{:03}", frame / 2));
+            s.shot(&format!("coils/eye_{:03}", frame / 2));
+        }
+    }
+    s.release_all();
+    // On their own feet on the server: a saddle is a block higher than the
+    // turf (`horse::RIDER_LIFT`). By name, for the friend is on it too.
+    let name = s.name.clone();
+    let feet = s.server().position_named(&name).expect("the held player");
+    assert!(feet.1 < f64::from(GROUND) + 1.5, "a person held in a python's coils got up on a horse: feet at {feet:?}");
+    assert!(s.horseback.is_none(), "the client rode a horse out of the coils");
+    assert_eq!(s.corrections.len(), corrections, "the held player was moved back: {:?}", &s.corrections[corrections..]);
+}
