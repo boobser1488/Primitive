@@ -136,6 +136,22 @@ cargo build --release -p primitive_client
 cargo test -p primitive_client --lib scenario::   # the game, played by a script
 ```
 
+**Building fast, and measuring a build.** A plain `cargo build` carries
+line tables only -- file and line in every panic, no variables
+(`CARGO_PROFILE_DEV_DEBUG=2` for a debugger, `=0` for agents, faster
+still). For a picture or a look at the game at speed use
+`--profile quick` (thin LTO, `target/quick/`): half the time of
+`--release` after a one-line change, and the same picture; `--release`
+is for packages and frame measurements. `cargo build --timings` writes
+`cargo-timings/cargo-timing.html` into the target directory -- the first
+thing to read when a build gets slower; a clean build's critical path is
+naga -> wgpu-hal -> wgpu-core -> wgpu -> the client. The Android `.so`
+is made only by `package-android.sh` (`cargo rustc --crate-type
+cdylib`). A fast linker and `sccache` were measured and gave nothing
+here (`.cargo/config.toml` says why). On a machine shared with other
+builds the same build varies by a fifth: measure before and after as
+interleaved pairs and write the load down.
+
 **Every release must pass the scenarios.** `primitive_client/src/scenario/`
 starts a real in-process server with the anticheat on, connects the real
 client state (chunks, physics, mining, screens, mesher) without a window,
@@ -374,6 +390,9 @@ conditions. "It should be faster" is not a measurement.
 
 No Gradle: `aapt2`, `javac`, `d8`, `jar`, `zipalign`, `apksigner`. The game is
 a `cdylib` loaded by **`GameActivity`**; `android_main` is in `lib.rs`.
+The script asks for the `cdylib` itself (`cargo rustc --crate-type
+cdylib`); the manifest says `lib` only, so a bare `cargo build --target
+aarch64-linux-android` makes no `.so`.
 
 There is Java in the package now, and it is the smallest amount that would
 do. It used to be `NativeActivity` and no Java at all, and that could not be

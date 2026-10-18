@@ -107,16 +107,106 @@ codegen-units = 1
 panic = "abort"
 strip = "symbols"
 
+# **The release for looking at, not for shipping**: `--profile quick`,
+# into `target/quick/`. Everything `release` is, but thin LTO over sixteen
+# codegen units -- and that is half the time: a one-line change in the
+# client rebuilt in 201-211 s against 416-438 s for `release`, because
+# fat LTO over one unit is the whole game optimised on *one* core (cargo
+# showed the client's link alone at 260-340 s, the CPU at 30% while it
+# ran). From nothing it is barely faster (793 s against 820-955), since
+# the dependencies are most of a clean build either way.
+#
+# For offscreen pictures, a scenario shot through the real renderer, a
+# look at the game at a playable speed -- anything that is not a package
+# and not a performance measurement. Floating point is the same code
+# either way (no fast-math anywhere), so a picture from `quick` is the
+# picture from `release`.
+#
+# **Why not simply make `release` this.** On the GTX 1050 Ti the two were
+# indistinguishable in the `night` bench (frame, sim, encode, and meshing
+# at 0.38 ms a chunk in both, three runs each, interleaved) -- but that
+# frame is the GPU's, the phone was not measured, and "a player cannot
+# be slowed down" is the rule. The day a phone says the same, this
+# becomes `release` and the comment above goes.
+[profile.quick]
+inherits = "release"
+lto = "thin"
+codegen-units = 16
+
+# **Line tables, not full debug info, for a plain `cargo build`.** Full
+# debug info is a PDB the size of the game written for every build and
+# read by nobody but a debugger. Line tables keep what a panic or a
+# backtrace prints -- file and line in every frame -- and drop the
+# variables. Measured on a quiet machine: a clean build 293 s -> 235 s,
+# a one-line change in the client 40-42 s -> 30-32 s, in the shared crate
+# 88 s -> 69 s, the target 2.55 GB -> 1.47 GB, a linker's peak memory
+# 1.9 GB -> 1.3 GB. Someone who wants to step through the game in a
+# debugger sets `CARGO_PROFILE_DEV_DEBUG=2`; the agents set it to 0, which
+# is faster still and stays theirs to choose.
+[profile.dev]
+debug = "line-tables-only"
+
 # The mesher and the lighting flood-fill are unusably slow unoptimised --
 # a debug build spends more time meshing one chunk than it has in a whole
-# frame. Optimising just the dependencies and the shared crate keeps
+# frame. Optimising the dependencies and the shared crate keeps
 # `cargo run` debuggable where the game logic lives while making it
 # playable.
+#
+# **The dependencies at 1, not 2.** At 2 a build from nothing spent most
+# of its time optimising wgpu: naga, wgpu-hal, wgpu-core and wgpu stand
+# one behind another on the way to the client, and that one chain was
+# 360 of the 555 seconds a clean `cargo build -p primitive_client` took
+# on four cores (`--timings`). At 1, with the macros below, the compiler
+# does 1106 CPU-seconds of work where it did 1892-2001, and the build is
+# a third shorter. The scenarios and the client's other tests did not
+# move outside the noise of a machine shared with other builds (both
+# measured, interleaved, see CHANGELOG): what is hot in them is the
+# shared crate, which stays at 2, and generic code from serde, glam or
+# hashbrown, which is compiled in the crate that uses it and not at the
+# dependency's level at all.
 [profile.dev.package."*"]
-opt-level = 2
+opt-level = 1
 
 [profile.dev.package.primitive_shared]
 opt-level = 2
+
+# **Code that only runs inside the compiler, unoptimised.** Proc macros
+# and `syn` are run, not shipped, and `"*"` above reaches them too --
+# cargo puts it ahead of `build-override`, so `build-override` cannot say
+# this. There are three `syn`s in the graph (1 for wgpu's COM macros, 2
+# for thiserror and dalek, 3 for serde, bytemuck and tokio), each a
+# minute and more to optimise at the head of every clean build, before
+# anything else can start. Unoptimised they build in seconds, and a
+# shared-crate rebuild -- which expands every `derive` again -- was not
+# measurably slower for it.
+#
+# Named one by one because that is the only way cargo offers. A name
+# that drops out of the graph is ignored without a word, and a new heavy
+# macro crate simply builds at 1 until it is added here.
+[profile.dev.package.syn]
+opt-level = 0
+[profile.dev.package.quote]
+opt-level = 0
+[profile.dev.package.proc-macro2]
+opt-level = 0
+[profile.dev.package.serde_derive]
+opt-level = 0
+[profile.dev.package.bytemuck_derive]
+opt-level = 0
+[profile.dev.package.tokio-macros]
+opt-level = 0
+[profile.dev.package.thiserror-impl]
+opt-level = 0
+[profile.dev.package.com_macros]
+opt-level = 0
+[profile.dev.package.com_macros_support]
+opt-level = 0
+[profile.dev.package.curve25519-dalek-derive]
+opt-level = 0
+[profile.dev.package.rhai_codegen]
+opt-level = 0
+[profile.dev.package.const-random-macro]
+opt-level = 0
 
 # Size over speed for the crates that only ever run at startup.
 #

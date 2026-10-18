@@ -21,9 +21,21 @@ path = "src/main.rs"
 # process the system already started and calls `android_main` -- and a
 # desktop does not mind, so there is one arrangement rather than two.
 #
-# `rlib` alongside `cdylib` so that `cargo test` still has something to
-# link the tests against; a `cdylib` alone is not a Rust library as far
-# as the test harness is concerned.
+# **Only `lib` here, and the `cdylib` is asked for by the one build that
+# wants it.** This used to say `["lib", "cdylib"]`, and then every
+# desktop build made a `primitive.dll` nobody loads -- in a release, a
+# fat LTO of the whole game of its own, for a library that came out at
+# 115 KB because off Android it exports nothing. It cost 40-55 s of each
+# release build of the client (`--timings`, the client's library unit
+# 194-240 s with it, 142-144 s without on a quiet machine). Cargo has no
+# crate type per target, so `package-android.sh` says it on the command
+# line instead: `cargo rustc --lib --crate-type cdylib`. **A plain
+# `cargo build --target aarch64-linux-android` therefore makes no `.so`**
+# -- build an APK with the script, which is the only thing that wants one.
+#
+# `lib` rather than nothing so that `cargo test` and the binary have a
+# Rust library to link against; a `cdylib` alone is not one.
+#
 # `primitive`, not `primitive_client`, and the difference matters on
 # Windows: a bin and a lib with the same name in one package both want
 # to write `primitive_client.pdb`, which cargo reports as an output
@@ -37,7 +49,7 @@ path = "src/main.rs"
 [lib]
 name = "primitive"
 path = "src/lib.rs"
-crate-type = ["lib", "cdylib"]
+crate-type = ["lib"]
 
 [features]
 # **A build with no name on it**: "Voxel Game" wherever the game would

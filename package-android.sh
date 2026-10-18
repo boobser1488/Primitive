@@ -194,8 +194,15 @@ fi
 
 echo "=== building the game for $TARGET ($PROFILE) ==="
 # Unquoted on purpose, as `$DEBUG_FLAG` below: empty is no argument.
+#
+# **`cargo rustc --crate-type cdylib`, not `cargo build`.** The client's
+# manifest asks only for an rlib, because a `cdylib` in it was a second
+# whole-game LTO in every desktop release for a DLL nothing loads (see
+# `primitive_client/Cargo.toml`). This is the one build that wants the
+# shared library, so it is the one that says so; `cargo build` here would
+# finish cleanly and leave no `libprimitive.so` behind.
 # shellcheck disable=SC2086
-cargo build -p primitive_client --lib --target "$TARGET" $CARGO_PROFILE_FLAG $FEATURES
+cargo rustc -p primitive_client --lib --crate-type cdylib --target "$TARGET" $CARGO_PROFILE_FLAG $FEATURES
 
 SO="${CARGO_TARGET_DIR:-target}/$TARGET/$PROFILE/libprimitive.so"
 [ -f "$SO" ] || { echo "cargo did not produce $SO" >&2; exit 1; }
