@@ -352,6 +352,35 @@ impl Plan<'_> {
         wrong
     }
 
+    /// **Nothing in the pictures is a thing no player could have put
+    /// there**: every cell of a rectangle of the plan that `misplaced`
+    /// refuses, or the list of them, which the builder refuses to save over.
+    ///
+    /// `floating` asks it of plants and trees; this asks it of what the
+    /// builder set down itself, which `set` takes on trust. Written for two
+    /// that got through: a bowl and a jug of water on the house floor, and a
+    /// pair of torches by the path that were only their flames.
+    fn unplaceable(&self, u0: i32, u1: i32, v0: i32, v1: i32) -> Vec<String> {
+        let inner = self.world_box(u0, u1, v0, v1, 0);
+        let mut wrong = Vec::new();
+        for x in inner.x0..=inner.x1 {
+            for z in inner.z0..=inner.z1 {
+                for y in inner.y0..=inner.y1 {
+                    let block = self.server.block_at(x, y, z).unwrap_or(BLOCK_AIR);
+                    if block == BLOCK_AIR || is_plant(block) {
+                        continue;
+                    }
+                    let (dx, dy, dz) = support_at(block);
+                    let support = self.server.block_at(x + dx, y + dy, z + dz).unwrap_or(BLOCK_AIR);
+                    if let Some(why) = misplaced(block, support) {
+                        wrong.push(format!("{} at {x},{y},{z} {why}", block_name(block_kind(block))));
+                    }
+                }
+            }
+        }
+        wrong
+    }
+
     /// Takes away the generator's boulders and the stones lying loose in a
     /// rectangle of the plan: any rock over the generator's own ground.
     ///
@@ -498,6 +527,44 @@ fn is_ground(block: BlockId) -> bool {
                 | BLOCK_STONE
                 | BLOCK_FARMLAND
         )
+}
+
+/// **Why a player could not have this block here, held up by `support`**
+/// (the cell `types::support_at` names), or `None` when they could.
+///
+/// * **An item** (`types::is_item`): a bowl, a jug of water -- things that
+///   are carried and never set down, so nothing draws them in the world but
+///   the mesher's last resort, a whole cube wearing the item's picture. The
+///   brown box with a bowl on its sides by the stool was one.
+/// * **A set-down thing on what its own rule refuses** (`types::can_grow_on`,
+///   the rule every placement is held to): the top half of a standing
+///   torch stands on its own pole and on nothing else, so one put straight
+///   on the turf is a flame on the grass with no pole under it.
+fn misplaced(block: BlockId, support: BlockId) -> Option<&'static str> {
+    if is_item(block) {
+        return Some("is an item, which no player can set down");
+    }
+    if needs_support(block) && !can_grow_on(block, support) {
+        return Some("stands on what its own placement rule refuses");
+    }
+    None
+}
+
+#[test]
+fn a_flame_with_no_pole_and_a_bowl_on_the_floor_are_things_no_player_could_have_put_there() {
+    // The two the house and the path were photographed with. A tool test
+    // (`a_homestead_on_the_river_bank_summer_and_winter`) runs for minutes
+    // and is ignored, so its check is pinned here where it is cheap.
+    for top in [BLOCK_STANDING_TORCH_LIT, BLOCK_STANDING_TORCH_OUT] {
+        assert!(misplaced(top, BLOCK_GRASS).is_some(), "a torch's flame on the turf passed");
+        assert!(misplaced(top, BLOCK_DIRT).is_some(), "a torch's flame on the path passed");
+        assert_eq!(misplaced(top, BLOCK_STANDING_TORCH), None, "a torch's flame on its pole was refused");
+    }
+    assert_eq!(misplaced(BLOCK_STANDING_TORCH, BLOCK_GRASS), None, "a torch's pole on the turf was refused");
+    for item in [BLOCK_BOWL, BLOCK_JUG_WATER] {
+        assert!(misplaced(item, BLOCK_DIRT).is_some(), "{} on a floor passed", block_name(item));
+    }
+    assert_eq!(misplaced(BLOCK_JUG, BLOCK_DIRT), None, "a jug set down on a floor was refused");
 }
 
 /// A box of world cells, ends included.
@@ -655,6 +722,13 @@ async fn build(dir: &str, name: &str, winter: bool) {
         println!("[floating] {line}");
     }
     assert!(floating.is_empty(), "{} thing(s) in the pictures hang in the air or stand where nothing grows", floating.len());
+    // ...and refused for a thing a player could not have put where it is,
+    // which the game draws as something it is not.
+    let unplaceable = plan.unplaceable(-30, SHORE + 8, -34, 34);
+    for line in unplaceable.iter().take(40) {
+        println!("[unplaceable] {line}");
+    }
+    assert!(unplaceable.is_empty(), "{} thing(s) in the pictures no player could have put there", unplaceable.len());
 
     // The flow and the falling settle on the server's own tick; a few
     // seconds of it before the save, so the water in the ditch is where
@@ -732,8 +806,17 @@ fn homestead(p: &Plan) {
     // a pot set down is `BLOCK_PLANTER`, a whole cube with a pot's picture
     // on it, and a row of those reads as crates. They go back on the plan
     // when the pot is a pot-sized model.
+    //
+    // **The pole and its flame, the two cells a player's click puts down**
+    // (`wildfire::standing_torch_partner`). The flame alone was set here at
+    // first, straight on the turf, and the photograph had two fires burning
+    // on the grass with nothing under them.
     for v in [-1, 1] {
-        p.set(4, yard + 1, v, BLOCK_STANDING_TORCH_LIT);
+        let (x, z) = p.at(4, v);
+        let pole = BLOCK_STANDING_TORCH;
+        let (top_at, top) = primitive_shared::wildfire::standing_torch_partner((x, yard + 1, z), pole).expect("a standing torch has a top");
+        p.set(4, yard + 1, v, pole);
+        p.server.place_block(top_at.0, top_at.1, top_at.2, top);
     }
 
     // The path from the door to the jetty: the turf worn to earth.
@@ -893,8 +976,12 @@ fn house(p: &Plan) {
     p.set(h_u1 - 1, y0 + 1, 4, p.faced(BLOCK_POTTERS_WHEEL, Facing::North));
     p.set(h_u0 + 1, y0 + 1, -1, p.faced(BLOCK_LEATHER_BENCH, Facing::South));
     p.set(h_u1 - 1, y0 + 1, 2, barrel_of(primitive_shared::body::Water::Fresh, 6));
-    p.set(h_u1 - 1, y0 + 1, 3, BLOCK_JUG_WATER);
-    p.set(h_u1 - 1, y0 + 1, -3, BLOCK_BOWL);
+    // A jug by the water barrel, set down as a player sets one down. It was
+    // a jug *of water* and a bowl beside the stool, which are things carried
+    // and never put on a floor (`types::is_item`): the game has no model for
+    // either in the world, and each was drawn as a brown cube wearing its
+    // picture on every side. No bowl, then, until a bowl is a thing set down.
+    p.set(h_u1 - 1, y0 + 1, 3, BLOCK_JUG);
 
     // What the chest holds: the household's stores and tools.
     let mut chest = Inventory::chest();

@@ -1912,6 +1912,10 @@ const KEY_CUTOUT: u64 = 1 << 33;
 /// than being looked up again in `emit_merged`, which has the light and
 /// the layer but no longer has the block.
 const KEY_UNMOTTLED: u64 = 1 << 34;
+/// ...and this one that the rectangle is a crown's, which shivers in a wind
+/// (`shivers`) -- for the reason the one-sheet bit is here: `emit_merged`
+/// no longer has the block to ask.
+const KEY_SHIVERS: u64 = 1 << 35;
 
 /// A chunk plus one block of horizontal padding, with blocks and both
 /// light channels copied in up front.
@@ -3804,6 +3808,30 @@ pub fn build_mesh(
                             vertices,
                             indices,
                         );
+                        // ...and the walls laid against it carried up to it,
+                        // each in its own picture and its own pass -- a
+                        // hurdle's rods are cut out, and drawn in the solid
+                        // pass their holes would be the colour behind the
+                        // alpha (`types::prop_walls`, where the pen's gaps
+                        // are).
+                        for (wall, min, max) in
+                            primitive_shared::types::prop_walls(id, |dx, dy, dz| cache.block_near(cell, y, dx, dy, dz))
+                        {
+                            let pictured = primitive_shared::build::drawn_as(wall);
+                            push_box_faces(
+                                [x as f32, y as f32, z as f32],
+                                min.map(|v| v * 16.0),
+                                max.map(|v| v * 16.0),
+                                0,
+                                std::array::from_fn(|face| textures.layer_for_face(pictured, face)),
+                                true,
+                                light & 0x0F,
+                                (light >> 4) & 0x0F,
+                                0,
+                                vertices,
+                                if is_cutout(wall) { &mut *leaves } else { &mut *indices },
+                            );
+                        }
                         continue;
                     }
 
@@ -4974,6 +5002,7 @@ pub fn build_mesh(
                                 | ((layer as u64) << KEY_LAYER_SHIFT)
                                 | ((tint as u64 & 0xFF) << KEY_TINT_SHIFT)
                                 | if is_cutout(id) { KEY_CUTOUT } else { 0 }
+                                | if is_cutout(id) && shivers(id) { KEY_SHIVERS } else { 0 }
                                 | if primitive_shared::types::is_one_sheet(id) {
                                     KEY_UNMOTTLED
                                 } else {
@@ -5284,6 +5313,15 @@ pub fn build_mesh(
                         });
                     }
 
+                    // **A crown shivers in a wind, and only a crown**
+                    // (`shivers`): marked here, where the block is still
+                    // known, and not on the whole cut-out range afterwards.
+                    if translucent_flag == 0 && is_cutout(id) && shivers(id) {
+                        for vertex in &mut vertices[base as usize..] {
+                            *vertex = shiver(*vertex);
+                        }
+                    }
+
                     // Flip the quad's diagonal when the AO values are
                     // anisotropic. Without this the interpolation across
                     // the two triangles produces the classic diagonal
@@ -5421,21 +5459,8 @@ pub fn build_mesh(
         solid_groups[face + 1] = indices.len() as u32;
     }
     *solid_index_count = indices.len() as u32;
-    // **The canopy shivers in a wind** (`engine::sway`): every corner of
-    // a leaf face is given the same small reach, so a crown moves as one
-    // mass and two faces sharing a corner move it the same way -- the
-    // bend is a function of where the corner is and nothing else. Marked
-    // here, on the range, rather than at the half-dozen places a leaf face
-    // is made (a lone face, a merged rectangle, a crown in a pond): the
-    // range is what "a leaf" means to the renderer. `swaying` skips a
-    // model's box and water, so a fish trap or a drowned crown in this
-    // range stays still.
-    for &index in leaves.iter() {
-        let vertex = &mut vertices[index as usize];
-        if vertex.packed & MOTTLED_BIT != 0 {
-            *vertex = vertex.swaying(crate::engine::sway::reach_bits(crate::engine::sway::LEAF_REACH));
-        }
-    }
+    // The canopy's shiver is already on its corners: see `shivers` for why
+    // it is no longer laid over this whole range here.
     indices.extend_from_slice(leaves);
     *leaf_end = indices.len() as u32;
     // The plants in the sprite bucket that wear the climate: see
@@ -5831,6 +5856,44 @@ pub(crate) mod phase_clock {
     }
 }
 
+/// **Whether a face in the cut-out range shivers in a wind**
+/// (`engine::sway`): a crown's -- leaves of any tree or bush, and any other
+/// living foliage drawn as a cube -- and nothing else drawn there.
+///
+/// The cut-out range is "lets light through", not "is a leaf": a wattle
+/// panel is in it for the light between its rods, and so are a fish trap, a
+/// salt pan, a firepit, a beaver dam and a pack set down. The shiver used to
+/// be laid over the whole range after the face loop, on the argument that
+/// the range is what "a leaf" means to the renderer -- and the daubed walls
+/// of a house shivered with the trees in a storm while the log posts either
+/// side of them stood still ("грани неполных блоков качаются на ветру, как
+/// трава"). Now it is asked of the block where the face is made, the one
+/// place that still knows it, and a merged rectangle carries the answer in
+/// its key (`KEY_SHIVERS`).
+///
+/// **A burning crown is still a crown.** Its cell is one of a canopy whose
+/// neighbours shiver, and the corners the two share must bend alike (the
+/// bend is a function of where a corner is and of nothing else): a face of
+/// it standing still beside them would open a crack along every edge.
+#[inline]
+fn shivers(id: BlockId) -> bool {
+    primitive_shared::types::is_leafy(id)
+        || is_foliage(id)
+        || primitive_shared::types::block_kind(id) == primitive_shared::types::BLOCK_BURNING_LEAVES
+}
+
+/// A crown's corner, given the canopy's shiver: every corner of it the same
+/// small reach, so a crown moves as one mass and two faces sharing a corner
+/// move it the same way. Only on a block face (`MOTTLED_BIT`), and `swaying`
+/// skips a model's box and water besides.
+#[inline]
+fn shiver(vertex: Vertex) -> Vertex {
+    if vertex.packed & MOTTLED_BIT == 0 {
+        return vertex;
+    }
+    vertex.swaying(crate::engine::sway::reach_bits(crate::engine::sway::LEAF_REACH))
+}
+
 /// Covers the held-back faces with rectangles and emits those instead.
 ///
 /// **The standard greedy pass, per plane.** Take the lowest cell still
@@ -5996,6 +6059,7 @@ fn emit_merged(
         let target: &mut Vec<u32> =
             if rect.key & KEY_CUTOUT != 0 { &mut *leaves } else { &mut by_face[rect.face as usize] };
         let mottle = if rect.key & KEY_UNMOTTLED != 0 { 0 } else { MOTTLED_BIT };
+        let crown = rect.key & KEY_SHIVERS != 0;
 
         // How many cells the rectangle covers along each axis of the
         // world. The one along the face normal is always a single
@@ -6021,7 +6085,7 @@ fn emit_merged(
             let mut along = face.corners[0];
             along[axis_a] = (u - u0) as f32 / width as f32;
             along[axis_b] = (v - v0) as f32 / height as f32;
-            vertices.push(Vertex::tinted(
+            let vertex = Vertex::tinted(
                 position,
                 spanning_uv(face_index, along, extent),
                 layer,
@@ -6032,7 +6096,8 @@ fn emit_merged(
                 // material is one sheet, which the key does carry.
                 light | mottle,
                 tint,
-            ));
+            );
+            vertices.push(if crown { shiver(vertex) } else { vertex });
         };
 
         let base = vertices.len() as u32;

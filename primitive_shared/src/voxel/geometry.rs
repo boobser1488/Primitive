@@ -128,6 +128,14 @@ pub fn for_each_block_box(
         let (x, y, z) = (bx as f32, by as f32, bz as f32);
         let (min, max) = crate::types::prop_box(block);
         visit([x + min[0], y + min[1], z + min[2]], [x + max[0], y + max[1], z + max[2]]);
+        // ...and the walls laid against a post, carried up to it as they
+        // are drawn (`types::prop_walls`): what stops a body is what the
+        // eye sees stop. Only here, where the world is seen -- the aim and
+        // the outline keep the post, so a click at what reads as the end of
+        // a wall does not take the post down with it.
+        for (_, min, max) in crate::types::prop_walls(block, &near) {
+            visit([x + min[0], y + min[1], z + min[2]], [x + max[0], y + max[1], z + max[2]]);
+        }
         return;
     }
     // **A pile of logs is its logs**, one box each (`pit::pile_log_boxes`,
