@@ -3056,6 +3056,95 @@ pub fn prop_box(id: BlockId) -> ([f32; 3], [f32; 3]) {
     }
 }
 
+/// **The wall a post stands in, carried up to the post**: for a prop stood
+/// in the middle of its cell, every wall laid beside it (`build::is_staged`
+/// -- dry stone, brick courses, cob, a wattle panel) reaches on into the
+/// post's cell to its middle, in its own cross-section, and what that does
+/// not hide of the post is the post. Each piece is the wall it belongs to
+/// (to be drawn in that wall's picture, `build::drawn_as`) and a box in cell
+/// units; no two overlap, and none overlaps the post.
+///
+/// **Why the post's cell and not the wall's.** A prop is half a cell across
+/// and a wall ends at its own cell's side, so a pen laid the way a player
+/// lays one -- a course of dry stone, a hurdle woven on it, a prop at the
+/// corners and every third cell -- had a quarter of a cell of daylight
+/// between every panel and every post, at the stone and at the hurdle both:
+/// "доски висят над кладкой, у столбов щели, стены не доходят до балок".
+/// The space is the post's, so the post says what fills it; the wall's own
+/// box stays the box `build::stage_box` gives it, which the collider, the
+/// light and every rule about walls already read.
+///
+/// **A panel joins only along its run.** A wattle panel that runs across
+/// the post's side shows the post its broad face, and its end is somewhere
+/// else; carried into the cell it would be a fin standing off the post.
+///
+/// **The middle, not the post's face.** A wall carried only to the face it
+/// meets would leave a notch a quarter of a cell deep either side of the
+/// post, where it is narrower than the wall; to the middle, a run of dry stone goes on
+/// through the post's cell with the post standing in it, which is how a
+/// post is set in a field wall. A post at the end of a run has the wall's
+/// end built round its near half.
+///
+/// Rejected: **a wall that reaches into the next cell itself** -- every
+/// wall's box would then depend on its neighbours, and a cell of dry stone
+/// is one box to the collider, the mesher and the server's animals because
+/// it depends on nothing. Rejected too: **a post as wide as the wall**,
+/// which is the log the pen was built of first and read as a palisade of
+/// tree trunks.
+pub fn prop_walls(id: BlockId, near: impl Fn(i32, i32, i32) -> BlockId) -> Vec<(BlockId, [f32; 3], [f32; 3])> {
+    if !is_prop(id) || id & PROP_CENTRED == 0 {
+        return Vec::new();
+    }
+    let post = prop_box(id);
+    let mut pieces: Vec<(BlockId, [f32; 3], [f32; 3])> = Vec::new();
+    for (dx, dz) in [(-1, 0), (1, 0), (0, -1), (0, 1)] {
+        let wall = near(dx, 0, dz);
+        if !crate::build::is_staged(wall) {
+            continue;
+        }
+        let along_x = dx != 0;
+        if block_kind(wall) == BLOCK_WATTLE && (wall & crate::build::ALONG_X != 0) != along_x {
+            continue;
+        }
+        let (mut min, mut max) = crate::build::stage_box(wall).unwrap_or(([0.0; 3], [1.0; 3]));
+        let axis = if along_x { 0 } else { 2 };
+        let toward = if along_x { dx } else { dz };
+        (min[axis], max[axis]) = if toward < 0 { (0.0, 0.5) } else { (0.5, 1.0) };
+        let mut parts = vec![(min, max)];
+        for cut in std::iter::once(post).chain(pieces.iter().map(|&(_, lo, hi)| (lo, hi))) {
+            parts = parts.into_iter().flat_map(|part| box_minus(part, cut)).collect();
+        }
+        pieces.extend(parts.into_iter().map(|(lo, hi)| (wall, lo, hi)));
+    }
+    pieces
+}
+
+/// What is left of box `a` with box `b` taken out of it, as up to six boxes
+/// that do not overlap: `a` sliced along each axis in turn where `b` begins
+/// and ends, keeping the slices outside `b`.
+fn box_minus(a: ([f32; 3], [f32; 3]), b: ([f32; 3], [f32; 3])) -> Vec<([f32; 3], [f32; 3])> {
+    if (0..3).any(|k| a.1[k] <= b.0[k] || a.0[k] >= b.1[k]) {
+        return vec![a];
+    }
+    let mut out = Vec::new();
+    let mut rest = a;
+    for k in 0..3 {
+        if rest.0[k] < b.0[k] {
+            let mut slice = rest;
+            slice.1[k] = b.0[k];
+            out.push(slice);
+            rest.0[k] = b.0[k];
+        }
+        if rest.1[k] > b.1[k] {
+            let mut slice = rest;
+            slice.0[k] = b.1[k];
+            out.push(slice);
+            rest.1[k] = b.1[k];
+        }
+    }
+    out
+}
+
 /// A fired pot filled with earth: a berry bush or a herb grown where there is
 /// no ground to grow it in.
 ///

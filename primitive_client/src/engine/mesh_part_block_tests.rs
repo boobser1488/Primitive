@@ -285,3 +285,78 @@ fn the_face_of_a_whole_block_over_a_part_one_wears_its_picture_unsqueezed() {
         }
     }
 }
+
+#[test]
+fn a_wall_laid_against_a_post_meets_the_post_with_no_daylight_between() {
+    // **"Доски висят над кладкой, у столбов щели, стены не доходят до
+    // балок."** The homestead's pen, laid as a player lays one: a course of
+    // dry stone, a hurdle woven on it, a pit prop stood in the middle of its
+    // cell at the corners and every third cell. A prop is half a cell
+    // across and a wall stops at its own cell's side, so there was a
+    // quarter of a cell of daylight between every wall and every post --
+    // at the stone and at the hurdle both, either side of the post.
+    //
+    // Asked of what is drawn: a line of sight straight through the wall's
+    // thickness, in the quarter of the post's cell between the post and the
+    // wall, either side of it, at the stone's height and at the panel's,
+    // from both faces of the wall. Each has to stop on something drawn --
+    // solid or cut-out -- or a player is looking through the pen.
+    use primitive_shared::build::{dried, lay};
+    use primitive_shared::types::{BLOCK_COBBLESTONE, BLOCK_DAUB, BLOCK_PEBBLE, BLOCK_PROP, BLOCK_STAKE, BLOCK_STICK, PROP_CENTRED, STAKE_UPRIGHT};
+    let drawn_hit = |mesh: &MeshBuffers, from: glam::Vec3, dir: glam::Vec3| {
+        mesh.indices[..mesh.leaf_end as usize].chunks_exact(3).any(|tri| {
+            let [a, b, c] = [tri[0], tri[1], tri[2]].map(|k| glam::Vec3::from(mesh.vertices[k as usize].position));
+            let (e1, e2) = (b - a, c - a);
+            let p = dir.cross(e2);
+            let det = e1.dot(p);
+            if det.abs() < 1e-9 {
+                return false;
+            }
+            let s = from - a;
+            let u = s.dot(p) / det;
+            let q = s.cross(e1);
+            let v = dir.dot(q) / det;
+            (0.0..=1.0).contains(&u) && v >= 0.0 && u + v <= 1.0 && e2.dot(q) / det >= 0.0
+        })
+    };
+    let mut stone = lay(BLOCK_PEBBLE, BLOCK_PEBBLE, false, BLOCK_COBBLESTONE, true).unwrap().result;
+    for _ in 0..3 {
+        stone = lay(stone, BLOCK_PEBBLE, false, BLOCK_COBBLESTONE, true).unwrap().result;
+    }
+    let post = BLOCK_PROP | PROP_CENTRED;
+    let mut open = Vec::new();
+    for along_x in [true, false] {
+        let hurdle = lay(BLOCK_STAKE | STAKE_UPRIGHT, BLOCK_STICK, false, BLOCK_COBBLESTONE, along_x).unwrap().result;
+        let daubed = dried(lay(hurdle, BLOCK_DAUB, false, BLOCK_COBBLESTONE, along_x).unwrap().result);
+        let (run, across) = if along_x { (0, 2) } else { (2, 0) };
+        let step = |n: i32| if along_x { (C.0 + n, C.2) } else { (C.0, C.2 + n) };
+        for panel in [hurdle, daubed] {
+            let mut cells = Vec::new();
+            for n in -1..=1 {
+                let (x, z) = step(n);
+                cells.push(((x, C.1, z), if n == 0 { post } else { stone }));
+                cells.push(((x, C.1 + 1, z), if n == 0 { post } else { panel }));
+            }
+            let mesh = mesh_of(&cache_of(scene(&cells)));
+            for (what, y) in [("stone", C.1 as f32 + 0.5), ("panel", C.1 as f32 + 1.5)] {
+                for gap in [0.125f32, 0.875] {
+                    for toward in [-1.0f32, 1.0] {
+                        let mut from = glam::Vec3::new(C.0 as f32 + 0.5, y, C.2 as f32 + 0.5);
+                        from[run] = [C.0, C.1, C.2][run] as f32 + gap;
+                        from[across] -= 3.0 * toward;
+                        let mut dir = glam::Vec3::ZERO;
+                        dir[across] = toward;
+                        if !drawn_hit(&mesh, from, dir) {
+                            open.push(format!(
+                                "{} along {}: daylight beside the post at the {what}, {gap} into its cell",
+                                if panel == hurdle { "a hurdle" } else { "a daubed panel" },
+                                if along_x { "x" } else { "z" }
+                            ));
+                        }
+                    }
+                }
+            }
+        }
+    }
+    assert!(open.is_empty(), "{} lines of sight through the pen:\n{}", open.len(), open.join("\n"));
+}

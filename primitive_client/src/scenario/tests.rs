@@ -7024,6 +7024,113 @@ fn a_torch_put_on_a_wall_burns_there_and_comes_down_with_the_wall() {
     no_corrections(&s);
 }
 
+#[test]
+fn a_standing_torch_put_on_meadow_turf_beside_a_trodden_path_stands_on_its_pole() {
+    // **The homestead's torches by the path were flames on the grass**, and
+    // the question was whose: the builder's, which set the flame alone
+    // straight on the turf (`primitive_server/tests/homestead.rs`), or the
+    // game's, drawing a torch wrongly on that ground. The game's half,
+    // played: the same turf the yard is (`BLOCK_GRASS`, what the builder
+    // reads off the meadow there) with a path of bare earth beside it, a
+    // standing torch in the hand, the ordinary right click on the top of
+    // the turf -- and a pole stands in the cell over it with the flame a
+    // cell over that, drawn the height of both.
+    let mut s = Scenario::new();
+    let (x0, z) = FIELD;
+    s.stand_at(feet_on(x0, z));
+    let turf = (x0 + 2, GROUND, z);
+    s.build(&[(turf, t::BLOCK_GRASS), ((turf.0, GROUND, z + 1), t::BLOCK_DIRT), ((turf.0, GROUND, z - 1), t::BLOCK_DIRT)]);
+    s.give(t::BLOCK_STANDING_TORCH, 1);
+    s.select(t::BLOCK_STANDING_TORCH);
+    s.seconds(0.3);
+    s.look_at_face(turf, (0, 1, 0));
+    s.use_aimed();
+    let (pole, top) = ((turf.0, GROUND + 1, turf.2), (turf.0, GROUND + 2, turf.2));
+    assert!(
+        s.until(3.0, |s| s.block(pole).map(t::block_kind) == Some(t::BLOCK_STANDING_TORCH)),
+        "no pole went into the turf: {:?}",
+        s.block(pole).map(t::block_name)
+    );
+    assert!(
+        s.until(3.0, |s| s.block(top).map(t::block_kind) == Some(t::BLOCK_STANDING_TORCH_LIT)),
+        "the pole stands with no flame over it: {:?}",
+        s.block(top).map(t::block_name)
+    );
+    let (lo, hi) = s.drawn_bounds(pole, top).expect("the standing torch is not drawn");
+    assert!(hi[1] - lo[1] > 1.5, "the standing torch is drawn {} tall, which is a flame on the grass", hi[1] - lo[1]);
+    assert!(lo[1] < GROUND as f32 + 1.1, "the torch is drawn from {} up, off the turf", lo[1]);
+    no_corrections(&s);
+}
+
+#[test]
+fn a_dry_stone_wall_laid_against_a_post_set_by_hand_meets_the_post() {
+    // **The pen's walls stood a quarter of a cell off every post**
+    // ("стены не доходят до балок"), and the question was the torches'
+    // again: the builder's pen or the game's walls. A player's pen, then: a
+    // pit prop stood on the floor by the ordinary right click -- which is
+    // what makes it a post in the middle of its cell -- with a finished
+    // course of dry stone laid either side of it along x. The post's cell
+    // has to be drawn wall to wall along the run at the stone's height
+    // (`types::prop_walls`), and a body walking at the gap is stopped by
+    // what it sees.
+    use primitive_shared::build::lay;
+    let mut s = Scenario::new();
+    let (x0, z) = FIELD;
+    s.stand_at(feet_on(x0, z));
+    let floor = (x0 + 2, GROUND, z + 2);
+    // Bare turf with nothing standing on it, so the click lands on its top.
+    s.build(&[(floor, t::BLOCK_GRASS), ((floor.0, GROUND + 1, floor.2), t::BLOCK_AIR)]);
+    s.give(t::BLOCK_PROP, 1);
+    s.select(t::BLOCK_PROP);
+    s.seconds(0.3);
+    s.look_at_face(floor, (0, 1, 0));
+    assert_eq!(s.aimed().map(|(c, _)| c), Some(floor), "the click would not land on the floor");
+    s.use_aimed();
+    let post = (floor.0, GROUND + 1, floor.2);
+    assert!(
+        s.until(3.0, |s| s.block(post).is_some_and(|b| t::is_prop(b) && b & t::PROP_CENTRED != 0)),
+        "the prop did not stand in the middle of its cell: {:?}",
+        s.block(post).map(|b| (t::block_name(t::block_kind(b)), format!("{b:#x}")))
+    );
+    let mut stone = lay(t::BLOCK_PEBBLE, t::BLOCK_PEBBLE, false, t::BLOCK_GRASS, true).unwrap().result;
+    for _ in 0..3 {
+        stone = lay(stone, t::BLOCK_PEBBLE, false, t::BLOCK_GRASS, true).unwrap().result;
+    }
+    s.build(&[((post.0 - 1, post.1, post.2), stone), ((post.0 + 1, post.1, post.2), stone)]);
+    s.seconds(0.5);
+    // The two faces of the wall, x by x across the post's cell, as the
+    // client draws the chunk: a face looking out of the wall (along z) has
+    // to cover every quarter of the run at the stone's height, the two
+    // beside the post included. (`drawn_bounds` cannot say it: it leaves out
+    // faces lying on a cell's sides, and a wall's faces are nothing else.)
+    let pos = ChunkPos::from_world(post.0, post.2);
+    let mesh = s.mesh(pos);
+    let origin = [pos.x as f32 * 16.0, 0.0, pos.z as f32 * 16.0];
+    let covered = |x: f32, side_z: f32| {
+        let y = post.1 as f32 + 0.5;
+        mesh.indices[..mesh.leaf_end as usize].chunks_exact(3).any(|tri| {
+            let p = [tri[0], tri[1], tri[2]].map(|i| {
+                let v = mesh.vertices[i as usize].position;
+                [v[0] + origin[0], v[1], v[2] + origin[2]]
+            });
+            let flat = p.iter().all(|c| (c[2] - side_z).abs() < 0.01);
+            let (x0, x1) = (p.iter().map(|c| c[0]).fold(f32::MAX, f32::min), p.iter().map(|c| c[0]).fold(f32::MIN, f32::max));
+            let (y0, y1) = (p.iter().map(|c| c[1]).fold(f32::MAX, f32::min), p.iter().map(|c| c[1]).fold(f32::MIN, f32::max));
+            flat && x0 <= x && x <= x1 && y0 <= y && y <= y1
+        })
+    };
+    let mut open = Vec::new();
+    for quarter in [0.125f32, 0.375, 0.625, 0.875] {
+        for side_z in [post.2 as f32, post.2 as f32 + 1.0] {
+            if !covered(post.0 as f32 + quarter, side_z) {
+                open.push(format!("{quarter} along the post's cell, on the face at z {}", side_z - post.2 as f32));
+            }
+        }
+    }
+    assert!(open.is_empty(), "daylight between the wall and the post: nothing drawn at {open:?}");
+    no_corrections(&s);
+}
+
 // ---------------------------------------------------------------- the pack's way to the book
 
 /// **On a phone with no map, the pack is the way to the recipe book and
