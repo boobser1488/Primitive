@@ -1585,6 +1585,12 @@ pub struct CraftingApi {
     ) -> Status,
     /// Every recipe whose output is this block, into `out`. The question
     /// a mod asks to answer "how does a player get one of these".
+    ///
+    /// Neither this nor [`Self::recipes_using`] lists a **retired** row:
+    /// one kept in the table only so the indices after it keep their
+    /// meaning. Such a row is still read by its index, and
+    /// [`Self::feasibility`] answers `MissingIngredients` for it whatever
+    /// the pack holds; [`Self::craft`] makes nothing of it.
     pub recipes_making: unsafe extern "C" fn(
         HostHandle,
         BlockId,

@@ -443,8 +443,11 @@ const fn assemble<const N: usize>(stations: &[(Station, &[Row])]) -> [Recipe; N]
 // be cut out of the table: every row after it would be renamed. These are
 // the rows that made one thing out of another that it could never be:
 //
-// * "beam" -- six boards back into a whole log;
-// * "mulch" and "thatch" -- four leaves or eight fibres into a block of earth;
+// * "beam", and every wood's beam after it ("birch beam", "fir beam",
+//   "saxaul beam", "pine beam", "willow beam") -- six boards back into a
+//   whole log;
+// * "mulch", "thatch" and "reed thatch" -- four leaves, eight fibres or
+//   four reeds into a block of earth;
 // * "turf" -- earth and leaves into a living sod;
 // * "knapped stone" and "flint knapping" -- loose stones and flint pressed
 //   into a block of cobble;
@@ -472,8 +475,31 @@ const fn assemble<const N: usize>(stations: &[(Station, &[Row])]) -> [Recipe; N]
 // made out of what it could never be, but the barter stall, which the owner
 // struck out of the game altogether (`types::RETIRED_STALL`). Its row stays
 // for its number, like the rest.
-const RETIRED: &[&str] =
-    &["beam", "mulch", "turf", "thatch", "knapped stone", "flint knapping", "bundle leaves", "grass tuft", "stall"];
+//
+// The other woods' beams and "reed thatch" were the same mistake left
+// behind when "beam" and "thatch" went: the owner's ruling was that fibre
+// never becomes living grass and boards are never glued back into a log,
+// and a birch log out of birch boards is the oak's beam with another bark.
+// Rejected: **keeping the woods' beams as "joinery"** -- six boards make a
+// log's worth of something, but that something is a frame or a chest, and
+// those rows exist; a beam that *is* a log is the one thing it cannot be.
+const RETIRED: &[&str] = &[
+    "beam",
+    "mulch",
+    "turf",
+    "thatch",
+    "knapped stone",
+    "flint knapping",
+    "bundle leaves",
+    "grass tuft",
+    "stall",
+    "birch beam",
+    "reed thatch",
+    "fir beam",
+    "saxaul beam",
+    "pine beam",
+    "willow beam",
+];
 
 /// Whether this row is one of the retired ones: kept for its index, never
 /// offered, never made.

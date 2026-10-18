@@ -154,7 +154,9 @@ fn every_block_has_a_name_in_every_language() {
 #[test]
 fn every_recipe_has_a_name_in_every_language() {
     let mut missing = Vec::new();
-    for recipe in primitive_shared::crafting::RECIPES {
+    // A retired row is never drawn, so it is not owed a name (see the
+    // note on `names::RECIPES`).
+    for recipe in primitive_shared::crafting::RECIPES.iter().filter(|r| !primitive_shared::crafting::is_retired(r)) {
         match recipe_row(recipe.name) {
             Some(row) => {
                 for language in Language::ALL {

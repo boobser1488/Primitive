@@ -725,23 +725,30 @@ fn no_recipe_makes_its_own_ingredient_for_free() {
 
 #[test]
 fn a_recipe_loop_cannot_multiply_blocks() {
-    // Planks and logs convert both ways. Round-tripping must lose
-    // material, or a player can sit in the menu making logs.
-    let mut inventory = Inventory::new();
-    inventory.add(BLOCK_LOG, 4);
-    let before = inventory.count(BLOCK_LOG);
-
-    for _ in 0..4 {
-        made(&mut inventory, &RECIPES[0], KILN); // log -> 4 planks
+    // Planks and logs used to convert both ways, and a round trip had to
+    // lose material or a player could sit in the menu making logs. Now
+    // they go one way only: a log of any wood split into boards stays
+    // boards, whatever else in the table is run on them after.
+    for wood in crate::wood::WOODS.iter() {
+        let mut pack = Inventory::new();
+        pack.add(wood.log, 4);
+        pack.add(BLOCK_STONE_AXE, 1);
+        let split = RECIPES
+            .iter()
+            .find(|r| r.output.0 == wood.planks && r.inputs.contains(&(wood.log, 1)) && !is_retired(r))
+            .unwrap_or_else(|| panic!("no way to split {}", crate::types::block_name(wood.log)));
+        while made(&mut pack, split, KILN) {}
+        // Every row, a few times over: bounded, because a row that hands
+        // its own tool back would otherwise spin here forever.
+        for _ in 0..4 {
+            for row in RECIPES {
+                for _ in 0..16 {
+                    made(&mut pack, row, KILN);
+                }
+            }
+        }
+        assert_eq!(pack.count(wood.log), 0, "{} came back out of its own boards", crate::types::block_name(wood.log));
     }
-    for _ in 0..4 {
-        made(&mut inventory, &RECIPES[1], KILN); // 4 planks -> log
-    }
-    assert!(
-        inventory.count(BLOCK_LOG) <= before,
-        "a full round trip created logs: {before} became {}",
-        inventory.count(BLOCK_LOG)
-    );
 }
 
 #[test]
@@ -869,13 +876,11 @@ fn a_recipe_runs_when_the_ingredients_are_there() {
 #[test]
 fn a_recipe_without_its_ingredients_changes_nothing() {
     let mut inventory = Inventory::new();
-    inventory.add(BLOCK_PLANKS, 5); // one short of the beam recipe
-    assert_eq!(
-        feasibility(&inventory, &RECIPES[1], KILN),
-        Feasibility::MissingIngredients
-    );
-    assert!(!made(&mut inventory, &RECIPES[1], KILN));
-    assert_eq!(inventory.count(BLOCK_PLANKS), 5, "a failed craft consumed something");
+    inventory.add(BLOCK_PLANKS, 1); // one short of "sticks"
+    let sticks = named("sticks");
+    assert_eq!(feasibility(&inventory, sticks, KILN), Feasibility::MissingIngredients);
+    assert!(!made(&mut inventory, sticks, KILN));
+    assert_eq!(inventory.count(BLOCK_PLANKS), 1, "a failed craft consumed something");
 }
 
 #[test]
@@ -942,15 +947,39 @@ fn nothing_is_made_out_of_what_it_could_never_be() {
         (BLOCK_FIBER, 8),
         (BLOCK_PEBBLE, 4),
         (BLOCK_FLINT, 2),
+        (crate::types::BLOCK_REEDS, 4),
     ] {
         pack.add(block, count);
+    }
+    for wood in crate::wood::WOODS.iter() {
+        pack.add(wood.planks, 6);
     }
     for name in RETIRED {
         let row = named(name);
         assert!(is_retired(row));
         assert_eq!(possible_crafts(&pack, row), 0, "{name} was offered");
         assert!(!made(&mut pack, row, KILN), "{name} was made");
-        assert!(uses(BLOCK_PLANKS).chain(uses(BLOCK_PEBBLE)).all(|(_, r)| r.name != *name), "{name} is still a use");
+        assert!(
+            row.inputs.iter().all(|&(input, _)| uses(input).all(|(_, r)| r.name != *name)),
+            "{name} is still a use"
+        );
+    }
+    // Earth, sod, living grass and a living crown are nobody's output:
+    // they are dug, cut and grown. Earth comes out of a row only as itself
+    // -- four handfuls a spade took off the ground packed back into the
+    // block they were ("pack earth").
+    for row in RECIPES.iter().filter(|r| !is_retired(r)) {
+        let kind = crate::types::block_kind(row.output.0);
+        if kind == crate::types::block_kind(BLOCK_DIRT) {
+            assert_eq!(row.inputs, &[(crate::types::BLOCK_HANDFUL_EARTH, 4)], "\"{}\" makes earth out of something else", row.name);
+        }
+        for (block, what) in [
+            (crate::types::BLOCK_GRASS, "sod"),
+            (crate::types::BLOCK_TALL_GRASS, "living grass"),
+            (crate::types::BLOCK_LEAVES, "a living crown"),
+        ] {
+            assert_ne!(kind, crate::types::block_kind(block), "\"{}\" makes {what}", row.name);
+        }
     }
     // ...and what they made comes from the world: sand from the shore
     // or a hammer, earth by digging, cobble with a pick.
@@ -2796,30 +2825,32 @@ fn a_sawn_log_is_six_boards_and_the_saw_comes_back_a_point_more_worn() {
 }
 
 #[test]
-fn sawing_and_beaming_cannot_make_wood_out_of_nothing() {
-    // The mill `Station::Bench` refused, asked of every wood: a log
-    // sawn into boards and the boards glued back into beams must never
-    // come out with more logs than it went in with.
+fn a_log_is_felled_and_never_made() {
+    // The mill `Station::Bench` refused, asked of every wood, and then the
+    // stronger rule the owner made of it: no row makes a log at all. A log
+    // of any wood comes off a tree; boards, sawn or split, are never glued
+    // back into one. A row that did would be a beam, and every beam is
+    // retired.
+    let logs: Vec<_> = crate::wood::WOODS.iter().map(|wood| crate::types::block_kind(wood.log)).collect();
+    for row in RECIPES.iter().filter(|r| !is_retired(r)) {
+        assert!(!logs.contains(&crate::types::block_kind(row.output.0)), "\"{}\" makes a log", row.name);
+    }
+    for name in ["beam", "birch beam", "fir beam", "saxaul beam", "pine beam", "willow beam"] {
+        assert!(is_retired(named(name)), "{name} is still made");
+    }
+    // ...and the saw still has its six boards out of a log of every wood,
+    // which is what it is bought for.
     for wood in crate::wood::WOODS.iter() {
         let saw_row = RECIPES
             .iter()
-            .find(|r| r.output.0 == wood.planks && used_tool(r).is_some())
+            .find(|r| r.output.0 == wood.planks && r.inputs.iter().any(|&(b, _)| b == crate::types::BLOCK_COPPER_SAW))
             .unwrap_or_else(|| panic!("no sawn row for {}", crate::types::block_name(wood.log)));
-        let beam_row = RECIPES
-            .iter()
-            .find(|r| r.output.0 == wood.log && r.inputs.iter().any(|&(b, _)| b == wood.planks))
-            .expect("no beam row");
         let mut pack = Inventory::new();
-        pack.add(wood.log, 12);
+        pack.add(wood.log, 2);
         pack.add(crate::types::BLOCK_IRON_SAW, 1);
         while made(&mut pack, saw_row, Heat::NONE) {}
-        while made(&mut pack, beam_row, Heat::NONE) {}
-        assert!(
-            pack.count(wood.log) <= 12,
-            "sawing and beaming {} made {} logs out of 12",
-            crate::types::block_name(wood.log),
-            pack.count(wood.log)
-        );
+        assert_eq!(pack.count(wood.log), 0, "the saw would not take {}", crate::types::block_name(wood.log));
+        assert_eq!(pack.count(wood.planks), 12, "two {} did not saw into twelve boards", crate::types::block_name(wood.log));
     }
 }
 

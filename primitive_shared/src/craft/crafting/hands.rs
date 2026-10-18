@@ -20,13 +20,13 @@ pub(super) const ROWS: &[Row] = &[
     r(0, "planks", &[(BLOCK_LOG, 1), (BLOCK_STONE_AXE, 1)], (BLOCK_PLANKS, 4))
         .returns(&[(BLOCK_STONE_AXE, 1)]),
 
-    // **Six boards a beam, not four**, and the saw is why. A log split with
-    // an axe is four boards ("planks"); a log sawn is six ("sawn planks", at
-    // the end of the table). While a beam took four back, a saw was a mill:
-    // six boards out, four back in, two boards out of nothing every turn --
-    // the loop `a_recipe_loop_cannot_multiply_blocks` exists to catch. Six is
-    // what a log's worth of boards is once there is a way to get all of them,
-    // and boards split by hand simply do not go back into a whole log.
+    // **Retired** (`crafting::RETIRED`), with every wood's beam after it:
+    // six boards glued back into a whole log, which no glue does -- a log is
+    // a tree, felled. It was six boards and not four because of the saw: a
+    // log sawn is six ("sawn planks"), and while a beam took four back a saw
+    // was a mill, two boards out of nothing every turn. With no beam at all
+    // there is no loop to price, and `a_recipe_loop_cannot_multiply_blocks`
+    // now says the stronger thing: nothing in the table makes a log.
     r(1, "beam", &[(BLOCK_PLANKS, 6)], (BLOCK_LOG, 1)),
 
     // The other way round from knapping: a block of cobble broken
@@ -40,6 +40,8 @@ pub(super) const ROWS: &[Row] = &[
     // recipe's identity on the wire.
     r(2, "split cobble", &[(BLOCK_COBBLESTONE, 1)], (BLOCK_PEBBLE, 3)),
     r(3, "mulch", &[(BLOCK_LEAF_HANDFUL, 4)], (BLOCK_DIRT, 1)),
+    // "turf" is retired (`crafting::RETIRED`): earth and leaves are not a
+    // living sod. Sod is cut with the earth under it.
     r(4, "turf", &[(BLOCK_DIRT, 2), (BLOCK_LEAF_HANDFUL, 2)], (BLOCK_GRASS, 1)),
 
     // **Sand is dug off a beach or a river bar, or crushed with a hammer.**
@@ -63,25 +65,16 @@ pub(super) const ROWS: &[Row] = &[
     // carrying home when it is not burnt where it fell.
     r(7, "cactus sticks", &[(BLOCK_CACTUS_LOG, 1)], (BLOCK_STICK, 3)),
 
-    // Thatch: a use for the fibre a field is full of, and the only
-    // way to get dirt without digging it.
-    //
-    // This used to take the tufts themselves. Pulling grass up now
-    // yields fibre instead (see `types::block_drop`), so the recipe
-    // follows the material rather than being left asking for
-    // something a player can no longer collect.
+    // **Retired** (`crafting::RETIRED`): eight fibres into a block of
+    // earth. It was "the only way to get dirt without digging it", which
+    // is exactly what was wrong with it -- string is not soil. Earth is dug.
     r(8, "thatch", &[(BLOCK_FIBER, 8)], (BLOCK_DIRT, 1)),
 
-    // ...and back the other way, so a field is a renewable thing
-    // rather than one a player can strip permanently. Twisting the
-    // fibre back into a tuft costs more than one tuft yields, which
-    // is what stops it being a loop that prints dirt.
-    // **Rooted, and so it wilts** (`garden::ROOTED_FRESH`): a tuft that
-    // is to be planted has to be one a player can plant, and only a
-    // plant with its root goes into the ground now. It is the one tuft
-    // that comes out of a recipe, and it is on the same clock as the one
-    // dug out of a meadow -- twisted at home and carried a day, it is
-    // dead stalks.
+    // **Retired** (`crafting::RETIRED`): three fibres twisted back into a
+    // rooted, living tuft. It was there so a field could be planted again,
+    // and a meadow does that by itself -- bare earth beside sod grows over
+    // and mown sod grows its grass back (the server's `growth`) -- and a
+    // tuft to plant is dug out of a meadow with its root.
     r(9, "grass tuft", &[(BLOCK_FIBER, 3)], (BLOCK_TALL_GRASS | crate::garden::ROOTED_FRESH, 1)),
 
     // Four loose stones knapped into one block of cobble. The
@@ -96,10 +89,10 @@ pub(super) const ROWS: &[Row] = &[
     // all before there is any rope to make.
     r(11, "bound sticks", &[(BLOCK_FIBER, 2), (BLOCK_PLANKS, 1)], (BLOCK_STICK, 3)),
 
-    // Flint is what you knap *with*. A nodule struck against loose
-    // stone splits it cleanly, so two of them go as far as four
-    // pebbles alone do -- which is the whole reason to bend down for
-    // the black stones as well as the grey ones.
+    // **Retired** (`crafting::RETIRED`): two flints and two pebbles into
+    // two blocks of cobble. Knapping takes stone *off* a flint; it never
+    // presses loose stones into a block. Cobble comes out of rock with a
+    // pick.
     r(12, "flint knapping", &[(BLOCK_FLINT, 2), (BLOCK_PEBBLE, 2)], (BLOCK_COBBLESTONE, 2)),
 
     // **The joined chest**: boards let into a pegged frame. This row
@@ -125,9 +118,13 @@ pub(super) const ROWS: &[Row] = &[
     // middle renames every recipe after it.
     r(15, "birch planks", &[(BLOCK_BIRCH_LOG, 1), (BLOCK_STONE_AXE, 1)], (BLOCK_BIRCH_PLANKS, 4))
         .returns(&[(BLOCK_STONE_AXE, 1)]),
+    // Retired with "beam", for its reason.
     r(16, "birch beam", &[(BLOCK_BIRCH_PLANKS, 6)], (BLOCK_BIRCH_LOG, 1)),
 
-    // **Four handfuls pressed into a block of leaves**, for the player who
+    // **Retired** (`crafting::RETIRED`): handfuls of dead leaves pressed
+    // back into a living crown. What follows is why it was there.
+    //
+    // Four handfuls pressed into a block of leaves, for the player who
     // wants a hedge or a roof of green. Breaking leaves gives the handful
     // (`types::BLOCK_LEAF_HANDFUL`), so without this row a leaf block
     // would be a thing the world has and a player can never place. Plain
@@ -488,9 +485,10 @@ pub(super) const ROWS: &[Row] = &[
     // tuft is a handful.
     r(56, "reed fibre", &[(BLOCK_REEDS, 1)], (BLOCK_FIBER, 2)),
 
-    // Thatch from reeds, which is what thatch actually is. The
-    // fibre recipe above is the general one; this is the shortcut
-    // for somebody standing in a marsh with nothing else to do.
+    // **Retired** (`crafting::RETIRED`): four reeds into a block of earth.
+    // It was the marsh's shortcut to "thatch", and went with it -- a bundle
+    // of reeds is a roof ("thatch roof"), never the ground under one. Earth
+    // is dug.
     r(57, "reed thatch", &[(BLOCK_REEDS, 4)], (BLOCK_DIRT, 1)),
 
     // **Salting is by hand**, a haunch rubbed in a handful of salt, and the
@@ -960,6 +958,7 @@ pub(super) const ROWS: &[Row] = &[
     // out of a wood has to be a row as the birch's is.
     r(175, "fir planks", &[(BLOCK_FIR_LOG, 1), (BLOCK_STONE_AXE, 1)], (BLOCK_FIR_PLANKS, 4))
         .returns(&[(BLOCK_STONE_AXE, 1)]),
+    // The beams here are retired with "beam", for its reason.
     r(176, "fir beam", &[(BLOCK_FIR_PLANKS, 6)], (BLOCK_FIR_LOG, 1)),
     r(177, "saxaul planks",
         &[(BLOCK_SAXAUL_LOG, 1), (BLOCK_STONE_AXE, 1)],
@@ -1030,11 +1029,13 @@ pub(super) const ROWS: &[Row] = &[
     // timber and a fire's charcoal are the rows a wood cannot share.
     r(193, "pine planks", &[(BLOCK_PINE_LOG, 1), (BLOCK_STONE_AXE, 1)], (BLOCK_PINE_PLANKS, 4))
         .returns(&[(BLOCK_STONE_AXE, 1)]),
+    // Retired with "beam".
     r(194, "pine beam", &[(BLOCK_PINE_PLANKS, 6)], (BLOCK_PINE_LOG, 1)),
     r(196, "willow planks",
         &[(BLOCK_WILLOW_LOG, 1), (BLOCK_STONE_AXE, 1)],
         (BLOCK_WILLOW_PLANKS, 4))
         .returns(&[(BLOCK_STONE_AXE, 1)]),
+    // Retired with "beam".
     r(197, "willow beam", &[(BLOCK_WILLOW_PLANKS, 6)], (BLOCK_WILLOW_LOG, 1)),
 
     // **A moss dressing**: two wads of moss for a bandage, where fibre takes
@@ -1063,9 +1064,9 @@ pub(super) const ROWS: &[Row] = &[
     // asked a bench to open. Rejected: *a workshop row that yields more
     // boards from a log*. It was the obvious first bonus and it is a mill:
     // six boards a log against "beam" taking four back is two boards out of
-    // nothing every turn of the loop. (The saw now does yield six, and the
-    // beam costs six for it -- see "beam". What a saw is, a bench is not: a
-    // tool bought with two ingots, not a place.)
+    // nothing every turn of the loop. (The saw now does yield six, and no
+    // board goes back into a log at all -- see "beam". What a saw is, a
+    // bench is not: a tool bought with two ingots, not a place.)
     r(200, "workbench", &[(BLOCK_LOG, 1), (BLOCK_STICK, 4), (BLOCK_PEG, 4)], (BLOCK_WORKBENCH, 1)),
     r(201, "mason block", &[(BLOCK_COBBLESTONE, 4), (BLOCK_LOG, 1)], (BLOCK_MASON_BLOCK, 1)),
     r(202, "potter's wheel",

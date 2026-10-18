@@ -1117,6 +1117,14 @@ pub const BLOCKS: &[Name] = &[
 
 /// Every recipe, by `Recipe::name`, in `crafting::RECIPES`'s order.
 ///
+/// **A retired row has no name here** (`crafting::is_retired`): it is
+/// never offered, never in the book, never known, so a translation of it
+/// is one somebody keeps fixing for a word no player reads. The old rows
+/// that still carry one ("mulch", "knapped stone", "stall") kept theirs
+/// from before this was decided; a row retired since loses its name with
+/// its place in the game. Should one ever be drawn, `or_readable` shows
+/// the identifier rather than a blank.
+///
 /// A recipe's name is the thing made, as `Recipe::name` asks, and the
 /// translations keep it a noun where the language allows ("Обжиг
 /// горшка", not "обжечь горшок"): the book's column is a list of things,
@@ -1125,22 +1133,15 @@ pub const BLOCKS: &[Name] = &[
 /// the translations are shortened the same way for the same reason.
 pub const RECIPES: &[Name] = &[
     Name { id: "planks", en: "Planks", simple: "Boards", ru: "Доски", pl: "Deski" },
-    Name { id: "beam", en: "Beam", simple: "Log from boards", ru: "Брус", pl: "Belka" },
     Name { id: "split cobble", en: "Split cobble", simple: "Broken cobblestone", ru: "Колотый булыжник", pl: "Rozbity bruk" },
     Name { id: "mulch", en: "Mulch", simple: "Leaf soil", ru: "Перегной", pl: "Ściółka" },
-    Name { id: "turf", en: "Turf", simple: "Grass ground", ru: "Дёрн", pl: "Darń" },
     Name { id: "sand", en: "Sand", simple: "Sand", ru: "Песок", pl: "Piasek" },
     Name { id: "sticks", en: "Sticks", simple: "Sticks", ru: "Палки", pl: "Patyki" },
-    Name { id: "thatch", en: "Thatch", simple: "Grass soil", ru: "Травяной настил", pl: "Strzecha" },
-    Name { id: "grass tuft", en: "Grass tuft", simple: "Tuft of grass", ru: "Пучок травы", pl: "Kępka trawy" },
     Name { id: "knapped stone", en: "Knapped stone", simple: "Stone from pebbles", ru: "Сбитый булыжник", pl: "Łupany kamień" },
     Name { id: "bound sticks", en: "Bound sticks", simple: "Sticks from a board", ru: "Связанные палки", pl: "Związane patyki" },
-    Name { id: "flint knapping", en: "Flint knapping", simple: "Stone from flint", ru: "Оббитый кремень", pl: "Łupanie krzemienia" },
     Name { id: "chest", en: "Chest", simple: "Storage box", ru: "Сундук", pl: "Skrzynia" },
     Name { id: "sifted gravel", en: "Sifted gravel", simple: "Flint from gravel", ru: "Просеянный гравий", pl: "Przesiany żwir" },
     Name { id: "birch planks", en: "Birch planks", simple: "Birch boards", ru: "Берёзовые доски", pl: "Brzozowe deski" },
-    Name { id: "birch beam", en: "Birch beam", simple: "Birch log from boards", ru: "Берёзовый брус", pl: "Brzozowa belka" },
-    Name { id: "bundle leaves", en: "Bundle leaves", simple: "Leaf bundle", ru: "Связка листвы", pl: "Wiązka liści" },
     Name { id: "flint flakes", en: "Flint flakes", simple: "Sharp flint chips", ru: "Отщепы", pl: "Odłupki" },
     Name { id: "worked stick", en: "Worked stick", simple: "Shaped stick", ru: "Обработанное древко", pl: "Obrobiony kij" },
     Name { id: "knife head", en: "Knife head", simple: "Flint blade", ru: "Головка ножа", pl: "Ostrze noża" },
@@ -1180,7 +1181,6 @@ pub const RECIPES: &[Name] = &[
     Name { id: "wrought iron", en: "Wrought iron", simple: "Iron bar from a lump", ru: "Кричное железо", pl: "Żelazo kute" },
     Name { id: "campfire", en: "Campfire", simple: "Campfire", ru: "Костёр", pl: "Ognisko" },
     Name { id: "reed fibre", en: "Reed fibre", simple: "Fibre from reeds", ru: "Волокно из камыша", pl: "Włókno z sitowia" },
-    Name { id: "reed thatch", en: "Reed thatch", simple: "Reed soil", ru: "Камышовый настил", pl: "Strzecha z sitowia" },
     Name { id: "cooked meat", en: "Cooked meat", simple: "Cooked meat", ru: "Жареное мясо", pl: "Pieczone mięso" },
     Name { id: "cook hare", en: "Cooked hare", simple: "Cooked hare meat", ru: "Жареная зайчатина", pl: "Pieczona zajęczyna" },
     Name { id: "cook fowl", en: "Cooked fowl", simple: "Cooked bird meat", ru: "Жареная птица", pl: "Pieczony drób" },
@@ -1335,12 +1335,9 @@ pub const RECIPES: &[Name] = &[
     Name { id: "snowshoes", en: "Snowshoes", simple: "Shoes for deep snow", ru: "Снегоступы", pl: "Rakiety śnieżne" },
     Name { id: "nettle cloth", en: "Nettle cloth", simple: "Cloth from nettles", ru: "Крапивное полотно", pl: "Płótno z pokrzywy" },
     Name { id: "fir planks", en: "Fir planks", simple: "Fir boards", ru: "Еловые доски", pl: "Jodłowe deski" },
-    Name { id: "fir beam", en: "Fir beam", simple: "Fir log from boards", ru: "Еловый брус", pl: "Jodłowa belka" },
     Name { id: "pine planks", en: "Pine planks", simple: "Pine boards", ru: "Сосновые доски", pl: "Sosnowe deski" },
-    Name { id: "pine beam", en: "Pine beam", simple: "Pine log from boards", ru: "Сосновый брус", pl: "Sosnowa belka" },
     Name { id: "pine charcoal", en: "Pine charcoal", simple: "Charcoal from pine", ru: "Сосновый уголь", pl: "Węgiel sosnowy" },
     Name { id: "willow planks", en: "Willow planks", simple: "Willow boards", ru: "Ивовые доски", pl: "Wierzbowe deski" },
-    Name { id: "willow beam", en: "Willow beam", simple: "Willow log from boards", ru: "Ивовый брус", pl: "Wierzbowa belka" },
     Name { id: "willow coal", en: "Willow coal", simple: "Charcoal from willow", ru: "Ивовый уголь", pl: "Węgiel wierzbowy" },
     Name { id: "moss dressing", en: "Moss dressing", simple: "Bandage of moss", ru: "Моховая перевязка", pl: "Opatrunek z mchu" },
     Name { id: "workbench", en: "Workbench", simple: "Work table", ru: "Верстак", pl: "Warsztat" },
@@ -1370,7 +1367,6 @@ pub const RECIPES: &[Name] = &[
     Name { id: "branch roofing", en: "Branch roofing", simple: "Sticks and leaves roof", ru: "Кровля из веток", pl: "Poszycie z gałęzi" },
     Name { id: "branch roof", en: "Branch roof", simple: "Stick roof", ru: "Крыша из веток", pl: "Dach z gałęzi" },
     Name { id: "saxaul planks", en: "Saxaul planks", simple: "Desert tree boards", ru: "Доски саксаула", pl: "Deski z saksaułu" },
-    Name { id: "saxaul beam", en: "Saxaul beam", simple: "Desert tree log", ru: "Брус саксаула", pl: "Belka z saksaułu" },
     Name { id: "fir charcoal", en: "Fir charcoal", simple: "Charcoal from fir", ru: "Еловый уголь", pl: "Węgiel z jodły" },
     Name { id: "saxaul coal", en: "Saxaul charcoal", simple: "Charcoal from desert tree", ru: "Уголь саксаула", pl: "Węgiel z saksaułu" },
     Name { id: "nails", en: "Nails", simple: "Nails", ru: "Гвозди", pl: "Gwoździe" },
