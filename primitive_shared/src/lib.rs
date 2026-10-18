@@ -67,6 +67,10 @@ pub mod items;
 pub mod fight;
 pub mod building;
 pub mod wire;
+// Native Rust mods: the stamp, the chains, the blocks they add. Top level
+// rather than in a folder, because it is about the crate as a whole -- a
+// mod is checked against all of it. See `rustmod`'s note.
+pub mod rustmod;
 
 pub use world::{worldgen, ground, lode, fluid, dripstone, shore, placenames, wrap, season, weather, moon, lightning, drought, upheaval, meadow, showcase, tracks};
 pub use voxel::{types, blocks, packed, lighting, geometry, dig, weathering};

@@ -67,6 +67,8 @@ pub mod lighting;
 pub mod lod;
 pub mod map_paper;
 pub mod meadow;
+// A Rust mod's full-screen pass over the frame. See `rustmod`.
+pub mod mod_pass;
 pub mod mesh;
 /// Every model held to the collider it is walked into as.
 #[cfg(test)]

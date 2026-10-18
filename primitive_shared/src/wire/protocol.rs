@@ -724,7 +724,16 @@ pub type PlayerId = u64;
 /// `StallOffers`, and a 74 server a 75 client's `Build` as `StallOffer`.
 /// The block's id (665, `types::RETIRED_STALL`) and its recipe row (250) are
 /// kept unused rather than given to anything else, so only the messages move.
-pub const PROTOCOL_VERSION: u32 = 75;
+///
+/// **76: native Rust mods** (`rustmod`). `ClientMessage::Login` grew `mods`
+/// -- the mods this client runs that the server must run too -- and
+/// `ClientMessage::Mod` and `ServerMessage::Mod` were appended: a mod's own
+/// channel, its bytes carried and never read by the game. A 75 client's
+/// `Login` is a field short, which a 76 server would read the next frame
+/// into; told at `Hello` instead, it says which is newer. And
+/// `DisconnectReason::Mods` appended, the door's answer when the two lists
+/// differ.
+pub const PROTOCOL_VERSION: u32 = 76;
 
 /// How many skins a player figure can wear. The pictures are the client's
 /// (`player_model::SKIN_FILES`); the number is here because the server is
@@ -1820,6 +1829,11 @@ pub enum DisconnectReason {
     NotVerified,
     /// Too many wrong passwords in a row; the door stays shut this long.
     TooManyAttempts { wait_secs: u32 },
+    // ---- seventy-six, appended ----
+    /// The native Rust mods that must be on both ends are not the same on
+    /// both: the door's words, one clause a mod (`rustmod::compare` on the
+    /// server), naming each mod and both versions.
+    Mods(String),
 }
 
 impl std::fmt::Display for DisconnectReason {
@@ -1844,6 +1858,7 @@ impl std::fmt::Display for DisconnectReason {
             DisconnectReason::NotVerified => {
                 write!(f, "the server did not let you in: nobody answered its login window in time")
             }
+            DisconnectReason::Mods(why) => write!(f, "the mods differ: {why}"),
             DisconnectReason::TooManyAttempts { wait_secs } => {
                 write!(f, "too many wrong passwords; try again in {wait_secs} s")
             }
@@ -2661,6 +2676,11 @@ pub enum ClientMessage {
         /// The key this device was handed after its last password login
         /// on this server, for this name (`ServerMessage::DeviceKey`).
         device_key: String,
+        /// The native Rust mods this client runs that must be on both ends
+        /// (`rustmod::Side::Both`), sorted. The server compares them with its
+        /// own and refuses a difference with `DisconnectReason::Mods`.
+        /// Appended on seventy-six.
+        mods: Vec<crate::rustmod::ModTag>,
     },
     /// The player sent a server's window: which button (`None` when the
     /// window was sent another way, the Enter key in a field), and what
@@ -2732,6 +2752,14 @@ pub enum ClientMessage {
     /// the walk did not: the server counts at most one a
     /// `snakes::STRUGGLE_EVERY`, and only from a body at the rim.
     Struggle,
+    /// **A native mod's own message** on its own channel (`rustmod`). The
+    /// game carries the bytes and never reads them; the server hands them to
+    /// whichever mod took the channel, and drops them if none did. Appended
+    /// on seventy-six.
+    Mod {
+        channel: String,
+        bytes: Vec<u8>,
+    },
 }
 
 /// Messages the server sends to the client.
@@ -3692,6 +3720,12 @@ pub enum ServerMessage {
     /// already has, so the client ages it on from there. Appended on
     /// seventy-four.
     Tracks(Vec<crate::tracks::Print>),
+    /// **A native mod's own message** to its client half (`rustmod`); see
+    /// `ClientMessage::Mod`. Appended on seventy-six.
+    Mod {
+        channel: String,
+        bytes: Vec<u8>,
+    },
 }
 
 impl ClientMessage {
@@ -3789,6 +3823,8 @@ impl ClientMessage {
             | ClientMessage::Throw { .. }
             | ClientMessage::Breath { .. }
             | ClientMessage::Struggle
+            // A mod's bytes: whatever place is in them is the mod's to wrap.
+            | ClientMessage::Mod { .. }
             // Slots in the pack, not places in the world.
             | ClientMessage::SealJug { .. }
             | ClientMessage::BreakSeal { .. }
@@ -3901,6 +3937,7 @@ impl ServerMessage {
             | ServerMessage::Trail { .. }
             | ServerMessage::Operator { .. }
             | ServerMessage::Rejected(_)
+            | ServerMessage::Mod { .. }
             | ServerMessage::PlayerJoined { .. }
             | ServerMessage::PlayerLeft { .. }
             | ServerMessage::Chat { .. }

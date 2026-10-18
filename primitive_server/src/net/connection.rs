@@ -204,12 +204,13 @@ async fn run_connection(
 
     // ---- who this is ----
     let login = tokio::time::timeout(handshake_time, incoming.recv()).await;
-    let (username, server_password, device_key) = match login {
+    let (username, server_password, device_key, mods) = match login {
         Ok(Some(Ok(ClientMessage::Login {
             username,
             server_password,
             device_key,
-        }))) => (username, server_password, device_key),
+            mods,
+        }))) => (username, server_password, device_key, mods),
         Ok(Some(Err(e))) => return Err(e),
         Ok(None) => return Ok(()),
         Err(_) => {
@@ -225,6 +226,16 @@ async fn run_connection(
             return Ok(());
         }
     };
+
+    // **The mods, first of all**: a client without this server's mods is
+    // refused before its password is even looked at, because no password
+    // makes the two ends agree on what a block is -- and the answer names
+    // every mod that differs, both versions, so the player knows what to
+    // install rather than that "something" is wrong (`rustmod::compare`).
+    if let Some(why) = crate::rustmod::compare(&ctx.rust.door, &mods) {
+        refuse(&mut write_half, DisconnectReason::Mods(why)).await;
+        return Ok(());
+    }
 
     // The server's own password, before anything about the name: a
     // stranger without it learns nothing, not even whether a name is taken.
@@ -336,6 +347,11 @@ async fn run_connection(
         // empty pack before their own arrives is a visible glitch and a
         // window in which their things are briefly not theirs.
         let mut state = player.state.lock().unwrap_or_else(|e| e.into_inner());
+        // What a landing costs, through the Rust mods' chain if one wraps
+        // it (`rustmod::fall_damage`).
+        if !ctx.rust.fall_damage.is_native() {
+            state.vitals.fall_chain = Some(Arc::new(ctx.rust.fall_damage.clone()));
+        }
         state.yaw = restored.yaw;
         state.pitch = restored.pitch;
         // The figure everybody else sees: the server's to give, the same
@@ -1985,7 +2001,16 @@ async fn read_loop(
                 if riding {
                     let verdict = {
                         let mut state = handle.state.lock().unwrap_or_else(|e| e.into_inner());
-                        let verdict = state.anticheat.check_transform(x, y, z, on_ground, sequence, &ctx.world);
+                        let verdict = ctx.rust.judge_move.call(
+                            crate::rustmod::native_judge_move,
+                            &mut state.anticheat,
+                            x,
+                            y,
+                            z,
+                            on_ground,
+                            sequence,
+                            &ctx.world,
+                        );
                         if verdict.is_allowed() {
                             if yaw.is_finite() {
                                 state.yaw = yaw;
@@ -2037,9 +2062,19 @@ async fn read_loop(
                     // what a move backwards is measured from
                     // (`anticheat::BACKING_SPEED`).
                     state.anticheat.set_facing(yaw);
-                    let verdict = state
-                        .anticheat
-                        .check_transform(x, y, z, on_ground, sequence, &ctx.world);
+                    // Through the mods' chain (`rustmod::judge_move`): the
+                    // server's half of a player's physics. With nothing
+                    // wrapped it is `check_transform` itself.
+                    let verdict = ctx.rust.judge_move.call(
+                        crate::rustmod::native_judge_move,
+                        &mut state.anticheat,
+                        x,
+                        y,
+                        z,
+                        on_ground,
+                        sequence,
+                        &ctx.world,
+                    );
                     if verdict.is_allowed() {
                         // A world position is a client saying its feet are
                         // not on a raft's deck any more.
@@ -2231,6 +2266,16 @@ async fn read_loop(
             ClientMessage::Handshake(_) | ClientMessage::Login { .. } => {
                 handle.request_kick(DisconnectReason::Other("duplicate handshake".to_string()));
                 return Ok(());
+            }
+
+            // A native mod's own channel (`rustmod`): its handler, or
+            // nothing. **Called right here, in order**, on this player's own
+            // task: two messages a mod sends are handled in the order it sent
+            // them, which a handler moved onto a pool would not promise. What
+            // that costs is that a handler must be quick -- the same rule the
+            // C mods' events live under.
+            ClientMessage::Mod { channel, bytes } => {
+                crate::rustmod::deliver(&ctx, handle.id, &channel, &bytes);
             }
 
             // A server's window, answered or closed in the world. The same
@@ -2785,6 +2830,9 @@ fn barred_while_downed(msg: &ClientMessage) -> bool {
         // ...and the pull against a python's coils: a body on the ground in
         // them is still being squeezed, and writhing is what it has left.
         | ClientMessage::Struggle
+        // A mod's own message: the game cannot know what it is, and the mod
+        // that took the channel decides what a downed body may say on it.
+        | ClientMessage::Mod { .. }
         | ClientMessage::Disconnect
         | ClientMessage::Handshake(_)
         | ClientMessage::Login { .. }

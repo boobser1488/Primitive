@@ -1,0 +1,5 @@
+// See `low_gravity/rustmod.ron` for what this file is.
+(
+    name: "ping_pong",
+    enabled: true,
+)

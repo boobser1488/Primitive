@@ -339,6 +339,12 @@ enum Harm {
 }
 
 pub struct Vitals {
+    /// **The Rust mods' chain over [`fall_damage`]** (`rustmod`), or
+    /// `None`: a mod that changes how a body falls changes what a landing
+    /// costs, or a jump under a quarter of the gravity is a broken leg.
+    /// On the body, set when the player joins, because the two places that
+    /// charge a fall have the body and nothing else.
+    pub fall_chain: Option<std::sync::Arc<crate::rustmod::fall_damage::Hook>>,
     health: f32,
     dead: bool,
     /// Highest point reached since leaving the ground. `None` while
@@ -564,8 +570,17 @@ fn tiredness_factor(fatigue: f32, worst: f32) -> f32 {
 }
 
 impl Vitals {
+    /// [`fall_damage`], through the mods' chain when there is one.
+    fn fall_through_mods(&self, distance: f32, water_depth: u32) -> f32 {
+        match &self.fall_chain {
+            None => fall_damage(distance, water_depth, self.carried_kg),
+            Some(chain) => chain.call(fall_damage, distance, water_depth, self.carried_kg),
+        }
+    }
+
     pub fn new() -> Self {
         Self {
+            fall_chain: None,
             health: MAX_HEALTH,
             dead: false,
             fall_peak_y: None,
@@ -742,7 +757,7 @@ impl Vitals {
             let Some(peak) = self.fall_peak_y.take() else {
                 return Outcome::Unchanged;
             };
-            let damage = fall_damage(peak - y, water_depth, self.carried_kg);
+            let damage = self.fall_through_mods(peak - y, water_depth);
             if damage <= 0.0 {
                 return Outcome::Unchanged;
             }
@@ -771,7 +786,7 @@ impl Vitals {
             return Outcome::Unchanged;
         }
 
-        let damage = fall_damage(peak - y, 0, self.carried_kg);
+        let damage = self.fall_through_mods(peak - y, 0);
         // **A drop onto a spike cuts**, from two blocks rather than the
         // three a fall starts to hurt at -- the ledge a player drops off onto
         // rock for free costs a bandage onto dripstone. A leg, the roll's,

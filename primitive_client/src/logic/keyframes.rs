@@ -108,6 +108,11 @@ impl Reach {
     }
 
     /// Two movements at once: a blow struck while a mouthful is held up.
+    // Not `impl Add`: a reach is added to another in exactly one place, and
+    // an operator on it would invite `-` and `*` that mean nothing for a
+    // roll. Public since the client's modules are (`rustmod`), which is all
+    // that changed.
+    #[allow(clippy::should_implement_trait)]
     pub fn add(self, other: Reach) -> Reach {
         Reach { fist: self.fist + other.fist, shoulder: self.shoulder + other.shoulder, roll: self.roll + other.roll }
     }

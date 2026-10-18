@@ -526,6 +526,9 @@ pub struct Login {
     pub server_password: String,
     /// The key this device was given last time, or empty.
     pub device_key: String,
+    /// The native Rust mods that must be on both ends (`rustmod::Side::Both`),
+    /// sorted: what the server compares with its own.
+    pub mods: Vec<crate::rustmod::ModTag>,
 }
 
 impl Login {
@@ -541,6 +544,7 @@ impl Login {
             username: self.username.clone(),
             server_password: self.server_password.clone(),
             device_key: self.device_key.clone(),
+            mods: self.mods.clone(),
         }
     }
 }

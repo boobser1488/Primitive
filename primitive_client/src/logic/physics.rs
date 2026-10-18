@@ -130,8 +130,8 @@ impl StepEase {
 /// `escape_solids`.
 const MAX_ESCAPE: f32 = 1.2;
 
-const GRAVITY: f32 = -22.0;
-const JUMP_VELOCITY: f32 = 8.0;
+pub const GRAVITY: f32 = -22.0;
+pub const JUMP_VELOCITY: f32 = 8.0;
 const TERMINAL_VELOCITY: f32 = -50.0;
 
 // --- water ---
@@ -897,6 +897,14 @@ pub struct Player {
     /// move a step and is stopped there feels held, and one whose keys do
     /// nothing at all thinks the game has hung.
     pub coils: Option<Coils>,
+    /// **The Rust mods' chain over [`Player::update`]**
+    /// (`rustmod::player_step`), or `None` -- which is every player whose
+    /// client runs no mod that wraps the step, and which costs the step one
+    /// test of a pointer. On the body rather than in a static because a
+    /// process holds more than one client (two players in a scenario), and
+    /// one of them turning gravity down must not turn it down for the
+    /// other.
+    pub chain: Option<std::sync::Arc<crate::rustmod::player_step::Hook>>,
 }
 
 /// A python's hold on the player, as the server last said it: see
@@ -951,6 +959,7 @@ impl Player {
             treading: false,
             current: (0.0, 0.0),
             coils: None,
+            chain: None,
         }
     }
 
@@ -1075,6 +1084,37 @@ impl Player {
     /// collider compares is under a few blocks whatever the coordinates.
     #[allow(clippy::too_many_arguments)]
     pub fn update(
+        &mut self,
+        chunks: &ChunkManager,
+        other_players: &[DVec3],
+        wish_dir: Vec3,
+        look: Vec3,
+        jump_pressed: bool,
+        jump_held: bool,
+        sprinting: bool,
+        dt: f32,
+    ) {
+        match self.chain.clone() {
+            None => self.update_native(chunks, other_players, wish_dir, look, jump_pressed, jump_held, sprinting, dt),
+            Some(chain) => chain.call(
+                Player::update_native,
+                self,
+                chunks,
+                other_players,
+                wish_dir,
+                look,
+                jump_pressed,
+                jump_held,
+                sprinting,
+                dt,
+            ),
+        }
+    }
+
+    /// The game's own step, which [`Player::update`] is when no mod wraps
+    /// it, and which the mods' chain ends in when one does.
+    #[allow(clippy::too_many_arguments)]
+    pub fn update_native(
         &mut self,
         chunks: &ChunkManager,
         other_players: &[DVec3],

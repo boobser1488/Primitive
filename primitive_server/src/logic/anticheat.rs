@@ -415,6 +415,15 @@ impl AntiCheat {
         self.wrap
     }
 
+    /// **The thresholds this player is judged by, to change.** For a Rust
+    /// mod's `judge_move` (`rustmod`): a mod that lets a body jump higher
+    /// raises the climb it may make in the air for the call it wraps, and
+    /// puts it back after. Each player has their own copy, so a mod may
+    /// also change one player's for good.
+    pub fn settings_mut(&mut self) -> &mut AntiCheatSettings {
+        &mut self.cfg
+    }
+
     pub fn score(&self) -> f32 {
         self.score
     }

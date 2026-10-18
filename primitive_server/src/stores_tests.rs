@@ -185,6 +185,7 @@ fn every_field_of_the_server_is_in_the_list_of_stores_or_says_why_it_is_not() {
         smelting,
         #[cfg(feature = "mods")]
         mods,
+        rust,
         plugins,
         rules,
         profiles,
@@ -237,6 +238,7 @@ fn every_field_of_the_server_is_in_the_list_of_stores_or_says_why_it_is_not() {
         not_saved(smelting, "how far a burning hearth is: see `logic::smelting`"),
         #[cfg(feature = "mods")]
         stored(mods, "mods.bin"),
+        not_saved(rust, "the Rust mods' chains: function pointers, built again from the libraries at every start"),
         not_saved(plugins, "scripts, read from their own folder"),
         not_saved(rules, "the owner's rules are code"),
         stored(profiles, "players.bin"),
