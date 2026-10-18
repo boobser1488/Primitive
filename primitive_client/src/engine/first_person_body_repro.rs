@@ -2410,6 +2410,138 @@ fn the_elbow_at_every_fold() {
     }
 }
 
+/// One row of `the_axe_swung_frame_by_frame`: what is held, how far down the
+/// eye looks and how fast it is swept round, and what the crosshair is on a
+/// frame -- given whether a blow's head has come down yet -- as
+/// `frame::hands` tells the hand.
+struct Swung {
+    name: &'static str,
+    held: BlockId,
+    down: f32,
+    turn: f32,
+    aimed: fn(bool) -> Option<BlockId>,
+    frames: usize,
+}
+
+/// **"Топор при взмахе иногда резко отбрасывает влево. При ударе по дереву
+/// такого нет"** -- at grass and at air, in the first person, on a PC -- and
+/// **"левая рука исчезает при повороте камеры с предметом в руке"**. Every
+/// frame of an axe's blows at a trunk, at the turf at the feet twenty,
+/// thirty-five and fifty degrees down, and at a tuft cut by the first blow
+/// with nothing behind it; and of a slow turn of the look forty-five and
+/// sixty degrees down with the axe idle; at the owner's field of
+/// ninety-five. The hand is driven the way `frame::hands` drives it (`aim`,
+/// `set_dig_pace`, `update` with the dig flag); the figure under the eye
+/// is told it digs a tenth of a second after the hand starts and stops, as
+/// the server's echo of `ClientMessage::Digging` tells it; the body is
+/// stepped by `step_for_the_mod` and the picture drawn by
+/// `draw_for_the_mod`.
+///
+/// ```text
+/// GPU_REPRO_DIR=D:/primitive-night/axe/frames MOD_TAG=before \
+///     cargo test -p primitive_client --lib the_axe_swung_frame_by_frame -- --ignored --nocapture
+/// ```
+///
+/// `{tag}-swing-{row}-{frame:03}.png`, every frame; and on stdout, a frame a
+/// line, which fists hold the axe (`screen`, or the figure's with its left
+/// arm) and where the middle of the axe is on the screen, in half-heights of
+/// the frame, so a jump is a number as well as a picture. `ANIMS=turf,trunk`
+/// takes only those rows.
+#[test]
+#[ignore = "a tool: needs a GPU; photographs every frame of an axe's blows to GPU_REPRO_DIR"]
+fn the_axe_swung_frame_by_frame() {
+    use primitive_shared::types::{BLOCK_GRASS, BLOCK_LOG, BLOCK_TALL_GRASS, BLOCK_WEDGED_AXE as AXE};
+    let Some((device, queue)) = crate::engine::test_gpu() else {
+        println!("no GPU adapter on this machine; skipping");
+        return;
+    };
+    let out = std::env::var("GPU_REPRO_DIR").unwrap_or_else(|_| ".".to_string());
+    let tag = std::env::var("MOD_TAG").unwrap_or_else(|_| "after".to_string());
+    std::fs::create_dir_all(&out).expect("output directory");
+    let textures = TextureManager::load(device, queue, assets(), 16).expect("textures load");
+    // A trunk two blocks ahead of the eye, for the chop.
+    let trunk: Vec<(usize, usize, usize, BlockId)> = (4..9).map(|y| (10, y, 9, BLOCK_LOG)).collect();
+    let world = world_with(device, queue, &textures, &trunk);
+    let rig = Rig::new(device, queue, &textures, assets(), (960, 540), 4);
+    let fov = 95.0;
+    rig.fov.set(fov);
+    let dt = 1.0 / FPS;
+    let row = |name, down, aimed, frames| Swung { name, held: AXE, down, turn: 0.0, aimed, frames };
+    let rows = [
+        row("trunk", 6.0, |_| Some(BLOCK_LOG), 150),
+        row("turf-20", 20.0, |_| Some(BLOCK_GRASS), 150),
+        row("turf-35", 35.0, |_| Some(BLOCK_GRASS), 150),
+        row("turf-50", 50.0, |_| Some(BLOCK_GRASS), 150),
+        // A tuft goes at the first blow's head, and then there is nothing
+        // under the crosshair: the blow carries on into air.
+        row("tuft-then-air", 25.0, |struck| if struck { None } else { Some(BLOCK_TALL_GRASS) }, 90),
+        Swung { turn: 0.6, ..row("turn-45", 45.0, |_| None, 180) },
+        Swung { turn: 0.6, ..row("turn-60", 60.0, |_| None, 180) },
+    ];
+    let only = std::env::var("ANIMS").ok();
+    for row in rows.iter().filter(|r| only.as_ref().is_none_or(|only| only.split(',').any(|name| name == r.name))) {
+        let pitch = -row.down.to_radians();
+        let mut body = OwnBody::new();
+        let mut hand = crate::logic::hand::Hand::new();
+        let mut struck = false;
+        // The body settles into its stance first; the figure hears of the
+        // dig a round trip after the hand.
+        let (settle, echo) = (40, 6);
+        let mut dug: Vec<bool> = Vec::new();
+        let mut last: Option<glam::Vec2> = None;
+        for frame in 0..settle + row.frames {
+            let working = frame >= settle;
+            let aimed = if working { (row.aimed)(struck) } else { None };
+            dug.push(aimed.is_some());
+            let look_yaw = if working { row.turn * (frame - settle) as f32 * dt } else { 0.0 };
+            let own = me(Posture::Standing, dressed(row.held), STAND, 0.0, frame >= echo && dug[frame - echo]);
+            let eye = step_for_the_mod(&mut body, STAND, Resting::Standing.eye(STAND.as_dvec3()).as_vec3(), look_yaw, pitch, &own, false, None, fov);
+            let work = aimed.map(|block| primitive_shared::blocks::definition(primitive_shared::types::block_kind(block)).work);
+            hand.aim(work);
+            hand.set_dig_pace(aimed.and_then(|block| primitive_shared::dig::swing_seconds(block, Some(row.held))));
+            hand.update(dt, aimed.is_some(), 0.0, true, Some(row.held));
+            struck |= hand.struck_now();
+            body.step_hands(dt, Some(row.held), Some(&textures));
+            if !working {
+                continue;
+            }
+            let look = Vec3::new(look_yaw.cos() * pitch.cos(), pitch.sin(), look_yaw.sin() * pitch.cos());
+            let to_world = glam::Mat4::look_to_rh(eye - ORIGIN, look, Vec3::Y).inverse();
+            let mut g = Geometry::default();
+            draw_for_the_mod(&body, &hand, &world, &textures, eye, to_world, fov, row.held, &mut g);
+            // Where the middle of the axe is on the screen, in the frame's
+            // half-heights, in whichever fist holds it: the number a jump
+            // shows up in.
+            let screen = body.screen_hands();
+            let view = to_world.inverse();
+            let points: Vec<Vec3> = if screen {
+                g.held.0.iter().map(|v| Vec3::from(v.position)).chain(g.held_items.0.iter().map(|v| Vec3::from(v.position))).collect()
+            } else {
+                g.entity.0.iter().map(|v| Vec3::from(v.position)).chain(g.item.0.iter().map(|v| Vec3::from(v.position))).collect()
+            };
+            let middle = (!points.is_empty()).then(|| {
+                let m = points.iter().fold(Vec3::ZERO, |s, p| s + view.transform_point3(*p)) / points.len() as f32;
+                glam::Vec2::new(m.x, m.y) / (-m.z * (fov.to_radians() * 0.5).tan())
+            });
+            let stroke = hand.body_motion(Some(row.held)).stroke;
+            println!(
+                "[swing] {} {:03} {} stroke={:?} middle={:?} jump={:?}",
+                row.name,
+                frame - settle,
+                if screen { "screen" } else { "figure+left-arm" },
+                stroke.map(|s| (s.phase, s.target)),
+                middle,
+                middle.zip(last).map(|(m, l)| m - l)
+            );
+            last = middle;
+            let models = models(device, &g);
+            rig.frame(Look::After, Quality::Balanced, true, &world, &models, (eye, eye + look), 0.5);
+            let path = format!("{out}/{tag}-swing-{}-{:03}.png", row.name, frame - settle);
+            rig.read().save(&path).expect("write png");
+        }
+    }
+}
+
 /// What `the_back_to_things_and_a_dig_as_the_eye_sees_them` stands the
 /// player against, in world cells on the grass (y = 4): a wall three high,
 /// a corner of two, a chest, and a stair with a wall behind it.

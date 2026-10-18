@@ -2442,3 +2442,186 @@ fn with_the_figure_s_arms_in_a_wall_the_screen_s_hold_what_is_held_and_it_travel
     }
     assert!(body.figure_arms(), "off the wall the figure did not get its arms back");
 }
+
+// ---- an axe swung at grass, into air and at a trunk ----
+
+/// What the hand is swinging at on a frame, and whether the button is
+/// digging it -- given whether a blow's head has come down yet.
+type Aim = fn(bool) -> (Option<primitive_shared::blocks::Work>, bool);
+
+/// One frame of `an_axe_at_work`: what the eye saw of the axe, and the blow.
+type AxeFrame = (HeldSeen, Option<crate::logic::hand::Stroke>);
+
+/// **An axe at work under the eye, a frame at a time, as the game runs it**:
+/// the look `down` degrees under the level and swept round at `turn` radians
+/// a second; the hand told what the crosshair is on and whether it is
+/// digging (`aimed`) and stepped as `frame::hands` steps it, its blows fitted
+/// to a bite of `pace` seconds; the player's own line saying they dig a tenth
+/// of a second after the hand does and stop a tenth of a second after it
+/// stops -- the server's echo of `ClientMessage::Digging`, which is what the
+/// figure under the eye works by -- unless `figure_works` is false; and what
+/// the eye sees of the axe each frame (`OwnBody::what_the_eye_sees_held`), at
+/// the owner's field of ninety-five. The first second is the body settling
+/// into the look, and is not returned.
+fn an_axe_at_work(down: f32, turn: f32, frames: usize, aimed: Aim, pace: f32, figure_works: bool) -> Vec<AxeFrame> {
+    use primitive_shared::types::BLOCK_WEDGED_AXE as AXE;
+    let fov = 95f32.to_radians();
+    let settle = 60;
+    let echo = 6;
+    let pitch = -down.to_radians();
+    let mut body = OwnBody::new();
+    let mut hand = crate::logic::hand::Hand::new();
+    let mut struck = false;
+    let mut said: Vec<bool> = Vec::new();
+    let mut out = Vec::new();
+    for frame in 0..settle + frames {
+        let working = frame >= settle;
+        let (target, digging) = if working { aimed(struck) } else { (None, false) };
+        said.push(digging);
+        let mut own = me(Posture::Standing, Outfit { holding: AXE, ..Outfit::BARE });
+        own.gesture.digging = figure_works && frame >= echo && said[frame - echo];
+        let look_yaw = if working { turn * (frame - settle) as f32 * FRAME } else { 0.0 };
+        body.step(FRAME, &Moment { feet: FEET, look_yaw, pitch, on_ground: true, own: Some(&own), horse_yaw: None, free_look: None, fov_y: fov });
+        hand.aim(target);
+        hand.set_dig_pace(digging.then_some(pace));
+        hand.update(FRAME, digging, 0.0, true, Some(AXE));
+        struck |= hand.struck_now();
+        let eye = eye_over(Posture::Standing, FEET, 0.0).as_vec3();
+        let look = Vec3::new(look_yaw.cos() * pitch.cos(), pitch.sin(), look_yaw.sin() * pitch.cos());
+        let to_world = Mat4::look_to_rh(eye, look, Vec3::Y).inverse();
+        let motion = hand.body_motion(Some(AXE));
+        let seen = body.what_the_eye_sees_held(FRAME, Vec3::ZERO, to_world, fov, motion, AXE, 0.8);
+        if working {
+            out.push((seen, motion.stroke));
+        }
+    }
+    out
+}
+
+/// The frames a run changed which fists hold the axe on -- the screen's
+/// arm or the figure's.
+fn hand_overs(run: &[AxeFrame]) -> Vec<usize> {
+    run.windows(2).enumerate().filter(|(_, pair)| pair[0].0.screen != pair[1].0.screen).map(|(i, _)| i + 1).collect()
+}
+
+/// **"Топор при взмахе иногда резко отбрасывает влево. При ударе по дереву
+/// такого нет"** -- at grass and into air, first person, on a PC. A blow at
+/// the turf at the feet, at a tuft and on into air after it, is struck with
+/// the look ten to sixty degrees down, where the screen's arm hands what it
+/// holds to the figure's fist (`HANDOFF`) and the figure's fist takes it
+/// where it shows (`figure_shows_it`); a trunk is chopped at a level look,
+/// where neither happens. And the figure under the eye works too -- the
+/// server's echo of the dig sets its own arm swinging (`Drive::working`), on
+/// its own clock, a different blow of a different length.
+///
+/// That arm leaked into the eye's in two ways, and both were what the
+/// owner saw. **Inside the hand-over** the screen's axe was carried towards
+/// the figure's fist *as the figure's own blow had it that frame* -- at
+/// thirty-five degrees down nine tenths of the way -- so every blow at the
+/// turf was the eye's blow plus most of the figure's, out of step: the axe
+/// came down on the turf and was then flung up to the left past the eye
+/// and back, on one blow and not the next, by where the two clocks happened
+/// to be. **Past it** which fist held the axe was decided by where the
+/// figure's working fist had it: the figure's blow took it under the floor
+/// and back, the axe jumped between the two fists in the middle of a blow,
+/// and the left arm -- the figure's, drawn only while the figure holds --
+/// blinked with it. A trunk at eye level hands nothing over, which is why a
+/// tree never did it.
+///
+/// So: at a steady look the axe stays in one pair of fists for the whole of
+/// the work, every blow at the turf draws the same path as the one before
+/// it, and the blow that cuts a tuft and carries on into air is drawn
+/// exactly as it is with the figure idle.
+#[test]
+fn an_axe_swung_at_grass_and_into_air_is_held_by_one_pair_of_fists_and_every_blow_draws_the_same_path() {
+    use primitive_shared::blocks::Work;
+    let turf: Aim = |_| (Some(Work::Any), true);
+    let trunk: Aim = |_| (Some(Work::Wood), true);
+    let tuft_then_air: Aim = |struck| if struck { (None, false) } else { (Some(Work::Plant), true) };
+    let mut wrong = Vec::new();
+    for (name, down, aimed, pace) in [("a trunk", 5.0, trunk, 1.0), ("the turf", 20.0, turf, 0.5), ("the turf", 30.0, turf, 0.5), ("the turf", 45.0, turf, 0.5), ("the turf", 60.0, turf, 0.5)] {
+        let run = an_axe_at_work(down, 0.0, 240, aimed, pace, true);
+        let overs = hand_overs(&run);
+        if !overs.is_empty() {
+            wrong.push(format!("{name} at {down} degrees down: the axe changed fists at frames {overs:?}"));
+        }
+        // The blows, by where each began: the first comes up from the arms
+        // let down, and every other is held to it.
+        let starts: Vec<usize> = (1..run.len())
+            .filter(|&i| match (run[i - 1].1, run[i].1) {
+                (Some(before), Some(now)) => now.phase < before.phase,
+                (None, Some(_)) => true,
+                _ => false,
+            })
+            .collect();
+        let length = starts.windows(2).map(|w| w[1] - w[0]).min().unwrap_or(0);
+        let (mut worst, mut at) = (0.0f32, (0, 0));
+        for &start in starts.iter().skip(2) {
+            for i in 0..length.min(run.len() - start) {
+                if let (Some(first), Some(this)) = (run[starts[1] + i].0.middle, run[start + i].0.middle) {
+                    let off = first.distance(this);
+                    if off > worst {
+                        (worst, at) = (off, (start, i));
+                    }
+                }
+            }
+        }
+        if starts.len() < 3 || worst > 0.03 {
+            wrong.push(format!(
+                "{name} at {down} degrees down: of {} blows, the one from frame {} was {worst:.3} of the frame's half-height off the path of the one before, {} frames into it",
+                starts.len(),
+                at.0,
+                at.1
+            ));
+        }
+    }
+    for down in [20.0, 45.0] {
+        let worked = an_axe_at_work(down, 0.0, 90, tuft_then_air, 0.5, true);
+        let idle = an_axe_at_work(down, 0.0, 90, tuft_then_air, 0.5, false);
+        let overs = hand_overs(&worked);
+        if !overs.is_empty() {
+            wrong.push(format!("a tuft and on into air at {down} degrees down: the axe changed fists at frames {overs:?}"));
+        }
+        let worst = worked
+            .iter()
+            .zip(&idle)
+            .enumerate()
+            .filter_map(|(i, (w, s))| Some((w.0.middle?.distance(s.0.middle?), i)))
+            .fold((0.0f32, 0), |a, b| if b.0 > a.0 { b } else { a });
+        if worst.0 > 0.03 {
+            wrong.push(format!(
+                "a tuft and on into air at {down} degrees down: at frame {} the axe was {:.3} of the frame's half-height from where it is with the figure idle",
+                worst.1, worst.0
+            ));
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+/// **"Левая рука исчезает при повороте камеры с предметом в руке"**: a look
+/// swept slowly round at thirty, forty-five and sixty degrees down, an axe
+/// in hand, idle and at work, never moves the axe from one pair of fists to
+/// the other -- the left arm is drawn only while the figure's are, so every
+/// change was the left arm blinking out or in and the axe jumping between
+/// two places. The figure's body comes round after the look a moment late
+/// (`Animator`), and its fist with it, so whether the figure's fist showed
+/// the axe was a question of how far behind the turn the body was.
+#[test]
+fn a_slow_turn_looking_down_never_moves_the_axe_from_one_pair_of_fists_to_the_other() {
+    use primitive_shared::blocks::Work;
+    let idle: Aim = |_| (None, false);
+    let turf: Aim = |_| (Some(Work::Any), true);
+    let mut wrong = Vec::new();
+    for down in [30.0, 45.0, 60.0] {
+        for (what, aimed) in [("idle", idle), ("at the turf", turf)] {
+            for turn in [0.6f32, -0.6, 1.5] {
+                let run = an_axe_at_work(down, turn, 240, aimed, 0.5, true);
+                let overs = hand_overs(&run);
+                if !overs.is_empty() {
+                    wrong.push(format!("{what} at {down} degrees down, turning {turn} a second: the axe changed fists at frames {overs:?}"));
+                }
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}

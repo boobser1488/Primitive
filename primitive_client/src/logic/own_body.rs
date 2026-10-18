@@ -990,6 +990,10 @@ pub struct OwnBody {
     /// `rig` with the stride taken out of the holding arm
     /// (`steady_carry`): what the eye's figure is drawn in.
     carry: Rig,
+    /// `carry` with the arms at rest -- what the figure's own work does to
+    /// them left out, as `still_under_the_blow` leaves it out of the trunk:
+    /// what the eye's hands go by (`resting_pose`).
+    resting_carry: Rig,
     /// Where the middle of what the figure's fist holds is, in that fist's
     /// own frame, and of what: measured wherever the thing was last built
     /// for the figure (`figure_shows_it`).
@@ -1542,6 +1546,13 @@ impl OwnBody {
         self.fov_y = moment.fov_y;
         self.looking_about = moment.free_look.is_some();
         self.carry = self.steady_carry();
+        // The arms as the still rig has them -- eased toward the pose with
+        // no work in it, from where the whole one started -- carried the
+        // same way.
+        self.resting_carry = match (self.resting_pose(), self.still) {
+            (Some(resting), Some(still)) => self.carry_of(&resting, Rig { shoulder: still.shoulder, elbow: still.elbow, wrist: still.wrist, ..self.rig }),
+            _ => self.carry,
+        };
         self.figure_shows = self.figure_shows_it();
     }
 
@@ -1682,21 +1693,27 @@ impl OwnBody {
     /// comes to where it is standing still, from the eye. Nothing held, or
     /// off the feet, is `rig` as it is.
     fn steady_carry(&self) -> Rig {
+        match self.pose.as_ref() {
+            Some(pose) => self.carry_of(pose, self.rig),
+            None => self.rig,
+        }
+    }
+
+    /// `steady_carry` for the figure posed `pose` in the rig `base`: what
+    /// the figure at rest is carried in too (`resting_carry`).
+    fn carry_of(&self, pose: &Pose, base: Rig) -> Rig {
         use crate::logic::player_model::{fist_of, Figure};
         use crate::logic::player_pose::Side;
-        let Some(pose) = self.pose.as_ref() else {
-            return self.rig;
-        };
         let held = pose.outfit.holding;
         if held == primitive_shared::types::BLOCK_AIR || pose.posture != Posture::Standing {
-            return self.rig;
+            return base;
         }
         // A bow is carried in the hand that will hold it out.
         let side = if primitive_shared::arms::is_bow(held) { Side::Left } else { Side::Right };
         let i = side.index();
         let still_pose = Pose { speed: 0.0, shuffle: 0.0, ..*pose };
         let (moving, still) = (crate::logic::player_pose::rig(pose), crate::logic::player_pose::rig(&still_pose));
-        let mut carry = self.rig;
+        let mut carry = base;
         for axis in 0..3 {
             carry.shoulder[i][axis] -= moving.shoulder[i][axis] - still.shoulder[i][axis];
         }
@@ -1726,7 +1743,7 @@ impl OwnBody {
         // seen slid it along the line of sight instead, and where a walk's
         // lowest footfall put that line out of the circle's reach the arm
         // went to the end of its swing for three frames in thirty.
-        let off = |by: f32| fist(pose, &forward(by), &self.rig).distance(wanted);
+        let off = |by: f32| fist(pose, &forward(by), &base).distance(wanted);
         let (mut low, mut high) = (0.0f32, CARRY_FORWARD_MOST);
         let golden = 0.5 * (5f32.sqrt() - 1.0);
         for _ in 0..18 {
@@ -1837,14 +1854,27 @@ impl OwnBody {
         // ("при взгляде вниз рука трясётся и мерцает";
         // `a_slow_look_down_hands_the_arms_over_once_and_moves_what_is_held_one_way`).
         let floor = FLOOR + if self.figure_shows { FLOOR_SLACK } else { 0.0 };
-        let (Some(pose), Some(feet)) = (self.pose.as_ref(), self.drawn_feet()) else {
+        let Some(pose) = self.pose.as_ref() else {
             return true;
         };
         let held = pose.outfit.holding;
         if held == primitive_shared::types::BLOCK_AIR {
             return true;
         }
-        let figure = crate::logic::player_model::Figure::new(pose, &self.seen_rig(), (feet - self.feet).as_vec3());
+        // **Asked of the figure at rest, facing the look** -- its own work
+        // left out (`resting_pose`) and its body come round to where the
+        // eye looks -- so that the answer is the look's and nothing else's.
+        // Asked of the figure as it was drawn, the answer was its blow's
+        // and its turn's: at forty-five and sixty degrees down the figure's
+        // own dig took the axe under the floor and back, and the body coming
+        // round a moment after a turn of the look (`Animator`) swung its
+        // fist into the frame and out -- the axe changed fists twice a blow
+        // and twice a turn, and the left arm, the figure's, blinked out with
+        // every change ("левая рука исчезает при повороте камеры").
+        let pose = Pose { arm: None, yaw: self.look_yaw, head_yaw: 0.0, ..*pose };
+        let facing = Vec3::new(pose.yaw.cos(), 0.0, pose.yaw.sin());
+        let feet = self.feet - facing.as_dvec3() * f64::from(self.stood_back(&pose, &self.rig));
+        let figure = crate::logic::player_model::Figure::new(&pose, &self.swung_back(self.resting_carry), (feet - self.feet).as_vec3());
         // Not yet built for this thing, it is the figure's: the next frame
         // has measured it.
         let Some((_, local)) = self.held_middle.get().filter(|&(of, _)| of == held) else {
@@ -1891,9 +1921,15 @@ impl OwnBody {
     /// they take over from the screen's, rather than appearing hung in the
     /// middle of the look.
     fn seen_rig(&self) -> Rig {
+        self.swung_back(self.carry)
+    }
+
+    /// A rig the eye's figure is carried in, its arms swung back for the
+    /// look as `seen_rig` swings them.
+    fn swung_back(&self, carry: Rig) -> Rig {
         let down = self.hand_down().to_degrees();
         let back = (2.0 - down / FIGURE_ARMS_BACK_DEGREES).clamp(0.0, FIGURE_ARMS_BACK);
-        let mut rig = self.carry;
+        let mut rig = carry;
         for shoulder in &mut rig.shoulder {
             shoulder[0] -= back;
         }
@@ -2306,9 +2342,9 @@ impl OwnBody {
                 // one figure.
                 // The thing itself where both fists hold one; otherwise the
                 // fist, turned as the figure's forearm is.
-                let held_by_figure = self.pose.as_ref().and_then(|pose| {
-                    let at = model::held_anchor_on(pose, &figure, models)?;
-                    let (size, turn, _) = model::held_anchor_on(pose, &still, models)?.to_scale_rotation_translation();
+                let held_by_figure = self.resting_pose().and_then(|pose| {
+                    let at = model::held_anchor_on(&pose, &figure, models)?;
+                    let (size, turn, _) = model::held_anchor_on(&pose, &still, models)?.to_scale_rotation_translation();
                     Some(Mat4::from_scale_rotation_translation(size, turn, at.transform_point3(Vec3::ZERO)))
                 });
                 let mut working_seen = glam::Quat::IDENTITY;
@@ -2399,18 +2435,53 @@ impl OwnBody {
         to_world * Mat4::from_scale(Vec3::new(widen, widen, 1.0)) * self.sway.carried() * Mat4::from_mat3(level.transpose()) * Mat4::from_translation(-eye)
     }
 
-    /// **The figure the eye sees, as it is drawn**, in the world less
-    /// `origin`: where its arms take the screen's over (`handed_over`).
+    /// **The figure's pose with its right arm at rest**: the dig, the blow
+    /// and the mouthful the snapshot set it doing (`Pose::arm`) left out.
+    ///
+    /// **What the eye's hands go by, never the figure's own work.** The
+    /// figure under the eye works by the server's echo of the dig
+    /// (`Drive::working`) on the animator's clock, a blow of its own length
+    /// begun a round trip after the hand's; the eye's blow is the hand's
+    /// (`Hand::body_motion`), drawn by the screen's arm. The hand-over carried
+    /// the screen's axe towards the figure's fist as the figure's blow had it
+    /// that frame, and asked whether the figure's fist showed the axe where
+    /// its blow had it: so at the turf at the feet, thirty to sixty degrees
+    /// down, every blow was the eye's plus most of the figure's out of step
+    /// -- the axe struck the turf and was flung up to the left past the eye
+    /// and back, on one blow and not the next -- and the axe changed fists
+    /// in the middle of a blow, the left arm blinking with it ("топор при
+    /// взмахе иногда резко отбрасывает влево", at grass and into air; a
+    /// trunk at eye level hands nothing over, and never did it). Weighed:
+    ///
+    /// * *The figure's blow put on the hand's clock*: one blow, but the
+    ///   figure's is a third-person chop at the hip and the screen's a
+    ///   first-person one in front of the eye -- two shapes still mixed by
+    ///   the hand-over's share, the axe drawn in between them.
+    /// * *The screen's arm kept for any look while working*: no mixing, but
+    ///   the figure that held the axe gives it up at the first blow -- the
+    ///   left arm gone exactly when the owner said it goes.
+    /// * **The figure's fist at rest as the place the hand-over goes, and as
+    ///   the place asked whether it shows** (chosen): the eye's blow is the
+    ///   only blow the screen draws, and which fists hold the thing is a
+    ///   question about the look alone. Past the hand-over, where the figure
+    ///   holds, it still works as everybody else sees it work.
+    fn resting_pose(&self) -> Option<Pose> {
+        self.pose.as_ref().map(|pose| Pose { arm: None, ..*pose })
+    }
+
+    /// **The figure the eye sees, as it is drawn, its right arm at rest**
+    /// (`resting_pose`), in the world less `origin`: where its arms take the
+    /// screen's over (`handed_over`).
     fn figure_seen(&self, origin: Vec3) -> Option<crate::logic::player_model::Figure> {
-        let (pose, feet) = (self.pose.as_ref()?, self.drawn_feet()?);
-        Some(crate::logic::player_model::Figure::new(pose, &self.seen_rig(), (feet - origin.as_dvec3()).as_vec3()))
+        let (pose, feet) = (self.resting_pose()?, self.drawn_feet()?);
+        Some(crate::logic::player_model::Figure::new(&pose, &self.swung_back(self.resting_carry), (feet - origin.as_dvec3()).as_vec3()))
     }
 
     /// `figure_seen` with its arms where the body has them, not swung back
     /// for the look (`seen_rig`): what the hand-over turns the thing to.
     fn unswung(&self, origin: Vec3) -> Option<crate::logic::player_model::Figure> {
-        let (pose, feet) = (self.pose.as_ref()?, self.drawn_feet()?);
-        Some(crate::logic::player_model::Figure::new(pose, &self.carry, (feet - origin.as_dvec3()).as_vec3()))
+        let (pose, feet) = (self.resting_pose()?, self.drawn_feet()?);
+        Some(crate::logic::player_model::Figure::new(&pose, &self.resting_carry, (feet - origin.as_dvec3()).as_vec3()))
     }
 
     /// **The body the sun sees**: the whole figure, head and arms and pack,
@@ -2510,6 +2581,64 @@ fn into_view_model(
     }
     for vertex in items {
         vertex.position = into_eye.transform_point3(Vec3::from(vertex.position)).to_array();
+    }
+}
+
+/// **What one frame of the eye shows of the thing in hand**: which fists
+/// hold it -- the screen's (`true`) or the figure's -- and where the middle
+/// of it is on the screen, in half-heights of the frame (x right, y up),
+/// if any of it is drawn. See `OwnBody::what_the_eye_sees_held`.
+#[cfg(test)]
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct HeldSeen {
+    pub screen: bool,
+    pub middle: Option<Vec2>,
+}
+
+impl OwnBody {
+    /// **What the eye sees of the thing in hand this frame, built the way
+    /// the frame builds it** (`frame::scene`): stepped as `step_hands` steps
+    /// it, the figure's fist filled by `build_held_into` and -- while the
+    /// screen's arms are the ones drawn (`screen_hands`) -- the screen's by
+    /// `build_hands_into`; and the middle of whichever is drawn, seen from
+    /// `to_world` (the camera's view to the world less `origin`) through a
+    /// field `fov_y` high.
+    ///
+    /// A haft `haft` blocks long in the screen's fist, the way the atlas's
+    /// model of a tool would have it held (`eye_hold`): a test has no atlas,
+    /// and without one a tool is held as a block and swung as a push.
+    #[cfg(test)]
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn what_the_eye_sees_held(
+        &mut self,
+        dt: f32,
+        origin: Vec3,
+        to_world: Mat4,
+        fov_y: f32,
+        motion: crate::logic::hand::BodyMotion,
+        held: primitive_shared::types::BlockId,
+        haft: f32,
+    ) -> HeldSeen {
+        self.step_hands_holding(dt, Some(held), EyeHold::Haft(haft));
+        let layers = crate::engine::texture::FaceLayers::empty_for_test();
+        let light = LightMap::new();
+        let mut figure = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
+        self.build_held_into(origin, &layers, &light, None, &mut figure.0, &mut figure.1, &mut figure.2, &mut figure.3);
+        let screen = self.screen_hands();
+        let points: Vec<Vec3> = if screen {
+            let mut hands = FirstPersonHands::default();
+            let shown = self.equip.shows(Some(held));
+            self.build_hands_holding(origin, &light, to_world, fov_y, motion, shown, EyeHold::Haft(haft), &layers, None, &mut hands);
+            hands.held.0.iter().map(|v| Vec3::from(v.position)).chain(hands.items.0.iter().map(|v| Vec3::from(v.position))).collect()
+        } else {
+            figure.0.iter().map(|v| Vec3::from(v.position)).chain(figure.2.iter().map(|v| Vec3::from(v.position))).collect()
+        };
+        let view = to_world.inverse();
+        let middle = (!points.is_empty()).then(|| {
+            let m = points.iter().fold(Vec3::ZERO, |sum, p| sum + view.transform_point3(*p)) / points.len() as f32;
+            Vec2::new(m.x, m.y) / (-m.z * (fov_y * 0.5).tan())
+        });
+        HeldSeen { screen, middle }
     }
 }
 
