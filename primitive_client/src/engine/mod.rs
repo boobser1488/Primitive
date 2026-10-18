@@ -65,6 +65,7 @@ pub mod lamp_shadow;
 mod lean_to_tests;
 pub mod lighting;
 pub mod lod;
+pub mod map_paper;
 pub mod meadow;
 pub mod mesh;
 /// Every model held to the collider it is walked into as.

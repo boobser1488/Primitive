@@ -100,6 +100,19 @@ impl Canvas {
                 continue;
             }
 
+            let layer = quad[0].tex_layer;
+            if layer != UNTEXTURED && layer >= crate::ui::map_sketch::MAP_BASE {
+                let us = quad.iter().map(|v| v.uv[0]);
+                let vs = quad.iter().map(|v| v.uv[1]);
+                let (u0, u1) = (us.clone().fold(f32::MAX, f32::min), us.fold(f32::MIN, f32::max));
+                let (v0, v1) = (vs.clone().fold(f32::MAX, f32::min), vs.fold(f32::MIN, f32::max));
+                let layer = layer - crate::ui::map_sketch::MAP_BASE;
+                crate::ui::map_sketch::held_for_pictures::with_layer(layer, |picture| {
+                    self.fill_filtered(picture, (x0, y0, x1, y1), (u0, v0, u1, v1), tint, layer == crate::ui::map_sketch::PAPER_LAYER);
+                });
+                continue;
+            }
+
             if let Some(piece) = skin.piece_of(quad[0].tex_layer) {
                 let us = quad.iter().map(|v| v.uv[0]);
                 let vs = quad.iter().map(|v| v.uv[1]);
@@ -235,6 +248,60 @@ impl Canvas {
                 for channel in 0..3 {
                     let over = tint[channel].clamp(0.0, 1.0);
                     self.pixels[index][channel] = under[channel] * (1.0 - alpha) + over * alpha;
+                }
+            }
+        }
+    }
+
+    /// A layer of the map's array, sampled between texels the way its two
+    /// samplers do (`engine::map_paper`): repeating for the paper, held
+    /// at the edge for a tile or a mark. Decoded out of sRGB first and
+    /// blended by its straight alpha, as the card does.
+    fn fill_filtered(
+        &mut self,
+        picture: &image::RgbaImage,
+        (x0, y0, x1, y1): (f32, f32, f32, f32),
+        (u0, v0, u1, v1): (f32, f32, f32, f32),
+        tint: [f32; 4],
+        repeat: bool,
+    ) {
+        let (cw, ch) = (self.width as i32, self.height as i32);
+        let (left, top) = self.to_pixel((x0, y1));
+        let (right, bottom) = self.to_pixel((x1, y0));
+        let (px0, px1) = ((left.round() as i32).max(0), (right.round() as i32).min(cw));
+        let (py0, py1) = ((top.round() as i32).max(0), (bottom.round() as i32).min(ch));
+        if px1 <= px0 || py1 <= py0 {
+            return;
+        }
+        let (w, h) = (picture.width() as i32, picture.height() as i32);
+        let texel = |x: i32, y: i32| -> [f32; 4] {
+            let (x, y) = if repeat { (x.rem_euclid(w), y.rem_euclid(h)) } else { (x.clamp(0, w - 1), y.clamp(0, h - 1)) };
+            let p = picture.get_pixel(x as u32, y as u32).0;
+            [from_srgb(p[0]), from_srgb(p[1]), from_srgb(p[2]), f32::from(p[3]) / 255.0]
+        };
+        let (across, down) = ((right - left).max(1e-3), (bottom - top).max(1e-3));
+        for y in py0..py1 {
+            let v = v0 + (v1 - v0) * ((y as f32 + 0.5 - top) / down);
+            let fy = v * h as f32 - 0.5;
+            let (ty, sy) = (fy - fy.floor(), fy.floor() as i32);
+            for x in px0..px1 {
+                let u = u0 + (u1 - u0) * ((x as f32 + 0.5 - left) / across);
+                let fx = u * w as f32 - 0.5;
+                let (tx, sx) = (fx - fx.floor(), fx.floor() as i32);
+                let (a, b, c, d) = (texel(sx, sy), texel(sx + 1, sy), texel(sx, sy + 1), texel(sx + 1, sy + 1));
+                let mut s = [0.0f32; 4];
+                for k in 0..4 {
+                    s[k] = (a[k] * (1.0 - tx) + b[k] * tx) * (1.0 - ty) + (c[k] * (1.0 - tx) + d[k] * tx) * ty;
+                }
+                let alpha = s[3] * tint[3].clamp(0.0, 1.0);
+                if alpha <= 0.0 {
+                    continue;
+                }
+                let at = (y * cw + x) as usize;
+                let under = self.pixels[at];
+                for k in 0..3 {
+                    let over = (s[k] * tint[k]).clamp(0.0, 1.0);
+                    self.pixels[at][k] = under[k] * (1.0 - alpha) + over * alpha;
                 }
             }
         }

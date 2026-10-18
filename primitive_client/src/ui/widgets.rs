@@ -2454,7 +2454,7 @@ impl Painter {
     /// edge of the quad takes the *smaller* v. Getting that backwards
     /// draws the whole interface upside down -- the same trap the block
     /// face UVs carry, and the reason `hotbar::push_quad` says so too.
-    fn picture(&mut self, rect: Rect, layer: u32, (u0, v0, u1, v1): (f32, f32, f32, f32), tint: [f32; 4]) {
+    pub(crate) fn picture(&mut self, rect: Rect, layer: u32, (u0, v0, u1, v1): (f32, f32, f32, f32), tint: [f32; 4]) {
         for (position, uv) in [
             ([rect.x0, rect.y0], [u0, v1]),
             ([rect.x1, rect.y0], [u1, v1]),

@@ -77,6 +77,7 @@ use crate::ui::hotbar::HotbarVertex;
 use crate::ui::give_screen::{self, GiveScreen};
 use crate::ui::lang::{by_input, Language, Msg};
 use crate::ui::map_screen::{self, MapView, Pinch, PlayerMark};
+use crate::ui::map_sketch::Sketchbook;
 use crate::ui::recipe_book::{self, RecipeBook};
 use crate::ui::widgets::{self, Painter, Rect};
 
@@ -283,6 +284,13 @@ pub struct Journal {
     /// it away again with the world under it, and a key that started
     /// leaving a pack open behind it would be a key that changed meaning.
     from_pack: bool,
+    /// The map's drawing: which tiles are drawn and where they are on the
+    /// card (`map_sketch`).
+    sketch: Sketchbook,
+    /// Screen pixels an interface unit -- half the window's height. The
+    /// map's tiles are drawn at the level nearest the screen's pixels, so
+    /// the page has to know how many there are.
+    pixels_per_unit: f32,
 }
 
 /// How near one of your own marks you have to be to know where you are
@@ -521,10 +529,17 @@ impl Journal {
     /// Which page is showing, if the journal is open.
     ///
     /// For the tests and the scenarios, which assert on which page a press
-    /// opened; the frame draws from `self` and never needs to ask.
-    #[cfg(test)]
+    /// opened, and for `PRIMITIVE_MAP`, which keeps the map up; the frame
+    /// draws from `self` and never needs to ask.
     pub fn page(&self) -> Option<Tab> {
         self.open
+    }
+
+    /// What the map is looking at, for the tests that ask where a drag
+    /// left the land.
+    #[cfg(test)]
+    pub fn map_view(&self) -> MapView {
+        self.map
     }
 
     /// Whether the way out of this visit is back into the pack. See
@@ -615,6 +630,39 @@ impl Journal {
     /// чат" note in the changelog for why a refusal must not go there.
     pub fn take_server_note(&mut self, text: &str) -> bool {
         self.give.take_reply(text)
+    }
+
+    /// How many screen pixels an interface unit is: half the window's
+    /// height. Told every frame, because a window can be resized under an
+    /// open map.
+    pub fn set_pixels_per_unit(&mut self, pixels: f32) {
+        self.pixels_per_unit = pixels.max(1.0);
+    }
+
+    fn pixels(&self) -> f32 {
+        if self.pixels_per_unit > 0.0 {
+            self.pixels_per_unit
+        } else {
+            360.0
+        }
+    }
+
+    /// Draws whatever tiles the open map wants and does not have, until
+    /// `budget` is spent; nothing if the map is not showing. Answers
+    /// whether every tile it wants is drawn. See `map_sketch::Sketchbook`.
+    pub fn prepare_map(&mut self, player: PlayerMark, aspect: f32, budget: std::time::Duration) -> bool {
+        if self.open != Some(Tab::Map) || self.explored.surveyed() == 0 {
+            return true;
+        }
+        let player = self.placed(player);
+        let wanted = map_screen::wanted(&self.map, player, body_rect(aspect), self.pixels());
+        self.sketch.prepare(&mut self.explored, &wanted, budget)
+    }
+
+    /// What the map has drawn for the card since the last call: array
+    /// layer and pixels (`engine::map_paper`).
+    pub fn take_map_uploads(&mut self) -> Vec<(u32, Vec<u8>)> {
+        self.sketch.take_uploads()
     }
 
     /// The mouse moved. A held button drags the map.
@@ -929,6 +977,8 @@ impl Journal {
             Tab::Map => {
                 self.map.key().hash(&mut h);
                 self.explored.revision().hash(&mut h);
+                self.sketch.generation().hash(&mut h);
+                self.pixels().to_bits().hash(&mut h);
                 self.landmarks.bags.hash(&mut h);
                 self.landmarks.spawn.hash(&mut h);
                 ((player.x * 4.0) as i32, (player.z * 4.0) as i32, (player.yaw.to_degrees() / 5.0) as i32).hash(&mut h);
@@ -1003,7 +1053,18 @@ impl Journal {
         let cap = widgets::PIXEL * help_scale * crate::engine::font::CAP_HEIGHT as f32;
         match tab {
             Tab::Map => {
-                map_screen::paint(&mut p, &self.map, &self.explored, player, &self.landmarks, body, self.cursor, language);
+                map_screen::paint(
+                    &mut p,
+                    &self.map,
+                    &self.explored,
+                    &self.sketch,
+                    player,
+                    &self.landmarks,
+                    body,
+                    self.cursor,
+                    language,
+                    self.pixels(),
+                );
                 let legend_end = map_screen::legend(&mut p, body.x0, footer_middle, language);
                 // Right-aligned in what the legend leaves, shrunk and then
                 // shortened to it: on a 4:3 window the help line was

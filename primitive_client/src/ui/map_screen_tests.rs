@@ -1,5 +1,9 @@
 use super::*;
-use crate::logic::map::{ExploredMap, Tile};
+use crate::logic::map::{ExploredMap, Ground, Tile};
+use crate::ui::map_sketch::MAP_BASE;
+
+/// A 720-line window: 360 pixels an interface unit.
+const PIXELS: f32 = 360.0;
 use primitive_shared::types::ChunkPos;
 
 fn body() -> Rect {
@@ -14,7 +18,7 @@ fn standing_at(x: f32, z: f32) -> PlayerMark {
 fn painted(map: &ExploredMap, player: PlayerMark) -> Vec<[f32; 4]> {
     let font = crate::engine::texture::FontAtlas::for_size(32, 1_000);
     let mut p = Painter::onto_themed(font, Vec::new(), crate::ui::style::theme(crate::ui::style::Surface::Reading));
-    paint(&mut p, &MapView::default(), map, player, &Landmarks::default(), body(), None, Language::English);
+    paint(&mut p, &MapView::default(), map, &Sketchbook::new(), player, &Landmarks::default(), body(), None, Language::English, PIXELS);
     p.vertices.iter().map(|v| v.tint).collect()
 }
 
@@ -26,10 +30,10 @@ fn the_arrow_is_drawn_only_for_a_player_who_knows_where_they_are() {
     let mut map = ExploredMap::new();
     map.insert(ChunkPos::new(0, 0), Tile::uniform(Ground::Grass, 64));
     map.pretend_walked(Vec::new());
-    let yellow = |tints: &[[f32; 4]]| tints.contains(&PLAYER);
-    assert!(yellow(&painted(&map, standing_at(8.0, 8.0))), "a player who knows where they are has no arrow");
+    let arrow = |tints: &[[f32; 4]]| tints.contains(&PLAYER);
+    assert!(arrow(&painted(&map, standing_at(8.0, 8.0))), "a player who knows where they are has no arrow");
     let lost = PlayerMark { known: false, ..standing_at(8.0, 8.0) };
-    assert!(!yellow(&painted(&map, lost)), "the map said you are here to somebody who could not know");
+    assert!(!arrow(&painted(&map, lost)), "the map said you are here to somebody who could not know");
 }
 
 #[test]
@@ -63,32 +67,85 @@ fn the_map_buttons_are_a_finger_wide_on_a_phone() {
 #[test]
 fn unexplored_land_is_drawn_as_nothing_at_all() {
     let map = ExploredMap::new();
-    assert!(land_quads(&MapView::default(), &map, standing_at(0.0, 0.0), body()).is_empty());
+    assert!(
+        !painted_layers(&map, &Sketchbook::new(), MapView::default()).iter().any(|&l| l >= MAP_BASE + 2),
+        "a map with nothing seen drew a tile",
+    );
 }
 
+/// Every map-array layer one paint of the map draws with.
+fn painted_layers(map: &ExploredMap, sketch: &Sketchbook, view: MapView) -> Vec<u32> {
+    painted_quads(map, sketch, view).into_iter().map(|(layer, _, _)| layer).collect()
+}
+
+/// Every quad of the map's own array one paint draws: its layer, where it
+/// is on the screen, and which share of its picture it shows.
+type PaintedQuad = (u32, Rect, (f32, f32, f32, f32));
+
+fn painted_quads(map: &ExploredMap, sketch: &Sketchbook, view: MapView) -> Vec<PaintedQuad> {
+    let font = crate::engine::texture::FontAtlas::for_size(32, 1_000);
+    let mut p = Painter::onto_themed(font, Vec::new(), crate::ui::style::theme(crate::ui::style::Surface::Reading));
+    paint(&mut p, &view, map, sketch, standing_at(8.0, 8.0), &Landmarks::default(), body(), None, Language::English, PIXELS);
+    p.vertices
+        .chunks_exact(6)
+        .filter(|q| q[0].tex_layer != UNTEXTURED && q[0].tex_layer >= MAP_BASE)
+        .map(|q| {
+            let xs = q.iter().map(|v| v.position[0]);
+            let ys = q.iter().map(|v| v.position[1]);
+            let us = q.iter().map(|v| v.uv[0]);
+            let vs = q.iter().map(|v| v.uv[1]);
+            let lo = |i: &mut dyn Iterator<Item = f32>| i.fold(f32::MAX, f32::min);
+            let hi = |i: &mut dyn Iterator<Item = f32>| i.fold(f32::MIN, f32::max);
+            (
+                q[0].tex_layer,
+                Rect::new(lo(&mut xs.clone()), lo(&mut ys.clone()), hi(&mut xs.clone()), hi(&mut ys.clone())),
+                (lo(&mut us.clone()), lo(&mut vs.clone()), hi(&mut us.clone()), hi(&mut vs.clone())),
+            )
+        })
+        .collect()
+}
+
+/// **A tile is drawn where its ground is**: placed through `to_screen`,
+/// the same function the drag, the wheel and every mark go through, with
+/// its north edge at the top. Checked by asking, of a point a little way
+/// into each drawn tile, which ground `to_world` says is under it, and
+/// finding the texel of the tile that shows it is the one the tile's own
+/// geometry says it should be.
 #[test]
-fn north_is_up_the_screen_and_east_is_to_the_right() {
+fn a_tile_is_drawn_where_its_ground_is() {
     let mut map = ExploredMap::new();
-    // One chunk north of a player standing in the middle of chunk
-    // (0, 0), and one to the east.
-    map.insert(ChunkPos::new(0, -1), Tile::uniform(Ground::Water, 60));
-    map.insert(ChunkPos::new(1, 0), Tile::uniform(Ground::Snow, 90));
-    map.pretend_walked(Vec::new());
-    let player = standing_at(8.0, 8.0);
-    let quads = land_quads(&MapView::default(), &map, player, body());
-    let water = Ground::Water.colour();
-    let middle = (body().centre_x(), body().centre_y());
-    let (mut north, mut east) = (false, false);
-    for (rect, colour) in &quads {
-        if colour[..3] == water {
-            assert!(rect.y0 >= middle.1 - 1e-4, "the chunk to the north was drawn below the player");
-            north = true;
-        } else {
-            assert!(rect.x0 >= middle.0 - 1e-4, "the chunk to the east was drawn left of the player");
-            east = true;
+    for cx in -6..6 {
+        for cz in -4..4 {
+            map.insert(ChunkPos::new(cx, cz), Tile::uniform(Ground::Grass, 64));
         }
     }
-    assert!(north && east, "a chunk that has been seen was not drawn");
+    map.pretend_walked(Vec::new());
+    let mut sketch = Sketchbook::new();
+    let mut view = MapView::default();
+    view.drag_by(0.37, -0.21, standing_at(8.0, 8.0));
+    let wanted = wanted(&view, standing_at(8.0, 8.0), body(), PIXELS);
+    assert!(sketch.prepare(&mut map, &wanted, std::time::Duration::from_secs(120)));
+    let quads = painted_quads(&map, &sketch, view);
+    let mut checked = 0;
+    for key in &wanted {
+        let Some(layer) = sketch.layer_of(*key) else { continue };
+        let Some(&(_, rect, uv)) = quads.iter().find(|(l, _, _)| *l == map_sketch::MAP_BASE + layer) else {
+            panic!("tile {key:?} is drawn and not on the page");
+        };
+        // A point inside the quad, and where on the ground it is.
+        let at = (rect.x0 * 0.7 + rect.x1 * 0.3, rect.y0 * 0.2 + rect.y1 * 0.8);
+        let ground = view.to_world(body(), standing_at(8.0, 8.0), at);
+        // The share of the tile the quad says that point shows...
+        let u = uv.0 + (uv.2 - uv.0) * (at.0 - rect.x0) / rect.width();
+        let v = uv.1 + (uv.3 - uv.1) * (rect.y1 - at.1) / rect.height();
+        // ...and the share the tile's own square of the world says.
+        let (x0, z0) = key.origin();
+        let b = map_sketch::blocks_across(key.level) as f32;
+        let (want_u, want_v) = ((ground.0 - x0 as f32) / b, (ground.1 - z0 as f32) / b);
+        assert!((u - want_u).abs() < 1e-3 && (v - want_v).abs() < 1e-3, "tile {key:?} shows {u},{v} where its ground is {want_u},{want_v}");
+        checked += 1;
+    }
+    assert!(checked >= 2, "only {checked} tiles were drawn");
 }
 
 #[test]
@@ -275,51 +332,20 @@ fn following_the_player_survives_a_zoom_from_the_buttons() {
     assert!(view.is_following(), "ME did not put the map back on the player");
 }
 
+/// However far the map is zoomed out on however wide a window, it never
+/// asks for more tiles than it keeps -- or the page would be drawing
+/// tiles into slots the page itself still needs.
 #[test]
-fn drawing_a_screen_of_land_stays_a_few_thousand_quads() {
-    // A bad case: every column seen, and the ground changing every
-    // eight blocks along both axes so a run cannot outlast half a
-    // chunk. **Not a column checkerboard**: cells are sampled at a
-    // power-of-two grid, so a pattern that alternates every column
-    // is sampled at one parity and draws as one colour -- which is
-    // what the first version of this test did, and it measured
-    // seventy-six quads.
-    let mut map = ExploredMap::new();
-    for cx in -60..60 {
-        for cz in -40..40 {
-            let mut tile = Tile::uniform(Ground::Grass, 64);
-            for lx in 0..16 {
-                for lz in 0..16 {
-                    if (lx / 8 + lz / 8 + i32::rem_euclid(cx + cz, 2) as usize).is_multiple_of(2) {
-                        tile.set(lx, lz, Ground::Rock, 70 + (lx % 3) as u8);
-                    }
-                }
-            }
-            map.insert(ChunkPos::new(cx, cz), tile);
-        }
-    }
+fn the_map_never_wants_more_tiles_than_it_keeps() {
     let wide = Rect::new(-2.3, -0.8, 2.3, 0.7);
-    for zoom_outs in [0, 3, 6, 20] {
-        let mut view = MapView::default();
-        for _ in 0..zoom_outs {
-            view.press(Control::ZoomOut, body(), PlayerMark::default());
+    for pixels in [200.0, 360.0, 540.0, 610.0, 1080.0] {
+        for zoom_outs in [0, 3, 6, 20] {
+            let mut view = MapView::default();
+            for _ in 0..zoom_outs {
+                view.press(Control::ZoomOut, wide, PlayerMark::default());
+            }
+            let tiles = wanted(&view, PlayerMark::default(), wide, pixels);
+            assert!(tiles.len() <= map_sketch::SLOTS, "{} tiles at {pixels} pixels a unit, {zoom_outs} zooms out", tiles.len());
         }
-        let started = std::time::Instant::now();
-        let quads = land_quads(&view, &map, PlayerMark::default(), wide);
-        println!(
-            "[map] {} quads in {:?}, {} blocks a cell",
-            quads.len(),
-            started.elapsed(),
-            step_for(view.scale())
-        );
-        assert!(quads.len() as f32 <= MAX_CELLS, "{} quads", quads.len());
     }
-}
-
-#[test]
-fn a_slope_facing_north_is_brighter_than_one_facing_south() {
-    let up = shade(Ground::Grass, 70, 66);
-    let down = shade(Ground::Grass, 66, 70);
-    assert!(up[1] > down[1]);
-    assert_eq!(shade(Ground::Water, 70, 60), shade(Ground::Water, 60, 70), "a lake was shaded as a hill");
 }

@@ -1244,6 +1244,15 @@ fn paint(vertices: &[HotbarVertex], font: FontAtlas) -> Vec<Pixel> {
     canvas.pixels
 }
 
+/// Draws the open map's tiles and hands them to the stand-in for the card,
+/// as a frame of the game does before it lays the page out: no budget,
+/// because a picture has all the time it wants.
+fn sketched(journal: &mut crate::ui::journal::Journal, player: crate::ui::map_screen::PlayerMark, aspect: f32) {
+    journal.set_pixels_per_unit(height() as f32 / 2.0);
+    journal.prepare_map(player, aspect, std::time::Duration::from_secs(3600));
+    crate::ui::map_sketch::held_for_pictures::upload(&journal.take_map_uploads());
+}
+
 /// Draws the journal -- the map and the recipe book.
 ///
 /// Over real terrain: the generator's own chunks, surveyed exactly the
@@ -1360,6 +1369,7 @@ fn nav_snapshot() {
         let player = PlayerMark { x: 20.0, z: 4.0, yaw: -0.4, known: true };
         journal.toggle(Tab::Map);
         let layers = FaceLayers::empty_for_test();
+        sketched(&mut journal, player, aspect);
         for (language, lang) in [(Language::English, ""), (Language::Russian, "_ru")] {
             let mut vertices = Vec::new();
             journal.build_into(font, &layers, &a_playing_pack(), player, aspect, language, &mut vertices);
@@ -1431,6 +1441,7 @@ fn journal_snapshot() {
     let player = PlayerMark { x: 30.0, z: -12.0, yaw: 0.6, known: true };
 
     journal.toggle(Tab::Map);
+    sketched(&mut journal, player, aspect);
     for (language, tag) in [(Language::English, ""), (Language::Russian, "_ru")] {
         let mut vertices = Vec::new();
         journal.build_into(font, &layers, &pack, player, aspect, language, &mut vertices);
@@ -1460,6 +1471,7 @@ fn journal_snapshot() {
         journal.touch(2, TouchPhase::Moved, to[1], aspect, player);
         journal.touch(1, TouchPhase::Ended, to[0], aspect, player);
         journal.touch(2, TouchPhase::Ended, to[1], aspect, player);
+        sketched(&mut journal, player, aspect);
         let mut vertices = Vec::new();
         journal.build_into(font, &layers, &pack, player, aspect, Language::English, &mut vertices);
         write(&format!("{out}/journal_map_pinched{touch}.png"), &vertices, font);
@@ -2802,9 +2814,12 @@ fn through_the_card(
         label: Some("hotbar shader"),
         source: wgpu::ShaderSource::Wgsl(include_str!("../engine/hotbar.wgsl").into()),
     });
+    // The map's array, which the shader declares whether or not anything
+    // on this screen samples it.
+    let map_paper = crate::engine::map_paper::MapPaper::new(device, queue);
     let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
         label: None,
-        bind_group_layouts: &[&globals_layout, &texture_layout],
+        bind_group_layouts: &[&globals_layout, &texture_layout, &map_paper.layout],
         push_constant_ranges: &[],
     });
     let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
@@ -2883,6 +2898,7 @@ fn through_the_card(
         pass.set_pipeline(&pipeline);
         pass.set_bind_group(0, &globals_group, &[]);
         pass.set_bind_group(1, &texture_group, &[]);
+        pass.set_bind_group(2, &map_paper.bind_group, &[]);
         pass.set_vertex_buffer(0, buffer.slice(..));
         pass.draw(0..vertices.len() as u32, 0..1);
     }
@@ -3820,5 +3836,129 @@ fn small_window_text_snapshot() {
             p.text("ПОЖИТКИ  РЮКЗАК  ЮГ юла", -0.6, 0.0, scale, crate::ui::widgets::ink::text());
             p.text("ПОЖИТКИ  РЮКЗАК  ЮГ юла", -0.6, -0.1, scale * 1.6, crate::ui::widgets::ink::text());
         });
+    }
+}
+
+/// The map over five kinds of country -- a coast, mountains, a wood, a
+/// river, and a long walk -- each a real place in a generated world,
+/// found by its biome on a coarse sweep and surveyed the way the game
+/// surveys what a server streams. The pictures the sketch is argued from:
+/// the same five places drawn before a change and after it.
+///
+/// ```text
+/// UI_SNAPSHOT_DIR=shots cargo test -p primitive_client --lib \
+///     map_places_snapshot -- --ignored --nocapture
+/// ```
+#[test]
+#[ignore = "a tool: writes PNGs of the map over five kinds of country"]
+fn map_places_snapshot() {
+    wear_the_skin();
+    use crate::logic::map::survey;
+    use crate::ui::journal::{Journal, Tab};
+    use crate::ui::map_screen::PlayerMark;
+    use primitive_shared::packed::PackedChunk;
+    use primitive_shared::trail::{Mark, MarkKind};
+    use primitive_shared::types::ChunkPos;
+    use primitive_shared::worldgen::{Biome, Preset, WorldGen, SEA_LEVEL};
+
+    let out = std::env::var("UI_SNAPSHOT_DIR").unwrap_or_else(|_| ".".to_string());
+    std::fs::create_dir_all(&out).expect("output directory");
+    let font = FontAtlas::for_size(32, 1_000);
+    let layers = FaceLayers::empty_for_test();
+    let pack = a_playing_pack();
+    let aspect = width() as f32 / height() as f32;
+    let generator = WorldGen::with_preset(4242, Preset::Normal);
+
+    // The nearest column to the origin, on a sweep 48 blocks apart, that
+    // passes `wanted`. Nearest first, so the places are the same every run.
+    let mut sweep: Vec<(i32, i32)> = (-100..=100).flat_map(|zi| (-100..=100).map(move |xi| (xi, zi))).collect();
+    sweep.sort_by_key(|&(xi, zi)| (xi * xi + zi * zi, zi, xi));
+    let find = |wanted: &dyn Fn(i32, i32) -> bool| -> (i32, i32) {
+        sweep
+            .iter()
+            .map(|&(xi, zi)| (xi * 48, zi * 48))
+            .find(|&(x, z)| wanted(x, z))
+            .expect("a place like that within five kilometres")
+    };
+    let wet = |x: i32, z: i32| generator.height_at(x, z) < SEA_LEVEL - 2;
+    let coast = find(&|x, z| {
+        generator.biome_at(x, z) == Biome::Beach && {
+            let ring: Vec<bool> = (0..16)
+                .map(|i| {
+                    let a = i as f32 * std::f32::consts::TAU / 16.0;
+                    wet(x + (a.cos() * 70.0) as i32, z + (a.sin() * 70.0) as i32)
+                })
+                .collect();
+            let n = ring.iter().filter(|w| **w).count();
+            (5..=11).contains(&n)
+        }
+    });
+    let mountains = find(&|x, z| {
+        matches!(generator.biome_at(x, z), Biome::Mountains | Biome::SnowyPeaks) && generator.height_at(x, z) > 150
+    });
+    let wood = find(&|x, z| {
+        matches!(generator.biome_at(x, z), Biome::Forest | Biome::BirchForest | Biome::Taiga)
+            && [(-60, 0), (60, 0), (0, -60), (0, 60)].iter().all(|(dx, dz)| !wet(x + dx, z + dz))
+    });
+    let river = find(&|x, z| {
+        generator.biome_at(x, z) == Biome::River
+            && [(-80, 0), (80, 0), (0, -80), (0, 80)].iter().filter(|(dx, dz)| !wet(x + dx, z + dz)).count() >= 3
+    });
+    println!("[places] coast {coast:?} mountains {mountains:?} wood {wood:?} river {river:?}");
+
+    for (name, (x, z), zoom_outs) in [
+        ("coast", coast, 0),
+        ("mountains", mountains, 0),
+        ("wood", wood, 0),
+        ("river", river, 0),
+        ("walk", coast, 2),
+    ] {
+        let mut journal = Journal::new();
+        let (cx, cz) = (x.div_euclid(16), z.div_euclid(16));
+        let reach = if zoom_outs > 0 { (20, 12) } else { (11, 7) };
+        let started = std::time::Instant::now();
+        for dz in -reach.1..=reach.1 {
+            for dx in -reach.0..=reach.0 {
+                let pos = ChunkPos::new(cx + dx, cz + dz);
+                journal.explored.insert(pos, survey(&PackedChunk::pack(&generator.generate_chunk(pos))));
+            }
+        }
+        println!("[places] {name}: {} chunks in {:?}", journal.explored.surveyed(), started.elapsed());
+        // A cairn where the player stands, so the arrow is on the paper.
+        let y = generator.height_at(x, z) + 1;
+        journal.explored.pretend_walked(vec![Mark { at: (x, y, z), kind: MarkKind::Cairn, name: String::new() }]);
+        journal.set_carries_map(true);
+        journal.toggle(Tab::Map);
+        let player = PlayerMark { x: x as f32 + 0.5, z: z as f32 + 0.5, yaw: -0.6, known: true };
+        // Zoomed out the way a player does it: the minus button, pressed.
+        let minus = crate::ui::map_screen::control_rect(crate::ui::map_screen::Control::ZoomOut, crate::ui::journal::body_rect(aspect));
+        for _ in 0..zoom_outs {
+            journal.set_cursor(Some((minus.centre_x(), minus.centre_y())), aspect, player);
+            let _ = journal.press(aspect, player);
+            journal.release();
+        }
+        journal.set_cursor(None, aspect, player);
+        // A walk through the place: a step of three blocks at a time, the
+        // heading wandering a little each step, from the cairn outwards and
+        // round. Fed through `walked_to`, as the frame feeds it.
+        let mut seed = 0x2545_f491_u32 ^ (x as u32).wrapping_mul(31) ^ (z as u32);
+        let mut random = move || {
+            seed ^= seed << 13;
+            seed ^= seed >> 17;
+            seed ^= seed << 5;
+            seed as f32 / u32::MAX as f32
+        };
+        let (mut wx, mut wz, mut heading) = (x as f32, z as f32, random() * std::f32::consts::TAU);
+        let steps = if zoom_outs > 0 { 260 } else { 90 };
+        for _ in 0..steps {
+            heading += (random() - 0.5) * 0.7;
+            wx += heading.cos() * 3.0;
+            wz += heading.sin() * 3.0;
+            journal.explored.walked_to(wx.floor() as i32, wz.floor() as i32);
+        }
+        sketched(&mut journal, player, aspect);
+        let mut vertices = Vec::new();
+        journal.build_into(font, &layers, &pack, player, aspect, Language::English, &mut vertices);
+        write(&format!("{out}/map_{name}.png"), &vertices, font);
     }
 }

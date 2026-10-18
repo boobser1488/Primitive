@@ -308,6 +308,14 @@ fn text_fingerprint(text: &str) -> u64 {
 /// is one the server takes. It was a separate 4.0 here against a 5.5
 /// there, and the two were kept in step by a comment.
 const INTERACT_RANGE: f32 = primitive_shared::combat::BLOCK_REACH;
+
+/// How much of a frame the map may spend drawing tiles. A tile is a few
+/// milliseconds on one core and they are drawn several at once on the
+/// spare ones, so a map opened onto an evening's walk fills in over a
+/// dozen frames rather than stopping one of them dead -- and the first
+/// batch is always drawn, so a slow machine still gets somewhere. See
+/// `ui::map_sketch`.
+const MAP_TILE_BUDGET: Duration = Duration::from_millis(4);
 /// Chunk requests are batched into one message per scan; this caps a
 /// single batch so a huge render distance can't produce an oversized
 /// frame the server would reject.
@@ -1369,6 +1377,24 @@ fn run(
         };
         Some(tab)
     });
+    // `PRIMITIVE_MAP=<open|drag>` opens the map once the world has stood
+    // two seconds, and with `drag` holds the mouse down on it and sweeps it
+    // to and fro across the page for as long as the run lasts -- through
+    // `Journal::set_cursor` and `Journal::press`, the calls the mouse
+    // makes. **What the map costs is only a question while it moves**: a
+    // still map is laid out once and then not again (`Journal::ui_key`), so
+    // a frame measured over an open map that nobody touches measures the
+    // world behind it. Opened whether or not this player has a map in the
+    // pack, because what is being measured is the page, not the rule.
+    let map_hook: Option<bool> = std::env::var("PRIMITIVE_MAP").ok().and_then(|how| match how.trim() {
+        "open" | "1" => Some(false),
+        "drag" => Some(true),
+        other => {
+            eprintln!("[map] no way of opening it called \"{other}\"");
+            None
+        }
+    });
+    let mut map_drag_from: Option<Instant> = None;
     if let Ok(wanted) = std::env::var("PRIMITIVE_AUTOSTART") {
         let index = worlds
             .list()
@@ -2304,6 +2330,40 @@ fn run(
                             }
                             if held >= 32.0 {
                                 open_pack = None;
+                            }
+                        }
+                    }
+
+                    if let (Some(drag), Some(since)) = (map_hook, world_ready_since) {
+                        if net.is_some() && since.elapsed().as_secs_f32() >= 2.0 {
+                            if paused {
+                                handle_action!(Action::Resume);
+                            }
+                            let mark = player_mark(player.position.as_vec3(), camera.yaw);
+                            let aspect = graphics.aspect();
+                            if journal.page() != Some(ui::journal::Tab::Map) {
+                                chat.close();
+                                journal.set_carries_map(true);
+                                if journal.toggle(ui::journal::Tab::Map) {
+                                    release_cursor(&window, &mut input);
+                                    input.release_all();
+                                    println!("[map] open, {} chunks surveyed", journal.explored.surveyed());
+                                }
+                                map_drag_from = None;
+                            } else if drag {
+                                // Straight across and back, a third of the
+                                // page each way every two seconds: steady
+                                // enough that every frame moves the land.
+                                let body = ui::journal::body_rect(aspect);
+                                let (mid, reach) = (body.centre_x(), body.width() / 6.0);
+                                let started = *map_drag_from.get_or_insert_with(|| {
+                                    journal.set_cursor(Some((mid, body.centre_y())), aspect, mark);
+                                    let _ = journal.press(aspect, mark);
+                                    Instant::now()
+                                });
+                                let phase = (started.elapsed().as_secs_f32() / 2.0).fract();
+                                let along = if phase < 0.5 { phase * 4.0 - 1.0 } else { 3.0 - phase * 4.0 };
+                                journal.set_cursor(Some((mid + along * reach, body.centre_y())), aspect, mark);
                             }
                         }
                     }
@@ -4326,6 +4386,20 @@ fn run(
                     // renderer to re-upload. See `frame::interface`.
                     debug_stats.split(19);
                     journal.set_detailed_numbers(settings.detailed_numbers);
+                    // The map's walk, a point every few blocks while a map
+                    // is carried, and its tiles: drawn under a ration of
+                    // the frame and on the card before the interface that
+                    // places them is laid out (`ui::map_sketch`).
+                    if journal.carries_map() {
+                        let feet = player.position.as_vec3();
+                        journal.explored.walked_to(feet.x.floor() as i32, feet.z.floor() as i32);
+                    }
+                    journal.set_pixels_per_unit(graphics.size.height as f32 / 2.0);
+                    journal.prepare_map(player_mark(player.position.as_vec3(), camera.yaw), graphics.aspect(), MAP_TILE_BUDGET);
+                    let tiles = journal.take_map_uploads();
+                    if !tiles.is_empty() {
+                        graphics.upload_map_tiles(&tiles);
+                    }
                     let ui_rebuilt = frame::interface::build(
                         now,
                         &settings,
@@ -4478,6 +4552,10 @@ fn run(
                 input.release_all();
                 touch.release_all();
                 pointer.release();
+                // ...and the map, for the same reason: a button let go
+                // over another window is a release this one never hears,
+                // and the map would come back stuck to a free mouse.
+                journal.release();
             }
 
             // **Ask again for whatever the interface already wanted.**

@@ -45,6 +45,16 @@ pub const FONT_SHEET: &[u8] = include_bytes!(concat!(
     "/../assets/fonts/primitive.png"
 ));
 
+/// The paper the map is drawn on and the sheet of marks it is drawn with
+/// (`ui::map_sketch`, drawn by `tools/draw_map_sheets.py`).
+///
+/// Their own constants for the font sheet's reason: neither is a block
+/// texture, and both are 256 texels square where every layer of the atlas
+/// is sixteen. They go into the map's own array (`engine::map_paper`), and
+/// the paper is also read on the processor, where the tiles are drawn.
+pub const MAP_PAPER: &[u8] = include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/map/paper.png"));
+pub const MAP_INK: &[u8] = include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/map/ink.png"));
+
 /// Every texture, by the filename `blocks.toml` refers to it by.
 ///
 /// PNGs only -- `blocks.toml` itself has its own constant above.

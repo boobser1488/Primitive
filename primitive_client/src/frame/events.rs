@@ -1399,6 +1399,34 @@ pub fn on_wheel(
     input.cycle_hotbar(forward);
 }
 
+/// **A mouse button came up**, and the two screens a release means
+/// anything to.
+///
+/// Everywhere else a click is decided when the button goes down. The
+/// arrangement editor puts a control down when it is let go, and the
+/// journal's map stops following the mouse when it is let go.
+///
+/// **The map's half of this was dead code, and that was the map that
+/// would not let go.** `on_mouse_button` returned on every release, a
+/// few lines above the journal's arm -- which was written with a
+/// `pressed` / `else { journal.release() }` of its own and so read as
+/// handled. Nothing ever reached the `else`. So the first press on the
+/// map started a drag that no button-up ended, and from then on every
+/// movement of a free mouse with no button held slid the land about:
+/// "как fps-камера без захвата мыши", in the owner's words -- the view
+/// going wherever the hand went, with the cursor drifting across a map
+/// it had never grabbed. Out of `on_mouse_button` so that
+/// `a_released_button_lets_go_of_the_map` can play exactly the code the
+/// frame plays, which a forty-argument function with a GPU in it cannot.
+pub fn on_mouse_release(button: MouseButton, menu: &mut Menu, journal: &mut ui::journal::Journal) {
+    if button == MouseButton::Left {
+        menu.release_control();
+        // Whether or not the journal is still open: one shut by a key
+        // in the middle of a drag must not reopen holding the mouse.
+        journal.release();
+    }
+}
+
 /// **A mouse button, and who has the screen.**
 ///
 /// The order the screens are offered the click in is the order they sit
@@ -1511,16 +1539,8 @@ pub fn on_mouse_button(
         }
         return None;
     }
-    // **A release matters on exactly one screen.** The
-    // arrangement editor is the only place in the menus
-    // where a press and a release are different events:
-    // everywhere else a click is decided when the button
-    // goes down. Letting go is how a control is put
-    // down, so it cannot be dropped here with the rest.
     if !pressed {
-        if button == MouseButton::Left {
-            menu.release_control();
-        }
+        on_mouse_release(button, menu, journal);
         return None;
     }
     // The death screen takes the click before anything
@@ -1543,21 +1563,18 @@ pub fn on_mouse_button(
     }
     // The journal has the cursor while it is open, so it
     // has the click: a button, a row, or the start of a
-    // drag across the map.
+    // drag across the map. Only ever a press here -- the
+    // release that ends the drag is `on_mouse_release`'s.
     if journal.is_open() && net.is_some() && !paused {
         if button == MouseButton::Left {
-            if pressed {
-                let mark = player_mark(player.position.as_vec3(), camera.yaw);
-                if journal.press(graphics.aspect(), mark) == ui::journal::Outcome::Closed {
-                    audio.play(audio::Sfx::Click);
-                    if !ui::journal::back_from_the_journal(journal, inventory_screen) {
-                        grab_cursor(window, input);
-                    }
+            let mark = player_mark(player.position.as_vec3(), camera.yaw);
+            if journal.press(graphics.aspect(), mark) == ui::journal::Outcome::Closed {
+                audio.play(audio::Sfx::Click);
+                if !ui::journal::back_from_the_journal(journal, inventory_screen) {
+                    grab_cursor(window, input);
                 }
-                send_journal_command(journal, net, debug_stats);
-            } else {
-                journal.release();
             }
+            send_journal_command(journal, net, debug_stats);
         }
         return None;
     }

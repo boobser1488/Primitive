@@ -33,6 +33,22 @@ var block_sampler: sampler;
 
 const UNTEXTURED: u32 = 4294967295u;
 
+// The map's own array (`engine::map_paper`): layer 0 the paper, 1 the
+// sheet of marks, the rest the tiles `ui::map_sketch` draws. A vertex
+// asks for it with a layer at or above MAP_BASE (`map_sketch::MAP_BASE`,
+// 0xFFF00000) -- far above the atlas and the font, below UNTEXTURED.
+// The tiles are sampled clamped so an edge never borrows the opposite
+// edge; the paper repeats, because it is laid under the page at whatever
+// offset the land has been dragged to.
+@group(2) @binding(0)
+var map_textures: texture_2d_array<f32>;
+@group(2) @binding(1)
+var map_clamped: sampler;
+@group(2) @binding(2)
+var map_repeated: sampler;
+
+const MAP_BASE: u32 = 4293918720u;
+
 // Where the font starts in the texture array (`texture::FontAtlas::base`).
 // Every layer from here on is a glyph, and nothing else in the interface
 // samples one. The renderer writes the real number over this line
@@ -103,6 +119,19 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
     let dy = dpdy(in.uv) * 0.25;
     if (in.tex_layer == UNTEXTURED) {
         return in.tint;
+    }
+    if (in.tex_layer >= MAP_BASE) {
+        // Level 0 and nothing else: the array has no mips, and an
+        // implicit-derivative sample under a branch on a varying is not
+        // something every backend agrees to.
+        let layer = i32(in.tex_layer - MAP_BASE);
+        var drawn: vec4<f32>;
+        if (layer == 0) {
+            drawn = textureSampleLevel(map_textures, map_repeated, in.uv, layer, 0.0);
+        } else {
+            drawn = textureSampleLevel(map_textures, map_clamped, in.uv, layer, 0.0);
+        }
+        return vec4<f32>(drawn.rgb * in.tint.rgb, drawn.a * in.tint.a);
     }
     if (in.tex_layer >= FONT_BASE) {
         // Ink is white on nothing, so the tint is the colour and the
