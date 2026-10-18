@@ -3871,11 +3871,12 @@ fn run(
                             fov_y: camera.fov_y_radians,
                         },
                     );
-                    // ...and no further back than the walls behind leave it
-                    // room for, measured from the collider and not the
-                    // trailed feet: "игрок может задом войти в блок".
-                    own_body.stand_clear(dt, |corners, back, want| {
-                        logic::physics::room_behind(&chunks, player.position, corners, back, want)
+                    // ...and with whatever of it is in a wall left out: "игрок
+                    // может задом войти в блок". Asked from the feet it was
+                    // stepped with, over the ground the collider stands on.
+                    let (drawn_at, floor) = (player.position - trail, player.position.y);
+                    own_body.leave_out_the_buried(dt, |corners| {
+                        logic::physics::box_in_solid(&chunks, drawn_at, floor, corners)
                     });
 
                     // The view is settled here, which is the only place

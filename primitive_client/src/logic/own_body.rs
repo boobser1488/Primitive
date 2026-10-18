@@ -64,8 +64,10 @@
 //!   opening, because the torso is a whole box and only the head is left
 //!   out. With the back to a wall the body stood behind the collider used
 //!   to have its heels in the wall, hidden by its faces -- written down here
-//!   as a price, and then reported as walking backwards into blocks; it is
-//!   stood no further back than the room behind now (`stand_clear`).
+//!   as a price, and then reported as walking backwards into blocks. It was
+//!   then brought forward out of the wall, which stood it under the eye
+//!   (the shoulders half the frame); it stays where it stands now, and what
+//!   of it is in the wall is not drawn (`leave_out_the_buried`).
 //!
 //! ## What it is not drawn for
 //!
@@ -190,9 +192,9 @@ pub struct LookingAbout {
 ///   at its own field.
 ///
 /// What it costs: the further back the wider the field -- and with the back
-/// to a wall it is no further back than the wall leaves room for
-/// (`OwnBody::stand_clear`); a hundred and twenty once stood the whole
-/// figure behind the wall's face. And on a seat the eye is lower in this
+/// to a wall the more of it is in the wall, and left out
+/// (`OwnBody::leave_out_the_buried`); at a hundred and twenty the whole
+/// figure is behind the wall's face. And on a seat the eye is lower in this
 /// figure than standing (`posture::SEATED_EYE` is the seat's number: the
 /// chest's top is 0.13 under it, the eye at the figure's mouth), so a look
 /// straight down from a seat has the front of the shirt in its bottom fifth.
@@ -996,18 +998,39 @@ pub struct OwnBody {
     /// building of one fist and the other, with the middle just measured,
     /// it changed its answer inside a frame and both drew the thing.
     figure_shows: bool,
-    /// How far back the walls behind leave the body to stand, while they
-    /// leave it less than it wants (`stand_clear`); nothing when they do not.
-    held_back: Option<f32>,
+    /// For each box of the figure that can be left out -- every part, and
+    /// the pack at `PART_COUNT` -- how much longer it is left out, seconds:
+    /// found in something solid it is `BURIED_LINGER`, and it counts down
+    /// once it is out (`leave_out_the_buried`). Nought is drawn.
+    buried: [f32; BURIABLE],
+    /// How far the arms have been taken off the figure and given back to the
+    /// screen because the figure's were in something, 0..1, eased
+    /// (`ARMS_ASIDE_SECONDS`): the hand-over to the figure's fist is undone
+    /// by as much (`handed_over`), as on a seat.
+    arms_aside: f32,
 }
 
-/// How fast the body goes back to where it stands once a wall behind it is
-/// gone, in blocks a second (`OwnBody::stand_clear`). Coming *off* a wall is
-/// continuous already -- the room grows as the feet walk away -- so this is
-/// only ever felt where the room jumped: a block broken behind the player, a
-/// turn out of a corner. Slower than a walk, so the figure is seen to settle
-/// rather than seen to be put.
-const BACK_TO_ITS_PLACE: f32 = 2.0;
+/// How many boxes `OwnBody::leave_out_the_buried` decides about: every part
+/// of the figure, and the pack after them (`player_model::first_person_boxes`).
+const BURIABLE: usize = crate::logic::player_model::PART_COUNT + 1;
+// One bit a box in `OwnBody::left_out`.
+const _: () = assert!(BURIABLE <= 32);
+
+/// **How long a box of the figure stays left out after it was last in
+/// something**, seconds (`OwnBody::leave_out_the_buried`). A stride swings a
+/// boot and a hand in and out of a wall a hand's breadth away twice a
+/// second, and a box that came and went with it would blink; a quarter of a
+/// second covers a stride's swing at a walk, and is short enough that a
+/// player stepping off a wall sees the figure back before they think to
+/// look for it.
+const BURIED_LINGER: f32 = 0.25;
+
+/// **How long the arms take to go from the figure to the screen**, seconds,
+/// when the figure's are in something (`OwnBody::leave_out_the_buried`): the
+/// screen's arm, carried down to the figure's fist by the hand-over, is
+/// brought back up to where the eye holds it (`handed_over`) -- the thing in
+/// the fist travels, it does not jump.
+const ARMS_ASIDE_SECONDS: f32 = 0.2;
 
 /// **The eye's own bow's belly and string**, for the view model's levelled
 /// space `level`, raised `raised` of the way: the belly from a full draw's
@@ -1514,116 +1537,116 @@ impl OwnBody {
     /// Never by the look -- a person looking at their feet does not step
     /// back from them.
     ///
-    /// **...and never into a wall behind** (`stand_clear`): no further back
-    /// than the room there is.
+    /// **...and never moved for what is behind it**: a wall the figure would
+    /// stand in leaves the boxes in it out (`leave_out_the_buried`), and
+    /// moves none of it.
     fn drawn_feet(&self) -> Option<DVec3> {
         let pose = self.pose.as_ref()?;
         let facing = Vec3::new(pose.yaw.cos(), 0.0, pose.yaw.sin());
-        let back = self.stood_back(pose, &self.rig).min(self.held_back.unwrap_or(f32::INFINITY));
+        let back = self.stood_back(pose, &self.rig);
         Some(self.feet - facing.as_dvec3() * f64::from(back))
     }
 
-    /// How far the figure is drawn from the feet it was stepped with, across
-    /// the ground: what a test adds back to a drawn corner to find where it
-    /// would be with no setback at all.
-    #[cfg(test)]
-    pub(crate) fn stood_off(&self) -> Option<Vec3> {
-        Some((self.drawn_feet()? - self.feet).as_vec3())
-    }
-
-    /// The corners of the torso as `build_into` draws it, in world blocks.
+    /// The corners of the torso as `build_into` draws it, in world blocks --
+    /// whether or not it is left out.
     #[cfg(test)]
     pub(crate) fn drawn_torso(&self) -> Option<[Vec3; 8]> {
         let (pose, feet) = (self.pose.as_ref()?, self.drawn_feet()?);
         Some(crate::logic::player_model::torso_corners(pose, &self.seen_rig(), feet.as_vec3()))
     }
 
-    /// **Keeps the figure out of what is behind the player**, once a frame
-    /// after `step`: `room` is asked, with the figure's corners from the
-    /// physics' feet, how far back along the way it faces it can go before
-    /// any corner is in something solid, up to how far it wants to
-    /// (`physics::room_behind`), and `drawn_feet` stands it no further.
+    /// **Leaves out what of the figure is in something solid**, once a frame
+    /// after `step`: `solid` is asked of every box the figure can be drawn
+    /// with (`player_model::first_person_boxes`), as it is drawn this frame
+    /// and from the feet it was stepped with, whether it is in anything but
+    /// the ground under the feet (`physics::box_in_solid`). What is in is not
+    /// drawn, and stays undrawn for `BURIED_LINGER` after it is out; if an arm
+    /// is in, the arms go back to the screen (`arms_aside`).
     ///
-    /// "Игрок может задом войти в блок": stood 0.41 behind the eye (0.61 at a
-    /// field of 120), a body whose collider had backed against a wall had its
-    /// heels, calves and the back of its shirt in the wall -- and against a
-    /// step, a slab, a shelter or a chest, its legs inside them. The module
-    /// note had written this down as a price; looked down at, it is a player
-    /// standing half inside a wall, which is exactly what they said.
+    /// **The figure is never moved for a wall.** It stands where it stands in
+    /// a field, the top of its chest just under a look straight down
+    /// (`SHOULDERS_INSIDE_THE_FRAME`), whatever is behind it -- so the eye
+    /// never sees more of it against a wall than in the open, and a blow, a
+    /// turn or a block broken behind the player moves nothing under the eye.
     ///
-    /// **Pulled in at once, let out slowly.** Coming in, the room shrinks as
-    /// fast as the feet walk back and the body has to keep up with it or be
-    /// in the wall for the frames it lags; going out, `BACK_TO_ITS_PLACE`.
+    /// What this replaced, `stand_clear`, brought the figure forward until
+    /// nothing of it was in the wall behind: "игрок может задом войти в блок"
+    /// was the report it answered. With the collider against a wall that is
+    /// the whole setback, and the figure stood under the eye -- its shoulders
+    /// the bottom half of a look straight down at seventy degrees (51% of the
+    /// frame against 18% in a field), 21% of a look sixty degrees down at
+    /// ninety-five where a field shows 2% ("если стоять рядом со стеной, то
+    /// можно увидеть то, что на картинке"). And it measured the stance with
+    /// the blow's own rig (`player_pose::rig` of the pose with its `arm`),
+    /// whose trunk leans and twists into every stroke and swings the pack
+    /// back: at a wall each stroke cut the room by 0.13 of a block, the figure
+    /// was pulled in at once and let out at two blocks a second, and the body
+    /// stepped forward under the eye on every blow ("иногда при ломании тело
+    /// будто вперёд отодвигается") -- "sometimes" because only something
+    /// behind or beside the player limits the room at all.
     ///
-    /// What it costs: with the back to a wall the body stands nearer the eye
-    /// than the frame wants (`SHOULDERS_INSIDE_THE_FRAME`), so a look
-    /// straight down there shows the tops of the shoulders a little further
-    /// into the frame -- the shoulders of a person standing against a wall,
-    /// which is what they are.
+    /// Weighed:
     ///
-    /// Weighed, before this:
+    /// * *Bring it forward* (`stand_clear`): rejected -- the pictures above.
+    ///   No setback both keeps the shoulders out of the frame and keeps the
+    ///   heels out of a wall a collider's half-width behind the eye.
+    /// * *Lower it instead*, the shoulders sunk until they are under the
+    ///   frame again: rejected -- with the back to a wall there is no room
+    ///   behind at all, the chest's front is ahead of the eye's plumb line,
+    ///   and no depth takes a box ahead of the plumb line out of a look
+    ///   straight down; the legs would be a block into the floor first.
+    /// * *Cut it at the wall's face in the shader*, by a mask of the solid
+    ///   cells round the eye: rejected -- a texture of the blocks and a test
+    ///   on every fragment of every figure for a picture the depth test
+    ///   already draws, since a box inside a full block is hidden by the
+    ///   block's own face; what it would add is the cut, and a body sliced at
+    ///   a wall's face is the picture of a body in a wall.
+    /// * *Hide the whole figure, or all of it under the belt, while the back
+    ///   is to something*: what many games do, and what this is with the
+    ///   back flat to a wall, where every box but a boot's toe is in it. But
+    ///   by box it keeps what is not in anything -- the boots in front of a
+    ///   chest, the chest above a step -- and asks nothing of how the player
+    ///   came to be there.
+    /// * **Leave out the boxes that are in something, by the box** (chosen),
+    ///   and the figure's arms with them: the eye's own arms come back to the
+    ///   screen, as on a seat, holding what they hold where the eye holds it.
     ///
-    /// * *The setback cut by the room behind inside `drawn_feet`*, as
-    ///   `setback_room` once did, with floors and ledges besides: rejected
-    ///   with the patches (module note) for the dependences it carried on the
-    ///   look and the ground under the soles. This asks walls alone, from the
-    ///   figure's own corners, of the pose the player is in -- nothing the
-    ///   look does moves it.
-    /// * *A longer collider behind*: rejected -- the collider has no front,
-    ///   the server's (`body_fits`) is the same square, and a turn on the
-    ///   spot would be a body swung into a wall that physics cannot refuse.
-    /// * *The parts in the wall left undrawn*: rejected -- a body cut off at
-    ///   the wall's face is the same picture with the cut made visible.
+    /// What it costs: a box half in a wall is left out whole, so the body
+    /// against a wall loses a whole forearm or boot rather than the part of
+    /// it in the stone; and a part comes back a quarter of a second after it
+    /// is out, which is a stride.
     ///
-    /// Not astride: the rider is where the saddle is, and the horse under
-    /// them is a body of its own.
-    pub fn stand_clear(&mut self, dt: f32, room: impl FnOnce(&[Vec3], Vec3, f32) -> f32) {
-        let Some(pose) = self.pose.as_ref() else {
-            self.held_back = None;
-            return;
+    /// Not astride: the rider's legs are round the horse, and the horse is
+    /// a body of its own.
+    pub fn leave_out_the_buried(&mut self, dt: f32, solid: impl Fn(&[Vec3; 8]) -> bool) {
+        let dt = dt.max(0.0);
+        let found = match (self.pose.as_ref(), self.drawn_feet()) {
+            (Some(pose), Some(feet)) if pose.posture != Posture::Mounted => {
+                let mut found = [false; BURIABLE];
+                let from = (feet - self.feet).as_vec3();
+                for (part, corners) in crate::logic::player_model::first_person_boxes(pose, &self.seen_rig(), from) {
+                    if part < BURIABLE && !found[part] && solid(&corners) {
+                        found[part] = true;
+                    }
+                }
+                found
+            }
+            _ => [false; BURIABLE],
         };
-        if pose.posture == Posture::Mounted {
-            self.held_back = None;
-            return;
+        for (left, found) in self.buried.iter_mut().zip(found) {
+            *left = if found { BURIED_LINGER } else { (*left - dt).max(0.0) };
         }
-        let want = self.stood_back(pose, &self.rig);
-        // **The figure as it stands, not mid-stride.** Measured off the
-        // stride as drawn, the room followed the swinging foot: a step back
-        // reaches half a block behind the hips, so a player walking back at a
-        // wall had the whole body pulled 0.4 forward under the eye in eight
-        // frames before the collider ever touched it, and then jerked a
-        // twentieth back and forth for a sixth of a second while the legs
-        // settled. And it bought nothing: a foot half a block behind the hips
-        // is past the collider's back, in the wall before the body is moved
-        // at all, where no setback can take it out (`room_behind` leaves such
-        // corners out). So the stance -- the crouch, the arms as they hang,
-        // the pack -- is kept out of the wall, and a foot or a hand in
-        // mid-swing may brush its face for a stride, as an elbow brushes a
-        // wall walked along forwards.
-        //
-        // **...and the torso as it is drawn**: the stance has no lean, and a
-        // walk back leans the shoulders back over the heels by a fifteenth
-        // of a block, which the stance alone left in the wall. No limb and no
-        // stride is in it, so it moves as smoothly as the lean does.
-        let facing = Vec3::new(pose.yaw.cos(), 0.0, pose.yaw.sin());
-        let still = Pose { speed: 0.0, shuffle: 0.0, ..*pose };
-        let (mut vertices, mut indices) = (Vec::new(), Vec::new());
-        crate::logic::player_model::append_first_person(
-            &still,
-            &crate::logic::player_pose::rig(&still),
-            Vec3::ZERO,
-            self.figure_arms(),
-            &mut vertices,
-            &mut indices,
-        );
-        let mut corners: Vec<Vec3> = vertices.iter().map(|v| Vec3::from(v.position)).collect();
-        corners.extend(crate::logic::player_model::torso_corners(pose, &self.seen_rig(), Vec3::ZERO));
-        let room = room(&corners, -facing, want).clamp(0.0, want);
-        let now = match self.held_back {
-            Some(held) if room > held => (held + BACK_TO_ITS_PLACE * dt.max(0.0)).min(room),
-            _ => room,
-        };
-        self.held_back = (now < want - 1e-4).then_some(now);
+        use crate::logic::player_model as model;
+        let arms = [model::ARM_RIGHT, model::FOREARM_RIGHT, model::ARM_LEFT, model::FOREARM_LEFT];
+        let aside = if arms.iter().any(|&part| self.buried[part] > 0.0) { 1.0 } else { 0.0 };
+        let step = dt / ARMS_ASIDE_SECONDS;
+        self.arms_aside = if aside > self.arms_aside { (self.arms_aside + step).min(1.0) } else { (self.arms_aside - step).max(0.0) };
+    }
+
+    /// Which boxes `build_into` leaves out, as bits by part
+    /// (`leave_out_the_buried`).
+    fn left_out(&self) -> u32 {
+        self.buried.iter().enumerate().filter(|(_, &left)| left > 0.0).fold(0, |bits, (part, _)| bits | 1 << part)
     }
 
     /// How far `drawn_feet` stands a figure posed `pose` in `rig` back.
@@ -1745,7 +1768,11 @@ impl OwnBody {
                 // (`figure_shows_it`): a block or a mouthful is in the fist,
                 // and at seventy degrees of field the fist at the hip is
                 // under the frame to 47 degrees down.
-                Posture::Standing => self.hand_down() < HANDOFF.1 || -self.pitch < HANDOFF.1 || !self.figure_shows,
+                //
+                // ...and while the figure's own arms are in something, and
+                // until the screen's have been carried back from its fist
+                // (`leave_out_the_buried`): as on a seat.
+                Posture::Standing => self.hand_down() < HANDOFF.1 || -self.pitch < HANDOFF.1 || !self.figure_shows || self.arms_aside > 0.0,
                 Posture::Sitting | Posture::Mounted => true,
                 _ => false,
             }
@@ -1829,7 +1856,10 @@ impl OwnBody {
         }
         let (from, to) = HANDOFF;
         let t = ((self.hand_down() - from) / (to - from)).clamp(0.0, 1.0);
-        t * t * (3.0 - 2.0 * t)
+        // ...and undone as the arms are taken off a figure whose own are in
+        // something (`leave_out_the_buried`).
+        let kept = 1.0 - self.arms_aside;
+        t * t * (3.0 - 2.0 * t) * kept * kept * (3.0 - 2.0 * kept)
     }
 
     /// **Whether the figure's own arms are drawn**: whenever the screen's
@@ -1886,7 +1916,7 @@ impl OwnBody {
             return (Vec::new(), Vec::new());
         };
         let (mut vertices, mut indices) = (Vec::new(), Vec::new());
-        crate::logic::player_model::append_first_person(pose, &self.seen_rig(), (feet - origin.as_dvec3()).as_vec3(), false, &mut vertices, &mut indices);
+        crate::logic::player_model::append_first_person(pose, &self.seen_rig(), (feet - origin.as_dvec3()).as_vec3(), false, self.left_out(), &mut vertices, &mut indices);
         (vertices.iter().map(|v| Vec3::from(v.position)).collect(), indices)
     }
 
@@ -1940,7 +1970,15 @@ impl OwnBody {
             return;
         };
         let first = vertices.len();
-        crate::logic::player_model::append_first_person(pose, &self.seen_rig(), (feet - origin.as_dvec3()).as_vec3(), self.figure_arms(), vertices, indices);
+        crate::logic::player_model::append_first_person(
+            pose,
+            &self.seen_rig(),
+            (feet - origin.as_dvec3()).as_vec3(),
+            self.figure_arms(),
+            self.left_out(),
+            vertices,
+            indices,
+        );
         let (sky, block) = crate::logic::entities::sampled_light(self.feet + DVec3::Y * CHEST, light);
         let word = crate::engine::mesh::pack_light(sky, block, 3, 0);
         for vertex in &mut vertices[first..] {
