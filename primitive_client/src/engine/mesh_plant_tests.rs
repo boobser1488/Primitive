@@ -567,3 +567,87 @@ fn a_canopy_on_a_peak_is_colder_than_the_same_canopy_at_sea_level() {
         "altitude made the world warmer"
     );
 }
+
+#[test]
+fn only_a_canopy_shivers_in_the_wind_and_a_wall_of_wattle_stands_still() {
+    // **"Грани неполных блоков -- обмазанные стены дома, сухая кладка --
+    // качаются на ветру, как трава."** A wattle panel lets light through
+    // its rods (`BLOCK_WATTLE`'s opacity is nought), so `is_cutout` puts
+    // its faces in the cut-out range -- the range the mesher used to
+    // treat as "the canopy" and give every plain corner of a leaf's reach.
+    // The panel's broad faces are whole cells and wear a plain coordinate,
+    // so a daubed house wall shivered with the trees in a storm while the
+    // log posts either side of it stood still.
+    //
+    // The property, asked of the mesher's real output: a corner carries a
+    // reach for the wind only if what it was drawn for is a plant. Every
+    // stage of a wattle panel both ways round, then every other block that
+    // is drawn as faces in the cut-out range without being one -- and the
+    // leaves beside them still shiver, or the test would pass on a mesher
+    // that had stopped bending anything.
+    use primitive_shared::build::{dried, lay};
+    use primitive_shared::types::{
+        block_kind, block_name, is_cutout, is_foliage, is_leafy, BLOCK_AIR, BLOCK_COBBLESTONE, BLOCK_DAUB, BLOCK_PEBBLE, BLOCK_STAKE,
+        BLOCK_STICK, STAKE_UPRIGHT,
+    };
+    let reach = |v: &Vertex| (v.uv >> crate::engine::sway::SWAY_SHIFT) & crate::engine::sway::SWAY_STEPS;
+    let swaying_in = |out: &MeshBuffers, cell: (i32, i32, i32)| -> usize {
+        out.vertices
+            .iter()
+            .filter(|v| v.uv & FINE_UV_BIT == 0 && v.packed & TRANSLUCENT_BIT == 0 && reach(v) != 0)
+            .filter(|v| {
+                // A corner on the cell's boundary belongs to it: the panel's
+                // faces are grown a hair past it (`BITE`).
+                (0..3).all(|k| {
+                    let at = [cell.0, cell.1, cell.2][k] as f32;
+                    v.position[k] >= at - 0.01 && v.position[k] <= at + 1.01
+                })
+            })
+            .count()
+    };
+    let mut walls = Vec::new();
+    for along_x in [true, false] {
+        let woven = lay(BLOCK_STAKE | STAKE_UPRIGHT, BLOCK_STICK, false, BLOCK_COBBLESTONE, along_x).unwrap().result;
+        let wet = lay(woven, BLOCK_DAUB, false, BLOCK_COBBLESTONE, along_x).unwrap().result;
+        walls.extend([woven, wet, dried(wet)]);
+    }
+    // ...and the dry stone base the report named with them, every course of
+    // it: opaque, so never in the cut-out range, and asked all the same.
+    let mut course = lay(BLOCK_PEBBLE, BLOCK_PEBBLE, false, BLOCK_COBBLESTONE, true).unwrap().result;
+    walls.push(course);
+    for _ in 0..3 {
+        course = lay(course, BLOCK_PEBBLE, false, BLOCK_COBBLESTONE, true).unwrap().result;
+        walls.push(course);
+    }
+    let still: Vec<BlockId> = primitive_shared::blocks::BLOCKS
+        .iter()
+        .map(|def| def.id)
+        .filter(|&id| {
+            is_cutout(id)
+                && !is_leafy(id)
+                && !is_foliage(id)
+                // A crown alight is still a cell of a canopy that moves, and
+                // has to bend with the leaves round it (`mesh::shivers`).
+                && block_kind(id) != primitive_shared::types::BLOCK_BURNING_LEAVES
+                && primitive_shared::blocks::definition(id).shape == primitive_shared::blocks::Shape::Cube
+        })
+        .collect();
+    let mut wrong = Vec::new();
+    for &block in walls.iter().chain(still.iter()) {
+        let leaf = (11, 6, 8);
+        let at = (6, 6, 8);
+        let out = mesh_of(&cache_of(|x, y, z| match (x, y, z) {
+            p if p == at => block,
+            p if p == leaf => BLOCK_LEAVES,
+            _ => BLOCK_AIR,
+        }));
+        if swaying_in(&out, leaf) == 0 {
+            wrong.push(format!("the leaves beside {} stopped shivering", block_name(block_kind(block))));
+        }
+        let n = swaying_in(&out, at);
+        if n != 0 {
+            wrong.push(format!("{} ({block:#x}): {n} corners bend in the wind", block_name(block_kind(block))));
+        }
+    }
+    assert!(wrong.is_empty(), "{} things that are not plants sway:\n{}", wrong.len(), wrong.join("\n"));
+}
