@@ -2323,3 +2323,89 @@ fn tilt_run(
     }
     frame
 }
+
+/// **"Тут будто на последних кадрах проблема с рукавом"**: the right elbow
+/// close up, folded 0, 45, 90, 120 and 150 degrees, bare, in a wool tunic,
+/// and in an iron cuirass under a rucksack -- from the side, as everybody
+/// else sees it, and from over the shoulder, where the eye looking down at
+/// its own wind-up sees it (`player_model::Figure::place_corner`).
+///
+/// ```text
+/// GPU_REPRO_DIR=C:/Users/Admin/Downloads/flatcraft-report/elbow/repro MOD_TAG=before \
+///     cargo test -p primitive_client --lib the_elbow_at_every_fold -- --ignored --nocapture
+/// ```
+///
+/// `{tag}-elbow-{outfit}-{view}-{fold}.png`, and `локоть.png` beside them
+/// once `before` and `after` are both there: each before row over its after.
+#[test]
+#[ignore = "a tool: needs a GPU; photographs the elbow at every fold to GPU_REPRO_DIR"]
+fn the_elbow_at_every_fold() {
+    use crate::logic::player_model::{append_rigged, rig as rest_rig, Figure, Pose, ARM_RIGHT, PARTS};
+    use primitive_shared::types::{BLOCK_IRON_CUIRASS, BLOCK_WOOL_TUNIC};
+    let Some((device, queue)) = crate::engine::test_gpu() else {
+        println!("no GPU adapter on this machine; skipping");
+        return;
+    };
+    let out = std::env::var("GPU_REPRO_DIR").unwrap_or_else(|_| ".".to_string());
+    let tag = std::env::var("MOD_TAG").unwrap_or_else(|_| "after".to_string());
+    std::fs::create_dir_all(&out).expect("output directory");
+    let textures = TextureManager::load(device, queue, assets(), 16).expect("textures load");
+    let world = world(device, queue, &textures);
+    let rig = Rig::new(device, queue, &textures, assets(), (480, 480), 4);
+    rig.fov.set(50.0);
+    let mut tunic = Outfit::BARE;
+    tunic.worn[Slot::Chest.index()] = BLOCK_WOOL_TUNIC;
+    let mut cuirass = Outfit::BARE;
+    cuirass.worn[Slot::Chest.index()] = BLOCK_IRON_CUIRASS;
+    cuirass.worn[Slot::Back.index()] = BLOCK_RUCKSACK;
+    let mut rows = Vec::new();
+    for (outfit_name, outfit) in [("bare", Outfit::BARE), ("tunic", tunic), ("cuirass", cuirass)] {
+        for view in ["side", "front", "eye"] {
+            let mut row = Vec::new();
+            for fold in [0u32, 45, 90, 120, 150] {
+                let pose = Pose { outfit, ..Pose::default() };
+                let mut bent = rest_rig(&pose);
+                // The upper arm forward as at the top of a wind-up, the
+                // forearm folded up from it.
+                bent.shoulder[0] = [0.6, 0.1, 0.15];
+                bent.elbow[0] = (fold as f32).to_radians();
+                let figure = Figure::new(&pose, &bent, STAND - ORIGIN);
+                let arm = &PARTS[ARM_RIGHT];
+                let elbow = figure.place(ARM_RIGHT, Vec3::new(arm.at[0], arm.at[1] - arm.size[1] * 0.5, arm.at[2])) + ORIGIN;
+                // From the figure's right, and from over its right
+                // shoulder and behind it, as a look down from the eye
+                // meets the arm.
+                // The chest's own right, which no swing of the arm moves.
+                let torso = |x: f32| figure.place(crate::logic::player_model::TORSO, Vec3::new(x, 16.0, 0.0));
+                let right = ((torso(1.0) - torso(0.0)) * Vec3::new(1.0, 0.0, 1.0)).normalize();
+                let ahead = Vec3::Y.cross(right);
+                let camera = match view {
+                    "side" => (elbow + right * 1.1 + Vec3::Y * 0.1, elbow),
+                    "front" => (elbow + ahead * 1.1 + right * 0.35 + Vec3::Y * 0.1, elbow),
+                    _ => (elbow - ahead * 0.45 + Vec3::Y * 0.8 + right * 0.2, elbow),
+                };
+                let mut g = Geometry::default();
+                append_rigged(&pose, &bent, STAND - ORIGIN, [1.0; 3], &mut g.actor.0, &mut g.actor.1);
+                append_rigged(&pose, &bent, STAND - ORIGIN, [1.0; 3], &mut g.figures.0, &mut g.figures.1);
+                let (sky, block) = crate::logic::entities::sampled_light((STAND + Vec3::Y).as_dvec3(), &world.light);
+                let word = crate::engine::mesh::pack_light(sky, block, 3, 0);
+                for vertex in &mut g.actor.0 {
+                    vertex.light = word | (vertex.light & crate::net::remote_players::SKIN_BITS);
+                }
+                let models = models(device, &g);
+                rig.frame(Look::After, Quality::Balanced, true, &world, &models, camera, 0.5);
+                let name = format!("elbow-{outfit_name}-{view}-{fold:03}");
+                let path = format!("{out}/{tag}-{name}.png");
+                rig.read().save(&path).expect("write png");
+                println!("{path}");
+                row.push(name);
+            }
+            rows.push(row);
+        }
+    }
+    if let Some(sheet) = compose_before_after(&out, &rows, None) {
+        let path = format!("{out}/локоть.png");
+        sheet.save(&path).expect("write the sheet");
+        println!("{path}");
+    }
+}

@@ -280,6 +280,47 @@ fn hip_edge(side: Side) -> Vec3 {
 fn elbow(side: Side) -> Vec3 {
     sided(figure_file().elbow, side)
 }
+
+/// **Where the forearm turns at a fold of `fold`**: the elbow on the back of
+/// the arm, until the fold is so tight that the forearm's end, cut by the
+/// held mitre ([`ELBOW_MITRE_FOLD`]), would stand out through the back of
+/// the upper arm -- from 120 degrees -- and from there exactly as far
+/// forward into the arm as keeps that corner on the upper arm's back: 1.46
+/// sixteenths at 150 (`Figure::place_corner`).
+///
+/// **As far as it has to, and no sooner.** Brought forward over a range of
+/// folds from 70 degrees, the pivot gave the tighter folds a box's worth of
+/// forearm in front of the upper arm -- and took the fist of a drawn bow so
+/// far from the shoulder that the hand at the cheek no longer reached the
+/// string within the elbow's fold
+/// (`an_archer_s_bow_and_string_stay_in_the_fists_and_out_of_the_head_and_body`,
+/// 0.04 of a block short). Folded that far on the back edge the forearm lies
+/// in the upper arm, because the fist is that near the shoulder. Here every
+/// fold to 120 -- every one the game holds, a drawn bow's included -- turns
+/// on the back edge as it always did, and only a bow let go, for the instant
+/// it is let go, turns further in.
+fn elbow_pivot(side: Side, fold: f32) -> Vec3 {
+    let depth = PARTS[if side == Side::Right { ARM_RIGHT } else { ARM_LEFT }].size[2];
+    // Where the forearm's end's front corner, slid onto the held mitre, is
+    // across the upper arm, per unit of the arm's depth in front of the
+    // pivot: below nought it is behind the pivot, and the pivot comes in
+    // until it is no further behind than the back is.
+    let (sin, cos) = fold.sin_cos();
+    let across = (0.5 * fold.clamp(0.0, ELBOW_MITRE_FOLD)).tan() * sin + cos;
+    let forward = (-depth * across / (1.0 - across)).max(0.0);
+    // -Z is the front.
+    elbow(side) - Vec3::Z * forward
+}
+
+/// **How far the elbow's mitre turns with the fold**, in radians: to 60
+/// degrees it halves the fold, and past it stays where it was
+/// (`Figure::place_corner`). Turning on, it cut each half to a wedge; held
+/// here, each keeps its whole depth across its middle and a half's front is
+/// never shorter than half its back -- and a dig, 54 degrees at the top of
+/// the wind-up, is a mitre all the way. 70 was tried: the front a little
+/// under half, and from the side at 90 degrees a half read as a wedge.
+pub(crate) const ELBOW_MITRE_FOLD: f32 = 60.0 * std::f32::consts::PI / 180.0;
+
 fn hip(side: Side) -> Vec3 {
     sided(figure_file().hip, side)
 }
@@ -610,6 +651,10 @@ pub struct Figure {
     turn: Quat,
     /// Each part, rest to posed, in model units.
     bones: [Mat4; PART_COUNT],
+    /// How far each elbow is folded in `bones`, right then left: what the
+    /// elbow's mitre is turned by (`Figure::mitred`). Nought for an arm laid
+    /// straight by hand (`first_person_arm_figure_rolled`).
+    fold: [f32; 2],
     pub rig: Rig,
 }
 
@@ -633,7 +678,10 @@ impl Figure {
                 * about(shoulder(side), Quat::from_rotation_y(side.sign() * across) * Quat::from_rotation_x(flex))
                 * about(armpit(side), Quat::from_rotation_z(side.sign() * spread))
         };
-        let fore = |side: Side| upper(side) * about(elbow(side), Quat::from_rotation_x(rig.elbow[side.index()]));
+        let fore = |side: Side| {
+            let fold = rig.elbow[side.index()];
+            upper(side) * about(elbow_pivot(side, fold), Quat::from_rotation_x(fold))
+        };
         let thigh_turn = |side: Side| {
             let [flex, spread, turn] = rig.hip[side.index()];
             about(hip(side), Quat::from_rotation_y(-side.sign() * turn) * Quat::from_rotation_x(flex))
@@ -653,12 +701,134 @@ impl Figure {
             Bone::Thigh(side) => thigh(side),
             Bone::Shin(side) => shin(side),
         });
-        Figure { root, turn: facing * incline, bones, rig: *rig }
+        Figure { root, turn: facing * incline, bones, fold: rig.elbow, rig: *rig }
     }
 
     /// Where a point of a part, at rest in model units, is drawn.
     pub fn place(&self, part: usize, unit: Vec3) -> Vec3 {
         self.root.transform_point3(self.bones[part].transform_point3(unit))
+    }
+
+    /// **Where a corner of a box is drawn**: `place`, but at the elbow the
+    /// two halves of the arm are cut where they meet. `low..high` is the band
+    /// of the part the corner is of, in units up from the feet.
+    ///
+    /// "Тут будто на последних кадрах проблема с рукавом": the top of a dig's
+    /// wind-up, looked at from the eye seventy-five degrees down. The forearm
+    /// turned as a rigid box about the back edge of the elbow, so its top
+    /// front corner swung up *into* the upper arm, and the upper arm's bottom
+    /// front corner stood down *into* the forearm. The two side faces lie in
+    /// one plane, so where they overlapped the sleeve's won (`JOINT_INSET`):
+    /// a notch of sleeve standing down into the bare forearm at the inside of
+    /// the elbow, and a wedge of skin standing up beside the sleeve in front
+    /// of it -- from above, the sleeve's edge stepped where the forearm went
+    /// on. Past a right angle the forearm's top corner came out
+    /// through the *back* of the upper arm, a skin-coloured tooth on the
+    /// outside of the elbow -- and at the 132 degrees of a bow let go, most
+    /// of the forearm's end with it.
+    ///
+    /// **Three things, by how far the elbow is folded:**
+    ///
+    /// * **To [`ELBOW_MITRE_FOLD`], a mitre.** Each half ends on the plane
+    ///   halving the fold through the pivot: a corner in front of the pivot
+    ///   that would stand past it is slid back along its own edge, along the
+    ///   limb, onto it. The two meet on one plane -- the back of the elbow a
+    ///   corner, the inside a crease, the sleeve's edge one straight line
+    ///   across the joint -- and neither is in the other. A dig is all here.
+    /// * **Past it, the mitre stops turning.** Each half is cut as it was at
+    ///   that fold, and the two overlap inside the crease by what is left of
+    ///   the fold; the upper arm's side wins there (`JOINT_INSET`, the
+    ///   forearm a hair narrower), so the sleeve's edge is still the one
+    ///   straight cut and not a corner. Turning on, the mitre left each half
+    ///   a wedge as thin as the fold was tight -- 36 degrees of box at 108,
+    ///   "лезвия" from the side at 90 and past (`the_elbow_at_every_fold`).
+    ///   Held, every half keeps its whole depth across its middle.
+    /// * **Past 120 degrees the pivot comes forward** (`elbow_pivot`), into
+    ///   the arm, just far enough that the forearm's end stays inside the
+    ///   upper arm's back instead of standing out through it. On the back
+    ///   edge it cannot: two boxes four deep hinged there put the forearm's
+    ///   whole front behind the upper arm by 150 degrees, and no cut of
+    ///   either keeps both a box. What it costs: the fist of a fold that
+    ///   tight is a little further forward than the back edge put it -- a
+    ///   bow let go, for the instant it is let go -- and the outside of the
+    ///   elbow opens a crease as deep as the pivot came in, 1.46 sixteenths
+    ///   at 150, the two halves' ends meeting at the pivot like any box
+    ///   figure's elbow. Never daylight through the arm: each half is closed.
+    ///
+    /// **Slid along the edge, not turned about the pivot.** The first mitre
+    /// turned the joint's corners half the fold about the elbow, which is the
+    /// same plane but not the same corners: the front corner left the arm's
+    /// front face and went into the arm's middle, and past a hundred degrees
+    /// each half was an arrowhead.
+    ///
+    /// Weighed and turned down:
+    ///
+    /// * *The pivot in the middle of the arm at every fold*, as most box
+    ///   figures turn a joint: the outside of every bend, the dig's too, opens
+    ///   the crease the back-edge pivot was put there to close (see the top
+    ///   of this file), and every keyframe's fist moves.
+    /// * *Closing that crease with the halves' backs run on to the mitre*:
+    ///   at 150 degrees each would run a third of a block past the elbow, a
+    ///   spike longer than the forearm; and run on only as far as the pivot
+    ///   came in, toward the mitre, the forearm's back leaned in far enough
+    ///   to let the sleeve's front corner out through it.
+    /// * *A cap over the elbow*, a short box between the two halves: tried on
+    ///   the eye's own arms and taken out ("руки смятые") -- boxes at three
+    ///   angles with bright wedges where each stood out of the next; and over
+    ///   the back of a 130-degree elbow it would have to stand two sixteenths
+    ///   proud of the arm to hide the tooth.
+    /// * *A sleeve a little longer and wider than the forearm*, as the
+    ///   Minecraft animation mods hide the seam under the jacket's outer
+    ///   layer: a garment here is a band of the body and not a shell over it
+    ///   (see `covers`) -- a shell was off the texel grid and fought the
+    ///   body's own faces -- and a bare arm has no sleeve to hide anything
+    ///   under.
+    /// * *Bending the eye's arms less*: the owner's picture is the eye's, but
+    ///   the fault is the figure's and everybody else sees it on every blow;
+    ///   and a first-person fix that depends on the look is the patchwork the
+    ///   first person was rebuilt to be rid of.
+    ///
+    /// Straight, nothing is past anything, and a figure standing still is
+    /// drawn exactly as it was; to 120 degrees -- every fold the game holds,
+    /// a drawn bow's too -- every bone is what it was, so the fist, what it
+    /// holds and every keyframe stand where they stood.
+    ///
+    /// **One band an arm.** A corner slid along its edge is right for the
+    /// band at the elbow; a band above it, cut across its near end and its
+    /// front, would need a fifth corner, and without it would open a sliver.
+    /// No garment cuts an arm into bands today, and
+    /// `the_elbow_is_one_bent_limb_at_every_fold` says so for every one there
+    /// is.
+    ///
+    /// Not the knee: the shin turns about a second axis under it
+    /// (`Rig::shin_in`), so no one plane halves the turn; and nothing worn
+    /// ends at the knee the way a sleeve ends at the elbow -- leggings cover
+    /// both halves -- so a fold there shows no edge. `JOINT_INSET` still
+    /// settles it.
+    pub(crate) fn place_corner(&self, part: usize, unit: Vec3, low: f32, high: f32) -> Vec3 {
+        let (side, upper) = match PARTS[part].bone {
+            Bone::Upper(side) => (side, true),
+            Bone::Fore(side) => (side, false),
+            _ => return self.place(part, unit),
+        };
+        // A fold back past straight is drawn as the boxes are.
+        let fold = self.fold[side.index()].max(0.0);
+        let pivot = elbow_pivot(side, fold);
+        // In the half's own terms: along it away from the elbow's plane, and
+        // in front of the pivot.
+        let away = |y: f32| if upper { y - pivot.y } else { pivot.y - y };
+        let (along, ahead) = (away(unit.y), pivot.z - unit.z);
+        // The mitre, as a slope: how far along the limb from the elbow's
+        // plane it is, for each unit in front of the pivot.
+        let mitre = ahead.max(0.0) * (0.5 * fold.min(ELBOW_MITRE_FOLD)).tan();
+        if along >= mitre {
+            return self.place(part, unit);
+        }
+        // Past it: slid along the limb onto it, and never past the band's
+        // far end.
+        let along = mitre.min(away(if upper { high } else { low }));
+        let y = if upper { pivot.y + along } else { pivot.y - along };
+        self.place(part, Vec3::new(unit.x, y, unit.z))
     }
 
     /// The turn a part has in the caller's space.
@@ -807,7 +977,7 @@ fn append_figure_parts(
                 None => (skin, tint),
             };
             push_box(
-                |unit| figure.place(index, unit),
+                |unit| figure.place_corner(index, unit, low, high),
                 [x0, low, z0],
                 [x1, high, z1],
                 |face| band_net(part.sheet, part.limb, face, band),
@@ -980,6 +1150,7 @@ pub(crate) fn first_person_arm_figure_rolled(pose: &Pose, rig: &Rig, feet: Vec3,
         let bone = torso * about(pivot, turn);
         figure.bones[upper] = bone;
         figure.bones[fore] = bone;
+        figure.fold[side.index()] = 0.0;
     }
     figure
 }
@@ -1254,6 +1425,11 @@ fn pack_size() -> [f32; 3] {
 /// inside, the lower half's corner is behind the upper half's face and
 /// always loses. Straight -- as the figure stands at rest -- the two halves
 /// only meet at an edge, which is what `model_overlap` checks.
+///
+/// **The elbow too, past its mitre.** To 70 degrees the forearm meets the
+/// upper arm on one plane and nothing is shared; past it the two overlap
+/// inside the crease (`Figure::place_corner`), and there the sleeve's side
+/// must be the one seen.
 const JOINT_INSET: f32 = 0.02;
 
 fn joint_inset(part: &Part) -> f32 {
@@ -1262,6 +1438,7 @@ fn joint_inset(part: &Part) -> f32 {
         _ => 0.0,
     }
 }
+
 
 /// The top of the whole limb a part is a band of, in units.
 fn limb_top(part: &Part) -> f32 {
@@ -2113,8 +2290,11 @@ fn torso_frame(rig: &Rig) -> Mat4 {
 /// are where the fists are, every frame.
 pub(crate) fn reach_for(rig: &Rig, side: Side, target: Vec3) -> ([f32; 3], f32) {
     let local = torso_frame(rig).inverse().transform_point3(target) - shoulder(side);
-    let (upper, fore) = (elbow(side) - shoulder(side), fist_local(side) - elbow(side));
-    let arm = |e: f32| upper + Quat::from_rotation_x(e) * fore;
+    // The pivot as the figure turns it at that fold (`elbow_pivot`).
+    let arm = |e: f32| {
+        let pivot = elbow_pivot(side, e);
+        (pivot - shoulder(side)) + Quat::from_rotation_x(e) * (fist_local(side) - pivot)
+    };
     let distance = local.length();
     let (mut straight, mut folded) = (0.0f32, ELBOW_FOLD);
     for _ in 0..24 {
@@ -2493,11 +2673,15 @@ pub fn fallen_quads(stage: Dead, ground: Vec3, yaw: f32, out: &mut Vec<[[f32; 3]
 
 /// The outward normal of a quad, from the order its corners are in:
 /// counter-clockwise seen from outside, as `FrontFace::Ccw` means.
+///
+/// **Across the diagonals**, not along two edges from one corner: a mitred
+/// elbow folded far enough draws a side of an arm as a quad with two
+/// corners in one place (`Figure::place_corner`), and two edges from that
+/// corner are one of them nought long -- an unlit black triangle. For any
+/// flat quad the two give the same normal.
 fn face_normal(corners: &[[f32; 3]; 4]) -> [f32; 3] {
-    let a = Vec3::from(corners[0]);
-    let edge1 = Vec3::from(corners[1]) - a;
-    let edge2 = Vec3::from(corners[2]) - a;
-    edge1.cross(edge2).normalize_or_zero().to_array()
+    let [a, b, c, d] = corners.map(Vec3::from);
+    (c - a).cross(d - b).normalize_or_zero().to_array()
 }
 
 #[cfg(test)]
