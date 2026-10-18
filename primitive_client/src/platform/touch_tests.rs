@@ -767,6 +767,57 @@ fn no_thumb_button_opens_the_map_and_the_rest_are_pressed_where_drawn() {
     }
 }
 
+/// **RECIPES is on the glass from the first minute, with nothing in the
+/// hands and no map, and a thumb on it is the book's key** -- on phones of
+/// both shapes and a desktop window, held sideways and upright, at every
+/// interface size the setting offers, with the wheel shut and open.
+///
+/// "I found out you get the recipe book only after you get the map": a
+/// 1.5.1 player on itch, whose one door to the book on glass was MAP. The
+/// button has to be drawn where it is pressed on every one of these, and
+/// pressed over the whole of its face rather than its middle alone -- a
+/// corner a thumb lands on that answers nothing is the interface looking
+/// right and not responding where it is drawn. An open wheel may take it
+/// off the glass (`yield_to_the_wheel`); then it must not be pressed either.
+#[test]
+fn the_recipes_button_is_on_the_glass_without_a_map_and_pressed_over_its_whole_face_on_every_screen() {
+    use crate::platform::Key;
+    use crate::settings::{Emits, TouchLayout};
+    let book = slot_of(Emits::Key(Key::KeyB));
+    let keys = crate::ui::keybinds::Keybinds::default();
+    assert_eq!(keys.key(crate::ui::keybinds::Action::Recipes), Some(Key::KeyB), "the button sends B and B is not the book's key");
+    for size in [Size::new(1280, 720), Size::new(2400, 1080), Size::new(2712, 1220), Size::new(1080, 2400), Size::new(1024, 768)] {
+        for scale in [1.0, 1.5, 2.0] {
+            for wheel_open in [false, true] {
+                let layout = Layout::for_size(size, TouchLayout::default(), scale, wheel_open);
+                let button = layout.buttons[book];
+                let said = format!("{}x{} at {scale}, wheel open {wheel_open}", size.width, size.height);
+                if !button.shown {
+                    assert!(wheel_open, "{said}: RECIPES is off the glass with the wheel shut");
+                    assert_ne!(layout.button_at(button.centre.0, button.centre.1), Some(book), "{said}: a hidden RECIPES is still pressed");
+                    continue;
+                }
+                let (x, y) = button.centre;
+                let (hw, hh) = button.half;
+                assert!(x - hw >= 0.0 && y - hh >= 0.0 && x + hw <= size.width as f32 && y + hh <= size.height as f32, "{said}: RECIPES hangs off the glass at {:?}", button.centre);
+                for (fx, fy) in [(0.0, 0.0), (-0.9, -0.9), (0.9, -0.9), (-0.9, 0.9), (0.9, 0.9)] {
+                    let at = (x + fx * hw, y + fy * hh);
+                    assert_eq!(layout.button_at(at.0, at.1), Some(book), "{said}: a thumb at {at:?} on RECIPES' face presses something else");
+                }
+            }
+        }
+    }
+    // ...and with no map and nothing in the hands, which is what the
+    // holding-gate is asked: there is no state in which it goes.
+    let mut touch = Touch::default();
+    touch.resize(phone(), TouchLayout::default(), 1.0);
+    touch.set_holding(Holding::default());
+    assert!(touch.layout().buttons[book].shown, "RECIPES went off the glass for a player holding nothing");
+    let at = touch.layout().buttons[book].centre;
+    assert_eq!(touch.handle(4, TouchPhase::Started, at.0, at.1, moment(0)), Hit::Pressed(book));
+    assert_eq!(touch.handle(4, TouchPhase::Ended, at.0, at.1, moment(90)), Hit::Released(book));
+}
+
 #[test]
 fn the_shield_and_the_bow_are_pressed_where_they_are_drawn() {
     use crate::settings::Emits;

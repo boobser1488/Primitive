@@ -15,6 +15,13 @@
 //! MAP, on the glass only while a map was carried -- which left a player
 //! with no map no way to the book at all.
 //!
+//! **...and the book has a button on the glass again, from the first
+//! minute** (RECIPES, the phone's B: `settings::TouchLayout`'s last spot),
+//! because a door inside the pack is a door nobody is told about: a 1.5.1
+//! player on itch found the book only through the map and said so. The
+//! line over the belt says where it is until it has been opened once
+//! ([`Journal::book_unfound`]).
+//!
 //! **The ladder used to be the second of four** and it is the pack's
 //! `ПУТЬ` tab now. The argument, at length, is in `ui::ladder_screen`:
 //! the journal is three things a player looks *up*, and the ladder is
@@ -89,6 +96,25 @@ pub enum Tab {
     /// The give menu. See [`crate::ui::give_screen`], and below for why
     /// it is a page of this screen rather than one of its own.
     Give,
+}
+
+impl Tab {
+    /// The page a key opens, if it opens one: M the map, B the book, the
+    /// give key the give page.
+    ///
+    /// **One answer for both the arms that ask** -- the key pressed in the
+    /// world and the key pressed with the journal already open -- and for
+    /// the scenario that presses the RECIPES button on the glass, which is
+    /// the book's key and must open what the key opens.
+    pub fn opened_by(action: crate::ui::keybinds::Action) -> Option<Tab> {
+        use crate::ui::keybinds::Action;
+        match action {
+            Action::Map => Some(Tab::Map),
+            Action::Recipes => Some(Tab::Recipes),
+            Action::Give => Some(Tab::Give),
+            _ => None,
+        }
+    }
 }
 
 /// A button along the top of the journal.
@@ -284,6 +310,15 @@ pub struct Journal {
     /// it away again with the world under it, and a key that started
     /// leaving a pack open behind it would be a key that changed meaning.
     from_pack: bool,
+    /// Whether the recipe book has been open this session -- the whole of
+    /// when the line over the belt stops saying where it is
+    /// ([`Journal::book_unfound`]).
+    ///
+    /// **Set where a page is turned to** ([`Journal::turn_to`]), which is
+    /// every way in: B, the glass button, RECIPES in the pack, the tab in
+    /// the header and Tab. A flag set by one of them would be a line that
+    /// went on telling a player who came in by another door.
+    read_the_book: bool,
     /// The map's drawing: which tiles are drawn and where they are on the
     /// card (`map_sketch`).
     sketch: Sketchbook,
@@ -388,6 +423,31 @@ impl Journal {
         self.knowledge_arrived
             && self.discovered.is_empty()
             && inventory.slots().iter().all(Option::is_none)
+    }
+
+    /// Whether the line over the belt says where the recipe book is.
+    ///
+    /// "I found out you get the recipe book only after you get the map" --
+    /// a phone player on itch. The book was reachable; nothing said it was
+    /// there. So after the stone line ([`Journal::first_minute`]) the same
+    /// plate names the book's key, or its button on the glass, **until the
+    /// book has been open once this session** -- the one thing that proves
+    /// the sentence has been read -- and only while the player is still in
+    /// the first two ages. A smith who has never opened the book has found
+    /// their own way and is not told how to find one.
+    ///
+    /// Rejected: *once, for a few seconds.* The sentence lands while the
+    /// player is busy picking up their first stone, which is exactly when
+    /// a timed line is missed; it is a fact about the screen, and it stays
+    /// until it is used, the way the stone line stays until a stone is
+    /// picked up. Rejected too: *saved for ever.* A new character in a new
+    /// world is a new player as far as the screen can tell, and the first
+    /// age ends it within the hour anyway.
+    pub fn book_unfound(&self) -> bool {
+        use primitive_shared::ladder::{self, Age};
+        self.knowledge_arrived
+            && !self.read_the_book
+            && matches!(ladder::standing_on(&self.discovered).map(|rung| rung.age), None | Some(Age::BareHands | Age::Flint))
     }
 
     /// Opens a tab, or shuts the journal if that tab is already showing --
@@ -514,10 +574,17 @@ impl Journal {
             if self.open.is_none() {
                 self.from_pack = false;
             }
-            self.open = Some(tab);
+            self.turn_to(tab);
             self.forget_the_fingers();
             true
         }
+    }
+
+    /// Shows `tab`: the one place a page is turned to, so what a visit to a
+    /// page means (`read_the_book`) is said once for every way in.
+    fn turn_to(&mut self, tab: Tab) {
+        self.open = Some(tab);
+        self.read_the_book |= tab == Tab::Recipes;
     }
 
     pub fn close(&mut self) {
@@ -581,7 +648,7 @@ impl Journal {
         for step in 1..=order.len() {
             let next = order[(from + step) % order.len()];
             if self.reachable(next) {
-                self.open = Some(next);
+                self.turn_to(next);
                 break;
             }
         }
@@ -921,7 +988,7 @@ impl Journal {
         // the hit-testing here walks the same row the drawing below lays
         // out, which is the rule the whole interface is held to.
         if let Some(Header::Tab(tab)) = header_at(at, &self.shown_tabs(), aspect) {
-            self.open = Some(tab);
+            self.turn_to(tab);
             return Outcome::Changed;
         }
         let body = body_rect(aspect);
@@ -1113,7 +1180,7 @@ pub fn open_from_the_pack(journal: &mut Journal, pack: &mut crate::ui::inventory
         return false;
     }
     pack.close();
-    journal.open = Some(tab);
+    journal.turn_to(tab);
     journal.from_pack = true;
     journal.forget_the_fingers();
     true

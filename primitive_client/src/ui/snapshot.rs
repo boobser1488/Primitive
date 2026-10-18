@@ -385,6 +385,21 @@ fn ui_snapshot() {
             );
             write(&format!("{out}/hud_first_minute.png"), &p.into_vertices(), font);
         }
+        // ...and what the same plate says once a stone is held: where the
+        // recipe book is (`ui::hints::first_minutes`), by its key and by
+        // its button on the glass -- the Russian touch wording is the
+        // longest line the plate is ever asked to carry.
+        for (touch, tag) in [(false, "key"), (true, "touch")] {
+            let mut journal = crate::ui::journal::Journal::new();
+            journal.set_discovered(primitive_shared::discovery::Discovered::from_kinds([primitive_shared::types::BLOCK_PEBBLE]));
+            let mut pack = Inventory::new();
+            pack.add(primitive_shared::types::BLOCK_PEBBLE, 1);
+            let line = crate::ui::hints::first_minutes(&journal, &pack, Language::Russian, &crate::ui::keybinds::Keybinds::default(), touch)
+                .expect("a player holding one stone is told where the book is");
+            let mut p = crate::ui::widgets::Painter::onto(font, vertices.clone());
+            crate::ui::hud::first_minute_line(&mut p, &line);
+            write(&format!("{out}/hud_first_book_{tag}.png"), &p.into_vertices(), font);
+        }
     }
 
     // The death notice, settled, grown the way the frame loop grows it.

@@ -7121,6 +7121,101 @@ fn on_a_phone_with_no_map_the_pack_opens_the_recipe_book_and_back_leads_to_the_p
     no_corrections(&s);
 }
 
+/// **A new player with no map opens the recipe book in the first minute --
+/// by B at a keyboard and by RECIPES on the glass -- and the book shows a
+/// row their hands can make now.**
+///
+/// "I found out you get the recipe book/guide only after you get the map":
+/// a phone player on itch, on 1.5.1, where the journal's one door on the
+/// glass was MAP. Played as each player plays it: the line over the belt
+/// read for where the book is; the key looked up in the bindings and taken
+/// to the page it opens (`journal::Tab::opened_by`, the frame's own
+/// answer); on a 2400x1080 phone the RECIPES button found on the glass,
+/// pressed at its middle, turned into the event the frame would send
+/// (`events::glass_button_event`) and that event's key taken to its page.
+/// Each time the book is drawn and a row the pack can make is written on
+/// it -- a page that opened onto rows of things nobody can make yet would
+/// be a book that answers nothing -- and the line over the belt has gone.
+#[test]
+fn a_new_player_with_no_map_opens_the_recipe_book_by_key_and_by_its_button_on_the_glass_and_finds_a_row_to_make() {
+    use crate::platform::{Event, Key, Size, TouchPhase};
+    use crate::platform::touch::{Hit, Touch};
+    use crate::settings::{Emits, TouchLayout};
+    use crate::ui::journal::{Journal, Tab};
+    use crate::ui::keybinds::{Action, Keybinds};
+    use crate::ui::lang::Language;
+    let mut s = Scenario::new();
+    s.stand_at(feet_on(FIELD.0, FIELD.1));
+    // What a first few minutes on the meadow leave in the hands: stones
+    // off the ground and grass torn for fibre. No map, and nothing made.
+    s.give(t::BLOCK_PEBBLE, 4);
+    s.give(t::BLOCK_FIBER, 6);
+    assert!(s.until(3.0, |s| !knowledge(s).is_empty()), "the server never said what this player has held");
+    assert!(!primitive_shared::trail::carries_map(&s.inventory), "the newcomer was handed a map");
+    let keys = Keybinds::default();
+
+    // The rows of the book this pack can make now.
+    let makeable: Vec<String> = crate::ui::recipe_book::entries(&knowledge(&s), Default::default(), "")
+        .into_iter()
+        .filter(|entry| entry.knowledge == primitive_shared::discovery::Knowledge::Known)
+        .map(|entry| &primitive_shared::crafting::RECIPES[entry.index])
+        .filter(|recipe| primitive_shared::crafting::has_ingredients(&s.inventory, recipe))
+        .map(|recipe| crate::ui::names::recipe(recipe.name, Language::English).into_owned())
+        .collect();
+    assert!(!makeable.is_empty(), "four stones and six fibre make nothing the book knows of");
+    let opened_by = |journal: &mut Journal, event: Event| {
+        let Event::Keyboard { key: Some(key), pressed: true, .. } = event else {
+            panic!("not a key going down: {event:?}");
+        };
+        let action = Action::ALL.into_iter().find(|a| keys.key(*a) == Some(key)).unwrap_or_else(|| panic!("{key:?} is bound to nothing"));
+        let page = Tab::opened_by(action).unwrap_or_else(|| panic!("{action:?} opens no page of the journal"));
+        assert!(journal.toggle(page), "{page:?} would not open for a player with no map");
+        assert_eq!(journal.page(), Some(Tab::Recipes), "the key opened {page:?}, not the book");
+    };
+    let written_on = |journal: &Journal, aspect: f32, inventory: &crate::logic::inventory::Inventory| {
+        let font = crate::engine::texture::FontAtlas::for_size(32, 1_000);
+        let layers = crate::engine::texture::FaceLayers::empty_for_test();
+        let ((), written) = crate::ui::widgets::while_recording_text(|| {
+            let mut out = Vec::new();
+            journal.build_into(font, &layers, inventory, crate::ui::map_screen::PlayerMark::default(), aspect, Language::English, &mut out);
+        });
+        makeable.iter().find(|name| written.iter().any(|w| &w.text == *name || (w.text.ends_with("..") && name.starts_with(w.text.trim_end_matches('.'))))).cloned()
+    };
+
+    // ---- at a keyboard: told B, press B ----
+    let mut journal = Journal::new();
+    journal.set_discovered(knowledge(&s));
+    let told = crate::ui::hints::first_minutes(&journal, &s.inventory, Language::English, &keys, false).expect("the newcomer is not told where the book is");
+    assert!(told.contains(keys.label(Action::Recipes)), "the line names no key: {told:?}");
+    opened_by(&mut journal, Event::Keyboard { key: Some(Key::KeyB), text: Default::default(), pressed: true, repeat: false });
+    let row = written_on(&journal, 16.0 / 9.0, &s.inventory);
+    assert!(row.is_some(), "the book opened by B shows none of {makeable:?}");
+    assert_eq!(crate::ui::hints::first_minutes(&journal, &s.inventory, Language::English, &keys, false), None, "the line outlived the book being opened");
+
+    // ---- on a phone: told RECIPES, press RECIPES ----
+    let phone = Size::new(2400, 1080);
+    crate::ui::widgets::as_a_phone(|| {
+        let mut journal = Journal::new();
+        journal.set_discovered(knowledge(&s));
+        journal.set_carries_map(false);
+        let told = crate::ui::hints::first_minutes(&journal, &s.inventory, Language::English, &keys, true).expect("the newcomer on glass is not told where the book is");
+        assert!(told.contains(Emits::Key(Key::KeyB).label_in(Language::English)), "the line names no button: {told:?}");
+        let mut touch = Touch::default();
+        touch.resize(phone, TouchLayout::default(), 1.0);
+        touch.set_holding(Default::default());
+        let slot = (0..TouchLayout::BUTTONS).find(|&i| touch.layout().buttons[i].emits == Emits::Key(Key::KeyB)).expect("no RECIPES on the glass");
+        let button = touch.layout().buttons[slot];
+        assert!(button.shown, "RECIPES is not on the glass of a player with no map");
+        assert_eq!(touch.handle(1, TouchPhase::Started, button.centre.0, button.centre.1, std::time::Instant::now()), Hit::Pressed(slot));
+        let event = crate::frame::events::glass_button_event(button.emits, true, &touch, &mut s.input, &keys).expect("a thumb on RECIPES sent nothing");
+        opened_by(&mut journal, event);
+        let row = written_on(&journal, phone.width as f32 / phone.height as f32, &s.inventory);
+        assert!(row.is_some(), "the book opened by RECIPES on the glass shows none of {makeable:?}");
+        assert_eq!(crate::ui::hints::first_minutes(&journal, &s.inventory, Language::English, &keys, true), None);
+    });
+    no_corrections(&s);
+}
+
 /// **The load is stages a player feels, and the last one is a standstill.**
 /// Fifty kilos of stone and the jump key does nothing; a hundred and twenty
 /// and the walk does nothing either, the server says why the moment the line

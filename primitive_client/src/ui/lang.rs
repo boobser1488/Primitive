@@ -573,6 +573,9 @@ pub enum Msg {
     ThumbJump,
     ThumbPack,
     ThumbMap,
+    /// The recipe book's button on the glass (`settings::TouchLayout`'s
+    /// last spot), always there: the phone's B.
+    ThumbRecipes,
     Speed,
     // ---- chest screen ----
     Chest,
@@ -1051,6 +1054,11 @@ pub enum Msg {
     StepStone,
     StepFibre,
     StepFlake,
+    /// Where the recipe book is, said over the belt once the stone line has
+    /// gone and until the book has been opened (`ui::hints::first_minutes`).
+    /// `{key}` is the recipe key as bound; the touch twin names the button.
+    StepRecipes,
+    StepRecipesTouch,
     // ---- the path page, in the pack ----
     //
     // The tab is `LadderTab`, which is the word it already had. What is
@@ -1767,6 +1775,7 @@ pub const STRINGS: &[Line] = &[
     Line { msg: Msg::ThumbJump,    en: "JUMP",         simple: "JUMP",       ru: "ПРЫЖОК", pl: "SKOK" },
     Line { msg: Msg::ThumbPack,    en: "PACK",         simple: "BAG",        ru: "ВЕЩИ", pl: "TORBA" },
     Line { msg: Msg::ThumbMap,     en: "MAP",          simple: "MAP",        ru: "КАРТА", pl: "MAPA" },
+    Line { msg: Msg::ThumbRecipes, en: "RECIPES",      simple: "RECIPES",    ru: "РЕЦЕПТЫ", pl: "PRZEPISY" },
     Line { msg: Msg::Speed,        en: "speed",        simple: "speed",      ru: "скорость", pl: "szybkość" },
 
     Line { msg: Msg::Chest,        en: "CHEST",        simple: "STORAGE BOX", ru: "СУНДУК", pl: "SKRZYNIA" },
@@ -2080,6 +2089,16 @@ pub const STRINGS: &[Line] = &[
     Line { msg: Msg::FoundDeepRock, en: "deep in the rock, down a shaft", simple: "deep underground", ru: "глубоко в породе, в шахте", pl: "głęboko w skale, w szybie" },
     Line { msg: Msg::FoundWoods,   en: "in standing timber", simple: "in the woods", ru: "в лесу, на растущих деревьях", pl: "w lesie, na rosnących drzewach" },
     // The first two minutes. See `ladder::first_step`.
+    Line { msg: Msg::StepRecipes,
+        en: "what your hands can make is in the recipe book: {key}",
+        simple: "to see what you can make, press {key}",
+        ru: "что можно сделать, написано в книге рецептов: {key}",
+        pl: "co da się zrobić, jest w księdze przepisów: {key}" },
+    Line { msg: Msg::StepRecipesTouch,
+        en: "what your hands can make is in the recipe book: the RECIPES button",
+        simple: "to see what you can make, tap RECIPES",
+        ru: "что можно сделать, написано в книге рецептов: кнопка РЕЦЕПТЫ",
+        pl: "co da się zrobić, jest w księdze przepisów: przycisk PRZEPISY" },
     Line { msg: Msg::StepStone,    en: "there are stones lying on the ground", simple: "there are stones on the ground", ru: "камни лежат прямо на земле", pl: "kamienie leżą wprost na ziemi" },
     Line { msg: Msg::StepFibre,    en: "tall grass comes apart into fibre", simple: "tall grass gives you fibre", ru: "из высокой травы получается волокно", pl: "z wysokiej trawy można uzyskać włókno" },
     Line { msg: Msg::StepFlake,    en: "flint splits into flakes when it is struck", simple: "hit flint and it breaks into flakes", ru: "кремень от удара колется на отщепы", pl: "krzemień od uderzenia łupie się na odłupki" },

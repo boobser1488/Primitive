@@ -1661,6 +1661,11 @@ pub fn act_for(bow: bool, horse: HorseAtHand, uproot_here: bool, throw: bool) ->
 /// with or without a map, and the thumb button went: see
 /// `settings::laid_over_the_shipped` for what a saved arrangement that still
 /// names it comes out as.
+///
+/// **RECIPES stands where MAP stood, and on no condition**: the book is worth
+/// opening with nothing in the hands, so there is no state in which it is
+/// the dead button MAP was without a map. See the spot in
+/// `settings::TouchLayout::default`.
 fn wanted_for(emits: crate::settings::Emits, holding: Holding) -> bool {
     match emits {
         crate::settings::Emits::Guard => holding.shield,
