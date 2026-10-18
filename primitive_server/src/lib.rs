@@ -13228,8 +13228,6 @@ pub(crate) fn fell_tree(
     stump: (i32, i32, i32),
     feller: Option<&Arc<players::PlayerHandle>>,
 ) -> u32 {
-    use primitive_shared::types::BLOCK_AIR;
-
     // Where the axe was swung from, as a cell. The last of the four
     // things that decide which way the tree goes -- see `felling`.
     let from = feller.map(|handle| {
@@ -13248,6 +13246,22 @@ pub(crate) fn fell_tree(
     if plan.is_empty() {
         return 0;
     }
+    bring_down(ctx, stump, plan, feller)
+}
+
+/// **The second half of felling: a planned fall carried out** -- the cells
+/// cleared, the fall told to every client, the logs written when it lands
+/// (`land_trees`), and what it shook loose dropped at `stump`. Split out of
+/// `fell_tree` for a tree nobody felled: a burnt one going over on its own
+/// (`settle_burnt_trees`) falls by every one of these steps, or it would be
+/// a tree the water, the fires and the mods never heard come down.
+pub(crate) fn bring_down(
+    ctx: &Arc<Context>,
+    stump: (i32, i32, i32),
+    plan: felling::Felled,
+    feller: Option<&Arc<players::PlayerHandle>>,
+) -> u32 {
+    use primitive_shared::types::BLOCK_AIR;
     // **Asked before anything moves**, because a veto has to leave the
     // tree standing rather than put it back up. The plan is already
     // worked out, so the count a mod is shown is the real one -- an
@@ -13542,8 +13556,16 @@ pub(crate) fn land_trees(ctx: &Arc<Context>, tick: u64) {
         ctx.metrics.block_edits.fetch_add(changes.len() as u64, Ordering::Relaxed);
         if spare > 0 {
             let at = (fall.stump.0 as f32 + 0.5, fall.stump.1 as f32 + 0.5, fall.stump.2 as f32 + 0.5);
+            // ...and a burnt log with no room is the ash it breaks into, as
+            // `bring_down` drops a burnt tree's spare: char is not an item.
+            let timber = match primitive_shared::types::block_kind(fall.wood) {
+                primitive_shared::types::BLOCK_CHARRED_LOG | primitive_shared::types::BLOCK_BURNING_LOG => {
+                    primitive_shared::types::BLOCK_ASH
+                }
+                _ => primitive_shared::wood::green(fall.wood),
+            };
             ctx.items.lock().unwrap_or_else(|e| e.into_inner()).spawn(
-                primitive_shared::wood::green(fall.wood),
+                timber,
                 spare,
                 primitive_shared::geometry::wide(at),
                 (0.0, 0.0, 0.0),
@@ -13843,6 +13865,10 @@ pub(crate) fn step_wildfire(ctx: &Arc<Context>, players: &[(PlayerId, (f32, f32,
             }
         }
     }
+    // ...and **a tree whose fire is out snaps or goes over** (`snag`,
+    // `felling::burnt_tree`), after the twigs: what a twig held is down by
+    // then, and the tree that is left is the one that is asked about.
+    settle_burnt_trees(ctx, &stepped.wood_out);
     if stepped.news.is_empty() {
         return;
     }
@@ -13860,6 +13886,115 @@ pub(crate) fn step_wildfire(ctx: &Arc<Context>, players: &[(PlayerId, (f32, f32,
                     username: "server".to_string(),
                     text: text.to_string(),
                 });
+            }
+        }
+    }
+}
+
+/// **The burnt trees round `wood_out` whose fire is out, settled**: each
+/// snapped to a snag with bare branches, or gone over off its stump, by the
+/// fate its foot gives it (`primitive_shared::snag`) -- what a wood looks like
+/// after a fire, rather than a field of black poles.
+///
+/// The cells written in place go out as any edit does; the fall is
+/// `bring_down`, a felled tree's. **The players' cells are kept clear** of
+/// where it comes to rest (`felling::burnt_tree`): a tree nobody cut that
+/// came down on somebody walking through the ash would be the world choosing
+/// whom to kill. One who walks into the lane while it falls is crushed as
+/// under any felled tree.
+fn settle_burnt_trees(ctx: &Arc<Context>, wood_out: &[(i32, i32, i32)]) {
+    use primitive_shared::geometry::{PLAYER_HALF_WIDTH, PLAYER_HEIGHT};
+    use primitive_shared::types::BLOCK_AIR;
+    if wood_out.is_empty() {
+        return;
+    }
+    // Every cell a body stands in, and a cell round it: a player takes a
+    // step in the second a tree is in the air.
+    let mut bodies: std::collections::HashSet<(i32, i32, i32)> = std::collections::HashSet::new();
+    for handle in ctx.registry.handles() {
+        let (px, py, pz) = handle.state.lock().unwrap_or_else(|e| e.into_inner()).position;
+        if !px.is_finite() || !py.is_finite() || !pz.is_finite() {
+            continue;
+        }
+        let reach = f64::from(PLAYER_HALF_WIDTH) + 1.0;
+        let (x0, x1) = ((px - reach).floor() as i32, (px + reach).floor() as i32);
+        let (z0, z1) = ((pz - reach).floor() as i32, (pz + reach).floor() as i32);
+        let (y0, y1) = (py.floor() as i32, (py + f64::from(PLAYER_HEIGHT)).floor() as i32 + 1);
+        for x in x0..=x1 {
+            for y in y0..=y1 {
+                for z in z0..=z1 {
+                    bodies.insert((x, y, z));
+                }
+            }
+        }
+    }
+    let mut asked: std::collections::HashSet<(i32, i32, i32)> = std::collections::HashSet::new();
+    for &at in wood_out {
+        // The cell itself, or -- a twig burnt to air -- the wood beside it.
+        let around = std::iter::once(at).chain(
+            [(1, 0, 0), (-1, 0, 0), (0, 1, 0), (0, -1, 0), (0, 0, 1), (0, 0, -1)]
+                .into_iter()
+                .map(move |(dx, dy, dz)| (at.0 + dx, at.1 + dy, at.2 + dz)),
+        );
+        for cell in around {
+            if !asked.insert(cell) {
+                continue;
+            }
+            let look = |x, y, z| ctx.world.cached_block(x, y, z);
+            let Some(burnt) = felling::burnt_tree(cell, look, |c| bodies.contains(&c)) else {
+                continue;
+            };
+            if !ctx.wildfire.lock().unwrap_or_else(|e| e.into_inner()).settle(burnt.foot) {
+                continue;
+            }
+            let mut changes: Vec<BlockChange> = Vec::new();
+            for &((x, y, z), block) in &burnt.dressed {
+                if ctx.world.set_block(x, y, z, block) {
+                    changes.push(BlockChange { global_x: x, global_y: y, global_z: z, block_id: block });
+                }
+            }
+            {
+                let mut sim = ctx.falling.lock().unwrap_or_else(|e| e.into_inner());
+                for change in &changes {
+                    sim.on_block_changed(change.global_x, change.global_y, change.global_z);
+                }
+            }
+            for change in &changes {
+                notify_mechanics(ctx, change.global_x, change.global_y, change.global_z);
+            }
+            ctx.metrics.block_edits.fetch_add(changes.len() as u64, Ordering::Relaxed);
+            if !changes.is_empty() {
+                broadcast_changes(ctx, changes);
+            }
+            let Some((stump, plan)) = burnt.fall else {
+                continue;
+            };
+            // Where leaves the fire never reached may still hang off what
+            // came down: round the middle of it, as far as it reached.
+            let (low, high) = plan.cleared.iter().fold(
+                ((i32::MAX, i32::MAX, i32::MAX), (i32::MIN, i32::MIN, i32::MIN)),
+                |(lo, hi), &c| ((lo.0.min(c.0), lo.1.min(c.1), lo.2.min(c.2)), (hi.0.max(c.0), hi.1.max(c.1), hi.2.max(c.2))),
+            );
+            if bring_down(ctx, stump, plan, None) == 0 {
+                continue;
+            }
+            let middle = ((low.0 + high.0) / 2, (low.1 + high.1) / 2, (low.2 + high.2) / 2);
+            let reach = ((high.0 - low.0).max(high.1 - low.1).max(high.2 - low.2) / 2
+                + primitive_shared::wildfire::LEAF_HOLD_REACH)
+                .min(primitive_shared::worldgen::BRANCH_REACH + primitive_shared::wildfire::LEAF_HOLD_REACH);
+            let fallen = primitive_shared::wildfire::unsupported_leaves(look, middle, reach);
+            let mut leaves: Vec<BlockChange> = Vec::new();
+            for (x, y, z) in fallen {
+                if ctx.world.set_block(x, y, z, BLOCK_AIR) {
+                    leaves.push(BlockChange { global_x: x, global_y: y, global_z: z, block_id: BLOCK_AIR });
+                }
+            }
+            for change in &leaves {
+                ctx.metrics.block_edits.fetch_add(1, Ordering::Relaxed);
+                notify_mechanics(ctx, change.global_x, change.global_y, change.global_z);
+            }
+            if !leaves.is_empty() {
+                broadcast_changes(ctx, leaves);
             }
         }
     }

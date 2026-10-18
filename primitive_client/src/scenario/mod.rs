@@ -214,6 +214,10 @@ mod bird_tests;
 // the fall at a time. See `felling_tests`.
 #[cfg(test)]
 mod felling_tests;
+// A grove burnt out with a player at its edge: snags with bare branches,
+// trunks down by their stumps, nothing in the air. See `burnt_tests`.
+#[cfg(test)]
+mod burnt_tests;
 // The savanna and the desert mown, and the cut kept through a remesh and
 // across the wire. See `mowing_tests`.
 #[cfg(test)]

@@ -572,3 +572,214 @@ fn the_leaves_a_burnt_twig_held_come_down_and_the_leaves_on_the_trunk_do_not() {
     assert_eq!(fell, vec![(2, 14, 4), (3, 15, 4)], "the wrong leaves came down");
     assert_eq!(world.get(-1, 15, 5), BLOCK_LEAVES, "a leaf on the trunk came down with the twig's");
 }
+
+/// A fir or a pine as `worldgen::place_conifer` grows one: a column of its
+/// logs `height` tall, rings of needles from a quarter of the way up, and a
+/// needle on the tip.
+fn conifer(
+    world: &TestWorld,
+    (x, z): (i32, i32),
+    height: i32,
+    (log, needles): (primitive_shared::types::BlockId, primitive_shared::types::BlockId),
+) {
+    let top = 9 + height;
+    for y in (10 + height / 4)..=top {
+        let radius = (1 + (top - y) / 2).min(2);
+        for dz in -radius..=radius {
+            for dx in -radius..=radius {
+                if (dx.abs() == radius && dz.abs() == radius && radius > 1) || (dx, dz) == (0, 0) {
+                    continue;
+                }
+                if world.get(x + dx, y, z + dz) == BLOCK_AIR {
+                    world.put(x + dx, y, z + dz, needles);
+                }
+            }
+        }
+    }
+    world.put(x, top + 1, z, needles);
+    for y in 10..=top {
+        world.put(x, y, z, log);
+    }
+}
+
+/// The six cells sharing a face with `at`, and `at`.
+fn and_beside(at: Cell) -> impl Iterator<Item = Cell> {
+    std::iter::once(at).chain(
+        [(1, 0, 0), (-1, 0, 0), (0, 1, 0), (0, -1, 0), (0, 0, 1), (0, 0, -1)].map(|d| (at.0 + d.0, at.1 + d.1, at.2 + d.2)),
+    )
+}
+
+/// **A burnt grove is snags at many heights with bare branches, and trunks
+/// down beside their stumps -- and nothing in the air.** Oaks, birches, firs
+/// and pines, a dozen of them, in a meadow of dry grass lit at one side in
+/// high summer, and the whole fire played out with both of the answers the
+/// server gives to wood going out: the twig burnt through is felled from
+/// (`fell`), and the tree whose fire is out is settled (`burnt_tree`).
+#[test]
+fn a_grove_that_burns_out_leaves_snags_and_fallen_trunks_and_nothing_in_the_air() {
+    use crate::logic::felling::{burnt_tree, fell};
+    use primitive_shared::snag::Fate;
+    use primitive_shared::types::{
+        block_kind, is_branch, is_leafy, BLOCK_BIRCH_LEAVES, BLOCK_DRY_GRASS, BLOCK_FIR_LOG, BLOCK_FIR_NEEDLES,
+        BLOCK_PINE_LOG, BLOCK_PINE_NEEDLES,
+    };
+    use primitive_shared::worldgen::tree_stage_cells;
+    let world = TestWorld::default();
+    world.set_drought(1.0);
+    for x in -22..=22 {
+        for z in -22..=22 {
+            world.put(x, 9, z, BLOCK_STONE);
+            world.put(x, 10, z, BLOCK_DRY_GRASS);
+        }
+    }
+    let feet = [
+        (-12, -8),
+        (-5, -10),
+        (3, -9),
+        (11, -7),
+        (-13, 1),
+        (-4, 0),
+        (5, 2),
+        (12, 0),
+        (-10, 9),
+        (-2, 10),
+        (6, 8),
+        (13, 10),
+    ];
+    for (k, &(x, z)) in feet.iter().enumerate() {
+        match k % 4 {
+            0 | 1 => {
+                let leaves = if k % 4 == 0 { BLOCK_LEAVES } else { BLOCK_BIRCH_LEAVES };
+                for ((dx, dy, dz), id) in tree_stage_cells(3, 5 + 13 * k as u32, leaves, |_, _| 0).unwrap() {
+                    world.put(x + dx, 9 + dy, z + dz, id);
+                }
+            }
+            2 => conifer(&world, (x, z), 9 + (k as i32 % 3), (BLOCK_FIR_LOG, BLOCK_FIR_NEEDLES)),
+            _ => conifer(&world, (x, z), 10 + (k as i32 % 2), (BLOCK_PINE_LOG, BLOCK_PINE_NEEDLES)),
+        }
+    }
+    let mut wildfire = Wildfire::new();
+    wildfire.set_calendar(primitive_shared::season::MIDSUMMER_WORLD_TIME);
+    for z in -22..=22 {
+        world.put(-22, 10, z, primitive_shared::wildfire::alight(BLOCK_DRY_GRASS).unwrap());
+        wildfire.on_block_changed(-22, 10, z);
+    }
+    let look = |x, y, z| Some(world.get(x, y, z));
+    let mut settled = Vec::new();
+    let mut seconds = 0.0;
+    while seconds < 2400.0 {
+        let stepped = wildfire.step(&world, &[], &[(0.0, 10.0, 0.0)], 0.05, 256);
+        seconds += 0.05;
+        let mut touched: Vec<Cell> = Vec::new();
+        for &at in &stepped.burnt_through {
+            let plan = fell(at, look, None);
+            for &c in &plan.cleared {
+                world.put(c.0, c.1, c.2, BLOCK_AIR);
+                touched.push(c);
+            }
+            for &(c, block) in &plan.laid {
+                world.put(c.0, c.1, c.2, block);
+                touched.push(c);
+            }
+            for change in drop_unsupported_leaves(&world, at) {
+                touched.push((change.global_x, change.global_y, change.global_z));
+            }
+        }
+        for &at in &stepped.wood_out {
+            for cell in and_beside(at) {
+                let Some(burnt) = burnt_tree(cell, look, |_| false) else {
+                    continue;
+                };
+                if !wildfire.settle(burnt.foot) {
+                    continue;
+                }
+                for &(c, block) in &burnt.dressed {
+                    world.put(c.0, c.1, c.2, block);
+                    touched.push(c);
+                }
+                if let Some((_, plan)) = &burnt.fall {
+                    for &c in &plan.cleared {
+                        world.put(c.0, c.1, c.2, BLOCK_AIR);
+                        touched.push(c);
+                    }
+                    for &(c, block) in &plan.laid {
+                        world.put(c.0, c.1, c.2, block);
+                        touched.push(c);
+                    }
+                    for c in primitive_shared::wildfire::unsupported_leaves(look, burnt.foot, 9) {
+                        world.put(c.0, c.1, c.2, BLOCK_AIR);
+                    }
+                }
+                settled.push(burnt);
+            }
+        }
+        for c in touched {
+            wildfire.on_block_changed(c.0, c.1, c.2);
+        }
+        if seconds > 60.0 && wildfire.burning() == 0 {
+            break;
+        }
+    }
+    println!("the fire was out after {seconds:.0} s; {} trees settled", settled.len());
+    for b in &settled {
+        println!("  {:?}: {:?}, {} dressed, fall {}", b.foot, b.fate, b.dressed.len(), b.fall.is_some());
+    }
+
+    // Every tree settled, each once, and both fates among them.
+    let mut feet_settled: Vec<(i32, i32)> = settled.iter().map(|b| (b.foot.0, b.foot.2)).collect();
+    feet_settled.sort_unstable();
+    let mut planted: Vec<(i32, i32)> = feet.to_vec();
+    planted.sort_unstable();
+    assert_eq!(feet_settled, planted, "not every burnt tree was settled, or one was settled twice");
+    let fell_over = settled.iter().filter(|b| matches!(b.fate, Fate::Falls { .. })).count();
+    let snapped = settled.iter().filter(|b| matches!(b.fate, Fate::Snaps { .. })).count();
+    assert!(fell_over >= 2 && snapped >= 2, "{fell_over} fell and {snapped} stood");
+
+    // Nothing in the air: no leaf on nothing, and every piece and every log
+    // joined through wood to something solid that is not wood.
+    let loose = primitive_shared::wildfire::unsupported_leaves(look, (0, 20, 0), 26);
+    assert!(loose.is_empty(), "leaves left in the air: {loose:?}");
+    let left = (-26..=26)
+        .flat_map(|x| (11..40).flat_map(move |y| (-26..=26).map(move |z| (x, y, z))))
+        .filter(|&(x, y, z)| is_leafy(world.get(x, y, z)))
+        .count();
+    println!("{left} leaves the flames never reached are left, every one on wood");
+    let is_wood = |b: primitive_shared::types::BlockId| {
+        is_branch(b) || block_kind(b) == BLOCK_CHARRED_LOG || primitive_shared::wood::is_log(b)
+    };
+    let mut wood = HashSet::new();
+    let mut held = Vec::new();
+    for x in -26..=26 {
+        for z in -26..=26 {
+            for y in 10..40 {
+                let here = world.get(x, y, z);
+                if is_wood(here) {
+                    wood.insert((x, y, z));
+                    let under = world.get(x, y - 1, z);
+                    if !is_wood(under) && primitive_shared::types::is_collidable(under) {
+                        held.push((x, y, z));
+                    }
+                }
+            }
+        }
+    }
+    let mut reached: HashSet<Cell> = held.iter().copied().collect();
+    while let Some(at) = held.pop() {
+        for near in and_beside(at) {
+            if wood.contains(&near) && reached.insert(near) {
+                held.push(near);
+            }
+        }
+    }
+    let mut hanging: Vec<&Cell> = wood.iter().filter(|c| !reached.contains(c)).collect();
+    hanging.sort_unstable();
+    assert!(hanging.is_empty(), "wood left in the air: {hanging:?}");
+    // ...and no pole of char cubes standing where a conifer stood.
+    for &(x, z) in &feet {
+        assert!(
+            !(block_kind(world.get(x, 10, z)) == BLOCK_CHARRED_LOG && block_kind(world.get(x, 11, z)) == BLOCK_CHARRED_LOG),
+            "a pole of char cubes still stands at {:?}",
+            (x, z)
+        );
+    }
+}

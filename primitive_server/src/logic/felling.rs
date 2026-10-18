@@ -142,6 +142,7 @@ use primitive_shared::types::{
     BLOCK_PALM_TRUNK,
     CHUNK_SIZE_Y,
 };
+use primitive_shared::snag::Fate;
 use primitive_shared::worldgen::ACACIA_REACH;
 
 /// The tallest trunk this will walk up.
@@ -924,6 +925,28 @@ const MOST_DROP: i32 = 8;
 /// lies as a log of the tree's wood along the fall: it is timber, and the
 /// thin wood of a branch has no lying shape of its own.
 pub fn topple(plan: &mut Felled, stump: (i32, i32, i32), look: &impl Fn(i32, i32, i32) -> Option<BlockId>) {
+    topple_clear_of(plan, stump, look, &|_| false, MOST_DROP);
+}
+
+/// [`topple`], with cells the tree must not come to rest in -- `keep_clear`
+/// says which -- and a drop of its own.
+///
+/// **For a tree nobody felled** ([`burnt_tree`]). An axe's tree lands where
+/// the four rules put it, on the feller too if they stood there: that is
+/// the risk of swinging one, and `lib::crush_anyone_under` is the price. A
+/// trunk that burnt through on its own has no feller to blame, and one that
+/// came down on a player who was only walking through the ash would be the
+/// world picking somebody -- so the cells a body stands in count as a wall
+/// to the lanes, and a burnt tree with no lane but through somebody stays
+/// up. `most_drop` is further for a snag's top, which breaks off half a
+/// tree up and has that far to come down before it lies.
+fn topple_clear_of(
+    plan: &mut Felled,
+    stump: (i32, i32, i32),
+    look: &impl Fn(i32, i32, i32) -> Option<BlockId>,
+    keep_clear: &dyn Fn((i32, i32, i32)) -> bool,
+    most_drop: i32,
+) {
     use primitive_shared::types::{block_axis, collision_height, layer_placement, Placement};
     if plan.pieces.is_empty() {
         return;
@@ -963,9 +986,10 @@ pub fn topple(plan: &mut Felled, stump: (i32, i32, i32), look: &impl Fn(i32, i32
         let blocked = |dy: i32| {
             turned.iter().any(|&((x, y, z), block)| {
                 let at = (x, y + dy, z);
-                !gone.contains(&at)
-                    && !look(at.0, at.1, at.2)
-                        .is_some_and(|here| matches!(layer_placement(here, block), Some(Placement::Fresh)))
+                keep_clear(at)
+                    || (!gone.contains(&at)
+                        && !look(at.0, at.1, at.2)
+                            .is_some_and(|here| matches!(layer_placement(here, block), Some(Placement::Fresh))))
             })
         };
         // ...and resting: some piece of it with something under it that holds
@@ -993,7 +1017,7 @@ pub fn topple(plan: &mut Felled, stump: (i32, i32, i32), look: &impl Fn(i32, i32
             }
             dy = 1;
         }
-        while !resting(dy) && dy > -MOST_DROP && !blocked(dy - 1) {
+        while !resting(dy) && dy > -most_drop && !blocked(dy - 1) {
             dy -= 1;
         }
         if !resting(dy) {
@@ -1319,6 +1343,275 @@ fn fell_branches(
     // generator grows out of pieces.
     take_the_hives(&mut plan, falling.iter().chain(std::iter::once(&stump)), look);
     Some(plan)
+}
+
+// ---- trees a fire has burnt out ----
+
+/// What becomes of one tree a fire has burnt out: see [`burnt_tree`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Burnt {
+    /// The cell of its lowest piece of trunk, which its fate is read off
+    /// (`snag::fate`). The server keeps it, so a tree is settled once.
+    pub foot: (i32, i32, i32),
+    /// The fate it got: the one the foot gave it, or standing whole when that
+    /// one had nowhere to put what came down.
+    pub fate: Fate,
+    /// Cells written where they stand: a conifer's char cubes turned into the
+    /// tapering pieces of a snag (`snag::trunk_width`), and its bare branches
+    /// (`snag::stubs`).
+    pub dressed: Vec<((i32, i32, i32), BlockId)>,
+    /// What comes down, and the cell it turns over the edge of -- the top of
+    /// the stump, or the broken top of the snag: a plan for the second half
+    /// of `lib::fell_tree`, so it falls, lands, crushes and is told exactly
+    /// as a felled tree is.
+    pub fall: Option<((i32, i32, i32), Felled)>,
+}
+
+/// How far a snag's broken top may drop to find the ground: a whole tree's
+/// height, where a felled tree's is [`MOST_DROP`]. It breaks off up to
+/// three fifths of the way up a trunk and turns over the break, so it lies
+/// out at the break's height and comes down from there.
+const MOST_DROP_OFF_A_SNAG: i32 = MAX_TRUNK;
+
+/// A cell of a standing tree as a fire finds it or leaves it: a piece of
+/// branch of any bark, alive, alight or char, or a log of any wood on end --
+/// the conifer's trunk -- alive, alight or char.
+fn is_standing_wood(block: BlockId) -> bool {
+    use primitive_shared::types::{block_axis, BLOCK_BURNING_LOG, BLOCK_CHARRED_LOG};
+    is_branch(block)
+        || (block_axis(block) == Axis::Y
+            && (primitive_shared::wood::is_log(block) || matches!(block_kind(block), BLOCK_CHARRED_LOG | BLOCK_BURNING_LOG)))
+}
+
+/// Is this what a fire leaves of wood: char, of a log, a bough or a twig?
+fn is_char(block: BlockId) -> bool {
+    use primitive_shared::types::{BLOCK_CHARRED_BOUGH, BLOCK_CHARRED_LOG, BLOCK_CHARRED_TWIG};
+    matches!(block_kind(block), BLOCK_CHARRED_LOG | BLOCK_CHARRED_BOUGH | BLOCK_CHARRED_TWIG)
+}
+
+/// Is this a block somebody builds a wall of: a log, alive or burnt, or
+/// boards. Beside a column of charred cubes it says the column is a corner of
+/// a burnt cabin, not a fir.
+fn builds_a_wall(block: BlockId) -> bool {
+    use primitive_shared::types::{BLOCK_BURNING_LOG, BLOCK_BURNING_PLANKS, BLOCK_CHARRED_LOG, BLOCK_CHARRED_PLANKS};
+    primitive_shared::wood::is_log(block)
+        || matches!(block_kind(block), BLOCK_CHARRED_LOG | BLOCK_BURNING_LOG | BLOCK_CHARRED_PLANKS | BLOCK_BURNING_PLANKS)
+        || primitive_shared::wildfire::fuel(block) == Some(primitive_shared::wildfire::Fuel::Boards)
+}
+
+/// What stays of a burnt tree written into it, what comes down off it, and
+/// whether the fate could be carried out: see `burnt_tree`.
+type Settled = (Vec<((i32, i32, i32), BlockId)>, Option<((i32, i32, i32), Felled)>, bool);
+
+/// **What a fire leaves of the tree whose wood is at `at`**, once nothing of
+/// it is burning: `None` while some of it still is, or when it is not a tree
+/// this can answer for. See `primitive_shared::snag` for the fates and why
+/// they are chosen by the place.
+///
+/// The tree is every cell of standing wood joined face to face to `at`, and
+/// it is one only when all of this holds -- each a refusal, because leaving
+/// a burnt thing as the fire left it is always safe and felling the wrong
+/// thing never is:
+///
+/// * **nothing of it is alight** (`wildfire::is_blazing`): a tree goes over
+///   when its fire is out, not with half its wood still burning;
+/// * **one foot**: one cell of it standing on the ground. Two crowns whose
+///   pieces touch are two trees, and which of them this is is not a question
+///   it can answer;
+/// * **its trunk is char from the foot up**, at least `snag::SHORTEST` of
+///   it: a tree whose crown burnt and whose trunk did not stands as it is;
+/// * **no wall beside its cubes**: a column of charred logs with boards or
+///   logs on end beside it at two heights, or lying logs at three, is the
+///   corner of a burnt house (the felling's acacia argument -- a player's
+///   wall must never be taken for a tree);
+/// * **nothing unloaded** anywhere it looks, as everywhere in this module.
+///
+/// What comes down comes down by the felling's own rules: the lane by
+/// [`lay_timber`], with the fate's side as the heading a palm's lean is, and
+/// the rest by [`topple`] -- through no wall and onto nothing but what a log
+/// may be written over -- and, being a tree nobody felled, **never into a
+/// cell `keep_clear` names**, which is where the players are. A fate that
+/// has nowhere to put its fall is not forced: the tree stands whole, with
+/// its bare branches.
+pub fn burnt_tree(
+    at: (i32, i32, i32),
+    look: impl Fn(i32, i32, i32) -> Option<BlockId>,
+    keep_clear: impl Fn((i32, i32, i32)) -> bool,
+) -> Option<Burnt> {
+    use primitive_shared::snag;
+    use primitive_shared::types::{branch_width, is_leafy, is_twig, piece_in, BLOCK_CHARRED_LOG};
+
+    let first = look(at.0, at.1, at.2).filter(|&b| is_standing_wood(b))?;
+    let mut tree: HashMap<(i32, i32, i32), BlockId> = HashMap::from([(at, first)]);
+    let mut frontier = vec![at];
+    while let Some((x, y, z)) = frontier.pop() {
+        for (dx, dy, dz) in FACES {
+            let near = (x + dx, y + dy, z + dz);
+            if tree.contains_key(&near) {
+                continue;
+            }
+            let block = look(near.0, near.1, near.2)?;
+            if is_standing_wood(block) {
+                tree.insert(near, block);
+                frontier.push(near);
+                if tree.len() > MOST_PIECES {
+                    return None;
+                }
+            }
+        }
+    }
+    if tree.values().any(|&b| primitive_shared::wildfire::is_blazing(b)) {
+        return None;
+    }
+    let mut feet = tree.keys().copied().filter(|&(x, y, z)| {
+        !tree.contains_key(&(x, y - 1, z))
+            && look(x, y - 1, z).is_some_and(|under| is_collidable(under) && !is_leafy(under) && !is_standing_wood(under))
+    });
+    let foot = feet.next()?;
+    if feet.next().is_some() {
+        return None;
+    }
+    let column: Vec<(i32, i32, i32)> =
+        (0..).map(|k| (foot.0, foot.1 + k, foot.2)).take_while(|c| tree.contains_key(c)).collect();
+    let height = column.len() as i32;
+    if height < snag::SHORTEST || !column.iter().all(|c| is_char(tree[c])) {
+        return None;
+    }
+    // **A wall beside it up the post, not a log or two**: a trunk that fell
+    // against another's foot is a log beside one cell of it, and a second
+    // that came down across the first lies a cell higher -- two heights of
+    // lying char beside a fir that is a fir. So a lying log counts from
+    // three heights, and what a wall is built of standing -- a log on end,
+    // a board -- from two. The first version counted any log at one height,
+    // and in one run in four the pine a burnt fir fell against stood on as
+    // a pole of char cubes.
+    let walled = |counts: &dyn Fn(BlockId) -> bool| {
+        column
+            .iter()
+            .filter(|&&(x, y, z)| {
+                block_kind(tree[&(x, y, z)]) == BLOCK_CHARRED_LOG
+                    && DIRECTIONS.iter().any(|&(dx, dz)| look(x + dx, y, z + dz).is_some_and(counts))
+            })
+            .count()
+    };
+    let is_log = |b: BlockId| {
+        primitive_shared::wood::is_log(b)
+            || matches!(block_kind(b), BLOCK_CHARRED_LOG | primitive_shared::types::BLOCK_BURNING_LOG)
+    };
+    let standing_wall = |b: BlockId| builds_a_wall(b) && (!is_log(b) || primitive_shared::types::block_axis(b) == Axis::Y);
+    if walled(&standing_wall) >= 2 || walled(&builds_a_wall) >= 3 {
+        return None;
+    }
+
+    // What stays standing of a trunk cut to `keep`, written into it, and
+    // what comes down off it -- with `false` when there is something over the
+    // cut and nowhere for it to lie.
+    let settle = |keep: i32, branches: bool, toward: (i32, i32)| -> Settled {
+        let keep = keep.clamp(1, height);
+        let top = column[keep as usize - 1];
+        // What stands: the trunk to the cut, and every piece still joined to
+        // it once the trunk over the cut is gone -- a limb out of the snag
+        // stays on it, as far as it reaches. What comes down is the trunk
+        // over the cut and whatever was joined to the tree only through it,
+        // so nothing is left on nothing: what stands is joined to the foot,
+        // which is the felling's own rule for what is held.
+        let above: HashSet<(i32, i32, i32)> = column[keep as usize..].iter().copied().collect();
+        let mut kept: HashSet<(i32, i32, i32)> = column[..keep as usize].iter().copied().collect();
+        let mut walk: Vec<(i32, i32, i32)> = kept.iter().copied().collect();
+        while let Some((x, y, z)) = walk.pop() {
+            for (dx, dy, dz) in FACES {
+                let near = (x + dx, y + dy, z + dz);
+                if !above.contains(&near) && tree.contains_key(&near) && kept.insert(near) {
+                    walk.push(near);
+                }
+            }
+        }
+        let mut falling: Vec<(i32, i32, i32)> = tree.keys().copied().filter(|c| !kept.contains(c)).collect();
+        falling.sort_unstable();
+
+        let mut dressed: Vec<((i32, i32, i32), BlockId)> = Vec::new();
+        for (k, &cell) in column[..keep as usize].iter().enumerate() {
+            if block_kind(tree[&cell]) == BLOCK_CHARRED_LOG {
+                // Tapered as the whole tree was, not as the snag: a trunk
+                // snapped half way up is thick at the break.
+                dressed.push((cell, piece_in(BLOCK_CHARRED_LOG, snag::trunk_width(k as i32 + 1, height))));
+            }
+        }
+        // What comes down, first: worked out on the world with the snag
+        // dressed but its branches not yet out, so the top lies on the
+        // ground and never across a branch of its own snag in the air.
+        let fall = if falling.is_empty() {
+            Ok(None)
+        } else {
+            let pieces: Vec<((i32, i32, i32), BlockId)> =
+                falling.iter().map(|&c| (c, tree[&c])).filter(|&(_, b)| !is_twig(b)).collect();
+            let after = |x: i32, y: i32, z: i32| {
+                dressed.iter().find(|&&(c, _)| c == (x, y, z)).map(|&(_, b)| b).or_else(|| look(x, y, z))
+            };
+            let mut plan = Felled {
+                cleared: falling.clone(),
+                wood: BLOCK_CHARRED_LOG,
+                twigs: (falling.len() - pieces.len()) as u32,
+                pieces,
+                ..Felled::default()
+            };
+            if plan.pieces.is_empty() {
+                Err(())
+            } else {
+                let length = (height - keep) as usize;
+                let total = plan.pieces.len() as u32;
+                lay_timber(&mut plan, top, &after, None, length, total, Some(toward));
+                let most_drop = if branches { MOST_DROP_OFF_A_SNAG } else { MOST_DROP };
+                topple_clear_of(&mut plan, top, &after, &keep_clear, most_drop);
+                if plan.laid.is_empty() {
+                    Err(())
+                } else {
+                    Ok(Some((top, plan)))
+                }
+            }
+        };
+        let Ok(fall) = fall else {
+            return (dressed, None, false);
+        };
+        // ...then the branches, round where it will lie.
+        let lies: HashSet<(i32, i32, i32)> =
+            fall.iter().flat_map(|(_, plan)| plan.laid.iter().map(|&(c, _)| c)).collect();
+        if branches {
+            for stub in snag::stubs(foot, keep) {
+                let from = column[stub.level as usize - 1];
+                let trunk = dressed.iter().find(|&&(c, _)| c == from).map_or(tree[&from], |&(_, b)| b);
+                let width = branch_width(trunk).unwrap_or(16);
+                for (cell, piece) in snag::stub_cells(from, stub, width) {
+                    // Only into open air, and the branch stops where it
+                    // meets anything: a neighbour, a rock, a body, the top
+                    // that broke off it.
+                    let open = look(cell.0, cell.1, cell.2).is_some_and(is_air)
+                        && !keep_clear(cell)
+                        && !lies.contains(&cell)
+                        && !tree.contains_key(&cell)
+                        && !dressed.iter().any(|&(c, _)| c == cell);
+                    if !open {
+                        break;
+                    }
+                    dressed.push((cell, piece));
+                }
+            }
+        }
+        (dressed, fall, true)
+    };
+
+    let fate = snag::fate(foot, height);
+    let (keep, branches, toward) = match fate {
+        Fate::Falls { stump, toward } => (stump, false, toward),
+        Fate::Snaps { keep, toward } => (keep, true, toward),
+    };
+    let (dressed, fall, done) = settle(keep, branches, toward);
+    if done {
+        return Some(Burnt { foot, fate, dressed, fall });
+    }
+    // Nowhere to put what comes down: it stands whole, with its branches.
+    let (dressed, fall, _) = settle(height, true, toward);
+    Some(Burnt { foot, fate: Fate::Snaps { keep: height, toward }, dressed, fall })
 }
 
 /// How far a palm's course has to lean off its stump, in columns, before
@@ -1678,3 +1971,7 @@ mod orphan_tests {
 #[cfg(test)]
 #[path = "felling_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "felling_burnt_tests.rs"]
+mod burnt_tests;
