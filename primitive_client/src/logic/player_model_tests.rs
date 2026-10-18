@@ -1376,3 +1376,159 @@ fn a_pebble_in_a_figure_s_fist_is_in_the_fingers_past_the_wrist_and_not_on_the_f
         }
     }
 }
+
+/// **The elbow is one bent limb at every fold**: from straight to a hundred
+/// and fifty degrees, both arms, bare and in every shirt and coat, with and
+/// without a pack or a cloak over it -- no corner of the forearm inside the
+/// upper arm and none of the upper arm inside the forearm, every corner on
+/// its own half's side of the plane halving the fold, and the forearm's top
+/// corners and the upper arm's bottom ones on the other box's surface: no
+/// notch of sleeve in the forearm, no tooth of forearm out of the back of
+/// the elbow, and no daylight between.
+///
+/// The fault (`Figure::place_corner`): the forearm turned as a rigid box
+/// about the back of the elbow, and at the top of a dig's wind-up the
+/// sleeve's corner stood down two sixteenths and more into the bare
+/// forearm; past a right angle the forearm's corner came out through the
+/// back of the sleeve.
+#[test]
+fn the_elbow_is_one_bent_limb_at_every_fold() {
+    use primitive_shared::equipment::slot_of;
+    // What a corner may be off the other box, in sixteenths: arithmetic.
+    const NEAR: f32 = 0.01;
+    let worn = |slot: Slot| (0..1024u16).map(|kind| kind as BlockId).filter(move |&block| slot_of(block) == Some(slot));
+    let mut outfits = vec![Outfit::BARE];
+    // Everything worn, alone: anything that cut an arm into bands is here.
+    for slot in primitive_shared::equipment::ALL_SLOTS {
+        for block in worn(slot) {
+            let mut outfit = Outfit::BARE;
+            outfit.worn[slot.index()] = block;
+            outfits.push(outfit);
+        }
+    }
+    // ...and every shirt and coat under every pack and cloak.
+    for chest in worn(Slot::Chest) {
+        for back in std::iter::once(BLOCK_AIR).chain(worn(Slot::Back)) {
+            let mut outfit = Outfit::BARE;
+            outfit.worn[Slot::Chest.index()] = chest;
+            outfit.worn[Slot::Back.index()] = back;
+            outfits.push(outfit);
+        }
+    }
+    assert!(outfits.len() > 8, "only {} outfits: the sleeves were not found", outfits.len());
+    // A box as its six faces, four corners each. Past a fold of a hundred
+    // degrees or so a mitred half is no longer convex -- its front face
+    // leans back past the elbow -- so "inside" is a ray's crossings and "on
+    // it" a distance to its faces, not the sides of six planes.
+    let faces_of = |corners: &[ActorVertex]| -> Vec<[Vec3; 4]> { corners.chunks_exact(4).map(|quad| std::array::from_fn(|k| Vec3::from(quad[k].position))).collect() };
+    let to_segment = |p: Vec3, a: Vec3, b: Vec3| p.distance(a + (b - a) * ((p - a).dot(b - a) / (b - a).length_squared().max(1e-12)).clamp(0.0, 1.0));
+    // How far a point is from a box's surface.
+    let off_surface = |faces: &[[Vec3; 4]], p: Vec3| -> f32 {
+        faces
+            .iter()
+            .map(|q| {
+                // Across the diagonals: folded far, a side is a quad with two
+                // corners in one place, and a face with none is a line.
+                let normal = (q[2] - q[0]).cross(q[3] - q[1]).normalize_or_zero();
+                let on_plane = p - normal * normal.dot(p - q[0]);
+                let within = normal != Vec3::ZERO && (0..4).all(|k| (q[(k + 1) % 4] - q[k]).cross(on_plane - q[k]).dot(normal) >= 0.0);
+                if within {
+                    normal.dot(p - q[0]).abs()
+                } else {
+                    (0..4).map(|k| to_segment(p, q[k], q[(k + 1) % 4])).fold(f32::MAX, f32::min)
+                }
+            })
+            .fold(f32::MAX, f32::min)
+    };
+    // Whether a point off a box's surface is inside it: how many of its
+    // triangles a ray from the point crosses, on a slant no edge lies along.
+    let inside = |faces: &[[Vec3; 4]], p: Vec3| -> bool {
+        let ray = Vec3::new(0.5377, 0.7311, 0.4196).normalize();
+        let crosses = |a: Vec3, b: Vec3, c: Vec3| -> bool {
+            let (e1, e2) = (b - a, c - a);
+            let h = ray.cross(e2);
+            let det = e1.dot(h);
+            if det.abs() < 1e-12 {
+                return false;
+            }
+            let s = p - a;
+            let u = s.dot(h) / det;
+            let q = s.cross(e1);
+            let v = ray.dot(q) / det;
+            u >= 0.0 && v >= 0.0 && u + v <= 1.0 && e2.dot(q) / det > 0.0
+        };
+        faces.iter().map(|q| usize::from(crosses(q[0], q[1], q[2])) + usize::from(crosses(q[0], q[2], q[3]))).sum::<usize>() % 2 == 1
+    };
+    let mut wrong = Vec::new();
+    for outfit in &outfits {
+        let pose = Pose { outfit: *outfit, ..Pose::default() };
+        // Which boxes of the drawn figure each part is: a box a band.
+        let mut next = 0;
+        let at: Vec<std::ops::Range<usize>> = (0..PARTS.len())
+            .map(|part| {
+                let start = next;
+                next += bands(part, &pose.outfit).len();
+                start..next
+            })
+            .collect();
+        for degrees in (0..=150).step_by(5) {
+            let mut rig = rig(&pose);
+            rig.elbow = [(degrees as f32).to_radians(); 2];
+            let (mut vertices, mut indices) = (Vec::new(), Vec::new());
+            append_rigged(&pose, &rig, Vec3::ZERO, [1.0; 3], &mut vertices, &mut indices);
+            for (upper, fore) in [(ARM_RIGHT, FOREARM_RIGHT), (ARM_LEFT, FOREARM_LEFT)] {
+                let boxes_of = |part: usize| -> Vec<&[ActorVertex]> { at[part].clone().map(|b| &vertices[b * 24..b * 24 + 24]).collect() };
+                let (uppers, fores) = (boxes_of(upper), boxes_of(fore));
+                assert!(
+                    uppers.len() == 1 && fores.len() == 1,
+                    "{outfit:?} cuts an arm into bands: the mitre slides only the band at the elbow (`Figure::place_corner`)"
+                );
+                // Bands bottom to top: the upper arm's first is at the
+                // elbow, and the forearm's last.
+                let (at_elbow_upper, at_elbow_fore) = (uppers[0], fores[fores.len() - 1]);
+                let (upper_faces, fore_faces) = (faces_of(at_elbow_upper), faces_of(at_elbow_fore));
+                let name = |by: f32, what: String| (by, format!("{} folded {degrees} degrees in {outfit:?}: {what}", PARTS[fore].name));
+                for (corners, faces, what) in [(&fores, &upper_faces, "forearm"), (&uppers, &fore_faces, "upper arm")] {
+                    for p in corners.iter().flat_map(|b| b.iter()).map(|v| Vec3::from(v.position)) {
+                        let depth = off_surface(faces, p) / SCALE;
+                        if depth > NEAR && inside(faces, p) {
+                            wrong.push(name(depth, format!("a corner of the {what} {depth:.2} sixteenths inside the other half")));
+                        }
+                    }
+                }
+                // Every corner on its own half's side of the plane halving
+                // the fold, through the elbow: nothing of the forearm out
+                // through the back of the upper arm, nor the other way.
+                let figure = Figure::new(&pose, &rig, Vec3::ZERO);
+                let side = if upper == ARM_RIGHT { Side::Right } else { Side::Left };
+                let pivot = figure.place(upper, elbow(side));
+                let up_the_arm = (figure.place(upper, elbow(side) + Vec3::Y) - pivot).normalize();
+                let down_the_forearm = (figure.place(fore, elbow(side) - Vec3::Y) - pivot).normalize();
+                let to_upper = (up_the_arm - down_the_forearm).normalize();
+                for (corners, sign, what) in [(&fores, -1.0, "forearm"), (&uppers, 1.0, "upper arm")] {
+                    for p in corners.iter().flat_map(|b| b.iter()).map(|v| Vec3::from(v.position)) {
+                        let past = -sign * to_upper.dot(p - pivot) / SCALE;
+                        if past > NEAR {
+                            wrong.push(name(past, format!("a corner of the {what} {past:.2} sixteenths past the elbow's mitre")));
+                        }
+                    }
+                }
+                // The joint's own corners -- the forearm's top face (the
+                // first of a box's six, +Y), the upper arm's bottom (the
+                // second) -- on the other half's surface.
+                for (corners, faces, what) in [(&at_elbow_fore[0..4], &upper_faces, "forearm's top"), (&at_elbow_upper[4..8], &fore_faces, "upper arm's bottom")] {
+                    for p in corners.iter().map(|v| Vec3::from(v.position)) {
+                        let off = off_surface(faces, p) / SCALE;
+                        if off > NEAR {
+                            let way = if inside(faces, p) { "inside" } else { "out of" };
+                            wrong.push(name(off, format!("a corner of the {what} {off:.2} sixteenths {way} the other half")));
+                        }
+                    }
+                }
+            }
+        }
+    }
+    // The worst first: what a player would see.
+    wrong.sort_by(|a, b| b.0.total_cmp(&a.0));
+    assert!(wrong.is_empty(), "{} corners stand off the elbow, the worst:\n{}", wrong.len(), wrong.iter().take(12).map(|(_, what)| what.as_str()).collect::<Vec<_>>().join("\n"));
+}

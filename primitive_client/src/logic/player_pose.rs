@@ -137,9 +137,11 @@ pub const STEP_BLOCKS: f32 = 2.2;
 ///
 /// **A rest pose is not attention.** Arms dead straight against the sides
 /// are a soldier on parade, the first thing that makes a figure read as a
-/// prop rather than a person. The elbows are straight at rest all the same:
-/// a bent one folds the forearm's corner into the upper arm's side
-/// (`player_model::JOINT_INSET`), which a figure standing still must not do.
+/// prop rather than a person. The elbows are straight at rest all the same.
+/// That was once because a bent one folded the forearm's corner into the
+/// upper arm's side, where the two fought; the elbow is mitred now
+/// (`player_model::Figure::place_corner`) and a resting bend would draw
+/// clean -- it is still straight because nobody has asked for one.
 const REST_LEAN: f32 = 0.12;
 
 /// How far the breath moves the arms, in radians, and how often: small
