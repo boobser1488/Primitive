@@ -68,6 +68,39 @@
 //! as coarse one way as the other; and the planet before it is read is an
 //! ocean under cloud, which is what a world with nothing on it yet would
 //! look like from orbit.
+//!
+//! ## Four ways to draw the same planet
+//!
+//! The owner found the pixel globe "a little strange" and asked for three
+//! others to choose from, one of them the honeycomb RimWorld picks a
+//! landing on. They are `PlanetStyle`, a setting (`planet_style`) and an
+//! environment switch (`PRIMITIVE_PLANET_STYLE=0|1|2|3`) so each can be
+//! photographed without a menu:
+//!
+//! * **Pixels** -- what is described above, and still the default until
+//!   the owner has chosen.
+//! * **A smooth globe** (`smooth`): the same overview, sampled between its
+//!   cells and laid on a mesh whose colours the card blends across each
+//!   triangle, lit by a sun with a soft terminator, a sky round the rim and
+//!   a glint on the water.
+//! * **Hexagons** (`hex`): a geodesic grid of a thousand cells, each one
+//!   biome, picked whole -- the choice is a country, not a pixel.
+//! * **An old chart** (`chart`): parchment, washes for the lands, the coasts
+//!   in ink and the seas hatched along the parallels.
+//!
+//! **No new pipeline for any of them.** Every one is triangles through the
+//! interface's own pass, flat (`UNTEXTURED`) with a colour at each corner:
+//! `hotbar.wgsl` interpolates the tint, so a smooth globe is a smooth mesh
+//! and costs no texture unit -- which on a GLES phone is the budget
+//! `AtlasSplit` is already spending twelve of sixteen from. The rejected
+//! way was a texture of the overview sampled by a new shader: filtered for
+//! free, but a second pipeline to keep in step with `specialise` and a
+//! texture to upload as the planet forms, for one screen of the menu.
+//!
+//! **One planet in all four.** They read the same overview through the
+//! same `drawn` table, so a seed is one coastline whichever way it is
+//! drawn, and they share `project` and `pick`, so the hit test is the
+//! drawing run backwards in every style.
 
 use primitive_shared::placenames::{self, Kind, Label};
 use primitive_shared::worldgen::{Biome, PlanetCell, PlanetSize, Preset, WorldGen, Zone, WALKING_SPEED};
@@ -122,6 +155,74 @@ pub mod style {
     pub const PROGRESS: [f32; 4] = [0.85, 0.66, 0.30, 1.0];
     /// The well the bar and the close-up sit in.
     pub const WELL: [f32; 4] = [0.0, 0.0, 0.0, 0.55];
+}
+
+#[path = "orbit_draw.rs"]
+mod draw;
+#[path = "orbit_smooth.rs"]
+mod smooth;
+#[path = "orbit_hex.rs"]
+pub mod hex;
+#[path = "orbit_chart.rs"]
+mod chart;
+
+/// **How the planet is drawn on the landing screen.** See the module's
+/// head for the four and why there are four. `Pixels` is the default
+/// because it is what the game has drawn since the view from orbit was
+/// made, and the owner has not chosen yet.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PlanetStyle {
+    #[default]
+    Pixels,
+    Smooth,
+    Hexes,
+    Chart,
+}
+
+impl PlanetStyle {
+    pub const ALL: [PlanetStyle; 4] = [PlanetStyle::Pixels, PlanetStyle::Smooth, PlanetStyle::Hexes, PlanetStyle::Chart];
+
+    /// One along the ring, either way.
+    pub fn step(self, delta: i32) -> Self {
+        let at = Self::ALL.iter().position(|s| *s == self).unwrap_or(0) as i32;
+        let count = Self::ALL.len() as i32;
+        Self::ALL[(((at + delta) % count + count) % count) as usize]
+    }
+
+    /// What the setting's row and the orbit's button call it.
+    pub fn msg(self) -> Msg {
+        match self {
+            PlanetStyle::Pixels => Msg::PlanetPixels,
+            PlanetStyle::Smooth => Msg::PlanetGlobe,
+            PlanetStyle::Hexes => Msg::PlanetHexes,
+            PlanetStyle::Chart => Msg::PlanetChart,
+        }
+    }
+
+    /// `PRIMITIVE_PLANET_STYLE`, as typed: a number (`0` pixels, `1` the
+    /// smooth globe, `2` hexagons, `3` the chart) or the name.
+    pub fn parse(text: &str) -> Option<Self> {
+        match text.trim().to_ascii_lowercase().as_str() {
+            "0" | "pixels" => Some(PlanetStyle::Pixels),
+            "1" | "smooth" | "globe" => Some(PlanetStyle::Smooth),
+            "2" | "hexes" | "hex" => Some(PlanetStyle::Hexes),
+            "3" | "chart" | "map" => Some(PlanetStyle::Chart),
+            _ => None,
+        }
+    }
+
+    /// The style the screen is drawn in: the environment's, if it names
+    /// one, over the setting. **For the reason every hook here has one: a
+    /// phone cannot be driven**, and the three styles have to be
+    /// photographed from one seed and one view to be compared at all.
+    /// Read once.
+    pub fn effective(setting: PlanetStyle) -> Self {
+        static FORCED: std::sync::OnceLock<Option<PlanetStyle>> = std::sync::OnceLock::new();
+        FORCED
+            .get_or_init(|| std::env::var("PRIMITIVE_PLANET_STYLE").ok().and_then(|v| PlanetStyle::parse(&v)))
+            .unwrap_or(setting)
+    }
 }
 
 /// The overview's grid: a cell is about 1.4 degrees, which is the finest
@@ -305,6 +406,33 @@ pub struct Orbit {
     fingers: Vec<(u64, (f32, f32))>,
     /// Where the globe was last drawn: what the pointer is read against.
     pub area: Rect,
+    /// How it is drawn -- and so how a tap is read: a hexagon is picked
+    /// whole. Set by whoever draws it, from the settings
+    /// (`PlanetStyle::effective`).
+    pub style: PlanetStyle,
+    /// Where the pointer is over the globe, for the hexagon under it to be
+    /// lit. `None` with no mouse, which on a phone is always.
+    pub hover: Option<(f32, f32)>,
+    /// A place the hover is held over, whatever the pointer does:
+    /// `PRIMITIVE_ORBIT_HOVER`, so the lit hexagon can be photographed.
+    pub hover_place: Option<(f32, f32)>,
+    /// How many degrees off the eye the sun stands while picking, for the
+    /// styles that light the planet with one: `PRIMITIVE_ORBIT_SUN`. `None`
+    /// is each style's own day (`smooth::DAY_SUN`).
+    pub sun: Option<f32>,
+    /// Per hexagon of `hex::grid`, what the overview read so far says of
+    /// it. Rebuilt with `drawn`.
+    hexes: Vec<hex::HexSummary>,
+    /// The coasts of what is drawn, as pieces of line on the sphere, and
+    /// how far each sea cell is from one in cells (capped): the chart's
+    /// ink and its hatching. Rebuilt with `drawn`.
+    coast: Vec<[[f32; 3]; 2]>,
+    sea_reach: Vec<u8>,
+    /// Per cell of the grid, the colour it is drawn and whether it is open
+    /// water (one or nought): `sample` reads sixteen of these a corner of
+    /// the mesh, and asking `PlanetCell::colour` for each was most of a
+    /// smooth globe's frame -- 19 ms against the pixels' 3, turning.
+    palette: Vec<[f32; 4]>,
 }
 
 /// A press on the globe, and whether it has travelled far enough to be a
@@ -383,6 +511,14 @@ impl Orbit {
             pinch: None,
             fingers: Vec::new(),
             area: Rect::new(-1.0, -1.0, 1.0, 1.0),
+            style: PlanetStyle::default(),
+            hover: None,
+            hover_place: None,
+            sun: None,
+            hexes: Vec::new(),
+            coast: Vec::new(),
+            sea_reach: vec![u8::MAX; COLUMNS * ROWS],
+            palette: vec![[UNFORMED[0], UNFORMED[1], UNFORMED[2], 1.0]; COLUMNS * ROWS],
         }
     }
 
@@ -485,6 +621,109 @@ impl Orbit {
             let (from, to) = (row.saturating_sub(REACH), (row + REACH).min(ROWS - 1));
             self.haze[row] = coarseness[from..=to].iter().sum::<f32>() / (to - from + 1) as f32;
         }
+        // What the other styles read, from the same table, so a hexagon
+        // and a coast of ink are land exactly where the pixels are. A
+        // few hundred microseconds a batch, sixteen batches a planet.
+        self.palette = (0..COLUMNS * ROWS)
+            .map(|i| match self.drawn_cell(i) {
+                Some(cell) => {
+                    let [r, g, b] = biome_colour(cell);
+                    [r, g, b, if !cell.land && cell.biome != Biome::IceSheet { 1.0 } else { 0.0 }]
+                }
+                None => [UNFORMED[0], UNFORMED[1], UNFORMED[2], 1.0],
+            })
+            .collect();
+        self.hexes = hex::summarise(&self.cells, &self.drawn);
+        (self.coast, self.sea_reach) = chart::coasts(&self.cells, &self.drawn);
+    }
+
+    /// The drawn cell at a place of the grid, by index.
+    fn drawn_cell(&self, index: usize) -> Option<&PlanetCell> {
+        self.drawn[index].and_then(|source| self.cells[source as usize].as_ref())
+    }
+
+    /// **The overview between its cells**: the sixteen drawn cells round a
+    /// place, weighed by a cubic B-spline -- the "filtering" the smooth
+    /// globe is, done where the colour is decided rather than by a
+    /// sampler. Answers the colour and how much of it is open water (for
+    /// the glint). A cell not read yet is `UNFORMED` and water.
+    ///
+    /// **Land and sea are blended apart, then cut.** A plain blend of the
+    /// colours draws every coast as a band of the brown that is neither sea
+    /// nor land, a cell wide, and the cells show through it as a lattice of
+    /// soft squares -- the pixel globe again, out of focus. So the land's
+    /// cells are blended among themselves and the sea's among themselves,
+    /// and the coast is where the blended share of land crosses a third,
+    /// eased over a quarter of the share: a coast drawn as a curve through
+    /// the cells. **The four nearest cells were tried first** (bilinear)
+    /// and cut the same way they drew every coast as a staircase of
+    /// rounded steps, the cells' own squares showing through the cut; the
+    /// B-spline's reach of two cells is what rounds them. Cut at a third
+    /// rather than a half so an island one cell across -- whose share never
+    /// passes 0.44 -- is still drawn, as a small round island, rather than
+    /// lost; the price is coasts standing a sixth of a cell out to sea,
+    /// under a pixel at the whole planet.
+    fn sample(&self, latitude: f32, longitude: f32) -> ([f32; 3], f32) {
+        let fr = (90.0 - latitude) / 180.0 * ROWS as f32 - 0.5;
+        let fc = (longitude + 180.0) / 360.0 * COLUMNS as f32 - 0.5;
+        let (r0, c0) = (fr.floor(), fc.floor());
+        let spline = |t: f32| {
+            let (t2, t3) = (t * t, t * t * t);
+            [(1.0 - t).powi(3) / 6.0, (3.0 * t3 - 6.0 * t2 + 4.0) / 6.0, (-3.0 * t3 + 3.0 * t2 + 3.0 * t + 1.0) / 6.0, t3 / 6.0]
+        };
+        let (down, across) = (spline(fr - r0), spline(fc - c0));
+        let (mut dry, mut wet) = ([0.0f32; 3], [0.0f32; 3]);
+        let mut water = 0.0;
+        for (i, wr) in down.iter().enumerate() {
+            let row = (r0 as i32 - 1 + i as i32).clamp(0, ROWS as i32 - 1) as usize;
+            for (j, wc) in across.iter().enumerate() {
+                let column = (c0 as i32 - 1 + j as i32).rem_euclid(COLUMNS as i32) as usize;
+                let w = wr * wc;
+                let [r, g, b, wetness] = self.palette[row * COLUMNS + column];
+                let (c, is_water) = ([r, g, b], wetness > 0.5);
+                let side = if is_water { &mut wet } else { &mut dry };
+                for k in 0..3 {
+                    side[k] += c[k] * w;
+                }
+                if is_water {
+                    water += w;
+                }
+            }
+        }
+        let wet_colour = if water > 1e-6 { wet.map(|c| c / water) } else { dry.map(|c| c / (1.0 - water)) };
+        let dry_colour = if water < 1.0 - 1e-6 { dry.map(|c| c / (1.0 - water)) } else { wet_colour };
+        let sea = 1.0 - draw::smoothstep(0.22, 0.48, 1.0 - water);
+        (draw::mix(dry_colour, wet_colour, sea), sea)
+    }
+
+    /// **What the panel says of a place**: the overview's cell under it --
+    /// or, on the hexagons, the hexagon's own account of itself (its
+    /// commonest ground, the mean of its climate and height), because the
+    /// thing picked there is the hexagon and not the pixel the finger
+    /// happened to land on.
+    pub fn facts_at(&self, latitude: f32, longitude: f32) -> Option<PlanetCell> {
+        match self.style {
+            PlanetStyle::Hexes => self.hexes.get(hex::grid().cell_of(latitude, longitude)).and_then(|h| h.facts),
+            _ => self.cell_at(latitude, longitude).copied(),
+        }
+    }
+
+    /// The hexagon under the pointer, while there is one over the globe.
+    pub fn hovered_hex(&self) -> Option<usize> {
+        if self.style != PlanetStyle::Hexes {
+            return None;
+        }
+        if let Some((latitude, longitude)) = self.hover_place {
+            return Some(hex::grid().cell_of(latitude, longitude));
+        }
+        let at = self.hover?;
+        let (latitude, longitude) = pick(Disc::in_area(self.area, self.view.zoom), self.view, at)?;
+        Some(hex::grid().cell_of(latitude, longitude))
+    }
+
+    /// The hexagon the mark is in.
+    pub fn picked_hex(&self) -> Option<usize> {
+        self.picked.map(|(latitude, longitude)| hex::grid().cell_of(latitude, longitude))
     }
 
     /// An orbit of a planet that is all meadow, formed, for the menu's
@@ -676,11 +915,30 @@ impl Orbit {
     }
 
     /// Picks the place under a point, if the point is on the globe.
+    ///
+    /// **On the hexagons the place is the hexagon's**, not the point: the
+    /// land of its commonest ground nearest its middle (`HexSummary::place`),
+    /// so LAND puts the player down on the ground the panel described --
+    /// and on land, if the hexagon is land at all, where the point itself
+    /// may have been a bay. `landed_near` then looks round that for a coast
+    /// to wake on, as it does for any mark.
     pub fn tap(&mut self, at: (f32, f32)) {
-        if let Some(place) = pick(Disc::in_area(self.area, self.view.zoom), self.view, at) {
-            self.touched = true;
-            self.picked = Some(place);
+        if let Some((latitude, longitude)) = pick(Disc::in_area(self.area, self.view.zoom), self.view, at) {
+            self.pick_place(latitude, longitude);
         }
+    }
+
+    /// Picks a place as a tap on it would: the place itself, or on the
+    /// hexagons the hexagon's landing.
+    pub fn pick_place(&mut self, latitude: f32, longitude: f32) {
+        self.touched = true;
+        self.picked = Some(match self.style {
+            PlanetStyle::Hexes => {
+                let cell = hex::grid().cell_of(latitude, longitude);
+                self.hexes.get(cell).and_then(|h| h.place).unwrap_or_else(|| hex::grid().place_of(cell))
+            }
+            _ => (latitude, longitude),
+        });
     }
 
     /// The wheel: closer or further, a step a notch.
@@ -812,6 +1070,18 @@ fn noise3(p: [f32; 3]) -> f32 {
     out
 }
 
+/// How much cloud is over a point of the sphere `n` (the planet's frame):
+/// the light's own cover, more where the overview is still coarse, drifting
+/// on the clock. Shared by every style that draws cloud, so a planet forms
+/// under the same weather whichever way it is drawn.
+fn cloud_cover(orbit: &Orbit, light: Light, clock: f32, n: [f32; 3], latitude: f32) -> f32 {
+    let clouds = light.clouds + (style::UNFORMED_CLOUDS - light.clouds).max(0.0) * orbit.haze_at(latitude);
+    let drift = clock * 0.05;
+    let q = [n[0] * 3.0 + drift, n[1] * 5.0, n[2] * 3.0 - drift * 0.5];
+    let w = noise3(q) * 0.65 + noise3([q[0] * 2.3, q[1] * 2.3, q[2] * 2.3]) * 0.35;
+    ((w - (1.0 - clouds)) / 0.25).clamp(0.0, 1.0) * 0.85
+}
+
 /// Rounds a colour channel to one of thirty-two levels, so a row of cells
 /// whose light differs by nothing the eye can see is one run, not forty.
 fn level(v: f32) -> f32 {
@@ -833,6 +1103,47 @@ pub fn paint_globe(
     label_scale: f32,
 ) {
     let disc = Disc::in_area(area, view.zoom);
+    match orbit.style {
+        PlanetStyle::Pixels => paint_pixels(p, orbit, view, clock, area, disc, light),
+        PlanetStyle::Smooth => smooth::paint(p, orbit, view, clock, area, disc, light),
+        PlanetStyle::Hexes => hex::paint(p, orbit, view, clock, area, disc, light),
+        PlanetStyle::Chart => chart::paint(p, orbit, view, area, disc),
+    }
+    let mark = orbit.picked.and_then(|(latitude, longitude)| project(disc, view, latitude, longitude)).map(|(at, _)| at);
+    let ink = if orbit.style == PlanetStyle::Chart { &chart::NAME_INK } else { &NameInk::SPACE };
+    if let Some(language) = language {
+        paint_names(p, orbit, view, disc, area, language, label_scale, mark, ink);
+    }
+    match (mark, orbit.style) {
+        // The hexagon is the mark: `hex::paint` rings it.
+        (_, PlanetStyle::Hexes) | (None, _) => {}
+        (Some(at), PlanetStyle::Chart) => paint_mark_in(p, at, label_scale, chart::MARK_EDGE, chart::MARK_INK),
+        (Some(at), _) => paint_mark(p, at, label_scale),
+    }
+}
+
+/// The colours a name is written in: dark outline and light ink on a
+/// planet in space, the other way about on parchment.
+pub(crate) struct NameInk {
+    pub outline: [f32; 4],
+    pub continent: [f32; 3],
+    pub sea: [f32; 3],
+    pub range: [f32; 3],
+    pub country: [f32; 3],
+}
+
+impl NameInk {
+    const SPACE: NameInk = NameInk {
+        outline: style::OUTLINE,
+        continent: style::CONTINENT_INK,
+        sea: style::SEA_INK,
+        range: style::RANGE_INK,
+        country: style::COUNTRY_INK,
+    };
+}
+
+/// The pixel globe: see the module's head.
+fn paint_pixels(p: &mut Painter, orbit: &Orbit, view: View, clock: f32, area: Rect, disc: Disc, light: Light) {
     // The cell: a hundred and twenty down the area, whatever its size, so
     // the cost is the screen's and not the zoom's.
     let cell = area.height() / 120.0;
@@ -877,11 +1188,7 @@ pub fn paint_globe(
                 let lambert = (lit[0] * sun[0] + lit[1] * sun[1] + lit[2] * sun[2]).max(0.0);
                 let mut bright = if light.night { 0.12 + 0.95 * lambert.powf(0.7) } else { 0.62 + 0.45 * lambert };
                 if light.clouds > 0.0 {
-                    let clouds = light.clouds + (style::UNFORMED_CLOUDS - light.clouds).max(0.0) * orbit.haze_at(latitude);
-                    let drift = clock * 0.05;
-                    let q = [n[0] * 3.0 + drift, n[1] * 5.0, n[2] * 3.0 - drift * 0.5];
-                    let w = noise3(q) * 0.65 + noise3([q[0] * 2.3, q[1] * 2.3, q[2] * 2.3]) * 0.35;
-                    let cover = ((w - (1.0 - clouds)) / 0.25).clamp(0.0, 1.0) * 0.85;
+                    let cover = cloud_cover(orbit, light, clock, n, latitude);
                     let k = style::CLOUD;
                     c = [c[0] + (k[0] - c[0]) * cover, c[1] + (k[1] - c[1]) * cover, c[2] + (k[2] - c[2]) * cover];
                 }
@@ -910,14 +1217,6 @@ pub fn paint_globe(
         }
         flush(p, &mut run, area.x1);
     }
-
-    let mark = orbit.picked.and_then(|(latitude, longitude)| project(disc, view, latitude, longitude)).map(|(at, _)| at);
-    if let Some(language) = language {
-        paint_names(p, orbit, view, disc, area, language, label_scale, mark);
-    }
-    if let Some(at) = mark {
-        paint_mark(p, at, label_scale);
-    }
 }
 
 /// The names of the places facing the eye, biggest first, none written over
@@ -940,6 +1239,7 @@ fn paint_names(
     language: Language,
     scale: f32,
     mark: Option<(f32, f32)>,
+    ink: &NameInk,
 ) {
     let mut order: Vec<&Label> = orbit.labels.iter().collect();
     let rank = |l: &Label| match l.kind {
@@ -965,11 +1265,11 @@ fn paint_names(
         // Sized by rank: a continent's name is the biggest thing on the
         // globe, a sea's next, a country's the smallest -- and never under
         // the interface's smallest writing.
-        let (size, ink) = match label.kind {
-            Kind::Continent => (scale * style::CONTINENT_SIZE, style::CONTINENT_INK),
-            Kind::Sea => (scale * style::SEA_SIZE, style::SEA_INK),
-            Kind::Range => (scale * style::OTHER_SIZE, style::RANGE_INK),
-            _ => (scale * style::OTHER_SIZE, style::COUNTRY_INK),
+        let (size, colour) = match label.kind {
+            Kind::Continent => (scale * style::CONTINENT_SIZE, ink.continent),
+            Kind::Sea => (scale * style::SEA_SIZE, ink.sea),
+            Kind::Range => (scale * style::OTHER_SIZE, ink.range),
+            _ => (scale * style::OTHER_SIZE, ink.country),
         };
         let text = label.name(language.tongue());
         let text = if label.kind == Kind::Continent { text.to_uppercase() } else { text };
@@ -983,11 +1283,11 @@ fn paint_names(
         // One font pixel of dark all round: the letters drawn eight times
         // at the eight neighbouring pixels, then once on top.
         let one = crate::ui::widgets::PIXEL * size;
-        let edge = [style::OUTLINE[0], style::OUTLINE[1], style::OUTLINE[2], style::OUTLINE[3] * fade];
+        let edge = [ink.outline[0], ink.outline[1], ink.outline[2], ink.outline[3] * fade];
         for (dx, dy) in [(-1.0, -1.0), (0.0, -1.0), (1.0, -1.0), (-1.0, 0.0), (1.0, 0.0), (-1.0, 1.0), (0.0, 1.0), (1.0, 1.0)] {
             p.text(&text, x - width / 2.0 + dx * one, rect.y1 - pad + dy * one, size, edge);
         }
-        p.text(&text, x - width / 2.0, rect.y1 - pad, size, [ink[0], ink[1], ink[2], fade]);
+        p.text(&text, x - width / 2.0, rect.y1 - pad, size, [colour[0], colour[1], colour[2], fade]);
         taken.push(rect);
     }
 }
@@ -1007,9 +1307,14 @@ fn overlaps(a: Rect, b: Rect) -> bool {
 /// sea, on sand and on ice. A cross because the owner asked for "just a
 /// cross" -- the first mark was a red square on a stick, which hid the
 /// very coast it was put on.
-fn paint_mark(p: &mut Painter, (x, y): (f32, f32), scale: f32) {
+fn paint_mark(p: &mut Painter, at: (f32, f32), scale: f32) {
+    paint_mark_in(p, at, scale, style::MARK_EDGE, style::MARK_INK);
+}
+
+/// The cross in two given inks: the chart's is red on paper.
+fn paint_mark_in(p: &mut Painter, (x, y): (f32, f32), scale: f32, edge: [f32; 4], ink: [f32; 4]) {
     let arm = 0.03 * scale.max(0.8);
-    for (width, colour) in [(0.014 * scale.max(0.8), style::MARK_EDGE), (0.006 * scale.max(0.8), style::MARK_INK)] {
+    for (width, colour) in [(0.014 * scale.max(0.8), edge), (0.006 * scale.max(0.8), ink)] {
         for (dx, dy) in [(1.0f32, 1.0f32), (1.0, -1.0)] {
             bar(p, (x - dx * arm, y - dy * arm), (x + dx * arm, y + dy * arm), width, colour);
         }
@@ -1029,6 +1334,25 @@ fn bar(p: &mut Painter, a: (f32, f32), b: (f32, f32), width: f32, colour: [f32; 
             tex_layer: crate::ui::hotbar::UNTEXTURED,
             tint: colour,
         });
+    }
+}
+
+/// What the globe stands in front of, in the style it is drawn in: space,
+/// or -- behind the chart -- the dark of a desk, because stars round a
+/// parchment globe read as two pictures stuck together.
+pub fn paint_backdrop(p: &mut Painter, area: Rect, planet: PlanetStyle) {
+    match planet {
+        PlanetStyle::Chart => chart::paint_desk(p, area),
+        _ => paint_space(p, area),
+    }
+}
+
+/// The plate the hint is written on: the night's blue over space, the
+/// desk's brown under the chart.
+pub fn plate(planet: PlanetStyle) -> [f32; 4] {
+    match planet {
+        PlanetStyle::Chart => chart::PLATE,
+        _ => style::PLATE,
     }
 }
 

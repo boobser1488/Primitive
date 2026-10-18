@@ -71,6 +71,13 @@ pub struct ClientSettings {
     /// server it is exactly the question. See `chat::Chat::show_stamps`.
     #[serde(default)]
     pub chat_timestamps: bool,
+    /// **How the planet is drawn on the landing screen** -- pixels, a smooth
+    /// globe, hexagons or an old chart (`ui::orbit::PlanetStyle`). Pixels by
+    /// default, because that is what the screen has always drawn and the
+    /// owner is still choosing between the four. `PRIMITIVE_PLANET_STYLE`
+    /// overrides it for a photograph.
+    #[serde(default)]
+    pub planet_style: crate::ui::orbit::PlanetStyle,
     /// **The text window beside the game, on Windows.** Off by default:
     /// the program used to be a console program, so every launch opened a
     /// black window of log lines behind the game, which a player took for
@@ -1784,6 +1791,7 @@ impl Default for ClientSettings {
             window_height: 720,
             fullscreen: false,
             detailed_numbers: false,
+            planet_style: crate::ui::orbit::PlanetStyle::Pixels,
             first_person_body: default_first_person_body(),
             chat_timestamps: false,
             console: false,
