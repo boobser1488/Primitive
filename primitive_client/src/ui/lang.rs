@@ -1059,6 +1059,10 @@ pub enum Msg {
     /// `{key}` is the recipe key as bound; the touch twin names the button.
     StepRecipes,
     StepRecipesTouch,
+    /// A hoe in the hand for the first time this session: what it does and
+    /// the gesture that does it (`ui::hints::HandHint::Till`).
+    HoeHow,
+    HoeHowTouch,
     // ---- the path page, in the pack ----
     //
     // The tab is `LadderTab`, which is the word it already had. What is
@@ -2099,6 +2103,16 @@ pub const STRINGS: &[Line] = &[
         simple: "to see what you can make, tap RECIPES",
         ru: "что можно сделать, написано в книге рецептов: кнопка РЕЦЕПТЫ",
         pl: "co da się zrobić, jest w księdze przepisów: przycisk PRZEPISY" },
+    Line { msg: Msg::HoeHow,
+        en: "a hoe turns grass and earth into farmland: right click the ground; held down, it digs",
+        simple: "right click grass or dirt with the hoe to make a field - holding the button digs instead",
+        ru: "мотыга превращает траву и землю в пашню: правый клик по земле; зажатая кнопка её копает",
+        pl: "motyka zamienia trawę i ziemię w pole uprawne: prawy klik na ziemi; przytrzymany przycisk kopie" },
+    Line { msg: Msg::HoeHowTouch,
+        en: "a hoe turns grass and earth into farmland: a short tap on the ground; a held finger digs it",
+        simple: "tap grass or dirt quickly with the hoe to make a field - holding your finger digs instead",
+        ru: "мотыга превращает траву и землю в пашню: коротко коснитесь земли; долгое касание её копает",
+        pl: "motyka zamienia trawę i ziemię w pole uprawne: krótko dotknij ziemi; dłuższe dotknięcie kopie" },
     Line { msg: Msg::StepStone,    en: "there are stones lying on the ground", simple: "there are stones on the ground", ru: "камни лежат прямо на земле", pl: "kamienie leżą wprost na ziemi" },
     Line { msg: Msg::StepFibre,    en: "tall grass comes apart into fibre", simple: "tall grass gives you fibre", ru: "из высокой травы получается волокно", pl: "z wysokiej trawy można uzyskać włókno" },
     Line { msg: Msg::StepFlake,    en: "flint splits into flakes when it is struck", simple: "hit flint and it breaks into flakes", ru: "кремень от удара колется на отщепы", pl: "krzemień od uderzenia łupie się na odłupki" },

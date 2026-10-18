@@ -69,3 +69,27 @@ fn nobody_past_the_flint_age_is_told_where_the_book_is() {
     // ...nor anybody whose knowledge has not arrived yet: a veteran mid-join.
     assert_eq!(first_minutes(&Journal::new(), &pack, Language::English, &Keybinds::default(), false), None);
 }
+
+/// **A hoe in the hand is explained once a session**, a copper one the
+/// same as a stone one, and nothing else in the hand is: the button on a
+/// keyboard and the short tap on glass, which are different sentences
+/// because on glass the difference between a tap and a hold is the whole
+/// of the difference between a furrow and a hole.
+#[test]
+fn a_hoe_in_the_hand_is_explained_once_a_session_by_the_click_on_a_keyboard_and_the_tap_on_glass() {
+    use primitive_shared::types::{BLOCK_COPPER_HOE, BLOCK_HOE, BLOCK_STICK};
+    let mut told = Told::default();
+    assert_eq!(told.take(None), None);
+    assert_eq!(told.take(Some(BLOCK_STICK)), None, "a stick in the hand was explained");
+    assert_eq!(told.take(Some(BLOCK_HOE)), Some(HandHint::Till), "a hoe in the hand for the first time said nothing");
+    assert_eq!(told.take(Some(BLOCK_HOE)), None, "the hoe was explained twice in one session");
+    assert_eq!(told.take(Some(BLOCK_COPPER_HOE)), None, "a second hoe was explained again");
+    assert_eq!(Told::default().take(Some(BLOCK_COPPER_HOE)), Some(HandHint::Till), "a copper hoe is not a hoe to the hint");
+    for &language in Language::ALL {
+        let click = HandHint::Till.text(language, false);
+        let tap = HandHint::Till.text(language, true);
+        assert_ne!(click, tap, "{language:?}: the glass is told about the mouse");
+    }
+    assert!(HandHint::Till.text(Language::English, false).contains("right click"));
+    assert!(HandHint::Till.text(Language::English, true).contains("tap"));
+}
