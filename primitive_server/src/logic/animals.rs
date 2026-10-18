@@ -2925,6 +2925,14 @@ impl Animal {
             // attitude), and the friend who came to help saw nothing to hit.
             // See `a_python_holding_somebody_in_the_water_is_shown_holding_them`.
             Attitude::Gripping => Attitude::Gripping,
+            // **...and a frog's hush is a frog's hush in the water**, for the
+            // chorus's reason: the client sings every frog not shown `Alert`
+            // (`soundscape::calls`), and shown `Swimming` a frog the server
+            // had hushed sang on in the pond with a player standing over it --
+            // the silence that says something is on the bank lost wherever
+            // the frogs were in the water. See
+            // `a_frog_in_the_pond_goes_quiet_when_a_player_walks_up_at_night`.
+            Attitude::Alert if self.species == Species::Frog => Attitude::Alert,
             // **Wings open**: off the ground, or on it opening them to go
             // (`WINGS_OPEN_SECONDS`). Before the water, so a duck taking off
             // from a pond spreads on the pond.
@@ -6684,7 +6692,16 @@ impl Animals {
             animal.growth = if record.growth.is_finite() { record.growth.clamp(0.0, youth::GROWN) } else { youth::GROWN };
             animal.birth_rest = record.birth_rest.max(0.0);
             animal.keep = Some(record.keep);
-            animal.gear = record.gear.clone().map(Box::new);
+            // **The bags repaired as a pack is** (`Inventory::sanitize`): a
+            // thing the game no longer has comes back as what it is now --
+            // a barter stall packed on a horse is a chest. This was the one
+            // store of carried things that read its inventory as it lay.
+            animal.gear = record.gear.clone().map(|mut gear| {
+                if let Some(bags) = gear.bags.as_mut() {
+                    bags.sanitize();
+                }
+                Box::new(gear)
+            });
             made.push(Some(animal.id));
             self.parked.push((animal, record.parked_on.unwrap_or(file.day)));
         }

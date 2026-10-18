@@ -84,6 +84,39 @@ fn every_store_is_written_by_the_autosave_by_save_and_by_a_clean_stop() {
     }
 }
 
+/// **Two walks over the stores never write side by side.** The autosave is
+/// not waited for, so a stop or a `/save` that came while it was writing
+/// walked the list beside it: two writers of each `.tmp`, the second
+/// truncating it under the first -- a store that could come back unreadable,
+/// and an unreadable store is read as an empty one. Started together, over
+/// and over, every file of one walk is written before any of the other.
+#[test]
+fn an_autosave_and_a_save_started_together_write_one_after_the_other() {
+    let dir = TempDir::new("together");
+    let ctx = server_on(&dir.0);
+    for _ in 0..8 {
+        let start = Arc::new(std::sync::Barrier::new(2));
+        let walks: Vec<_> = [Occasion::Autosave, Occasion::Command]
+            .into_iter()
+            .map(|occasion| {
+                let (ctx, dir, start) = (Arc::clone(&ctx), dir.0.clone(), Arc::clone(&start));
+                std::thread::spawn(move || {
+                    start.wait();
+                    save_stores(&ctx, &dir, occasion);
+                })
+            })
+            .collect();
+        for walk in walks {
+            walk.join().expect("a walk panicked");
+        }
+    }
+    let order = walked::occasions(&dir.0);
+    assert_eq!(order.len(), 16 * STORES.len(), "the walks wrote {} files", order.len());
+    for (n, walk) in order.chunks(STORES.len()).enumerate() {
+        assert!(walk.iter().all(|o| *o == walk[0]), "walk {n} wrote beside another: {walk:?}");
+    }
+}
+
 /// **A store is written by the list, and only by the list.** One that wrote
 /// a second file as a favour -- the racks writing the peat, the walls and
 /// the caches; the thirst writing what is growing -- was a store whoever

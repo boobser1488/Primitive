@@ -1010,6 +1010,41 @@ fn a_camp_left_with_a_rucksack_a_chest_a_door_a_fire_a_field_and_a_horse_is_all_
     assert!(missing.is_empty(), "after a restart: {missing:?}");
 }
 
+/// Pictures of a working under the spawn of a new world -- a shaft open to
+/// the sky and a gallery off its foot into the dark -- looking along the
+/// gallery, up the shaft, into the corner where they meet and at the floor
+/// at its foot: where the sun came through the rock as light along the
+/// edges and the corners (`mine/`). For a person to look at; the shapes are
+/// cut by the script, because what is looked at is the light and not the
+/// digging. The pictures are drawn at noon unless `PRIMITIVE_SCENARIO_HOUR`
+/// says otherwise (`shots`), whatever hour the world is at.
+#[test]
+#[ignore]
+fn pictures_of_a_shaft_and_a_gallery_under_the_spawn() {
+    let mut s = new_world();
+    let top = cell_of(s.feet());
+    let (x, z) = (top.0, top.2);
+    let floor = top.1 - 12;
+    // The shaft, two by two, from the turf down; the gallery, two high,
+    // ten along +x from its foot.
+    s.fill((x, floor, z), (x + 1, top.1 + 2, z + 1), t::BLOCK_AIR);
+    s.fill((x + 2, floor, z), (x + 11, floor + 1, z), t::BLOCK_AIR);
+    s.stand_at((f64::from(x) + 0.5, f64::from(floor), f64::from(z) + 0.5));
+    s.seconds(2.0);
+    let eye = s.player.eye_position();
+    for (name, toward) in [
+        ("along_the_gallery", DVec3::new(1.0, -0.1, 0.0)),
+        ("up_the_shaft", DVec3::new(0.35, 1.0, 0.35)),
+        ("the_corner", DVec3::new(1.0, 0.45, 0.6)),
+        ("the_floor_at_the_foot", DVec3::new(0.7, -0.8, 0.5)),
+    ] {
+        s.look_at(eye + toward);
+        s.frames(3);
+        s.shot(&format!("mine/{name}"));
+    }
+    assert!(s.corrections.is_empty(), "standing in the shaft was corrected: {:?}", s.corrections);
+}
+
 /// A picture of the nearest open water to a new world's spawn, from its
 /// bank: for a person to look at the bank's face over the water.
 #[test]

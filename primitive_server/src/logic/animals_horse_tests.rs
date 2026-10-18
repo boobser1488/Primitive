@@ -343,6 +343,33 @@ fn a_saddled_horse_and_its_load_come_back_from_the_herd_file_and_a_version_one_f
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// **What an old save left in a horse's bags is read as what it is now**,
+/// as a pack's and a chest's always were (`Inventory::sanitize`): a barter
+/// stall carried in saddlebags comes back a chest (`types::retired_as`). The
+/// herd file was the one store of things carried that skipped the repair,
+/// so a stall packed on a horse before the stall was struck out came back an
+/// id with no block -- a square of nothing that could be neither set down
+/// nor made into anything.
+#[test]
+fn a_barter_stall_packed_on_a_horse_in_an_old_save_comes_back_a_chest() {
+    use primitive_shared::types::{block_kind, BLOCK_CHEST, RETIRED_STALL};
+    let mut animals = Animals::seeded(28);
+    let horse = saddled_horse(&mut animals);
+    let mut bags = primitive_shared::inventory::Inventory::new();
+    assert!(bags.put_in_slot(0, primitive_shared::inventory::Stack::new(RETIRED_STALL, 1)).is_none());
+    animals.gear_for_test(horse).expect("gear").bags = Some(bags);
+    let dir = std::env::temp_dir().join(format!("primitive-horse-stall-{}", std::process::id()));
+    assert_eq!(animals.save_herd(&dir).expect("written"), 1);
+    let mut again = Animals::seeded(29);
+    assert_eq!(again.load_herd(&dir).expect("read"), 1);
+    let _ = std::fs::remove_dir_all(&dir);
+    again.step(&meadow(10), &[(RIDER, (2.0, 21.0, 0.5))], 0.05, NOON);
+    let back = again.ids().into_iter().find(|&id| again.horse_at(id).is_some()).expect("the horse did not come back");
+    let bags = again.gear_for_test(back).expect("gear").bags.clone().expect("the bags");
+    let carried: Vec<_> = bags.slots().iter().flatten().map(|s| block_kind(s.block)).collect();
+    assert_eq!(carried, vec![BLOCK_CHEST], "the stall in the bags came back as {carried:?}");
+}
+
 #[test]
 fn a_horse_starved_wild_under_its_bags_does_not_take_the_load_out_of_the_save() {
     // **The herd file is every animal with a keeping, and the tack is
