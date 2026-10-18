@@ -1398,13 +1398,27 @@ fn eye_over_feet(posture: Posture) -> f32 {
 /// is a little higher than the crouched figure's -- the arms still reach
 /// the work they are aimed at (`player_pose::aim`).
 ///
+/// **Nor the air under the feet, nor a landing.** The ground a player digs
+/// at their own feet goes down a quarter at a time (`dig::lowered`), and
+/// each quarter is a fall: a few frames in the air and a landing that gives
+/// at the knees (`Pose::air`, `Pose::land`). Both drop the chest, the figure
+/// is stood back by it, and each quarter slid the body 0.12 of a block back
+/// under a look down and eased it forward again over a third of a second --
+/// in the open as much as at a wall ("иногда при ломании тело будто вперёд
+/// отодвигается";
+/// `breaking_a_block_in_front_or_underfoot_never_moves_the_body_at_a_wall_or_in_the_open`).
+/// Standing it back by the pose without them and drawing them still left
+/// the chest dipping 0.08 at every quarter. What it costs: a jump seen from
+/// inside does not tuck its legs, and a landing does not give at the knees;
+/// everybody else, and the shadow, still see both.
+///
 /// The still body is eased toward its own target as the animator eases the
-/// whole one (`Rig::toward`), from the same start: with no blow, no work and
-/// no crouch the two targets are one, so a walk, a run and a look down are
-/// drawn exactly as they were. Returns the rig to draw, and the eased still
-/// one to carry to the next frame.
+/// whole one (`Rig::toward`), from the same start: with no blow, no work,
+/// no crouch and the feet on the ground the two targets are one, so a walk,
+/// a run and a look down are drawn exactly as they were. Returns the rig to
+/// draw, and the eased still one to carry to the next frame.
 fn still_under_the_blow(pose: &Pose, whole: &Rig, last_still: Option<Rig>, dt: f32) -> (Rig, Rig) {
-    let target = crate::logic::player_pose::rig(&Pose { arm: None, crouch: 0.0, ..*pose });
+    let target = crate::logic::player_pose::rig(&Pose { arm: None, crouch: 0.0, air: 0.0, rise: 0.0, land: 0.0, ..*pose });
     let still = last_still.map_or(*whole, |last| last.toward(&target, dt));
     (Rig { shoulder: whole.shoulder, elbow: whole.elbow, wrist: whole.wrist, ..still }, still)
 }

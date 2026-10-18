@@ -437,3 +437,79 @@ fn backing_into_a_corner_a_step_a_slab_a_shelter_and_furniture_goes_into_none_of
     assert!(failures.is_empty(), "backing into something went into it, or showed more of the body than the open:\n{}", failures.join("\n"));
     assert!(s.corrections.is_empty(), "the server corrected the player: {:?}", s.corrections);
 }
+
+/// How far the drawn torso moved, against the feet it is drawn from, over
+/// the frames `dig` takes to break `cell` from where the player stands --
+/// a block in front at the shins, or the one under the feet -- and what
+/// share of a look straight down the body covered at its most.
+fn torso_through_a_dig(s: &mut Scenario, cell: (i32, i32, i32)) -> (f32, usize) {
+    let found = [0.5f64, 0.3, 0.7].into_iter().any(|up| {
+        s.look_at(DVec3::new(f64::from(cell.0) + 0.5, f64::from(cell.1) + up, f64::from(cell.2) + 0.5));
+        s.frame();
+        s.aimed().map(|(at, _)| at) == Some(cell)
+    });
+    assert!(found, "{cell:?} could not be aimed at");
+    // The look settled, the body turned to it and the arms after it.
+    s.frames(60);
+    let drawn_from = |s: &Scenario| (s.player.position - s.trail()).as_vec3();
+    let start = s.own_body.drawn_torso().expect("a body").map(|c| c - drawn_from(s));
+    s.input.breaking = true;
+    let (mut moved, mut frames) = (0.0f32, 0);
+    while s.block(cell).is_some_and(|b| b != t::BLOCK_AIR) && frames < 20 * 60 {
+        s.frame();
+        frames += 1;
+        let now = s.own_body.drawn_torso().expect("a body").map(|c| c - drawn_from(s));
+        moved = start.iter().zip(&now).map(|(a, b)| a.distance(*b)).fold(moved, f32::max);
+    }
+    s.input.breaking = false;
+    assert!(s.block(cell).is_none_or(|b| b == t::BLOCK_AIR), "{cell:?} would not break in twenty seconds");
+    (moved, frames)
+}
+
+/// **Breaking a block moves the arms and never the body under the eye** --
+/// "иногда при ломании тело будто вперёд отодвигается". Played against the
+/// real server with a pick: a block of dirt in front at the shins and the
+/// ground under the feet, dug out in the open and with the back to a wall,
+/// every frame of it. The torso, against the feet it is drawn from, stays
+/// where it stood before the first stroke.
+///
+/// Red two ways. Underfoot, in the open and at the wall alike, by 0.12: the
+/// ground being dug goes down a quarter at a time, each quarter is a short
+/// fall and a landing, and the air and the landing dropped the chest the
+/// figure is stood back by (`own_body::still_under_the_blow`). And at the
+/// wall with the body brought forward out of it: the room behind was
+/// measured off the blow's own rig, whose trunk leans and twists into every
+/// stroke and swings the pack back, so each stroke pulled the whole figure a
+/// tenth of a block forward under the eye
+/// (`own_body`'s `a_blow_at_a_wall_moves_the_arms_and_never_the_body`).
+#[test]
+fn breaking_a_block_in_front_or_underfoot_never_moves_the_body_at_a_wall_or_in_the_open() {
+    let mut s = Scenario::new();
+    let (x0, z) = FIELD;
+    let g = GROUND;
+    s.server().console_command("/time noon");
+    s.stand_at(feet_on(x0 + 10, z));
+    s.give(t::BLOCK_STONE_PICKAXE, 1);
+    s.select(t::BLOCK_STONE_PICKAXE);
+    // A wall three high across the field at x0, and the open twenty blocks on.
+    s.fill((x0, g + 1, z - 3), (x0, g + 3, z + 3), t::BLOCK_STONE);
+    let mut failures = Vec::new();
+    for (place, feet_x) in [("open", f64::from(x0 + 20) + 0.5), ("wall", f64::from(x0 + 1) + primitive_shared::geometry::PLAYER_HALF_WIDTH as f64 + 0.01)] {
+        let under = (feet_x.floor() as i32, g, z);
+        let ahead = (under.0 + 1, g + 1, z);
+        s.build(&[(ahead, t::BLOCK_DIRT)]);
+        for (what, cell) in [("ahead", ahead), ("underfoot", under)] {
+            s.stand_at((feet_x, f64::from(g + 1), f64::from(z) + 0.5));
+            s.face(0.0);
+            s.frames(30);
+            let (moved, frames) = torso_through_a_dig(&mut s, cell);
+            println!("[dig] {place} {what}: {frames} frames, the torso moved {moved:.4} against the feet");
+            if moved > 1e-3 {
+                failures.push(format!("{place}, {what}: the torso moved {moved:.3} in {frames} frames"));
+            }
+            // The ground put back for the next.
+            s.build(&[(under, t::BLOCK_DIRT)]);
+        }
+    }
+    assert!(failures.is_empty(), "digging moved the body:\n{}", failures.join("\n"));
+}
