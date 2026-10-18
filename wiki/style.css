@@ -61,6 +61,9 @@ a:hover { color: var(--light); }
 }
 .brand:hover { color: var(--orange); }
 .brand small { font-weight: 400; text-transform: none; color: var(--fg-dim); font-size: 15px; letter-spacing: 0; }
+/* the way back to the game's site, put in by the site's tools/sync_wiki.py */
+.site { font-family: var(--sans); font-size: 14px; color: var(--fg-dim); text-decoration: none; }
+.site:hover { color: var(--orange); }
 .langs { margin-left: auto; font-family: var(--sans); font-size: 14px; display: flex; flex-wrap: wrap; gap: 4px 16px; }
 .langs a { color: var(--fg-dim); text-decoration: none; }
 .langs a:hover { color: var(--light); }
