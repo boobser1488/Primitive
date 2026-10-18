@@ -172,6 +172,96 @@ fn two_friends_till_sow_reap_dress_with_ash_and_sow_again_and_both_see_one_field
     no_corrections(&friend);
 }
 
+/// **On a phone the hoe tills with a short tap, and is explained the first
+/// time it is in the hand.**
+///
+/// "I still have not figured out how to use a hoe ... they only break the
+/// dirt, not turn it into farmland. I tried Shift long hold nor shift click
+/// works either" -- a 1.5.1 player on itch, on Android. Two things were
+/// wrong for him, and this plays both on the glass as the frame plays it:
+/// the tap in the look area becomes the right click (`Touch::take_place`,
+/// which the frame turns into `MouseButton::Right` and the harness's
+/// `use_aimed` sends down the game's own right-click path), and the line
+/// the hand gets says which gesture is which -- because a held finger is
+/// the left button, and the left button on turf digs it.
+///
+/// First the held finger, to show it is not a till: it is mining by a
+/// quarter of a second and asks for no placement when it lifts. Then the
+/// tap, and the turf is farmland for the server and for this client.
+#[test]
+fn on_a_phone_a_short_tap_with_a_hoe_tills_the_turf_and_the_hoe_says_so_the_first_time_it_is_held() {
+    use crate::platform::touch::Touch;
+    use crate::platform::{Size, TouchPhase};
+    let mut s = Scenario::new();
+    s.server().console_command("/time noon");
+    let (x0, z) = FIELD;
+    let turf = (x0 + 2, GROUND, z);
+    s.server().place_block(turf.0, turf.1, turf.2, t::BLOCK_GRASS);
+    for dy in 1..=3 {
+        s.server().place_block(turf.0, turf.1 + dy, turf.2, t::BLOCK_AIR);
+    }
+    s.stand_at(feet_on(x0, z));
+    assert!(s.until(5.0, |s| s.block(turf) == Some(t::BLOCK_GRASS)), "the turf never arrived");
+
+    // ---- the hoe in the hand for the first time: what it is for ----
+    s.give(t::BLOCK_HOE, 1);
+    s.select(t::BLOCK_HOE);
+    s.frames(3);
+    let told = s.settings.language.text(crate::ui::lang::Msg::HoeHow);
+    assert!(notice_now(&s).is_some_and(|(text, _)| text == told), "a hoe in the hand for the first time said nothing: {:?}", notice_now(&s));
+    assert_eq!(
+        crate::ui::hints::hand_hint(Some(t::BLOCK_HOE)).map(|hint| hint.text(s.settings.language, true)),
+        Some(s.settings.language.text(crate::ui::lang::Msg::HoeHowTouch)),
+        "on glass the hoe is not explained by the tap",
+    );
+    s.notice = None;
+    s.seconds(0.5);
+    assert!(notice_now(&s).is_none(), "the hoe was explained twice: {:?}", notice_now(&s));
+
+    // The glass, as the frame keeps it, and a point in the look area well
+    // clear of every button: the upper middle of the right half.
+    let phone = Size::new(2712, 1220);
+    let mut touch = Touch::default();
+    touch.resize(phone, crate::settings::TouchLayout::default(), 1.0);
+    touch.set_holding(Default::default());
+    let look = (phone.width as f32 * 0.62, phone.height as f32 * 0.38);
+    assert_eq!(touch.layout().button_at(look.0, look.1), None, "the look point is on a button");
+    s.look_at_face(turf, (0, 1, 0));
+    s.frame();
+    assert_eq!(s.aimed().map(|(at, _)| at), Some(turf), "the crosshair is not on the turf");
+
+    // ---- a held finger is the pick, not the hoe ----
+    let t0 = std::time::Instant::now();
+    touch.handle(1, TouchPhase::Started, look.0, look.1, t0);
+    assert!(!touch.is_mining(t0 + std::time::Duration::from_millis(90)), "a finger down for a tap's length is already mining");
+    assert!(touch.is_mining(t0 + std::time::Duration::from_millis(300)), "a held finger in the look area is not the left button");
+    touch.handle(1, TouchPhase::Ended, look.0, look.1, t0 + std::time::Duration::from_millis(320));
+    assert!(!touch.take_place(), "a held finger asked for the right click as it lifted");
+
+    // ---- a short tap is the right click, and the hoe tills ----
+    let t1 = std::time::Instant::now();
+    touch.handle(2, TouchPhase::Started, look.0, look.1, t1);
+    assert!(!touch.is_mining(t1 + std::time::Duration::from_millis(60)));
+    touch.handle(2, TouchPhase::Ended, look.0, look.1, t1 + std::time::Duration::from_millis(90));
+    assert!(touch.take_place(), "a short tap in the look area was not the right click");
+    s.use_aimed();
+    assert!(
+        s.until(3.0, |s| s.block(turf).map(t::block_kind) == Some(t::BLOCK_FARMLAND)),
+        "a tap with a hoe did not turn the turf: {:?}; told {:?}",
+        s.block(turf).map(t::block_name),
+        notice_now(&s)
+    );
+    assert_eq!(
+        s.server().block_at(turf.0, turf.1, turf.2).map(t::block_kind),
+        Some(t::BLOCK_FARMLAND),
+        "the client drew a furrow the server never cut"
+    );
+    let mid = DVec3::new(f64::from(turf.0) + 0.5, f64::from(turf.1) + 1.0, f64::from(turf.2) + 0.5);
+    look_from(&mut s, mid + DVec3::new(-2.2, 1.8, -2.2), mid);
+    s.shot("farming/tilled_by_a_tap_on_the_glass");
+    no_corrections(&s);
+}
+
 /// The camera at `eye`, looking at `target` -- for a picture, taken before
 /// the next frame puts the camera back on the player.
 fn look_from(s: &mut Scenario, eye: DVec3, target: DVec3) {

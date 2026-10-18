@@ -108,12 +108,13 @@ fn a_thumb_button_names_its_place_in_the_players_language() {
     use crate::platform::Key;
     use crate::ui::lang::Language;
     assert_eq!(Emits::Key(Key::KeyM).label_in(Language::Russian), "КАРТА");
+    assert_eq!(Emits::Key(Key::KeyB).label_in(Language::Russian), "РЕЦЕПТЫ");
     assert_eq!(Emits::Key(Key::KeyI).label_in(Language::English), Emits::Key(Key::KeyI).label());
     assert_eq!(Emits::Key(Key::ShiftLeft).label_in(Language::Russian), "SHIFT");
     for language in Language::ALL.iter().copied() {
         for emits in [Emits::Mine, Emits::Place, Emits::More, Emits::Act, Emits::Guard]
             .into_iter()
-            .chain([Key::Escape, Key::Enter, Key::Space, Key::KeyI, Key::KeyM, Key::ShiftLeft].map(Emits::Key))
+            .chain([Key::Escape, Key::Enter, Key::Space, Key::KeyI, Key::KeyM, Key::KeyB, Key::ShiftLeft].map(Emits::Key))
         {
             use crate::platform::touch::ActOnGlass;
             for act in [ActOnGlass::Either, ActOnGlass::Bow, ActOnGlass::Uproot] {
@@ -230,7 +231,10 @@ fn an_arrangement_saved_with_a_bow_button_or_a_dig_up_button_or_both_reads_into_
     // moved so a positional mix-up would show: the seven that still
     // ship, and MAP where it stood, after F3 -- every file from those
     // days has it, and none of them may come out with it.
-    let mut seven: Vec<Placement> = shipped.buttons.iter().copied().filter(|b| !matches!(b.emits, Emits::Act | Emits::Guard)).collect();
+    // RECIPES is not among them: it shipped after all of these files were
+    // written, and each must gain it where it ships.
+    let book = Emits::Key(crate::platform::Key::KeyB);
+    let mut seven: Vec<Placement> = shipped.buttons.iter().copied().filter(|b| !matches!(b.emits, Emits::Act | Emits::Guard) && b.emits != book).collect();
     assert_eq!(seven.len(), 7);
     seven[0].inset = (0.31, 0.29);
     let map = Placement { corner: Corner::TopRight, inset: (0.43, 0.13), emits: Emits::Key(crate::platform::Key::KeyM), ..shipped.buttons[0] };
@@ -263,6 +267,8 @@ fn an_arrangement_saved_with_a_bow_button_or_a_dig_up_button_or_both_reads_into_
             assert!(read.buttons[at].same_as(placement), "{which}: {:?} lost its place", placement.emits);
         }
         assert_eq!(read.buttons.iter().filter(|b| b.emits == Emits::Act).count(), 1, "{which}: other than one act button");
+        let at = read.buttons.iter().position(|b| b.emits == book).unwrap_or_else(|| panic!("{which}: RECIPES did not arrive"));
+        assert!(read.buttons[at].same_as(&shipped.buttons[slot(book)]), "{which}: RECIPES did not arrive where it ships");
     };
 
     let nine = file(&[(dig, "Uproot")]);

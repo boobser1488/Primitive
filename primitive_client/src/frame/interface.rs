@@ -283,7 +283,18 @@ pub fn build(
         // (`Journal::first_minute`), so it cannot disagree
         // with either, and it costs nothing at all for
         // anybody who has ever held a flake.
-        if journal.first_minute(inventory) {
+        //
+        // **...and then where the recipe book is**, on the same
+        // plate, until it has been opened once
+        // (`ui::hints::first_minutes`, which says why the two
+        // take turns rather than standing together).
+        if let Some(line) = ui::hints::first_minutes(
+            journal,
+            inventory,
+            settings.language,
+            &settings.keybinds,
+            touch_controls,
+        ) {
             // Told the window, so the line is never under a
             // pixel a font pixel on a small one -- grown by
             // the belt's growth below, so judged at that size.
@@ -296,10 +307,7 @@ pub fn build(
                 widgets::Screen::new(size.width, size.height)
                     .grown_by(hud::belt_growth(ui_aspect, ui_scale, touch_controls)),
             );
-            hud::first_minute_line(
-                &mut painter,
-                settings.language.text(ui::lang::Msg::StepStone),
-            );
+            hud::first_minute_line(&mut painter, &line);
             *ui_vertices = painter.into_vertices();
         }
         // The bar and its gauges are one thing pinned to

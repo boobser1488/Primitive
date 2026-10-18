@@ -573,6 +573,9 @@ pub enum Msg {
     ThumbJump,
     ThumbPack,
     ThumbMap,
+    /// The recipe book's button on the glass (`settings::TouchLayout`'s
+    /// last spot), always there: the phone's B.
+    ThumbRecipes,
     Speed,
     // ---- chest screen ----
     Chest,
@@ -1024,8 +1027,15 @@ pub enum Msg {
     LadderWants,
     /// Said once, at the foot, for a player who has climbed all seven.
     LadderDone,
-    /// How the fire rung's firepit is laid: `ladder_screen::how_to_lay`.
+    /// How the fire rung's firepit is laid: `ladder_screen::how_to`.
     LadderLayFirepit,
+    /// ...and the three metal rungs, where the players who wrote in got
+    /// stuck: what to look for, where, and with what. See
+    /// `ladder_screen::how_to`, which says what each clause is checked
+    /// against.
+    LadderHowCopper,
+    LadderHowBronze,
+    LadderHowIron,
     AgeBareHands,
     AgeFlint,
     AgeFire,
@@ -1051,6 +1061,15 @@ pub enum Msg {
     StepStone,
     StepFibre,
     StepFlake,
+    /// Where the recipe book is, said over the belt once the stone line has
+    /// gone and until the book has been opened (`ui::hints::first_minutes`).
+    /// `{key}` is the recipe key as bound; the touch twin names the button.
+    StepRecipes,
+    StepRecipesTouch,
+    /// A hoe in the hand for the first time this session: what it does and
+    /// the gesture that does it (`ui::hints::HandHint::Till`).
+    HoeHow,
+    HoeHowTouch,
     // ---- the path page, in the pack ----
     //
     // The tab is `LadderTab`, which is the word it already had. What is
@@ -1767,6 +1786,7 @@ pub const STRINGS: &[Line] = &[
     Line { msg: Msg::ThumbJump,    en: "JUMP",         simple: "JUMP",       ru: "ПРЫЖОК", pl: "SKOK" },
     Line { msg: Msg::ThumbPack,    en: "PACK",         simple: "BAG",        ru: "ВЕЩИ", pl: "TORBA" },
     Line { msg: Msg::ThumbMap,     en: "MAP",          simple: "MAP",        ru: "КАРТА", pl: "MAPA" },
+    Line { msg: Msg::ThumbRecipes, en: "RECIPES",      simple: "RECIPES",    ru: "РЕЦЕПТЫ", pl: "PRZEPISY" },
     Line { msg: Msg::Speed,        en: "speed",        simple: "speed",      ru: "скорость", pl: "szybkość" },
 
     Line { msg: Msg::Chest,        en: "CHEST",        simple: "STORAGE BOX", ru: "СУНДУК", pl: "SKRZYNIA" },
@@ -2067,6 +2087,21 @@ pub const STRINGS: &[Line] = &[
     Line { msg: Msg::LadderWants,  en: "WHAT IT TAKES", simple: "WHAT YOU NEED", ru: "ЧТО НУЖНО", pl: "CZEGO TRZEBA" },
     Line { msg: Msg::LadderDone,   en: "the whole ladder is behind you", simple: "you have done all of it", ru: "весь путь пройден", pl: "cała droga za tobą" },
     Line { msg: Msg::LadderLayFirepit, en: "drop three sticks and a log on the ground and strike them with flint", simple: "put 3 sticks and 1 log on the ground, then hit them with flint", ru: "бросьте на землю три палки и бревно и ударьте по ним кремнём", pl: "rzuć na ziemię trzy patyki i kłodę i uderz w nie krzemieniem" },
+    Line { msg: Msg::LadderHowCopper,
+        en: "green lumps on a hillside lie over copper ore; it melts in a fired pot and mould over any fire",
+        simple: "green stones on a hill mean copper under them - melt it in a fired pot on any fire",
+        ru: "зелёные камни на склоне лежат над медной рудой; её плавят в обожжённом горшке с формой на любом огне",
+        pl: "zielone grudki na zboczu leżą nad rudą miedzi; topi się ją w wypalonym tyglu z formą na każdym ogniu" },
+    Line { msg: Msg::LadderHowBronze,
+        en: "tin is dark pebbles on the river banks of tin country; smelt it like copper, then four copper and one tin go in the pot at a kiln",
+        simple: "tin is dark stones by rivers far away - melt it like copper, then 4 copper and 1 tin at a clay oven",
+        ru: "олово - тёмные камешки на берегах рек оловянного края; его плавят как медь, а четыре меди с одним оловом сплавляют только у горна",
+        pl: "cyna to ciemne kamyki na brzegach rzek krainy cyny; wytop ją jak miedź, a cztery miedzi z jedną cyną stop tylko przy piecu" },
+    Line { msg: Msg::LadderHowIron,
+        en: "iron ore needs a copper pick or better, or gather rusty stones by rivers and bogs; iron is not melted but won in a bloomery of fired brick",
+        simple: "break iron ore with a copper pick or better, or pick up rusty stones by water - then use an iron furnace made of bricks",
+        ru: "железную руду берёт кирка не хуже медной, или соберите ржавые камни у рек и болот; железо не плавят, а получают в домнице из обожжённого кирпича",
+        pl: "rudę żelaza bierze kilof co najmniej miedziany, albo zbierz rdzawe kamienie przy rzekach i bagnach; żelaza się nie topi, daje je dymarka z wypalonej cegły" },
     Line { msg: Msg::AgeBareHands, en: "BARE HANDS",     simple: "JUST HANDS", ru: "ГОЛЫЕ РУКИ", pl: "GOŁE RĘCE" },
     Line { msg: Msg::AgeFlint,     en: "FLINT",          simple: "FLINT",      ru: "КРЕМЕНЬ", pl: "KRZEMIEŃ" },
     Line { msg: Msg::AgeFire,      en: "FIRE",           simple: "FIRE",       ru: "ОГОНЬ", pl: "OGIEŃ" },
@@ -2080,6 +2115,26 @@ pub const STRINGS: &[Line] = &[
     Line { msg: Msg::FoundDeepRock, en: "deep in the rock, down a shaft", simple: "deep underground", ru: "глубоко в породе, в шахте", pl: "głęboko w skale, w szybie" },
     Line { msg: Msg::FoundWoods,   en: "in standing timber", simple: "in the woods", ru: "в лесу, на растущих деревьях", pl: "w lesie, na rosnących drzewach" },
     // The first two minutes. See `ladder::first_step`.
+    Line { msg: Msg::StepRecipes,
+        en: "what your hands can make is in the recipe book: {key}",
+        simple: "to see what you can make, press {key}",
+        ru: "что можно сделать, написано в книге рецептов: {key}",
+        pl: "co da się zrobić, jest w księdze przepisów: {key}" },
+    Line { msg: Msg::StepRecipesTouch,
+        en: "what your hands can make is in the recipe book: the RECIPES button",
+        simple: "to see what you can make, tap RECIPES",
+        ru: "что можно сделать, написано в книге рецептов: кнопка РЕЦЕПТЫ",
+        pl: "co da się zrobić, jest w księdze przepisów: przycisk PRZEPISY" },
+    Line { msg: Msg::HoeHow,
+        en: "a hoe turns grass and earth into farmland: right click the ground; held down, it digs",
+        simple: "right click grass or dirt with the hoe to make a field - holding the button digs instead",
+        ru: "мотыга превращает траву и землю в пашню: правый клик по земле; зажатая кнопка её копает",
+        pl: "motyka zamienia trawę i ziemię w pole uprawne: prawy klik na ziemi; przytrzymany przycisk kopie" },
+    Line { msg: Msg::HoeHowTouch,
+        en: "a hoe turns grass and earth into farmland: a short tap on the ground; a held finger digs it",
+        simple: "tap grass or dirt quickly with the hoe to make a field - holding your finger digs instead",
+        ru: "мотыга превращает траву и землю в пашню: коротко коснитесь земли; долгое касание её копает",
+        pl: "motyka zamienia trawę i ziemię w pole uprawne: krótko dotknij ziemi; dłuższe dotknięcie kopie" },
     Line { msg: Msg::StepStone,    en: "there are stones lying on the ground", simple: "there are stones on the ground", ru: "камни лежат прямо на земле", pl: "kamienie leżą wprost na ziemi" },
     Line { msg: Msg::StepFibre,    en: "tall grass comes apart into fibre", simple: "tall grass gives you fibre", ru: "из высокой травы получается волокно", pl: "z wysokiej trawy można uzyskać włókno" },
     Line { msg: Msg::StepFlake,    en: "flint splits into flakes when it is struck", simple: "hit flint and it breaks into flakes", ru: "кремень от удара колется на отщепы", pl: "krzemień od uderzenia łupie się na odłupki" },

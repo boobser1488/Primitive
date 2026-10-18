@@ -974,6 +974,7 @@ impl Emits {
             Emits::Key(Key::Space) => "JUMP",
             Emits::Key(Key::KeyI) => "PACK",
             Emits::Key(Key::KeyM) => "MAP",
+            Emits::Key(Key::KeyB) => "RECIPES",
             // **"SHIFT" rather than the key's own "L SHIFT".** There is
             // no left and right shift on glass -- there is one button --
             // and a name that says there are two is a name that makes a
@@ -1016,6 +1017,7 @@ impl Emits {
             Emits::Key(Key::Space) => Msg::ThumbJump,
             Emits::Key(Key::KeyI) => Msg::ThumbPack,
             Emits::Key(Key::KeyM) => Msg::ThumbMap,
+            Emits::Key(Key::KeyB) => Msg::ThumbRecipes,
 
             Emits::Guard => Msg::ThumbGuard,
             Emits::Act => Msg::ThumbAct,
@@ -1276,9 +1278,10 @@ impl Default for TouchLayout {
             // way to the recipe book at all. The book and the map are
             // buttons in the pack's title band now
             // (`inventory_screen::journal_button_rect`), with or without a
-            // map, and that piece of the top edge is the world's again. A
-            // saved arrangement that still names MAP is read without it:
-            // see `laid_over_the_shipped`.
+            // map. A saved arrangement that still names MAP is read
+            // without it: see `laid_over_the_shipped`. The place it stood
+            // is RECIPES' now -- the last spot in this list, for the reason
+            // written there.
             // ## Shift, held -- "добавь эмуляцию shift путем удерживания"
             //
             // Shift is not one thing in this game. It sprints, it drops
@@ -1387,6 +1390,46 @@ impl Default for TouchLayout {
                 in_wheel: false,
                 radius: BUTTON,
             },
+            // ## The recipe book, on the glass from the first minute
+            //
+            // "I found out you get the recipe book only after you get the
+            // map" -- a phone player on itch, on 1.5.1, where the one door
+            // to the journal on glass was MAP and it stood only while a map
+            // was carried. The pack's title band (RECIPES, MAP --
+            // `inventory_screen::journal_button_rect`) fixed the reaching
+            // and not the finding: a door inside another screen is a door a
+            // player has to be told about, and nothing told them. A desktop
+            // player has B from the first second; this is the phone's B.
+            //
+            // **Where MAP stood, and for MAP's argument**: the top edge
+            // beside the wheel and not in it (a fourth member breaks the
+            // wheel -- it put F3 under the mining thumb on a 2712x1220
+            // phone), out of the way of both thumbs, because opening the
+            // book takes the player out of the world anyway. An open wheel
+            // takes it off the glass while it is out (`yield_to_the_wheel`).
+            //
+            // **Always on the glass**, unlike MAP: the book is there for a
+            // player who has held nothing (it lists what a stone and a
+            // stick lead to), so there is no state in which this button
+            // answers nothing -- which was the whole complaint against a
+            // MAP without a map.
+            //
+            // **The book and not the journal's last page.** The key is B,
+            // the recipe key, so the button opens the book whatever page was
+            // read last; the map is a tab away inside it for a player who
+            // has one.
+            //
+            // **Last in this list**, because a saved arrangement from
+            // before it has nine buttons and is laid over these slots
+            // (`laid_over_the_shipped`): the slot nothing in the file
+            // matches is this one, and it comes in where it ships.
+            Spot {
+                emits: Emits::Key(Key::KeyB),
+                corner: Corner::TopRight,
+                inset: (MARGIN + BUTTON + GAP, MARGIN + BUTTON),
+                in_wheel: false,
+                radius: BUTTON,
+            },
         ];
 
         let mut buttons = [Placement::default(); Self::BUTTONS];
@@ -1426,7 +1469,7 @@ impl TouchLayout {
     /// One placement per `touch::Control`. Indexed against
     /// `Control::ALL`, which nothing in the type system enforces, so a
     /// test in `touch` checks the two agree.
-    pub const BUTTONS: usize = 9;
+    pub const BUTTONS: usize = 10;
 
     /// Whether two arrangements are the same one.
     ///

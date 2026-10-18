@@ -5,22 +5,55 @@ fn holding(kinds: &[BlockId]) -> Discovered {
     Discovered::from_kinds(kinds.iter().copied())
 }
 
+/// **The firepit and the three metal rungs say how, and every word of it
+/// is on the page** -- in every language, on a desktop and on a phone,
+/// under the longest list the rung has. A line cut off at the pane's foot
+/// is the one place a stuck player was told the thing, half told.
 #[test]
-fn how_to_lay_a_firepit_is_read_to_the_end_in_every_language_on_both_layouts() {
-    let fire = LADDER.iter().find(|rung| rung.age == Age::Fire).unwrap();
-    assert!(how_to_lay(fire.age).is_some(), "the fire rung says nothing about laying a firepit");
+fn the_firepit_and_the_three_metals_how_to_is_read_to_the_end_in_every_language_on_both_layouts() {
     let layers = FaceLayers::empty_for_test();
-    for touch in [false, true] {
-        widgets::with_touch(touch, || {
-            for &language in Language::ALL {
-                let mut p = Painter::onto(crate::engine::texture::FontAtlas::for_test(), Vec::new());
-                assert!(
-                    wants_block(&mut p, &layers, &Discovered::new(), fire, language),
-                    "the firepit's how-to is cut off in {language:?} (touch: {touch})"
-                );
-            }
-        });
+    for age in [Age::Fire, Age::Copper, Age::Bronze, Age::Iron] {
+        let rung = LADDER.iter().find(|rung| rung.age == age).unwrap();
+        assert!(how_to(age).is_some(), "the {age:?} rung says nothing about how");
+        for touch in [false, true] {
+            widgets::with_touch(touch, || {
+                for &language in Language::ALL {
+                    let mut p = Painter::onto(crate::engine::texture::FontAtlas::for_test(), Vec::new());
+                    let pane = written_in(wants_pane());
+                    let text = language.text(how_to(age).unwrap());
+                    let columns = (pane.width() / widgets::measure("m", size::body())).max(8.0) as usize;
+                    assert!(
+                        wants_block(&mut p, &layers, &Discovered::new(), rung, language),
+                        "the {age:?} how-to is cut off in {language:?} (touch: {touch}): {} lines of {columns} in a pane {:.3} tall, rows {:.3}, lines {:.3}",
+                        widgets::wrap(text, columns).len(),
+                        pane.height(),
+                        widgets::cell_height(size::body()) + 0.024,
+                        widgets::cell_height(size::body()) + 0.008,
+                    );
+                }
+            });
+        }
     }
+}
+
+/// **Each metal's line names what the players who wrote in could not
+/// find**: the green float over copper, the tin's river banks and the kiln
+/// the alloy wants, the copper pick that breaks iron ore and the bog iron
+/// that needs no mine. Read in English, against the words that carry it.
+#[test]
+fn each_metal_rung_says_what_to_look_for_where_and_with_what() {
+    let english = |age| how_to(age).map(|msg| Language::English.text(msg)).unwrap_or_default();
+    for (age, words) in [
+        (Age::Copper, &["green", "fired pot", "any fire"][..]),
+        (Age::Bronze, &["tin", "river banks", "kiln"][..]),
+        (Age::Iron, &["copper pick", "rusty stones", "bloomery"][..]),
+    ] {
+        let line = english(age);
+        for word in words {
+            assert!(line.contains(word), "the {age:?} line does not say {word:?}: {line:?}");
+        }
+    }
+    assert_eq!(how_to(Age::Clay), None, "the clay rung grew a line the found-line already says");
 }
 
 #[test]

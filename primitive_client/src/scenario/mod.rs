@@ -330,6 +330,9 @@ pub struct Scenario {
     /// bank, a set-down with nowhere to set it down), so a scenario that
     /// asserted only on messages could not see them.
     pub notice: Option<(String, Instant)>,
+    /// The hand hints said this session, as `run` keeps them
+    /// (`ui::hints::tell_the_hand`).
+    pub told_hands: crate::ui::hints::Told,
     /// **A line in the water**, as this client draws it: the float the
     /// frame's own `line_frame` throws, and the `Line` arm of the socket
     /// (`logic::fishing::told`) moves. The game's two halves of fishing,
@@ -754,6 +757,7 @@ impl Scenario {
             meal: None,
             meal_sent: None,
             notice: None,
+            told_hands: crate::ui::hints::Told::default(),
             fishing_float: None,
             particles: crate::engine::particles::Particles::new(),
             remote: RemotePlayers::default(),
@@ -1538,6 +1542,12 @@ impl Scenario {
         if let Some(why) = worked.refused {
             self.notice = Some((self.settings.language.text(why).to_string(), self.now()));
         }
+        // ...and what a tool in the hand is for, as `run` says it -- after
+        // the refusal, which it gives way to. A test's glass is a keyboard's
+        // unless it says otherwise.
+        let held = self.inventory.block_in(self.input.hotbar_slot);
+        let now = self.now();
+        crate::ui::hints::tell_the_hand(&mut self.told_hands, held, &mut self.notice, now, self.settings.language, false);
     }
 
     /// **One frame of the line and the rod**, through the frame's own

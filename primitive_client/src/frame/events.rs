@@ -432,7 +432,28 @@ pub fn touch_to_event(
             platform::touch::Hit::Released(slot) => (slot, false),
             platform::touch::Hit::Nothing => return None,
         };
-        match touch_layout.buttons[slot].emits {
+        glass_button_event(touch_layout.buttons[slot].emits, pressed, touch, input, keybinds)?
+        }
+        }
+    };
+    Some(event)
+}
+
+/// What a thumb landing on (or lifting off) a button on the glass sends
+/// down the game's one event path.
+///
+/// **A function of its own so a scenario can press a button the way the
+/// frame does**: the RECIPES button is a key, and the only way a test can
+/// prove a press of it opens the book is to be handed the very event the
+/// frame would have been handed, not a copy of what somebody thinks it is.
+pub fn glass_button_event(
+    emits: settings::Emits,
+    pressed: bool,
+    touch: &platform::touch::Touch,
+    input: &mut ui::input::InputState,
+    keybinds: &ui::keybinds::Keybinds,
+) -> Option<platform::Event> {
+    Some(match emits {
             // The wheel is about the glass rather than about
             // the game: it has already opened or closed
             // itself inside `touch`, and there is nothing
@@ -466,11 +487,7 @@ pub fn touch_to_event(
                 pressed,
                 repeat: false,
             },
-        }
-        }
-        }
-    };
-    Some(event)
+    })
 }
 
 /// **The bar first, and only where it is drawn**: offers one touch to the
@@ -928,12 +945,7 @@ pub fn on_key(
                         typed = true;
                     }
                 }
-                let tab = match action {
-                    Some(keybinds::Action::Map) => Some(ui::journal::Tab::Map),
-                    Some(keybinds::Action::Recipes) => Some(ui::journal::Tab::Recipes),
-                    Some(keybinds::Action::Give) => Some(ui::journal::Tab::Give),
-                    _ => None,
-                };
+                let tab = action.and_then(ui::journal::Tab::opened_by);
                 if let (false, Some(tab)) = (typed, tab) {
                     ask_if_operator(net);
                     if !journal.toggle(tab)
@@ -1151,11 +1163,7 @@ pub fn on_key(
                         | keybinds::Action::Give,
                     ),
                 ) if !chest_screen.is_open() && !station_screen.is_open() => {
-                    let tab = match action {
-                        Some(keybinds::Action::Map) => ui::journal::Tab::Map,
-                        Some(keybinds::Action::Give) => ui::journal::Tab::Give,
-                        _ => ui::journal::Tab::Recipes,
-                    };
+                    let tab = action.and_then(ui::journal::Tab::opened_by).unwrap_or(ui::journal::Tab::Recipes);
                     chat.close();
                     ask_if_operator(net);
                     // **From the pack, the way its RECIPES and

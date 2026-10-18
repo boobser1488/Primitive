@@ -1155,6 +1155,9 @@ fn run(
     // stderr only, so on a released build the game silently did nothing
     // and never said why.
     let mut notice: Option<(String, Instant)> = None;
+    // What a tool in the hand is for, said once a session for the one tool
+    // whose use nothing names (`ui::hints::HandHint`).
+    let mut told_hands = ui::hints::Told::default();
     // The float of a line this client cast, while it thinks the line is in
     // the water. See `logic::fishing`.
     let mut fishing_float: Option<logic::fishing::Float> = None;
@@ -3726,6 +3729,19 @@ fn run(
                             notice = Some((text, now));
                         }
                     }
+                    // **A hoe in the hand, what it is for**, on the same
+                    // terms: when the banner is free, once a session. "I
+                    // still have not figured out how to use a hoe ... they
+                    // only break the dirt" -- held down, it digs; the right
+                    // click, or a short tap on glass, tills.
+                    ui::hints::tell_the_hand(
+                        &mut told_hands,
+                        inventory.block_in(input.hotbar_slot),
+                        &mut notice,
+                        now,
+                        settings.language,
+                        ui::lang::touch_primary(),
+                    );
                     // **On the ground the eye is on the ground**, a little
                     // under half a block up (`downed::CRAWL_EYE`), which is
                     // the first thing that says to a player that something

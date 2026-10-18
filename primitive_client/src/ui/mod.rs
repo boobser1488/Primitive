@@ -27,6 +27,7 @@ pub mod debug;
 pub mod field;
 pub mod give_screen;
 pub mod hotbar;
+pub mod hints;
 pub mod hud;
 pub mod ime;
 pub mod input;
