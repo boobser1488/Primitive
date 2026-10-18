@@ -75,6 +75,13 @@ pub(crate) fn mount(
             || state.sitting_on.is_some()
             || state.rowing.is_some()
             || state.riding.is_some()
+            // **Not out of a python's coils** (`hold_the_held`). Granted, the
+            // rider sat on the saddle with the coils still round them, and
+            // the server put them back to the hold every time the horse
+            // carried them past it -- the snap the python already gives a
+            // rider a miss for (`snakes::within_coils`), from the other side.
+            // The knife and the pull are the ways out; a horse is not.
+            || state.held.is_some()
         {
             return;
         }

@@ -321,3 +321,38 @@ fn a_python_holding_somebody_in_the_water_is_shown_holding_them() {
     assert!(held, "a python beside a person in the water was never seen holding them: {:?}", seen_animal(&s, python));
     assert!(s.player.coils.is_some(), "the person held in the water was never told so");
 }
+
+/// **A person in a python's coils cannot climb onto a horse out of them.**
+/// The mount used to be granted: the rider was put on the saddle with the
+/// coils still round them, and then the server put them back to the point
+/// of the hold every time the horse carried them past it -- the snap
+/// `a_python_lets_a_rider_go_past` was written against, from the other side.
+/// A horse is not a way out of the coils; the knife and the pull are.
+#[test]
+fn a_person_in_a_python_s_coils_cannot_climb_onto_a_horse_out_of_them() {
+    use crate::ui::keybinds::Action;
+    let mut s = Scenario::new();
+    s.server().hold_wild_spawning();
+    s.server().set_time_of_day(0.5);
+    let (x0, z) = FIELD;
+    s.stand_at(feet_on(x0, z));
+    let horse = super::tests::saddled_horse(&mut s, x0, z, false);
+    let python = s
+        .server()
+        .spawn_animal(Species::Python, (x0 as f32 - 1.0, (GROUND + 1) as f32, z as f32 + 0.5))
+        .expect("no python would come");
+    let held = s.until(6.0, |s| seen_animal(s, python).is_some_and(|(_, a)| a == Attitude::Gripping));
+    assert!(held, "a python with a person beside it took no hold");
+    assert!(s.until(1.0, |s| s.player.coils.is_some()), "the held player was never told they are held");
+    let corrections = s.corrections.len();
+    s.send(ClientMessage::Mount { horse });
+    s.seconds(1.0);
+    s.face(0.0);
+    s.hold(Action::Forward);
+    s.hold(Action::Rein);
+    s.seconds(2.0);
+    s.release_all();
+    assert_eq!(s.server().player_riding(), None, "a person held in a python's coils got up on a horse");
+    assert!(s.horseback.is_none(), "the client rode a horse out of the coils");
+    assert_eq!(s.corrections.len(), corrections, "the held player was moved back: {:?}", &s.corrections[corrections..]);
+}

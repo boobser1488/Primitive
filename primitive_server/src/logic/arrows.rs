@@ -150,6 +150,14 @@ impl Arrow {
 pub struct Body {
     pub id: PlayerId,
     pub feet: (f64, f64, f64),
+    /// **The horse under them**, which their own arrow and their own throw
+    /// pass over for the whole flight. A horse is a box from its hooves to
+    /// over its head, reaching nearly two blocks ahead of the saddle, so a
+    /// shot from the saddle at anything near the forefeet -- the wolf at
+    /// them -- went into the rider's own horse at once. Not only while the
+    /// flight is young, as the archer's own body is: an arrow lobbed from a
+    /// galloping horse comes down where the horse is going.
+    pub riding: Option<EntityId>,
 }
 
 /// What an arrow did this tick, for the tick loop to act on: the bodies are
@@ -273,6 +281,8 @@ impl Arrows {
                     // The archer's own body is not there for the arrow's
                     // first moments (`OWN_BODY_SECONDS`).
                     let young = flight.age < OWN_BODY_SECONDS;
+                    // ...and the horse under them is never (`Body::riding`).
+                    let mount = bodies.iter().find(|b| b.id == shooter).and_then(|b| b.riding);
                     let landed = flight.fly(
                         dt,
                         wind,
@@ -288,7 +298,7 @@ impl Arrows {
                                     primitive_shared::archery::segment_meets_box(from, to, lo, hi).map(|t| (Target::Player(b.id), t))
                                 })
                                 .min_by(|a, b| a.1.total_cmp(&b.1));
-                            let beast = animals.arrow_meets(from, to).map(|(id, t)| (Target::Animal(id), t));
+                            let beast = animals.arrow_meets(from, to, mount).map(|(id, t)| (Target::Animal(id), t));
                             match (person, beast) {
                                 (Some(p), Some(a)) => Some(if p.1 <= a.1 { p } else { a }),
                                 (p, a) => p.or(a),
@@ -443,6 +453,23 @@ impl Arrows {
             Where::InAnimal { animal, offset: turn(offset), heading: turn(heading), at, world_heading: heading };
         self.arrows[index].still_for = 0.0;
         true
+    }
+
+    /// The arrow that has just killed what it struck, out of the air: it
+    /// cannot lodge in a body that is already going down (`Animals::fell`
+    /// takes it out of the living at once), so it falls out where it went
+    /// in -- or breaks, on the roll it would have had going in. Answers what
+    /// falls.
+    pub fn fall_out_of_the_dead(&mut self, arrow: EntityId) -> Option<BlockId> {
+        let block = self.take(arrow)?;
+        (!self.breaks(block, INTO_FLESH)).then_some(block)
+    }
+
+    /// An arrow out of the world, whole: what it was, for the caller to lay
+    /// on the ground.
+    pub fn take(&mut self, arrow: EntityId) -> Option<BlockId> {
+        let index = self.arrows.iter().position(|a| a.id == arrow)?;
+        Some(self.arrows.swap_remove(index).block)
     }
 
     /// What an arrow is, changed where it is: a dose of paste spent in the

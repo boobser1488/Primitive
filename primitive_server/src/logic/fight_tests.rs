@@ -59,6 +59,24 @@ fn a_client_that_never_says_it_is_winding_up_is_judged_as_though_it_did() {
     assert_eq!(fighter.lands(at(now, 0.5), spear), Err(Refused::Interrupted));
 }
 
+/// **A wind-up announced late does not hide a blow taken inside it.** A
+/// client that hears it has been hit and only then says `WindUp`, a moment
+/// before it lands, began no later than a wind-up before the landing -- it
+/// used to be believed, and the blow that should have cost it landed.
+#[test]
+fn a_wind_up_announced_after_the_blow_that_interrupts_it_still_loses_the_blow() {
+    let now = Instant::now();
+    let spear = Some(BLOCK_FLINT_SPEAR);
+    let mut fighter = Fighter::default();
+    fighter.hurt(at(now, 0.2));
+    fighter.wind_up(at(now, 0.41));
+    assert_eq!(fighter.lands(at(now, 0.42), spear), Err(Refused::Interrupted));
+    // An honest one, begun after the blow and landing a wind-up later, lands.
+    let windup = combat::windup_seconds(spear);
+    fighter.wind_up(at(now, 1.5));
+    assert_eq!(fighter.lands(at(now, 1.5 + windup), spear), Ok(()));
+}
+
 /// **A punch is drawn back too** (`combat::windup_seconds`): a quarter of a
 /// second in which a blow on the boxer loses it -- and a blow on them before
 /// they began, or after it landed, does not.
