@@ -972,6 +972,11 @@ pub enum Setting {
     /// and the row does nothing there; hiding it would make the GAME page
     /// one page on a phone and another on a desktop.
     Console,
+    /// How the planet is drawn from orbit (`ClientSettings::planet_style`).
+    /// On the GAME page at its foot: it is about a screen of the menu, not
+    /// about frames, and it is also a button on that screen itself, where
+    /// the four are compared.
+    PlanetStyle,
 }
 
 impl Setting {
@@ -987,7 +992,7 @@ impl Setting {
     /// which is where every placement argument on the variants above
     /// still applies: the language first, the preset first of the
     /// graphics with the render distance under it, the volumes together.
-    pub const ALL: [Setting; 39] = [
+    pub const ALL: [Setting; 40] = [
         // GAME
         Setting::Language,
         Setting::Username,
@@ -999,6 +1004,7 @@ impl Setting {
         Setting::Console,
         Setting::MenuBackground,
         Setting::MenuBackgroundScene,
+        Setting::PlanetStyle,
         // GRAPHICS
         Setting::Preset,
         Setting::RenderDistance,
@@ -1083,6 +1089,7 @@ impl Setting {
             Setting::Cloudiness => Msg::Cloudiness,
             Setting::MenuBackground => Msg::MenuBackground,
             Setting::MenuBackgroundScene => Msg::MenuBackgroundScene,
+            Setting::PlanetStyle => Msg::PlanetStyle,
             Setting::Language => Msg::LanguageRow,
         }
     }
@@ -1362,6 +1369,7 @@ impl Setting {
             }
             Setting::Cloudiness => format!("{:.0}%", settings.cloudiness * 100.0),
             Setting::MenuBackground => on_off(settings.menu_background, language),
+            Setting::PlanetStyle => language.text(settings.planet_style.msg()).to_string(),
             // Translated, unlike the block name this row used to show.
             // A block's name is an identifier -- it is in `blocks.toml`
             // and in save files, and the interface shows it as it is
@@ -1586,6 +1594,7 @@ impl Setting {
             }
             Setting::Cloudiness => settings.cloudiness += 0.1 * d,
             Setting::MenuBackground => settings.menu_background = !settings.menu_background,
+            Setting::PlanetStyle => settings.planet_style = settings.planet_style.step(delta),
             // Five stops, not four: "any of them" is a choice about the
             // backdrop like the other four, and the only one that makes
             // the next launch different from this one. It sits at the
@@ -1691,14 +1700,14 @@ impl SettingsTab {
     /// The settings on this page, top to bottom: a run of `Setting::ALL`.
     pub fn rows(self) -> &'static [Setting] {
         let (from, to) = match self {
-            SettingsTab::Game => (0, 10),
+            SettingsTab::Game => (0, 11),
             // Nine: LIGHTING is the first row of LIGHT, not the last of
             // GRAPHICS -- the cut was one row late and showed it there.
-            SettingsTab::Graphics => (10, 19),
-            SettingsTab::Light => (19, 26),
-            SettingsTab::Detail => (26, 36),
-            SettingsTab::Sound => (36, 38),
-            SettingsTab::Controls => (38, 39),
+            SettingsTab::Graphics => (11, 20),
+            SettingsTab::Light => (20, 27),
+            SettingsTab::Detail => (27, 37),
+            SettingsTab::Sound => (37, 39),
+            SettingsTab::Controls => (39, 40),
         };
         &Setting::ALL[from..to]
     }
@@ -1861,6 +1870,9 @@ pub enum Action {
     /// Leave the landing to the world's own search (`WorldGen::landing`),
     /// and play it.
     LandAnywhere(usize),
+    /// The orbit's + and - on the glass: closer or further, as the wheel
+    /// and a pinch are. Handled inside the menu.
+    OrbitZoom(i32),
     /// Roll a name into the new-world form's name box, in the player's
     /// language. Carried out by `main.rs`, which knows the language --
     /// `placenames::world_name`.
@@ -2617,6 +2629,10 @@ impl Menu {
         if let (Some(at), Some(orbit)) = (position, self.orbit.as_mut()) {
             orbit.drag(at);
         }
+        // ...and the hexagon under it is lit, which the screen's key reads.
+        if let Some(orbit) = self.orbit.as_mut() {
+            orbit.hover = position.filter(|&(x, y)| orbit.area.contains(x, y));
+        }
     }
 
     /// Takes hold of whatever control is under the pointer.
@@ -2698,6 +2714,11 @@ impl Menu {
     /// taken, and goes on to press whatever button it is on.
     pub fn orbit_touch(&mut self, id: crate::platform::TouchId, phase: crate::platform::TouchPhase, at: (f32, f32)) -> bool {
         if self.screen != Screen::Orbit {
+            return false;
+        }
+        // A finger landing on a button over the globe -- its + and -, its
+        // style -- is the button's, not a turn.
+        if phase == crate::platform::TouchPhase::Started && self.hot.iter().any(|(rect, _)| rect.contains(at.0, at.1)) {
             return false;
         }
         self.orbit.as_mut().is_some_and(|orbit| orbit.touch(id, phase, at))
@@ -3724,6 +3745,12 @@ impl Menu {
                 self.world_grass = self.world_grass.step(*delta);
                 self.explaining = FormRow::Grass;
             }
+            // Three notches of the wheel a press: a step a finger can see.
+            Action::OrbitZoom(delta) => {
+                if let Some(orbit) = self.orbit.as_mut() {
+                    orbit.wheel(3.0 * *delta as f32);
+                }
+            }
             Action::ToggleCommands => {
                 self.world_commands = !self.world_commands;
                 self.explaining = FormRow::Commands;
@@ -4439,6 +4466,10 @@ impl Menu {
                     orbit.picked.map(|(a, b)| (a.to_bits(), b.to_bits())).hash(&mut h);
                     orbit.progress().to_bits().hash(&mut h);
                     orbit.labels.len().hash(&mut h);
+                    // ...and how it is drawn, and the hexagon under the
+                    // pointer, which is lit and moves nothing else.
+                    crate::ui::orbit::PlanetStyle::effective(ctx.settings.planet_style).hash(&mut h);
+                    orbit.hovered_hex().hash(&mut h);
                     if !orbit.is_formed() {
                         orbit.clock.to_bits().hash(&mut h);
                     }
@@ -6386,10 +6417,13 @@ impl Menu {
         let tip = crate::ui::tips::tip_at(seconds, self.world_selected as u32);
         let actions = [(say(ctx, Msg::Cancel), Action::Cancel, true)];
         let frame = Frame::of(layout, layout.panel_half_width(1.15), &[actions[0].0], "", false);
+        if let Some(orbit) = self.orbit.as_mut() {
+            orbit.style = crate::ui::orbit::PlanetStyle::effective(ctx.settings.planet_style);
+        }
         if let Some(orbit) = &self.orbit {
             // Over the planet being landed on: the globe above, the name
             // and a tip under it, CANCEL in the corner every screen has it in.
-            crate::ui::orbit::paint_space(p, Rect::new(-aspect, -1.0, aspect, 1.0));
+            crate::ui::orbit::paint_backdrop(p, Rect::new(-aspect, -1.0, aspect, 1.0), orbit.style);
             crate::ui::orbit::paint_loading(p, orbit, Rect::new(-aspect, -0.30, aspect, 0.98), orbit.clock);
             let (label, scale) = widgets::fit_line(label, layout.at(1.0), frame.body.width());
             p.text_centred(&label, 0.0, -0.32, scale, widgets::ink::text());
@@ -6411,7 +6445,7 @@ impl Menu {
     fn orbit_can_land(&self) -> bool {
         self.orbit.as_ref().is_some_and(|orbit| {
             orbit.is_formed()
-                && orbit.picked.is_some_and(|(lat, lon)| orbit.cell_at(lat, lon).is_some_and(|cell| cell.land))
+                && orbit.picked.is_some_and(|(lat, lon)| orbit.facts_at(lat, lon).is_some_and(|cell| cell.land))
         })
     }
 
@@ -6428,7 +6462,8 @@ impl Menu {
         let language = ctx.settings.language;
         let aspect = layout.aspect();
         let screen = Rect::new(-aspect, -1.0, aspect, 1.0);
-        crate::ui::orbit::paint_space(p, screen);
+        let planet_style = crate::ui::orbit::PlanetStyle::effective(ctx.settings.planet_style);
+        crate::ui::orbit::paint_backdrop(p, screen, planet_style);
         let margin = 0.04;
         let tall = aspect < 1.1;
         let content = layout.content().max(1.0);
@@ -6453,6 +6488,8 @@ impl Menu {
         let label_scale = layout.at(0.8).max(0.8);
         if let Some(orbit) = self.orbit.as_mut() {
             orbit.area = globe;
+            orbit.style = planet_style;
+            orbit.hover = cursor.filter(|&(x, y)| globe.contains(x, y));
             let light = if orbit.is_formed() { crate::ui::orbit::Light::PICKING } else { crate::ui::orbit::Light::FORMING };
             crate::ui::orbit::paint_globe(p, orbit, orbit.view, orbit.clock, globe, light, Some(language), label_scale);
         }
@@ -6464,7 +6501,7 @@ impl Menu {
         let hint_width = widgets::measure(hint, hint_size);
         let hint_height = widgets::line_height(hint_size);
         let plate = Rect::centred(globe.centre_x(), 1.0 - margin - hint_height / 2.0 - 0.01, hint_width + 0.06, hint_height + 0.03);
-        p.quad(plate, crate::ui::orbit::style::PLATE);
+        p.quad(plate, crate::ui::orbit::plate(planet_style));
         p.text_centred(hint, globe.centre_x(), plate.y1 - 0.015, hint_size, widgets::ink::faded());
 
         p.panel(panel);
@@ -6491,7 +6528,7 @@ impl Menu {
             p.quad(bar, crate::ui::orbit::style::WELL);
             p.quad(Rect::new(bar.x0, bar.y0, bar.x0 + bar.width() * progress, bar.y1), crate::ui::orbit::style::PROGRESS);
         } else if let Some((latitude, longitude)) = orbit.picked {
-            match orbit.cell_at(latitude, longitude) {
+            match orbit.facts_at(latitude, longitude) {
                 Some(cell) if cell.land => {
                     let place = match orbit.continent_at(latitude, longitude) {
                         Some(label) => label.name(language.tongue()).to_uppercase(),
@@ -6505,6 +6542,9 @@ impl Menu {
                         say(ctx, crate::ui::orbit::wetness(cell.rainfall))
                     );
                     line(p, &weather, widgets::size::body() * content, widgets::ink::faded(), &mut y);
+                    let height = say(ctx, Msg::OrbitHeight)
+                        .replace("{}", &(cell.height - primitive_shared::worldgen::SEA_LEVEL).max(0).to_string());
+                    line(p, &height, widgets::size::note() * content, widgets::ink::faded(), &mut y);
                     let (degrees, walk) = crate::ui::orbit::from_the_equator(latitude, orbit.size, language);
                     line(p, &degrees, widgets::size::note() * content, widgets::ink::faded(), &mut y);
                     if let Some(walk) = walk {
@@ -6548,6 +6588,23 @@ impl Menu {
         let land = Rect::new(skip.x0, skip.y1 + gap, skip.x1, skip.y1 + gap + button_height);
         self.add_button(p, cursor, land, say(ctx, Msg::OrbitLand), Action::Land(world), can_land);
         self.add_button(p, cursor, skip, say(ctx, Msg::OrbitSkip), Action::LandAnywhere(world), true);
+
+        // **On the glass, in the globe's corner**: closer, further, and the
+        // way the planet is drawn. A phone has no wheel, and a pinch is a
+        // thing a player has to know to try; the style is the owner's
+        // choice between four, made by looking at them side by side.
+        // `orbit_touch` leaves a finger on these to the buttons.
+        let side = button_height;
+        let foot = globe.y0 + margin;
+        let left = globe.x0 + margin;
+        let minus = Rect::new(left, foot, left + side, foot + side);
+        let plus = Rect::new(minus.x1 + gap, foot, minus.x1 + gap + side, foot + side);
+        let name = say(ctx, planet_style.msg());
+        let wide = (widgets::measure(name, widgets::size::body() * content) + side * 0.6).max(side * 2.0);
+        let switch = Rect::new(plus.x1 + gap * 3.0, foot, (plus.x1 + gap * 3.0 + wide).min(globe.x1 - margin), foot + side);
+        self.add_button(p, cursor, minus, "-", Action::OrbitZoom(-1), true);
+        self.add_button(p, cursor, plus, "+", Action::OrbitZoom(1), true);
+        self.add_button(p, cursor, switch, name, Action::Tweak(Setting::PlanetStyle, 1), true);
     }
 
     fn build_failed(

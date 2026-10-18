@@ -1284,6 +1284,12 @@ fn run(
     let eye_drift = engine::capture::eye_drift();
     let look_frames = forced_look.as_ref().map_or(1, |look| look.frames);
     let mut shots_taken: u32 = 0;
+    // See the menu's shot: a turning globe photographed a frame at a time.
+    let orbit_turn: Option<(u32, f32)> = std::env::var("PRIMITIVE_ORBIT_TURN").ok().and_then(|v| {
+        let (frames, step) = v.split_once(['x', 'X'])?;
+        Some((frames.trim().parse::<u32>().ok()?.clamp(1, 720), step.trim().parse::<f32>().ok()?))
+    });
+    let launched = Instant::now();
 
     let bench_seconds: Option<f32> = std::env::var("PRIMITIVE_BENCH")
         .ok()
@@ -1421,6 +1427,17 @@ fn run(
             orbit.view.latitude = lat.clamp(-60.0, 60.0);
             orbit.hold_still();
         }
+        // `PRIMITIVE_ORBIT_SUN=<degrees>` stands the picking sun that far
+        // off the eye (a day near nought, dusk past ninety), and
+        // `PRIMITIVE_ORBIT_HOVER=<lat>,<lon>` holds the pointer's hexagon
+        // over a place: the two things about the styles (`orbit::PlanetStyle`)
+        // that otherwise only a clock and a mouse decide, and the owner
+        // asked for a picture of each.
+        orbit.sun = std::env::var("PRIMITIVE_ORBIT_SUN").ok().and_then(|v| v.trim().parse::<f32>().ok());
+        orbit.hover_place = std::env::var("PRIMITIVE_ORBIT_HOVER").ok().and_then(|v| {
+            let (lat, lon) = v.split_once(',')?;
+            Some((lat.trim().parse::<f32>().ok()?, lon.trim().parse::<f32>().ok()?))
+        });
         println!("[orbit] seed {seed}, {size:?}");
         menu.orbit = Some(orbit);
         menu.open(Screen::Orbit);
@@ -2772,12 +2789,38 @@ fn run(
                         // the same reason the world's is measured from
                         // the world arriving: what makes the picture
                         // worth having is that the backdrop is in it.
-                        if let (Some(shot), Some(started)) =
-                            (&pending_shot, menu_scene_started)
-                        {
-                            if started.elapsed().as_secs_f32() >= shot.after {
-                                graphics.request_shot(shot.path.clone());
-                                pending_shot = None;
+                        //
+                        // **On the orbit, from the planet being formed**,
+                        // and with the backdrop off from the launch: the
+                        // globe covers the scene behind it, and a run that
+                        // switched the backdrop off to measure the globe
+                        // alone otherwise never got its picture.
+                        // `PRIMITIVE_ORBIT_TURN=<frames>x<degrees>` makes it
+                        // a turn: a shot a frame, the globe turned that
+                        // far between each, for a film of it made from the
+                        // real renderer's frames.
+                        let on_orbit = menu.screen == Screen::Orbit;
+                        let orbit_formed = menu.orbit.as_ref().is_none_or(|orbit| orbit.is_formed());
+                        let shot_clock = if on_orbit { Some(launched) } else { menu_scene_started.or(Some(launched)) };
+                        if let (Some(shot), Some(started)) = (&pending_shot, shot_clock) {
+                            if started.elapsed().as_secs_f32() >= shot.after && (!on_orbit || orbit_formed) {
+                                match (on_orbit, orbit_turn) {
+                                    (true, Some((frames, step))) => {
+                                        graphics.request_shot(engine::capture::frame_path(&shot.path, shots_taken, frames));
+                                        shots_taken += 1;
+                                        if let Some(orbit) = menu.orbit.as_mut() {
+                                            orbit.hold_still();
+                                            orbit.view.longitude = (orbit.view.longitude + step + 180.0).rem_euclid(360.0) - 180.0;
+                                        }
+                                        if shots_taken >= frames {
+                                            pending_shot = None;
+                                        }
+                                    }
+                                    _ => {
+                                        graphics.request_shot(shot.path.clone());
+                                        pending_shot = None;
+                                    }
+                                }
                             }
                         }
                         // Rebuilt only when something on it changed --

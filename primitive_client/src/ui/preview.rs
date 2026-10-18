@@ -86,15 +86,22 @@ impl Canvas {
             // **Two triangles that are not a box.** The map's arrows are
             // triangles (`map_screen::arrow`), and filled as their bounds
             // they came out as black squares.
-            if quad[0].tex_layer == UNTEXTURED && !is_a_box(quad, (x0, y0, x1, y1)) {
+            //
+            // **Or a box whose corners differ in colour.** The globes of
+            // `ui::orbit` other than the pixel one are meshes with a colour
+            // at every corner, which `hotbar.wgsl` blends across each
+            // triangle; filled flat from the first corner they came out
+            // here as the very pixels they were made to replace.
+            let blended = quad.iter().any(|v| v.tint != tint);
+            if quad[0].tex_layer == UNTEXTURED && (blended || !is_a_box(quad, (x0, y0, x1, y1))) {
                 for triangle in quad.chunks_exact(3) {
-                    self.fill_flat_triangle(
+                    self.fill_triangle(
                         [
                             (triangle[0].position[0], triangle[0].position[1]),
                             (triangle[1].position[0], triangle[1].position[1]),
                             (triangle[2].position[0], triangle[2].position[1]),
                         ],
-                        triangle[0].tint,
+                        [triangle[0].tint, triangle[1].tint, triangle[2].tint],
                     );
                 }
                 continue;
@@ -208,8 +215,9 @@ impl Canvas {
         }
     }
 
-    /// Fills one flat triangle, whichever way it is wound.
-    fn fill_flat_triangle(&mut self, points: [(f32, f32); 3], tint: [f32; 4]) {
+    /// Fills one triangle, whichever way it is wound, its colour blended
+    /// between its corners' as the card blends the tint.
+    fn fill_triangle(&mut self, points: [(f32, f32); 3], tints: [[f32; 4]; 3]) {
         let p = points.map(|q| self.to_pixel(q));
         let area = edge(p[0], p[1], p[2]);
         if area.abs() < 1e-6 {
@@ -220,16 +228,16 @@ impl Canvas {
         let max_x = (p.iter().map(|q| q.0).fold(f32::MIN, f32::max).ceil() as i64).clamp(0, w);
         let min_y = p.iter().map(|q| q.1).fold(f32::MAX, f32::min).floor().max(0.0) as i64;
         let max_y = (p.iter().map(|q| q.1).fold(f32::MIN, f32::max).ceil() as i64).clamp(0, h);
-        let alpha = tint[3].clamp(0.0, 1.0);
         for y in min_y..max_y {
             for x in min_x..max_x {
                 let at = (x as f32 + 0.5, y as f32 + 0.5);
-                let inside = [edge(p[1], p[2], at), edge(p[2], p[0], at), edge(p[0], p[1], at)]
-                    .iter()
-                    .all(|e| e / area >= 0.0);
-                if !inside {
+                let weights = [edge(p[1], p[2], at) / area, edge(p[2], p[0], at) / area, edge(p[0], p[1], at) / area];
+                if weights.iter().any(|&e| e < 0.0) {
                     continue;
                 }
+                let tint: [f32; 4] =
+                    std::array::from_fn(|k| weights[0] * tints[0][k] + weights[1] * tints[1][k] + weights[2] * tints[2][k]);
+                let alpha = tint[3].clamp(0.0, 1.0);
                 let index = (y * w + x) as usize;
                 let under = self.pixels[index];
                 for channel in 0..3 {

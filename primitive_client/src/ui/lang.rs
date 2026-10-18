@@ -290,6 +290,15 @@ pub enum Msg {
     OrbitNearIce,
     OrbitNearMarsh,
     OrbitNearGrass,
+    /// How high the ground of the mark stands, in metres over the sea.
+    OrbitHeight,
+    /// The setting of how the planet is drawn from orbit, and its four
+    /// values (`orbit::PlanetStyle`).
+    PlanetStyle,
+    PlanetPixels,
+    PlanetGlobe,
+    PlanetHexes,
+    PlanetChart,
     WorldFormHelp,
     /// The same hint for a screen with no keyboard on it.
     WorldFormHelpTouch,
@@ -1532,6 +1541,14 @@ pub const STRINGS: &[Line] = &[
     Line { msg: Msg::OrbitNearIce, en: "ice and snow",  simple: "ice and snow", ru: "лёд и снег",  pl: "lód i śnieg" },
     Line { msg: Msg::OrbitNearMarsh, en: "marshes",     simple: "wet ground",   ru: "болота",      pl: "bagna" },
     Line { msg: Msg::OrbitNearGrass, en: "open grassland", simple: "open grass", ru: "травяные равнины", pl: "trawiaste równiny" },
+    Line { msg: Msg::OrbitHeight,  en: "{} m above the sea", simple: "{} m higher than the sea", ru: "{} м над морем", pl: "{} m n.p.m." },
+    // How the planet is drawn from orbit: a row of the GAME page and a
+    // button on the orbit itself (`orbit::PlanetStyle`).
+    Line { msg: Msg::PlanetStyle,  en: "PLANET VIEW",   simple: "HOW THE PLANET LOOKS", ru: "ВИД ПЛАНЕТЫ", pl: "WIDOK PLANETY" },
+    Line { msg: Msg::PlanetPixels, en: "PIXELS",        simple: "SQUARES",      ru: "ПИКСЕЛИ",     pl: "PIKSELE" },
+    Line { msg: Msg::PlanetGlobe,  en: "GLOBE",         simple: "ROUND",        ru: "ГЛОБУС",      pl: "GLOBUS" },
+    Line { msg: Msg::PlanetHexes,  en: "HEXES",         simple: "HONEYCOMB",    ru: "СОТЫ",        pl: "PLASTER MIODU" },
+    Line { msg: Msg::PlanetChart,  en: "OLD MAP",       simple: "OLD MAP",      ru: "СТАРАЯ КАРТА", pl: "STARA MAPA" },
     Line { msg: Msg::RollSeed,     en: "ROLL",         simple: "PICK",         ru: "НАУГАД",       pl: "LOSUJ" },
     Line { msg: Msg::WorldFormHelp, en: "tab switches field   enter creates   esc cancels", simple: "tab moves   enter makes it   esc goes back", ru: "tab переключает поле   ввод создаёт   esc отменяет", pl: "tab zmienia pole   enter tworzy   esc anuluje" },
     Line { msg: Msg::NeverPlayed,  en: "never played",  simple: "never played", ru: "ещё не играли", pl: "nigdy nie grano" },

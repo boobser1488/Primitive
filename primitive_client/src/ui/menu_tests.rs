@@ -1697,6 +1697,49 @@ fn the_orbit_buttons_are_finger_sized_and_clear_of_the_globe() {
     }
 }
 
+/// **The globe's own buttons -- closer, further, and how it is drawn --
+/// are a finger each, on the glass, pressed where drawn, and a finger that
+/// lands on one is the button's and not a turn of the globe under it.** On
+/// a desktop and on phones held both ways.
+#[test]
+fn the_globes_own_buttons_are_pressed_where_drawn_and_not_turned_under() {
+    use crate::platform::TouchPhase;
+    for layout in [
+        widgets::Layout::desktop(),
+        widgets::Layout::touch_for_screen(PHONE, 1.5),
+        widgets::Layout::touch_for_screen(0.6, 1.5),
+    ] {
+        let fixture = Fixture::new();
+        let mut menu = Menu::new(ServerList::default());
+        menu.orbit = Some(crate::ui::orbit::Orbit::new_for_test(3));
+        menu.screen = Screen::Orbit;
+        let ctx = MenuContext { layout, ..fixture.ctx() };
+        let _ = menu.build(&ctx);
+        for wanted in [Action::OrbitZoom(-1), Action::OrbitZoom(1), Action::Tweak(Setting::PlanetStyle, 1)] {
+            let rect = hot_rect(&menu, &wanted).unwrap_or_else(|| panic!("no {wanted:?} on the orbit"));
+            assert!(rect.height() >= layout.finger() - 1e-4, "{wanted:?} is {rect:?}, under a finger on {layout:?}");
+            assert!(rect.x0 >= -layout.aspect() && rect.x1 <= layout.aspect() && rect.y0 >= -1.0 && rect.y1 <= 1.0, "{wanted:?} is off the glass");
+            let middle = (rect.centre_x(), rect.centre_y());
+            assert!(!menu.orbit_touch(7, TouchPhase::Started, middle), "{wanted:?}: the globe took a finger on the button");
+            menu.set_cursor(Some(middle));
+            assert_eq!(menu.hovered().cloned(), Some(wanted.clone()));
+        }
+        let before = menu.orbit.as_ref().unwrap().view.zoom;
+        menu.apply(Action::OrbitZoom(1));
+        assert!(menu.orbit.as_ref().unwrap().view.zoom > before, "+ came no closer");
+    }
+    let mut settings = crate::settings::ClientSettings::default();
+    let seen: Vec<crate::ui::orbit::PlanetStyle> = (0..4)
+        .map(|_| {
+            Setting::PlanetStyle.step(&mut settings, 1);
+            settings.planet_style
+        })
+        .collect();
+    assert_eq!(seen.len(), 4);
+    assert_eq!(seen[3], crate::ui::orbit::PlanetStyle::Pixels, "four presses come back round to pixels");
+    assert!(seen[..3].iter().all(|s| *s != crate::ui::orbit::PlanetStyle::Pixels));
+}
+
 /// **The roll button rolls, where it is drawn, and the seed box beside it
 /// still takes the finger.** On a desktop and on a phone: the button is a
 /// target of its own at the right of the seed row, clicking its middle
@@ -2002,7 +2045,10 @@ fn not_one_vertex_of_the_desktop_menu_moved() {
     // page's ninth: this fingerprint is the GAME page, which the row is
     // not on, so not one number here moved -- checked with
     // `print_goldens` rather than assumed.
-    ("settings", 2406, 4645732283031213059, 940469886203639091),
+    // ...and PLANET VIEW (`Setting::PlanetStyle`) at the GAME page's foot:
+    // one more row of a word and a stepper, a hundred and seventy-four
+    // vertices, and the shape and the colour move with it.
+    ("settings", 2580, 16195881735266564679, 719862309045305667),
     // More actions to bind than when this was taken, so more rows.
     // The last of them is GIVE (`keybinds::Action::Give`), which is
     // ninety more vertices -- a row's well, its word and its key --

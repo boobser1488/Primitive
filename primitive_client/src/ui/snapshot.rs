@@ -3169,6 +3169,90 @@ fn orbit_snapshot() {
     let _ = std::fs::remove_dir_all(&saves);
 }
 
+/// **The four ways of drawing the planet, side by side**: one seed, one
+/// view, each style by day and at dusk, and the honeycomb with a hexagon
+/// under the pointer and another picked -- the pictures the owner chooses
+/// between (`orbit::PlanetStyle`).
+///
+/// ```text
+/// UI_SNAPSHOT_DIR=shots/planet cargo test -p primitive_client --lib ///     orbit_styles_snapshot -- --ignored --nocapture
+/// ```
+#[test]
+#[ignore = "a tool: writes PNGs of the planet in each of its styles"]
+fn orbit_styles_snapshot() {
+    use crate::ui::orbit::{hex, Orbit, PlanetStyle, View, COLUMNS, ROWS};
+    use primitive_shared::worldgen::{PlanetSize, Preset, WorldGen, Zone};
+    wear_the_skin();
+    let out = std::env::var("UI_SNAPSHOT_DIR").unwrap_or_else(|_| ".".to_string());
+    std::fs::create_dir_all(&out).expect("output directory");
+    let font = FontAtlas::for_size(32, 1_000);
+    let seed = std::env::var("ORBIT_SNAPSHOT_SEED").ok().and_then(|s| s.parse().ok()).unwrap_or(1337u32);
+    let size = PlanetSize::Medium;
+    let map = WorldGen::planet_only(seed, Preset::Normal, Zone::Temperate, size)
+        .planet_overview(COLUMNS, ROWS)
+        .expect("a planet");
+    let (saves, worlds) = a_few_worlds();
+    let mut settings = crate::settings::ClientSettings::default();
+    let tag = format!("{}x{}", width(), height());
+    let view = View { longitude: 20.0, latitude: 25.0, zoom: 1.0 };
+    let from_middle = |c: &primitive_shared::worldgen::PlanetCell| {
+        primitive_shared::placenames::arc_degrees((c.latitude, c.longitude), (view.latitude, view.longitude))
+    };
+    let land = map
+        .cells
+        .iter()
+        .filter(|c| c.land && c.biome != primitive_shared::worldgen::Biome::IceSheet)
+        .min_by(|a, b| from_middle(a).total_cmp(&from_middle(b)))
+        .copied()
+        .expect("some land");
+    let mut menu = crate::ui::menu::Menu::new(crate::ui::menu::ServerList::default());
+    menu.screen = crate::ui::menu::Screen::Orbit;
+    for style in PlanetStyle::ALL {
+        settings.planet_style = style;
+        let name = format!("{style:?}").to_lowercase();
+        let mut shots: Vec<(String, Orbit)> = Vec::new();
+        for (when, sun) in [("day", None), ("dusk", Some(100.0))] {
+            let mut o = Orbit::from_map(0, seed, size, &map);
+            o.view = view;
+            o.sun = sun;
+            shots.push((when.to_string(), o));
+        }
+        {
+            let mut o = Orbit::from_map(0, seed, size, &map);
+            o.view = view;
+            o.style = style;
+            o.picked = Some((land.latitude, land.longitude));
+            if style == PlanetStyle::Hexes {
+                // The hexagon picked is the one the land is in; the one under
+                // the pointer two cells east of it.
+                let g = hex::grid();
+                let picked = g.cell_of(land.latitude, land.longitude);
+                let east = g.place_of(picked);
+                o.hover_place = Some((east.0, east.1 + 13.0));
+                o.pick_place(land.latitude, land.longitude);
+            }
+            shots.push(("picked".to_string(), o));
+        }
+        for (when, orbit) in shots {
+            menu.orbit = Some(orbit);
+            let context = crate::ui::menu::MenuContext {
+                version: "1.5.0",
+                font,
+                settings: &settings,
+                worlds: &worlds,
+                background: backdrop(),
+                layout: snapshot_layout(),
+            };
+            let mut vertices = Vec::new();
+            menu.build_into(&context, &mut vertices);
+            let path = format!("{out}/planet_{name}_{when}_{tag}.png");
+            write(&path, &vertices, font);
+            println!("[planet] {path} ({} triangles)", vertices.len() / 3);
+        }
+    }
+    let _ = std::fs::remove_dir_all(&saves);
+}
+
 /// **Every screen the style sheet governs, one picture each, at the size
 /// `UI_SNAPSHOT_SIZE` names, in English and Russian** -- the set the
 /// sheet's audit was taken from (`ui/style.rs`), and the "before" and
