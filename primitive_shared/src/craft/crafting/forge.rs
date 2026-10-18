@@ -304,7 +304,7 @@ pub(super) const ROWS: &[Row] = &[
     // because a hearth knows its recipe by the tray (`hearth::next_recipe`):
     // two bars and a worked stick is already the hammer, and a saw loaded the
     // same way would have come out of the fire as one. What it buys is wood: six boards a log where the
-    // axe splits four (see "beam" for why the beam went up with it). Its
+    // axe splits four, and no board goes back into a log (see "beam"). Its
     // rows name the copper saw and take any saw above it (`TOOL_LADDERS`),
     // and it comes back a point more worn from each log (`used_tool`).
     r(261, "copper saw", &[(BLOCK_COPPER_INGOT, 2), (BLOCK_STICK, 2)], (BLOCK_COPPER_SAW, 1)),

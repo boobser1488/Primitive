@@ -181,10 +181,14 @@ impl Recipes<'_> {
     }
 
     /// Все рецепты, что дают этот предмет. / Every recipe that makes this thing.
+    ///
+    /// Never a retired row (`crafting::is_retired`): asked how a log is
+    /// got, this used to answer with six beams nobody can make.
     pub fn making(&self, item: impl What) -> Vec<RecipeInfo> {
         let Some(id) = item.resolve() else { return Vec::new() };
         RECIPES
             .iter()
+            .filter(|r| !primitive_shared::crafting::is_retired(r))
             .filter(|r| types::block_kind(r.output.0) == types::block_kind(id))
             .map(|recipe| RecipeInfo { recipe })
             .collect()
