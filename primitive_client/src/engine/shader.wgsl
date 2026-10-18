@@ -80,7 +80,8 @@ struct Globals {
     // gives; the other shaders that declare this block declare a prefix of
     // it and are untouched by a field on the end.
     // y: the curve of a planet's horizon, blocks of drop per square block
-    // of distance from the eye -- see `curved`.
+    // of distance from the eye -- see `curved`. z: the level the shadow
+    // casters cut a leaf's holes from, per picture -- see `caster_alpha`.
     weather: vec4<f32>,
     // **The wind in the grass** (`engine::sway::Breeze::uniform`): xy the
     // way the wind blows (x, z), z how hard with the player's step already
@@ -3888,6 +3889,10 @@ fn filtered_share(near: bool, uv: vec2<f32>, depth: f32, o: f32, blocks_across: 
 // cannot see -- an animal, a player, a dropped thing -- can, so only the
 // near picture, which has them, is asked; outside it the answer is the
 // walk's, lit.
+//
+// **A far caster's shadow is read at the middle of the receiver's texel**
+// (`texel_lookup`, set by the terrain's two shadowed entry points): see
+// `texel_snapped` for why, and `TEXEL_SHADOW_FROM` for which casters.
 fn sunlit_share(coord: vec3<f32>, view_distance: f32, open_sky: bool) -> f32 {
     let uv = coord.xy * vec2<f32>(0.5, -0.5) + vec2<f32>(0.5);
     let depth = coord.z - globals.shadow_bias.y;
@@ -3897,7 +3902,35 @@ fn sunlit_share(coord: vec3<f32>, view_distance: f32, open_sky: bool) -> f32 {
     let near = near_place(coord);
     var seen = 1.0;
     if (near.z > 0.0) {
-        seen = filtered_share(true, near.xy, depth, lamps.near_soft.x, lamps.near_soft.y);
+        var near_uv = near.xy;
+        var near_depth = depth;
+        if (texel_lookup.w > 0.5) {
+            // Four compares at the corners of the receiver's texel, against a
+            // reference lifted `TEXEL_SHADOW_FROM` blocks toward the sun:
+            // anything still in shade there has a caster higher than that
+            // within the texel, and the whole texel takes the answer at its
+            // middle. **Asked of the texel and not of the fragment**: asked
+            // at the fragment, the sunlit gaps between a crown's leaves found
+            // no caster over them, kept the exact lookup, and drew the edges
+            // of the dapple as smoothly as before -- only the shaded parts
+            // came out in texels (`desert_palm_0819`, first try). Asked
+            // where every fragment of the texel asks it, the texel decides
+            // once.
+            let range = DEPTH_BIAS_BLOCKS_SHADER / max(globals.shadow_bias.y, 1e-9);
+            let centre = near_place(texel_lookup.xyz).xy;
+            let centre_depth = texel_lookup.z - globals.shadow_bias.y;
+            let lifted = centre_depth - TEXEL_SHADOW_FROM / range;
+            let r = 0.5 / (texel_lookup.w * lamps.near_soft.y);
+            let high = sample_compare(true, centre + vec2<f32>(-r, -r), lifted)
+                + sample_compare(true, centre + vec2<f32>(r, -r), lifted)
+                + sample_compare(true, centre + vec2<f32>(-r, r), lifted)
+                + sample_compare(true, centre + vec2<f32>(r, r), lifted);
+            if (high < 3.99) {
+                near_uv = centre;
+                near_depth = centre_depth;
+            }
+        }
+        seen = filtered_share(true, near_uv, near_depth, lamps.near_soft.x, lamps.near_soft.y);
     }
     if (near.z < 1.0) {
         var far = 1.0;
@@ -4395,6 +4428,89 @@ fn lamp_lit(in: VertexOutput, at: vec3<f32>) -> VertexOutput {
     return lit;
 }
 
+// **Where a terrain fragment's shadow is looked up when its caster is far:
+// the middle of the texel of its own picture that it lies in**, in the shadow
+// picture's clip coordinates, and `w` the picture's texels a side when that
+// applies at all (`texel_snapped`), nought when it does not. Private
+// to the invocation; set by `fs_solid_shadowed` and `fs_cutout_shadowed`
+// before anything asks `sunlit_share`, and nought everywhere else -- a model,
+// a print, a hand -- so those read the shadow where they are.
+var<private> texel_lookup: vec4<f32> = vec4<f32>(0.0);
+
+// How far above a receiver, in blocks of height, a caster has to stand
+// before its shadow is read texel by texel: `shadow::FIGURE_HEIGHT`, a
+// standing figure with a tool raised over its head.
+//
+// **Not every shadow, because a figure's is not.** "Резкие тени от модели
+// игрока ... превращаются в лесенку, а не чёткие векторные линии" is why the
+// near picture exists: a figure's shadow at its own feet, two blocks from the
+// eye, drawn in sixteenths of a block would be that staircase again -- a step
+// fifteen pixels long. Under this height are the figures, a step, a wall's
+// foot, a fence; they keep their edges. Over it are the crowns, a palm's
+// fronds, an overhang -- the shadows that were smooth ripples on pixel ground.
+//
+// The figure's height and not `PENUMBRA_PROBE`'s three blocks, though the
+// two mean nearly the same thing: the line is drawn by what must keep its
+// edge, and a figure is what that is. A palm's fronds hang from a crown six
+// to nine blocks up and a tree's lowest leaves are three or more, so both
+// are well over it on level ground.
+const TEXEL_SHADOW_FROM: f32 = 2.5;
+
+// Off for the "before" from the same binary: `opt::smooth_leaf_shadow`
+// rewrites this line (`opt::SWITCH_LINES`).
+const TEXEL_SHADOWS: bool = true;
+
+// `coord` (linear across the face, as the shadow coordinate is) moved to the
+// middle of the texel of the face's picture that `uv` lies in.
+//
+// "Тени от листвы как векторные блики и пятна": inside a palm's shadow at
+// 08:19 the sand was a grey ripple like light under water. Part of that was
+// the casters' filtered alpha (`caster_alpha`), and taking that away was not
+// enough: a frond's leaflets hang on tilted planes, and a low sun lays each
+// texel of them on the sand as a sliver a fraction of a sand texel wide -- in
+// the near picture, eighty texels a block, drawn exactly, then softened by its
+// filter into smooth lozenges. Geometry, not filtering, and true of any
+// shadow finer than the ground it falls on. A pixel-art ground cannot show a
+// shadow finer than its own texels, so it is not asked to: a fragment looks
+// its shadow up at its texel's middle, every fragment of one texel gets one
+// answer, and the dapple under a crown is drawn in the ground's own pixels,
+// lit, half lit and shaded -- which is what the picture over it is made of.
+//
+// `w` is the picture's side in texels, which `sunlit_share` measures a texel
+// by: it cannot ask the atlas itself, being reached from entry points --
+// a figure, a print, the hand -- whose pipelines have no atlas bound.
+//
+// Moved through the screen derivatives: `uv` and `coord` are both linear on
+// the face, so the step in `coord` for a step in `uv` is the one Jacobian
+// times the other's inverse, exact within a triangle. Where `uv` does not
+// change across the pixel (a degenerate or edge-on face) `coord` is left
+// where it is.
+//
+// Rejected:
+//
+// * **Snapping every shadow** -- the figure's staircase above.
+// * **Snapping in the shadow picture** to a sixteenth of a block -- the
+//   picture's grid is the ground's only on ground of one height and only at
+//   one hour's shear; on a slope or a wall it is not the texel the eye sees.
+// * **A wider filter** -- turns the ripple into a smudge, still not pixels.
+// * **The fronds' shadows left out** (`PlantShadows::Trees` already does it
+//   for every sprite) -- a palm with no shadow at all.
+fn texel_snapped(coord: vec3<f32>, uv: vec2<f32>) -> vec4<f32> {
+    let resolution = f32(textureDimensions(block_textures).x);
+    let du_x = dpdx(uv);
+    let du_y = dpdy(uv);
+    let dc_x = dpdx(coord);
+    let dc_y = dpdy(coord);
+    let det = du_x.x * du_y.y - du_x.y * du_y.x;
+    if (abs(det) < 1e-14) {
+        return vec4<f32>(coord, 0.0);
+    }
+    let d = (floor(uv * resolution) + 0.5) / resolution - uv;
+    let a = (d.x * du_y.y - d.y * du_y.x) / det;
+    let b = (du_x.x * d.y - du_x.y * d.x) / det;
+    return vec4<f32>(coord + dc_x * a + dc_y * b, resolution);
+}
+
 // `fs_solid`, shadowed. The hole shading is `fs_solid`'s, and the note
 // on why it exists is there.
 @fragment
@@ -4403,6 +4519,7 @@ fn fs_solid_shadowed(
     @location(10) shadow_coord: vec3<f32>,
     @location(11) lamp_point: vec3<f32>,
 ) -> @location(0) vec4<f32> {
+    texel_lookup = select(vec4<f32>(0.0), texel_snapped(shadow_coord, in.uv), TEXEL_SHADOWS);
     let sampled = sample_block(in.uv, in.tex_layer);
     let solid_hole = step(sampled.a, ALPHA_CUTOFF);
     let filled = vec4<f32>(sampled.rgb * mix(1.0, HOLE_SHADE, solid_hole), sampled.a);
@@ -4417,6 +4534,7 @@ fn fs_cutout_shadowed(
     @location(10) shadow_coord: vec3<f32>,
     @location(11) lamp_point: vec3<f32>,
 ) -> @location(0) vec4<f32> {
+    texel_lookup = select(vec4<f32>(0.0), texel_snapped(shadow_coord, in.uv), TEXEL_SHADOWS);
     let sampled = water_glint(in, sample_cutout(in.uv, in.tex_layer));
     // Before the cut-out throws anything away: see `shade`.
     let cell_px = cell_footprint(in.uv);
@@ -4563,23 +4681,55 @@ fn fs_shadow_plant(in: ShadowCutoutOutput) {
     if (in.tex_layer >= first && in.tex_layer < first + u32(globals.anim.w)) {
         discard;
     }
-    let alpha = textureSampleLevel(block_textures, block_sampler, in.uv, i32(in.tex_layer), 1.0).a;
-    if (alpha < ALPHA_CUTOFF) {
+    if (caster_alpha(in.uv, in.tex_layer) < ALPHA_CUTOFF) {
         discard;
     }
 }
 
-// **The second level of the mip chain, not the first.** A leaf picture is
-// sixteen texels a block and the shadow map about ten, so the full-size
+// How much of a leaf, a frond or a tuft stands at `uv` for a shadow picture:
+// **the texel of the level `globals.weather.z` names, fetched whole**
+// (`shadow::leaf_shadow_level`, which also says why the level differs between
+// the two pictures and what else was weighed).
+//
+// It was a filtered fetch from level one, and a level above nought is
+// minification, so the linear block sampler blended the alpha of the eight
+// texels a block between them and the cut-off drew the contour of the blend:
+// smooth round-cornered curves. The near picture, at eighty texels a block,
+// drew them exactly -- a ripple like light under water in the sand under a
+// palm, smooth pale blots on the pixel grass under the tufts -- under leaves
+// the main pass draws in square texels. Fetched whole, a hole is the leaf's
+// own texel and its shadow is that texel's.
+//
+// Below nought is the filtered fetch as it was (`opt::smooth_leaf_shadow`),
+// for the "before" from the same binary. A uniform branch, so it costs the
+// casters nothing on the path they take.
+fn caster_alpha(uv: vec2<f32>, layer: u32) -> f32 {
+    let level = globals.weather.z;
+    if (level < 0.0) {
+        return textureSampleLevel(block_textures, block_sampler, uv, i32(layer), 1.0).a;
+    }
+    let size = vec2<f32>(textureDimensions(block_textures, i32(level)).xy);
+    return textureLoad(
+        block_textures,
+        vec2<i32>(clamp(fract(uv) * size, vec2<f32>(0.0), size - 1.0)),
+        i32(layer),
+        i32(level),
+    ).a;
+}
+
+// **A level no finer than the picture it is drawn into** (`caster_alpha`
+// above picks it; it was level one in both pictures). A leaf picture is
+// sixteen texels a block and the main shadow map about ten, so the full-size
 // holes were sampled below their own spacing: each time the picture is
 // taken at a new sub-texel phase -- a step of the sun, a new centre -- a
 // different half of them survived, and the dapple under a tree changed
-// pattern rather than position. Eight texels a block is under the map's
-// density, so a hole is drawn as the same hole every time. The cutout keeps
+// pattern rather than position. Eight texels a block is under that map's
+// density, so a hole is drawn as the same hole every time; the near map is
+// eighty, under which the full-size picture is. The cutout keeps
 // the same share of every level as of the full picture
 // (`texture::held_to_coverage`), so the crown is no denser or thinner for
-// it. A fixed level because the depth pass has no screen to take a
-// derivative from.
+// it. A level the CPU chooses because the depth pass has no screen to take
+// a derivative from.
 //
 // **Fire throws no shadow here either.** The entities go through this
 // caster, and a dropped lit torch or a hearth carried and set down brings
@@ -4593,8 +4743,7 @@ fn fs_shadow_cutout(in: ShadowCutoutOutput) {
     if (in.tex_layer >= first && in.tex_layer < first + u32(globals.anim.w)) {
         discard;
     }
-    let alpha = textureSampleLevel(block_textures, block_sampler, in.uv, i32(animated(in.tex_layer)), 1.0).a;
-    if (alpha < ALPHA_CUTOFF) {
+    if (caster_alpha(in.uv, animated(in.tex_layer)) < ALPHA_CUTOFF) {
         discard;
     }
 }

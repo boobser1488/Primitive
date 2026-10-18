@@ -21,9 +21,21 @@ quarter step shows rows 0..3, a half step 0..7 and a whole block all
 sixteen. Rows 0..3 are therefore the picture of four risers in five: blades
 standing in vertical strokes, lit at their tips and darker between, which
 is a different grain from the top's speckle at every distance. The dark
-line of thatch comes next, where a half step ends -- the contact shadow a
-step casts at its own foot -- and the soil comes last, for the steep banks
-where a slope is a bank.
+line of thatch comes next, just past where a half step ends, and the soil
+comes last, for the steep banks where a slope is a bank.
+
+**The thatch is never the last row of a riser.** It was drawn at rows 6..9,
+right where a half step ends, as "the contact shadow a step casts at its own
+foot" -- in the soil's two darkest colours, nearly black. The renderer
+already darkens that foot (occlusion, the sun's shadow), and the painted
+shadow under it came out as a dashed black line along the foot of every half
+step, which a player took for a slot in the mesh with the void showing
+through ("чёрная линия вдоль края блока травы";
+`no_riser_of_a_hillside_ends_on_the_thatch`). So the blades now reach past a
+half step in every column, the thatch lies at rows 8..10 -- inside the face
+of a three-quarter riser, never at its foot -- and its two colours are the
+thatch's alone: the soil under it is drawn from the rest of the palette, so
+the foot of a three-quarter riser is soil and not a gap either.
 
 **And the cut of the turf**, which is the turf's *side* picture
 (`grass_side.png`, `dry_turf_side.png`): what every open face of turf wears
@@ -75,16 +87,23 @@ def draw(top_name, side_name, out_name, is_blade):
     side = Image.open(os.path.join(TERRAIN, side_name)).convert("RGBA")
     blades = palette(top, range(N), lambda c: True)
     soil = palette(side, range(6, N), lambda c: not is_blade(c))
+    # The soil under the thatch, without the thatch's two colours: shaded
+    # dirt matched to the whole palette came out as the thatch's near-black
+    # in a third of the texels, at the foot of a three-quarter riser too.
+    body = soil[2:]
     # A fixed seed per picture: the file is an asset, and running this
     # again must write the same bytes.
     rng = random.Random(out_name)
     out = Image.new("RGBA", (N, N))
-    # How far each column's blades hang: most end between rows 6 and 9 --
-    # past the first half, so a quarter step is grass from edge to edge and
-    # a whole block still two thirds green -- and a few strands reach on down.
-    reach = [rng.choice([6, 7, 7, 8, 8, 9]) for _ in range(N)]
+    # How far each column's blades hang: to row 8 or 9 -- past the first
+    # half, so a quarter and a half step are grass from edge to edge -- and a
+    # few strands reach on down past three quarters. Never 10 or 11: the
+    # thatch two rows under a blade would end a three-quarter riser.
+    # (Six choices and three, as before, so the seeded stream draws every
+    # other texel as it did.)
+    reach = [rng.choice([8, 8, 8, 9, 9, 9]) for _ in range(N)]
     for x in rng.sample(range(N), 3):
-        reach[x] = rng.choice([11, 12, 13])
+        reach[x] = rng.choice([12, 13, 14])
     for x in range(N):
         # Blades are two texels wide at most; a lone texel between two of
         # them is the dark gap, and it shifts every few columns.
@@ -101,13 +120,14 @@ def draw(top_name, side_name, out_name, is_blade):
                 colour = blades[max(0, min(len(blades) - 1, index))]
             elif y < reach[x] + 2:
                 # The thatch: dead blades and the first roots, in the shade
-                # of the living ones. The darkest soil there is.
+                # of the living ones. The darkest soil there is, and only
+                # here (`body` below).
                 colour = soil[rng.choice([0, 0, 1])]
             else:
                 colour = side.getpixel((x, y))[:3]
                 # Shaded a little under the overhang, less further down.
                 shade = 0.82 + 0.18 * min(1.0, (y - reach[x] - 2) / 5)
-                colour = min(soil, key=lambda c: abs(luma(c) - luma(colour) * shade))
+                colour = min(body, key=lambda c: abs(luma(c) - luma(colour) * shade))
                 # A root, now and then, in the soil's lightest colour.
                 if rng.random() < 0.07:
                     colour = soil[-1]
