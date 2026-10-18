@@ -170,6 +170,17 @@ impl Trail {
         self.cells.contains(&cell_of(x, z))
     }
 
+    /// Has the player walked any cell in the column `cx` from row `cz0`
+    /// to row `cz1`, both ends included?
+    ///
+    /// A range over the sorted set rather than a question a cell: the
+    /// map asks this of squares hundreds of cells across that are mostly
+    /// empty (`ui::map_sketch`), and a column of a square is one lookup
+    /// this way and a hundred the other.
+    pub fn knows_any_in_column(&self, cx: i32, cz0: i32, cz1: i32) -> bool {
+        cz0 <= cz1 && self.cells.range((cx, cz0)..=(cx, cz1)).next().is_some()
+    }
+
     /// Takes in cells the trail did not have. Answers the new ones, so a
     /// caller can send exactly those and nothing else.
     pub fn absorb(&mut self, cells: impl IntoIterator<Item = (i32, i32)>) -> Vec<(i32, i32)> {

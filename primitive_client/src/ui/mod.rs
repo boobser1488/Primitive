@@ -37,6 +37,7 @@ pub mod lang;
 pub mod mannequin;
 pub mod keybinds;
 pub mod map_screen;
+pub mod map_sketch;
 pub mod menu;
 pub mod names;
 pub mod orbit;

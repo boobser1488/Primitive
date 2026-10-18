@@ -308,6 +308,14 @@ fn text_fingerprint(text: &str) -> u64 {
 /// is one the server takes. It was a separate 4.0 here against a 5.5
 /// there, and the two were kept in step by a comment.
 const INTERACT_RANGE: f32 = primitive_shared::combat::BLOCK_REACH;
+
+/// How much of a frame the map may spend drawing tiles. A tile is a few
+/// milliseconds on one core and they are drawn several at once on the
+/// spare ones, so a map opened onto an evening's walk fills in over a
+/// dozen frames rather than stopping one of them dead -- and the first
+/// batch is always drawn, so a slow machine still gets somewhere. See
+/// `ui::map_sketch`.
+const MAP_TILE_BUDGET: Duration = Duration::from_millis(4);
 /// Chunk requests are batched into one message per scan; this caps a
 /// single batch so a huge render distance can't produce an oversized
 /// frame the server would reject.
@@ -4378,6 +4386,20 @@ fn run(
                     // renderer to re-upload. See `frame::interface`.
                     debug_stats.split(19);
                     journal.set_detailed_numbers(settings.detailed_numbers);
+                    // The map's walk, a point every few blocks while a map
+                    // is carried, and its tiles: drawn under a ration of
+                    // the frame and on the card before the interface that
+                    // places them is laid out (`ui::map_sketch`).
+                    if journal.carries_map() {
+                        let feet = player.position.as_vec3();
+                        journal.explored.walked_to(feet.x.floor() as i32, feet.z.floor() as i32);
+                    }
+                    journal.set_pixels_per_unit(graphics.size.height as f32 / 2.0);
+                    journal.prepare_map(player_mark(player.position.as_vec3(), camera.yaw), graphics.aspect(), MAP_TILE_BUDGET);
+                    let tiles = journal.take_map_uploads();
+                    if !tiles.is_empty() {
+                        graphics.upload_map_tiles(&tiles);
+                    }
                     let ui_rebuilt = frame::interface::build(
                         now,
                         &settings,

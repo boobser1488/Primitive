@@ -275,3 +275,60 @@ fn a_survey_is_cheap_enough_to_run_during_streaming() {
     assert!(columns > 0, "real terrain surveyed as nothing");
     assert!(per_chunk < Duration::from_millis(20), "a survey took {per_chunk:?}");
 }
+
+/// **A grid asked at once is every column asked alone** -- on a planet,
+/// across the date line, at a stride, over walked and unwalked cells.
+/// The drawing reads the map through `sample` and the scenarios read it
+/// through `at`; two answers would be a map that draws what the rules say
+/// it does not know.
+#[test]
+fn a_grid_sample_is_every_column_asked_alone() {
+    let mut map = ExploredMap::new();
+    map.set_wrap(primitive_shared::wrap::Wrap::round(512, -256));
+    for cx in -16..16 {
+        for cz in -2..2 {
+            let mut tile = Tile::uniform(Ground::Grass, 64);
+            tile.set((cx & 15) as usize, 3, Ground::Water, 60);
+            map.insert(ChunkPos::new(cx, cz), tile);
+        }
+    }
+    // Walked: a band of cells round the date line, not all of the map.
+    let cells: Vec<(i32, i32)> = (-40..40).flat_map(|x| (-3..2).map(move |z| (x, z))).collect();
+    map.trail_arrived(cells, Vec::new(), true);
+    for stride in [1, 2, 4] {
+        let (x0, z0, w, h) = (230, -30, 40, 20);
+        let grid = map.sample(x0, z0, stride, w, h);
+        for j in 0..h {
+            for i in 0..w {
+                let (x, z) = (x0 + i as i32 * stride, z0 + j as i32 * stride);
+                assert_eq!(grid[j * w + i], map.at(x, z), "stride {stride}: the grid and the column differ at {x},{z}");
+            }
+        }
+    }
+    // ...and the question about a square agrees with its columns.
+    assert!(map.walked_any(230, -30, 300, 0));
+    assert!(!map.walked_any(230, 40, 300, 90), "a square nobody walked was walked");
+}
+
+/// The walk is a point every few blocks inside the trail, the pen lifts
+/// over a jump, and it comes back from its file as it went in.
+#[test]
+fn the_walk_is_kept_beside_the_map_and_read_back() {
+    let dir = std::env::temp_dir().join(format!("primitive-walk-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let path = dir.join("explored.map");
+    let mut map = ExploredMap::open(path.clone());
+    map.trail_arrived((-20..20).flat_map(|x| (-20..20).map(move |z| (x, z))).collect(), Vec::new(), true);
+    for x in 0..40 {
+        map.walked_to(x, 5);
+    }
+    map.walked_to(100, 5);
+    // Off the trail: not drawn, not kept.
+    map.walked_to(5_000, 5);
+    let walked = map.walk().to_vec();
+    assert_eq!(walked.iter().filter(|&&p| p == WALK_BREAK).count(), 1, "a jump of sixty blocks did not lift the pen: {walked:?}");
+    assert_eq!(walked.iter().filter(|&&p| p != WALK_BREAK).count(), 11, "{walked:?}");
+    map.save().expect("saved");
+    assert_eq!(ExploredMap::open(path).walk(), &walked[..]);
+    let _ = std::fs::remove_dir_all(&dir);
+}

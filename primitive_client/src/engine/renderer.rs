@@ -1079,6 +1079,7 @@ impl PassPipelines {
         multisample: wgpu::MultisampleState,
         atlas: crate::engine::texture::AtlasSplit,
         font_base: u32,
+        map_layout: &wgpu::BindGroupLayout,
     ) -> Self {
         let sky_blit_pipeline_layout =
             device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
@@ -1187,6 +1188,16 @@ impl PassPipelines {
                 label: Some("hotbar pipeline layout"),
                 // Same texture bind group as the terrain: hotbar icons
                 // are the block textures themselves, not a second atlas.
+                // Group 2 is the map's own array -- its paper, its marks
+                // and its tiles (`engine::map_paper`).
+                bind_group_layouts: &[globals_layout, texture_layout, map_layout],
+                push_constant_ranges: &[],
+            });
+        // The particles read the atlas and nothing else, so they keep the
+        // layout the hotbar had before the map was given a group.
+        let particle_pipeline_layout =
+            device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+                label: Some("particle pipeline layout"),
                 bind_group_layouts: &[globals_layout, texture_layout],
                 push_constant_ranges: &[],
             });
@@ -1246,7 +1257,7 @@ impl PassPipelines {
         });
         let particle_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
             label: Some("particle pipeline"),
-            layout: Some(&hotbar_pipeline_layout),
+            layout: Some(&particle_pipeline_layout),
             vertex: wgpu::VertexState {
                 module: &particle_shader,
                 entry_point: "vs_main",
@@ -1639,6 +1650,8 @@ pub struct GraphicsState {
     /// The same texture with the always-nearest sampler, for the flat
     /// UI. See `texture::build_ui_sampler`.
     ui_texture_bind_group: wgpu::BindGroup,
+    /// The map's paper, marks and tiles: group 2 of the interface.
+    map_paper: crate::engine::map_paper::MapPaper,
     /// Kept so the bind group can be rebuilt when the sampler changes.
     /// Anisotropy is a sampler property, and a sampler cannot be edited
     /// in place -- changing the setting means a new sampler and a new
@@ -2640,6 +2653,7 @@ impl GraphicsState {
             layout: &texture_bind_group_layout,
             entries: &textures.bind_entries(&textures.ui_sampler),
         });
+        let map_paper = crate::engine::map_paper::MapPaper::new(&device, &queue);
 
         let overlay_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("overlay shader"),
@@ -2899,6 +2913,7 @@ impl GraphicsState {
             multisample,
             textures.split,
             textures.font.base,
+            &map_paper.layout,
         );
 
         let hotbar_capacity = MAX_HOTBAR_VERTICES;
@@ -2985,6 +3000,7 @@ impl GraphicsState {
             lamp_volume_stale: false,
             texture_bind_group,
             ui_texture_bind_group,
+            map_paper,
             texture_bind_group_layout,
             anisotropy,
             pending_shot: None,
@@ -3132,6 +3148,7 @@ impl GraphicsState {
             wgpu::MultisampleState { count, mask: !0, alpha_to_coverage_enabled: false },
             self.textures.split,
             self.textures.font.base,
+            &self.map_paper.layout,
         );
         self.sky_blit_pipeline = sky_blit_pipeline;
         self.overlay_pipeline = overlay_pipeline;
@@ -3840,6 +3857,14 @@ impl GraphicsState {
     /// One everywhere the interface was designed -- a desktop window --
     /// and larger on a display that is physically small however many
     /// pixels it has. See `set_ui_scale`.
+    /// Sends the map's newly drawn tiles to the card: array layer and
+    /// pixels, as `Journal::take_map_uploads` hands them over.
+    pub fn upload_map_tiles(&self, tiles: &[(u32, Vec<u8>)]) {
+        for (layer, pixels) in tiles {
+            self.map_paper.upload(&self.queue, *layer, pixels);
+        }
+    }
+
     pub fn ui_scale(&self) -> f32 {
         self.ui_scale
     }
@@ -5897,6 +5922,7 @@ impl GraphicsState {
                 pass.set_pipeline(&self.hotbar_pipeline);
                 pass.set_bind_group(0, &self.globals_bind_group, &[]);
                 pass.set_bind_group(1, &self.ui_texture_bind_group, &[]);
+                pass.set_bind_group(2, &self.map_paper.bind_group, &[]);
                 pass.set_vertex_buffer(0, self.hotbar_buffer.slice(..));
                 pass.draw(0..self.hotbar_vertex_count, 0..1);
                 draw_calls += 1;
