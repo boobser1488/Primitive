@@ -220,6 +220,11 @@ pub struct Horseback {
     /// How far round from the horse the rider's look was held last frame,
     /// in radians: what `carry_look` measures this frame's mouse from.
     look: Option<f32>,
+    /// **The horse's speed over the last `LEAD_SECONDS` of this client's
+    /// clock**, newest last: what the server's horse, a round trip behind,
+    /// may still be doing. See "Why a horse stopped under its rider is not
+    /// pulled back" in `predict`.
+    strides: VecDeque<(f64, f32)>,
 }
 
 impl Horseback {
@@ -282,6 +287,7 @@ impl Horseback {
             target_pace: 1.0,
             climb: crate::logic::physics::StepEase::default(),
             look: None,
+            strides: VecDeque::new(),
         }
     }
 
@@ -511,6 +517,10 @@ impl Horseback {
         }
         if dt > 0.0 {
             self.climb.settle(dt);
+            self.strides.push_back((self.clock, self.body.speed()));
+            while self.strides.front().is_some_and(|&(at, _)| self.clock - at > f64::from(LEAD_SECONDS)) {
+                self.strides.pop_front();
+            }
         }
         let Some((server, server_yaw)) = self.server else {
             return;
@@ -529,8 +539,39 @@ impl Horseback {
         // pace and a hair, and never ahead by more than the hair. Slowed, the
         // whole of it, as before -- a standing horse is where the server has
         // it.
-        let slow = self.body.speed() < SLOW;
-        let lead = f64::from(self.body.speed() * LEAD_SECONDS + LEAD_SLACK);
+        //
+        // **Why a horse stopped under its rider is not pulled back.** "Лошадь
+        // иногда отталкивает назад." Both of those were read off the speed
+        // *now*, and the server's horse is not doing what this one does now:
+        // it is a round trip behind, doing what this one did a round trip
+        // ago. A horse that trots into a ditch meets the far bank before it
+        // has come down, and balks -- a horse in the air climbs nothing --
+        // so for a frame it stands; and a standing horse had the whole of
+        // its lag eased in, toward a server's horse still trotting up behind
+        // it. Against a held key it went back a quarter of a block, measured
+        // on a server on its own clock, and crept up to the bank again; in
+        // a ford pressed against a bank too high, the same easing shuffled
+        // it back a hair every few frames for as long as the key was held;
+        // and a horse that had walked up out of the water on the frame
+        // before the server's was drawn back over the lip and dropped in
+        // again. So **the lag allowed is the pace of the last round trip**
+        // (`strides`), which is the pace the server's horse may still be
+        // making good, and **the whole error is eased only under a rider
+        // who is not asking the horse on**: one being brought to a stand,
+        // or standing, is the horse the server has to the hair, and one
+        // pushed on against a bank is one the server's horse is about to
+        // catch up with.
+        //
+        // Rejected: **the server's horse's own speed off its snapshots**,
+        // which is the truth of whether it is still coming -- but read off
+        // two positions a tick apart it is the snapshots' jitter, and it
+        // says nothing until a second one has come. And **a longer
+        // `LEAD_SECONDS`**: the lag allowed at a steady gallop is right, and
+        // it is the speed it was multiplied by that was wrong.
+        let recent = self.strides.iter().fold(self.body.speed(), |most, &(_, speed)| most.max(speed));
+        let asking_on = reins.forward > 0.05;
+        let slow = self.body.speed() < SLOW && !asking_on;
+        let lead = f64::from(recent * LEAD_SECONDS + LEAD_SLACK);
         let beyond = if slow {
             along
         } else if along < -lead {
@@ -567,7 +608,9 @@ impl Horseback {
         self.ease_by(step, block);
         // The yaw is eased the same way, a little at a time, so a horse the
         // server turned is turned under the rider rather than swapped.
-        if slow {
+        // Slowed, whatever the reins ask, as it always was: the turn is
+        // not what pushed a rider back.
+        if self.body.speed() < SLOW {
             let turn = (server_yaw - self.body.yaw + std::f32::consts::PI).rem_euclid(std::f32::consts::TAU)
                 - std::f32::consts::PI;
             self.body.yaw = (self.body.yaw + turn * (EASE_ALONG * dt).min(1.0)).rem_euclid(std::f32::consts::TAU);

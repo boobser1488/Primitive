@@ -373,6 +373,44 @@ fn a_horse_on_a_step_the_server_s_horse_is_not_on_comes_down_to_it() {
     );
 }
 
+/// A bank two blocks high across the way at x = 6: too high to climb.
+fn bank(x: i32, y: i32, _z: i32) -> Option<BlockId> {
+    Some(if y <= 19 || (y <= 21 && x == 6) { BLOCK_GRASS } else { BLOCK_AIR })
+}
+
+/// **"Лошадь иногда отталкивает назад."** Trotted up to a bank it cannot
+/// climb, a horse stops dead -- and a stopped horse had the whole of its
+/// lag eased in, toward the server's horse a round trip behind and still
+/// trotting up: back from the bank against the rider's held key. Pushed on,
+/// it stays at the bank; let go, it comes to where the server has it.
+#[test]
+fn a_horse_stopped_at_a_bank_under_a_held_key_is_not_pulled_back_to_a_server_still_coming() {
+    let mut ride = Horseback::new(7, DVec3::new(0.5, 20.0, 0.5), 0.0, horse::GALLOP_SECONDS, Fettle::FRESH);
+    let trot = Horseback::reins_from_keys(1.0, 0.0, false, false, false);
+    // To the frame it meets the bank at a trot and stops dead.
+    let mut frames = 0;
+    while ride.body.speed() > 1.0 || frames < 30 {
+        ride.predict(trot, &bank, 1.0 / 60.0);
+        frames += 1;
+        assert!(frames < 600, "never reached the bank: {:?}", ride.feet());
+    }
+    let at_the_bank = ride.feet();
+    assert!(at_the_bank.x > 5.4, "stopped short of the bank at {at_the_bank:?}");
+    // The server's, a round trip of a trot behind, still on its way.
+    let behind = at_the_bank - DVec3::new(f64::from(horse::TROT) * 0.2, 0.0, 0.0);
+    ride.server_saw(1, 0.05, &[state(7, behind, 0.0)]);
+    for frame in 0..20 {
+        let before = ride.feet().x;
+        ride.predict(trot, &bank, 1.0 / 60.0);
+        assert!(ride.feet().x >= before - 1e-9, "frame {frame}: pushed on, the horse went back {:.4}", before - ride.feet().x);
+    }
+    // Let go, it is the horse the server has, to the hair.
+    for _ in 0..120 {
+        ride.predict(Reins::SLACK, &bank, 1.0 / 60.0);
+    }
+    assert!((ride.feet().x - behind.x).abs() < 0.05, "a standing horse stayed at {:?}, the server's at {behind:?}", ride.feet());
+}
+
 #[test]
 fn a_horse_up_a_lip_is_drawn_easing_up_while_its_feet_are_on_it() {
     let mut ride = Horseback::new(7, DVec3::new(0.5, 20.0, 0.5), 0.0, horse::GALLOP_SECONDS, Fettle::FRESH);
