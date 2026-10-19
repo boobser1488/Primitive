@@ -459,6 +459,9 @@ struct TurfLip {
     /// For a lip along an x face: whether the turf is open to the air along
     /// z at each end, -z and +z. See `push_turf_lip` for what that closes.
     open_ends: [bool; 2],
+    /// What the year has made of its column (`engine::year`): a lip of an
+    /// autumn meadow is straw like the meadow.
+    year: crate::engine::year::Pick,
 }
 
 // ---- what a *water* vertex puts in the coordinate word ----
@@ -1984,6 +1987,12 @@ pub struct Neighbourhood {
     /// (`types::is_in_bloom`). `None` -- every snapshot nobody told -- is
     /// every flower in flower, the picture the game always had.
     season: Option<primitive_shared::season::Season>,
+    /// The day of the year the turf and the crowns are drawn on
+    /// (`engine::year`), and the trunks of the trees round this chunk, by
+    /// world column, to tell whose crown a leaf is. `None` -- every snapshot
+    /// nobody told -- is the summer picture of everything.
+    year: Option<crate::engine::year::YearKey>,
+    trunks: Vec<(i32, i32)>,
 }
 
 /// A whole cell's worth of cover: this block hides anything behind it.
@@ -2451,6 +2460,22 @@ impl Neighbourhood {
         self.season = Some(season);
     }
 
+    /// The block at a cell of the chunk, for a test that has to say the
+    /// snapshot's cells did not move.
+    #[cfg(test)]
+    pub(crate) fn block_for_test(&self, lx: i32, y: i32, lz: i32) -> BlockId {
+        self.block(lx, y, lz)
+    }
+
+    /// Draws this chunk's turf and crowns on the year's `key` day, with the
+    /// trunks of the trees round it (`ChunkManager::trunks_near`), by world
+    /// column. See `engine::year`.
+    pub fn in_year(&mut self, key: crate::engine::year::YearKey, trunks: &[(i32, i32)]) {
+        self.year = Some(key);
+        self.trunks.clear();
+        self.trunks.extend_from_slice(trunks);
+    }
+
     /// What is in the pit kilns of this chunk. See `pottery`.
     pub fn set_pottery(&mut self, pottery: Vec<((i32, i32, i32), Vec<BlockId>)>) {
         self.pottery = pottery;
@@ -2549,6 +2574,8 @@ impl Default for Neighbourhood {
             hollow_crowns: false,
             meadow: crate::engine::meadow::Density::Off,
             season: None,
+            year: None,
+            trunks: Vec::new(),
         }
     }
 }
@@ -2614,6 +2641,9 @@ impl Neighbourhood {
         // ...nor a near chunk's blades, nor the season it was told.
         self.meadow = crate::engine::meadow::Density::Off;
         self.season = None;
+        // ...nor the day of the year, nor another chunk's trees.
+        self.year = None;
+        self.trunks.clear();
 
         // **The skyline first, so the copy below can stop under it.**
         //
@@ -3023,11 +3053,11 @@ fn push_turf_lip(lip: &TurfLip, textures: &FaceLayers, vertices: &mut Vec<Vertex
     let inner: u8 = 0;
     let at = [lip.at[0] as f32, lip.at[1] as f32, lip.at[2] as f32];
     let (sky, block) = (lip.light & 0x0F, (lip.light >> 4) & 0x0F);
-    let top = textures.layer_for_face(lip.id, 0);
-    let blades = textures.turf_edge(lip.id).unwrap_or(top);
+    let top = textures.in_year(textures.layer_for_face(lip.id, 0), lip.year, false);
+    let blades = textures.turf_edge(lip.id).map_or(top, |edge| textures.in_year(edge, lip.year, false));
     let mut layers = [blades; 6];
     layers[0] = top;
-    layers[1] = textures.layer_for_face(lip.id, lip.face);
+    layers[1] = textures.in_year(textures.layer_for_face(lip.id, lip.face), lip.year, false);
     let first = vertices.len();
     // **A corner is closed by the x lip.** Where the turf is cut on two sides
     // that meet at an outside corner, the two lips would leave the
@@ -3077,6 +3107,69 @@ fn push_turf_lip(lip: &TurfLip, textures: &FaceLayers, vertices: &mut Vec<Vertex
         let length = 1 + (hash >> (12 + k * 4)) % longest;
         let (from, to) = shape(column, column + 1.0, 15.0 - length as f32, 15.0);
         push_box_moved(at, from, to, 0, None, [strand; 6], true, sky, block, lip.tint, inner, vertices, indices);
+    }
+}
+
+/// **What the year has made of each column of a chunk** (`engine::year`),
+/// worked out the first time a face in the column has a picture that turns.
+///
+/// Lazily, for the climate's reason (see `climate` in `build_mesh`): the
+/// facts of a column are a climate sample, a walk down it and a look at the
+/// trees round it, and a chunk of bare stone or open sea has no face that
+/// would read them.
+struct YearColumns {
+    key: Option<crate::engine::year::YearKey>,
+    picks: [Option<crate::engine::year::Pick>; CHUNK_SIZE_X * CHUNK_SIZE_Z],
+}
+
+impl YearColumns {
+    fn new(key: Option<crate::engine::year::YearKey>) -> Self {
+        Self { key, picks: [None; CHUNK_SIZE_X * CHUNK_SIZE_Z] }
+    }
+
+    fn pick(
+        &mut self,
+        cache: &Neighbourhood,
+        world: &primitive_shared::worldgen::WorldGen,
+        (origin_x, origin_z): (i32, i32),
+        x: i32,
+        z: i32,
+    ) -> crate::engine::year::Pick {
+        use crate::engine::year;
+        let Some(key) = self.key else {
+            return year::Pick::SUMMER;
+        };
+        let (x, z) = (x.clamp(0, CHUNK_SIZE_X as i32 - 1), z.clamp(0, CHUNK_SIZE_Z as i32 - 1));
+        let column = (z * CHUNK_SIZE_X as i32 + x) as usize;
+        if let Some(pick) = self.picks[column] {
+            return pick;
+        }
+        let (gx, gz) = (origin_x + x, origin_z + z);
+        let top = (0..cache.ceiling).rev().find(|&y| cache.block(x, y, z) != BLOCK_AIR).unwrap_or(0);
+        // The ground: the first solid thing down the column that is not a
+        // crown or a tree's wood -- the height the turf's climate is read at.
+        let surface = (0..=top)
+            .rev()
+            .find(|&y| {
+                let id = cache.block(x, y, z);
+                primitive_shared::types::is_collidable(id)
+                    && !primitive_shared::types::is_leafy(id)
+                    && !primitive_shared::wood::is_tree_wood(id)
+            })
+            .unwrap_or(top);
+        let (temperature, _) = world.climate_column(gx, gz);
+        let stretch = world.lapse_stretch();
+        let facts = year::ColumnFacts {
+            surface_temperature: cooled_by_altitude(temperature, surface + 1, stretch),
+            top_temperature: cooled_by_altitude(temperature, top + 1, stretch),
+            swing: primitive_shared::season::seasonal_swing(world.latitude_degrees(gz)),
+            phase: year::column_phase(gx, gz, &cache.trunks),
+            patch: year::ground_patch(gx, gz),
+            crown: year::crown_over(top + 1, |y| cache.block(x, y, z)),
+        };
+        let pick = year::pick(key, &facts);
+        self.picks[column] = Some(pick);
+        pick
     }
 }
 
@@ -3171,6 +3264,10 @@ pub fn build_mesh(
         green: textures.extra(crate::engine::texture::EXTRA_TURF_BLADES),
         dry: textures.extra(crate::engine::texture::EXTRA_TURF_BLADES_DRY),
     };
+    // The year's picture of each column, asked only of a face whose picture
+    // turns (`FaceLayers::turns`). See `engine::year`.
+    let mut year_columns = YearColumns::new(cache.year);
+    let origin = (origin_x, origin_z);
 
     // Climate per column of the chunk, sampled on first use and reused
     // by every leaf and blade above it.
@@ -3342,7 +3439,15 @@ pub fn build_mesh(
                                 torn,
                             },
                             cache.meadow,
-                            blade_pictures,
+                            if textures.turns(blade_pictures.green) {
+                                let pick = year_columns.pick(cache, world, origin, x, z);
+                                crate::engine::meadow::Blades {
+                                    green: textures.in_year(blade_pictures.green, pick, false),
+                                    dry: textures.in_year(blade_pictures.dry, pick, false),
+                                }
+                            } else {
+                                blade_pictures
+                            },
                             vertices,
                             sprites,
                         );
@@ -4333,8 +4438,19 @@ pub fn build_mesh(
                         // cell's, which is the air the plant stands in, and
                         // the shadow pass draws these same vertices.
                         let at = [x as f32, y as f32 - cross_drop(cache, cell, y, id), z as f32];
+                        // The year's picture of the plant (`engine::year`):
+                        // asked of the column only when one of its pictures
+                        // turns, which a stake's or a fire's do not.
+                        let summer = textures.layer_for_face(id, cross_face_in(id, cache.season));
+                        let pick = if textures.turns(summer)
+                            || textures.turns(textures.layer_for_face(id, crate::engine::texture::FACE_EAST))
+                        {
+                            year_columns.pick(cache, world, origin, x, z)
+                        } else {
+                            crate::engine::year::Pick::SUMMER
+                        };
                         if plant_shapes
-                            && shaped_plant(cache, cell, [gx, y, gz], at, id, textures, tint, vertices, sprites)
+                            && shaped_plant(cache, cell, [gx, y, gz], at, id, textures, tint, pick, vertices, sprites)
                         {
                             continue;
                         }
@@ -4342,7 +4458,7 @@ pub fn build_mesh(
                             [gx, y, gz],
                             at,
                             id,
-                            textures.layer_for_face(id, cross_face_in(id, cache.season)),
+                            textures.in_year(summer, pick, false),
                             cache.light_near(cell, y, 0, 0, 0),
                             tint,
                             vertices,
@@ -4799,6 +4915,15 @@ pub fn build_mesh(
                             textures.layer_for_face(pictured, face_index)
                         }
                     });
+                    // **The year's picture of the face** (`engine::year`): a
+                    // straw meadow, a bare crown, a fir's top under snow --
+                    // the snow only on a top with nothing over it.
+                    let layer = if textures.turns(layer) {
+                        let pick = year_columns.pick(cache, world, origin, x, z);
+                        textures.in_year(layer, pick, face_index == 0 && above == BLOCK_AIR)
+                    } else {
+                        layer
+                    };
                     // A whole block of turf cut open to the air gets its lip
                     // (`TurfLip`), in a fine chunk only.
                     if turf_sides
@@ -4818,6 +4943,7 @@ pub fn build_mesh(
                             light: cache.light_near(cell, y, n[0], n[1], n[2]),
                             tint,
                             open_ends: [-1, 1].map(|dz| face_index < 4 && cache.block_near(cell, y, 0, 0, dz) == BLOCK_AIR),
+                            year: year_columns.pick(cache, world, origin, x, z),
                         });
                     }
 
@@ -11028,6 +11154,7 @@ fn shaped_plant(
     id: BlockId,
     textures: &crate::engine::texture::FaceLayers,
     tint: u32,
+    year: crate::engine::year::Pick,
     vertices: &mut Vec<Vertex>,
     sprites: &mut Vec<u32>,
 ) -> bool {
@@ -11052,8 +11179,8 @@ fn shaped_plant(
     // shape wears its row's side.
     let shape_face = if is_plant_top(id) && matches!(form, Form::Fern(_)) { FACE_TOP } else { FACE_EAST };
     let art = Art {
-        shape: textures.layer_for_face(id, shape_face),
-        tip: textures.layer_for_face(id, FACE_BOTTOM),
+        shape: textures.in_year(textures.layer_for_face(id, shape_face), year, false),
+        tip: textures.in_year(textures.layer_for_face(id, FACE_BOTTOM), year, false),
         tint,
     };
     let light = cache.light_near(cell, y, 0, 0, 0);

@@ -20,6 +20,7 @@
 //! | `mesh`     | the vertex format, and turning a chunk into triangles   |
 //! | `lod`      | the same chunk out of bigger blocks, when it is far away |
 //! | `meadow`   | the turf's own low blades, as thick as the step allows  |
+//! | `year`     | which picture the turf and the crowns wear on a day of the year |
 //! | `sway`     | the wind in the grass and the leaves, in the shader      |
 //! | `mesher`   | doing that on worker threads                            |
 //! | `camera`   | view and projection                                     |
@@ -92,6 +93,7 @@ pub mod stars;
 pub mod texture;
 pub mod tracks;
 pub mod water;
+pub mod year;
 
 /// One graphics device, shared by every test that needs one.
 ///

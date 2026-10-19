@@ -37,6 +37,12 @@
 //!   crown sheds, a conifer does not (`sheds`), autumn sheds on a still day
 //!   and summer only in a storm, and the colour is the tree's -- a birch wood
 //!   in autumn is yellow in the air before the player has looked up.
+//!   **And each tree on its own day** (`engine::year`): a crown that has
+//!   turned lets a few go, one that is thinning lets them go in streams, a
+//!   bare one or one in bud has none to give -- so the leaves in the air
+//!   come from the trees whose crowns are going, and a leaf is the colour of
+//!   the picture its crown is wearing (`FaceLayers::tone`), not a colour
+//!   written down here a second time.
 //!
 //! Rejected: leaves as blocks that pile up. A drift of leaves the server had
 //! to store, stream and melt is a chunk edit for every gust -- the price of a
@@ -53,6 +59,7 @@ use crate::engine::critters::quad;
 use crate::engine::mesh::pack_light;
 use crate::engine::particles::ParticleVertex;
 use crate::engine::texture::{FaceLayers, EXTRA_SNOW};
+use crate::engine::year::{self, Turn};
 use crate::logic::chunk_manager::ChunkManager;
 
 /// The most streaks of moving air alive at once. Each is one long thin quad.
@@ -151,6 +158,13 @@ pub struct Air<'a> {
     pub world_time: f32,
     /// Raining or snowing: wet ground raises no dust.
     pub wet: bool,
+    /// The pictures, for the colour a leaf takes from its crown's
+    /// (`FaceLayers::tone`). `None` falls back to the colours in
+    /// `leaf_colour`, which is what a test without an atlas gets.
+    pub layers: Option<&'a crate::engine::texture::FaceLayers>,
+    /// The generator, for whether a place has a winter to drop leaves for
+    /// at all (`year::has_winter`). `None` -- a test's flat world -- has one.
+    pub worldgen: Option<&'a primitive_shared::worldgen::WorldGen>,
 }
 
 /// The pool.
@@ -300,7 +314,16 @@ impl Breeze {
         let cell = |at: Vec3| air.chunks.block_at(at.x.floor() as i32, at.y.floor() as i32, at.z.floor() as i32);
         let down = cell(next.as_vec3());
         if down.is_some_and(|b| types::is_collidable(b) || types::is_liquid(b)) {
-            if leaf.velocity.y < 0.0 && next.y.floor() < leaf.position.y.floor() {
+            // **Down on what is under it, not on what is beside it.** A leaf
+            // falling past a trunk's corner meets the trunk's cell on a
+            // diagonal step; landing it then put it on the top of a cell
+            // it was not over, lying on the air beside the trunk. Only the
+            // cell straight under where it is now is a floor; anything else
+            // it met is a wall it slides down.
+            let under = cell(glam::DVec3::new(leaf.position.x, next.y, leaf.position.z).as_vec3());
+            let floor = under.is_some_and(|b| types::is_collidable(b) || types::is_liquid(b));
+            if floor && leaf.velocity.y < 0.0 && next.y.floor() < leaf.position.y.floor() {
+                let down = under;
                 // Down on the top of whatever it met, and it lies there.
                 leaf.position.y = next.y.floor() + if down.is_some_and(types::is_liquid) { 0.9 } else { 1.02 };
                 leaf.landed = true;
@@ -423,10 +446,16 @@ impl Breeze {
             while air.chunks.block_at(x, bottom - 1, z).is_some_and(sheds) {
                 bottom -= 1;
             }
-            if !air.chunks.block_at(x, bottom - 1, z).is_some_and(types::is_air) || self.random() >= chance {
+            if !air.chunks.block_at(x, bottom - 1, z).is_some_and(types::is_air) {
                 return;
             }
-            let colour = self.leaf_colour(block, season);
+            // **This tree's day** (`engine::year`): the season's chance, and
+            // then what this crown has left to give.
+            let turn = crown_turn_at(air, x, y, z, block);
+            if self.random() >= chance * crown_share(turn, season) {
+                return;
+            }
+            let colour = self.crown_colour(air, block, turn, season);
             let at = Vec3::new(x as f32 + self.random(), bottom as f32 - 0.1, z as f32 + self.random());
             let life = self.between(9.0, 14.0);
             let phase = self.between(0.0, 6.0);
@@ -441,6 +470,31 @@ impl Breeze {
                 landed: false,
             });
             return;
+        }
+    }
+
+    /// The colour of the picture the crown is wearing -- an autumn leaf from
+    /// a thinning crown is the autumn picture's, not the twigs' -- a shade
+    /// apart leaf to leaf; or, without an atlas, `leaf_colour`'s.
+    fn crown_colour(&mut self, air: &Air<'_>, block: BlockId, turn: Option<Turn>, season: Season) -> [f32; 3] {
+        let leaves = match turn {
+            Some(Turn::Thin) => Some(Turn::Autumn),
+            other => other,
+        };
+        let tone = air.layers.and_then(|layers| {
+            let summer = layers.layer_for_face(block, 0);
+            let worn = match leaves {
+                Some(turn) => layers.turned(summer, turn).unwrap_or(summer),
+                None => summer,
+            };
+            layers.tone(worn)
+        });
+        match tone {
+            Some(rgb) => {
+                let tone = self.between(0.85, 1.12);
+                rgb.map(|c| c * tone)
+            }
+            None => self.leaf_colour(block, season),
         }
     }
 
@@ -545,6 +599,38 @@ pub fn sheds(block: BlockId) -> bool {
             | types::BLOCK_APPLE_LEAVES_FRUIT
             | types::BLOCK_ACACIA_LEAVES
     )
+}
+
+/// **What a crown is wearing today** (`engine::year`): its tree's turn, or
+/// `None` for a crown in full leaf -- and for one that never turns (an acacia,
+/// a palm), and one in a country with no winter.
+fn crown_turn_at(air: &Air<'_>, x: i32, y: i32, z: i32, block: BlockId) -> Option<Turn> {
+    if !year::deciduous(block) {
+        return None;
+    }
+    if let Some(world) = air.worldgen {
+        let (warmth, _) = world.climate_at(x, y, z);
+        let swing = primitive_shared::season::seasonal_swing(world.latitude_degrees(z));
+        if !year::has_winter(warmth, swing) {
+            return None;
+        }
+    }
+    let trunks = air.chunks.trunks_near(types::ChunkPos::from_world(x as f32, z as f32));
+    year::crown_turn(year::YearKey::at(air.world_time).day(), year::column_phase(x, z, &trunks))
+}
+
+/// **How much of the season's chance one crown takes**, by what it is
+/// wearing: a crown that has turned gives its share, one that is thinning
+/// gives twice it -- that is what thinning is -- and a bare one or one only
+/// in bud has nothing to give. A crown still green in autumn lets a leaf go
+/// now and then, a quarter as often.
+fn crown_share(turn: Option<Turn>, season: Season) -> f32 {
+    match (turn, season) {
+        (Some(Turn::Bare | Turn::Bud), _) => 0.0,
+        (Some(Turn::Thin), _) => 2.0,
+        (None, Season::Autumn) => 0.25,
+        _ => 1.0,
+    }
 }
 
 /// The chance a crown found by a look lets a leaf go, by season and wind.

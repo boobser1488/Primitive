@@ -54,6 +54,8 @@ pub fn step(
     particles: &mut particles::Particles,
     critters: &mut critters::Critters,
     breeze: &mut breeze::Breeze,
+    // The pictures, for the colour of a leaf off a crown (`breeze`).
+    face_layers: &crate::engine::texture::FaceLayers,
     entities: &mut logic::entities::Entities,
     hand: &mut hand::Hand,
     rod_hold: &mut logic::fishing::Hold,
@@ -217,6 +219,8 @@ pub fn step(
             wind: primitive_shared::raft::wind(sky.world_days(), weather),
             world_time: sky.world_days(),
             wet: weather.is_wet(),
+            layers: Some(face_layers),
+            worldgen: Some(worldgen),
         },
         dt,
     );

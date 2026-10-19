@@ -211,6 +211,13 @@ PRIMITIVE_EYE_DRIFT=<dx>,<dz>           carry PRIMITIVE_EYE along at so many
 PRIMITIVE_CPU_SPLIT=1                   a [cpu] line beside [F3]: the frame's
                                         own `sim` phase by phase, and what the
                                         mesh dispatch spent copying
+PRIMITIVE_SEASON_DAY=<0..40>            open the world on that day of the year
+                                        (spring 0..10, summer 10..20, autumn
+                                        20..30, winter 30..40), the hour kept:
+                                        the server's clock, so the snow line
+                                        and the cold come with it. Forward
+                                        only, and saved with the world -- use
+                                        a world kept for photographs
 ```
 
 `sim`, `encode` and `present` add straight onto the GPU's time now, because
@@ -290,6 +297,9 @@ PRIMITIVE_OPT_SIPHASH=1           the client's chunk map back on SipHash
                                   (`ChunkHasher`)
 PRIMITIVE_OPT_READOUT_EVERY_FRAME=1  the F3 page built on every frame the
                                   stats are on, as benches paid for it
+PRIMITIVE_OPT_SEASONS=0           summer's pictures in every month: the
+                                  turf and the crowns as they were before
+                                  `engine::year` turned them
 ```
 
 **With shadows on, the four `NO_` switches measure nothing.** The terrain is

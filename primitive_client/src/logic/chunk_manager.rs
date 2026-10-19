@@ -128,6 +128,13 @@ pub struct ChunkManager {
     /// **Hashed by [`ChunkHasher`], not by the standard map's SipHash.**
     /// See there for what that is worth and why it is safe here.
     loaded: HashMap<ChunkPos, std::sync::Arc<PackedChunk>, ChunkHash>,
+    /// Where the trees of each loaded chunk stand: the world column of every
+    /// trunk's foot (`trunks_in`). What the mesher tells one tree's crown
+    /// from its neighbour's by, so a wood turns tree by tree
+    /// (`engine::year`). Found as a chunk arrives and again when a log in
+    /// it changes, by a palette scan that dismisses a section without wood
+    /// in a comparison.
+    trunks: HashMap<ChunkPos, Vec<(i32, i32)>, ChunkHash>,
     /// Chunks that have arrived from the server but haven't been
     /// integrated yet (integration is budgeted -- see `integrate_chunks`
     /// in main.rs).
@@ -321,6 +328,7 @@ impl ChunkManager {
     pub fn new(render_distance: i32) -> Self {
         Self {
             loaded: HashMap::default(),
+            trunks: HashMap::default(),
             arrived: HashSet::new(),
             pending: HashMap::new(),
             render_distance: render_distance.max(1),
@@ -971,9 +979,27 @@ impl ChunkManager {
         let mut found = Vec::new();
         chunk.cells_where(primitive_shared::types::is_carcass, |x, y, z| found.push((x0 + x as i32, y as i32, z0 + z as i32)));
         self.carcasses.extend(found);
+        self.trunks.insert(pos, trunks_in(&chunk));
         let shared = std::sync::Arc::new(chunk);
         self.loaded.insert(pos, std::sync::Arc::clone(&shared));
         shared
+    }
+
+    /// **The trunks of the trees round a chunk**: the feet of every trunk in
+    /// it and the eight chunks about it, by world column. Everything a crown
+    /// in the chunk can belong to -- a crown reaches `year::TRUNK_REACH`
+    /// from its trunk, well inside one chunk's width -- and the same list
+    /// for a column whichever of the two chunks either side of a seam asks.
+    pub fn trunks_near(&self, pos: ChunkPos) -> Vec<(i32, i32)> {
+        let mut near = Vec::new();
+        for dz in -1..=1 {
+            for dx in -1..=1 {
+                if let Some(found) = self.trunks.get(&ChunkPos::new(pos.x + dx, pos.z + dz)) {
+                    near.extend_from_slice(found);
+                }
+            }
+        }
+        near
     }
 
     pub fn unload(&mut self, pos: ChunkPos) {
@@ -981,6 +1007,7 @@ impl ChunkManager {
         // the chunk when it is asked for again.
         self.forget_bodies(pos, true);
         self.loaded.remove(&pos);
+        self.trunks.remove(&pos);
         self.pending.remove(&pos);
         self.arrived.remove(&pos);
     }
@@ -1079,9 +1106,19 @@ impl ChunkManager {
         if shared.get(lx, gy as usize, lz) == block_id {
             return None; // nothing changed; don't force a re-mesh
         }
+        let was = shared.get(lx, gy as usize, lz);
         // Copies only if a lighting worker is still holding this chunk,
         // which is a window of a few milliseconds after it arrives.
         std::sync::Arc::make_mut(shared).set(lx, gy as usize, lz, block_id);
+        // A tree felled or grown: its chunk's trunks again. A log above a
+        // trunk's foot changes nothing, but the scan is a palette walk and
+        // a felling is a rare thing; the ground under a foot going is a
+        // foot going too, so the cell under a log is asked as well.
+        let near_wood = |id: BlockId| primitive_shared::wood::is_log(id);
+        if near_wood(was) || near_wood(block_id) || (gy + 1 < CHUNK_SIZE_Y as i32 && near_wood(shared.get(lx, gy as usize + 1, lz))) {
+            let found = trunks_in(shared);
+            self.trunks.insert(pos, found);
+        }
         if primitive_shared::types::is_carcass(block_id) {
             self.carcasses.insert((gx, gy, gz));
         } else {
@@ -1113,6 +1150,29 @@ impl ChunkManager {
         }
         Some(pos)
     }
+}
+
+/// **The feet of the trunks standing in a chunk**, by world column: an
+/// upright log on ground that is neither wood nor leaf. A limb's upturned
+/// end stands on a limb or on air and is not a trunk -- a second "trunk"
+/// half way along a bough would split one crown between two trees, half of
+/// it bare a day before the rest.
+pub fn trunks_in(chunk: &PackedChunk) -> Vec<(i32, i32)> {
+    use primitive_shared::types::{block_axis, is_collidable, is_leafy, Axis};
+    let (x0, z0) = (chunk.pos.x * CHUNK_SIZE_X as i32, chunk.pos.z * CHUNK_SIZE_Z as i32);
+    let mut found: Vec<(i32, i32)> = Vec::new();
+    chunk.cells_where(primitive_shared::wood::is_log, |x, y, z| {
+        if y == 0 || block_axis(chunk.get(x, y, z)) != Axis::Y {
+            return;
+        }
+        let under = chunk.get(x, y - 1, z);
+        if is_collidable(under) && !is_leafy(under) && !primitive_shared::wood::is_tree_wood(under) {
+            found.push((x0 + x as i32, z0 + z as i32));
+        }
+    });
+    found.sort_unstable();
+    found.dedup();
+    found
 }
 
 #[cfg(test)]

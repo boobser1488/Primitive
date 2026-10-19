@@ -175,8 +175,21 @@ pub struct FaceLayers {
     /// Which layers are the top of open ground, a bit a layer. See
     /// `is_ground`.
     ground: std::sync::Arc<[u64]>,
-    /// The side pictures of the two turfs: their cuts. See `is_turf_cut`.
-    turf_cuts: [u32; 2],
+    /// The side pictures of the two turfs, and the year's turns of them:
+    /// their cuts. See `is_turf_cut`.
+    turf_cuts: [u32; 6],
+    /// **The year's turns of every layer** (`engine::year`): `year::TURNS`
+    /// entries a layer, the layer of that turn of its picture or nought for
+    /// none. Empty for a table that has none, which turns nothing.
+    year: std::sync::Arc<[u16]>,
+    /// The colour each terrain layer's drawn texels average to, for what is
+    /// coloured *from* a picture rather than drawn with it: a leaf falling
+    /// off a crown is the colour of the crown it fell from (`breeze`).
+    tones: std::sync::Arc<[[u8; 3]]>,
+    /// Which layers have any turn at all, a bit a layer: the face loop's
+    /// one question of a face before it asks the year anything. See
+    /// `turns`.
+    turning: std::sync::Arc<[u64]>,
 }
 
 /// **The kinds whose top is open ground** -- what the large-scale variation
@@ -1138,7 +1151,10 @@ impl FaceLayers {
             hung: embedded_hung(),
             mossy: std::sync::Arc::from(Vec::new()),
             ground: std::sync::Arc::from(Vec::new()),
-            turf_cuts: [0; 2],
+            turf_cuts: [0; 6],
+            year: std::sync::Arc::from(Vec::new()),
+            tones: std::sync::Arc::from(Vec::new()),
+            turning: std::sync::Arc::from(Vec::new()),
         }
         .with_ground()
     }
@@ -1165,7 +1181,10 @@ impl FaceLayers {
             hung: embedded_hung(),
             mossy: std::sync::Arc::from(Vec::new()),
             ground: std::sync::Arc::from(Vec::new()),
-            turf_cuts: [0; 2],
+            turf_cuts: [0; 6],
+            year: std::sync::Arc::from(Vec::new()),
+            tones: std::sync::Arc::from(Vec::new()),
+            turning: std::sync::Arc::from(Vec::new()),
         }
         .with_ground()
     }
@@ -1196,7 +1215,10 @@ impl FaceLayers {
             hung: embedded_hung(),
             mossy: std::sync::Arc::from(Vec::new()),
             ground: std::sync::Arc::from(Vec::new()),
-            turf_cuts: [0; 2],
+            turf_cuts: [0; 6],
+            year: std::sync::Arc::from(Vec::new()),
+            tones: std::sync::Arc::from(Vec::new()),
+            turning: std::sync::Arc::from(Vec::new()),
         }
         .with_ground()
     }
@@ -1369,7 +1391,12 @@ impl FaceLayers {
     fn with_ground(mut self) -> Self {
         let mut bits = vec![0u64; (crate::engine::mesh::MAX_TEXTURE_LAYERS / 64) as usize];
         let mown = primitive_shared::garden::mown(primitive_shared::types::BLOCK_GRASS);
-        let layers: Vec<u32> = ground_kinds().chain(mown).map(|kind| self.layer_for_face(kind, 0)).collect();
+        let mut layers: Vec<u32> = ground_kinds().chain(mown).map(|kind| self.layer_for_face(kind, 0)).collect();
+        // ...and every turn of them the year gives (`engine::year`): an
+        // autumn meadow is still the meadow, and lies under the same drifts
+        // of lush and dry as the summer one did.
+        let turns: Vec<u32> = layers.iter().flat_map(|&layer| self.turns_of(layer)).collect();
+        layers.extend(turns);
         for layer in layers {
             // Nought is the placeholder every missing picture shares.
             if layer != 0 {
@@ -1379,9 +1406,103 @@ impl FaceLayers {
             }
         }
         self.ground = std::sync::Arc::from(bits);
-        self.turf_cuts = [primitive_shared::types::BLOCK_GRASS, primitive_shared::types::BLOCK_DRY_TURF]
+        let mut turning = vec![0u64; (crate::engine::mesh::MAX_TEXTURE_LAYERS / 64) as usize];
+        for layer in 0..crate::engine::mesh::MAX_TEXTURE_LAYERS {
+            if !self.turns_of(layer).is_empty() {
+                turning[(layer / 64) as usize] |= 1 << (layer % 64);
+            }
+        }
+        self.turning = std::sync::Arc::from(turning);
+        // The two cuts and, after them, the year's turns of them -- an autumn
+        // bank is a cut of turf as much as a summer one.
+        let cuts = [primitive_shared::types::BLOCK_GRASS, primitive_shared::types::BLOCK_DRY_TURF]
             .map(|turf| self.layer_for_face(turf, 2));
+        let mut all = [0u32; 6];
+        let turned: Vec<u32> = cuts.iter().flat_map(|&cut| self.turns_of(cut)).collect();
+        for (slot, layer) in cuts.into_iter().chain(turned).take(6).enumerate() {
+            all[slot] = layer;
+        }
+        self.turf_cuts = all;
         self
+    }
+
+    /// **Whether a layer's picture turns with the year at all**
+    /// (`engine::year`). One bit, read before anything about the column a
+    /// face stands in is worked out: nearly no face in the world turns.
+    #[inline]
+    pub fn turns(&self, layer: u32) -> bool {
+        self.turning.get((layer / 64) as usize).is_some_and(|bits| bits & (1 << (layer % 64)) != 0)
+    }
+
+    /// Every turn the year has of a layer's picture (`engine::year`).
+    fn turns_of(&self, layer: u32) -> Vec<u32> {
+        let start = layer as usize * crate::engine::year::TURNS;
+        self.year
+            .get(start..start + crate::engine::year::TURNS)
+            .map(|row| row.iter().filter(|&&turned| turned != 0).map(|&turned| u32::from(turned)).collect())
+            .unwrap_or_default()
+    }
+
+    /// **The layer one turn of the year makes of a picture**, if it has that
+    /// turn (`engine::year`, `tools/draw_seasons.py`).
+    #[inline]
+    pub fn turned(&self, layer: u32, turn: crate::engine::year::Turn) -> Option<u32> {
+        let at = layer as usize * crate::engine::year::TURNS + turn.index();
+        self.year.get(at).copied().filter(|&turned| turned != 0).map(u32::from)
+    }
+
+    /// **The picture a face wears on the year's day**: `layer`'s turn for
+    /// `pick` (`year::pick`), or `layer` itself.
+    ///
+    /// What a picture *is* decides which of the pick's answers it takes, and
+    /// the turns it was drawn with say what it is: a picture with a bare turn
+    /// is a broadleaf crown and takes the tree's; one with a snowed-on turn
+    /// is a conifer's and takes the snow -- on an open top only, `top_open`,
+    /// so a crown is white where snow can lie on it and nowhere else;
+    /// anything else is a ground plant and takes the litter if it has that
+    /// tree's, else the meadow's. One table read for a picture with no
+    /// turns, which is nearly every face in the world.
+    #[inline]
+    pub fn in_year(&self, layer: u32, pick: crate::engine::year::Pick, top_open: bool) -> u32 {
+        use crate::engine::year::{Pick, Turn, TURNS};
+        if pick == Pick::SUMMER {
+            return layer;
+        }
+        let start = layer as usize * TURNS;
+        let Some(row) = self.year.get(start..start + TURNS) else {
+            return layer;
+        };
+        let has = |turn: Turn| row[turn.index()];
+        let turned = if has(Turn::Bare) != 0 {
+            pick.crown.map(has)
+        } else if has(Turn::Snow) != 0 {
+            (pick.snow && top_open).then(|| has(Turn::Snow))
+        } else {
+            pick.litter.map(has).filter(|&litter| litter != 0).or_else(|| pick.ground.map(has))
+        };
+        match turned {
+            Some(turned) if turned != 0 => u32::from(turned),
+            _ => layer,
+        }
+    }
+
+    /// The colour a layer's drawn texels average to, `0..1`, if this table
+    /// knows it. See `tones`.
+    pub fn tone(&self, layer: u32) -> Option<[f32; 3]> {
+        self.tones.get(layer as usize).map(|rgb| rgb.map(|c| f32::from(c) / 255.0))
+    }
+
+    /// The same table with the year's turns given by hand, as `(summer
+    /// layer, turn, turned layer)`: what a mesh test needs to tell a bare
+    /// crown from a full one without an atlas.
+    #[cfg(test)]
+    pub fn with_year_for_test(mut self, turns: &[(u32, crate::engine::year::Turn, u32)]) -> Self {
+        let mut table = vec![0u16; crate::engine::mesh::MAX_TEXTURE_LAYERS as usize * crate::engine::year::TURNS];
+        for &(layer, turn, turned) in turns {
+            table[layer as usize * crate::engine::year::TURNS + turn.index()] = turned as u16;
+        }
+        self.year = std::sync::Arc::from(table);
+        self.with_ground()
     }
 
     /// The block's picture with moss grown over it, if this is a block that
@@ -2078,6 +2199,10 @@ pub struct TextureManager {
     reliefs: Reliefs,
     /// The things a drying rack hangs, by block kind.
     hung: HungTable,
+    /// The year's turns of every layer. See `FaceLayers::in_year`.
+    year_layers: Vec<u16>,
+    /// The colour each terrain layer averages to. See `FaceLayers::tone`.
+    tones: Vec<[u8; 3]>,
     /// One layer per block kind that can wear moss; zero for the rest. See
     /// `FaceLayers::mossy`.
     mossy_layers: Vec<u32>,
@@ -2400,6 +2525,44 @@ impl TextureManager {
             mossy_layers[block_id as usize] = (images.len() - 1) as u32;
         }
 
+        // **The year's pictures** (`engine::year`): every `seasons/` file the
+        // binary carries, loaded beside the picture it is a turn of and
+        // reached from that picture's layer through one table. A picture is
+        // found by its file -- under `blocks.toml`'s name or as one of the
+        // extras, which may be the same file in two layers -- and every
+        // layer wearing that file turns.
+        //
+        // After the moss and before the animals, because a terrain vertex
+        // has to name them; a file on disk beside the game wins over the
+        // built-in one, as for every picture.
+        let mut year_layers = vec![0u16; crate::engine::mesh::MAX_TEXTURE_LAYERS as usize * crate::engine::year::TURNS];
+        {
+            let mut layers_of: HashMap<&str, Vec<u32>> = HashMap::new();
+            for (file, &layer) in &layer_of_file {
+                layers_of.entry(file.as_str()).or_default().push(layer);
+            }
+            for (index, file) in EXTRA_TEXTURES.iter().enumerate() {
+                let layers = layers_of.entry(file).or_default();
+                if !layers.contains(&extra_layers[index]) {
+                    layers.push(extra_layers[index]);
+                }
+            }
+            for &(path, _) in crate::embedded::TEXTURES {
+                let Some((picture, turn)) = crate::engine::year::Turn::parse(path) else { continue };
+                let Some(bases) = layers_of.get(picture.as_str()) else {
+                    eprintln!("warning: {path} is a turn of {picture}, which no block or extra wears; not loaded");
+                    continue;
+                };
+                images.push(load_or_placeholder(&textures_dir.join(path), path, resolution));
+                let turned = (images.len() - 1) as u16;
+                for &base in bases {
+                    if let Some(slot) = year_layers.get_mut(base as usize * crate::engine::year::TURNS + turn.index()) {
+                        *slot = turned;
+                    }
+                }
+            }
+        }
+
         // The animals, one sheet each, cut into tiles.
         //
         // **A blank tile is not a picture, it is a "no".** The grid has
@@ -2461,6 +2624,7 @@ impl TextureManager {
         // dress half the world in glyphs. Refusing to start says so
         // instead.
         let terrain_layers = images.len() as u32;
+        let tones: Vec<[u8; 3]> = images.iter().map(drawn_tone).collect();
         anyhow::ensure!(
             terrain_layers <= crate::engine::mesh::MAX_TEXTURE_LAYERS,
             "{terrain_layers} block textures configured, but a block vertex can only \
@@ -2681,6 +2845,8 @@ impl TextureManager {
             reliefs: std::sync::Arc::from(reliefs),
             hung: std::sync::Arc::from(hung),
             mossy_layers,
+            year_layers,
+            tones,
         })
     }
 
@@ -2744,7 +2910,10 @@ impl TextureManager {
             hung: self.hung.clone(),
             mossy: self.mossy_layers.clone().into(),
             ground: std::sync::Arc::from(Vec::new()),
-            turf_cuts: [0; 2],
+            turf_cuts: [0; 6],
+            year: self.year_layers.clone().into(),
+            tones: self.tones.clone().into(),
+            turning: std::sync::Arc::from(Vec::new()),
         }
         .with_ground()
     }
@@ -3042,6 +3211,25 @@ impl CloudTexture {
 ///
 /// Returns `None` on any failure. A missing icon is a cosmetic loss and
 /// must not be a reason the game won't start.
+/// The colour a picture's drawn texels average to, in sRGB bytes: the
+/// texels a cutout keeps, or all of them for an opaque picture.
+fn drawn_tone(image: &RgbaImage) -> [u8; 3] {
+    let mut sum = [0u64; 3];
+    let mut count = 0u64;
+    for pixel in image.pixels() {
+        if pixel.0[3] >= CUTOUT_BYTE {
+            for (total, &c) in sum.iter_mut().zip(&pixel.0[..3]) {
+                *total += u64::from(c);
+            }
+            count += 1;
+        }
+    }
+    if count == 0 {
+        return [128; 3];
+    }
+    sum.map(|total| (total / count) as u8)
+}
+
 /// Where the cutout stands, as the shader compares it: `ALPHA_CUTOFF`
 /// is 0.5 and alpha arrives as a unorm, so 128 is the first byte that
 /// survives.
