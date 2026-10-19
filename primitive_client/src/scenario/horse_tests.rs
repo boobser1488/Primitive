@@ -529,3 +529,140 @@ fn a_ridden_horse_builds_its_gallop_turns_wide_at_it_and_runs_on_when_let_go_and
     assert!((11.0..=19.0).contains(&ran_on), "let go at a gallop, it stood after {ran_on:.1} blocks");
     assert!(s.corrections.is_empty(), "the server corrected the rider: {:?}", s.corrections);
 }
+
+/// The ground a ridden horse is pushed on over in
+/// `a_horse_ridden_forward_never_moves_back_against_its_rider_on_any_ground`,
+/// laid along +x from a horse saddled at `x0`.
+#[derive(Clone, Copy, Debug)]
+enum Ground {
+    Meadow,
+    /// Up a block, up another, and down them both.
+    Steps,
+    /// A ditch of water a block deep and two wide across the way: the horse
+    /// trots off the edge and meets the far bank before it has come down.
+    Ditch,
+    /// A ford a block deep up to a bank two blocks over its bed -- too high
+    /// to climb -- and pushed into for seconds.
+    FordToAWall,
+    /// Along a river's ragged edge, the water a block deep and coming in
+    /// under the horse and going out again every two blocks.
+    RaggedBank,
+    /// The generator's slope of quarter lips, up and down.
+    Slope,
+}
+
+fn lay(s: &mut Scenario, ground: Ground, x0: i32, z: i32) {
+    match ground {
+        Ground::Meadow => {}
+        Ground::Steps => {
+            s.fill((x0 + 6, GROUND + 1, z - 4), (x0 + 17, GROUND + 1, z + 4), t::BLOCK_STONE);
+            s.fill((x0 + 10, GROUND + 2, z - 4), (x0 + 13, GROUND + 2, z + 4), t::BLOCK_STONE);
+        }
+        Ground::Ditch => s.fill((x0 + 8, GROUND, z - 4), (x0 + 9, GROUND, z + 4), t::BLOCK_WATER),
+        Ground::FordToAWall => {
+            s.fill((x0 + 6, GROUND, z - 4), (x0 + 10, GROUND, z + 4), t::BLOCK_WATER);
+            s.fill((x0 + 11, GROUND + 1, z - 4), (x0 + 20, GROUND + 1, z + 4), t::BLOCK_STONE);
+        }
+        Ground::RaggedBank => {
+            for x in x0 + 4..x0 + 40 {
+                let wet_from = if (x / 2) % 2 == 0 { z } else { z + 1 };
+                s.fill((x, GROUND, wet_from), (x, GROUND, z + 5), t::BLOCK_WATER);
+            }
+        }
+        Ground::Slope => lip_hill(s, x0 + 6, z),
+    }
+}
+
+/// What a stretch of riding forward did against the rider's push.
+#[derive(Default, Debug)]
+struct Pushed {
+    /// Frames on which the horse went backwards along its own nose.
+    back_frames: usize,
+    /// The most it went back in one frame, and in all, in blocks.
+    worst: f64,
+    total: f64,
+    /// How far along its way it got.
+    went: f64,
+}
+
+/// Rides `horse` with `actions` held for `seconds`, a frame at a time,
+/// measuring every frame's move along the horse's own nose.
+fn ride_forward(s: &mut Scenario, seconds: f32, horse: primitive_shared::protocol::EntityId) -> Pushed {
+    let mut pushed = Pushed::default();
+    let start = s.horseback.as_ref().expect("fell off").feet();
+    for _ in 0..(seconds / FRAME) as usize {
+        let before = s.horseback.as_ref().expect("fell off").feet();
+        s.frame();
+        let Some(h) = s.horseback.as_ref() else {
+            panic!("fell off: {}", super::tests::horse_story(s));
+        };
+        let (fx, fz) = h.body.forward();
+        let moved = (h.feet() - before).dot(glam::DVec3::new(f64::from(fx), 0.0, f64::from(fz)));
+        // A millionth, for the rounding of an easing taken square across
+        // the nose: nothing a rider could see, and a thousand times under
+        // the least of what this caught.
+        if moved < -1e-6 {
+            pushed.back_frames += 1;
+            pushed.total -= moved;
+            pushed.worst = pushed.worst.max(-moved);
+        }
+    }
+    pushed.went = s.horseback.as_ref().expect("fell off").feet().x - start.x;
+    assert!(s.server().animal_position(horse).is_some(), "the horse is gone");
+    pushed
+}
+
+/// **"Лошадь иногда отталкивает назад."** Forward held, at a trot and at
+/// a walk, over every ground a ride meets -- the meadow, steps up and down,
+/// a ditch of water across the way, a ford up to a bank too high to climb,
+/// a river's ragged edge, a slope of lips, and the ditch again in rain --
+/// and the horse never once goes backwards along its own nose, against the
+/// rider's push, and the server never corrects the rider.
+///
+/// It went back off the far bank of every ditch it trotted into: it meets
+/// that bank before it has come down, balks (a horse in the air climbs
+/// nothing), stands -- and a standing horse used to be eased onto the
+/// server's, which was a round trip behind and still coming. Here, on the
+/// frame's clock, that was a centimetre and a half at worst in a frame;
+/// against a server on its own clock, as a player has it, six centimetres a
+/// frame and a quarter of a block in all, against a held key, before it
+/// crept up to the bank again. And in a ford, pressed against a bank, the
+/// same easing shuffled it back a hair every few frames for as long as the
+/// key was held -- 134 frames of eight seconds.
+#[test]
+fn a_horse_ridden_forward_never_moves_back_against_its_rider_on_any_ground() {
+    let rides: [(&str, Ground, &[Action], f32, bool); 9] = [
+        ("the meadow at a trot", Ground::Meadow, &[Action::Forward], 4.0, false),
+        ("steps at a trot", Ground::Steps, &[Action::Forward], 6.0, false),
+        ("a ditch at a trot", Ground::Ditch, &[Action::Forward], 5.0, false),
+        ("a ford to a wall at a trot", Ground::FordToAWall, &[Action::Forward], 6.0, false),
+        ("a ford to a wall at a walk", Ground::FordToAWall, &[Action::Forward, Action::Rein], 8.0, false),
+        ("a ragged bank at a trot", Ground::RaggedBank, &[Action::Forward], 6.0, false),
+        ("a ragged bank at a walk", Ground::RaggedBank, &[Action::Forward, Action::Rein], 6.0, false),
+        ("a slope at a trot", Ground::Slope, &[Action::Forward], 6.0, false),
+        ("a ditch at a trot in rain", Ground::Ditch, &[Action::Forward], 5.0, true),
+    ];
+    let mut failed = Vec::new();
+    for (name, ground, actions, seconds, rain) in rides {
+        let mut s = Scenario::new();
+        let (x0, z) = FIELD;
+        s.stand_at(feet_on(x0, z));
+        if rain {
+            s.server().console_command("/weather rain");
+        }
+        lay(&mut s, ground, x0, z);
+        let horse = saddled_horse(&mut s, x0, z, false);
+        mount(&mut s, horse);
+        for action in actions {
+            s.hold(*action);
+        }
+        let pushed = ride_forward(&mut s, seconds, horse);
+        eprintln!("[pushed back] {name}: {pushed:?} corrections {}", s.corrections.len());
+        assert!(pushed.went > 3.0, "{name}: the horse went only {:.2} on: {}", pushed.went, super::tests::horse_story(&s));
+        assert!(s.corrections.is_empty(), "{name}: the server corrected the rider: {:?}", s.corrections);
+        if pushed.back_frames > 0 {
+            failed.push(format!("{name}: back on {} frames, {:.4} at worst and {:.3} in all", pushed.back_frames, pushed.worst, pushed.total));
+        }
+    }
+    assert!(failed.is_empty(), "the horse went back against its rider's push:\n{}", failed.join("\n"));
+}
