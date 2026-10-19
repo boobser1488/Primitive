@@ -52,6 +52,7 @@
 //! | `PRIMITIVE_OPT_HAZE=1` | the heat haze drawn at that strength (0..1) over the ground whatever the weather, the hour and the setting say, or `=0` never drawn -- the haze pass priced in any world |
 //! | `PRIMITIVE_OPT_CROWN_INSIDES=1000` | see-through crowns keep their insides to the edge of the world, for the "before" of `lod::CROWN_INSIDES_CHUNKS` |
 //! | `PRIMITIVE_OPT_HOLLOW_ROCK=1` | the near shadow picture's solid casters as they were, faces turned away from the sun only: the "before" of `shadow::NEAR_SOLID_CASTER_CULL`, lines of sun in a lit tunnel and all |
+//! | `PRIMITIVE_OPT_SEASONS=0` | summer's pictures in every month: the turf and the crowns as they were before the year turned them (`engine::year`) |
 //! | `PRIMITIVE_OPT_SMOOTH_LEAF_SHADOW=1` | leaf shadows as they were: holes cut by a filtered fetch from the half-size picture, and far casters read where the fragment is rather than at its texel's middle -- the "before" of `shadow::leaf_shadow_level` and `texel_snapped`, the rippled smears under a palm and all |
 //!
 //! The last three change nothing about how the game draws -- they are the
@@ -727,6 +728,15 @@ pub fn smooth_leaf_shadow() -> bool {
     *ON.get_or_init(|| flag_or("PRIMITIVE_OPT_SMOOTH_LEAF_SHADOW", false))
 }
 
+/// **Whether the turf and the crowns turn with the year** (`engine::year`):
+/// `PRIMITIVE_OPT_SEASONS=0` draws summer's pictures in every month -- the
+/// world as it was before, the "before" of what the year costs a mesh, in
+/// the binary that has it.
+pub fn seasons() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| flag_or("PRIMITIVE_OPT_SEASONS", true))
+}
+
 /// Whether the sun's rays walk through a `BlockCursor`:
 /// `PRIMITIVE_OPT_SUN_CURSOR=0` is a map lookup a cell, as before.
 pub fn sun_cursor() -> bool {
@@ -1052,6 +1062,7 @@ pub fn announce() {
         (readout_every_frame(), "readout-every-frame"),
         (!entity_watch(), "no-entity-watch"),
         (!sun_cursor(), "no-sun-cursor"),
+        (!seasons(), "no-seasons"),
         (!own_figure_near(), "no-own-figure-near"),
         (hollow_rock(), "hollow-rock"),
         (smooth_leaf_shadow(), "smooth-leaf-shadow"),

@@ -140,6 +140,7 @@ fn a_settled_world(
                     insides: crate::engine::lod::crowns_keep_insides_at(chunk_distance(pos, player), true),
                     blades: crate::engine::meadow::Density::Off,
                     season: None,
+                    year: None,
                 },
             );
         }

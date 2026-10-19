@@ -126,11 +126,14 @@ fn the_whole_atlas_fits_in_what_the_gles_minimum_can_address() {
     // **A layer without a file still costs a layer**: the fire's
     // mirrored second sheet.
     let derived_layers = FLAME_FRAMES as usize;
+    // ...and the year's pictures (`engine::year`), a layer each.
+    let year_layers = crate::embedded::TEXTURES.iter().filter(|(path, _)| path.starts_with("seasons/")).count();
 
     let total = (1 // the placeholder
         + images.len()
         + EXTRA_TEXTURES.len()
         + derived_layers
+        + year_layers
         + BREAK_STAGES
         + animal_layers
         + glyph_layers) as u32;

@@ -3271,7 +3271,7 @@ fn run(
                     // `frame::streaming`.
                     frame::streaming::mesh(
                         &settings,
-                        primitive_shared::season::Season::at(sky.world_days()),
+                        sky.world_days(),
                         dt,
                         world_ready,
                         &player,
@@ -3695,6 +3695,7 @@ fn run(
                         &mut particles,
                         &mut critters,
                         &mut breeze,
+                        &face_layers,
                         &mut entities,
                         &mut hand,
                         &mut rod_hold,
@@ -8087,6 +8088,11 @@ pub(crate) struct Vegetation {
     /// The season the flowers are drawn in, or `None` for every flower in
     /// flower -- the tools' and the tests' world.
     pub season: Option<primitive_shared::season::Season>,
+    /// The day of the year the turf and the crowns are drawn on
+    /// (`engine::year`), or `None` for summer's pictures everywhere. **Every
+    /// chunk, coarse ones too**, unlike the blades and the flowers: a wood on
+    /// the horizon is as bare in January as the one the player stands in.
+    pub year: Option<crate::engine::year::YearKey>,
 }
 
 impl Vegetation {
@@ -8094,7 +8100,7 @@ impl Vegetation {
     /// before either existed.
     #[cfg_attr(not(test), allow(dead_code))]
     pub(crate) const NONE: Vegetation =
-        Vegetation { blades: crate::engine::meadow::Density::Off, reach: crate::engine::meadow::Reach::Off, season: None };
+        Vegetation { blades: crate::engine::meadow::Density::Off, reach: crate::engine::meadow::Reach::Off, season: None, year: None };
 }
 
 /// What the detail scan was last run for (`frame::streaming::mesh`): the
@@ -8127,6 +8133,8 @@ struct Detail {
     /// coarse chunk) and the season its flowers were drawn in.
     blades: crate::engine::meadow::Density,
     season: Option<primitive_shared::season::Season>,
+    /// The day of the year its turf and crowns were drawn on.
+    year: Option<crate::engine::year::YearKey>,
 }
 
 /// `PRIMITIVE_MEADOW=off|sparse|thick|lush`: the world's meadow, overridden.
@@ -8263,7 +8271,12 @@ fn restripe_detail_levels(
         let vegetation_moved = built.level == 0
             && (blades_at(distance, vegetation, built.blades) != built.blades
                 || built.season != vegetation.season);
-        if moved || relief_moved || leaves_moved || vegetation_moved || (quality_changed && built.level > 0) {
+        // ...and the year (`engine::year`), at every level: the key moves at
+        // most once a day, and then every chunk with a wood or a meadow in it
+        // goes round the dirty queue nearest first, inside the frame's
+        // meshing budget, as a player walking into new ground does.
+        let year_moved = built.year != vegetation.year;
+        if moved || relief_moved || leaves_moved || vegetation_moved || year_moved || (quality_changed && built.level > 0) {
             changed.push((pos, distance));
         }
     }
@@ -8412,7 +8425,10 @@ fn dispatch_meshing(
         if let Some(season) = vegetation.season {
             cache.in_season(season);
         }
-        chunk_lod.insert(pos, Detail { level, skyline, relief, see_through, insides, blades, season: vegetation.season });
+        if let Some(key) = vegetation.year {
+            cache.in_year(key, &chunks.trunks_near(pos));
+        }
+        chunk_lod.insert(pos, Detail { level, skyline, relief, see_through, insides, blades, season: vegetation.season, year: vegetation.year });
         mesher.submit(pos, version, level, lod_quality, cache);
         debug_stats.chunks_meshed_this_second += 1;
     }
