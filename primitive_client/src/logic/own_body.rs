@@ -994,6 +994,13 @@ pub struct OwnBody {
     /// them left out, as `still_under_the_blow` leaves it out of the trunk:
     /// what the eye's hands go by (`resting_pose`).
     resting_carry: Rig,
+    /// The hand's blow under way, as the hand last said it
+    /// (`follow_hand`): what the figure under the eye works by.
+    blow: Option<crate::logic::hand::Stroke>,
+    /// `seen_rig` with the right arm held back from the eye, as far as a
+    /// blow needs it to be (`step_hands`, `eye_rig`); nothing until it has
+    /// been worked out this frame.
+    eye_rig: Option<Rig>,
     /// Where the middle of what the figure's fist holds is, in that fist's
     /// own frame, and of what: measured wherever the thing was last built
     /// for the figure (`figure_shows_it`).
@@ -1333,6 +1340,23 @@ fn digging_by_env() -> bool {
     *DIG.get_or_init(|| std::env::var("PRIMITIVE_OWN_DIG").is_ok_and(|v| v.trim() == "1"))
 }
 
+/// **Whether the figure under the eye works this by the server's echo**
+/// rather than by the hand's own blow (`OwnBody::follow_hand`): a rod, whose
+/// work is drawing it back for a cast (`hand::Rod`), and a weapon, whose
+/// blow is a thrust (`Hand::lunge`) -- neither is a `hand::Stroke`, so the
+/// hand has no blow to lend the figure. Everything else -- a tool, a block,
+/// a stick, a fist -- swings on the hand's clock.
+fn works_by_the_echo(held: primitive_shared::types::BlockId) -> bool {
+    primitive_shared::types::block_kind(held) == primitive_shared::types::BLOCK_FISHING_ROD || primitive_shared::types::is_weapon(held)
+}
+
+/// **How near the eye the figure's own blow may bring what it swings**, in
+/// blocks, from the eye to the nearest corner of the thing (or the fist,
+/// for an empty hand); and how much of the frame the thing may cover, a
+/// share of it (`seen_in_view`). See `OwnBody::eye_rig`.
+pub(crate) const BLOW_CLEARS_THE_EYE: f32 = 0.3;
+pub(crate) const BLOW_FILLS_AT_MOST: f32 = 0.25;
+
 /// The setting, or what `PRIMITIVE_FIRST_PERSON_BODY` (`0` or `1`) says
 /// over it -- a phone cannot be driven through a menu, and a measurement
 /// with the body and without it has to differ in this one thing.
@@ -1358,6 +1382,46 @@ fn eye_over_feet(posture: Posture) -> f32 {
     };
     resting.eye(DVec3::ZERO).y as f32
 }
+
+/// **How a thing is seen**, given its corners in the eye's view space (the
+/// eye at nought, looking down -z) and a frame `fov_y` high: how near its
+/// nearest corner comes, blocks, and how much of the frame it covers, 0..1
+/// -- the box round its corners on the screen, cut to a frame `VIEW_ASPECT`
+/// wide, over the whole frame. A thing with corners on both sides of the
+/// eye's own plane wraps round the eye and covers it all; one wholly behind
+/// it covers nothing. Far away and nothing for no corners.
+pub(crate) fn seen_in_view(points: &[Vec3], fov_y: f32) -> (f32, f32) {
+    if points.is_empty() {
+        return (f32::INFINITY, 0.0);
+    }
+    let nearest = points.iter().map(|p| p.length()).fold(f32::INFINITY, f32::min);
+    let ahead = |p: &&Vec3| -p.z > IN_FRONT;
+    let in_front = points.iter().filter(ahead).count();
+    if in_front == 0 {
+        return (nearest, 0.0);
+    }
+    if in_front < points.len() {
+        return (nearest, 1.0);
+    }
+    let tan = (fov_y * 0.5).tan().max(1e-3);
+    let (mut low, mut high) = (Vec2::splat(f32::INFINITY), Vec2::splat(f32::NEG_INFINITY));
+    for p in points {
+        let on = Vec2::new(p.x, p.y) / (-p.z * tan);
+        low = low.min(on);
+        high = high.max(on);
+    }
+    let low = low.max(Vec2::new(-VIEW_ASPECT, -1.0));
+    let high = high.min(Vec2::new(VIEW_ASPECT, 1.0));
+    let size = (high - low).max(Vec2::ZERO);
+    (nearest, size.x * size.y / (4.0 * VIEW_ASPECT))
+}
+
+/// The frame's width over its height that `seen_in_view` cuts to: the
+/// desktop's, the widest the eye's figure is planned for.
+pub(crate) const VIEW_ASPECT: f32 = 16.0 / 9.0;
+/// How far in front of the eye's own plane a corner has to be to be
+/// projected, blocks: nearer is treated as round the eye.
+const IN_FRONT: f32 = 0.02;
 
 /// **The eye's own figure at work: the arms of the blow on the trunk and
 /// legs of the moment before it** -- `rig` with everything below the
@@ -1499,7 +1563,7 @@ impl OwnBody {
             on_ground: moment.on_ground,
             posture: own.posture,
             outfit: own.outfit,
-            working: own.gesture.digging || digging_by_env(),
+            working: self.blow.is_some() || (own.gesture.digging && works_by_the_echo(own.outfit.holding)) || digging_by_env(),
             guard: arms.guard,
             shield: arms.shield(),
             draw: arms.draw,
@@ -1515,11 +1579,21 @@ impl OwnBody {
         };
         // A new one-off, from its beginning, as another player's is begun --
         // not the one already standing in the first line seen.
-        if self.gesture.is_some_and(|count| count != own.gesture.count) && own.gesture.last != primitive_shared::protocol::Action::Nothing {
+        // ...but not a blow the hand struck itself: that one is already
+        // under way, on the hand's clock (`follow_hand`).
+        let struck_by_the_hand = match own.gesture.last {
+            primitive_shared::protocol::Action::Strike => !works_by_the_echo(own.outfit.holding),
+            primitive_shared::protocol::Action::Mow => true,
+            _ => false,
+        };
+        if self.gesture.is_some_and(|count| count != own.gesture.count) && own.gesture.last != primitive_shared::protocol::Action::Nothing && !struck_by_the_hand {
             let held = (own.outfit.holding != primitive_shared::types::BLOCK_AIR).then_some(own.outfit.holding);
             self.animator.begin(own.gesture.last, held);
         }
         self.gesture = Some(own.gesture.count);
+        if let Some(blow) = self.blow {
+            self.animator.lead_work(blow.phase);
+        }
         self.animator.step(dt, &drive);
         // The screen's arms sway with the eye's look: they are the eye's.
         self.sway.step(dt, Vec2::new(moment.look_yaw, moment.pitch), velocity, moment.on_ground);
@@ -1546,6 +1620,7 @@ impl OwnBody {
         self.fov_y = moment.fov_y;
         self.looking_about = moment.free_look.is_some();
         self.carry = self.steady_carry();
+        self.eye_rig = None;
         // The arms as the still rig has them -- eased toward the pose with
         // no work in it, from where the whole one started -- carried the
         // same way.
@@ -1995,11 +2070,17 @@ impl OwnBody {
     /// change of slot does not jerk the arm. Called once a frame after the
     /// hand's clocks (`Hand::update`) and before the arms are built.
     pub fn step_hands(&mut self, dt: f32, held: Option<primitive_shared::types::BlockId>, models: Option<&crate::engine::texture::TextureManager>) {
-        self.step_hands_holding(dt, held, eye_hold(held, models));
+        self.step_hands_holding(dt, held, eye_hold(held, models), models);
     }
 
     /// `step_hands`, the way the fist holds `held` decided.
-    fn step_hands_holding(&mut self, dt: f32, held: Option<primitive_shared::types::BlockId>, hold: EyeHold) {
+    fn step_hands_holding(
+        &mut self,
+        dt: f32,
+        held: Option<primitive_shared::types::BlockId>,
+        hold: EyeHold,
+        models: Option<&crate::engine::texture::TextureManager>,
+    ) {
         let length = match hold {
             EyeHold::Haft(length) => length,
             EyeHold::Spear => 1.0,
@@ -2009,6 +2090,106 @@ impl OwnBody {
         let heavy = if bow || length <= 0.0 { 0.0 } else { heaviness(held, length) };
         self.sway.heavy += (heavy - self.sway.heavy) * (1.0 - (-dt.max(0.0) * STRIDE_EASE).exp());
         self.equip.step(dt.max(0.0), held);
+        self.eye_rig = Some(self.eye_rig(models));
+    }
+
+    /// **The hand's blow, for the figure under the eye to work by**, once a
+    /// frame (`Hand::body_motion`'s `stroke`): its next `step` swings the
+    /// figure's arm through the same blow at the same moment
+    /// (`Animator::lead_work`), instead of through the blow the server's
+    /// echo of the dig starts a round trip later on a clock of its own.
+    ///
+    /// "Топор при взмахе иногда резко отбрасывает влево": the figure under
+    /// the eye chopped by `Gesture::digging`, every `hand::dig_seconds` from
+    /// whenever the echo arrived -- a second and a fifth a blow for an axe
+    /// at the turf, against the hand's half second fitted to the bite. Where
+    /// it holds what is held, a look past forty degrees down, that was the
+    /// blow the eye saw: out of step with the knock and the block giving,
+    /// and on no two blows alike. Everybody else still sees the echo; only
+    /// this figure is the hand's.
+    pub fn follow_hand(&mut self, blow: Option<crate::logic::hand::Stroke>) {
+        self.blow = blow;
+    }
+
+    /// **The rig the figure under the eye is drawn in**: `seen_rig`, with the
+    /// right arm held back from the eye as far as `eye_rig` worked out this
+    /// frame.
+    fn drawn_rig(&self) -> Rig {
+        self.eye_rig.unwrap_or_else(|| self.seen_rig())
+    }
+
+    /// **`seen_rig`, the arms of a blow held back until what they swing
+    /// clears the eye**: no corner of the thing in the right fist nearer the
+    /// eye than `BLOW_CLEARS_THE_EYE`, and the thing spanning no more of the
+    /// view than `BLOW_FILLS_AT_MOST` -- found by easing the arms from the
+    /// blow towards the figure at rest (`resting_carry`) until it does.
+    ///
+    /// The figure's blow is everybody else's (`player_pose::chop`): from
+    /// outside a haft goes up over the shoulder and down. Under the eye that
+    /// shoulder is the eye's, and the head of the axe came up through the
+    /// camera at the top of every wind-up, a third of the screen of grey
+    /// blade sweeping past the eye at forty-five and fifty degrees down. Here
+    /// alone the blow is cut short at the top; the shadow (`whole`) and
+    /// everybody watching keep it whole. Rejected: *a lower wind-up for the
+    /// figure everywhere* -- the swing a watcher reads a chop by would be
+    /// gone for a fault only the striker's own eye has; and *the far plane
+    /// of the hand's depth slice moved in* -- the blade would be cut in two
+    /// by the near plane rather than kept out of the eye.
+    fn eye_rig(&self, models: Option<&crate::engine::texture::TextureManager>) -> Rig {
+        use crate::logic::player_model::{held_points_on, Figure};
+        use crate::logic::player_pose::Arm;
+        let worked = self.seen_rig();
+        let (Some(pose), Some(feet)) = (self.pose.as_ref(), self.drawn_feet()) else {
+            return worked;
+        };
+        if !matches!(pose.arm, Some(Arm::Chop { .. } | Arm::Swing(_) | Arm::Mow(_) | Arm::Thrust(_))) {
+            return worked;
+        }
+        let at = (feet - self.feet).as_vec3();
+        let eye = Vec3::Y * eye_over_feet(pose.posture);
+        let look = Vec3::new(self.look_yaw.cos() * self.pitch.cos(), self.pitch.sin(), self.look_yaw.sin() * self.pitch.cos());
+        let view = Mat4::look_to_rh(eye, look, Vec3::Y);
+        let seen = |rig: &Rig| {
+            let points: Vec<Vec3> = held_points_on(pose, &Figure::new(pose, rig, at), models).iter().map(|p| view.transform_point3(*p)).collect();
+            seen_in_view(&points, self.fov_y)
+        };
+        // **Never nearer, nor bigger, than at rest** where the rest itself is
+        // nearer than the bar: looking straight down the haft held at the hip
+        // stands up towards the eye, and the hold the owner approved is not
+        // what this is for.
+        let rest = self.swung_back(self.resting_carry);
+        let (near_at_rest, cover_at_rest) = seen(&rest);
+        let (nearest_let, cover_let) = (BLOW_CLEARS_THE_EYE.min(near_at_rest) - 1e-3, BLOW_FILLS_AT_MOST.max(cover_at_rest) + 1e-3);
+        let clears = |rig: &Rig| {
+            let (nearest, cover) = seen(rig);
+            nearest >= nearest_let && cover <= cover_let
+        };
+        if clears(&worked) {
+            return worked;
+        }
+        let between = |s: f32| {
+            let mut rig = worked;
+            for side in 0..2 {
+                for axis in 0..3 {
+                    rig.shoulder[side][axis] = rest.shoulder[side][axis] + (worked.shoulder[side][axis] - rest.shoulder[side][axis]) * s;
+                }
+                rig.elbow[side] = rest.elbow[side] + (worked.elbow[side] - rest.elbow[side]) * s;
+                rig.wrist[side] = rest.wrist[side] + (worked.wrist[side] - rest.wrist[side]) * s;
+            }
+            rig
+        };
+        // The most of the blow that clears, by halving: nought is the
+        // figure at rest, which is where the hand-over leaves the thing.
+        let (mut low, mut high) = (0.0f32, 1.0f32);
+        for _ in 0..12 {
+            let mid = 0.5 * (low + high);
+            if clears(&between(mid)) {
+                low = mid;
+            } else {
+                high = mid;
+            }
+        }
+        between(low)
     }
 
     /// The body, appended to the actor mesh, measured from `origin` and lit
@@ -2022,7 +2203,7 @@ impl OwnBody {
         let first = vertices.len();
         crate::logic::player_model::append_first_person(
             pose,
-            &self.seen_rig(),
+            &self.drawn_rig(),
             (feet - origin.as_dvec3()).as_vec3(),
             self.figure_arms(),
             self.left_out(),
@@ -2066,7 +2247,7 @@ impl OwnBody {
         if !drawn && self.handed_over() <= 0.0 {
             return;
         }
-        let rig = self.seen_rig();
+        let rig = self.drawn_rig();
         let mut scratch = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
         let (vertices, indices, item_vertices, item_indices) =
             if drawn { (vertices, indices, item_vertices, item_indices) } else { (&mut scratch.0, &mut scratch.1, &mut scratch.2, &mut scratch.3) };
@@ -2593,6 +2774,11 @@ fn into_view_model(
 pub(crate) struct HeldSeen {
     pub screen: bool,
     pub middle: Option<Vec2>,
+    /// How near the eye the nearest corner of the thing comes, blocks, and
+    /// how much of the frame it covers (`seen_in_view`); an empty hand's
+    /// fist is measured as the thing when the figure's arms are drawn.
+    pub nearest: f32,
+    pub cover: f32,
 }
 
 impl OwnBody {
@@ -2602,11 +2788,13 @@ impl OwnBody {
     /// screen's arms are the ones drawn (`screen_hands`) -- the screen's by
     /// `build_hands_into`; and the middle of whichever is drawn, seen from
     /// `to_world` (the camera's view to the world less `origin`) through a
-    /// field `fov_y` high.
+    /// field `fov_y` high, with how near it comes and how much it covers.
     ///
     /// A haft `haft` blocks long in the screen's fist, the way the atlas's
     /// model of a tool would have it held (`eye_hold`): a test has no atlas,
     /// and without one a tool is held as a block and swung as a push.
+    /// `None` holds it as `eye_hold` does without an atlas: a block, or an
+    /// empty fist.
     #[cfg(test)]
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn what_the_eye_sees_held(
@@ -2617,9 +2805,10 @@ impl OwnBody {
         fov_y: f32,
         motion: crate::logic::hand::BodyMotion,
         held: primitive_shared::types::BlockId,
-        haft: f32,
+        haft: Option<f32>,
     ) -> HeldSeen {
-        self.step_hands_holding(dt, Some(held), EyeHold::Haft(haft));
+        let hold = haft.map_or_else(|| eye_hold(Some(held), None), EyeHold::Haft);
+        self.step_hands_holding(dt, Some(held), hold, None);
         let layers = crate::engine::texture::FaceLayers::empty_for_test();
         let light = LightMap::new();
         let mut figure = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
@@ -2628,8 +2817,16 @@ impl OwnBody {
         let points: Vec<Vec3> = if screen {
             let mut hands = FirstPersonHands::default();
             let shown = self.equip.shows(Some(held));
-            self.build_hands_holding(origin, &light, to_world, fov_y, motion, shown, EyeHold::Haft(haft), &layers, None, &mut hands);
+            self.build_hands_holding(origin, &light, to_world, fov_y, motion, shown, hold, &layers, None, &mut hands);
             hands.held.0.iter().map(|v| Vec3::from(v.position)).chain(hands.items.0.iter().map(|v| Vec3::from(v.position))).collect()
+        } else if held == primitive_shared::types::BLOCK_AIR {
+            match (self.pose.as_ref(), self.drawn_feet()) {
+                (Some(pose), Some(feet)) => {
+                    let figure = crate::logic::player_model::Figure::new(pose, &self.drawn_rig(), (feet - origin.as_dvec3()).as_vec3());
+                    vec![crate::logic::player_model::fist_of(&figure, crate::logic::player_pose::Side::Right)]
+                }
+                _ => Vec::new(),
+            }
         } else {
             figure.0.iter().map(|v| Vec3::from(v.position)).chain(figure.2.iter().map(|v| Vec3::from(v.position))).collect()
         };
@@ -2638,7 +2835,9 @@ impl OwnBody {
             let m = points.iter().fold(Vec3::ZERO, |sum, p| sum + view.transform_point3(*p)) / points.len() as f32;
             Vec2::new(m.x, m.y) / (-m.z * (fov_y * 0.5).tan())
         });
-        HeldSeen { screen, middle }
+        let seen: Vec<Vec3> = points.iter().map(|p| view.transform_point3(*p)).collect();
+        let (nearest, cover) = seen_in_view(&seen, fov_y);
+        HeldSeen { screen, middle, nearest, cover }
     }
 }
 

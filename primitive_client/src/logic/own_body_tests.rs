@@ -1087,12 +1087,16 @@ fn a_rider_faces_the_horse_however_the_eye_looks() {
     assert!(back.y.abs() < 1e-9 && back.normalize().dot(-DVec3::new(0.4f64.cos(), 0.0, 0.4f64.sin())) > 1.0 - 1e-6, "the rider is stood back {back}, not along the horse");
 }
 
-/// **A blow the server tells of is struck by the figure**, as another
-/// player's is: looked down at, the figure's own arm swings the axe. Not the
-/// one-off already standing in the first line seen, which was struck
-/// before anybody was drawn.
+/// **A blow is struck by the figure when the hand strikes it, and once**:
+/// looked down at, the figure's own arm swings the axe on the hand's blow
+/// (`OwnBody::follow_hand`), at the hand's moment in it. The server's word
+/// of the same blow, a round trip later, used to begin the figure's swing
+/// (as another player's is begun): a second blow, late, on its own clock
+/// -- the axe thrown about past the eye at a look down. A spear still
+/// thrusts by the server's word: the hand's thrust is not a blow it lends.
 #[test]
-fn a_blow_the_server_tells_of_is_struck_by_the_figure() {
+fn a_blow_is_struck_by_the_figure_when_the_hand_strikes_it_and_not_again_when_the_server_says_so() {
+    use crate::logic::player_pose::Arm;
     let mut own = me(Posture::Standing, Outfit { holding: primitive_shared::types::BLOCK_STONE_AXE, ..Outfit::BARE });
     own.gesture.last = primitive_shared::protocol::Action::Strike;
     own.gesture.count = 3;
@@ -1104,7 +1108,22 @@ fn a_blow_the_server_tells_of_is_struck_by_the_figure() {
     assert!(body.pose().expect("a body").arm.is_none(), "a blow struck before the first line was begun");
     own.gesture.count = 4;
     step(&mut body, &own);
-    assert!(matches!(body.pose().expect("a body").arm, Some(crate::logic::player_pose::Arm::Swing(_))), "the figure did not swing");
+    assert!(body.pose().expect("a body").arm.is_none(), "the server's word of the hand's blow struck it again: {:?}", body.pose().map(|p| p.arm));
+    body.follow_hand(Some(crate::logic::hand::Stroke { phase: 0.3, impact: 0.42, heft: 0.5, target: None }));
+    step(&mut body, &own);
+    match body.pose().expect("a body").arm {
+        Some(Arm::Chop { phase, .. }) => assert!((phase - 0.3).abs() < 1e-6, "the figure's blow is at {phase}, the hand's at 0.3"),
+        other => panic!("the hand struck and the figure did not: {other:?}"),
+    }
+    // ...and a spear's thrust is still the server's to tell.
+    let mut spear = me(Posture::Standing, Outfit { holding: primitive_shared::types::BLOCK_FLINT_SPEAR, ..Outfit::BARE });
+    spear.gesture.last = primitive_shared::protocol::Action::Strike;
+    spear.gesture.count = 1;
+    let mut body = OwnBody::new();
+    step(&mut body, &spear);
+    spear.gesture.count = 2;
+    step(&mut body, &spear);
+    assert!(matches!(body.pose().expect("a body").arm, Some(Arm::Thrust(_))), "the spear did not thrust");
 }
 
 /// **What the figure's fist holds is drawn only while its arms are**, and
@@ -1427,7 +1446,7 @@ fn hands_frame_by_frame(
             _ => {}
         }
         body.step(FRAME, &Moment { feet, look_yaw, pitch, on_ground: true, own: Some(&own), horse_yaw: None, free_look: None, fov_y: FOV });
-        body.step_hands_holding(FRAME, Some(in_slot), hold);
+        body.step_hands_holding(FRAME, Some(in_slot), hold, None);
         let eye = eye_over(Posture::Standing, feet, 0.0).as_vec3();
         let look = Vec3::new(look_yaw.cos() * pitch.cos(), pitch.sin(), look_yaw.sin() * pitch.cos());
         let mut hands = FirstPersonHands::default();
@@ -1630,7 +1649,7 @@ fn a_change_of_slot_lowers_the_old_thing_and_raises_the_new() {
     let (mut lows, mut shown) = (Vec::new(), Vec::new());
     for frame in 0..60 {
         let held = if frame < 10 { BLOCK_STONE_AXE } else { BLOCK_COBBLESTONE };
-        body.step_hands_holding(FRAME, Some(held), EyeHold::Block);
+        body.step_hands_holding(FRAME, Some(held), EyeHold::Block, None);
         lows.push(body.equip.reach().fist.y);
         shown.push(body.equip.shows(Some(held)));
     }
@@ -1841,7 +1860,7 @@ fn held_on_screen(held: primitive_shared::types::BlockId, hold: EyeHold, speed: 
         let mut feet = FEET;
         feet.x += frame as f64 * f64::from(FRAME) * speed;
         body.step(FRAME, &Moment { feet, look_yaw: 0.0, pitch, on_ground: true, own: Some(&own), horse_yaw: None, free_look: None, fov_y: fov });
-        body.step_hands_holding(FRAME, Some(held), hold);
+        body.step_hands_holding(FRAME, Some(held), hold, None);
         let eye = eye_over(Posture::Standing, feet, 0.0).as_vec3();
         let look = Vec3::new(pitch.cos(), pitch.sin(), 0.0);
         let mut hands = FirstPersonHands::default();
@@ -1987,7 +2006,7 @@ fn slow_look_down(rate: f32, fov_degrees: f32, dt: impl Fn(usize) -> f32) -> Vec
         let down = ((t - 0.3).max(0.0) * rate).min(80.0);
         let pitch = -down.to_radians();
         body.step(step, &Moment { feet: FEET, look_yaw: 0.0, pitch, on_ground: true, own: Some(&own), horse_yaw: None, free_look: None, fov_y: fov });
-        body.step_hands_holding(step, Some(BLOCK_COBBLESTONE), EyeHold::Block);
+        body.step_hands_holding(step, Some(BLOCK_COBBLESTONE), EyeHold::Block, None);
         let look = Vec3::new(pitch.cos(), pitch.sin(), 0.0);
         let mut hands = FirstPersonHands::default();
         let screen = body.screen_hands();
@@ -2464,7 +2483,16 @@ type AxeFrame = (HeldSeen, Option<crate::logic::hand::Stroke>);
 /// the owner's field of ninety-five. The first second is the body settling
 /// into the look, and is not returned.
 fn an_axe_at_work(down: f32, turn: f32, frames: usize, aimed: Aim, pace: f32, figure_works: bool) -> Vec<AxeFrame> {
-    use primitive_shared::types::BLOCK_WEDGED_AXE as AXE;
+    a_tool_at_work(primitive_shared::types::BLOCK_WEDGED_AXE, Some(0.8), down, turn, frames, aimed, pace, figure_works, false)
+}
+
+/// `an_axe_at_work` with `held` in the hand -- and the echo saying it digs
+/// from the start whatever the hand does, if `echo_always` -- held by a haft `haft` blocks
+/// long or, with `None`, as a block or an empty fist (`what_the_eye_sees_held`);
+/// the hand's blow handed to the figure after every step of the hand, as
+/// the frame hands it (`OwnBody::follow_hand`).
+#[allow(clippy::too_many_arguments)]
+fn a_tool_at_work(held: primitive_shared::types::BlockId, haft: Option<f32>, down: f32, turn: f32, frames: usize, aimed: Aim, pace: f32, figure_works: bool, echo_always: bool) -> Vec<AxeFrame> {
     let fov = 95f32.to_radians();
     let settle = 60;
     let echo = 6;
@@ -2478,19 +2506,20 @@ fn an_axe_at_work(down: f32, turn: f32, frames: usize, aimed: Aim, pace: f32, fi
         let working = frame >= settle;
         let (target, digging) = if working { aimed(struck) } else { (None, false) };
         said.push(digging);
-        let mut own = me(Posture::Standing, Outfit { holding: AXE, ..Outfit::BARE });
-        own.gesture.digging = figure_works && frame >= echo && said[frame - echo];
+        let mut own = me(Posture::Standing, Outfit { holding: held, ..Outfit::BARE });
+        own.gesture.digging = echo_always || (figure_works && frame >= echo && said[frame - echo]);
         let look_yaw = if working { turn * (frame - settle) as f32 * FRAME } else { 0.0 };
         body.step(FRAME, &Moment { feet: FEET, look_yaw, pitch, on_ground: true, own: Some(&own), horse_yaw: None, free_look: None, fov_y: fov });
         hand.aim(target);
         hand.set_dig_pace(digging.then_some(pace));
-        hand.update(FRAME, digging, 0.0, true, Some(AXE));
+        hand.update(FRAME, digging, 0.0, true, Some(held));
         struck |= hand.struck_now();
+        body.follow_hand(hand.body_motion(Some(held)).stroke);
         let eye = eye_over(Posture::Standing, FEET, 0.0).as_vec3();
         let look = Vec3::new(look_yaw.cos() * pitch.cos(), pitch.sin(), look_yaw.sin() * pitch.cos());
         let to_world = Mat4::look_to_rh(eye, look, Vec3::Y).inverse();
-        let motion = hand.body_motion(Some(AXE));
-        let seen = body.what_the_eye_sees_held(FRAME, Vec3::ZERO, to_world, fov, motion, AXE, 0.8);
+        let motion = hand.body_motion(Some(held));
+        let seen = body.what_the_eye_sees_held(FRAME, Vec3::ZERO, to_world, fov, motion, held, haft);
         if working {
             out.push((seen, motion.stroke));
         }
@@ -2620,6 +2649,100 @@ fn a_slow_turn_looking_down_never_moves_the_axe_from_one_pair_of_fists_to_the_ot
                 if !overs.is_empty() {
                     wrong.push(format!("{what} at {down} degrees down, turning {turn} a second: the axe changed fists at frames {overs:?}"));
                 }
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+/// How far off the path of the blow before it the worst frame of any later
+/// blow of a run is, in half-heights of the frame, and how many blows there
+/// were: the blows found by where each began, the first -- which comes up
+/// from the arms let down -- left out, every other held to the second.
+fn blows_off_each_other(run: &[AxeFrame]) -> (f32, usize) {
+    let starts: Vec<usize> = (1..run.len())
+        .filter(|&i| match (run[i - 1].1, run[i].1) {
+            (Some(before), Some(now)) => now.phase < before.phase,
+            (None, Some(_)) => true,
+            _ => false,
+        })
+        .collect();
+    let length = starts.windows(2).map(|w| w[1] - w[0]).min().unwrap_or(0);
+    let mut worst = 0.0f32;
+    for &start in starts.iter().skip(2) {
+        for i in 0..length.min(run.len() - start) {
+            if let (Some(first), Some(this)) = (run[starts[1] + i].0.middle, run[start + i].0.middle) {
+                worst = worst.max(first.distance(this));
+            }
+        }
+    }
+    (worst, starts.len())
+}
+
+/// **The figure under the eye swings on the hand's clock and keeps what it
+/// swings out of the eye** -- an axe, a pick, a hoe, a knife and a bare fist,
+/// digging with the look twenty to eighty degrees down, the server echoing
+/// the dig a round trip late.
+///
+/// Past forty degrees down the figure's own fist holds what is held, and
+/// its blow is the one the eye sees. It was the blow everybody else sees,
+/// on the clock the echo starts (`Gesture::digging`, `hand::dig_seconds`):
+/// at the turf an axe chopped every second and a fifth while the hand's
+/// blows, the knock and the turf giving came every half second, so no two
+/// blows looked alike; and the haft went up over the shoulder the eye is in,
+/// the axe head sweeping through the camera at the top of every wind-up --
+/// five hundredths of a block from the eye, covering the whole frame.
+///
+/// So, at every look and with everything, while the figure's fist holds it:
+/// what is swung -- or the fist, empty -- comes no nearer the eye than
+/// `BLOW_CLEARS_THE_EYE`, nor covers more of the frame than
+/// `BLOW_FILLS_AT_MOST`, unless it is that near and that big held still
+/// with the figure crouched over the same work (the hold the hand-over
+/// brings it to, which is not the blow's doing); and every blow draws the
+/// path of the blow before it, which is a blow as long as the hand's. The
+/// screen's own arm is a view model built for the frame, and is held to
+/// the second of these only.
+#[test]
+fn the_figure_s_own_blow_is_the_hand_s_and_keeps_what_it_swings_out_of_the_eye() {
+    use primitive_shared::blocks::Work;
+    use primitive_shared::types::{BLOCK_AIR, BLOCK_FLINT_KNIFE, BLOCK_HOE, BLOCK_STONE_PICKAXE, BLOCK_WEDGED_AXE};
+    let turf: Aim = |_| (Some(Work::Any), true);
+    let stone: Aim = |_| (Some(Work::Stone), true);
+    let ground: Aim = |_| (Some(Work::Ground), true);
+    let plant: Aim = |_| (Some(Work::Plant), true);
+    let idle: Aim = |_| (None, false);
+    let tools = [
+        ("an axe", BLOCK_WEDGED_AXE, Some(0.8), turf),
+        ("a pick", BLOCK_STONE_PICKAXE, Some(0.8), stone),
+        ("a hoe", BLOCK_HOE, Some(0.8), ground),
+        ("a knife", BLOCK_FLINT_KNIFE, Some(0.4), plant),
+        ("a bare fist", BLOCK_AIR, None, turf),
+    ];
+    let figure_held = |run: &[AxeFrame]| -> (f32, f32, usize) {
+        let held: Vec<&HeldSeen> = run.iter().filter(|f| !f.0.screen).map(|f| &f.0).collect();
+        (held.iter().map(|s| s.nearest).fold(f32::INFINITY, f32::min), held.iter().map(|s| s.cover).fold(0.0f32, f32::max), held.len())
+    };
+    let mut wrong = Vec::new();
+    for (name, held, haft, aimed) in tools {
+        for down in [20.0, 35.0, 50.0, 60.0, 80.0] {
+            let run = a_tool_at_work(held, haft, down, 0.0, 240, aimed, 0.5, true, false);
+            // The same look and the same crouch, the hand at rest.
+            let still = a_tool_at_work(held, haft, down, 0.0, 240, idle, 0.5, true, true);
+            let (nearest, cover, frames) = figure_held(&run);
+            let (nearest_still, cover_still, _) = figure_held(&still);
+            let (off, blows) = blows_off_each_other(&run);
+            println!(
+                "{name} at {down}: figure's fist {frames} of {} frames, nearest {nearest:.3} (still {nearest_still:.3}), cover {cover:.3} (still {cover_still:.3}), {blows} blows {off:.3} off each other",
+                run.len()
+            );
+            if nearest < BLOW_CLEARS_THE_EYE.min(nearest_still) - 0.01 {
+                wrong.push(format!("{name} at {down} degrees down came {nearest:.3} of a block from the eye, held still {nearest_still:.3}"));
+            }
+            if cover > BLOW_FILLS_AT_MOST.max(cover_still) + 0.01 {
+                wrong.push(format!("{name} at {down} degrees down covered {cover:.3} of the frame, held still {cover_still:.3}"));
+            }
+            if blows < 3 || off > 0.03 {
+                wrong.push(format!("{name} at {down} degrees down: of {blows} blows, one was {off:.3} of the frame's half-height off the path of the blow before"));
             }
         }
     }

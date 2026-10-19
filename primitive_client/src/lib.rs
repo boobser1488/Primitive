@@ -4076,6 +4076,10 @@ fn run(
                     {
                         let held = shown_in_hand(inventory.block_in(input.hotbar_slot));
                         own_body.step_hands(dt, held, Some(&graphics.textures));
+                        // ...and the hand's blow, which the figure under the
+                        // eye swings on from its next step: a frame behind
+                        // the hand, never a round trip (`follow_hand`).
+                        own_body.follow_hand(hand.body_motion(held).stroke);
                     }
                     // The swing the tool in the hand cannot finish, said.
                     if let Some(why) = worked.refused {

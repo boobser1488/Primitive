@@ -2106,6 +2106,35 @@ pub(crate) fn held_anchor_on(pose: &Pose, figure: &Figure, models: Option<&crate
     })
 }
 
+/// **The corners of what a figure's right fist holds, where it is drawn**
+/// (`append_held_on`): a picture's quads through the transform it is laid
+/// by, a block's cube through its frame; the fist itself for an empty hand;
+/// nothing for a bow being drawn, which is in the other hand. What the eye's
+/// own figure measures its blow against (`own_body::OwnBody::eye_rig`).
+pub(crate) fn held_points_on(pose: &Pose, figure: &Figure, models: Option<&crate::engine::texture::TextureManager>) -> Vec<Vec3> {
+    let block = pose.outfit.holding;
+    if block == BLOCK_AIR {
+        return vec![fist_of(figure, Side::Right)];
+    }
+    if primitive_shared::arms::is_bow(block) && pose.draw > BOW_CHANGES_HANDS {
+        return Vec::new();
+    }
+    match models.and_then(|m| m.item_model(block)).map(|model| (Grip::of(block, true), model)) {
+        Some((grip, model)) if grip != Grip::Block => {
+            let transform = held_sprite_transform_on(figure, pose, grip, model);
+            model.quads.iter().flat_map(|quad| quad.corners).map(|corner| transform.transform_point3(Vec3::from(corner))).collect()
+        }
+        // A carried block is scaled to a unit across its widest and centred
+        // in its frame (`append_held_on`): the cube round it bounds it.
+        _ => {
+            let frame = block_frame(figure, block);
+            (0..8u8)
+                .map(|i| frame.transform_point3(Vec3::new(f32::from(i & 1) - 0.5, f32::from((i >> 1) & 1) - 0.5, f32::from((i >> 2) & 1) - 0.5)))
+                .collect()
+        }
+    }
+}
+
 /// A unit cube of a block's own six pictures -- the shape `mesh::carried_model`
 /// hands over for a model, so a plain block is placed by the same arithmetic
 /// as a barrel.

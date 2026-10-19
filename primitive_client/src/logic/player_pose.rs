@@ -1641,6 +1641,9 @@ pub struct Animator {
     from: Option<(Posture, f32)>,
     work: f32,
     work_phase: f32,
+    /// Where the work's blow is, given from outside for the next step
+    /// (`lead_work`), instead of counted by the animator's own clock.
+    work_clock: Option<f32>,
     /// A one-off under way: what, seconds into it, how long it lasts, how
     /// heavy what was in the hand when it began, and whether that was a spear
     /// -- a blow begun as a thrust is a thrust to the end of it.
@@ -1674,6 +1677,15 @@ pub fn gesture_seconds(action: Action, held: Option<BlockId>) -> f32 {
 impl Animator {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// **The work's blow put where somebody else's clock has it**, for the
+    /// next `step`: `phase` 0..1 through it, the head down at
+    /// `SWING_DOWN` -- `hand::IMPACT`, the same share. The player's own
+    /// figure works on the hand's blow (`own_body::OwnBody::follow_hand`);
+    /// everybody else's counts its own from the snapshot's dig.
+    pub fn lead_work(&mut self, phase: f32) {
+        self.work_clock = Some(phase);
     }
 
     /// A one-off has begun: the snapshot's count moved on. Its length and
@@ -1827,7 +1839,9 @@ impl Animator {
         let wanted = f32::from(u8::from(drive.working));
         let step = WORK_RAISE_PER_SEC * dt;
         self.work += (wanted - self.work).clamp(-step, step);
-        if self.work > 0.0 {
+        if let Some(phase) = self.work_clock.take() {
+            self.work_phase = phase.rem_euclid(1.0);
+        } else if self.work > 0.0 {
             self.work_phase = (self.work_phase + dt / crate::logic::hand::dig_seconds(held)).rem_euclid(1.0);
         } else {
             self.work_phase = 0.0;

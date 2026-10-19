@@ -53,8 +53,8 @@ fn seen_now(s: &mut Scenario, twin: &mut OwnBody) -> (HeldSeen, HeldSeen) {
             fov_y: fov,
         },
     );
-    let worked = s.own_body.what_the_eye_sees_held(FRAME, origin, to_world, fov, motion, held, AXE_HAFT);
-    let still = twin.what_the_eye_sees_held(FRAME, origin, to_world, fov, motion, held, AXE_HAFT);
+    let worked = s.own_body.what_the_eye_sees_held(FRAME, origin, to_world, fov, motion, held, Some(AXE_HAFT));
+    let still = twin.what_the_eye_sees_held(FRAME, origin, to_world, fov, motion, held, Some(AXE_HAFT));
     (worked, still)
 }
 

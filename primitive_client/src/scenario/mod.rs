@@ -1286,7 +1286,10 @@ impl Scenario {
         // This player's arrows handed to the entity list, as `run` hands
         // them after the arms: what `arrows_seen` counts is what is drawn.
         self.sim.set_own_arrows(&self.arms, self.welcome.your_id);
-        // The body under the eye, once the eye is where this frame put it.
+        // The body under the eye, once the eye is where this frame put it,
+        // working on the hand's blow (`OwnBody::follow_hand`).
+        let held = self.inventory.block_in(self.input.hotbar_slot);
+        self.own_body.follow_hand(self.hand.body_motion(held).stroke);
         self.own_body.step(
             FRAME,
             &crate::logic::own_body::Moment {
