@@ -229,6 +229,8 @@ fn gale(chunks: &ChunkManager, light: &LightMap) -> crate::engine::breeze::Breez
             wind: primitive_shared::raft::Wind { toward: std::f32::consts::PI - 0.3, strength: 0.8 },
             world_time: autumn,
             wet: false,
+            layers: None,
+            worldgen: None,
         };
         breeze.update(&air, 1.0 / 60.0);
     }

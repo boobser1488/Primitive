@@ -85,6 +85,12 @@ fn no_picture_is_shipped_in_a_lazily_written_png() {
 fn the_whole_lot_stays_small_enough_to_be_worth_embedding() {
     // The argument for doing this at all is that it is negligible.
     // If it stops being negligible, the argument stops holding.
+    //
+    // **Six hundred kilobytes since the year's pictures** (`engine::year`):
+    // a hundred and twelve sixteen-texel pictures came to some fifty
+    // kilobytes and took the set past the half megabyte it had been held
+    // under, against an executable of more than eight megabytes -- seven
+    // per cent of it, which is still the price of the game being one file.
     let total: usize = TEXTURES.iter().map(|(_, b)| b.len()).sum();
-    assert!(total < 512 * 1024, "embedded assets have grown to {total} bytes");
+    assert!(total < 600 * 1024, "embedded assets have grown to {total} bytes");
 }

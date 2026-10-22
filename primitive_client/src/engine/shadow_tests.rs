@@ -884,3 +884,108 @@ fn a_still_block_stays_on_its_near_texel_while_the_camera_walks() {
     }
     assert!(pictures > 1, "the walk never retook the near picture, so it only tested one");
 }
+
+/// **A leaf's shadow is made of the leaf's own texels, as fine as the
+/// picture it is drawn into allows and no finer.** "Тени от листвы как
+/// векторные блики и пятна": the casters cut the holes out of level one
+/// through the linear sampler, and the near picture -- eighty texels a block
+/// -- drew the round contours of that filtered alpha under fronds drawn in
+/// square texels (`leaf_shadow_level`). Asked of every picture the settings
+/// can make, main and near: the level's texel is no smaller than the
+/// picture's (or a hole would land on a different texel each step of the
+/// sun), the level under it would be (so it is the finest that holds), and
+/// the near picture on a desktop is the leaf's full sixteen a block.
+#[test]
+fn a_leaf_shadow_is_cut_from_the_finest_level_the_picture_can_hold() {
+    let picture = 16u32;
+    let leaf_texel = |level: f32| 2f32.powf(level) / picture as f32;
+    let origin = Vec3::new(39_261_248.0, 0.0, -1_698_336.0);
+    let eye = Vec3::new(39_261_252.0, 71.5, -1_698_330.0);
+    for resolution in crate::settings::SHADOW_RESOLUTIONS {
+        for radius in crate::settings::SHADOW_DISTANCES {
+            let main = LightView::new(sun_at(0.35), eye, origin, radius, resolution, 1.0);
+            let near = NearCache::default().plan(&main, true, eye - origin, resolution).map(|near| near.view);
+            for (name, view) in [("main", Some(main)), ("near", near)] {
+                let Some(view) = view else { continue };
+                let level = leaf_shadow_level(view.texel, picture);
+                assert_eq!(level, level.round(), "{name} {resolution}/{radius}: a level is a whole number");
+                assert!(
+                    leaf_texel(level) >= view.texel * 0.999 || level == 4.0,
+                    "{name} {resolution}/{radius}: level {level} holes are {} of a block in a picture of {} -- \
+                     finer than its texel, and a different half of them survives every step of the sun",
+                    leaf_texel(level),
+                    view.texel
+                );
+                if level > 0.0 {
+                    assert!(
+                        leaf_texel(level - 1.0) < view.texel,
+                        "{name} {resolution}/{radius}: level {level} where {} would still hold -- a coarser shadow \
+                         than the picture can draw",
+                        level - 1.0
+                    );
+                }
+            }
+        }
+    }
+    // The near picture the desktop takes, at the default and at the owner's
+    // settings: the leaf's own sixteen a block.
+    for (resolution, radius) in [(RESOLUTION, RADIUS), (8192, 192.0)] {
+        let main = LightView::new(sun_at(0.35), eye, origin, radius, resolution, 1.0);
+        let near = NearCache::default().plan(&main, true, eye - origin, resolution).expect("a near picture");
+        if cfg!(not(target_os = "android")) {
+            assert_eq!(leaf_shadow_level(near.view.texel, picture), 0.0, "{resolution}/{radius}: the near picture's leaves");
+        }
+    }
+    // ...and the main one at the default keeps the level it always had.
+    let main = LightView::new(sun_at(0.35), eye, origin, RADIUS, RESOLUTION, 1.0);
+    if cfg!(not(target_os = "android")) {
+        assert_eq!(leaf_shadow_level(main.texel, picture), 1.0);
+    }
+}
+
+/// **Both casters with holes fetch the texel whole.** A filtered fetch above
+/// level nought is the linear sampler's minification, and its cut-off draws
+/// the smooth contour this whole change is about; the one filtered fetch
+/// left is the "before" behind `opt::smooth_leaf_shadow`.
+#[test]
+fn the_shadow_casters_cut_leaves_out_by_whole_texels() {
+    let source = include_str!("shader.wgsl");
+    for entry in ["fn fs_shadow_plant(", "fn fs_shadow_cutout("] {
+        let at = source.find(entry).unwrap_or_else(|| panic!("{entry} is gone"));
+        let body = &source[at..at + source[at..].find("\n}").expect("the entry point ends")];
+        assert!(body.contains("caster_alpha("), "{entry} does not cut its holes through caster_alpha");
+        assert!(!body.contains("textureSample"), "{entry} filters the alpha it cuts holes by");
+    }
+    let at = source.find("fn caster_alpha(").expect("caster_alpha is gone");
+    let body = &source[at..at + source[at..].find("\n}").expect("caster_alpha ends")];
+    assert!(body.contains("textureLoad("), "caster_alpha does not fetch a whole texel");
+    assert_eq!(body.matches("textureSample").count(), 1, "the filtered fetch is the opt switch's before, and only that");
+}
+
+/// **A figure's shadow keeps its edge; a crown's is read in the ground's
+/// texels.** The shader reads a shadow at the middle of the receiver's texel
+/// only where the caster stands higher than `TEXEL_SHADOW_FROM`
+/// (`texel_snapped`), and that height is the tallest a figure stands --
+/// `FIGURE_HEIGHT`, a tool over the head. Lower, and a player's shadow at
+/// their feet would be the staircase the near picture was made to take away
+/// ("превращаются в лесенку, а не чёткие векторные линии"); much higher, and
+/// a palm on a rising beach kept its ripple (`desert_palm_0819`). Held to the
+/// one number here so neither can move without the other.
+#[test]
+fn a_shadow_is_read_in_texels_only_above_the_tallest_figure() {
+    let source = include_str!("shader.wgsl");
+    let line = source
+        .lines()
+        .find(|line| line.starts_with("const TEXEL_SHADOW_FROM: f32 = "))
+        .expect("shader.wgsl names the height a shadow is read in texels from");
+    let height: f64 = line.trim_start_matches("const TEXEL_SHADOW_FROM: f32 = ").trim_end_matches(';').parse().expect("a number");
+    assert_eq!(height, FIGURE_HEIGHT, "TEXEL_SHADOW_FROM is not the figure's height");
+    // ...and both terrain entry points ask for it before anything reads the sun.
+    for entry in ["fn fs_solid_shadowed(", "fn fs_cutout_shadowed("] {
+        let at = source.find(entry).unwrap_or_else(|| panic!("{entry} is gone"));
+        let body = &source[at..at + source[at..].find("\n}").expect("the entry point ends")];
+        let set = body.find("texel_lookup = ").unwrap_or_else(|| panic!("{entry} never sets texel_lookup"));
+        let read = body.find("shadowed_lambert(").expect("the entry point reads the sun");
+        assert!(set < read, "{entry} reads the sun before it says where");
+    }
+}

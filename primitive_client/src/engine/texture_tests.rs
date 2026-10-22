@@ -126,11 +126,14 @@ fn the_whole_atlas_fits_in_what_the_gles_minimum_can_address() {
     // **A layer without a file still costs a layer**: the fire's
     // mirrored second sheet.
     let derived_layers = FLAME_FRAMES as usize;
+    // ...and the year's pictures (`engine::year`), a layer each.
+    let year_layers = crate::embedded::TEXTURES.iter().filter(|(path, _)| path.starts_with("seasons/")).count();
 
     let total = (1 // the placeholder
         + images.len()
         + EXTRA_TEXTURES.len()
         + derived_layers
+        + year_layers
         + BREAK_STAGES
         + animal_layers
         + glyph_layers) as u32;
@@ -1438,6 +1441,52 @@ fn the_cut_of_the_turf_has_no_grass_down_its_side() {
                 assert!(luma < 0.3, "{name}: the thatch at ({x}, 0) is {luma:.2} bright -- a living blade, not the mat's edge");
             } else {
                 assert!(greenness < 0.05, "{name}: ({x}, {y}) is green ({greenness:.2}) -- grass down the side of a cut");
+            }
+        }
+    }
+}
+
+/// **No riser of a hillside ends on the thatch.** "Чёрная линия вдоль края
+/// блока травы", on a meadow of quarter steps at noon: a dashed black line
+/// along the foot of every half step, which looked like a slot in the mesh
+/// with the void showing through. It was not a slot -- recoloured magenta in
+/// a copy of the picture, every dash of it turned magenta -- it was the
+/// picture. A riser wears the top rows of its edge picture, as many as it is
+/// tall (a quarter step rows 0..3, a half 0..7, three quarters 0..11), and
+/// `tools/draw_turf_edge.py` ended most blades at rows 6 to 9 and laid the
+/// thatch under them in the darkest colours the soil has -- `(37, 31, 26)`,
+/// nearly black -- on purpose, as "the contact shadow a step casts at its own
+/// foot". The renderer already darkens that foot (occlusion, and the sun's
+/// shadow), so a shadow painted under it as well came out as black as the
+/// void beside the bright tread below.
+///
+/// So the last row of every riser a hillside makes must be lighter than the
+/// thatch: blades on a quarter and a half step, soil on three quarters. The
+/// thatch stays, a little way up the face of the tall ones.
+#[test]
+fn no_riser_of_a_hillside_ends_on_the_thatch() {
+    let assets = Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures"));
+    // The thatch's colours are the soil's two darkest, at a luma of 0.125 and
+    // 0.145; the soil's body starts at 0.151 and a blade's darkest is above 0.2.
+    const THATCH: f32 = 0.148;
+    for name in ["terrain/grass_edge.png", "terrain/dry_turf_edge.png"] {
+        let Ok(picture) = image::open(assets.join(name)) else {
+            return;
+        };
+        let picture = picture.to_rgba8();
+        let rows = picture.height();
+        // A quarter, a half and three quarters of a block: the risers of a
+        // ramp of lips (`ground::turf_riser`).
+        for quarters in 1..=3u32 {
+            let foot = rows * quarters / 4 - 1;
+            for x in 0..picture.width() {
+                let [r, g, b, _] = picture.get_pixel(x, foot).0.map(|c| f32::from(c) / 255.0);
+                let luma = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+                assert!(
+                    luma > THATCH,
+                    "{name}: a riser {quarters}/4 of a block tall ends on ({x}, {foot}), {luma:.3} bright -- \
+                     the thatch at the foot of a step, which reads as a black slot to the void"
+                );
             }
         }
     }

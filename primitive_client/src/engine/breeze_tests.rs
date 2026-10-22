@@ -48,7 +48,7 @@ fn most(chunks: &ChunkManager, light: &LightMap, player: Vec3, strength: f32, ti
     let mut breeze = Breeze::new();
     let mut most = [0; 3];
     for _ in 0..(seconds * 30.0) as usize {
-        let air = Air { chunks, light, player, wind: Wind { toward: 0.6, strength }, world_time: time, wet: false };
+        let air = Air { chunks, light, player, wind: Wind { toward: 0.6, strength }, world_time: time, wet: false, layers: None, worldgen: None };
         breeze.update(&air, 1.0 / 30.0);
         for (slot, kind) in [Kind::Streak, Kind::Dust, Kind::Leaf].into_iter().enumerate() {
             most[slot] = most[slot].max(breeze.count(kind));
@@ -127,7 +127,7 @@ fn leaves_fall_only_from_broadleaf_crowns_and_lie_where_they_land() {
     let mut breeze = Breeze::new();
     let mut landed = 0;
     for _ in 0..(40.0 * 30.0) as usize {
-        let air = Air { chunks: &oaks, light: &light, player, wind: Wind { toward: 0.6, strength: 0.7 }, world_time: autumn(), wet: false };
+        let air = Air { chunks: &oaks, light: &light, player, wind: Wind { toward: 0.6, strength: 0.7 }, world_time: autumn(), wet: false, layers: None, worldgen: None };
         breeze.update(&air, 1.0 / 30.0);
         for leaf in breeze.live.iter().filter(|m| m.kind == Kind::Leaf && m.landed) {
             landed += 1;

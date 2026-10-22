@@ -2471,10 +2471,13 @@ fn build_context_keyed(
             // and a world had no history of its own days at all. The
             // setting is what a *new* world starts at; a saved one
             // starts where it stopped.
-            world_dir
-                .as_ref()
-                .and_then(|dir| load_time_of_day(dir))
-                .unwrap_or(settings.start_time_of_day),
+            on_the_season_day(
+                world_dir
+                    .as_ref()
+                    .and_then(|dir| load_time_of_day(dir))
+                    .unwrap_or(settings.start_time_of_day),
+                std::env::var("PRIMITIVE_SEASON_DAY").ok().as_deref(),
+            ),
             settings.day_length_seconds,
         )),
         metrics: Arc::new(Metrics::default()),
@@ -5433,6 +5436,63 @@ fn stock_the_test_world_animals(herd: &mut animals::Animals, today: f32) -> usiz
         stocked += 1;
     }
     stocked
+}
+
+/// **`PRIMITIVE_SEASON_DAY=<day of the year>` opens a world on that day**:
+/// `0..40`, the year's own days (`season`: spring 0..10, summer 10..20,
+/// autumn 20..30, winter 30..40), the hour kept.
+///
+/// For the reason every hook in CLAUDE.md has one: a photograph of the year
+/// (`engine::year` on the client) wants the same view on day 5, 15, 25 and
+/// 35, and the year is twenty hours of play long. **The server's clock and
+/// not the client's picture**, so a winter photographed is a winter -- the
+/// snow line, the frost on the ponds, the cold -- and not a summer wearing
+/// bare trees.
+///
+/// **Forward only**, to the next time the year comes round to that day:
+/// a clock that ran backwards would hand everything that counts days -- a
+/// crop, a drying rack, a herd's absence -- a negative age. It moves the
+/// world's calendar for good when the world saves, so it is a tool for a
+/// world kept for photographs, said so in CLAUDE.md, and printed when used.
+fn on_the_season_day(world_time: f32, wanted: Option<&str>) -> f32 {
+    let Some(raw) = wanted else {
+        return world_time;
+    };
+    let Some(day) = raw.trim().parse::<f32>().ok().filter(|d| d.is_finite()) else {
+        eprintln!("[season] PRIMITIVE_SEASON_DAY={raw} is not a day of the year (0..40); ignored");
+        return world_time;
+    };
+    let year = primitive_shared::season::YEAR_DAYS;
+    let wanted_day = day.rem_euclid(year).floor();
+    let today = primitive_shared::season::day_of_year(world_time).floor();
+    let ahead = (wanted_day - today).rem_euclid(year);
+    let moved = world_time + ahead;
+    println!(
+        "[season] PRIMITIVE_SEASON_DAY={raw}: the world's clock moved {ahead} day(s) on, to day {wanted_day} of the year ({})",
+        primitive_shared::season::Season::at(moved).name()
+    );
+    moved
+}
+
+#[cfg(test)]
+mod season_day_tests {
+    use super::on_the_season_day;
+    use primitive_shared::season::day_of_year;
+
+    #[test]
+    fn the_season_day_hook_moves_the_clock_forward_to_that_day_and_keeps_the_hour() {
+        for start in [0.3_f32, 12.75, 47.5] {
+            for wanted in [5.0_f32, 15.0, 22.0, 35.0] {
+                let moved = on_the_season_day(start, Some(&wanted.to_string()));
+                assert!(moved >= start, "day {wanted} from {start} went back to {moved}");
+                assert!(moved - start < primitive_shared::season::YEAR_DAYS, "more than a year on");
+                assert_eq!(day_of_year(moved).floor(), wanted, "from {start}");
+                assert!((moved.fract() - start.fract()).abs() < 1e-3, "the hour moved");
+            }
+        }
+        assert_eq!(on_the_season_day(3.25, None), 3.25);
+        assert_eq!(on_the_season_day(3.25, Some("winter")), 3.25, "a word moved the clock");
+    }
 }
 
 fn load_time_of_day(dir: &std::path::Path) -> Option<f32> {

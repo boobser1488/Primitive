@@ -4661,7 +4661,19 @@ impl GraphicsState {
             // spare slot beside the rain for `glow_dir`'s reason: a new field
             // on the end is a line in every shader that declares the block,
             // for one number two of them read.
-            weather: [params.rain.clamp(0.0, 1.0), params.curvature.max(0.0), 0.0, 0.0],
+            //
+            // z: the level the shadow casters cut a leaf's holes from, for
+            // the main picture here and the near one in its own copy below
+            // (`shadow::leaf_shadow_level`). The casters read nothing else of
+            // this word.
+            weather: [
+                params.rain.clamp(0.0, 1.0),
+                params.curvature.max(0.0),
+                light.as_ref().map_or(0.0, |light| {
+                    crate::engine::shadow::leaf_shadow_uniform(light.texel, self.textures.resolution)
+                }),
+                0.0,
+            ],
             breeze: params.breeze.uniform(params.blade_line),
             stars: params.stars,
         };
@@ -4673,7 +4685,9 @@ impl GraphicsState {
         self.shadow_pictures.1 += u32::from(near_plan.as_ref().is_some_and(|near| near.redraw));
         let near_drawn = match (&near_plan, self.shadows.is_some()) {
             (Some(near), true) if near.redraw => {
-                let near_globals = Globals { shadow_view_proj: near.view.view_proj.to_cols_array_2d(), ..globals };
+                let mut weather = globals.weather;
+                weather[2] = crate::engine::shadow::leaf_shadow_uniform(near.view.texel, self.textures.resolution);
+                let near_globals = Globals { shadow_view_proj: near.view.view_proj.to_cols_array_2d(), weather, ..globals };
                 self.queue.write_buffer(&self.near_globals_buffer, 0, bytemuck::bytes_of(&near_globals));
                 Some(near.view)
             }

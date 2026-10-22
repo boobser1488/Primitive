@@ -52,6 +52,8 @@
 //! | `PRIMITIVE_OPT_HAZE=1` | the heat haze drawn at that strength (0..1) over the ground whatever the weather, the hour and the setting say, or `=0` never drawn -- the haze pass priced in any world |
 //! | `PRIMITIVE_OPT_CROWN_INSIDES=1000` | see-through crowns keep their insides to the edge of the world, for the "before" of `lod::CROWN_INSIDES_CHUNKS` |
 //! | `PRIMITIVE_OPT_HOLLOW_ROCK=1` | the near shadow picture's solid casters as they were, faces turned away from the sun only: the "before" of `shadow::NEAR_SOLID_CASTER_CULL`, lines of sun in a lit tunnel and all |
+//! | `PRIMITIVE_OPT_SEASONS=0` | summer's pictures in every month: the turf and the crowns as they were before the year turned them (`engine::year`) |
+//! | `PRIMITIVE_OPT_SMOOTH_LEAF_SHADOW=1` | leaf shadows as they were: holes cut by a filtered fetch from the half-size picture, and far casters read where the fragment is rather than at its texel's middle -- the "before" of `shadow::leaf_shadow_level` and `texel_snapped`, the rippled smears under a palm and all |
 //!
 //! The last three change nothing about how the game draws -- they are the
 //! three settings the frame is most sensitive to, made reachable without a
@@ -341,7 +343,7 @@ pub fn mip_bias() -> f32 {
 /// does nothing: one list means one test
 /// (`the_shader_still_carries_every_line_a_switch_replaces`) covers all of
 /// them.
-const SWITCH_LINES: [&str; 10] = [
+const SWITCH_LINES: [&str; 11] = [
     "const MIP_BIAS: f32 = 0.0;",
     "const SKIP_TEXTURE: bool = false;",
     "const SKIP_MOTTLE: bool = false;",
@@ -352,6 +354,7 @@ const SWITCH_LINES: [&str; 10] = [
     "const GROUND_LOOK: bool = true;",
     GRADE_SWITCH,
     "const WATER_REFLECT: u32 = 2u;",
+    "const TEXEL_SHADOWS: bool = true;",
 ];
 
 /// The line the grade is switched off by, in each of the three shaders
@@ -389,6 +392,9 @@ pub fn specialise(source: std::borrow::Cow<'_, str>) -> std::borrow::Cow<'_, str
         // ...and the ground's variation, the second thing a player owns
         // here, for the same reason. See `ground_variation`.
         (!ground_variation(), SWITCH_LINES[7], "const GROUND_LOOK: bool = false;"),
+        // The far casters' shadows read where the fragment is, not at its
+        // texel's middle: the second half of `smooth_leaf_shadow`'s before.
+        (smooth_leaf_shadow(), SWITCH_LINES[10], "const TEXEL_SHADOWS: bool = false;"),
     ] {
         if on {
             out = rewrite(out, line, replacement);
@@ -708,6 +714,27 @@ pub fn own_figure_near() -> bool {
 pub fn hollow_rock() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
     *ON.get_or_init(|| flag_or("PRIMITIVE_OPT_HOLLOW_ROCK", false))
+}
+
+/// **Leaf shadows as they were before they were pixel art**:
+/// `PRIMITIVE_OPT_SMOOTH_LEAF_SHADOW=1` fetches the casters' alpha filtered
+/// from the half-size level in both pictures (`shadow::leaf_shadow_level`),
+/// and reads a far caster's shadow where the fragment is rather than at the
+/// middle of its texel (`texel_snapped` in `shader.wgsl`) -- the rippled
+/// smears under a palm, from the same binary, on the ground and on the
+/// `shadow` and `solid` stages.
+pub fn smooth_leaf_shadow() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| flag_or("PRIMITIVE_OPT_SMOOTH_LEAF_SHADOW", false))
+}
+
+/// **Whether the turf and the crowns turn with the year** (`engine::year`):
+/// `PRIMITIVE_OPT_SEASONS=0` draws summer's pictures in every month -- the
+/// world as it was before, the "before" of what the year costs a mesh, in
+/// the binary that has it.
+pub fn seasons() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| flag_or("PRIMITIVE_OPT_SEASONS", true))
 }
 
 /// Whether the sun's rays walk through a `BlockCursor`:
@@ -1035,8 +1062,10 @@ pub fn announce() {
         (readout_every_frame(), "readout-every-frame"),
         (!entity_watch(), "no-entity-watch"),
         (!sun_cursor(), "no-sun-cursor"),
+        (!seasons(), "no-seasons"),
         (!own_figure_near(), "no-own-figure-near"),
         (hollow_rock(), "hollow-rock"),
+        (smooth_leaf_shadow(), "smooth-leaf-shadow"),
         (no_mottle(), "no-mottle"),
         (no_light(), "no-light"),
         (cheap_light(), "cheap-light"),
