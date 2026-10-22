@@ -285,7 +285,10 @@ pub fn bite(id: BlockId) -> Option<(Side, u8)> {
     // dry grounds are bitten from every side, and codes 4 and 5 are sides
     // there, not a mown top (`garden::carries_blades`). Code 6 is no side on
     // any kind, so reading it as a mown top is never a misreading.
-    let code = if block_kind(id) == BLOCK_GRASS {
+    //
+    // ...and the snow's odd eighth ([`snow_eighths`]), which is the same
+    // third bit on the one side a layer of snow is ever lowered from.
+    let code = if matches!(block_kind(id), BLOCK_GRASS | BLOCK_SNOW) {
         code & !(crate::garden::MOWN >> VARIANT_SHIFT)
     } else if code == (Side::PosY.code() | crate::garden::MOWN >> VARIANT_SHIFT) && crate::garden::carries_blades(id) {
         Side::PosY.code()
@@ -331,6 +334,104 @@ pub fn may_be_bitten(kind: BlockId) -> bool {
 #[inline]
 pub fn is_snow_layer(id: BlockId) -> bool {
     block_kind(id) == BLOCK_SNOW && is_dug(id)
+}
+
+/// **How many eighths of a block of fallen snow lie in a layer**: 1 to 8.
+pub const SNOW_LAYERS: u8 = 8;
+
+/// The variant's third bit on a layer of snow: **the odd eighth**.
+///
+/// The same bit the turf's mow is (`garden::MOWN`), and free on snow for the
+/// same reason it is free on a lip: a layer is only ever lowered from the
+/// top, the top's code is 2, and the third bit of 2 is nought. `bite` strips
+/// it before it reads the side, on the snow as on the turf.
+const SNOW_ODD: BlockId = 0b100 << VARIANT_SHIFT;
+
+/// **The depth of a layer of fallen snow, in eighths of its cell**, or
+/// `None` for anything that is not one -- a whole block of snow a peak or a
+/// player has, the cover on a field, everything else.
+///
+/// ## Why eighths, and where they live
+///
+/// "Сделай 8 слоёв снега." The layers were quarters ([`lowered`]), because a
+/// layer was a lowered top and a lowered top is quarters -- the dig's
+/// [`SLICES`]. Four steps from a dusting to a metre is a winter that comes in
+/// jumps a knee high; eight is a field that deepens in hand-widths, the step
+/// a player walks up without noticing and a print can be seen pressing into.
+///
+/// **Five bits, and the old quarters read the same.** Under [`DUG`] a layer
+/// has the two bits of how many quarters have gone and the variant field,
+/// whose side is always the top (2) -- so of the variant only its third bit
+/// is free, and that is the odd eighth ([`SNOW_ODD`]). Without it the field
+/// says what it always said: gone 0, 1, 2 are six, four and two eighths, the
+/// three quarters a 1.5 world wrote, so a winter saved before this loads as
+/// the same winter. Gone 3 -- all four quarters gone, an id nobody wrote,
+/// because the fourth slice is the cell becoming air -- is **eight eighths**:
+/// a whole block of *fallen* snow. With the odd bit, gone 0..3 are seven,
+/// five, three and one.
+///
+/// ## Why a whole drift is not a block of snow
+///
+/// A thaw has to know what it may take. A whole block of snow is what the
+/// generator lays on a peak and what a player builds an igloo of, and a
+/// thaw that melted those would melt a mountain's cap in a spring and a
+/// shelter in an afternoon. A drift a block deep is the same cube, drawn and
+/// collided the same, with the flag that says weather laid it -- so the
+/// thaw takes it back, and nothing the world or a player made is touched.
+///
+/// Rejected: **a depth in the variant, as liquids carry one**
+/// (`types::has_depth`). Snow had that once and lost it, and with it every
+/// rule a lowered top already has: the collider, the mesher's cropped
+/// sides, the light through the bite, the coating's rest height, the aim.
+/// **A kind per depth** spends eight of the 1024 kinds on one material and
+/// teaches every `matches!` on snow seven more names.
+#[inline]
+pub fn snow_eighths(id: BlockId) -> Option<u8> {
+    if !is_snow_layer(id) {
+        return None;
+    }
+    let gone = ((id & GONE_MASK) >> GONE_SHIFT) as u8;
+    Some(if id & SNOW_ODD != 0 { 7 - 2 * gone } else if gone == 3 { 8 } else { 6 - 2 * gone })
+}
+
+/// **A layer of fallen snow `eighths` deep** (1 to 8; more is eight, and
+/// nought is one: an empty layer is air, which is the caller's to write).
+/// The inverse of [`snow_eighths`].
+#[inline]
+pub fn snow_layer(eighths: u8) -> BlockId {
+    let eighths = eighths.clamp(1, SNOW_LAYERS);
+    let (gone, odd) = if eighths == SNOW_LAYERS {
+        (3, 0)
+    } else if eighths % 2 == 1 {
+        ((7 - eighths) / 2, SNOW_ODD)
+    } else {
+        ((6 - eighths) / 2, 0)
+    };
+    BLOCK_SNOW | DUG | (BlockId::from(gone) << GONE_SHIFT) | (Side::PosY.code() << VARIANT_SHIFT) | odd
+}
+
+/// **How deep the snow lying in this cell is, in eighths**: a layer's
+/// depth, nought for the cover (a dusting, no depth at all), `None` for
+/// anything that is not snow a snowfall laid.
+#[inline]
+pub fn fallen_snow(id: BlockId) -> Option<u8> {
+    if block_kind(id) == crate::types::BLOCK_SNOW_COVER {
+        return Some(0);
+    }
+    snow_eighths(id)
+}
+
+/// **The fallen snow one step thinner**: a layer an eighth shallower, the
+/// last eighth back to the cover, the cover to air. `None` for anything a
+/// thaw may not take ([`fallen_snow`]). What the thaw, the fire and the sun
+/// all write, so the three cannot disagree about the steps.
+#[inline]
+pub fn thinner_snow(id: BlockId) -> Option<BlockId> {
+    Some(match fallen_snow(id)? {
+        0 => crate::types::BLOCK_AIR,
+        1 => crate::types::BLOCK_SNOW_COVER,
+        eighths => snow_layer(eighths - 1),
+    })
 }
 
 /// **`block` lowered from the top to `quarters` of its height** (1 to 3 of
@@ -482,8 +583,16 @@ pub fn next_bite(block: BlockId, side: Side) -> Option<BlockId> {
 }
 
 /// How much of the cell is left, as a fraction: 1.0 for a whole block.
+///
+/// In eighths for a layer of snow ([`snow_eighths`]), in quarters for
+/// everything else -- and this is the one number the collider, the mesher,
+/// the light, the aim and the coating ask, so a drift an eighth deep is an
+/// eighth tall everywhere at once.
 #[inline]
 pub fn left(id: BlockId) -> f32 {
+    if let Some(eighths) = snow_eighths(id) {
+        return f32::from(eighths) / f32::from(SNOW_LAYERS);
+    }
     match bite(id) {
         Some((_, gone)) => f32::from(SLICES - gone) / f32::from(SLICES),
         None => 1.0,
@@ -549,6 +658,10 @@ pub fn heaped(block: BlockId) -> BlockId {
 /// block when only one slice was gone, `None` for a block with no bite.
 #[inline]
 pub fn one_back(id: BlockId) -> Option<BlockId> {
+    // A drift is an eighth thicker, not a quarter: its own steps.
+    if let Some(eighths) = snow_eighths(id) {
+        return Some(snow_layer(eighths + 1));
+    }
     let (side, gone) = bite(id)?;
     if gone <= 1 {
         return Some(block_kind(id));
@@ -566,6 +679,12 @@ pub fn one_back(id: BlockId) -> Option<BlockId> {
 /// out into four handfuls. What falls now is what there was.
 #[inline]
 pub fn settled(id: BlockId) -> BlockId {
+    // A drift that falls lands as the drift it was: its depth is in eighths
+    // and the arithmetic below is in quarters, which would round a seven
+    // eighths drift into whatever the quarter code under it happened to be.
+    if snow_eighths(id).is_some() {
+        return id;
+    }
     match bite(id) {
         Some((_, gone)) => block_kind(id) | DUG | (BlockId::from(gone - 1) << GONE_SHIFT) | (Side::PosY.code() << VARIANT_SHIFT),
         None => id,

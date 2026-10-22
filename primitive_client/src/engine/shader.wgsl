@@ -2909,8 +2909,9 @@ struct TrackOutput {
     @location(0) @interpolate(perspective, centroid) uv: vec2<f32>,
     @location(1) @interpolate(flat) layers: u32,
     @location(2) view_distance: f32,
-    // Sky light, block light, plainness.
-    @location(3) @interpolate(flat) light: vec3<f32>,
+    // Sky light, block light, plainness, and how deep the ground lets the
+    // print go (`tracks::print_depth`).
+    @location(3) @interpolate(flat) light: vec4<f32>,
     @location(4) @interpolate(flat) axes: vec4<f32>,
     // Where the sun's shadow map is read, and where the voxels' sun walk
     // starts from: only the shadowed entry point reads them.
@@ -2922,6 +2923,10 @@ struct TrackOutput {
 // `tools/draw_tracks.py` writes for "no change", in the shade and in both
 // halves of the normal map. Must match `NEUTRAL_BYTE` there.
 const TRACK_NEUTRAL: f32 = 0.50289;
+
+// What the depth byte of a print's `look` is a fraction of
+// (`tracks::DEEPEST_PRINT`; `the_shader_unpacks_a_print_s_depth_with_the_number_that_packed_it`).
+const TRACK_DEEPEST: f32 = 2.0;
 // How many texels wide the edge between two of a print's texels is drawn
 // once the print is about to melt: a fresh print is as crisp as the ground's
 // own pixels and an old one is soft, which is the other half of reading its
@@ -2946,10 +2951,11 @@ fn vs_track(in: TrackInput) -> TrackOutput {
     out.uv = in.uv;
     out.layers = in.layers;
     out.view_distance = length(world - globals.camera_pos.xyz);
-    out.light = vec3<f32>(
+    out.light = vec4<f32>(
         f32(in.look & 15u) / 15.0,
         f32((in.look >> 4u) & 15u) / 15.0,
         f32((in.look >> 8u) & 255u) / 255.0,
+        f32((in.look >> 16u) & 255u) / 255.0 * TRACK_DEEPEST,
     );
     out.axes = in.axes;
     // The ground's own lift off its face for the map (`shadow_bias.x`), so a
@@ -2985,12 +2991,21 @@ fn sample_print(uv: vec2<f32>, layer: u32, soft: f32) -> vec4<f32> {
 // this patch of ground (one in the open, less in a shadow).
 fn track_factor(in: TrackOutput, shade: vec4<f32>, tilt: vec4<f32>, sun_reach: f32) -> vec4<f32> {
     let plain = in.light.z;
+    // **Deeper in a drift** (`tracks::print_depth`): the packed floor darker
+    // and the walls steeper by the same factor, so a stride into a metre of
+    // snow is a hole and the same stride in a dusting a mark. Clamped below
+    // a whole tilt: a wall past vertical is a normal under the ground.
+    let deep = in.light.w;
     // The packed floor and the dark walls, faded with age.
-    let albedo = mix(1.0, shade.r / TRACK_NEUTRAL, plain);
+    let albedo = max(mix(1.0, shade.r / TRACK_NEUTRAL, plain * deep), 0.0);
     // The tilt of the ground at this texel, in the picture's own frame, and
     // turned onto the ground the way the foot pointed. Flattened with age:
     // an old print is shallow as well as pale.
-    let across = (tilt.rg - vec2<f32>(TRACK_NEUTRAL)) * 2.0 * plain;
+    var across = (tilt.rg - vec2<f32>(TRACK_NEUTRAL)) * 2.0 * plain * deep;
+    let steep = length(across);
+    if (steep > 0.95) {
+        across = across * (0.95 / steep);
+    }
     let up = sqrt(max(1.0 - dot(across, across), 0.0));
     let normal = normalize(vec3<f32>(
         in.axes.x * across.x + in.axes.z * across.y,

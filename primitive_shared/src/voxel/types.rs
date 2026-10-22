@@ -8337,8 +8337,42 @@ pub fn floats(id: BlockId) -> bool {
 /// than the server did would be rubber-banded in a snowfield.
 #[inline]
 pub fn surface_drag(id: BlockId) -> f32 {
+    if let Some(eighths) = crate::dig::snow_eighths(id) {
+        return snow_drag(eighths);
+    }
     crate::blocks::definition(id).drag
 }
+
+/// **What a drift `eighths` deep leaves of a stride**: the cover's below
+/// half a block, then deeper by the eighth to the whole block's own.
+///
+/// "Глубокий снег (от половины блока) замедляет ходьбу." Every layer was the
+/// snow block's 0.55, so a quarter of a block of snow -- ankle deep -- was
+/// the slog of wading a drift, and the depth a player could see changed
+/// nothing they could feel. Under half a block a foot goes through to the
+/// ground, which is the cover's dusting (`BLOCK_SNOW_COVER`'s 0.9); from half
+/// a block the snow is over the shin and every stride is lifted out of it,
+/// 0.7 at the half and down by the eighth to the block's 0.55 at a metre.
+/// The step is at the half and not smeared over all eight, because that is
+/// the line a player reads -- the snow is either over the boot or not.
+///
+/// Snowshoes still take any of it to `SNOWSHOE_DRAG` (`surface_drag_shod`):
+/// a frame walks *on* the drift, however deep it is.
+#[inline]
+pub fn snow_drag(eighths: u8) -> f32 {
+    const SHALLOW: f32 = 0.9;
+    const HALF: f32 = 0.7;
+    const WHOLE: f32 = 0.55;
+    if eighths < DEEP_SNOW_EIGHTHS {
+        return SHALLOW;
+    }
+    let deeper = f32::from(eighths.min(crate::dig::SNOW_LAYERS) - DEEP_SNOW_EIGHTHS)
+        / f32::from(crate::dig::SNOW_LAYERS - DEEP_SNOW_EIGHTHS);
+    HALF + (WHOLE - HALF) * deeper
+}
+
+/// From how many eighths a drift is deep snow: half a block, the shin.
+pub const DEEP_SNOW_EIGHTHS: u8 = 4;
 
 /// The same drag for a foot in a snowshoe: **snow is walked over, not
 /// waded**, and nothing else changes.
