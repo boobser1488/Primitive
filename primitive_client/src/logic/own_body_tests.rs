@@ -56,7 +56,7 @@ fn the_body_comes_round_after_the_look_and_a_walk_moves_its_legs() {
     let mut body = OwnBody::new();
     let mut feet = FEET;
     let step = |body: &mut OwnBody, feet: DVec3, look_yaw: f32| {
-        body.step(FRAME, &Moment { feet, look_yaw, pitch: 0.0, on_ground: true, own: Some(&own), horse_yaw: None, free_look: None, fov_y: FOV });
+        body.step(FRAME, &Moment { feet, look_yaw, pitch: 0.0, on_ground: true, own: Some(&own), horse_yaw: None, oars_yaw: None, free_look: None, fov_y: FOV });
     };
     step(&mut body, feet, 0.0);
     // A look turned a right angle: the body lags it, and then follows.
@@ -85,7 +85,7 @@ fn a_dig_at_the_feet_crouches_the_body_and_keeps_its_feet_on_the_ground() {
     own.gesture.digging = true;
     let mut body = OwnBody::new();
     for _ in 0..60 {
-        body.step(FRAME, &Moment { feet: FEET, look_yaw: 0.0, pitch: -1.3, on_ground: true, own: Some(&own), horse_yaw: None, free_look: None, fov_y: FOV });
+        body.step(FRAME, &Moment { feet: FEET, look_yaw: 0.0, pitch: -1.3, on_ground: true, own: Some(&own), horse_yaw: None, oars_yaw: None, free_look: None, fov_y: FOV });
     }
     assert!(body.pose().expect("a body").crouch > 0.6, "digging at the feet did not crouch");
     let (mut vertices, mut indices) = (Vec::new(), Vec::new());
@@ -101,7 +101,7 @@ fn a_dig_at_the_feet_crouches_the_body_and_keeps_its_feet_on_the_ground() {
 #[test]
 fn there_is_no_body_before_the_server_says_whose_it_is_nor_while_it_lies_dead() {
     let mut body = OwnBody::new();
-    let moment = |own| Moment { feet: FEET, look_yaw: 0.0, pitch: 0.0, on_ground: true, own, horse_yaw: None, free_look: None, fov_y: FOV };
+    let moment = |own| Moment { feet: FEET, look_yaw: 0.0, pitch: 0.0, on_ground: true, own, horse_yaw: None, oars_yaw: None, free_look: None, fov_y: FOV };
     body.step(FRAME, &moment(None));
     assert!(body.pose().is_none());
     let dead = me(Posture::Fallen, Outfit::BARE);
@@ -132,7 +132,7 @@ fn arms_in_view(pitch: f32, fov: f32) -> Vec<Vec3> {
     for _ in 0..30 {
         body.step(
             FRAME,
-            &Moment { feet: FEET, look_yaw: 0.0, pitch, on_ground: true, own: Some(&own), horse_yaw: None, free_look: None, fov_y: FOV },
+            &Moment { feet: FEET, look_yaw: 0.0, pitch, on_ground: true, own: Some(&own), horse_yaw: None, oars_yaw: None, free_look: None, fov_y: FOV },
         );
     }
     let eye = eye.as_vec3();
@@ -192,7 +192,7 @@ fn arm_triangles(pitch: f32, fov: f32) -> (Vec<Vec3>, Vec<u32>) {
     let mut body = OwnBody::new();
     body.step(
         FRAME,
-        &Moment { feet: FEET, look_yaw: 0.0, pitch, on_ground: true, own: Some(&own), horse_yaw: None, free_look: None, fov_y: FOV },
+        &Moment { feet: FEET, look_yaw: 0.0, pitch, on_ground: true, own: Some(&own), horse_yaw: None, oars_yaw: None, free_look: None, fov_y: FOV },
     );
     let eye = eye.as_vec3();
     let look = Vec3::new(pitch.cos(), pitch.sin(), 0.0);
@@ -373,7 +373,7 @@ fn every_arm_the_eye_sees_is_one_straight_box() {
         let mut body = OwnBody::new();
         body.step(
             FRAME,
-            &Moment { feet: FEET, look_yaw: 0.0, pitch, on_ground: true, own: Some(&own), horse_yaw: None, free_look: None, fov_y: FOV },
+            &Moment { feet: FEET, look_yaw: 0.0, pitch, on_ground: true, own: Some(&own), horse_yaw: None, oars_yaw: None, free_look: None, fov_y: FOV },
         );
         let look = Vec3::new(pitch.cos(), pitch.sin(), 0.0);
         let mut hands = FirstPersonHands::default();
@@ -481,7 +481,7 @@ fn moving(going: Going, pitch: f32, frames: usize) -> (OwnBody, Vec3, f32) {
         eye = eye_over(Posture::Standing, feet, 0.0);
         body.step(
             FRAME,
-            &Moment { feet, look_yaw, pitch, on_ground, own: Some(&own), horse_yaw: None, free_look: None, fov_y: FOV },
+            &Moment { feet, look_yaw, pitch, on_ground, own: Some(&own), horse_yaw: None, oars_yaw: None, free_look: None, fov_y: FOV },
         );
     }
     (body, eye.as_vec3(), look_yaw)
@@ -884,7 +884,7 @@ fn settled(posture: Posture, outfit: Outfit, look_yaw: f32, pitch: f32, free: Op
     let own = me(posture, outfit);
     let mut body = OwnBody::new();
     for _ in 0..30 {
-        body.step(FRAME, &Moment { feet: FEET, look_yaw, pitch, on_ground: true, own: Some(&own), horse_yaw: Some(0.4), free_look: free, fov_y: FOV });
+        body.step(FRAME, &Moment { feet: FEET, look_yaw, pitch, on_ground: true, own: Some(&own), horse_yaw: Some(0.4), oars_yaw: None, free_look: free, fov_y: FOV });
     }
     let (mut vertices, mut indices) = (Vec::new(), Vec::new());
     body.build_into(Vec3::ZERO, &LightMap::new(), &mut vertices, &mut indices);
@@ -1019,7 +1019,7 @@ fn with_alt_held_the_body_stands_and_the_head_alone_goes_round() {
     for frame in 0..90 {
         let look_yaw = (frame as f32 / 30.0).min(1.0) * 1.7;
         let free = (frame >= 10).then_some(about);
-        body.step(FRAME, &Moment { feet: FEET, look_yaw: if frame < 10 { 0.0 } else { look_yaw }, pitch: -0.3, on_ground: true, own: Some(&own), horse_yaw: None, free_look: free, fov_y: FOV });
+        body.step(FRAME, &Moment { feet: FEET, look_yaw: if frame < 10 { 0.0 } else { look_yaw }, pitch: -0.3, on_ground: true, own: Some(&own), horse_yaw: None, oars_yaw: None, free_look: free, fov_y: FOV });
     }
     let pose = body.pose().expect("a body");
     assert!(pose.yaw.abs() < 1e-4, "the body turned to {} with the head", pose.yaw);
@@ -1102,7 +1102,7 @@ fn a_blow_is_struck_by_the_figure_when_the_hand_strikes_it_and_not_again_when_th
     own.gesture.count = 3;
     let mut body = OwnBody::new();
     let step = |body: &mut OwnBody, own: &PlayerState| {
-        body.step(FRAME, &Moment { feet: FEET, look_yaw: 0.0, pitch: -1.0, on_ground: true, own: Some(own), horse_yaw: None, free_look: None, fov_y: FOV });
+        body.step(FRAME, &Moment { feet: FEET, look_yaw: 0.0, pitch: -1.0, on_ground: true, own: Some(own), horse_yaw: None, oars_yaw: None, free_look: None, fov_y: FOV });
     };
     step(&mut body, &own);
     assert!(body.pose().expect("a body").arm.is_none(), "a blow struck before the first line was begun");
@@ -1294,7 +1294,7 @@ fn framed(seen: Seen) -> Framed {
         let horse_yaw = (seen.posture == Posture::Mounted).then_some(0.0);
         body.step(
             FRAME,
-            &Moment { feet, look_yaw, pitch, on_ground: true, own: Some(&own), horse_yaw, free_look: free, fov_y: seen.fov.to_radians() },
+            &Moment { feet, look_yaw, pitch, on_ground: true, own: Some(&own), horse_yaw, oars_yaw: None, free_look: free, fov_y: seen.fov.to_radians() },
         );
     }
     let eye = eye_over(seen.posture, feet, 0.0).as_vec3();
@@ -1445,7 +1445,7 @@ fn hands_frame_by_frame(
             Going::Turning => look_yaw = (t.min(0.33) * 6.0) as f32,
             _ => {}
         }
-        body.step(FRAME, &Moment { feet, look_yaw, pitch, on_ground: true, own: Some(&own), horse_yaw: None, free_look: None, fov_y: FOV });
+        body.step(FRAME, &Moment { feet, look_yaw, pitch, on_ground: true, own: Some(&own), horse_yaw: None, oars_yaw: None, free_look: None, fov_y: FOV });
         body.step_hands_holding(FRAME, Some(in_slot), hold, None);
         let eye = eye_over(Posture::Standing, feet, 0.0).as_vec3();
         let look = Vec3::new(look_yaw.cos() * pitch.cos(), pitch.sin(), look_yaw.sin() * pitch.cos());
@@ -1779,7 +1779,7 @@ fn as_the_look_comes_down_what_is_held_passes_from_the_screen_s_fist_to_the_figu
     for frame in 0..=90usize {
         let degrees = frame.saturating_sub(30) as f32;
         let pitch = -degrees.to_radians();
-        body.step(FRAME, &Moment { feet: FEET, look_yaw: 0.0, pitch, on_ground: true, own: Some(&own), horse_yaw: None, free_look: None, fov_y: fov });
+        body.step(FRAME, &Moment { feet: FEET, look_yaw: 0.0, pitch, on_ground: true, own: Some(&own), horse_yaw: None, oars_yaw: None, free_look: None, fov_y: fov });
         let eye = eye_over(Posture::Standing, FEET, 0.0).as_vec3();
         let look = Vec3::new(pitch.cos(), pitch.sin(), 0.0);
         let mut hands = FirstPersonHands::default();
@@ -1859,7 +1859,7 @@ fn held_on_screen(held: primitive_shared::types::BlockId, hold: EyeHold, speed: 
         let pitch = -down(frame).to_radians();
         let mut feet = FEET;
         feet.x += frame as f64 * f64::from(FRAME) * speed;
-        body.step(FRAME, &Moment { feet, look_yaw: 0.0, pitch, on_ground: true, own: Some(&own), horse_yaw: None, free_look: None, fov_y: fov });
+        body.step(FRAME, &Moment { feet, look_yaw: 0.0, pitch, on_ground: true, own: Some(&own), horse_yaw: None, oars_yaw: None, free_look: None, fov_y: fov });
         body.step_hands_holding(FRAME, Some(held), hold, None);
         let eye = eye_over(Posture::Standing, feet, 0.0).as_vec3();
         let look = Vec3::new(pitch.cos(), pitch.sin(), 0.0);
@@ -2005,7 +2005,7 @@ fn slow_look_down(rate: f32, fov_degrees: f32, dt: impl Fn(usize) -> f32) -> Vec
         frame += 1;
         let down = ((t - 0.3).max(0.0) * rate).min(80.0);
         let pitch = -down.to_radians();
-        body.step(step, &Moment { feet: FEET, look_yaw: 0.0, pitch, on_ground: true, own: Some(&own), horse_yaw: None, free_look: None, fov_y: fov });
+        body.step(step, &Moment { feet: FEET, look_yaw: 0.0, pitch, on_ground: true, own: Some(&own), horse_yaw: None, oars_yaw: None, free_look: None, fov_y: fov });
         body.step_hands_holding(step, Some(BLOCK_COBBLESTONE), EyeHold::Block, None);
         let look = Vec3::new(pitch.cos(), pitch.sin(), 0.0);
         let mut hands = FirstPersonHands::default();
@@ -2151,7 +2151,7 @@ fn a_blow_moves_the_arms_and_never_the_body_under_the_eye() {
                     let mut own = me(Posture::Standing, outfit);
                     let mut body = OwnBody::new();
                     let step = |body: &mut OwnBody, own: &PlayerState| {
-                        body.step(FRAME, &Moment { feet: FEET, look_yaw: 0.0, pitch, on_ground: true, own: Some(own), horse_yaw: None, free_look: None, fov_y: fov });
+                        body.step(FRAME, &Moment { feet: FEET, look_yaw: 0.0, pitch, on_ground: true, own: Some(own), horse_yaw: None, oars_yaw: None, free_look: None, fov_y: fov });
                     };
                     for _ in 0..60 {
                         step(&mut body, &own);
@@ -2305,7 +2305,7 @@ fn with_the_back_to_a_wall_the_body_is_in_the_frame_no_more_than_in_a_field_and_
                 let settle = |walled: bool| {
                     let mut body = OwnBody::new();
                     for _ in 0..90 {
-                        body.step(FRAME, &Moment { feet: FEET, look_yaw: 0.0, pitch, on_ground: true, own: Some(&own), horse_yaw: None, free_look: None, fov_y: fov });
+                        body.step(FRAME, &Moment { feet: FEET, look_yaw: 0.0, pitch, on_ground: true, own: Some(&own), horse_yaw: None, oars_yaw: None, free_look: None, fov_y: fov });
                         if walled {
                             against_the_wall(&mut body);
                         }
@@ -2353,7 +2353,7 @@ fn a_blow_at_a_wall_moves_the_arms_and_never_the_body() {
                     let mut own = me(Posture::Standing, dressed_with(held));
                     let mut body = OwnBody::new();
                     let step = |body: &mut OwnBody, own: &PlayerState| {
-                        body.step(FRAME, &Moment { feet: FEET, look_yaw: 0.0, pitch, on_ground: true, own: Some(own), horse_yaw: None, free_look: None, fov_y: 95f32.to_radians() });
+                        body.step(FRAME, &Moment { feet: FEET, look_yaw: 0.0, pitch, on_ground: true, own: Some(own), horse_yaw: None, oars_yaw: None, free_look: None, fov_y: 95f32.to_radians() });
                         if walled {
                             against_the_wall(body);
                         }
@@ -2428,7 +2428,7 @@ fn with_the_figure_s_arms_in_a_wall_the_screen_s_hold_what_is_held_and_it_travel
         (!points.is_empty()).then(|| points.iter().sum::<Vec3>() / points.len() as f32)
     };
     let step = |body: &mut OwnBody, walled: bool| {
-        body.step(FRAME, &Moment { feet: FEET, look_yaw: 0.0, pitch, on_ground: true, own: Some(&own), horse_yaw: None, free_look: None, fov_y: FOV });
+        body.step(FRAME, &Moment { feet: FEET, look_yaw: 0.0, pitch, on_ground: true, own: Some(&own), horse_yaw: None, oars_yaw: None, free_look: None, fov_y: FOV });
         if walled {
             against_the_wall(body);
         } else {
@@ -2509,7 +2509,7 @@ fn a_tool_at_work(held: primitive_shared::types::BlockId, haft: Option<f32>, dow
         let mut own = me(Posture::Standing, Outfit { holding: held, ..Outfit::BARE });
         own.gesture.digging = echo_always || (figure_works && frame >= echo && said[frame - echo]);
         let look_yaw = if working { turn * (frame - settle) as f32 * FRAME } else { 0.0 };
-        body.step(FRAME, &Moment { feet: FEET, look_yaw, pitch, on_ground: true, own: Some(&own), horse_yaw: None, free_look: None, fov_y: fov });
+        body.step(FRAME, &Moment { feet: FEET, look_yaw, pitch, on_ground: true, own: Some(&own), horse_yaw: None, oars_yaw: None, free_look: None, fov_y: fov });
         hand.aim(target);
         hand.set_dig_pace(digging.then_some(pace));
         hand.update(FRAME, digging, 0.0, true, Some(held));

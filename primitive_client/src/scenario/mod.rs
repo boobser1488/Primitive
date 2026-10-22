@@ -38,8 +38,9 @@
 //!
 //! What is still a copy, and said plainly so the next person can finish
 //! it: **the order of the frame** below (which is `run`'s order, kept by
-//! hand), **the body's own step** (`step_body`, which is the collider and
-//! the horse without the raft, the posture or the sail), and **the arms of
+//! hand), **the body's own step** (`step_body`, which is the collider, the
+//! horse and the raft's oars and deck without the posture's getting up or
+//! the sail's trim by hand), and **the arms of
 //! the socket** this file reads (corrections, block updates, the pack, the
 //! containers, the stations, health and death) -- each of them the same
 //! statement `drain_network` makes. If `run` grows a step that changes
@@ -268,6 +269,11 @@ mod mods_tests;
 // `swing_tests`.
 #[cfg(test)]
 mod swing_tests;
+// A raft rowed right round, a look turned round over the shoulder on it and
+// the sea carrying it: where the view and the body face against the deck.
+// See `raft_tests`.
+#[cfg(test)]
+mod raft_tests;
 
 /// One frame, as the game aims for it.
 pub const FRAME: f32 = 1.0 / 60.0;
@@ -426,6 +432,24 @@ pub struct Scenario {
     /// The horse this client is riding, ahead of the server: the frame's own
     /// `Entities::horseback`, stepped by `step_body` the way `run` steps it.
     pub horseback: Option<crate::logic::horseback::Horseback>,
+    /// **The deck under the feet, as `run` keeps it** (`logic::riding`): the
+    /// oars predicted, the feet and the view carried, the deck settled and
+    /// told to the server -- `frame::body`'s statements, in its order. The
+    /// harness had none of it, and every scenario stood on dry land; a raft
+    /// that stopped carrying its rower round was a thing no scenario could
+    /// see (`raft_tests`).
+    pub riding: crate::logic::riding::Riding,
+    /// The seat the server put the body on, if any, as `run` reads it off
+    /// `ServerMessage::Posture` (`Resting::from_wire`): what puts the eye at
+    /// a sitter's height on the stern of a raft.
+    resting: crate::logic::posture::Resting,
+    /// The client's own generator, built the first time a raft is rowed:
+    /// what the river's current under it is read from, as `run` reads it
+    /// (`WorldGen::river_current`).
+    worldgen: Option<primitive_shared::worldgen::WorldGen>,
+    /// Whether a picture (`shot`) draws the player's own body round the eye,
+    /// as `run` draws it. Off unless a scenario turns it on: see `shots`.
+    pub shoot_own_body: bool,
     /// Felled trees in the air, as the game keeps them (`tree_fall`), on the
     /// scenario's own clock.
     pub falls: crate::logic::tree_fall::TreeFalls,
@@ -805,6 +829,10 @@ impl Scenario {
             grace: None,
             jump_edge: false,
             horseback: None,
+            riding: crate::logic::riding::Riding::default(),
+            resting: crate::logic::posture::Resting::Standing,
+            worldgen: None,
+            shoot_own_body: false,
             falls: Default::default(),
             entities: HashMap::new(),
             in_view: Vec::new(),
@@ -964,7 +992,29 @@ impl Scenario {
     /// Where the camera is for the look it has: the eye. What the ray is
     /// cast from, as in the game.
     fn placed_eye(&self) -> DVec3 {
-        self.player.eye_position()
+        // On a seat, a sitter's eye (`Resting::eye`), as `run` places it --
+        // the rower on the stern of a raft. Only a seat: the saddle's eye is
+        // the horse's to place (`step_body`).
+        match self.resting {
+            crate::logic::posture::Resting::Sitting { .. } => self.resting.eye(self.player.position),
+            _ => self.player.eye_position(),
+        }
+    }
+
+    /// The raft the feet are on, as it was drawn this frame: its id and its
+    /// deck.
+    pub fn aboard(&self) -> Option<(primitive_shared::protocol::EntityId, primitive_shared::raft::Body)> {
+        self.riding.aboard_raft()
+    }
+
+    /// Every raft this client draws, as it draws it this frame.
+    pub fn rafts(&self) -> Vec<crate::logic::riding::RaftPose> {
+        self.sim.rafts()
+    }
+
+    /// The raft this client is rowing, as it predicts it.
+    pub fn rowing(&self) -> Option<crate::logic::riding::Steering> {
+        self.sim.steering().copied()
     }
 
     /// Turns the head to look at a point from the eye (`placed_eye`).
@@ -1294,6 +1344,9 @@ impl Scenario {
         // working on the hand's blow (`OwnBody::follow_hand`).
         let held = self.inventory.block_in(self.input.hotbar_slot);
         self.own_body.follow_hand(self.hand.body_motion(held).stroke);
+        // The deck under the feet came about and moved on: so does the body,
+        // as `run` carries it.
+        self.own_body.carried(self.riding.turned_this_frame(), self.riding.shifted_this_frame());
         self.own_body.step(
             FRAME,
             &crate::logic::own_body::Moment {
@@ -1303,6 +1356,7 @@ impl Scenario {
                 on_ground: self.player.grounded,
                 own: self.remote.own_state(),
                 horse_yaw: self.horseback.as_ref().map(|horseback| horseback.body.yaw),
+                oars_yaw: self.sim.steering().map(|steering| steering.body.yaw),
                 free_look: None,
                 fov_y: self.camera.fov_y_radians,
             },
@@ -1327,22 +1381,43 @@ impl Scenario {
         // than the body moves is safe by construction: the validator's
         // speed budget is blocks against wall seconds, and smaller steps
         // over the same wall are a slower player, never a faster one.
-        crate::maybe_send_transform(
-            &self.net,
-            &self.player,
-            &self.camera,
+        //
+        // **On a deck, a place on the deck**, as `run` sends it
+        // (`Riding::deck_message`), on the same terms and by the same wall.
+        let interval = Duration::from_secs_f32(1.0 / crate::settings::ClientSettings::default().player_update_hz);
+        let deck = self.riding.deck_message(
+            self.player.position,
+            self.camera.yaw,
+            self.camera.pitch,
+            self.player.grounded,
             self.last_frame,
-            // ...and the place stamped with the frame's own clock, which is
-            // what the body moved by and what another client plays it back
-            // on: stamped by the wall, a loaded machine's slow frames drew
-            // the friend standing still on a third of them.
-            self.now(),
-            Duration::from_secs_f32(1.0 / crate::settings::ClientSettings::default().player_update_hz),
-            &mut self.last_sent_at,
-            &mut self.last_sent_transform,
+            interval,
             &mut self.sequence,
-            &mut self.debug,
         );
+        match deck {
+            crate::logic::riding::DeckTransform::Send(message) => {
+                self.net.send(message);
+            }
+            crate::logic::riding::DeckTransform::Quiet => {}
+            crate::logic::riding::DeckTransform::NotAboard => {
+                crate::maybe_send_transform(
+                    &self.net,
+                    &self.player,
+                    &self.camera,
+                    self.last_frame,
+                    // ...and the place stamped with the frame's own clock, which is
+                    // what the body moved by and what another client plays it back
+                    // on: stamped by the wall, a loaded machine's slow frames drew
+                    // the friend standing still on a third of them.
+                    self.now(),
+                    Duration::from_secs_f32(1.0 / crate::settings::ClientSettings::default().player_update_hz),
+                    &mut self.last_sent_at,
+                    &mut self.last_sent_transform,
+                    &mut self.sequence,
+                    &mut self.debug,
+                );
+            }
+        }
         // What the frame's mesher does with an edited chunk, done here and
         // now: rebuilt, and the lids it left out handed to the frame
         // (`ChunkManager::note_meshed_lids`). Without this a lid would
@@ -1448,6 +1523,42 @@ impl Scenario {
         } else {
             crate::wish_direction(&self.input, self.camera.yaw, &self.settings.keybinds)
         };
+        // **A raft: the oars, and the deck underfoot**, as `frame::body` has
+        // them -- the keys that walk row, the rowed raft predicted, the oars
+        // sent, and the feet and the view carried from where the deck was
+        // to where it is, before the collider runs.
+        let now = self.now();
+        let rowing = self.sim.steering().map(|steering| steering.id);
+        let oars = match rowing {
+            Some(_) if !frozen => crate::logic::riding::oars_from_axes(
+                wish.dot(self.camera.forward_horizontal()) * self.input.stick_speed(),
+                wish.dot(self.camera.right_horizontal()) * self.input.stick_speed(),
+                !self.stamina.can_sprint(),
+            ),
+            _ => primitive_shared::raft::Oars::REST,
+        };
+        let wish = if rowing.is_some() { Vec3::ZERO } else { wish };
+        self.sim.set_trim(self.riding.held_trim(now));
+        if let Some(steering) = self.sim.steering().copied() {
+            let welcome = &self.welcome;
+            let worldgen = self.worldgen.get_or_insert_with(|| primitive_shared::worldgen::WorldGen::new(welcome.world_seed));
+            self.sim.set_river_current(worldgen.river_current(steering.body.x as f32, steering.body.y, steering.body.z as f32));
+        } else {
+            self.sim.set_river_current((0.0, 0.0));
+        }
+        let (days, weather) = (self.server().world_days(), self.server().weather());
+        self.sim.predict(oars, primitive_shared::raft::wind(days, weather), days, &self.chunks, FRAME);
+        // ...the oars by the wall, as the reins are: the server lets go of
+        // strokes it has not heard about for a second of its own time.
+        if let Some(message) = rowing.and_then(|raft| self.riding.row_message(raft, oars, self.last_frame)) {
+            self.net.send(message);
+        }
+        if let Some(message) = self.riding.trim_message(now) {
+            self.net.send(message);
+        }
+        let decks = self.sim.rafts();
+        self.riding.carry_player(&decks, &mut self.player.position, &mut self.camera.yaw);
+        self.player.decks = decks.iter().map(|pose| pose.now).collect();
         // ...and only forwards, as `frame::body` has it.
         let sprinting = !frozen
             && self.input.action_down(&self.settings.keybinds, Action::Sprint)
@@ -1461,6 +1572,8 @@ impl Scenario {
             && (self.jump_edge || self.input.action_pressed(&self.settings.keybinds, Action::Jump));
         let jump_held = !frozen && self.input.action_down(&self.settings.keybinds, Action::Jump);
         self.player.update(&self.chunks, &[], wish, self.camera.forward(), jump_pressed, jump_held, sprinting, FRAME);
+        // Which deck the feet ended on.
+        self.riding.settle(&decks, self.player.position);
         // ...and the pull against a python's coils, said, as `frame::body`
         // says it.
         if self.player.take_struggle() {
@@ -1776,10 +1889,19 @@ impl Scenario {
                         self.camera.shake = Vec3::ZERO;
                     }
                 },
-                ServerMessage::Posture { at: Some((x, y, z)), .. } => {
-                    self.player.teleport(DVec3::new(*x, *y, *z));
-                    self.camera.position = self.player.eye_position();
+                // `drain_network`'s arm: the seat read off this client's own
+                // world (`Resting::from_wire`), and the body put on it.
+                ServerMessage::Posture { posture, at, yaw } => {
+                    let chunks = &self.chunks;
+                    let seat = at.and_then(|(x, y, z)| chunks.block_at(x.floor() as i32, (y - 0.01).floor() as i32, z.floor() as i32));
+                    self.resting = crate::logic::posture::Resting::from_wire(*posture, *yaw, seat);
+                    if let Some((x, y, z)) = at {
+                        self.player.teleport(DVec3::new(*x, *y, *z));
+                        self.camera.position = self.placed_eye();
+                    }
                 }
+                // The oars, taken or let go, as `drain_network` takes them.
+                ServerMessage::Oars { raft } => self.sim.steer(*raft),
                 // Everybody else, where the server says -- what a blow at
                 // another player is aimed at (`player_under_crosshair`).
                 ServerMessage::Snapshot { tick, states } => {

@@ -10769,6 +10769,18 @@ thread_local! {
 }
 
 thread_local! {
+    /// Figures in the actor format (`remote_players::ActorVertex`) for the
+    /// next `draw_scene` on this thread, about the same origin as
+    /// `OFFSCREEN_ITEMS`. Taken by the draw. What a scenario's picture of the
+    /// player's own body under the eye goes down (`Scenario::shoot_own_body`):
+    /// the game draws it with the actors (`vs_actor`), and this tool had no
+    /// such pipeline, so a look back at one's own back was a picture of the
+    /// deck with nobody on it.
+    pub(crate) static OFFSCREEN_ACTORS: std::cell::RefCell<(Vec<crate::net::remote_players::ActorVertex>, Vec<u32>)> =
+        const { std::cell::RefCell::new((Vec::new(), Vec::new())) };
+}
+
+thread_local! {
     /// The prints in the ground (`engine::tracks`) for the next `draw_scene`
     /// on this thread, about the same origin as `OFFSCREEN_ITEMS`. Taken by
     /// the draw. A scenario's picture of a trail draws them through the
@@ -11275,6 +11287,52 @@ pub(crate) fn draw_scene_in_water(
         (pipeline, vertices, indices, item_indices.len() as u32)
     });
 
+    // The actor-format figures asked for (`OFFSCREEN_ACTORS`), through the
+    // frame's own actor entry points, opaque and culled as the frame draws
+    // somebody else.
+    let (actor_vertices, actor_indices) = OFFSCREEN_ACTORS.with(|actors| std::mem::take(&mut *actors.borrow_mut()));
+    let actors = (!actor_indices.is_empty()).then(|| {
+        let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("scene actor pipeline"),
+            layout: Some(&chunk_layout),
+            vertex: wgpu::VertexState {
+                module: &chunk_shader,
+                entry_point: "vs_actor",
+                buffers: &[crate::net::remote_players::ActorVertex::layout()],
+            },
+            fragment: Some(wgpu::FragmentState {
+                module: &chunk_shader,
+                entry_point: "fs_actor",
+                targets: &[Some(wgpu::ColorTargetState {
+                    format,
+                    blend: Some(wgpu::BlendState::REPLACE),
+                    write_mask: wgpu::ColorWrites::ALL,
+                })],
+            }),
+            primitive: wgpu::PrimitiveState { cull_mode: Some(wgpu::Face::Back), ..Default::default() },
+            depth_stencil: Some(wgpu::DepthStencilState {
+                format: depth_format(),
+                depth_write_enabled: true,
+                depth_compare: wgpu::CompareFunction::Less,
+                stencil: wgpu::StencilState::default(),
+                bias: wgpu::DepthBiasState::default(),
+            }),
+            multisample,
+            multiview: None,
+        });
+        let vertices = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            label: Some("scene actor vertices"),
+            contents: bytemuck::cast_slice(&actor_vertices),
+            usage: wgpu::BufferUsages::VERTEX,
+        });
+        let indices = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            label: Some("scene actor indices"),
+            contents: bytemuck::cast_slice(&actor_indices),
+            usage: wgpu::BufferUsages::INDEX,
+        });
+        (pipeline, vertices, indices, actor_indices.len() as u32)
+    });
+
     let (track_vertices, track_indices) = OFFSCREEN_TRACKS.with(|tracks| std::mem::take(&mut *tracks.borrow_mut()));
     let tracks = (!track_indices.is_empty()).then(|| {
         let pipeline = crate::engine::tracks::pipeline(
@@ -11415,7 +11473,7 @@ pub(crate) fn draw_scene_in_water(
             // The items, over the opaque world and the sky and under the
             // water, as the frame orders them.
             if stage == 2 {
-                if let Some((pipeline, vertices, indices, count)) = &items {
+                for (pipeline, vertices, indices, count) in items.iter().chain(actors.iter()) {
                     pass.set_pipeline(pipeline);
                     pass.set_bind_group(0, &globals_bind, &[]);
                     pass.set_bind_group(1, &texture_bind, &[]);

@@ -181,6 +181,17 @@ pub(super) fn render_as(
                     vertex.position = p.as_vec3().to_array();
                 }
             }
+            // **...and the player's own body under the eye**, when the
+            // scenario asks for it (`Scenario::shoot_own_body`): the figure
+            // `run` draws round the eye (`OwnBody::build_into`), with the
+            // carried things about the eye's block. Asked for rather than
+            // always, because the pictures other scenarios measure pixels in
+            // were taken without it.
+            if pos == centre && scenario.shoot_own_body {
+                let mut actors = (Vec::new(), Vec::new());
+                scenario.own_body.build_into(eye_block.as_vec3(), &light, &mut actors.0, &mut actors.1);
+                crate::engine::renderer::offscreen_repro::OFFSCREEN_ACTORS.with(|cell| *cell.borrow_mut() = actors);
+            }
             // **...and the trees in the air** (`tree_fall`), at the scenario's
             // moment, into the chunk the camera stands in for the animals'
             // reason.

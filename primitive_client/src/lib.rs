@@ -3861,9 +3861,10 @@ fn run(
                     // a view still easing up to it, was the figure leaping
                     // half a block under the player's own eyes.
                     let trail = glam::DVec3::Y * f64::from(view_lag);
-                    // The deck under the feet came about: so does the body
-                    // (`Animator::carried_round`), before it follows the look.
-                    own_body.carried_round(riding.turned_this_frame());
+                    // The deck under the feet came about and moved on: so does
+                    // the body, before it follows the look, and the deck's
+                    // travel is not a stride (`OwnBody::carried`).
+                    own_body.carried(riding.turned_this_frame(), riding.shifted_this_frame());
                     // `PRIMITIVE_HOLD` puts the thing in the figure's fist as
                     // well as the screen's: the arms hand it from one to the
                     // other as the look goes down, and a figure holding what
@@ -3884,6 +3885,7 @@ fn run(
                             on_ground: player.grounded,
                             own: own_line.as_ref(),
                             horse_yaw: entities.horseback.as_ref().map(|horseback| horseback.body.yaw),
+                            oars_yaw: entities.steering().map(|steering| steering.body.yaw),
                             free_look: free_look.looking_about(camera.yaw, camera.pitch),
                             fov_y: camera.fov_y_radians,
                         },
