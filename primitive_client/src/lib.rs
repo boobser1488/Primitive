@@ -7776,6 +7776,14 @@ fn sound_for(
     if t::is_liquid(change.block_id) {
         return;
     }
+    // **Water freezing is silent.** Frost turns a pond's cells to ice one
+    // at a time (`water::Frost`), and each turn arrived here as a block that
+    // was not there before -- the placement knock, so a lake icing over
+    // at dusk sounded like somebody laying glass tiles across it for an
+    // hour. Ice forms without a sound; it is the breaking that is heard.
+    if t::is_liquid(was) && t::block_kind(change.block_id) == t::BLOCK_ICE {
+        return;
+    }
     // A door swung by somebody else: the lid of a chest is the same knock of
     // wood, opening and shutting. Once for the two halves, at the lower one.
     // The swinger's own client heard it when it swung (`door_swing`), and

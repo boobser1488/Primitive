@@ -1829,8 +1829,13 @@ pub const STRINGS: &[Line] = &[
     // capitals: this is a page of readings to be read down, and a column
     // of shouted words is harder to read than a column of words.
     Line { msg: Msg::StateWhole, en: "unhurt", simple: "fine", ru: "цел", pl: "cały" },
-    Line { msg: Msg::StateHurt, en: "hurt", simple: "hurt", ru: "ранен", pl: "ranny" },
-    Line { msg: Msg::StateBadlyHurt, en: "badly hurt", simple: "badly hurt", ru: "тяжело ранен", pl: "ciężko ranny" },
+    // **Health, not wounds.** These read the health fraction, which a fall,
+    // hunger or cold takes as surely as a cut does -- and «ранен» / «ranny»
+    // say *wounded*, so the page read «тяжело ранен» over «без ран» the
+    // moment a player who had fallen opened it. Wounds have their own list
+    // under these words; the words above it say how beaten the body is.
+    Line { msg: Msg::StateHurt, en: "hurt", simple: "hurt", ru: "побит", pl: "poturbowany" },
+    Line { msg: Msg::StateBadlyHurt, en: "badly hurt", simple: "badly hurt", ru: "сильно побит", pl: "mocno poturbowany" },
     Line { msg: Msg::StateDying, en: "dying", simple: "nearly dead", ru: "при смерти", pl: "umierający" },
     Line { msg: Msg::StateFed, en: "fed", simple: "full", ru: "сыт", pl: "syty" },
     Line { msg: Msg::StateHungry, en: "hungry", simple: "hungry", ru: "голоден", pl: "głodny" },
