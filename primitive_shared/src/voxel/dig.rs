@@ -316,8 +316,8 @@ pub fn may_be_bitten(kind: BlockId) -> bool {
     digs_in_slices(kind) || matches!(block_kind(kind), BLOCK_GRASS | BLOCK_SNOW)
 }
 
-/// **A layer of fallen snow**: snow lowered from the top ([`lowered`]), a
-/// quarter, a half or three quarters of its cell deep. What a long snowfall
+/// **A layer of fallen snow**: snow lowered from the top, one to eight
+/// eighths of its cell deep ([`snow_eighths`]). What a long snowfall
 /// builds out of the cover it laid first (`server logic::snowfall`), and
 /// what a thaw takes back down the same steps.
 ///

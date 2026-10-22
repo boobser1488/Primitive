@@ -27,8 +27,10 @@ fn photograph_from(s: &mut Scenario, at: DVec3, from: DVec3, name: &str) {
 /// `cells` laid a row of `z` at a time, as `tracks_tests::lay` does and for
 /// its reason: one edit of a few hundred cells is more block messages than a
 /// client's queue holds.
-fn lay(s: &mut Scenario, cells: &[((i32, i32, i32), t::BlockId)]) {
-    let mut rows: std::collections::BTreeMap<i32, Vec<((i32, i32, i32), t::BlockId)>> = Default::default();
+type Laid = ((i32, i32, i32), t::BlockId);
+
+fn lay(s: &mut Scenario, cells: &[Laid]) {
+    let mut rows: std::collections::BTreeMap<i32, Vec<Laid>> = Default::default();
     for &cell in cells {
         rows.entry(cell.0 .2).or_default().push(cell);
     }
