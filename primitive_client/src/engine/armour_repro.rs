@@ -169,6 +169,7 @@ fn every_garment_on_every_posture() {
                     on_ground: true,
                     own: Some(&own),
                     horse_yaw: None,
+                    oars_yaw: None,
                     free_look: None,
                     fov_y: rig.fov.get().to_radians(),
                 },

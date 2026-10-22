@@ -408,6 +408,9 @@ pub struct Riding {
     /// How far that deck turned in the last `carry_player`. See
     /// `turned_this_frame`.
     turned: f32,
+    /// How far it carried the feet in the last `carry_player`. See
+    /// `shifted_this_frame`.
+    shifted: glam::DVec3,
     /// The oars last sent, and when.
     last_row: Option<(Instant, Oars)>,
     /// The sail angle this client's own hand is asking for: which raft, the
@@ -455,6 +458,7 @@ impl Riding {
     /// across their screen.
     pub fn carry_player(&mut self, decks: &[RaftPose], position: &mut glam::DVec3, yaw: &mut f32) {
         self.turned = 0.0;
+        self.shifted = glam::DVec3::ZERO;
         let Some((id, then)) = self.aboard else {
             return;
         };
@@ -462,7 +466,9 @@ impl Riding {
             self.aboard = None;
             return;
         };
-        *position = carry(&then, &pose.now, *position);
+        let carried = carry(&then, &pose.now, *position);
+        self.shifted = carried - *position;
+        *position = carried;
         let turn = turned(&then, &pose.now);
         *yaw += turn;
         self.turned = turn;
@@ -470,10 +476,17 @@ impl Riding {
     }
 
     /// How far the deck under the feet turned in the last `carry_player`, in
-    /// radians: what the body is turned by (`OwnBody::carried_round`), so it
+    /// radians: what the body is turned by (`OwnBody::carried`), so it
     /// comes about with the raft and not after it. Nought off a deck.
     pub fn turned_this_frame(&self) -> f32 {
         self.turned
+    }
+
+    /// How far the deck carried the feet in the last `carry_player`, in
+    /// blocks: travel that is the raft's and not a stride of the body's own
+    /// (`OwnBody::carried`). Nought off a deck.
+    pub fn shifted_this_frame(&self) -> glam::DVec3 {
+        self.shifted
     }
 
     /// After physics: which deck the feet ended up on.

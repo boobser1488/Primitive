@@ -4275,10 +4275,21 @@ async fn tick_loop(ctx: Arc<Context>) {
             // one who comes back is sent their figure afresh.
             let mut figures_now = std::collections::HashMap::with_capacity(handles.len());
             for (handle, own) in handles.iter().zip(own) {
-                if !figures_sent.get(&handle.id).is_some_and(|sent| sent.same_figure(&own)) {
-                    handle.send(ServerMessage::YourFigure(own));
-                }
-                figures_now.insert(handle.id, own);
+                // **Measured against the line last sent, not last tick's.**
+                // It was kept every tick whether it went or not, so a change
+                // smaller than `same_figure` lets pass *a tick* was never
+                // sent however far it added up: a rower's seat turns with
+                // the raft by a fortieth of a radian a tick, and their own
+                // line kept the heading they took the oars at for the whole
+                // of a turn right round.
+                let sent = match figures_sent.get(&handle.id) {
+                    Some(sent) if sent.same_figure(&own) => *sent,
+                    _ => {
+                        handle.send(ServerMessage::YourFigure(own));
+                        own
+                    }
+                };
+                figures_now.insert(handle.id, sent);
                 let origin = {
                     let state = handle.state.lock().unwrap_or_else(|e| e.into_inner());
                     state.position

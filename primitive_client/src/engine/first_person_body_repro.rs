@@ -241,6 +241,7 @@ fn what_the_eye_sees_of_its_own_body() {
                     on_ground: true,
                     own: Some(&own),
                     horse_yaw: s.horse.then_some(0.0),
+                    oars_yaw: None,
                     free_look: None,
                     fov_y: rig.fov.get().to_radians(),
                 },
@@ -522,6 +523,7 @@ fn how_big_a_body_is_and_where_its_feet_stand() {
                     on_ground: true,
                     own: Some(&own),
                     horse_yaw: None,
+                    oars_yaw: None,
                     free_look: None,
                     fov_y: rig.fov.get().to_radians(),
                 },
@@ -845,6 +847,7 @@ fn the_eye_s_hands_at_work() {
                         on_ground: grounded,
                         own: Some(&own),
                         horse_yaw: None,
+                        oars_yaw: None,
                         // The body faces +x, and the look was `pressed`
                         // when Alt went down.
                         free_look: w.free.then_some(crate::logic::own_body::LookingAbout {
@@ -1811,6 +1814,7 @@ fn step_for_the_mod(
             on_ground: true,
             own: Some(own),
             horse_yaw: rider.then_some(0.0),
+            oars_yaw: None,
             free_look,
             fov_y: fov.to_radians(),
         },
@@ -2299,7 +2303,7 @@ fn tilt_run(
         let eye = Resting::Standing.eye(STAND.as_dvec3()).as_vec3();
         body.step(
             dt,
-            &Moment { feet: STAND.as_dvec3(), look_yaw: 0.0, pitch, on_ground: true, own: Some(&own), horse_yaw: None, free_look: None, fov_y: fov.to_radians() },
+            &Moment { feet: STAND.as_dvec3(), look_yaw: 0.0, pitch, on_ground: true, own: Some(&own), horse_yaw: None, oars_yaw: None, free_look: None, fov_y: fov.to_radians() },
         );
         hand.update(dt, false, 0.0, true, Some(held));
         body.step_hands(dt, Some(held), Some(textures));
@@ -2724,7 +2728,7 @@ fn the_back_to_things_and_a_dig_as_the_eye_sees_them() {
             let mut body = OwnBody::new();
             let mut hand = crate::logic::hand::Hand::new();
             for _ in 0..90 {
-                body.step(dt, &Moment { feet: feet.as_dvec3(), look_yaw: yaw, pitch, on_ground: true, own: Some(&own), horse_yaw: None, free_look: None, fov_y: rig.fov.get().to_radians() });
+                body.step(dt, &Moment { feet: feet.as_dvec3(), look_yaw: yaw, pitch, on_ground: true, own: Some(&own), horse_yaw: None, oars_yaw: None, free_look: None, fov_y: rig.fov.get().to_radians() });
                 keep_out_of_the_blocks(&mut body, &world, feet);
                 hand.update(dt, false, 0.0, true, Some(pick));
                 body.step_hands(dt, Some(pick), Some(&textures));
@@ -2748,7 +2752,7 @@ fn the_back_to_things_and_a_dig_as_the_eye_sees_them() {
             for frame in 0..(90 + 48) {
                 let digging = frame >= 90;
                 own.gesture.digging = digging;
-                body.step(dt, &Moment { feet: feet.as_dvec3(), look_yaw: yaw, pitch, on_ground: true, own: Some(&own), horse_yaw: None, free_look: None, fov_y: rig.fov.get().to_radians() });
+                body.step(dt, &Moment { feet: feet.as_dvec3(), look_yaw: yaw, pitch, on_ground: true, own: Some(&own), horse_yaw: None, oars_yaw: None, free_look: None, fov_y: rig.fov.get().to_radians() });
                 keep_out_of_the_blocks(&mut body, &world, feet);
                 hand.update(dt, digging, 0.0, true, Some(pick));
                 body.step_hands(dt, Some(pick), Some(&textures));

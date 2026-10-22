@@ -120,6 +120,10 @@ pub struct Moment<'a> {
     pub own: Option<&'a PlayerState>,
     /// The horse under them as this client predicts it, if any: its yaw.
     pub horse_yaw: Option<f32>,
+    /// The raft whose oars they hold, as this client predicts it this
+    /// frame, if any: its yaw -- the way the rower's seat faces
+    /// (`fixed_facing`).
+    pub oars_yaw: Option<f32>,
     /// Looking about without turning (`logic::free_look`): the body's own
     /// look meanwhile, which it turns to, not the eye's.
     pub free_look: Option<LookingAbout>,
@@ -1495,11 +1499,30 @@ fn still_under_the_blow(pose: &Pose, whole: &Rig, last_still: Option<Rig>, dt: f
 /// others are shown it: astride, the horse's way, at once -- a body easing
 /// round behind a turning horse is legs through its flanks; in bed, along
 /// the bed with the head on the pillow (the snapshot's yaw is the head's
-/// way, `RemotePlayer::follow`), however the sleeper looks about.
-fn fixed_facing(own: &PlayerState, horse_yaw: Option<f32>) -> Option<f32> {
+/// way, `RemotePlayer::follow`), however the sleeper looks about; and **at
+/// the oars, the bow's way, as this client draws the raft this frame**.
+///
+/// The rower was faced by the snapshot's yaw, the way a chair's sitter is
+/// (`players::snapshot`'s `seat_facing`), and that was wrong twice over. The
+/// server sends a player their own line only when it changes by more than
+/// `PlayerState::same_figure` lets pass, measured against the tick before
+/// -- and a raft rowed round turns a fortieth of a radian a tick, so the
+/// line was never sent again and the rower's seat faced, for ever, the way
+/// the raft had faced when the oars were taken. And the body on a moving
+/// deck counts as walking (the deck carries the feet), so it was turned to
+/// that stale yaw briskly on every frame -- undoing, in the same frame, the
+/// turn the deck had just given it (`carried`). Rowed right round, the
+/// figure sat facing the stern, its back a wall of tunic across the eye
+/// ("на плоту игрок не поворачивается вместе с ним";
+/// `a_rower_rowed_right_round_and_drifting_turns_with_the_raft_and_looks_round_it_freely`).
+/// Even sent every tick, the snapshot's yaw is a round trip behind the
+/// raft this client draws a frame ahead of the server, so the seat faces
+/// the drawn deck, as the saddle faces the drawn horse.
+fn fixed_facing(own: &PlayerState, horse_yaw: Option<f32>, oars_yaw: Option<f32>) -> Option<f32> {
     match own.posture {
         Posture::Mounted => Some(horse_yaw.unwrap_or(own.yaw)),
         Posture::Lying => Some(own.yaw + PI),
+        Posture::Sitting => oars_yaw,
         _ => None,
     }
 }
@@ -1530,7 +1553,7 @@ impl OwnBody {
             Vec3::ZERO
         };
         self.last_feet = Some(moment.feet);
-        let facing = fixed_facing(own, moment.horse_yaw);
+        let facing = fixed_facing(own, moment.horse_yaw, moment.oars_yaw);
         let arms = primitive_shared::protocol::Arms::from_wire(own.arms);
         // **With Alt held the figure looks where the body does**
         // (`LookingAbout`): the head that turns is the eye's, and the eye's
@@ -1543,16 +1566,19 @@ impl OwnBody {
         let look_yaw = match own.posture {
             // A seat faces its own way (`players::snapshot`'s
             // `seat_facing`), and the body sits facing it whatever the eye
-            // turns to.
-            Posture::Sitting => own.yaw,
+            // turns to -- the stern of a raft the bow's (`fixed_facing`).
+            Posture::Sitting => facing.unwrap_or(own.yaw),
             // Astride, the look is the look -- the hips are the horse's
             // (`Drive::seat`) and the shoulders turn on them after it, as
             // everybody else is shown them turn.
             Posture::Mounted => body_yaw,
             _ => facing.unwrap_or(body_yaw),
         };
+        // ...and the hips put on it at once, astride and at the oars: a
+        // rower's hips easing round after the raft were a body turning on
+        // the planks under a look that never asked it to.
         let seat = match own.posture {
-            Posture::Mounted => facing.map(|yaw| crate::logic::player_pose::Seat { yaw, stride: None }),
+            Posture::Mounted | Posture::Sitting => facing.map(|yaw| crate::logic::player_pose::Seat { yaw, stride: None }),
             _ => None,
         };
         let drive = Drive {
@@ -2018,10 +2044,23 @@ impl OwnBody {
         self.figure_arms() && self.pose.as_ref().is_some_and(|pose| pose.outfit.holding != primitive_shared::types::BLOCK_AIR || pose.shield.is_some())
     }
 
-    /// The deck under the feet turned by `turn` this frame: the body turns
-    /// with it (`player_pose::Animator::carried_round`).
-    pub fn carried_round(&mut self, turn: f32) {
+    /// The deck under the feet turned by `turn` this frame and carried them
+    /// by `by`: the body turns with it (`player_pose::Animator::carried_round`),
+    /// and **the deck's travel is not the body's stride**.
+    ///
+    /// The stride is read off how far the feet went since the last frame
+    /// (`step`), and a deck under way took them as far as the raft went: a
+    /// passenger standing still on a raft at an oar's pace was a body
+    /// walking -- legs striding on the planks, and the body turned briskly
+    /// to wherever the eye looked, as a walker's is, so a look over the
+    /// shoulder swung the whole figure round with it. Taken off where the
+    /// feet were, the raft's travel is the raft's and a body standing on it
+    /// stands.
+    pub fn carried(&mut self, turn: f32, by: DVec3) {
         self.animator.carried_round(turn);
+        if by.is_finite() {
+            self.last_feet = self.last_feet.map(|feet| feet + by);
+        }
     }
 
     /// The pose last stepped to, if there is a body to draw: what the tests

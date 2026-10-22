@@ -49,6 +49,7 @@ fn seen_now(s: &mut Scenario, twin: &mut OwnBody) -> (HeldSeen, HeldSeen) {
             on_ground: s.player.grounded,
             own: Some(&idle),
             horse_yaw: None,
+            oars_yaw: None,
             free_look: None,
             fov_y: fov,
         },
