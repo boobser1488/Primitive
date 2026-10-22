@@ -704,6 +704,21 @@ mod run_options_tests {
         let said = run_command(&ctx, "/time 0.5", commands::Permission::Player, Some(1)).join("\n");
         assert!(said.contains("operator-only") && !said.contains("commands and testing"), "{said}");
     }
+
+    #[test]
+    fn stop_typed_in_a_world_inside_the_game_leaves_its_server_running_and_says_where_the_way_out_is() {
+        // The owner typed /stop in singleplayer: the embedded server shut
+        // down and the game went on drawing a world nobody answered for.
+        let ctx = test_context(ServerSettings::default(), RunOptions::embedded());
+        let said = run_command(&ctx, "/stop", commands::Permission::Operator, Some(1)).join("\n");
+        assert!(!ctx.is_shutting_down(), "a local world was stopped from its chat: {said}");
+        assert!(said.contains("pause menu"), "{said}");
+
+        // On a server it is still the way an operator stops it.
+        let ctx = test_context(ServerSettings::default(), RunOptions::standalone());
+        run_command(&ctx, "/stop", commands::Permission::Operator, Some(1));
+        assert!(ctx.is_shutting_down(), "an operator's /stop no longer stops a server");
+    }
 }
 
 /// A running server.
@@ -6563,6 +6578,17 @@ pub fn run_command(
             None => vec!["persistence is disabled (world_dir is empty)".to_string()],
         },
 
+        // **A world inside the game is not stopped from its chat.** It
+        // used to be: the embedded server shut down, the client kept
+        // drawing the last world it had been sent, and the player walked
+        // about a picture nothing answered any more -- no blocks broke,
+        // nothing saved after that, and only the pause menu got them out.
+        // Leaving a world of one's own is "leave to the menu", which saves
+        // and stops the server in the right order; `/stop` stays for the
+        // standalone server, where it is the only way to stop one.
+        Response::Stop if ctx.options.local_world => {
+            vec!["a world in the game is left from the pause menu (Esc): /stop is for servers".to_string()]
+        }
         Response::Stop => {
             ctx.request_shutdown();
             vec!["shutting down".to_string()]
