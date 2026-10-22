@@ -259,6 +259,11 @@ mod backing_tests;
 // `mods_tests`.
 #[cfg(test)]
 mod mods_tests;
+// An axe swung at the turf at the feet and a look turned slowly with it, as
+// the player's own eye sees them, the server's echo of the dig and all. See
+// `swing_tests`.
+#[cfg(test)]
+mod swing_tests;
 
 /// One frame, as the game aims for it.
 pub const FRAME: f32 = 1.0 / 60.0;
@@ -1281,7 +1286,10 @@ impl Scenario {
         // This player's arrows handed to the entity list, as `run` hands
         // them after the arms: what `arrows_seen` counts is what is drawn.
         self.sim.set_own_arrows(&self.arms, self.welcome.your_id);
-        // The body under the eye, once the eye is where this frame put it.
+        // The body under the eye, once the eye is where this frame put it,
+        // working on the hand's blow (`OwnBody::follow_hand`).
+        let held = self.inventory.block_in(self.input.hotbar_slot);
+        self.own_body.follow_hand(self.hand.body_motion(held).stroke);
         self.own_body.step(
             FRAME,
             &crate::logic::own_body::Moment {
