@@ -425,3 +425,40 @@ fn an_old_world_with_a_barter_stall_opens_with_a_chest_holding_its_goods() {
     // to do.
     assert!(new.world.has_unsaved_changes(), "the stall would be turned into a chest every start");
 }
+
+/// **A save keeps the layers.** Every depth of fallen snow, the cover and a
+/// peak's whole block, laid in a row and saved: the world that comes back
+/// has each of them, an eighth for an eighth -- the depth is in the id
+/// (`dig::snow_eighths`), and the id is what a chunk is saved as. A drift
+/// that came back a different depth, or as a peak's snow, would be a winter
+/// that changed while nobody was playing, and a whole block of fallen snow
+/// read as a peak's would never thaw.
+#[test]
+fn a_save_keeps_every_layer_of_snow_an_eighth_for_an_eighth() {
+    use primitive_shared::dig::snow_layer;
+    use primitive_shared::types::{BLOCK_SNOW, BLOCK_SNOW_COVER};
+    let dir = TempDir::new("snow_layers");
+    let top = primitive_shared::types::CHUNK_SIZE_Y as i32 - 8;
+    let row: Vec<_> = (1..=8).map(snow_layer).chain([BLOCK_SNOW_COVER, BLOCK_SNOW]).collect();
+    {
+        let ctx = loaded_context(&dir.0);
+        let pos = ChunkPos::from_global(0, 0).0;
+        if ctx.world.cached(pos).is_none() {
+            ctx.world.insert(ctx.world.generate(pos));
+        }
+        for (x, &id) in row.iter().enumerate() {
+            ctx.world.set_block(x as i32, top - 1, 3, BLOCK_STONE);
+            ctx.world.set_block(x as i32, top, 3, id);
+        }
+        run_command(&ctx, "/save", commands::Permission::Operator, None);
+    }
+    let again = reopened(&dir.0);
+    let pos = ChunkPos::from_global(0, 0).0;
+    if again.world.cached(pos).is_none() {
+        again.world.insert(again.world.generate(pos));
+    }
+    for (x, &id) in row.iter().enumerate() {
+        let back = again.world.cached_block(x as i32, top, 3);
+        assert_eq!(back, Some(id), "{:?} eighths came back from a save as {back:?}", primitive_shared::dig::fallen_snow(id));
+    }
+}

@@ -214,7 +214,12 @@ pub fn build_into(
         let (shade, normal) = layers.track(shape);
         let sky = u32::from(light.sky(print.x, lit_cell, print.z).min(15));
         let lamp = u32::from(light.block(print.x, lit_cell, print.z).min(15));
-        let look = sky | (lamp << 4) | (((plain * 255.0).round() as u32).min(255) << 8);
+        // How deep the ground lets the print go, against the deepest the
+        // shader unpacks (`TRACK_DEEPEST`), in the byte over the plainness.
+        let deep = (primitive_shared::tracks::print_depth(block) / primitive_shared::tracks::DEEPEST_PRINT * 255.0)
+            .round()
+            .clamp(0.0, 255.0) as u32;
+        let look = sky | (lamp << 4) | (((plain * 255.0).round() as u32).min(255) << 8) | (deep << 16);
         let (cx, cz) = print.centre();
         let cx = wrap.near(cx, f64::from(origin.x));
         let top = print_height(print.y, block);

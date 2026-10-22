@@ -206,6 +206,10 @@ mod snake_tests;
 // `tracks_tests`.
 #[cfg(test)]
 mod tracks_tests;
+// Snow in eighths: a meadow and a yard held at every depth, and a walk off
+// bare ground up into deep snow. See `snow_tests`.
+#[cfg(test)]
+mod snow_tests;
 // A grouse put up and chased, and the carcasses animals leave: walked into,
 // stood on and clicked where they are drawn. See `bird_tests`.
 #[cfg(test)]

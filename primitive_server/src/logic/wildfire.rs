@@ -380,8 +380,6 @@ impl Wildfire {
     /// with a fire in it is a thing somebody built on purpose -- the reason
     /// the thaw leaves whole blocks alone too.
     fn melt_snow(&mut self, world: &dyn BlockWorld, hearths: &[Cell], players: &[(f32, f32, f32)], out: &mut Stepped) {
-        use primitive_shared::dig::{is_snow_layer, left, lowered, SLICES};
-        use primitive_shared::types::{BLOCK_AIR, BLOCK_SNOW, BLOCK_SNOW_COVER};
         let flames: Vec<Cell> = hearths
             .iter()
             .copied()
@@ -389,7 +387,7 @@ impl Wildfire {
             .chain(self.burning.keys().copied())
             .filter(|&at| near_anyone(at, players))
             .collect();
-        // One quarter off a cell a step however many fires reach it: two
+        // One step off a cell however many fires reach it: two
         // campfires side by side do not melt the snow between them twice
         // as fast, they just both see it go.
         let mut done: HashSet<Cell> = HashSet::new();
@@ -402,16 +400,15 @@ impl Wildfire {
                         let Some(block) = world.block(cell.0, cell.1, cell.2) else {
                             continue;
                         };
-                        let now = if block_kind(block) == BLOCK_SNOW_COVER {
-                            BLOCK_AIR
-                        } else if is_snow_layer(block) {
-                            let quarters = (left(block) * f32::from(SLICES)).round() as u8;
-                            if quarters <= 1 {
-                                BLOCK_SNOW_COVER
-                            } else {
-                                lowered(BLOCK_SNOW, quarters - 1)
-                            }
-                        } else {
+                        // The thaw's own steps (`dig::thinner_snow`), so a
+                        // fire and a spring cannot disagree about what is
+                        // left -- two of them a step, the quarter of a block
+                        // a fire always took before the snow came in eighths:
+                        // the heat of a campfire did not halve because the
+                        // drift learned to count finer.
+                        let Some(now) = primitive_shared::dig::thinner_snow(block)
+                            .map(|once| primitive_shared::dig::thinner_snow(once).unwrap_or(once))
+                        else {
                             continue;
                         };
                         if !done.insert(cell) {

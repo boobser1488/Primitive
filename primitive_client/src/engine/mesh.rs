@@ -1998,6 +1998,100 @@ pub struct Neighbourhood {
 /// A whole cell's worth of cover: this block hides anything behind it.
 const FULL_COVER: u8 = 8;
 
+/// **How tall a drift standing on the floor of its cell is**: a layer of
+/// snow, which spans the whole of its cell across. `None` for everything
+/// else, a whole block of snow included (that is opaque, and culls by its
+/// cover like any wall).
+///
+/// **Only snow** for now: a lip of turf beside a lip is the same coplanar
+/// pair, but a hillside's lips carry the turf's cut mats and risers
+/// (`TurfLip`, `ground::turf_riser`), whose faces are decided per side and
+/// photographed one by one, and a change to which of their sides are drawn
+/// is a change to the downs that wants its own photographs.
+#[inline]
+fn floor_standing(id: BlockId) -> Option<f32> {
+    primitive_shared::dig::snow_eighths(id).map(|_| primitive_shared::dig::left(id))
+}
+
+/// **Is this face buried in the drift beside it?** A side no taller than a
+/// floor-standing neighbour ([`floor_standing`]) whose own floor is the
+/// cell's floor, or the whole top of a block with one standing on it.
+///
+/// Only faces that stand from the floor: a side of a block bitten from below
+/// or from a side is not where the drift is, and a top inside its own cell
+/// (a lip's) has the drift's underside a slot above it. The drift keeps its
+/// own underside (`part_height`), so a top culled under it is never a hole.
+///
+/// Rejected: **giving the part blocks a cover by height in `cover_table`.**
+/// A lip's cover is nought on purpose -- a face beside a lip is taller than
+/// the lip unless the face is a part block's too, and the table is asked
+/// about the wall between two cells, not about how tall the face asking is.
+/// The coplanar pair is the same between two lips of a hillside; see
+/// [`floor_standing`] for why those are left as they were.
+#[inline]
+fn snow_hides(face_index: usize, top: f32, bite: Option<([f32; 3], [f32; 3])>, neighbor: BlockId) -> bool {
+    let Some(reach) = floor_standing(neighbor) else {
+        return false;
+    };
+    let (floor, height) = match bite {
+        Some((min, max)) if min == [0.0, 0.0, 0.0] && max[0] == 1.0 && max[2] == 1.0 => (0.0, max[1]),
+        Some(_) => return false,
+        None => (0.0, top),
+    };
+    match face_index {
+        0 => height >= 1.0,
+        1 => false,
+        _ => floor == 0.0 && height > 0.0 && reach >= height,
+    }
+}
+
+/// **Does the top under `above` read as snow?** When a thing stands on it
+/// that the snow cannot lie in -- a post, a stool, a torch, a crop, a fence
+/// -- and the snow lies round it: three or more of the eight cells beside
+/// that thing hold snow.
+///
+/// "Под мебелью, столбом, факелом зелёная трава, а вокруг всё белое." One
+/// cell holds one id, so a cell with a stool in it can hold no snow, and the
+/// turf under the stool showed through as a green square in a white yard --
+/// every post of a fence, every torch, every row of a winter garden. Three
+/// ways out were weighed:
+///
+/// * **A snowy top on the block under it** -- chosen. The mesher already
+///   reads the cells round every face it draws; this is the snow's top
+///   picture on that one face, asked only of a top with something in the
+///   cell over it that is neither air nor a wall. Nothing is stored, so it
+///   comes and goes with the snow round it, in the same remesh.
+/// * *A thin skirt of snow drawn in the model's cell*: a second sheet over
+///   the turf at the model's feet, which would z-fight with every model that
+///   stands flush on its floor (a stool's legs, a chest's base) and stand
+///   through a crop's stems as a white plate.
+/// * *A "snowy" mark on the ground under it, in the server's world*: a bit
+///   in the turf's id for a picture -- a second truth beside the snow round
+///   it, sent to every player on every change of the weather, and the turf's
+///   sixteen bits are already spent (`dig`'s lip, `garden::MOWN`).
+///
+/// Three of eight and not one: a single drift at the corner of a porch does
+/// not whiten the floor under the bench inside it, and a lone post in a
+/// field has eight.
+#[inline]
+fn snowed_under(cache: &Neighbourhood, cell: usize, y: i32, above: BlockId, cover_table: &[u8; 1 << 16]) -> bool {
+    use primitive_shared::types::{is_snow, hides_the_floor};
+    if is_liquid(above) || is_snow(above) || cover_table[above as usize] == FULL_COVER || hides_the_floor(above) {
+        return false;
+    }
+    if primitive_shared::dig::part_box(above).is_some() {
+        return false;
+    }
+    let mut snowy = 0;
+    for (dx, dz) in [(-1, -1), (0, -1), (1, -1), (-1, 0), (1, 0), (-1, 1), (0, 1), (1, 1)] {
+        snowy += usize::from(is_snow(cache.block_near(cell, y, dx, 1, dz)));
+        if snowy >= 3 {
+            return true;
+        }
+    }
+    false
+}
+
 
 /// How much of its cell a block hides, in eighths, from a table built
 /// once for every id there is.
@@ -4863,6 +4957,20 @@ pub fn build_mesh(
                             None => face_index == 0 && top < 1.0,
                         }
                         && !(face_index == 0 && primitive_shared::types::hides_the_floor(neighbor_id));
+                    // **A drift hides what it is banked against, as far up
+                    // as it reaches** (`snow_hides`). A layer of snow stands
+                    // from the floor of its cell across the whole of it, so a
+                    // side of this block no
+                    // taller than the neighbour's top is buried in it, and the
+                    // top of a whole block under one is its floor. Their
+                    // cover is nought -- a part block is not a wall -- so
+                    // `face_visible` drew every one of them, and a field of
+                    // snow a few eighths deep was a field of coplanar pairs
+                    // between every two drifts, twice the triangles of the
+                    // snow anyone could see.
+                    if !is_liquid(id) && snow_hides(face_index, top, bite, neighbor_id) {
+                        continue;
+                    }
                     if !(part_height && face_index == 1)
                         && !inside_cell
                         && !face_visible(id, cover, neighbor_id, neighbor_cover, face_index, shell_crowns)
@@ -4921,6 +5029,14 @@ pub fn build_mesh(
                     let layer = if textures.turns(layer) {
                         let pick = year_columns.pick(cache, world, origin, x, z);
                         textures.in_year(layer, pick, face_index == 0 && above == BLOCK_AIR)
+                    } else {
+                        layer
+                    };
+                    // **No green square under a thing standing in the snow**
+                    // (`snowed_under`): the top under a post, a stool, a
+                    // torch or a crop in a white field wears the snow's top.
+                    let layer = if face_index == 0 && above != BLOCK_AIR && snowed_under(cache, cell, y, above, cover_table) {
+                        textures.layer_for_face(primitive_shared::types::BLOCK_SNOW, 0)
                     } else {
                         layer
                     };

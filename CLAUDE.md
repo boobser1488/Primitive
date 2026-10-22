@@ -218,6 +218,12 @@ PRIMITIVE_SEASON_DAY=<0..40>            open the world on that day of the year
                                         and the cold come with it. Forward
                                         only, and saved with the world -- use
                                         a world kept for photographs
+PRIMITIVE_SNOW_LAYERS=<0..8>            hold the fallen snow round the players
+                                        at that many eighths (0 clears it),
+                                        whatever the sky: laid in seconds,
+                                        never more than the snowfall's
+                                        budget a tick, and saved with the
+                                        world like any snow
 ```
 
 `sim`, `encode` and `present` add straight onto the GPU's time now, because

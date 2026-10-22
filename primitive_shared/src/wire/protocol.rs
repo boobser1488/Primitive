@@ -733,7 +733,15 @@ pub type PlayerId = u64;
 /// into; told at `Hello` instead, it says which is newer. And
 /// `DisconnectReason::Mods` appended, the door's answer when the two lists
 /// differ.
-pub const PROTOCOL_VERSION: u32 = 76;
+///
+/// **77: snow in eighths** (`dig::snow_eighths`). No message changed shape;
+/// an id did. A layer of snow now spends the variant's third bit on its odd
+/// eighth and the "four quarters gone" code on a whole block of fallen snow,
+/// and a 76 client's `bite` names neither: it refuses every drift an odd
+/// number of eighths deep, and every drift a block deep, as an invented id --
+/// half a snowfield missing from its screen. Told at `Hello`, it says which
+/// is newer.
+pub const PROTOCOL_VERSION: u32 = 77;
 
 /// How many skins a player figure can wear. The pictures are the client's
 /// (`player_model::SKIN_FILES`); the number is here because the server is

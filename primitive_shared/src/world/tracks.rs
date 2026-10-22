@@ -254,10 +254,48 @@ pub fn surface_under(feet: (f64, f64, f64), block_at: impl Fn(i32, i32, i32) -> 
 pub fn print_height(cell: i32, block: BlockId) -> f32 {
     if crate::types::is_covering_flat(block) {
         cell as f32 + crate::types::flat_lift(block)
+    } else if let Some(top) = crate::dig::snow_eighths(block).map(|_| crate::dig::left(block)) {
+        // **A drift's top is its depth**, not its row's: a layer of snow is
+        // a lowered block of snow (`dig::snow_eighths`), whose row says a
+        // whole cube. Read off the row, a print on a drift a quarter deep
+        // lay three quarters of a block over it -- and since the feet were
+        // not within a hand of that, no print was ever stamped in a drift
+        // at all, whatever its depth.
+        cell as f32 + top
     } else {
         cell as f32 + crate::types::block_height(block)
     }
 }
+
+/// **How deep a print in this ground is drawn**, as a multiple of the
+/// relief its picture was drawn with: one on sand, mud, ash, the cover on a
+/// field and a peak's snow, more in a drift.
+///
+/// "Следы в глубоком снегу глубже." A print was the same hollow in a hand of
+/// snow as in a metre of it, and the eight layers a field now builds would
+/// have been eight depths of snow wearing one depth of print. A foot goes
+/// down through what gives under it, so the print follows the layer: one
+/// eighth deeper for every eighth of the drift, to twice the drawn relief at
+/// a whole block, where a stride goes in to the knee. The cover keeps the
+/// print it was tuned with (it is the snowfield every trail in the game was
+/// first drawn on), and so does a peak's whole block of snow: wind-packed,
+/// the generator's, and a print there is the shallow one it always was.
+///
+/// The client's to draw (`engine::tracks`) and nothing the server stamps:
+/// the depth is read off the block each side has, as the height is
+/// ([`print_height`]), so a print laid in a dusting deepens as the snow
+/// deepens round it.
+#[inline]
+pub fn print_depth(block: BlockId) -> f32 {
+    match crate::dig::snow_eighths(block) {
+        Some(eighths) => 1.0 + f32::from(eighths) / f32::from(crate::dig::SNOW_LAYERS),
+        None => 1.0,
+    }
+}
+
+/// The deepest [`print_depth`] gives, which is what the client packs it
+/// against.
+pub const DEEPEST_PRINT: f32 = 2.0;
 
 /// **One print, as the wire carries it.**
 ///
