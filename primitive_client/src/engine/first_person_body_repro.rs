@@ -2421,6 +2421,9 @@ struct Swung {
     turn: f32,
     aimed: fn(bool) -> Option<BlockId>,
     frames: usize,
+    /// The slot changed to this, so many frames into the row: a switch
+    /// between things at a look down.
+    swap: Option<(usize, BlockId)>,
 }
 
 /// **"Топор при взмахе иногда резко отбрасывает влево. При ударе по дереву
@@ -2472,7 +2475,7 @@ fn the_axe_swung_frame_by_frame() {
     let fov = 95.0;
     rig.fov.set(fov);
     let dt = 1.0 / FPS;
-    let row = |name, held, down, aimed, frames| Swung { name, held, down, turn: 0.0, aimed, frames };
+    let row = |name, held, down, aimed, frames| Swung { name, held, down, turn: 0.0, aimed, frames, swap: None };
     let rows = [
         row("trunk", AXE, 6.0, |_| Some(BLOCK_LOG), 150),
         row("turf-20", AXE, 20.0, |_| Some(BLOCK_GRASS), 150),
@@ -2488,11 +2491,16 @@ fn the_axe_swung_frame_by_frame() {
         row("fist-50", BLOCK_AIR, 50.0, |_| Some(BLOCK_GRASS), 150),
         Swung { turn: 0.6, ..row("turn-45", AXE, 45.0, |_| None, 180) },
         Swung { turn: 0.6, ..row("turn-60", AXE, 60.0, |_| None, 180) },
+        // "Левая рука пропадает при переключении предметов под каким-то
+        // углом": the axe put away for an empty hand and taken out again.
+        Swung { swap: Some((20, BLOCK_AIR)), ..row("swap-45", AXE, 45.0, |_| None, 60) },
+        Swung { swap: Some((20, BLOCK_AIR)), ..row("swap-60", AXE, 60.0, |_| None, 60) },
+        Swung { swap: Some((20, AXE)), ..row("unswap-45", BLOCK_AIR, 45.0, |_| None, 60) },
+        Swung { swap: Some((20, AXE)), ..row("unswap-60", BLOCK_AIR, 60.0, |_| None, 60) },
     ];
     let only = std::env::var("ANIMS").ok();
     let layers = textures.face_layers();
     for row in rows.iter().filter(|r| only.as_ref().is_none_or(|only| only.split(',').any(|name| name == r.name))) {
-        let held = (row.held != BLOCK_AIR).then_some(row.held);
         let pitch = -row.down.to_radians();
         let mut body = OwnBody::new();
         let mut hand = crate::logic::hand::Hand::new();
@@ -2504,10 +2512,15 @@ fn the_axe_swung_frame_by_frame() {
         let mut last: Option<glam::Vec2> = None;
         for frame in 0..settle + row.frames {
             let working = frame >= settle;
+            let in_slot = match row.swap {
+                Some((at, to)) if frame >= settle + at => to,
+                _ => row.held,
+            };
+            let held = (in_slot != BLOCK_AIR).then_some(in_slot);
             let aimed = if working { (row.aimed)(struck) } else { None };
             dug.push(aimed.is_some());
             let look_yaw = if working { row.turn * (frame - settle) as f32 * dt } else { 0.0 };
-            let own = me(Posture::Standing, dressed(row.held), STAND, 0.0, frame >= echo && dug[frame - echo]);
+            let own = me(Posture::Standing, dressed(in_slot), STAND, 0.0, frame >= echo && dug[frame - echo]);
             let eye = step_for_the_mod(&mut body, STAND, Resting::Standing.eye(STAND.as_dvec3()).as_vec3(), look_yaw, pitch, &own, false, None, fov);
             let work = aimed.map(|block| primitive_shared::blocks::definition(primitive_shared::types::block_kind(block)).work);
             hand.aim(work);
