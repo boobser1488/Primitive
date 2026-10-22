@@ -317,3 +317,73 @@ fn no_save_ever_written_reads_back_as_a_bite() {
         assert!(bite_box(id).is_none());
     }
 }
+
+/// **Eight depths of fallen snow, each its own id, each read back as the
+/// depth it was written, each a known block, and the quarters a 1.5 world
+/// saved read as the same depths they were.** Eight eighths is a whole cube
+/// of snow that is still a layer, so a thaw can take it; never the peak's
+/// plain block of snow.
+#[test]
+fn every_eighth_of_fallen_snow_is_its_own_known_id_and_the_old_quarters_read_the_same() {
+    use crate::types::{collision_height, is_known_block, BLOCK_SNOW};
+    let mut ids = Vec::new();
+    for eighths in 1..=SNOW_LAYERS {
+        let id = snow_layer(eighths);
+        assert_eq!(snow_eighths(id), Some(eighths), "{eighths} eighths read back as {:?}", snow_eighths(id));
+        assert!(is_snow_layer(id) && is_known_block(id), "{eighths} eighths is not a known layer: {id:#x}");
+        assert_eq!(left(id), f32::from(eighths) / 8.0);
+        assert_eq!(collision_height(id), f32::from(eighths) / 8.0, "{eighths} eighths collides at another height");
+        assert_ne!(id, BLOCK_SNOW, "a whole drift is the peak's block of snow");
+        ids.push(id);
+    }
+    ids.sort_unstable();
+    ids.dedup();
+    assert_eq!(ids.len(), 8, "two depths share an id");
+    for quarters in 1..SLICES {
+        assert_eq!(snow_eighths(lowered(BLOCK_SNOW, quarters)), Some(quarters * 2), "{quarters} quarters of a 1.5 save");
+    }
+    assert_eq!(snow_eighths(BLOCK_SNOW), None);
+    assert_eq!(thinner_snow(snow_layer(1)), Some(crate::types::BLOCK_SNOW_COVER));
+    assert_eq!(thinner_snow(crate::types::BLOCK_SNOW_COVER), Some(crate::types::BLOCK_AIR));
+    assert_eq!(thinner_snow(BLOCK_SNOW), None, "the thaw may take a peak's snow");
+}
+
+/// **Deep snow slows a walker**: under half a block a stride goes through to
+/// the ground at the cover's pace, from half a block it is a wade, and a
+/// deeper drift is never faster than a shallower one.
+#[test]
+fn deep_snow_slows_a_walker_and_a_dusting_does_not() {
+    use crate::types::{surface_drag, surface_drag_shod, BLOCK_SNOW_COVER};
+    let cover = surface_drag(BLOCK_SNOW_COVER);
+    for eighths in 1..crate::types::DEEP_SNOW_EIGHTHS {
+        assert!(surface_drag(snow_layer(eighths)) >= cover, "{eighths} eighths drags like a drift");
+    }
+    let half = surface_drag(snow_layer(crate::types::DEEP_SNOW_EIGHTHS));
+    assert!(half <= 0.75, "half a block of snow leaves {half} of a stride");
+    for eighths in 1..SNOW_LAYERS {
+        assert!(surface_drag(snow_layer(eighths + 1)) <= surface_drag(snow_layer(eighths)));
+    }
+    assert!(surface_drag_shod(snow_layer(8), true) >= crate::types::SNOWSHOE_DRAG, "a snowshoe sank in a deep drift");
+}
+
+/// **A print in a drift lies on the drift's top, and the deeper the drift
+/// the deeper the print** (`tracks::print_height`, `print_depth`). A print's
+/// height was read off the snow block's row, a whole block tall, so no print
+/// was ever found in a drift at all.
+#[test]
+fn a_print_lies_on_a_drift_s_top_and_goes_deeper_the_deeper_the_drift() {
+    use crate::tracks::{print_depth, print_height, surface_under};
+    let mut last = print_depth(crate::types::BLOCK_SNOW_COVER);
+    for eighths in 1..=SNOW_LAYERS {
+        let drift = snow_layer(eighths);
+        let top = 10.0 + f32::from(eighths) / 8.0;
+        assert_eq!(print_height(10, drift), top);
+        let found =
+            surface_under((0.5, f64::from(top), 0.5), |_, y, _| Some(if y == 10 { drift } else { crate::types::BLOCK_AIR }));
+        assert_eq!(found.map(|(cell, _, _)| cell), Some(10), "no print in a drift {eighths} eighths deep");
+        let depth = print_depth(drift);
+        assert!(depth > last, "a print in {eighths} eighths is no deeper than in less");
+        last = depth;
+    }
+    assert!(last <= crate::tracks::DEEPEST_PRINT);
+}

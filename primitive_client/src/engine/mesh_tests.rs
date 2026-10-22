@@ -1709,3 +1709,111 @@ fn unknown_is_not_a_block_anyone_can_place() {
     assert!(!primitive_shared::types::is_known_block(UNKNOWN_BLOCK));
     assert!(is_opaque(UNKNOWN_BLOCK), "unknown must not leak light or AO");
 }
+
+/// The quads of `mesh` lying flat at height `y` whose centre is the middle of
+/// the cell `(x, z)`, as the layer each wears.
+fn tops_in_cell(mesh: &MeshBuffers, x: i32, y: f32, z: i32) -> Vec<u32> {
+    mesh.vertices
+        .chunks_exact(4)
+        .filter(|quad| quad.iter().all(|v| (v.position[1] - y).abs() < 1e-4))
+        .filter(|quad| {
+            let cx = quad.iter().map(|v| v.position[0]).sum::<f32>() / 4.0;
+            let cz = quad.iter().map(|v| v.position[2]).sum::<f32>() / 4.0;
+            (cx - x as f32 - 0.5).abs() < 1e-3 && (cz - z as f32 - 0.5).abs() < 1e-3
+        })
+        .map(|quad| quad[0].tex_layer())
+        .collect()
+}
+
+/// **No green ground under a model in a snowed meadow.** A stool, a table, a
+/// chest, a standing torch and a stalk of wheat on a meadow under snow -- the
+/// cover, a layer, a whole block of it: the turf under each wears the snow's
+/// top, as the field round it does (`snowed_under`). On a bare meadow the
+/// same turf is turf: the snow is read off the cells round the thing, not
+/// off the thing.
+#[test]
+fn no_green_ground_under_a_model_in_a_snowed_meadow() {
+    use primitive_shared::types::{
+        BLOCK_CHEST, BLOCK_GRASS, BLOCK_SNOW, BLOCK_SNOW_COVER, BLOCK_STANDING_TORCH_LIT, BLOCK_STOOL, BLOCK_TABLE,
+        BLOCK_WHEAT,
+    };
+    use super::transparency_tests::cache_of;
+    const G: i32 = 4;
+    let things = [(3, 3, BLOCK_STOOL), (6, 6, BLOCK_TABLE), (9, 9, BLOCK_CHEST), (12, 3, BLOCK_STANDING_TORCH_LIT), (3, 12, BLOCK_WHEAT)];
+    let layers = FaceLayers::by_kind_for_test();
+    let (grass, snow) = (layers.layer_for_face(BLOCK_GRASS, 0), layers.layer_for_face(BLOCK_SNOW, 0));
+    assert_ne!(grass, snow, "the test's pictures cannot tell turf from snow");
+    for lying in [None, Some(BLOCK_SNOW_COVER), Some(primitive_shared::dig::snow_layer(1)), Some(primitive_shared::dig::snow_layer(4)), Some(primitive_shared::dig::snow_layer(8))] {
+        let cache = cache_of(|x, y, z| {
+            if y == G {
+                return BLOCK_GRASS;
+            }
+            if y == G + 1 {
+                if let Some(&(_, _, thing)) = things.iter().find(|&&(tx, tz, _)| (tx, tz) == (x, z)) {
+                    return thing;
+                }
+                return lying.unwrap_or(BLOCK_AIR);
+            }
+            BLOCK_AIR
+        });
+        let mut mesh = MeshBuffers::default();
+        build_mesh(ChunkPos::new(0, 0), &cache, &layers, &primitive_shared::worldgen::WorldGen::new(0), &mut mesh);
+        for &(x, z, thing) in &things {
+            let tops = tops_in_cell(&mesh, x, (G + 1) as f32, z);
+            let name = primitive_shared::types::block_name(thing);
+            match lying {
+                // Merged with the meadow round it, on a bare one: only
+                // that it is not snow can be read off one cell.
+                None => assert!(!tops.contains(&snow), "snow under a {name} on a bare meadow: {tops:?}"),
+                Some(_) => {
+                    assert!(!tops.contains(&grass), "green turf under a {name} in {lying:?} of snow");
+                    assert!(tops.contains(&snow), "no snow under a {name} in {lying:?} of snow: {tops:?}");
+                }
+            }
+        }
+    }
+}
+
+/// **A drift draws no face into the drift beside it, nor a top under
+/// itself** (`snow_hides`): a field of snow at one depth is its tops and its
+/// edges, and a step from a shallower drift to a deeper one is the deeper
+/// one's riser alone. Every face it saves stood inside the snow.
+#[test]
+fn a_field_of_snow_at_one_depth_draws_its_tops_and_no_face_between_two_drifts() {
+    use primitive_shared::dig::snow_layer;
+    use primitive_shared::types::BLOCK_GRASS;
+    use super::transparency_tests::{cache_of, mesh_of};
+    const G: i32 = 4;
+    for eighths in 1..=8u8 {
+        let mesh = mesh_of(&cache_of(|x, y, z| match y {
+            G if (2..6).contains(&x) && (2..6).contains(&z) => BLOCK_GRASS,
+            y if y == G + 1 && (2..6).contains(&x) && (2..6).contains(&z) => snow_layer(eighths),
+            _ => BLOCK_AIR,
+        }));
+        let top = (G + 1) as f32 + f32::from(eighths) / 8.0;
+        // Nothing of the snow or the turf drawn strictly inside the field's
+        // footprint, between its top and the turf's floor, other than the
+        // drifts' undersides at the turf's top -- which face down into it.
+        for quad in mesh.vertices.chunks_exact(4) {
+            let inside = quad.iter().all(|v| {
+                (2.0 + 1e-2..6.0 - 1e-2).contains(&v.position[0]) && (2.0 + 1e-2..6.0 - 1e-2).contains(&v.position[2])
+            });
+            let lies_flat = quad.iter().all(|v| (v.position[1] - quad[0].position[1]).abs() < 1e-4);
+            assert!(
+                !inside || lies_flat,
+                "a wall inside a field of {eighths} eighths of snow: {:?}, layer {}",
+                quad.iter().map(|v| v.position).collect::<Vec<_>>(),
+                quad[0].tex_layer()
+            );
+            let at = quad[0].position[1];
+            if inside && lies_flat {
+                assert!(
+                    (at - top).abs() < 1e-4 || (at - (G + 1) as f32).abs() < 1e-4,
+                    "a flat face at {at} inside a field of {eighths} eighths"
+                );
+            }
+        }
+        // ...and its top is drawn.
+        assert!(mesh.vertices.iter().any(|v| (v.position[1] - top).abs() < 1e-4), "no top on {eighths} eighths of snow");
+    }
+}

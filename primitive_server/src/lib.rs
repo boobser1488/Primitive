@@ -201,6 +201,12 @@ pub struct Context {
     /// for an embedded server, whose stdout belongs to the game.
     pub options: RunOptions,
     pub world: Arc<World>,
+    /// **The depth of snow held round the players**, in eighths, or
+    /// [`SNOW_NOT_HELD`] for the weather's own: `PRIMITIVE_SNOW_LAYERS`, or a
+    /// scenario's [`Server::hold_snow_depth`]. An atomic the tick reads
+    /// before each snowfall pass, because the snowfall itself is a local of
+    /// the tick (`logic::snowfall`).
+    pub snow_held: std::sync::atomic::AtomicU8,
     /// Falling-block simulation. A plain mutex: it's touched once per
     /// tick and once per block edit, so contention is a non-issue and a
     /// lock-free structure would be complexity for nothing.
@@ -1018,6 +1024,16 @@ impl Server {
     /// scenario about the bite has to test is the reading of it, and a wait
     /// that is half a minute on average and ten at worst is a scenario that
     /// passes or times out on a coin.
+    /// **Holds the fallen snow round the players at `eighths`** (0 clears
+    /// it, 8 a whole block), or gives it back to the weather with `None`.
+    /// `PRIMITIVE_SNOW_LAYERS` from a scenario, which cannot set an
+    /// environment variable without setting it for every scenario running
+    /// beside it. See `logic::snowfall`.
+    pub fn hold_snow_depth(&self, eighths: Option<u8>) {
+        let code = eighths.map_or(SNOW_NOT_HELD, |e| e.min(primitive_shared::dig::SNOW_LAYERS));
+        self.ctx.snow_held.store(code, std::sync::atomic::Ordering::Relaxed);
+    }
+
     pub fn hurry_bite(&self, name: &str) -> bool {
         let Some(handle) = self.named(name) else {
             return false;
@@ -2482,6 +2498,9 @@ fn build_context_keyed(
         )),
         metrics: Arc::new(Metrics::default()),
         world: Arc::clone(&world),
+        snow_held: std::sync::atomic::AtomicU8::new(snow_layers_from(
+            std::env::var("PRIMITIVE_SNOW_LAYERS").ok().as_deref(),
+        )),
         falling: std::sync::Mutex::new(falling::FallingBlocks::new()),
         tree_falls: std::sync::Mutex::new(Vec::new()),
         mechanics: std::sync::Mutex::new({
@@ -3399,6 +3418,11 @@ async fn tick_loop(ctx: Arc<Context>) {
         // back; everything about how is in `logic::snowfall`. Beside the
         // frost because it asks the frost's questions -- where people are,
         // what the climate and the season say -- and the rain's one besides.
+        let held = ctx.snow_held.load(std::sync::atomic::Ordering::Relaxed);
+        let held = (held != SNOW_NOT_HELD).then_some(held);
+        if snowfall.held() != held {
+            snowfall.hold_depth(held);
+        }
         if snowfall.due(tick_duration.as_secs_f32()) && !handles.is_empty() {
             let around: Vec<(i32, i32, i32)> = handles
                 .iter()
@@ -3415,7 +3439,12 @@ async fn tick_loop(ctx: Arc<Context>) {
             let changes = snowfall.pass(
                 &*ctx.world,
                 &around,
-                raining,
+                crate::logic::snowfall::Sky {
+                    precipitating: raining,
+                    // The sun on the snow: day, and nothing falling out of
+                    // the sky between them.
+                    sunny: !raining && !crate::logic::animals::is_night(ctx.clock.time_of_day()),
+                },
                 ctx.clock.world_days(),
                 |x, y, z| world.climate_at(x, y, z).0,
                 |z| world.latitude_degrees(z),
@@ -5436,6 +5465,30 @@ fn stock_the_test_world_animals(herd: &mut animals::Animals, today: f32) -> usiz
         stocked += 1;
     }
     stocked
+}
+
+/// What [`Context::snow_held`] holds when the snow is the weather's.
+pub const SNOW_NOT_HELD: u8 = u8::MAX;
+
+/// **`PRIMITIVE_SNOW_LAYERS=<0..8>`**, read: the depth of fallen snow held
+/// round the players (`logic::snowfall`'s module note), or
+/// [`SNOW_NOT_HELD`] when it is unset or says nothing a depth can be.
+/// Printed when used, as every hook that changes the world is: a world
+/// photographed with it keeps the snow it laid when it saves.
+fn snow_layers_from(raw: Option<&str>) -> u8 {
+    let Some(raw) = raw else {
+        return SNOW_NOT_HELD;
+    };
+    match raw.trim().parse::<u8>() {
+        Ok(eighths) if eighths <= primitive_shared::dig::SNOW_LAYERS => {
+            println!("[snow] PRIMITIVE_SNOW_LAYERS={eighths}: the snow round the players is held {eighths} eighths deep");
+            eighths
+        }
+        _ => {
+            eprintln!("[snow] PRIMITIVE_SNOW_LAYERS={raw} is not a depth in eighths (0..8); ignored");
+            SNOW_NOT_HELD
+        }
+    }
 }
 
 /// **`PRIMITIVE_SEASON_DAY=<day of the year>` opens a world on that day**:
