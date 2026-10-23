@@ -26,6 +26,33 @@ fn the_first_swing_at_turf_mows_it_the_second_lifts_the_sod_and_the_earth_comes_
 }
 
 #[test]
+fn a_swing_at_turf_under_a_stone_lifts_the_sod_and_mows_no_grass_that_is_not_drawn() {
+    use crate::types::{
+        BLOCK_AIR, BLOCK_ASH, BLOCK_DIRT, BLOCK_DRY_TURF, BLOCK_FLINT, BLOCK_GRASS, BLOCK_PEBBLE, BLOCK_SNOW_COVER, BLOCK_STONE,
+        BLOCK_TALL_GRASS,
+    };
+    // Under open air, and under ash or a cover of snow (a swept path is still a
+    // lawn, `garden::presses_the_turf`), the first swing from above mows.
+    for over in [BLOCK_AIR, BLOCK_ASH, BLOCK_SNOW_COVER] {
+        assert!(mows(BLOCK_GRASS, Side::PosY, over), "the grass under {} was not mown", crate::types::block_name(over));
+        assert_eq!(next_bite_under(BLOCK_GRASS, Side::PosY, over), next_bite(BLOCK_GRASS, Side::PosY));
+    }
+    // Under a pebble, a flint, a tuft or a stone the meadow draws no blades,
+    // and the swing goes to the sod.
+    for over in [BLOCK_PEBBLE, BLOCK_FLINT, BLOCK_TALL_GRASS, BLOCK_STONE] {
+        let name = crate::types::block_name(over);
+        assert!(!mows(BLOCK_GRASS, Side::PosY, over), "a swing at the turf under a {name} mowed grass that is not drawn");
+        assert_eq!(next_bite_under(BLOCK_GRASS, Side::PosY, over), Some(BLOCK_DIRT), "the turf under a {name} did not give up its sod");
+        let dry = next_bite_under(BLOCK_DRY_TURF, Side::PosY, over);
+        assert!(dry.is_some() && dry != crate::garden::mown(BLOCK_DRY_TURF), "the dry turf under a {name} was only mown");
+    }
+    // A swing at the side of a meadow's edge is never a mow.
+    for side in [Side::PosX, Side::NegX, Side::PosZ, Side::NegZ, Side::NegY] {
+        assert!(!mows(BLOCK_GRASS, side, BLOCK_AIR), "a swing at the {side:?} face of a turf was taken for a mow");
+    }
+}
+
+#[test]
 fn turf_struck_from_the_side_loses_earth_off_that_face_and_not_its_grass() {
     use crate::types::{BLOCK_DIRT, BLOCK_GRASS};
     for side in [Side::PosX, Side::NegX, Side::PosZ, Side::NegZ, Side::NegY] {

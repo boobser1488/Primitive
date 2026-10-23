@@ -123,6 +123,10 @@ pub struct Mining {
     finished_carefully: bool,
     /// The turf this hold of the button has mown. See `update`.
     mown_this_hold: Vec<(i32, i32, i32)>,
+    /// The cell under the crosshair, when a swing at it is a mow
+    /// (`dig::mows`): told once a frame by the caller, who can see the face
+    /// struck and what stands on the turf. See `set_mowing`.
+    mowing: Option<Cell>,
     /// The last refusal said, and when: see `refuse`.
     refusal_said: Option<(Msg, Instant)>,
     /// Whether the arm's blow came down this frame, when the bite is to wait
@@ -179,7 +183,7 @@ const MOWN_REMEMBERED: usize = 64;
 /// The box a mow is drawn on: the grass standing on the turf, from a
 /// sixteenth into its top to a tuft's height over it -- the tuft's own aim
 /// box (`geometry::block_target_box`) on the turf's real top, a lip's
-/// included. `None` for anything that is not unmown turf.
+/// included. Asked only of a swing that mows (`Mining::mows`).
 ///
 /// **The grass, not the cube.** The swing that mows is aimed at the turf --
 /// the blades are the mesher's and no ray stops at them -- and the outline
@@ -187,7 +191,6 @@ const MOWN_REMEMBERED: usize = 64;
 /// they look like when the earth is coming out. A player could not tell the
 /// cut from the dig until the dig was done, and the hold went on into it.
 fn mow_box(cell: (i32, i32, i32), block: BlockId) -> Option<Corners> {
-    primitive_shared::garden::mown(block)?;
     let top = cell.1 as f32 + primitive_shared::dig::left(block);
     let (mut lo, mut hi) =
         primitive_shared::geometry::block_target_box(primitive_shared::types::BLOCK_TALL_GRASS, cell.0, cell.1 + 1, cell.2)?;
@@ -238,7 +241,33 @@ impl Mining {
     /// (`geometry::block_box_for_aim_near`); anything it answers `None` for
     /// keeps the old box.
     pub fn fit_outline(&mut self, boxed: impl Fn((i32, i32, i32), BlockId) -> Option<Corners>) {
-        self.outline = self.target.and_then(|(cell, block)| Some((cell, mow_box(cell, block).or_else(|| boxed(cell, block))?)));
+        self.outline = self.target.and_then(|(cell, block)| Some((cell, self.mow_box(cell, block).or_else(|| boxed(cell, block))?)));
+    }
+
+    /// Says which cell a swing would mow, if the one under the crosshair is
+    /// one (`dig::mows`), once a frame before `update`.
+    ///
+    /// **Asked of the face struck and of what stands on the turf, and not of
+    /// the turf alone.** It was `garden::mown(block)` -- "could this be
+    /// mown" -- and that is true of a turf hit on its side, which the swing
+    /// digs into, and of the turf under a pebble, where the meadow draws no
+    /// blades: either way the outline and the cracks were a tuft's, standing
+    /// over the turf's top through whatever lay there, two thirds of a block
+    /// over a stone a few texels high (`dig::next_bite_under`), and the hold
+    /// stopped after a swing that had dug and not mown.
+    pub fn set_mowing(&mut self, cell: Option<Cell>) {
+        self.mowing = cell;
+    }
+
+    /// Whether the swing at `block` in `cell` is the mow: the grass, not the
+    /// block, outlined, cracked and counted. See `set_mowing`.
+    fn mows(&self, cell: Cell, block: BlockId) -> bool {
+        !self.careful && self.mowing == Some(cell) && primitive_shared::garden::mown(block).is_some()
+    }
+
+    /// `mow_box`, when the swing is the mow.
+    fn mow_box(&self, cell: Cell, block: BlockId) -> Option<Corners> {
+        self.mows(cell, block).then(|| mow_box(cell, block)).flatten()
     }
 
     /// Says whether the target is a cell of a whole two-by-two rack, once a
@@ -270,11 +299,19 @@ impl Mining {
         self.whole_rack.and_then(|(fitted, anchor)| (fitted == cell).then_some(anchor))
     }
 
+    /// The box the outline is drawn round now, for a scenario to hold to
+    /// what is drawn there.
+    #[cfg(test)]
+    pub(crate) fn outline_box(&self) -> Option<Corners> {
+        let (cell, block) = self.target?;
+        self.target_box(cell, block)
+    }
+
     /// The box the outline and the cracks are drawn on.
     fn target_box(&self, cell: (i32, i32, i32), block: BlockId) -> Option<Corners> {
         match self.outline {
             Some((fitted, boxed)) if fitted == cell => Some(boxed),
-            _ => mow_box(cell, block).or_else(|| primitive_shared::geometry::block_target_box(block, cell.0, cell.1, cell.2)),
+            _ => self.mow_box(cell, block).or_else(|| primitive_shared::geometry::block_target_box(block, cell.0, cell.1, cell.2)),
         }
     }
 
@@ -389,7 +426,7 @@ impl Mining {
         // Finished. Clear immediately so a held button does not send a
         // second break for the same cell before the server answers.
         self.finished_carefully = self.careful;
-        if !self.careful && primitive_shared::garden::mown(block).is_some() {
+        if self.mows(cell, block) {
             if self.mown_this_hold.len() >= MOWN_REMEMBERED {
                 self.mown_this_hold.remove(0);
             }
@@ -734,7 +771,7 @@ impl Mining {
         // planes a tuft would stand in on this turf's top, as a tuft being
         // pulled cracks -- the one picture a player already reads as "the
         // grass is being cut".
-        if !self.careful && primitive_shared::garden::mown(block).is_some() {
+        if self.mows(cell, block) {
             let top = [at[0], at[1] + primitive_shared::dig::left(block), at[2]];
             for plane in crate::engine::mesh::cross_planes(
                 [cell.0, cell.1 + 1, cell.2],

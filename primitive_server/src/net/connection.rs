@@ -2986,7 +2986,10 @@ fn dig_one_slice(
         .world
         .cached_block(global_x, global_y, global_z)
         .unwrap_or(BLOCK_AIR);
-    let Some(next) = dig::next_bite(target, side) else {
+    // ...with what stands on it: the turf under a pebble has no grass to mow
+    // (`dig::next_bite_under`).
+    let over = ctx.world.cached_block(global_x, global_y + 1, global_z).unwrap_or(BLOCK_AIR);
+    let Some(next) = dig::next_bite_under(target, side, over) else {
         // Either the cell holds something that comes away whole, or this
         // is the swing that finishes it -- and the client sends `SetBlock`
         // for that. Tell it what is really there so a client that got the

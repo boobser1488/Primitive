@@ -254,6 +254,20 @@ pub fn step(
         aim.and_then(|(_, block)| mining.bite_seconds(block, held_tool, tool_quality)).map(|seconds| seconds / pace.max(1e-3)),
     );
     mining.set_blow(Some(hand.struck_now()));
+    // ...and whether this swing is a mow, which only the face struck and
+    // what stands on the turf can say (`dig::mows`): the outline, the cracks
+    // and the hold go on the grass only when it is the grass that comes off.
+    // The face is a second ray, cast only while the button is down at a
+    // ground that carries blades.
+    let side_of = |face: (i8, i8, i8)| {
+        primitive_shared::dig::Side::from_normal((i32::from(face.0), i32::from(face.1), i32::from(face.2)))
+    };
+    let over = |(x, y, z): (i32, i32, i32)| chunks.block_at(x, y + 1, z).unwrap_or(primitive_shared::types::BLOCK_AIR);
+    let swinging = can_mine && input.breaking;
+    mining.set_mowing(aim.filter(|&(_, block)| swinging && primitive_shared::garden::mown(block).is_some()).and_then(|(cell, block)| {
+        let side = aimed_face_to_mine(chunks, camera).and_then(side_of)?;
+        primitive_shared::dig::mows(block, side, over(cell)).then_some(cell)
+    }));
     let dug = mining.update(aim, can_mine && input.breaking, dt * pace, held_tool, tool_quality);
     // ...and the server is told the moment a careful dig starts, because the
     // server is what holds its finish to the time (`ClientMessage::Uproot`).
@@ -301,16 +315,12 @@ pub fn step(
         // is the break message it always was and only the
         // ones before it are `Dig`. See `dig::next_bite`.
         let face = aimed_face_to_mine(chunks, camera);
+        // ...asked with what stands on it, as the server asks
+        // (`dig::next_bite_under`).
         let sliced = match (aim, face) {
-            (Some((_, block)), Some(face)) => {
-                primitive_shared::dig::Side::from_normal((
-                    i32::from(face.0),
-                    i32::from(face.1),
-                    i32::from(face.2),
-                ))
-                .and_then(|side| primitive_shared::dig::next_bite(block, side))
-                .is_some()
-            }
+            (Some((at, block)), Some(face)) => side_of(face)
+                .and_then(|side| primitive_shared::dig::next_bite_under(block, side, over(at)))
+                .is_some(),
             _ => false,
         };
         if careful_done {

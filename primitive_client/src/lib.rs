@@ -6027,7 +6027,9 @@ fn aimed_block_to_mine(chunks: &ChunkManager, camera: &Camera) -> Option<((i32, 
 /// one of its forty test call sites, for a value the bar itself has no use
 /// for -- what the bar counts is seconds against a block, and which way
 /// the digger is facing is not part of that. A raycast is a few dozen cell
-/// lookups and this runs once per slice, not once per frame.
+/// lookups and this runs once per slice, not once per frame -- and once a
+/// frame only while the button is down at a ground that carries blades, where
+/// the face decides whether the swing is a mow (`dig::mows`, `frame::hands`).
 fn aimed_face_to_mine(chunks: &ChunkManager, camera: &Camera) -> Option<(i8, i8, i8)> {
     let (hit, before) = physics::raycast_block_for(
         chunks,
