@@ -522,3 +522,24 @@ fn settings_edited_in_game_are_clamped_the_same_way_a_file_is() {
     assert!(s.fov_degrees >= 30.0);
     assert!(s.mouse_sensitivity <= 0.05);
 }
+
+/// The owner chose the old chart for the landing screen's planet. A new
+/// player gets it; a file written before the choice says `pixels` only
+/// because the field was always written out, and opens on the chart too;
+/// a style somebody picked with the button is theirs and stays.
+#[test]
+fn the_chart_is_the_planets_default_and_an_old_file_that_never_chose_opens_on_it() {
+    use crate::ui::orbit::PlanetStyle;
+    assert_eq!(ClientSettings::default().planet_style, PlanetStyle::Chart, "a new player's planet is not the chart");
+    let never_chose = ClientSettings::parse("planet_style = \"pixels\"", "test");
+    assert_eq!(never_chose.planet_style, PlanetStyle::Chart, "a file from before the choice kept the pixels");
+    let no_row_at_all = ClientSettings::parse("username = \"Ada\"", "test");
+    assert_eq!(no_row_at_all.planet_style, PlanetStyle::Chart);
+    let picked_hexes = ClientSettings::parse("planet_style = \"hexes\"", "test");
+    assert_eq!(picked_hexes.planet_style, PlanetStyle::Hexes, "a style somebody picked was thrown away");
+    let chose_pixels = ClientSettings::parse("planet_style = \"pixels\"\nplanet_style_chosen = true", "test");
+    assert_eq!(chose_pixels.planet_style, PlanetStyle::Pixels, "pixels chosen with the button was overruled");
+    // Written out and read back, the chart a new file got is still the chart.
+    let written = toml::to_string_pretty(&never_chose).expect("settings write");
+    assert_eq!(ClientSettings::parse(&written, "test").planet_style, PlanetStyle::Chart);
+}

@@ -307,6 +307,13 @@ pub fn name(kind: Kind, index: usize, tongue: Tongue) -> String {
     pattern.replace("{}", &root)
 }
 
+/// A place's name without the word for what it is -- "Nerissa" for the
+/// Nerissa Sea: what a chart writes where the whole name does not fit.
+pub fn root_name(kind: Kind, index: usize, tongue: Tongue) -> String {
+    let list = roots(kind);
+    spell(list[index % list.len()], tongue)
+}
+
 /// A name for a new world: one to three roots of any kind, rolled from
 /// `roll`. What the new-world form's die fills the box with, and the name
 /// the box opens with.

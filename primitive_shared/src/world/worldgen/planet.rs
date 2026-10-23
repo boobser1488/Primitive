@@ -1792,6 +1792,46 @@ impl WorldGen {
         Some(cells.into_iter().map(|cell| cell.expect("every cell is filled")).collect())
     }
 
+    /// **The great rivers' field at some rows of the overview's grid**, in
+    /// the order asked, as `planet_overview_rows` asks them: per grid point
+    /// the field whose zero lines are the great rivers (`river_field` of
+    /// the widest order, -1 .. 1), so a chart can trace them where they
+    /// run. `None` for a world that is not a planet, **and for a planet
+    /// whose great rivers lie closer together than the grid can draw** --
+    /// fewer than six cells between two of them, which is every planet
+    /// larger than the medium one at the orbit's grid: sampled that
+    /// coarsely the field's zero lines are not the rivers but noise, and a
+    /// chart of noise would be a promise of water the player would not
+    /// find. The river is cut only where the land is low enough
+    /// (`RiverOrder::fades`); `river_lowland` says how low, for the caller
+    /// to hold its lines to it.
+    pub fn planet_great_river_rows(&self, columns: usize, rows: usize, which: &[usize]) -> Option<Vec<f32>> {
+        let lap = self.lap()?;
+        let (columns, rows) = (columns.max(1), rows.max(1));
+        let order = self.river_orders().first()?;
+        let blocks_per_cell = f64::from(lap.circumference()) / columns as f64;
+        let between = 0.5 / lap.frequency(order.frequency) / blocks_per_cell;
+        if between < 6.0 {
+            return None;
+        }
+        let mut out = Vec::with_capacity(columns * which.len());
+        for &row in which {
+            let latitude = 90.0 - (row.min(rows - 1) as f64 + 0.5) * 180.0 / rows as f64;
+            for column in 0..columns {
+                let longitude = -180.0 + (column as f64 + 0.5) * 360.0 / columns as f64;
+                let (px, pz) = planet_column(lap, latitude, longitude);
+                out.push(self.river_field(order, f64::from(px), f64::from(pz)) as f32);
+            }
+        }
+        Some(out)
+    }
+
+    /// The height over the sea, in blocks, above which the great river is
+    /// not cut at all: the top of its order's fade (`RiverOrder::fades`).
+    pub fn river_lowland(&self) -> i32 {
+        self.river_orders().first().map_or(0, |order| order.fades.0.round() as i32)
+    }
+
     /// One cell of the overview. See `planet_overview`.
     fn overview_cell(&self, lap: Lap, latitude: f64, longitude: f64) -> PlanetCell {
         let (px, pz) = planet_column(lap, latitude, longitude);
