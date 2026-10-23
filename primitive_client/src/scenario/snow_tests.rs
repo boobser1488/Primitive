@@ -160,3 +160,124 @@ fn a_meadow_held_at_every_depth_of_snow_holds_it_round_the_things_standing_in_it
     }
     s.server().hold_snow_depth(None);
 }
+
+/// **A yard and a hillside under deep snow, walked over** (`drift`): four
+/// eighths held over a row of things -- a stool, a table, a stalk of wheat,
+/// a second stool -- and the walker crosses them holding forward and never
+/// drops into a pit round one; then up a hillside of lips under eight
+/// eighths, a quarter a column, which under snow that lay only on the whole
+/// tops was a staircase of steps a block and a quarter high. Last, the
+/// second stool is broken out of the snow and leaves the snow level where
+/// it stood (`drift::left_behind`). The server agrees with every stride.
+#[test]
+fn a_yard_and_a_hillside_buried_in_snow_are_walked_over_without_a_pit_or_a_step() {
+    let mut s = Scenario::new();
+    let (x0, z0) = FIELD;
+    s.server().console_command("/weather rain");
+    let things = [
+        ((x0 + 6, GROUND + 1, z0), t::BLOCK_STOOL),
+        ((x0 + 8, GROUND + 1, z0), t::BLOCK_TABLE),
+        ((x0 + 10, GROUND + 1, z0), t::BLOCK_WHEAT),
+        ((x0 + 12, GROUND + 1, z0), t::BLOCK_STOOL),
+    ];
+    // The hillside past the yard: a quarter of a block a column along x,
+    // whole turf under a lip of turf, as the generator lays a slope.
+    let mut hill = Vec::new();
+    for dx in 0..12 {
+        let quarters = dx + 1;
+        let whole = quarters / 4;
+        for dz in -2..=2 {
+            for dy in 1..=whole {
+                hill.push(((x0 + 18 + dx, GROUND + dy, z0 + dz), t::BLOCK_GRASS));
+            }
+            if quarters % 4 != 0 {
+                let lip = primitive_shared::dig::lowered(t::BLOCK_GRASS, (quarters % 4) as u8);
+                hill.push(((x0 + 18 + dx, GROUND + whole + 1, z0 + dz), lip));
+            }
+        }
+    }
+    s.stand_at(feet_on(x0, z0));
+    s.face(0.0);
+    s.seconds(0.5);
+    s.build(&things);
+    lay(&mut s, &hill);
+    s.server().hold_snow_depth(Some(4));
+    let open = [(x0 + 7, z0), (x0 + 9, z0), (x0 + 3, z0 + 2)];
+    assert!(
+        s.until(10.0, |s| open.iter().all(|&(x, z)| s.block((x, GROUND + 1, z)) == Some(snow_layer(4)))),
+        "the yard never came to four eighths"
+    );
+    s.seconds(0.5);
+    photograph_from(
+        &mut s,
+        DVec3::new((x0 + 9) as f64, (GROUND + 1) as f64, z0 as f64 + 0.5),
+        DVec3::new((x0 + 4) as f64, (GROUND + 3) as f64, z0 as f64 + 4.5),
+        "snow_buried_1_the_yard_at_four_eighths",
+    );
+
+    // Across the yard: never lower than the snow's top.
+    s.hold(Action::Forward);
+    let mut lowest = f64::MAX;
+    let crossed = s.until(8.0, |s| {
+        let feet = s.feet();
+        if (f64::from(x0 + 5)..f64::from(x0 + 14)).contains(&feet.x) {
+            lowest = lowest.min(feet.y);
+        }
+        feet.x > f64::from(x0 + 15)
+    });
+    s.release(Action::Forward);
+    assert!(crossed, "the walker never crossed the yard: feet at {:?}", s.feet());
+    let snow_top = f64::from(GROUND + 1) + 0.5;
+    assert!(lowest > snow_top - 0.05, "the walker went down to {lowest:.3} in a yard whose snow is at {snow_top}: a pit");
+
+    no_corrections(&s);
+
+    // The second stool, broken out of four eighths of snow.
+    let stool = things[3].0;
+    s.stand_at(feet_on(x0 + 14, z0 + 2));
+    s.seconds(0.5);
+    s.give(t::BLOCK_STONE_AXE, 1);
+    s.select(t::BLOCK_STONE_AXE);
+    let field_now = s.block((x0 + 13, GROUND + 1, z0));
+    // At the seat, under the cell's top: the snow is half the cell, the
+    // stool a little less.
+    s.look_at(DVec3::new(f64::from(stool.0) + 0.5, f64::from(stool.1) + 0.4, f64::from(stool.2) + 0.5));
+    s.input.breaking = true;
+    let out = s.until(15.0, |s| s.block(stool).is_some_and(|b| t::block_kind(b) != t::BLOCK_STOOL));
+    s.input.breaking = false;
+    assert!(out, "the stool never came out of the snow: {:?}, aimed {:?}", s.block(stool), s.aimed());
+    s.seconds(0.5);
+    assert_eq!(s.block(stool), field_now, "a stool broken out of the snow did not leave the field's snow");
+    s.stand_at(feet_on(x0 + 15, z0));
+    s.face(0.0);
+    s.seconds(0.5);
+
+    // Up the hillside under a block of snow, holding forward, no jump. The
+    // snow rises round the standing walker first, which lifts them out of
+    // it -- that is not a stride, and it is not what this asks about.
+    s.server().hold_snow_depth(Some(8));
+    let hill_top = (x0 + 29, z0);
+    assert!(
+        s.until(10.0, |s| s.block((hill_top.0, GROUND + 4, hill_top.1)) == Some(snow_layer(8))),
+        "the hillside never came to eight eighths: {:?}",
+        s.block((hill_top.0, GROUND + 4, hill_top.1))
+    );
+    s.seconds(1.0);
+    s.corrections.clear();
+    photograph_from(
+        &mut s,
+        DVec3::new((x0 + 24) as f64, (GROUND + 3) as f64, z0 as f64 + 0.5),
+        DVec3::new((x0 + 15) as f64, (GROUND + 6) as f64, z0 as f64 + 6.5),
+        "snow_buried_2_the_hillside_at_eight_eighths",
+    );
+    s.hold(Action::Forward);
+    let climbed = s.until(10.0, |s| s.feet().x > f64::from(x0 + 29));
+    let feet = s.feet();
+    s.release(Action::Forward);
+    assert!(climbed, "the walker stuck on the snowed hillside at {feet:?}");
+    // The top of the hill is whole turf three blocks up under a block of snow.
+    let top = f64::from(GROUND + 5);
+    assert!((feet.y - top).abs() < 0.3, "the walker is at {:.3} on a hill of snow topped at {top}", feet.y);
+    no_corrections(&s);
+    s.server().hold_snow_depth(None);
+}

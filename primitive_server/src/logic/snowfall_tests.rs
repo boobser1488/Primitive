@@ -111,7 +111,8 @@ fn a_hillside_of_lips_is_snowed_on_to_the_last_lip_and_thawed_back_to_its_turf()
             assert_eq!(world.get(x, 20, z), ground_at(x, z), "the snow changed the ground at {x},{z}");
             if dig::is_dug(ground_at(x, z)) {
                 lips += 1;
-                covered += usize::from(world.get(x, 21, z) == BLOCK_SNOW_COVER);
+                let lying = world.get(x, 21, z);
+                covered += usize::from(lying == BLOCK_SNOW_COVER || dig::is_snow_layer(lying));
             }
         }
     }
@@ -278,4 +279,163 @@ fn a_held_depth_of_nought_takes_the_fallen_snow_and_nothing_else() {
     assert_eq!(world.get(1, 20, 1), dig::lowered(BLOCK_GRASS, 2), "the lip went with its cover");
     assert_eq!(world.get(2, 21, 2), BLOCK_AIR, "a whole drift stayed");
     assert_eq!(world.get(3, 21, 3), BLOCK_SNOW, "a block of snow a player set down melted");
+}
+
+/// The top of the snow in a column, in blocks: a layer's top, the cover on
+/// the real top of what it lies on, or the bare ground's top.
+fn snow_surface(world: &TestWorld, x: i32, z: i32) -> f32 {
+    use primitive_shared::dig;
+    use primitive_shared::drift::snow_floor;
+    for y in (1..60).rev() {
+        let block = world.get(x, y, z);
+        if block == BLOCK_AIR {
+            continue;
+        }
+        if let Some(eighths) = dig::snow_eighths(block) {
+            return y as f32 + f32::from(eighths) / 8.0;
+        }
+        if block == BLOCK_SNOW_COVER {
+            return (y - 1) as f32 + snow_floor(world.get(x, y - 1, z)).unwrap_or(1.0);
+        }
+        return y as f32 + snow_floor(block).unwrap_or(1.0);
+    }
+    0.0
+}
+
+/// A hillside rising a quarter of a block a column along x: whole turf
+/// under a lip of turf, the generator's slope (`worldgen::lips`), with a
+/// floor dug down here and there.
+fn hillside() -> (TestWorld, impl Fn(i32) -> f32) {
+    use primitive_shared::dig::{self, Side};
+    let world = TestWorld::default();
+    let quarters = |x: i32| (x + 2 * RADIUS) as u32;
+    for x in -RADIUS..=RADIUS {
+        let q = quarters(x);
+        let whole = 10 + (q / 4) as i32;
+        for z in -RADIUS..=RADIUS {
+            for y in 10..whole {
+                world.put(x, y, z, BLOCK_GRASS);
+            }
+            if q % 4 != 0 {
+                let lip = dig::lowered(BLOCK_GRASS, (q % 4) as u8);
+                let lip = if z.rem_euclid(7) == 0 {
+                    dig::next_bite(lip, Side::PosY).expect("the sod comes off a lip")
+                } else {
+                    lip
+                };
+                world.put(x, whole, z, lip);
+            }
+        }
+    }
+    (world, move |x: i32| 10.0 + quarters(x) as f32 / 4.0)
+}
+
+#[test]
+fn an_eight_eighths_hillside_has_no_step_between_neighbours_taller_than_the_grounds_own() {
+    let (world, ground) = hillside();
+    let mut snow = Snowfall::seeded(51);
+    snow.hold_depth(Some(8));
+    for _ in 0..40 {
+        snow.pass(&world, &[(0, 30, 0)], Sky { precipitating: true, sunny: false }, 0.0, |_, _, _| FREEZING, |_| Some(45.0));
+    }
+    for z in -10..=10 {
+        for x in -10..10 {
+            let (here, next) = (snow_surface(&world, x, z), snow_surface(&world, x + 1, z));
+            let step = (next - here).abs();
+            let grounds = (ground(x + 1) - ground(x)).abs();
+            assert!(
+                step <= grounds + 1e-4,
+                "the snow steps {step} between {x},{z} and the next column, where the ground steps {grounds}"
+            );
+        }
+    }
+    // Deep everywhere, not left at a cover on the lips.
+    for x in -10..=10 {
+        let deep = snow_surface(&world, x, 3) - ground(x);
+        assert!((deep - 1.0).abs() < 1e-4, "the snow at {x} is {deep} deep, not a block");
+    }
+}
+
+#[test]
+fn a_long_snowfall_on_a_hillside_deepens_the_lips_as_well_as_the_whole_tops() {
+    use primitive_shared::dig;
+    let (world, _) = hillside();
+    let mut snow = Snowfall::seeded(52);
+    let sky = Sky { precipitating: true, sunny: false };
+    for _ in 0..4000 {
+        snow.pass(&world, &[(0, 30, 0)], sky, 0.0, |_, _, _| FREEZING, |_| Some(45.0));
+    }
+    let (mut lips, mut layered) = (0, 0);
+    for x in -10..=10 {
+        for z in -10..=10 {
+            if (x + 2 * RADIUS) % 4 == 0 {
+                continue;
+            }
+            lips += 1;
+            let lying = (1..60).rev().find(|&y| world.get(x, y, z) != BLOCK_AIR).unwrap_or(0);
+            layered += usize::from(dig::is_snow_layer(world.get(x, lying, z)) && dig::is_dug(world.get(x, lying - 1, z)));
+        }
+    }
+    assert!(layered * 10 >= lips * 7, "only {layered} of {lips} lips took a layer in a long snowfall");
+}
+
+/// A hut: a floor of turf, a roof of planks over it four cells up, and
+/// beside it a roof of steps and one of slabs -- all open to the sky.
+fn hut() -> TestWorld {
+    use primitive_shared::types::{BLOCK_PLANKS, BLOCK_THATCH_ROOF, BLOCK_THATCH_SLAB};
+    let world = field(8);
+    for x in -2..=2 {
+        for z in -2..=2 {
+            world.put(x, 25, z, BLOCK_PLANKS);
+        }
+    }
+    for z in -2..=2 {
+        world.put(3, 25, z, BLOCK_THATCH_ROOF);
+        world.put(-3, 25, z, BLOCK_THATCH_SLAB);
+    }
+    world
+}
+
+#[test]
+fn snow_lies_on_an_open_roof_and_not_under_it() {
+    use primitive_shared::dig;
+    let world = hut();
+    let mut snow = Snowfall::seeded(53);
+    run(&mut snow, &world, true, FREEZING, 3000);
+    for z in -2..=2 {
+        let flat = world.get(0, 26, z);
+        assert!(dig::is_snow_layer(flat), "the roof of planks took no layer at z {z}: {flat:#x}");
+        let step = world.get(3, 26, z);
+        assert!(
+            dig::snow_eighths(step).is_some_and(|e| (1..=primitive_shared::drift::ON_A_STEP).contains(&e)),
+            "the roof of steps took no snow on its treads, or more than its risers hold, at z {z}: {step:#x}"
+        );
+        let slab = world.get(-3, 26, z);
+        assert!(
+            slab == BLOCK_SNOW_COVER || dig::is_snow_layer(slab),
+            "the slab took no snow at z {z}: {slab:#x}"
+        );
+        for x in -3..=3 {
+            assert_eq!(world.get(x, 21, z), BLOCK_AIR, "snow lay on the floor under the roof at {x},{z}");
+        }
+    }
+}
+
+#[test]
+fn a_roof_over_a_fire_sheds_its_snow_and_a_cold_one_keeps_it() {
+    use primitive_shared::dig;
+    use primitive_shared::types::BLOCK_CAMPFIRE_LIT;
+    let world = hut();
+    let mut snow = Snowfall::seeded(54);
+    run(&mut snow, &world, true, FREEZING, 3000);
+    world.put(0, 21, 0, BLOCK_CAMPFIRE_LIT);
+    // A cold, still night: nothing in the air thaws anything.
+    let sky = Sky { precipitating: false, sunny: false };
+    for _ in 0..3000 {
+        snow.pass(&world, &[(0, 21, 0)], sky, 0.0, |_, _, _| FREEZING, |_| Some(45.0));
+    }
+    assert_eq!(world.get(0, 26, 0), BLOCK_AIR, "the roof over the fire kept its snow");
+    assert!(dig::fallen_snow(world.get(-3, 26, 0)).is_some(), "the roof away from the fire lost its snow");
+    let outside = (5..=8).filter(|&x| dig::is_snow_layer(world.get(x, 21, 0))).count();
+    assert_eq!(outside, 4, "the fire under a roof melted the field outside it");
 }

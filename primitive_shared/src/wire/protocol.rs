@@ -741,7 +741,15 @@ pub type PlayerId = u64;
 /// number of eighths deep, and every drift a block deep, as an invented id --
 /// half a snowfield missing from its screen. Told at `Hello`, it says which
 /// is newer.
-pub const PROTOCOL_VERSION: u32 = 77;
+///
+/// **78: snow round things and in hollows** (`drift`). No message and no id
+/// changed; a rule both sides collide by did. A stool in a drift is a box of
+/// snow to a 78 server's collider (`geometry::for_each_block_box`), and a
+/// layer now stands over a lip with the lip's hollow full of snow -- a 77
+/// client walks into the stool's pit and through the hollow, and its
+/// anticheat would correct it at every one. Told at `Hello`, it says which is
+/// newer.
+pub const PROTOCOL_VERSION: u32 = 78;
 
 /// How many skins a player figure can wear. The pictures are the client's
 /// (`player_model::SKIN_FILES`); the number is here because the server is

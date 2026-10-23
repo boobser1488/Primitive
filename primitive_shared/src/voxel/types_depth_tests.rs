@@ -199,6 +199,12 @@ fn nothing_held_from_below_stands_on_a_top_that_is_not_whole() {
             if is_flat(id) && rest_drop(id, ground) > 0.0 {
                 continue;
             }
+            // ...and the snow on a step, which is drawn on the tread and the
+            // riser's top (`drift::on_the_tread`, `mesh::step_cover`), not
+            // from its own cell's floor: a roof of steps under snow.
+            if crate::dig::fallen_snow(id) == Some(0) && crate::drift::on_a_step(ground) {
+                continue;
+            }
             // ...and a thing set down by hand, which is drawn on the slab,
             // the lip or the step's tread at its real height
             // (`geometry::set_down_rest`), not from its own cell's floor.

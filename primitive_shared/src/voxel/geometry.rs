@@ -57,6 +57,30 @@ pub fn for_each_block_box(
     near: impl Fn(i32, i32, i32) -> BlockId,
     mut visit: impl FnMut([f32; 3], [f32; 3]),
 ) {
+    // **The snow a cell holds without its id saying so** (`drift`): round a
+    // thing standing in a field of it, and in the hollow of a lip, a dug
+    // floor or a slab under a layer. Here, where every body on both sides of
+    // the wire asks for its boxes, so a player walks over a buried stool on
+    // the client and the server alike -- read off the cells round it rather
+    // than stored, which is what keeps the two from disagreeing.
+    // ...and the snow on a step's tread (`drift::on_the_tread`), whose layer
+    // is in the cell over the step and is no box of its own there.
+    if crate::dig::snow_eighths(block).is_some() && crate::drift::on_a_step(near(0, -1, 0)) {
+        return;
+    }
+    let drifted = crate::drift::drift_in(block, &near);
+    if let Some(eighths) = crate::drift::on_the_tread(block, near(0, 1, 0)) {
+        let (x, y, z) = (bx as f32, by as f32, bz as f32);
+        let top = 0.5 + f32::from(eighths) / f32::from(crate::dig::SNOW_LAYERS);
+        visit([x, y + 0.5, z], [x + 1.0, y + top, z + 1.0]);
+    } else if drifted > 0 {
+        let (x, y, z) = (bx as f32, by as f32, bz as f32);
+        let top = f32::from(drifted) / f32::from(crate::dig::SNOW_LAYERS);
+        visit([x, y, z], [x + 1.0, y + top, z + 1.0]);
+    } else if let Some(rest) = crate::drift::fill_from(block, &near) {
+        let (x, y, z) = (bx as f32, by as f32, bz as f32);
+        visit([x, y + rest, z], [x + 1.0, y + 1.0, z + 1.0]);
+    }
     // A bite is one box and nothing round it depends on the world, so the
     // world-aware gatherer and the lone one give the same answer -- which
     // is what keeps a half-dug wall the same wall to the collider, to the

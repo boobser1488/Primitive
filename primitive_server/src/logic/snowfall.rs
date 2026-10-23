@@ -21,12 +21,15 @@
 //! wall a camp in. A cover is walked through, and a sweep of the hand clears a
 //! path.
 //!
-//! On a level top under open sky only: a whole one, or one lowered a
-//! quarter at a time (a lip on a generated slope, a floor dug down), where
-//! the cover lies on the real top (`types::coating_rests_at`). Not where a
-//! plant or a stone lies (the snow would have to delete it), not on leaves
-//! (a crown of white squares), not under a roof, not on water, which is the
-//! frost's (`water::Frost`).
+//! On a top under open sky: a whole one, or one lowered a quarter at a time
+//! (a lip on a generated slope, a floor dug down, a slab of a roof), where
+//! the cover lies on the real top (`drift::snow_floor`), and a step, whose
+//! tread fills to its riser. Not on leaves (a crown of
+//! white squares), not under a roof, not on water, which is the frost's
+//! (`water::Frost`). Not *over* a plant, a stone or a stool either -- the
+//! snow would have to delete it -- but round it and into its cell, which is
+//! not this pass's to write (`drift::drift_in`): the snow in a stool's cell
+//! is the snow beside it.
 //!
 //! ## How it deepens
 //!
@@ -45,10 +48,16 @@
 //! (`PLAYER_STEP_HEIGHT` is half a block: four eighths) and a print can be
 //! seen going in deeper as the snow deepens (`tracks::print_depth`).
 //!
-//! **Only on a whole top.** A cover on a lip is drawn on the lip's real top,
-//! a quarter or more down its cell (`types::rest_drop`); a layer stands on
-//! the floor of its own cell and would float that far over the lip, with the
-//! sky showing under it.
+//! **On a slope as on a field.** A layer stands on the floor of its own
+//! cell, so over a lip it would float a quarter or more over the turf with
+//! the sky under it -- and so lips kept a cover while the whole tops round
+//! them deepened, and an eight-eighths hillside was a white staircase. Now
+//! the lip's hollow under a layer is snow (`drift::fill_from`), and a lip
+//! deepens like a whole top: the depth laid over a lowered top is the
+//! hollow's eighths less (`Floor::holds`), so the snow's top follows the
+//! ground step for step. **A step's tread fills to its riser and no more**
+//! (`drift::on_the_tread`): a roof of steps under a deep fall is a white
+//! slope, and not a pyramid of layers a block a row.
 //!
 //! **A whole block deep, and no further.** The eighth eighth is a whole cube
 //! of snow -- but *fallen* snow, an id with the flag that says weather laid
@@ -100,10 +109,11 @@
 //! driven through it.
 
 use primitive_shared::dig::{fallen_snow, snow_eighths, snow_layer, thinner_snow, SNOW_LAYERS};
+use primitive_shared::drift::{on_a_step, snow_floor, ON_A_STEP};
 use primitive_shared::protocol::BlockChange;
 use primitive_shared::season;
 use primitive_shared::types::{
-    blocks_the_sky, coating_rests_at, is_cross, is_flat, is_leafy, is_liquid, BlockId, BLOCK_AIR, BLOCK_SNOW_COVER,
+    blocks_the_sky, is_cross, is_flat, is_leafy, is_liquid, BlockId, BLOCK_AIR, BLOCK_SNOW_COVER,
     CHUNK_SIZE_Y,
 };
 
@@ -190,20 +200,72 @@ impl Default for Snowfall {
 /// What a column's top is to the snow.
 #[derive(Clone, Copy)]
 enum Top {
-    /// Ground a cover could lie on: this cell over it is air. And whether
-    /// the ground has a whole top -- the one ground a cover may deepen on.
-    Bare(Cell, bool),
-    /// A cover already lying, in this cell, and whether what it lies on has
-    /// a whole top.
-    Covered(Cell, bool),
-    /// A layer of fallen snow this many eighths deep, in this cell.
-    Layer(Cell, u8),
+    /// Ground a cover could lie on: this cell over it is air, and what the
+    /// ground is to the snow ([`Floor`]).
+    Bare(Cell, Floor),
+    /// A cover already lying, in this cell, on that floor.
+    Covered(Cell, Floor),
+    /// A layer of fallen snow this many eighths deep, in this cell, on that
+    /// floor.
+    Layer(Cell, u8, Floor),
+}
+
+/// **What the snow lies on**, which decides how deep it may go.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Floor {
+    /// A whole top: a field, a roof of planks.
+    Whole,
+    /// **A top lowered this many eighths** -- a lip on a slope, a floor dug
+    /// down, a slab (`drift::snow_floor`). A layer stands over it with the
+    /// hollow under it full of snow (`drift::fill_from`), so it deepens
+    /// like a whole top and the slope stays a slope: the snow over the
+    /// ground is the hollow's eighths and then the layer's.
+    Lowered(u8),
+    /// **A step, a stair or a roof of them**: snow on its tread up to its
+    /// riser's top, held as a layer in the cell over it
+    /// (`drift::on_the_tread`), and never deeper than [`ON_A_STEP`].
+    Step,
+}
+
+impl Floor {
+    /// What snow `depth` eighths deep over the ground is in the cell over
+    /// this floor: nothing, the cover, or a layer.
+    ///
+    /// **On a lowered top, the hollow's depth less**: a lip three quarters
+    /// tall under six eighths of snow holds the hollow's two and a layer of
+    /// four, so its snow's top stands six eighths over the turf, as the
+    /// whole top's beside it does. Laid at the full six over every lip, the
+    /// hillside's snow stepped up a quarter more at every lip than its
+    /// ground did.
+    fn holds(self, depth: u8) -> BlockId {
+        match self {
+            _ if depth == 0 => BLOCK_AIR,
+            Floor::Whole => snow_layer(depth),
+            Floor::Lowered(hollow) if depth > hollow => snow_layer(depth - hollow),
+            Floor::Lowered(_) => BLOCK_SNOW_COVER,
+            Floor::Step => snow_layer(depth.min(ON_A_STEP)),
+        }
+    }
+
+    /// The deepest layer this floor holds, in eighths.
+    fn most(self) -> u8 {
+        match self {
+            Floor::Step => ON_A_STEP,
+            _ => SNOW_LAYERS,
+        }
+    }
 }
 
 impl Top {
     fn cell(self) -> Cell {
         match self {
-            Top::Bare(cell, _) | Top::Covered(cell, _) | Top::Layer(cell, _) => cell,
+            Top::Bare(cell, _) | Top::Covered(cell, _) | Top::Layer(cell, ..) => cell,
+        }
+    }
+
+    fn floor(self) -> Floor {
+        match self {
+            Top::Bare(_, floor) | Top::Covered(_, floor) | Top::Layer(_, _, floor) => floor,
         }
     }
 
@@ -212,15 +274,7 @@ impl Top {
         match self {
             Top::Bare(..) => BLOCK_AIR,
             Top::Covered(..) => BLOCK_SNOW_COVER,
-            Top::Layer(_, eighths) => snow_layer(eighths),
-        }
-    }
-
-    /// Whether a layer may stand here: on a whole top, or on itself.
-    fn whole(self) -> bool {
-        match self {
-            Top::Bare(_, whole) | Top::Covered(_, whole) => whole,
-            Top::Layer(..) => true,
+            Top::Layer(_, eighths, _) => snow_layer(eighths),
         }
     }
 }
@@ -328,14 +382,25 @@ impl Snowfall {
                 // would still make snow of it.
                 let thawing =
                     !sky.precipitating && !season::falls_as_snow_with_swing(warmth - THAW_MARGIN, world_time, swing);
+                // **A roof over a fire sheds its snow** (`heated`): no deeper
+                // than a cover while it snows, and a thaw as in the sun once
+                // it stops, whatever the air.
+                let heated = matches!(top, Top::Covered(..) | Top::Layer(..)) && heated(world, cell);
                 let id = match top {
                     Top::Bare(..) if snowing => BLOCK_SNOW_COVER,
-                    Top::Covered(_, true) if snowing && self.rng.below(DEEPEN_ODDS) == 0 => snow_layer(1),
-                    Top::Layer(_, eighths) if snowing && eighths < SNOW_LAYERS && self.rng.below(DEEPEN_ODDS) == 0 => {
+                    Top::Covered(..) if snowing && !heated && self.rng.below(DEEPEN_ODDS) == 0 => snow_layer(1),
+                    Top::Layer(_, eighths, floor)
+                        if snowing && !heated && eighths < floor.most() && self.rng.below(DEEPEN_ODDS) == 0 =>
+                    {
                         snow_layer(eighths + 1)
                     }
+                    Top::Layer(..) if snowing && heated => match thinner_snow(top.lying()) {
+                        Some(id) => id,
+                        None => continue,
+                    },
                     Top::Covered(..) | Top::Layer(..)
-                        if thawing && (sky.sunny || self.rng.below(SHADE_ODDS) == 0) =>
+                        if (thawing || (heated && !snowing))
+                            && (sky.sunny || heated || self.rng.below(SHADE_ODDS) == 0) =>
                     {
                         match thinner_snow(top.lying()) {
                             Some(id) => id,
@@ -371,11 +436,7 @@ impl Snowfall {
             let Some(top) = Self::top(world, x, py, z) else {
                 continue;
             };
-            let want = match depth {
-                0 => BLOCK_AIR,
-                _ if top.whole() => snow_layer(depth),
-                _ => BLOCK_SNOW_COVER,
-            };
+            let want = top.floor().holds(depth);
             if want == top.lying() {
                 continue;
             }
@@ -388,14 +449,14 @@ impl Snowfall {
     /// The top of a column as the sky sees it, walking down from above.
     ///
     /// A plant or a stone lying in a cell stops the walk and answers nothing,
-    /// which is what keeps the snow off it rather than deleting it. Water
+    /// which is what keeps the snow off it rather than deleting it -- the
+    /// snow in its cell is the snow round it (`drift::drift_in`). Water
     /// answers nothing: that surface is the frost's. So does anything the sky
     /// shows through without being a floor -- a fence, a crown of leaves.
     fn top(world: &dyn BlockWorld, x: i32, from_y: i32, z: i32) -> Option<Top> {
         let top = (from_y + ABOVE).min(CHUNK_SIZE_Y as i32 - 2);
         let bottom = (from_y - BELOW).max(1);
-        let whole_under =
-            |y: i32| y > 0 && world.block(x, y - 1, z).is_some_and(|under| coating_rests_at(under) == Some(1.0));
+        let floor_under = |y: i32| world.block(x, y - 1, z).and_then(floor_of).unwrap_or(Floor::Whole);
         for y in (bottom..=top).rev() {
             // Unloaded is left alone, as it is everywhere a pass reads.
             let block: BlockId = world.block(x, y, z)?;
@@ -403,8 +464,8 @@ impl Snowfall {
                 continue;
             }
             match fallen_snow(block) {
-                Some(0) => return Some(Top::Covered((x, y, z), whole_under(y))),
-                Some(_) => return Some(Top::Layer((x, y, z), snow_eighths(block)?)),
+                Some(0) => return Some(Top::Covered((x, y, z), floor_under(y))),
+                Some(_) => return Some(Top::Layer((x, y, z), snow_eighths(block)?, floor_under(y))),
                 None => {}
             }
             if is_liquid(block) || is_cross(block) || is_flat(block) || is_leafy(block) {
@@ -413,16 +474,73 @@ impl Snowfall {
             // The cell over it was air, or the walk would have stopped there.
             //
             // **A lowered top takes snow like a whole one** -- a lip on a
-            // hillside, a floor dug down (`types::coating_rests_at`). The
-            // cover goes in the cell over it as it always did and is drawn
-            // on the lip's real top (`types::rest_drop`). Asked for a whole
-            // top, every rise of a winter meadow stayed green.
-            let rests = coating_rests_at(block);
-            return (blocks_the_sky(block) && rests.is_some() && y < top)
-                .then_some(Top::Bare((x, y + 1, z), rests == Some(1.0)));
+            // hillside, a floor dug down, a slab of a roof -- and **a step
+            // takes a cover** over its tread and its riser ([`Floor`]).
+            // Asked for a whole top, every rise of a winter meadow stayed
+            // green; asked for a level one, every roof of steps did.
+            if !blocks_the_sky(block) || y >= top {
+                return None;
+            }
+            return floor_of(block).map(|floor| Top::Bare((x, y + 1, z), floor));
         }
         None
     }
+}
+
+/// What `ground` is to the snow lying on it, or `None` where it lies on
+/// nothing: see [`Floor`].
+fn floor_of(ground: BlockId) -> Option<Floor> {
+    if on_a_step(ground) {
+        return Some(Floor::Step);
+    }
+    let rest = snow_floor(ground)?;
+    Some(if rest >= 1.0 {
+        Floor::Whole
+    } else {
+        Floor::Lowered(((1.0 - rest) * f32::from(SNOW_LAYERS)).round() as u8)
+    })
+}
+
+/// How far under a roof a fire warms it, in cells, and how far to the side.
+const HEAT_BELOW: i32 = 6;
+const HEAT_ACROSS: i32 = 2;
+
+/// **Is the snow in this cell lying on a roof over a fire?** Its floor is
+/// something built and not ground -- a step, a slab, a block of planks --
+/// and a fire burns within [`HEAT_ACROSS`] cells to the side and
+/// [`HEAT_BELOW`] under it.
+///
+/// "Снег на крыше над огнём": a heated house's roof is warm from below, and
+/// its snow slides and melts while the barn beside it stays white. Asked of
+/// a roof only, so a field is never searched -- a hundred and fifty reads a
+/// visit on the few columns that are roofs, at a pass a second. Not in a
+/// held depth (`PRIMITIVE_SNOW_LAYERS`), which is a photograph's snow and the
+/// same everywhere on purpose.
+///
+/// Rejected: **the fire's own melt reaching up** (`wildfire`'s
+/// `melt_snow`). Its reach is the snow at the hearth's feet, and a ridge is
+/// taller than that; stretched to the ridge it would have melted the yard
+/// round every campfire as far out as a roof is high.
+fn heated(world: &dyn BlockWorld, (x, y, z): Cell) -> bool {
+    let Some(roof) = world.block(x, y - 1, z) else {
+        return false;
+    };
+    let built = on_a_step(roof)
+        || primitive_shared::drift::is_slab(roof)
+        || primitive_shared::types::block_kind(roof) == primitive_shared::types::BLOCK_PLANKS;
+    if !built {
+        return false;
+    }
+    for dy in 2..=HEAT_BELOW + 1 {
+        for dx in -HEAT_ACROSS..=HEAT_ACROSS {
+            for dz in -HEAT_ACROSS..=HEAT_ACROSS {
+                if world.block(x + dx, y - dy, z + dz).is_some_and(primitive_shared::types::is_burning) {
+                    return true;
+                }
+            }
+        }
+    }
+    false
 }
 
 #[cfg(test)]
