@@ -582,6 +582,51 @@ pub fn next_bite(block: BlockId, side: Side) -> Option<BlockId> {
     )
 }
 
+/// [`next_bite`], **with the cell over the block in sight**: `over` is what
+/// stands on it. The one the server writes and the client outlines, cracks
+/// and counts a hold by ([`mows`]).
+///
+/// **A turf with something standing on it has no grass to mow.** The blades
+/// are the mesher's picture, laid only where the turf has air over it
+/// (`engine::meadow`), and what lies on the turf takes the grass under it as
+/// surely as a stone does (`garden::presses_the_turf`) -- which the turf's
+/// bit says only once something has been lifted off it, because the
+/// generator does not mow under what it lays (`presses_the_turf` says why).
+/// So a swing at the turf under a pebble or a lump of flint mowed grass that
+/// was not drawn: the outline and the cracks were a tuft's, standing two
+/// thirds of a block over a stone a few texels high -- "под определённым
+/// углом нашёл в камне вторую коллизию, гораздо выше камня", the owner's
+/// "коллизия травы в камнях" -- and the swing turned the turf to stubble
+/// round the stone and lifted nothing. Now the first swing there lifts the
+/// sod, as it does on a turf already mown.
+///
+/// Rejected: *drawing the blades round a pebble, so there is grass to mow.*
+/// A meadow growing through what lies on it is what `engine::meadow` was
+/// mended of ("трава растёт внутри других растений"), and the blades would
+/// stand through the stone. And *the old answer, outlined as the turf's
+/// cube*: the outline would then say the earth was coming out while the
+/// swing cut grass nobody could see.
+#[inline]
+pub fn next_bite_under(block: BlockId, side: Side, over: BlockId) -> Option<BlockId> {
+    let next = next_bite(block, side);
+    match crate::garden::mown(block) {
+        Some(cut) if next == Some(cut) && crate::garden::presses_the_turf(over) => next_bite(cut, side),
+        _ => next,
+    }
+}
+
+/// **Is a swing at `side` of `block` a mow** -- the grass off a turf, the
+/// turf left -- with `over` standing on it ([`next_bite_under`])? What the
+/// client outlines and cracks as a tuft rather than as the block, and what
+/// one hold of the button stops after (`logic::mining`): it asked whether the
+/// block *could* be mown, from any side and under anything, and a swing at
+/// the side of a meadow's edge -- which digs the earth's face -- was outlined
+/// as grass over the top.
+#[inline]
+pub fn mows(block: BlockId, side: Side, over: BlockId) -> bool {
+    crate::garden::mown(block).is_some_and(|cut| next_bite_under(block, side, over) == Some(cut))
+}
+
 /// How much of the cell is left, as a fraction: 1.0 for a whole block.
 ///
 /// In eighths for a layer of snow ([`snow_eighths`]), in quarters for
