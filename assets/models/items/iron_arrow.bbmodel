@@ -444,12 +444,12 @@
 			"allow_mirror_modeling": true,
 			"from": [
 				7.92,
-				-2.0,
+				-1.9,
 				6.8
 			],
 			"to": [
 				8.08,
-				1.6,
+				1.5,
 				9.2
 			],
 			"autouv": 0,

@@ -278,12 +278,12 @@
 			"allow_mirror_modeling": true,
 			"from": [
 				3.5,
-				1.6,
+				1.7,
 				1.5
 			],
 			"to": [
 				12.5,
-				9.4,
+				9.3,
 				14.5
 			],
 			"autouv": 0,

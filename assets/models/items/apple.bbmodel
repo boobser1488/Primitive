@@ -195,12 +195,12 @@
 			"allow_mirror_modeling": true,
 			"from": [
 				4.5,
-				3.5,
+				3.6,
 				2.5
 			],
 			"to": [
 				11.5,
-				9.5,
+				9.4,
 				13.5
 			],
 			"autouv": 0,
