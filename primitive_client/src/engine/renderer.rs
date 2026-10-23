@@ -68,6 +68,10 @@ pub struct GpuMesh {
     pub solid_indices: u32,
     pub leaf_end: u32,
     pub sprite_end: u32,
+    /// Where the bare crowns' planes start inside the leaf range: what a
+    /// chunk of solid leaves still sends to the cut-out pass
+    /// (`mesh::MeshBuffers::twig_from`).
+    pub twig_from: u32,
     /// Whether the leaves go out with the solid pass rather than the
     /// cut-out one: `mesh::MeshBuffers::leaves_solid`, carried as built.
     pub leaves_solid: bool,
@@ -1941,21 +1945,24 @@ impl Ranges {
 }
 
 /// The indices of one chunk the cut-out pass draws, given where its
-/// solid, leaf and sprite ranges end, whether its leaves were built solid,
-/// and whether its sprites are inside the player's detail distance.
+/// solid range ends, where the bare crowns' planes start in its leaf range,
+/// where its leaf and sprite ranges end, whether its leaves were built
+/// solid, and whether its sprites are inside the player's detail distance.
 ///
-/// **A chunk built with solid leaves sends none of them here**: they went
-/// out with the solid pass (`solid_ranges_facing`'s `leaves_end`), and a
-/// shell cut out would show sky through a hollow tree. Its sprites still
-/// come, since a tuft of grass cannot be drawn without its holes. One
+/// **A chunk built with solid leaves sends none of its cubes here**: they
+/// went out with the solid pass (`solid_ranges_facing`'s `leaves_end`), and
+/// a shell cut out would show sky through a hollow tree. Its bare crowns'
+/// planes still come, at the end of the leaf range (`MeshBuffers::twig_from`)
+/// -- a plane of twigs drawn solid is a grey-brown board -- and so do its
+/// sprites, since a tuft of grass cannot be drawn without its holes. One
 /// function, used by `render` and by the offscreen tools, so a picture
 /// taken to judge the canopy is taken on the frame's own rule.
 pub(crate) fn cutout_range(
-    (solid_indices, leaf_end, sprite_end): (u32, u32, u32),
+    (solid_indices, twig_from, leaf_end, sprite_end): (u32, u32, u32, u32),
     leaves_solid: bool,
     sprites_in_reach: bool,
 ) -> std::ops::Range<u32> {
-    let from = if leaves_solid { leaf_end } else { solid_indices };
+    let from = if leaves_solid { twig_from } else { solid_indices };
     let to = if sprites_in_reach { sprite_end } else { leaf_end };
     from..to.max(from)
 }
@@ -4212,6 +4219,7 @@ impl GraphicsState {
             solid_indices: buffers.solid_index_count.min(count),
             leaf_end: buffers.leaf_end.min(count),
             sprite_end: buffers.sprite_end.min(count),
+            twig_from: buffers.twig_from.min(count),
             leaves_solid: buffers.leaves_solid,
             solid_groups: buffers.solid_groups.map(|end| end.min(count)),
             up_faces_from: buffers.up_faces_from,
@@ -5195,7 +5203,7 @@ impl GraphicsState {
                 self.indirect_scratch.clear();
                 for (slot, (_, offset, mesh, window)) in draw_order.iter().enumerate() {
                     // Solid leaves ride with the terrain: see the cut-out pass below.
-                    let leaves_end = mesh.leaves_solid.then_some(mesh.leaf_end);
+                    let leaves_end = mesh.leaves_solid.then_some(mesh.twig_from);
                     solid_indices_in_view += leaves_end.unwrap_or(mesh.solid_indices);
                     let chunk_min = [offset[0], offset[1], offset[2]];
                     let ranges = solid_ranges_facing_within(
@@ -5221,7 +5229,7 @@ impl GraphicsState {
                 let solid = self.indirect_scratch.len();
                 for (slot, (distance, _, mesh, _)) in draw_order.iter().enumerate() {
                     let range = cutout_range(
-                        (mesh.solid_indices, mesh.leaf_end, mesh.sprite_end),
+                        (mesh.solid_indices, mesh.twig_from, mesh.leaf_end, mesh.sprite_end),
                         mesh.leaves_solid,
                         *distance <= sprite_limit,
                     );
@@ -5326,7 +5334,7 @@ impl GraphicsState {
                 // forty-odd calls a frame, and a call measured at 0.85
                 // microseconds. `solid_ranges_facing` joins them for
                 // the same reason it joins the direction groups.
-                let leaves_end = gpu_mesh.leaves_solid.then_some(gpu_mesh.leaf_end);
+                let leaves_end = gpu_mesh.leaves_solid.then_some(gpu_mesh.twig_from);
                 solid_indices_in_view += leaves_end.unwrap_or(gpu_mesh.solid_indices);
                 let chunk_min = [offset[0], offset[1], offset[2]];
                 let ranges = solid_ranges_facing_within(
@@ -5467,11 +5475,12 @@ impl GraphicsState {
                     .enumerate()
                     .filter_map(|(slot, (distance, _, mesh, _))| {
                         let range = cutout_range(
-                            (mesh.solid_indices, mesh.leaf_end, mesh.sprite_end),
+                            (mesh.solid_indices, mesh.twig_from, mesh.leaf_end, mesh.sprite_end),
                             mesh.leaves_solid,
                             *distance <= sprite_limit,
                         );
                         (!range.is_empty()).then(|| {
+
                             (slot, *distance <= prepass_limit, mesh.indices(range.start, range.end), mesh.base_vertex())
                         })
                     })

@@ -177,7 +177,7 @@ pub struct FaceLayers {
     ground: std::sync::Arc<[u64]>,
     /// The side pictures of the two turfs, and the year's turns of them:
     /// their cuts. See `is_turf_cut`.
-    turf_cuts: [u32; 6],
+    turf_cuts: [u32; 8],
     /// **The year's turns of every layer** (`engine::year`): `year::TURNS`
     /// entries a layer, the layer of that turn of its picture or nought for
     /// none. Empty for a table that has none, which turns nothing.
@@ -1151,7 +1151,7 @@ impl FaceLayers {
             hung: embedded_hung(),
             mossy: std::sync::Arc::from(Vec::new()),
             ground: std::sync::Arc::from(Vec::new()),
-            turf_cuts: [0; 6],
+            turf_cuts: [0; 8],
             year: std::sync::Arc::from(Vec::new()),
             tones: std::sync::Arc::from(Vec::new()),
             turning: std::sync::Arc::from(Vec::new()),
@@ -1181,7 +1181,7 @@ impl FaceLayers {
             hung: embedded_hung(),
             mossy: std::sync::Arc::from(Vec::new()),
             ground: std::sync::Arc::from(Vec::new()),
-            turf_cuts: [0; 6],
+            turf_cuts: [0; 8],
             year: std::sync::Arc::from(Vec::new()),
             tones: std::sync::Arc::from(Vec::new()),
             turning: std::sync::Arc::from(Vec::new()),
@@ -1215,7 +1215,7 @@ impl FaceLayers {
             hung: embedded_hung(),
             mossy: std::sync::Arc::from(Vec::new()),
             ground: std::sync::Arc::from(Vec::new()),
-            turf_cuts: [0; 6],
+            turf_cuts: [0; 8],
             year: std::sync::Arc::from(Vec::new()),
             tones: std::sync::Arc::from(Vec::new()),
             turning: std::sync::Arc::from(Vec::new()),
@@ -1417,9 +1417,9 @@ impl FaceLayers {
         // bank is a cut of turf as much as a summer one.
         let cuts = [primitive_shared::types::BLOCK_GRASS, primitive_shared::types::BLOCK_DRY_TURF]
             .map(|turf| self.layer_for_face(turf, 2));
-        let mut all = [0u32; 6];
+        let mut all = [0u32; 8];
         let turned: Vec<u32> = cuts.iter().flat_map(|&cut| self.turns_of(cut)).collect();
-        for (slot, layer) in cuts.into_iter().chain(turned).take(6).enumerate() {
+        for (slot, layer) in cuts.into_iter().chain(turned).take(8).enumerate() {
             all[slot] = layer;
         }
         self.turf_cuts = all;
@@ -1484,6 +1484,61 @@ impl FaceLayers {
             Some(turned) if turned != 0 => u32::from(turned),
             _ => layer,
         }
+    }
+
+    /// **The picture a turf's side wears with snow lying on its top**
+    /// (`year::Turn::Snowed`): the snowed turn where the picture has one and
+    /// `snowed` says the snow is there, else `in_year`'s answer.
+    ///
+    /// Asked before the summer's early return in `in_year`, because snow on
+    /// a bank is not a season: a peak's cap lies on its turf in July, and a
+    /// player can shovel a drift onto a lawn in any month. The cap comes with
+    /// the snow, whatever the day says.
+    #[inline]
+    pub fn in_year_snowed(&self, layer: u32, pick: crate::engine::year::Pick, snowed: bool) -> u32 {
+        if snowed {
+            if let Some(capped) = self.turned(layer, crate::engine::year::Turn::Snowed) {
+                return capped;
+            }
+        }
+        self.in_year(layer, pick, false)
+    }
+
+    /// **The picture of a crown's planes on the year's day**, if the crown is
+    /// drawn as planes then (`year::planes_of`): the twigs, the thinning
+    /// autumn or the buds. `None` for a crown in leaf, for anything that is
+    /// not a crown, and for a table without the planes' pictures -- which
+    /// then draws the cube it always did.
+    #[inline]
+    pub fn crown_planes(&self, layer: u32, pick: crate::engine::year::Pick) -> Option<u32> {
+        let turn = crate::engine::year::planes_of(pick.crown?)?;
+        self.turned(layer, turn)
+    }
+
+    /// **Whether a layer is a cut of turf the year has turned** -- an autumn,
+    /// a winter or a snowed side, and not the summer's own two
+    /// (`is_turf_cut`).
+    ///
+    /// **Such a face is not marked as a cut** (`mesh::mark_ground`), so the
+    /// shader hangs nothing from it and it wears its own picture's band of
+    /// humus and its roots. The strands `cut_fringe` hangs are chosen by the
+    /// climate, and on a meadow's or a wet wood's turf a quarter of them are
+    /// a green blade or moss whatever the month: in autumn and under snow that
+    /// was a bank of summer roots under a white field -- the owner's
+    /// photograph of the winter yard.
+    ///
+    /// Rejected, each tried or weighed:
+    ///
+    /// * *The face handed no climate*, so the fringe hangs the dry country's
+    ///   strands. Tried and photographed: they are straw-pale, a texel wide
+    ///   and one to three long, and on a dark winter bank under snow they
+    ///   were a scatter of yellow dots (the pack's "горошек").
+    /// * *A bit for "dead strands"* -- the vertex has none spare, and a
+    ///   fragment shader choosing by the season is the per-fragment cost on
+    ///   the phone's heaviest pass that `engine::year` was written to avoid.
+    #[inline]
+    pub fn is_turned_cut(&self, layer: u32) -> bool {
+        layer != 0 && self.turf_cuts[2..].contains(&layer) && !self.turf_cuts[..2].contains(&layer)
     }
 
     /// The colour a layer's drawn texels average to, `0..1`, if this table
@@ -2549,6 +2604,11 @@ impl TextureManager {
             }
             for &(path, _) in crate::embedded::TEXTURES {
                 let Some((picture, turn)) = crate::engine::year::Turn::parse(path) else { continue };
+                // A turn a frame-cost switch has taken out is not loaded,
+                // and the table then answers as it did before it had one.
+                if turn.switched_off() {
+                    continue;
+                }
                 let Some(bases) = layers_of.get(picture.as_str()) else {
                     eprintln!("warning: {path} is a turn of {picture}, which no block or extra wears; not loaded");
                     continue;
@@ -2910,7 +2970,7 @@ impl TextureManager {
             hung: self.hung.clone(),
             mossy: self.mossy_layers.clone().into(),
             ground: std::sync::Arc::from(Vec::new()),
-            turf_cuts: [0; 6],
+            turf_cuts: [0; 8],
             year: self.year_layers.clone().into(),
             tones: self.tones.clone().into(),
             turning: std::sync::Arc::from(Vec::new()),

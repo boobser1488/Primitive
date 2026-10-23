@@ -81,8 +81,9 @@ fn an_unsupported_sample_count_falls_back_to_the_largest_the_adapter_has_and_one
 
 #[test]
 fn leaves_built_solid_leave_nothing_in_the_cut_out_pass_and_see_through_ones_lose_nothing() {
-    // A chunk's indices: solid to 100, leaves to 160, sprites to 190.
-    let ranges = (100, 160, 190);
+    // A chunk's indices: solid to 100, leaves to 160 (no planes among
+    // them), sprites to 190.
+    let ranges = (100, 160, 160, 190);
     // Built solid -- past the player's line, or at "solid everywhere"
     // -- its leaves went out with the terrain, and the cut-out pass
     // gets the sprites only, or nothing once they are out of reach.
@@ -94,8 +95,24 @@ fn leaves_built_solid_leave_nothing_in_the_cut_out_pass_and_see_through_ones_los
     assert_eq!(cutout_range(ranges, false, true), 100..190);
     assert_eq!(cutout_range(ranges, false, false), 100..160);
     // A chunk with no leaves and no sprites draws nothing either way.
-    assert!(cutout_range((100, 100, 100), false, true).is_empty());
+    assert!(cutout_range((100, 100, 100, 100), false, true).is_empty());
 }
+
+#[test]
+fn a_solid_chunk_still_cuts_out_its_bare_crowns_planes_near_and_far() {
+    // Solid to 100, the cubes of its crowns to 140, the bare crowns'
+    // planes to 160, sprites to 190.
+    let ranges = (100, 140, 160, 190);
+    // The cubes went with the terrain; the planes come here, with the
+    // sprites inside the detail distance and on their own past it -- a
+    // plane of twigs drawn solid is a grey-brown board, and a far winter
+    // wood of them was the thing this is for.
+    assert_eq!(cutout_range(ranges, true, true), 140..190);
+    assert_eq!(cutout_range(ranges, true, false), 140..160, "a far solid chunk's bare crowns left the cut-out pass");
+    // See-through, the whole leaf range is cut out as before.
+    assert_eq!(cutout_range(ranges, false, false), 100..160);
+}
+
 
 /// The groups a chunk east of the camera keeps: everything but the
 /// east-looking faces, and the pieces either side of the gap.

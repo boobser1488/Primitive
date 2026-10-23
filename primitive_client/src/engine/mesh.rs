@@ -462,6 +462,9 @@ struct TurfLip {
     /// What the year has made of its column (`engine::year`): a lip of an
     /// autumn meadow is straw like the meadow.
     year: crate::engine::year::Pick,
+    /// Whether snow lies on the turf (`Turn::Snowed`): the mat proud of the
+    /// cut is under it too, its top white and its front capped.
+    snowed: bool,
 }
 
 // ---- what a *water* vertex puts in the coordinate word ----
@@ -1699,6 +1702,10 @@ pub struct MeshBuffers {
     /// Collected while meshing and appended at the end. Separate buffers
     /// only during the build.
     leaves: Vec<u32>,
+    /// The planes of the crowns in their bare months (`bare_crown`), kept
+    /// apart from the cubes until the end so they can close the leaf range:
+    /// see `twig_from`.
+    twigs: Vec<u32>,
     sprites: Vec<u32>,
     translucent: Vec<u32>,
     /// `indices[..solid_index_count]` is the solid pass,
@@ -1707,6 +1714,24 @@ pub struct MeshBuffers {
     pub solid_index_count: u32,
     pub leaf_end: u32,
     pub sprite_end: u32,
+    /// **Where the bare crowns' planes start**, inside the leaf range and
+    /// running to its end (`bare_crown`).
+    ///
+    /// A chunk whose crowns are shells sends its leaf range to the solid
+    /// pass (`leaves_solid`), where nothing is cut out: a plane of twigs
+    /// there is a square of the twigs' colour with nothing round it, and a
+    /// far winter wood would be a wood of grey-brown boards. So the planes go
+    /// last in the range, the solid pass stops here, and the cut-out pass
+    /// starts here instead of at `leaf_end` (`renderer::cutout_range`). In a
+    /// see-through chunk the whole range is cut out anyway, and this is only
+    /// where the cubes stop.
+    ///
+    /// Rejected: *the planes among the sprites*, which the cut-out pass
+    /// already draws past a solid chunk's leaves -- but only inside the
+    /// player's detail distance, so past it every far crown would be gone, a
+    /// field of poles; and *a chunk with planes in it cut out whole*, which
+    /// cuts its conifers' shells too and shows the sky through them.
+    pub twig_from: u32,
     /// Where each of the seven groups inside the solid range ends:
     /// first the faces that belong to no one direction -- racks, models,
     /// anything that is not a cube face -- then the cube faces looking
@@ -1784,11 +1809,13 @@ impl Default for MeshBuffers {
             vertices: Vec::new(),
             indices: Vec::new(),
             leaves: Vec::new(),
+            twigs: Vec::new(),
             sprites: Vec::new(),
             translucent: Vec::new(),
             solid_index_count: 0,
             leaf_end: 0,
             sprite_end: 0,
+            twig_from: 0,
             solid_groups: [0; 7],
             up_faces_from: 0.0,
             down_faces_to: 0.0,
@@ -1812,11 +1839,13 @@ impl MeshBuffers {
         self.vertices.clear();
         self.indices.clear();
         self.leaves.clear();
+        self.twigs.clear();
         self.sprites.clear();
         self.translucent.clear();
         self.solid_index_count = 0;
         self.leaf_end = 0;
         self.sprite_end = 0;
+        self.twig_from = 0;
         self.solid_groups = [0; 7];
         // Extents that no eye can be inside, so an untouched mesh sends
         // neither vertical group rather than both.
@@ -3111,6 +3140,13 @@ fn mark_ground(vertex: &mut Vertex, textures: &FaceLayers, bit: u32) {
     if bit == CUT_UV_BIT && !textures.is_turf_cut(vertex.tex_layer()) {
         return;
     }
+    // **A cut the year has turned hangs no strands** (`FaceLayers::
+    // is_turned_cut`): it wears its own picture's band and roots, which is
+    // what the fringe falls back to far off.
+    if bit == CUT_UV_BIT && textures.is_turned_cut(vertex.tex_layer()) && crate::engine::opt::snowed_turf() {
+        return;
+    }
+
     vertex.uv |= bit;
 }
 
@@ -3147,9 +3183,19 @@ fn push_turf_lip(lip: &TurfLip, textures: &FaceLayers, vertices: &mut Vec<Vertex
     let inner: u8 = 0;
     let at = [lip.at[0] as f32, lip.at[1] as f32, lip.at[2] as f32];
     let (sky, block) = (lip.light & 0x0F, (lip.light >> 4) & 0x0F);
-    let top = textures.in_year(textures.layer_for_face(lip.id, 0), lip.year, false);
+    // **Under snow the mat is under it too** (`Turn::Snowed`): its top is the
+    // snow's, its front the riser's cap. Its strands are the winter's blades
+    // and not the capped ones -- a strand wears the picture's top rows, and
+    // those are snow now.
+    let snowed = lip.snowed && textures.turned(textures.layer_for_face(lip.id, 2), crate::engine::year::Turn::Snowed).is_some();
+    let top = if snowed {
+        textures.layer_for_face(primitive_shared::types::BLOCK_SNOW, 0)
+    } else {
+        textures.in_year(textures.layer_for_face(lip.id, 0), lip.year, false)
+    };
     let blades = textures.turf_edge(lip.id).map_or(top, |edge| textures.in_year(edge, lip.year, false));
-    let mut layers = [blades; 6];
+    let front = textures.turf_edge(lip.id).map_or(blades, |edge| textures.in_year_snowed(edge, lip.year, snowed));
+    let mut layers = [front; 6];
     layers[0] = top;
     layers[1] = textures.in_year(textures.layer_for_face(lip.id, lip.face), lip.year, false);
     let first = vertices.len();
@@ -3173,9 +3219,11 @@ fn push_turf_lip(lip: &TurfLip, textures: &FaceLayers, vertices: &mut Vec<Vertex
     let as_before = SEAMS_AS_BEFORE.with(std::cell::Cell::get);
     #[cfg(not(test))]
     let as_before = false;
+    // Snow is not the meadow, and is not given the meadow's patches.
+    let ground = if textures.is_ground(top) { GROUND_UV_BIT } else { 0 };
     for vertex in &mut vertices[first..] {
         if (vertex.light() >> 10) & 7 == 0 {
-            vertex.uv = (vertex.uv & LAYER_TOP_MASK) | GROUND_UV_BIT | WORLD_UV_BIT;
+            vertex.uv = (vertex.uv & LAYER_TOP_MASK) | ground | WORLD_UV_BIT;
             if as_before {
                 // The whole picture across the sixteenth, as it was.
                 let u = (vertex.position[along] - at[along]).round().clamp(0.0, 1.0);
@@ -3186,7 +3234,12 @@ fn push_turf_lip(lip: &TurfLip, textures: &FaceLayers, vertices: &mut Vec<Vertex
     }
     // What hangs: moss where the turf grew wet, blades on a meadow, straw on
     // the dry turf, which carries no climate.
-    let humidity = (lip.tint != 0).then(|| ((lip.tint - 1) % TINT_LEVELS) as f32 / (TINT_LEVELS - 1) as f32);
+    // ...and in autumn, in winter and under snow they are the dry country's
+    // few short ones, never moss: the bank's own fringe goes over the same
+    // way (`FaceLayers::is_turned_cut`).
+    let dead = crate::engine::opt::snowed_turf() && (snowed || lip.year.ground.is_some() || lip.year.litter.is_some());
+    let humidity =
+        (lip.tint != 0 && !dead).then(|| ((lip.tint - 1) % TINT_LEVELS) as f32 / (TINT_LEVELS - 1) as f32);
     let (strand, most, longest) = match humidity {
         Some(wet) if wet > 0.62 => (textures.layer_for_face(primitive_shared::types::BLOCK_MOSS, 0), 3u32, 4u32),
         Some(_) => (blades, 2, 3),
@@ -3211,14 +3264,25 @@ fn push_turf_lip(lip: &TurfLip, textures: &FaceLayers, vertices: &mut Vec<Vertex
 /// facts of a column are a climate sample, a walk down it and a look at the
 /// trees round it, and a chunk of bare stone or open sea has no face that
 /// would read them.
+///
+/// **Over the padded box, the ring of columns round the chunk too**, because
+/// a crown's cell asks it of the cell beside it: a leaf cube draws its face
+/// toward a crown that is planes this month (`bare_crown`) and not toward
+/// one that is a cube, and on a seam that cell is the next chunk's. The
+/// ring's columns are worked out from the same blocks, the same climate and
+/// the same trunks (`ChunkManager::trunks_near` lists the chunks round this
+/// one) as the next chunk works out its own, so the two agree about every
+/// crown on the seam. Clamped to the chunk, as it was, the cell beside
+/// would take its neighbour's tree, and where two trees met on a seam in
+/// autumn a face could be drawn twice or not at all.
 struct YearColumns {
     key: Option<crate::engine::year::YearKey>,
-    picks: [Option<crate::engine::year::Pick>; CHUNK_SIZE_X * CHUNK_SIZE_Z],
+    picks: [Option<crate::engine::year::Pick>; PADDED_X * PADDED_Z],
 }
 
 impl YearColumns {
     fn new(key: Option<crate::engine::year::YearKey>) -> Self {
-        Self { key, picks: [None; CHUNK_SIZE_X * CHUNK_SIZE_Z] }
+        Self { key, picks: [None; PADDED_X * PADDED_Z] }
     }
 
     fn pick(
@@ -3233,13 +3297,18 @@ impl YearColumns {
         let Some(key) = self.key else {
             return year::Pick::SUMMER;
         };
-        let (x, z) = (x.clamp(0, CHUNK_SIZE_X as i32 - 1), z.clamp(0, CHUNK_SIZE_Z as i32 - 1));
-        let column = (z * CHUNK_SIZE_X as i32 + x) as usize;
+        let (x, z) = (x.clamp(-PAD, CHUNK_SIZE_X as i32 - 1 + PAD), z.clamp(-PAD, CHUNK_SIZE_Z as i32 - 1 + PAD));
+        let column = ((z + PAD) as usize) * PADDED_X + (x + PAD) as usize;
         if let Some(pick) = self.picks[column] {
             return pick;
         }
         let (gx, gz) = (origin_x + x, origin_z + z);
-        let top = (0..cache.ceiling).rev().find(|&y| cache.block(x, y, z) != BLOCK_AIR).unwrap_or(0);
+        // A column of the ring is walked from the sky: this chunk's ceiling
+        // is its own, and the next chunk's column may stand over it.
+        let inside = (0..CHUNK_SIZE_X as i32).contains(&x) && (0..CHUNK_SIZE_Z as i32).contains(&z);
+        let from = if inside { cache.ceiling } else { CHUNK_SIZE_Y as i32 };
+        let top = (0..from).rev().find(|&y| cache.block(x, y, z) != BLOCK_AIR).unwrap_or(0);
+
         // The ground: the first solid thing down the column that is not a
         // crown or a tree's wood -- the height the turf's climate is read at.
         let surface = (0..=top)
@@ -3302,11 +3371,13 @@ pub fn build_mesh(
         vertices,
         indices,
         leaves,
+        twigs,
         sprites,
         translucent,
         solid_index_count,
         leaf_end,
         sprite_end,
+        twig_from,
         solid_groups,
         up_faces_from,
         down_faces_to,
@@ -3355,6 +3426,7 @@ pub fn build_mesh(
     // pulls the stones in on a weak machine has said what the answer is.
     let plant_shapes = stone_detail == crate::engine::lod::StoneDetail::Full;
     let blade_pictures = crate::engine::meadow::Blades {
+
         green: textures.extra(crate::engine::texture::EXTRA_TURF_BLADES),
         dry: textures.extra(crate::engine::texture::EXTRA_TURF_BLADES_DRY),
     };
@@ -3707,6 +3779,27 @@ pub fn build_mesh(
                 // `plain_cube` for what that cost and why the answer can be
                 // kept. The two flames between the parts stay unasked-for
                 // by it -- they draw *and* fall through to the cube.
+                // **A crown in its bare months is two crossed planes of
+                // twigs, not a cube** (`year::planes_of`): the bare winter,
+                // the thinning end of autumn, the budding spring. Asked
+                // before the models because a leaf is a plain cube to them
+                // the rest of the year; one compare for everything that is
+                // not a broadleaf crown, and a table read for one that is.
+                if crate::engine::year::deciduous(id) {
+                    if let Some(layer) = planed_crown(&mut year_columns, cache, world, origin, textures, id, x, z) {
+                        bare_crown(
+                            [gx, y, gz],
+                            [x as f32, y as f32, z as f32],
+                            layer,
+                            cache.light_near(cell, y, 0, 0, 0),
+                            tint,
+                            vertices,
+                            twigs,
+                        );
+                        continue;
+                    }
+                }
+
                 let plain = plain_cube::known(id);
                 if !plain && is_flat(id) {
                     // **On the real top of what it lies on**: a lip on a
@@ -4861,6 +4954,11 @@ pub fn build_mesh(
                 // only on turf whose top is showing, which is the surface of
                 // a meadow and nothing else.
                 let turf_sides = primitive_shared::ground::turf_may_wrap(id, above);
+                // **Whether snow lies on this block** -- a drift, a coating,
+                // a whole block of it -- for a turf's side to wear the cap
+                // (`Turn::Snowed`). Not where the year is switched off: that
+                // is the world before the year, for a before-and-after.
+                let snowed_over = year_columns.key.is_some() && primitive_shared::types::is_snow(above);
 
                 #[cfg(test)]
                 let faces_started = phase_clock::started();
@@ -4894,6 +4992,21 @@ pub fn build_mesh(
                         neighbor_id
                     };
                     let neighbor_cover = cover_table[neighbor_id as usize];
+                    // **A crown that is planes this month is air to the cube
+                    // beside it** (`bare_crown`): it draws no face of its
+                    // own, so the face between them is the cube's to draw --
+                    // by the leaves' rule it would be drawn once, by the
+                    // lower of the two, or not at all in a shell, and the
+                    // tree in leaf beside a bare one in autumn, or a fir
+                    // grown into a bare oak, would show a hole into itself.
+                    let (neighbor_id, neighbor_cover) = if canopy
+                        && crate::engine::year::deciduous(neighbor_id)
+                        && planed_crown(&mut year_columns, cache, world, origin, textures, neighbor_id, x + n[0], z + n[2]).is_some()
+                    {
+                        (BLOCK_AIR, cover_table[BLOCK_AIR as usize])
+                    } else {
+                        (neighbor_id, neighbor_cover)
+                    };
                     // **A part-height cube keeps its underside**, and the
                     // reason is the hair it is grown by (see `reach`
                     // below). Grown, a side standing at the brink of a
@@ -5026,9 +5139,16 @@ pub fn build_mesh(
                     // **The year's picture of the face** (`engine::year`): a
                     // straw meadow, a bare crown, a fir's top under snow --
                     // the snow only on a top with nothing over it.
+                    // ...and a side of turf with snow lying on its top wears
+                    // the cap of it over its brow (`Turn::Snowed`), whatever
+                    // the day: snow on a bank is snow, not a season.
                     let layer = if textures.turns(layer) {
                         let pick = year_columns.pick(cache, world, origin, x, z);
-                        textures.in_year(layer, pick, face_index == 0 && above == BLOCK_AIR)
+                        if face_index >= 2 {
+                            textures.in_year_snowed(layer, pick, snowed_over)
+                        } else {
+                            textures.in_year(layer, pick, face_index == 0 && above == BLOCK_AIR)
+                        }
                     } else {
                         layer
                     };
@@ -5060,6 +5180,7 @@ pub fn build_mesh(
                             tint,
                             open_ends: [-1, 1].map(|dz| face_index < 4 && cache.block_near(cell, y, 0, 0, dz) == BLOCK_AIR),
                             year: year_columns.pick(cache, world, origin, x, z),
+                            snowed: snowed_over,
                         });
                     }
 
@@ -5704,7 +5825,11 @@ pub fn build_mesh(
     // The canopy's shiver is already on its corners: see `shivers` for why
     // it is no longer laid over this whole range here.
     indices.extend_from_slice(leaves);
+    // ...and the bare crowns' planes after the cubes: see `twig_from`.
+    *twig_from = indices.len() as u32;
+    indices.extend_from_slice(twigs);
     *leaf_end = indices.len() as u32;
+
     // The plants in the sprite bucket that wear the climate: see
     // `ROOTED_UV_BIT`. A flower's petals are not tinted and are not moved by
     // it, because the shader weighs the climate by how green a texel is.
@@ -10856,6 +10981,7 @@ pub(crate) fn add_geometry(buffers: &mut MeshBuffers, vertices: &[Vertex], indic
         *start += added;
     }
     buffers.solid_index_count += added;
+    buffers.twig_from += added;
     buffers.leaf_end += added;
     buffers.sprite_end += added;
     buffers.top = vertices.iter().fold(buffers.top, |top, v| top.max(v.position[1]));
@@ -10886,6 +11012,7 @@ pub(crate) fn add_specks(buffers: &mut MeshBuffers, specks: &[([f32; 3], f32, u3
         *start += added;
     }
     buffers.solid_index_count += added;
+    buffers.twig_from += added;
     buffers.leaf_end += added;
     buffers.sprite_end += added;
     buffers.top = specks.iter().fold(buffers.top, |top, &(centre, half, _)| top.max(centre[1] + half));
@@ -11411,8 +11538,88 @@ fn shaped_plant(
     true
 }
 
+/// **The picture of a crown's planes this cell wears**, if the crown is
+/// planes on the year's day: its tree's turn (`YearColumns::pick`) taken
+/// through `FaceLayers::crown_planes`. Asked of a cell and of the cell beside
+/// it, by the same function, so the two can never disagree about which of
+/// them is a cube.
+#[allow(clippy::too_many_arguments)]
+#[inline]
+fn planed_crown(
+    year_columns: &mut YearColumns,
+    cache: &Neighbourhood,
+    world: &primitive_shared::worldgen::WorldGen,
+    origin: (i32, i32),
+    textures: &FaceLayers,
+    id: BlockId,
+    x: i32,
+    z: i32,
+) -> Option<u32> {
+    let summer = textures.layer_for_face(id, 0);
+    if !textures.turns(summer) {
+        return None;
+    }
+    let pick = year_columns.pick(cache, world, origin, x, z);
+    textures.crown_planes(summer, pick)
+}
+
+/// **A crown cell in its bare months: two crossed planes of twigs**
+/// (`year::planes_of`), corner to corner on the cell's diagonals as a plant
+/// stands (`cross_block`), into the leaf range after the cubes (`twig_from`).
+///
+/// **Corner to corner and not turned by a hash**, so that the planes of two
+/// cells along a diagonal are one plane, and a limb the picture runs off its
+/// edge carries on in the next cell's (`tools/draw_seasons.py` wraps them):
+/// through a crown the twigs are two sheets of branches crossing, not one
+/// sprig to a cell. What a hash turns instead is the picture, mirrored in
+/// every other cell, so the sheets do not repeat one drawing down their
+/// length.
+///
+/// **Lit by the cell's own light**, as a plant is, from above
+/// (`pack_light`'s upward face): a plane has no side that looks at the sun
+/// more than the other, and the light inside a crown is what the light
+/// engine says is left there, so the planes deep in a crown are as dim as the
+/// cube faces between its leaves were. **It shivers with the canopy**, the
+/// same reach every crown corner is given (`shiver`), so a bare tree moves
+/// in a wind with the full one beside it. Its collision, its breaking, the
+/// light through it and its shadow are the leaf block's, which did not
+/// change: the planes are cut out by their own alpha in the shadow picture
+/// as the cube's twigs were (`fs_shadow_cutout`).
+///
+/// Two quads where a cube near the player drew up to six (its faces between
+/// its own leaves are kept to `lod::CROWN_INSIDES_CHUNKS`), and two where a
+/// far shell drew its outside.
+fn bare_crown(
+    cell: [i32; 3],
+    at: [f32; 3],
+    layer: u32,
+    light: u8,
+    tint: u32,
+    vertices: &mut Vec<Vertex>,
+    indices: &mut Vec<u32>,
+) {
+    let (sky, block_light) = (light & 0x0F, (light >> 4) & 0x0F);
+    let packed = pack_light(sky, block_light, 3, 0);
+    let mirrored = cell_hash(cell[0], cell[1], cell[2]) & 1 != 0;
+    const PLANES: [[[f32; 3]; 4]; 2] = [
+        [[0.0, 0.0, 0.0], [1.0, 0.0, 1.0], [1.0, 1.0, 1.0], [0.0, 1.0, 0.0]],
+        [[1.0, 0.0, 0.0], [0.0, 0.0, 1.0], [0.0, 1.0, 1.0], [1.0, 1.0, 0.0]],
+    ];
+    let shiver = crate::engine::sway::reach_bits(crate::engine::sway::LEAF_REACH);
+    for plane in PLANES {
+        let base = vertices.len() as u32;
+        for (corner, uv) in plane.into_iter().zip([[0.0, 1.0], [1.0, 1.0], [1.0, 0.0], [0.0, 0.0]]) {
+            let uv = if mirrored { [1.0 - uv[0], uv[1]] } else { uv };
+            let position = [at[0] + corner[0], at[1] + corner[1], at[2] + corner[2]];
+            vertices.push(Vertex::tinted(position, uv, layer, packed, tint).swaying(shiver));
+        }
+        indices.extend_from_slice(&[base, base + 1, base + 2, base, base + 2, base + 3]);
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn cross_block(
+
     cell: [i32; 3],
     at: [f32; 3],
     block: BlockId,
