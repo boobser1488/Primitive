@@ -6796,7 +6796,16 @@ fn cross_drop(cache: &Neighbourhood, cell: usize, y: i32, id: BlockId) -> f32 {
 /// its column and fills its cell (`plant_spot::spot`), so the planes of one
 /// stem are one pair of planes cut at the cell floors, and the picture --
 /// drawn to tile down its height -- runs through the cuts.
+///
+/// **A bine of hop is its two strands** (`plant_spot::bine_strands`), so its
+/// cracks lie on what is drawn and are aimed at by the same box. Past the
+/// near line, where a bine is drawn as this cross (`plant_model`'s "Near and
+/// far"), the strands wear the whole picture and its eight drawn columns come
+/// out half as wide as near -- at sixty blocks, a smudge either way.
 pub(crate) fn cross_planes(cell: [i32; 3], at: [f32; 3], block: BlockId) -> [[[f32; 3]; 4]; 2] {
+    if primitive_shared::types::block_kind(block) == primitive_shared::types::BLOCK_HOP {
+        return primitive_shared::plant_spot::bine_strands(cell).map(|plane| plane.map(|[x, y, z]| [at[0] + x, at[1] + y, at[2] + z]));
+    }
     primitive_shared::plant_spot::spot(cell, block)
         .planes()
         .map(|plane| plane.map(|[x, y, z]| [at[0] + x, at[1] + y, at[2] + z]))
@@ -8602,6 +8611,79 @@ fn push_hung_silhouette(
     }
 }
 
+#[cfg(test)]
+thread_local! {
+    /// **Goods on a rack hanging still in any wind**, as they did before
+    /// `swing_on_hook`: the "before" of `rack_repro`'s clip.
+    pub(crate) static RACK_GOODS_STILL: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// The sky light, of fifteen, a rack's goods must have to be in the wind:
+/// `breeze`'s "out in it", so the eaves of a tree still count as outside and
+/// a doorway three blocks in does not.
+const GOODS_IN_THE_WIND: u8 = 14;
+
+/// Where each piece on a ridge reads the wind, as a cell off the one it hangs
+/// in (`sway::ANCHOR_SHIFT`), taken in turn down the ridge. Nine cells, so no
+/// two of a column's pieces and few of a rack's share one; none of them along
+/// a line, so neighbours are not a wave passing down the ridge.
+const HOOK_PHASES: [(f32, f32); 9] = [(0.0, 0.0), (1.0, -1.0), (-1.0, 1.0), (1.0, 1.0), (-1.0, 0.0), (0.0, 1.0), (1.0, 0.0), (-1.0, -1.0), (0.0, -1.0)];
+
+/// **A thing hung on a rack swings on its hook in the wind** ("мясо и рыба
+/// на сушилке должны качаться на ветру"): `piece` is the vertices of one
+/// hung thing -- a strip of meat, a fish and its cord -- and `hook` the
+/// height it hangs from, in the chunk's units.
+///
+/// It is the grass's wind (`engine::sway`), held from above as hanging moss
+/// is: each corner carries how far below the hook it hangs, and the shader
+/// moves it that much along the world's wind -- nought at the hook, most at
+/// the free end, so a piece turns about its hook the way a pendulum does at
+/// the angles a wind gives (a lean of a few degrees and a flutter about it).
+/// The strength is the world's wind and the player's setting, as for every
+/// plant; a calm is a calm.
+///
+/// **Each piece its own phase.** The waves the wind is made of are read at
+/// one place a piece (`Vertex::anchored`), so a piece swings as one body and
+/// does not shear; and that place is a cell round the one it hangs in, a
+/// different one for each piece down the ridge (`HOOK_PHASES`) -- the waves
+/// are a few blocks long, so a cell apart is a third of a swing apart, and
+/// four strips hung a few sixteenths apart do not move as one curtain.
+///
+/// **Not under a roof**: a rack whose sky light is under
+/// [`GOODS_IN_THE_WIND`] hangs still -- the wind in a hut is not the wind
+/// outside it. Read when the chunk is meshed, from the light the rack is lit
+/// by, so a roof put up over a rack stills it at the remesh the roof causes.
+///
+/// The pieces were cut with a fine coordinate, which has no room for the
+/// reach (`Vertex::swaying`); one that swings wears the same place in its
+/// picture as a part coordinate (`PART_UV_BIT`), a quarter of a texel at
+/// worst from where it was. Rejected: **swinging them on the CPU**, as the
+/// frame draws a chest's lid -- a rack is in the chunk mesh, and moving it
+/// would be a remesh a frame or a second mesh for everything hung in the
+/// world; and **a rotation about the hook in the shader**, which is a hinge
+/// and an axis a vertex would have to carry, for a swing a few degrees wide
+/// that the shear already draws.
+fn swing_on_hook(piece: &mut [Vertex], hook: f32, which: usize, sky: u8) {
+    #[cfg(test)]
+    if RACK_GOODS_STILL.with(std::cell::Cell::get) {
+        return;
+    }
+    if sky < GOODS_IN_THE_WIND {
+        return;
+    }
+    let Some(first) = piece.first() else { return };
+    let (dx, dz) = HOOK_PHASES[which % HOOK_PHASES.len()];
+    let root = [first.position[0].floor() + dx, first.position[2].floor() + dz];
+    for vertex in piece.iter_mut() {
+        let below = (hook - vertex.position[1]).max(0.0);
+        let mut moved = *vertex;
+        if moved.uv & FINE_UV_BIT != 0 {
+            moved = moved.with_part_uv(vertex.uv());
+        }
+        *vertex = moved.swaying(crate::engine::sway::reach_bits(below)).anchored(root);
+    }
+}
+
 /// What hangs under one column of a whole rack's ridge, in the rack model's
 /// sixteenths before `quarters` turns it: the goods of row `goods` of
 /// `rack::HANGING`, along `x0 .. x0 + 10`, under a ridge whose underside is
@@ -8649,6 +8731,9 @@ fn hang_goods(
     let Some(Some(item)) = primitive_shared::rack::HANGING.get(goods as usize).copied() else {
         return;
     };
+    // The far column's pieces take their phases after the near column's
+    // four (`swing_on_hook`).
+    let column = if x0 >= 16.0 { 4 } else { 0 };
     #[cfg(test)]
     if hangs_as_written(item) && RACK_GOODS_AS_VOXELS.with(std::cell::Cell::get) {
         hang_goods_as_voxels(at, item, x0, ridge, quarters, textures, light, vertices, indices);
@@ -8708,7 +8793,8 @@ fn hang_goods(
             // sixteenth and a half thick, 7.25..8.75, when these were drawn):
             // so the clearance is the one they had, from the pole as it is.
             let (near, far) = (RIDGE_Z.0 - 0.1 - THICK, RIDGE_Z.1 + 0.1 + THICK);
-            for (dx, low) in STRIPS {
+            for (n, (dx, low)) in STRIPS.into_iter().enumerate() {
+                let piece = vertices.len();
                 let (from, to) = (x0 + dx, x0 + dx + 1.6);
                 let back = low + 1.6;
                 // A sheet down each side and a fold over the top, the fold
@@ -8728,6 +8814,7 @@ fn hang_goods(
                     vertices,
                     indices,
                 );
+                swing_on_hook(&mut vertices[piece..], at[1] + top / 16.0, n + column, light & 0x0F);
             }
         }
         // **Hay hangs as the sods do**: two hanks, each on its cord.
@@ -8773,7 +8860,8 @@ fn hang_goods(
             // Half a sixteenth a texel: a fish drawn corner to corner of its
             // picture hangs a little over half a block long.
             const SCALE: f32 = 0.5;
-            for (dx, cord_length, z) in [(1.7, 0.9, 8.0), (5.0, 2.0, 8.4), (8.3, 1.3, 8.0)] {
+            for (n, (dx, cord_length, z)) in [(1.7, 0.9, 8.0), (5.0, 2.0, 8.4), (8.3, 1.3, 8.0)].into_iter().enumerate() {
+                let piece = vertices.len();
                 let x = x0 + dx;
                 let tail = ridge - cord_length;
                 // The cord from the ridge down to the tail, down the middle
@@ -8793,6 +8881,7 @@ fn hang_goods(
                     indices,
                 );
                 push_hung_silhouette(at, hung, layer, [x, tail, z], SCALE, quarters, light, vertices, indices);
+                swing_on_hook(&mut vertices[piece..], at[1] + top / 16.0, n + column, light & 0x0F);
             }
         }
     }

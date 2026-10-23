@@ -803,7 +803,7 @@ fn a_model_is_outlined_round_its_parts_and_not_round_its_cell() {
     use primitive_shared::types::{faced, Facing, BLOCK_BARREL, BLOCK_CHAIR, BLOCK_CHEST, BLOCK_JUG, BLOCK_TABLE};
     for block in [BLOCK_TABLE, faced(BLOCK_CHEST, Facing::East), faced(BLOCK_CHAIR, Facing::South), BLOCK_JUG, BLOCK_BARREL] {
         let at = [CELL.0 as f32, CELL.1 as f32, CELL.2 as f32];
-        let faces = model_faces(block, CELL, at, None).expect("a model");
+        let faces = model_faces(block, CELL, at, None, None).expect("a model");
         let outline = outline_of(CELL, block);
         let (mut lo, mut hi) = (Vec3::splat(f32::MAX), Vec3::splat(f32::MIN));
         for face in &faces {
@@ -870,7 +870,7 @@ fn no_crack_is_drawn_where_another_part_of_the_model_covers_the_face() {
     use primitive_shared::types::{faced, Facing, BLOCK_CHEST, BLOCK_STOOL, BLOCK_TABLE, BLOCK_WORKBENCH};
     for block in [BLOCK_TABLE, BLOCK_STOOL, faced(BLOCK_CHEST, Facing::East), faced(BLOCK_WORKBENCH, Facing::South)] {
         let at = [CELL.0 as f32, CELL.1 as f32, CELL.2 as f32];
-        let faces = model_faces(block, CELL, at, None).expect("a model");
+        let faces = model_faces(block, CELL, at, None, None).expect("a model");
         assert_eq!(faces.len() % 6, 0, "{block}: not whole boxes");
         // The model's boxes, six faces each as `push_box` emits them.
         let boxes: Vec<(Vec3, Vec3)> = faces
@@ -931,7 +931,7 @@ fn every_face_of_a_model_that_can_be_seen_keeps_its_crack() {
         bed_half(Facing::West, true),
     ] {
         let at = [CELL.0 as f32, CELL.1 as f32, CELL.2 as f32];
-        let faces = model_faces(block, CELL, at, None).expect("a model");
+        let faces = model_faces(block, CELL, at, None, None).expect("a model");
         let kept = seen_faces(faces.clone(), at[1]);
         let tris: Vec<[Vec3; 3]> = faces
             .iter()
@@ -964,4 +964,67 @@ fn every_face_of_a_model_that_can_be_seen_keeps_its_crack() {
             );
         }
     }
+}
+
+/// The extent of what was drawn, as (min, max).
+fn extent(points: impl Iterator<Item = [f32; 3]>) -> ([f32; 3], [f32; 3]) {
+    points.fold(([f32::MAX; 3], [f32::MIN; 3]), |(lo, hi), p| {
+        ([lo[0].min(p[0]), lo[1].min(p[1]), lo[2].min(p[2])], [hi[0].max(p[0]), hi[1].max(p[1]), hi[2].max(p[2])])
+    })
+}
+
+/// "когда пытаешься сломать сушилку, её обводка выглядит как маленькая
+/// сушилка": every cell of a two-by-two rack was outlined and cracked as the
+/// one-cell frame, a small rack inside the big one. Whichever of the four is
+/// hit, the outline and the cracks are round the one frame the mesher draws,
+/// two cells along its ridge and two high; and a lone rack of an older save
+/// is still outlined as the small frame it is drawn as.
+#[test]
+fn every_cell_of_a_big_rack_is_outlined_as_the_whole_rack() {
+    use primitive_shared::types::{rack_cells, Facing};
+    for facing in [Facing::North, Facing::East, Facing::South, Facing::West] {
+        let cells = rack_cells(CELL, facing);
+        let block_at = |at: (i32, i32, i32)| cells.iter().find(|(c, _)| *c == at).map(|&(_, b)| b);
+        let (along, across) = if matches!(facing, Facing::North | Facing::South) { (0, 2) } else { (2, 0) };
+        let mut outlines = Vec::new();
+        for &(cell, block) in &cells {
+            let mut mining = Mining::new();
+            mining.update(Some((cell, block)), true, 0.0, None, Quality::PLAIN);
+            mining.fit_rack(block_at);
+            let (mut v, mut i) = (Vec::new(), Vec::new());
+            mining.build_overlay_into(glam::Vec3::ZERO, None, &mut v, &mut i);
+            let (lo, hi) = extent(v.iter().map(|vertex| vertex.position));
+            assert!(hi[along] - lo[along] > 1.8, "{facing:?} {cell:?}: outlined {:.2} along the ridge, not the rack's two cells", hi[along] - lo[along]);
+            assert!(hi[1] - lo[1] > 1.8, "{facing:?} {cell:?}: outlined {:.2} high, not the rack's two cells", hi[1] - lo[1]);
+            assert!(hi[across] - lo[across] < 1.0, "{facing:?} {cell:?}: outlined {:.2} across the ridge", hi[across] - lo[across]);
+            // ...and the cracks on the same frame.
+            for _ in 0..40 {
+                mining.update(Some((cell, block)), true, 1.0 / 60.0, None, Quality::PLAIN);
+            }
+            let (mut cv, mut ci) = (Vec::new(), Vec::new());
+            mining.build_break_mesh_into(glam::Vec3::ZERO, 7, &crate::engine::texture::FaceLayers::empty_for_test(), None, &mut cv, &mut ci);
+            let (clo, chi) = extent(cv.iter().map(|vertex| vertex.position));
+            assert!(chi[along] - clo[along] > 1.8 && chi[1] - clo[1] > 1.8, "{facing:?} {cell:?}: cracked {clo:?}..{chi:?}, one cell of the rack");
+            outlines.push((lo, hi));
+        }
+        for pair in outlines.windows(2) {
+            for axis in 0..3 {
+                assert!(
+                    (pair[0].0[axis] - pair[1].0[axis]).abs() < 1e-4 && (pair[0].1[axis] - pair[1].1[axis]).abs() < 1e-4,
+                    "{facing:?}: two cells of one rack are outlined in two places: {:?} and {:?}",
+                    pair[0],
+                    pair[1]
+                );
+            }
+        }
+    }
+    // A lone cell, with no partners: the small frame, inside its own cell.
+    let lone = primitive_shared::types::rack_cell(Facing::North, false, false);
+    let mut mining = Mining::new();
+    mining.update(Some((CELL, lone)), true, 0.0, None, Quality::PLAIN);
+    mining.fit_rack(|at| (at == CELL).then_some(lone));
+    let (mut v, mut i) = (Vec::new(), Vec::new());
+    mining.build_overlay_into(glam::Vec3::ZERO, None, &mut v, &mut i);
+    let (lo, hi) = extent(v.iter().map(|vertex| vertex.position));
+    assert!((0..3).all(|a| hi[a] - lo[a] < 1.2), "a lone rack was outlined {lo:?}..{hi:?}");
 }
