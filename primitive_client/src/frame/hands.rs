@@ -271,6 +271,9 @@ pub fn step(
                 .unwrap_or(primitive_shared::types::BLOCK_AIR)
         })
     });
+    // ...and a cell of a big rack is outlined as the whole rack
+    // (`Mining::fit_rack`).
+    mining.fit_rack(|cell| chunks.block_at(cell.0, cell.1, cell.2));
     if let Some(cell) = dug {
         // Billed for the work the swing actually was: a
         // pick makes a block cheaper in seconds, and the

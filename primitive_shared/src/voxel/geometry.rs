@@ -1205,6 +1205,16 @@ pub fn block_box_for_aim(
     // it is drawn by the same planes, and a box bigger than a drawing is a
     // click a hair early, where a box smaller than it is a click that goes
     // through the thing into the ground behind.
+    // **A bine of hop is aimed at round its two strands** (`plant_spot::
+    // bine_strands`), which are not the cross a spot's planes are: the box of
+    // the cross was half as wide again as anything drawn ("коллизия больше
+    // самой лианы"). Not widened to `AIMABLE_PLANT` below -- the strands are
+    // square to each other, so the box is never a sliver from any side.
+    if block_kind(block) == crate::types::BLOCK_HOP {
+        let (min, max) = crate::plant_spot::bine_bounds([bx, by, bz]);
+        let (x, y, z) = (bx as f32, by as f32, bz as f32);
+        return Some(([x + min[0], y + min[1], z + min[2]], [x + max[0], y + max[1], z + max[2]]));
+    }
     if is_cross(block) && crate::blocks::definition(block).work == crate::blocks::Work::Plant {
         const AIMABLE_PLANT: f32 = 0.5;
         let spot = crate::plant_spot::spot([bx, by, bz], block);

@@ -201,3 +201,74 @@ fn a_model_bigger_than_its_cell_wears_its_picture_on_every_face() {
         }
     }
 }
+
+/// **Meat and fish on a rack swing on their hooks in the wind, and not under a
+/// roof** ("мясо и рыба на сушилке должны качаться на ветру"). Under open sky
+/// every corner of what hangs carries how far below the ridge it hangs
+/// (`swing_on_hook`) -- nothing at the hook, something at the free end -- and
+/// names where it reads the wind, a different place for different pieces, so
+/// they do not swing as one curtain; and it still wears the place in its
+/// picture it wore. Under a roof none of it moves. The frame never does.
+#[test]
+fn what_hangs_on_a_rack_swings_on_its_hook_in_the_open_and_hangs_still_under_a_roof() {
+    use crate::engine::sway::{ANCHOR_SHIFT, SWAY_SHIFT, SWAY_STEPS};
+    use primitive_shared::types::{rack_cells, Facing};
+    let reach = |v: &Vertex| if v.uv & FINE_UV_BIT != 0 { 0 } else { (v.uv >> SWAY_SHIFT) & SWAY_STEPS };
+    let root = |v: &Vertex| {
+        let (ax, az) = ((v.uv >> ANCHOR_SHIFT) & 3, (v.uv >> (ANCHOR_SHIFT + 2)) & 3);
+        (ax != 0 && az != 0).then(|| (v.position[0].floor() as i32 + ax as i32 - 2, v.position[2].floor() as i32 + az as i32 - 2))
+    };
+    // Raw meat on the near column, a fish on the far (`rack::HANGING`).
+    for (goods, name) in [((3, 3), "meat"), ((5, 5), "fish")] {
+        for facing in [Facing::North, Facing::East, Facing::South, Facing::West] {
+            let block = rack_cells((0, 0, 0), facing)[0].1;
+            let layers = FaceLayers::empty_for_test();
+            let at = [16.0, 40.0, 16.0];
+            let draw = |columns: RackColumns, light: u8| {
+                let (mut vertices, mut indices) = (Vec::new(), Vec::new());
+                rack_block(at, block, columns, &layers, light, &mut vertices, &mut indices);
+                vertices
+            };
+            let frame = draw(RackColumns::Whole(0, 0), 0x0F).len();
+            let open = draw(RackColumns::Whole(goods.0, goods.1), 0x0F);
+            let roofed = draw(RackColumns::Whole(goods.0, goods.1), 0x08);
+            if open.len() == frame {
+                // A fish is drawn from its own picture's outline, which the
+                // empty picture table has none of.
+                assert_eq!(name, "fish");
+                continue;
+            }
+            assert!(open[..frame].iter().all(|v| reach(v) == 0), "{name} {facing:?}: the frame of a rack sways");
+            let hung = &open[frame..];
+            assert!(roofed[frame..].iter().all(|v| reach(v) == 0), "{name} {facing:?}: goods under a roof swing");
+            let ridge_top = at[1] + 27.0 / 16.0;
+            assert!(
+                hung.iter().filter(|v| v.position[1] >= ridge_top - 1e-4).all(|v| reach(v) == 0),
+                "{name} {facing:?}: a corner at the hook moves"
+            );
+            let lowest = hung.iter().map(|v| v.position[1]).fold(f32::MAX, f32::min);
+            assert!(
+                hung.iter().filter(|v| v.position[1] <= lowest + 1e-4).all(|v| reach(v) > 0),
+                "{name} {facing:?}: the free end of what hangs does not move"
+            );
+            assert!(hung.iter().all(|v| root(v).is_some()), "{name} {facing:?}: a corner that swings reads the wind where it stands");
+            // Where each piece reads the wind, by the cell it hangs in: one
+            // place a piece, and no two pieces of a column at the same one.
+            let pieces = if name == "meat" { 8 } else { 6 };
+            let mut roots: Vec<_> =
+                hung.iter().filter_map(|v| Some(((v.position[0].floor() as i32, v.position[2].floor() as i32), root(v)?))).collect();
+            roots.sort_unstable();
+            roots.dedup();
+            assert_eq!(roots.len(), pieces, "{name} {facing:?}: {pieces} pieces read the wind in {} places: {roots:?}", roots.len());
+            // ...and wears its picture where it did, to a quarter texel.
+            for (moving, still) in hung.iter().zip(&roofed[frame..]) {
+                let (a, b) = (moving.uv(), still.uv());
+                assert!(
+                    (a[0] - b[0]).abs() <= 0.5 / 64.0 + 1e-4 && (a[1] - b[1]).abs() <= 0.5 / 64.0 + 1e-4,
+                    "{name} {facing:?}: a swinging corner wears {a:?} of its picture, still {b:?}"
+                );
+                assert_eq!(moving.tex_layer(), still.tex_layer(), "{name} {facing:?}: a swinging piece changed its picture");
+            }
+        }
+    }
+}

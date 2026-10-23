@@ -6467,6 +6467,56 @@ fn two_players_see_the_high_grass_the_hop_and_the_cloudberry_come_and_go_the_sam
     );
 }
 
+/// **Cutting the lowest cell of a bine takes that cell and nothing else**
+/// ("если сломать нижний кусок лианы, падает вся лиана"). A bine is held by
+/// the bough it hangs off (`types::support_at`), so what hangs over the cut
+/// is still held: three cells of hop left hanging from the leaf, for as long
+/// as the scenario watches, and the cut cell's two strands in the pack. The
+/// run up from a broken cell used to ask the bine above it whether it could
+/// grow on the air the cut left, and the whole bine came down.
+#[test]
+fn cutting_the_lowest_cell_of_a_bine_leaves_the_rest_hanging() {
+    let mut s = Scenario::new();
+    s.server().console_command("/time noon");
+    let (x0, z) = FIELD;
+    let g = GROUND;
+    let leaf = (x0 + 3, g + 5, z);
+    s.server().place_block(leaf.0, leaf.1, leaf.2, t::BLOCK_LEAVES);
+    for y in g + 1..leaf.1 {
+        s.server().place_block(leaf.0, y, leaf.2, t::BLOCK_HOP);
+    }
+    let lowest = (leaf.0, g + 1, leaf.2);
+    // A block off, inside the reach a drop is picked up from.
+    s.stand_at(feet_on(x0 + 2, z));
+    assert!(s.until(8.0, |s| s.block(lowest) == Some(t::BLOCK_HOP)), "the bine never reached the player");
+    // At the middle of the box the crosshair stops at, a third of the way up.
+    let (lo, hi) = primitive_shared::geometry::block_box_for_aim(t::BLOCK_HOP, lowest.0, lowest.1, lowest.2, false).unwrap();
+    s.look_at(DVec3::new(
+        f64::from(lo[0] + hi[0]) * 0.5,
+        f64::from(lo[1]) + f64::from(hi[1] - lo[1]) * 0.35,
+        f64::from(lo[2] + hi[2]) * 0.5,
+    ));
+    let fibre_before = s.inventory.count(t::BLOCK_FIBER);
+    s.input.breaking = true;
+    let cut = s.until(6.0, |s| s.block(lowest) == Some(t::BLOCK_AIR));
+    s.input.breaking = false;
+    assert!(cut, "the player never cut the lowest cell of the bine: {:?}", s.block(lowest));
+    // Two seconds for a collapse to arrive, if one were coming.
+    let fell = s.until(2.0, |s| (g + 2..leaf.1).any(|y| s.block((leaf.0, y, leaf.2)) != Some(t::BLOCK_HOP)));
+    assert!(
+        !fell,
+        "cutting the lowest cell took the bine above it: {:?}",
+        (g + 2..leaf.1).map(|y| s.block((leaf.0, y, leaf.2))).collect::<Vec<_>>()
+    );
+    assert_eq!(s.block(leaf), Some(t::BLOCK_LEAVES), "the leaf the bine hangs from went too");
+    assert!(
+        s.until(4.0, |s| s.inventory.count(t::BLOCK_FIBER) == fibre_before + 2),
+        "one cell of bine is two strands, and the pack has {} more",
+        s.inventory.count(t::BLOCK_FIBER) - fibre_before
+    );
+    no_corrections(&s);
+}
+
 /// **A prickly pear, for two players** (`opuntia`): the host picks the fruit
 /// off a clump in fruit with a bare hand -- three fruit in the pack, a prick
 /// for it, and the clump left standing bare, which the friend sees; the friend

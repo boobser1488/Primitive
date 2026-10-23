@@ -2,16 +2,17 @@
 //! after through the real mesher and terrain shader, from one binary.
 //!
 //! ```text
-//! GPU_REPRO_DIR=C:/abs/dir cargo test -p primitive_client --lib what_a_bine_of_hop_looks_like -- --ignored --nocapture
+//! GPU_REPRO_DIR=C:/abs/dir BINE_TAG=after cargo test -p primitive_client --lib what_a_bine_of_hop_looks_like -- --ignored --nocapture
 //! GPU_REPRO_DIR=C:/abs/dir cargo test -p primitive_client --lib what_earth_dug_into_looks_like -- --ignored --nocapture
 //! ```
 //!
 //! Written for two lines of the owner's list:
 //!
 //! * "лианы на деревьях растянуты (а точнее их текстура) длину не уменьшая
-//!   просто исправь это" -- `bine_*`: hop hanging four cells under a bough,
-//!   its picture once down each cell as it was (`plant_model::BINE_AS_BEFORE`,
-//!   left) and repeated down the strand at its own width (right);
+//!   просто исправь это" and then "текстура лианы выглядит слишком мелко" --
+//!   `bine_*`: hop hanging four cells under a bough, as it is drawn, one
+//!   picture a build, named by `BINE_TAG` (the drawings before are gone from
+//!   the code with the picture they wore; see `plant_model::vine`);
 //! * "в тестовом мире я взял блок земли, и почему-то на нём появились
 //!   трещины ... трещины на блоке мерцают и зависят от света" -- `dug_*`: earth
 //!   and stone, each dug into a slice, two and three from the side facing the
@@ -144,16 +145,12 @@ fn what_a_bine_of_hop_looks_like() {
     for (name, eye) in [("bine_near", Vec3::new(8.5, GROUND as f32 + 2.62, 12.0)), ("bine_far", Vec3::new(9.5, GROUND as f32 + 2.62, 15.5))] {
         let camera = camera_at(eye, bine, &settings);
         let sky = Sky::new(0.42, 900.0);
-        let mut shots = Vec::new();
-        for before in [true, false] {
-            crate::engine::plant_model::BINE_AS_BEFORE.with(|on| on.set(before));
-            let meshes = meshes(&textures, &scene);
-            shots.push(draw_scene(device, queue, &textures, &settings, &camera, &sky, &meshes, SIZE, &shader, None, None, false, settings.msaa));
-        }
-        crate::engine::plant_model::BINE_AS_BEFORE.with(|on| on.set(false));
-        let path = format!("{out}/{name}.png");
-        side_by_side(&shots[0], &shots[1]).save(&path).expect("write png");
-        println!("wrote {path} (left: as it was, right: as it is)");
+        let meshes = meshes(&textures, &scene);
+        let shot = draw_scene(device, queue, &textures, &settings, &camera, &sky, &meshes, SIZE, &shader, None, None, false, settings.msaa);
+        let tag = std::env::var("BINE_TAG").unwrap_or_else(|_| "now".to_string());
+        let path = format!("{out}/{name}_{tag}.png");
+        shot.save(&path).expect("write png");
+        println!("wrote {path}");
     }
 }
 

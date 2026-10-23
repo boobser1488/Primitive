@@ -321,3 +321,135 @@ fn what_a_laced_hide_looks_like() {
     let cured = centre(cell(2, 2));
     shoot("cured_south_close".to_string(), Vec3::new(cured.x + 0.2, floor + 0.9, cured.z + 1.0), cured + Vec3::new(-0.2, 0.0, 0.0));
 }
+
+/// **Meat and fish on a rack in a gale, in the open and under a roof**, a
+/// frame every twentieth of a second for three seconds, through the mesher and
+/// the real passes with the world's wind in the shader
+/// (`mesh::swing_on_hook`).
+///
+/// ```text
+/// GPU_REPRO_DIR=C:/abs/shots/sway SWAY_TAG=after cargo test -p primitive_client --lib \
+///     how_goods_on_a_rack_swing_in_the_wind -- --ignored --nocapture
+/// ```
+///
+/// `SWAY_TAG=before` hangs them still in the same wind (`RACK_GOODS_STILL`),
+/// as they hung before. Two racks of raw meat and fish side by side, the
+/// right one in a lean-to of stone -- a roof and three walls, open toward the
+/// eye -- so the shelter is in the same picture as the open air. The frames
+/// are `sway_{tag}_{nnn}.png`, for a clip.
+#[test]
+#[ignore = "a tool: needs a GPU; frames of a hung rack in a gale, in the open and under a roof"]
+fn how_goods_on_a_rack_swing_in_the_wind() {
+    let Some((device, queue)) = crate::engine::test_gpu() else {
+        println!("no GPU adapter on this machine; skipping");
+        return;
+    };
+    let out = std::env::var("GPU_REPRO_DIR").unwrap_or_else(|_| ".".to_string());
+    std::fs::create_dir_all(&out).expect("output directory");
+    let tag = std::env::var("SWAY_TAG").unwrap_or_else(|_| "now".to_string());
+    crate::engine::mesh::RACK_GOODS_STILL.with(|on| on.set(tag == "before"));
+    let settings = crate::settings::ClientSettings { anisotropy: 16, fov_degrees: 70.0, ..Default::default() };
+    let assets = std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets"));
+    let textures = TextureManager::load(device, queue, assets, settings.anisotropy).expect("textures load");
+    let layers = textures.face_layers();
+    let sky = Sky::new(0.42, 900.0);
+
+    const GROUND: i32 = 10;
+    // Raw meat on the near column and a fish on the far (3 and 5 of
+    // `rack::HANGING`), both racks facing north: the ridge runs along x.
+    let racks = [(6, GROUND + 1, 8), (11, GROUND + 1, 8)];
+    let mut placed = Vec::new();
+    for anchor in racks {
+        for (i, (at, id)) in rack_cells(anchor, Facing::North).into_iter().enumerate() {
+            let goods: u16 = match i {
+                0 => 3 & 3,
+                1 => 3 >> 2,
+                2 => 5 & 3,
+                _ => 5 >> 2,
+            };
+            placed.push((at, id | (goods << RACK_GOODS_SHIFT)));
+        }
+    }
+    // The lean-to over the right rack: a roof over x 9..14, z 6..10, and
+    // walls on its back and its two ends, open toward the eye at +z.
+    let (hut_x, hut_z) = ((9, 14), (6, 10));
+    for x in hut_x.0..=hut_x.1 {
+        for z in hut_z.0..=hut_z.1 {
+            let wall = x == hut_x.0 || x == hut_x.1 || z == hut_z.0;
+            for y in GROUND + 1..=GROUND + 4 {
+                if y == GROUND + 4 || (wall && !placed.iter().any(|(at, _)| *at == (x, y, z))) {
+                    placed.push(((x, y, z), BLOCK_STONE));
+                }
+            }
+        }
+    }
+    let span = 2;
+    let mut chunks = ChunkManager::new(span + 2);
+    for cz in 0..span {
+        for cx in 0..span {
+            let mut data = vec![BLOCK_AIR; CHUNK_VOLUME];
+            for x in 0..16 {
+                for z in 0..16 {
+                    let (gx, gz) = (cx * 16 + x as i32, cz * 16 + z as i32);
+                    for y in 0..=GROUND + 4 {
+                        let id = if let Some(&(_, id)) = placed.iter().find(|(at, _)| *at == (gx, y, gz)) {
+                            id
+                        } else if y < GROUND {
+                            BLOCK_STONE
+                        } else if y == GROUND {
+                            BLOCK_GRASS
+                        } else {
+                            BLOCK_AIR
+                        };
+                        data[Chunk::index(x, y as usize, z)] = id;
+                    }
+                }
+            }
+            chunks.insert(Chunk { pos: ChunkPos::new(cx, cz), blocks: data });
+        }
+    }
+    let mut light = LightMap::new();
+    for cz in 0..span {
+        for cx in 0..span {
+            light.load_chunk(&chunks, ChunkPos::new(cx, cz));
+        }
+    }
+    let mut cache = Box::<Neighbourhood>::default();
+    let generator = WorldGen::new(0);
+    let meshes: Vec<(ChunkPos, MeshBuffers)> = (0..span * span)
+        .map(|i| {
+            let pos = ChunkPos::new(i % span, i / span);
+            cache.fill(pos, &chunks, &light);
+            let mut buffers = MeshBuffers::default();
+            build_mesh(pos, &cache, &layers, &generator, &mut buffers);
+            (pos, buffers)
+        })
+        .collect();
+
+    let target = Vec3::new(9.5, (GROUND + 2) as f32 + 0.2, 8.5);
+    let eye = Vec3::new(9.0, (GROUND + 2) as f32 + 0.7, 13.6);
+    let look = (target - eye).normalize();
+    let mut camera = Camera::new(eye.as_dvec3(), SIZE.0 as f32 / SIZE.1 as f32);
+    camera.yaw = look.z.atan2(look.x);
+    camera.pitch = look.y.asin();
+    camera.fov_y_radians = settings.fov_degrees.to_radians();
+    // A gale blowing along the ridge, across the eye, so the swing is seen side on.
+    let wind = primitive_shared::raft::Wind { toward: 0.25, strength: 1.0 };
+    for frame in 0..60 {
+        let seconds = f64::from(frame) / 20.0;
+        let gale = crate::engine::sway::Breeze::at(wind, crate::engine::sway::Sway::Full, [0.0; 3], seconds);
+        super::offscreen_repro::OFFSCREEN_BREEZE.with(|b| b.set(Some(gale)));
+        let mut png = draw_scene(
+            device, queue, &textures, &settings, &camera, &sky, &meshes, SIZE,
+            include_str!("shader.wgsl"), None, None, false, settings.msaa.max(1),
+        );
+        for pixel in png.pixels_mut() {
+            pixel.0[3] = 255;
+        }
+        let path = format!("{out}/sway_{tag}_{frame:03}.png");
+        png.save(&path).expect("write png");
+    }
+    super::offscreen_repro::OFFSCREEN_BREEZE.with(|b| b.set(None));
+    crate::engine::mesh::RACK_GOODS_STILL.with(|on| on.set(false));
+    println!("frames in {out}");
+}
