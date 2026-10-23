@@ -187,9 +187,16 @@ pub(super) fn render_as(
             // carried things about the eye's block. Asked for rather than
             // always, because the pictures other scenarios measure pixels in
             // were taken without it.
-            if pos == centre && scenario.shoot_own_body {
+            // ...and everybody else, played back as this client plays them
+            // (`Scenario::shoot_others`), for the same reason asked for.
+            if pos == centre && (scenario.shoot_own_body || scenario.shoot_others) {
                 let mut actors = (Vec::new(), Vec::new());
-                scenario.own_body.build_into(eye_block.as_vec3(), &light, &mut actors.0, &mut actors.1);
+                if scenario.shoot_own_body {
+                    scenario.own_body.build_into(eye_block.as_vec3(), &light, &mut actors.0, &mut actors.1);
+                }
+                if scenario.shoot_others {
+                    crate::net::remote_players::build_actor_mesh_into(&scenario.remote, None, eye_block.as_vec3(), &light, &mut actors.0, &mut actors.1);
+                }
                 crate::engine::renderer::offscreen_repro::OFFSCREEN_ACTORS.with(|cell| *cell.borrow_mut() = actors);
             }
             // **...and the trees in the air** (`tree_fall`), at the scenario's

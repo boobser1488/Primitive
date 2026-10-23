@@ -34,7 +34,9 @@
 //!   in the same place the way another player's do (`HANDOFF`,
 //!   `screen_hands`, `figure_arms`, `build_held_into`). On a seat or a
 //!   horse the screen's
-//!   at every look, for the reason `screen_hands` gives.
+//!   at every look, for the reason `screen_hands` gives. Where the screen's
+//!   right fist keeps the thing past the hand-over, the figure's left arm
+//!   is drawn beside it (`left_beside_the_screen`): one of each.
 //!
 //! ## What it replaced, and why
 //!
@@ -2015,6 +2017,69 @@ impl OwnBody {
         !self.screen_hands()
     }
 
+    /// **Whether the figure's left arm is drawn beside the screen's right**:
+    /// on the feet, past the hand-over, where the screen's fist keeps what
+    /// it holds only because the figure's would hold it under the frame
+    /// (`figure_shows_it`) -- a mouthful, a sheaf of fibre, a pebble at the
+    /// hip. The screen's right arm is then carried all the way to the
+    /// figure's right fist (`handed_over`), and the figure's left is where
+    /// it would be with nothing held: one pair of arms still, one of each.
+    ///
+    /// "Левая рука пропадает при переключении предметов под каким-то
+    /// углом": the hand-back took the whole pair off the figure, and the
+    /// screen draws a right arm only. Fifty degrees down at a field of
+    /// ninety-five, with the look turned a little left of the body -- which
+    /// it is whenever the head has turned less than the body follows
+    /// (`player_pose::TURN_FROM`) -- the figure's left shoulder and sleeve are
+    /// a third of the bottom of the frame, and a change of slot from an
+    /// empty hand to fibre or bread took them away and left them away for
+    /// as long as it was held (`the_left_arm_through_every_change_of_slot`).
+    /// Weighed:
+    ///
+    /// * *The figure keeps both arms and the thing goes under the frame*:
+    ///   what `FLOOR` was written against -- a thing held where it cannot
+    ///   be seen.
+    /// * *A left arm of the screen's own*: a second view-model arm hung in
+    ///   the frame where the figure's left shoulder is not, and two shapes
+    ///   of left arm in turn as the look crosses the hand-over.
+    /// * **The figure's own left arm** (chosen): the one that was there a
+    ///   frame before the change, in the same place.
+    ///
+    /// Not with a bow in either fist (the bow is the left's, and the
+    /// screen's left holds it), a shield up (the view model draws it), Alt
+    /// held (the figure has both already) or the arms in a wall
+    /// (`leave_out_the_buried`).
+    fn left_beside_the_screen(&self) -> bool {
+        let Some(pose) = self.pose.as_ref() else {
+            return false;
+        };
+        let bow = |held: Option<primitive_shared::types::BlockId>| held.is_some_and(primitive_shared::arms::is_bow);
+        self.screen_hands()
+            && pose.posture == Posture::Standing
+            && !self.looking_about
+            && self.hand_down() >= HANDOFF.1
+            && -self.pitch >= HANDOFF.1
+            && self.arms_aside <= 0.0
+            && pose.shield.is_none()
+            && !bow(Some(pose.outfit.holding))
+            && !bow(self.equip.shows(None))
+    }
+
+    /// **Which of the figure's arms `build_into` draws**: both with its own
+    /// pair (`figure_arms`), the left alone beside the screen's right
+    /// (`left_beside_the_screen`) -- as the parts it leaves out, over what
+    /// is in a wall (`left_out`) -- or none.
+    fn figure_arms_drawn(&self) -> (bool, u32) {
+        use crate::logic::player_model as model;
+        if self.figure_arms() {
+            (true, self.left_out())
+        } else if self.left_beside_the_screen() {
+            (true, self.left_out() | 1 << model::ARM_RIGHT | 1 << model::FOREARM_RIGHT)
+        } else {
+            (false, self.left_out())
+        }
+    }
+
     /// **The rig the figure the eye sees is drawn in**: everybody else's,
     /// with its arms swung back by `FIGURE_ARMS_BACK` at a level look and
     /// coming forward to where everybody else sees them by forty degrees
@@ -2082,6 +2147,24 @@ impl OwnBody {
         let (mut vertices, mut indices) = (Vec::new(), Vec::new());
         crate::logic::player_model::append_first_person(pose, &self.seen_rig(), (feet - origin.as_dvec3()).as_vec3(), false, self.left_out(), &mut vertices, &mut indices);
         (vertices.iter().map(|v| Vec3::from(v.position)).collect(), indices)
+    }
+
+    /// **Every box `build_into` draws this frame, by part**, measured from
+    /// `origin`: the figure less its head, less what is in a wall, and less
+    /// the arms the screen's stand for (`figure_arms_drawn`) -- what a sweep
+    /// asks whether an arm is in the frame of.
+    #[cfg(test)]
+    pub(crate) fn drawn_boxes(&self, origin: Vec3) -> Vec<(usize, [Vec3; 8])> {
+        use crate::logic::player_model as model;
+        let (Some(pose), Some(feet)) = (self.pose.as_ref(), self.drawn_feet()) else {
+            return Vec::new();
+        };
+        let (arms, left_out) = self.figure_arms_drawn();
+        let arm_parts = [model::ARM_RIGHT, model::FOREARM_RIGHT, model::ARM_LEFT, model::FOREARM_LEFT];
+        model::first_person_boxes(pose, &self.drawn_rig(), (feet - origin.as_dvec3()).as_vec3())
+            .into_iter()
+            .filter(|(part, _)| left_out & (1 << part) == 0 && (arms || !arm_parts.contains(part)))
+            .collect()
     }
 
     /// **A run's swing of the right arm** (`PUMP_FIST`), in the view
@@ -2240,15 +2323,8 @@ impl OwnBody {
             return;
         };
         let first = vertices.len();
-        crate::logic::player_model::append_first_person(
-            pose,
-            &self.drawn_rig(),
-            (feet - origin.as_dvec3()).as_vec3(),
-            self.figure_arms(),
-            self.left_out(),
-            vertices,
-            indices,
-        );
+        let (arms, left_out) = self.figure_arms_drawn();
+        crate::logic::player_model::append_first_person(pose, &self.drawn_rig(), (feet - origin.as_dvec3()).as_vec3(), arms, left_out, vertices, indices);
         let (sky, block) = crate::logic::entities::sampled_light(self.feet + DVec3::Y * CHEST, light);
         let word = crate::engine::mesh::pack_light(sky, block, 3, 0);
         for vertex in &mut vertices[first..] {

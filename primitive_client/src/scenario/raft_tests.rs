@@ -181,3 +181,56 @@ fn a_rower_rowed_right_round_and_drifting_turns_with_the_raft_and_looks_round_it
     assert!(drift.view < 0.01 && drift.body < 0.05, "drifting, the rower came apart from the raft: {drift:?}");
     assert!(s.corrections.is_empty(), "the server corrected the rower: {:?}", s.corrections);
 }
+
+/// "На плоту игрок не поворачивается вместе с ним", from the shore: a friend
+/// watches the rower pull the raft along and round with their look turned
+/// over the side. On the friend's screen the rower sits facing the bow of
+/// the raft the friend draws, and is never drawn walking -- the deck's
+/// travel is the deck's (`RemotePlayers::ride`, `OnDeck`), as it is for the
+/// rower's own body (`OwnBody::carried`).
+#[test]
+fn a_friend_on_the_shore_sees_the_rower_sit_facing_the_bow_and_not_walk() {
+    let mut s = Scenario::new();
+    let (x0, z) = FIELD;
+    s.stand_at(feet_on(x0 + 1, z));
+    sea(&mut s, x0 + 2, z);
+    let raft = launch(&mut s, (x0 + 4, GROUND, z));
+    let mut friend = s.join("friend");
+    friend.shoot_others = true;
+    friend.stand_at(feet_on(x0, z + 2));
+    take_the_oars(&mut s, raft);
+    friend.seconds(0.5);
+    // Looking over the starboard side, the way a rower watches the bank.
+    s.face(deck(&s).yaw + 1.0);
+    s.camera.pitch = -0.2;
+    s.hold(Action::Forward);
+    s.hold(Action::Right);
+    let from = deck(&s);
+    let (mut hips, mut walking, mut seen) = (0.0f32, 0.0f32, 0);
+    for frame in 0..(4.0 / FRAME) as usize {
+        s.frame();
+        friend.frame();
+        let Some(rower) = friend.remote.iter().next().map(|rower| rower.pose()) else { continue };
+        let Some(drawn) = friend.rafts().iter().find(|pose| pose.id == raft).map(|pose| pose.now) else { continue };
+        // A second for the seat and the stroke to be under way.
+        if frame < (1.0 / FRAME) as usize || rower.posture != primitive_shared::protocol::Posture::Sitting {
+            continue;
+        }
+        seen += 1;
+        hips = hips.max(shortest_turn(drawn.yaw, rower.yaw).abs());
+        walking = walking.max(rower.speed);
+        if frame % 20 == 0 {
+            let [x, y, z] = drawn.world_of([0.0, 0.8, 0.0]);
+            friend.look_at(DVec3::new(x, y, z));
+            friend.shot_live(&format!("raft/rower-from-the-shore-{frame:03}"));
+        }
+    }
+    s.release_all();
+    let to = deck(&s);
+    let carried = (to.x - from.x).hypot(to.z - from.z);
+    eprintln!("[raft] from the shore: hips {hips:.3} rad off the bow, walking {walking:.2} b/s, carried {carried:.2} blocks, {seen} frames");
+    assert!(seen > 60, "the friend never saw the rower seated on the raft ({seen} frames)");
+    assert!(carried > 1.0, "the raft was never rowed anywhere: {carried:.2} blocks");
+    assert!(hips < 0.1, "on the friend's screen the rower sat {hips:.2} rad off the bow");
+    assert!(walking < crate::logic::player_pose::STANDING, "on the friend's screen the rower was drawn walking at {walking:.2} blocks a second");
+}
