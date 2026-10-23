@@ -290,7 +290,7 @@ pub fn crown_turn(day: f32, phase: f32) -> Option<Turn> {
 /// A bare crown was cubes of the twig picture, and a winter wood of them
 /// read as a stack of boxes: every cell six square faces of twigs, lined up
 /// in a grid, the cube's edges showing as straight lines where the twigs
-/// ran off them. The owner was shown three ways and chose the planes:
+/// ran off them. Three ways were weighed, and the owner chose the planes:
 ///
 /// * *a sparser twig picture on the same cubes* -- still boxes, only fainter;
 /// * *the crown's outside alone, as a shell* -- one box per crown instead of

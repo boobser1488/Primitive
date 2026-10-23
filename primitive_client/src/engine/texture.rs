@@ -1536,7 +1536,6 @@ impl FaceLayers {
     /// * *A bit for "dead strands"* -- the vertex has none spare, and a
     ///   fragment shader choosing by the season is the per-fragment cost on
     ///   the phone's heaviest pass that `engine::year` was written to avoid.
-
     #[inline]
     pub fn is_turned_cut(&self, layer: u32) -> bool {
         layer != 0 && self.turf_cuts[2..].contains(&layer) && !self.turf_cuts[..2].contains(&layer)
