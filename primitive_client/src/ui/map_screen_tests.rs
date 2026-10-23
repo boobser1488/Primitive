@@ -349,3 +349,108 @@ fn the_map_never_wants_more_tiles_than_it_keeps() {
         }
     }
 }
+
+/// **Every zoom the map reaches is drawn about a texel a pixel**, all the
+/// way in, on the journal's own page on a 1920x1080 screen and on a
+/// 2400x1080 phone: never a tile stretched more than half as much again.
+/// The finest level used to be eight texels a block, and the closest zoom
+/// on a 1080-line window is forty-three pixels a block -- every step past
+/// the third was the same tile blown up, "карта выглядит в низком
+/// разрешении".
+///
+/// A wider page holds to a little over one and a half -- a phone's at the
+/// coarse end, a 1440-line window's at the fine one -- and not for want of
+/// a level: at a level boundary the finer one would be more tiles than are
+/// kept (`wanted`'s three quarters of `SLOTS`), and the page takes the
+/// coarser one rather than holes.
+#[test]
+fn every_zoom_the_map_reaches_is_drawn_about_a_texel_a_pixel() {
+    let player = standing_at(0.0, 0.0);
+    for (width, height, limit) in [(1920.0f32, 1080.0f32, 1.42f32), (2400.0, 1080.0, 1.55), (2560.0, 1440.0, 1.55)] {
+        let page = crate::ui::journal::body_rect(width / height);
+        let pixels = height / 2.0;
+        let mut view = MapView::default();
+        for _ in 0..30 {
+            view.press(Control::ZoomOut, page, player);
+        }
+        loop {
+            let level = wanted(&view, player, page, pixels)[0].level;
+            let on_screen = view.scale() * pixels;
+            let stretch = on_screen / map_sketch::texels_per_block(level);
+            assert!(
+                stretch <= limit,
+                "{width}x{height}, {on_screen} pixels a block: level {level} is stretched {stretch} times",
+            );
+            let before = view.scale();
+            view.press(Control::ZoomIn, page, player);
+            if view.scale() == before {
+                break;
+            }
+        }
+    }
+}
+
+/// Which tiles one paint put on the page.
+fn page_drawn(map: &ExploredMap, sketch: &Sketchbook, view: MapView) -> Vec<TileKey> {
+    let mut keys: Vec<TileKey> = painted_quads(map, sketch, view)
+        .iter()
+        .filter_map(|(layer, _, _)| sketch.key_of_layer(layer - MAP_BASE))
+        .collect();
+    keys.sort_by_key(|k| (k.level, k.z, k.x));
+    keys.dedup();
+    keys
+}
+
+/// **A zoom shows the last whole page until the next one is whole**: on
+/// every frame between the press and the new page being drawn, what is on
+/// the paper is either the old page or the whole new one -- never the two
+/// mixed, and never the new one arriving a square at a time ("при
+/// приближении и отдалении она как будто подгружается кусками"). Played
+/// with the frame's own kind of ration, a batch of tiles a call.
+#[test]
+fn a_zoom_shows_the_last_whole_page_until_the_next_one_is_whole() {
+    let mut map = ExploredMap::new();
+    for cx in -14..14 {
+        for cz in -9..9 {
+            let ground = if (cx + cz) % 3 == 0 { Ground::Forest } else { Ground::Grass };
+            map.insert(ChunkPos::new(cx, cz), Tile::uniform(ground, 64));
+        }
+    }
+    map.pretend_walked(Vec::new());
+    let player = standing_at(8.0, 8.0);
+    let mut sketch = Sketchbook::new();
+    let mut view = MapView::default();
+    assert!(sketch.prepare(&mut map, &wanted(&view, player, body(), PIXELS), std::time::Duration::from_secs(120)));
+    let mut page = page_drawn(&map, &sketch, view);
+    assert!(!page.is_empty(), "the first page drew nothing");
+
+    let mut between = 0;
+    for (control, presses) in [(Control::ZoomIn, 2), (Control::ZoomOut, 3), (Control::ZoomOut, 2)] {
+        let level = page[0].level;
+        for _ in 0..presses {
+            view.press(control, body(), player);
+        }
+        let want = wanted(&view, player, body(), PIXELS);
+        assert_ne!(want[0].level, level, "{control:?} x{presses} did not change the level, so it tests nothing");
+        let mut whole = false;
+        for _ in 0..400 {
+            whole = sketch.prepare(&mut map, &want, std::time::Duration::from_millis(1));
+            let drawn = page_drawn(&map, &sketch, view);
+            if whole {
+                let mut expected: Vec<TileKey> = want.iter().copied().filter(|k| sketch.shown_layer(*k).is_some()).collect();
+                expected.sort_by_key(|k| (k.level, k.z, k.x));
+                assert_eq!(drawn, expected, "{control:?}: the new page is not the whole of what the view wants");
+                page = drawn;
+                break;
+            }
+            between += 1;
+            assert!(
+                drawn.iter().all(|k| page.contains(k)),
+                "{control:?}: a frame before the new page was whole showed tiles of it: {:?}",
+                drawn.iter().filter(|k| !page.contains(k)).collect::<Vec<_>>(),
+            );
+        }
+        assert!(whole, "{control:?}: the new page was never finished");
+    }
+    assert!(between > 0, "every zoom finished in one call, so nothing was seen between");
+}

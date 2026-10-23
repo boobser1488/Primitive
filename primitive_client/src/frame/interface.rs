@@ -170,6 +170,7 @@ pub fn build(
         ),
         debug_panel: debug_panel_shown,
         hud_hidden,
+        touch: if touch_controls { touch.ui_key() } else { 0 },
         menu: paused.then(|| {
             menu.ui_key(&menu_context(settings, worlds, graphics, None))
         }),

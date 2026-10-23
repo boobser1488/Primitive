@@ -472,14 +472,16 @@ impl ExploredMap {
         &self.trail
     }
 
-    /// **For tests and for the pictures `ui::snapshot` draws**: says the
-    /// server told this player they walked every column of every chunk
-    /// surveyed so far, and wrote `marks` down.
+    /// **For tests, for the pictures `ui::snapshot` draws, and for
+    /// `PRIMITIVE_MAP_WALKED`**: says the server told this player they
+    /// walked every column of every chunk surveyed so far, and wrote
+    /// `marks` down. The hook is how a bench measures a map with land on
+    /// it in a world nobody carried a map across -- the page costs what its
+    /// tiles cost, and blank paper costs nothing.
     ///
     /// Its own call rather than a `Trail` built by hand at every call
     /// site, because "which cells does a chunk cover" is arithmetic that
     /// would then live in eight places and be wrong in one of them.
-    #[cfg(test)]
     pub fn pretend_walked(&mut self, marks: Vec<Mark>) {
         let per_chunk = CHUNK_SIZE_X as i32 / primitive_shared::trail::CELL;
         let cells: Vec<(i32, i32)> = self

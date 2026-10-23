@@ -4080,3 +4080,211 @@ fn map_places_snapshot() {
         write(&format!("{out}/map_{name}.png"), &vertices, font);
     }
 }
+
+/// The thumb controls through a press of `...`, a press of MENU, the pause
+/// menu shut again, `...` again and a jump -- drawn the way the frame
+/// draws them, **out of a picture that is laid out again only when the
+/// interface's key changes** (`UiKey`). Twice: `before` keyed as it was,
+/// on everything but the glass, with the jump changing the stamina the key
+/// does carry; `after` keyed on the glass as well (`Touch::ui_key`).
+///
+/// ```text
+/// UI_SNAPSHOT_SIZE=2400x1080 UI_SNAPSHOT_DIR=shots cargo test -p primitive_client --lib \
+///     glass_after_the_menu_snapshot -- --ignored
+/// ```
+#[test]
+#[ignore = "a tool: writes PNGs of the thumb controls through the menu and back"]
+fn glass_after_the_menu_snapshot() {
+    use crate::platform::touch::Touch;
+    use crate::platform::TouchPhase;
+    use crate::settings::{Emits, TouchLayout};
+    use crate::ui::widgets::Painter;
+    let out = std::env::var("UI_SNAPSHOT_DIR").unwrap_or_else(|_| ".".to_string());
+    std::fs::create_dir_all(&out).expect("output directory");
+    let font = FontAtlas::for_size(32, 1_000);
+    let size = crate::platform::Size::new(width(), height());
+    let slot_of = |emits: Emits| (0..TouchLayout::BUTTONS).find(|&s| TouchLayout::default().buttons[s].emits == emits).expect("on the glass");
+    let (hub, menu, jump) = (slot_of(Emits::More), slot_of(Emits::Key(crate::platform::Key::Escape)), slot_of(Emits::Key(crate::platform::Key::Space)));
+
+    for (version, keyed_on_the_glass) in [("before", false), ("after", true)] {
+        let mut touch = Touch::default();
+        touch.resize(size, TouchLayout::default(), 1.5);
+        let mut cached: Option<(u64, Vec<HotbarVertex>)> = None;
+        let (mut paused, mut stamina) = (false, 0u32);
+        let now = std::time::Instant::now();
+        let press = |touch: &mut Touch, finger: u64, slot: usize, phase: TouchPhase| {
+            let (x, y) = touch.layout().buttons[slot].centre;
+            touch.handle(finger, phase, x, y, now);
+        };
+        // A step of the sequence: the glass, whether the pause menu is up,
+        // and the stamina the key does carry.
+        type Step<'a> = &'a dyn Fn(&mut Touch, &mut bool, &mut u32);
+        let steps: [(&str, Step); 6] = [
+            ("1_idle", &|_, _, _| {}),
+            ("2_wheel_tapped", &|t, _, _| {
+                press(t, 1, hub, TouchPhase::Started);
+                press(t, 1, hub, TouchPhase::Ended);
+            }),
+            ("3_menu_tapped", &|t, p, _| {
+                press(t, 2, menu, TouchPhase::Started);
+                *p = true;
+                t.release_all();
+            }),
+            ("4_menu_closed", &|_, p, _| *p = false),
+            ("5_wheel_tapped_again", &|t, _, _| {
+                press(t, 3, hub, TouchPhase::Started);
+                press(t, 3, hub, TouchPhase::Ended);
+            }),
+            ("6_jump", &|t, _, s| {
+                press(t, 4, jump, TouchPhase::Started);
+                press(t, 4, jump, TouchPhase::Ended);
+                *s += 1;
+            }),
+        ];
+        for (name, step) in steps {
+            step(&mut touch, &mut paused, &mut stamina);
+            use std::hash::{Hash, Hasher};
+            let mut h = std::collections::hash_map::DefaultHasher::new();
+            (paused, stamina).hash(&mut h);
+            if keyed_on_the_glass {
+                touch.ui_key().hash(&mut h);
+            }
+            let key = h.finish();
+            if cached.as_ref().is_none_or(|(k, _)| *k != key) {
+                let mut painter = Painter::new(font);
+                if paused {
+                    painter.text_centred("[ the pause menu ]", 0.0, 0.05, 3.0, [1.0; 4]);
+                } else {
+                    crate::ui::hud::touch_controls(&mut painter, touch.layout(), |slot| touch.is_held(slot), touch.stick_thumb(), Language::English);
+                }
+                cached = Some((key, painter.into_vertices()));
+            }
+            let mut vertices = cached.as_ref().expect("laid out").1.clone();
+            // What is true on the glass, written over the picture: the
+            // wheel's members answer to a finger whether drawn or not.
+            let mut caption = Painter::new(font);
+            let live = if touch.layout().buttons[menu].shown { "wheel open: MENU, CHAT, F3 answer a tap" } else { "wheel shut" };
+            caption.text(&format!("{version} / {name} / {live}"), -1.9, 0.95, 2.0, [1.0, 0.9, 0.3, 1.0]);
+            vertices.extend(caption.into_vertices());
+            write(&format!("{out}/glass_{version}_{name}.png"), &vertices, font);
+        }
+    }
+}
+
+/// A map of generated country with nobody's mark on it, open, for the
+/// map pictures below: the player stands at `(30, -12)` facing a little
+/// south of east.
+fn a_country_with_no_marks() -> (crate::ui::journal::Journal, crate::ui::map_screen::PlayerMark) {
+    use crate::logic::map::survey;
+    use crate::ui::journal::{Journal, Tab};
+    use primitive_shared::packed::PackedChunk;
+    use primitive_shared::types::ChunkPos;
+    use primitive_shared::worldgen::{Preset, WorldGen};
+    let generator = WorldGen::with_preset(4242, Preset::Normal);
+    let mut journal = Journal::new();
+    for cx in -14..14 {
+        for cz in -9..9 {
+            let pos = ChunkPos::new(cx, cz);
+            journal.explored.insert(pos, survey(&PackedChunk::pack(&generator.generate_chunk(pos))));
+        }
+    }
+    journal.explored.pretend_walked(Vec::new());
+    for i in 0..80 {
+        let t = i as f32 * 0.08;
+        journal.explored.walked_to((-60.0 + t * 20.0) as i32, (20.0 * (t * 1.3).sin() - 12.0) as i32);
+    }
+    journal.set_carries_map(true);
+    journal.toggle(Tab::Map);
+    (journal, crate::ui::map_screen::PlayerMark { x: 30.5, z: -11.5, yaw: 0.6, known: true })
+}
+
+/// Presses one of the map's buttons the way a mouse does.
+fn press_map(journal: &mut crate::ui::journal::Journal, control: crate::ui::map_screen::Control, player: crate::ui::map_screen::PlayerMark, aspect: f32) {
+    let rect = crate::ui::map_screen::control_rect(control, crate::ui::journal::body_rect(aspect));
+    journal.set_cursor(Some((rect.centre_x(), rect.centre_y())), aspect, player);
+    let _ = journal.press(aspect, player);
+    journal.release();
+    journal.set_cursor(None, aspect, player);
+}
+
+/// The map at three zooms -- as it opens, two steps in, and all the way in
+/// -- each page whole. The before and after of the finer levels: the
+/// closest zoom was eight texels a block stretched to forty-three pixels.
+///
+/// ```text
+/// UI_SNAPSHOT_SIZE=1920x1080 UI_SNAPSHOT_DIR=shots cargo test -p primitive_client --lib \
+///     map_zoom_snapshot -- --ignored --nocapture
+/// ```
+#[test]
+#[ignore = "a tool: writes PNGs of the map at three zooms"]
+fn map_zoom_snapshot() {
+    wear_the_skin();
+    use crate::ui::map_screen::Control;
+    let out = std::env::var("UI_SNAPSHOT_DIR").unwrap_or_else(|_| ".".to_string());
+    std::fs::create_dir_all(&out).expect("output directory");
+    let font = FontAtlas::for_size(32, 1_000);
+    let layers = FaceLayers::empty_for_test();
+    let pack = a_playing_pack();
+    let aspect = width() as f32 / height() as f32;
+    let (mut journal, player) = a_country_with_no_marks();
+    for (name, presses) in [("1_open", 0), ("2_two_steps_in", 2), ("3_all_the_way_in", 3)] {
+        for _ in 0..presses {
+            press_map(&mut journal, Control::ZoomIn, player, aspect);
+        }
+        let started = std::time::Instant::now();
+        sketched(&mut journal, player, aspect);
+        println!("[zoom] {name}: page drawn in {:?}", started.elapsed());
+        let mut vertices = Vec::new();
+        journal.build_into(font, &layers, &pack, player, aspect, Language::English, &mut vertices);
+        write(&format!("{out}/map_zoom_{name}.png"), &vertices, font);
+    }
+}
+
+/// A zoom in and out, a frame at a time, with the frame's own ration for
+/// drawing tiles (4 ms, `MAP_TILE_BUDGET`): `map_clip_NNN.png`, for a clip
+/// of what a player sees while the new page is drawn.
+///
+/// ```text
+/// UI_SNAPSHOT_SIZE=1920x1080 UI_SNAPSHOT_DIR=shots/clip cargo test -p primitive_client --lib \
+///     map_zoom_clip_snapshot -- --ignored --nocapture
+/// ```
+#[test]
+#[ignore = "a tool: writes a PNG a frame of the map through a zoom in and out"]
+fn map_zoom_clip_snapshot() {
+    wear_the_skin();
+    use crate::ui::map_screen::Control;
+    let out = std::env::var("UI_SNAPSHOT_DIR").unwrap_or_else(|_| ".".to_string());
+    std::fs::create_dir_all(&out).expect("output directory");
+    let font = FontAtlas::for_size(32, 1_000);
+    let layers = FaceLayers::empty_for_test();
+    let pack = a_playing_pack();
+    let aspect = width() as f32 / height() as f32;
+    let (mut journal, player) = a_country_with_no_marks();
+    sketched(&mut journal, player, aspect);
+    let script = [
+        (None, 6),
+        (Some(Control::ZoomIn), 14),
+        (Some(Control::ZoomIn), 14),
+        (Some(Control::ZoomIn), 14),
+        (Some(Control::ZoomOut), 14),
+        (Some(Control::ZoomOut), 14),
+        (Some(Control::ZoomOut), 14),
+        (Some(Control::ZoomOut), 14),
+    ];
+    let mut frame = 0;
+    for (control, frames) in script {
+        if let Some(control) = control {
+            press_map(&mut journal, control, player, aspect);
+        }
+        for _ in 0..frames {
+            journal.set_pixels_per_unit(height() as f32 / 2.0);
+            journal.prepare_map(player, aspect, std::time::Duration::from_millis(4));
+            crate::ui::map_sketch::held_for_pictures::upload(&journal.take_map_uploads());
+            let mut vertices = Vec::new();
+            journal.build_into(font, &layers, &pack, player, aspect, Language::English, &mut vertices);
+            write(&format!("{out}/map_clip_{frame:03}.png"), &vertices, font);
+            frame += 1;
+        }
+    }
+    println!("[clip] {frame} frames");
+}

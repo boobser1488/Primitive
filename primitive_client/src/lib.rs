@@ -185,6 +185,14 @@ const DYNAMIC_REBUILD_HZ: f32 = 120.0;
 /// The bias is deliberate: when a state is hard to capture, the widget
 /// says "animating" and pays some rebuilds, because a stale interface
 /// is a bug and a rebuilt one is only a cost.
+/// What `PRIMITIVE_MAP` does with the map once it is open.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum MapHook {
+    Open,
+    Drag,
+    Zoom,
+}
+
 #[derive(PartialEq, Default)]
 struct UiKey {
     /// Numbers or words on the body's readings (`ui::words`): the HUD's
@@ -253,6 +261,12 @@ struct UiKey {
     debug_panel: bool,
     /// The heads-up display hidden with its key (`Action::ToggleHud`).
     hud_hidden: bool,
+    /// The thumb controls on a phone, as drawn: which are out, which are
+    /// held, where the walking thumb is (`Touch::ui_key`). **It was
+    /// missing**, so the wheel opened under the finger and stayed drawn
+    /// shut until something else on this key moved -- a jump, as it
+    /// happened. Zero on a desktop, where none of it is drawn.
+    touch: u64,
     /// `Some` whenever a menu is on screen -- the pause screen in a
     /// session, every screen outside one.
     menu: Option<u64>,
@@ -1427,15 +1441,22 @@ fn run(
     // a frame measured over an open map that nobody touches measures the
     // world behind it. Opened whether or not this player has a map in the
     // pack, because what is being measured is the page, not the rule.
-    let map_hook: Option<bool> = std::env::var("PRIMITIVE_MAP").ok().and_then(|how| match how.trim() {
-        "open" | "1" => Some(false),
-        "drag" => Some(true),
+    //
+    // `zoom` turns the wheel instead: a notch in every 0.6 s, four of them,
+    // then four out, for as long as the run lasts -- every notch a new
+    // page to draw (`map_sketch`, "A page is shown whole"), which is the
+    // other thing the map costs and the one a drag never asks for.
+    let map_hook: Option<MapHook> = std::env::var("PRIMITIVE_MAP").ok().and_then(|how| match how.trim() {
+        "open" | "1" => Some(MapHook::Open),
+        "drag" => Some(MapHook::Drag),
+        "zoom" => Some(MapHook::Zoom),
         other => {
             eprintln!("[map] no way of opening it called \"{other}\"");
             None
         }
     });
     let mut map_drag_from: Option<Instant> = None;
+    let mut map_zoom_notches: u64 = 0;
     if let Ok(wanted) = std::env::var("PRIMITIVE_AUTOSTART") {
         let index = worlds
             .list()
@@ -2386,7 +2407,7 @@ fn run(
                         }
                     }
 
-                    if let (Some(drag), Some(since)) = (map_hook, world_ready_since) {
+                    if let (Some(hook), Some(since)) = (map_hook, world_ready_since) {
                         if net.is_some() && since.elapsed().as_secs_f32() >= 2.0 {
                             if paused {
                                 handle_action!(Action::Resume);
@@ -2396,13 +2417,28 @@ fn run(
                             if journal.page() != Some(ui::journal::Tab::Map) {
                                 chat.close();
                                 journal.set_carries_map(true);
+                                // `PRIMITIVE_MAP_WALKED=1`: every surveyed
+                                // chunk counted as walked, so the page has
+                                // land to draw (`ExploredMap::pretend_walked`).
+                                if std::env::var_os("PRIMITIVE_MAP_WALKED").is_some() {
+                                    journal.explored.pretend_walked(Vec::new());
+                                }
                                 if journal.toggle(ui::journal::Tab::Map) {
                                     release_cursor(&window, &mut input);
                                     input.release_all();
                                     println!("[map] open, {} chunks surveyed", journal.explored.surveyed());
                                 }
                                 map_drag_from = None;
-                            } else if drag {
+                            } else if hook == MapHook::Zoom {
+                                let body = ui::journal::body_rect(aspect);
+                                let started = *map_drag_from.get_or_insert_with(Instant::now);
+                                let notch = (started.elapsed().as_secs_f32() / 0.6) as u64;
+                                if map_zoom_notches != notch {
+                                    map_zoom_notches = notch;
+                                    journal.set_cursor(Some((body.centre_x(), body.centre_y())), aspect, mark);
+                                    journal.wheel(if notch % 8 < 4 { 1.0 } else { -1.0 }, aspect, mark);
+                                }
+                            } else if hook == MapHook::Drag {
                                 // Straight across and back, a third of the
                                 // page each way every two seconds: steady
                                 // enough that every frame moves the land.

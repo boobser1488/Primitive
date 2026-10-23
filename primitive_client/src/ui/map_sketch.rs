@@ -33,9 +33,9 @@
 //!
 //! ## Levels
 //!
-//! A tile is always [`TILE`] texels a side. At level 0 it covers 32 blocks
-//! (eight texels a block, a hand-span of country drawn big), and each level
-//! up covers twice as much. The view takes the level whose texels are
+//! A tile is always [`TILE`] texels a side. At level 0 it covers 4 blocks
+//! (sixty-four texels a block, a camp drawn the size of the page), and each
+//! level up covers twice as much. The view takes the level whose texels are
 //! nearest the screen's own pixels, so a tile is never stretched or
 //! squeezed by more than about one and a half -- and a stroke the width of
 //! a pen is the width of a pen at every zoom. Stamps and hatching are laid
@@ -59,9 +59,25 @@
 //! tile with nothing walked in it is not drawn at all and costs no room.
 //! Drawing is rationed like every other streaming phase (`streaming_budget`
 //! in `lib.rs`): nearest the middle of the view first, a slice of the
-//! frame at most, and a tile not drawn yet is stood in for by the coarser
-//! tile over it if that one is kept -- so a zoom shows the old picture
-//! sharpening rather than holes.
+//! frame at most.
+//!
+//! ## A page is shown whole or not at all
+//!
+//! A tile that has been drawn is not on the page yet: it is *published*
+//! only when every tile the view wants is drawn (`Sketchbook::prepare`),
+//! and until then the page goes on showing the last whole page there was
+//! -- the old level, stretched or squeezed to the new zoom
+//! (`map_screen::paint`).
+//!
+//! It used to put each tile on the page the moment it was drawn, with the
+//! coarser tile over it standing in for the ones not drawn yet. On a zoom
+//! in that was a blurred page sharpening a square at a time; on a zoom
+//! out no coarser tile was kept, so it was paper with the land arriving a
+//! square at a time -- "при приближении и отдалении она как будто
+//! подгружается кусками". Rejected: **raising the budget while a zoom
+//! settles**, which only shortens the pieces; and **drawing the next level
+//! in advance**, which for a zoom in is four times the tiles of the page
+//! on show, and the card holds [`SLOTS`] of them.
 
 use std::collections::{HashMap, HashSet};
 use std::sync::OnceLock;
@@ -72,11 +88,20 @@ use crate::logic::map::{byte_height, ExploredMap, Ground};
 /// Texels along one side of a tile.
 pub const TILE: usize = 256;
 /// Blocks along one side of a tile at level 0.
-const LEVEL0_BLOCKS: i32 = 32;
-/// How many levels there are. Level 6 is two blocks a texel at a quarter
+///
+/// **Four, and it was thirty-two.** Eight texels a block was the finest
+/// there was, and the map zooms in to forty-three screen pixels a block on
+/// a 1080-line window (`map_screen::MAX_SCALE`): every step past the third
+/// was the same tile stretched -- five and a half times at the last --
+/// and the owner's word for it was "карта выглядит в низком разрешении".
+/// Three levels finer reach sixty-four texels a block, a texel a pixel at
+/// the closest zoom on a 1440-line window too
+/// (`every_zoom_the_map_reaches_is_drawn_about_a_texel_a_pixel`).
+const LEVEL0_BLOCKS: i32 = 4;
+/// How many levels there are. Level 9 is two blocks a texel at a quarter
 /// of the coarsest zoom anybody reaches on the smallest window; the map
 /// asks for a coarser level only when the finer one would not fit.
-pub const LEVELS: u8 = 7;
+pub const LEVELS: u8 = 10;
 
 /// The layers of the map's texture array: the paper, the ink sheet, then
 /// the tiles.
@@ -124,7 +149,8 @@ pub fn blocks_across(level: u8) -> i32 {
     LEVEL0_BLOCKS << level
 }
 
-/// Texels a block at `level`: eight at level 0, a half at level 4.
+/// Texels a block at `level`: sixty-four at level 0, eight at level 3, a
+/// half at level 7.
 pub fn texels_per_block(level: u8) -> f32 {
     TILE as f32 / blocks_across(level) as f32
 }
@@ -153,17 +179,6 @@ impl TileKey {
     pub fn origin(self) -> (i32, i32) {
         let b = blocks_across(self.level);
         (self.x * b, self.z * b)
-    }
-
-    /// The tile one level coarser that holds this one, and where in it
-    /// this one sits, as a share of its side: `(u0, v0, u1, v1)`.
-    pub fn parent(self) -> Option<(TileKey, (f32, f32, f32, f32))> {
-        if self.level + 1 >= LEVELS {
-            return None;
-        }
-        let parent = TileKey { level: self.level + 1, x: self.x.div_euclid(2), z: self.z.div_euclid(2) };
-        let (u, v) = (self.x.rem_euclid(2) as f32 * 0.5, self.z.rem_euclid(2) as f32 * 0.5);
-        Some((parent, (u, v, u + 0.5, v + 0.5)))
     }
 }
 
@@ -470,6 +485,9 @@ struct Ground2 {
     stride: f32,
     /// One where something was built.
     built: Vec<f32>,
+    /// One under a wood, softened like `built`: how much of a texel is
+    /// under the trees, for the hatching that stays off them.
+    forest: Vec<f32>,
     /// The wash, premultiplied: what each cell is painted with.
     wash: Vec<[f32; 4]>,
 }
@@ -614,6 +632,8 @@ fn survey(map: &ExploredMap, level: u8, origin: (i64, i64), size: usize) -> Opti
 
     let built: Vec<f32> = ground.iter().map(|&g| if g == Ground::Built { 1.0 } else { 0.0 }).collect();
     let built = if cell_px >= 2.0 { soften(&built, n) } else { built };
+    let forest: Vec<f32> = ground.iter().map(|&g| if g == Ground::Forest { 1.0 } else { 0.0 }).collect();
+    let forest = if cell_px >= 2.0 { soften(&forest, n) } else { forest };
 
     let wash: Vec<[f32; 4]> = ground
         .iter()
@@ -634,7 +654,7 @@ fn survey(map: &ExploredMap, level: u8, origin: (i64, i64), size: usize) -> Opti
         wash
     };
 
-    Some(Ground2 { n, cell_px, margin, ground, coast, open, wide, known, height, stride: stride as f32, built, wash })
+    Some(Ground2 { n, cell_px, margin, ground, coast, open, wide, known, height, stride: stride as f32, built, forest, wash })
 }
 
 // ---- drawing ----
@@ -689,10 +709,14 @@ struct Placed {
 
 /// How big the marks are drawn at a level, in texels: (crown, mountain).
 /// A little bigger close in, where a hill is a big thing on the page.
+///
+/// The finest levels keep the closest size there was before them (eight
+/// texels a block): a crown drawn bigger still would be a tree the size of
+/// a field at the closest zoom.
 fn mark_sizes(level: u8) -> (f32, f32) {
     match level {
-        0 => (20.0, 40.0),
-        1 => (16.0, 32.0),
+        0..=3 => (20.0, 40.0),
+        4 => (16.0, 32.0),
         _ => (13.0, 27.0),
     }
 }
@@ -754,8 +778,18 @@ fn draw_region(map: &ExploredMap, level: u8, origin: (i64, i64), size: usize) ->
                 // Not under the trees: the height there is the top of a
                 // canopy, every crown a hill, and a wood hatched as a
                 // range of them was the first picture of one.
-                if away > 0.3 && (gx + gz).rem_euclid(5) == 0 && g.ground_at(lx, lz) != Ground::Forest {
-                    canvas.over(i, shade_ink, ((away - 0.3) * 0.7).min(0.42) * fade);
+                //
+                // **By how much of the texel is wood, softened, and not by
+                // the block under it.** The block under it was the rule,
+                // and at eight texels a block its stair was a ragged edge
+                // nobody saw; the finer levels draw a block forty pixels
+                // across, and the hatching stopped against every wood in
+                // straight lines and right angles -- the edge of a
+                // rectangle, which on a page that is drawn in tiles reads as
+                // a tile that has not finished.
+                let open_ground = 1.0 - smoothstep(0.25, 0.75, g.bilinear(&g.forest, fx, fz));
+                if away > 0.3 && (gx + gz).rem_euclid(5) == 0 && open_ground > 0.0 {
+                    canvas.over(i, shade_ink, ((away - 0.3) * 0.7).min(0.42) * fade * open_ground);
                 }
                 // Built ground, cross-hatched in brick.
                 let built = g.bilinear(&g.built, fx, fz);
@@ -1089,6 +1123,9 @@ struct Slot {
     key: TileKey,
     used: u64,
     stale: bool,
+    /// On the page: drawn, and every tile of the view it was drawn for
+    /// was drawn too (see "A page is shown whole" at the top).
+    published: bool,
 }
 
 /// The tiles that have been drawn, where they are in the array, and what
@@ -1101,6 +1138,9 @@ pub struct Sketchbook {
     blank: HashSet<TileKey>,
     clock: u64,
     generation: u64,
+    /// The level of the last whole page, which is what the map shows
+    /// while the next one is being drawn.
+    page: Option<u8>,
     uploads: Vec<(u32, Vec<u8>)>,
     /// How many tiles have been drawn, ever. For the tests and the log.
     drawn: u64,
@@ -1125,11 +1165,43 @@ impl Sketchbook {
         self.drawn
     }
 
-    /// The array layer a tile is in, if it has been drawn -- stale or not:
-    /// the picture before an edit is a better thing to show for a frame
-    /// than paper.
+    /// The array layer a tile is in, if it has been drawn, on the page or
+    /// not yet.
+    #[cfg(test)]
     pub fn layer_of(&self, key: TileKey) -> Option<u32> {
         self.held.get(&key).map(|&slot| FIRST_TILE_LAYER + slot as u32)
+    }
+
+    /// The tile a layer holds, for the tests that ask what a page showed.
+    #[cfg(test)]
+    pub fn key_of_layer(&self, layer: u32) -> Option<TileKey> {
+        let slot = layer.checked_sub(FIRST_TILE_LAYER)? as usize;
+        self.slots.get(slot).copied().flatten().map(|s| s.key)
+    }
+
+    /// The array layer a tile is in, if it is on the page: drawn, and
+    /// published with the rest of its page. Stale or not -- the picture
+    /// before an edit is a better thing to show for a frame than paper.
+    pub fn shown_layer(&self, key: TileKey) -> Option<u32> {
+        let slot = *self.held.get(&key)?;
+        self.slots[slot].filter(|s| s.published).map(|_| FIRST_TILE_LAYER + slot as u32)
+    }
+
+    /// The level of the last whole page, if there has been one.
+    pub fn page_level(&self) -> Option<u8> {
+        self.page
+    }
+
+    /// Every tile on the page at `level`, with its layer, in a fixed order.
+    pub fn shown_at(&self, level: u8) -> Vec<(TileKey, u32)> {
+        let mut shown: Vec<(TileKey, u32)> = self
+            .slots
+            .iter()
+            .enumerate()
+            .filter_map(|(i, s)| s.filter(|s| s.published && s.key.level == level).map(|s| (s.key, FIRST_TILE_LAYER + i as u32)))
+            .collect();
+        shown.sort_by_key(|(key, _)| (key.z, key.x));
+        shown
     }
 
     pub fn is_blank(&self, key: TileKey) -> bool {
@@ -1169,7 +1241,8 @@ impl Sketchbook {
     }
 
     /// Draws what the view wants that is not drawn, nearest first, until
-    /// `budget` is spent. Answers whether every wanted tile is now drawn.
+    /// `budget` is spent. Answers whether every wanted tile is now drawn --
+    /// and when it is, puts the whole of them on the page at once.
     ///
     /// Several tiles a call are drawn side by side on the processor's
     /// spare cores: a tile is a pure function of the map, and opening the
@@ -1230,34 +1303,70 @@ impl Sketchbook {
                         self.generation += 1;
                     }
                     Some(pixels) => {
-                        let Some(slot) = self.held.get(&key).copied().or_else(|| self.free_slot(&want)) else {
+                        let held = self.held.get(&key).copied();
+                        let Some(slot) = held.or_else(|| self.free_slot(&want)) else {
                             all = false;
                             continue;
                         };
-                        self.slots[slot] = Some(Slot { key, used: self.clock, stale: false });
+                        // A tile drawn again over an edit is on the page
+                        // already, and its new pixels go up in the frame the
+                        // interface is laid out in: there is no half-drawn
+                        // page to hide.
+                        let published = held.and_then(|slot| self.slots[slot]).is_some_and(|s| s.published);
+                        self.slots[slot] = Some(Slot { key, used: self.clock, stale: false, published });
                         self.held.insert(key, slot);
                         self.uploads.push((FIRST_TILE_LAYER + slot as u32, pixels));
-                        self.generation += 1;
+                        if published {
+                            self.generation += 1;
+                        }
                     }
                 }
             }
         }
+        if all {
+            self.publish(wanted);
+        }
         all
     }
 
+    /// Puts a whole page on the paper: every wanted tile is drawn, so all
+    /// of them go on at once, and their level is the page's from now on.
+    fn publish(&mut self, wanted: &[TileKey]) {
+        let mut changed = false;
+        for key in wanted {
+            if let Some(&slot) = self.held.get(key) {
+                if let Some(s) = self.slots[slot].as_mut() {
+                    changed |= !s.published;
+                    s.published = true;
+                }
+            }
+        }
+        let level = wanted.first().map(|key| key.level);
+        if level.is_some() && level != self.page {
+            self.page = level;
+            changed = true;
+        }
+        if changed {
+            self.generation += 1;
+        }
+    }
+
     /// An empty slot, or the one least recently wanted that is not wanted
-    /// now.
+    /// now -- **and not on the page while there is anything else**: the
+    /// page on show is the old one until the new one is whole, and a tile
+    /// taken out of it is a hole in the picture the player is looking at.
     fn free_slot(&mut self, want: &HashSet<TileKey>) -> Option<usize> {
         if let Some(free) = self.slots.iter().position(Option::is_none) {
             return Some(free);
         }
+        let page = self.page;
         let victim = self
             .slots
             .iter()
             .enumerate()
             .filter_map(|(i, s)| s.map(|s| (i, s)))
             .filter(|(_, s)| !want.contains(&s.key))
-            .min_by_key(|(_, s)| s.used)
+            .min_by_key(|(_, s)| (s.published && Some(s.key.level) == page, s.used))
             .map(|(i, _)| i)?;
         if let Some(old) = self.slots[victim].take() {
             self.held.remove(&old.key);
