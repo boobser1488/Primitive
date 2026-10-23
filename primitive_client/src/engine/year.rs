@@ -100,10 +100,21 @@ pub enum Turn {
     LitterMaple,
     /// ...a willow's.
     LitterWillow,
+    /// **A bare crown drawn as two crossed planes** rather than a cube
+    /// ([`planes_of`]): limbs coming in at the bottom and forking up and out,
+    /// open round them.
+    TwigsBare,
+    /// ...the planes with a third of the tree's autumn leaves on them.
+    TwigsThin,
+    /// ...the planes with the first green on them.
+    TwigsBud,
+    /// **A turf's side and riser with snow lying on its top**: a cap of
+    /// snow over the brow, the winter picture under it, no green.
+    Snowed,
 }
 
 /// How many turns a picture can have.
-pub const TURNS: usize = 11;
+pub const TURNS: usize = 15;
 
 impl Turn {
     pub const ALL: [Turn; TURNS] = [
@@ -118,6 +129,10 @@ impl Turn {
         Turn::LitterBirch,
         Turn::LitterMaple,
         Turn::LitterWillow,
+        Turn::TwigsBare,
+        Turn::TwigsThin,
+        Turn::TwigsBud,
+        Turn::Snowed,
     ];
 
     /// The file's suffix: `seasons/<picture>.<suffix>.png`.
@@ -134,6 +149,24 @@ impl Turn {
             Turn::LitterBirch => "litter_birch",
             Turn::LitterMaple => "litter_maple",
             Turn::LitterWillow => "litter_willow",
+            Turn::TwigsBare => "twigs_bare",
+            Turn::TwigsThin => "twigs_thin",
+            Turn::TwigsBud => "twigs_bud",
+            Turn::Snowed => "snowed",
+        }
+    }
+
+    /// Whether this turn is one a switch has taken out of the atlas: the
+    /// planes under `PRIMITIVE_OPT_TWIGS=0`, the snowed sides under
+    /// `PRIMITIVE_OPT_SNOWED_TURF=0` (`engine::opt`). A turn not loaded is a
+    /// turn the table does not have, and everything that asks for it draws
+    /// what it drew before -- the before of a before-and-after, from one
+    /// binary.
+    pub fn switched_off(self) -> bool {
+        match self {
+            Turn::TwigsBare | Turn::TwigsThin | Turn::TwigsBud => !crate::engine::opt::twigs(),
+            Turn::Snowed => !crate::engine::opt::snowed_turf(),
+            _ => false,
         }
     }
 
@@ -247,6 +280,34 @@ pub fn crown_turn(day: f32, phase: f32) -> Option<Turn> {
         }
     } else {
         Some(Turn::Bare)
+    }
+}
+
+/// **Which of a crown's turns is drawn as crossed planes rather than a
+/// cube**, and the planes' turn for it: the bare twigs, the thinning autumn
+/// and the budding spring -- the months a crown is more air than leaf.
+///
+/// A bare crown was cubes of the twig picture, and a winter wood of them
+/// read as a stack of boxes: every cell six square faces of twigs, lined up
+/// in a grid, the cube's edges showing as straight lines where the twigs
+/// ran off them. Three ways were weighed, and the owner chose the planes:
+///
+/// * *a sparser twig picture on the same cubes* -- still boxes, only fainter;
+/// * *the crown's outside alone, as a shell* -- one box per crown instead of
+///   one per cell, and a box all the same;
+/// * **two crossed planes a cell, as a plant is drawn (chosen)**: no face of
+///   the crown is square to anything, the limbs on the planes are the
+///   silhouette, and a cell is two quads where a cube near the player was up
+///   to six (`mesh::bare_crown`).
+///
+/// A crown in leaf -- autumn's colours, spring's young green, summer -- is
+/// still a cube: there the leaves are a mass, and a mass is what a cube is.
+pub fn planes_of(turn: Turn) -> Option<Turn> {
+    match turn {
+        Turn::Bare => Some(Turn::TwigsBare),
+        Turn::Thin => Some(Turn::TwigsThin),
+        Turn::Bud => Some(Turn::TwigsBud),
+        _ => None,
     }
 }
 

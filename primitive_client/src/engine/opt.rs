@@ -53,6 +53,8 @@
 //! | `PRIMITIVE_OPT_CROWN_INSIDES=1000` | see-through crowns keep their insides to the edge of the world, for the "before" of `lod::CROWN_INSIDES_CHUNKS` |
 //! | `PRIMITIVE_OPT_HOLLOW_ROCK=1` | the near shadow picture's solid casters as they were, faces turned away from the sun only: the "before" of `shadow::NEAR_SOLID_CASTER_CULL`, lines of sun in a lit tunnel and all |
 //! | `PRIMITIVE_OPT_SEASONS=0` | summer's pictures in every month: the turf and the crowns as they were before the year turned them (`engine::year`) |
+//! | `PRIMITIVE_OPT_TWIGS=0` | a bare, thinning or budding crown as cubes of its twig picture, as before it was crossed planes (`year::planes_of`, `mesh::bare_crown`) |
+//! | `PRIMITIVE_OPT_SNOWED_TURF=0` | a turf's side under snow, and an autumn or winter bank, as they were: the summer's green strands hanging from the cut and no cap of snow over the brow (`Turn::Snowed`, `FaceLayers::is_turned_cut`) |
 //! | `PRIMITIVE_OPT_SMOOTH_LEAF_SHADOW=1` | leaf shadows as they were: holes cut by a filtered fetch from the half-size picture, and far casters read where the fragment is rather than at its texel's middle -- the "before" of `shadow::leaf_shadow_level` and `texel_snapped`, the rippled smears under a palm and all |
 //!
 //! The last three change nothing about how the game draws -- they are the
@@ -737,6 +739,25 @@ pub fn seasons() -> bool {
     *ON.get_or_init(|| flag_or("PRIMITIVE_OPT_SEASONS", true))
 }
 
+/// **Whether a crown in its bare months is crossed planes**
+/// (`year::planes_of`): `PRIMITIVE_OPT_TWIGS=0` draws it as cubes of its
+/// twig picture, as before -- the before of the winter wood's look and of
+/// what the planes cost the cut-out pass, from one binary.
+pub fn twigs() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| flag_or("PRIMITIVE_OPT_TWIGS", true))
+}
+
+/// **Whether a turf's side follows the year below its top**
+/// (`year::Turn::Snowed`, `FaceLayers::is_turned_cut`):
+/// `PRIMITIVE_OPT_SNOWED_TURF=0` draws a bank under snow with no cap over its
+/// brow, and an autumn or winter cut with the summer's green strands hanging
+/// from it -- the bank in the owner's photograph of the winter yard.
+pub fn snowed_turf() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| flag_or("PRIMITIVE_OPT_SNOWED_TURF", true))
+}
+
 /// Whether the sun's rays walk through a `BlockCursor`:
 /// `PRIMITIVE_OPT_SUN_CURSOR=0` is a map lookup a cell, as before.
 pub fn sun_cursor() -> bool {
@@ -1063,6 +1084,8 @@ pub fn announce() {
         (!entity_watch(), "no-entity-watch"),
         (!sun_cursor(), "no-sun-cursor"),
         (!seasons(), "no-seasons"),
+        (!twigs(), "no-twigs"),
+        (!snowed_turf(), "no-snowed-turf"),
         (!own_figure_near(), "no-own-figure-near"),
         (hollow_rock(), "hollow-rock"),
         (smooth_leaf_shadow(), "smooth-leaf-shadow"),

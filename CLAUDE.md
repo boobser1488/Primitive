@@ -306,6 +306,10 @@ PRIMITIVE_OPT_READOUT_EVERY_FRAME=1  the F3 page built on every frame the
 PRIMITIVE_OPT_SEASONS=0           summer's pictures in every month: the
                                   turf and the crowns as they were before
                                   `engine::year` turned them
+PRIMITIVE_OPT_TWIGS=0             a bare crown drawn as leaf cubes with a
+                                  twig picture again, not crossed planes
+PRIMITIVE_OPT_SNOWED_TURF=0       a turf's side under snow as it was: the
+                                  season's picture and the cut's fringe
 ```
 
 **With shadows on, the four `NO_` switches measure nothing.** The terrain is

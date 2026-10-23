@@ -11193,6 +11193,8 @@ pub(crate) fn draw_scene_in_water(
         instance: wgpu::Buffer,
         solid: u32,
         leaf_end: u32,
+        /// As built: `mesh::MeshBuffers::twig_from`.
+        twig_from: u32,
         /// Flat distance from the eye to the chunk's middle, squared
         /// -- the figure `render` sorts and thresholds on.
         distance_squared: f32,
@@ -11227,6 +11229,7 @@ pub(crate) fn draw_scene_in_water(
             }),
             solid: mesh.solid_index_count,
             leaf_end: mesh.leaf_end,
+            twig_from: mesh.twig_from,
             distance_squared: {
                 let centre_x = (pos.x as f32 + 0.5) * 16.0;
                 let centre_z = (pos.z as f32 + 0.5) * 16.0;
@@ -11414,9 +11417,9 @@ pub(crate) fn draw_scene_in_water(
     let stage_range = |mesh: &Uploaded, stage: u32| -> std::ops::Range<u32> {
         let leaves_solid = mesh.leaves_solid || all_leaves_solid;
         match stage {
-            0 if leaves_solid => 0..mesh.leaf_end,
+            0 if leaves_solid => 0..mesh.twig_from,
             0 => 0..mesh.solid,
-            2 => cutout_range((mesh.solid, mesh.leaf_end, mesh.sprite_end), leaves_solid, true),
+            2 => cutout_range((mesh.solid, mesh.twig_from, mesh.leaf_end, mesh.sprite_end), leaves_solid, true),
             _ => mesh.sprite_end..mesh.total,
         }
     };
