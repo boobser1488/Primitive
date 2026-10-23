@@ -2559,7 +2559,7 @@ fn ui_audit_snapshot() {
             scale_about(&mut v[gauges.range.clone()], gauges.anchor, ui_scale());
 
             let mut line = Painter::onto(font, Vec::new());
-            crate::ui::hud::line_gauge(&mut line, Some(0.6), Some(0.8));
+            crate::ui::hud::line_gauge(&mut line, crate::ui::hud::LineGauge::reading(Some(0.6), None, None, Some(0.8)));
             let mut line = line.into_vertices();
             scale_about(&mut line, anchor::CENTRE(aspect), ui_scale());
             v.extend(line);
@@ -3636,6 +3636,81 @@ fn menu_pass_page(menu: &mut crate::ui::menu::Menu, name: &str) {
     }) {
         menu.show_settings_tab(tab);
     }
+}
+
+/// **A pebble wound back on the drop key, frame by frame, as the interface
+/// lets it be seen**: the real `Arms` stepped at sixty frames a second, and
+/// the overlay laid out again only on the frames whose [`crate::UiKey`]
+/// differs from the last one's -- the gate `frame::interface::build` keeps
+/// -- so each picture is what was on the screen on that frame, not what
+/// the gauge would have said had it been asked. Full breath, as a player
+/// who has not just run has.
+///
+/// ```text
+/// UI_SNAPSHOT_DIR=D:/primitive-night/bar BAR_TAG=before \
+///   cargo test -p primitive_client --lib a_throw_wound_back_frame_by_frame -- --ignored --nocapture
+/// ```
+#[test]
+#[ignore = "a tool: writes PNGs of a throw wound back, frame by frame, as the rebuild key lets them be drawn"]
+fn a_throw_wound_back_frame_by_frame() {
+    use crate::logic::arms::{Arms, Wants};
+    use crate::ui::widgets::{anchor, scale_about, Painter};
+    wear_the_skin();
+    let out = std::env::var("UI_SNAPSHOT_DIR").unwrap_or_else(|_| ".".to_string());
+    let tag = std::env::var("BAR_TAG").unwrap_or_else(|_| "now".to_string());
+    std::fs::create_dir_all(&out).expect("output directory");
+    let font = FontAtlas::for_size(32, 1_000);
+    let aspect = width() as f32 / height() as f32;
+    let dt = 1.0 / 60.0;
+    let start = std::time::Instant::now();
+    let mut arms = Arms::default();
+    let mut stamina = crate::logic::stamina::Stamina::new();
+    let wants = |held: bool| Wants {
+        throwable: Some(primitive_shared::types::BLOCK_PEBBLE),
+        holding: true,
+        drop_held: held,
+        ..Wants::default()
+    };
+    let mut key: Option<crate::UiKey> = None;
+    let mut shown: Vec<HotbarVertex> = Vec::new();
+    let mut rebuilt = 0;
+    // Held for 66 frames -- a whole throw and a little -- then let go.
+    for frame in 1..=72usize {
+        let now = start + std::time::Duration::from_secs_f32(frame as f32 * dt);
+        arms.step(dt, now, wants(frame <= 66), &mut stamina);
+        if arms.is_charging() {
+            stamina.hold_breath();
+        }
+        let charge = arms.throw_charge();
+        let gauge = crate::ui::hud::LineGauge::reading(None, arms.draw_power(), charge, None);
+        // The fields of the key a throw can move, filled as
+        // `frame::interface::build` fills them.
+        let this = crate::UiKey {
+            in_game: true,
+            aspect: aspect.to_bits(),
+            stamina: stamina.fraction().to_bits(),
+            exhausted: stamina.is_exhausted(),
+            line_gauge: gauge,
+            ..crate::UiKey::default()
+        };
+        if key.as_ref() != Some(&this) {
+            key = Some(this);
+            rebuilt += 1;
+            shown = belt_stand_in(font, 0);
+            if gauge.is_drawn() {
+                let mut painter = Painter::onto(font, Vec::new());
+                crate::ui::hud::line_gauge(&mut painter, gauge);
+                let mut gauge = painter.into_vertices();
+                scale_about(&mut gauge, anchor::CENTRE(aspect), ui_scale());
+                shown.extend(gauge);
+            }
+        }
+        if [1, 3, 6, 9, 12, 18, 24, 30, 36, 42, 48, 54, 60, 66, 67, 72].contains(&frame) {
+            println!("[bar {tag}] frame {frame}: charge {charge:?}");
+            write(&format!("{out}/throw_{frame:02}_{tag}.png"), &shown, font);
+        }
+    }
+    println!("[bar {tag}] the overlay was laid out on {rebuilt} of 72 frames");
 }
 
 /// **The chat and a body, at whatever size the run says** -- the pictures

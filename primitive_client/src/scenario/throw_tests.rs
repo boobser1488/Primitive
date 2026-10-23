@@ -119,10 +119,12 @@ fn a_longer_hold_of_the_drop_key_throws_further_and_a_tap_is_still_the_drop() {
     let tap = hold_and_let_go(&mut thrower, &mut watcher, t::BLOCK_PEBBLE, 0.0, "tap");
 
     aim(&mut thrower, &mut watcher, std::f32::consts::FRAC_PI_2);
-    // The gauge, half way: drawn once the hold is a throw at all.
+    // The gauge, half way: up from the first frame of the hold, a tap's
+    // worth of it still short of the mark where a drop becomes a throw.
     thrower.hold(Action::Drop);
     thrower.until_both(&mut watcher, 0.05, |_, _| false);
-    assert_eq!(thrower.arms.throw_charge(), None, "a tap's worth of hold already showed the gauge");
+    let tap_gauge = thrower.arms.throw_charge().expect("a tap's worth of hold showed no gauge");
+    assert!(tap_gauge < primitive_shared::throwing::DROPS_BELOW, "a tap's worth of hold read {tap_gauge}, past the drop's mark");
     thrower.until_both(&mut watcher, 0.45, |_, _| false);
     let half_gauge = thrower.arms.throw_charge().expect("half a second of the key drew no gauge");
     thrower.release(Action::Drop);

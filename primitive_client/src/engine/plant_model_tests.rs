@@ -437,3 +437,38 @@ fn a_mushroom_stands_on_the_ground_and_not_a_texel_over_it() {
         assert!(asked.contains(&kind), "{} was not asked", block_name(kind));
     }
 }
+
+/// **"Папоротник выглядит светлее других растений."** The fern's two
+/// pictures -- the frond every frond and a bracken's top wear, and the whole
+/// fern past the near line -- are no lighter than the lightest leaf of the
+/// plants it grows among. Asked of the pictures and not of a photograph,
+/// because the fern and its neighbours go through the same tint, light and
+/// grade (`fern_repro::the_fern_among_its_neighbours` measured the rendered
+/// fern at 1.19 times its picture and the tufts round it at 1.13 to 1.24), so
+/// a picture lighter than all of theirs is a fern lighter than all of them
+/// on the screen: 181 of luminance among 99 to 134, at noon in a meadow.
+#[test]
+fn a_ferns_pictures_are_no_lighter_than_the_leaves_it_grows_among() {
+    let dir = std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/plants"));
+    // Mean Rec. 709 luminance of a picture's opaque texels.
+    let luminance = |file: &str| -> f32 {
+        let picture = image::open(dir.join(file)).unwrap_or_else(|e| panic!("{file}: {e}")).to_rgba8();
+        let lit: Vec<f32> = picture
+            .pixels()
+            .filter(|p| p[3] > 127)
+            .map(|p| 0.2126 * f32::from(p[0]) + 0.7152 * f32::from(p[1]) + 0.0722 * f32::from(p[2]))
+            .collect();
+        lit.iter().sum::<f32>() / lit.len().max(1) as f32
+    };
+    // The leaves of a meadow and a wood's floor: no flower's petals, no
+    // seed head's straw.
+    let neighbours = ["grass_mesh.png", "high_grass.png", "nettle.png", "nettle_top.png", "plantain.png", "bilberry.png", "strawberry.png", "bracken.png"];
+    let (lightest, name) = neighbours
+        .iter()
+        .map(|file| (luminance(file), *file))
+        .fold((0.0f32, ""), |best, next| if next.0 > best.0 { next } else { best });
+    for fern in ["fern_frond.png", "fern.png"] {
+        let own = luminance(fern);
+        assert!(own <= lightest, "{fern} is {own:.1} of luminance, lighter than every leaf round it ({name}, the lightest, {lightest:.1})");
+    }
+}

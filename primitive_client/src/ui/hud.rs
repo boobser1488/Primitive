@@ -1766,10 +1766,77 @@ const LINE_BAR_WIND: [f32; 4] = [0.86, 0.78, 0.56, 0.95];
 const LINE_BAR_SAFE: [f32; 4] = [0.45, 0.82, 0.48, 0.95];
 const LINE_BAR_GONE: [f32; 4] = [0.92, 0.35, 0.28, 1.0];
 
-/// The wind-up, or the strain: `winding` is the rod being drawn back (0..1),
-/// `strain` is a fish on the line (0..1). Nothing is drawn when both are
-/// `None`, which is nearly always.
-pub fn line_gauge(painter: &mut Painter, winding: Option<f32>, strain: Option<f32>) {
+/// The mark on a throw's gauge where a hold stops being a drop.
+const LINE_BAR_NOTCH: [f32; 4] = [0.96, 0.94, 0.88, 0.95];
+/// Half the notch's width, and how far it stands over the bar's edges.
+const LINE_BAR_NOTCH_HALF: f32 = 0.0035;
+const LINE_BAR_NOTCH_PROUD: f32 = 0.006;
+
+/// **What the gauge at the crosshair reads on this frame** -- the one value
+/// the frame both draws from and keys the interface's rebuild on
+/// (`UiKey::line_gauge` in `lib.rs`), so that what is on the screen can never
+/// be older than what the hand is doing.
+///
+/// **It was not on the key**, and that was the whole of "полоска силы при
+/// замахе лагает и не всегда появляется". The overlay is laid out again only
+/// when its key changes, and a throw wound back changes nothing else on it:
+/// the breath is *held* while the arm is cocked (`Stamina::hold_breath`), so
+/// at full breath -- or with breath coming back, which the hold stops -- the
+/// key stood still for the whole of the hold and the gauge was never drawn
+/// at all; and when something else did move it (a breath report from the
+/// server, a step of the health's ghost) the gauge appeared at that frame's
+/// fill and stood there. A bow happened to work because a full draw *spends*
+/// breath every frame, which moved the key for it.
+///
+/// Rejected: the gauge as a vertex list of its own, rebuilt every frame and
+/// drawn over the rest. Cheaper while a hold lasts, but the overlay is one
+/// list because its order is its stacking -- the chat and the screens lie
+/// over the crosshair -- and a second list would need that order kept by
+/// hand. A hold is a second; laying the overlay out sixty times in it is
+/// what the anvil's running bar already pays.
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct LineGauge {
+    /// How far something is wound back, 0..1: the rod, the bow's string, or
+    /// a throw on the drop key.
+    pub winding: Option<f32>,
+    /// A fish on the line, 0..1. Read over the wind-up when both are there.
+    pub strain: Option<f32>,
+    /// **Where on a throw's gauge the hold stops being a drop**
+    /// (`throwing::DROPS_BELOW`), marked on the bar while a throw is wound
+    /// back. The gauge used to stay off the screen until the hold was past
+    /// it -- a seventh of a second of a hold with nothing on the screen, on
+    /// the argument that a tap is a drop and there is nothing to show -- and
+    /// "не всегда появляется" was partly that: a short throw was a hold the
+    /// gauge never answered. Now the bar is up from the first frame of the
+    /// hold and the mark says which side of the line the hold is on, so a
+    /// tap that dropped the stone is seen to have stopped short of it.
+    pub drops_below: Option<f32>,
+}
+
+impl LineGauge {
+    /// The gauge from what is wound back this frame: the rod's cast, the
+    /// bow's draw, a throw on the drop key (only one of them ever is), and
+    /// the strain of a fish being fought.
+    pub fn reading(rod: Option<f32>, bow: Option<f32>, throw: Option<f32>, strain: Option<f32>) -> Self {
+        Self {
+            winding: rod.or(bow).or(throw),
+            strain,
+            drops_below: (rod.is_none() && bow.is_none() && throw.is_some())
+                .then_some(primitive_shared::throwing::DROPS_BELOW),
+        }
+    }
+
+    /// Whether there is anything to draw, which is nearly never.
+    pub fn is_drawn(&self) -> bool {
+        self.winding.is_some() || self.strain.is_some()
+    }
+}
+
+/// The wind-up, or the strain: `winding` is the rod, the string or the
+/// throw being drawn back (0..1), `strain` is a fish on the line (0..1).
+/// Nothing is drawn when both are `None`, which is nearly always.
+pub fn line_gauge(painter: &mut Painter, gauge: LineGauge) {
+    let LineGauge { winding, strain, drops_below } = gauge;
     let (fraction, colour) = match (winding, strain) {
         (_, Some(strain)) => {
             let hot = strain.clamp(0.0, 1.0);
@@ -1805,6 +1872,18 @@ pub fn line_gauge(painter: &mut Painter, winding: Option<f32>, strain: Option<f3
         },
         colour,
     );
+    if let Some(floor) = drops_below.filter(|_| strain.is_none()) {
+        let x = -LINE_BAR_HALF + LINE_BAR_HALF * 2.0 * floor.clamp(0.0, 1.0);
+        painter.quad(
+            Rect {
+                x0: x - LINE_BAR_NOTCH_HALF,
+                y0: LINE_BAR_Y - LINE_BAR_THICK - LINE_BAR_NOTCH_PROUD,
+                x1: x + LINE_BAR_NOTCH_HALF,
+                y1: LINE_BAR_Y + LINE_BAR_THICK + LINE_BAR_NOTCH_PROUD,
+            },
+            LINE_BAR_NOTCH,
+        );
+    }
 }
 
 pub fn touch_controls(

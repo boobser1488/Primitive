@@ -45,13 +45,23 @@ ROOT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "assets", 
 # Chosen through the renderer, not on their own: a foliage picture is drawn
 # under the climate tint and the grade, which take a fifth of the green out
 # of it -- the first palette, a step yellower than the meadow's on paper,
-# came out of `fern_repro` pale khaki against the grass. These come out a
-# fresh yellow-green a shade lighter than the turf, which is what the
-# photograph's frond is beside a lawn.
-LIGHT = (0x86, 0xC2, 0x44, 255)
-MID = (0x64, 0xA2, 0x34, 255)
-DARK = (0x44, 0x78, 0x26, 255)
-RACHIS = (0x8C, 0xB2, 0x4A, 255)
+# came out of `fern_repro` pale khaki against the grass.
+#
+# **The meadow's own leaf greens, a hair yellower, and no lighter.** The
+# second palette (86C244 / 64A234 / 447826, rachis 8CB24A) was chosen to
+# come out "a fresh yellow-green a shade lighter than the turf", and a shade
+# was not what it came out: `fern_repro::the_fern_among_its_neighbours`
+# measured the fern at 181 of luminance in a meadow at noon among plants at
+# 99 to 134 -- brighter than every leaf round it, with only a flower's
+# petals near it -- and the owner saw it at once ("папоротник выглядит
+# светлее других растений"). A fern on a wood's floor is a darker green
+# than the grass of the clearing, not a lit one; these sit it inside the
+# range of the plantain, the bilberry and the high grass in every light the
+# tool measures.
+LIGHT = (0x54, 0x84, 0x38, 255)
+MID = (0x42, 0x6C, 0x2E, 255)
+DARK = (0x32, 0x58, 0x24, 255)
+RACHIS = (0x64, 0x84, 0x40, 255)
 STIPE = (0x6A, 0x67, 0x39, 255)
 CLEAR = (0, 0, 0, 0)
 

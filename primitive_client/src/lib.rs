@@ -280,6 +280,15 @@ struct UiKey {
     /// The sky's reading of north, once it is on screen, and whether it has
     /// finished coming in. See `hud::Attention::sky_hint`.
     sky_hint: Option<(logic::bearing::Reading, bool)>,
+    /// The gauge at the crosshair: a rod, a bow or a throw wound back, or a
+    /// fish on the line, at this frame's fill. **It was missing**, so a throw
+    /// held on the drop key -- which holds the breath and so moves nothing
+    /// else here -- was never drawn at full breath, and appeared at a stale
+    /// fill whenever something else happened to move the key ("полоска силы
+    /// при замахе лагает и не всегда появляется"). Its exact fill and not a
+    /// step of it, so the bar is laid out again on every frame it moves and
+    /// on none once it is full. See `hud::LineGauge`.
+    line_gauge: hud::LineGauge,
 }
 
 impl UiKey {
@@ -4584,7 +4593,8 @@ fn run(
                         &stamina,
                         &sleep,
                         &rod_hold,
-                        arms.draw_power().or(arms.throw_charge()),
+                        arms.draw_power(),
+                        arms.throw_charge(),
                         fishing_float,
                         &touch,
                         &journal,

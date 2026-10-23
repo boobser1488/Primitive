@@ -240,3 +240,119 @@ fn what_a_fern_looks_like() {
     }
     println!("pictures in {out}");
 }
+
+/// The plants a fern grows among, by name, for `the_fern_among_its_neighbours`.
+const NEIGHBOURS: [(&str, BlockId); 10] = [
+    ("fern", BLOCK_FERN),
+    ("bracken", BLOCK_BRACKEN),
+    ("tall_grass", primitive_shared::types::BLOCK_TALL_GRASS),
+    ("high_grass", primitive_shared::types::BLOCK_HIGH_GRASS),
+    ("nettle", primitive_shared::types::BLOCK_NETTLE),
+    ("plantain", primitive_shared::types::BLOCK_PLANTAIN),
+    ("bilberry", primitive_shared::types::BLOCK_BILBERRY),
+    ("strawberry", primitive_shared::types::BLOCK_STRAWBERRY),
+    ("timothy", primitive_shared::types::BLOCK_TIMOTHY),
+    ("flower", primitive_shared::types::BLOCK_FLOWER),
+];
+
+/// A bed round one fern: tufts, high grass, flowers, a nettle and a plantain
+/// on every side of it, the way a fern is met at a wood's edge.
+fn bed() -> Vec<((usize, usize), BlockId)> {
+    use primitive_shared::types::{BLOCK_BUTTERCUP, BLOCK_FLOWER, BLOCK_HIGH_GRASS, BLOCK_NETTLE, BLOCK_PLANTAIN, BLOCK_TALL_GRASS};
+    let mut plants = vec![(FERN, BLOCK_FERN), ((10, 9), BLOCK_FERN), ((5, 7), BLOCK_BRACKEN)];
+    let ring = [
+        ((7, 8), BLOCK_TALL_GRASS),
+        ((9, 8), BLOCK_TALL_GRASS),
+        ((8, 9), BLOCK_FLOWER),
+        ((7, 9), BLOCK_TALL_GRASS),
+        ((9, 9), BLOCK_BUTTERCUP),
+        ((6, 8), BLOCK_HIGH_GRASS),
+        ((11, 8), BLOCK_HIGH_GRASS),
+        ((6, 9), BLOCK_PLANTAIN),
+        ((8, 10), BLOCK_TALL_GRASS),
+        ((7, 10), BLOCK_FLOWER),
+        ((9, 10), BLOCK_TALL_GRASS),
+        ((11, 10), BLOCK_NETTLE),
+        ((6, 10), BLOCK_TALL_GRASS),
+        ((8, 7), BLOCK_TALL_GRASS),
+        ((10, 7), BLOCK_HIGH_GRASS),
+        ((10, 10), BLOCK_TALL_GRASS),
+        ((12, 9), BLOCK_TALL_GRASS),
+        ((5, 9), BLOCK_TALL_GRASS),
+    ];
+    plants.extend(ring);
+    plants
+}
+
+/// The mean luminance (Rec. 709 over the picture's own sRGB bytes) of the
+/// pixels where `with` differs from `without`, and how many there are: the
+/// plant on its own, in the light and the frame it stands in.
+fn plant_luminance(with: &image::RgbaImage, without: &image::RgbaImage) -> (f64, usize) {
+    let (mut sum, mut count) = (0.0f64, 0usize);
+    for (a, b) in with.pixels().zip(without.pixels()) {
+        let moved: i32 = (0..3).map(|c| (a.0[c] as i32 - b.0[c] as i32).abs()).sum();
+        if moved > 12 {
+            sum += 0.2126 * a.0[0] as f64 + 0.7152 * a.0[1] as f64 + 0.0722 * a.0[2] as f64;
+            count += 1;
+        }
+    }
+    (if count > 0 { sum / count as f64 } else { 0.0 }, count)
+}
+
+/// **"Папоротник выглядит светлее других растений"**: each plant a fern
+/// grows among, alone on the same cell of the same lawn in the same light,
+/// photographed from the same eye, and the mean luminance of the pixels it
+/// covers printed beside the others' -- open and under leaves, at noon and
+/// at dusk. Then a bed of them round a fern, the before-and-after picture.
+///
+/// ```text
+/// GPU_REPRO_DIR=C:/absolute/dir FERN_REPRO_TAG=before \
+///     cargo test -p primitive_client --lib the_fern_among_its_neighbours -- --ignored --nocapture
+/// ```
+#[test]
+#[ignore = "a tool: needs a GPU; measures a fern's brightness against the plants round it"]
+fn the_fern_among_its_neighbours() {
+    let Some((device, queue)) = crate::engine::test_gpu() else {
+        println!("no GPU adapter on this machine; skipping");
+        return;
+    };
+    let out = std::env::var("GPU_REPRO_DIR").unwrap_or_else(|_| ".".to_string());
+    let tag = std::env::var("FERN_REPRO_TAG").unwrap_or_else(|_| "now".to_string());
+    std::fs::create_dir_all(&out).expect("output directory");
+    let settings = settings();
+    let assets = std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets"));
+    let textures = TextureManager::load(device, queue, assets, settings.anisotropy).expect("textures load");
+    let shader = include_str!("shader.wgsl").replace("\r\n", "\n");
+    let generator = WorldGen::new(1337);
+    let draw = |meshes: &[(ChunkPos, MeshBuffers)], eye: Vec3, yaw: f32, pitch: f32, hour: f32| {
+        let mut camera = Camera::new(eye.as_dvec3(), SIZE.0 as f32 / SIZE.1 as f32);
+        camera.yaw = yaw.to_radians();
+        camera.pitch = pitch.to_radians();
+        camera.fov_y_radians = settings.fov_degrees.to_radians();
+        let sky = Sky::new(hour, 900.0);
+        super::offscreen_repro::draw_scene(device, queue, &textures, &settings, &camera, &sky, meshes, SIZE, &shader, None, None, false, settings.msaa)
+    };
+    let crown = Vec3::new(FERN.0 as f32 + 0.5, GROUND as f32, FERN.1 as f32 + 0.5);
+    // Two and a half blocks south of the cell, a standing eye, looking at
+    // the plant's middle.
+    let eye = crown + Vec3::new(0.0, 1.62, 2.5);
+    let pitch = -((1.62f32 - 0.4) / 2.5).atan().to_degrees();
+    for (light, roofed) in [("meadow", false), ("forest", true)] {
+        let empty = meshes(&textures, &generator, &lawn(&[], roofed));
+        for (hour_name, hour) in [("noon", 0.5f32), ("dusk", 0.72)] {
+            let ground = draw(&empty, eye, -90.0, pitch, hour);
+            let mut line = format!("[{tag}] {light} {hour_name}:");
+            for (name, plant) in NEIGHBOURS {
+                let scene = meshes(&textures, &generator, &lawn(&[(FERN, plant)], roofed));
+                let (luminance, pixels) = plant_luminance(&draw(&scene, eye, -90.0, pitch, hour), &ground);
+                line += &format!(" {name}={luminance:.1}({pixels})");
+            }
+            println!("{line}");
+            let scene = meshes(&textures, &generator, &lawn(&bed(), roofed));
+            let picture = draw(&scene, crown + Vec3::new(0.0, 1.62, 3.4), -90.0, -22.0, hour);
+            let name = format!("{out}/bed_{light}_{hour_name}_{tag}.png");
+            picture.save(&name).expect("write png");
+            println!("wrote {name}");
+        }
+    }
+}
