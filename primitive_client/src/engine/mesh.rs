@@ -395,6 +395,10 @@ thread_local! {
     /// "before" of a picture taken in this binary
     /// (`ground_repro::what_a_cut_of_turf_looks_like`).
     pub(crate) static NO_TURF_LIPS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// Set by a test about the lips themselves to mesh on this thread with
+    /// them, as `PRIMITIVE_OPT_TURF_LIPS=1` draws them in the game: they are
+    /// off unless asked for (`opt::turf_lips`).
+    pub(crate) static TURF_LIPS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     /// Set by a tool to mesh on this thread as the meadow was before its
     /// blades crossed the seams and before a lip's top wore the meadow's own
     /// texels -- the "before" of `seams_repro`, taken in the same binary.
@@ -415,6 +419,16 @@ thread_local! {
 
 /// **The lip of a cut of turf**: the sod mat standing a sixteenth proud of
 /// the face under it, with a few strands hanging from it.
+///
+/// **Drawn only with `PRIMITIVE_OPT_TURF_LIPS=1`** (`opt::turf_lips`). The
+/// owner asked for voxels here, and then, seeing them along every bank from
+/// a player's eye, for "the pixel 3D rims on blocks" to go: a mat a sixteenth
+/// thick and its strands a texel square are a row of tiny cubes on the edge
+/// of the block and teeth under it, and they read as a fault of the block
+/// rather than as sod. The cut keeps its painted band and the strands the
+/// shader hangs (`cut_fringe`), which is what a coarse chunk always drew.
+/// The lips are still found and kept here, so the switch is the picture
+/// before, from the same binary.
 ///
 /// "The owner wants voxels, not just paint": the top sixteenth of the turf
 /// overhangs the cut by a sixteenth, so the brow of every bank, pit and
@@ -5966,8 +5980,16 @@ pub fn build_mesh(
 
     // The lips of the cuts, as models: straight into the solid range, ahead
     // of the groups. See `TurfLip`.
+    //
+    // **Only with `PRIMITIVE_OPT_TURF_LIPS=1`** (`opt::turf_lips`): "убери
+    // пиксельные 3д бортики на блоках". They are still found above, so the
+    // switch brings back exactly what was drawn, and a test that is about
+    // the lips asks for them on its own thread (`TURF_LIPS`).
     #[cfg(test)]
-    if NO_TURF_LIPS.with(std::cell::Cell::get) {
+    let lips_drawn = TURF_LIPS.with(std::cell::Cell::get) && !NO_TURF_LIPS.with(std::cell::Cell::get);
+    #[cfg(not(test))]
+    let lips_drawn = crate::engine::opt::turf_lips();
+    if !lips_drawn {
         lips.clear();
     }
     for lip in &lips {

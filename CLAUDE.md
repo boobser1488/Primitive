@@ -310,6 +310,11 @@ PRIMITIVE_OPT_TWIGS=0             a bare crown drawn as leaf cubes with a
                                   twig picture again, not crossed planes
 PRIMITIVE_OPT_SNOWED_TURF=0       a turf's side under snow as it was: the
                                   season's picture and the cut's fringe
+PRIMITIVE_OPT_TURF_LIPS=1         the mat of turf a sixteenth proud over
+                                  every open cut, with its strands a texel
+                                  thick hanging from it (`mesh::TurfLip`):
+                                  the small 3D cubes along the edges of
+                                  blocks the owner asked to be rid of
 ```
 
 **With shadows on, the four `NO_` switches measure nothing.** The terrain is
