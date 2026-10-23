@@ -94,6 +94,14 @@ fn extent(face: &Face) -> String {
 
 /// Every pair of faces in `faces` that fights, described.
 fn fights(name: &str, faces: &[Face]) -> Vec<String> {
+    fights_within(name, faces, CLEARANCE, true)
+}
+
+/// `fights`, with two faces `clearance` blocks apart or nearer counted as
+/// one plane -- and the undersides on the floor let off only for a model
+/// that `stands` on one: an item in the hand is turned every way, and its
+/// bottom is as much in sight as its top.
+fn fights_within(name: &str, faces: &[Face], clearance: f32, stands: bool) -> Vec<String> {
     let floor = faces.iter().flat_map(|f| f.corners.map(|p| p.y)).fold(f32::MAX, f32::min);
     let mut found = Vec::new();
     for (index, a) in faces.iter().enumerate() {
@@ -102,11 +110,11 @@ fn fights(name: &str, faces: &[Face]) -> Vec<String> {
                 continue;
             }
             let apart = a.normal.dot(b.corners[0] - a.corners[0]).abs();
-            if apart >= CLEARANCE {
+            if apart >= clearance {
                 continue;
             }
             let on_the_floor =
-                a.normal.y < -0.9999 && a.corners.iter().chain(b.corners.iter()).all(|p| (p.y - floor).abs() < 1e-4);
+                stands && a.normal.y < -0.9999 && a.corners.iter().chain(b.corners.iter()).all(|p| (p.y - floor).abs() < 1e-4);
             if on_the_floor {
                 continue;
             }
@@ -346,6 +354,141 @@ fn no_two_faces_of_a_dressed_player_fight_over_one_plane() {
             let pose = crate::logic::player_model::Pose { outfit, ..Default::default() };
             let name = format!("a player in {} and {}", t::block_name(a), t::block_name(b));
             found.extend(fights(&name, &player_faces(&pose)));
+        }
+    }
+    report(found);
+}
+
+/// **Every tool, pot and loaf built of parts, as the hand holds it.**
+///
+/// "Перекрывающиеся и дрожащие текстуры на 3D-моделях": the items were
+/// never asked. A hoe's haft ran up through its eye to end flush with the
+/// eye's top, an apple's two halves shared their top and bottom, a pot's
+/// two bellies their rims -- two pictures in one plane, and the hand
+/// turning the thing a degree swapped which one showed. Held, an item is
+/// half a block from the eye and a sixth of the frame, which is where such
+/// a patch is the most seen thing on the screen.
+///
+/// **The bar is the item's own, not a block model's.** The file's sixteen
+/// texels are the sprite's unit (`item_parts::to_sprite`), and the smallest
+/// an item is ever drawn is lying on the ground, three tenths of that
+/// (`entities::ITEM_SCALE`). `Depth32Float` with a near plane of 0.05
+/// resolves `d² × 2⁻²⁴ / 0.05` blocks at `d` (see `animal_model::CLEARANCE`):
+/// a fiftieth of a texel is 0.000375 of a block on the ground and is kept
+/// apart out to 17 blocks, where a dropped item is a dozen pixels across at
+/// a field of seventy; in the hand, half a block off, it is kept apart by a
+/// thousand times what the buffer needs. The block models' bar, 0.15 of a
+/// texel, would have asked for every arrow's nock, every knife's bolster and
+/// every step of a bow's tapering limb to be moved for a fight that nothing
+/// on the screen can show.
+#[test]
+fn no_two_faces_of_an_item_built_of_parts_fight_over_one_plane() {
+    const ITEM_CLEARANCE: f32 = 0.02 * SIXTEENTH;
+    let mut found = Vec::new();
+    for row in crate::logic::models::item_rows() {
+        let parts = crate::logic::models::item(row).expect("listed, so read");
+        // A picture a texture name, so a fight between the haft's grain and
+        // the head's metal says which two it is.
+        let mut names: Vec<&str> = Vec::new();
+        for b in &parts.boxes {
+            for face in &b.faces {
+                if !names.contains(&face.texture.as_str()) {
+                    names.push(&face.texture);
+                }
+            }
+        }
+        let model = parts.build(|name| names.iter().position(|n| *n == name).map(|i| i as u32), |_| true).expect("every picture has a layer");
+        let faces: Vec<Face> = model
+            .quads
+            .iter()
+            .map(|quad| {
+                let corners = quad.corners.map(Vec3::from);
+                Face { normal: (corners[1] - corners[0]).cross(corners[2] - corners[1]).normalize_or_zero(), corners, picture: quad.layer.unwrap_or(0) }
+            })
+            .collect();
+        found.extend(fights_within(row, &faces, ITEM_CLEARANCE, false));
+    }
+    report(found);
+}
+
+/// **Every animal on the move**: walking and running through the stride,
+/// a bird beating up and gliding down, a head down to the grass and one
+/// turning. The rest pose is asked above; this is the pose a player
+/// watches, and parts that only show in it -- a wing spread, a leg
+/// lifted, a neck stretched -- were never held to the rule.
+///
+/// **Red, and kept as the measurement of what is left to do.** A leg
+/// swings, a head nods and a tail swishes about the axis across the
+/// animal, so their side faces stay in the planes they were drawn in; where
+/// the file draws one flush with a neighbour that does not move with it --
+/// a horse's neck as wide as its chest, a boar's head as wide as its
+/// forelegs -- the moving corner swings into the neighbour along that plane:
+/// 2601 pairs over these five gaits when this was written. The player's
+/// figure settles the same thing at its joints (`player_model::JOINT_INSET`).
+/// An inset of the flush moving faces, found from the model as drawn, took
+/// it to 94 and was not finished: ranking several moving parts in one plane
+/// pushed a bear's cheek onto its head's side, and a spread wing's insets
+/// opened a gap between its feathers. The way out is the model's own: give
+/// each moving part's flush side a fifth of a texel in its file, or a joint
+/// inset as the player's has, part by part, with this test to say when.
+///
+/// ```text
+/// cargo test -p primitive_client --lib no_two_faces_of_an_animal_on_the_move -- --ignored
+/// ```
+#[test]
+#[ignore = "known: moving parts drawn flush with their neighbours; see the comment"]
+fn no_two_faces_of_an_animal_on_the_move_fight_over_one_plane() {
+    use crate::logic::animal_model::{build, Motion};
+    use primitive_shared::animals::Species;
+    let layers = FaceLayers::empty_for_test();
+    let mut found = Vec::new();
+    for &species in Species::ALL {
+        for (speed, rise, head, turning) in [(1.2, 0.0, 0.0, 0.0), (4.0, 0.0, -0.3, 0.0), (0.0, 0.0, -1.0, 0.0), (2.0, 1.5, 0.2, 0.8), (3.0, -1.0, 0.0, -0.8)] {
+            for step in 0..8 {
+                let motion = Motion { walked: step as f32 * 0.17, speed, rise, beat: step as f32 * 0.125, head, turning, ..Default::default() };
+                let (mut vertices, mut indices) = (Vec::new(), Vec::new());
+                build(species, Vec3::ZERO, 0.0, motion, &layers, (15, 0), &mut vertices, &mut indices);
+                let name = format!("{} at {speed} rising {rise} head {head} turning {turning}, step {step}", species.name());
+                found.extend(fights(&name, &faces_of(&vertices)));
+            }
+        }
+    }
+    report(found);
+}
+
+/// **A player on the move**: through a walk and a run, a chop and a
+/// crouch, in a tunic, leggings and boots and in nothing -- the figure
+/// another player watches, and the eye's own. At rest every limb hangs
+/// clear (above); a swinging arm brings its forearm down past the hip, and
+/// a bent knee its shin into the thigh's planes.
+///
+/// **Against the joint's own bar.** A knee and an elbow keep their two
+/// halves' sides in one plane as they bend, and the lower half is drawn a
+/// fiftieth of a sixteenth inside on purpose (`player_model::JOINT_INSET`):
+/// 0.00125 of a block, which `Depth32Float` keeps apart out to 32 blocks
+/// (`d² × 2⁻²⁴ / 0.05`), where a whole figure is fifty pixels tall and its
+/// elbow a pixel. So two faces closer than three quarters of that are one
+/// plane here -- a joint that lost its inset is still caught.
+#[test]
+fn no_two_faces_of_a_player_on_the_move_fight_over_one_plane() {
+    use crate::logic::player_model::Pose;
+    use crate::logic::player_pose::Arm;
+    use primitive_shared::equipment::Slot;
+    use primitive_shared::protocol::Outfit;
+    let mut dressed = Outfit::BARE;
+    dressed.worn[Slot::Chest.index()] = t::BLOCK_LEATHER_TUNIC;
+    dressed.worn[Slot::Legs.index()] = t::BLOCK_WOOL_LEGGINGS;
+    dressed.worn[Slot::Feet.index()] = t::BLOCK_LEATHER_BOOTS;
+    let mut found = Vec::new();
+    for (outfit, what) in [(Outfit::BARE, "bare"), (dressed, "dressed")] {
+        for (speed, crouch, chop) in [(1.0, 0.0, false), (3.0, 0.0, false), (0.0, 1.0, false), (0.0, 0.0, true)] {
+            for step in 0..8 {
+                let phase = step as f32 / 8.0;
+                let arm = chop.then_some(Arm::Chop { phase, raised: 1.0 });
+                let pose = Pose { outfit, speed, phase, crouch, arm, ..Default::default() };
+                let name = format!("a {what} player at {speed} crouched {crouch} chopping {chop}, step {step}");
+                found.extend(fights_within(&name, &player_faces(&pose), 0.015 * SIXTEENTH, true));
+            }
         }
     }
     report(found);

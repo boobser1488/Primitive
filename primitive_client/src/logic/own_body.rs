@@ -332,6 +332,68 @@ const CARRY_FORWARD_MOST: f32 = 1.2;
 /// The looks down, in degrees, over which the arm is let back from that
 /// to where the body has it: a look straight down sees the hip.
 const CARRY_FORWARD_TO: (f32, f32) = (60.0, 85.0);
+/// **Looking at one's own feet, a haft is laid forward out of the fist, not
+/// stood up at the eye** (`OwnBody::carry_of`): over these looks down,
+/// degrees, the wrist lets it down to `FEET_HAFT`.
+///
+/// "Предметы и анимации не адаптированы к взгляду на свои ноги". The figure
+/// carries a haft cocked up and forward out of the fist
+/// (`player_pose::haft_carry_wrist`), which from outside is a person
+/// carrying an axe. From its own eye, stood back behind the eye
+/// (`drawn_feet`), the fist is at the hip under the eye and the haft ran
+/// from it back up the line of sight: at eighty-nine degrees down an axe's
+/// head was a third of the frame and the nearest thing to the eye in the
+/// picture, and a knife's blade stood up the middle of it
+/// (`looking_at_one_s_own_feet`). Weighed:
+///
+/// * *The screen's fist from sixty degrees down*: a second hand-over, and
+///   the screen's arm turned with the look points down into the ground --
+///   the pillar the owner photographed against a block (`VIEW_MODEL_LOOK`).
+/// * *The forearm brought up level, the thing in front of the belly*: not
+///   built. Looking straight down, forward is up the frame, so a level
+///   forearm from a figure stood behind the eye reaches from the bottom edge
+///   to the middle of the frame, over the boots the look is for; and the
+///   forearm as it is carried -- a fist either side of the boots -- already
+///   reads as a body looked down at (the same pictures).
+/// * **The wrist lets the haft down, forward of the fist** (chosen): the
+///   head ahead of the boots, away from the eye. A block, a plant, a torch
+///   and a rod keep their lay. Only the eye's own figure; everybody else,
+///   and the shadow, see the carry as it was.
+const FEET_HOLD: (f32, f32) = (60.0, 80.0);
+/// The haft at a look at the feet, radians forward from straight down:
+/// forward and a little down, the head ahead of the feet.
+const FEET_HAFT: f32 = 1.2;
+/// **The screen's arm stops turning down with the look past these looks**,
+/// degrees (`OwnBody::view_model_to_world`): from the first it lags the
+/// look on a curve, and from the second it turns no further -- forty-seven
+/// degrees down at the most -- turned back up about the fist at rest, so the
+/// fist stays low in the frame's corner and the arm lies across the look.
+///
+/// The view model is posed at a level look and turned with the look as a
+/// whole, which is right for a look ahead and for the hand-over. Where the
+/// screen's arms are kept past the hand-over -- the figure's own in a wall
+/// behind the player (`leave_out_the_buried`), on a seat, astride -- a look
+/// straight down turned the arm to point straight down at the ground, end
+/// on from the eye: the owner's photograph with his back to a block, a
+/// box of skin standing up the middle of the frame and a block of sleeve
+/// in its corner, and no body ("предметы и анимации не адаптированы к
+/// взгляду на свои ноги"). A hand does not follow the eyes down to the
+/// feet. Weighed:
+///
+/// * *The whole view model kept where it is at forty-seven degrees, turned
+///   about the eye*: the arm lay across the look, but the fist went up the
+///   frame with it to the middle -- a forearm a third of the frame long and
+///   the haft out of its top edge (photographed: `about-the-eye-wall-89`).
+/// * *No arms at all at a wall*: an empty frame for a player whose hand
+///   holds a torch.
+/// * *The arm and what it holds turned together about the fist*: a pick's
+///   haft came round towards the eye with it, its head a third of the frame
+///   (`about-the-fist-with-the-thing-wall-89`).
+/// * **The arm alone turned about its fist** (chosen): the fist where it
+///   was, the arm from the frame's bottom edge up to it seen along its
+///   length, and what it holds as the look has it -- standing up the frame
+///   out of the fist, which never was the pillar. The wrist is what bends.
+const VIEW_MODEL_LOOK: (f32, f32) = (40.0, 55.0);
 /// How far the figure's arms are swung back at a level look, radians, and
 /// over how many degrees of look down that goes, to nothing at forty --
 /// which now only an Alt held at a level look shows: past `HANDOFF` they
@@ -1863,7 +1925,18 @@ impl OwnBody {
         // of its height at a sprint (`looking_down_the_shoulders_are_under_
         // the_frame_and_no_box_fills_it`).
         let t = ((self.hand_down().to_degrees() - CARRY_FORWARD_TO.0) / (CARRY_FORWARD_TO.1 - CARRY_FORWARD_TO.0)).clamp(0.0, 1.0);
-        forward(0.5 * (low + high) * (1.0 - t * t * (3.0 - 2.0 * t)))
+        let mut carried = forward(0.5 * (low + high) * (1.0 - t * t * (3.0 - 2.0 * t)));
+        // ...and looking at the feet, a haft laid forward and down out of
+        // the fist, away from the eye (`FEET_HOLD`). Not a bow, which the
+        // left carries let down at the side and draws by its own rule.
+        let s = ((self.hand_down().to_degrees() - FEET_HOLD.0) / (FEET_HOLD.1 - FEET_HOLD.0)).clamp(0.0, 1.0);
+        let s = s * s * (3.0 - 2.0 * s);
+        // A torch keeps its flame up and a rod its line hanging from the tip.
+        let haft = crate::logic::player_model::Grip::of(held, true) == crate::logic::player_model::Grip::Haft && !primitive_shared::types::is_torch(held);
+        if s > 0.0 && side == Side::Right && haft {
+            carried.wrist[i] += (FEET_HAFT - crate::logic::player_pose::haft_angle(&carried)) * s;
+        }
+        carried
     }
 
     /// **Whether the eye's own arms are on the screen this frame**
@@ -2617,8 +2690,11 @@ impl OwnBody {
         let corners = out.held.0[first_held..].iter().map(|v| Vec3::from(v.position)).chain(out.items.0[first_item..].iter().map(|v| Vec3::from(v.position)));
         let (sum, count) = corners.fold((Vec3::ZERO, 0usize), |(sum, count), p| (sum + p, count + 1));
         let held_middle = (count > 0).then(|| sum / count as f32);
-        let mut into_eye = self.view_model_to_world(to_world, fov_y, level, eye, handed);
-        let mut into_held = into_eye;
+        // The arms lag a look at the feet turned about their fist
+        // (`VIEW_MODEL_LOOK`); what the fist holds does not.
+        let pivot = arms[0].as_ref().map(|right| model::fist_of(right, sides[0])).or_else(|| arms[1].as_ref().map(|left| model::fist_of(left, sides[1])));
+        let mut into_eye = self.view_model_to_world(to_world, fov_y, level, eye, handed, pivot);
+        let mut into_held = self.view_model_to_world(to_world, fov_y, level, eye, handed, None);
         if handed > 0.0 {
             // The fist that holds the thing: the bow's is the left, which
             // the figure carries it in too (`player_pose::upper_body`). The
@@ -2626,7 +2702,7 @@ impl OwnBody {
             // let it jump to the left at the hand-over.
             let side = if bow.is_some() || arms[0].is_none() { 1 } else { 0 };
             if let (Some(screen_arm), Some(figure), Some(still)) = (arms[side].as_ref(), self.figure_seen(origin), self.unswung(origin)) {
-                let unwidened = self.view_model_to_world(to_world, fov_y, level, eye, 1.0);
+                let unwidened = self.view_model_to_world(to_world, fov_y, level, eye, 1.0, None);
                 let fist = model::fist_of(screen_arm, sides[side]);
                 // **Where the figure holds it, turned as it is held with the
                 // arms not swung back** (`seen_rig`, `unswung`): the arms
@@ -2671,8 +2747,37 @@ impl OwnBody {
                 let to_figure = held_by_figure * screen.inverse();
                 let pivot = unwidened.transform_point3(fist);
                 let at = pivot.lerp(to_figure.transform_point3(pivot), handed);
-                into_held = carried_over(to_figure, pivot, at, handed, true, working_seen) * into_eye;
-                into_eye = carried_over(to_figure, pivot, at, handed, false, working_seen) * into_eye;
+                into_held = carried_over(to_figure, pivot, at, handed, true, working_seen) * into_held;
+                // **...and the arm turned about the fist it carries towards
+                // the line of the figure's own arm**, by the same share: from
+                // the fist up to the figure's shoulder. Carried alone, the
+                // arm kept the line the view model gave it -- along the look,
+                // from behind the eye -- and a look at the feet saw it carried
+                // down to the figure's fist at the hip end on: a box of skin
+                // from the bottom edge to the middle of the frame with the
+                // sleeve at its foot, for the fifth of a second the arms took
+                // to come back from a wall ("предметы и анимации не
+                // адаптированы к взгляду на свои ноги";
+                // `looking_at_one_s_own_feet`, `aside`).
+                let (to_unit, low, high) = model::eye_arm_box(screen_arm, &pose, sides[side]);
+                let middle = (low + high) * 0.5;
+                let from_unit = to_unit.inverse();
+                let (top, end) = (from_unit.transform_point3(Vec3::new(middle.x, high.y, middle.z)), from_unit.transform_point3(Vec3::new(middle.x, low.y, middle.z)));
+                let along_screen = (into_eye.transform_point3(end) - into_eye.transform_point3(top)).normalize_or_zero();
+                let figure_shoulder = self.resting_pose().zip(self.drawn_feet()).map(|(resting, feet)| model::first_person_shoulders(&resting, &self.swung_back(self.resting_carry), (feet - origin.as_dvec3()).as_vec3())[side]);
+                let along_figure = figure_shoulder.map_or(Vec3::ZERO, |shoulder| (model::fist_of(&figure, sides[side]) - shoulder).normalize_or_zero());
+                // Only where the arm has stopped following the look
+                // (`VIEW_MODEL_LOOK`): above it the look's own hand-over
+                // carries the arm down the frame along the look, as the
+                // owner approved, and a blow there turns the arm and what it
+                // holds as one body.
+                let (from, to) = (VIEW_MODEL_LOOK.0.to_radians(), VIEW_MODEL_LOOK.1.to_radians());
+                let steep = ((-self.pitch - from) / (to - from)).clamp(0.0, 1.0);
+                let share = handed * steep * steep * (3.0 - 2.0 * steep);
+                let turn = if along_screen == Vec3::ZERO || along_figure == Vec3::ZERO { glam::Quat::IDENTITY } else { glam::Quat::IDENTITY.slerp(glam::Quat::from_rotation_arc(along_screen, along_figure), share) };
+                let carried_arm = carried_over(to_figure, pivot, at, handed, false, working_seen) * into_eye;
+                let arm_fist = carried_arm.transform_point3(fist);
+                into_eye = Mat4::from_translation(arm_fist) * Mat4::from_quat(turn) * Mat4::from_translation(-arm_fist) * carried_arm;
             }
         }
         // **Never under `FLOOR`**: the arm and what it holds lifted, as one,
@@ -2726,9 +2831,19 @@ impl OwnBody {
     /// `handed`, the share of the way to the figure's fist (`handed_over`):
     /// the figure is drawn through the slider's field, and a thing widened
     /// on one frame and not the next jumps.
-    fn view_model_to_world(&self, to_world: Mat4, fov_y: f32, level: Mat3, eye: Vec3, handed: f32) -> Mat4 {
+    fn view_model_to_world(&self, to_world: Mat4, fov_y: f32, level: Mat3, eye: Vec3, handed: f32, fist: Option<Vec3>) -> Mat4 {
         let widen = widen(fov_y) + (1.0 - widen(fov_y)) * handed;
-        to_world * Mat4::from_scale(Vec3::new(widen, widen, 1.0)) * self.sway.carried() * Mat4::from_mat3(level.transpose()) * Mat4::from_translation(-eye)
+        // An arm turned back up about its `fist` by as much of the look as it
+        // does not follow (`VIEW_MODEL_LOOK`), inside the widening, so the
+        // picture is still the one a seventy-degree lens takes of it.
+        let behind = match fist {
+            Some(fist) => {
+                let at = level.transpose() * (fist - eye);
+                Mat4::from_translation(at) * Mat4::from_rotation_x(view_model_lag(-self.pitch)) * Mat4::from_translation(-at)
+            }
+            None => Mat4::IDENTITY,
+        };
+        to_world * Mat4::from_scale(Vec3::new(widen, widen, 1.0)) * self.sway.carried() * behind * Mat4::from_mat3(level.transpose()) * Mat4::from_translation(-eye)
     }
 
     /// **The figure's pose with its right arm at rest**: the dig, the blow
@@ -2793,6 +2908,21 @@ impl OwnBody {
     }
 }
 
+/// **How much of a look `down` radians under the level the screen's arms do
+/// not follow**, radians (`VIEW_MODEL_LOOK`): nothing to its first look, then
+/// a curve whose slope rises from nought to one by its second -- no corner in
+/// how the arm moves on the screen -- and the whole of the look past it.
+pub(crate) fn view_model_lag(down: f32) -> f32 {
+    let (from, to) = (VIEW_MODEL_LOOK.0.to_radians(), VIEW_MODEL_LOOK.1.to_radians());
+    if down <= from {
+        0.0
+    } else if down <= to {
+        (down - from).powi(2) / (2.0 * (to - from))
+    } else {
+        down - 0.5 * (from + to)
+    }
+}
+
 /// **`last` (the look down the arms follow and its rate) a step `dt`
 /// toward `down`**, critically damped at `HAND_FOLLOW`: the closed form of
 /// the spring rather than a step of it, so a long frame settles instead of
@@ -2815,12 +2945,15 @@ fn follow_down(last: Option<(f32, f32)>, down: f32, dt: f32) -> (f32, f32) {
 /// the figure's thing in the figure's fist when the figure's arms take
 /// over.
 ///
-/// **The arm is carried, not turned.** Turned with what it holds, the arm
-/// -- which comes from behind the eye (`RIGHT_ARM_FROM`) -- swung its
-/// shoulder end round in front of the eye and into the bottom of the frame
-/// on the way down, a cut box end; carried with the fist it keeps its way
-/// into the frame, and the fist, going down to the figure's at the hip, is
-/// under the frame's edge for most of the way. What it holds turns against
+/// **The arm is carried, not turned with what it holds.** Turned with what
+/// it holds, the arm -- which comes from behind the eye (`RIGHT_ARM_FROM`)
+/// -- swung its shoulder end round in front of the eye and into the bottom
+/// of the frame on the way down, a cut box end; carried with the fist it
+/// keeps its way into the frame, and the fist, going down to the figure's
+/// at the hip, is under the frame's edge for most of the way. What it is
+/// turned by instead is its own line onto the figure's arm's, about the
+/// fist (`build_hands_holding`): carried alone it reached the figure's fist
+/// end on, a pillar under a look at the feet. What it holds turns against
 /// it only as the look comes down, slowly, there, never with a step or a
 /// blow (`what_the_eye_s_fist_holds_moves_with_the_arm_as_one_body`).
 ///

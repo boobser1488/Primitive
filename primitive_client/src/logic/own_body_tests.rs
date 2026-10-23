@@ -2807,3 +2807,221 @@ fn past_the_hand_over_the_figure_s_left_arm_is_drawn_whichever_fist_holds_the_th
     }
     assert!(held_by_the_screen > 0, "no look past the hand-over left the thing in the screen's fist, so nothing here was asked");
 }
+
+/// What is wrong with one frame of `looking_at_the_feet_and_back`, if
+/// anything, `down` degrees under the level.
+#[allow(clippy::too_many_arguments)]
+fn feet_frame_faults(body: &OwnBody, eye: Vec3, pitch: f32, fov: f32, held: primitive_shared::types::BlockId, hold: EyeHold, down: f32) -> Vec<String> {
+    use crate::logic::player_model as model;
+    let mut faults = Vec::new();
+    let look = Vec3::new(pitch.cos(), pitch.sin(), 0.0);
+    // **A haft in the figure's fist never stands back up at the eye**: from
+    // the fist it goes away from the eye, or across the line to it -- never
+    // up it, which is an axe's head a third of the frame across in front of
+    // the eye and a knife's blade up the middle of the frame.
+    let haft = model::Grip::of(held, true) == model::Grip::Haft;
+    if body.figure_arms() && haft && down >= 80.0 {
+        if let (Some(pose), Some(feet)) = (body.pose(), body.drawn_feet()) {
+            let rig = body.drawn_rig();
+            let fist = model::fist_of(&model::Figure::new(pose, &rig, feet.as_vec3()), crate::logic::player_pose::Side::Right);
+            let angle = crate::logic::player_pose::haft_angle(&rig);
+            let facing = Vec3::new(pose.yaw.cos(), 0.0, pose.yaw.sin());
+            let along = facing * angle.sin() - Vec3::Y * angle.cos();
+            let toward = along.dot((eye - fist).normalize());
+            if toward > 0.3 {
+                faults.push(format!("{down:.1} down: the haft points back up at the eye ({toward:.2})"));
+            }
+        }
+    }
+    // **The screen's arm never hangs straight down from the eye**: built as
+    // the frame builds it, its length -- the farthest two of its corners --
+    // is never more than thirty degrees under the level, and nothing of it
+    // or of what it holds is nearer the eye than a fifth of a block.
+    if body.screen_hands() {
+        let mut hands = FirstPersonHands::default();
+        let layers = crate::engine::texture::FaceLayers::empty_for_test();
+        let to_world = Mat4::look_to_rh(eye, look, Vec3::Y).inverse();
+        let shown = (held != primitive_shared::types::BLOCK_AIR).then_some(held);
+        body.build_hands_holding(Vec3::ZERO, &LightMap::new(), to_world, fov, crate::logic::hand::BodyMotion::default(), shown, hold, &layers, None, &mut hands);
+        let corners: Vec<Vec3> = hands.arms.0.iter().map(|v| Vec3::from(v.position)).collect();
+        let mut far = (0.0f32, Vec3::ZERO);
+        for a in &corners {
+            for b in &corners {
+                if a.distance(*b) > far.0 {
+                    // From the shoulder, behind the eye, to the fist ahead of it.
+                    let (near, away) = if (*a - eye).dot(look) < (*b - eye).dot(look) { (*a, *b) } else { (*b, *a) };
+                    far = (a.distance(*b), (away - near).normalize());
+                }
+            }
+        }
+        // ...as the arm is held, not as it is drawn: the view model is
+        // widened on the screen's two axes to stand for the hand's own
+        // seventy-degree lens (`view_model_to_world`), which at a field of
+        // ninety-five steepens every slope across the look by half again.
+        let wide = widen(fov) + (1.0 - widen(fov)) * body.handed_over();
+        let view = to_world.inverse();
+        let seen = view.transform_vector3(far.1);
+        let held_as = to_world.transform_vector3(Vec3::new(seen.x / wide, seen.y / wide, seen.z)).normalize();
+        let steep = (-held_as.y).asin().to_degrees();
+        if steep > 30.0 {
+            faults.push(format!("{down:.1} down: the screen's arm points {steep:.0} degrees under the level"));
+        }
+        let fist_end = corners.iter().copied().max_by(|a, b| (*a - eye).dot(look).total_cmp(&(*b - eye).dot(look)));
+        let held_points = hands.held.0.iter().map(|v| Vec3::from(v.position));
+        let nearest = fist_end.into_iter().chain(held_points).map(|p| p.distance(eye)).fold(f32::MAX, f32::min);
+        if nearest < 0.2 {
+            faults.push(format!("{down:.1} down: the screen's fist or what it holds is {nearest:.2} from the eye"));
+        }
+    }
+    faults
+}
+
+/// **"Предметы и анимации не адаптированы к взгляду на свои ноги"**: a slow
+/// look from level to 89 degrees down and back up, at thirty degrees a
+/// second and sixty frames, at fields of seventy and ninety-five; standing
+/// and walking, in the open and with the back to a wall -- the figure's arms
+/// in it, so the screen's hold what is held -- empty handed, with a knife,
+/// an axe, a block and a flower. On every frame nothing is a pillar: the
+/// figure's forearm holding a thing does not rise up the look, and the
+/// screen's arm does not hang straight down from the eye.
+///
+/// Both did. The figure carried a thing with its forearm forward and the
+/// haft cocked up, and from its eye, stood back behind the eye, that
+/// forearm ran up the line of sight to the fist (`FEET_HOLD`); and the
+/// screen's arm, turned with the look as a whole, pointed down into the
+/// ground at a look straight down -- the owner's photograph against a block
+/// (`VIEW_MODEL_LOOK`).
+#[test]
+fn looking_at_the_feet_and_back_no_arm_stands_up_the_frame() {
+    use primitive_shared::types::{BLOCK_AIR, BLOCK_COBBLESTONE, BLOCK_FLINT_KNIFE, BLOCK_FLOWER, BLOCK_STONE_AXE};
+    let things = [(BLOCK_AIR, EyeHold::Empty), (BLOCK_FLINT_KNIFE, EyeHold::Haft(0.5)), (BLOCK_STONE_AXE, EyeHold::Haft(0.8)), (BLOCK_COBBLESTONE, EyeHold::Block), (BLOCK_FLOWER, EyeHold::Block)];
+    let mut downs: Vec<f32> = (0..=178).map(|f| f as f32 * 0.5).collect();
+    downs.extend(std::iter::repeat_n(89.0, 20));
+    downs.extend((0..=178).rev().map(|f| f as f32 * 0.5));
+    let mut faults = Vec::new();
+    for fov_degrees in [70.0f32, 95.0] {
+        let fov = fov_degrees.to_radians();
+        for (held, hold) in things {
+            for walking in [false, true] {
+                for walled in [false, true] {
+                    let own = me(Posture::Standing, Outfit { holding: held, ..Outfit::BARE });
+                    let mut body = OwnBody::new();
+                    let mut feet = FEET;
+                    for (frame, &down) in downs.iter().enumerate() {
+                        if walking {
+                            feet = FEET + DVec3::X * f64::from(crate::logic::player_pose::WALKING * frame as f32 * FRAME);
+                        }
+                        let pitch = -down.to_radians();
+                        body.step(FRAME, &Moment { feet, look_yaw: 0.0, pitch, on_ground: true, own: Some(&own), horse_yaw: None, oars_yaw: None, free_look: None, fov_y: fov });
+                        body.leave_out_the_buried(FRAME, |_| walled);
+                        body.step_hands_holding(FRAME, (held != BLOCK_AIR).then_some(held), hold, None);
+                        let eye = eye_over(Posture::Standing, feet, 0.0).as_vec3();
+                        for fault in feet_frame_faults(&body, eye, pitch, fov, held, hold, down) {
+                            faults.push(format!("{} at {fov_degrees}, {}, {}, frame {frame}: {fault}", primitive_shared::types::block_name(held), if walking { "walking" } else { "standing" }, if walled { "back to a wall" } else { "in the open" }));
+                        }
+                    }
+                }
+            }
+        }
+    }
+    assert!(faults.is_empty(), "{} frames have a pillar in them:\n{}", faults.len(), faults.join("\n"));
+}
+
+/// **Seated and astride the screen's arms hold at every look**, and looking
+/// down from the saddle or the stool they stay in front of the body: never
+/// hanging straight down from the eye.
+#[test]
+fn seated_or_astride_looking_down_the_screen_s_arm_does_not_hang_from_the_eye() {
+    use primitive_shared::types::BLOCK_STONE_AXE;
+    let mut faults = Vec::new();
+    for posture in [Posture::Sitting, Posture::Mounted] {
+        for down in [60.0f32, 75.0, 89.0] {
+            let own = me(posture, Outfit { holding: BLOCK_STONE_AXE, ..Outfit::BARE });
+            let mut body = OwnBody::new();
+            let pitch = -down.to_radians();
+            for _ in 0..90 {
+                body.step(FRAME, &Moment { feet: FEET, look_yaw: 0.0, pitch, on_ground: true, own: Some(&own), horse_yaw: (posture == Posture::Mounted).then_some(0.0), oars_yaw: None, free_look: None, fov_y: FOV });
+                body.step_hands_holding(FRAME, Some(BLOCK_STONE_AXE), EyeHold::Haft(0.8), None);
+            }
+            let eye = eye_over(posture, FEET, 0.0).as_vec3();
+            faults.extend(feet_frame_faults(&body, eye, pitch, FOV, BLOCK_STONE_AXE, EyeHold::Haft(0.8), down).into_iter().map(|f| format!("{posture:?}: {f}")));
+        }
+    }
+    assert!(faults.is_empty(), "{}", faults.join("\n"));
+}
+
+/// **Coming back from a wall at a look at the feet, the screen's arm turns
+/// into the line of the figure's as it is carried to the figure's fist**:
+/// the figure's arms in a wall for a second, then out, at 75 and 89 degrees
+/// down, through fields of seventy and ninety-five, empty handed and with a
+/// block. Wherever the hand-over has carried the arm nine tenths of the way,
+/// its line is within twelve degrees of the line from the figure's fist to
+/// its shoulder.
+///
+/// It kept the line the view model gave it, along the look from behind the
+/// eye, and was only moved: carried down to the figure's fist at the hip
+/// under a look at the feet it was a box of skin end on from the bottom edge
+/// to the middle of the frame, the sleeve at its foot -- the owner's
+/// photograph beside a block (`looking_at_one_s_own_feet`, `aside`).
+#[test]
+fn coming_back_from_a_wall_the_screen_s_arm_turns_into_the_figure_s_arm() {
+    use crate::logic::player_model as model;
+    use primitive_shared::types::{BLOCK_AIR, BLOCK_COBBLESTONE};
+    let mut wrong = Vec::new();
+    let mut asked = 0;
+    for fov_degrees in [70.0f32, 95.0] {
+        let fov = fov_degrees.to_radians();
+        for down in [75.0f32, 89.0] {
+            for (held, hold) in [(BLOCK_AIR, EyeHold::Empty), (BLOCK_COBBLESTONE, EyeHold::Block)] {
+                let own = me(Posture::Standing, Outfit { holding: held, ..Outfit::BARE });
+                let mut body = OwnBody::new();
+                let pitch = -down.to_radians();
+                let eye = eye_over(Posture::Standing, FEET, 0.0).as_vec3();
+                let look = Vec3::new(pitch.cos(), pitch.sin(), 0.0);
+                for frame in 0..100 {
+                    body.step(FRAME, &Moment { feet: FEET, look_yaw: 0.0, pitch, on_ground: true, own: Some(&own), horse_yaw: None, oars_yaw: None, free_look: None, fov_y: fov });
+                    body.leave_out_the_buried(FRAME, |_| frame < 60);
+                    body.step_hands_holding(FRAME, (held != BLOCK_AIR).then_some(held), hold, None);
+                    let handed = body.handed_over();
+                    if !body.screen_hands() || handed < 0.9 {
+                        continue;
+                    }
+                    let mut hands = FirstPersonHands::default();
+                    let layers = crate::engine::texture::FaceLayers::empty_for_test();
+                    let to_world = Mat4::look_to_rh(eye, look, Vec3::Y).inverse();
+                    body.build_hands_holding(Vec3::ZERO, &LightMap::new(), to_world, fov, crate::logic::hand::BodyMotion::default(), (held != BLOCK_AIR).then_some(held), hold, &layers, None, &mut hands);
+                    let corners: Vec<Vec3> = hands.arms.0.iter().map(|v| Vec3::from(v.position)).collect();
+                    let mut far = (0.0f32, Vec3::ZERO);
+                    for a in &corners {
+                        for b in &corners {
+                            if a.distance(*b) > far.0 {
+                                far = (a.distance(*b), (*a - *b).normalize());
+                            }
+                        }
+                    }
+                    // The box's own axis: the middles of the corners at its
+                    // two ends, not its diagonal, which leans off it.
+                    let along = |p: &Vec3| p.dot(far.1);
+                    let (low, high) = corners.iter().map(along).fold((f32::MAX, f32::MIN), |(l, h), x| (l.min(x), h.max(x)));
+                    let end = |at: f32| {
+                        let near: Vec<Vec3> = corners.iter().copied().filter(|p| (along(p) - at).abs() < 0.25).collect();
+                        near.iter().copied().sum::<Vec3>() / near.len() as f32
+                    };
+                    let far = (far.0, (end(high) - end(low)).normalize());
+                    let (Some(figure), Some(resting), Some(feet)) = (body.figure_seen(Vec3::ZERO), body.resting_pose(), body.drawn_feet()) else { continue };
+                    let shoulder = model::first_person_shoulders(&resting, &body.swung_back(body.resting_carry), feet.as_vec3())[0];
+                    let line = (model::fist_of(&figure, crate::logic::player_pose::Side::Right) - shoulder).normalize();
+                    // A line, not a way: the farthest two corners come in
+                    // either order.
+                    let off = far.1.dot(line).abs().min(1.0).acos().to_degrees();
+                    asked += 1;
+                    if off > 12.0 {
+                        wrong.push(format!("{} at {fov_degrees}, {down} down, frame {frame}, {handed:.2} handed over: the arm is {off:.0} degrees off the figure's", primitive_shared::types::block_name(held)));
+                    }
+                }
+            }
+        }
+    }
+    assert!(asked > 0, "the hand-over never carried the arm nine tenths of the way, so nothing was asked");
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}

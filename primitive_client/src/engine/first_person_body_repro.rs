@@ -1073,12 +1073,19 @@ struct Mod {
     /// The look brought down from level to `down` at this many degrees a
     /// second, from half a second in.
     tilt: Option<f32>,
+    /// Where that look starts, degrees down: level unless a sweep comes
+    /// back up from a look at the feet.
+    tilt_from: f32,
     /// The time of day the picture is taken at, as `Rig::frame` takes it.
     hour: f32,
     /// The player's own figure cast into the sun's map from 64 blocks
     /// aside, where its shadow cannot reach the eye: the same pipelines and
     /// the same map, and nothing of the player near what the eye holds.
     figure_aside: bool,
+    /// Every box of the figure in something solid until this frame, and
+    /// nothing after (`OwnBody::leave_out_the_buried`): the arms going back
+    /// to the figure from the screen as a wall is stepped away from.
+    buried_until: Option<usize>,
 }
 
 const fn modded(name: &'static str, down: f32) -> Mod {
@@ -1102,8 +1109,10 @@ const fn modded(name: &'static str, down: f32) -> Mod {
         strike_at: None,
         close: false,
         tilt: None,
+        tilt_from: 0.0,
         hour: 0.5,
         figure_aside: false,
+        buried_until: None,
     }
 }
 
@@ -1672,10 +1681,10 @@ fn shoot_for_the_mod(s: &Mod, device: &wgpu::Device, rig: &Rig, world: &World, t
             // Down from level at `rate` degrees a second from half a
             // second in, as a mouse brings the look down, to `down`.
             // A negative rate brings it up, to a negative `down`.
-            let gone = (frame as f32 / FPS - 0.5).max(0.0) * rate;
+            let gone = s.tilt_from + (frame as f32 / FPS - 0.5).max(0.0) * rate;
             pitch = -(if rate >= 0.0 { gone.min(s.down) } else { gone.max(s.down) }).to_radians();
         }
-        let before = (frames - frame) as f32 / FPS;
+        let before = frames.saturating_sub(frame) as f32 / FPS;
         let feet = stand - Vec3::X * (before * s.speed);
         look_yaw = if s.posture == Posture::Lying { head_yaw + std::f32::consts::PI } else { 0.0 };
         if let Some((from, to, rate)) = s.turn {
@@ -1691,6 +1700,9 @@ fn shoot_for_the_mod(s: &Mod, device: &wgpu::Device, rig: &Rig, world: &World, t
             free = Some(crate::logic::own_body::LookingAbout { yaw: 0.0, pitch, held: true });
         }
         eye = step_for_the_mod(&mut body, feet, resting.eye(feet.as_dvec3()).as_vec3(), look_yaw, pitch, &own, rider, free, s.fov);
+        if let Some(until) = s.buried_until {
+            body.leave_out_the_buried(1.0 / FPS, |_| frame < until);
+        }
         if let Some(into) = s.chop {
             hand.aim(Some(primitive_shared::blocks::Work::Wood));
             let length = crate::logic::hand::blow_seconds(Some(s.held));
@@ -2916,7 +2928,10 @@ fn the_back_to_things_and_a_dig_as_the_eye_sees_them() {
     let rig = Rig::new(device, queue, &textures, assets(), (960, 540), 4);
     rig.fov.set(std::env::var("FIRST_PERSON_FOV").ok().and_then(|v| v.parse().ok()).unwrap_or(95.0));
     let layers = textures.face_layers();
-    let pick = BLOCK_STONE_PICKAXE;
+    // `BACKED_HELD` puts something else in the hand, by its row in the
+    // block table (`air` for an empty one): the owner looked at his feet
+    // with his back to a block and nothing in his hand.
+    let pick = std::env::var("BACKED_HELD").ok().and_then(|row| if row == "air" { Some(primitive_shared::types::BLOCK_AIR) } else { primitive_shared::types::ALL_BLOCK_IDS.iter().find(|(_, name)| *name == row).map(|&(id, _)| id) }).unwrap_or(BLOCK_STONE_PICKAXE);
     let outfit = dressed(pick);
     let picture = |body: &OwnBody, hand: &crate::logic::hand::Hand, eye: Vec3, look_yaw: f32, pitch: f32| {
         let mut g = Geometry::default();
@@ -2971,7 +2986,7 @@ fn the_back_to_things_and_a_dig_as_the_eye_sees_them() {
     for (place, feet, yaw) in BACKED {
         let eye = Resting::Standing.eye(feet.as_dvec3()).as_vec3();
         let mut row = Vec::new();
-        for down in [0.0f32, 45.0, 89.0] {
+        for down in [0.0f32, 45.0, 65.0, 75.0, 89.0] {
             let pitch = -down.to_radians();
             let own = me(Posture::Standing, outfit, feet, yaw, false);
             let mut body = OwnBody::new();
@@ -3196,5 +3211,124 @@ fn the_eye_s_own_figure_throws_no_shadow_on_the_rod_in_its_hand() {
             "at {hour} of the day {apart} of the rod's {rod_pixels} pixels change with the eye's own figure in the sun's map: \
              the hand is reading the shadow of the body under the eye"
         );
+    }
+}
+
+/// **"Предметы и анимации не адаптированы к взгляду на свои ноги"**: the
+/// owner looked straight down at his feet with an empty hand at a field of
+/// ninety-five and found a tall box of skin standing up the middle of the
+/// frame and a block of sleeve in its bottom right corner -- the figure's
+/// arms seen end on from above, read as pillars.
+///
+/// ```text
+/// GPU_REPRO_DIR=D:/primitive-night/feet FEET_TAG=before \
+///     cargo test -p primitive_client --lib looking_at_one_s_own_feet -- --ignored --nocapture
+/// ```
+///
+/// One sheet a field and a thing held -- nothing, a knife, an axe, a block,
+/// a flower -- `{tag}-fov{fov}-{thing}.png`: standing, a look 0, 30, 50, 65,
+/// 75, 85 and 89 degrees down along the top row, and walking at the same
+/// looks along the bottom. `{tag}-swing-{thing}-{fov}.png` is a blow
+/// caught at five moments, 85 degrees down; `{tag}-sweep-{fov}.png` a slow
+/// look from level to 89 degrees and back up, an empty hand, every fourth
+/// frame. Half size; the single frames beside them are whole.
+#[test]
+#[ignore = "a tool: needs a GPU; photographs looks down at the feet to GPU_REPRO_DIR"]
+fn looking_at_one_s_own_feet() {
+    use primitive_shared::types::{BLOCK_FLINT_KNIFE, BLOCK_FLOWER};
+    let Some((device, queue)) = crate::engine::test_gpu() else {
+        println!("no GPU adapter on this machine; skipping");
+        return;
+    };
+    let out = std::env::var("GPU_REPRO_DIR").unwrap_or_else(|_| ".".to_string());
+    let tag = std::env::var("FEET_TAG").unwrap_or_else(|_| "after".to_string());
+    let only = std::env::var("FEET_ONLY").ok();
+    let wanted = |what: &str| only.as_ref().is_none_or(|only| only.split(',').any(|o| o == what));
+    std::fs::create_dir_all(&out).expect("output directory");
+    let textures = TextureManager::load(device, queue, assets(), 16).expect("textures load");
+    let world = world(device, queue, &textures);
+    let rig = Rig::new(device, queue, &textures, assets(), (960, 540), 4);
+    let walking = crate::logic::physics::DEFAULT_MOVE_SPEED;
+    let air = primitive_shared::types::BLOCK_AIR;
+    let things = [("empty", air), ("knife", BLOCK_FLINT_KNIFE), ("axe", BLOCK_STONE_AXE), ("block", BLOCK_COBBLESTONE), ("flower", BLOCK_FLOWER)];
+    let downs = [0.0, 30.0, 50.0, 65.0, 75.0, 85.0, 89.0];
+    let sheet = |rows: &[Vec<image::RgbaImage>]| -> image::RgbaImage {
+        const GAP: u32 = 4;
+        let (w, h) = (480, 270);
+        let across = rows.iter().map(Vec::len).max().unwrap_or(0) as u32;
+        let mut sheet = image::RgbaImage::from_pixel(across * (w + GAP), rows.len() as u32 * (h + GAP), image::Rgba([40, 40, 40, 255]));
+        for (r, row) in rows.iter().enumerate() {
+            for (c, picture) in row.iter().enumerate() {
+                let small = image::imageops::resize(picture, w, h, image::imageops::FilterType::Triangle);
+                image::imageops::overlay(&mut sheet, &small, i64::from(c as u32 * (w + GAP)), i64::from(r as u32 * (h + GAP)));
+            }
+        }
+        sheet
+    };
+    for fov in [95.0f32, 70.0] {
+        for (name, held) in things {
+            if !wanted(name) {
+                continue;
+            }
+            let mut rows = Vec::new();
+            for speed in [0.0, walking] {
+                let mut row = Vec::new();
+                for down in downs {
+                    let s = Mod { held, fov, speed, ..modded("feet", down) };
+                    let picture = shoot_for_the_mod(&s, device, &rig, &world, &textures);
+                    if speed == 0.0 && down >= 85.0 {
+                        let path = format!("{out}/{tag}-fov{fov}-{name}-{down}.png");
+                        picture.save(&path).expect("write png");
+                    }
+                    row.push(picture);
+                }
+                rows.push(row);
+            }
+            let path = format!("{out}/{tag}-fov{fov}-{name}.png");
+            sheet(&rows).save(&path).expect("write sheet");
+            println!("{path}");
+        }
+        if wanted("swing") {
+            for (name, held) in [("axe", BLOCK_STONE_AXE), ("knife", BLOCK_FLINT_KNIFE), ("empty", air)] {
+                let row: Vec<_> = [0.1, 0.3, 0.5, 0.7, 0.9].iter().map(|&phase| shoot_for_the_mod(&Mod { held, fov, blow: Some(phase), ..modded("swing", 85.0) }, device, &rig, &world, &textures)).collect();
+                let path = format!("{out}/{tag}-swing-{name}-{fov}.png");
+                sheet(&[row]).save(&path).expect("write sheet");
+                println!("{path}");
+            }
+        }
+        if wanted("aside") {
+            // The figure's arms in a wall for a second, then out of it: the
+            // screen's arm carried back to the figure's fist over a fifth of a
+            // second (`OwnBody::arms_aside`), every third frame of it.
+            let mut rows = Vec::new();
+            for down in [75.0f32, 89.0] {
+                let row: Vec<_> = (0..12)
+                    .map(|k| {
+                        let s = Mod { held: air, fov, buried_until: Some(60), stop: Some(60 + 3 * k), ..modded("aside", down) };
+                        shoot_for_the_mod(&s, device, &rig, &world, &textures)
+                    })
+                    .collect();
+                rows.push(row);
+            }
+            let path = format!("{out}/{tag}-aside-{fov}.png");
+            sheet(&rows).save(&path).expect("write sheet");
+            println!("{path}");
+        }
+        if wanted("sweep") {
+            // Down at thirty degrees a second from half a second in, to 89,
+            // then a second look the other way from 89: every fourth frame.
+            let mut rows = Vec::new();
+            for (from, rate) in [(0.0f32, 30.0f32), (89.0, -30.0)] {
+                let mut row = Vec::new();
+                for frame in (30..30 + 3 * 60).step_by(12) {
+                    let s = Mod { held: air, fov, tilt: Some(rate), tilt_from: from, stop: Some(frame), ..modded("sweep", if rate > 0.0 { 89.0 } else { 0.0 }) };
+                    row.push(shoot_for_the_mod(&s, device, &rig, &world, &textures));
+                }
+                rows.push(row);
+            }
+            let path = format!("{out}/{tag}-sweep-{fov}.png");
+            sheet(&rows).save(&path).expect("write sheet");
+            println!("{path}");
+        }
     }
 }
