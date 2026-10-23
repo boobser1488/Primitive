@@ -378,6 +378,232 @@ def crown_turns(name, seed):
     return {'autumn': autumn, 'thin': thin, 'bare': twigs, 'bud': buds, 'young': young}
 
 
+# -- a bare crown as crossed planes -------------------------------------------
+#
+# A bare crown drawn as cubes of the `bare` picture read as "a stack of boxes"
+# (the owner, at a winter wood): six faces of twigs a cell, the faces lined
+# up in a grid, and the edges of every cube showing as straight lines of
+# twig. So a crown cell in its bare months is two crossed planes, as a plant
+# is (`mesh::bare_crown`), and these are the pictures for them: limbs that
+# come in at the bottom edge and grow up and out, forking as they go, with
+# empty air round them. Drawn for a plane and not a face: nothing in them
+# wraps sideways (a plane's left and right edges stand inside the crown, not
+# against the next face), but they wrap top to bottom, so the cell above
+# carries on the limbs this one hands up -- a crown of them is branches
+# climbing through it rather than one sprig a cell.
+
+
+def plane_mask(seed, droop=False):
+    """Limbs from the bottom edge, growing up and out and forking: straight
+    segments only, as the cube's twigs. The first segment of each limb is two
+    texels wide; everything after it one. Returns the mask, with 2 where the
+    limb is thick, and how many texels it covers. A willow's hang down, which
+    is the same drawing turned over."""
+    for attempt in range(64):
+        rng = random.Random(seed * 101 + attempt)
+        mask = [[0] * N for _ in range(N)]
+
+        def put(x, y, value=1):
+            mask[y % N][x % N] = max(mask[y % N][x % N], value)
+
+        def stroke(x0, y0, x1, y1, value=1):
+            # Bresenham, wrapped both ways: the plane of the next cell along
+            # the same diagonal, and the one above, carry the limb on.
+            dx, dy = abs(x1 - x0), -abs(y1 - y0)
+            sx, sy = (1 if x0 < x1 else -1), (1 if y0 < y1 else -1)
+            err = dx + dy
+            while True:
+                put(x0, y0, value)
+                if x0 == x1 and y0 == y1:
+                    return
+                e2 = 2 * err
+                if e2 >= dy:
+                    err += dy
+                    x0 += sx
+                if e2 <= dx:
+                    err += dx
+                    y0 += sy
+
+        # From near the middle of the bottom edge, one leaning each way: a
+        # fork, which a crown is made of. Started near the sides they ran off
+        # one edge and on at the other and stood as two posts in a frame.
+        starts = [rng.randint(5, 7), rng.randint(9, 11)]
+        for start in starts:
+            x, y = start, N - 1
+            # Up and away from the middle of the picture: a crown's limbs
+            # fan out, they do not stand in it like posts (the first draw
+            # leaned them a quarter of this and read as sticks).
+            lean = (-1 if start < 8 else 1) * rng.uniform(0.3, 0.6)
+            thick = True
+            while y > -1:
+                length = rng.randint(3, 5)
+                nx = round(x + math.sin(lean) * length)
+                ny = round(y - math.cos(lean) * length)
+                stroke(x, y, nx, ny, 2 if thick else 1)
+                if thick:
+                    # The limb's second texel, on its lit side.
+                    stroke(x - 1, y, nx - 1, ny, 2)
+                    thick = False
+                # A side twig off the joint, out at a wide angle.
+                if rng.random() < 0.75:
+                    side = lean + rng.choice((-1, 1)) * rng.uniform(0.6, 1.1)
+                    sl = rng.randint(3, 6)
+                    sx_, sy_ = round(nx + math.sin(side) * sl), round(ny - math.cos(side) * sl)
+                    stroke(nx, ny, sx_, sy_)
+                    # ...and a twig off that, shorter still.
+                    if rng.random() < 0.4:
+                        tip = side + rng.choice((-1, 1)) * rng.uniform(0.4, 0.7)
+                        stroke(sx_, sy_, round(sx_ + math.sin(tip) * 3), round(sy_ - math.cos(tip) * 3))
+                x, y = nx, ny
+                lean = max(-0.8, min(0.8, lean + rng.uniform(-0.3, 0.3)))
+        covered = sum(1 for row in mask for v in row if v)
+        # A third of the first draw's twigs: at 52..76 texels a plane, two
+        # planes a cell and four or five cells deep, a winter oak came out a
+        # brown fleece with no sky in it -- dead leaves, not bare boughs.
+        if 34 <= covered <= 46:
+            break
+    if droop:
+        mask = mask[::-1]
+    return mask, covered
+
+
+def plane_twigs(name, seed):
+    _, bark_path, _, twig, _ = CROWNS[name]
+    bark = load(bark_path)
+    mask, _ = plane_mask(seed, droop=name == 'willow_leaves')
+    out = Image.new('RGBA', (N, N), twig + (0,))
+    for y in range(N):
+        for x in range(N):
+            if mask[y][x]:
+                c = twig_colour(bark, x, y, twig)
+                # The thick limb's left texel catches the light, its right one
+                # is in its own shade: a limb with a side to it, not a stripe.
+                if mask[y][x] == 2:
+                    lit = x + 1 < N and mask[y][x + 1] == 2
+                    c = tuple(clamp(v * (1.08 if lit else 0.86)) for v in c)
+                out.putpixel((x, y), c + (255,))
+    return out, mask
+
+
+def near_mask(mask, x, y, reach=1):
+    return any(
+        0 <= x + dx < N and mask[(y + dy) % N][x + dx]
+        for dx in range(-reach, reach + 1)
+        for dy in range(-reach, reach + 1)
+    )
+
+
+def without_lone(img, base):
+    """Takes away every texel `img` added over `base` that has fewer than two
+    added or twig neighbours: a leaf hanging alone in the air is a dot."""
+    out = img.copy()
+    for y in range(N):
+        for x in range(N):
+            p, b = img.getpixel((x, y)), base.getpixel((x, y))
+            if p[3] and p != b:
+                friends = sum(
+                    1
+                    for dx in (-1, 0, 1)
+                    for dy in (-1, 0, 1)
+                    if (dx or dy) and 0 <= x + dx < N and img.getpixel((x + dx, (y + dy) % N))[3]
+                )
+                if friends < 2:
+                    out.putpixel((x, y), b)
+    return out
+
+
+def plane_turns(name, seed, crown):
+    """The planes' three turns: `twigs_bare`, `twigs_thin` -- the tree's own
+    autumn leaves in clumps along the twigs, a third of the cube's -- and
+    `twigs_bud`, the first green in clumps along them. `crown` is the cube's
+    turns, whose autumn and bud colours these take."""
+    _, _, _, twig, bud = CROWNS[name]
+    twigs, mask = plane_twigs(name, seed)
+
+    rng = random.Random(seed + 3)
+    left = ranked(vnoise(rng, 4))
+    autumn = crown['autumn']
+    thin = twigs.copy()
+    for y in range(N):
+        for x in range(N):
+            # Only where the autumn picture has a leaf: its holes are black
+            # under their nought alpha, and drawn opaque they were soot.
+            leaf = autumn.getpixel((x, y))
+            if left[y][x] < 0.42 and leaf[3] and near_mask(mask, x, y) and not mask[y][x]:
+                thin.putpixel((x, y), leaf[:3] + (255,))
+    thin = without_lone(thin, twigs)
+
+    rng = random.Random(seed + 5)
+    swell = ranked(vnoise(rng, 8))
+    buds = twigs.copy()
+    for y in range(N):
+        for x in range(N):
+            if near_mask(mask, x, y) and swell[y][x] > 0.84:
+                l = 0.85 + 0.3 * (swell[y][x] - 0.84) / 0.16
+                buds.putpixel((x, y), tuple(clamp(c * l) for c in bud) + (255,))
+    buds = without_lone(buds, twigs)
+    return {'twigs_bare': twigs, 'twigs_thin': thin, 'twigs_bud': buds}
+
+
+def apples_on_planes(turns):
+    """The fruiting apple's planes: the oak-leaf planes with the apples of
+    the cube picture where they hang, each joined to the nearest twig by a
+    stalk of twig -- an apple in the air beside a branch is not on the tree."""
+    fruit = load('plants/apple_leaves.png')
+    apples = [(x, y) for y in range(N) for x in range(N) if fruit.getpixel((x, y))[3] and fruit.getpixel((x, y))[0] > fruit.getpixel((x, y))[1] + 50]
+    out = {}
+    bare = turns['twigs_bare']
+    twig_at = [(x, y) for y in range(N) for x in range(N) if bare.getpixel((x, y))[3]]
+    stalk = bare.getpixel(twig_at[0])
+    for turn, img in turns.items():
+        img = img.copy()
+        done = set()
+        for (ax, ay) in apples:
+            if (ax // 4, ay // 4) in done:
+                continue
+            done.add((ax // 4, ay // 4))
+            # The stalk: from the apple's top to the nearest twig, straight.
+            tx, ty = min(twig_at, key=lambda t: (t[0] - ax) ** 2 + (t[1] - ay) ** 2)
+            steps = max(abs(tx - ax), abs(ty - ay))
+            for k in range(steps + 1):
+                sx = round(ax + (tx - ax) * k / max(steps, 1))
+                sy = round(ay + (ty - ay) * k / max(steps, 1))
+                if not img.getpixel((sx, sy))[3]:
+                    img.putpixel((sx, sy), stalk)
+        for (ax, ay) in apples:
+            img.putpixel((ax, ay), fruit.getpixel((ax, ay)))
+        out[turn] = img
+    return out
+
+
+# -- snow on the turf's side ----------------------------------------------------
+#
+# A turf with snow lying on it showed the summer's cut down its side -- soil,
+# roots and green strands -- under a white field ("корни выглядят не по
+# сезону"). Snow on the top of a bank comes over the brow: these are the side
+# and the riser with a cap of it, two to four rows deep in runs a few columns
+# wide, a step darker where it sits on the turf, over the winter picture's own
+# rows -- so nothing green is left on a side under snow.
+
+
+def snowed(winter, seed):
+    snow = load('terrain/snow.png')
+    rng = random.Random(seed)
+    field = vnoise(rng, 4)
+    smean = mean_lum(snow, lambda q: True)
+    out = winter.copy()
+    # The cap's depth a column: two to four rows, from smooth noise along the
+    # top, so it changes in runs and never by one column alone.
+    depth = [2 + min(2, int(field[0][x] * 3.0)) for x in range(N)]
+    for x in range(N):
+        for y in range(depth[x]):
+            s = snow.getpixel((x, y))
+            under = y == depth[x] - 1
+            rel = max(0.85, min(1.06, lum(s) / smean)) * (0.86 if under else 1.0)
+            out.putpixel((x, y), tuple(clamp(c * rel) for c in (196, 202, 210)) + (255,))
+    return out
+
+
 def with_apples(turns):
     """The apple tree's fruiting crown: the oak-leaf crown's turns with the
     apples laid back over them, in every season -- an apple is a thing to
@@ -480,6 +706,19 @@ def main():
             written.append((CROWNS[name][0], turn, img))
     for turn, img in with_apples(crown_imgs['leaves']).items():
         written.append(('plants/apple_leaves.png', turn, img))
+    planes = {}
+    for i, name in enumerate(CROWNS):
+        planes[name] = plane_turns(name, 5000 + i * 50, crown_imgs[name])
+        for turn, img in planes[name].items():
+            written.append((CROWNS[name][0], turn, img))
+    for turn, img in apples_on_planes(planes['leaves']).items():
+        written.append(('plants/apple_leaves.png', turn, img))
+    # The snowed sides: over the winter turn where there is one (the meadow's
+    # turf), else over the picture itself (the dry turf is straw all year).
+    for i, path in enumerate(['terrain/grass_side.png', 'terrain/grass_edge.png',
+                              'terrain/dry_turf_side.png', 'terrain/dry_turf_edge.png']):
+        winter = next((img for base, turn, img in written if base == path and turn == 'winter'), None)
+        written.append((path, 'snowed', snowed(winter if winter is not None else load(path), 6000 + i)))
     for i, path in enumerate(['plants/fir_needles.png', 'plants/pine_needles.png']):
         written.append((path, 'snow', snowy(path, 3000 + i)))
     grass_autumn = next(img for base, turn, img in written if base == 'terrain/grass_top.png' and turn == 'autumn')

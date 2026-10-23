@@ -337,6 +337,7 @@ fn what_particles_look_like_where_they_are() {
                     num_indices: count,
                     solid_indices: buffers.solid_index_count.min(count),
                     leaf_end: buffers.leaf_end.min(count),
+                    twig_from: buffers.twig_from.min(count),
                     sprite_end: buffers.sprite_end.min(count),
                     leaves_solid: buffers.leaves_solid,
                     solid_groups: buffers.solid_groups.map(|end| end.min(count)),
