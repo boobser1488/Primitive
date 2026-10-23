@@ -84,7 +84,10 @@ fn snow_and_ash_lie_on_every_lowered_top_at_its_own_height_and_nothing_that_stan
     assert_eq!(rest_drop(BLOCK_SNOW_COVER, BLOCK_GRASS), 0.0);
     assert_eq!(rest_drop(BLOCK_TORCH, lowered(BLOCK_GRASS, 2)), 0.0, "a thing that stands was lowered");
     let step = faced(BLOCK_PLANK_STAIRS, Facing::West);
-    assert!(coating_rests_at(step).is_none() && !can_grow_on(BLOCK_SNOW_COVER, step), "snow lay across a step");
+    // ...and the snow on a step is its tread's (`drift::on_the_tread`): a
+    // roof of steps under snow, which the owner asked for. Ash still not.
+    assert!(coating_rests_at(step).is_none() && !can_grow_on(BLOCK_ASH, step), "ash lay across a step");
+    assert!(can_grow_on(BLOCK_SNOW_COVER, step), "the snow on a roof of steps is knocked off by the next support check");
     assert!(!can_grow_on(BLOCK_SNOW_COVER, next_bite(BLOCK_DIRT, Side::PosX).unwrap()), "snow lay on a ledge bitten from the side");
 }
 

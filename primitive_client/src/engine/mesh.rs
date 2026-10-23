@@ -2102,6 +2102,15 @@ fn snow_hides(face_index: usize, top: f32, bite: Option<([f32; 3], [f32; 3])>, n
 /// Three of eight and not one: a single drift at the corner of a porch does
 /// not whiten the floor under the bench inside it, and a lone post in a
 /// field has eight.
+///
+/// **This is the cover's answer now, and only the cover's.** Under snow
+/// with any depth to it the thing stands in a drift of its own
+/// ([`drift_box`]) and the top under it is buried: the pits this picture
+/// left in a field four eighths deep -- a stool in a square hole with a
+/// white floor -- were the owner's "никаких ям". The skirt rejected above
+/// came back for depth because the snow *is* that deep there: the z-fight
+/// with a seat flush with the snow is [`DRIFT_SINK`]'s, and a crop's stems
+/// going into the snow is what a buried crop looks like.
 #[inline]
 fn snowed_under(cache: &Neighbourhood, cell: usize, y: i32, above: BlockId, cover_table: &[u8; 1 << 16]) -> bool {
     use primitive_shared::types::{is_snow, hides_the_floor};
@@ -2121,6 +2130,159 @@ fn snowed_under(cache: &Neighbourhood, cell: usize, y: i32, above: BlockId, cove
     false
 }
 
+
+/// How far under the snow round it the top of a drift in a thing's cell is
+/// drawn, in sixteenths: a fiftieth of a texel.
+///
+/// **A table's top at six eighths stands flush with a field six eighths
+/// deep**, and so does a stool's seat at four: the two faces in one plane
+/// shimmered through each other at every distance. Sunk this little, the
+/// thing's face is the one drawn, and nobody can see a step of a
+/// hundred-and-twenty-eighth of a block between the drift and the field.
+const DRIFT_SINK: f32 = 0.125;
+
+/// **The snow a cell holds without its id saying so** (`drift`), drawn as
+/// one box of snow before whatever stands in the cell: from the floor to
+/// the snow round a thing ([`drift::drift_in`]), or from a lowered top to
+/// the floor of the layer over it ([`drift::fill_from`]).
+///
+/// One box across the cell and through the thing's legs, and nothing cut
+/// round them: the depth test hides what is under the snow, and a box is
+/// six quads where a cut round a stool's four legs is forty. Lit flat from
+/// the cell's own light, which in a field is the sky's, as the field round
+/// it is.
+///
+/// [`drift::drift_in`]: primitive_shared::drift::drift_in
+/// [`drift::fill_from`]: primitive_shared::drift::fill_from
+#[allow(clippy::too_many_arguments)]
+fn drift_box(
+    cache: &Neighbourhood,
+    cell: usize,
+    [x, y, z]: [i32; 3],
+    id: BlockId,
+    textures: &FaceLayers,
+    cover_table: &[u8; 1 << 16],
+    vertices: &mut Vec<Vertex>,
+    indices: &mut Vec<u32>,
+) {
+    use primitive_shared::drift;
+    let near = |dx: i32, dy: i32, dz: i32| cache.block(x + dx, y + dy, z + dz);
+    let (from, to, lit_from) = match drift::drift_in(id, near) {
+        0 => match drift::fill_from(id, near) {
+            Some(rest) => (rest * 16.0, 16.0, 1),
+            None => return,
+        },
+        eighths => (0.0, f32::from(eighths) * 2.0 - DRIFT_SINK, 0),
+    };
+    // The floor is never seen, and neither is the top of a hollow's snow,
+    // which the layer over it stands on. A side against a wall is buried.
+    let mut open = 0b10u8;
+    if lit_from == 1 || cover_table[near(0, 1, 0) as usize] == FULL_COVER {
+        open |= 0b1;
+    }
+    for (bit, (dx, dz)) in [(2u8, (1, 0)), (3, (-1, 0)), (4, (0, 1)), (5, (0, -1))] {
+        if cover_table[near(dx, 0, dz) as usize] == FULL_COVER {
+            open |= 1 << bit;
+        }
+    }
+    let snow = primitive_shared::types::BLOCK_SNOW;
+    let (top, side) = (textures.layer_for_face(snow, 0), textures.layer_for_face(snow, 2));
+    let light = cache.light_near(cell, y, 0, lit_from, 0);
+    push_box_as_written(
+        [x as f32, y as f32, z as f32],
+        [0.0, from, 0.0],
+        [16.0, to, 16.0],
+        0,
+        None,
+        [top, top, side, side, side, side],
+        true,
+        light & 0x0F,
+        (light >> 4) & 0x0F,
+        0,
+        open,
+        vertices,
+        indices,
+    );
+}
+
+/// **The snow on a step** (`drift::on_the_tread`): a sheet on the riser's
+/// top, a texel's quarter over it, and on the tread either the same sheet
+/// (the cover) or a box of snow from the tread up as deep as the layer over
+/// the step says, to the riser's top at the most -- sunk by [`DRIFT_SINK`]
+/// there, so the riser's top and the snow beside it do not shimmer.
+///
+/// The tread's box runs across the whole cell, under the riser too, where
+/// the riser hides it; cutting it to the tread would be one more case for
+/// every corner shape a stair takes, for faces nobody can see.
+#[allow(clippy::too_many_arguments)]
+fn step_cover(
+    cache: &Neighbourhood,
+    cell: usize,
+    [x, y, z]: [i32; 3],
+    lying: BlockId,
+    step: BlockId,
+    textures: &FaceLayers,
+    cover_table: &[u8; 1 << 16],
+    vertices: &mut Vec<Vertex>,
+    indices: &mut Vec<u32>,
+) {
+    let near = |dx: i32, dy: i32, dz: i32| cache.block(x + dx, y - 1 + dy, z + dz);
+    let snow = primitive_shared::types::BLOCK_SNOW;
+    let (sheet, top, side) = (
+        textures.layer_for_face(primitive_shared::types::BLOCK_SNOW_COVER, 0),
+        textures.layer_for_face(snow, 0),
+        textures.layer_for_face(snow, 2),
+    );
+    let light = cache.light_near(cell, y, 0, 0, 0);
+    let (sky, block_light) = (light & 0x0F, (light >> 4) & 0x0F);
+    let at = [x as f32, y as f32, z as f32];
+    let deep = primitive_shared::drift::on_the_tread(step, lying);
+    for (min, max) in primitive_shared::geometry::step_boxes(step, near).iter() {
+        if deep.is_some() && max[1] < 0.99 {
+            continue;
+        }
+        let level = (max[1] - 1.0) * 16.0;
+        push_box_as_written(
+            at,
+            [min[0] * 16.0, level, min[2] * 16.0],
+            [max[0] * 16.0, level + 0.25, max[2] * 16.0],
+            0,
+            None,
+            [sheet; 6],
+            true,
+            sky,
+            block_light,
+            0,
+            0b11_1110,
+            vertices,
+            indices,
+        );
+    }
+    let Some(eighths) = deep else {
+        return;
+    };
+    let mut open = 0b10u8;
+    for (bit, (dx, dz)) in [(2u8, (1, 0)), (3, (-1, 0)), (4, (0, 1)), (5, (0, -1))] {
+        if cover_table[near(dx, 0, dz) as usize] == FULL_COVER {
+            open |= 1 << bit;
+        }
+    }
+    push_box_as_written(
+        at,
+        [0.0, -8.0, 0.0],
+        [16.0, -8.0 + f32::from(eighths) * 2.0 - DRIFT_SINK, 16.0],
+        0,
+        None,
+        [top, top, side, side, side, side],
+        true,
+        sky,
+        block_light,
+        0,
+        open,
+        vertices,
+        indices,
+    );
+}
 
 /// How much of its cell a block hides, in eighths, from a table built
 /// once for every id there is.
@@ -3480,6 +3642,14 @@ pub fn build_mesh(
                 let gx = origin_x + x;
                 let gz = origin_z + z;
 
+                // **The snow this cell holds without its id saying so**
+                // (`drift`): round a thing standing in a field of it, and in
+                // the hollow of a lip or a slab under a layer. Drawn before
+                // whatever the cell is, which then draws as it always has.
+                if cover != FULL_COVER {
+                    drift_box(cache, cell, [x, y, z], id, textures, cover_table, vertices, indices);
+                }
+
                 // What climate this block grew in, for anything alive.
                 // Zero -- "no tint" -- for everything else, which is
                 // most of the world.
@@ -3801,6 +3971,18 @@ pub fn build_mesh(
                 }
 
                 let plain = plain_cube::known(id);
+                // **Snow on a step lies on its tread and on its riser's top**
+                // (`drift::on_the_tread`): one sheet at the floor of this
+                // cell was the riser's level only, floating half a block over
+                // the tread of every step of a thatched roof, and a layer
+                // here stood a block over the tread.
+                if primitive_shared::dig::fallen_snow(id).is_some() {
+                    let under = cache.block_near(cell, y, 0, -1, 0);
+                    if primitive_shared::drift::on_a_step(under) {
+                        step_cover(cache, cell, [x, y, z], id, under, textures, cover_table, vertices, indices);
+                        continue;
+                    }
+                }
                 if !plain && is_flat(id) {
                     // **On the real top of what it lies on**: a lip on a
                     // slope, a floor dug down (`types::rest_drop`). From the
@@ -4959,6 +5141,17 @@ pub fn build_mesh(
                 // (`Turn::Snowed`). Not where the year is switched off: that
                 // is the world before the year, for a before-and-after.
                 let snowed_over = year_columns.key.is_some() && primitive_shared::types::is_snow(above);
+                // **A top under snow this cell does not hold in its id**
+                // (`drift_box`): the floor under a thing standing in a drift,
+                // and a lip's top under the snow in its hollow. Buried, and
+                // not drawn -- under the drift's own box it is a face nobody
+                // can see, and the turf under a stool was the face the
+                // snow's picture was painted on before (`snowed_under`).
+                let top_buried = (cover_table[above as usize] != FULL_COVER
+                    && above != BLOCK_AIR
+                    && primitive_shared::drift::drift_in(above, |dx, dy, dz| cache.block(x + dx, y + 1 + dy, z + dz)) > 0)
+                    || ((bite.is_some() || top < 1.0)
+                        && primitive_shared::drift::fill_from(id, |dx, dy, dz| cache.block(x + dx, y + dy, z + dz)).is_some());
 
                 #[cfg(test)]
                 let faces_started = phase_clock::started();
@@ -5082,6 +5275,9 @@ pub fn build_mesh(
                     // between every two drifts, twice the triangles of the
                     // snow anyone could see.
                     if !is_liquid(id) && snow_hides(face_index, top, bite, neighbor_id) {
+                        continue;
+                    }
+                    if face_index == 0 && top_buried {
                         continue;
                     }
                     if !(part_height && face_index == 1)

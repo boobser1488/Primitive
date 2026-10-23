@@ -7971,7 +7971,9 @@ pub fn rest_drop(lying: BlockId, ground: BlockId) -> f32 {
     if !is_flat(lying) || has_full_top(ground) {
         return 0.0;
     }
-    coating_rests_at(ground).map_or(0.0, |top| 1.0 - top)
+    // ...and the snow on a slab of a roof at the slab's half
+    // (`drift::snow_floor`): nothing else flat lies on a slab.
+    crate::drift::snow_floor(ground).map_or(0.0, |top| 1.0 - top)
 }
 
 /// **How far below the floor of its own cell a thing set down by hand on
@@ -9594,6 +9596,12 @@ pub fn can_grow_on(plant: BlockId, ground: BlockId) -> bool {
     // not fill, which is the one thing layers exist to avoid.
     if is_loose_layer(plant) {
         return has_full_top(ground);
+    }
+    // **Snow lies on a roof** (`drift`): the cover on a slab at its half and
+    // on a step over its tread and its riser. Nothing else flat is held by
+    // either, so the roof's snow is not a reason a knife may lie on a ridge.
+    if crate::dig::fallen_snow(plant) == Some(0) && (is_step(ground) || crate::drift::is_slab(ground)) {
+        return true;
     }
     // **A pot of earth is ground for what a pot holds** (`BLOCK_PLANTER`):
     // asked before the soils below, because the pot is not any of them and

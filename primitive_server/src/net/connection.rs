@@ -1599,7 +1599,15 @@ async fn read_loop(
                     })
                     .flatten();
                 let written = if block_id == BLOCK_AIR {
-                    primitive_shared::types::block_residue(was.unwrap_or(BLOCK_AIR))
+                    // **A thing broken out of the snow leaves the snow it
+                    // stood in** (`drift::left_behind`), level with the
+                    // field round it, rather than a pit its shape.
+                    match primitive_shared::types::block_residue(was.unwrap_or(BLOCK_AIR)) {
+                        BLOCK_AIR => primitive_shared::drift::left_behind(was.unwrap_or(BLOCK_AIR), |dx, dy, dz| {
+                            ctx.world.cached_block(global_x + dx, global_y + dy, global_z + dz).unwrap_or(BLOCK_AIR)
+                        }),
+                        residue => residue,
+                    }
                 } else if potted.is_some() {
                     primitive_shared::garden::pot_at(pot_holds.map_or(0, |(_, level)| level))
                 } else {

@@ -9,6 +9,7 @@
 //! | `lighting`   | how light travels, and the map it fills in |
 //! | `geometry`   | intersection tests both sides need to agree about |
 //! | `dig`        | a rock taken apart a slice at a time: the bite, and where it is kept |
+//! | `drift`      | the snow a cell holds without its id saying so: round a thing, in a hollow |
 //! | `weathering` | boards left out in the rain: wet while it falls, dry again after |
 
 pub mod types;
@@ -17,4 +18,5 @@ pub mod packed;
 pub mod lighting;
 pub mod geometry;
 pub mod dig;
+pub mod drift;
 pub mod weathering;
