@@ -199,10 +199,109 @@ pub fn spot(cell: [i32; 3], block: BlockId) -> Spot {
     Spot { middle, turn, half, height }
 }
 
+/// Half the width of a strand of hop bine, in blocks: four texels, so the
+/// eight columns its picture is drawn in (`tools/draw_hop.py`) are a
+/// sixteenth of a block each, as every other picture in the world is.
+pub const BINE_HALF: f32 = 0.25;
+
+/// How far each strand of a bine's middle may stand from the bine's, in
+/// blocks, so the two do not cross at one line down the middle like a cross
+/// of grass.
+const BINE_PART: f32 = 0.05;
+
+/// **The two strands of a cell of hop bine**, as four corners each in the
+/// cell's units, foot, foot, top, top -- the full height of the cell, since a
+/// bine runs on through its floor.
+///
+/// "текстура лианы выглядит слишком мелко, а коллизия больше самой лианы".
+/// A bine was three strands a quarter of a block across, wearing their
+/// sixteen-wide picture four times down a cell -- a texel a sixty-fourth of
+/// a block -- and it was aimed at by the box of a whole cross of grass, half
+/// as wide again as anything drawn. Here the strands are what both the
+/// drawing (`plant_model::vine`) and the aim (`geometry::block_box_for_aim`)
+/// read, so the box is the strands and nothing round them; and a strand is
+/// half a block across, wearing the eight columns of its picture once, a
+/// texel a sixteenth. Three ways to get there were weighed:
+///
+/// * **A strand a whole block wide wearing the whole picture** -- a cross of
+///   grass hung upside down. At the density, and a curtain: two of them a
+///   cell is a hedge hanging off a bough, wider than the leaf it hangs from
+///   is deep.
+/// * **Three narrow strands wearing the middle of the old picture**: the
+///   leaves, which reached across the whole sixteen columns, cut off at both
+///   sides of every strand.
+/// * **Two strands half a block across, the picture redrawn to their width
+///   (chosen)**: the old picture's own leaves and cones, rearranged into the
+///   eight middle columns. Two rather than three, because three half-block
+///   strands in a cell are a block and a half of leaves, a bush.
+///
+/// The strands cross near the middle of the bine's spot -- from the column,
+/// so every cell of one bine has the same two and they run through the
+/// floors unbroken -- one along the spot's turn and the other square to it,
+/// each a little off the middle its own way. Never out of the cell: the
+/// spot wanders at most `MOST_WANDER`, a strand reaches `BINE_HALF` and is
+/// moved `BINE_PART`, and the three are less than the half cell less
+/// `MARGIN`.
+pub fn bine_strands(cell: [i32; 3]) -> [[[f32; 3]; 4]; 2] {
+    let spot = spot(cell, BLOCK_HOP);
+    let word = hash(cell[0], 0x0B1E, cell[2]);
+    let unit = |shift: u32| ((word >> shift) & 0xFF) as f32 / 255.0 * 2.0 - 1.0;
+    let (sin, cos) = spot.turn.sin_cos();
+    [(cos, sin, 0u32), (-sin, cos, 16u32)].map(|(dx, dz, bits)| {
+        let mx = spot.middle[0] + unit(bits) * BINE_PART;
+        let mz = spot.middle[1] + unit(bits + 8) * BINE_PART;
+        let a = (mx - dx * BINE_HALF, mz - dz * BINE_HALF);
+        let b = (mx + dx * BINE_HALF, mz + dz * BINE_HALF);
+        [[a.0, 0.0, a.1], [b.0, 0.0, b.1], [b.0, 1.0, b.1], [a.0, 1.0, a.1]]
+    })
+}
+
+/// The box round a cell of hop bine's two strands, in the cell's units.
+pub fn bine_bounds(cell: [i32; 3]) -> ([f32; 3], [f32; 3]) {
+    bine_strands(cell).iter().flatten().fold(([f32::MAX; 3], [f32::MIN; 3]), |(lo, hi), p| {
+        ([lo[0].min(p[0]), lo[1].min(p[1]), lo[2].min(p[2])], [hi[0].max(p[0]), hi[1].max(p[1]), hi[2].max(p[2])])
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::types::{BLOCK_BERRY_BUSH, BLOCK_FLOWER, BLOCK_TALL_GRASS, PLANT_TOP};
+
+    #[test]
+    fn a_bine_is_aimed_at_round_its_strands_and_they_stay_in_their_cell() {
+        // "коллизия больше самой лианы": the box the crosshair stops at is
+        // the two strands' and nothing round them, every strand is in its
+        // cell, and the box is never a sliver -- the strands are square to
+        // each other, so a bine is something to aim at from every side.
+        for x in -24..24 {
+            for z in -24..24 {
+                let cell = [x, 50, z];
+                let (lo, hi) = bine_bounds(cell);
+                let (alo, ahi) = crate::geometry::block_box_for_aim(BLOCK_HOP, x, 50, z, false).unwrap();
+                for axis in 0..3 {
+                    let at = [x as f32, 50.0, z as f32][axis];
+                    assert!(
+                        (alo[axis] - at - lo[axis]).abs() < 1e-5 && (ahi[axis] - at - hi[axis]).abs() < 1e-5,
+                        "the bine at {cell:?} is aimed at {alo:?}..{ahi:?}, drawn {lo:?}..{hi:?}"
+                    );
+                }
+                for p in bine_strands(cell).iter().flatten() {
+                    assert!(
+                        (MARGIN - 1e-5..=1.0 - MARGIN + 1e-5).contains(&p[0]) && (MARGIN - 1e-5..=1.0 - MARGIN + 1e-5).contains(&p[2]),
+                        "a strand of the bine at {cell:?} leaves its cell at {p:?}"
+                    );
+                }
+                assert!(hi[0] - lo[0] > 0.3 && hi[2] - lo[2] > 0.3, "the bine at {cell:?} is a sliver: {lo:?}..{hi:?}");
+                for strand in bine_strands(cell) {
+                    let across = (strand[1][0] - strand[0][0]).hypot(strand[1][2] - strand[0][2]);
+                    assert!((across - 2.0 * BINE_HALF).abs() < 1e-5, "a strand at {cell:?} is {across} across");
+                }
+                // One bine, one rope: the cell under has the same strands.
+                assert_eq!(bine_strands(cell), bine_strands([x, 49, z]));
+            }
+        }
+    }
 
     fn cells() -> impl Iterator<Item = [i32; 3]> {
         (-24..24).flat_map(|x| (30..34).flat_map(move |y| (-24..24).map(move |z| [x, y, z])))

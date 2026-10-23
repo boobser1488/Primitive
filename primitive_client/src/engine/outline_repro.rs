@@ -52,6 +52,14 @@ fn furniture() -> Vec<(&'static str, (i32, i32, i32), BlockId)> {
     ]
 }
 
+/// Where the two-by-two rack's near bottom is ("когда пытаешься сломать
+/// сушилку, её обводка выглядит как маленькая сушилка").
+const BIG_RACK: (i32, i32, i32) = (30, 4, 14);
+
+/// The lowest cell of a bine of hop three long, under a leaf ("коллизия больше
+/// самой лианы").
+const BINE_FOOT: (i32, i32, i32) = (18, 5, 20);
+
 /// Where the lean-to's mouth is, and which way it faces.
 const HUT_MOUTH: (i32, i32, i32) = (8, 4, 26);
 
@@ -75,6 +83,11 @@ fn scene() -> Vec<((i32, i32, i32), BlockId)> {
             placed.push(((at.0, at.1, at.2 - 1), bed_half(Facing::South, true)));
         }
     }
+    placed.extend(primitive_shared::types::rack_cells(BIG_RACK, Facing::North));
+    for dy in 0..3 {
+        placed.push(((BINE_FOOT.0, BINE_FOOT.1 + dy, BINE_FOOT.2), primitive_shared::types::BLOCK_HOP));
+    }
+    placed.push(((BINE_FOOT.0, BINE_FOOT.1 + 3, BINE_FOOT.2), primitive_shared::types::BLOCK_LEAVES));
     placed.extend(primitive_shared::lean_to::cells_from_mouth(HUT_MOUTH, Facing::South));
     placed
 }
@@ -100,9 +113,29 @@ fn hitting(
         .flatten();
     let seconds = primitive_shared::dig::swing_seconds_made(block, tool, primitive_shared::quality::Quality::PLAIN).unwrap_or(1.0);
     mining.update(Some((cell, block)), true, seconds * share, tool, primitive_shared::quality::Quality::PLAIN);
+    let before = std::env::var("OUTLINE_TAG").as_deref() == Ok("before");
     mining.fit_outline(|cell, block| {
+        // The box a bine was aimed at before `plant_spot::bine_strands`: the
+        // box of the spot's cross, never under half a block across.
+        if before && primitive_shared::types::block_kind(block) == primitive_shared::types::BLOCK_HOP {
+            let (mut lo, mut hi) = primitive_shared::plant_spot::spot([cell.0, cell.1, cell.2], block).bounds();
+            for axis in [0, 2] {
+                if hi[axis] - lo[axis] < 0.5 {
+                    let middle = (lo[axis] + hi[axis]) * 0.5;
+                    lo[axis] = (middle - 0.25).clamp(0.0, 0.5);
+                    hi[axis] = lo[axis] + 0.5;
+                }
+            }
+            let c = [cell.0 as f32, cell.1 as f32, cell.2 as f32];
+            return Some(([c[0] + lo[0], c[1] + lo[1], c[2] + lo[2]], [c[0] + hi[0], c[1] + hi[1], c[2] + hi[2]]));
+        }
         primitive_shared::geometry::block_box_for_aim_near(block, cell.0, cell.1, cell.2, false, |dx, dy, dz| near(cell.0 + dx, cell.1 + dy, cell.2 + dz))
     });
+    // `OUTLINE_TAG=before` is the outline as it was before `fit_rack`: each
+    // cell of a big rack outlined as the one-cell frame.
+    if !before {
+        mining.fit_rack(|at| Some(near(at.0, at.1, at.2)));
+    }
     let (mut av, mut ai) = (Vec::new(), Vec::new());
     mining.build_overlay_into(ORIGIN, None, &mut av, &mut ai);
     let (mut cv, mut ci) = (Vec::new(), Vec::new());
@@ -188,6 +221,22 @@ fn what_the_outline_looks_like() {
         let cracked = hitting(&world, &textures, &placed, cell, 0.7);
         shoot(&rig, device, &world, &cracked, (eye, centre), DAY, &format!("{out}/cracks_{tag}_{name}.png"));
     }
+    // The big rack, aimed at each of its four cells in turn: one outline round
+    // the frame, whichever is hit.
+    let middle = Vec3::new(BIG_RACK.0 as f32 + 1.0, GROUND + 0.9, BIG_RACK.2 as f32 + 0.5);
+    for (n, (cell, _)) in primitive_shared::types::rack_cells(BIG_RACK, Facing::North).into_iter().enumerate() {
+        let eye = middle + Vec3::new(1.6, 1.0, 2.4);
+        let overlay = hitting(&world, &textures, &placed, cell, 0.0);
+        shoot(&rig, device, &world, &overlay, (eye, middle), DAY, &format!("{out}/outline_{tag}_big_rack_{n}.png"));
+        let cracked = hitting(&world, &textures, &placed, cell, 0.7);
+        shoot(&rig, device, &world, &cracked, (eye, middle), DAY, &format!("{out}/cracks_{tag}_big_rack_{n}.png"));
+    }
+    // The bine's lowest cell, from a step off and level with it, and from
+    // under it.
+    let foot = Vec3::new(BINE_FOOT.0 as f32 + 0.5, BINE_FOOT.1 as f32 + 0.5, BINE_FOOT.2 as f32 + 0.5);
+    let overlay = hitting(&world, &textures, &placed, BINE_FOOT, 0.0);
+    shoot(&rig, device, &world, &overlay, (foot + Vec3::new(0.6, 0.3, 1.9), foot), DAY, &format!("{out}/outline_{tag}_bine.png"));
+    shoot(&rig, device, &world, &overlay, (foot + Vec3::new(1.6, 0.2, 0.7), foot), DAY, &format!("{out}/outline_{tag}_bine_side.png"));
     // The hut, aimed at its mouth.
     let overlay = hitting(&world, &textures, &placed, HUT_MOUTH, 0.0);
     let mouth = Vec3::new(HUT_MOUTH.0 as f32 + 0.5, GROUND + 0.6, HUT_MOUTH.2 as f32 + 0.5);

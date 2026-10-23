@@ -7354,12 +7354,22 @@ pub(crate) fn unsupported_run(
     ground: primitive_shared::types::BlockId,
     column: &[primitive_shared::types::BlockId],
 ) -> usize {
-    use primitive_shared::types::{can_grow_on, BLOCK_AIR};
+    use primitive_shared::types::{can_grow_on, support_at, BLOCK_AIR};
 
     let mut under = ground;
     let mut count = 0;
     for &block in column {
-        if can_grow_on(block, under) {
+        // **Only what stands on the cell under it.** A bine of hop, hanging
+        // moss and a stalactite are held from above (`types::support_at`), so
+        // the cell under one is not its ground and air there takes nothing
+        // away from it. Asked about the air anyway, a bine was told it could
+        // not grow on air -- which it cannot, from *below* -- and the whole
+        // of it came down when its lowest cell was cut ("если сломать нижний
+        // кусок лианы, падает вся лиана"). What hangs from the cell that went
+        // is the run down's business (`collapse_unsupported`), and a thing
+        // held from the side is the ring's; the run up stops at either, as
+        // it stops at anything that holds itself up.
+        if support_at(block) != (0, -1, 0) || can_grow_on(block, under) {
             break;
         }
         count += 1;
@@ -19672,6 +19682,21 @@ mod support_tests {
     #[test]
     fn nothing_falls_out_of_an_empty_column() {
         assert_eq!(unsupported_run(BLOCK_AIR, &[]), 0);
+    }
+
+    #[test]
+    fn cutting_the_lowest_cell_of_a_bine_leaves_the_rest_hanging_from_its_bough() {
+        // The run up from the cut cell meets the bine above it, which is held
+        // by the bough over it and not by the air the cut left: none of it
+        // comes down. The same for moss under a crown and a stalactite under
+        // its roof.
+        use primitive_shared::types::{BLOCK_HANGING_MOSS, BLOCK_HOP, BLOCK_STALACTITE};
+        assert_eq!(unsupported_run(BLOCK_AIR, &[BLOCK_HOP; 4]), 0);
+        assert_eq!(unsupported_run(BLOCK_AIR, &[BLOCK_HANGING_MOSS]), 0);
+        assert_eq!(unsupported_run(BLOCK_AIR, &[BLOCK_STALACTITE]), 0);
+        // ...and a tuft under a bine still goes with its soil, and stops the
+        // run where the bine begins.
+        assert_eq!(unsupported_run(BLOCK_AIR, &[BLOCK_TALL_GRASS, BLOCK_HOP, BLOCK_HOP]), 1);
     }
 }
 

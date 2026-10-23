@@ -88,6 +88,9 @@ const SETTLE_COLOR: [f32; 3] = [0.62, 0.60, 0.54];
 /// A box as its (min, max) corners, in world space.
 type Corners = ([f32; 3], [f32; 3]);
 
+/// A cell of the world.
+type Cell = (i32, i32, i32);
+
 /// Progress against one block.
 #[derive(Default)]
 pub struct Mining {
@@ -107,6 +110,9 @@ pub struct Mining {
     /// The box the outline and the cracks go on, and the cell it was fitted
     /// to, when the world round the target decides it. See `fit_outline`.
     outline: Option<((i32, i32, i32), Corners)>,
+    /// The cell aimed at and the near bottom of the two-by-two rack it is a
+    /// cell of, when it is one of four standing whole. See `fit_rack`.
+    whole_rack: Option<(Cell, Cell)>,
     /// Whether the dig under way lifts the thing whole (`garden::uproots`),
     /// and whether the caller wants the next one to. See `set_careful`.
     careful: bool,
@@ -233,6 +239,35 @@ impl Mining {
     /// keeps the old box.
     pub fn fit_outline(&mut self, boxed: impl Fn((i32, i32, i32), BlockId) -> Option<Corners>) {
         self.outline = self.target.and_then(|(cell, block)| Some((cell, mow_box(cell, block).or_else(|| boxed(cell, block))?)));
+    }
+
+    /// Says whether the target is a cell of a whole two-by-two rack, once a
+    /// frame beside `fit_outline`, with the world in reach (`block_at`).
+    ///
+    /// **A rack is outlined and cracked as the rack it is, not as the cell
+    /// aimed at** ("когда пытаешься сломать сушилку, её обводка выглядит как
+    /// маленькая сушилка"). The outline is the model's own faces
+    /// (`model_quads`), and asked of one cell the mesher's emitter has only
+    /// one answer -- the one-cell frame of an older save (`RackColumns::Lone`)
+    /// -- so the four cells of a big rack were each outlined as a small rack
+    /// standing inside it. The rack comes down whole when any cell of it is
+    /// broken, so the frame the mesher draws from its near bottom is what is
+    /// being broken, and that is what is outlined.
+    ///
+    /// Whole or not is `types::rack_whole`, the rules' own answer, the one
+    /// the mesher draws by: a lone cell is still outlined as the small frame
+    /// it is drawn as.
+    pub fn fit_rack(&mut self, block_at: impl Fn((i32, i32, i32)) -> Option<BlockId>) {
+        self.whole_rack = self.target.and_then(|(cell, block)| {
+            primitive_shared::types::rack_whole(cell, block, &block_at)
+                .then(|| (cell, primitive_shared::types::rack_anchor(cell, block)))
+        });
+    }
+
+    /// The near bottom of the whole rack `cell` belongs to, if `fit_rack`
+    /// found it one.
+    fn rack_anchor(&self, cell: (i32, i32, i32)) -> Option<(i32, i32, i32)> {
+        self.whole_rack.and_then(|(fitted, anchor)| (fitted == cell).then_some(anchor))
     }
 
     /// The box the outline and the cracks are drawn on.
@@ -543,7 +578,7 @@ impl Mining {
         };
         let at = [cell.0 as f32 - origin.x, cell.1 as f32 - origin.y - drop, cell.2 as f32 - origin.z];
         let mut bars = Bars::default();
-        if let Some(quads) = model_quads(block, cell, at, lid) {
+        if let Some(quads) = model_quads(block, cell, at, lid, self.rack_anchor(cell)) {
             for quad in quads {
                 frame_quad(quad.map(glam::Vec3::from), &mut bars);
             }
@@ -783,7 +818,7 @@ impl Mining {
         // pattern, and the sliver is at the same scale as everywhere else.
         // The cost the first choice was made to avoid is real and accepted:
         // a part too small to hold a crack shows the damage late.
-        if let Some(faces) = model_faces(block, cell, at, lid) {
+        if let Some(faces) = model_faces(block, cell, at, lid, self.rack_anchor(cell)) {
             // Only where a face can be seen: see `seen_faces`.
             #[cfg(test)]
             let faces = if EVERY_FACE_CRACKS.load(std::sync::atomic::Ordering::Relaxed) { faces } else { seen_faces(faces, at[1]) };
@@ -818,7 +853,13 @@ impl Mining {
 /// is not cracked part by part is outlined whole: **a lean-to is one thing**,
 /// put down and fallen in as all fifteen cells together, so the outline of
 /// the cell aimed at would frame a slice of a hut that comes down whole.
-fn model_quads(block: BlockId, cell: (i32, i32, i32), at: [f32; 3], lid: Option<f32>) -> Option<Vec<[[f32; 3]; 4]>> {
+fn model_quads(
+    block: BlockId,
+    cell: (i32, i32, i32),
+    at: [f32; 3],
+    lid: Option<f32>,
+    rack: Option<(i32, i32, i32)>,
+) -> Option<Vec<[[f32; 3]; 4]>> {
     let mut quads = Vec::new();
     if let Some(species) = primitive_shared::animals::Species::of_carcass(block) {
         crate::logic::animal_model::fallen_quads(
@@ -858,7 +899,7 @@ fn model_quads(block: BlockId, cell: (i32, i32, i32), at: [f32; 3], lid: Option<
         let faces: Vec<ModelFace> = vertices.chunks_exact(4).map(|q| [0, 1, 2, 3].map(|n| (q[n].position, q[n].uv()))).collect();
         return Some(seen_faces(faces, at[1]).into_iter().map(|face| face.map(|(corner, _)| corner)).collect());
     }
-    model_faces(block, cell, at, lid).map(|faces| seen_faces(faces, at[1]).into_iter().map(|face| face.map(|(corner, _)| corner)).collect())
+    model_faces(block, cell, at, lid, rack).map(|faces| seen_faces(faces, at[1]).into_iter().map(|face| face.map(|(corner, _)| corner)).collect())
 }
 
 /// **The cracks on every face of a model, buried or not**, as they were
@@ -1036,13 +1077,28 @@ pub(crate) type ModelFace = [([f32; 3], [f32; 2]); 4];
 /// the things the player was looking at inside it. `lid` is the swing the
 /// frame is drawing, and the body and the lid come from the same two calls it
 /// makes.
-fn model_faces(block: BlockId, cell: (i32, i32, i32), at: [f32; 3], lid: Option<f32>) -> Option<Vec<ModelFace>> {
+///
+/// `rack` is the near bottom of the whole two-by-two rack this cell is one of
+/// (`Mining::fit_rack`), and then the faces are the whole frame's, drawn from
+/// there as the mesher draws it (`RackColumns::Whole`) -- bare, because what
+/// hangs on it is not what the blow is breaking.
+fn model_faces(
+    block: BlockId,
+    cell: (i32, i32, i32),
+    at: [f32; 3],
+    lid: Option<f32>,
+    rack: Option<(i32, i32, i32)>,
+) -> Option<Vec<ModelFace>> {
     use crate::engine::mesh;
     use primitive_shared::types as t;
     let layers = model_layers();
     let (mut vertices, mut indices) = (Vec::new(), Vec::new());
     let kind = t::block_kind(block);
-    if matches!(kind, t::BLOCK_DRYING_RACK | t::BLOCK_HIDE_FRAME) {
+    if let (t::BLOCK_DRYING_RACK, Some(anchor)) = (kind, rack) {
+        let from = [at[0] + (anchor.0 - cell.0) as f32, at[1] + (anchor.1 - cell.1) as f32, at[2] + (anchor.2 - cell.2) as f32];
+        let near_bottom = t::rack_cell(t::block_facing(block), false, false);
+        mesh::rack_block(from, near_bottom, mesh::RackColumns::Whole(0, 0), layers, 0xFF, &mut vertices, &mut indices);
+    } else if matches!(kind, t::BLOCK_DRYING_RACK | t::BLOCK_HIDE_FRAME) {
         mesh::rack_block(at, block, mesh::RackColumns::Lone, layers, 0xFF, &mut vertices, &mut indices);
     } else if kind == t::BLOCK_JUG {
         mesh::jug_block(at, block, layers, 0xFF, &mut vertices, &mut indices);
