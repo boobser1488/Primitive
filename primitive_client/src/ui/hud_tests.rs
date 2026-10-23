@@ -1583,18 +1583,93 @@ fn a_notice_is_drawn_while_it_lasts_and_not_after() {
     assert_eq!(hud(Some(("", 1.0))).len(), quiet.len(), "an empty notice drew a plate");
 }
 
+/// The gauge at the crosshair, drawn the way the frame draws it, as the
+/// numbers that tell one picture from another.
+fn gauge_drawn(gauge: LineGauge) -> Vec<u32> {
+    let mut painter = Painter::new(FontAtlas::for_test());
+    line_gauge(&mut painter, gauge);
+    painter.vertices.iter().flat_map(|v| [v.position[0].to_bits(), v.position[1].to_bits(), v.tint[0].to_bits()]).collect()
+}
+
+/// The gauge as the frame reads it off the arms (`frame::interface::build`).
+fn arms_gauge(arms: &crate::logic::arms::Arms) -> LineGauge {
+    LineGauge::reading(None, arms.draw_power(), arms.throw_charge(), None)
+}
+
+/// **"Полоска силы при замахе лагает и не всегда появляется."** A pebble
+/// wound back on the drop key, played a frame at a time through the real
+/// `Arms`: the gauge is on the screen from the first frame of the hold,
+/// fills a step on every frame until the throw is whole -- and every frame
+/// it moves is a frame whose interface key (`UiKey`) moved, which is what
+/// lays the overlay out again; it was not on the key, and the gauge drawn
+/// on the screen stood still or never came -- and it is gone the frame the
+/// key is let go.
+#[test]
+fn a_throw_held_back_shows_its_gauge_from_the_first_frame_and_it_moves_every_frame() {
+    use crate::logic::arms::{Arms, Wants};
+    let dt = 1.0 / 60.0;
+    let start = std::time::Instant::now();
+    let mut arms = Arms::default();
+    let mut stamina = crate::logic::stamina::Stamina::new();
+    let wants = |held: bool| Wants {
+        throwable: Some(primitive_shared::types::BLOCK_PEBBLE),
+        holding: true,
+        drop_held: held,
+        ..Wants::default()
+    };
+    let full = (primitive_shared::throwing::FULL_CHARGE_SECONDS / dt) as usize;
+    let key = |gauge: LineGauge| crate::UiKey { in_game: true, line_gauge: gauge, ..crate::UiKey::default() };
+    let mut last: Option<(Vec<u32>, crate::UiKey)> = None;
+    for frame in 0..full + 10 {
+        let now = start + std::time::Duration::from_secs_f32(frame as f32 * dt);
+        arms.step(dt, now, wants(true), &mut stamina);
+        // The breath held, as `frame::arms` holds it: nothing else on the
+        // key moves while a throw is wound back.
+        if arms.is_charging() {
+            stamina.hold_breath();
+        }
+        let gauge = arms_gauge(&arms);
+        let drawn = gauge_drawn(gauge);
+        assert!(!drawn.is_empty(), "frame {frame} of the hold drew no gauge");
+        if let Some((last_drawn, last_key)) = &last {
+            if frame < full - 1 {
+                assert!(&drawn != last_drawn, "the gauge stood still on frame {frame} of the hold");
+            }
+            if &drawn != last_drawn {
+                assert!(&key(gauge) != last_key, "frame {frame} drew a new gauge and kept the interface's key");
+            }
+        }
+        last = Some((drawn, key(gauge)));
+    }
+    let now = start + std::time::Duration::from_secs_f32((full + 10) as f32 * dt);
+    arms.step(dt, now, wants(false), &mut stamina);
+    assert!(gauge_drawn(arms_gauge(&arms)).is_empty(), "the gauge outlived the throw");
+}
+
+/// **A throw's gauge says where a drop ends**: a mark on the bar at
+/// `throwing::DROPS_BELOW`, there for a throw and for nothing else -- a rod
+/// and a bow have no drop under them.
+#[test]
+fn a_throws_gauge_marks_where_a_drop_becomes_a_throw_and_a_bows_does_not() {
+    let throw = gauge_drawn(LineGauge::reading(None, None, Some(0.05), None));
+    let bow = gauge_drawn(LineGauge::reading(None, Some(0.05), None, None));
+    let rod = gauge_drawn(LineGauge::reading(Some(0.05), None, None, None));
+    assert!(throw.len() > bow.len(), "a throw's gauge has no mark on it");
+    assert_eq!(bow.len(), rod.len(), "a bow's gauge is marked as if it could drop");
+}
+
 #[test]
 fn the_line_gauge_is_drawn_only_while_there_is_a_line_to_read() {
     let mut painter = Painter::new(FontAtlas::for_test());
-    line_gauge(&mut painter, None, None);
+    line_gauge(&mut painter, LineGauge::default());
     assert!(painter.vertices.is_empty(), "the gauge was drawn with no rod in anybody's hand");
-    line_gauge(&mut painter, Some(0.5), None);
+    line_gauge(&mut painter, LineGauge { winding: Some(0.5), ..LineGauge::default() });
     let winding = painter.vertices.len();
     assert!(winding > 0, "a rod being wound back showed nothing");
     // A fish on the line reads as strain whatever the wind-up says, and
     // the two are different colours: one bar, two readings.
     let mut fighting = Painter::new(FontAtlas::for_test());
-    line_gauge(&mut fighting, Some(0.5), Some(0.5));
+    line_gauge(&mut fighting, LineGauge { winding: Some(0.5), strain: Some(0.5), drops_below: None });
     assert_eq!(fighting.vertices.len(), winding, "the two readings are not the same bar");
     let wind_colour = painter.vertices.last().expect("drawn").tint;
     let strain_colour = fighting.vertices.last().expect("drawn").tint;

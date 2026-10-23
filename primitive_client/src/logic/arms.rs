@@ -281,14 +281,19 @@ impl Arms {
                 .is_none_or(|at| now.saturating_duration_since(at).as_secs_f32() >= primitive_shared::throwing::THROW_SECONDS)
     }
 
-    /// How much of a whole throw the hold so far is, once it is a throw at
-    /// all: under `throwing::DROPS_BELOW` it is a tap, and a tap is the
-    /// drop, so there is nothing to show yet. What the gauge at the
-    /// crosshair draws (`hud::line_gauge`), the bow's draw's own gauge.
+    /// How much of a whole throw the hold so far is, from the frame the key
+    /// went down: what the gauge at the crosshair draws (`hud::line_gauge`),
+    /// the bow's draw's own gauge.
+    ///
+    /// **From the first frame, a tap's worth included.** It used to answer
+    /// nothing under `throwing::DROPS_BELOW`, on the argument that a tap is
+    /// the drop and there is nothing to show -- and a seventh of a second of
+    /// a hold the screen did not answer read as a gauge that "не всегда
+    /// появляется". The gauge marks the line instead (`LineGauge::drops_below`):
+    /// a hold let go short of it is seen to have been a drop.
     pub fn throw_charge(&self) -> Option<f32> {
         let (held, _) = self.charging?;
-        let power = primitive_shared::throwing::charge(held);
-        (power >= primitive_shared::throwing::DROPS_BELOW).then_some(power)
+        Some(primitive_shared::throwing::charge(held))
     }
 
     /// Whether a throw is being wound back at all, a tap's worth or more:

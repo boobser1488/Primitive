@@ -80,9 +80,10 @@ pub fn build(
     stamina: &stamina::Stamina,
     sleep: &logic::posture::Sleep,
     rod_hold: &logic::fishing::Hold,
-    // How far the bow is drawn, if it is, or how far a throw has been
-    // wound back (`Arms::throw_charge`): drawn on the rod's gauge.
+    // How far the bow is drawn, if it is, and how far a throw has been
+    // wound back (`Arms::throw_charge`): both drawn on the rod's gauge.
     bow_draw: Option<f32>,
+    throw_charge: Option<f32>,
     fishing_float: Option<logic::fishing::Float>,
     touch: &platform::touch::Touch,
     journal: &ui::journal::Journal,
@@ -138,6 +139,17 @@ pub fn build(
         })
     };
     let sky_alpha = hud_attention.sky_hint(now, sky_reading.is_some());
+    // **The gauge at the crosshair, read once and used twice**: on the key
+    // and in the drawing, so the two cannot disagree about it. See
+    // `hud::LineGauge` for what not keying on it looked like.
+    let line_gauge = hud::LineGauge::reading(
+        rod_hold.charge(),
+        bow_draw,
+        throw_charge,
+        fishing_float
+            .filter(|float| float.phase == logic::fishing::Phase::Fighting)
+            .map(|float| float.strain),
+    );
     crate::ui::style::poll();
     let key = UiKey {
         style: crate::ui::style::generation(),
@@ -179,6 +191,7 @@ pub fn build(
         // Drawn or not, and settled or still coming in: the fade itself
         // is time alone, and is `ui_animating`'s.
         sky_hint: sky_reading.filter(|_| sky_alpha > 0.0).map(|r| (r, sky_alpha >= 1.0)),
+        line_gauge,
     };
     // The parts that change with no event behind them,
     // for which time is the only trigger there is.
@@ -348,22 +361,13 @@ pub fn build(
         // go -- asked of the same place on the screen, so a player who has
         // learnt one has learnt the other. **...and a throw held back**,
         // for the third time the same question: how far will this go.
-        let charge = rod_hold.charge().or(bow_draw);
-        if charge.is_some()
-            || fishing_float.is_some_and(|float| float.phase == logic::fishing::Phase::Fighting)
-        {
+        if line_gauge.is_drawn() {
             let from = ui_vertices.len();
             let mut painter = widgets::Painter::onto(
                 graphics.textures.font,
                 std::mem::take(ui_vertices),
             );
-            hud::line_gauge(
-                &mut painter,
-                charge,
-                fishing_float
-                    .filter(|float| float.phase == logic::fishing::Phase::Fighting)
-                    .map(|float| float.strain),
-            );
+            hud::line_gauge(&mut painter, line_gauge);
             *ui_vertices = painter.into_vertices();
             widgets::scale_about(
                 &mut ui_vertices[from..],
