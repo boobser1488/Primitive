@@ -1126,3 +1126,79 @@ fn a_rider_goes_up_and_down_with_the_horse_s_back_and_on_its_stride() {
         assert!((phase - stride).abs() < 1e-6, "the horse was {stride:.2} through its stride and the rider {phase:.2}");
     }
 }
+
+/// What a watcher's screen drew of a rower and a passenger on a raft under
+/// way: the passenger glancing half a radian off the bow a second in, the
+/// rower looking a radian off it the whole time. The rower's hips against
+/// the bow, the passenger's body against where it stood on the deck before
+/// the glance, and the fastest either was drawn walking, in blocks a
+/// second -- every frame of the last second.
+struct Aboard {
+    rower_hips: f32,
+    passenger_turned: f32,
+    walking: f32,
+}
+
+fn a_raft_under_way() -> Aboard {
+    use crate::logic::player_pose::shortest_turn;
+    use primitive_shared::protocol::Posture;
+    use primitive_shared::raft::Body;
+    let mut players = RemotePlayers::default();
+    players.set_tick_rate(20.0);
+    // Rowed along its bow at a block and a half a second, coming round at a
+    // fifth of a radian a second.
+    let raft_at = |seconds: f64| {
+        let yaw = 0.3 + 0.2 * seconds as f32;
+        let along = 1.5 * seconds;
+        let mut body = Body::at_rest(10.0 + along * f64::from(yaw.cos()), 29.6, along * f64::from(yaw.sin()), yaw);
+        body.spin = 0.2;
+        body
+    };
+    let (stern, amidships) = ([-0.9f32, 0.0, 0.0], [0.6f32, 0.0, 0.3]);
+    let dt = 1.0 / 60.0;
+    let mut out = Aboard { rower_hips: 0.0, passenger_turned: 0.0, walking: 0.0 };
+    let mut passenger_before = None;
+    for frame in 0..240 {
+        let seconds = f64::from(frame) * f64::from(dt);
+        let tick = (seconds * 20.0) as u64;
+        let latest = raft_at(tick as f64 / 20.0);
+        if frame % 3 == 0 {
+            let place = |id, local: [f32; 3], posture, look: f32| {
+                let [x, y, z] = latest.world_of(local);
+                PlayerState { x, y, z, yaw: latest.yaw + look, posture, ..state(id, 0.0) }
+            };
+            let glance = if seconds >= 1.0 { 0.5 } else { 0.0 };
+            players.apply_snapshot(tick + 1, &[place(1, stern, Posture::Sitting, 1.0), place(2, amidships, Posture::Standing, glance)], None);
+        }
+        players.tick(dt);
+        let now = raft_at(seconds);
+        players.ride(&[crate::logic::riding::RaftPose { id: 7, now, latest }], dt);
+        let (rower, passenger) = (players.players[&1].pose(), players.players[&2].pose());
+        if frame == 59 {
+            passenger_before = Some(shortest_turn(now.yaw, passenger.yaw));
+        }
+        if frame >= 180 {
+            out.rower_hips = out.rower_hips.max(shortest_turn(now.yaw, rower.yaw).abs());
+            let turned = shortest_turn(now.yaw, passenger.yaw) - passenger_before.expect("a second in");
+            out.passenger_turned = out.passenger_turned.max(turned.abs());
+            out.walking = out.walking.max(rower.speed).max(passenger.speed);
+        }
+    }
+    out
+}
+
+/// "На плоту игрок не поворачивается вместе с ним", seen from the shore:
+/// the deck carries the feet of everybody on it, and a figure played back
+/// along the raft's travel was a figure walking -- a rower shuffling on the
+/// stern and turning to wherever they looked, a passenger who glanced aside
+/// swung round on their heels. The deck's travel is the deck's
+/// (`RemotePlayers::ride`), as it is for the player's own body
+/// (`OwnBody::carried`): the rower sits facing the bow, and nobody standing
+/// still on a moving raft walks.
+#[test]
+fn a_rower_and_a_passenger_on_a_raft_under_way_sit_and_stand_and_do_not_walk() {
+    let aboard = a_raft_under_way();
+    assert!(aboard.rower_hips < 0.05, "the rower sat {:.2} rad off the bow", aboard.rower_hips);
+    assert!(aboard.passenger_turned < 0.05, "the passenger turned {:.2} rad on the deck at a glance", aboard.passenger_turned);
+    assert!(aboard.walking < crate::logic::player_pose::STANDING, "somebody standing still on the raft was drawn walking at {:.2} blocks a second", aboard.walking);
+}

@@ -2615,6 +2615,237 @@ fn the_axe_swung_frame_by_frame() {
     }
 }
 
+/// What one frame of a change of slot showed of the arms (`a_change_of_slot`).
+#[derive(Debug, Clone, Copy)]
+pub(super) struct SlotFrame {
+    /// Seconds since the slot changed.
+    pub t: f32,
+    /// The screen's arms are the ones drawn (`OwnBody::screen_hands`).
+    pub screen: bool,
+    /// The figure's left arm is drawn at all.
+    pub left_drawn: bool,
+    /// How much of the figure's left arm is in the frame, 0..1 of its
+    /// sampled points; nought when it is not drawn.
+    pub left: f32,
+    /// ...and of the right arm, the figure's; one where the screen's is
+    /// drawn.
+    pub right: f32,
+}
+
+/// The share of `corners`' box, sampled five a side, in a frame `fov` high
+/// and sixteen ninths wide seen through `view`.
+fn box_in_frame(corners: &[Vec3; 8], view: glam::Mat4, fov: f32) -> f32 {
+    let (tan, wide) = ((fov * 0.5).tan(), 16.0 / 9.0);
+    let mut seen = 0;
+    let n = 5;
+    for i in 0..n {
+        for j in 0..n {
+            for k in 0..n {
+                let (a, b, c) = (i as f32 / (n - 1) as f32, j as f32 / (n - 1) as f32, k as f32 / (n - 1) as f32);
+                let lerp = |lo: usize, hi: usize, s: f32| corners[lo].lerp(corners[hi], s);
+                // bit 0 across, bit 1 up, bit 2 along (`first_person_boxes`).
+                let bottom = lerp(0, 1, a).lerp(lerp(2, 3, a), b);
+                let top = lerp(4, 5, a).lerp(lerp(6, 7, a), b);
+                let p = view.transform_point3(bottom.lerp(top, c));
+                if -p.z > 0.05 && (p.y / -p.z).abs() <= tan && (p.x / -p.z).abs() <= tan * wide {
+                    seen += 1;
+                }
+            }
+        }
+    }
+    seen as f32 / (n * n * n) as f32
+}
+
+/// One change of slot for `a_change_of_slot`: from what, to what, how far
+/// down and how far round from the body the look is, how late the figure's
+/// line is told of it, and a frame's length -- all in seconds and degrees.
+#[derive(Debug, Clone, Copy)]
+pub(super) struct SlotChange {
+    pub from: BlockId,
+    pub to: BlockId,
+    pub down: f32,
+    pub turn: f32,
+    pub echo: f32,
+    pub dt: f32,
+    pub bare: bool,
+}
+
+/// **A change of slot, frame by frame, as the game's frame steps it**: the
+/// body stood looking `down` for half a second, the look turned `turn`
+/// degrees off the body (less than a body follows standing, `TURN_FROM`) for
+/// half a second more, the slot changed from `from` to `to`, and the
+/// figure's line (`ServerMessage::YourFigure`) told of it `echo` seconds
+/// later, as the server's round trip tells it. What each frame showed of
+/// the two arms; `shoot` is handed every frame from a quarter of a second
+/// before the change.
+pub(super) fn a_change_of_slot(
+    textures: &TextureManager,
+    world: &World,
+    fov: f32,
+    c: SlotChange,
+    mut shoot: impl FnMut(usize, &OwnBody, &crate::logic::hand::Hand, Vec3, glam::Mat4, Option<BlockId>),
+) -> Vec<SlotFrame> {
+    use crate::logic::player_model as model;
+    let layers = textures.face_layers();
+    let outfit = if c.bare { Outfit::BARE } else { dressed(BLOCK_AIR) };
+    let pitch = -c.down.to_radians();
+    let eye = Resting::Standing.eye(STAND.as_dvec3()).as_vec3();
+    let mut body = OwnBody::new();
+    let mut hand = crate::logic::hand::Hand::new();
+    let dt = c.dt;
+    let settle = (1.0 / dt) as usize;
+    let after = (1.0 / dt) as usize;
+    let mut frames = Vec::new();
+    for frame in 0..settle + after {
+        let t = (frame as f32 - settle as f32) * dt;
+        let look_yaw = if t >= -0.5 { c.turn.to_radians() } else { 0.0 };
+        let look = Vec3::new(look_yaw.cos() * pitch.cos(), pitch.sin(), look_yaw.sin() * pitch.cos());
+        let to_world = glam::Mat4::look_to_rh(eye - ORIGIN, look, Vec3::Y).inverse();
+        let view = to_world.inverse();
+        let in_slot = if t >= 0.0 { c.to } else { c.from };
+        let figure_holds = if t >= c.echo { c.to } else { c.from };
+        let held = (in_slot != BLOCK_AIR).then_some(in_slot);
+        let own = me(Posture::Standing, Outfit { holding: figure_holds, ..outfit }, STAND, 0.0, false);
+        body.step(
+            dt,
+            &Moment { feet: STAND.as_dvec3(), look_yaw, pitch, on_ground: true, own: Some(&own), horse_yaw: None, oars_yaw: None, free_look: None, fov_y: fov.to_radians() },
+        );
+        body.leave_out_the_buried(dt, |corners| crate::logic::physics::box_in_solid(&world.chunks, STAND.as_dvec3(), f64::from(STAND.y), corners));
+        hand.update(dt, false, 0.0, true, held);
+        body.step_hands(dt, held, Some(textures));
+        body.follow_hand(hand.body_motion(held).stroke);
+        // As `frame::scene` builds it: what the figure's fist holds is
+        // measured there (`OwnBody::figure_shows_it`).
+        let mut g = Geometry::default();
+        body.build_held_into(ORIGIN, &layers, &world.light, Some(textures), &mut g.entity.0, &mut g.entity.1, &mut g.item.0, &mut g.item.1);
+        let screen = body.screen_hands();
+        let drawn = body.drawn_boxes(ORIGIN);
+        let share = |parts: [usize; 2]| drawn.iter().filter(|(part, _)| parts.contains(part)).map(|(_, corners)| box_in_frame(corners, view, fov.to_radians())).fold(0.0f32, f32::max);
+        let left_drawn = drawn.iter().any(|(part, _)| *part == model::ARM_LEFT);
+        let left = share([model::ARM_LEFT, model::FOREARM_LEFT]);
+        let right = if screen { 1.0 } else { share([model::ARM_RIGHT, model::FOREARM_RIGHT]) };
+        if t >= -0.25 {
+            shoot(frames.len(), &body, &hand, eye, to_world, held);
+            frames.push(SlotFrame { t, screen, left_drawn, left, right });
+        }
+    }
+    frames
+}
+
+/// **"Левая рука пропадает при переключении предметов под каким-то
+/// углом"**, at the owner's field of ninety-five: every change of slot
+/// between nothing, a knife, a hoe, an axe, fibre, bread and a spear, at
+/// every look from thirty degrees down to seventy in fives, square to the
+/// body and turned forty degrees off it either way, dressed (a sleeve) and
+/// bare, with the figure's line told of it at once, a tenth and a quarter
+/// of a second late, at sixty frames a second -- and a tenth late at the
+/// owner's two hundred and twenty. A change is wrong where the figure's
+/// left arm, drawn held still with the thing before, is not drawn on some
+/// frame of the change or after it (`GONE`) -- and seen to go where it was
+/// in the frame before (`SEEN-GONE`).
+///
+/// ```text
+/// SLOT_TAG=before cargo test -p primitive_client --lib the_left_arm_through_every_change_of_slot -- --ignored --nocapture
+/// ```
+///
+/// A line for each case that went wrong, and a count of them;
+/// `SLOT_SHOOT=from,to,down,turn,echo,fps,bare` (`SLOT_SHOOT=0,44,50,40,0.1,60,0`)
+/// photographs that case's frames to `GPU_REPRO_DIR` instead.
+#[test]
+#[ignore = "a tool: needs a GPU for the atlas's models; sweeps every change of slot at every look"]
+fn the_left_arm_through_every_change_of_slot() {
+    use primitive_shared::types::{BLOCK_BREAD, BLOCK_COPPER_HOE, BLOCK_FIBER, BLOCK_FLINT_KNIFE, BLOCK_FLINT_SPEAR, BLOCK_WEDGED_AXE};
+    let Some((device, queue)) = crate::engine::test_gpu() else {
+        println!("no GPU adapter on this machine; skipping");
+        return;
+    };
+    let out = std::env::var("GPU_REPRO_DIR").unwrap_or_else(|_| ".".to_string());
+    let tag = std::env::var("SLOT_TAG").unwrap_or_else(|_| "before".to_string());
+    let textures = TextureManager::load(device, queue, assets(), 16).expect("textures load");
+    let world = world_with(device, queue, &textures, &[]);
+    let fov = 95.0;
+    if let Ok(case) = std::env::var("SLOT_SHOOT") {
+        std::fs::create_dir_all(&out).expect("output directory");
+        let v: Vec<f32> = case.split(',').map(|v| v.trim().parse().expect("SLOT_SHOOT numbers")).collect();
+        let c = SlotChange { from: v[0] as BlockId, to: v[1] as BlockId, down: v[2], turn: v[3], echo: v[4], dt: 1.0 / v[5], bare: v[6] != 0.0 };
+        let rig = Rig::new(device, queue, &textures, assets(), (960, 540), 4);
+        rig.fov.set(fov);
+        let layers = textures.face_layers();
+        let frames = a_change_of_slot(&textures, &world, fov, c, |i, body, hand, eye, to_world, held| {
+            let mut g = Geometry::default();
+            body.build_into(ORIGIN, &world.light, &mut g.actor.0, &mut g.actor.1);
+            g.own_figure = true;
+            body.build_held_into(ORIGIN, &layers, &world.light, Some(&textures), &mut g.entity.0, &mut g.entity.1, &mut g.item.0, &mut g.item.1);
+            let mut hands = crate::logic::own_body::FirstPersonHands::default();
+            if body.screen_hands() {
+                body.build_hands_into(ORIGIN, &world.light, to_world, fov.to_radians(), hand.body_motion(held), held, &layers, Some(&textures), &mut hands);
+            }
+            g.arms = hands.arms;
+            g.held = hands.held;
+            g.held_items = hands.items;
+            let models = models(device, &g);
+            let look = to_world.transform_vector3(-Vec3::Z);
+            rig.frame(Look::After, Quality::Balanced, true, &world, &models, (eye, eye + look), 0.5);
+            rig.read().save(format!("{out}/{tag}-slot-{}-{}-{}-{}-{i:03}.png", c.from, c.to, c.down, c.turn)).expect("write png");
+        });
+        for (i, f) in frames.iter().enumerate() {
+            println!("[slot] {i:03} t={:+.3} screen={} left_drawn={} left={:.2} right={:.2}", f.t, u8::from(f.screen), u8::from(f.left_drawn), f.left, f.right);
+        }
+        return;
+    }
+    let things = [BLOCK_AIR, BLOCK_FLINT_KNIFE, BLOCK_COPPER_HOE, BLOCK_WEDGED_AXE, BLOCK_FIBER, BLOCK_BREAD, BLOCK_FLINT_SPEAR];
+    let mut cases = Vec::new();
+    for bare in [false, true] {
+        for (echo, fps) in [(0.0f32, 60.0f32), (0.1, 60.0), (0.25, 60.0), (0.1, 220.0)] {
+            for turn in [0.0f32, 40.0, -40.0] {
+                for down in (30..=70).step_by(5) {
+                    for &from in &things {
+                        for &to in &things {
+                            if from != to {
+                                cases.push(SlotChange { from, to, down: down as f32, turn, echo, dt: 1.0 / fps, bare });
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    let total = cases.len();
+    let next = std::sync::atomic::AtomicUsize::new(0);
+    let wrong = std::sync::Mutex::new(Vec::new());
+    std::thread::scope(|scope| {
+        for _ in 0..4 {
+            scope.spawn(|| loop {
+                let i = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                let Some(&c) = cases.get(i) else { break };
+                let frames = a_change_of_slot(&textures, &world, fov, c, |_, _, _, _, _, _| {});
+                let first = frames.first().expect("frames");
+                let gone: Vec<&SlotFrame> = frames.iter().filter(|f| !f.left_drawn).collect();
+                let line = if gone.is_empty() || !first.left_drawn {
+                    None
+                } else if first.left > 0.0 {
+                    Some(("SEEN-GONE", &gone))
+                } else {
+                    Some(("GONE", &gone))
+                };
+                if let Some((what, at)) = line {
+                    let text = format!(
+                        "[slot] {what} {c:?}: {} frames t={:+.3}..{:+.3}, screen on {} of them",
+                        at.len(),
+                        at.first().unwrap().t,
+                        at.last().unwrap().t,
+                        at.iter().filter(|f| f.screen).count()
+                    );
+                    println!("{text}");
+                    wrong.lock().unwrap().push(text);
+                }
+            });
+        }
+    });
+    let wrong = wrong.into_inner().unwrap();
+    println!("[slot] {tag}: {} of {total} changes of slot lost the left arm on the way", wrong.len());
+}
+
 /// What `the_back_to_things_and_a_dig_as_the_eye_sees_them` stands the
 /// player against, in world cells on the grass (y = 4): a wall three high,
 /// a corner of two, a chest, and a stair with a wall behind it.

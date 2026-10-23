@@ -2748,3 +2748,62 @@ fn the_figure_s_own_blow_is_the_hand_s_and_keeps_what_it_swings_out_of_the_eye()
     }
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
+
+/// What `build_into` draws of the figure for a body holding `held`, stood a
+/// second looking `down` degrees under the level and turned `turn` degrees
+/// off the way it faces (less than a standing body follows) through the
+/// owner's field of ninety-five: whether its left arm and its right are
+/// among the corners drawn, and whether the screen's arms are drawn.
+fn arms_past_the_hand_over(held: primitive_shared::types::BlockId, down: f32, turn: f32) -> (bool, bool, bool) {
+    use crate::logic::player_model as model;
+    let own = me(Posture::Standing, Outfit { holding: held, ..Outfit::BARE });
+    let fov = 95f32.to_radians();
+    let layers = crate::engine::texture::FaceLayers::empty_for_test();
+    let mut body = OwnBody::new();
+    for frame in 0..60 {
+        let look_yaw = if frame < 20 { 0.0 } else { turn.to_radians() };
+        body.step(FRAME, &Moment { feet: FEET, look_yaw, pitch: -down.to_radians(), on_ground: true, own: Some(&own), horse_yaw: None, oars_yaw: None, free_look: None, fov_y: fov });
+        body.step_hands_holding(FRAME, Some(held), EyeHold::Block, None);
+        let (mut figure, mut figure_indices, mut items, mut item_indices) = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
+        body.build_held_into(Vec3::ZERO, &layers, &LightMap::new(), None, &mut figure, &mut figure_indices, &mut items, &mut item_indices);
+    }
+    let (mut vertices, mut indices) = (Vec::new(), Vec::new());
+    body.build_into(Vec3::ZERO, &LightMap::new(), &mut vertices, &mut indices);
+    // The same figure drawn with both arms, with the left alone, and with
+    // none, by the corners each draws.
+    let (pose, rig, feet) = (body.pose().expect("a body"), body.drawn_rig(), body.drawn_feet().expect("a body").as_vec3());
+    let count = |arms: bool, left_out: u32| {
+        let (mut vertices, mut indices) = (Vec::new(), Vec::new());
+        model::append_first_person(pose, &rig, feet, arms, left_out, &mut vertices, &mut indices);
+        vertices.len()
+    };
+    let (both, left_alone) = (count(true, 0), count(true, 1 << model::ARM_RIGHT | 1 << model::FOREARM_RIGHT));
+    assert!(both > left_alone && left_alone > count(false, 0), "the figure's arms draw nothing to tell them apart by");
+    (vertices.len() == both || vertices.len() == left_alone, vertices.len() == both, body.screen_hands())
+}
+
+/// **"Левая рука пропадает при переключении предметов под каким-то
+/// углом"**: past the hand-over, where the screen's fist keeps what is held
+/// because the figure's would hold it under the frame (`figure_shows_it`),
+/// the hand-back took both of the figure's arms away and the screen draws a
+/// right one only -- the left shoulder, a third of the bottom of a look
+/// fifty degrees down with the head turned a little left, went with a
+/// change of slot to fibre or bread. The figure's left arm stays, beside
+/// the screen's right (`left_beside_the_screen`), and its right is never
+/// drawn with the screen's.
+#[test]
+fn past_the_hand_over_the_figure_s_left_arm_is_drawn_whichever_fist_holds_the_thing() {
+    use primitive_shared::types::{BLOCK_BREAD, BLOCK_FIBER};
+    let mut held_by_the_screen = 0;
+    for held in [BLOCK_FIBER, BLOCK_BREAD] {
+        for down in [45.0f32, 50.0, 55.0, 60.0, 65.0, 70.0] {
+            for turn in [0.0f32, -40.0, 40.0] {
+                let (left, right, screen) = arms_past_the_hand_over(held, down, turn);
+                assert!(left, "holding {held} {down} degrees down, turned {turn}: the figure's left arm is not drawn (the screen's arms: {screen})");
+                assert_eq!(right, !screen, "holding {held} {down} degrees down, turned {turn}: the figure's right arm drawn {right} with the screen's {screen}");
+                held_by_the_screen += usize::from(screen);
+            }
+        }
+    }
+    assert!(held_by_the_screen > 0, "no look past the hand-over left the thing in the screen's fist, so nothing here was asked");
+}

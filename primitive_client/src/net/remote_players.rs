@@ -476,6 +476,40 @@ pub struct RemotePlayer {
     /// **The horse under them as it was last drawn** (`mount`), handed to
     /// the body's clocks on the next frame (`Drive::seat`); nothing off one.
     seat: Option<crate::logic::player_pose::Seat>,
+    /// **The raft under them as it was last drawn** (`ride`), handed to the
+    /// body's clocks on the next frame; nothing off one. See `OnDeck`.
+    deck: Option<OnDeck>,
+}
+
+/// **Somebody on a raft, as `RemotePlayers::ride` last put them on it**:
+/// which way its bow faced, and how fast they went across its planks, in
+/// the world's axes, blocks a second.
+///
+/// The body's stride is read off how far the figure goes (`follow`), and on
+/// a deck the samples are where the server had them in the world -- which
+/// the raft carries along. Taken as it came, a passenger standing still on
+/// a raft at an oar's pace was a body walking: legs striding on the planks,
+/// and the body turned briskly to wherever they looked, as a walker's is;
+/// and the rower was turned to their look, not sat facing the bow -- the
+/// fault `OwnBody::carried` took out of the player's own body, left in
+/// everybody else's ("на плоту игрок не поворачивается вместе с ним").
+/// Weighed:
+///
+/// * *The raft's own velocity taken off the samples'*: the samples are a
+///   playback a tenth of a second behind the deck drawn, and a raft coming
+///   about moves each place on it at a different speed -- a stern swinging
+///   round at a fifth of a radian a second is a step a second in itself.
+/// * **The walk is the change of the place on the deck** (chosen): what
+///   `ride` already eases for drawing them, so it is zero for somebody
+///   standing still however the raft goes, and a walk across the planks is
+///   the walk it is.
+///
+/// A frame behind, since `ride` follows `tick`: a deck's pace changes over
+/// seconds, not frames.
+#[derive(Debug, Clone, Copy)]
+struct OnDeck {
+    yaw: f32,
+    walked: glam::DVec3,
 }
 
 impl RemotePlayer {
@@ -504,6 +538,7 @@ impl RemotePlayer {
             step: crate::logic::physics::StepEase::default(),
             sampled_y: target.y,
             seat: None,
+            deck: None,
         }
     }
 
@@ -533,7 +568,9 @@ impl RemotePlayer {
             self.yaw = sample.yaw;
             self.pitch = sample.pitch;
             self.on_ground = sample.on_ground;
-            velocity = moving;
+            // On a raft, the walk across its planks, not the raft's travel
+            // (`OnDeck`).
+            velocity = self.deck.map_or(moving, |deck| deck.walked);
         }
         if self.posed.is_some() {
             return;
@@ -573,7 +610,17 @@ impl RemotePlayer {
             skin: self.skin,
             free_look: self.free_look,
             steer: None,
-            seat: self.seat.filter(|_| self.posture == primitive_shared::protocol::Posture::Mounted),
+            seat: match self.posture {
+                primitive_shared::protocol::Posture::Mounted => self.seat,
+                // **Seated on a raft is at its oars, facing the bow** of the
+                // raft as it was drawn (`OnDeck`), as the player's own rower
+                // is (`own_body::fixed_facing`): the snapshot's yaw is the
+                // rower's look (`PlayerRuntime::seat_facing` is a chair's),
+                // and the hips followed it -- a rower who glanced over the
+                // side was drawn sat across the stern.
+                primitive_shared::protocol::Posture::Sitting => self.deck.map(|deck| crate::logic::player_pose::Seat { yaw: deck.yaw, stride: None }),
+                _ => None,
+            },
         };
         self.animator.step(dt, &drive);
         self.rig = self.animator.shown(dt);
@@ -713,15 +760,19 @@ impl RemotePlayers {
     /// *on the deck* is what the snapshot says (`riding::deck_place`), and
     /// that place is eased instead -- so walking across a deck is smooth and
     /// standing still on one is still -- and put onto the deck being drawn.
+    /// **What the body's clocks are told is the walk across it** (`OnDeck`),
+    /// never the raft's travel, and a rower sits facing its bow.
     pub fn ride(&mut self, decks: &[crate::logic::riding::RaftPose], dt: f32) {
         let ease = (INTERP_RATE_PER_SEC * dt).clamp(0.0, 1.0);
         for (id, player) in self.players.iter_mut() {
             let Some((raft, place)) = crate::logic::riding::deck_place(player.target_pos, decks) else {
                 self.riding.remove(id);
+                player.deck = None;
                 continue;
             };
-            let deck_yaw = decks.iter().find(|pose| pose.id == raft).map_or(0.0, |pose| pose.now.yaw);
-            let eased = match self.riding.get(id) {
+            let deck = decks.iter().find(|pose| pose.id == raft);
+            let deck_yaw = deck.map_or(0.0, |pose| pose.now.yaw);
+            let (eased, was) = match self.riding.get(id) {
                 // A step of a block or more between snapshots is not a walk
                 // across the deck; it is a player who has just boarded.
                 Some(&(was_on, was, was_yaw)) if was_on == raft && (0..3).all(|a| (was[a] - place[a]).abs() < 1.0) => {
@@ -729,13 +780,27 @@ impl RemotePlayers {
                     // player's own does (`Animator::carried_round`): it was
                     // carried round in place and left facing the old way.
                     player.animator.carried_round(crate::logic::player_pose::shortest_turn(was_yaw, deck_yaw));
-                    [0, 1, 2].map(|a| was[a] + (place[a] - was[a]) * ease)
+                    ([0, 1, 2].map(|a| was[a] + (place[a] - was[a]) * ease), was)
                 }
-                _ => place,
+                _ => (place, place),
             };
             self.riding.insert(*id, (raft, eased, deck_yaw));
-            if let Some(pose) = decks.iter().find(|pose| pose.id == raft) {
+            if let Some(pose) = deck {
                 player.interpolated_pos = glam::DVec3::from(pose.now.world_of(eased));
+                // **The walk is across the planks, not with them** (`OnDeck`):
+                // the place on the deck this frame against last frame's, both
+                // on the deck as it is drawn now.
+                let walked = if dt > 0.0 {
+                    (glam::DVec3::from(pose.now.world_of(eased)) - glam::DVec3::from(pose.now.world_of(was))) / f64::from(dt)
+                } else {
+                    glam::DVec3::ZERO
+                };
+                player.deck = Some(OnDeck { yaw: deck_yaw, walked });
+                // ...and a rower's hips on the bow drawn this frame, not last
+                // frame's, as a rider's are on the horse (`mount`).
+                if player.posture == primitive_shared::protocol::Posture::Sitting {
+                    player.animator.sit(crate::logic::player_pose::Seat { yaw: deck_yaw, stride: None });
+                }
             }
         }
     }

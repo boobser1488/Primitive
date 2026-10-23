@@ -450,6 +450,9 @@ pub struct Scenario {
     /// Whether a picture (`shot`) draws the player's own body round the eye,
     /// as `run` draws it. Off unless a scenario turns it on: see `shots`.
     pub shoot_own_body: bool,
+    /// ...and everybody else, as this client plays them back
+    /// (`RemotePlayers`): off for the same reason.
+    pub shoot_others: bool,
     /// Felled trees in the air, as the game keeps them (`tree_fall`), on the
     /// scenario's own clock.
     pub falls: crate::logic::tree_fall::TreeFalls,
@@ -833,6 +836,7 @@ impl Scenario {
             resting: crate::logic::posture::Resting::Standing,
             worldgen: None,
             shoot_own_body: false,
+            shoot_others: false,
             falls: Default::default(),
             entities: HashMap::new(),
             in_view: Vec::new(),
@@ -1572,8 +1576,10 @@ impl Scenario {
             && (self.jump_edge || self.input.action_pressed(&self.settings.keybinds, Action::Jump));
         let jump_held = !frozen && self.input.action_down(&self.settings.keybinds, Action::Jump);
         self.player.update(&self.chunks, &[], wish, self.camera.forward(), jump_pressed, jump_held, sprinting, FRAME);
-        // Which deck the feet ended on.
+        // Which deck the feet ended on, and everybody else put on the decks
+        // as they are drawn, as `frame::body` puts them (`RemotePlayers::ride`).
         self.riding.settle(&decks, self.player.position);
+        self.remote.ride(&decks, FRAME);
         // ...and the pull against a python's coils, said, as `frame::body`
         // says it.
         if self.player.take_struggle() {
