@@ -1736,8 +1736,9 @@ fn the_globes_own_buttons_are_pressed_where_drawn_and_not_turned_under() {
         })
         .collect();
     assert_eq!(seen.len(), 4);
-    assert_eq!(seen[3], crate::ui::orbit::PlanetStyle::Pixels, "four presses come back round to pixels");
-    assert!(seen[..3].iter().all(|s| *s != crate::ui::orbit::PlanetStyle::Pixels));
+    assert_eq!(seen[3], crate::ui::orbit::PlanetStyle::Chart, "four presses come back round to the chart");
+    assert!(seen[..3].iter().all(|s| *s != crate::ui::orbit::PlanetStyle::Chart));
+    assert!(settings.planet_style_chosen, "a press of the button is a choice the next launch keeps");
 }
 
 /// **The roll button rolls, where it is drawn, and the seed box beside it
@@ -2048,7 +2049,9 @@ fn not_one_vertex_of_the_desktop_menu_moved() {
     // ...and PLANET VIEW (`Setting::PlanetStyle`) at the GAME page's foot:
     // one more row of a word and a stepper, a hundred and seventy-four
     // vertices, and the shape and the colour move with it.
-    ("settings", 2580, 16195881735266564679, 719862309045305667),
+    // ...and that row's value is OLD MAP now, the default the owner chose,
+    // not PIXELS: as many letters, laid wider, which is the shape alone.
+    ("settings", 2580, 997431670886928799, 719862309045305667),
     // More actions to bind than when this was taken, so more rows.
     // The last of them is GIVE (`keybinds::Action::Give`), which is
     // ninety more vertices -- a row's well, its word and its key --

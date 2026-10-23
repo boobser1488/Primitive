@@ -72,12 +72,27 @@ pub struct ClientSettings {
     #[serde(default)]
     pub chat_timestamps: bool,
     /// **How the planet is drawn on the landing screen** -- pixels, a smooth
-    /// globe, hexagons or an old chart (`ui::orbit::PlanetStyle`). Pixels by
-    /// default, because that is what the screen has always drawn and the
-    /// owner is still choosing between the four. `PRIMITIVE_PLANET_STYLE`
+    /// globe, hexagons or an old chart (`ui::orbit::PlanetStyle`). The chart
+    /// by default: the owner chose it out of the four. `PRIMITIVE_PLANET_STYLE`
     /// overrides it for a photograph.
     #[serde(default)]
     pub planet_style: crate::ui::orbit::PlanetStyle,
+    /// **Whether the player has pressed the planet's style button**, ever.
+    ///
+    /// Every settings file written before the chart became the default says
+    /// `planet_style = "pixels"` -- not because anybody chose pixels, but
+    /// because the field is written out whole and pixels was the default.
+    /// A file *without this flag* is such a file, and its `pixels` is read
+    /// as "never chose" and opened on the chart (`parse`); any other style
+    /// in it was a press of the button and is kept. Rejected: keeping
+    /// every old file's `pixels` as written, which is every player there
+    /// is still on the pixels after the owner chose the chart; and
+    /// renaming the field, which would throw away a hexagon somebody did
+    /// pick. What it costs is one player who pressed round the ring back to
+    /// pixels on purpose seeing the chart once -- one press away, and from
+    /// then on this flag holds their choice.
+    #[serde(default)]
+    pub planet_style_chosen: bool,
     /// **The text window beside the game, on Windows.** Off by default:
     /// the program used to be a console program, so every launch opened a
     /// black window of log lines behind the game, which a player took for
@@ -1834,7 +1849,8 @@ impl Default for ClientSettings {
             window_height: 720,
             fullscreen: false,
             detailed_numbers: false,
-            planet_style: crate::ui::orbit::PlanetStyle::Pixels,
+            planet_style: crate::ui::orbit::PlanetStyle::Chart,
+            planet_style_chosen: false,
             first_person_body: default_first_person_body(),
             chat_timestamps: false,
             console: false,
@@ -2956,12 +2972,22 @@ impl ClientSettings {
                 if !has_row {
                     settings.sun_effects = settings.sun_effects_before_the_row();
                 }
+                settings.settle_the_planet_style(text);
                 settings
             }
             Err(e) => {
                 eprintln!("{path} is invalid ({e}), using defaults");
                 Self::default()
             }
+        }
+    }
+
+    /// **A file from before the chart was the default** opens on the chart
+    /// unless it chose something else: see `planet_style_chosen`.
+    fn settle_the_planet_style(&mut self, text: &str) {
+        let has_flag = toml::from_str::<toml::Table>(text).is_ok_and(|table| table.contains_key("planet_style_chosen"));
+        if !has_flag && !self.planet_style_chosen && self.planet_style == crate::ui::orbit::PlanetStyle::Pixels {
+            self.planet_style = crate::ui::orbit::PlanetStyle::Chart;
         }
     }
 

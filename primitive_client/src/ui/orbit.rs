@@ -77,8 +77,8 @@
 //! environment switch (`PRIMITIVE_PLANET_STYLE=0|1|2|3`) so each can be
 //! photographed without a menu:
 //!
-//! * **Pixels** -- what is described above, and still the default until
-//!   the owner has chosen.
+//! * **Pixels** -- what is described above, and the default until the
+//!   owner chose the chart.
 //! * **A smooth globe** (`smooth`): the same overview, sampled between its
 //!   cells and laid on a mesh whose colours the card blends across each
 //!   triangle, lit by a sun with a soft terminator, a sky round the rim and
@@ -86,7 +86,9 @@
 //! * **Hexagons** (`hex`): a geodesic grid of a thousand cells, each one
 //!   biome, picked whole -- the choice is a country, not a pixel.
 //! * **An old chart** (`chart`): parchment, washes for the lands, the coasts
-//!   in ink and the seas hatched along the parallels.
+//!   in ink and the seas hatched along the parallels -- **the default**, the
+//!   one the owner chose, and so the one with marks for its country and
+//!   names placed so that none crosses a line (`chart`, `names`).
 //!
 //! **No new pipeline for any of them.** Every one is triangles through the
 //! interface's own pass, flat (`UNTEXTURED`) with a colour at each corner:
@@ -165,18 +167,20 @@ mod smooth;
 pub mod hex;
 #[path = "orbit_chart.rs"]
 mod chart;
+#[path = "orbit_names.rs"]
+mod names;
 
 /// **How the planet is drawn on the landing screen.** See the module's
-/// head for the four and why there are four. `Pixels` is the default
-/// because it is what the game has drawn since the view from orbit was
-/// made, and the owner has not chosen yet.
+/// head for the four and why there are four. `Chart` is the default: the
+/// owner looked at the four side by side and chose it. How a settings file
+/// from before that choice is read is `ClientSettings::planet_style_chosen`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum PlanetStyle {
-    #[default]
     Pixels,
     Smooth,
     Hexes,
+    #[default]
     Chart,
 }
 
@@ -264,7 +268,14 @@ pub fn reveal_order(rows: usize) -> Vec<usize> {
 
 /// What the job sends back.
 enum Arrival {
-    Rows(Vec<usize>, Vec<PlanetCell>),
+    /// Rows of the overview, and the great rivers' field over the same
+    /// rows where the planet's rivers are wide enough apart to draw
+    /// (`WorldGen::planet_great_river_rows`).
+    Rows(Vec<usize>, Vec<PlanetCell>, Option<Vec<f32>>),
+    /// How high over the sea a great river is still cut
+    /// (`WorldGen::river_lowland`): sent first, from the job's own
+    /// generator, so the menu's thread never builds one.
+    RiverTop(i32),
     Names(Vec<Label>),
 }
 
@@ -428,6 +439,25 @@ pub struct Orbit {
     /// ink and its hatching. Rebuilt with `drawn`.
     coast: Vec<[[f32; 3]; 2]>,
     sea_reach: Vec<u8>,
+    /// The chart's marks of country, at its two spacings (`chart::marks`):
+    /// laid out on the sphere once the rows arrive, so a frame only turns
+    /// them. Rebuilt with `drawn`.
+    marks: chart::Marks,
+    marks_fine: chart::Marks,
+    /// The great rivers' field per cell, `NaN` where it is not read (or the
+    /// planet's rivers are too close together to draw), how high over the
+    /// sea a river is still cut, and the rivers traced from them as pieces
+    /// of line on the sphere (`chart::rivers`). Rebuilt with `drawn`.
+    river_field: Vec<f32>,
+    river_top: i32,
+    rivers: Vec<[[f32; 3]; 2]>,
+    /// Which names were written last frame, and where: what keeps a name
+    /// from flicking on and off as the globe turns (`names`).
+    names: names::Remembered,
+    /// Parts of the globe's area the screen draws over -- the hint's plate,
+    /// the buttons in its corner -- which no name is written under. Set by
+    /// whoever draws the globe, before it does.
+    pub keep_clear: Vec<Rect>,
     /// Per cell of the grid, the colour it is drawn and whether it is open
     /// water (one or nought): `sample` reads sixteen of these a corner of
     /// the mesh, and asking `PlanetCell::colour` for each was most of a
@@ -466,6 +496,9 @@ impl Orbit {
                 let gen = WorldGen::planet_only(seed, preset, zone, size);
                 let order = reveal_order(ROWS);
                 let mut all = vec![None; COLUMNS * ROWS];
+                if send.send(Arrival::RiverTop(gen.river_lowland())).is_err() {
+                    return;
+                }
                 for batch in order.chunks(BATCH) {
                     let Some(cells) = gen.planet_overview_rows(COLUMNS, ROWS, batch) else {
                         return;
@@ -477,7 +510,8 @@ impl Orbit {
                     }
                     // The screen is gone: stop reading a planet nobody
                     // will see.
-                    if send.send(Arrival::Rows(batch.to_vec(), cells)).is_err() {
+                    let rivers = gen.planet_great_river_rows(COLUMNS, ROWS, batch);
+                    if send.send(Arrival::Rows(batch.to_vec(), cells, rivers)).is_err() {
                         return;
                     }
                 }
@@ -518,6 +552,13 @@ impl Orbit {
             hexes: Vec::new(),
             coast: Vec::new(),
             sea_reach: vec![u8::MAX; COLUMNS * ROWS],
+            marks: chart::Marks::default(),
+            marks_fine: chart::Marks::default(),
+            river_field: vec![f32::NAN; COLUMNS * ROWS],
+            river_top: 0,
+            rivers: Vec::new(),
+            names: names::Remembered::default(),
+            keep_clear: Vec::new(),
             palette: vec![[UNFORMED[0], UNFORMED[1], UNFORMED[2], 1.0]; COLUMNS * ROWS],
         }
     }
@@ -532,6 +573,21 @@ impl Orbit {
         orbit.take_rows(&rows, &map.cells);
         orbit.labels = placenames::label_planet(seed, map);
         orbit
+    }
+
+    #[cfg(test)]
+    /// The great rivers of the planet `from_map` was handed, read as the
+    /// job reads them: for the chart's tests and pictures, which want the
+    /// rivers, without every other test paying for them.
+    pub fn with_rivers(mut self, seed: u32) -> Self {
+        let gen = WorldGen::planet_only(seed, Preset::Normal, Zone::Temperate, self.size);
+        let rows: Vec<usize> = (0..ROWS).collect();
+        if let Some(field) = gen.planet_great_river_rows(COLUMNS, ROWS, &rows) {
+            self.river_field = field;
+        }
+        self.river_top = gen.river_lowland();
+        self.redraw();
+        self
     }
 
     #[cfg(test)]
@@ -635,6 +691,11 @@ impl Orbit {
             .collect();
         self.hexes = hex::summarise(&self.cells, &self.drawn);
         (self.coast, self.sea_reach) = chart::coasts(&self.cells, &self.drawn);
+        let (rivers, wet) = chart::rivers(&self.cells, &self.drawn, &self.river_field, self.river_top);
+        self.rivers = rivers;
+        let keys = chart::mark_keys(&self.cells, &self.drawn, &wet);
+        self.marks = chart::marks(&keys, 2);
+        self.marks_fine = chart::marks(&keys, 1);
     }
 
     /// The drawn cell at a place of the grid, by index.
@@ -785,7 +846,16 @@ impl Orbit {
             for arrival in arrived {
                 changed = true;
                 match arrival {
-                    Arrival::Rows(rows, cells) => self.take_rows(&rows, &cells),
+                    Arrival::Rows(rows, cells, rivers) => {
+                        if let Some(rivers) = rivers {
+                            for (i, &row) in rows.iter().enumerate() {
+                                self.river_field[row * COLUMNS..(row + 1) * COLUMNS]
+                                    .copy_from_slice(&rivers[i * COLUMNS..(i + 1) * COLUMNS]);
+                            }
+                        }
+                        self.take_rows(&rows, &cells)
+                    }
+                    Arrival::RiverTop(top) => self.river_top = top,
                     Arrival::Names(labels) => {
                         self.labels = labels;
                         finished = true;
@@ -1103,17 +1173,24 @@ pub fn paint_globe(
     label_scale: f32,
 ) {
     let disc = Disc::in_area(area, view.zoom);
+    let mark = orbit.picked.and_then(|(latitude, longitude)| project(disc, view, latitude, longitude)).map(|(at, _)| at);
+    let ink = if orbit.style == PlanetStyle::Chart { &chart::NAME_INK } else { &NameInk::SPACE };
+    // The names are placed before anything is drawn, because the chart
+    // keeps its marks and its hatching out from under them.
+    let placed = match language {
+        Some(language) => names::place(orbit, view, disc, area, language, label_scale, mark, ink, clock),
+        None => Vec::new(),
+    };
     match orbit.style {
         PlanetStyle::Pixels => paint_pixels(p, orbit, view, clock, area, disc, light),
         PlanetStyle::Smooth => smooth::paint(p, orbit, view, clock, area, disc, light),
         PlanetStyle::Hexes => hex::paint(p, orbit, view, clock, area, disc, light),
-        PlanetStyle::Chart => chart::paint(p, orbit, view, area, disc),
+        PlanetStyle::Chart => {
+            let boxes: Vec<Rect> = placed.iter().map(|n| n.rect).collect();
+            chart::paint(p, orbit, view, area, disc, &boxes);
+        }
     }
-    let mark = orbit.picked.and_then(|(latitude, longitude)| project(disc, view, latitude, longitude)).map(|(at, _)| at);
-    let ink = if orbit.style == PlanetStyle::Chart { &chart::NAME_INK } else { &NameInk::SPACE };
-    if let Some(language) = language {
-        paint_names(p, orbit, view, disc, area, language, label_scale, mark, ink);
-    }
+    names::paint(p, &placed, ink);
     match (mark, orbit.style) {
         // The hexagon is the mark: `hex::paint` rings it.
         (_, PlanetStyle::Hexes) | (None, _) => {}
@@ -1217,90 +1294,6 @@ fn paint_pixels(p: &mut Painter, orbit: &Orbit, view: View, clock: f32, area: Re
         }
         flush(p, &mut run, area.x1);
     }
-}
-
-/// The names of the places facing the eye, biggest first, none written over
-/// another or over the mark.
-///
-/// **Each outlined a font pixel all round in dark**, because a globe has
-/// every colour under it: the first picture wrote a continent's name in
-/// white across the polar ice and it could not be read. A plate under each
-/// name was tried next and the owner refused it: a globe covered in dark
-/// boxes reads as a map with stickers on it. **Faded toward the rim**, where the curve squeezes
-/// the land under a name to a sliver and a full-strength word reads as
-/// clutter stuck to the edge, and left off past it.
-#[allow(clippy::too_many_arguments)]
-fn paint_names(
-    p: &mut Painter,
-    orbit: &Orbit,
-    view: View,
-    disc: Disc,
-    area: Rect,
-    language: Language,
-    scale: f32,
-    mark: Option<(f32, f32)>,
-    ink: &NameInk,
-) {
-    let mut order: Vec<&Label> = orbit.labels.iter().collect();
-    let rank = |l: &Label| match l.kind {
-        Kind::Continent => 0,
-        Kind::Sea => 1,
-        Kind::Range => 2,
-        _ => 3,
-    };
-    order.sort_by(|a, b| rank(a).cmp(&rank(b)).then(b.area.total_cmp(&a.area)));
-    let mut taken: Vec<Rect> = Vec::new();
-    if let Some((x, y)) = mark {
-        let s = 0.06 * scale.max(0.8);
-        taken.push(Rect::new(x - s, y - s, x + s, y + s * 2.6));
-    }
-    for label in order {
-        let Some(((x, y), facing)) = project(disc, view, label.latitude, label.longitude) else {
-            continue;
-        };
-        if facing < 0.3 {
-            continue;
-        }
-        let fade = ((facing - 0.3) / 0.3).clamp(0.0, 1.0);
-        // Sized by rank: a continent's name is the biggest thing on the
-        // globe, a sea's next, a country's the smallest -- and never under
-        // the interface's smallest writing.
-        let (size, colour) = match label.kind {
-            Kind::Continent => (scale * style::CONTINENT_SIZE, ink.continent),
-            Kind::Sea => (scale * style::SEA_SIZE, ink.sea),
-            Kind::Range => (scale * style::OTHER_SIZE, ink.range),
-            _ => (scale * style::OTHER_SIZE, ink.country),
-        };
-        let text = label.name(language.tongue());
-        let text = if label.kind == Kind::Continent { text.to_uppercase() } else { text };
-        let width = crate::ui::widgets::measure(&text, size);
-        let height = crate::ui::widgets::line_height(size);
-        let pad = 0.012 * size;
-        let rect = Rect::new(x - width / 2.0 - pad, y - height / 2.0 - pad, x + width / 2.0 + pad, y + height / 2.0 + pad);
-        if !inside(area, rect) || taken.iter().any(|t| overlaps(*t, rect)) {
-            continue;
-        }
-        // One font pixel of dark all round: the letters drawn eight times
-        // at the eight neighbouring pixels, then once on top.
-        let one = crate::ui::widgets::PIXEL * size;
-        let edge = [ink.outline[0], ink.outline[1], ink.outline[2], ink.outline[3] * fade];
-        for (dx, dy) in [(-1.0, -1.0), (0.0, -1.0), (1.0, -1.0), (-1.0, 0.0), (1.0, 0.0), (-1.0, 1.0), (0.0, 1.0), (1.0, 1.0)] {
-            p.text(&text, x - width / 2.0 + dx * one, rect.y1 - pad + dy * one, size, edge);
-        }
-        p.text(&text, x - width / 2.0, rect.y1 - pad, size, [colour[0], colour[1], colour[2], fade]);
-        taken.push(rect);
-    }
-}
-
-fn inside(outer: Rect, inner: Rect) -> bool {
-    inner.x0 >= outer.x0 && inner.x1 <= outer.x1 && inner.y0 >= outer.y0 && inner.y1 <= outer.y1
-}
-
-/// Whether two names would touch: a little air round each, so two names
-/// side by side read as two.
-fn overlaps(a: Rect, b: Rect) -> bool {
-    let air = 0.01;
-    a.x0 - air < b.x1 && b.x0 - air < a.x1 && a.y0 - air < b.y1 && b.y0 - air < a.y1
 }
 
 /// The landing mark: a thin cross, dark ink on a light edge so it reads on
@@ -1499,3 +1492,7 @@ pub fn arc(lat_a: f32, lon_a: f32, lat_b: f32, lon_b: f32) -> f32 {
 #[cfg(test)]
 #[path = "orbit_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "orbit_chart_tests.rs"]
+mod chart_tests;

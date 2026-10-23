@@ -1594,7 +1594,10 @@ impl Setting {
             }
             Setting::Cloudiness => settings.cloudiness += 0.1 * d,
             Setting::MenuBackground => settings.menu_background = !settings.menu_background,
-            Setting::PlanetStyle => settings.planet_style = settings.planet_style.step(delta),
+            Setting::PlanetStyle => {
+                settings.planet_style = settings.planet_style.step(delta);
+                settings.planet_style_chosen = true;
+            }
             // Five stops, not four: "any of them" is a choice about the
             // backdrop like the other four, and the only one that makes
             // the next launch different from this one. It sits at the
@@ -6486,13 +6489,6 @@ impl Menu {
         };
         let can_land = self.orbit_can_land();
         let label_scale = layout.at(0.8).max(0.8);
-        if let Some(orbit) = self.orbit.as_mut() {
-            orbit.area = globe;
-            orbit.style = planet_style;
-            orbit.hover = cursor.filter(|&(x, y)| globe.contains(x, y));
-            let light = if orbit.is_formed() { crate::ui::orbit::Light::PICKING } else { crate::ui::orbit::Light::FORMING };
-            crate::ui::orbit::paint_globe(p, orbit, orbit.view, orbit.clock, globe, light, Some(language), label_scale);
-        }
         // The hint, at the top of the globe's side, on a plate: how to turn
         // it, on this hardware. It sat on the bottom edge once, over the
         // planet's rim and a star, and read as neither.
@@ -6501,6 +6497,23 @@ impl Menu {
         let hint_width = widgets::measure(hint, hint_size);
         let hint_height = widgets::line_height(hint_size);
         let plate = Rect::centred(globe.centre_x(), 1.0 - margin - hint_height / 2.0 - 0.01, hint_width + 0.06, hint_height + 0.03);
+        // The row of buttons in the globe's foot corner: laid out below,
+        // and kept clear of names here, as the plate is.
+        let gap = layout.at(0.02);
+        let side = button_height;
+        let foot = globe.y0 + margin;
+        let left = globe.x0 + margin;
+        let name = say(ctx, planet_style.msg());
+        let wide = (widgets::measure(name, widgets::size::body() * content) + side * 0.6).max(side * 2.0);
+        let buttons = Rect::new(left, foot, (left + side * 2.0 + gap * 4.0 + wide).min(globe.x1 - margin), foot + side);
+        if let Some(orbit) = self.orbit.as_mut() {
+            orbit.area = globe;
+            orbit.style = planet_style;
+            orbit.hover = cursor.filter(|&(x, y)| globe.contains(x, y));
+            orbit.keep_clear = vec![plate, buttons];
+            let light = if orbit.is_formed() { crate::ui::orbit::Light::PICKING } else { crate::ui::orbit::Light::FORMING };
+            crate::ui::orbit::paint_globe(p, orbit, orbit.view, orbit.clock, globe, light, Some(language), label_scale);
+        }
         p.quad(plate, crate::ui::orbit::plate(planet_style));
         p.text_centred(hint, globe.centre_x(), plate.y1 - 0.015, hint_size, widgets::ink::faded());
 
@@ -6583,7 +6596,6 @@ impl Menu {
         }
 
         // The two answers at the foot of the panel, a finger tall each.
-        let gap = layout.at(0.02);
         let skip = Rect::new(panel.x0 + pad, panel.y0 + pad, panel.x1 - pad, panel.y0 + pad + button_height);
         let land = Rect::new(skip.x0, skip.y1 + gap, skip.x1, skip.y1 + gap + button_height);
         self.add_button(p, cursor, land, say(ctx, Msg::OrbitLand), Action::Land(world), can_land);
@@ -6594,13 +6606,8 @@ impl Menu {
         // thing a player has to know to try; the style is the owner's
         // choice between four, made by looking at them side by side.
         // `orbit_touch` leaves a finger on these to the buttons.
-        let side = button_height;
-        let foot = globe.y0 + margin;
-        let left = globe.x0 + margin;
         let minus = Rect::new(left, foot, left + side, foot + side);
         let plus = Rect::new(minus.x1 + gap, foot, minus.x1 + gap + side, foot + side);
-        let name = say(ctx, planet_style.msg());
-        let wide = (widgets::measure(name, widgets::size::body() * content) + side * 0.6).max(side * 2.0);
         let switch = Rect::new(plus.x1 + gap * 3.0, foot, (plus.x1 + gap * 3.0 + wide).min(globe.x1 - margin), foot + side);
         self.add_button(p, cursor, minus, "-", Action::OrbitZoom(-1), true);
         self.add_button(p, cursor, plus, "+", Action::OrbitZoom(1), true);

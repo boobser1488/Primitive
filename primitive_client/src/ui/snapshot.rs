@@ -3262,13 +3262,13 @@ fn orbit_styles_snapshot() {
         let name = format!("{style:?}").to_lowercase();
         let mut shots: Vec<(String, Orbit)> = Vec::new();
         for (when, sun) in [("day", None), ("dusk", Some(100.0))] {
-            let mut o = Orbit::from_map(0, seed, size, &map);
+            let mut o = Orbit::from_map(0, seed, size, &map).with_rivers(seed);
             o.view = view;
             o.sun = sun;
             shots.push((when.to_string(), o));
         }
         {
-            let mut o = Orbit::from_map(0, seed, size, &map);
+            let mut o = Orbit::from_map(0, seed, size, &map).with_rivers(seed);
             o.view = view;
             o.style = style;
             o.picked = Some((land.latitude, land.longitude));
