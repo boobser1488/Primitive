@@ -45,9 +45,9 @@ fn ground_nobody_walked_is_not_drawn_at_all() {
     let mut map = ExploredMap::new();
     map.insert(ChunkPos::new(0, 0), Tile::uniform(Ground::Grass, 70));
     // Surveyed, but the server never said the player went there.
-    assert!(draw_tile(&map, TileKey { level: 0, x: 0, z: 0 }).is_none());
+    assert!(draw_tile(&map, TileKey { level: 3, x: 0, z: 0 }).is_none());
     let mut book = Sketchbook::new();
-    let key = TileKey { level: 0, x: 0, z: 0 };
+    let key = TileKey { level: 3, x: 0, z: 0 };
     assert!(book.prepare(&mut map, &[key], Duration::from_secs(5)));
     assert!(book.is_blank(key) && book.layer_of(key).is_none(), "an unwalked tile took a slot");
     assert!(book.take_uploads().is_empty());
@@ -61,7 +61,7 @@ fn ground_nobody_walked_is_not_drawn_at_all() {
 #[test]
 fn two_tiles_side_by_side_are_one_picture() {
     let map = bay();
-    for level in [0u8, 1, 2] {
+    for level in [3u8, 4, 5] {
         let b = blocks_across(level);
         // The two tiles whose shared edge is nearest the shore.
         let x = (40 / b) - 1;
@@ -92,7 +92,7 @@ fn a_coast_is_inked_and_the_sea_beside_it_is_hatched() {
     let map = bay();
     // Level 0: eight texels a block. Tile x = 1 covers blocks 32..64, so
     // the shore at x = 40 is texel 64 across it.
-    let pixels = draw_tile(&map, TileKey { level: 0, x: 1, z: 0 }).expect("walked");
+    let pixels = draw_tile(&map, TileKey { level: 3, x: 1, z: 0 }).expect("walked");
     let shore = 64;
     let at_shore = (0..TILE).map(|y| ink(pixel(&pixels, TILE, shore, y))).sum::<f32>() / TILE as f32;
     let in_meadow = (0..TILE).map(|y| ink(pixel(&pixels, TILE, 20, y))).sum::<f32>() / TILE as f32;
@@ -122,7 +122,7 @@ fn a_river_is_a_thin_line_and_not_a_hatched_sea() {
     let map = bay();
     // Level 0, the tile holding x = -32..0: the river at -31..-29 is
     // texels 8..32 across it.
-    let pixels = draw_tile(&map, TileKey { level: 0, x: -1, z: 0 }).expect("walked");
+    let pixels = draw_tile(&map, TileKey { level: 3, x: -1, z: 0 }).expect("walked");
     let middle = 20;
     let on_rows: f32 = (0..TILE).filter(|y| y % 4 == 0).map(|y| ink(pixel(&pixels, TILE, middle, y))).sum::<f32>();
     let off_rows: f32 = (0..TILE).filter(|y| y % 4 == 2).map(|y| ink(pixel(&pixels, TILE, middle, y))).sum::<f32>();
@@ -140,7 +140,7 @@ fn a_river_is_a_thin_line_and_not_a_hatched_sea() {
 fn a_tile_is_drawn_once_and_again_only_when_its_ground_changes() {
     let mut map = bay();
     let mut book = Sketchbook::new();
-    let keys = [TileKey { level: 1, x: 0, z: 0 }, TileKey { level: 1, x: -1, z: 0 }];
+    let keys = [TileKey { level: 4, x: 0, z: 0 }, TileKey { level: 4, x: -1, z: 0 }];
     assert!(book.prepare(&mut map, &keys, Duration::from_secs(30)));
     assert_eq!(book.take_uploads().len(), 2);
     let drawn = book.drawn();
@@ -153,20 +153,6 @@ fn a_tile_is_drawn_once_and_again_only_when_its_ground_changes() {
     let uploads = book.take_uploads();
     assert_eq!(uploads.len(), 1, "an edit in one tile drew {} of them", uploads.len());
     assert_eq!(Some(uploads[0].0), book.layer_of(keys[0]));
-}
-
-/// A tile not drawn yet is stood in for by the coarser one over it, if
-/// that one is kept -- which `map_screen::tile` reads off `parent`.
-#[test]
-fn a_tile_knows_where_it_sits_in_the_one_over_it() {
-    let key = TileKey { level: 2, x: -3, z: 5 };
-    let (parent, uv) = key.parent().expect("not the coarsest level");
-    assert_eq!(parent, TileKey { level: 3, x: -2, z: 2 });
-    assert_eq!(uv, (0.5, 0.5, 1.0, 1.0));
-    let (px, pz) = parent.origin();
-    let (x, z) = key.origin();
-    let b = blocks_across(parent.level) as f32;
-    assert_eq!(((x - px) as f32 / b, (z - pz) as f32 / b), (uv.0, uv.1));
 }
 
 /// The level is the one whose texels are nearest the screen's pixels.
@@ -202,7 +188,67 @@ fn every_mark_is_drawn_on_the_ink_sheet() {
 fn a_tile_of_a_bay_is_drawn_in_reasonable_time() {
     let map = bay();
     let started = Instant::now();
-    let tile = draw_tile(&map, TileKey { level: 1, x: 0, z: 0 });
+    let tile = draw_tile(&map, TileKey { level: 4, x: 0, z: 0 });
     println!("[map] one tile in {:?}", started.elapsed());
     assert!(tile.is_some());
+}
+
+/// Hills, woods and rock: heights rolling every few blocks, so slopes are
+/// shaded and hatched, with stands of trees and bare tops.
+fn hills() -> ExploredMap {
+    let mut map = ExploredMap::new();
+    for cx in -8..8 {
+        for cz in -8..8 {
+            let mut tile = Tile::uniform(Ground::Grass, 70);
+            for lz in 0..16 {
+                for lx in 0..16 {
+                    let (x, z) = ((cx * 16 + lx as i32) as f32, (cz * 16 + lz as i32) as f32);
+                    let height = 76.0 + 14.0 * (x / 9.0).sin() * (z / 7.0).cos();
+                    let ground = if height > 86.0 {
+                        Ground::Rock
+                    } else if (x / 13.0 + z / 11.0).sin() > 0.3 {
+                        Ground::Forest
+                    } else {
+                        Ground::Grass
+                    };
+                    tile.set(lx, lz, ground, height as u8);
+                }
+            }
+            map.insert(ChunkPos::new(cx, cz), tile);
+        }
+    }
+    map.pretend_walked(Vec::new());
+    map
+}
+
+/// **...at every level, over hills.** The finest levels came after the
+/// test above and the bay it draws is flat: a slope's shade and hatching
+/// are measured from heights softened over neighbouring cells, and at
+/// sixty-four texels a block the margin a tile looks past its edge is a
+/// handful of blocks -- every soften has to fit inside it, or the hatching
+/// stops in a straight line at the tile's edge, which on the page reads as
+/// a tile that has not finished loading.
+#[test]
+fn tiles_meet_without_a_seam_over_hills_at_every_level() {
+    let map = hills();
+    for level in 0..5u8 {
+        for (x, z) in [(0, 0), (-1, -1)] {
+            let whole = draw_square(&map, level, (i64::from(x) * TILE as i64, i64::from(z) * TILE as i64), TILE * 2);
+            let left = draw_tile(&map, TileKey { level, x, z });
+            let right = draw_tile(&map, TileKey { level, x: x + 1, z });
+            let below = draw_tile(&map, TileKey { level, x, z: z + 1 });
+            let (Some(whole), Some(left), Some(right), Some(below)) = (whole, left, right, below) else {
+                panic!("level {level}: a walked square was not drawn");
+            };
+            let mut differ = 0;
+            for v in 0..TILE {
+                for u in 0..TILE {
+                    differ += usize::from(pixel(&whole, TILE * 2, u, v) != pixel(&left, TILE, u, v));
+                    differ += usize::from(pixel(&whole, TILE * 2, TILE + u, v) != pixel(&right, TILE, u, v));
+                    differ += usize::from(pixel(&whole, TILE * 2, u, TILE + v) != pixel(&below, TILE, u, v));
+                }
+            }
+            assert_eq!(differ, 0, "level {level}, tile {x},{z}: {differ} texels differ from the same ground drawn whole");
+        }
+    }
 }

@@ -102,19 +102,27 @@ const ZOOM_STEP: f32 = 1.5;
 
 // The colours drawn over the paper, in the linear light the interface's
 // numbers are (`widgets::contrast`). Sepia ink, as the tiles' own
-// strokes are (`map_sketch::INK`), and a red-brown for what is the
-// player's own: the arrow and the walk.
+// strokes are (`map_sketch::INK`), a red-brown for the walk, and yellow
+// for the arrow.
 /// The pen: sRGB 66, 47, 32.
 const INK: [f32; 4] = [0.0545, 0.0284, 0.0144, 1.0];
 /// The pen, lighter, for a line of help written on the paper.
 const FADED_INK: [f32; 4] = [0.155, 0.102, 0.061, 0.95];
 const FRAME: [f32; 4] = INK;
 const FRAME_FINE: [f32; 4] = [0.0545, 0.0284, 0.0144, 0.55];
-/// The arrow: sRGB 196, 72, 52, in an ink outline.
-const PLAYER: [f32; 4] = [0.552, 0.065, 0.034, 1.0];
+/// The arrow: sRGB 240, 196, 40, in an ink outline.
+///
+/// **Yellow again.** It was yellow before the map was paper, and the paper
+/// made it the walk's red-brown, "the same hand's" -- and the owner, who had
+/// known it as the yellow arrow, looked for it and reported it gone. A
+/// brown arrow on a sepia sheet over a red-brown line ending under it is
+/// an arrow the eye has to hunt for; this is the one thing on the page a
+/// player looks for first. A saturated yellow, not the old pale one,
+/// because the old one was drawn on a dark map and the sheet is the colour
+/// of sand.
+const PLAYER: [f32; 4] = [0.871, 0.552, 0.021, 1.0];
 const OUTLINE: [f32; 4] = [0.0545, 0.0284, 0.0144, 0.95];
-/// The walk: sRGB 150, 52, 36 -- the arrow's red, a step darker, so a
-/// dotted line reads as the same hand's.
+/// The walk: sRGB 150, 52, 36, a red-brown pen line.
 const WALK: [f32; 4] = [0.305, 0.034, 0.018, 0.9];
 /// What a cairn's name is written on: a slip of paper a shade paler than
 /// the sheet, so it reads over a wood and over the sea alike.
@@ -411,29 +419,23 @@ fn paper(p: &mut Painter, view: &MapView, player: PlayerMark, body: Rect, pixels
     p.picture(body, map_sketch::MAP_BASE + map_sketch::PAPER_LAYER, (u0 as f32, v0 as f32, u1 as f32, v1 as f32), [1.0; 4]);
 }
 
-/// One tile onto the page, cut to the frame -- or, while it is still being
-/// drawn, the part of a coarser tile that covers the same ground.
-fn tile(p: &mut Painter, view: &MapView, player: PlayerMark, body: Rect, sketch: &Sketchbook, key: TileKey) {
-    if sketch.is_blank(key) {
-        return;
+/// The tiles on the page: the page the view wants, if every tile of it is
+/// drawn; otherwise the last whole page there was, at its own level,
+/// stretched or squeezed to the view -- never a mix of the two, and never
+/// the new page a square at a time (see "A page is shown whole" in
+/// `map_sketch`).
+pub fn on_the_page(view: &MapView, player: PlayerMark, body: Rect, sketch: &Sketchbook, pixels_per_unit: f32) -> Vec<(TileKey, u32)> {
+    let keys = wanted(view, player, body, pixels_per_unit);
+    let whole = keys.iter().all(|&key| sketch.is_blank(key) || sketch.shown_layer(key).is_some());
+    if whole {
+        return keys.into_iter().filter_map(|key| sketch.shown_layer(key).map(|layer| (key, layer))).collect();
     }
-    let mut uv = (0.0, 0.0, 1.0, 1.0);
-    let mut at = key;
-    let layer = loop {
-        if let Some(layer) = sketch.layer_of(at) {
-            break layer;
-        }
-        // Three levels up at most: past that the stand-in is a smudge
-        // the size of a county, and paper is the better answer.
-        let Some((parent, (pu0, pv0, pu1, pv1))) = at.parent().filter(|_| at.level < key.level + 3) else {
-            return;
-        };
-        if sketch.is_blank(parent) {
-            return;
-        }
-        uv = (pu0 + uv.0 * (pu1 - pu0), pv0 + uv.1 * (pv1 - pv0), pu0 + uv.2 * (pu1 - pu0), pv0 + uv.3 * (pv1 - pv0));
-        at = parent;
-    };
+    sketch.page_level().map_or_else(Vec::new, |level| sketch.shown_at(level))
+}
+
+/// One tile onto the page, cut to the frame.
+fn tile(p: &mut Painter, view: &MapView, player: PlayerMark, body: Rect, key: TileKey, layer: u32) {
+    let uv = (0.0, 0.0, 1.0, 1.0);
     let (x0, z0) = key.origin();
     let b = map_sketch::blocks_across(key.level) as f32;
     let nw = view.to_screen(body, player, (x0 as f32, z0 as f32));
@@ -645,8 +647,8 @@ pub fn paint(
 ) {
     paper(p, view, player, body, pixels_per_unit);
     if map.surveyed() > 0 {
-        for key in wanted(view, player, body, pixels_per_unit) {
-            tile(p, view, player, body, sketch, key);
+        for (key, layer) in on_the_page(view, player, body, sketch, pixels_per_unit) {
+            tile(p, view, player, body, key, layer);
         }
     }
     walk(p, view, map, player, body, pixels_per_unit);

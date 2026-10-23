@@ -1,4 +1,3 @@
-use primitive_shared::trail::{Mark, MarkKind};
 
 /// A journal whose player is carrying a map, which is what every test
 /// below that opens the map page needs: without one the page does not
@@ -633,36 +632,52 @@ fn a_player_with_no_map_has_no_map_page_and_one_who_loses_it_is_not_left_looking
 }
 
 #[test]
-fn there_is_no_you_are_here_until_the_player_has_a_mark_of_their_own_in_sight() {
-    // The decision the marks exist to create. Nothing on the paper
-    // says where you are standing; a cairn of your own does, while you
-    // are near enough to see it. See `FIX_RANGE`.
+fn the_map_shows_the_yellow_arrow_where_the_player_stands_pointing_where_they_face_with_no_mark_anywhere() {
+    // "Не отображается жёлтая стрелка, показывающая позицию и направление
+    // игрока на карте мира" -- the owner, 2026-10-23. It was not drawn
+    // anywhere but within sight of a cairn of the player's own, and the map
+    // opened on the spawn instead (`ARROW_NEEDS_A_MARK`, now off). No marks,
+    // the spawn far off: the map is on the player, and the arrow is in the
+    // middle of it, yellow, its point towards where they look.
     let mut journal = a_journal_with_a_map();
-    let standing = PlayerMark { x: 400.0, z: -250.0, yaw: 0.5, known: true };
-
-    // No marks at all: the map does not know, and it opens on the
-    // spawn rather than on the player.
     journal.landmarks = Landmarks { spawn: Some((8, 70, 8)), bags: Vec::new() };
-    let lost = journal.placed(standing);
-    assert!(!lost.known, "the map said where the player was with nothing written down");
-    assert_eq!((lost.x, lost.z), (8.5, 8.5), "an unplaced map did not open on the spawn");
+    let aspect = 16.0 / 9.0;
+    for yaw in [0.0f32, 0.9, 2.4, -1.7] {
+        let standing = PlayerMark { x: 400.0, z: -250.0, yaw, known: true };
+        let placed = journal.placed(standing);
+        assert!(placed.known, "the map did not say where the player was");
+        assert_eq!((placed.x, placed.z), (standing.x, standing.z), "the map opened somewhere the player is not");
 
-    // A cairn of their own, close by: now they know.
-    journal.explored.pretend_walked(vec![Mark {
-        at: (404, 70, -248),
-        kind: MarkKind::Cairn,
-        name: "the ford".into(),
-    }]);
-    let found = journal.placed(standing);
-    assert!(found.known, "standing at their own cairn, the player still did not know where they were");
-    assert_eq!((found.x, found.z), (standing.x, standing.z));
-
-    // ...and a morning's walk past it, they do not -- but the map now
-    // opens on the last thing they wrote down rather than on the spawn.
-    let far = PlayerMark { x: 400.0 + FIX_RANGE * 3.0, ..standing };
-    let away = journal.placed(far);
-    assert!(!away.known, "the cairn placed the player from the other side of the valley");
-    assert_eq!((away.x, away.z), (404.5, -247.5), "the map did not open on the last mark");
+        journal.open = None;
+        journal.toggle(Tab::Map);
+        let mut out = Vec::new();
+        journal.build_into(FontAtlas::for_test(), &FaceLayers::empty_for_test(), &Inventory::new(), standing, aspect, Language::English, &mut out);
+        // The arrow's own colour, and not the legend's copy along the
+        // bottom: inside the map's frame.
+        let body = body_rect(aspect);
+        let yellow: Vec<(f32, f32)> = out
+            .iter()
+            .filter(|v| v.tex_layer == crate::ui::hotbar::UNTEXTURED && v.tint[0] > 0.8 && (v.tint[1] - 0.552).abs() < 0.01 && v.tint[2] < 0.1)
+            .map(|v| (v.position[0], v.position[1]))
+            .filter(|&(x, y)| body.contains(x, y))
+            .collect();
+        assert!(!yellow.is_empty(), "facing {yaw}: no yellow arrow on the map");
+        let n = yellow.len() as f32;
+        let middle = (yellow.iter().map(|p| p.0).sum::<f32>() / n, yellow.iter().map(|p| p.1).sum::<f32>() / n);
+        let at = journal.map_view().to_screen(body, placed, (standing.x, standing.z));
+        assert!((middle.0 - at.0).hypot(middle.1 - at.1) < 0.03, "facing {yaw}: the arrow is at {middle:?} and the player at {at:?}");
+        // The point is the corner furthest from the middle, and it lies
+        // along the heading.
+        let tip = yellow
+            .iter()
+            .copied()
+            .max_by(|a, b| (a.0 - middle.0).hypot(a.1 - middle.1).total_cmp(&(b.0 - middle.0).hypot(b.1 - middle.1)))
+            .expect("an arrow has corners");
+        let (hx, hy) = map_screen::heading(yaw);
+        let (dx, dy) = (tip.0 - middle.0, tip.1 - middle.1);
+        let along = (dx * hx + dy * hy) / dx.hypot(dy);
+        assert!(along > 0.95, "facing {yaw}: the arrow points {:?}, not {:?}", (dx, dy), (hx, hy));
+    }
 }
 
 #[test]

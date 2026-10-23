@@ -890,7 +890,7 @@ impl Corner {
 /// are translated: they live in `ui::lang`, which is not somewhere a
 /// control scheme should be adding entries to on its own initiative.
 /// That is the shape the feature should come back in.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Hash, Serialize, Deserialize)]
 pub enum Emits {
     /// The left mouse button, held.
     ///

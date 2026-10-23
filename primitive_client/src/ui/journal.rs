@@ -345,6 +345,22 @@ pub struct Journal {
 /// decision: stones are heavy and a wood has none.
 const FIX_RANGE: f32 = primitive_shared::trail::SIGHT as f32;
 
+/// Whether the arrow waits for one of the player's own marks (the rule
+/// above). **Off, on the owner's word**, 2026-10-23: "Не отображается
+/// жёлтая стрелка, показывающая позицию и направление игрока на карте мира
+/// -- исправь". The rule was a design written for him, not by him, and what
+/// a player saw of it was a map with no arrow on it, centred somewhere that
+/// was not where they stood, and an `ME` button that went there too: it read
+/// as a broken map, not as a decision. The map now always says where you
+/// are, and which way you face.
+///
+/// Kept as one switch rather than taken out, because it is a whole and
+/// tested rule -- the home point, the walk's hidden end, the `ME` button --
+/// and the argument for it is written above; turning it back on is this
+/// one word, and bringing back its test from before 2026-10-23,
+/// `there_is_no_you_are_here_until_the_player_has_a_mark_of_their_own_in_sight`.
+const ARROW_NEEDS_A_MARK: bool = false;
+
 impl Journal {
     pub fn new() -> Self {
         Self::default()
@@ -536,6 +552,9 @@ impl Journal {
     /// about where the middle of the map is -- which is the bug the
     /// interface tests exist to catch.
     pub fn placed(&self, player: PlayerMark) -> PlayerMark {
+        if !ARROW_NEEDS_A_MARK {
+            return PlayerMark { known: true, ..player };
+        }
         let wrap = self.explored.wrap();
         let near = self.explored.marks().iter().any(|mark| {
             // East the short way round on a planet: a cairn a stride over the

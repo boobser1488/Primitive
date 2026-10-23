@@ -1566,7 +1566,7 @@ pub struct Holding {
 /// whatever is in the hands, and the default of a layout nobody has told
 /// anything yet -- the game itself only ever lays out `Bow`, `Uproot` or
 /// `Off` (`Touch::act_now`).
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
 pub enum ActOnGlass {
     /// Nothing to draw and nothing to dig: off the glass.
     Off,
@@ -1863,6 +1863,54 @@ impl Touch {
 
     pub fn layout(&self) -> &Layout {
         &self.layout
+    }
+
+    /// A fingerprint of everything `hud::touch_controls` draws from: which
+    /// buttons are on the glass and where, which are held, what the act
+    /// button is called, and where the walking thumb is.
+    ///
+    /// ## The bug it closes, which a player found
+    ///
+    /// The interface is laid out again only when its key changes
+    /// (`UiKey` in `lib.rs`), and the glass was not in the key. So the
+    /// controls were *pressed* from the live layout and *drawn* from
+    /// whatever the last rebuild happened to see. A tap on `...` opened
+    /// the wheel -- MENU, CHAT and F3 out and answering -- and the
+    /// picture still showed it shut, because nothing on the key had
+    /// moved; the player's next jump spent stamina, the key changed, and
+    /// the members appeared. "После нажатия кнопки Меню остальные кнопки
+    /// становятся невидимыми, хотя работают. Появляются после нажатия
+    /// прыжка." The held brightening and the stick's knob were stale in
+    /// the same way, for the same reason, and nobody had said so.
+    ///
+    /// **The thumb to the whole pixel**, so a resting thumb that the
+    /// platform reports as wandering by a fraction does not rebuild the
+    /// interface; a thumb pushing the stick does, once a frame, which is
+    /// what a knob that follows it costs.
+    ///
+    /// Rejected: **a vertex list of the glass's own, rebuilt every frame
+    /// and drawn after the cached one.** Cheaper while walking, and wrong
+    /// in its order: the chat's log is drawn over the controls (it sits
+    /// over the stick's corner), and the controls under the log would
+    /// become the controls over it.
+    pub fn ui_key(&self) -> u64 {
+        use std::hash::{Hash, Hasher};
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        let pixel = |(x, y): (f32, f32)| (x.round() as i32, y.round() as i32);
+        let placed = |p: &Placed, h: &mut std::collections::hash_map::DefaultHasher| {
+            p.shown.hash(h);
+            pixel(p.centre).hash(h);
+            pixel(p.half).hash(h);
+            p.emits.hash(h);
+        };
+        placed(&self.layout.stick, &mut h);
+        for (slot, button) in self.layout.buttons.iter().enumerate() {
+            placed(button, &mut h);
+            self.is_held(slot).hash(&mut h);
+        }
+        self.layout.act.hash(&mut h);
+        self.stick_thumb().map(|thumb| (pixel(thumb.origin), pixel(thumb.at))).hash(&mut h);
+        h.finish()
     }
 
     /// Whether a button is currently held down.

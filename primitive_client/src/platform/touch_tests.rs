@@ -1838,3 +1838,76 @@ fn a_finger_landing_under_a_number_the_pointer_still_holds_is_a_new_finger() {
         "the first tap on the next screen did nothing",
     );
 }
+
+/// The thumb controls as `hud::touch_controls` draws them, reduced to the
+/// numbers that tell one picture from another.
+fn drawn_controls(touch: &Touch) -> Vec<u32> {
+    let mut painter = crate::ui::widgets::Painter::new(crate::engine::texture::FontAtlas::for_size(32, 1_000));
+    crate::ui::hud::touch_controls(
+        &mut painter,
+        touch.layout(),
+        |slot| touch.is_held(slot),
+        touch.stick_thumb(),
+        crate::ui::lang::Language::English,
+    );
+    painter
+        .into_vertices()
+        .iter()
+        .flat_map(|v| [v.position[0].to_bits(), v.position[1].to_bits(), v.tint[0].to_bits(), v.tint[3].to_bits()])
+        .collect()
+}
+
+/// What the glass draws is never older than what it presses.
+///
+/// The interface is laid out again only when its key changes (`UiKey` in
+/// `lib.rs`), and the thumb controls were not in it: a tap on `...` opened
+/// the wheel under the finger -- MENU, CHAT and F3 out and answering -- and
+/// the picture went on showing it shut until a jump happened to spend
+/// stamina and move something that *was* on the key. Played here the way
+/// the player played it, a step at a time, with the controls drawn after
+/// each step: whenever the drawing moved, the key has to have moved too.
+#[test]
+fn whatever_changes_the_drawn_controls_changes_the_key_they_are_rebuilt_on() {
+    let mut touch = controls();
+    let hub = hub_slot();
+    let menu = member_slots()[0];
+    let jump = (0..crate::settings::TouchLayout::BUTTONS)
+        .find(|&slot| touch.layout.buttons[slot].emits == crate::settings::Emits::Key(crate::platform::Key::Space))
+        .expect("no JUMP on the glass");
+    let stick = touch.layout.stick.centre;
+    let press = |touch: &mut Touch, finger: TouchId, slot: Slot, phase: TouchPhase, ms: u64| {
+        let (x, y) = touch.layout.buttons[slot].centre;
+        touch.handle(finger, phase, x, y, moment(ms));
+    };
+
+    let mut picture = drawn_controls(&touch);
+    let mut key = touch.ui_key();
+    let mut check = |touch: &Touch, what: &str| {
+        let (now_picture, now_key) = (drawn_controls(touch), touch.ui_key());
+        assert!(
+            now_picture == picture || now_key != key,
+            "after \"{what}\" the controls look different and the interface would not be rebuilt for it",
+        );
+        (picture, key) = (now_picture, now_key);
+    };
+    press(&mut touch, 1, hub, TouchPhase::Started, 0);
+    check(&touch, "the thumb lands on ...");
+    press(&mut touch, 1, hub, TouchPhase::Ended, 80);
+    check(&touch, "the thumb lifts off ...");
+    press(&mut touch, 2, menu, TouchPhase::Started, 300);
+    check(&touch, "the thumb lands on MENU");
+    touch.release_all();
+    check(&touch, "the pause menu takes the glass");
+    press(&mut touch, 3, hub, TouchPhase::Started, 5_000);
+    check(&touch, "... again, after the menu");
+    press(&mut touch, 3, hub, TouchPhase::Ended, 5_080);
+    check(&touch, "... let go");
+    press(&mut touch, 4, jump, TouchPhase::Started, 6_000);
+    check(&touch, "the thumb lands on JUMP");
+    press(&mut touch, 4, jump, TouchPhase::Ended, 6_080);
+    check(&touch, "JUMP let go");
+    touch.handle(5, TouchPhase::Started, stick.0, stick.1, moment(7_000));
+    check(&touch, "a thumb on the stick");
+    touch.handle(5, TouchPhase::Moved, stick.0 + 40.0, stick.1 - 30.0, moment(7_050));
+    check(&touch, "the stick pushed");
+}
