@@ -2702,7 +2702,7 @@ fn run(
                                     // would share the first one's stars.
                                     graphics.set_star_seed(world_seed);
                                     sky = Sky::new(welcome.time_of_day, welcome.day_length_seconds);
-                                    sky.on_time_sync(welcome.time_of_day, welcome.world_days);
+                                    sky.on_welcome(welcome.time_of_day, welcome.world_days, welcome.clock_jumps);
                                     player = Player::new(
                                         glam::DVec3::new(welcome.spawn.0, welcome.spawn.1, welcome.spawn.2),
                                         settings.move_speed,
@@ -3285,7 +3285,15 @@ fn run(
                     );
                     debug_stats.split(2);
 
-                    sky.tick(dt);
+                    // **The frame's whole length, not the clamped `dt`**:
+                    // the clamp is the body's, so a stall does not step it
+                    // through the floor, and the sky has no floor. Clamped,
+                    // a machine drawing five frames a second ran the sun at
+                    // half the server's pace between syncs and had it hauled
+                    // forward at each one. How far the sky may run past the
+                    // server's last word is the sky's own business
+                    // (`Sky::run_the_clock`).
+                    sky.tick(frame_time.as_secs_f32());
                     // What a line said now will be stamped with. Once a
                     // frame from the sky rather than read by the chat
                     // itself, which has no business knowing there is a
@@ -6990,8 +6998,8 @@ fn drain_network(
                 journal.explored.trail_arrived(cells, marks, whole);
             }
 
-            ServerMessage::TimeSync { time_of_day, world_days, .. } => {
-                sky.on_time_sync(time_of_day, world_days);
+            ServerMessage::TimeSync { time_of_day, world_days, jumps, .. } => {
+                sky.on_server_sync(time_of_day, world_days, jumps);
             }
 
             ServerMessage::Flight { enabled, speed } => {

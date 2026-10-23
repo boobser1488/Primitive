@@ -138,14 +138,7 @@ unsafe extern "C" fn set_time_of_day(handle: HostHandle, t: f32) -> Status {
     }
     context.clock.set_time_of_day(t);
     crate::time_changed(context, t);
-    let now = context.clock.tick();
-    context
-        .registry
-        .broadcast(primitive_shared::protocol::ServerMessage::TimeSync {
-            tick: now,
-            time_of_day: t,
-            world_days: context.clock.world_days(),
-        });
+    context.registry.broadcast(context.clock.sync());
     Status::Ok
 }
 

@@ -41,27 +41,113 @@ fn the_ambient_floor_is_taken_as_a_floor_and_not_added_on_top() {
 /// sky, which is what the player reported as "заметно
 /// подстраивается под игровое время". A jump nobody can see beats a
 /// slide everybody can.
-/// The day count rides on the last sync and the hour on the sky's
-/// own clock; when the hour wraps past midnight between syncs, the
-/// day has to turn with it, or the season would jump back for two
-/// seconds every night.
+/// The hour and the calendar are one number on this side, as on the
+/// server: when the hour wraps past midnight between syncs, the day turns
+/// with it, or the season would jump back for two seconds every night.
 #[test]
 fn the_calendar_carries_the_day_across_midnight() {
+    // A hundred-second day: a hundredth of it is a second.
     let mut sky = Sky::new(0.99, 100.0);
     sky.on_time_sync(0.99, 7.99);
     assert!((sky.world_days() - 7.99).abs() < 1e-5);
-    // The sky's own hour crosses midnight before the next sync
-    // arrives (`tick` would also drift it back towards the last
-    // sync, which is why the hour is set outright here).
-    sky.time_of_day = 0.01;
-    assert!((sky.world_days() - 8.01).abs() < 1e-4, "day 8 should have begun: {}", sky.world_days());
-    // An hour that merely runs a little behind the sync is the same day.
-    sky.time_of_day = 0.98;
-    assert!((sky.world_days() - 7.98).abs() < 1e-4, "still day 7: {}", sky.world_days());
-    // ...and the sync that follows the wrap agrees with the estimate.
-    sky.on_time_sync(0.02, 8.02);
-    sky.time_of_day = 0.02;
-    assert!((sky.world_days() - 8.02).abs() < 1e-4);
+    // Two syncs a second apart walk the hour over midnight.
+    for (hour, days) in [(0.0, 8.0), (0.01, 8.01)] {
+        for _ in 0..60 {
+            sky.tick(1.0 / 60.0);
+        }
+        sky.on_server_sync(hour, days, 0);
+    }
+    sky.tick(1.0 / 60.0);
+    assert!((sky.world_days() - 8.01).abs() < 1e-3, "day 8 should have begun: {}", sky.world_days());
+    assert!(sky.time_of_day < 0.02, "the hour did not wrap: {}", sky.time_of_day);
+    // ...and a sync whose `world_days` has rounded to the next day while
+    // its hour is still before midnight is read as the day it is.
+    let mut sky = Sky::new(0.5, 100.0);
+    sky.on_time_sync(0.999_99, 13.0);
+    assert!((sky.world_days() - 12.999_99).abs() < 1e-4, "read as {}", sky.world_days());
+}
+
+/// A sky a server has spoken to, and how many seconds of the day it is
+/// from `days`.
+fn seconds_off(sky: &Sky, days: f64, day: f32) -> f32 {
+    ((f64::from(sky.world_days()) - days) * f64::from(day)) as f32
+}
+
+#[test]
+fn a_sky_never_runs_further_than_one_sync_past_the_servers_last_word() {
+    let day = 900.0;
+    let mut sky = Sky::new(0.5, day);
+    sky.on_time_sync(0.5, 3.5);
+    // The server says nothing more for ten seconds.
+    for _ in 0..600 {
+        sky.tick(1.0 / 60.0);
+    }
+    let ran = seconds_off(&sky, 3.5, day);
+    assert!(
+        (ran - primitive_shared::protocol::TIME_SYNC_SECONDS).abs() < 0.01,
+        "a sky with no word for ten seconds ran {ran:.2} s past the last one"
+    );
+}
+
+#[test]
+fn a_sky_ahead_of_a_slow_server_stands_still_rather_than_going_back() {
+    let day = 900.0;
+    let mut sky = Sky::new(0.5, day);
+    sky.on_time_sync(0.5, 3.5);
+    for _ in 0..120 {
+        sky.tick(1.0 / 60.0);
+    }
+    // Two seconds on, the server has kept only one.
+    let one = 3.5 + 1.0 / f64::from(day);
+    sky.on_server_sync(one.fract() as f32, one as f32, 0);
+    let mut last = sky.world_days();
+    for _ in 0..120 {
+        sky.tick(1.0 / 60.0);
+        assert!(sky.world_days() >= last, "the sun went backwards onto a slow server");
+        last = sky.world_days();
+    }
+    assert!(seconds_off(&sky, one, day) <= primitive_shared::protocol::TIME_SYNC_SECONDS + 1e-3);
+}
+
+#[test]
+fn a_sky_behind_the_server_catches_it_up_in_a_couple_of_seconds_without_a_leap() {
+    let day = 900.0;
+    let mut sky = Sky::new(0.5, day);
+    sky.on_time_sync(0.5, 3.5);
+    // Four seconds behind: a hitch.
+    let ahead = 3.5 + 4.0 / f64::from(day);
+    sky.on_server_sync(ahead.fract() as f32, ahead as f32, 0);
+    let mut biggest = 0.0f32;
+    let mut last = sky.world_days();
+    for frame in 0..180 {
+        sky.tick(1.0 / 60.0);
+        biggest = biggest.max((sky.world_days() - last) * day);
+        last = sky.world_days();
+        // The server goes on, and says so every two seconds.
+        if frame % 120 == 119 {
+            let now = ahead + f64::from(frame + 1) / 60.0 / f64::from(day);
+            sky.on_server_sync(now.fract() as f32, now as f32, 0);
+        }
+    }
+    let server = ahead + 3.0 / f64::from(day);
+    let off = seconds_off(&sky, server, day);
+    assert!(off.abs() < 0.1, "three seconds after a four-second hitch the sky is {off:.2} s off");
+    assert!(biggest < 0.2, "the sun leapt {biggest:.2} s of the day in one frame catching up");
+}
+
+#[test]
+fn a_clock_set_on_the_server_is_taken_at_once_however_small() {
+    let day = 1800.0;
+    let mut sky = Sky::new(0.5, day);
+    sky.on_time_sync(0.5, 3.5);
+    sky.on_server_sync(0.5, 3.5, 4);
+    sky.tick(1.0 / 60.0);
+    // Twenty seconds back: drift by size, a jump by the count.
+    let set = 3.5 - 20.0 / f64::from(day);
+    sky.on_server_sync(set.fract() as f32, set as f32, 5);
+    sky.tick(1.0 / 60.0);
+    let off = seconds_off(&sky, set, day);
+    assert!(off.abs() < 0.01, "a /time twenty seconds back left the sky {off:.2} s off it");
 }
 
 /// A sky at `time` of the day on the world's `days`.

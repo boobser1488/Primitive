@@ -433,6 +433,7 @@ async fn run_connection(
         landing: ctx.world.landing(),
         origin: ctx.world.origin(),
         grass: ctx.settings.grass_density,
+        clock_jumps: ctx.clock.jumps(),
     });
 
     // **A death the server never finished**, finished now: a body saved
