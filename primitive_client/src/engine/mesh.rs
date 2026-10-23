@@ -10544,6 +10544,9 @@ const ROOTS: [([f32; 3], [f32; 3]); 4] = [
 /// tall they are over the clod's top: a tuft's own inset and a block of
 /// height, so the plant in the hand is the plant that stood in the meadow.
 const ROOTED_INSET: f32 = 0.15;
+/// Where a rooted plant's planes stand: the top of its clod, in its cell's
+/// space -- what a fist holds it by (`player_model::laid_in_frame`).
+pub(crate) const ROOTED_FOOT: f32 = CLOD.1[1] * T;
 
 /// **A plant dug up whole, as a thing in the hand or on the ground**: the
 /// plant's own two crossed planes standing in a clod of earth with its roots
@@ -10589,7 +10592,7 @@ fn rooted_plant_model(
     // The plant, standing on the clod's top.
     let kind = t::block_kind(block);
     let layer = textures.layer_for_face(kind, cross_face(kind));
-    let foot = CLOD.1[1] * T;
+    let foot = ROOTED_FOOT;
     let tint = wilt_tint(block);
     let packed = pack_light(sky, 0, 3, 0);
     let (lo, hi) = (ROOTED_INSET, 1.0 - ROOTED_INSET);

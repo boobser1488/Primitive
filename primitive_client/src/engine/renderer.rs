@@ -1804,6 +1804,9 @@ pub struct Scene<'a> {
     /// because only the near shadow picture has to follow it
     /// (`shadow::NearCache::figure_due`).
     pub own_figure_moved: bool,
+    /// Whether the player's own figure is in `figure_shadow_mesh` at all:
+    /// what keeps the hand out of the sun's map (`hand_reads_the_sun`).
+    pub own_figure_casts: bool,
     pub entity_mesh: Option<&'a DynamicMesh>,
     /// Whether `entity_mesh` is not what it was a build ago -- the same
     /// question `figures_moved` asks of the figures, and for the same
@@ -2232,6 +2235,37 @@ fn format_feature_features(adapter: &wgpu::Adapter) -> wgpu::Features {
 /// depth range with enough resolution left that the item does not z-fight
 /// the arm. A 32-bit depth buffer has plenty to spare either way.
 const HAND_DEPTH_SLICE: f32 = 0.05;
+
+/// **Whether the view model reads the sun's shadow map**: only while the
+/// player's own figure is not in it.
+///
+/// "На удочке мерцает свет". The hand -- which, with the first-person body
+/// on, draws only the rod and a raised shield -- looks its shadow up at one
+/// point for the whole of it, under the eye (`HELD_BELOW_EYE` in
+/// shader.wgsl), and the eye's own figure is stood back under the eye and
+/// casts into the same map (`OwnBody::build_shadow_into`). With the sun low
+/// behind the player that point is in the figure's own shadow, and as the
+/// look turns the figure comes round after it (`player_pose::Animator`):
+/// photographed through the real pipeline at an afternoon sun, the whole rod
+/// went from 75 to 100 in mean brightness between two frames of a slow turn
+/// of two degrees (`the_rod_and_the_dug_plants_at_every_look`), and at the
+/// edge the breathing figure, retaken into the near picture every frame,
+/// flipped it back and forth. The arms holding things were taken out of the
+/// map for the same figure (the arms' pass); the rod is held by the same
+/// fist, so it is lit as the arm is -- by the light word, where the player
+/// stands. Weighed:
+///
+/// * *The lookup moved a body's width towards the sun*, past the figure: a
+///   wall within that width is then missed too, and a figure leaning or
+///   riding is wider than any width chosen.
+/// * *The figure left out of the near picture*: then nobody's own shadow
+///   falls at their feet, which is the reason the figure casts.
+/// * **Out of the map while the figure is in it** (chosen): without the
+///   first-person body nothing of the player is in the map, and a barrel
+///   held at the edge of a wall's shadow still goes into it as it did.
+pub(crate) fn hand_reads_the_sun(own_figure_casts: bool) -> bool {
+    !own_figure_casts
+}
 
 /// Vertical field of view for the hand's own projection, in radians.
 ///
@@ -4382,6 +4416,7 @@ impl GraphicsState {
             figure_shadow_mesh,
             figures_moved,
             own_figure_moved,
+            own_figure_casts,
             entity_mesh,
             entities_moved,
             item_mesh,
@@ -5912,6 +5947,9 @@ impl GraphicsState {
                 if !hand.is_empty() {
                     let (width, height) = (self.config.width as f32, self.config.height as f32);
                     pass.set_viewport(0.0, 0.0, width, height, 0.0, HAND_DEPTH_SLICE);
+                    // Out of the sun's map while the eye's own figure is in
+                    // it (`hand_reads_the_sun`).
+                    let receivers = receivers.filter(|_| hand_reads_the_sun(own_figure_casts));
                     pass.set_pipeline(receivers.map_or(&self.hand_pipeline, |r| &r.hand));
                     pass.set_bind_group(0, &self.globals_bind_group, &[]);
                     // The *interface's* texture group: a held thing is a

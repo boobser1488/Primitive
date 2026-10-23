@@ -201,6 +201,7 @@ fn ride(rig: &Rig, world: &World, textures: &TextureManager, r: &Ride, keep: usi
         });
         body.build_into(ORIGIN, &world.light, &mut g.actor.0, &mut g.actor.1);
         body.build_shadow_into(ORIGIN, &mut g.figures.0, &mut g.figures.1);
+        g.own_figure = true;
         body.build_held_into(ORIGIN, &layers, &world.light, Some(textures), &mut g.entity.0, &mut g.entity.1, &mut g.item.0, &mut g.item.1);
         // One pair of arms, as `frame::scene` draws it (`OwnBody::screen_hands`).
         let screen = body.screen_hands();

@@ -2045,12 +2045,25 @@ pub(crate) fn append_held_at_the_eye(
                 model = cube_model(block, layers);
             }
             let (low, high) = crate::engine::mesh::extent(&model.0);
-            let transform = eye_block_frame(fist, along, across)
-                * Mat4::from_scale(Vec3::splat(1.0 / (high - low).max_element().max(1.0 / 16.0)))
-                * Mat4::from_translation(-(low + high) * 0.5);
+            let transform = eye_block_frame(fist, along, across) * laid_in_frame(block, low, high);
             crate::engine::mesh::place_carried(&model.0, &model.1, transform, lit, vertices, indices);
         }
     }
+}
+
+/// **A carried model in the frame it is held in** (`eye_block_frame`,
+/// `block_frame`): a unit across its widest, its middle on the frame's
+/// origin -- or, for a plant dug up whole, the top of its clod, so the earth
+/// is in the fingers and the plant stands out of the fist. By its middle, the
+/// clod of a plant a block tall over a lump a sixth of that sat inside the
+/// end of the arm, a dark notch through the back of the hand.
+fn laid_in_frame(block: BlockId, low: Vec3, high: Vec3) -> Mat4 {
+    let middle = (low + high) * 0.5;
+    let held = match primitive_shared::garden::is_rooted(block) {
+        true => Vec3::new(middle.x, crate::engine::mesh::ROOTED_FOOT, middle.z),
+        false => middle,
+    };
+    Mat4::from_scale(Vec3::splat(1.0 / (high - low).max_element().max(1.0 / 16.0))) * Mat4::from_translation(-held)
 }
 
 /// **A block or a carried model in the eye's fist**: its middle over the
@@ -2067,7 +2080,35 @@ fn eye_block_frame(fist: Vec3, along: Vec3, across: Vec3) -> Mat4 {
 /// and turned a third of a right angle in the screen's fist as the look came
 /// down to the figure's.
 fn block_frame(figure: &Figure, held: BlockId) -> Mat4 {
-    fist_frame(figure, Side::Right) * in_the_fist(held) * eye_block_frame(Vec3::ZERO, EYE_BLOCK_UP, EYE_BLOCK_ACROSS)
+    let (up, across) = block_at_rest(held);
+    fist_frame(figure, Side::Right) * in_the_fist(held) * eye_block_frame(Vec3::ZERO, up, across)
+}
+
+/// **Which way a block or a carried model stands in a figure's fist**, in
+/// the holder's frame at rest (`in_the_fist`): upright, as the eye's fist
+/// holds it -- except a plant dug up with its root, which is held by its
+/// clod with its top away from the holder's eye, as a thing in the palm is
+/// (`palm_at_rest`).
+///
+/// "Растения, выкопанные с корнем, при взгляде вниз лежат в локте". Upright
+/// is right for a cube or a jug, which have no length to point anywhere. A
+/// plant is a clod a sixth of a block across under a block of leaves, and
+/// the figure's fist is under the eye at the hip: stood upright there it
+/// pointed its leaves straight at the eye, and from the eye a thing pointing
+/// at it lies down the frame towards the bottom edge -- the way the arm comes
+/// in, over the forearm, where the owner saw it lying in the elbow
+/// (`the_rod_and_the_dug_plants_at_every_look`, sixty degrees down: the
+/// flower beside the arm a forearm's length short of the fist). A cube in the
+/// same place covers the fist and reads as held; the plant's sparse planes do
+/// not. Turned top away, the clod is in the fingers and the plant stands out
+/// past the knuckles, away from the arm, the way a bunch of flowers is held
+/// looking down at it.
+fn block_at_rest(held: BlockId) -> (Vec3, Vec3) {
+    if primitive_shared::garden::is_rooted(held) {
+        palm_at_rest(held)
+    } else {
+        (EYE_BLOCK_UP, EYE_BLOCK_ACROSS)
+    }
 }
 
 /// **Where the thing in the eye's right fist is, as one frame**: the
@@ -2268,9 +2309,7 @@ pub(crate) fn append_held_on(
                 model = cube_model(block, layers);
             }
             let (low, high) = crate::engine::mesh::extent(&model.0);
-            let transform = block_frame(figure, block)
-                * Mat4::from_scale(Vec3::splat(1.0 / (high - low).max_element().max(1.0 / 16.0)))
-                * Mat4::from_translation(-(low + high) * 0.5);
+            let transform = block_frame(figure, block) * laid_in_frame(block, low, high);
             crate::engine::mesh::place_carried(&model.0, &model.1, transform, lit, vertices, indices);
         }
     }

@@ -2427,7 +2427,9 @@ const KEY_LIGHT: vec3<f32> = vec3<f32>(-0.45, 0.72, 0.53);
 
 // How far below the eye the hand looks up its shadow: about where a held
 // thing is. At the eye itself, a player whose head is just clear of a wall's
-// shadow holds a lit barrel down in it.
+// shadow holds a lit barrel down in it. Read only while the player's own
+// figure is not in the map: it stands under the eye, and this point is in
+// its shadow (`renderer::hand_reads_the_sun`).
 const HELD_BELOW_EYE: f32 = 0.45;
 
 @vertex

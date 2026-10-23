@@ -1554,3 +1554,39 @@ fn the_elbow_is_one_bent_limb_at_every_fold() {
     let worst: Vec<&str> = kinds.iter().flat_map(|kind| wrong.iter().filter(move |(_, what)| what.contains(kind)).take(3).map(|(_, what)| what.as_str())).collect();
     assert!(wrong.is_empty(), "{} things wrong at the elbow, the worst of each kind:\n{}", wrong.len(), worst.join("\n"));
 }
+
+/// **A plant dug up whole is held by its clod and does not point at the
+/// holder's eye.** "Растения, выкопанные с корнем, при взгляде вниз лежат в
+/// локте": the figure's fist held one upright, the way it holds a cube, and
+/// the fist is under the eye at the hip -- so the plant pointed at the eye,
+/// and from the eye it lay down the frame over the forearm
+/// (`block_at_rest`). For every kind that comes up with its root, the clod's
+/// middle (the model's first box, `mesh::rooted_plant_model`) is at the fist
+/// and the plant's planes (its last eight corners) stand off it across the
+/// line to the eye, its face to the eye as a thing in the palm is -- never
+/// more than a third of the way along that line towards the eye.
+#[test]
+fn a_plant_dug_up_whole_is_held_by_its_clod_and_does_not_point_at_the_holder_s_eye() {
+    use primitive_shared::lighting::LightMap;
+    use primitive_shared::types as t;
+    let eye = Vec3::Y * primitive_shared::geometry::EYE_HEIGHT;
+    for plant in [t::BLOCK_TALL_GRASS, t::BLOCK_POPPY, t::BLOCK_FERN, t::BLOCK_STRAWBERRY, t::BLOCK_BERRY_BUSH] {
+        let rooted = primitive_shared::garden::rooted(plant).expect("a plant that comes up with its root");
+        let pose = holding(rooted);
+        let (mut vertices, mut indices) = (Vec::new(), Vec::new());
+        let (mut items, mut item_indices) = (Vec::new(), Vec::new());
+        append_held(&pose, glam::DVec3::ZERO, Vec3::ZERO, &FaceLayers::empty_for_test(), &LightMap::new(), None, &mut vertices, &mut indices, &mut items, &mut item_indices);
+        assert!(items.is_empty() && vertices.len() > 32, "plant {plant} is not held as its model");
+        let mean = |corners: &[crate::engine::mesh::Vertex]| corners.iter().map(|v| Vec3::from(v.position)).sum::<Vec3>() / corners.len() as f32;
+        let clod = mean(&vertices[..24]);
+        let leaves = mean(&vertices[vertices.len() - 8..]);
+        let fist = hand_point(&pose, Vec3::ZERO);
+        assert!((clod - fist).length() < 0.2, "plant {plant}: the clod at {clod} is {} from the fist at {fist}", (clod - fist).length());
+        let (out, to_eye) = ((leaves - clod).normalize(), (eye - clod).normalize());
+        assert!(
+            out.dot(to_eye) < 0.33,
+            "plant {plant}: the leaves stand off the clod along {out}, and the eye is along {to_eye} -- \
+             a plant pointing at the eye lies down the frame over the arm"
+        );
+    }
+}
