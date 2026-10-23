@@ -749,7 +749,25 @@ pub type PlayerId = u64;
 /// client walks into the stool's pit and through the hollow, and its
 /// anticheat would correct it at every one. Told at `Hello`, it says which is
 /// newer.
-pub const PROTOCOL_VERSION: u32 = 78;
+///
+/// **79: the clock says when it was set** -- `ServerMessage::TimeSync` grew
+/// `jumps`, how many times the server's clock has been set rather than run
+/// (`/time`, a night slept through, a mod), and `Welcome` the same count as
+/// `clock_jumps`. A client eases onto its own drift
+/// and takes a hand on the clock at once, and before this it could only tell
+/// the two apart by size -- so a `/time` of a few minutes slid the sun across
+/// the sky. A 78 client reads the count as the next message's bytes.
+pub const PROTOCOL_VERSION: u32 = 79;
+
+/// How often the server tells every client what the clock reads, in the
+/// server's own seconds (its ticks, not the wall).
+///
+/// **A protocol constant, because the client's sky leans on it**: between two
+/// syncs the client runs the sun on by itself, and never further past the
+/// last one than this -- so a server that stops sending (held still, stalled,
+/// too slow for its tick rate) stops the client's sun within one interval,
+/// instead of a sun that ran on and was hauled back. See `Sky::tick`.
+pub const TIME_SYNC_SECONDS: f32 = 2.0;
 
 /// How many skins a player figure can wear. The pictures are the client's
 /// (`player_model::SKIN_FILES`); the number is here because the server is
@@ -2845,6 +2863,11 @@ pub enum ServerMessage {
         /// hayfield; the player keeps only how far out it is drawn.
         /// Appended on sixty-eight.
         grass: crate::meadow::Density,
+        /// How many times the clock has been set when this player joined
+        /// (`TimeSync::jumps`), read with `time_of_day` and `world_days`:
+        /// without it the first `/time` after joining was told from drift
+        /// by size alone. Appended on seventy-nine.
+        clock_jumps: u32,
     },
     /// The answer to `ClientMessage::AmIAnOperator`.
     ///
@@ -2903,6 +2926,11 @@ pub enum ServerMessage {
         time_of_day: f32,
         /// See `Welcome::world_days`.
         world_days: f32,
+        /// How many times the clock has been set rather than run since the
+        /// server started (`WorldClock::sync`). A change is a jump the client
+        /// takes at once; the same count is the clock running, which the
+        /// client eases onto. See `PROTOCOL_VERSION`'s seventy-nine.
+        jumps: u32,
     },
     /// Anti-cheat rubber-band: the server rejected the client's reported
     /// position and is telling it where it actually is.

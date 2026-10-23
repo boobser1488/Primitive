@@ -190,6 +190,11 @@ mod testworld_tests;
 
 #[cfg(test)]
 mod ambience_tests;
+// The sky a client draws against the server's clock, on every frame: held,
+// slow, set by hand, across midnight, on long frames and after a hitch. See
+// `clock_tests`.
+#[cfg(test)]
+mod clock_tests;
 // The farm worked by two friends: a field tilled, sown, reaped and dressed,
 // a sapling grown and felled, a bush picked and filled. See `farming_tests`.
 #[cfg(test)]
@@ -391,6 +396,13 @@ pub struct Scenario {
     pub corrections: Vec<String>,
     /// Every message from the server except chunks, in order.
     pub heard: Vec<ServerMessage>,
+    /// **The sky this client draws**: told by the server's `TimeSync` in
+    /// `drain` and run on in `frame`, both as `run` does it. The one clock
+    /// on this side the sun, the moon, the stars, the light and the seasons'
+    /// pictures are all read from -- so a scenario comparing it with
+    /// `Server::world_days` is comparing what a player sees with what is
+    /// true (`clock_tests`).
+    pub sky: crate::engine::sky::Sky,
 
     world_ready: bool,
     frames: u64,
@@ -761,7 +773,11 @@ impl Scenario {
         let mut camera = Camera::new(player.eye_position(), 16.0 / 9.0);
         camera.yaw = 0.0;
         let now = Instant::now();
+        // The sky over the session, set as `run` sets it at `Welcome`.
+        let mut sky = crate::engine::sky::Sky::new(welcome.time_of_day, welcome.day_length_seconds);
+        sky.on_welcome(welcome.time_of_day, welcome.world_days, welcome.clock_jumps);
         let mut scenario = Scenario {
+            sky,
             runtime,
             server: Some(server),
             name: name.to_string(),
@@ -1271,6 +1287,10 @@ impl Scenario {
         let now = self.now();
 
         self.drain();
+        // The sky run on by the frame's whole length, as `run` runs it --
+        // not the tenth of a second the body's step is clamped to. See the
+        // `sky.tick` call there.
+        self.sky.tick(self.took);
         // The owner's hook and the presentation mailbox, where the game's
         // frame empties them: after the messages. No chat log here.
         crate::game::frame(
@@ -1963,6 +1983,10 @@ impl Scenario {
                 // Into the frame's own store, as `drain_network` puts them.
                 ServerMessage::Tracks(prints) => {
                     self.sim.tracks.receive(prints, self.net.wrap);
+                }
+                // The world's clock, as `drain_network` hands it to the sky.
+                ServerMessage::TimeSync { time_of_day, world_days, jumps, .. } => {
+                    self.sky.on_server_sync(*time_of_day, *world_days, *jumps);
                 }
                 // A Rust mod's own message, as `drain_network` hands it on.
                 ServerMessage::Mod { channel, bytes } => {

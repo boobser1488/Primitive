@@ -57,6 +57,9 @@ pub struct WelcomeInfo {
     pub origin: Option<primitive_shared::worldgen::WorldOrigin>,
     /// How thick the world's meadow grows. See `ServerMessage::Welcome::grass`.
     pub grass: primitive_shared::meadow::Density,
+    /// How many times the server's clock had been set when this player
+    /// joined. See `ServerMessage::Welcome::clock_jumps`.
+    pub clock_jumps: u32,
 }
 
 pub struct NetworkHandle {
@@ -366,6 +369,7 @@ pub async fn connect(
             landing,
             origin,
             grass,
+            clock_jumps,
         } => {
             if protocol_version != PROTOCOL_VERSION {
                 return Err(ConnectError::Failed(format!(
@@ -389,6 +393,7 @@ pub async fn connect(
                 landing,
                 origin,
                 grass,
+                clock_jumps,
             }
         }
         _ => unreachable!("the loop above breaks only on Welcome"),

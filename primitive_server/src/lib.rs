@@ -91,11 +91,10 @@ use world::World;
 /// sees the same sky at the same moment -- lighting is server-synced
 /// state, not a local animation.
 pub struct WorldClock {
-    /// (when the current epoch started, what the time of day was then).
-    /// `/time` rebases both rather than nudging a running counter, so the
-    /// clock keeps advancing smoothly from wherever it was set to.
-    /// When the clock was last set, and what it read then -- in *days*,
-    /// whole days included, never wrapped. The wrap happens in
+    /// The tick the clock was last set at, and what it read then -- in
+    /// *days*, whole days included, never wrapped. `/time` rebases both
+    /// rather than nudging a running counter, so the clock keeps advancing
+    /// smoothly from wherever it was set to. The wrap happens in
     /// `time_of_day`, at the last moment, because the seasons
     /// (`primitive_shared::season`) are a function of the day count and
     /// a clock that forgot its days at midnight left every world on day
@@ -103,9 +102,28 @@ pub struct WorldClock {
     /// fell back at midnight, so mornings were colder than evenings by a
     /// few degrees and winter never came. `f64` because a day is 900
     /// seconds and a world can run for years of them.
-    origin: std::sync::Mutex<(Instant, f64)>,
+    ///
+    /// **Counted in ticks, and it was counted by the wall.** The origin was
+    /// an `Instant`, so the hour went on moving whatever the tick loop did:
+    /// through a held world (`Server::set_paused` says "no clock", and the
+    /// clock ran), through a scenario whose ticks are its frames
+    /// (`RunOptions::ticks_by_hand`), and on a server too slow for its own
+    /// tick rate. Hunger, growth, fires and the weather are all billed by
+    /// the tick; the sun was the one thing that was not, so a phone taken
+    /// out of a pocket after ten minutes found the same food in the belly
+    /// and a third of a day gone from the sky. A tick is the world's unit
+    /// of time, and the hour is now one more thing it moves.
+    origin: std::sync::Mutex<(u64, f64)>,
     day_length_seconds: f32,
+    /// One tick, in days: the length of a tick over the length of a day.
+    days_per_tick: f64,
     tick: AtomicU64,
+    /// How many times the clock has been *set* rather than run -- `/time`,
+    /// a night slept through, a mod, a scenario's calendar. Sent with every
+    /// `TimeSync` (`ServerMessage::TimeSync::jumps`) so a client can tell a
+    /// hand on the clock from its own drift: the one is taken at once, the
+    /// other eased. See `Sky::on_time_sync` on the client.
+    jumps: std::sync::atomic::AtomicU32,
 }
 
 impl WorldClock {
@@ -113,12 +131,32 @@ impl WorldClock {
     /// the fraction -- what `stores::clock` wrote -- and a plain
     /// hour-of-day from an older save reads as day zero, which is what it
     /// always was.
-    fn new(start_world_days: f32, day_length_seconds: f32) -> Self {
+    fn new(start_world_days: f32, day_length_seconds: f32, tick_rate_hz: f32) -> Self {
         Self {
-            origin: std::sync::Mutex::new((Instant::now(), f64::from(start_world_days))),
+            origin: std::sync::Mutex::new((0, f64::from(start_world_days))),
             day_length_seconds,
+            days_per_tick: 1.0 / (f64::from(tick_rate_hz.max(1e-3)) * f64::from(day_length_seconds.max(1e-3))),
             tick: AtomicU64::new(0),
+            jumps: std::sync::atomic::AtomicU32::new(0),
         }
+    }
+
+    /// What the clock reads, for every client at once: the hour, the
+    /// calendar, the tick it was read at and how many times it has been set.
+    /// One constructor for the periodic sync and every jump, so none of
+    /// them can leave a field out.
+    pub fn sync(&self) -> ServerMessage {
+        ServerMessage::TimeSync {
+            tick: self.tick(),
+            time_of_day: self.time_of_day(),
+            world_days: self.world_days(),
+            jumps: self.jumps(),
+        }
+    }
+
+    /// How many times the clock has been set rather than run. See `jumps`.
+    pub fn jumps(&self) -> u32 {
+        self.jumps.load(Ordering::Acquire)
     }
 
     /// 0.0 = midnight, 0.5 = noon.
@@ -133,8 +171,12 @@ impl WorldClock {
     }
 
     fn world_days_f64(&self) -> f64 {
-        let (started, base) = *self.origin.lock().unwrap_or_else(|e| e.into_inner());
-        base + f64::from(started.elapsed().as_secs_f32()) / f64::from(self.day_length_seconds)
+        let origin = *self.origin.lock().unwrap_or_else(|e| e.into_inner());
+        self.days_from(origin)
+    }
+
+    fn days_from(&self, (set_at, base): (u64, f64)) -> f64 {
+        base + self.tick().saturating_sub(set_at) as f64 * self.days_per_tick
     }
 
     /// Jumps the world clock (the `/time` command).
@@ -142,11 +184,9 @@ impl WorldClock {
     /// hour, not a journey through the calendar.
     pub fn set_time_of_day(&self, time_of_day: f32) {
         let mut origin = self.origin.lock().unwrap_or_else(|e| e.into_inner());
-        let days = {
-            let (started, base) = *origin;
-            base + f64::from(started.elapsed().as_secs_f32()) / f64::from(self.day_length_seconds)
-        };
-        *origin = (Instant::now(), days.floor() + f64::from(time_of_day.rem_euclid(1.0)));
+        let days = self.days_from(*origin);
+        *origin = (self.tick(), days.floor() + f64::from(time_of_day.rem_euclid(1.0)));
+        self.jumps.fetch_add(1, Ordering::AcqRel);
     }
 
     /// Moves the calendar to `world_days`, the hour in the fraction: a
@@ -155,7 +195,8 @@ impl WorldClock {
     /// the seasons) sees the jump as days that went by, the way a night
     /// slept through is.
     pub fn set_world_days(&self, world_days: f32) {
-        *self.origin.lock().unwrap_or_else(|e| e.into_inner()) = (Instant::now(), f64::from(world_days));
+        *self.origin.lock().unwrap_or_else(|e| e.into_inner()) = (self.tick(), f64::from(world_days));
+        self.jumps.fetch_add(1, Ordering::AcqRel);
     }
 
     pub fn day_length_seconds(&self) -> f32 {
@@ -2510,6 +2551,7 @@ fn build_context_keyed(
                 std::env::var("PRIMITIVE_SEASON_DAY").ok().as_deref(),
             ),
             settings.day_length_seconds,
+            settings.tick_rate_hz,
         )),
         metrics: Arc::new(Metrics::default()),
         world: Arc::clone(&world),
@@ -2982,7 +3024,8 @@ async fn tick_loop(ctx: Arc<Context>) {
 
     let keepalive_every =
         ((ctx.settings.keepalive_interval_secs * ctx.settings.tick_rate_hz) as u64).max(1);
-    let time_sync_every = ((2.0 * ctx.settings.tick_rate_hz) as u64).max(1);
+    let time_sync_every =
+        ((primitive_shared::protocol::TIME_SYNC_SECONDS * ctx.settings.tick_rate_hz) as u64).max(1);
     let client_timeout = Duration::from_secs_f32(ctx.settings.client_timeout_secs);
     let radius = ctx.settings.interest_radius_blocks;
 
@@ -5143,11 +5186,7 @@ async fn tick_loop(ctx: Arc<Context>) {
             }
 
             if tick.is_multiple_of(time_sync_every) {
-                let time_of_day = ctx.clock.time_of_day();
-                let world_days = ctx.clock.world_days();
-                if let Some(sync) =
-                    players::frame(&ServerMessage::TimeSync { tick, time_of_day, world_days })
-                {
+                if let Some(sync) = players::frame(&ctx.clock.sync()) {
                     for handle in &handles {
                         handle.send_raw(Arc::clone(&sync));
                     }
@@ -6218,12 +6257,7 @@ pub fn run_command(
             time_changed(ctx, t);
             // Push it immediately rather than waiting for the periodic
             // sync, so `/time night` looks instant.
-            let tick = ctx.clock.tick();
-            ctx.registry.broadcast(ServerMessage::TimeSync {
-                tick,
-                time_of_day: t,
-                world_days: ctx.clock.world_days(),
-            });
+            ctx.registry.broadcast(ctx.clock.sync());
             vec![format!("time of day set to {t:.3}")]
         }
 
@@ -17659,11 +17693,7 @@ fn sleep_until(ctx: &Arc<Context>, handles: &[Arc<players::PlayerHandle>], until
         // sent after the waking would be a night sky the player opens
         // their eyes on, snapping to day a moment later. One queue keeps
         // the order; a broadcast is a second path to race this one.
-        handle.send(ServerMessage::TimeSync {
-            tick: ctx.clock.tick(),
-            time_of_day: until,
-            world_days: ctx.clock.world_days(),
-        });
+        handle.send(ctx.clock.sync());
         let woken = found.contains(&handle.id);
         let outcome = {
             let mut state = handle.state.lock().unwrap_or_else(|e| e.into_inner());
@@ -19488,12 +19518,7 @@ fn fire_plugin_hook(
 
             plugins::Effect::SetTime(t) => {
                 ctx.clock.set_time_of_day(t);
-                let tick = ctx.clock.tick();
-                ctx.registry.broadcast(ServerMessage::TimeSync {
-                    tick,
-                    time_of_day: t,
-                    world_days: ctx.clock.world_days(),
-                });
+                ctx.registry.broadcast(ctx.clock.sync());
             }
         }
     }
