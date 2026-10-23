@@ -641,6 +641,8 @@ fn a_turned_cut_hangs_no_strands_and_a_summer_one_keeps_its_fringe() {
 
 #[test]
 fn the_mat_over_a_snowed_bank_is_snow_on_top() {
+    // With the lips, as `PRIMITIVE_OPT_TURF_LIPS=1` draws them.
+    crate::engine::mesh::TURF_LIPS.with(|cell| cell.set(true));
     let textures = wood_layers_with_planes();
     let snow = textures.layer_for_face(primitive_shared::types::BLOCK_SNOW, 0);
     let mesh = mesh_a_pit(MIDWINTER, &textures);

@@ -279,6 +279,10 @@ mod swing_tests;
 // See `raft_tests`.
 #[cfg(test)]
 mod raft_tests;
+// The stones lying at the foot of an outcrop beside a meadow, walked over:
+// what a body meets in them. See `stones_tests`.
+#[cfg(test)]
+mod stones_tests;
 
 /// One frame, as the game aims for it.
 pub const FRAME: f32 = 1.0 / 60.0;

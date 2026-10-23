@@ -529,6 +529,9 @@ fn the_top_of_open_ground_is_marked_for_its_variation_however_it_was_merged_and_
     // pass at the end, by layer -- so a merged rectangle, a lone face and
     // the top of a lip are all reached, and the side of the same turf,
     // whose layer in this table is the same number as its top, is not.
+    // With the lips, as `PRIMITIVE_OPT_TURF_LIPS=1` draws them: their tops
+    // are the one place a world coordinate is asked for.
+    TURF_LIPS.with(|cell| cell.set(true));
     let textures = FaceLayers::by_kind_for_test();
     let (_, _, mesh) = mesh_of_the_downs(&textures);
     let sprites: std::collections::HashSet<u32> =
@@ -576,9 +579,13 @@ fn a_cut_of_turf_wears_its_mat_a_sixteenth_proud_with_strands_and_a_riser_and_a_
     // hanging under it (`TurfLip`). Not on a riser of a hillside, which is
     // blades and no cut, and not in a coarse chunk, which is ground a long
     // way off on a phone's budget.
+    //
+    // As `PRIMITIVE_OPT_TURF_LIPS=1` draws them: they are off by default
+    // (`a_cut_of_turf_stands_no_cube_proud_of_its_edge_unless_the_lips_are_asked_for`).
     use primitive_shared::dig;
     use primitive_shared::types::{BLOCK_DIRT, BLOCK_DRY_TURF, BLOCK_GRASS};
     use super::transparency_tests::cache_of;
+    TURF_LIPS.with(|cell| cell.set(true));
     const AT: (i32, i32, i32) = (8, 4, 8);
     let textures = FaceLayers::by_kind_for_test();
     // What stands proud of the +x face of the cell: every quad whose
@@ -640,6 +647,55 @@ fn a_cut_of_turf_wears_its_mat_a_sixteenth_proud_with_strands_and_a_riser_and_a_
             _ => BLOCK_AIR,
         };
         assert!(proud(&riser, false).is_empty(), "the riser of {turf} wears a lip");
+    }
+}
+
+/// **"Убери пиксельные 3д бортики на блоках"** -- the small cubes along the
+/// edges of blocks were the lip of the cut (`TurfLip`): a mat a sixteenth
+/// proud of every open side of turf and strands a texel square under it. By
+/// default nothing stands out of the plane of a cut, and nothing hangs under
+/// its brow; the cut still wears its picture, marked for the fringe the
+/// shader paints on it (`CUT_UV_BIT`), flat.
+#[test]
+fn a_cut_of_turf_stands_no_cube_proud_of_its_edge_unless_the_lips_are_asked_for() {
+    use primitive_shared::types::{BLOCK_DIRT, BLOCK_DRY_TURF, BLOCK_GRASS};
+    use super::transparency_tests::cache_of;
+    const AT: (i32, i32, i32) = (8, 4, 8);
+    let textures = FaceLayers::by_kind_for_test();
+    for turf in [BLOCK_GRASS, BLOCK_DRY_TURF] {
+        // The wall of a pit dug beside the turf, on its +x side.
+        let pit = move |x: i32, y: i32, z: i32| match (x, y, z) {
+            c if c == AT => turf,
+            (x, y, z) if x == AT.0 + 1 && z == AT.2 && y >= AT.1 - 1 => BLOCK_AIR,
+            (_, y, _) if y < AT.1 => BLOCK_DIRT,
+            _ => BLOCK_AIR,
+        };
+        let mesh = |lips: bool| {
+            TURF_LIPS.with(|cell| cell.set(lips));
+            let mut out = MeshBuffers::default();
+            build_mesh(ChunkPos::new(0, 0), &cache_of(pit), &textures, &primitive_shared::worldgen::WorldGen::new(0), &mut out);
+            TURF_LIPS.with(|cell| cell.set(false));
+            out
+        };
+        let plane = (AT.0 + 1) as f32;
+        let proud = |out: &MeshBuffers| {
+            out.vertices
+                .chunks_exact(4)
+                .filter(|quad| {
+                    let middle = quad.iter().map(|v| v.position[0]).sum::<f32>() / 4.0;
+                    middle > plane + 0.01 && middle < plane + 0.25
+                })
+                .count()
+        };
+        let now = mesh(false);
+        assert_eq!(proud(&now), 0, "the cut of {turf} stands {} quads proud of its face", proud(&now));
+        let cut_marked = now
+            .vertices
+            .iter()
+            .any(|v| (v.position[0] - plane).abs() < 0.01 && v.uv & FINE_UV_BIT == 0 && v.uv & CUT_UV_BIT != 0);
+        assert!(cut_marked, "the cut of {turf} lost its painted fringe with its lip");
+        // The switch gives the picture before, from the same mesher.
+        assert!(proud(&mesh(true)) > 0, "asked for, the lip of {turf} was not drawn");
     }
 }
 
@@ -724,6 +780,8 @@ fn the_top_of_a_layer_of_sand_is_the_sand_beside_it_picture_and_variation() {
 
 #[test]
 fn the_top_of_every_lip_wears_the_meadow_where_it_lies_and_never_the_whole_picture_squeezed() {
+    // As `PRIMITIVE_OPT_TURF_LIPS=1` draws the lips.
+    TURF_LIPS.with(|cell| cell.set(true));
     // "На ребре земляного блока есть бортик -- у него проблема с
     // текстурой сверху." The top of a lip (`TurfLip`) is a sixteenth of a
     // block across, and it was written as a plain coordinate running

@@ -55,6 +55,7 @@
 //! | `PRIMITIVE_OPT_SEASONS=0` | summer's pictures in every month: the turf and the crowns as they were before the year turned them (`engine::year`) |
 //! | `PRIMITIVE_OPT_TWIGS=0` | a bare, thinning or budding crown as cubes of its twig picture, as before it was crossed planes (`year::planes_of`, `mesh::bare_crown`) |
 //! | `PRIMITIVE_OPT_SNOWED_TURF=0` | a turf's side under snow, and an autumn or winter bank, as they were: the summer's green strands hanging from the cut and no cap of snow over the brow (`Turn::Snowed`, `FaceLayers::is_turned_cut`) |
+//! | `PRIMITIVE_OPT_TURF_LIPS=1` | the mat of turf a sixteenth proud over every open cut and the strands a texel thick hanging from it, as before the owner asked for the small cubes along the edges of the blocks to go (`mesh::TurfLip`) |
 //! | `PRIMITIVE_OPT_SMOOTH_LEAF_SHADOW=1` | leaf shadows as they were: holes cut by a filtered fetch from the half-size picture, and far casters read where the fragment is rather than at its texel's middle -- the "before" of `shadow::leaf_shadow_level` and `texel_snapped`, the rippled smears under a palm and all |
 //!
 //! The last three change nothing about how the game draws -- they are the
@@ -758,6 +759,24 @@ pub fn snowed_turf() -> bool {
     *ON.get_or_init(|| flag_or("PRIMITIVE_OPT_SNOWED_TURF", true))
 }
 
+/// **Whether a cut of turf wears its mat as boxes** (`mesh::TurfLip`):
+/// `PRIMITIVE_OPT_TURF_LIPS=1` puts back the sixteenth of turf standing proud
+/// of every open cut and the one to three strands a texel thick hanging from
+/// it -- the "before" of "убери пиксельные 3д бортики на блоках", from the
+/// same binary.
+///
+/// Off since that request. From a player's eye a sixteenth is a pixel or
+/// two, and along every bank, pit and step of a hillside what it drew was a
+/// row of small cubes standing out of the edge of the block with teeth
+/// hanging under it -- read as a fault of the block, not as sod. The cut
+/// keeps everything painted on it: the band of humus and the strands
+/// `cut_fringe` hangs in the shader, the year's and the snow's pictures, so
+/// the brow is still a mat over a darker face, only flat.
+pub fn turf_lips() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| flag_or("PRIMITIVE_OPT_TURF_LIPS", false))
+}
+
 /// Whether the sun's rays walk through a `BlockCursor`:
 /// `PRIMITIVE_OPT_SUN_CURSOR=0` is a map lookup a cell, as before.
 pub fn sun_cursor() -> bool {
@@ -1086,6 +1105,7 @@ pub fn announce() {
         (!seasons(), "no-seasons"),
         (!twigs(), "no-twigs"),
         (!snowed_turf(), "no-snowed-turf"),
+        (turf_lips(), "turf-lips"),
         (!own_figure_near(), "no-own-figure-near"),
         (hollow_rock(), "hollow-rock"),
         (smooth_leaf_shadow(), "smooth-leaf-shadow"),
