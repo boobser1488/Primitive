@@ -308,6 +308,9 @@ struct Geometry {
     arms: (Vec<crate::net::remote_players::ActorVertex>, Vec<u32>),
     held: (Vec<Vertex>, Vec<u32>),
     held_items: (Vec<crate::engine::item_model::ItemVertex>, Vec<u32>),
+    /// Whether the player's own figure is among `figures`
+    /// (`renderer::Scene::own_figure_casts`).
+    own_figure: bool,
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -371,6 +374,7 @@ struct Models {
     held_items: DynamicMesh,
     /// The breaking cracks, through the crack pipeline, for `outline_repro`.
     cracks: Option<DynamicMesh>,
+    own_figure: bool,
 }
 
 fn models(device: &wgpu::Device, g: &Geometry) -> Models {
@@ -384,6 +388,7 @@ fn models(device: &wgpu::Device, g: &Geometry) -> Models {
         held: upload(device, &g.held.0, &g.held.1),
         held_items: upload(device, &g.held_items.0, &g.held_items.1),
         cracks: None,
+        own_figure: g.own_figure,
     }
 }
 
@@ -1003,8 +1008,11 @@ impl<'a> Rig<'a> {
             };
             let hand = match look {
                 Look::Before => &legacy().hand,
-                Look::After => shadowed.map_or(&step.look.hand_pipeline, |_| &step.receivers.hand),
+                Look::After => shadowed
+                    .filter(|_| crate::engine::renderer::hand_reads_the_sun(models.own_figure))
+                    .map_or(&step.look.hand_pipeline, |_| &step.receivers.hand),
             };
+            let hand_group = shadowed.filter(|_| crate::engine::renderer::hand_reads_the_sun(models.own_figure));
             // Each draw names its pipeline, its groups and its buffers in
             // full, so none of them depends on what the one before it left
             // bound -- which is a question about wgpu, not about the light.
@@ -1023,7 +1031,7 @@ impl<'a> Rig<'a> {
             draw_mesh(&mut pass, &models.arms, plain_actor, globals, &self.skin_bind, unshadowed, None);
             draw_mesh(&mut pass, &models.held, cutout, globals, &self.texture_bind, group, Some(&self.zero_offset));
             draw_mesh(&mut pass, &models.held_items, plain_item, globals, &self.texture_bind, unshadowed, None);
-            draw_mesh(&mut pass, &models.hand, hand, globals, &self.ui_texture_bind, shadowed, None);
+            draw_mesh(&mut pass, &models.hand, hand, globals, &self.ui_texture_bind, hand_group, None);
         }
         self.queue.submit(std::iter::once(encoder.finish()));
     }

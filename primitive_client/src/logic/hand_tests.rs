@@ -823,6 +823,43 @@ fn a_held_rod_points_forward_and_up_with_its_line_hanging_from_the_tip() {
     assert!(across.abs() < 0.25 * down, "the line hangs {across} across for {down} down");
 }
 
+/// **A held rod is its model, its line hanging straight down from its tip.**
+/// "Модель удочки видна только при взгляде вниз, иначе плоская текстура": the
+/// rod had no model -- in every fist it was its icon given a texel of
+/// thickness (`item_model`), and the screen's fist rolls that plate's face to
+/// the eye (`laid_along`'s `hang_down`), so from level to the hand-over it was
+/// a picture of a rod with its line painted on. Only the figure's fist under
+/// a look past forty degrees showed it from its edge, a stack of thick steps
+/// that read as something solid. It is built of boxes now
+/// (`assets/models/items/fishing_rod.bbmodel`), and every fist and the ground
+/// draw whatever `TextureManager::item_model` holds -- which is the model for
+/// any row that has one.
+///
+/// Held as the screen's fist holds it, through the hand's own projection:
+/// the model's line runs down the screen from under the tip, not out across
+/// it, and the tip is out to the right of the crosshair where the plate's
+/// was.
+#[test]
+fn a_held_rod_is_its_model_with_its_line_hanging_straight_down_from_the_tip() {
+    use primitive_shared::types::BLOCK_FISHING_ROD;
+    let parts = crate::logic::models::item("fishing_rod").expect("the rod is built of parts, not cut from its picture");
+    let model = parts.build(|_| Some(1), |_| true).expect("every picture the rod wears has a layer");
+    let transform = held_transform(Mat4::IDENTITY, BLOCK_FISHING_ROD, &model);
+    let projection = Mat4::perspective_rh(70f32.to_radians(), 16.0 / 9.0, 0.01, 4.0);
+    let screen = |part: &str, top: bool| {
+        let part = parts.boxes.iter().find(|b| b.name == part).unwrap_or_else(|| panic!("the rod has no \"{part}\""));
+        let x = (part.from[0] + part.to[0]) * 0.5;
+        let y = if top { part.to[1] } else { part.from[1] };
+        projection.project_point3(transform.transform_point3(part.transform.transform_point3(Vec3::new(x, y, 8.0))))
+    };
+    let tip = screen("tip", true);
+    assert!(tip.x > 0.25 && tip.x < 0.6 && tip.y > 0.0 && tip.y < 0.8, "the rod's tip is drawn at {tip}");
+    let (top, bottom) = (screen("line", true), screen("line", false));
+    let (across, down) = ((bottom.x - top.x) * 16.0 / 9.0, top.y - bottom.y);
+    assert!(down > 0.2, "the line runs {down} down the screen from {top}");
+    assert!(across.abs() < 0.25 * down, "the line hangs {across} across for {down} down");
+}
+
 /// A spear is held **down the line of sight**, and a tool is not.
 ///
 /// The player's report was that the spear "looks like a stick" --

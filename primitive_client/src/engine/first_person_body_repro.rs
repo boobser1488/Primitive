@@ -307,6 +307,7 @@ fn what_the_eye_sees_of_its_own_body() {
         if s.body {
             body.build_into(ORIGIN, &world.light, &mut g.actor.0, &mut g.actor.1);
             body.build_shadow_into(ORIGIN, &mut g.figures.0, &mut g.figures.1);
+            g.own_figure = true;
         }
         // The hand, as the frame draws it over everything, and the arms of
         // the body holding what is held (`OwnBody::build_hands_into`) --
@@ -928,6 +929,7 @@ fn the_eye_s_hands_at_work() {
             let mut g = Geometry::default();
             body.build_into(ORIGIN, &world.light, &mut g.actor.0, &mut g.actor.1);
             body.build_shadow_into(ORIGIN, &mut g.figures.0, &mut g.figures.1);
+            g.own_figure = true;
             if w.loosed.is_some() {
                 let mut entities = Entities::default();
                 if let Some(shot) = arms.flights.first().filter(|_| w.copy) {
@@ -1068,6 +1070,12 @@ struct Mod {
     /// The look brought down from level to `down` at this many degrees a
     /// second, from half a second in.
     tilt: Option<f32>,
+    /// The time of day the picture is taken at, as `Rig::frame` takes it.
+    hour: f32,
+    /// The player's own figure cast into the sun's map from 64 blocks
+    /// aside, where its shadow cannot reach the eye: the same pipelines and
+    /// the same map, and nothing of the player near what the eye holds.
+    figure_aside: bool,
 }
 
 const fn modded(name: &'static str, down: f32) -> Mod {
@@ -1091,6 +1099,8 @@ const fn modded(name: &'static str, down: f32) -> Mod {
         strike_at: None,
         close: false,
         tilt: None,
+        hour: 0.5,
+        figure_aside: false,
     }
 }
 
@@ -1744,6 +1754,11 @@ fn shoot_for_the_mod(s: &Mod, device: &wgpu::Device, rig: &Rig, world: &World, t
     let look = Vec3::new(look_yaw.cos() * pitch.cos(), pitch.sin(), look_yaw.sin() * pitch.cos());
     let to_world = glam::Mat4::look_to_rh(eye - ORIGIN, look, Vec3::Y).inverse();
     draw_for_the_mod(&body, &hand, world, textures, eye, to_world, s.fov, s.held, &mut g);
+    if s.figure_aside {
+        for vertex in &mut g.figures.0 {
+            vertex.position = (Vec3::from(vertex.position) + Vec3::new(64.0, 0.0, 64.0)).to_array();
+        }
+    }
     let mut camera = (eye, eye + look);
     if s.close {
         // Close beside the right fist, from the right and a little ahead:
@@ -1762,7 +1777,7 @@ fn shoot_for_the_mod(s: &Mod, device: &wgpu::Device, rig: &Rig, world: &World, t
         g.held_items = Default::default();
     }
     let models = models(device, &g);
-    rig.frame(Look::After, Quality::Balanced, true, world, &models, camera, 0.5);
+    rig.frame(Look::After, Quality::Balanced, true, world, &models, camera, s.hour);
     let mut picture = rig.read();
     if s.side || s.close {
         // The eye, a red square, and where it looks, a red line.
@@ -1835,6 +1850,7 @@ fn draw_for_the_mod(
     let layers = textures.face_layers();
     body.build_into(ORIGIN, &world.light, &mut g.actor.0, &mut g.actor.1);
     body.build_shadow_into(ORIGIN, &mut g.figures.0, &mut g.figures.1);
+    g.own_figure = true;
     body.build_held_into(ORIGIN, &layers, &world.light, Some(textures), &mut g.entity.0, &mut g.entity.1, &mut g.item.0, &mut g.item.1);
     // One pair of arms (`OwnBody::screen_hands`), as `frame::scene` draws it.
     let screen = body.screen_hands();
@@ -2538,6 +2554,7 @@ fn the_axe_swung_frame_by_frame() {
             let mut g = Geometry::default();
             body.build_into(ORIGIN, &world.light, &mut g.actor.0, &mut g.actor.1);
             body.build_shadow_into(ORIGIN, &mut g.figures.0, &mut g.figures.1);
+            g.own_figure = true;
             body.build_held_into(ORIGIN, &layers, &world.light, Some(&textures), &mut g.entity.0, &mut g.entity.1, &mut g.item.0, &mut g.item.1);
             let screen = body.screen_hands();
             hand.set_body_holds(true);
@@ -2670,6 +2687,7 @@ fn the_back_to_things_and_a_dig_as_the_eye_sees_them() {
         let mut g = Geometry::default();
         body.build_into(ORIGIN, &world.light, &mut g.actor.0, &mut g.actor.1);
         body.build_shadow_into(ORIGIN, &mut g.figures.0, &mut g.figures.1);
+        g.own_figure = true;
         hand.set_body_holds(true);
         hand.build_into(
             true,
@@ -2767,5 +2785,181 @@ fn the_back_to_things_and_a_dig_as_the_eye_sees_them() {
             sheet.save(&path).expect("write the sheet");
             println!("{path}");
         }
+    }
+}
+
+/// **"Модель удочки видна только при взгляде вниз, иначе плоская
+/// текстура"**, **"на удочке мерцает свет"** and **"растения, выкопанные с
+/// корнем, при взгляде вниз лежат в локте"**: the rod and every kind of
+/// plant dug up with its root, from the eye at the owner's field of
+/// ninety-five, level, thirty and sixty degrees down.
+///
+/// ```text
+/// GPU_REPRO_DIR=D:/primitive-night/rod MOD_TAG=before \
+///     cargo test -p primitive_client --lib the_rod_and_the_dug_plants_at_every_look -- --ignored --nocapture
+/// ```
+///
+/// `{tag}-held-{thing}-{degrees}.png`, and `{tag}-side-{thing}-{degrees}.png`
+/// from beside the fist; a jug and a cobblestone, an empty fist and a pebble
+/// to hold the plants against. Then the rod held level at a morning and an
+/// afternoon sun over a walk of eight frames, and at the afternoon sun
+/// through a slow turn of the look (`{tag}-turn-{frame}.png`), the mean
+/// brightness of the pixels it covers printed a frame: a light that
+/// flickers is a row of numbers that jumps -- before `hand_reads_the_sun`,
+/// 75 to 100 between frames 78 and 80 of the turn. `ROD_HOUR=<0..1>` takes
+/// the held pictures at another hour; `ROD_ONLY=<thing>,...` or
+/// `ROD_ONLY=flicker` takes those parts alone.
+#[test]
+#[ignore = "a tool: needs a GPU; photographs the rod and the dug plants to GPU_REPRO_DIR"]
+fn the_rod_and_the_dug_plants_at_every_look() {
+    use primitive_shared::types as t;
+    let Some((device, queue)) = crate::engine::test_gpu() else {
+        println!("no GPU adapter on this machine; skipping");
+        return;
+    };
+    let out = std::env::var("GPU_REPRO_DIR").unwrap_or_else(|_| ".".to_string());
+    let tag = std::env::var("MOD_TAG").unwrap_or_else(|_| "after".to_string());
+    std::fs::create_dir_all(&out).expect("output directory");
+    let textures = TextureManager::load(device, queue, assets(), 16).expect("textures load");
+    let world = world(device, queue, &textures);
+    let rig = Rig::new(device, queue, &textures, assets(), (960, 540), 4);
+    let rooted = |plant| primitive_shared::garden::rooted(plant).expect("a plant that comes up with its root");
+    let things = [
+        ("rod", t::BLOCK_FISHING_ROD),
+        ("grass", rooted(t::BLOCK_TALL_GRASS)),
+        ("poppy", rooted(t::BLOCK_POPPY)),
+        ("fern", rooted(t::BLOCK_FERN)),
+        ("strawberry", rooted(t::BLOCK_STRAWBERRY)),
+        ("bush", rooted(t::BLOCK_BERRY_BUSH)),
+        // What a carried model and a block are held like, to hold the
+        // plants against.
+        ("jug", t::BLOCK_JUG),
+        ("cobble", BLOCK_COBBLESTONE),
+        ("empty", t::BLOCK_AIR),
+        ("pebble", t::BLOCK_PEBBLE),
+    ];
+    let only = std::env::var("ROD_ONLY").ok();
+    let hour = std::env::var("ROD_HOUR").ok().and_then(|h| h.parse().ok()).unwrap_or(0.5);
+    for (thing, held) in things {
+        if only.as_deref().is_some_and(|only| !only.split(',').any(|o| o == thing)) {
+            continue;
+        }
+        for degrees in [0.0f32, 30.0, 60.0] {
+            let s = Mod { held, fov: 95.0, hour, ..modded("held", degrees) };
+            let picture = shoot_for_the_mod(&s, device, &rig, &world, &textures);
+            let path = format!("{out}/{tag}-held-{thing}-{:02}.png", degrees as u32);
+            picture.save(&path).expect("write png");
+            println!("{path}");
+        }
+        // ...and from close beside the right fist, the look level (the
+        // screen's fist) and sixty down (the figure's), as
+        // `the_hold_in_both_hands` takes them: where in the fist it is.
+        for degrees in [0.0f32, 60.0] {
+            let s = Mod { held, fov: 70.0, close: true, ..modded("side", degrees) };
+            let picture = shoot_for_the_mod(&s, device, &rig, &world, &textures);
+            let path = format!("{out}/{tag}-side-{thing}-{:02}.png", degrees as u32);
+            picture.save(&path).expect("write png");
+            println!("{path}");
+        }
+    }
+    if only.as_deref().is_some_and(|only| !only.split(',').any(|o| o == "flicker")) {
+        return;
+    }
+    // The right half of the frame under its top third, where the rod is
+    // held: the mean brightness of every pixel that differs from the same
+    // frame with nothing held.
+    for hour in [0.3f32, 0.62] {
+        let mut line = Vec::new();
+        for frame in 0..8usize {
+            let s = Mod { held: t::BLOCK_FISHING_ROD, fov: 95.0, speed: 1.2, hour, stop: Some(60 + frame), ..modded("flicker", 0.0) };
+            let picture = shoot_for_the_mod(&s, device, &rig, &world, &textures);
+            let empty = shoot_for_the_mod(&Mod { held: t::BLOCK_AIR, ..s }, device, &rig, &world, &textures);
+            let (mut sum, mut count) = (0.0f64, 0usize);
+            for y in picture.height() / 3..picture.height() {
+                for x in picture.width() / 2..picture.width() {
+                    let (a, b) = (picture.get_pixel(x, y), empty.get_pixel(x, y));
+                    if a != b {
+                        sum += f64::from(a[0]) + f64::from(a[1]) + f64::from(a[2]);
+                        count += 1;
+                    }
+                }
+            }
+            line.push(format!("{:5.1}", sum / (3.0 * count.max(1) as f64)));
+            if frame < 6 {
+                let path = format!("{out}/{tag}-flicker-{:02}-{frame:02}.png", (hour * 100.0) as u32);
+                picture.save(&path).expect("write png");
+            }
+        }
+        println!("hour {hour}: {}", line.join(" "));
+    }
+    // ...and the look turned slowly round, standing, the sun low behind:
+    // what the light on the rod does as the eye's own figure comes round
+    // after the look.
+    let mut line = Vec::new();
+    for frame in (30..=90usize).step_by(2) {
+        let s = Mod { held: t::BLOCK_FISHING_ROD, fov: 95.0, hour: 0.62, turn: Some((0.5, 1.5, 1.2)), stop: Some(frame), ..modded("flicker", 0.0) };
+        let picture = shoot_for_the_mod(&s, device, &rig, &world, &textures);
+        let empty = shoot_for_the_mod(&Mod { held: t::BLOCK_AIR, ..s }, device, &rig, &world, &textures);
+        let (mut sum, mut count) = (0.0f64, 0usize);
+        for y in picture.height() / 3..picture.height() {
+            for x in picture.width() / 2..picture.width() {
+                let (a, b) = (picture.get_pixel(x, y), empty.get_pixel(x, y));
+                if a != b {
+                    sum += f64::from(a[0]) + f64::from(a[1]) + f64::from(a[2]);
+                    count += 1;
+                }
+            }
+        }
+        line.push(format!("{:5.1}", sum / (3.0 * count.max(1) as f64)));
+        let path = format!("{out}/{tag}-turn-{frame:02}.png");
+        picture.save(&path).expect("write png");
+    }
+    println!("turning: {}", line.join(" "));
+}
+
+/// **The eye's own figure throws no shadow on the rod in its hand.** "На
+/// удочке мерцает свет": the hand looked its shadow up at one point under
+/// the eye, inside the shadow of the figure stood back under it, and with an
+/// afternoon sun behind the player the whole rod went dark and light again
+/// as the figure came round after a turn of the look (`hand_reads_the_sun`).
+///
+/// The rod, held level, at a morning sun ahead and an afternoon sun behind,
+/// photographed with the eye's figure casting into the map as the frame
+/// casts it and with the same figure cast from 64 blocks aside: the pixels
+/// of the rod -- those that differ from the same frame with nothing held --
+/// must be the same in both. The ground is left out because the figure's
+/// shadow is meant to be on it.
+#[test]
+fn the_eye_s_own_figure_throws_no_shadow_on_the_rod_in_its_hand() {
+    use primitive_shared::types as t;
+    let Some((device, queue)) = crate::engine::test_gpu() else {
+        println!("no GPU adapter on this machine; skipping");
+        return;
+    };
+    let textures = TextureManager::load(device, queue, assets(), 16).expect("textures load");
+    let world = world(device, queue, &textures);
+    let rig = Rig::new(device, queue, &textures, assets(), (480, 270), 1);
+    for hour in [0.3f32, 0.62] {
+        let rod = Mod { held: t::BLOCK_FISHING_ROD, fov: 95.0, hour, ..modded("rod", 0.0) };
+        let shoot = |figure_aside: bool, held: BlockId| shoot_for_the_mod(&Mod { figure_aside, held, ..rod }, device, &rig, &world, &textures);
+        let (cast, cast_empty) = (shoot(false, t::BLOCK_FISHING_ROD), shoot(false, t::BLOCK_AIR));
+        let (bare, bare_empty) = (shoot(true, t::BLOCK_FISHING_ROD), shoot(true, t::BLOCK_AIR));
+        let (mut rod_pixels, mut apart) = (0usize, 0usize);
+        for (x, y, p) in cast.enumerate_pixels() {
+            if *p == *cast_empty.get_pixel(x, y) || *bare.get_pixel(x, y) == *bare_empty.get_pixel(x, y) {
+                continue;
+            }
+            rod_pixels += 1;
+            let q = bare.get_pixel(x, y);
+            if (0..3).any(|c| p.0[c].abs_diff(q.0[c]) > 4) {
+                apart += 1;
+            }
+        }
+        assert!(rod_pixels > 500, "at {hour} of the day the rod covers {rod_pixels} pixels: it was not drawn");
+        assert!(
+            apart * 50 < rod_pixels,
+            "at {hour} of the day {apart} of the rod's {rod_pixels} pixels change with the eye's own figure in the sun's map: \
+             the hand is reading the shadow of the body under the eye"
+        );
     }
 }

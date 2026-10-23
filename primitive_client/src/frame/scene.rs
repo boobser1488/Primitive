@@ -63,6 +63,9 @@ pub struct Dynamic {
     /// (`renderer::Scene::own_figure_moved`).
     pub own_figure_moved: bool,
     own_figure_watch: FigureWatch,
+    /// Whether the player's own figure is in that buffer at all
+    /// (`renderer::Scene::own_figure_casts`).
+    pub own_figure_casts: bool,
     /// The same, for `entity_mesh` (`renderer::Scene::entities_moved`).
     pub entities_moved: bool,
     entity_watch: FigureWatch,
@@ -124,6 +127,7 @@ impl Dynamic {
             figures_moved: false,
             figure_watch: FigureWatch::default(),
             own_figure_moved: false,
+            own_figure_casts: false,
             own_figure_watch: FigureWatch::default(),
             entities_moved: false,
             entity_watch: FigureWatch::default(),
@@ -513,6 +517,7 @@ pub fn build(
     let (everybody_else, own_figure) = dynamic.figure_shadow_vertices.split_at(others);
     dynamic.figures_moved = dynamic.figure_watch.moved(everybody_else);
     dynamic.own_figure_moved = dynamic.own_figure_watch.moved(own_figure);
+    dynamic.own_figure_casts = !own_figure.is_empty();
     graphics.write_dynamic_mesh(&mut dynamic.figure_shadow_mesh, &dynamic.figure_shadow_vertices, &dynamic.figure_shadow_indices);
     // The lid as the frame is drawing it, so the outline goes round the lid
     // where it is. See `mining::model_faces`.
