@@ -347,3 +347,81 @@ fn how_a_bird_flies_frame_by_frame() {
 fn flight_beat_rate(species: Species, speed: f32, rise: f32) -> f32 {
     crate::logic::animal_model::beat_rate(species, speed, rise)
 }
+
+/// **Every animal on the move, close up**: a walk and a run (a bird's beat
+/// and glide too), a few frames of each through the stride, side on and from
+/// a quarter behind at its legs -- where a leg's top swings past the flank,
+/// a neck nods past the chest and a tail's root past the rump.
+///
+/// ```text
+/// GPU_REPRO_DIR=D:/primitive-night/animals ANIMAL_TAG=before ANIMAL_ONLY=bear,gull \
+///     cargo test -p primitive_client --lib on_the_move_close_up -- --ignored
+/// ```
+///
+/// Written for "перекрывающиеся и дрожащие текстуры на 3D-моделях" on the
+/// move: the part of it a standing animal cannot show. Each frame is named
+/// `<tag>_<species>_<gait>_<view>_<frame>.png`, so a before and an after lay
+/// side by side file for file; `ANIMAL_ASSETS` naming a copy of the old
+/// folder takes the "before" from the same binary.
+#[test]
+#[ignore = "a tool: needs a GPU; writes every animal walking and running, close up, to GPU_REPRO_DIR"]
+fn what_every_animal_looks_like_on_the_move_close_up() {
+    let Some(((device, queue), dir, tag, textures)) = setup() else {
+        return;
+    };
+    let ground = turf(&textures);
+    let only = std::env::var("ANIMAL_ONLY").ok();
+    let distance: f32 = std::env::var("ANIMAL_DISTANCE").ok().and_then(|d| d.parse().ok()).unwrap_or(1.05);
+    // A stride is `STRIDE` (2) radians of phase a block walked: these are
+    // an eighth, three eighths and five eighths of one, so no frame is the
+    // legs passing straight under the body.
+    let strides = [0.125, 0.375, 0.625].map(|k| k * std::f32::consts::PI);
+    for &species in Species::ALL {
+        if only.as_deref().is_some_and(|only| !only.split(',').any(|name| name == species.name())) {
+            continue;
+        }
+        let (standing, _, centre) = scene(&(Vec::new(), Vec::new()), &textures, species, Motion::default());
+        let (low, high) = standing.iter().fold((Vec3::splat(f32::MAX), Vec3::splat(f32::MIN)), |(lo, hi), v| {
+            let p = Vec3::from(v.position);
+            (lo.min(p), hi.max(p))
+        });
+        let middle = (low + high) * 0.5 - centre;
+        let reach = ((high - low).length() * 0.5).max(0.2);
+        let toward = |x: f32, y: f32, z: f32| middle + Vec3::new(x, y, z).normalize() * reach * distance;
+        let mut gaits: Vec<(&str, f32, Option<f32>)> =
+            vec![("walk", species.walk_speed(), None), ("run", species.run_speed(), None)];
+        if species.flies() {
+            gaits.push(("fly", 4.0, Some(1.0)));
+        }
+        // It faces +X: side on from its right, a quarter behind and low,
+        // and -- for a head -- a quarter in front at the height of its eye.
+        let views = [
+            ("side", toward(0.0, 0.1, -1.0), middle),
+            ("behind", toward(-0.7, 0.05, -0.7), middle - Vec3::Y * reach * 0.15),
+            ("front", toward(0.8, 0.25, -0.55), middle + Vec3::Y * reach * 0.1),
+        ];
+        for (gait, speed, wings) in &gaits {
+            for (frame, walked) in strides.iter().enumerate() {
+                let motion = Motion {
+                    speed: *speed,
+                    walked: *walked,
+                    beat: frame as f32 * 0.33,
+                    head: if frame == 2 { -0.3 } else { 0.0 },
+                    wings: *wings,
+                    rise: if wings.is_some() { 1.0 } else { 0.0 },
+                    age: 0.4 + frame as f32 * 0.5,
+                    ..Default::default()
+                };
+                let (vertices, indices, centre) = scene(&ground, &textures, species, motion);
+                for (view, eye, look) in views {
+                    let picture = draw_terrain_as(
+                        device, queue, &textures, &vertices, &indices, &[], &[],
+                        centre + eye, centre + look, SKY, "fs_cutout", 1,
+                    );
+                    let _ = picture.save(format!("{dir}/{tag}_{}_{gait}_{view}_{frame}.png", species.name()));
+                }
+            }
+        }
+    }
+    println!("animals on the move in {dir}");
+}

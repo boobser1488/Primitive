@@ -80,7 +80,10 @@ fn a_model_read_back_from_its_file_is_the_model_that_was_written() {
     for &species in Species::ALL {
         let model = animal(species);
         let text = animal_project(species, model, None).pretty();
-        let read = animal_parts(&Document::parse(&text).unwrap()).unwrap();
+        // Read as the game reads it, species and all: what a part is tucked
+        // by on the move (`animal_tucks`) is added on the way in, not kept in
+        // the file, and the paces below are walks.
+        let read = species_parts(&Document::parse(&text).unwrap(), species).unwrap();
         assert!(same_animal(model, &read, species), "{species:?} changed on the way through its file");
         let names: Vec<&str> = read.iter().map(|p| p.name).collect();
         assert_eq!(names, model.iter().map(|p| p.name).collect::<Vec<_>>());

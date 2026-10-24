@@ -411,50 +411,64 @@ fn no_two_faces_of_an_item_built_of_parts_fight_over_one_plane() {
     report(found);
 }
 
-/// **Every animal on the move**: walking and running through the stride,
-/// a bird beating up and gliding down, a head down to the grass and one
-/// turning. The rest pose is asked above; this is the pose a player
-/// watches, and parts that only show in it -- a wing spread, a leg
-/// lifted, a neck stretched -- were never held to the rule.
+/// **Every animal on the move**: walking and running through a whole
+/// stride, a bird beating up and gliding down, a head down to the grass, a
+/// head turned to look and a tail swishing. The rest pose is asked above;
+/// this is the pose a player watches, and parts that only show in it -- a
+/// wing spread, a leg lifted, a neck stretched -- were never held to the
+/// rule.
 ///
-/// **Red, and kept as the measurement of what is left to do.** A leg
-/// swings, a head nods and a tail swishes about the axis across the
-/// animal, so their side faces stay in the planes they were drawn in; where
-/// the file draws one flush with a neighbour that does not move with it --
-/// a horse's neck as wide as its chest, a boar's head as wide as its
-/// forelegs -- the moving corner swings into the neighbour along that plane:
-/// 2601 pairs over these five gaits when this was written. The player's
-/// figure settles the same thing at its joints (`player_model::JOINT_INSET`).
-/// An inset of the flush moving faces, found from the model as drawn, took
-/// it to 94 and was not finished: ranking several moving parts in one plane
-/// pushed a bear's cheek onto its head's side, and a spread wing's insets
-/// opened a gap between its feathers. The way out is the model's own: give
-/// each moving part's flush side a fifth of a texel in its file, or a joint
-/// inset as the player's has, part by part, with this test to say when.
+/// A leg swings, a head nods and a tail swishes about the axis across the
+/// animal, and a head turns about the upright, so some of their faces stay
+/// in the planes they were drawn in; where the file draws one flush with a
+/// neighbour that does not move with it -- a horse's neck as wide as its
+/// chest, a boar's head as wide as its forelegs -- the moving corner swings
+/// into the neighbour along that plane. That was 2606 pairs over the first
+/// five of these motions, when this test was written and set aside; each is
+/// settled now by drawing the moving face a fifth of a texel off the plane
+/// while it moves (`logic::animal_tucks`, which says why that and not the
+/// two ways tried before it).
 ///
-/// ```text
-/// cargo test -p primitive_client --lib no_two_faces_of_an_animal_on_the_move -- --ignored
-/// ```
+/// Not the gallop: there the fore and hind leg of a side pass through each
+/// other, and that is not a plane two faces share (`animal_tucks`).
 #[test]
-#[ignore = "known: moving parts drawn flush with their neighbours; see the comment"]
 fn no_two_faces_of_an_animal_on_the_move_fight_over_one_plane() {
     use crate::logic::animal_model::{build, Motion};
     use primitive_shared::animals::Species;
     let layers = FaceLayers::empty_for_test();
     let mut found = Vec::new();
     for &species in Species::ALL {
-        for (speed, rise, head, turning) in [(1.2, 0.0, 0.0, 0.0), (4.0, 0.0, -0.3, 0.0), (0.0, 0.0, -1.0, 0.0), (2.0, 1.5, 0.2, 0.8), (3.0, -1.0, 0.0, -0.8)] {
-            for step in 0..8 {
-                let motion = Motion { walked: step as f32 * 0.17, speed, rise, beat: step as f32 * 0.125, head, turning, ..Default::default() };
+        for (speed, rise, head, turning, glance) in ON_THE_MOVE {
+            for step in 0..STRIDE_STEPS {
+                let motion = Motion { walked: step as f32 * 0.17, speed, rise, beat: step as f32 * 0.125, head, turning, glance, age: step as f32 * 0.37, ..Default::default() };
                 let (mut vertices, mut indices) = (Vec::new(), Vec::new());
                 build(species, Vec3::ZERO, 0.0, motion, &layers, (15, 0), &mut vertices, &mut indices);
-                let name = format!("{} at {speed} rising {rise} head {head} turning {turning}, step {step}", species.name());
+                let name = format!("{} at {speed} rising {rise} head {head} turning {turning} glancing {glance}, step {step}", species.name());
                 found.extend(fights(&name, &faces_of(&vertices)));
             }
         }
     }
     report(found);
 }
+
+/// The motions an animal is asked in on the move, as `(speed, rise, head,
+/// turning, glance)`: a walk, a run with the head down a little, grazing,
+/// a bird climbing round a turn and one coming in to land -- and a head
+/// turned to look, standing with it half down and walking with it up.
+const ON_THE_MOVE: [(f32, f32, f32, f32, f32); 7] = [
+    (1.2, 0.0, 0.0, 0.0, 0.0),
+    (4.0, 0.0, -0.3, 0.0, 0.0),
+    (0.0, 0.0, -1.0, 0.0, 0.0),
+    (2.0, 1.5, 0.2, 0.8, 0.0),
+    (3.0, -1.0, 0.0, -0.8, 0.0),
+    (0.0, 0.0, -0.5, 0.0, 0.7),
+    (1.2, 0.0, 0.0, 0.0, -0.7),
+];
+
+/// How many places through the stride each motion is asked at: a seventeenth
+/// of a block apart, twenty of them -- one whole stride (`animal_model::STRIDE`
+/// turns a block walked into two radians of it) and a little over.
+const STRIDE_STEPS: usize = 20;
 
 /// **A player on the move**: through a walk and a run, a chop and a
 /// crouch, in a tunic, leggings and boots and in nothing -- the figure

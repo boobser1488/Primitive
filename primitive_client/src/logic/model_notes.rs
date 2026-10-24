@@ -43,6 +43,10 @@
 //!   neck's planes. Where a head has to be the body's width -- a rat's, a
 //!   fish's -- it is a texel clear of the body on a thin neck, or it does not
 //!   nod at all.
+//!   Where a file does not keep these two -- and twenty-two of them did not,
+//!   a wolf's leg as wide as its flank, a horse's neck as wide as its chest
+//!   -- the moving part is drawn a fifth of a texel off the plane while it
+//!   moves (`logic::animal_tucks`), which keeps the silhouette the file drew.
 //! * **Odd widths sit on a grid half a texel off the middle.** A beak one
 //!   texel wide cannot be centred on a head two wide; a bird, a rat and a
 //!   fish are laid on half-sixteenths across (every x in their files is a

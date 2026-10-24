@@ -179,7 +179,7 @@ fn placing_the_corners_once_changes_no_vertex() {
             for swing in [0.0f32, 0.37, -0.8] {
                 for pose in [
                     STANDING_POSE,
-                    Pose { roll: 0.4, pitch: -0.25, shift: Vec3::new(0.1, -0.2, 0.3), scale: 1.0, glance: 0.0, neck: 0.0 },
+                    Pose { roll: 0.4, pitch: -0.25, shift: Vec3::new(0.1, -0.2, 0.3), scale: 1.0, glance: 0.0, neck: 0.0, going: 0.0 },
                 ] {
                     let placed = placed_corners(part, swing, pose);
                     for face in crate::engine::mesh::faces() {
