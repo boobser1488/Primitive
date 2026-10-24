@@ -31,6 +31,7 @@
 //! being implemented twice.
 
 pub mod animal_model;
+mod animal_tucks;
 pub mod arms;
 pub mod bearing;
 pub mod bbmodel;

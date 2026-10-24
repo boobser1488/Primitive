@@ -260,7 +260,12 @@ pub(crate) fn required_groups(species: Species) -> &'static [&'static str] {
 /// The parts of `species` read from `doc`, refused if a group the code
 /// moves it by is missing (`required_groups`).
 pub(crate) fn species_parts(doc: &Document, species: Species) -> Result<Vec<Part>, String> {
-    let parts = animal_parts(doc)?;
+    let mut parts = animal_parts(doc)?;
+    // What each part is drawn tucked by while it moves: kept beside the
+    // files, by the box's name (`animal_tucks`).
+    for part in &mut parts {
+        part.tuck = crate::logic::animal_tucks::tuck(species, part.name);
+    }
     for &wanted in required_groups(species) {
         if !parts.iter().any(|part| gait_group(part.gait).0 == wanted) {
             return Err(format!(
@@ -738,6 +743,7 @@ fn parts_of(doc: &Document, turning: bool) -> Result<Vec<Part>, String> {
             pivot,
             cuts,
             turn,
+            tuck: [0.0; 6],
         });
     }
     if parts.is_empty() {

@@ -356,6 +356,16 @@ pub struct Part {
     /// is not where the rule put it, and the fix is always one more anchor.
     /// A piece named per face is what the model editor already records.
     pub cuts: [[u8; 2]; 6],
+    /// **How far each face is drawn inside its box while the part is
+    /// moving**, in sixteenths, per face in the mesher's order (+Y, -Y, +X,
+    /// -X, +Z, -Z); negative stands it out instead. Nought on nearly
+    /// everything, and nought on every part standing still whatever it says.
+    ///
+    /// Set from `logic::animal_tucks`, not from the file: a `.bbmodel` box
+    /// has nowhere to keep it, and Blockbench drops what it does not know
+    /// the next time the file is saved. See that module for why a moving
+    /// part needs it and why only a moving one gets it.
+    pub tuck: [f32; 6],
 }
 
 /// The default row, so a model line only says what is unusual about it.
@@ -370,6 +380,7 @@ pub(crate) const PART: Part = Part {
     turn: 0.0,
     pivot: None,
     cuts: [[0; 2]; 6],
+    tuck: [0.0; 6],
 };
 
 /// Half the size of the box the model actually fills, in blocks.
@@ -1201,6 +1212,14 @@ pub fn stride_factor(gait: f32) -> f32 {
     1.0 - (1.0 - GALLOP_STRIDE) * (gait.clamp(0.0, 2.0) * 0.5)
 }
 
+/// How far along the animal a part's joint is, in sixteenths: where it
+/// swings from (`Part::pivot`), or its own middle when it swings from its
+/// own top. Which pair a leg is in is asked of this, so every box hung
+/// from one hip steps as that hip does.
+fn joint_along(part: &Part) -> f32 {
+    part.pivot.map_or(part.at[2], |[_, along]| along)
+}
+
 /// Where a foot is in the cycle at this gait, in whole cycles. See
 /// `WALK_FEET`.
 fn leg_offset(fore: bool, left: bool, gait: f32) -> f32 {
@@ -1599,6 +1618,9 @@ pub(crate) fn build_parts(
         scale,
         glance: (glance + fidget_turn).clamp(-1.3, 1.3),
         neck: neck_of(model),
+        // How far into its stride it is, for the tucks: the fade a walk
+        // comes in by (`reach_of`), which starts at `TUCK_PACE`.
+        going: (pace / TUCK_PACE).min(1.0),
     };
     // **Going down: from the standing pose to the carcass's**, roll and shift
     // together. The carcass is placed by its underside on the ground and the
@@ -1617,6 +1639,7 @@ pub(crate) fn build_parts(
             // ...and the head comes round to the body as it goes over.
             glance: standing.glance * (1.0 - falling),
             neck: standing.neck,
+            going: standing.going,
         }
     } else {
         standing
@@ -1704,7 +1727,13 @@ pub(crate) fn build_parts(
             // body, and one hind foot at a scratch. The death kick is the
             // pair's, as it always was.
             Gait::LegFront | Gait::LegBack if four => {
-                let (fore, left) = (part.at[2] < 0.0, part.at[0] < 0.0);
+                // **Fore or hind by the joint, not by the box**: a squirrel's
+                // hind foot reaches forward under its belly, its middle ahead
+                // of the animal's, and asked by its own middle it stepped
+                // with the forelegs while the haunch it hangs from stepped
+                // with the hind -- the foot sliding out from under its leg
+                // and through it, every stride.
+                let (fore, left) = (joint_along(part) < 0.0, part.at[0] < 0.0);
                 let offset = std::f32::consts::TAU * leg_offset(fore, left, gait);
                 let stride = (phase + offset).sin() * swing * (1.0 + 0.15 * gallop) * (1.0 - falling);
                 let paddle = (age * PADDLE_RATE + offset).sin() * PADDLE;
@@ -1719,7 +1748,7 @@ pub(crate) fn build_parts(
             // water.
             Gait::LegFront | Gait::LegBack if species == Species::Frog => {
                 let kick = (age * PADDLE_RATE).sin().max(0.0) * swim;
-                if part.at[2] < 0.0 {
+                if joint_along(part) < 0.0 {
                     0.5 * hop
                 } else {
                     -1.2 * (hop + kick).min(1.0)
@@ -2355,6 +2384,7 @@ pub(crate) fn resting_pose(model: &[Part], roll: f32, swing_of: impl Fn(usize) -
         scale: 1.0,
         glance: 0.0,
         neck: 0.0,
+        going: 0.0,
     }
 }
 
@@ -2543,6 +2573,10 @@ pub(crate) struct Pose {
     /// Where the head turns from, along the body, in sixteenths: the back of
     /// the rearmost part that moves with the head (`neck_of`).
     pub(crate) neck: f32,
+    /// **How far into its stride the animal is**, 0 standing to 1 walking:
+    /// a moving part is drawn with all of its tuck (`Part::tuck`) at 1, and
+    /// with as much as its own swing gives it below that (`TUCK_RAMP`).
+    pub(crate) going: f32,
 }
 
 /// A model with nothing done to it: what a standing, unhurt, straight-running
@@ -2553,7 +2587,7 @@ pub(crate) struct Pose {
 /// `append_part_posed` with a pose the frame computed, and this is what the
 /// geometry tests measure against.
 #[cfg(test)]
-const STANDING_POSE: Pose = Pose { roll: 0.0, pitch: 0.0, shift: Vec3::ZERO, scale: 1.0, glance: 0.0, neck: 0.0 };
+const STANDING_POSE: Pose = Pose { roll: 0.0, pitch: 0.0, shift: Vec3::ZERO, scale: 1.0, glance: 0.0, neck: 0.0, going: 0.0 };
 
 // (`append_part`, which was this pair of lines with `STANDING_POSE` baked in,
 // is gone: a walking animal has a pose of its own now -- it leans into its
@@ -2584,8 +2618,29 @@ const STANDING_POSE: Pose = Pose { roll: 0.0, pitch: 0.0, shift: Vec3::ZERO, sca
 /// where this is a constant.
 const SEAM_BITE: f32 = 0.02;
 
+/// Over how many radians of swing a leg's tuck comes in (`Part::tuck`),
+/// from nothing at rest to all of it.
+///
+/// **Eased, not switched**, because a switch is a jump: a deer setting off
+/// had its forelegs' fronts jump a fifth of a texel the frame they began to
+/// swing -- more than `legs_come_up_to_speed_rather_than_snapping_into_a_stride`
+/// lets a leg move between two speeds a hundredth apart. Three degrees is
+/// passed in a few frames of any stride, and inside them the corner that
+/// would fight has swung a twentieth of its length at most: a sliver of a
+/// pixel, for a frame.
+///
+/// **...and a walking animal is tucked whatever its swing** (`Pose::going`),
+/// because a leg passes through the place it was drawn in twice a stride:
+/// tucked by its own angle alone, a horse at a walk swung its legs through
+/// the ramp at every step, with a fifth of the tuck and all of the fight.
+const TUCK_RAMP: f32 = 0.05;
+
+/// The reach of a stride at a walk (`reach_of`'s floor): an animal is
+/// `Pose::going` all the way from here.
+const TUCK_PACE: f32 = 0.35;
+
 fn posed_local(part: &Part, corner: [f32; 3], swing: f32, roll: f32, pitch: f32) -> Vec3 {
-    posed_local_glancing(part, corner, swing, roll, pitch, (0.0, 0.0))
+    posed_local_glancing(part, corner, swing, roll, pitch, (0.0, 0.0, 0.0))
 }
 
 /// Where a model's head turns from, in sixteenths along the body: the back
@@ -2612,7 +2667,7 @@ fn neck_of(model: &[Part]) -> f32 {
 /// head turns on its neck and not about its own middle, and an ear on the
 /// left of the skull comes round with the skull. Only a `Gait::Head` part
 /// turns; everything else ignores it.
-fn posed_local_glancing(part: &Part, corner: [f32; 3], swing: f32, roll: f32, pitch: f32, (glance, neck): (f32, f32)) -> Vec3 {
+fn posed_local_glancing(part: &Part, corner: [f32; 3], swing: f32, roll: f32, pitch: f32, (glance, neck, going): (f32, f32, f32)) -> Vec3 {
     let half = Vec3::from(part.size) * (0.5 * SCALE);
     let at = Vec3::from(part.at) * SCALE;
     // Its own top, unless the table names the joint it hangs from (see
@@ -2623,10 +2678,36 @@ fn posed_local_glancing(part: &Part, corner: [f32; 3], swing: f32, roll: f32, pi
     };
     let (swing_sin, swing_cos) = swing.sin_cos();
     let (roll_sin, roll_cos) = roll.sin_cos();
+    // **Tucked while it moves** (`Part::tuck`, `logic::animal_tucks`): each
+    // face drawn its tuck inside the box -- but only once the part has left
+    // the place it was drawn in. Swung by nothing (and, for a head, turned by
+    // nothing) a part only touches its neighbours, there is no plane to
+    // share, and the box stays on the texel grid it was drawn on.
+    let turned = swing.abs() + if part.gait == Gait::Head { glance.abs() } else { 0.0 };
+    let moved = match part.gait {
+        // A leg eases in: see `TUCK_RAMP` for the jump it would be.
+        Gait::LegFront | Gait::LegBack => (turned / TUCK_RAMP).min(1.0).max(going),
+        // A tail, an ear, a head: all of it the moment it leaves its place.
+        // A tail swishes through the place it was drawn in on its own clock,
+        // walking or not, and eased it was a fifth tucked and wholly
+        // fighting at every swish.
+        _ if turned != 0.0 => 1.0,
+        _ => 0.0,
+    };
+    // The mesher's faces go +Y, -Y, +X, -X, +Z, -Z, so an axis's pair is
+    // (+, -): x is faces 2 and 3, y 0 and 1, z 4 and 5.
+    let tucked = |axis: usize, (plus, minus): (usize, usize)| {
+        if corner[axis] > 0.5 {
+            -part.tuck[plus] * moved
+        } else {
+            part.tuck[minus] * moved
+        }
+    };
+    let tuck = Vec3::new(tucked(0, (2, 3)), tucked(1, (0, 1)), tucked(2, (4, 5)));
     let offset = Vec3::new(
-        (corner[0] - 0.5) * (part.size[0] + SEAM_BITE) * SCALE,
-        (corner[1] - 0.5) * (part.size[1] + SEAM_BITE) * SCALE,
-        (corner[2] - 0.5) * (part.size[2] + SEAM_BITE) * SCALE,
+        (corner[0] - 0.5) * (part.size[0] + SEAM_BITE) * SCALE + tuck.x * SCALE,
+        (corner[1] - 0.5) * (part.size[1] + SEAM_BITE) * SCALE + tuck.y * SCALE,
+        (corner[2] - 0.5) * (part.size[2] + SEAM_BITE) * SCALE + tuck.z * SCALE,
     );
     // The part's own turn about its centre comes first, so a turned bone
     // is still a box of its own size, only not square to the body. A turn
@@ -2949,7 +3030,7 @@ fn corner_bits(corner: [f32; 3]) -> usize {
 fn placed_corners(part: &Part, swing: f32, pose: Pose) -> [Vec3; 8] {
     std::array::from_fn(|bits| {
         let corner = [(bits & 1) as f32, ((bits >> 1) & 1) as f32, ((bits >> 2) & 1) as f32];
-        (posed_local_glancing(part, corner, swing, pose.roll, pose.pitch, (pose.glance, pose.neck)) - pose.shift) * pose.scale
+        (posed_local_glancing(part, corner, swing, pose.roll, pose.pitch, (pose.glance, pose.neck, pose.going)) - pose.shift) * pose.scale
     })
 }
 
