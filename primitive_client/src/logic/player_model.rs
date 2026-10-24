@@ -581,6 +581,41 @@ fn pack_box(outfit: &Outfit) -> ([f32; 3], [f32; 3]) {
     (min, max)
 }
 
+/// **How flat a pack pressed to a wall goes**: the share of its depth -- and
+/// of what is slung between it and the back -- it keeps at the most
+/// pressed (`own_body::OwnBody::keep_out_of_the_walls`). A rucksack of hide
+/// stuffed with what was picked up gives against stone; a body stepped
+/// forward the whole depth of it stood the chest under the eye.
+pub(crate) const PACK_PRESSED_KEEPS: f32 = 0.25;
+
+/// `z` in the torso's own units, a share `pressed` of the way flattened
+/// against the torso's back (`PACK_PRESSED_KEEPS`).
+fn pressed_flat(z: f32, pressed: f32) -> f32 {
+    let torso = &PARTS[TORSO];
+    let back = torso.at[2] + torso.size[2] * 0.5;
+    back + (z - back) * (1.0 - (1.0 - PACK_PRESSED_KEEPS) * pressed.clamp(0.0, 1.0))
+}
+
+/// `pack_box`, `pressed` of the way flat against a wall (`pressed_flat`).
+fn pack_box_pressed(outfit: &Outfit, pressed: f32) -> ([f32; 3], [f32; 3]) {
+    let (mut min, mut max) = pack_box(outfit);
+    if pressed > 0.0 {
+        min[2] = pressed_flat(min[2], pressed);
+        max[2] = pressed_flat(max[2], pressed);
+    }
+    (min, max)
+}
+
+/// A trim's box, flattened with the pack when it is slung behind.
+fn trim_pressed(t: &Trim, pressed: f32) -> ([f32; 3], [f32; 3]) {
+    let (mut min, mut max) = (t.min, t.max);
+    if t.behind && pressed > 0.0 {
+        min[2] = pressed_flat(min[2], pressed);
+        max[2] = pressed_flat(max[2], pressed);
+    }
+    (min, max)
+}
+
 /// Where one face of a box sits on the sheet, in texels, `[x, y, w, h]`.
 ///
 /// **The classic unfolded box**: four sides in a strip, the top and the
@@ -943,7 +978,7 @@ pub fn append_rigged(
     vertices: &mut Vec<ActorVertex>,
     indices: &mut Vec<u32>,
 ) {
-    append_figure_parts(&Figure::new(pose, rig, feet), pose, tint, |_, _| true, vertices, indices);
+    append_figure_parts(&Figure::new(pose, rig, feet), pose, tint, 0.0, |_, _| true, vertices, indices);
 }
 
 /// The rucksack's number, for `append_figure_parts`' `keep`: after every part.
@@ -960,6 +995,7 @@ fn append_figure_parts(
     figure: &Figure,
     pose: &Pose,
     tint: [f32; 3],
+    pressed: f32,
     keep: impl Fn(usize, usize) -> bool,
     vertices: &mut Vec<ActorVertex>,
     indices: &mut Vec<u32>,
@@ -990,7 +1026,7 @@ fn append_figure_parts(
         }
     }
     if pose.outfit.worn_in(Slot::Back) != BLOCK_AIR {
-        let (min, max) = pack_box(&pose.outfit);
+        let (min, max) = pack_box_pressed(&pose.outfit, pressed);
         push_box(
             |unit| figure.place(TORSO, unit),
             min,
@@ -1007,10 +1043,11 @@ fn append_figure_parts(
     // figure and a packed one are still the boxes the tests count by.
     for (t, block) in worn_trims(&pose.outfit) {
         let host = if t.behind { PACK } else { t.part };
+        let (min, max) = trim_pressed(&t, pressed);
         push_box(
             |unit| figure.place(t.part, unit),
-            t.min,
-            t.max,
+            min,
+            max,
             |face| trim_net(&t, face),
             |face| keep(host, face),
             GARMENT_LAYER,
@@ -1040,13 +1077,16 @@ fn append_figure_parts(
 ///
 /// `left_out` is a bit a part -- the pack at `PART_COUNT` -- of what is not
 /// drawn at all, whole box and all that is worn on it: what the eye's body
-/// has in a wall (`own_body::OwnBody::leave_out_the_buried`).
+/// has in a wall (`own_body::OwnBody::keep_out_of_the_walls`); `pressed`
+/// how flat its pack is pressed against one (`PACK_PRESSED_KEEPS`).
+#[allow(clippy::too_many_arguments)]
 pub fn append_first_person(
     pose: &Pose,
     rig: &Rig,
     feet: Vec3,
     arms: bool,
     left_out: u32,
+    pressed: f32,
     vertices: &mut Vec<ActorVertex>,
     indices: &mut Vec<u32>,
 ) {
@@ -1060,7 +1100,7 @@ pub fn append_first_person(
             }
     };
     // White, for `build_actor_mesh_into`'s reason: the skin is drawn as it is.
-    append_figure_parts(&figure, pose, [1.0, 1.0, 1.0], keep, vertices, indices);
+    append_figure_parts(&figure, pose, [1.0, 1.0, 1.0], pressed, keep, vertices, indices);
 }
 
 /// **The eight corners of the torso, posed**, for a figure stood at `feet`:
@@ -1082,8 +1122,8 @@ pub(crate) fn torso_corners(pose: &Pose, rig: &Rig, feet: Vec3) -> [Vec3; 8] {
 /// piece standing off the body (`worn_trims`) under the part its faces are
 /// kept by -- the pack for what is slung behind. Eight corners a box, bit 0
 /// across it, bit 1 up it, bit 2 along it, as `torso_corners` gives them.
-/// What `own_body::OwnBody::leave_out_the_buried` asks the walls about.
-pub(crate) fn first_person_boxes(pose: &Pose, rig: &Rig, feet: Vec3) -> Vec<(usize, [Vec3; 8])> {
+/// What `own_body::OwnBody::keep_out_of_the_walls` asks the walls about.
+pub(crate) fn first_person_boxes(pose: &Pose, rig: &Rig, feet: Vec3, pressed: f32) -> Vec<(usize, [Vec3; 8])> {
     let figure = Figure::new(pose, rig, feet);
     let corners = |part: usize, min: [f32; 3], max: [f32; 3]| -> [Vec3; 8] {
         std::array::from_fn(|i| {
@@ -1101,13 +1141,14 @@ pub(crate) fn first_person_boxes(pose: &Pose, rig: &Rig, feet: Vec3) -> Vec<(usi
         boxes.push((index, corners(index, min, max)));
     }
     if pose.outfit.worn_in(Slot::Back) != BLOCK_AIR {
-        let (min, max) = pack_box(&pose.outfit);
+        let (min, max) = pack_box_pressed(&pose.outfit, pressed);
         boxes.push((PACK, corners(TORSO, min, max)));
     }
     for (t, _) in worn_trims(&pose.outfit) {
         let host = if t.behind { PACK } else { t.part };
         if host != HEAD {
-            boxes.push((host, corners(t.part, t.min, t.max)));
+            let (min, max) = trim_pressed(&t, pressed);
+            boxes.push((host, corners(t.part, min, max)));
         }
     }
     boxes

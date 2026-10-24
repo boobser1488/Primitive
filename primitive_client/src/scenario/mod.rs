@@ -1389,13 +1389,15 @@ impl Scenario {
                 fov_y: self.camera.fov_y_radians,
             },
         );
-        // ...and what of it is in a wall left out, as `run` leaves it --
-        // `PRIMITIVE_SCENARIO_BODY_IN_WALLS=1` draws all of it, walls or not,
-        // the "before" of `backing_tests` from the same binary.
-        if std::env::var_os("PRIMITIVE_SCENARIO_BODY_IN_WALLS").is_none() {
-            let (chunks, drawn_at, floor) = (&self.chunks, self.player.position - self.trail(), self.player.position.y);
-            self.own_body.leave_out_the_buried(FRAME, |corners| crate::logic::physics::box_in_solid(chunks, drawn_at, floor, corners));
-        }
+        // ...and kept out of what is round it, as `run` keeps it --
+        // `PRIMITIVE_SCENARIO_BODY_IN_WALLS=1` draws all of it where it
+        // stands, walls or not.
+        let walls = if std::env::var_os("PRIMITIVE_SCENARIO_BODY_IN_WALLS").is_none() {
+            crate::logic::own_body::Walls::round(&self.chunks, self.player.position - self.trail(), self.player.position.y)
+        } else {
+            crate::logic::own_body::Walls::default()
+        };
+        self.own_body.keep_out_of_the_walls(FRAME, walls, None);
 
         // **This one keeps the wall, and it is the keepalive that says
         // why.** Everything else the frame times is the client talking to

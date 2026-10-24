@@ -2815,7 +2815,7 @@ fn ray_enters_block(
 }
 
 /// **Whether one box of the body drawn under the eye is in something
-/// solid** (`own_body::OwnBody::leave_out_the_buried`): `corners` are the
+/// solid** (`own_body::OwnBody::keep_out_of_the_walls`): `corners` are the
 /// box's eight, from `feet`, in the order `player_model::first_person_boxes`
 /// gives them -- bit 0 across it, bit 1 up it, bit 2 along it.
 ///
@@ -2842,6 +2842,22 @@ pub fn box_in_solid(chunks: &ChunkManager, feet: DVec3, floor: f64, corners: &[V
         low = low.min(p);
         high = high.max(p);
     }
+    let axes = separating_axes(&points);
+    let floor = floor as f32;
+    let mut inside = false;
+    for_each_solid(&frame, low, high, |bmin, bmax| {
+        let (bmin, bmax) = (Vec3::from(bmin), Vec3::from(bmax));
+        if inside || bmax.y <= floor + FLOOR_UNDER_THE_SOLES {
+            return;
+        }
+        inside = box_meets_cell(&points, &axes, bmin, bmax);
+    });
+    inside
+}
+
+/// The axes two boxes are told apart along (`box_in_solid`): the world's
+/// three, the box's own three, and the nine crosses of them.
+fn separating_axes(points: &[Vec3; 8]) -> Vec<Vec3> {
     let edges = [points[1] - points[0], points[2] - points[0], points[4] - points[0]].map(|e| e.normalize_or_zero());
     let mut axes: Vec<Vec3> = vec![Vec3::X, Vec3::Y, Vec3::Z];
     axes.extend(edges.iter().filter(|e| **e != Vec3::ZERO));
@@ -2853,22 +2869,68 @@ pub fn box_in_solid(chunks: &ChunkManager, feet: DVec3, floor: f64, corners: &[V
             }
         }
     }
+    axes
+}
+
+/// Whether the box `points` reaches into the cell's box `bmin..bmax` by more
+/// than `BURIED_SKIN` along every one of `axes`.
+fn box_meets_cell(points: &[Vec3; 8], axes: &[Vec3], bmin: Vec3, bmax: Vec3) -> bool {
+    let (middle, half) = ((bmin + bmax) * 0.5, (bmax - bmin) * 0.5);
+    axes.iter().all(|&a| {
+        let (lo, hi) = points.iter().fold((f32::MAX, f32::MIN), |(lo, hi), p| (lo.min(p.dot(a)), hi.max(p.dot(a))));
+        let reach = a.abs().dot(half);
+        let centre = middle.dot(a);
+        hi > centre - reach + BURIED_SKIN && lo < centre + reach - BURIED_SKIN
+    })
+}
+
+/// **Everything solid round the body under the eye, gathered once a frame**
+/// (`own_body::Walls`): every box the collider would walk into within
+/// `across` blocks of `feet` either way and from `below` to `above` them,
+/// measured from `feet` -- less the ground the soles stand on, as
+/// `box_in_solid` passes it over (`FLOOR_UNDER_THE_SOLES`, `floor` the
+/// collider's feet).
+///
+/// Gathered rather than asked box by box, because the body is fitted to
+/// what is round it by trying it in many places a frame (`OwnBody::
+/// keep_out_of_the_walls`): `box_in_solid` looks every cell up again for
+/// every box and every try, and the walls round one player are a few dozen
+/// boxes.
+pub fn solids_round(chunks: &ChunkManager, feet: DVec3, floor: f64, across: f32, below: f32, above: f32) -> Vec<(Vec3, Vec3)> {
+    let frame = Local::around(chunks, feet);
+    let at = frame.local(feet);
     let floor = floor as f32;
-    let mut inside = false;
+    let mut boxes = Vec::new();
+    let (low, high) = (at + Vec3::new(-across, -below, -across), at + Vec3::new(across, above, across));
     for_each_solid(&frame, low, high, |bmin, bmax| {
         let (bmin, bmax) = (Vec3::from(bmin), Vec3::from(bmax));
-        if inside || bmax.y <= floor + FLOOR_UNDER_THE_SOLES {
-            return;
+        if bmax.y > floor + FLOOR_UNDER_THE_SOLES {
+            boxes.push((bmin - at, bmax - at));
         }
-        let (middle, half) = ((bmin + bmax) * 0.5, (bmax - bmin) * 0.5);
-        inside = axes.iter().all(|&a| {
-            let (lo, hi) = points.iter().fold((f32::MAX, f32::MIN), |(lo, hi), p| (lo.min(p.dot(a)), hi.max(p.dot(a))));
-            let reach = a.abs().dot(half);
-            let centre = middle.dot(a);
-            hi > centre - reach + BURIED_SKIN && lo < centre + reach - BURIED_SKIN
-        });
     });
-    inside
+    boxes
+}
+
+/// **Whether the box `corners` is in any of `boxes`** (`solids_round`'s),
+/// exactly as `box_in_solid` asks it of the world: touching is not inside.
+pub fn box_in_any(boxes: &[(Vec3, Vec3)], corners: &[Vec3; 8]) -> bool {
+    let (mut low, mut high) = (Vec3::splat(f32::MAX), Vec3::splat(f32::MIN));
+    for &p in corners {
+        low = low.min(p);
+        high = high.max(p);
+    }
+    let near = |&&(bmin, bmax): &&(Vec3, Vec3)| (low - BURIED_SKIN).cmplt(bmax).all() && (high + BURIED_SKIN).cmpgt(bmin).all();
+    let mut near = boxes.iter().filter(near).peekable();
+    if near.peek().is_none() {
+        return false;
+    }
+    let axes = separating_axes(corners);
+    near.any(|&(bmin, bmax)| box_meets_cell(corners, &axes, bmin, bmax))
+}
+
+/// **Whether the point `p` is in any of `boxes`** by more than the skin.
+pub fn point_in_any(boxes: &[(Vec3, Vec3)], p: Vec3) -> bool {
+    boxes.iter().any(|&(bmin, bmax)| (p - bmin).cmpgt(Vec3::splat(BURIED_SKIN)).all() && (bmax - p).cmpgt(Vec3::splat(BURIED_SKIN)).all())
 }
 
 /// How deep into something a box of the body has to go to be in it

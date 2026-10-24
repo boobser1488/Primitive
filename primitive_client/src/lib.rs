@@ -3941,13 +3941,17 @@ fn run(
                             fov_y: camera.fov_y_radians,
                         },
                     );
-                    // ...and with whatever of it is in a wall left out: "игрок
-                    // может задом войти в блок". Asked from the feet it was
-                    // stepped with, over the ground the collider stands on.
+                    // ...and kept out of what is round it, stepped out of a
+                    // wall and its arms drawn back from one: "игрок может
+                    // задом войти в блок", and then "части тела просто
+                    // пропадают". Asked from the feet it was stepped with,
+                    // over the ground the collider stands on.
                     let (drawn_at, floor) = (player.position - trail, player.position.y);
-                    own_body.leave_out_the_buried(dt, |corners| {
-                        logic::physics::box_in_solid(&chunks, drawn_at, floor, corners)
-                    });
+                    own_body.keep_out_of_the_walls(
+                        dt,
+                        logic::own_body::Walls::round(&chunks, drawn_at, floor),
+                        Some(&graphics.textures),
+                    );
 
                     // The view is settled here, which is the only place
                     // it can be compared with the last one. See
