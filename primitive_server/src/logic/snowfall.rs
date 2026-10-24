@@ -101,12 +101,25 @@
 //! ## Laid to a depth, for a photograph
 //!
 //! `PRIMITIVE_SNOW_LAYERS=<0..8>` (the server's, read in `lib.rs`) holds every
-//! column round the players at that depth, whatever the sky and the season:
-//! a sweep rather than random columns, at the same ceiling a tick rather than
-//! a second, so a view is laid in a few seconds and the same picture can be
-//! taken at 0, 2, 4 and 8 eighths. For the reason every hook in CLAUDE.md
-//! has one: a winter's deepening is an hour of play, and a phone cannot be
-//! driven through it.
+//! column round the players at that depth, whatever the season: a sweep
+//! rather than random columns, at the same ceiling a tick rather than a
+//! second. For the reason every hook in CLAUDE.md has one: a winter's
+//! deepening is an hour of play, and a phone cannot be driven through it.
+//!
+//! **It snows it, over a minute or two** ([`Snowfall::grow_to_depth`]). It
+//! used to lay the depth straight away, a few seconds a view, which is a
+//! hook nobody can photograph a winter arriving with: the owner opened his
+//! world onto a field that had been green a second before, white to the
+//! horizon under a clear sky, and asked for "снегопад и постепенное
+//! появление снега". So the hook starts a snowfall (`lib.rs` holds the sky
+//! wet while it grows) and every column comes up through the steps a real
+//! fall takes -- bare, the cover, one eighth, two -- a step every
+//! [`GROW_STEP_SECONDS`], each column late by its own share of
+//! [`GROW_SPREAD_SECONDS`], so the white arrives a cell at a time and not
+//! as a front. Four eighths is about a minute and a half from green;
+//! eight, a little over two. `0` is still the hook's "before", cleared at
+//! once, and a scenario that needs a depth now rather than a snowfall still
+//! has one ([`Snowfall::hold_depth`]).
 
 use primitive_shared::dig::{fallen_snow, snow_eighths, snow_layer, thinner_snow, SNOW_LAYERS};
 use primitive_shared::drift::{on_a_step, snow_floor, ON_A_STEP};
@@ -127,6 +140,20 @@ const INTERVAL: f32 = 1.0;
 /// the server's tick, so a view is laid in seconds and still never more than
 /// [`CHANGES_PER_PASS`] at a time.
 const HELD_INTERVAL: f32 = 0.05;
+
+/// **Seconds a step of a growing snowfall takes** (`grow_to_depth`): bare to
+/// the cover, the cover to an eighth, an eighth to two. Twelve, so four
+/// eighths -- five steps -- is a minute, and a whole block nine steps, a
+/// little under two. Real snow is slower than this by a factor of thirty;
+/// a photograph of it arriving cannot wait an hour.
+pub const GROW_STEP_SECONDS: f32 = 12.0;
+
+/// **How late a column may start**, in seconds: its own share of this,
+/// read off its place, so neighbours are seconds apart and the field
+/// whitens in a speckle that closes up rather than in a ring sweeping out
+/// from the player -- which is what a sweep of the view, a few seconds
+/// long at the held pace, would otherwise have drawn.
+pub const GROW_SPREAD_SECONDS: f32 = 20.0;
 
 /// Columns each player's neighbourhood is offered a pass.
 ///
@@ -189,6 +216,9 @@ pub struct Snowfall {
     /// the sweep that lays it has got to.
     held: Option<u8>,
     sweep: usize,
+    /// Seconds a held depth has been growing, or `None` for one laid at
+    /// once ([`Self::grow_to_depth`] against [`Self::hold_depth`]).
+    growing: Option<f32>,
 }
 
 impl Default for Snowfall {
@@ -292,7 +322,7 @@ pub struct Sky {
 
 impl Snowfall {
     pub fn new() -> Self {
-        Self { since: 0.0, rng: Rng::from_clock(), radius: RADIUS, held: None, sweep: 0 }
+        Self { since: 0.0, rng: Rng::from_clock(), radius: RADIUS, held: None, sweep: 0, growing: None }
     }
 
     /// Reaches as far as a player is sent chunks, at the pace the near ground
@@ -309,11 +339,42 @@ impl Snowfall {
     pub fn hold_depth(&mut self, eighths: Option<u8>) {
         self.held = eighths.map(|e| e.min(SNOW_LAYERS));
         self.sweep = 0;
+        self.growing = None;
+    }
+
+    /// **Snows the ground round the players up to `eighths`**, a step at a
+    /// time over a minute or two, and holds it there: `PRIMITIVE_SNOW_LAYERS`.
+    /// See the module note. Nought clears at once, as [`Self::hold_depth`].
+    pub fn grow_to_depth(&mut self, eighths: u8) {
+        self.hold_depth(Some(eighths));
+        if eighths > 0 {
+            self.growing = Some(0.0);
+        }
     }
 
     /// The depth held, if one is. See [`Self::hold_depth`].
     pub fn held(&self) -> Option<u8> {
         self.held
+    }
+
+    /// Is the held depth growing rather than laid at once? See
+    /// [`Self::grow_to_depth`].
+    pub fn grows(&self) -> bool {
+        self.growing.is_some()
+    }
+
+    /// Is a growing hold's snowfall still falling? `lib.rs` keeps the sky
+    /// wet while it is, and hands it back after.
+    pub fn still_growing(&self) -> bool {
+        match (self.held, self.growing) {
+            (Some(depth), Some(seconds)) => seconds < Self::grown_after(depth),
+            _ => false,
+        }
+    }
+
+    /// Seconds a growing hold takes to reach `depth` in every column.
+    pub fn grown_after(depth: u8) -> f32 {
+        (f32::from(depth) + 1.0) * GROW_STEP_SECONDS + GROW_SPREAD_SECONDS
     }
 
     /// Columns per pass at this reach: `COLUMNS_PER_PLAYER` per `RADIUS`
@@ -325,12 +386,15 @@ impl Snowfall {
 
     /// The same, repeatable, for tests.
     pub fn seeded(seed: u64) -> Self {
-        Self { since: 0.0, rng: Rng::seeded(seed), radius: RADIUS, held: None, sweep: 0 }
+        Self { since: 0.0, rng: Rng::seeded(seed), radius: RADIUS, held: None, sweep: 0, growing: None }
     }
 
     /// Has enough time passed for another pass? See `water::Frost::due`.
     pub fn due(&mut self, dt: f32) -> bool {
         let interval = if self.held.is_some() { HELD_INTERVAL } else { INTERVAL };
+        if let Some(seconds) = self.growing.as_mut() {
+            *seconds += dt;
+        }
         self.since += dt;
         if self.since < interval {
             return false;
@@ -436,7 +500,10 @@ impl Snowfall {
             let Some(top) = Self::top(world, x, py, z) else {
                 continue;
             };
-            let want = top.floor().holds(depth);
+            let mut want = top.floor().holds(depth);
+            if let Some(seconds) = self.growing {
+                want = grown_by(top, want, x, z, seconds);
+            }
             if want == top.lying() {
                 continue;
             }
@@ -485,6 +552,55 @@ impl Snowfall {
         }
         None
     }
+}
+
+/// How far up the steps of a snowfall a cell's snow is: nothing, the
+/// cover, then one more an eighth. The order a growing hold compares in,
+/// cell by cell, whatever floor the cell is on (`Floor::holds` keeps it).
+fn rank(lying: BlockId) -> u8 {
+    match fallen_snow(lying) {
+        None => 0,
+        Some(eighths) => eighths + 1,
+    }
+}
+
+/// **What a growing hold wants in this column `seconds` into its
+/// snowfall**: the steps the column has had time for since its own start
+/// (`GROW_SPREAD_SECONDS`, read off its place), never past `target` -- and
+/// never thinner than what lies there already, unless that is deeper than
+/// the depth asked, which is taken down to it. A field that had snow on it
+/// when the hook was set is snowed on from where it is, not cleared and
+/// started again.
+fn grown_by(top: Top, target: BlockId, x: i32, z: i32, seconds: f32) -> BlockId {
+    let lying = top.lying();
+    if rank(lying) >= rank(target) {
+        return target;
+    }
+    let late = column_share(x, z) * GROW_SPREAD_SECONDS;
+    let steps = ((seconds - late) / GROW_STEP_SECONDS).floor().max(0.0) as u8;
+    let now = match steps {
+        0 => BLOCK_AIR,
+        1 => BLOCK_SNOW_COVER,
+        // The depth over the ground, laid on this floor as the hold lays it.
+        over => top.floor().holds(over - 1),
+    };
+    if rank(now) >= rank(target) {
+        target
+    } else if rank(now) > rank(lying) {
+        now
+    } else {
+        lying
+    }
+}
+
+/// A column's own number in `0..1`, the same every pass: how late in a
+/// growing snowfall it starts.
+fn column_share(x: i32, z: i32) -> f32 {
+    let mut h = (x as u32).wrapping_mul(0x9E37_79B1) ^ (z as u32).wrapping_mul(0x85EB_CA6B);
+    h ^= h >> 15;
+    h = h.wrapping_mul(0x2545_F491);
+    h ^= h >> 13;
+    (h & 0xFFFF) as f32 / 65535.0
 }
 
 /// What `ground` is to the snow lying on it, or `None` where it lies on

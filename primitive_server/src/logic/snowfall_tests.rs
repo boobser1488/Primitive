@@ -439,3 +439,67 @@ fn a_roof_over_a_fire_sheds_its_snow_and_a_cold_one_keeps_it() {
     let outside = (5..=8).filter(|&x| dig::is_snow_layer(world.get(x, 21, 0))).count();
     assert_eq!(outside, 4, "the fire under a roof melted the field outside it");
 }
+
+/// "Сделай снегопад и постепенное появление снега": the photograph's hook
+/// (`PRIMITIVE_SNOW_LAYERS`, `grow_to_depth`) snows the field up to its depth
+/// over a minute and a half, through every step a snowfall takes -- the
+/// field bare for its first seconds, then speckled with the cover, then a
+/// layer at a time -- and not in one tick. It held the depth at once, and
+/// a world opened onto it was white to the horizon under a clear sky.
+#[test]
+fn a_snowfall_grows_the_cover_over_minutes_not_in_one_tick() {
+    use primitive_shared::dig::fallen_snow;
+    let world = field(RADIUS);
+    let mut snow = Snowfall::seeded(53);
+    snow.grow_to_depth(4);
+    let sky = Sky { precipitating: false, sunny: true };
+    // Half a second a step, not the tick: the growth is read off the clock,
+    // not off how many passes there were, and a pass walks the whole view.
+    let (mut seconds, dt) = (0.0_f32, 0.5_f32);
+    let census = |world: &TestWorld| {
+        let (mut bare, mut cover, mut deepest, mut full, mut columns) = (0, 0, 0u8, 0, 0);
+        for x in -RADIUS..=RADIUS {
+            for z in -RADIUS..=RADIUS {
+                columns += 1;
+                match fallen_snow(world.get(x, 21, z)) {
+                    None => bare += 1,
+                    Some(0) => cover += 1,
+                    Some(eighths) => {
+                        deepest = deepest.max(eighths);
+                        full += usize::from(eighths == 4);
+                    }
+                }
+            }
+        }
+        (bare, cover, deepest, full, columns)
+    };
+    let mut run_to = |until: f32, snow: &mut Snowfall| {
+        while seconds < until {
+            seconds += dt;
+            if snow.due(dt) {
+                snow.pass(&world, &[(0, 21, 0)], sky, 0.0, |_, _, _| WARM, |_| Some(45.0));
+            }
+        }
+    };
+    run_to(2.0, &mut snow);
+    let (bare, _, deepest, _, columns) = census(&world);
+    assert_eq!(bare, columns, "two seconds into the snowfall the field was already white in places");
+    assert_eq!(deepest, 0);
+    assert!(snow.still_growing(), "the snowfall stopped at once");
+
+    run_to(20.0, &mut snow);
+    let (bare, cover, deepest, _, columns) = census(&world);
+    assert!(cover > columns / 10 && bare > columns / 10, "twenty seconds in: {cover} covered, {bare} bare of {columns}: not a speckle");
+    assert_eq!(deepest, 0, "a layer twenty seconds into a snowfall");
+
+    run_to(45.0, &mut snow);
+    let (_, _, deepest, full, _) = census(&world);
+    assert!((1..4).contains(&deepest), "forty-five seconds in the deepest snow is {deepest} eighths");
+    assert_eq!(full, 0);
+
+    run_to(Snowfall::grown_after(4) + 5.0, &mut snow);
+    let (_, _, deepest, full, columns) = census(&world);
+    assert_eq!((full, deepest), (columns, 4), "the snow never grew to the depth asked");
+    assert!(!snow.still_growing(), "the snowfall is still falling on snow that has grown");
+    assert_eq!(world.get(0, 20, 0), BLOCK_GRASS, "the snow took the ground");
+}

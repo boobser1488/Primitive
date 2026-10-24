@@ -691,3 +691,26 @@ fn the_commands_switch_survives_a_reload_and_every_other_rewrite_of_world_toml()
     worlds.set_commands(index, false).unwrap();
     assert!(!Worlds::load(dir.path()).list()[0].commands);
 }
+
+/// "Мир-копия не нашёлся": a world copied for a photograph keeps the
+/// original's `world.toml`, name and all, so `PRIMITIVE_AUTOSTART=<folder>`
+/// found nothing, and the name found the original. The folder is asked
+/// first, the name after it.
+#[test]
+fn autostart_finds_a_copied_world_by_its_folder_and_a_world_by_its_name() {
+    let dir = TempDir::new("autostart");
+    let mut worlds = Worlds::load(dir.path());
+    worlds.create("My World", 4242, Preset::Normal).unwrap();
+    let original = Worlds::load(dir.path()).list()[0].directory.clone();
+    let copy = dir.path().join("winter-test");
+    std::fs::create_dir_all(&copy).unwrap();
+    std::fs::copy(original.join("world.toml"), copy.join("world.toml")).unwrap();
+
+    let worlds = Worlds::load(dir.path());
+    assert_eq!(worlds.list().len(), 2, "the copy is a world of its own");
+    let found = |wanted: &str| worlds.find_for_autostart(wanted).map(|i| worlds.list()[i].directory.clone());
+    assert_eq!(found("winter-test"), Some(copy.clone()), "the copy by its folder");
+    assert_eq!(found(" WINTER-TEST "), Some(copy), "the folder, ignoring case and spaces");
+    assert!(found("my world").is_some(), "a world by the name the list shows");
+    assert_eq!(found("no such world"), None);
+}

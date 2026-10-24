@@ -171,65 +171,179 @@ pub fn holds_drift(id: BlockId) -> bool {
         .is_some_and(|(min, max)| min == [0.0, 0.0, 0.0] && max == [1.0, 1.0, 1.0])
 }
 
-/// How deep the snow in the cell beside a thing is, as the thing's cell
-/// counts it: a layer's eighths, nought for the cover or for bare floor at
-/// the same level, `None` for a cell that says nothing about the snow at
-/// this level -- a wall, another thing, a drop to lower ground.
+/// **Where the snow's surface is in the column beside a thing**, as a height
+/// over the floor of the thing's cell, and whether there is snow there at
+/// all: a layer's top in this cell; the cover on the floor under it; a
+/// layer, or the cover, one cell down, where the ground beside is lower;
+/// bare ground at its real top. `None` for a column that says nothing about
+/// the snow at this level -- a wall, another thing, a drop of more than a
+/// cell, a rise.
+///
+/// **A height and not the eighths in this cell**, which is what it was, and
+/// what left a meadow on a slope standing in pits. The generator lays a
+/// gentle slope as lips -- turf lowered a quarter, a half, three quarters --
+/// and most of a hill meadow's plants stand on one. Counted in eighths over
+/// the floor of the plant's own cell, a field beside it four eighths deep a
+/// cell down was "bare floor, nought", the plant's drift was nought, and
+/// the lip's hollow under it stayed turf a quarter or more below the snow
+/// round it: the dark rectangles in the owner's winter, the grass standing
+/// in them.
 #[inline]
-fn beside(block: BlockId, under: BlockId) -> Option<u8> {
-    if let Some(eighths) = fallen_snow(block) {
-        return Some(eighths);
+fn surface_beside(here: BlockId, under: BlockId, below: BlockId) -> Option<(f32, bool)> {
+    let layers = f32::from(SNOW_LAYERS);
+    match fallen_snow(here) {
+        Some(0) => snow_floor(under).map(|rest| (rest - 1.0, true)),
+        Some(eighths) => Some((f32::from(eighths) / layers, true)),
+        None if here == BLOCK_AIR => match fallen_snow(under) {
+            Some(0) => snow_floor(below).map(|rest| (rest - 2.0, true)),
+            Some(eighths) => Some((f32::from(eighths) / layers - 1.0, true)),
+            None => snow_floor(under).map(|rest| (rest - 1.0, false)),
+        },
+        None => None,
     }
-    (block == BLOCK_AIR && snow_floor(under).is_some()).then_some(0)
 }
 
 /// **How many eighths of snow lie in this thing's cell** ([`holds_drift`]):
 /// the snow round it, averaged, so a stool in a field four eighths deep
 /// stands in four eighths, level with the field; a fence between a field
 /// and a cleared path stands in half of each. Nought for anything that is
-/// not such a thing, and for a thing with nothing under it to hold the snow
-/// up -- a lantern on a wall.
+/// not such a thing, for a thing with nothing under it to hold the snow
+/// up -- a lantern on a wall -- and for one whose snow lies lower than its
+/// cell's floor: on a lip, in the lip's hollow ([`fill_from`]).
 ///
-/// **The eight cells round it, and the ring past those when all eight are
-/// things too.** A tuft in a meadow of tufts, a rack's four cells, a row of
-/// crops: asked of its four sides only, the middle of a dense patch had no
-/// snow beside it at all, and stood in the pit this is for.
+/// **The eight cells round it, and the rings past those when all eight are
+/// things too** ([`FARTHEST_RING`]). A tuft in a meadow of tufts, a rack's
+/// four cells, a row of crops: asked of its four sides only, the middle of a
+/// dense patch had no snow beside it at all, and stood in the pit this is
+/// for.
 ///
 /// `near` is asked by offset from the thing's cell.
 pub fn drift_in(id: BlockId, near: impl Fn(i32, i32, i32) -> BlockId) -> u8 {
-    if !holds_drift(id) || snow_floor(near(0, -1, 0)).is_none() {
-        return 0;
+    match snow_top(id, &near) {
+        // Rounded to the nearest eighth, and never past a whole block.
+        Some(top) if top > 0.0 => ((top * f32::from(SNOW_LAYERS)).round() as u8).min(SNOW_LAYERS),
+        _ => 0,
     }
-    let (mut sum, mut count) = (0u32, 0u32);
-    for ring in 1..=2i32 {
+}
+
+/// **The height of the snow's surface round this thing**, over the floor of
+/// its cell -- below nought when the thing stands on a lip and the snow
+/// round it is lower than the cell -- or `None` where no snow lies round it
+/// at all, or the thing holds none ([`holds_drift`]). The mean of the
+/// columns of the nearest ring that says anything ([`surface_beside`]),
+/// bare ground counted at its own height: a fence between a field and a
+/// cleared path stands in half the field's snow.
+pub fn snow_top(id: BlockId, near: impl Fn(i32, i32, i32) -> BlockId) -> Option<f32> {
+    if !holds_drift(id) || snow_floor(near(0, -1, 0)).is_none() {
+        return None;
+    }
+    let round = snow_round(&near)?;
+    (round.snowy > 0).then(|| round.height / round.said as f32)
+}
+
+/// **How far out a thing looks for the snow round it**, in rings of cells:
+/// the nearest ring that says anything is the one it takes.
+///
+/// It was two, and a meadow is not a yard. A hill meadow of the generator's
+/// is a plant in seven cells of ten -- tufts, a tall grass of two cells,
+/// timothy, plantain, yarrow, a wild wheat -- and in a patch of them five
+/// across, every cell of the two rings round the middle ones is another
+/// plant, which says nothing about the snow. Four rings is a patch nine
+/// across, which the generator's meadows do not hold without an open cell
+/// in it; a lone plant still asks only its first ring, and a cell in the
+/// middle of a dense patch asks at most fifty-six more, only when the
+/// nearer rings were all plants. (The mesher's neighbourhood is padded by
+/// one cell, so at a chunk's edge it sees the part of the far rings inside
+/// the chunk; in a field of one depth the mean is the same.)
+///
+/// Rejected: **the snowfall laying snow into a plant's cell and the plant
+/// gone**, the grass flattened under it -- the cell holds one id, so a
+/// meadow would lose its grass to the first dusting, and a tuft taller
+/// than the snow is what sticks out of a real one. And **a depth kept for
+/// the plant somewhere**: see the module note on why nothing is stored.
+pub const FARTHEST_RING: i32 = 4;
+
+/// What the nearest ring of cells round a thing that says anything about
+/// the snow says ([`surface_beside`]): how many of its columns said, the
+/// sum of their snow's heights, and how many of them hold fallen snow at
+/// all (the cover counts). `None` when nothing out to [`FARTHEST_RING`]
+/// says anything.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Round {
+    pub said: u32,
+    pub height: f32,
+    pub snowy: u32,
+}
+
+/// See [`Round`]. `near` is asked by offset from the thing's cell.
+pub fn snow_round(near: impl Fn(i32, i32, i32) -> BlockId) -> Option<Round> {
+    for ring in 1..=FARTHEST_RING {
+        let mut round = Round { said: 0, height: 0.0, snowy: 0 };
         for dx in -ring..=ring {
             for dz in -ring..=ring {
                 if dx.abs().max(dz.abs()) != ring {
                     continue;
                 }
-                if let Some(eighths) = beside(near(dx, 0, dz), near(dx, -1, dz)) {
-                    sum += u32::from(eighths);
-                    count += 1;
+                if let Some((height, snowy)) = surface_beside(near(dx, 0, dz), near(dx, -1, dz), near(dx, -2, dz)) {
+                    round.said += 1;
+                    round.height += height;
+                    round.snowy += u32::from(snowy);
                 }
             }
         }
-        if count > 0 {
-            break;
+        if round.said > 0 {
+            return Some(round);
         }
     }
-    if count == 0 {
-        return 0;
-    }
-    // Rounded to the nearest eighth, and never past a whole block.
-    (((sum * 2 + count) / (count * 2)) as u8).min(SNOW_LAYERS)
+    None
 }
 
-/// **The height the snow in this lowered top's hollow starts at**, or
-/// `None` when there is none: a lip, a floor dug down or a slab
+/// **Is the ground under this thing white**, when what lies round it is a
+/// cover and not a depth: the ring [`snow_round`] takes is mostly snow --
+/// three cells of eight, as the mesher's own count of the cells round a
+/// thing asks (`mesh`'s `snowed_under`), out of the cells that said
+/// anything. That count asks only the first ring, and a tuft in a dense
+/// patch has nothing but plants there: the turf under the whole patch
+/// stayed dark under the first snow of a winter.
+pub fn lies_under_cover(id: BlockId, near: impl Fn(i32, i32, i32) -> BlockId) -> bool {
+    if !holds_drift(id) || snow_floor(near(0, -1, 0)).is_none() {
+        return false;
+    }
+    snow_round(&near).is_some_and(|round| round.snowy * 8 >= round.said * 3)
+}
+
+/// **Is this plant under the snow round it**: its top -- the height it is
+/// drawn to over the ground it roots in (`plant_spot::spot`) -- no higher
+/// than the snow's surface ([`snow_top`]). The mesher leaves such a plant
+/// out: it is under the snow, and a tuft drawn there showed its tips through
+/// the drift's top as dark specks in a white field. A taller one is drawn
+/// whole and the drift hides what is under it, so it sticks out of the snow
+/// by what is above.
+///
+/// `cell` is the plant's own, for its spot; `near` by offset from it.
+pub fn buried(id: BlockId, cell: [i32; 3], near: impl Fn(i32, i32, i32) -> BlockId) -> bool {
+    if !crate::types::is_cross(id) {
+        return false;
+    }
+    let Some(top) = snow_top(id, &near) else {
+        return false;
+    };
+    let Some(rest) = snow_floor(near(0, -1, 0)) else {
+        return false;
+    };
+    // The plant stands on its ground's real top, a cell's floor less
+    // whatever of the cell under it the ground does not fill.
+    let foot = rest - 1.0;
+    foot + crate::plant_spot::spot(cell, id).height <= top
+}
+
+/// **The snow in this lowered top's hollow**, from where to where in its
+/// cell, or `None` when there is none: a lip, a floor dug down or a slab
 /// ([`snow_floor`] short of one) with a layer of fallen snow standing on its
-/// cell, or a thing standing in snow there ([`drift_in`]). The hollow is
-/// then snow from the real top to the cell's top, and the layer over it lies
-/// on snow and not on air.
+/// cell -- the whole hollow, to the cell's top -- or a thing standing over
+/// it in snow ([`snow_top`]), when the hollow is snow up to the snow round
+/// the thing, which may be less than the whole of it. The layer over a
+/// filled hollow lies on snow and not on air.
 ///
 /// What lets a layer deepen on a slope at all: without it a layer over a lip
 /// floated a quarter of a block over the turf with the sky under it, which
@@ -238,18 +352,26 @@ pub fn drift_in(id: BlockId, near: impl Fn(i32, i32, i32) -> BlockId) -> u8 {
 /// snow over the ground, and its top is `n` eighths over its cell's floor --
 /// the same frame every layer is in, so a slope of lips under one depth of
 /// snow steps exactly as the ground under it does (`logic::snowfall` lays
-/// the hollow's depth less).
+/// the hollow's depth less). And a plant on a lip -- most of a hill
+/// meadow's -- stands in the snow of the hollow up to the field's surface,
+/// where it stood on bare turf at the bottom of a pit.
 ///
 /// `near` is asked by offset from the lowered cell.
-pub fn fill_from(ground: BlockId, near: impl Fn(i32, i32, i32) -> BlockId) -> Option<f32> {
+pub fn fill_from(ground: BlockId, near: impl Fn(i32, i32, i32) -> BlockId) -> Option<(f32, f32)> {
     let rest = snow_floor(ground)?;
     if rest >= 1.0 {
         return None;
     }
     let above = near(0, 1, 0);
-    let deep = snow_eighths(above).is_some()
-        || (holds_drift(above) && drift_in(above, |dx, dy, dz| near(dx, dy + 1, dz)) > 0);
-    deep.then_some(rest)
+    if snow_eighths(above).is_some() {
+        return Some((rest, 1.0));
+    }
+    // The snow round the thing over the hollow, in this cell's frame: the
+    // thing's floor is this cell's top.
+    let top = (1.0 + snow_top(above, |dx, dy, dz| near(dx, dy + 1, dz))?).min(1.0);
+    // Less than a sixty-fourth is nothing anybody sees, and a sliver that
+    // thin is a face fighting the turf's top for every pixel.
+    (top > rest + 1.0 / 64.0).then_some((rest, top))
 }
 
 /// **What breaking a thing out of the snow leaves in its cell**: the snow it

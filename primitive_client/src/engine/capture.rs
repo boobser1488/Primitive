@@ -52,6 +52,15 @@ pub struct Pending {
     pub path: PathBuf,
     /// Seconds to wait before taking it.
     pub after: f32,
+    /// **Seconds between the shots of a sweep**, `PRIMITIVE_SHOT_EVERY`:
+    /// nought, a shot every frame, as a sweep has always been taken.
+    ///
+    /// A sweep is a turn of the head, a frame apart. A winter arriving is
+    /// a minute and a half (`PRIMITIVE_SNOW_LAYERS`), and photographed a
+    /// frame at a time it was three hundred pictures of nearly the same
+    /// field; with a still look (`PRIMITIVE_LOOK_SWEEP="90x0"`) and a shot a
+    /// second it is a time-lapse an encoder makes a clip of.
+    pub every: f32,
 }
 
 impl Pending {
@@ -70,7 +79,12 @@ impl Pending {
             // separates a screenshot of the world from a screenshot of
             // the fog.
             .unwrap_or(6.0);
-        Some(Pending { path: PathBuf::from(path), after })
+        let every = std::env::var("PRIMITIVE_SHOT_EVERY")
+            .ok()
+            .and_then(|v| v.parse::<f32>().ok())
+            .filter(|s| s.is_finite() && *s >= 0.0)
+            .unwrap_or(0.0);
+        Some(Pending { path: PathBuf::from(path), after, every })
     }
 }
 

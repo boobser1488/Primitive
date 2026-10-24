@@ -77,9 +77,9 @@ pub fn for_each_block_box(
         let (x, y, z) = (bx as f32, by as f32, bz as f32);
         let top = f32::from(drifted) / f32::from(crate::dig::SNOW_LAYERS);
         visit([x, y, z], [x + 1.0, y + top, z + 1.0]);
-    } else if let Some(rest) = crate::drift::fill_from(block, &near) {
+    } else if let Some((rest, top)) = crate::drift::fill_from(block, &near) {
         let (x, y, z) = (bx as f32, by as f32, bz as f32);
-        visit([x, y + rest, z], [x + 1.0, y + 1.0, z + 1.0]);
+        visit([x, y + rest, z], [x + 1.0, y + top, z + 1.0]);
     }
     // A bite is one box and nothing round it depends on the world, so the
     // world-aware gatherer and the lone one give the same answer -- which

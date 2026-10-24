@@ -1467,10 +1467,8 @@ fn run(
     let mut map_drag_from: Option<Instant> = None;
     let mut map_zoom_notches: u64 = 0;
     if let Ok(wanted) = std::env::var("PRIMITIVE_AUTOSTART") {
-        let index = worlds
-            .list()
-            .iter()
-            .position(|w| w.name.eq_ignore_ascii_case(wanted.trim()));
+        // By its folder as well as its name: see `Worlds::find_for_autostart`.
+        let index = worlds.find_for_autostart(&wanted);
         match index.and_then(|i| worlds.get(i).cloned().map(|w| (i, w))) {
             Some((i, world)) => {
                 println!("[autostart] opening \"{}\"", world.name);
@@ -3668,7 +3666,7 @@ fn run(
                     // worth having is that the terrain is in it, and how
                     // long that takes depends on the machine.
                     if let (Some(shot), Some(since)) = (&pending_shot, world_ready_since) {
-                        if since.elapsed().as_secs_f32() >= shot.after {
+                        if since.elapsed().as_secs_f32() >= shot.after + shot.every * shots_taken as f32 {
                             // One shot per frame through the sweep. The
                             // camera above is already aimed at
                             // `shots_taken`, so the file and the angle

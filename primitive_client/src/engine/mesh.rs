@@ -2126,7 +2126,7 @@ fn snow_hides(face_index: usize, top: f32, bite: Option<([f32; 3], [f32; 3])>, n
 /// with a seat flush with the snow is [`DRIFT_SINK`]'s, and a crop's stems
 /// going into the snow is what a buried crop looks like.
 #[inline]
-fn snowed_under(cache: &Neighbourhood, cell: usize, y: i32, above: BlockId, cover_table: &[u8; 1 << 16]) -> bool {
+fn snowed_under(cache: &Neighbourhood, cell: usize, [x, y, z]: [i32; 3], above: BlockId, cover_table: &[u8; 1 << 16]) -> bool {
     use primitive_shared::types::{is_snow, hides_the_floor};
     if is_liquid(above) || is_snow(above) || cover_table[above as usize] == FULL_COVER || hides_the_floor(above) {
         return false;
@@ -2141,9 +2141,40 @@ fn snowed_under(cache: &Neighbourhood, cell: usize, y: i32, above: BlockId, cove
             return true;
         }
     }
-    false
+    // **Past the first ring, for a plant in a patch of them**
+    // (`drift::lies_under_cover`): the middle of a dense meadow has only
+    // plants round it, and its turf stayed dark under the first snow. By
+    // the cell's place and not by stride, as `drift_box` asks: the rings
+    // past the first reach outside the padding, which answers air there.
+    primitive_shared::drift::lies_under_cover(above, |dx, dy, dz| cache.block(x + dx, y + 1 + dy, z + dz))
 }
 
+
+/// **Is this side of a snowed turf a step between two levels of one
+/// snowfield** -- snow, or a thing standing in it, on the ground across the
+/// face as well as on this one's top -- rather than a bank over bare ground?
+///
+/// A hill meadow is lips a quarter to three quarters apart, and under four
+/// eighths of snow every riser between two of them showed between the two
+/// white levels as a slot of the turf's dark cut, a black gap at the edge
+/// of every patch of grass. Snow on a slope that gentle lies over the step,
+/// so such a riser is drawn as snow. A bank over a cleared path, a river or
+/// green ground keeps the cap over its brow (`Turn::Snowed`), which is the
+/// picture of snow lying on an edge.
+fn step_in_the_snow(cache: &Neighbourhood, [x, y, z]: [i32; 3], face_index: usize) -> bool {
+    use primitive_shared::dig::fallen_snow;
+    use primitive_shared::drift::{holds_drift, lies_under_cover};
+    let (axis, sign) = FACE_OUTWARD[face_index];
+    let (dx, dz) = if axis == 0 { (sign, 0) } else { (0, sign) };
+    let snowy = |cy: i32| {
+        let here = cache.block(x + dx, cy, z + dz);
+        fallen_snow(here).is_some()
+            || (holds_drift(here) && lies_under_cover(here, |ox, oy, oz| cache.block(x + dx + ox, cy + oy, z + dz + oz)))
+    };
+    // The ground across the face is lower: its snow is in the cell beside
+    // this block, or one under that.
+    snowy(y) || (cache.block(x + dx, y, z + dz) == BLOCK_AIR && snowy(y - 1))
+}
 
 /// How far under the snow round it the top of a drift in a thing's cell is
 /// drawn, in sixteenths: a fiftieth of a texel.
@@ -2183,15 +2214,17 @@ fn drift_box(
     let near = |dx: i32, dy: i32, dz: i32| cache.block(x + dx, y + dy, z + dz);
     let (from, to, lit_from) = match drift::drift_in(id, near) {
         0 => match drift::fill_from(id, near) {
-            Some(rest) => (rest * 16.0, 16.0, 1),
+            Some((rest, top)) => (rest * 16.0, top * 16.0, 1),
             None => return,
         },
         eighths => (0.0, f32::from(eighths) * 2.0 - DRIFT_SINK, 0),
     };
-    // The floor is never seen, and neither is the top of a hollow's snow,
-    // which the layer over it stands on. A side against a wall is buried.
+    // The floor is never seen, and neither is the top of a hollow's snow
+    // filled to the cell's top, which the layer or the drift over it stands
+    // on. A hollow filled part way -- a plant on a lip, in snow shallower
+    // than the lip is low -- shows its top. A side against a wall is buried.
     let mut open = 0b10u8;
-    if lit_from == 1 || cover_table[near(0, 1, 0) as usize] == FULL_COVER {
+    if (lit_from == 1 && to >= 16.0) || cover_table[near(0, 1, 0) as usize] == FULL_COVER {
         open |= 0b1;
     }
     for (bit, (dx, dz)) in [(2u8, (1, 0)), (3, (-1, 0)), (4, (0, 1)), (5, (0, -1))] {
@@ -4814,6 +4847,14 @@ pub fn build_mesh(
                     }
 
                     if is_cross(id) {
+                        // **Under the snow, and not drawn** (`drift::buried`):
+                        // a tuft no taller than the snow round it. Drawn, its
+                        // tips came through the drift's top as dark specks
+                        // in a white field; a taller one is drawn whole and
+                        // sticks out of the drift by what is above it.
+                        if primitive_shared::drift::buried(id, [gx, y, gz], |dx, dy, dz| cache.block(x + dx, y + dy, z + dz)) {
+                            continue;
+                        }
                         // **On the real top of what it grows on**
                         // (`types::stand_drop`): a flower on a turf lip was
                         // drawn from its own cell's floor, a quarter of a
@@ -5154,7 +5195,6 @@ pub fn build_mesh(
                 // a whole block of it -- for a turf's side to wear the cap
                 // (`Turn::Snowed`). Not where the year is switched off: that
                 // is the world before the year, for a before-and-after.
-                let snowed_over = year_columns.key.is_some() && primitive_shared::types::is_snow(above);
                 // **A top under snow this cell does not hold in its id**
                 // (`drift_box`): the floor under a thing standing in a drift,
                 // and a lip's top under the snow in its hollow. Buried, and
@@ -5166,6 +5206,16 @@ pub fn build_mesh(
                     && primitive_shared::drift::drift_in(above, |dx, dy, dz| cache.block(x + dx, y + 1 + dy, z + dz)) > 0)
                     || ((bite.is_some() || top < 1.0)
                         && primitive_shared::drift::fill_from(id, |dx, dy, dz| cache.block(x + dx, y + dy, z + dz)).is_some());
+                // ...and under the snow a cell over it holds without its id
+                // saying so: a drift round a plant, the snow in a lip's
+                // hollow, the white under a thing in a covered field. On a
+                // hillside meadow the risers between its lips were the
+                // turf's dark cut in a white slope -- a slot of soil at every
+                // step where a plant stood on the brow.
+                let snowed_over = year_columns.key.is_some()
+                    && (primitive_shared::types::is_snow(above)
+                        || top_buried
+                        || (above != BLOCK_AIR && snowed_under(cache, cell, [x, y, z], above, cover_table)));
 
                 #[cfg(test)]
                 let faces_started = phase_clock::started();
@@ -5354,7 +5404,11 @@ pub fn build_mesh(
                     // the day: snow on a bank is snow, not a season.
                     let layer = if textures.turns(layer) {
                         let pick = year_columns.pick(cache, world, origin, x, z);
-                        if face_index >= 2 {
+                        if face_index >= 2 && snowed_over && step_in_the_snow(cache, [x, y, z], face_index) {
+                            // **A step inside a snowfield is snow**
+                            // (`step_in_the_snow`), not a cap over a cut.
+                            textures.layer_for_face(primitive_shared::types::BLOCK_SNOW, 2)
+                        } else if face_index >= 2 {
                             textures.in_year_snowed(layer, pick, snowed_over)
                         } else {
                             textures.in_year(layer, pick, face_index == 0 && above == BLOCK_AIR)
@@ -5365,7 +5419,7 @@ pub fn build_mesh(
                     // **No green square under a thing standing in the snow**
                     // (`snowed_under`): the top under a post, a stool, a
                     // torch or a crop in a white field wears the snow's top.
-                    let layer = if face_index == 0 && above != BLOCK_AIR && snowed_under(cache, cell, y, above, cover_table) {
+                    let layer = if face_index == 0 && above != BLOCK_AIR && snowed_under(cache, cell, [x, y, z], above, cover_table) {
                         textures.layer_for_face(primitive_shared::types::BLOCK_SNOW, 0)
                     } else {
                         layer

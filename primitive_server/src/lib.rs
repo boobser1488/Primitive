@@ -3065,6 +3065,9 @@ async fn tick_loop(ctx: Arc<Context>) {
     frost.reach_view(ctx.settings.view_distance_chunks);
     let mut snowfall = crate::logic::snowfall::Snowfall::new();
     snowfall.reach_view(ctx.settings.view_distance_chunks);
+    // Whether the sky is held wet for `PRIMITIVE_SNOW_LAYERS`' snowfall, so
+    // it is handed back once, when the snow has grown (`hook_sky`).
+    let mut hook_snowing = false;
     // The rain on the boards; a local for the snow's reason. See
     // `logic::weathering`.
     let mut weathering = crate::logic::weathering::Weathering::new();
@@ -3476,10 +3479,22 @@ async fn tick_loop(ctx: Arc<Context>) {
         // back; everything about how is in `logic::snowfall`. Beside the
         // frost because it asks the frost's questions -- where people are,
         // what the climate and the season say -- and the rain's one besides.
-        let held = ctx.snow_held.load(std::sync::atomic::Ordering::Relaxed);
-        let held = (held != SNOW_NOT_HELD).then_some(held);
-        if snowfall.held() != held {
-            snowfall.hold_depth(held);
+        let code = ctx.snow_held.load(std::sync::atomic::Ordering::Relaxed);
+        let grows = code != SNOW_NOT_HELD && code & SNOW_GROWS != 0;
+        let held = (code != SNOW_NOT_HELD).then_some(code & !SNOW_GROWS);
+        if snowfall.held() != held || snowfall.grows() != grows {
+            match held {
+                Some(depth) if grows => snowfall.grow_to_depth(depth),
+                _ => snowfall.hold_depth(held),
+            }
+        }
+        // **The hook's snow comes out of a snowing sky** (`grow_to_depth`):
+        // held wet while it grows, so the client draws it falling and the
+        // sky goes grey, and handed back to the weather once it has grown.
+        let wanted = snowfall.still_growing();
+        if wanted != hook_snowing {
+            hook_snowing = wanted;
+            hook_sky(&ctx, wanted);
         }
         if snowfall.due(tick_duration.as_secs_f32()) && !handles.is_empty() {
             let around: Vec<(i32, i32, i32)> = handles
@@ -5535,6 +5550,40 @@ fn stock_the_test_world_animals(herd: &mut animals::Animals, today: f32) -> usiz
 /// What [`Context::snow_held`] holds when the snow is the weather's.
 pub const SNOW_NOT_HELD: u8 = u8::MAX;
 
+/// The bit of [`Context::snow_held`] that says the depth is to be snowed
+/// up to over a minute or two rather than laid at once
+/// (`Snowfall::grow_to_depth`): what `PRIMITIVE_SNOW_LAYERS` asks for, and a
+/// scenario's `hold_snow_depth` does not.
+pub const SNOW_GROWS: u8 = 0x40;
+
+/// **Holds the sky snowing for `PRIMITIVE_SNOW_LAYERS`, or hands it back**:
+/// what `/weather rain` and `/weather auto` do, told to the fires, the pits,
+/// the mods and every client the same way. Rain and not a storm: a storm is
+/// the wind and the lightning as well, and the photograph is of snow.
+fn hook_sky(ctx: &Arc<Context>, snowing: bool) {
+    use primitive_shared::weather::Weather;
+    let (weather, changed) = {
+        let mut sky = ctx.sky.lock().unwrap_or_else(|e| e.into_inner());
+        if snowing {
+            (Weather::Rain, sky.set(Weather::Rain))
+        } else {
+            let before = sky.weather();
+            sky.release();
+            (sky.weather(), sky.weather() != before)
+        }
+    };
+    println!(
+        "[snow] {}",
+        if snowing { "a snowfall over the players while the held snow grows" } else { "the held snow has grown; the sky is the weather's again" }
+    );
+    if changed {
+        ctx.fires.lock().unwrap_or_else(|e| e.into_inner()).set_weather(weather);
+        ctx.pits.lock().unwrap_or_else(|e| e.into_inner()).set_weather(weather);
+        weather_changed(ctx, weather);
+        ctx.registry.broadcast(ServerMessage::WeatherSync { weather });
+    }
+}
+
 /// **`PRIMITIVE_SNOW_LAYERS=<0..8>`**, read: the depth of fallen snow held
 /// round the players (`logic::snowfall`'s module note), or
 /// [`SNOW_NOT_HELD`] when it is unset or says nothing a depth can be.
@@ -5545,9 +5594,16 @@ fn snow_layers_from(raw: Option<&str>) -> u8 {
         return SNOW_NOT_HELD;
     };
     match raw.trim().parse::<u8>() {
+        Ok(0) => {
+            println!("[snow] PRIMITIVE_SNOW_LAYERS=0: the fallen snow round the players is cleared and kept off");
+            0
+        }
         Ok(eighths) if eighths <= primitive_shared::dig::SNOW_LAYERS => {
-            println!("[snow] PRIMITIVE_SNOW_LAYERS={eighths}: the snow round the players is held {eighths} eighths deep");
-            eighths
+            println!(
+                "[snow] PRIMITIVE_SNOW_LAYERS={eighths}: it snows round the players until the snow is {eighths} eighths deep, about {:.0} s, and is held there",
+                crate::logic::snowfall::Snowfall::grown_after(eighths)
+            );
+            eighths | SNOW_GROWS
         }
         _ => {
             eprintln!("[snow] PRIMITIVE_SNOW_LAYERS={raw} is not a depth in eighths (0..8); ignored");
