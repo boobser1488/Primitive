@@ -218,12 +218,19 @@ PRIMITIVE_SEASON_DAY=<0..40>            open the world on that day of the year
                                         and the cold come with it. Forward
                                         only, and saved with the world -- use
                                         a world kept for photographs
-PRIMITIVE_SNOW_LAYERS=<0..8>            hold the fallen snow round the players
-                                        at that many eighths (0 clears it),
-                                        whatever the sky: laid in seconds,
-                                        never more than the snowfall's
+PRIMITIVE_SNOW_LAYERS=<0..8>            snow round the players up to that many
+                                        eighths and hold it there: the sky
+                                        snows while it grows, a step every
+                                        twelve seconds and a cell at a time
+                                        (four eighths in about a minute and a
+                                        half), never more than the snowfall's
                                         budget a tick, and saved with the
-                                        world like any snow
+                                        world like any snow. 0 clears it at
+                                        once
+PRIMITIVE_SHOT_EVERY=<seconds>          with PRIMITIVE_LOOK_SWEEP="<n>x0", a
+                                        shot every so many seconds rather
+                                        than every frame: a time-lapse for
+                                        ffmpeg (shot.000.png, shot.001.png...)
 ```
 
 `sim`, `encode` and `present` add straight onto the GPU's time now, because

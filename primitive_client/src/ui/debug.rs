@@ -27,6 +27,15 @@ pub struct DebugStats {
     pub chunks_integrated_this_second: u32,
     pub chunk_time_ms_this_second: f32,
     pub upload_time_ms_this_second: f32,
+    /// **Meshes thrown away this second** because the chunk changed while
+    /// they were being built, every one of them queued again at once.
+    ///
+    /// It was a count since the game started, under the word "stale", and
+    /// after an hour in a snowfall -- every flake that lands a change to a
+    /// chunk somebody is meshing -- it read `stale 363` beside `mesh 0` and
+    /// was taken for three hundred chunks waiting to be drawn, which is the
+    /// one thing it never was. A second's worth says what it means: how
+    /// much of the mesher's work the world is outrunning now.
     pub stale_meshes_discarded: u32,
     pub mesh_time_ms_this_second: f32,
     /// Where a frame's *own* time went, in milliseconds this second.
@@ -472,7 +481,7 @@ impl DebugStats {
                 info.queued_meshes, info.queued_arrivals, info.lighting_jobs,
             ),
             format!(
-                "meshed/s {}   integrated/s {}   stale {}",
+                "meshed/s {}   integrated/s {}   stale/s {}",
                 self.chunks_meshed_this_second,
                 self.chunks_integrated_this_second,
                 self.stale_meshes_discarded,
@@ -665,6 +674,7 @@ impl DebugStats {
         }
 
         self.chunks_meshed_this_second = 0;
+        self.stale_meshes_discarded = 0;
         self.mesh_time_ms_this_second = 0.0;
         self.chunks_integrated_this_second = 0;
         self.chunk_time_ms_this_second = 0.0;

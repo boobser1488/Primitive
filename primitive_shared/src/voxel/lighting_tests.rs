@@ -565,3 +565,35 @@ fn incremental_edits_of_every_kind_of_block_on_the_seams_match_a_full_recompute(
         }
     }
 }
+
+/// "Растения в снегу чёрные": a tuft standing in a field of fallen snow --
+/// the snow laid round it after it grew, a cell at a time, as the snowfall
+/// lays it -- is in the same light as a tuft standing on bare ground, and
+/// so is the snow's own cell beside it. A layer holds its light and passes
+/// none on (`holds_light`), and what is asked here is that holding it never
+/// takes the light from the air beside it, in which the plant stands.
+#[test]
+fn a_plant_standing_in_snow_is_lit_like_the_plant_beside_it_out_of_the_snow() {
+    use crate::dig::snow_layer;
+    use crate::types::{BLOCK_SNOW_COVER, BLOCK_TALL_GRASS};
+    for eighths in [None, Some(1), Some(4), Some(7), Some(8)] {
+        let snow = eighths.map_or(BLOCK_SNOW_COVER, snow_layer);
+        let mut edits = vec![((4, 31, 4), BLOCK_TALL_GRASS), ((12, 31, 12), BLOCK_TALL_GRASS)];
+        for x in 1..=7 {
+            for z in 1..=7 {
+                // A patch of tufts three across in the middle of the snow.
+                if (3..=5).contains(&x) && (3..=5).contains(&z) {
+                    edits.push(((x, 31, z), BLOCK_TALL_GRASS));
+                } else {
+                    edits.push(((x, 31, z), snow));
+                }
+            }
+        }
+        let light = lit_both_ways(&edits);
+        let what = format!("{eighths:?} eighths");
+        assert_eq!(light.sky(12, 31, 12), MAX_LIGHT, "the tuft on bare ground, {what}");
+        assert_eq!(light.sky(4, 31, 4), light.sky(12, 31, 12), "the tuft in the snow, {what}");
+        assert_eq!(light.sky(3, 31, 4), MAX_LIGHT, "the tuft at the patch's edge, {what}");
+        assert_eq!(light.sky(2, 31, 4), MAX_LIGHT, "the snow's own cell beside the patch, {what}");
+    }
+}

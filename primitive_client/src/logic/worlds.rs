@@ -404,6 +404,29 @@ impl Worlds {
         self.worlds.get(index)
     }
 
+    /// **The world `PRIMITIVE_AUTOSTART` names**: by its folder under
+    /// `saves/` first, then by the name the list shows, either ignoring
+    /// case.
+    ///
+    /// By the name alone it could not open a copy. A world copied for a
+    /// photograph keeps the original's `world.toml`, name and all, so the
+    /// folder the owner made -- `saves/winter-test` -- was "no world called
+    /// winter-test", and of two worlds with one name the hook opened
+    /// whichever the list happened to sort first, which is the original:
+    /// the world the copy was made to protect. **The folder first**,
+    /// because a folder is unique and a name is not; a name that is also
+    /// somebody else's folder is a coincidence the folder wins.
+    pub fn find_for_autostart(&self, wanted: &str) -> Option<usize> {
+        let wanted = wanted.trim();
+        let folder = |world: &World| {
+            world.directory.file_name().and_then(|name| name.to_str()).is_some_and(|name| name.eq_ignore_ascii_case(wanted))
+        };
+        self.worlds
+            .iter()
+            .position(folder)
+            .or_else(|| self.worlds.iter().position(|world| world.name.eq_ignore_ascii_case(wanted)))
+    }
+
     /// Creates a world and returns its index.
     ///
     /// The directory is derived from the name but never collides: a

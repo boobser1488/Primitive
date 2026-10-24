@@ -203,12 +203,30 @@ FRUIT = {'plants/strawberry.png', 'plants/cloudberry.png', 'plants/bilberry.png'
          'plants/berry_bush.png', 'plants/rosehip_bush.png'}
 
 
+# **Dead grass is paler than live grass, not darker.** Every winter picture
+# was the summer drawing's light times 1.05, and a meadow's grasses are drawn
+# dark green: the tuft and the tall grass came out a mean of (96, 81, 63) --
+# a fifth darker than the green they replaced in linear light, and a quarter
+# of the savanna's straw. Standing in the snow at dusk they were near-black
+# stalks, which the owner took for a light that did not reach them. Straw
+# and dead winter grass reflect two or three times what green leaves do; so
+# a winter plant is never drawn darker than this, a grey-brown straw the
+# herbs of the meadow (timothy, yarrow, plantain) were already about, and
+# still well under the savanna's sunlit straw and the pack's highlight cap.
+WINTER_PLANT_FLOOR = 118.0
+
+
 def ground_turns(path, seed):
     img = load(path)
     fruit = path in FRUIT
     keep = (lambda p: not is_green(p) and is_petal(p)) if fruit else (lambda p: False)
     autumn = recolour_green(img, AUTUMN_GROUND, seed, 1.28, petals=None if fruit else faded, keep=keep)
-    winter = recolour_green(img, WINTER_GROUND, seed + 1, 1.05, petals=None if fruit else seed_head, keep=keep)
+    winter_light = 1.05
+    # The meadow's stalks and herbs; not a bush's dead leaves, which hang on
+    # through a winter brown and dark, nor a berry's leaves round its fruit.
+    if path.startswith('plants/') and 'bush' not in path and 'berry' not in path:
+        winter_light = max(winter_light, WINTER_PLANT_FLOOR / mean_lum(img, is_green))
+    winter = recolour_green(img, WINTER_GROUND, seed + 1, winter_light, petals=None if fruit else seed_head, keep=keep)
     return {'autumn': autumn, 'winter': winter}
 
 
