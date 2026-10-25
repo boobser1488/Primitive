@@ -1942,6 +1942,14 @@ pub fn on_mouse_button(
         // one place so the order can be checked by a
         // test rather than read down the page. See
         // `UseGesture`.
+        // **A thing in the crosshair is picked up** before the ground under
+        // it is used: see `interact::right_click_on_a_thing_lying`.
+        if let Some(net) = net {
+            let held = inventory.block_in(input.hotbar_slot);
+            if crate::frame::interact::right_click_on_a_thing_lying(held, net, camera, chunks, entities, debug_stats) {
+                return None;
+            }
+        }
         // **A raft takes the click before anything behind it**:
         // the timber is in front of the lake, and a rower
         // reaching for the sail is not reaching for a drink.

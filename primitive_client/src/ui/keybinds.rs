@@ -56,6 +56,13 @@ pub enum Action {
     /// a screen to do the most ordinary thing in the game. A key you
     /// press while walking is what eating actually is.
     Eat,
+    /// **Bend down for the thing in the crosshair**: a drop on the ground
+    /// or an arrow stuck in a tree (`frame::interact::pick_up_aimed`). It
+    /// is the only way anything on the ground reaches the pack now -- things
+    /// used to be walked up -- so it has the key under the left hand's
+    /// middle finger, E, which every game that has a "take" puts it on.
+    /// Eating moved one key over to F for it.
+    PickUp,
     Respawn,
     // `ToggleFog` was here, on F, and went with the fog's setting: the fog
     // is always on (`ClientSettings`, under "fog"). A settings file that
@@ -121,7 +128,7 @@ pub enum Action {
 
 impl Action {
     /// Every action, in the order the controls screen lists them.
-    pub const ALL: [Action; 21] = [
+    pub const ALL: [Action; 22] = [
         Action::Forward,
         Action::Back,
         Action::Left,
@@ -132,6 +139,7 @@ impl Action {
         Action::Inventory,
         Action::Drop,
         Action::Eat,
+        Action::PickUp,
         Action::Respawn,
         Action::ToggleStats,
         Action::ToggleFullscreen,
@@ -165,6 +173,7 @@ impl Action {
             Action::Inventory => Msg::Inventory,
             Action::Drop => Msg::DropItem,
             Action::Eat => Msg::Eat,
+            Action::PickUp => Msg::PickUp,
             Action::Respawn => Msg::Respawn,
             Action::ToggleStats => Msg::ToggleStats,
             Action::ToggleFullscreen => Msg::Fullscreen,
@@ -192,6 +201,7 @@ impl Action {
             Action::Inventory => "inventory",
             Action::Drop => "drop",
             Action::Eat => "eat",
+            Action::PickUp => "pick_up",
             Action::Respawn => "respawn",
             Action::ToggleStats => "toggle_stats",
             Action::ToggleFullscreen => "toggle_fullscreen",
@@ -219,10 +229,14 @@ impl Action {
             Action::Rein => KeyCode::KeyC,
             Action::Inventory => KeyCode::KeyI,
             Action::Drop => KeyCode::KeyQ,
-            // Next to the drop key, because the two are the same
-            // gesture aimed at opposite ends: get rid of this, or use
-            // it up.
-            Action::Eat => KeyCode::KeyE,
+            // **The hand's three, side by side**: Q lets a thing go, E
+            // takes one up, F puts one in the mouth. Eating was on E,
+            // beside the drop key as "get rid of this, or use it up",
+            // until picking up became a key of its own and took the key
+            // every game gives "take" (`PickUp`). A settings file that
+            // still has eating on E gives it up on load (`sanitize`).
+            Action::Eat => KeyCode::KeyF,
+            Action::PickUp => KeyCode::KeyE,
             Action::Respawn => KeyCode::KeyR,
             Action::ToggleStats => KeyCode::F3,
             Action::ToggleFullscreen => KeyCode::F11,
@@ -332,6 +346,20 @@ impl Keybinds {
             Action::ALL.iter().any(|a| a.key() == action)
                 && (key == NONE || key_from_name(key).is_some())
         });
+        // **E went from eating to picking up.** Every file written before
+        // the pick-up key existed names every action, eating on E among
+        // them, and names no pick-up -- which then falls back to its
+        // default, E, and two actions share a key: the first in `ALL` wins
+        // and the other is dead. So a file like that is moved to the layout
+        // that ships, eating to F -- unless the player has put something of
+        // their own on F, in which case eating is left unbound, where the
+        // controls screen shows it, rather than taking their key.
+        if !self.bound.contains_key(Action::PickUp.key()) && self.key(Action::Eat) == Some(Action::PickUp.default_key()) {
+            let moved = Action::Eat.default_key();
+            let taken = Action::ALL.iter().any(|&other| other != Action::Eat && self.key(other) == Some(moved));
+            let to = if taken { NONE } else { key_name(moved) };
+            self.bound.insert(Action::Eat.key().to_string(), to.to_string());
+        }
     }
 }
 

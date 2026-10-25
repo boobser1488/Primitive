@@ -87,6 +87,8 @@ pub(crate) const STORES: &[Store] = &[
     Store { file: "traps.bin", records: "fish trap(s)", write: traps },
     Store { file: "haunts.bin", records: "haunt(s)", write: haunts },
     Store { file: "rafts.bin", records: "raft(s)", write: rafts },
+    Store { file: "items.bin", records: "thing(s) on the ground", write: litter },
+    Store { file: "arrows.bin", records: "arrow(s) stuck", write: arrows },
     #[cfg(feature = "mods")]
     Store { file: "mods.bin", records: "mod(s)' state", write: mods },
     Store { file: "clock.txt", records: "clock", write: clock },
@@ -288,6 +290,23 @@ fn haunts(ctx: &Arc<Context>, dir: &Path, _: Occasion) -> Written {
 
 fn rafts(ctx: &Arc<Context>, dir: &Path, _: Occasion) -> Written {
     when_dirty(&ctx.rafts, |r| r.is_dirty(), |r| r.save(dir))
+}
+
+/// What is lying on the ground. **Every save, with no dirty flag**, for the
+/// herd's reason: a tumbleweed rolls every tick and every drop ages, and the
+/// file is at most `items::MAX_ITEMS` records. It used to be no save at all
+/// -- "a restart is a tidy-up" -- and what that tidied was the skin dropped
+/// to make room in the pack, the stone left by the firepit and the whole of
+/// a broken chest, every time the game was closed.
+fn litter(ctx: &Arc<Context>, dir: &Path, _: Occasion) -> Written {
+    ctx.items.lock().unwrap_or_else(|e| e.into_inner()).save(dir, std::time::Instant::now()).map(Some)
+}
+
+/// The arrows stuck in blocks, for the same reason and on the same terms:
+/// a volley into a hillside is a quiver's worth of work, and the quit after
+/// it used to take every one of them.
+fn arrows(ctx: &Arc<Context>, dir: &Path, _: Occasion) -> Written {
+    ctx.arrows.lock().unwrap_or_else(|e| e.into_inner()).save(dir).map(Some)
 }
 
 /// What each mod handed the host to keep (`crate::ModSaveFile`). Opaque

@@ -557,6 +557,8 @@ pub enum Msg {
     WeatherStorm,
     /// The key hints for the two gestures 1.5 added.
     Eat,
+    /// The pick-up key's row on the controls screen (`keybinds::Action::PickUp`).
+    PickUp,
     UseBlock,
     Need,
     No,
@@ -1765,6 +1767,7 @@ pub const STRINGS: &[Line] = &[
     Line { msg: Msg::WeatherRain,  en: "rain",         simple: "rain",       ru: "дождь", pl: "deszcz" },
     Line { msg: Msg::WeatherStorm, en: "storm",        simple: "storm",      ru: "гроза", pl: "burza" },
     Line { msg: Msg::Eat,          en: "EAT",          simple: "EAT",        ru: "СЪЕСТЬ", pl: "ZJEDZ" },
+    Line { msg: Msg::PickUp,       en: "PICK UP",      simple: "PICK UP",    ru: "ПОДНЯТЬ", pl: "PODNIEŚ" },
     Line { msg: Msg::UseBlock,     en: "USE",          simple: "USE",        ru: "ИСПОЛЬЗОВАТЬ", pl: "UŻYJ" },
     Line { msg: Msg::Need,         en: "need",         simple: "need",       ru: "нужно", pl: "potrzeba" },
     Line { msg: Msg::No,           en: "no",           simple: "no",         ru: "нет", pl: "nie" },

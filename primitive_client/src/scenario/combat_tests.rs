@@ -478,7 +478,7 @@ fn thrown_drawn(s: &Scenario) -> (usize, usize, Vec<f32>) {
 /// the pack, flies the arrow's arc on the server, is one stick on the
 /// thrower's screen and one on a watcher's -- turning over end on end as it
 /// goes -- comes down on the grass as a stick lying there, and is the
-/// thrower's again when they walk up to it. The watcher's frames of the
+/// thrower's again when they walk up to it and bend for it. The watcher's frames of the
 /// flight are `throw/flight_NN` under `PRIMITIVE_SCENARIO_SHOTS`.
 #[test]
 fn a_thrown_stick_flies_an_arc_turning_over_and_lies_where_it_fell_until_it_is_picked_up() {
@@ -550,8 +550,9 @@ fn a_thrown_stick_flies_an_arc_turning_over_and_lies_where_it_fell_until_it_is_p
     let rest = thrower.server().items_of(t::BLOCK_STICK)[0];
     assert!(rest.1 > f64::from(GROUND) + 0.5 && rest.1 < f64::from(GROUND) + 2.0, "the stick came to rest at {rest:?}");
 
-    // Walked up to, it is the thrower's again.
-    thrower.stand_at((rest.0, f64::from(GROUND + 1), rest.2));
+    // Walked up to and bent down for, it is the thrower's again.
+    thrower.stand_at((rest.0 - 1.5, f64::from(GROUND + 1), rest.2));
+    thrower.pick_up_at(DVec3::new(rest.0, rest.1, rest.2));
     let back = thrower.until_both(&mut watcher, 3.0, |s, _| s.inventory.count(t::BLOCK_STICK) == 2);
     assert!(back, "the thrown stick was never picked up again");
     no_corrections(&thrower);

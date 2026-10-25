@@ -6,7 +6,7 @@
 //! rule does what it says when its event fires. What only this can say is
 //! that the event fires from what a *player* does -- through the dig, the
 //! anticheat, the tool rule and the write -- and that the effect comes
-//! back down the wire, picked up by walking over it like any drop.
+//! back down the wire, picked up by hand like any drop.
 
 use super::*;
 use primitive_shared::types as t;
@@ -50,8 +50,12 @@ fn with_the_pebble_rule_on_a_stone_broken_by_a_player_puts_a_pebble_in_their_pac
     assert_eq!(s.inventory.count(t::BLOCK_PEBBLE), 0);
 
     dig_out(&mut s, stone);
-    // The pebble lies where the stone was; walking over it picks it up.
-    s.stand_at(feet_on(stone.0, stone.2));
+    // The pebble lies where the stone was, and is picked up by hand.
+    let _ = s.until(3.0, |s| !s.server().items_of(t::BLOCK_PEBBLE).is_empty());
+    s.seconds(0.5);
+    if let Some(&at) = s.server().items_of(t::BLOCK_PEBBLE).first() {
+        s.pick_up_at(DVec3::new(at.0, at.1, at.2));
+    }
     let got = s.until(5.0, |s| s.inventory.count(t::BLOCK_PEBBLE) >= 1);
     assert!(
         got,

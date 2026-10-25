@@ -215,7 +215,7 @@ fn every_field_of_the_server_is_in_the_list_of_stores_or_says_why_it_is_not() {
         not_saved(tree_falls, "landed before a stop (`land_trees`); a tree in the air is seconds of a fall"),
         not_saved(mechanics, "what the world is about to do, worked out again from the blocks"),
         not_saved(spills, "water on its way, worked out again from the blocks"),
-        not_saved(items, "things lying loose: a restart is a tidy-up"),
+        stored(items, "items.bin"),
         stored(fires, "fires.bin"),
         stored(pits, "pits.bin"),
         stored(wildfire, "wildfire.bin"),
@@ -228,7 +228,9 @@ fn every_field_of_the_server_is_in_the_list_of_stores_or_says_why_it_is_not() {
         stored(fishing, "traps.bin"),
         stored(animals, "herd.bin"),
         stored(rafts, "rafts.bin"),
-        not_saved(arrows, "flights of a second or two"),
+        // The ones in flight are a second or two and are not written; the
+        // ones stuck in a block are (`Arrows::save`).
+        stored(arrows, "arrows.bin"),
         not_saved(tracks, "prints fade; a restart is a rain"),
         not_saved(sky, "the weather, rolled again from the clock"),
         not_saved(storm, "a bolt is an instant"),

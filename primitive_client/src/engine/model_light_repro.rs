@@ -2945,6 +2945,125 @@ fn what_an_arrow_looks_like_in_the_shade() {
     println!("pictures in {out}");
 }
 
+/// **A heap of ten things in one cell, in the sun and in the wall's shade,
+/// shadows off and on** -- the report "предметы складываются в кучу, и у
+/// кучи сломанный свет".
+///
+/// Two arrangements of the same ten: **as the server used to leave them**,
+/// every middle at one point, each thing inside the other nine; and **as it
+/// lays them now** (`items::Items::step`'s heap), side by side with a few on
+/// top -- the arrangement the server test
+/// `ten_things_tipped_out_at_one_point_lie_out_of_each_other_and_two_deep_at_most`
+/// settles into, written in here so this tool needs no server. Each is drawn
+/// beside one stone alone on the same grass, and the line printed for it is
+/// the mean brightness of what the heap and the stone changed over the empty
+/// ground: a heap lit like the ground beside it reads near the lone stone.
+#[test]
+#[ignore = "a tool: needs a GPU; photographs a heap of dropped things, at one point and laid out, to GPU_REPRO_DIR"]
+fn what_a_heap_looks_like_in_the_light() {
+    use primitive_shared::types::{BLOCK_APPLE, BLOCK_BERRIES, BLOCK_BONE, BLOCK_CLAY, BLOCK_FLINT, BLOCK_HIDE, BLOCK_LOG, BLOCK_STICK};
+    let Some((device, queue)) = crate::engine::test_gpu() else {
+        println!("no GPU adapter on this machine; skipping");
+        return;
+    };
+    let out = std::env::var("GPU_REPRO_DIR").unwrap_or_else(|_| ".".to_string());
+    std::fs::create_dir_all(&out).expect("output directory");
+    let textures = TextureManager::load(device, queue, assets(), 16).expect("textures load");
+    let world = world(device, queue, &textures);
+    let rig = Rig::new(device, queue, &textures, assets(), (1280, 720), 4);
+    let layers = textures.face_layers();
+    const TEN: [BlockId; 10] =
+        [BLOCK_STONE, BLOCK_FLINT, BLOCK_STICK, BLOCK_LOG, BLOCK_DIRT, BLOCK_APPLE, BLOCK_BERRIES, BLOCK_BONE, BLOCK_CLAY, BLOCK_HIDE];
+    // Offsets from the cell's middle, in blocks, and the layer: eight on the
+    // grass and two blocks on blocks, as the server's heap laid ten things
+    // tipped out at one point in `items_tests` (the same kinds, the cubes
+    // where its cubes were).
+    const LAID: [(f32, f32, u8); 10] = [
+        (0.0, 0.0, 0),
+        (0.438, -0.105, 0),
+        (-0.117, 0.435, 0),
+        (0.0, 0.0, 1),
+        (0.021, -0.299, 0),
+        (-0.448, -0.045, 0),
+        (0.403, 0.444, 0),
+        (-0.530, -0.531, 0),
+        (0.016, -0.300, 1),
+        (0.32, -0.679, 0),
+    ];
+    let heap = |middle: Vec3, laid: bool, first: u64| -> Vec<EntityState> {
+        TEN.iter()
+            .enumerate()
+            .map(|(i, &block)| {
+                let (dx, dz, layer) = if laid { LAID[i] } else { (0.0, 0.0, 0) };
+                EntityState {
+                    id: first + i as u64,
+                    x: f64::from(middle.x + dx),
+                    y: f64::from(GROUND + 0.15 + 0.3 * f32::from(layer)),
+                    z: f64::from(middle.z + dz),
+                    kind: EntityKind::Item { block, count: 1 },
+                }
+            })
+            .collect()
+    };
+    let lone = |at: Vec3, id: u64| EntityState {
+        id,
+        x: f64::from(at.x),
+        y: f64::from(GROUND + 0.15),
+        z: f64::from(at.z),
+        kind: EntityKind::Item { block: BLOCK_STONE, count: 1 },
+    };
+    let shoot = |states: &[EntityState], time: f32, shadows: bool, camera: (Vec3, Vec3)| {
+        let mut entities = Entities::default();
+        entities.set_tick_rate(20.0);
+        entities.apply_snapshot(1, states);
+        entities.apply_snapshot(2, states);
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        let mut g = Geometry::default();
+        entities.build_meshes_as(ORIGIN, &layers, &world.light, Some(&textures), true, &mut g.entity.0, &mut g.entity.1, &mut g.item.0, &mut g.item.1);
+        let models = models(device, &g);
+        rig.frame(Look::After, Quality::High, shadows, &world, &models, camera, time);
+        rig.read()
+    };
+    let changed = |with: &image::RgbaImage, without: &image::RgbaImage| {
+        let (mut sum, mut n) = (0.0f64, 0.0f64);
+        for (a, b) in with.pixels().zip(without.pixels()) {
+            if a.0.iter().zip(b.0.iter()).any(|(x, y)| x.abs_diff(*y) > 6) {
+                sum += a.0[..3].iter().map(|&c| f64::from(c)).sum::<f64>() / 3.0;
+                n += 1.0;
+            }
+        }
+        (sum / n.max(1.0), n)
+    };
+    // In the open by the reference row, and in the wall's shadow.
+    let places = [
+        ("open", Vec3::new(12.5, 0.0, 9.5), Vec3::new(14.5, 0.0, 9.5), (Vec3::new(13.0, 5.6, 11.6), Vec3::new(13.0, 4.2, 9.4))),
+        ("wall", Vec3::new(2.5, 0.0, 9.5), Vec3::new(2.5, 0.0, 11.5), (Vec3::new(4.4, 5.6, 11.0), Vec3::new(2.4, 4.2, 10.0))),
+    ];
+    let mut shots = Vec::new();
+    for (when, time) in [("noon", 0.45f32), ("golden", 0.70)] {
+        for shadows in [false, true] {
+            for (place, middle, alone, camera) in places {
+                let empty = shoot(&[], time, shadows, camera);
+                let stone = changed(&shoot(&[lone(alone, 90)], time, shadows, camera), &empty);
+                for laid in [false, true] {
+                    let mut states = heap(middle, laid, 10);
+                    let ten = changed(&shoot(&states, time, shadows, camera), &empty);
+                    states.push(lone(alone, 90));
+                    let shot = shoot(&states, time, shadows, camera);
+                    let how = if laid { "laid" } else { "at-one-point" };
+                    let mode = if shadows { "shadows" } else { "flat" };
+                    println!("{when} {mode} {place} {how}: heap {:.0} over {:.0} px, a stone alone {:.0}", ten.0, ten.1, stone.0);
+                    shot.save(format!("{out}/heap_{place}_{when}_{mode}_{how}.png")).expect("write png");
+                    shots.push(shot);
+                }
+            }
+        }
+    }
+    let refs: Vec<&image::RgbaImage> = shots.iter().collect();
+    sheet(&refs).save(format!("{out}/heap_sheet.png")).expect("write png");
+    println!("pictures in {out}");
+}
+
 #[path = "shadow_edges_repro.rs"]
 mod shadow_edges;
 

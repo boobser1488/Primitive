@@ -1910,6 +1910,9 @@ fn earth_dug_out_comes_as_four_handfuls_and_four_handfuls_heap_back_into_the_hol
     let dug = s.until(40.0, |s| s.block(cell) == Some(t::BLOCK_AIR));
     s.input.breaking = false;
     assert!(dug, "the dig never finished: {:?}", s.block(cell).map(t::block_name));
+    // ...and what came off it, bent down for: nothing is walked up.
+    s.seconds(0.6);
+    s.pick_up_round(3.5);
     let got = s.until(5.0, |s| s.inventory.count(t::BLOCK_HANDFUL_EARTH) >= 4);
     assert!(got, "a cell of earth gave {} handfuls", s.inventory.count(t::BLOCK_HANDFUL_EARTH));
     assert_eq!(s.inventory.count(t::BLOCK_DIRT), 0, "the whole block came out as well as its handfuls");
@@ -2663,6 +2666,7 @@ fn a_wet_log_laid_in_the_sun_stays_wet_dries_where_it_stands_and_breaks_out_dry(
     };
     assert!(s.until(5.0, |s| got(s, log) == 1), "a wet log cut out of the wall came back dry");
     s.stand_at(feet_on(x0 + 2, z));
+    s.pick_up_round(3.5);
     assert!(s.until(5.0, |s| s.inventory.count(log) == 1), "the wet log was never picked up");
     s.stand_at(feet_on(x0, z));
 
@@ -3163,7 +3167,8 @@ fn a_knife_takes_bark_off_a_birch_and_a_willow_and_bast_off_a_nettle_and_the_bar
     let cut = s.until(8.0, |s| s.block(nettle) == Some(t::BLOCK_AIR));
     s.input.breaking = false;
     assert!(cut, "the nettle was not cut");
-    s.stand_at(feet_on(nettle.0, nettle.2));
+    s.seconds(0.6);
+    s.pick_up_round(3.5);
     assert!(s.until(4.0, |s| s.inventory.count(t::BLOCK_NETTLE_BAST) == 1), "the nettle gave no bast");
     assert_eq!(s.inventory.count(t::BLOCK_FIBER), 0, "the knife took fibre as well as bast");
     // A bruised leg, and the bark bound on it.
@@ -3558,12 +3563,13 @@ fn a_thing_set_down_on_a_lip_a_slab_and_a_stair_lies_on_it_and_is_picked_up_agai
 
 /// **"предметы не подбираются, если их выкинул игрок".** A stack thrown a
 /// little ahead lands inside the thrower's reach, and the thrower walked
-/// onto it and it stayed on the ground: it was given back only to someone
-/// who had stepped *out* of reach of it first (`items::THROWER_WALKED`).
-/// Standing still it stays down -- that is the firepit -- walking onto it
-/// picks it up, and a friend walking over the next throw takes that.
+/// onto it and it stayed on the ground -- under the timers that kept a throw
+/// from being walked straight back up. There is no walking things up now:
+/// standing still or walking over it, a throw stays down (that is the
+/// firepit), and a hand reaching for it takes it -- the thrower's, or a
+/// friend's for the next throw.
 #[test]
-fn a_stack_thrown_ahead_is_picked_up_by_walking_onto_it_and_by_a_friend_too() {
+fn a_stack_thrown_ahead_stays_down_until_a_hand_takes_it_the_throwers_or_a_friends() {
     let mut host = Scenario::new();
     let mut friend = host.join("friend");
     let (x0, z) = FIELD;
@@ -3594,20 +3600,27 @@ fn a_stack_thrown_ahead_is_picked_up_by_walking_onto_it_and_by_a_friend_too() {
         lies.iter().any(|at| ((at.0 - feet.x).powi(2) + (at.2 - feet.z).powi(2)).sqrt() < 1.4),
         "the throw landed out of reach, which never was the bug: {lies:?} from {feet:?}"
     );
+    // Walked over, it stays down: things are bent down for now.
     host.face(0.0);
     host.hold(Action::Forward);
-    let back = host.until_both(&mut friend, 3.0, |h, _| h.inventory.count(stone) == 4);
+    host.until_both(&mut friend, 1.0, |_, _| false);
     host.release_all();
-    assert!(back, "the thrower walked onto their throw and it stayed on the ground: {:?}", host.server().items_of(stone));
+    assert_eq!(host.inventory.count(stone), 0, "walking over the throw picked it up");
+    // Back to it, and bent down for.
+    let at = host.server().items_of(stone)[0];
+    host.stand_at((at.0 + 1.2, f64::from(GROUND + 1), at.2));
+    host.pick_up_at(DVec3::new(at.0, at.1, at.2));
+    let back = host.until_both(&mut friend, 3.0, |h, _| h.inventory.count(stone) == 4);
+    assert!(back, "the thrower reached for their throw and it stayed on the ground: {:?}", host.server().items_of(stone));
 
     host.stand_at(feet_on(x0, z));
     throw(&mut host);
     host.until_both(&mut friend, 1.5, |_, _| false);
-    friend.face(std::f32::consts::PI);
-    friend.hold(Action::Forward);
+    friend.stand_at(feet_on(x0 + 3, z));
+    let at = host.server().items_of(stone)[0];
+    friend.pick_up_at(DVec3::new(at.0, at.1, at.2));
     let took = host.until_both(&mut friend, 4.0, |_, f| f.inventory.count(stone) == 4);
-    friend.release_all();
-    assert!(took, "a friend walked over the host's throw and it stayed on the ground: {:?}", host.server().items_of(stone));
+    assert!(took, "a friend reached for the host's throw and it stayed on the ground: {:?}", host.server().items_of(stone));
     assert_eq!(host.inventory.count(stone), 0, "the host took back what the friend was walking to");
     no_corrections(&host);
     no_corrections(&friend);
@@ -4058,6 +4071,9 @@ fn a_starfish_prised_off_a_flooded_floor_comes_up_in_the_water_and_into_the_pack
     let gone = s.until(6.0, |s| s.block(star).is_some_and(|b| t::block_kind(b) != t::BLOCK_STARFISH));
     s.input.breaking = false;
     assert!(gone, "the starfish never came off: {:?}", s.block(star).map(t::block_name));
+    // ...and is reached for where it came up in the water.
+    s.seconds(1.0);
+    s.pick_up_round(3.0);
     assert!(
         s.until(6.0, |s| s.inventory.count(t::BLOCK_STARFISH) >= 1),
         "the starfish came off the floor and never reached the pack"
@@ -4142,18 +4158,20 @@ fn break_by_hand(s: &mut Scenario, cell: (i32, i32, i32)) {
     assert!(gone, "{:?} would not break by hand", s.block(cell).map(t::block_name));
 }
 
-/// Breaks what is at `cell` from two steps away and then walks over the
-/// spot to pick it up.
+/// Breaks what is at `cell` from two steps away and then bends down for
+/// what fell.
 ///
-/// **The walk is not a formality.** A break leaves the thing lying on the
+/// **The reach is not a formality.** A break leaves the thing lying on the
 /// ground as an item (`spawn_block_drop`); nothing goes straight into the
-/// pack. A test that skipped the walk would be testing a game this is not.
+/// pack but a crop, and nothing is walked up. A test that skipped the reach
+/// would be testing a game this is not.
 fn take_by_hand(s: &mut Scenario, cell: (i32, i32, i32)) {
     s.stand_at((cell.0 as f64 + 2.5, cell.1 as f64, cell.2 as f64 + 0.5));
     s.seconds(0.3);
     break_by_hand(s, cell);
-    s.stand_at((cell.0 as f64 + 0.5, cell.1 as f64, cell.2 as f64 + 0.5));
-    s.seconds(0.8);
+    s.seconds(0.6);
+    s.pick_up_round(3.0);
+    s.seconds(0.3);
 }
 
 /// **A new player is told the first three things and does them.**
@@ -4988,9 +5006,8 @@ fn a_player_who_walks_to_the_brink_of_a_bank_sees_the_clay_in_its_face() {
         "digging down from the meadow behind the bank went through {taken:?} and never reached clay"
     );
     assert!(taken.len() <= 3, "the clay was {} spadefuls down: {taken:?}", taken.len());
-    // The lump has to be walked over before it is in the pack, and the
-    // player is standing in the hole it came out of: give it the moment
-    // that takes.
+    // The lump lies in the hole it came out of, and is bent down for.
+    s.pick_up_round(3.0);
     assert!(
         s.until(5.0, |s| s.inventory.count(t::BLOCK_HANDFUL_CLAY) > before),
         "the clay came out of the ground and never reached the pack"
@@ -5048,20 +5065,34 @@ fn a_tumbleweed_rolls_before_a_storm_and_stops_at_a_wall_across_its_way() {
     no_corrections(&s);
 }
 
+/// **A tumbleweed blown into a player rolls on by, and is caught by hand.**
+/// It used to go into the pack of whoever it touched; nothing does that now
+/// -- a ball of dry stems bumps a shin and goes on with the wind -- and a
+/// hand reaching for it as it passes takes it.
 #[test]
-fn a_tumbleweed_blown_into_a_player_ends_up_in_the_pack() {
+fn a_tumbleweed_blown_into_a_player_rolls_on_and_is_caught_by_hand() {
     let mut s = Scenario::new();
     s.server().console_command("/weather storm");
     let ((dx, dz), _) = storm_wind(&s);
     let start = (FIELD.0 as f64 + 0.5, (GROUND + 1) as f64 + 0.4, FIELD.1 as f64 + 0.5);
-    // Standing six blocks down the wind: the ball comes to the player.
-    s.stand_at(feet_on((start.0 + dx * 6.0).floor() as i32, (start.2 + dz * 6.0).floor() as i32));
+    // Standing three blocks down the wind: the ball comes to the player.
+    s.stand_at(feet_on((start.0 + dx * 3.0).floor() as i32, (start.2 + dz * 3.0).floor() as i32));
     assert!(s.server().drop_item(t::BLOCK_TUMBLEWEED, start), "the store refused the ball");
-    assert!(
-        s.until(10.0, |s| s.inventory.count(t::BLOCK_TUMBLEWEED) > 0),
-        "the ball never reached the pack; it is at {:?}",
-        nearest_ball(&s, start)
-    );
+    // Reached for, through the game's own hand, while it is within reach.
+    let mut caught = false;
+    for _ in 0..(10.0 / FRAME) as usize {
+        let feet = s.feet();
+        if let Some(ball) = nearest_ball(&s, start).filter(|b| ((b.0 - feet.x).powi(2) + (b.2 - feet.z).powi(2)).sqrt() < 2.5) {
+            s.pick_up_at(DVec3::new(ball.0, ball.1, ball.2));
+        } else {
+            s.frame();
+        }
+        if s.inventory.count(t::BLOCK_TUMBLEWEED) > 0 {
+            caught = true;
+            break;
+        }
+    }
+    assert!(caught, "the ball was never caught; it is at {:?}", nearest_ball(&s, start));
     no_corrections(&s);
 }
 
@@ -6486,7 +6517,7 @@ fn cutting_the_lowest_cell_of_a_bine_leaves_the_rest_hanging() {
         s.server().place_block(leaf.0, y, leaf.2, t::BLOCK_HOP);
     }
     let lowest = (leaf.0, g + 1, leaf.2);
-    // A block off, inside the reach a drop is picked up from.
+    // A block off, within a hand's reach of what falls.
     s.stand_at(feet_on(x0 + 2, z));
     assert!(s.until(8.0, |s| s.block(lowest) == Some(t::BLOCK_HOP)), "the bine never reached the player");
     // At the middle of the box the crosshair stops at, a third of the way up.
@@ -6509,6 +6540,8 @@ fn cutting_the_lowest_cell_of_a_bine_leaves_the_rest_hanging() {
         (g + 2..leaf.1).map(|y| s.block((leaf.0, y, leaf.2))).collect::<Vec<_>>()
     );
     assert_eq!(s.block(leaf), Some(t::BLOCK_LEAVES), "the leaf the bine hangs from went too");
+    // What fell is bent down for.
+    s.pick_up_round(3.0);
     assert!(
         s.until(4.0, |s| s.inventory.count(t::BLOCK_FIBER) == fibre_before + 2),
         "one cell of bine is two strands, and the pack has {} more",
@@ -6643,6 +6676,8 @@ fn two_players_see_a_prickly_pear_picked_cut_and_planted_the_same() {
     let cut = friend.until_both(&mut host, 8.0, |f, h| f.block(clump) == Some(t::BLOCK_AIR) && h.block(clump) == Some(t::BLOCK_AIR));
     friend.input.breaking = false;
     assert!(cut, "the friend never cut the clump: {:?}", friend.block(clump));
+    friend.until_both(&mut host, 0.6, |_, _| false);
+    friend.pick_up_round(3.0);
     assert!(friend.until(4.0, |f| f.inventory.count(t::BLOCK_CACTUS) == 3), "a grown clump cut gave {} pads, not three", friend.inventory.count(t::BLOCK_CACTUS));
     assert!(friend.health >= friends_health, "a knife was pricked: {friends_health} -> {}", friend.health);
 
@@ -6680,6 +6715,9 @@ fn two_players_see_a_prickly_pear_picked_cut_and_planted_the_same() {
     });
     friend.input.breaking = false;
     assert!(felled, "the stand was not taken whole: foot {:?}, top {:?}", host.block(foot), host.block(top));
+    friend.until_both(&mut host, 1.0, |_, _| false);
+    friend.pick_up_round(3.5);
+    friend.pick_up_round(3.5);
     assert!(
         friend.until(6.0, |f| f.inventory.count(t::BLOCK_CACTUS) == pads + 6
             && f.inventory.count(t::BLOCK_PRICKLY_PEAR) == fruit + u32::from(FRUIT_ON_A_CLUMP)),
