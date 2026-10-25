@@ -1,15 +1,16 @@
 //! A decoded sound, and the random numbers that choose between them.
 //!
 //! **This was `synth`, and the synthesiser is gone.** Every sound effect
-//! used to be a recipe -- noise through resonances, run three times with
-//! three seeds -- and the recordings in [`super::recorded`] were laid over
-//! them one by one. The player's order was to make every sound a real
-//! recording under CC0 and to delete what was generated, so the filters,
-//! envelopes, modes and grains went with the recipes. What is left is what
-//! the recordings still need: the clip they decode into, and the generator
-//! the mixer and the soundscape use to pick a variant and jitter a pitch.
+//! of the game this came out of used to be a recipe -- noise through
+//! resonances, run three times with three seeds -- and recordings were
+//! laid over them one by one. The player's order was to make every sound
+//! a real recording under CC0 and to delete what was generated, so the
+//! filters, envelopes, modes and grains went with the recipes. What is
+//! left is what recordings still need: the clip they decode into
+//! ([`crate::vorbis`], [`crate::wav`]), and the generator the mixer and a
+//! game's own soundscape use to pick a variant and jitter a pitch.
 //!
-//! The music (`music.rs`) is still composed at run time and uses [`Rng`]
+//! The music (`music`) is still composed at run time and uses [`Rng`]
 //! from here; it synthesises its own voices and never touched the recipe
 //! building blocks.
 
@@ -18,7 +19,7 @@
 /// 16-bit rather than `f32`, and mono rather than stereo, because four
 /// hundred clips live in memory for the whole session and halving them
 /// costs nothing anybody can hear. It is also exactly what `hound` writes,
-/// so `--export-sounds` and the played sound are the same bytes. Position
+/// so a game's export and the played sound are the same bytes. Position
 /// and panning happen at playback, where the listener is, so a stereo clip
 /// would be a picture of a stereo field the mixer is about to overwrite.
 #[derive(Debug, Clone)]
@@ -30,6 +31,12 @@ pub struct Clip {
 impl Clip {
     pub fn len(&self) -> usize {
         self.samples.len()
+    }
+
+    /// No samples at all -- what a decoder refuses to hand back, and what a
+    /// replacement file of nothing would otherwise become.
+    pub fn is_empty(&self) -> bool {
+        self.samples.is_empty()
     }
 
     /// How long it lasts. Printed at startup and held under a limit by the

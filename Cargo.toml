@@ -54,6 +54,10 @@ members = [
     # breaks the build in the same commit. Step 1: the window, the input,
     # the crash log and the Android glue -- the only crate naming winit.
     "engine/bad_engine_platform",
+    # Step 2: the sound's machinery -- the device and its silent fallback,
+    # the mixer, the composer with no music in it, Vorbis and WAV. The
+    # only crate naming cpal.
+    "engine/bad_engine_audio",
 ]
 
 [workspace.package]

@@ -331,12 +331,8 @@ fn a_missing_folder_falls_back_to_the_compiled_in_copies() {
 fn a_resource_pack_file_still_beats_a_recording() {
     let dir = std::env::temp_dir().join(format!("primitive-pack-{}", std::process::id()));
     std::fs::create_dir_all(dir.join(DIR)).unwrap();
-    let spec = hound::WavSpec { channels: 1, sample_rate: 22_050, bits_per_sample: 16, sample_format: hound::SampleFormat::Int };
-    let mut writer = hound::WavWriter::create(dir.join(DIR).join("ui.click.wav"), spec).unwrap();
-    for i in 0..2_000 {
-        writer.write_sample(((i % 50) as i16 - 25) * 400).unwrap();
-    }
-    writer.finalize().unwrap();
+    let samples: Vec<i16> = (0..2_000).map(|i| ((i % 50) as i16 - 25) * 400).collect();
+    bad_engine_audio::wav::write_mono(&dir.join(DIR).join("ui.click.wav"), 22_050, &samples).unwrap();
 
     let mut bank = bank::Bank::new(22_050);
     bank.load_overrides(&dir.join(DIR));

@@ -40,7 +40,7 @@ fn no_mood_clicks_or_clips_at_either_rate() {
 fn measure_the_music() {
     for rate in [44_100u32, 48_000] {
         for &mood in &ALL {
-            let rendered = Composer::render(mood, 60.0, rate, 0xA110_C0DE);
+            let rendered = render(mood, 60.0, rate, 0xA110_C0DE);
             let d = inspect(&rendered, rate as f32);
             println!("{rate} {mood:?}: {d:?}");
         }
@@ -59,7 +59,7 @@ fn measure_the_cost() {
     let started = std::time::Instant::now();
     let mut total = 0usize;
     for &mood in &ALL {
-        total += Composer::render(mood, 20.0, rate, 7).len() / 2;
+        total += render(mood, 20.0, rate, 7).len() / 2;
     }
     let took = started.elapsed().as_secs_f64();
     let audio = total as f64 / rate as f64;
@@ -117,19 +117,14 @@ fn export_before_and_after() {
     std::fs::create_dir_all(&dir).expect("cannot make the directory");
     let rate = 44_100u32;
     let write = |name: &str, stereo: &[f32]| {
-        let spec = hound::WavSpec { channels: 2, sample_rate: rate, bits_per_sample: 16, sample_format: hound::SampleFormat::Int };
         let path = dir.join(name);
-        let mut writer = hound::WavWriter::create(&path, spec).expect("cannot write");
-        for s in stereo {
-            writer.write_sample((s.clamp(-1.0, 1.0) * i16::MAX as f32) as i16).expect("cannot write");
-        }
-        writer.finalize().expect("cannot finish");
+        bad_engine_audio::wav::write_stereo(&path, rate, stereo).expect("cannot write");
         println!("wrote {}", path.display());
     };
 
     // The music, louder than the game plays it (the music slider's
     // top), so a gap is not lost under the volume knob.
-    let music: Vec<f32> = Composer::render(Mood::Storm, 45.0, rate, 0x5_7012).iter().map(|s| s * 3.0).collect();
+    let music: Vec<f32> = render(Mood::Storm, 45.0, rate, 0x5_7012).iter().map(|s| s * 3.0).collect();
     write("music-after.wav", &music);
     let mut rng = super::super::clip::Rng::new(44);
     let mut gapped = Vec::with_capacity(music.len() + rate as usize * 2);
@@ -198,6 +193,7 @@ fn export_before_and_after() {
 #[test]
 #[ignore = "opens the sound card; run by hand"]
 fn the_device_on_this_machine() {
+    use bad_engine_audio::cpal;
     use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
     use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
     use std::sync::Arc;
@@ -231,22 +227,22 @@ fn the_device_on_this_machine() {
     let rate = config.sample_rate.0;
     let channels = config.channels as usize;
 
-    let shared = Arc::new(super::super::mixer::Shared::new(Arc::new(super::super::Bank::new(rate))));
+    let shared = Arc::new(super::super::mixer::Shared::new(&super::super::music::BOOK));
     // The old way's music is the composer in the hook below, so the
     // mixer's own is turned off for it.
     shared.set_volumes(1.0, 1.0, if old { 0.0 } else { 1.0 });
-    shared.set_mood(Mood::Day);
+    shared.set_mood(Mood::Day.index());
     let mixer = super::super::mixer::Mixer::new(shared.clone(), rate as f32, 1);
 
     let priority = Arc::new(AtomicI32::new(i32::MIN));
     let seen = priority.clone();
     let mut composer = old.then(|| {
-        let mut composer = Composer::new(rate as f32, 1);
-        composer.set_mood(Mood::Day);
+        let mut composer = composer(rate as f32, 1);
+        composer.set_mood(Mood::Day.index());
         composer
     });
     let mut first = true;
-    let stream = super::super::open_stream(&device, &config, sample_format, mixer, raise, move |data| {
+    let stream = bad_engine_audio::open_stream(&device, &config, sample_format, mixer, raise, move |data| {
         if first {
             first = false;
             #[cfg(windows)]

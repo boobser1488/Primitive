@@ -1,4 +1,5 @@
 use super::*;
+use crate::music::tests::TEST_BOOK;
 
 #[test]
 fn a_ring_gives_back_exactly_what_was_put_in_and_in_order() {
@@ -77,7 +78,7 @@ fn a_composer_that_stalls_for_half_a_second_is_never_heard_to() {
     let rate = 44_100.0;
     let ring = Arc::new(Ring::new((rate * 1.3) as usize));
     let mut tap = Tap::new(ring.clone(), rate);
-    let mut composer = Composer::new(rate, 11);
+    let mut composer = Composer::new(&TEST_BOOK, rate, 11);
     // The writer's first top-up, as `write` does it.
     ring.fill(|| composer.next());
     // A device asking for ten milliseconds at a time; the writer gets

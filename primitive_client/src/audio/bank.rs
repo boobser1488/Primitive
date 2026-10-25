@@ -1527,7 +1527,7 @@ impl Bank {
 
             let single = dir.join(format!("{base}.wav"));
             if single.is_file() {
-                match read_wav(&single, self.sample_rate) {
+                match bad_engine_audio::wav::read(&single, self.sample_rate) {
                     Ok(clip) => {
                         self.clips[slot] = vec![Arc::new(clip)];
                         self.pinned[slot] = true;
@@ -1544,7 +1544,7 @@ impl Bank {
                 if !path.is_file() {
                     break;
                 }
-                match read_wav(&path, self.sample_rate) {
+                match bad_engine_audio::wav::read(&path, self.sample_rate) {
                     Ok(clip) => {
                         if !replaced {
                             // The first file found takes the whole slot,
@@ -1589,26 +1589,11 @@ impl Bank {
     pub fn export(&self, dir: &Path) -> std::io::Result<Vec<PathBuf>> {
         std::fs::create_dir_all(dir)?;
         let mut written = Vec::new();
-        let spec = hound::WavSpec {
-            channels: 1,
-            sample_rate: self.sample_rate,
-            bits_per_sample: 16,
-            sample_format: hound::SampleFormat::Int,
-        };
         for sfx in all() {
             let base = sfx.file_name();
             for (variant, clip) in self.playing(sfx.index()).into_iter().flatten().enumerate() {
                 let path = dir.join(format!("{base}.{variant}.wav"));
-                let mut writer = hound::WavWriter::create(&path, spec)
-                    .map_err(|e| std::io::Error::other(format!("{}: {e}", path.display())))?;
-                for sample in &clip.samples {
-                    writer
-                        .write_sample(*sample)
-                        .map_err(|e| std::io::Error::other(format!("{}: {e}", path.display())))?;
-                }
-                writer
-                    .finalize()
-                    .map_err(|e| std::io::Error::other(format!("{}: {e}", path.display())))?;
+                bad_engine_audio::wav::write_mono(&path, self.sample_rate, &clip.samples)?;
                 written.push(path);
             }
         }
@@ -1634,51 +1619,6 @@ impl Bank {
     pub fn seconds(&self) -> f32 {
         self.clips.iter().flatten().map(|clip| clip.seconds()).sum()
     }
-}
-
-/// Reads one `.wav` and converts it to what the mixer plays: mono,
-/// 16-bit, at the device's rate.
-///
-/// Every format `hound` can open is accepted, because the whole point of
-/// the folder is that somebody drops a file in it, and "unsupported bit
-/// depth" is a worse answer than a conversion. Stereo is summed rather
-/// than taking the left channel -- a file whose two channels are
-/// opposite phases would otherwise cancel to nothing, and someone would
-/// spend an evening on it.
-fn read_wav(path: &Path, device_rate: u32) -> Result<Clip, String> {
-    let mut reader = hound::WavReader::open(path).map_err(|e| e.to_string())?;
-    let spec = reader.spec();
-    let channels = spec.channels.max(1) as usize;
-
-    let raw: Vec<f32> = match spec.sample_format {
-        hound::SampleFormat::Float => reader
-            .samples::<f32>()
-            .collect::<Result<Vec<_>, _>>()
-            .map_err(|e| e.to_string())?,
-        hound::SampleFormat::Int => {
-            // The full-scale value for this depth, so 8-, 16-, 24- and
-            // 32-bit files all arrive at the same loudness.
-            let scale = 1.0 / (1i64 << (spec.bits_per_sample.max(2) - 1)) as f32;
-            reader
-                .samples::<i32>()
-                .collect::<Result<Vec<_>, _>>()
-                .map_err(|e| e.to_string())?
-                .into_iter()
-                .map(|s| s as f32 * scale)
-                .collect()
-        }
-    };
-
-    let mono: Vec<i16> = raw
-        .chunks(channels)
-        .map(|frame| {
-            let sum: f32 = frame.iter().sum();
-            ((sum / channels as f32).clamp(-1.0, 1.0) * i16::MAX as f32) as i16
-        })
-        .collect();
-
-    let clip = Clip { samples: mono, sample_rate: spec.sample_rate.max(1) };
-    Ok(clip.ready_for(device_rate))
 }
 
 #[cfg(test)]

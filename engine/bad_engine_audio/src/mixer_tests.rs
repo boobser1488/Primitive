@@ -1,39 +1,18 @@
 use super::*;
+use crate::music::tests::TEST_BOOK;
 
-fn test_shared(rate: u32) -> Arc<Shared> {
-    Arc::new(Shared::new(Arc::new(Bank::new(rate))))
+fn test_shared() -> Arc<Shared> {
+    Arc::new(Shared::new(&TEST_BOOK))
 }
 
 /// A tenth of a second of noise to push through the mixer. Made here
-/// rather than picked from the bank: the bank is recordings now, and
+/// rather than picked from a game's bank: the bank is recordings, and
 /// decoding four hundred of them to test panning is a slow way to get
 /// one clip.
 fn test_clip(rate: u32) -> Arc<Clip> {
     let mut rng = Rng::new(3);
     let samples = (0..rate as usize / 10).map(|_| (rng.bipolar() * 20_000.0) as i16).collect();
     Arc::new(Clip { samples, sample_rate: rate })
-}
-
-/// The mood crosses to the audio thread as one byte and comes back
-/// as an enum. A mood added to `mood_index` and forgotten in
-/// `mood_of` would not fail to build -- it would quietly play the
-/// menu's music in a thunderstorm.
-#[test]
-fn every_mood_survives_the_trip_to_the_audio_thread() {
-    for mood in [
-        Mood::Menu,
-        Mood::Day,
-        Mood::Night,
-        Mood::Cave,
-        Mood::Rain,
-        Mood::Storm,
-        Mood::Sea,
-        Mood::Forest,
-        Mood::Hearth,
-        Mood::Peril,
-    ] {
-        assert_eq!(mood_of(mood_index(mood)), mood);
-    }
 }
 
 fn sine(rate: f32, freq: f32, amplitude: f32, seconds: f32) -> Vec<f32> {
@@ -102,7 +81,7 @@ fn the_limiter_turns_a_pile_up_down_rather_than_bending_it() {
 #[test]
 fn a_stolen_voice_fades_rather_than_vanishing() {
     let rate = 48_000u32;
-    let shared = test_shared(rate);
+    let shared = test_shared();
     shared.set_volumes(1.0, 1.0, 0.0);
     // A steady tone as every voice, so that any step in the sum is
     // somebody leaving.
@@ -131,7 +110,7 @@ fn a_stolen_voice_fades_rather_than_vanishing() {
 #[test]
 fn a_queued_sound_is_heard_and_then_stops() {
     let rate = 22_050;
-    let shared = test_shared(rate);
+    let shared = test_shared();
     shared.set_volumes(1.0, 1.0, 0.0);
     let clip = test_clip(rate);
     let frames = clip.len();
@@ -165,7 +144,7 @@ fn a_queued_sound_is_heard_and_then_stops() {
 #[test]
 fn a_game_that_is_off_the_screen_makes_no_sound() {
     let rate = 22_050;
-    let shared = test_shared(rate);
+    let shared = test_shared();
     shared.set_volumes(1.0, 1.0, 0.0);
     let clip = test_clip(rate);
     let frames = clip.len();
@@ -200,7 +179,7 @@ fn a_game_that_is_off_the_screen_makes_no_sound() {
 #[test]
 fn panning_reaches_the_ends() {
     let rate = 22_050;
-    let shared = test_shared(rate);
+    let shared = test_shared();
     shared.set_volumes(1.0, 1.0, 0.0);
     let clip = test_clip(rate);
     shared.push(Start { clip: clip.clone(), gain: 1.0, pan: -1.0, pitch: 1.0 });
@@ -219,7 +198,7 @@ fn panning_reaches_the_ends() {
 #[test]
 fn the_voice_cap_holds() {
     let rate = 22_050;
-    let shared = test_shared(rate);
+    let shared = test_shared();
     shared.set_volumes(1.0, 1.0, 0.0);
     for i in 0..MAX_QUEUED * 2 {
         let clip = test_clip(rate);
@@ -245,7 +224,7 @@ fn the_voice_cap_holds() {
 fn odd_channel_counts_are_filled_sensibly() {
     let rate = 22_050;
     for channels in [1usize, 2, 4] {
-        let shared = test_shared(rate);
+        let shared = test_shared();
         shared.set_volumes(1.0, 1.0, 0.0);
         let clip = test_clip(rate);
         shared.push(Start { clip, gain: 1.0, pan: 1.0, pitch: 1.0 });
