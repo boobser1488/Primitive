@@ -1,4 +1,4 @@
-//! The interface's style sheet: `assets/ui/style.toml`.
+//! The interface's style sheet: roles as data, one sheet, every screen.
 //!
 //! ## What this is the answer to
 //!
@@ -52,13 +52,15 @@
 //!
 //! ## Where the sheet comes from
 //!
-//! The copy compiled into the binary is the default and is always there.
-//! A file at `assets/ui/style.toml` beside the executable wins over it,
-//! the way a block texture or the font does. On a desktop the file is
-//! re-read when it changes ([`poll`]), so a running game picks up an edit
-//! -- from a text editor -- within a second.
-//! A file that does not parse is reported and ignored: the interface
-//! keeps the sheet it had rather than falling apart mid-game.
+//! A sheet compiled into the binary is the default and is always there:
+//! the game's own, handed over at startup ([`set_builtin`]), or until then
+//! the one beside this file (`style.toml`, the charcoal look). A file on
+//! disk wins over it -- the game names which ([`watch_file`]), the way a
+//! block texture or the font does. On a desktop the file is re-read when
+//! it changes ([`poll`]), so a running game picks up an edit -- from a
+//! text editor -- within a second. A file that does not parse is reported
+//! and ignored: the interface keeps the sheet it had rather than falling
+//! apart mid-game.
 //!
 //! ## What was rejected
 //!
@@ -160,14 +162,11 @@ use std::sync::RwLock;
 
 use serde::Deserialize;
 
-use crate::ui::widgets::{Rect, Theme};
+use crate::widgets::{Rect, Theme};
 
-/// The sheet the binary carries.
-pub const DEFAULT_SHEET: &str = include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/ui/style.toml"));
-
-/// Where the sheet lives under the assets directory. ASCII, because an
-/// APK asset is opened by a C string (see `CLAUDE.md`).
-pub const SHEET_PATH: &str = "ui/style.toml";
+/// The sheet this crate carries: what the interface wears until a game
+/// hands over its own ([`set_builtin`]).
+pub const ENGINE_SHEET: &str = include_str!("style.toml");
 
 // ------------------------------------------------------------------ roles
 
@@ -286,7 +285,7 @@ pub fn parse_hex(text: &str) -> Option<[f32; 4]> {
 
 /// Linear RGBA to `"#rrggbb"` (or with alpha when it is not opaque):
 /// `parse_hex` backwards, which is what the round-trip test holds it to.
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub fn to_hex(colour: [f32; 4]) -> String {
     let [r, g, b, a] = colour;
     let mut text = format!("#{:02x}{:02x}{:02x}", to_srgb(r), to_srgb(g), to_srgb(b));
@@ -301,7 +300,7 @@ fn to_linear(byte: u8) -> f32 {
     if c <= 0.04045 { c / 12.92 } else { ((c + 0.055) / 1.055).powf(2.4) }
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 fn to_srgb(value: f32) -> u8 {
     let c = value.clamp(0.0, 1.0);
     let s = if c <= 0.003_130_8 { c * 12.92 } else { 1.055 * c.powf(1.0 / 2.4) - 0.055 };
@@ -505,13 +504,48 @@ static CURRENT: RwLock<Option<&'static Style>> = RwLock::new(None);
 /// rebuild an interface it would otherwise have kept (`UiKey`).
 static GENERATION: AtomicU64 = AtomicU64::new(0);
 
+/// The game's own sheet, as text, if it has handed one over.
+static GAME_SHEET: std::sync::OnceLock<&'static str> = std::sync::OnceLock::new();
+
+/// The sheet in force when nothing has been published: the game's, or
+/// failing that this crate's.
 fn builtin() -> &'static Style {
     static BUILTIN: std::sync::OnceLock<&'static Style> = std::sync::OnceLock::new();
-    BUILTIN.get_or_init(|| Box::leak(Box::new(Style::parse(DEFAULT_SHEET).expect("the built-in style sheet parses"))))
+    BUILTIN.get_or_init(|| {
+        let text = GAME_SHEET.get().copied().unwrap_or(ENGINE_SHEET);
+        Box::leak(Box::new(Style::parse(text).expect("the built-in style sheet parses")))
+    })
+}
+
+/// Hands over the game's own sheet -- the copy compiled into its binary
+/// -- as the default every screen is drawn with.
+///
+/// **Before anything is drawn**, and once: the default is read the first
+/// time any screen asks for a size or an ink, and it is fixed from then
+/// on, the way a font is. A sheet handed over late is refused with an
+/// `Err` that says so, rather than half the interface being drawn in one
+/// sheet and half in the other. It is checked here, so a game whose
+/// sheet does not parse finds out at the line that handed it over.
+///
+/// **Why a game has to say this at all**, when the engine has a sheet of
+/// its own: the numbers in a sheet are a game's look -- its type scale,
+/// its inks, its materials -- and the engine's are only a default. A
+/// file on disk ([`watch_file`]) still wins over either.
+pub fn set_builtin(sheet: &'static str) -> Result<(), String> {
+    let wanted = Style::parse(sheet)?;
+    if GAME_SHEET.set(sheet).is_err() && GAME_SHEET.get() != Some(&sheet) {
+        return Err("another built-in style sheet was already handed over".to_string());
+    }
+    // `builtin` may already have been read -- with the engine's sheet, if
+    // something was drawn first. The same numbers are no harm done.
+    if *builtin() != wanted {
+        return Err("the interface was drawn before the game's style sheet was handed over".to_string());
+    }
+    Ok(())
 }
 
 /// The sheet every screen is drawn with.
-#[cfg(not(test))]
+#[cfg(not(any(test, feature = "test-support")))]
 pub fn style() -> &'static Style {
     CURRENT.read().ok().and_then(|s| *s).unwrap_or_else(builtin)
 }
@@ -519,18 +553,18 @@ pub fn style() -> &'static Style {
 /// In a test binary, the built-in sheet unless *this thread* asked for
 /// another -- the argument `widgets::skin` makes: a global changed by one
 /// test would restyle every test running beside it.
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub fn style() -> &'static Style {
     TEST_STYLE.with(|cell| cell.get()).unwrap_or_else(builtin)
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 thread_local! {
     static TEST_STYLE: std::cell::Cell<Option<&'static Style>> = const { std::cell::Cell::new(None) };
 }
 
 /// Runs `body` with `sheet` in force on this thread.
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub fn with_style<T>(sheet: Style, body: impl FnOnce() -> T) -> T {
     struct Restore(Option<&'static Style>);
     impl Drop for Restore {
@@ -627,10 +661,10 @@ struct Watched {
 
 static WATCHED: RwLock<Option<Watched>> = RwLock::new(None);
 
-/// Reads `assets/ui/style.toml` under `assets_dir` if there is one, and
-/// remembers it for [`poll`].
-pub fn use_assets_dir(assets_dir: &Path) {
-    let path = assets_dir.join(SHEET_PATH);
+/// Reads the sheet at `path` if there is one, and remembers it for
+/// [`poll`]: the file a person edits while the game runs.
+pub fn watch_file(path: &Path) {
+    let path = path.to_path_buf();
     let modified = std::fs::metadata(&path).and_then(|m| m.modified()).ok();
     if path.is_file() {
         load(&path);
@@ -841,7 +875,7 @@ thread_local! {
 /// beside the one that draws it, and the first screen whose two
 /// descriptions disagreed would have the editor moving a button that is
 /// not there. A thread-local for the reason `while_recording_text` gives.
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub fn while_recording_places<T>(body: impl FnOnce() -> T) -> (T, Vec<Placed>) {
     /// The outer recording, put back even if `body` panics.
     struct Restore(Option<Option<Vec<Placed>>>);
@@ -868,7 +902,3 @@ pub fn text_of(local: &str, scale: f32, colour: [f32; 4]) -> (f32, [f32; 4]) {
         None => (scale, colour),
     }
 }
-
-#[cfg(test)]
-#[path = "style_tests.rs"]
-mod tests;

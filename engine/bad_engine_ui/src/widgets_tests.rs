@@ -116,7 +116,7 @@ fn a_warning_and_an_all_clear_read_on_every_surface_they_are_printed_on() {
 fn a_scrollbar_appears_only_for_a_list_longer_than_its_window_and_stays_on_its_track() {
     let track = Rect::new(0.9, -0.5, 0.92, 0.5);
     let mut fits = Painter::onto_themed(
-        crate::engine::texture::FontAtlas::for_test(),
+        crate::font::FontAtlas::for_test(),
         Vec::new(),
         Theme::CHARCOAL,
     );
@@ -125,7 +125,7 @@ fn a_scrollbar_appears_only_for_a_list_longer_than_its_window_and_stays_on_its_t
 
     for first in [0usize, 5, 11] {
         let mut p = Painter::onto_themed(
-            crate::engine::texture::FontAtlas::for_test(),
+            crate::font::FontAtlas::for_test(),
             Vec::new(),
             Theme::CHARCOAL,
         );
@@ -212,11 +212,11 @@ use super::*;
 #[test]
 fn a_showing_tab_is_lettered_exactly_like_its_neighbours() {
     let glyphs = |showing: bool| {
-        let mut p = Painter::new(crate::engine::texture::FontAtlas::for_test());
+        let mut p = Painter::new(crate::font::FontAtlas::for_test());
         p.tab(Rect::new(-0.3, 0.0, 0.3, 0.1), "ПОЖИТКИ", showing, false, true);
         p.into_vertices()
             .into_iter()
-            .filter(|v| v.tex_layer != crate::ui::hotbar::UNTEXTURED)
+            .filter(|v| v.tex_layer != crate::UNTEXTURED)
             .map(|v| v.position)
             .collect::<Vec<_>>()
     };
@@ -500,156 +500,11 @@ fn buttons_stacked_by_a_layout_do_not_overlap() {
     assert!(second.y1 < first.y0, "adjacent buttons overlap");
 }
 
-/// **The stone screens write at the five named sizes and at no
-/// others**, and this reads the source to say so.
-///
-/// ## Why a test that parses Rust
-///
-/// Because the property is about what somebody types. Every other
-/// way of checking it needs the scale to stop being an `f32`, and
-/// making it a newtype means touching a hundred call sites in six
-/// files to catch a mistake nobody makes twice a year. What this
-/// costs is forty lines of bracket matching; what it buys is that
-/// `p.text(..., 0.62, ...)` -- the exact line that gave one screen
-/// two captions at two sizes -- cannot be committed again.
-///
-/// ## What it allows
-///
-/// A named size, a variable, or a call. `fitted_scale(word,
-/// size::caption(), room, 0.7)` is *right*: the ceiling is one of the
-/// five and the floor is how far a long word may come down before it
-/// is left to overflow. What it refuses is a scale argument that
-/// *starts* with a digit, which is the shape every one of the
-/// thirteen sizes had.
-///
-/// ## What it does not cover
-///
-/// The HUD and the menu. They are different surfaces and they have
-/// always had sizes of their own -- see the note on `widgets::size`.
-#[test]
-fn the_stone_screens_write_at_the_named_sizes_and_at_no_others() {
-    // The screens the player was talking about: the pack, the
-    // things that share its widgets, and the journal's pages.
-    let sources: [(&str, &str); 9] = [
-        ("inventory_screen.rs", include_str!("inventory_screen.rs")),
-        ("chest_screen.rs", include_str!("chest_screen.rs")),
-        ("station_screen.rs", include_str!("station_screen.rs")),
-        ("mannequin.rs", include_str!("mannequin.rs")),
-        ("ladder_screen.rs", include_str!("ladder_screen.rs")),
-        ("recipe_book.rs", include_str!("recipe_book.rs")),
-        ("give_screen.rs", include_str!("give_screen.rs")),
-        ("map_screen.rs", include_str!("map_screen.rs")),
-        ("journal.rs", include_str!("journal.rs")),
-    ];
-    // Which argument of each call is the size.
-    let calls: [(&str, usize); 5] = [
-        (".text(", 3),
-        (".text_centred(", 3),
-        (".label_in(", 2),
-        (".label_left(", 3),
-        (".label_in_two_tones(", 2),
-    ];
-    let mut offenders = Vec::new();
-    for (name, source) in sources {
-        for (call, index) in calls {
-            let mut from = 0;
-            while let Some(at) = source[from..].find(call) {
-                let open = from + at + call.len();
-                from = open;
-                let Some(args) = balanced(&source[open..]) else {
-                    continue;
-                };
-                let Some(scale) = split_top_level(args).into_iter().nth(index) else {
-                    continue;
-                };
-                let scale = scale.trim();
-                if scale.starts_with(|c: char| c.is_ascii_digit()) {
-                    let line = source[..open].matches('\n').count() + 1;
-                    offenders.push(format!("{name}:{line} writes at {scale}"));
-                }
-            }
-        }
-    }
-    // ...and the back door: a file that writes `SCALE` at the call
-    // site and defines `const SCALE: f32 = 0.62;` ten lines up has
-    // named nothing. Every `*_SCALE` on these screens has to be one
-    // of the five or derived from one.
-    for (name, source) in sources {
-        for (at, text) in source.lines().enumerate() {
-            let text = text.trim();
-            // The map's zoom is a scale too and it is not a text
-            // one: `MIN_SCALE` is blocks to the pixel. Named here
-            // rather than guessed from the identifier, because a
-            // guess is how a real offender gets waved through.
-            let zoom = ["MIN_SCALE", "MAX_SCALE", "DEFAULT_SCALE"]
-                .iter()
-                .any(|name| text.contains(name));
-            let is_size = text.starts_with("const ")
-                && text.contains("SCALE")
-                && text.contains(": f32 =")
-                && !zoom;
-            if is_size && !text.contains("size::") {
-                offenders.push(format!("{name}:{} defines {text}", at + 1));
-            }
-        }
-    }
-    assert!(
-        offenders.is_empty(),
-        "a size nobody named -- use one of `widgets::size`:\n{}",
-        offenders.join("\n"),
-    );
-    // ...and the scan itself has to be doing something, or a
-    // refactor that renamed `text` would make this pass forever.
-    assert!(
-        sources.iter().any(|(_, s)| s.contains("size::caption()")),
-        "the scan found no named sizes at all: has `Painter::text` been renamed?",
-    );
-}
-
-/// The text of a call's arguments: everything up to the `)` that
-/// closes the `(` just consumed.
-#[cfg(test)]
-fn balanced(after_open: &str) -> Option<&str> {
-    let mut depth = 1usize;
-    for (at, c) in after_open.char_indices() {
-        match c {
-            '(' | '[' | '{' => depth += 1,
-            ')' | ']' | '}' => {
-                depth -= 1;
-                if depth == 0 {
-                    return Some(&after_open[..at]);
-                }
-            }
-            _ => {}
-        }
-    }
-    None
-}
-
-/// Splits on the commas that are not inside a nested call.
-#[cfg(test)]
-fn split_top_level(args: &str) -> Vec<&str> {
-    let mut parts = Vec::new();
-    let (mut depth, mut start) = (0usize, 0usize);
-    for (at, c) in args.char_indices() {
-        match c {
-            '(' | '[' | '{' => depth += 1,
-            ')' | ']' | '}' => depth = depth.saturating_sub(1),
-            ',' if depth == 0 => {
-                parts.push(&args[start..at]);
-                start = at + 1;
-            }
-            _ => {}
-        }
-    }
-    parts.push(&args[start..]);
-    parts
-}
 
 
 #[test]
 fn text_starts_where_it_is_asked_to() {
-    let mut p = Painter::new(crate::engine::texture::FontAtlas::for_test());
+    let mut p = Painter::new(crate::font::FontAtlas::for_test());
     p.text("AB", -0.4, 0.0, 1.0, ink::text());
     let min = p.vertices.iter().map(|v| v.position[0]).fold(f32::MAX, f32::min);
     assert!((min + 0.4).abs() < 1e-6, "text drifted to {min}");
@@ -664,7 +519,7 @@ fn centred_text_is_actually_centred() {
     // symmetry would be asserting that the gap after the last letter
     // is part of the word.
     for text in ["HELLO", "MM", "NUN", "i", "Server 1"] {
-        let mut p = Painter::new(crate::engine::texture::FontAtlas::for_test());
+        let mut p = Painter::new(crate::font::FontAtlas::for_test());
         p.text_centred(text, 0.0, 0.0, 1.0, ink::text());
         let min = p.vertices.iter().map(|v| v.position[0]).fold(f32::MAX, f32::min);
         let max = p.vertices.iter().map(|v| v.position[0]).fold(f32::MIN, f32::max);
@@ -683,11 +538,11 @@ fn a_character_is_one_quad_and_a_space_is_none() {
     // The whole reason the font became an atlas. It used to emit a
     // quad per lit pixel -- about twelve a character -- which made
     // the debug panel forty thousand vertices a frame.
-    let mut p = Painter::new(crate::engine::texture::FontAtlas::for_test());
+    let mut p = Painter::new(crate::font::FontAtlas::for_test());
     p.text("AB", 0.0, 0.0, 1.0, ink::text());
     assert_eq!(p.vertices.len(), 12, "two characters is two quads");
 
-    let mut p = Painter::new(crate::engine::texture::FontAtlas::for_test());
+    let mut p = Painter::new(crate::font::FontAtlas::for_test());
     p.text("A B", 0.0, 0.0, 1.0, ink::text());
     assert_eq!(p.vertices.len(), 12, "a space should draw nothing");
 }
@@ -696,7 +551,7 @@ fn a_character_is_one_quad_and_a_space_is_none() {
 fn a_space_still_advances_the_pen() {
     // Drawing nothing must not mean occupying nothing, or every
     // aligned column of text collapses.
-    let mut p = Painter::new(crate::engine::texture::FontAtlas::for_test());
+    let mut p = Painter::new(crate::font::FontAtlas::for_test());
     p.text("A B", 0.0, 0.0, 1.0, ink::text());
     let max = p.vertices.iter().map(|v| v.position[0]).fold(f32::MIN, f32::max);
     assert!((max - measure("A B", 1.0)).abs() < 1e-4, "got {max}");
@@ -704,7 +559,7 @@ fn a_space_still_advances_the_pen() {
 
 #[test]
 fn every_character_samples_its_own_corner_of_the_font() {
-    let atlas = crate::engine::texture::FontAtlas::for_test();
+    let atlas = crate::font::FontAtlas::for_test();
     assert_ne!(atlas.place('A'), atlas.place('B'));
     // Anything the font has no glyph for lands on the placeholder
     // layer, which is visible -- the same promise `font::glyph`
@@ -721,7 +576,7 @@ fn centring_never_drifts_by_more_than_the_grid_it_sits_on() {
     // anything more would be a layout bug, not a fixed-grid font.
     let cell = PIXEL * f32::from(GLYPH_WIDTH as u8);
     for text in ["Server 1", "i", "gyp", "127.0.0.1:7878"] {
-        let mut p = Painter::new(crate::engine::texture::FontAtlas::for_test());
+        let mut p = Painter::new(crate::font::FontAtlas::for_test());
         p.text_centred(text, 0.0, 0.0, 1.0, ink::text());
         let min = p.vertices.iter().map(|v| v.position[0]).fold(f32::MAX, f32::min);
         let max = p.vertices.iter().map(|v| v.position[0]).fold(f32::MIN, f32::max);
@@ -750,7 +605,7 @@ fn scaling_text_scales_it() {
 fn a_field_shows_the_end_of_an_over_long_value() {
     // While typing an address, the character just entered has to be
     // visible; clipping the tail would hide it.
-    let mut p = Painter::new(crate::engine::texture::FontAtlas::for_test());
+    let mut p = Painter::new(crate::font::FontAtlas::for_test());
     let rect = Rect::centred(0.0, 0.0, 0.4, 0.08);
     let long = "abcdefghijklmnopqrstuvwxyz0123456789";
     p.field(rect, long, true, true);
@@ -762,9 +617,9 @@ fn a_field_shows_the_end_of_an_over_long_value() {
 
 #[test]
 fn an_unfocused_field_draws_no_caret() {
-    let mut focused = Painter::new(crate::engine::texture::FontAtlas::for_test());
+    let mut focused = Painter::new(crate::font::FontAtlas::for_test());
     focused.field(Rect::centred(0.0, 0.0, 0.4, 0.08), "ab", true, true);
-    let mut blurred = Painter::new(crate::engine::texture::FontAtlas::for_test());
+    let mut blurred = Painter::new(crate::font::FontAtlas::for_test());
     blurred.field(Rect::centred(0.0, 0.0, 0.4, 0.08), "ab", false, true);
     assert!(focused.vertices.len() > blurred.vertices.len());
 }
@@ -772,9 +627,9 @@ fn an_unfocused_field_draws_no_caret() {
 #[test]
 fn a_hovered_button_looks_different_from_an_idle_one() {
     let rect = Rect::centred(0.0, 0.0, 0.6, 0.09);
-    let mut idle = Painter::new(crate::engine::texture::FontAtlas::for_test());
+    let mut idle = Painter::new(crate::font::FontAtlas::for_test());
     idle.button(rect, "PLAY", false, true);
-    let mut hovered = Painter::new(crate::engine::texture::FontAtlas::for_test());
+    let mut hovered = Painter::new(crate::font::FontAtlas::for_test());
     hovered.button(rect, "PLAY", true, true);
     assert_eq!(idle.vertices.len(), hovered.vertices.len());
     assert_ne!(
@@ -787,7 +642,7 @@ fn a_hovered_button_looks_different_from_an_idle_one() {
 fn the_scrim_covers_a_very_wide_window() {
     // The aspect divide shrinks x; a scrim that stopped at ±1 would
     // leave the world showing down both sides of an ultrawide.
-    let mut p = Painter::new(crate::engine::texture::FontAtlas::for_test());
+    let mut p = Painter::new(crate::font::FontAtlas::for_test());
     p.scrim(SCRIM);
     let max = p.vertices.iter().map(|v| v.position[0]).fold(f32::MIN, f32::max);
     assert!(max >= 4.0, "scrim only reaches {max}");
@@ -800,7 +655,7 @@ fn a_two_line_row_stays_inside_its_row() {
     // the font had no descenders. The cell is two rows taller than
     // the cap height, and the name started hanging out of the top.
     let rect = Rect::centred(0.0, 0.0, 1.8, 0.11);
-    let mut p = Painter::new(crate::engine::texture::FontAtlas::for_test());
+    let mut p = Painter::new(crate::font::FontAtlas::for_test());
     // Deliberately full of descenders and tall capitals.
     p.row_labels(rect, 0.025, "Jumpy gqpy World", ink::text(), "seed 9   3 d ago", ink::faded(), 1.0);
 
@@ -813,7 +668,7 @@ fn a_two_line_row_stays_inside_its_row() {
 #[test]
 fn the_two_lines_of_a_row_do_not_collide() {
     let rect = Rect::centred(0.0, 0.0, 1.8, 0.11);
-    let mut p = Painter::new(crate::engine::texture::FontAtlas::for_test());
+    let mut p = Painter::new(crate::font::FontAtlas::for_test());
     // 'y' descends on the first line, 'd' ascends on the second.
     p.row_labels(rect, 0.025, "yyy", ink::text(), "ddd", ink::faded(), 1.0);
     let mid = rect.centre_y();
@@ -836,7 +691,7 @@ fn the_two_lines_of_a_row_do_not_collide() {
 #[test]
 fn a_long_name_is_truncated_rather_than_running_out_of_the_panel() {
     let rect = Rect::centred(0.0, 0.0, 0.6, 0.11);
-    let mut p = Painter::new(crate::engine::texture::FontAtlas::for_test());
+    let mut p = Painter::new(crate::font::FontAtlas::for_test());
     p.row_labels(rect, 0.025, &"W".repeat(80), ink::text(), &"a".repeat(80), ink::faded(), 1.0);
     let right = p.vertices.iter().map(|v| v.position[0]).fold(f32::MIN, f32::max);
     assert!(right <= rect.x1, "text runs {} past the row", right - rect.x1);
@@ -863,9 +718,9 @@ fn fitting_into_no_space_at_all_does_not_panic() {
 #[test]
 fn a_disabled_setting_row_is_visibly_greyed() {
     let rect = Rect::centred(0.0, 0.0, 1.5, 0.1);
-    let mut on = Painter::new(crate::engine::texture::FontAtlas::for_test());
+    let mut on = Painter::new(crate::font::FontAtlas::for_test());
     on.setting_row(rect, "FOG", "ON", true, RowStyle { text: 1.0, value: 1.0, controls: CONTROL_COLUMN });
-    let mut off = Painter::new(crate::engine::texture::FontAtlas::for_test());
+    let mut off = Painter::new(crate::font::FontAtlas::for_test());
     off.setting_row(rect, "FOG", "ON", false, RowStyle { text: 1.0, value: 1.0, controls: CONTROL_COLUMN });
     assert_eq!(on.vertices.len(), off.vertices.len());
     assert_ne!(
@@ -893,7 +748,7 @@ fn long_errors_wrap_instead_of_running_off_screen() {
 const A_SKIN: u32 = 900;
 
 /// The box a painter's whole output occupies.
-fn drawn_bounds(vertices: &[HotbarVertex]) -> (f32, f32, f32, f32) {
+fn drawn_bounds(vertices: &[UiVertex]) -> (f32, f32, f32, f32) {
     vertices.iter().fold(
         (f32::MAX, f32::MAX, f32::MIN, f32::MIN),
         |(x0, y0, x1, y1), v| {
@@ -978,37 +833,13 @@ fn a_flat_cell_is_a_fill_and_four_hairlines_inside_its_own_rectangle() {
     // price the picture once saved, paid back for a slot that reads at a
     // glance.
     let cell = Rect::new(-0.05, -0.05, 0.05, 0.05);
-    let mut p = with_skin(A_SKIN, || Painter::onto_themed(crate::engine::texture::FontAtlas::for_test(), Vec::new(), Theme::CHARCOAL));
+    let mut p = with_skin(A_SKIN, || Painter::onto_themed(crate::font::FontAtlas::for_test(), Vec::new(), Theme::CHARCOAL));
     p.cell(cell, WELL);
     let vertices = p.into_vertices();
     assert_eq!(vertices.len(), 30, "a flat cell is a fill and four hairlines");
     let (x0, y0, x1, y1) = drawn_bounds(&vertices);
     assert!((x0 - cell.x0).abs() < 1e-5 && (y0 - cell.y0).abs() < 1e-5);
     assert!((x1 - cell.x1).abs() < 1e-5 && (y1 - cell.y1).abs() < 1e-5);
-}
-
-#[test]
-fn every_piece_of_the_skin_is_the_picture_the_atlas_loads_for_it() {
-    // The lookup is arithmetic -- base plus piece number -- so the
-    // two lists are one list written twice. A picture moved in
-    // either draws a heart where a tab's mark belongs, at run time, on a
-    // graphics card, with nothing anywhere to say so.
-    use crate::engine::texture::{EXTRA_TEXTURES, EXTRA_STRETCHED_LEATHER, EXTRA_UI_SKIN, UI_SKIN_PIECES};
-    assert_eq!(UI_SKIN_PIECES, Piece::ALL.len(), "the run is not as long as the skin");
-    for (index, piece) in Piece::ALL.into_iter().enumerate() {
-        assert_eq!(piece.file(), EXTRA_TEXTURES[EXTRA_UI_SKIN + index], "{piece:?}");
-        assert!(
-            crate::embedded::texture(piece.file()).is_some(),
-            "{piece:?} names {} and nothing is compiled in under it",
-            piece.file(),
-        );
-        assert_eq!(Skin::at(100).layer(piece), Some(100 + index as u32));
-        assert_eq!(Skin::NONE.layer(piece), None);
-    }
-    // ...and the run really is at the end of the list, which is what
-    // `EXTRA_STRETCHED_LEATHER` is derived from.
-    assert_eq!(EXTRA_TEXTURES[EXTRA_STRETCHED_LEATHER], "hide/stretched_leather.png");
-    assert_eq!(EXTRA_UI_SKIN + UI_SKIN_PIECES, EXTRA_TEXTURES.len());
 }
 
 #[test]

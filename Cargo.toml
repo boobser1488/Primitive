@@ -58,6 +58,13 @@ members = [
     # the mixer, the composer with no music in it, Vorbis and WAV. The
     # only crate naming cpal.
     "engine/bad_engine_audio",
+    # Step 3: the interface's machinery -- the vertex every screen emits,
+    # the widgets and the inverse of every one of them, text fields, the
+    # input method's mirror, key bindings and the style sheet by role, the
+    # font's metrics and atlas, and the rasteriser that paints a screen
+    # without a card. The screens themselves, the font sheet and the
+    # game's style sheet stayed in the game.
+    "engine/bad_engine_ui",
 ]
 
 [workspace.package]

@@ -77,15 +77,17 @@
 //! None of that is visible in a column of `0b100010`s, and all of it is
 //! obvious the moment the font is a picture you can open.
 //!
-//! So the font is `assets/fonts/primitive.png`: one sixteen-pixel cell
-//! per character, `SHEET_COLUMNS` cells to a row, in exactly the order of
-//! `ORDER`. Ink is any texel that is not transparent -- the sheet is
-//! drawn white on nothing, and the alpha is what decides, so a pack may
-//! draw its font in whatever colour is easiest to see in an editor
-//! without changing what the game draws.
+//! So the font is a picture -- the game's, and handed to [`Font::decode`]:
+//! one sixteen-pixel cell per character, `SHEET_COLUMNS` cells to a row,
+//! in exactly the order of `ORDER`. Ink is any texel that is not
+//! transparent -- the sheet is drawn white on nothing, and the alpha is
+//! what decides, so a pack may draw its font in whatever colour is
+//! easiest to see in an editor without changing what the game draws.
 //!
-//! A file on disk beside the executable wins over the copy compiled in,
-//! the same way a block texture does; see `use_assets_dir`.
+//! Which picture, and whether a file on disk beside the executable wins
+//! over a copy compiled in, is the game's to decide: this crate ships no
+//! letters. What it owns is the cell, the order, the decoding, and where
+//! each glyph lands in a texture array ([`FontAtlas`]).
 //!
 //! ## What was rejected
 //!
@@ -104,7 +106,7 @@
 //! carries the slab, and a title in the same letters at a bigger size
 //! reads as the same game, the way a typewritten page has one face and
 //! two sizes. It also paid for this cell: its 93 layers were more than
-//! the bigger body face costs over the old one (`texture::FontAtlas`).
+//! the bigger body face costs over the old one ([`FontAtlas`]).
 //!
 //! **A real font file -- TTF, BDF, anything parsed.** A parser, a
 //! rasteriser and a dependency, in exchange for a typeface that would
@@ -113,11 +115,10 @@
 //! same reason its stone is.
 //!
 //! **An open-licence pixel face.** None found with a typewriter's slab
-//! covers Latin, Cyrillic with `ёйщъ` and Polish in one width. Drawn here,
-//! so it is under the repository's own asset licence (`LICENSE-ASSETS`).
-
-use std::path::Path;
-use std::sync::OnceLock;
+//! covers Latin, Cyrillic with `ёйщъ` and Polish in one width. The face
+//! this cell was drawn for is the game's own, under the game's asset
+//! licence, and it is not in this crate: the metrics are, so that any
+//! sheet drawn to them reads the same.
 
 /// The square every glyph is drawn in, in the sheet and in the atlas.
 pub const CELL: usize = 16;
@@ -151,7 +152,7 @@ pub const GLYPH_HEIGHT: usize = CELL - ABOVE;
 /// resolution the text came out reading somebody else's letters.
 ///
 /// The gap is not decoration: the interface samples a glyph four times a
-/// pixel (`hotbar.wgsl`), a quarter of a pixel either side of its centre,
+/// pixel (the interface's shader), a quarter of a pixel either side of its centre,
 /// and at a pixel on the edge of a quad one of those four lands just past
 /// it. One texel of nothing is what it lands in, until text is drawn four
 /// times smaller than its own pixels -- and text is never drawn that small.
@@ -208,7 +209,7 @@ pub const SHEET_COLUMNS: usize = 16;
 /// itself fails to decode -- which is the one case where drawing boxes
 /// is exactly the right thing to do, because the alternative is a game
 /// whose menus are blank.
-const MISSING: Rows = {
+pub const MISSING: Rows = {
     let mut rows = [0u16; CELL];
     let full = 0b1111_1111_1000_0000;
     let sides = 0b1000_0000_1000_0000;
@@ -220,64 +221,66 @@ const MISSING: Rows = {
     rows
 };
 
-/// The decoded sheet: one entry per character of `ORDER`.
-static SHEET: OnceLock<Vec<Rows>> = OnceLock::new();
+/// A decoded font sheet: one entry per character of `ORDER`.
+///
+/// **A value the game holds, not a table this crate keeps.** The sheet is
+/// the game's picture -- its letters are its art, under its licence -- so
+/// the engine decodes what it is handed and remembers nothing: which file,
+/// whether a copy on disk wins over one compiled in, and what to do when
+/// neither decodes are the game's decisions (a game typically keeps one of
+/// these for the life of the process, and asks it for a glyph whenever an
+/// atlas is built or a picture painted).
+///
+/// An empty one ([`Font::boxes`]) draws every character as the
+/// missing-glyph box -- which is a menu full of rectangles, and therefore
+/// a bug report, rather than a menu full of nothing.
+#[derive(Debug, Clone, Default)]
+pub struct Font {
+    rows: Vec<Rows>,
+}
 
-/// Prefer the font in an assets folder over the one in the binary.
-///
-/// The same bargain every block texture gets -- a file on disk replaces
-/// the built-in copy, so a pack can bring its own letters -- and it is
-/// worth saying why it needs a call at all when a texture needs none.
-/// `glyph` is a free function that half the interface reaches for
-/// without a handle to anything, so there is nowhere to hang a path;
-/// the loader hands one over instead, once, before the atlas is built.
-///
-/// **A sheet that is the wrong shape is refused rather than used.** A
-/// picture with too few cells would leave the last letters of the
-/// Polish alphabet as boxes, and a picture of the wrong width would read
-/// every glyph off the middle of two others -- both of which look like
-/// the game is broken rather than like the font is. It says so on
-/// stderr and keeps the font it already had. A pack carrying the old
-/// six-by-nine sheet is that case, and is told so.
-///
-/// Called after the first character has been drawn, this does nothing
-/// but complain: the table is fixed for the life of the process, and a
-/// font that changed halfway through would be worse than either.
-pub fn use_assets_dir(assets_dir: &Path) {
-    let path = assets_dir.join("fonts").join(SHEET_FILE);
-    if !path.is_file() {
-        return;
+impl Font {
+    /// The font a sheet draws, or why it is not one. See `decode_sheet`.
+    pub fn decode(bytes: &[u8]) -> anyhow::Result<Font> {
+        decode_sheet(bytes).map(|rows| Font { rows })
     }
-    let bytes = match std::fs::read(&path) {
-        Ok(bytes) => bytes,
-        Err(e) => {
-            eprintln!("warning: {} could not be read ({e}); using the built-in font", path.display());
-            return;
-        }
-    };
-    let sheet = match decode_sheet(&bytes) {
-        Ok(sheet) => sheet,
-        Err(e) => {
-            eprintln!("warning: {} is not a font sheet ({e}); using the built-in font", path.display());
-            return;
-        }
-    };
-    if SHEET.set(sheet).is_err() {
-        eprintln!(
-            "warning: text was drawn before {} was found, so the font in the binary is the \
-             one on screen",
-            path.display()
-        );
+
+    /// No sheet at all: every character the missing-glyph box.
+    pub fn boxes() -> Font {
+        Font::default()
+    }
+
+    /// Rows for one character, or the missing-glyph box.
+    ///
+    /// The character is found by walking `ORDER`, which is a hundred and
+    /// eighty-six comparisons and looks like the wrong shape for a font
+    /// lookup. It is not on any hot path: text is drawn from the texture
+    /// atlas, which asks this once per glyph while it is being built, and
+    /// the only other callers are the offscreen snapshotters and the tests.
+    /// A second table mapping character to index would be a second thing
+    /// that can disagree with `ORDER`, which is the failure this file has
+    /// been paying for elsewhere.
+    pub fn glyph(&self, c: char) -> Rows {
+        let Some(index) = ORDER.chars().position(|g| g == c) else {
+            return MISSING;
+        };
+        self.rows.get(index).copied().unwrap_or(MISSING)
     }
 }
 
-/// The name of the font file, inside `assets/fonts/`.
-///
-/// ASCII, and that is a hard requirement rather than a habit: an asset
-/// in an APK is opened through `AAssetManager_open`, which takes a C
-/// string, and the packaging script skips anything it cannot name that
-/// way -- so a font called `шрифт.png` would simply not be on the phone.
-pub const SHEET_FILE: &str = "primitive.png";
+/// Whether the pixel at `row`, `column` (0 = top left of the cell) of a
+/// glyph is ink. What every rasteriser of the font -- the atlas, the
+/// snapshot, the editor -- reads a glyph through, so none of them carries
+/// its own copy of which bit is the left one.
+#[inline]
+pub fn lit(rows: &Rows, row: usize, column: usize) -> bool {
+    row < CELL && column < CELL && rows[row] & (1 << (CELL - 1 - column)) != 0
+}
+
+/// Width in font pixels of a rendered string.
+pub fn text_width(text: &str) -> usize {
+    text.chars().count() * (GLYPH_WIDTH + GLYPH_SPACING)
+}
 
 /// Turns a font sheet into one row of bits per character of `ORDER`.
 ///
@@ -318,56 +321,146 @@ fn decode_sheet(bytes: &[u8]) -> anyhow::Result<Vec<Rows>> {
         .collect())
 }
 
-/// The font, decoded once.
+/// Where the font lives in the texture array, and where in a layer each
+/// glyph sits.
 ///
-/// A sheet that will not decode leaves this empty, and an empty table
-/// draws every character as the missing-glyph box -- which is a menu
-/// full of rectangles, and therefore a bug report, rather than a menu
-/// full of nothing.
-fn sheet() -> &'static [Rows] {
-    SHEET.get_or_init(|| match decode_sheet(EMBEDDED_SHEET) {
-        Ok(sheet) => sheet,
-        Err(e) => {
-            eprintln!("the font compiled into this build will not decode ({e})");
-            Vec::new()
+/// ## Why a glyph is not a layer any more
+///
+/// It was, and that was the point of the whole arrangement: one glyph
+/// per array layer makes a character one textured quad instead of the
+/// dozen a per-pixel renderer needs. What it cost was **179 layers**,
+/// one per entry in `ORDER` -- against an array that wgpu's default
+/// limits cap at 256. 1.5 added twenty-odd block textures, the array
+/// came to 260, and the game refused to create it at all.
+///
+/// That cap turned out to be wgpu's portability floor rather than the
+/// card's answer -- the card offers 2048, and the game now asks for it
+/// (the renderer asks the adapter). The packing stays regardless: it is
+/// what makes a font cost fifteen layers instead of a hundred and
+/// seventy-nine, and layers spent on glyphs are layers not spent on the
+/// world.
+///
+/// So the glyphs are *packed*: as many per layer as the resolution has
+/// room for, laid out in a grid, and this carries where each one landed.
+/// Nothing about the drawing changes except that a glyph quad starts at
+/// an offset rather than at the corner.
+///
+/// **Since the font went to sixteen by sixteen** ([`CELL`]) a glyph's
+/// quad is ten texels by sixteen, and its cell eleven by seventeen with
+/// the gap: two to a layer at the pack's 32x32, so the 186 glyphs cost 93
+/// layers where the six-by-nine face cost 16. The display face that went
+/// with it (a second hand for titles, 93 layers of its own) is gone, so
+/// the font as a whole is sixteen layers *cheaper* than it was. At a
+/// 16x16 pack a glyph has a layer to itself.
+///
+/// The cells are strided rather than packed edge to edge, which leaves a
+/// gap of empty texels between neighbours. That is not tidiness: the
+/// interface reads a glyph four times a pixel (its shader), and the
+/// tap a quarter of a pixel past a quad's edge lands in the gap rather
+/// than in the next letter. See [`CELL_WIDTH`].
+///
+/// `Copy` and small, so it is passed by value to everything that draws
+/// text rather than reached for through the renderer.
+#[derive(Debug, Clone, Copy)]
+pub struct FontAtlas {
+    /// Where the glyphs start in the texture array.
+    ///
+    /// A field rather than the constant it was, because the font moved
+    /// to the **end** of the array in 1.5 and the end is not a fixed
+    /// place -- it is one past however many block images the pack turned
+    /// out to have.
+    pub base: u32,
+    /// Fraction of the layer one glyph covers: `6/resolution` by
+    /// `9/resolution` at the stock size. Measured from wherever the
+    /// glyph's cell starts -- see `place`.
+    pub u_max: f32,
+    pub v_max: f32,
+    /// How many glyphs share a layer, and how many of them across.
+    per_layer: u32,
+    columns: u32,
+    /// The size of one cell as a fraction of the layer, which is the
+    /// step from one glyph's corner to the next one's.
+    stride_u: f32,
+    stride_v: f32,
+}
+
+impl FontAtlas {
+    /// A font atlas for a stated resolution, with the glyphs where
+    /// `load` would have put them.
+    ///
+    /// For the tests, and for the screen snapshotter -- see the
+    /// `ui_snapshot` example, which draws the interface into a PNG so it
+    /// can be *looked at* without a graphics card. An interface nobody
+    /// can see is an interface nobody can review.
+    ///
+    /// **And for the atlas itself**, which lays the glyphs out by
+    /// [`FontAtlas::grid`] and then describes them with this -- one
+    /// function for both, so the table that says where a glyph is cannot
+    /// disagree with the sheet that put it there.
+    pub fn for_size(resolution: u32, base: u32) -> Self {
+        let (columns, rows) = Self::grid(resolution);
+        let per_layer = (columns * rows).max(1);
+        Self {
+            base,
+            u_max: GLYPH_WIDTH as f32 / resolution as f32,
+            v_max: CELL as f32 / resolution as f32,
+            per_layer,
+            columns,
+            // The *cell*, not the glyph and not the layer divided by the
+            // count: the gap between ink and cell is what keeps a glyph
+            // out of its neighbour at every mip level below the first,
+            // and dividing the layer instead put the two readings of this
+            // table a texel apart at every resolution but sixteen. See
+            // `CELL_WIDTH`.
+            stride_u: CELL_WIDTH as f32 / resolution as f32,
+            stride_v: CELL_HEIGHT as f32 / resolution as f32,
         }
-    })
+    }
+
+    /// How the glyphs are laid out at a given texture resolution.
+    ///
+    /// Answers `(columns, rows)`, at least one of each: a pack whose
+    /// tiles are smaller than a glyph gets one glyph per layer and a
+    /// clipped one, which is what it asked for.
+    pub fn grid(resolution: u32) -> (u32, u32) {
+        (
+            (resolution / CELL_WIDTH as u32).max(1),
+            (resolution / CELL_HEIGHT as u32).max(1),
+        )
+    }
+
+    /// The layer holding a character, and where in it the glyph starts.
+    ///
+    /// Layer 0 with no offset for anything outside `ORDER`, which draws
+    /// the same visible box a missing glyph would.
+    #[inline]
+    pub fn place(&self, c: char) -> (u32, f32, f32) {
+        let Some(index) = ORDER.chars().position(|g| g == c) else {
+            return (0, 0.0, 0.0);
+        };
+        let index = index as u32;
+        let slot = index % self.per_layer;
+        (
+            self.base + index / self.per_layer,
+            (slot % self.columns) as f32 * self.stride_u,
+            (slot / self.columns) as f32 * self.stride_v,
+        )
+    }
+
+    /// A stand-in for tests, which lay text out without a GPU.
+    ///
+    /// One glyph per layer and a whole layer each, so a test that maps a
+    /// quad back to the character it stands for can do it by layer alone
+    /// -- see the game's own layout dumps.
+    pub fn for_test() -> Self {
+        Self {
+            base: 1,
+            u_max: 1.0,
+            v_max: 1.0,
+            per_layer: 1,
+            columns: 1,
+            stride_u: 1.0,
+            stride_v: 1.0,
+        }
+    }
 }
-
-/// The font sheet, compiled in, so the game is still one file.
-const EMBEDDED_SHEET: &[u8] = crate::embedded::FONT_SHEET;
-
-/// Rows for one character, or the missing-glyph box.
-///
-/// The character is found by walking `ORDER`, which is a hundred and
-/// eighty-six comparisons and looks like the wrong shape for a font
-/// lookup. It is not on any hot path: text is drawn from the texture
-/// atlas, which asks this once per glyph while it is being built, and
-/// the only other callers are the offscreen snapshotters and the tests.
-/// A second table mapping character to index would be a second thing
-/// that can disagree with `ORDER`, which is the failure this file has
-/// been paying for elsewhere.
-pub fn glyph(c: char) -> Rows {
-    let Some(index) = ORDER.chars().position(|g| g == c) else {
-        return MISSING;
-    };
-    sheet().get(index).copied().unwrap_or(MISSING)
-}
-
-/// Whether the pixel at `row`, `column` (0 = top left of the cell) of a
-/// glyph is ink. What every rasteriser of the font -- the atlas, the
-/// snapshot, the editor -- reads a glyph through, so none of them carries
-/// its own copy of which bit is the left one.
-#[inline]
-pub fn lit(rows: &Rows, row: usize, column: usize) -> bool {
-    row < CELL && column < CELL && rows[row] & (1 << (CELL - 1 - column)) != 0
-}
-
-/// Width in font pixels of a rendered string.
-pub fn text_width(text: &str) -> usize {
-    text.chars().count() * (GLYPH_WIDTH + GLYPH_SPACING)
-}
-
-#[cfg(test)]
-#[path = "font_tests.rs"]
-mod tests;

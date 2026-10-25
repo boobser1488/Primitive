@@ -1,6 +1,6 @@
 //! Screen-space widgets: panels, buttons, text fields and text.
 //!
-//! Everything here emits `HotbarVertex`, so the menus, the pause screen
+//! Everything here emits `UiVertex`, so the menus, the pause screen
 //! and the debug panel all go through the one UI pipeline the hotbar
 //! already uses. No second shader, no second buffer, no second set of
 //! blend state to keep in sync.
@@ -93,8 +93,8 @@
 //! at all (`hud::READOUT_WELL` measures 9.63:1 against 3.4:1 for the
 //! same glyphs over stone).
 
-use crate::engine::font::{text_width, ABOVE, CAP_HEIGHT, GLYPH_HEIGHT, GLYPH_SPACING, GLYPH_WIDTH};
-use crate::ui::hotbar::{HotbarVertex, UNTEXTURED};
+use crate::font::{text_width, FontAtlas, ABOVE, CAP_HEIGHT, GLYPH_HEIGHT, GLYPH_SPACING, GLYPH_WIDTH};
+use crate::{UiVertex, UNTEXTURED};
 
 /// Height of one font pixel at scale 1.0.
 ///
@@ -133,7 +133,7 @@ pub const CONTROL_COLUMN: f32 = 0.28;
 /// Air either side of a button's label, so a fitted word does not sit
 /// against the bevel.
 fn button_text_pad() -> f32 {
-    crate::ui::style::style().space.button_text
+    crate::style::style().space.button_text
 }
 
 /// How wide a button `height` tall has to be for `text` to be lettered at
@@ -169,7 +169,7 @@ const BUTTON_DESIGN_HEIGHT: f32 = 0.100;
 /// The leading is the sheet's (`[rhythm] leading`), so every screen's
 /// lines stand the same distance apart -- see `ui::style`.
 pub fn line_height(scale: f32) -> f32 {
-    PIXEL * scale * (GLYPH_HEIGHT as f32 + crate::ui::style::style().rhythm.leading)
+    PIXEL * scale * (GLYPH_HEIGHT as f32 + crate::style::style().rhythm.leading)
 }
 
 /// The size a button letters `text` at on `rect`, at an interface `content`
@@ -186,7 +186,7 @@ pub fn button_label_scale(rect: Rect, text: &str, content: f32) -> f32 {
     // tier nobody chose; the pack's tab words came out smaller than the
     // caption over the grid under them. The height check keeps a switch on
     // a settings row from being written taller than itself.
-    let holds = rect.height() * 0.8 / (PIXEL * crate::engine::font::GLYPH_HEIGHT as f32);
+    let holds = rect.height() * 0.8 / (PIXEL * crate::font::GLYPH_HEIGHT as f32);
     let floor = size::note().min(holds).max(0.55);
     let tall_enough = (rect.height() / BUTTON_DESIGN_HEIGHT).max(floor).min(content.max(floor));
     fitted_scale(text, tall_enough, usable, BUTTON_TEXT_FLOOR)
@@ -391,7 +391,7 @@ impl Theme {
     /// purpose (`Theme`'s own note) and each was chosen backwards from a
     /// contrast; the writing on them is one role and is now one colour.
     pub fn styled(self) -> Theme {
-        use crate::ui::style::{ink_on, Ink};
+        use crate::style::{ink_on, Ink};
         let light = self.is_light();
         Theme {
             ink: ink_on(Ink::Text, light),
@@ -518,61 +518,20 @@ pub const HAIR: f32 = 0.003;
 // whole, in their own colours (`Painter::mark`), never as a surface and
 // never under writing.
 
-/// One of the interface's own pictures.
+/// One of the interface's own pictures, as a game numbers them.
 ///
-/// The order is the lookup -- a piece's layer is the skin's base plus
-/// its number -- and it is the order of the `ui/` run at the end of
-/// `texture::EXTRA_TEXTURES`. A piece inserted in the middle of either
-/// list draws a heart where a tab's mark belongs, with nothing to say so,
-/// so there is a test holding the two lists together.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Piece {
-    /// Hunger's mark: a stomach. See `tools/draw_vital_icons.py`.
-    Stomach,
-    /// Thirst's: a drop of water.
-    Drop,
-    /// Health's: a heart, on the body page beside the state of the body.
-    Heart,
-    /// The pack's four tabs: the body, the bundle of belongings, the
-    /// rucksack and the path. See `inventory_screen::tab_mark`.
-    TabBody,
-    TabBundle,
-    TabRucksack,
-    TabPath,
-    /// The other four meters' marks: a bolt, a pair of bubbles, a
-    /// crescent moon and a thermometer -- pictures where the five-cell
-    /// stamps were (`hud::PICTURE_STAMINA` and the rest).
-    Stamina,
-    Air,
-    Rest,
-    Warmth,
-}
-
-impl Piece {
-    /// Every piece, in the order the array holds them. Test-only: a
-    /// widget names the one piece it draws; what needs the whole run is
-    /// the check against `texture::EXTRA_TEXTURES` and the harness that
-    /// turns a vertex list back into pixels without a card.
-    #[cfg(test)]
-    pub const ALL: [Piece; 11] = [
-        Piece::Stomach,
-        Piece::Drop,
-        Piece::Heart,
-        Piece::TabBody,
-        Piece::TabBundle,
-        Piece::TabRucksack,
-        Piece::TabPath,
-        Piece::Stamina,
-        Piece::Air,
-        Piece::Rest,
-        Piece::Warmth,
-    ];
-
-    /// The file it is drawn in, under `assets/textures/`.
-    #[cfg(test)]
-    pub fn file(self) -> &'static str {
-        crate::engine::texture::EXTRA_TEXTURES[crate::engine::texture::EXTRA_UI_SKIN + self as usize]
-    }
+/// **The game's list, and only its number here.** Which pictures there
+/// are -- a stomach, a heart, a tab's mark -- is the game's art and the
+/// game's enum; what the painter needs of one is where it is in the run
+/// of pictures [`publish_skin`] was told about, so a picture's layer is
+/// the skin's first layer plus this. The order is therefore the lookup,
+/// and it has to be the order the game put the pictures into the texture
+/// array: a picture inserted in the middle of one list and not the other
+/// draws a heart where a tab's mark belongs, with nothing to say so --
+/// which is why a game keeps a test holding the two together.
+pub trait Mark: Copy {
+    /// Where this picture is in the run, counting from nought.
+    fn index(self) -> u32;
 }
 
 /// The room inside a cell that a stack's count may stand in: an eighth
@@ -620,7 +579,7 @@ pub const RULE_THICKNESS: f32 = 4.0 * SKIN_TEXEL;
 /// so the rule is visibly a separate thing from the word rather than an
 /// underscore.
 fn title_air() -> f32 {
-    crate::ui::style::style().rhythm.title_air * SKIN_TEXEL
+    crate::style::style().rhythm.title_air * SKIN_TEXEL
 }
 
 /// The shallowest header band that can hold a title.
@@ -635,67 +594,135 @@ pub fn title_band() -> f32 {
     PANEL_BORDER + cell_height(title_scale()) + title_air() + RULE_THICKNESS
 }
 
-/// Where the interface's pictures are in the texture array.
+/// What the game told the interface about itself: where its pictures are
+/// in the texture array, and what points at it.
 ///
-/// `None` until the atlas has been built, which is not a fallback
-/// nobody meets: every test in this crate lays screens out without a
-/// graphics card, and a mark with no picture falls back to the shape it
-/// had before there were pictures.
+/// **The two things the widgets used to find out by reaching into the
+/// game**, and the reason this is one value rather than two globals read
+/// in two places. The first layer came from the texture loader's own
+/// table of extra pictures; whether a finger is the pointer came from the
+/// game's language module, which read it off the platform and an
+/// environment switch. Both are facts the game has and the widgets need,
+/// so the game says them once ([`publish_skin`], [`publish_primary_hand`])
+/// and every painter and layout reads them from here.
+///
+/// `first_layer` is `None` until the atlas has been built, which is not a
+/// fallback nobody meets: every test lays screens out without a graphics
+/// card, and a mark with no picture falls back to the shape it had before
+/// there were pictures.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Skin {
-    base: Option<u32>,
+    /// The layer the game's first interface picture is on ([`Mark`]).
+    pub first_layer: Option<u32>,
+    /// What points at the interface: a mouse, or a finger on glass.
+    pub primary_hand: Hand,
+}
+
+/// What points at the interface.
+///
+/// **One switch behind every adaptation to a phone**: how big a thing
+/// worth tapping must be ([`tappable`], [`Layout::finger`]), whether the
+/// on-screen keyboard has to be dodged ([`Layout::keyboard_top`]). A game
+/// usually decides it once, at build time -- a desktop with a touchscreen
+/// attached is still a desktop -- with a door left open so a phone's
+/// layout can be looked at from a desktop.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Hand {
+    /// A mouse and a keyboard. What the interface assumes until told.
+    #[default]
+    Pointer,
+    /// A finger on glass.
+    Finger,
+}
+
+impl Hand {
+    /// Whether this is a finger.
+    pub fn is_finger(self) -> bool {
+        self == Hand::Finger
+    }
+
+    /// A finger if `touch`, else a pointer.
+    pub fn from_touch(touch: bool) -> Hand {
+        if touch {
+            Hand::Finger
+        } else {
+            Hand::Pointer
+        }
+    }
 }
 
 /// The base layer, or [`NO_SKIN`] for "the atlas has not been built".
 static SKIN_BASE: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(NO_SKIN);
+
+/// Whether the game said a finger is what points ([`publish_primary_hand`]).
+static FINGER_PRIMARY: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 /// Not a layer: `UNTEXTURED` is what a flat quad carries, so no real
 /// picture can ever be there.
 const NO_SKIN: u32 = UNTEXTURED;
 
 /// Says where the interface's pictures ended up. Called once, by the
-/// texture loader, because that is the only place that knows; a global
-/// rather than a parameter on every painter, because a painter built
-/// without it would draw its marks as the old flat shapes beside screens
-/// that did not.
+/// game's texture loader, because that is the only place that knows; a
+/// global rather than a parameter on every painter, because a painter
+/// built without it would draw its marks as the old flat shapes beside
+/// screens that did not.
 pub fn publish_skin(base: u32) {
     SKIN_BASE.store(base, std::sync::atomic::Ordering::Relaxed);
 }
 
-/// What the painters are drawing with.
-#[cfg(not(test))]
-pub fn skin() -> Skin {
-    match SKIN_BASE.load(std::sync::atomic::Ordering::Relaxed) {
-        NO_SKIN => Skin::NONE,
-        base => Skin::at(base),
-    }
+/// Says what points at the interface. Called once by the game, **before
+/// anything is laid out** -- a layout made before it is a desktop's layout
+/// on a phone, with buttons under a finger's size and a text box under the
+/// keyboard.
+///
+/// A global for [`publish_skin`]'s reason, and process-wide even in a test
+/// binary: the game's answer is a fact about the build, the same on every
+/// thread. A test that wants a phone asks for one on its own thread
+/// ([`as_a_phone`], [`with_touch`]).
+pub fn publish_primary_hand(hand: Hand) {
+    FINGER_PRIMARY.store(hand.is_finger(), std::sync::atomic::Ordering::Relaxed);
 }
 
-/// **In a test binary the skin is whatever the test asked for, and
+fn published_hand() -> Hand {
+    Hand::from_touch(FINGER_PRIMARY.load(std::sync::atomic::Ordering::Relaxed))
+}
+
+/// What the painters are drawing with.
+#[cfg(not(any(test, feature = "test-support")))]
+pub fn skin() -> Skin {
+    let first_layer = match SKIN_BASE.load(std::sync::atomic::Ordering::Relaxed) {
+        NO_SKIN => None,
+        base => Some(base),
+    };
+    Skin { first_layer, primary_hand: published_hand() }
+}
+
+/// **In a test binary the pictures are whatever the test asked for, and
 /// nothing else** -- tests that build a real atlas publish the skin, and
 /// reading the global here would make one test's pictures depend on the
 /// order the others ran in.
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub fn skin() -> Skin {
-    match TEST_SKIN.with(|cell| cell.get()) {
-        NO_SKIN => Skin::NONE,
-        base => Skin::at(base),
-    }
+    let first_layer = match TEST_SKIN.with(|cell| cell.get()) {
+        NO_SKIN => None,
+        base => Some(base),
+    };
+    Skin { first_layer, primary_hand: published_hand() }
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 thread_local! {
     static TEST_SKIN: std::cell::Cell<u32> = const { std::cell::Cell::new(NO_SKIN) };
 }
 
 /// Draws the rest of *this thread* with the pictures at `base`.
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub fn use_skin(base: u32) {
     TEST_SKIN.with(|cell| cell.set(base));
 }
 
 /// Runs `body` with the pictures at `base`.
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub fn with_skin<T>(base: u32, body: impl FnOnce() -> T) -> T {
     struct Restore(u32);
     impl Drop for Restore {
@@ -710,26 +737,24 @@ pub fn with_skin<T>(base: u32, body: impl FnOnce() -> T) -> T {
 }
 
 impl Skin {
-    /// No pictures: the marks fall back to their flat shapes.
-    pub const NONE: Skin = Skin { base: None };
+    /// No pictures, and a mouse: the marks fall back to their flat shapes.
+    pub const NONE: Skin = Skin { first_layer: None, primary_hand: Hand::Pointer };
 
     /// The pictures starting at `base`.
     pub fn at(base: u32) -> Skin {
-        Skin { base: Some(base) }
+        Skin { first_layer: Some(base), ..Skin::NONE }
     }
 
-    /// The array layer a piece is on.
-    pub fn layer(self, piece: Piece) -> Option<u32> {
-        self.base.map(|base| base + piece as u32)
+    /// The array layer a mark is on.
+    pub fn layer(self, mark: impl Mark) -> Option<u32> {
+        self.first_layer.map(|base| base + mark.index())
     }
 
-    /// Which piece a layer is, if it is one of ours -- for the harnesses
-    /// that turn a vertex list back into pixels without a graphics card.
-    #[cfg(test)]
-    pub fn piece_of(self, layer: u32) -> Option<Piece> {
-        let base = self.base?;
-        let index = layer.checked_sub(base)? as usize;
-        Piece::ALL.get(index).copied()
+    /// Where in the run of pictures a layer is, if it is at or past the
+    /// first -- for the harnesses that turn a vertex list back into pixels
+    /// without a graphics card, which know how long the run is.
+    pub fn index_of(self, layer: u32) -> Option<u32> {
+        layer.checked_sub(self.first_layer?)
     }
 }
 
@@ -803,7 +828,7 @@ pub const TRAY: [f32; 4] = WORLD.tray;
 /// roles: the plate is the deepest surface the interface has, so
 /// anything that reads on a panel reads on it.
 pub mod ink {
-    use crate::ui::style::{self, Ink};
+    use crate::style::{self, Ink};
     /// Body text on the game's dark materials.
     pub fn text() -> [f32; 4] {
         style::ink(Ink::Text)
@@ -918,7 +943,7 @@ pub mod size {
     /// AGE`. There is one of these on a screen, and it is the only text
     /// bigger than the writing under it.
     pub fn title() -> f32 {
-        crate::ui::style::size(crate::ui::style::Text::Title)
+        crate::style::size(crate::style::Text::Title)
     }
 
     /// **The default.** Anything a player reads as language: an item's
@@ -926,7 +951,7 @@ pub mod size {
     /// what the pack weighs. If you are unsure which size something is,
     /// it is this one.
     pub fn body() -> f32 {
-        crate::ui::style::size(crate::ui::style::Text::Body)
+        crate::style::size(crate::style::Text::Body)
     }
 
     /// The small word naming a group of slots -- `WORN`, `WOUNDS`,
@@ -937,14 +962,14 @@ pub mod size {
     /// 0.80 is the largest that still hangs inside the band the pack
     /// leaves over its trays.
     pub fn caption() -> f32 {
-        crate::ui::style::size(crate::ui::style::Text::Caption)
+        crate::style::size(crate::style::Text::Caption)
     }
 
     /// A second line: a status, a unit, a reason, a tooltip, the
     /// `1-20 of 23` beside a caption. Always subordinate to something
     /// else on the same screen, and never the only thing said.
     pub fn note() -> f32 {
-        crate::ui::style::size(crate::ui::style::Text::Note)
+        crate::style::size(crate::style::Text::Note)
     }
 
     /// The number stamped in the corner of a slot.
@@ -958,7 +983,7 @@ pub mod size {
     /// to fit; `a_three_digit_count_fits_a_slot_without_being_shrunk`
     /// is what holds this number down.
     pub fn count() -> f32 {
-        crate::ui::style::size(crate::ui::style::Text::Count)
+        crate::style::size(crate::style::Text::Count)
     }
 }
 
@@ -981,132 +1006,6 @@ pub const fn cap_height(scale: f32) -> f32 {
 /// distances from the same kind of row.
 pub fn caption_top_over(row_top: f32, scale: f32) -> f32 {
     row_top + cell_height(scale) + 0.006
-}
-
-/// Rasterises UI geometry into a PNG, for looking at a screen without
-/// starting the game.
-///
-/// Test-only, and deliberately crude: it fills each quad's bounding box,
-/// which is exact because every quad this UI emits is an axis-aligned
-/// rectangle. Glyph quads are drawn as their actual 6x9 bitmaps -- text
-/// as grey boxes would hide exactly the mistakes worth looking for
-/// (labels overlapping, a number in the wrong corner) -- and block icons
-/// come out as flat squares, since their textures need a GPU to load.
-#[cfg(test)]
-pub fn dump_to_png(vertices: &[HotbarVertex], width: u32, height: u32, path: &str) {
-    use std::collections::HashMap;
-
-    // Layer back to character, so glyph quads can be drawn as the
-    // glyphs they stand for rather than as grey boxes.
-    let font = crate::engine::texture::FontAtlas::for_test();
-    let glyphs: HashMap<u32, char> = (0x21u8..=0x7e)
-        .map(|b| (font.place(b as char).0, b as char))
-        .collect();
-
-    let aspect = width as f32 / height as f32;
-    let to_pixels = |p: [f32; 2]| {
-        (
-            ((p[0] / aspect + 1.0) * 0.5 * width as f32).round() as i64,
-            ((1.0 - p[1]) * 0.5 * height as f32).round() as i64,
-        )
-    };
-
-    let skin = skin();
-    let mut pixels = vec![[26u8, 30, 38]; (width * height) as usize];
-    let mut blend = |x: i64, y: i64, colour: [f32; 4]| {
-        if x < 0 || y < 0 || x >= width as i64 || y >= height as i64 {
-            return;
-        }
-        let index = (y as u32 * width + x as u32) as usize;
-        let a = colour[3].clamp(0.0, 1.0);
-        for channel in 0..3 {
-            let over = colour[channel] * 255.0;
-            let under = pixels[index][channel] as f32;
-            pixels[index][channel] = (over * a + under * (1.0 - a)) as u8;
-        }
-    };
-
-    for quad in vertices.chunks(6) {
-        if quad.len() < 6 {
-            break;
-        }
-        let (mut x0, mut y0) = (i64::MAX, i64::MAX);
-        let (mut x1, mut y1) = (i64::MIN, i64::MIN);
-        for v in quad {
-            let (x, y) = to_pixels(v.position);
-            x0 = x0.min(x);
-            y0 = y0.min(y);
-            x1 = x1.max(x);
-            y1 = y1.max(y);
-        }
-        let colour = quad[0].tint;
-        // A mark (a heart, a tab's picture) comes out as a block of its
-        // tint: this dump is for reading layouts in a terminal, and
-        // `ui::snapshot` is the harness that draws the pictures.
-        if skin.piece_of(quad[0].tex_layer).is_some() {
-            for y in y0..y1 {
-                for x in x0..x1 {
-                    blend(x, y, colour);
-                }
-            }
-            continue;
-        }
-        match glyphs.get(&quad[0].tex_layer) {
-            Some(&c) => {
-                let rows = crate::engine::font::glyph(c);
-                let cell_w = (x1 - x0).max(1) as f32 / crate::engine::font::GLYPH_WIDTH as f32;
-                let cell_h = (y1 - y0).max(1) as f32 / crate::engine::font::CELL as f32;
-                for row in 0..crate::engine::font::CELL {
-                    for column in 0..crate::engine::font::GLYPH_WIDTH {
-                        if !crate::engine::font::lit(&rows, row, column) {
-                            continue;
-                        }
-                        let px0 = x0 + (column as f32 * cell_w) as i64;
-                        let py0 = y0 + (row as f32 * cell_h) as i64;
-                        for y in py0..=(py0 + cell_h.ceil() as i64 - 1).max(py0) {
-                            for x in px0..=(px0 + cell_w.ceil() as i64 - 1).max(px0) {
-                                blend(x, y, colour);
-                            }
-                        }
-                    }
-                }
-            }
-            None => {
-                let flat = quad[0].tex_layer == UNTEXTURED;
-                // **The stand-in is tinted, because the shader tints.**
-                // A block icon needs a GPU to load, so it comes out here
-                // as a flat square standing for the picture -- and the
-                // square used to be one fixed blue-grey whatever tint the
-                // quad carried. That made every garment the same colour
-                // as every stone (see `types::garment_tint`, which is how
-                // twelve garments share four pictures), and it made the
-                // faint ghost in an empty body square look like a solid
-                // item lying in it: the one thing a picture of that
-                // screen is taken to check.
-                let fill = if flat {
-                    colour
-                } else {
-                    [
-                        0.40 * colour[0],
-                        0.44 * colour[1],
-                        0.52 * colour[2],
-                        colour[3],
-                    ]
-                };
-                for y in y0..y1 {
-                    for x in x0..x1 {
-                        blend(x, y, fill);
-                    }
-                }
-            }
-        }
-    }
-
-    let mut out = image::RgbImage::new(width, height);
-    for (index, p) in pixels.iter().enumerate() {
-        out.put_pixel(index as u32 % width, index as u32 / width, image::Rgb(*p));
-    }
-    out.save(path).expect("could not write the dump");
 }
 
 /// An axis-aligned rectangle in UI coordinates.
@@ -1250,14 +1149,13 @@ pub fn tappable(desktop: f32) -> f32 {
 
 /// Whether the layout should be drawn for a finger.
 ///
-/// [`lang::touch_primary`](crate::ui::lang::touch_primary) with one door
-/// left open for the tests, and the door is the whole reason this
-/// function exists. That one reads the environment into a `OnceLock`, so
-/// a process answers it once and for all -- which means the phone's
-/// layout could only be measured by running the suite a second time
-/// under a second environment, and a measurement that expensive is one
-/// nobody takes. The screens that grew touch sizes would have shipped
-/// with nothing checking them.
+/// What the game published ([`publish_primary_hand`]) with one door left
+/// open for the tests, and the door is the whole reason this function
+/// exists. The game's answer is a fact about the build, read once for the
+/// process -- which means a phone's layout could only be measured by
+/// running a suite a second time under a second build, and a measurement
+/// that expensive is one nobody takes. The screens that grew touch sizes
+/// would have shipped with nothing checking them.
 ///
 /// A thread-local rather than a global, because `cargo test` runs tests
 /// on several threads at once and a global would have one test's pretend
@@ -1266,7 +1164,7 @@ pub fn touch_layout() -> bool {
     if let Some(pretend) = PRETEND_TOUCH.with(std::cell::Cell::get) {
         return pretend;
     }
-    crate::ui::lang::touch_primary()
+    skin().primary_hand.is_finger()
 }
 
 // Read by the game, set only by the tests (`pretend_touch`): in the game
@@ -1277,7 +1175,7 @@ thread_local! {
 
 /// Makes this thread's layout functions answer for a finger (`Some(true)`),
 /// a pointer (`Some(false)`) or the platform (`None`).
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub fn pretend_touch(touch: Option<bool>) {
     PRETEND_TOUCH.with(|cell| cell.set(touch));
 }
@@ -1287,7 +1185,7 @@ pub fn pretend_touch(touch: Option<bool>) {
 /// Restored afterwards even if `body` panics, so a failing assertion
 /// inside one of these cannot leave the rest of the thread's tests
 /// measuring a phone they never asked for.
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub fn as_a_phone<T>(body: impl FnOnce() -> T) -> T {
     struct Restore(Option<bool>);
     impl Drop for Restore {
@@ -1305,7 +1203,7 @@ pub fn as_a_phone<T>(body: impl FnOnce() -> T) -> T {
 /// The general form of [`as_a_phone`]: a property that has to hold on a
 /// desktop *and* on a phone is one loop over `[false, true]` rather than
 /// the same assertions written twice.
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub fn with_touch<T>(touch: bool, body: impl FnOnce() -> T) -> T {
     struct Restore(Option<bool>);
     impl Drop for Restore {
@@ -1320,11 +1218,11 @@ pub fn with_touch<T>(touch: bool, body: impl FnOnce() -> T) -> T {
 
 /// The same, told what kind of pointer to answer for.
 ///
-/// **The tests cannot use [`tappable`].** `lang::touch_primary` reads the
-/// environment into a `OnceLock`, so a process answers it once; a
-/// property that could only be checked by running the suite twice under
-/// two environments is a property nobody would ever check. This is the
-/// form the assertions call.
+/// **The tests cannot use [`tappable`].** The game publishes its pointer
+/// once for the process ([`publish_primary_hand`]); a property that could
+/// only be checked by running the suite twice under two builds is a
+/// property nobody would ever check. This is the form the assertions
+/// call.
 pub fn tappable_when(desktop: f32, touch: bool) -> f32 {
     if touch {
         desktop.max(FINGER_SIDE)
@@ -1351,7 +1249,7 @@ const SCREEN_MARGIN: f32 = 0.06;
 /// chest's 1.34 -- the player's words were "the inventory looks strange,
 /// it is huge relative to the other screens", and it was: its body text
 /// was a size and a half of the settings screen's. Now every screen
-/// grows by *one* number ([`screen_growth`]), and this is how much of
+/// grows by *one* number (the game's `screen_growth`), and this is how much of
 /// it there is before the setting is touched: at 1.3 the pack comes to
 /// about 920 pixels of a 1280 window, the chest's slots are the pack's
 /// slots, and the writing is within a third of the menus' rather than
@@ -1368,43 +1266,6 @@ const SCREEN_MARGIN: f32 = 0.06;
 /// of air either side of it -- because the screens are not the same
 /// shape and a fraction has no idea which one it is looking at.
 const NATURAL_GROWTH: f32 = 1.3;
-
-/// How much bigger than authored every centred screen is drawn: the pack,
-/// a chest, a hearth, a station, the death notice.
-///
-/// **One number for all of them**, which is the whole of what it is for.
-/// Each screen used to ask [`Layout::fit`] about its *own* shape, and the
-/// answers differed by up to half: the pack is wide and low, so it had
-/// room to spare where the chest, tall and narrow, had run out -- and the
-/// pack's slots, its captions and its body text came out bigger than the
-/// same slots and the same words one screen over. A player moves between
-/// the pack and a chest a hundred times an hour; the squares have to be
-/// the same squares.
-///
-/// The number is what fits the union of the pack and a chest -- the
-/// widest and the tallest screen that is opened often -- so neither is
-/// ever grown past the glass by it. A screen taller still (a body with
-/// its rucksack tabs) takes [`Layout::no_more_than`] its own room, which
-/// only ever makes it smaller than the rest, never larger.
-///
-/// Rejected: sizing everything to the *smallest* of the screens' own
-/// answers across every kind. That is the corpse's rucksack page, opened
-/// a few times a life, setting the size of the pack every other minute.
-pub fn screen_growth(layout: Layout) -> f32 {
-    layout.fit(screen_extent())
-}
-
-/// What [`screen_growth`] is measured against: a chest's extent.
-///
-/// **Not the pack's any more.** The pack is three columns under a row
-/// of tabs now (`inventory_screen`, "the shape of the pack"), far wider
-/// than any other screen, and measured here it drew every chest and
-/// every station smaller to make room for columns they do not have. The
-/// pack gives way on its own (`inventory_screen::grow_by`), and the
-/// screens opened in the world share the chest's growth.
-pub fn screen_extent() -> (f32, f32) {
-    crate::ui::chest_screen::chest_extent()
-}
 
 /// What this window is, and therefore how to lay a screen out on it.
 ///
@@ -1451,8 +1312,15 @@ pub struct Layout {
 }
 
 impl Layout {
-    /// The layout for a window of this shape at this interface size.
+    /// The layout for a window of this shape at this interface size, for
+    /// whatever the game said points at it ([`skin`]).
     pub fn for_screen(aspect: f32, requested: f32) -> Self {
+        Self::for_skin(aspect, requested, skin())
+    }
+
+    /// The same, for a skin in hand rather than the one published: what
+    /// `for_screen` asks, with the game's answer.
+    pub fn for_skin(aspect: f32, requested: f32, skin: Skin) -> Self {
         Self {
             aspect: if aspect.is_finite() && aspect > 0.0 { aspect } else { 1.0 },
             requested: if requested.is_finite() && requested > 0.0 {
@@ -1462,7 +1330,7 @@ impl Layout {
             },
             touch: false,
         }
-        .with_touch(crate::ui::lang::touch_primary())
+        .with_touch(skin.primary_hand.is_finger())
     }
 
     /// The same layout, for a finger or a pointer whatever the platform
@@ -1483,12 +1351,12 @@ impl Layout {
     /// The same screen, held by a hand: the finger floor and the keyboard
     /// on. `for_screen` asks the platform, which in a test is a desktop
     /// whatever `as_a_phone` says, so a test of a phone layout asks here.
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub fn touch_for_screen(aspect: f32, requested: f32) -> Self {
         Self { touch: true, ..Self::for_screen(aspect, requested) }
     }
 
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub fn desktop() -> Self {
         Self::for_screen(16.0 / 9.0, 1.0)
     }
@@ -1609,7 +1477,7 @@ impl Layout {
     /// `growth`, or less if a screen of this extent would leave the glass
     /// at it -- and never under 1.0.
     ///
-    /// What a screen grown by [`screen_growth`] asks about its *own*
+    /// What a screen grown by a shared growth (a game's `screen_growth`) asks about its *own*
     /// shape: the shared number is what fits the pack and a chest, and a
     /// screen taller than both has to stop where its own room runs out.
     pub fn no_more_than(&self, growth: f32, extent: (f32, f32)) -> f32 {
@@ -1633,7 +1501,7 @@ impl Layout {
     /// the game draws needs to ask this, because [`fit`](Self::fit)
     /// already applies it. Left in the build it is one dead-code warning
     /// in a repository whose standard is that there are none.
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub fn ceiling(&self, extent: (f32, f32)) -> f32 {
         self.fit_wanted(f32::INFINITY, extent)
     }
@@ -1785,7 +1653,7 @@ pub const KEYBOARD_TOP: f32 = -0.10;
 /// appends every piece of the interface into one list and has no
 /// painter in hand between them. See that method for why the origin
 /// matters more than the factor.
-pub fn scale_about(vertices: &mut [HotbarVertex], origin: (f32, f32), scale: f32) {
+pub fn scale_about(vertices: &mut [UiVertex], origin: (f32, f32), scale: f32) {
     if !scale.is_finite() || (scale - 1.0).abs() < 1e-4 {
         return;
     }
@@ -1815,7 +1683,7 @@ pub fn scale_about(vertices: &mut [HotbarVertex], origin: (f32, f32), scale: f32
 /// is not compiled into the game. It stays here rather than in the test
 /// module because it belongs beside the palette it judges -- somebody
 /// adding a colour should meet this function on the way past.
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub fn contrast(a: [f32; 4], b: [f32; 4]) -> f32 {
     let luminance = |c: [f32; 4]| 0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2];
     let (x, y) = (luminance(a), luminance(b));
@@ -1836,7 +1704,7 @@ pub fn contrast(a: [f32; 4], b: [f32; 4]) -> f32 {
 /// not one still waiting to be mixed.
 ///
 /// See `a_thumb_button_can_be_read_against_the_world_behind_it`.
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub fn over(top: [f32; 4], bottom: [f32; 4]) -> [f32; 4] {
     let a = top[3];
     [
@@ -1882,7 +1750,7 @@ pub fn scale_to_fit(rect: Rect, text: &str, fill: f32) -> f32 {
 /// whatever inverts the growth has to subtract it first. See
 /// `chat::keyboard_lift`, which both sides call so there is only one
 /// number.
-pub fn shift(vertices: &mut [HotbarVertex], (dx, dy): (f32, f32)) {
+pub fn shift(vertices: &mut [UiVertex], (dx, dy): (f32, f32)) {
     if !dx.is_finite() || !dy.is_finite() || (dx == 0.0 && dy == 0.0) {
         return;
     }
@@ -1895,8 +1763,8 @@ pub fn shift(vertices: &mut [HotbarVertex], (dx, dy): (f32, f32)) {
 /// [`shift`] straight up: what the chat's keyboard clearance was before
 /// the chat learnt to step sideways past the thumbs. Kept for the tests
 /// that lift a picture of the chat the way the frame once did.
-#[cfg(test)]
-pub fn lift(vertices: &mut [HotbarVertex], dy: f32) {
+#[cfg(any(test, feature = "test-support"))]
+pub fn lift(vertices: &mut [UiVertex], dy: f32) {
     if !dy.is_finite() || dy == 0.0 {
         return;
     }
@@ -2006,8 +1874,8 @@ pub struct RowStyle {
 
 /// Collects UI geometry.
 pub struct Painter {
-    pub vertices: Vec<HotbarVertex>,
-    font: crate::engine::texture::FontAtlas,
+    pub vertices: Vec<UiVertex>,
+    font: FontAtlas,
     /// Which skin the shared widgets draw in. See `Theme`.
     theme: Theme,
     /// Which pictures the panels, cells and boards are drawn out of.
@@ -2134,7 +2002,7 @@ impl Screen {
 /// coordinate, not which line it belongs to, and a test cannot tell a
 /// caption's `C` from a count's `1`. Recording the *call* gives a test
 /// the one thing it needs, which is a box round each line.
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 #[derive(Debug, Clone, PartialEq)]
 pub struct Written {
     pub rect: Rect,
@@ -2142,7 +2010,7 @@ pub struct Written {
     pub scale: f32,
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 thread_local! {
     static WRITTEN: std::cell::RefCell<Option<Vec<Written>>> =
         const { std::cell::RefCell::new(None) };
@@ -2160,7 +2028,7 @@ thread_local! {
 /// A thread-local and not a global, for the reason `PRETEND_TOUCH` is
 /// one: `cargo test` runs several tests at once and a global would have
 /// one test recording another test's screen.
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub fn while_recording_text<T>(body: impl FnOnce() -> T) -> (T, Vec<Written>) {
     struct Restore(Option<Vec<Written>>);
     impl Drop for Restore {
@@ -2183,7 +2051,7 @@ pub fn while_recording_text<T>(body: impl FnOnce() -> T) -> (T, Vec<Written>) {
 /// -- a count sitting on the lip of its own slot, a reading laid over
 /// the gauge it describes -- because the vertex list has no idea which
 /// quads are a slot and which are a letter. Recording the call does.
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Furniture {
     /// One square of a grid: a slot in the pack, a chest or the belt.
@@ -2215,14 +2083,14 @@ pub enum Furniture {
     Panel,
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Placed {
     pub rect: Rect,
     pub what: Furniture,
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 thread_local! {
     static PLACED: std::cell::RefCell<Option<Vec<Placed>>> =
         const { std::cell::RefCell::new(None) };
@@ -2233,7 +2101,7 @@ thread_local! {
 /// A thread-local for [`while_recording_text`]'s reasons, and nestable
 /// with it so one pass answers both -- which is what a test comparing
 /// the two needs.
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub fn while_recording_furniture<T>(body: impl FnOnce() -> T) -> (T, Vec<Placed>) {
     struct Restore(Option<Vec<Placed>>);
     impl Drop for Restore {
@@ -2257,7 +2125,7 @@ pub fn while_recording_furniture<T>(body: impl FnOnce() -> T) -> (T, Vec<Placed>
 /// this question ask it the same way -- they were eight copies of the
 /// same four comparisons, and two of the copies had a `<=` where the
 /// others had a `<`.
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub fn crossing(a: Rect, b: Rect, slack: f32) -> bool {
     a.x0 < b.x1 - slack && a.x1 > b.x0 + slack && a.y0 < b.y1 - slack && a.y1 > b.y0 + slack
 }
@@ -2266,7 +2134,7 @@ pub fn crossing(a: Rect, b: Rect, slack: f32) -> bool {
 ///
 /// The other half of [`crossing`]: a label on a button is *supposed* to
 /// be over it, and what tells the two cases apart is this.
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub fn holds(outer: Rect, inner: Rect, slack: f32) -> bool {
     inner.x0 >= outer.x0 - slack
         && inner.x1 <= outer.x1 + slack
@@ -2282,12 +2150,12 @@ pub fn holds(outer: Rect, inner: Rect, slack: f32) -> bool {
 /// caption in the game for two rows of nothing; one that ignored the
 /// rows would miss a `y` hanging into a slot. This is the allowance, and
 /// it is the pair `hud` and the pack's slot watchdog already used.
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub fn descender_slack(scale: f32) -> f32 {
-    PIXEL * scale * (crate::engine::font::GLYPH_HEIGHT - crate::engine::font::CAP_HEIGHT) as f32
+    PIXEL * scale * (crate::font::GLYPH_HEIGHT - crate::font::CAP_HEIGHT) as f32
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 fn record_furniture(rect: Rect, what: Furniture) {
     PLACED.with(|cell| {
         if let Some(list) = cell.borrow_mut().as_mut() {
@@ -2298,7 +2166,7 @@ fn record_furniture(rect: Rect, what: Furniture) {
 
 impl Default for Painter {
     fn default() -> Self {
-        Self::new(crate::engine::texture::FontAtlas::for_test())
+        Self::new(FontAtlas::for_test())
     }
 }
 
@@ -2310,9 +2178,9 @@ impl Painter {
     /// every other screen built through `new` or `onto` stayed stone
     /// whatever `[material] world` said -- one interface on the screens
     /// that asked the sheet and another on the ones that did not.
-    pub fn new(font: crate::engine::texture::FontAtlas) -> Self {
-        let theme = crate::ui::style::theme(crate::ui::style::Surface::World);
-        crate::ui::style::writing_on(theme.is_light());
+    pub fn new(font: FontAtlas) -> Self {
+        let theme = crate::style::theme(crate::style::Surface::World);
+        crate::style::writing_on(theme.is_light());
         Self {
             vertices: Vec::new(),
             font,
@@ -2332,11 +2200,11 @@ impl Painter {
     /// `into_vertices`. The capacity survives the round trip, which is
     /// the point.
     pub fn onto(
-        font: crate::engine::texture::FontAtlas,
-        vertices: Vec<HotbarVertex>,
+        font: FontAtlas,
+        vertices: Vec<UiVertex>,
     ) -> Self {
-        let theme = crate::ui::style::theme(crate::ui::style::Surface::World);
-        crate::ui::style::writing_on(theme.is_light());
+        let theme = crate::style::theme(crate::style::Surface::World);
+        crate::style::writing_on(theme.is_light());
         Self {
             vertices,
             font,
@@ -2349,11 +2217,11 @@ impl Painter {
 
     /// The same, in the menu's skin. See `Theme`.
     pub fn onto_themed(
-        font: crate::engine::texture::FontAtlas,
-        vertices: Vec<HotbarVertex>,
+        font: FontAtlas,
+        vertices: Vec<UiVertex>,
         theme: Theme,
     ) -> Self {
-        crate::ui::style::writing_on(theme.is_light());
+        crate::style::writing_on(theme.is_light());
         Self {
             vertices,
             font,
@@ -2397,7 +2265,7 @@ impl Painter {
         self.content
     }
 
-    pub fn into_vertices(self) -> Vec<HotbarVertex> {
+    pub fn into_vertices(self) -> Vec<UiVertex> {
         self.vertices
     }
 
@@ -2410,7 +2278,7 @@ impl Painter {
             [rect.x1, rect.y1],
             [rect.x0, rect.y1],
         ] {
-            self.vertices.push(HotbarVertex {
+            self.vertices.push(UiVertex {
                 position,
                 uv: [0.0, 0.0],
                 tex_layer: UNTEXTURED,
@@ -2439,7 +2307,7 @@ impl Painter {
             ([rect.x1, rect.y1], top),
             ([rect.x0, rect.y1], top),
         ] {
-            self.vertices.push(HotbarVertex {
+            self.vertices.push(UiVertex {
                 position,
                 uv: [0.0, 0.0],
                 tex_layer: UNTEXTURED,
@@ -2454,7 +2322,7 @@ impl Painter {
     /// edge of the quad takes the *smaller* v. Getting that backwards
     /// draws the whole interface upside down -- the same trap the block
     /// face UVs carry, and the reason `hotbar::push_quad` says so too.
-    pub(crate) fn picture(&mut self, rect: Rect, layer: u32, (u0, v0, u1, v1): (f32, f32, f32, f32), tint: [f32; 4]) {
+    pub fn picture(&mut self, rect: Rect, layer: u32, (u0, v0, u1, v1): (f32, f32, f32, f32), tint: [f32; 4]) {
         for (position, uv) in [
             ([rect.x0, rect.y0], [u0, v1]),
             ([rect.x1, rect.y0], [u1, v1]),
@@ -2463,7 +2331,7 @@ impl Painter {
             ([rect.x1, rect.y1], [u1, v0]),
             ([rect.x0, rect.y1], [u0, v0]),
         ] {
-            self.vertices.push(HotbarVertex {
+            self.vertices.push(UiVertex {
                 position,
                 uv,
                 tex_layer: layer,
@@ -2472,8 +2340,8 @@ impl Painter {
         }
     }
 
-    /// One of the interface's marks (`Piece::Stomach`, `Piece::Drop`),
-    /// whole, over `rect`, in its own colours.
+    /// One of the interface's marks (a game's stomach, its drop of
+    /// water), whole, over `rect`, in its own colours.
     ///
     /// Untinted: a mark is a drawing
     /// whose colours are the drawing -- a pink stomach multiplied by the
@@ -2481,14 +2349,14 @@ impl Painter {
     /// so a painter with no skin (every test, `Skin::NONE`) can fall back
     /// to the five-cell mark it had before there were pictures.
     #[must_use]
-    pub fn mark(&mut self, rect: Rect, piece: Piece) -> bool {
+    pub fn mark(&mut self, rect: Rect, piece: impl Mark) -> bool {
         self.mark_tinted(rect, piece, [1.0, 1.0, 1.0, 1.0])
     }
 
     /// The same, multiplied by `tint`: a mark greyed with the control it
     /// labels (a tab that cannot be opened) without a second picture.
     #[must_use]
-    pub fn mark_tinted(&mut self, rect: Rect, piece: Piece, tint: [f32; 4]) -> bool {
+    pub fn mark_tinted(&mut self, rect: Rect, piece: impl Mark, tint: [f32; 4]) -> bool {
         let Some(layer) = self.skin.layer(piece) else {
             return false;
         };
@@ -2501,7 +2369,7 @@ impl Painter {
     /// the screen. It was a groove four skin texels deep -- the loudest
     /// line on every stone panel, drawn under every title.
     pub fn rule(&mut self, x0: f32, x1: f32, y: f32, _colour: [f32; 4]) {
-        #[cfg(test)]
+        #[cfg(any(test, feature = "test-support"))]
         record_furniture(Rect::new(x0, y - RULE_THICKNESS / 2.0, x1, y + RULE_THICKNESS / 2.0), Furniture::Rule);
         self.quad(Rect::new(x0, y - HAIR / 2.0, x1, y + HAIR / 2.0), self.theme.light);
     }
@@ -2634,7 +2502,7 @@ impl Painter {
     /// screen and as a hole cut in the wallpaper on the next. One panel,
     /// one way of standing on what is behind it.
     pub fn panel(&mut self, rect: Rect) {
-        #[cfg(test)]
+        #[cfg(any(test, feature = "test-support"))]
         record_furniture(rect, Furniture::Panel);
         self.shadow(rect);
         self.slab(rect, self.theme.panel);
@@ -2776,7 +2644,7 @@ impl Painter {
     /// One square of a grid: a recess with a hairline edge, all of it
     /// inside the rectangle the screen hit-tests.
     pub fn cell(&mut self, rect: Rect, face: [f32; 4]) {
-        #[cfg(test)]
+        #[cfg(any(test, feature = "test-support"))]
         record_furniture(rect, Furniture::Cell);
         self.bevelled(rect, face, false);
     }
@@ -2784,7 +2652,7 @@ impl Painter {
     /// The groove a meter runs in: a recess, flat. The fill, the hairline
     /// and the mark are drawn over it by the caller.
     pub fn track(&mut self, rect: Rect, colour: [f32; 4]) {
-        #[cfg(test)]
+        #[cfg(any(test, feature = "test-support"))]
         record_furniture(rect, Furniture::Track);
         self.quad(rect, colour);
     }
@@ -2819,7 +2687,7 @@ impl Painter {
     /// the inventory, the chest, the death screen -- so they cannot
     /// drift into looking like three different games.
     pub fn deep_panel(&mut self, rect: Rect) {
-        #[cfg(test)]
+        #[cfg(any(test, feature = "test-support"))]
         record_furniture(rect, Furniture::Panel);
         // A shadow under it, and then the slab. The shadow is what makes
         // it an object lying on the world rather than a hole cut in it;
@@ -2896,10 +2764,10 @@ impl Painter {
         // **Through the style sheet**: the title's size and colour are
         // its role's, and an override on `<screen>.title` moves or
         // restyles it on this screen alone.
-        let (scale, accent) = crate::ui::style::text_of("title", title_scale(), self.theme.accent);
+        let (scale, accent) = crate::style::text_of("title", title_scale(), self.theme.accent);
         let cap = PIXEL * scale * CAP_HEIGHT as f32;
         let at = Rect::new(band.x0 + 0.008 + indent, words.centre_y() - cap / 2.0, band.x1, words.centre_y() + cap / 2.0);
-        let Some(at) = crate::ui::style::place("title", at) else {
+        let Some(at) = crate::style::place("title", at) else {
             self.rule(band.x0, band.x1, rule_y, self.theme.dark);
             return band.y0;
         };
@@ -2940,7 +2808,7 @@ impl Painter {
     pub fn text(&mut self, text: &str, left: f32, top: f32, scale: f32, colour: [f32; 4]) {
         // The box this line occupies, kept so a test can ask what
         // overlaps what. See `while_recording_text`.
-        #[cfg(test)]
+        #[cfg(any(test, feature = "test-support"))]
         if !text.trim().is_empty() {
             WRITTEN.with(|cell| {
                 if let Some(lines) = cell.borrow_mut().as_mut() {
@@ -3000,7 +2868,7 @@ impl Painter {
                     ([rect.x1, rect.y1], [u1, v0]),
                     ([rect.x0, rect.y1], [u0, v0]),
                 ] {
-                    self.vertices.push(HotbarVertex {
+                    self.vertices.push(UiVertex {
                         position,
                         uv,
                         tex_layer: layer,
@@ -3094,7 +2962,7 @@ impl Painter {
             self.pressable(rect, text, press, enabled);
             return;
         }
-        #[cfg(test)]
+        #[cfg(any(test, feature = "test-support"))]
         record_furniture(rect, Furniture::Button);
         let fill = match press {
             Press::Idle => self.theme.row_selected,
@@ -3124,7 +2992,7 @@ impl Painter {
     /// The rectangle is the whole row, finger-high on a phone, and it is
     /// the rectangle hit-tested: only the drawing is lighter.
     pub fn menu_item(&mut self, rect: Rect, text: &str, press: Press, enabled: bool, label_scale: f32) {
-        #[cfg(test)]
+        #[cfg(any(test, feature = "test-support"))]
         record_furniture(rect, Furniture::Button);
         let lit = enabled && press != Press::Idle;
         if lit {
@@ -3155,7 +3023,7 @@ impl Painter {
     /// is over the label, so the ring is what shows the tap landed), and a
     /// dark face with the panel's own faint edge when it cannot be pressed.
     pub fn board(&mut self, rect: Rect, press: Press, enabled: bool) {
-        #[cfg(test)]
+        #[cfg(any(test, feature = "test-support"))]
         record_furniture(rect, Furniture::Button);
         let (fill, edge) = match (enabled, press) {
             (false, _) => (self.theme.disabled, self.theme.light),
@@ -3202,7 +3070,7 @@ impl Painter {
         let (words, scale) = button_words(rect, text, self.content);
         let text = words.as_str();
         if showing {
-            #[cfg(test)]
+            #[cfg(any(test, feature = "test-support"))]
             record_furniture(rect, Furniture::Button);
             self.quad(rect, self.theme.row_selected);
             self.quad(Rect::new(rect.x0, rect.y0, rect.x1, rect.y0 + HAIR * 2.0), self.theme.accent);
@@ -3316,7 +3184,7 @@ impl Painter {
         // A value that is shown rather than edited -- a settings row, a
         // world type. `caret` is the blink, and where it goes is the
         // end, because there is nowhere else for it to be.
-        let shown = crate::ui::field::TextField::with(text);
+        let shown = crate::field::TextField::with(text);
         self.text_field(rect, &shown, "", focused, focused && caret);
     }
 
@@ -3331,12 +3199,12 @@ impl Painter {
     pub fn text_field(
         &mut self,
         rect: Rect,
-        field: &crate::ui::field::TextField,
+        field: &crate::field::TextField,
         placeholder: &str,
         focused: bool,
         caret: bool,
     ) {
-        #[cfg(test)]
+        #[cfg(any(test, feature = "test-support"))]
         record_furniture(rect, Furniture::Field);
         // A well with writing in it. Focus is a bright rim inside the
         // well rather than a coloured frame around it -- see `button`

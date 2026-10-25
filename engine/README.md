@@ -24,3 +24,4 @@ time. So far:
 |---|---|
 | `bad_engine_platform` | the window, keys, mouse and fingers as plain values; the winit backend (the only code naming winit); clipboard, console, crash log; Android logcat, asset unpack and activity glue |
 | `bad_engine_audio` | the output device and its silent fallback (the only code naming cpal); the mixer on the audio thread; a composer that writes music as it plays from a book of motifs and moods the game hands it; underrun watch, thread priority, Ogg Vorbis and WAV clips |
+| `bad_engine_ui` | the interface's vertex, widgets laid out in their own space with every hit test the exact inverse of what draws it, text fields and a phone's input method kept in step with them, held keys and key bindings by name, a style sheet of roles re-read while running, a pixel font's metrics and atlas (the sheet is the game's), and a CPU rasteriser for pictures of screens without a card |
