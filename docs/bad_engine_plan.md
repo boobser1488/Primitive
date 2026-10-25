@@ -1,0 +1,132 @@
+# Bad Engine — plan for taking the engine out of Primitive
+
+Written 2026-10-25 from `content-1.5` at `b1005f66` by a read-only planning pass. Nothing is moved yet; every step below waits for the owner's go-ahead.
+
+Owner's decisions: name **Bad Engine** (crates `bad_engine_*`, repo `bad-engine`), licence **MIT**, the README says plainly that the code was written by AI and needs review before serious use.
+
+## 0. What the code shows
+
+- The engine is ~10–12% of the code: of ~405k non-test lines (shared 110k, server 88k, client 206k) a clean engine core is ~45–55k.
+- The knot is five files: `primitive_shared/src/voxel/types.rs` (11.9k), `voxel/blocks.rs` (14k), `primitive_client/src/engine/mesh.rs` (12.5k), `primitive_server/src/lib.rs` (20k; `tick_loop` ~2.3k), `primitive_client/src/lib.rs` (10k; `run` ~4.3k).
+- `renderer.rs` really knows nothing about players; `mesh.rs` does (321 `BLOCK_*` refs, 30 game modules), as do `texture.rs`, `meadow.rs`, `breeze.rs`, `year.rs`, `lod.rs`, `particles.rs`.
+- No block registry: 558 `pub const BLOCK_*`; engine predicates (`is_opaque`, `is_collidable`) carry game exceptions. `blocks::BLOCKS` mixes engine facts (shape, opacity, emission, faces) with game facts (tier, drop, weight).
+- Protocol: one bincode enum each way (~90 variants), tag order = wire, `PROTOCOL_VERSION = 79`; ~15 variants are engine-shaped.
+- Licence: code is Apache-2.0 today, art all rights reserved. The MIT engine must not carry `assets/fonts/primitive.png`, `MOON_ROWS` (sky.wgsl), `pebble_art`, the 39 model functions in `mesh.rs`, the music motifs, any texture or model. The only other contributor account touched README and screenshots only.
+
+## 1. The map
+
+| Location | Verdict | Notes |
+|---|---|---|
+| client `platform/` (mod, winit_backend, android, clipboard, console), `crash.rs`, `net/trust.rs` | ENGINE | no references out of the folder |
+| `platform/touch.rs`, `brand.rs`, `embedded.rs`, `game.rs`, `my_client.rs` | GAME | |
+| `engine/renderer, shadow, sky, fog, camera, frustum, sections, arena, gpu_timing, capture, grade, haze, sun_fx, stars, lamp_shadow, water, curvature, lighting(quality), mod_pass` | ENGINE, small cuts | sky takes plain numbers (`SkyInputs`); `MOON_ROWS` injected by the game; lamp_shadow reads an emission column |
+| `engine/texture.rs` | SPLIT | engine: atlas builder, `AtlasSplit`, `FaceLayers` table; game: blocks.toml reader, animal sheets, extras |
+| `engine/mesh.rs` | SPLIT (hardest) | engine: `Vertex` bits, faces, AO, `Neighbourhood`, `MeshBuffers`, merge, T-junction lattice, cube/cross/flat; game: snow/drift, turf lips, 39 model functions |
+| `engine/mesher.rs` | ENGINE | tint grid instead of `&WorldGen` |
+| `engine/lod.rs`, `particles.rs`, `opt.rs`, `*_repro.rs` | SPLIT | |
+| `engine/year, meadow, breeze, critters, relief, plant_model, item_model, pebble_art, map_paper, tracks, sway` | GAME | the engine keeps the shader features |
+| view-model hands | SPLIT | the over-the-world pass + `HandVertex` engine; hands/body logic game |
+| `logic/physics.rs`, `chunk_manager.rs` | SPLIT | sweep/step-up and chunk store engine; rafts, spikes, equipment game |
+| `logic/keyframes.rs`, `bbmodel.rs` | ENGINE | |
+| `ui/widgets, field, ime, input, split_bar, orbit_smooth`, keybind/style mechanism, `engine/font.rs` (code) | ENGINE | cut 4 upward refs in widgets |
+| `ui/snapshot.rs` | SPLIT | rasteriser engine, fixtures game |
+| `audio/mixer, clip, ahead, watch, priority, glitch`, composer algorithm, device, vorbis decode | ENGINE | motifs are art |
+| `frame/streaming.rs` | ENGINE | the frame order stays game; "acquire first" written into the engine host |
+| `scenario/` | GAME | engine part: frame-driven ticks, frame floor, `test_gpu`, shot writer |
+| shared `voxel/packed, lighting`, `world/wrap`, `wire/net` | ENGINE | small cuts |
+| shared `voxel/types.rs`, `blocks.rs`, `geometry.rs` | SPLIT | ids/chunk/sizes engine; constants and predicates game |
+| shared `dig, drift, weathering`, `protocol, notice, form`, worldgen, season, weather, … | GAME | engine gets a `ChunkSource` trait |
+| fluid (shared + server water) | SPLIT, later | |
+| shared `rustmod.rs` | SPLIT | `hook!`, `Stamp`, fingerprint, `adopt` engine |
+| server `TickPacer`, `TickSchedule`, timers, accept loop, `WorldClock`, `world.rs`, `chunkgen`, `simulation`, `rng`, `credentials` | ENGINE | |
+| server `net/connection.rs`, `players`, `owed`, `gate`, `anticheat` | SPLIT | |
+| server `stores, profiles, commands, plugins`, `logic/*`, `game/`, `my_rules` | GAME | |
+| `primitive_modapi`, assets, Android packaging | GAME | engine gets the asset *format*; packaging over engine `platform::android` |
+
+## 2. Couplings and their cuts
+
+- **a. Block facts in hot loops** → `bad_engine_core::BlockTable`: 65,536 `Copy` entries (shape, opacity, emission, opaque/cutout/translucent/liquid/collidable, cover mask, turns, seal per face), filled once by the game from its predicates; test over every id. Precedent: `mesh::cover_table`. Rejected: generic `B: Blocks` (type parameter through ~30k lines, built at the wrong opt level), `dyn Blocks` (virtual call per face). Measure cost before landing.
+- **b. Custom geometry** → `trait BlockModels { emit, boxes }`, cold path only; physics and anticheat keep one sweep (`physics_anticheat_agreement_tests`).
+- **c. Which picture a face wears** → game-filled `FaceLayers` + per-chunk `FaceLook` callback; the engine never sees a season.
+- **d.** `build_mesh(&WorldGen)` → per-column tint grid in `Neighbourhood`.
+- **e.** light through partial blocks → seal-per-face column.
+- **f.** LOD → `keep_coarse` column + `sea_level` parameter.
+- **g.** sky → `SkyInputs` of floats; moon picture via shader specialisation.
+- **h.** UI → `UiVertex` + a `Skin` value.
+- **i.** renderer upward seams → move `ActorVertex`/`HandVertex` into the engine; skin list as a constructor argument.
+- **j.** protocol → engine does not own messages; `read_message<M>`, a `Handshake` trait, a `Wire` trait; game enums unchanged byte for byte. Rejected for now: `ServerMessage<G>` (moves every tag).
+- **k.** server → `World<S: ChunkSource>`, accept/connection skeleton, tick pacer, `trait Game { tick, on_message, save }`.
+- **l.** mod fingerprint → each engine crate its own `FINGERPRINT`, folded into the game's; `STAMP_LAYOUT` unchanged.
+- **m.** env switches → engine takes a prefix from the game (default `BAD_`), `PRIMITIVE_*` keeps working.
+
+## 3. Crate layout (under `engine/` in this workspace until step 11)
+
+```
+bad_engine_core      ids, ChunkPos, Chunk, CHUNK_SIZE_*, packed sections, BlockTable, wrap, rng, WorldClock, hook!/Stamp/adopt/fingerprint
+bad_engine_voxel     lighting, AABB/ray sweep, mesh core, Neighbourhood, LOD, mesher pool (feature "mesh", off for the server)
+bad_engine_net       framing, Noise handshake, trust store, bounded queue + owed
+bad_engine_server    accept loop, connections, chunk pump, chunkgen pool, World<S>, players, gate, movement anticheat core, credentials
+bad_engine_platform  platform/, crash, asset unpack — the only crate naming winit
+bad_engine_ui        UiVertex, widgets, Layout, field, ime, input, keybind/theme mechanism, font metrics, snapshot rasteriser
+bad_engine_render    GraphicsState, renderer, shadow, sky, fog, atlas + AtlasSplit, camera, frustum, …, shaders
+bad_engine_audio     mixer, clip, composer, vorbis decode, silent device
+bad_engine_test      test_gpu (feature), offscreen PNG, byte compare, frame-driven clock
+```
+Graph: core ← voxel ← server; core ← net ← server; platform, audio standalone; core ← ui; {core, voxel, ui, platform} ← render; {render, server, net} ← test. Game crates depend on engine crates, never the reverse. Old paths keep working through `pub use`.
+
+## 4. Order of work
+
+Each step is one branch merged into `content-1.5` only when: clippy silent; `cargo test --workspace` green with the same test count; scenarios pass; golden frames byte-identical; bincode and save fixtures unchanged; the Android cdylib builds; workspace mods build. Moves are `git mv` + re-exports.
+
+| # | Step | Content | Size | Risk |
+|---|---|---|---|---|
+| 0 | gates | golden-frame hashes, wire-bytes test, old-saves check, boundary test (no `primitive`/`BLOCK_` under `engine/`), bench baseline, empty `engine/` with MIT LICENSE | ~400 new lines | low |
+| 1 | platform | `platform/` minus touch, `crash.rs`; winit tables moved verbatim; `android_main` stays | ~2.8k | medium (device check by hand) |
+| 2 | audio | mixer…composer; motifs passed as data; `--export-sounds` byte-identical | ~3.3k + 1.5k tests | low |
+| 3 | ui | UiVertex, widgets, field, ime, input, font code, snapshot rasteriser; layout and its hit-test inverse together | ~7k | medium |
+| 4 | core | ChunkPos, Chunk, BlockId, packed, wrap, net, hook!/Stamp/adopt; fingerprint fold; serde order unchanged | ~2.5k | medium |
+| 5 | render-infra | camera, frustum, sections, arena, gpu_timing, capture, grade, AtlasSplit, mod_pass, opt engine half, test_gpu | ~5k | low–medium |
+| 6 | block-table | BlockTable + every-id test; lighting moves to voxel; before/after light ms and bench | ~1.8k | high |
+| 7 | collision | sweep core behind `BoxSource`, physics and anticheat both call it | ~1.5k | high |
+| 8 | renderer | renderer, shadow, sky, fog, haze, sun_fx, stars, lamp_shadow, particle core, shaders, atlas builder with layer order kept exactly | ~16k | high |
+| 9a–c | mesh | vertex/faces/AO; Neighbourhood, MeshBuffers, merge, pool, LOD; build_mesh split with `BlockModels`/`FaceLook` | ~7k to engine | highest |
+| 10a–c | server | pacer/schedule/accept/chunkgen/players/owed/credentials/gate; `World<S>`; `trait Game` | ~7k | high (10c may stall; fine to stop after 10b) |
+| 11 | second-game + split | `engine/examples/cubes` (4 blocks, flat world) proving no stone age inside; `git subtree split` to the Bad Engine repo; game depends on a git tag; publish after `cubes` builds | ~1k | medium |
+
+~60k lines move. Steps 1–5: a few sessions each; 6–10: several each. Work can pause after step 5 without harm. Steps 6 and 9 need before/after performance numbers.
+
+## 5. Risks — do not
+
+- change save formats (`Chunk`, `ChunkPos`, `SaveFile` serde order; `BlockId = u16`; y-major index; `MOD_KINDS` order);
+- wrap or reorder protocol enums (a shape change = version bump with its paragraph);
+- touch the Android chain (winit 0.29 → android-activity 0.5 → GameActivity 2.0.2), rename the `primitive` library, move `android_main`;
+- break the atlas contract (2048 layers, 11-bit layer field, 20-byte vertex, `layout_entries`/`bind_entries`/`specialise`, allocation order, `atlas_split_repro` byte-match);
+- move drawing without its hit-test inverse;
+- move `GraphicsState::acquire` from the top of the frame or split the streaming budgets;
+- change `STAMP_LAYOUT`, or let engine fingerprints go unfolded;
+- give `test_gpu` more than one device per test binary;
+- do a big-bang branch, add an ECS, rename modules or `PRIMITIVE_*` variables, strip the "why" comments, publish before `cubes` builds, or let the server link wgpu;
+- put any art in the MIT repository; keep the GameActivity jar's Apache notice; don't claim more about copyright in AI-written code than the owner can.
+
+## 6. README draft
+
+```markdown
+# Bad Engine
+
+A voxel engine in Rust: chunked worlds with packed storage and flood-fill
+light, a greedy mesher with ambient occlusion, a wgpu renderer (shadows,
+sky, fog, a texture atlas that splits itself for GLES phones), a pixel UI
+toolkit, a generated-music mixer, an authoritative client/server loop with
+Noise-encrypted connections, and a scripted test harness that plays a real
+server and client together. Desktop and Android.
+
+**This engine was written by an AI (Claude, by Anthropic) at its author's
+direction.** No human has independently reviewed the code. It came out of
+a game, it runs that game, and it has tests — none of which means it is
+correct, secure or fit for your purpose. If you use it for anything that
+matters, review it yourself first: the networking, the encryption and the
+password handling in particular.
+
+Licence: MIT (see `LICENSE`). The engine ships with no art; the textures,
+font, models and music of the game it came from are not part of it.
+```
