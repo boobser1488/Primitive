@@ -179,6 +179,12 @@ impl Tap {
     }
 
     /// One stereo frame of music.
+    ///
+    /// **Not `Iterator::next`, though it reads like one**: the tap never
+    /// ends -- a starved ring is a fade, not the end of the music -- and an
+    /// `Option` to unwrap on every frame of the device callback is a branch
+    /// that can only ever go one way.
+    #[allow(clippy::should_implement_trait)]
     #[inline]
     pub fn next(&mut self) -> (f32, f32) {
         match self.ring.pop() {

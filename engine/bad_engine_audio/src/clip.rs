@@ -33,6 +33,12 @@ impl Clip {
         self.samples.len()
     }
 
+    /// No samples at all -- what a decoder refuses to hand back, and what a
+    /// replacement file of nothing would otherwise become.
+    pub fn is_empty(&self) -> bool {
+        self.samples.is_empty()
+    }
+
     /// How long it lasts. Printed at startup and held under a limit by the
     /// tests, so a recording cannot quietly become a ten-second one.
     pub fn seconds(&self) -> f32 {

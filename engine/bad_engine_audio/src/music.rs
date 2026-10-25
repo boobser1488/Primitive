@@ -686,6 +686,10 @@ impl Composer {
     }
 
     /// One stereo frame.
+    ///
+    /// Not `Iterator::next` for the reason `Tap::next` gives: the music
+    /// does not end, it rests, and a rest is frames of silence.
+    #[allow(clippy::should_implement_trait)]
     #[inline]
     pub fn next(&mut self) -> (f32, f32) {
         let dt = 1.0 / self.rate;
