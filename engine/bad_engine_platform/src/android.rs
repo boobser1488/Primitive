@@ -5,7 +5,8 @@
 //! not files.** The textures, the block table, the sounds -- all of it
 //! is inside the APK, which is a zip the system mounts read-only and
 //! hands out through an asset manager. `std::fs::read` cannot see any of
-//! it, and fifty-four places in this client call `std::fs::read`.
+//! it, and fifty-four places in the game this came out of call
+//! `std::fs::read`.
 //!
 //! ## Why unpack rather than abstract
 //!
@@ -23,8 +24,9 @@
 //! storage and a second of the first launch, and it costs the desktop
 //! nothing at all, because none of this is compiled there.
 //!
-//! **That was before `embedded.rs`, and today the list is empty.** Every
-//! texture, recording and model is compiled into the library and read
+//! **That was before the game's `embedded.rs`, and today its list is
+//! empty.** Every texture, recording and model is compiled into the
+//! library and read
 //! from there when no file on disk replaces it, so unpacking them only
 //! put a second copy in the APK and a third on the phone. The machinery
 //! stays for a file that one day cannot be embedded; see
@@ -59,6 +61,28 @@ use std::path::{Path, PathBuf};
 // `Cargo.toml` about there being only one `AndroidApp` in a build.
 use winit::platform::android::activity::AndroidApp;
 
+/// What this file needs to know about the game it is unpacking, and
+/// nothing more.
+///
+/// **Told, not looked up.** Each of these used to be a literal here, and
+/// each is the game's: its version (`env!("CARGO_PKG_VERSION")` in this
+/// crate is the engine's, and the unpack stamp has to change when the
+/// *game's* files do), the prefix its own switches share, and the name
+/// of the file those switches are written into on a phone. A literal
+/// left in the engine would be the engine naming the game.
+#[derive(Debug, Clone, Copy)]
+pub struct Package<'a> {
+    /// The game's version: what `.unpacked-version` records, and what a
+    /// later launch compares against to decide whether to unpack again.
+    pub version: &'a str,
+    /// The only variables the environment file may set, by prefix -- see
+    /// `read_env_file` for why there has to be one.
+    pub env_prefix: &'a str,
+    /// The environment file's name, looked for in the app's own data
+    /// directory and then in `/data/local/tmp`.
+    pub env_file: &'a str,
+}
+
 /// Sends everything the game prints to `adb logcat`.
 ///
 /// ## Why this is not optional
@@ -81,14 +105,21 @@ use winit::platform::android::activity::AndroidApp;
 /// log. Line-buffered on purpose: logcat is a line-oriented log, and a
 /// half-line written now and finished later would arrive as two
 /// entries.
-pub fn log_to_logcat() {
+///
+/// `tag` is what the lines are filed under -- what `adb logcat -s
+/// <tag>:*` asks for -- and is the game's to choose.
+pub fn log_to_logcat(tag: &str) {
     // The log level `println!` output is filed under. 4 is INFO in
     // Android's `android_LogPriority`. Everything goes to one level:
     // the game already distinguishes ordinary output from trouble by
     // what it says, and guessing severity from the text would get it
     // wrong in both directions.
     const INFO: i32 = 4;
-    const TAG: &str = "Primitive\0";
+    // A tag with a NUL in it cannot be a C string; nothing would be
+    // filed under it, so nothing is set up.
+    let Ok(tag) = std::ffi::CString::new(tag) else {
+        return;
+    };
 
     extern "C" {
         fn __android_log_write(prio: i32, tag: *const libc::c_char, text: *const libc::c_char)
@@ -128,7 +159,7 @@ pub fn log_to_logcat() {
             // SAFETY: both pointers are NUL-terminated C strings that
             // outlive the call.
             unsafe {
-                __android_log_write(INFO, TAG.as_ptr().cast(), text.as_ptr());
+                __android_log_write(INFO, tag.as_ptr(), text.as_ptr());
             }
         }
     });
@@ -149,7 +180,7 @@ const STAMP: &str = ".unpacked-version";
 /// up.
 ///
 /// Called once, before anything reads a setting or a texture.
-pub fn bootstrap(app: &AndroidApp) -> anyhow::Result<PathBuf> {
+pub fn bootstrap(app: &AndroidApp, package: &Package<'_>) -> anyhow::Result<PathBuf> {
     let data_dir = app
         .internal_data_path()
         .ok_or_else(|| anyhow::anyhow!("the activity has no internal data directory"))?;
@@ -160,13 +191,14 @@ pub fn bootstrap(app: &AndroidApp) -> anyhow::Result<PathBuf> {
     // directory rather than fifty-four edited paths.
     std::env::set_current_dir(&data_dir)?;
 
-    // Before anything can read one. `PRIMITIVE_AUTOSTART` is consulted
-    // partway through `run`, which is far too late to be set by
-    // whatever calls this.
-    read_env_file(&data_dir);
+    // Before anything can read one. A game's switches -- the one that
+    // opens a world straight away, say -- are consulted partway through
+    // its startup, which is far too late to be set by whatever calls
+    // this.
+    read_env_file(&data_dir, package);
 
     let assets_dir = data_dir.join("assets");
-    let version = env!("CARGO_PKG_VERSION");
+    let version = package.version;
     if unpacked_version(&assets_dir).as_deref() == Some(version) {
         return Ok(assets_dir);
     }
@@ -214,41 +246,44 @@ pub fn bootstrap(app: &AndroidApp) -> anyhow::Result<PathBuf> {
 ///
 /// ## Why a file
 ///
-/// `PRIMITIVE_AUTOSTART` and `PRIMITIVE_BENCH` are how the game is
-/// measured without a person driving it: one opens a named world and
-/// turns the F3 dump on, the other quits after so many seconds, and
-/// between them "is this change faster" is a question a script can
-/// answer. On a desktop they are typed in front of the command.
+/// The game's environment switches are how it is measured without a
+/// person driving it: in the game this was written for, one opens a
+/// named world and turns the frame-time dump on, another quits after so
+/// many seconds, and between them "is this change faster" is a question
+/// a script can answer. On a desktop they are typed in front of the
+/// command.
 ///
 /// There is no command on Android. The activity is started by the
 /// system with an environment nobody chose, `am start` has no way to
 /// add to it, and the one channel that does exist -- intent extras --
 /// is reachable only through JNI, which this package has no Java to
 /// hold. So the variables arrive the way everything else the app is
-/// told arrives: as a file in its own directory, written with
-/// `adb shell run-as com.primitive.game`.
+/// told arrives: as a file in its own directory (`Package::env_file`),
+/// written with `adb shell run-as <package>`.
 ///
-/// ## Why only `PRIMITIVE_`
+/// ## Why only the game's prefix
 ///
 /// Everything here is set into the process's own environment, and the
-/// environment is read by more than this game: `LD_PRELOAD` and
+/// environment is read by more than the game: `LD_PRELOAD` and
 /// `LD_LIBRARY_PATH` are the loader's, and a file that could set them
 /// would turn "anything that can write in the app's directory" into
-/// "anything that can run code in the app's process". The prefix keeps
-/// the file to variables this game invented.
+/// "anything that can run code in the app's process". The prefix
+/// (`Package::env_prefix`) keeps the file to variables the game
+/// invented.
 ///
 /// Missing is the normal case and says nothing. A shipped game has no
 /// such file, and one that appears is somebody measuring.
-const ENV_FILE: &str = "primitive.env";
-
-/// The second place the file is looked for, because on some phones the
-/// first one cannot be written at all.
+///
+/// ## The second place the file is looked for
+///
+/// `/data/local/tmp`, because on some phones the first one cannot be
+/// written at all.
 ///
 /// `run-as` is supposed to make the app's own directory reachable from
 /// a workstation, and on the device this was developed against it does
 /// not: MIUI runs SELinux enforcing with a policy that lets the
 /// `runas_app` context *read* the app's data and refuses every write.
-/// `adb shell run-as com.primitive.game sh -c 'echo hi > files/x'`
+/// `adb shell run-as <package> sh -c 'echo hi > files/x'`
 /// answers `Permission denied`, and so does the same line aimed at
 /// `cache/`. There is no flag that turns this on; the package being
 /// `--debuggable` is what makes `run-as` work at all and it is already
@@ -264,46 +299,48 @@ const ENV_FILE: &str = "primitive.env";
 /// `/data/local/tmp` means holding an authorised adb session, which is
 /// already enough to install a different build of the game entirely.
 /// An app on the device cannot write there; the directory is the shell
-/// user's. And the `PRIMITIVE_` rule below still applies to both
-/// files, so what either one can say is bounded by the same list.
+/// user's. And the prefix rule above still applies to both files, so
+/// what either one can say is bounded by the same list.
 ///
 /// The app's own directory is still tried first, so a phone where
 /// `run-as` does work behaves exactly as it did.
-const SHELL_ENV_FILE: &str = "/data/local/tmp/primitive.env";
-
-/// Reads `primitive.env` into the process environment, if it is there.
 ///
 /// One `KEY=VALUE` per line; `#` comments and blank lines ignored.
-fn read_env_file(data_dir: &Path) {
-    let own = data_dir.join(ENV_FILE);
+fn read_env_file(data_dir: &Path, package: &Package<'_>) {
+    const SHELL_DIR: &str = "/data/local/tmp";
+    let env_file = package.env_file;
+    let prefix = package.env_prefix;
+    let own = data_dir.join(env_file);
+    let shell = Path::new(SHELL_DIR).join(env_file);
     // First the app's own copy, then the shell's. Only one is read: two
-    // files disagreeing about `PRIMITIVE_AUTOSTART` is a coin toss, and
-    // a measurement that depends on a coin toss is not a measurement.
+    // files disagreeing about the world to open is a coin toss, and a
+    // measurement that depends on a coin toss is not a measurement.
     let found = std::fs::read_to_string(&own)
         .map(|text| (own.display().to_string(), text))
         .or_else(|_| {
-            std::fs::read_to_string(SHELL_ENV_FILE)
-                .map(|text| (SHELL_ENV_FILE.to_string(), text))
+            std::fs::read_to_string(&shell).map(|text| (shell.display().to_string(), text))
         });
     let Ok((from, text)) = found else {
         return;
     };
-    println!("{ENV_FILE}: reading {from}");
+    println!("{env_file}: reading {from}");
     for line in text.lines() {
         let line = line.trim();
         if line.is_empty() || line.starts_with('#') {
             continue;
         }
         let Some((key, value)) = line.split_once('=') else {
-            eprintln!("{ENV_FILE}: not a KEY=VALUE line, ignored: {line}");
+            eprintln!("{env_file}: not a KEY=VALUE line, ignored: {line}");
             continue;
         };
         let (key, value) = (key.trim(), value.trim());
-        if !key.starts_with("PRIMITIVE_") {
-            eprintln!("{ENV_FILE}: refusing to set {key}; only PRIMITIVE_* may be set here");
+        // An empty prefix would be every variable there is, `LD_PRELOAD`
+        // among them, so it refuses them all instead.
+        if prefix.is_empty() || !key.starts_with(prefix) {
+            eprintln!("{env_file}: refusing to set {key}; only {prefix}* may be set here");
             continue;
         }
-        println!("{ENV_FILE}: {key}={value}");
+        println!("{env_file}: {key}={value}");
         // Safe here in a way it would not be later: this runs on the
         // only thread there is except the logcat pump, which never
         // reads the environment. `set_var` races with any concurrent
@@ -432,7 +469,7 @@ mod tests {
 /// 5.9, which looks exactly like a phone that cannot hold 120.
 ///
 /// Attempt one was `WindowManager.LayoutParams.preferredDisplayModeId`
-/// in `PrimitiveActivity`, set once at `onSetUpWindow`. It never went
+/// in the game's own activity subclass, set once at `onSetUpWindow`. It never went
 /// out: the code returned early because the panel was *already* at 120
 /// when the activity was set up. Attempt two removed that early return
 /// and logged the request. The log proves it is now sent --
@@ -451,7 +488,7 @@ mod tests {
 ///
 /// ## Why `dlsym` rather than a dependency
 ///
-/// `primitive_client/Cargo.toml` says, with reasons, that neither
+/// This crate's `Cargo.toml` says, with reasons, that neither
 /// `ndk` nor `android-activity` is named there: winit already depends
 /// on both, and naming them again is how a graph ends up with two
 /// versions and an `AndroidApp` that is not the one winit's event loop

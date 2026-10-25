@@ -18,5 +18,8 @@ Licence: MIT (see `LICENSE`). The engine ships with no art; the textures,
 font, models and music of the game it came from are not part of it.
 
 The crates are being moved into this folder out of the game one step at a
-time; until the first of them lands, it holds only this file and the
-licence.
+time. So far:
+
+| crate | what it is |
+|---|---|
+| `bad_engine_platform` | the window, keys, mouse and fingers as plain values; the winit backend (the only code naming winit); clipboard, console, crash log; Android logcat, asset unpack and activity glue |
