@@ -195,6 +195,11 @@ fn build(
             })
         };
         let mut eye = Vec3::new(size as f32 / 2.0 + 0.5, ground as f32 + up, size as f32 / 2.0 + 0.5);
+        // Over open water the ground is the sea bed: stand the eye over
+        // the surface instead, as a player in a boat would.
+        if name == "sea" {
+            eye.y = eye.y.max(primitive_shared::worldgen::SEA_LEVEL as f32 + 6.0);
+        }
         for _ in 0..8 {
             if open(eye, west) && open(eye, east) {
                 break;
@@ -281,7 +286,7 @@ enum Mode {
 /// the sky. Each replacement is asserted to find its text, so a shader
 /// edit that moves one fails the tool rather than timing Balanced
 /// twice under two names.
-const ABLATIONS: [(&str, usize, &str, &str); 7] = [
+const ABLATIONS: [(&str, usize, &str, &str); 9] = [
     ("without-shoulder", 0, "color = shoulder(color);", "color = color;"),
     ("without-fog-glow", 0, "if (LIGHTING >= 1u && t > 0.0) {", "if (false && t > 0.0) {"),
     ("without-split", 0, "if (LIGHTING >= 1u) {\n        let skylit", "if (false) {\n        let skylit"),
@@ -297,7 +302,20 @@ const ABLATIONS: [(&str, usize, &str, &str); 7] = [
     // (`engine::opt::ground_variation`): what the lush and dry patches,
     // the clover and the small mottle cost a frame of open ground.
     ("without-ground", 0, "const GROUND_LOOK: bool = true;", "const GROUND_LOOK: bool = false;"),
+    // The water as it was before it was a surface over a volume
+    // (`PRIMITIVE_OPT_WATER_LOOK=0`), and the water taken out of the frame
+    // altogether -- every blended fragment thrown away before it is shaded
+    // -- which is the floor the other two are priced against. See
+    // `what_the_water_costs`.
+    // (The before is a piece of the shader swapped, not a line: the
+    // builder below hands it to `opt::water_as_before` by its first line.)
+    ("water-as-before", 0, crate::engine::opt::WATER_LID_START, ""),
+    ("without-water", 0, "        sampled = water_glint(in, sampled);\n", "        if (in.translucent != 0u) { discard; }\n"),
 ];
+
+/// Which entries of [`ABLATIONS`] are the water's.
+const WATER_BEFORE_ABLATION: usize = 7;
+const NO_WATER_ABLATION: usize = 8;
 
 /// Which entry of [`ABLATIONS`] takes the blocks' own shade out.
 const MOTTLE_ABLATION: usize = 5;
@@ -673,7 +691,11 @@ impl<'a> Rig<'a> {
                         Quality::Balanced.specialise(include_str!("sky.wgsl")).replace("\r\n", "\n"),
                     ];
                     assert!(sources[file].contains(from), "{name}: `{from}` is no longer in the shader");
-                    sources[file] = sources[file].replacen(from, to, 1);
+                    sources[file] = if from == crate::engine::opt::WATER_LID_START {
+                        crate::engine::opt::water_as_before(sources[file].as_str().into()).into_owned()
+                    } else {
+                        sources[file].replacen(from, to, 1)
+                    };
                     pipelines(device, (&sources[0], &sources[1]), (&terrain_layout, &sky_layout), samples)
                 })
                 .collect()
@@ -1308,6 +1330,108 @@ fn what_the_lighting_costs() {
                 })
                 .collect();
             println!("{view} {when}: {}", line.join(" | "));
+        }
+    }
+}
+
+/// **What the water costs, as it is and as it was**, on a coast.
+///
+/// ```text
+/// cargo test -p primitive_client --lib what_the_water_costs -- --ignored --nocapture
+/// ```
+///
+/// Three frames of open sea at Balanced, the step a phone runs, with the
+/// shadows off: the water as it is (the water lid), as it was
+/// (`PRIMITIVE_OPT_WATER_LOOK=0`, `opt::water_as_before`), and with every
+/// water fragment thrown away before it is shaded -- the floor, so the
+/// difference to it is what the water's shading costs, and the difference
+/// between the first two is what this round added to it. Interleaved round
+/// by round, medians of the wall clock to the GPU's last word, as
+/// `what_the_lighting_costs` times its steps and for its reasons; one
+/// binary, one device, one mesh.
+#[test]
+#[ignore = "a tool: needs a GPU; times the water as it is, as it was, and without it"]
+fn what_the_water_costs() {
+    let Some((device, queue)) = crate::engine::test_gpu() else {
+        println!("no GPU adapter on this machine; skipping");
+        return;
+    };
+    let assets = std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets"));
+    let textures = TextureManager::load(device, queue, assets, 4).expect("textures load");
+    let generator = WorldGen::new(1337);
+    // **Open water, not a beach**: the first try stood on the beach the
+    // biome map names and the frame was sand with two ponds in it, which
+    // timed the sand. The first column round spawn with twelve blocks of sea
+    // under it and the same a chunk and a half off in every direction, as
+    // `water_repro` finds its sea.
+    let sea = primitive_shared::worldgen::SEA_LEVEL;
+    let (sx, sz) = generator.spawn_column();
+    let deep = |x: i32, z: i32| generator.height_at(x, z) <= sea - 12;
+    let at = (0..4000)
+        .map(|i| {
+            let (ring, step) = (1 + i / 64, i % 64);
+            let a = step as f32 * std::f32::consts::TAU / 64.0;
+            (sx + (a.cos() * ring as f32 * 16.0) as i32, sz + (a.sin() * ring as f32 * 16.0) as i32)
+        })
+        .find(|&(x, z)| [(0, 0), (24, 0), (-24, 0), (0, 24), (0, -24)].iter().all(|(dx, dz)| deep(x + dx, z + dz)))
+        .expect("open water round spawn");
+    let scene = build(device, queue, &textures, &generator, "sea", at).expect("the scene builds");
+    let rig = Rig::with_ablations(device, queue, &textures, 1920, 1080, 4, true);
+    let modes = [
+        Mode::Step(Quality::Balanced, false),
+        Mode::Without(WATER_BEFORE_ABLATION),
+        Mode::Without(NO_WATER_ABLATION),
+    ];
+    let eye = scene.west.0;
+    // Along the shore both ways, and down into the water off it: the last
+    // is the frame most of whose pixels are water.
+    let views = [
+        ("west", scene.west),
+        ("east", scene.east),
+        ("down_west", (eye, eye + Vec3::new(-20.0, -14.0, 6.0))),
+        ("down_east", (eye, eye + Vec3::new(20.0, -14.0, -6.0))),
+    ];
+    let (rounds, frames) = (8, 30);
+    for (view, camera) in views {
+        for mode in modes {
+            for _ in 0..10 {
+                rig.frame(mode, &scene, camera, 0.5);
+                device.poll(wgpu::Maintain::Wait);
+            }
+        }
+        let mut samples: Vec<Vec<f64>> = vec![Vec::new(); modes.len()];
+        for _ in 0..rounds {
+            for (i, mode) in modes.iter().enumerate() {
+                for _ in 0..frames {
+                    let started = std::time::Instant::now();
+                    rig.frame(*mode, &scene, camera, 0.5);
+                    device.poll(wgpu::Maintain::Wait);
+                    samples[i].push(started.elapsed().as_secs_f64() * 1000.0);
+                }
+            }
+        }
+        let medians: Vec<f64> = samples
+            .iter_mut()
+            .map(|times| {
+                times.sort_by(f64::total_cmp);
+                times[times.len() / 2]
+            })
+            .collect();
+        println!(
+            "{view:>10}: now {:.3} ms | before {:.3} ms | no water {:.3} ms  =>  water now {:.3}, before {:.3}, added {:+.3} ms",
+            medians[0],
+            medians[1],
+            medians[2],
+            medians[0] - medians[2],
+            medians[1] - medians[2],
+            medians[0] - medians[1],
+        );
+        if std::env::var("GPU_REPRO_DIR").is_ok() {
+            let out = std::env::var("GPU_REPRO_DIR").unwrap();
+            for (i, mode) in modes.iter().enumerate() {
+                rig.frame(*mode, &scene, camera, 0.5);
+                rig.read().save(format!("{out}/cost_{view}_{i}.png")).expect("write png");
+            }
         }
     }
 }

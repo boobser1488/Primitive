@@ -930,6 +930,11 @@ const SHOULDER_ROOM: f32 = 0.15;
 //
 // The sun's own glitter is not scaled with it: a highlight is a highlight
 // and the complaint was never about the highlight.
+//
+// **Read now only by the water as it shipped** (`water_before.wgsl`, put
+// back by `PRIMITIVE_OPT_WATER_LOOK=0`). The water lid's sky is Fresnel's
+// whole share under `WATER_MIRROR`, and in its alpha -- the wash at three
+// tenths with the bed showing through it was the "almost no reflection".
 const WATER_SHEEN: f32 = 0.30;
 // What water gives back at normal incidence -- the real number, and it
 // matters: at nought a pond looked straight down into goes dead, and this is
@@ -1281,6 +1286,63 @@ const WATER_GRAZE: f32 = 0.05;
 // down into it. The light that reaches the bed is the other half of
 // seeing a reef, and is `light_opacity` of water in the shared crate.
 const WATER_DEPTH_FADE: f32 = 0.08;
+
+// **How much of the light crossing a block of water is lost to it**, as
+// an e-fold rate per block of the path the eye's ray takes from the lid to
+// the bed (the water lid in `shade_lit_sky`). `WATER_DEPTH_FADE` above is
+// what the water before it closes its window with, and still what a lid
+// with the reflections turned off does.
+//
+// Three quarters a fold: a puddle looked straight down into keeps nearly
+// half its sand, two blocks of shallows a fifth, and from a standing eye a
+// few paces off -- a path three or four times the depth -- a tenth at most,
+// which reads as a tinted bed and not as glass. Five blocks down is gone
+// from any angle, which is where a lake goes dark. The old window's numbers
+// for the same places were a half, two fifths and a quarter, and a fifth of
+// the bed under ten blocks of sea.
+//
+// **Not half, which was tried first.** The bed comes through the blend at
+// its own colour -- a single blended pass has one alpha, and the red the
+// water should take out of the light from the sand it cannot take -- so a
+// third of a grey gravel shelf under a blue lid is a lavender lid, and on
+// the bank of seed 1337 the shallows at a half read exactly that way. The
+// palette already carries what a bed gives a shallow (`WATER_SHOAL`: brighter
+// and greener over the first five cells), so the share of the bed itself can
+// be the smaller one.
+const WATER_EXTINCTION: f32 = 0.75;
+// **The most of the sky a lid gives back**, at the horizon, as a share of
+// what Fresnel says. A flat mirror goes to one along its own plane; a lake
+// has waves, and every facet turned away from the eye shows it the water
+// instead -- and a lid that was all sky at the far shore drew the far half
+// of every lake as a band of haze (`WATER_SHEEN` says when). So four fifths:
+// the far water is mostly sky, as it is, and never only sky.
+const WATER_MIRROR: f32 = 0.8;
+// How far up the sky a wavelet sends the eye, as the sine of an angle
+// added to the mirrored ray's. The overhead blue starts seven degrees up
+// (`fs_sky`), and a flat mirror looked along from a bank sees only the
+// haze under it -- which is the "almost no reflection" of the report, a
+// white sky on a pale lake. The slopes of the ripple are some degrees, so
+// the eye along the water meets the sky's own blue, as it does.
+const WATER_RIPPLE_LIFT: f32 = 0.08;
+// **How much of the light on the lid the water's own colour is lit by.**
+//
+// The lid is lit as the top of a block is, the sun's beam and all, and
+// what the water gives back is not a surface's diffuse light: it is light
+// that went in through the surface, was scattered by the column and came
+// back out through it, losing a share each way. Fifteen per cent of that
+// is the order of it, and it is the difference between a sea that reads as
+// a body of water under its sky and one that reads as a blue floor -- the
+// "светлая" of the report, measured off the noon bank at 108/129/155 of 255
+// with the whole of the light, and 96/120/149 with this and the extinction
+// above (the water as it shipped: 103/123/147).
+const WATER_BODY_LIGHT: f32 = 0.85;
+// **The sun's path, as a share over `WATER_GLITTER`**, on the water lid
+// as it is now. The glitter was tuned while it was blended at the old
+// alpha -- three quarters of it reached the screen -- and against a sky
+// mixed in at three tenths; over a lid whose sky is now Fresnel's whole
+// share the same number left a sunset with no road across the water, only
+// the haze's soft patch beside it.
+const WATER_SUN_PATH: f32 = 3.0;
 
 // **Water is a flat surface here, on purpose.**
 //
@@ -3538,6 +3600,61 @@ fn shade_lit_sky(in: VertexOutput, drawn: vec4<f32>, lambert: f32, sky_for_sun: 
     // Before the fog, so the far end of a lake still fades into the horizon
     // rather than shining out of it, and after the shoulder, because a
     // highlight is allowed to be the brightest thing in the frame.
+    // ---- the water lid: `engine::opt::water_as_before` swaps this for water_before.wgsl ----
+    // **A water lid seen from the air, as a surface over a volume**: of what
+    // the eye gets back from it, a share is the sky it mirrors (`mirror`), a
+    // share is the bed's light that survived the column (`through`, less the
+    // mirror's), and the rest is the water's own colour -- composed here, the
+    // alpha included, because the reflectance and the depth are both *in* the
+    // alpha: a mirror the sand shows through is not a mirror. `water::Lid` is
+    // the same three shares on the CPU, where the tests can hold them.
+    //
+    // **What it replaced, and why each part was wrong** -- the owner's
+    // "слишком прозрачная и светлая, а отражения почти не видно", taken apart
+    // on the bank of seed 1337 (`water_repro::what_water_looks_like_from_its_bank`):
+    //
+    // * **The window looked into and the window looked along were nearly
+    //   the same window.** The alpha was a window of a quarter to a half
+    //   (`WATER_ALPHA`, `WATER_ALPHA_OVERHEAD`) closed by eight hundredths a
+    //   block of path, so ten blocks of sea looked straight down into still
+    //   showed a fifth of its bed, and the shallows from a standing eye showed
+    //   half the sand under them, untinted. Light that has crossed a column of
+    //   water is mostly gone: here the bed is what survives `WATER_EXTINCTION`
+    //   per block of the *path*, the depth over the steepness, and nothing else.
+    // * **The sky was mixed in at three tenths and left out of the alpha.** So
+    //   at a grazing angle -- the one place a lake is a mirror -- the surface
+    //   was a tenth sky and the rest the bed and the water, and the far end of a
+    //   lake read as more glass. Here the sky's share is Fresnel's, under a
+    //   ceiling for the waves (`WATER_MIRROR`), and it is opaque: what a
+    //   surface reflects it does not also let through.
+    // * **The sky it mirrored was the horizon's haze**, the palest colour in
+    //   the sky, so even where the reflection was strong it whitened the water
+    //   rather than making it look like the sky. Here it is the sky in the
+    //   mirrored direction as `fs_sky` paints it -- haze at the horizon, the
+    //   overhead blue seven degrees up -- raised by `WATER_RIPPLE_LIFT`, because
+    //   a wavelet's slope sends the eye higher up the sky than a flat mirror
+    //   would.
+    //
+    // Rejected: reflecting the shore. A far bank mirrored in a still lake is
+    // the strongest cue water has, and it needs either the frame read back
+    // (screen-space reflection: a second pass of the depth and colour, and on a
+    // tile GPU a resolve this game does not otherwise pay for) or a second
+    // camera (a whole frame again). Both were judged against the Adreno 710's
+    // sixteen milliseconds and neither fits; this is arithmetic on the one
+    // fragment, no fetch and no pass, and it is the part that is wrong without
+    // the shore.
+    //
+    // **The old water is not in this file.** `PRIMITIVE_OPT_WATER_LOOK=0` --
+    // the before of every picture and timing of this -- is the text between
+    // these two lines swapped for `water_before.wgsl` (`engine::opt::
+    // water_as_before`), not a constant choosing between two branches: so
+    // the before is the shader that shipped, character for character, and
+    // the stock module carries one water rather than two.
+    //
+    // Reflections off (`WATER_REFLECT` 0) skip this and keep the old alpha
+    // below: the lake as it was before it reflected anything, as the row
+    // says.
+    var lid_alpha = -1.0;
     if (WATER_REFLECT > 0u && in.translucent != 0u && (in.mottled & UPWARD_BIT) != 0u && globals.extra.z < 0.5) {
         // `shade_cell` sits half a block under the face, as the alpha below
         // has to put back for the same reason.
@@ -3553,31 +3670,42 @@ fn shade_lit_sky(in: VertexOutput, drawn: vec4<f32>, lambert: f32, sky_for_sun: 
         if (WATER_REFLECT >= 2u) {
             sky_seen = glow_over(globals.fog_color.rgb, mirrored);
         }
+        // ...and the sky as `fs_sky` paints it in the mirrored direction,
+        // raised by the ripple: the haze at the horizon, the overhead blue
+        // from seven degrees up, greyed as the deck closes -- a mirror of a
+        // blue sky under a storm is a lake that has not noticed the storm.
+        let overhead = select(vec3<f32>(0.62, 0.74, 1.06), vec3<f32>(0.57, 0.72, 1.10), GRADE);
+        let blue = mix(overhead, vec3<f32>(1.0), clamp(globals.sky_params.w, 0.0, 1.0));
+        sky_seen = sky_seen * mix(vec3<f32>(1.0), blue, smoothstep(0.0, 0.12, steep + WATER_RIPPLE_LIFT));
         let schlick = WATER_F0 + (1.0 - WATER_F0) * g2 * g2 * grazing;
-        color = mix(color, sky_seen, schlick * WATER_SHEEN);
+        // The lid's two shares: `x` the sky it mirrors -- Fresnel under the
+        // waves' ceiling -- and `y` the bed's light that survives the
+        // column, the path being the depth over the steepness, with a floor
+        // on the steepness so a ray along the surface still has an end.
+        // `water::Lid::seen` is these on the CPU. Composed with the water's
+        // own colour between them and un-premultiplied for the blend, which
+        // multiplies by the alpha again; what is divided is never more than
+        // the alpha's own share of it, so this cannot run away -- at its
+        // smallest the lid is the water's colour.
+        let lid = vec2<f32>(WATER_MIRROR * schlick, exp(-WATER_EXTINCTION * max(in.water_depth, 1.0) / max(steep, WATER_GRAZE)));
+        let alpha = 1.0 - (1.0 - lid.x) * lid.y;
+        color = (color * (WATER_BODY_LIGHT * (1.0 - lid.x) * (1.0 - lid.y)) + sky_seen * lid.x) / max(alpha, 1e-3);
+        lid_alpha = alpha;
         // ...and the sun itself, where the mirrored ray points at it. Two
         // squarings and a cube rather than a `pow`, the way `glow_over`
-        // shapes its halo.
+        // shapes its halo -- through the same Fresnel as the sky, because
+        // the sun is part of what the surface reflects, and through its own
+        // ceiling (`WATER_GLITTER`, `WATER_SUN_PATH`): a highlight is a
+        // highlight. Over the alpha as the rest is.
         let facing = max(dot(mirrored, -globals.sun.xyz), 0.0) * inverseSqrt(dot(mirrored, mirrored) + 1e-8);
         let f2 = facing * facing;
         let f8 = f2 * f2 * f2 * f2;
         let f24 = f8 * f8 * f8;
-        // **Through the same Fresnel as the sky, and through its own
-        // ceiling.** The sun is part of what the surface reflects, so it
-        // obeys the same curve: two per cent of it straight down and
-        // nearly all of it along. Added on its own it was a white disc on
-        // the water under the sun whatever the angle, which reads as a
-        // lens artefact rather than as a sun path -- and a pond looked
-        // straight into had a lamp in it.
-        //
-        // The *ceiling* is its own, though, and it used to be `WATER_SHEEN`
-        // as well. That was fine while the two wanted the same number and
-        // wrong the moment the sky's wash came down: a highlight is a
-        // highlight, and nobody complained about the highlight.
         if (WATER_REFLECT >= 2u) {
-            color = color + globals.sun_color.rgb * (globals.sun.w * WATER_GLITTER * schlick * f24 * f24);
+            color = color + globals.sun_color.rgb * (globals.sun.w * WATER_GLITTER * WATER_SUN_PATH * schlick * f24 * f24 / max(alpha, 1e-3));
         }
     }
+    // ---- end of the water lid ----
 
     // **The air between here and the eye**, which used to be nothing at all
     // until the fog began. See `AIR_DEPTH`.
@@ -3644,7 +3772,7 @@ fn shade_lit_sky(in: VertexOutput, drawn: vec4<f32>, lambert: f32, sky_for_sun: 
     }
 
     var alpha = sampled.a;
-    if (in.translucent != 0u) {
+    if (lid_alpha >= 0.0) { alpha = lid_alpha; } else if (in.translucent != 0u) {
         // Deeper water lets less of its bed through. `max(_, 0.0)`
         // rather than trusting the byte: a depth of zero on a face
         // flagged translucent would otherwise brighten the water

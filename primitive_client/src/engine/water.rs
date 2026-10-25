@@ -488,6 +488,58 @@ impl WaterTint {
     }
 }
 
+/// Water's reflectance at normal incidence. Must match `WATER_F0` in
+/// shader.wgsl, as the three below match theirs: see `Lid`.
+const LID_F0: f32 = 0.02;
+/// The ceiling on Fresnel for a surface with waves (`WATER_MIRROR`).
+const LID_MIRROR: f32 = 0.8;
+/// Light lost per block of the path through the column (`WATER_EXTINCTION`).
+const LID_EXTINCTION: f32 = 0.75;
+/// The flattest a ray through the lid is taken to be (`WATER_GRAZE`).
+const LID_GRAZE: f32 = 0.05;
+
+/// **What a water lid seen from the air is made of**, as three shares of
+/// what the eye gets back from one point of it: the sky it mirrors, the bed
+/// it lets through, and the water's own colour in between. They sum to one.
+///
+/// The water lid in the shader's `shade_lit_sky` composes the pixel from these
+/// shares -- `mirror` of the sky, `water` of the lit body colour, and the
+/// rest (`bed`) left to the blend as the terrain under it -- and
+/// `the_shader_composes_the_lid_from_the_numbers_this_file_reads` holds the
+/// four constants to the shader's text. Written down here because "darker
+/// the deeper" and "a mirror toward the horizon" are properties of these
+/// shares, and a property can be tested where a picture cannot.
+///
+/// The CPU never draws water: nothing at run time reads this, the tests do.
+#[derive(Clone, Copy, Debug, PartialEq)]
+#[allow(dead_code)]
+pub struct Lid {
+    pub mirror: f32,
+    pub bed: f32,
+    pub water: f32,
+}
+
+impl Lid {
+    /// The lid seen at `steep` -- the sine of the angle the eye's ray makes
+    /// with the surface, one straight down -- over `depth` cells of water.
+    #[allow(dead_code)]
+    pub fn seen(steep: f32, depth: f32) -> Lid {
+        let steep = steep.clamp(0.0, 1.0);
+        let grazing = 1.0 - steep;
+        let schlick = LID_F0 + (1.0 - LID_F0) * grazing.powi(5);
+        let mirror = LID_MIRROR * schlick;
+        let through = (-LID_EXTINCTION * depth.max(1.0) / steep.max(LID_GRAZE)).exp();
+        Lid { mirror, bed: (1.0 - mirror) * through, water: (1.0 - mirror) * (1.0 - through) }
+    }
+
+    /// The colour of the lid over a bed of `bed` under a sky of `sky`, in
+    /// linear light: what the blend leaves on the screen.
+    #[allow(dead_code)]
+    pub fn over(&self, sky: Vec3, body: Vec3, bed: Vec3) -> Vec3 {
+        sky * self.mirror + body * self.water + bed * self.bed
+    }
+}
+
 #[cfg(test)]
 thread_local! {
     /// Set by a tool to draw the murk as it was before it was greyed, turned

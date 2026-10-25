@@ -12,6 +12,14 @@ thread_local! {
     /// picture every tool drew before. Per thread for the breeze's
     /// reason.
     pub(crate) static OFFSCREEN_CURVE: std::cell::Cell<f32> = const { std::cell::Cell::new(0.0) };
+    /// Draw the sky and hand over the sun's colours, the sunset and the
+    /// halo as the game does at `ClientSettings::lighting`, rather than at
+    /// the Simple step every tool drew at before. Off unless a tool asks:
+    /// the golden frames were taken at Simple and are held to it. The tool
+    /// that sets it passes a terrain shader specialised for the same step
+    /// (`water_repro::what_water_looks_like_from_its_bank`), because a dusk
+    /// lake photographed without its sunset is a lake under a grey sky.
+    pub(crate) static OFFSCREEN_LIT: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
 /// A device, or nothing on a machine with no GPU -- same shape as
@@ -10914,8 +10922,12 @@ pub(crate) fn draw_scene_in_water(
     let view_proj = camera.view_proj_about(origin);
     let camera_rel = (camera.position - origin.as_dvec3()).as_vec3();
     let sun = sky.sun_direction();
-    let sun_color = sky.sun_color();
-    let fill_color = sky.fill_color();
+    let lit = OFFSCREEN_LIT.with(std::cell::Cell::get);
+    let (sun_color, fill_color) = if lit {
+        (sky.sun_color_for(settings.lighting), sky.fill_color_for(settings.lighting))
+    } else {
+        (sky.sun_color(), sky.fill_color())
+    };
 
     let mut globals: Globals = bytemuck::Zeroable::zeroed();
     globals.view_proj = view_proj.to_cols_array_2d();
@@ -10964,6 +10976,10 @@ pub(crate) fn draw_scene_in_water(
         bearing
     };
     globals.render_origin = [origin.x, origin.y, origin.z, 0.0];
+    if lit {
+        globals.horizon_glow = fog.glow.to_array();
+        globals.sun_haze = fog.haze.to_array();
+    }
     // The turf's blades to the settings' line, and a still day unless a
     // tool asked for a wind (`OFFSCREEN_BREEZE`): zeroed, the line was
     // nought and every blade was sunk into the ground before it was
@@ -11062,7 +11078,11 @@ pub(crate) fn draw_scene_in_water(
     let sky_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
         label: Some("menu backdrop sky shader"),
         // Graded or not with the frame: see `engine::opt::graded`.
-        source: wgpu::ShaderSource::Wgsl(crate::engine::opt::graded(include_str!("sky.wgsl").into())),
+        source: wgpu::ShaderSource::Wgsl(crate::engine::opt::graded(if lit {
+            settings.lighting.specialise(include_str!("sky.wgsl"))
+        } else {
+            include_str!("sky.wgsl").into()
+        })),
     });
 
     let chunk_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {

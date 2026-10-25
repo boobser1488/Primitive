@@ -437,3 +437,16 @@ fn a_sample_count_that_did_not_change_rebuilds_nothing_and_a_blit_only_swapchain
         }
     }
 }
+
+/// **The terrain shader's source never rides in its SPIR-V**, in any build:
+/// naga 0.19 writes it as one `OpSource`, whose length is sixteen bits of
+/// words (262,123 bytes of text), and `shader.wgsl` has passed that -- a
+/// debug build with wgpu's `DEBUG` flag lost the device on the GTX 1050 Ti
+/// compiling any pipeline over it. See `engine::instance_flags`.
+#[test]
+fn the_terrain_shader_never_rides_in_its_own_spirv() {
+    assert!(
+        !crate::engine::instance_flags().contains(wgpu::InstanceFlags::DEBUG),
+        "wgpu's DEBUG flag is back: it puts the WGSL into one OpSource instruction"
+    );
+}
