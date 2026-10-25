@@ -53,7 +53,7 @@
 //! | `PRIMITIVE_OPT_CROWN_INSIDES=1000` | see-through crowns keep their insides to the edge of the world, for the "before" of `lod::CROWN_INSIDES_CHUNKS` |
 //! | `PRIMITIVE_OPT_HOLLOW_ROCK=1` | the near shadow picture's solid casters as they were, faces turned away from the sun only: the "before" of `shadow::NEAR_SOLID_CASTER_CULL`, lines of sun in a lit tunnel and all |
 //! | `PRIMITIVE_OPT_SEASONS=0` | summer's pictures in every month: the turf and the crowns as they were before the year turned them (`engine::year`) |
-//! | `PRIMITIVE_OPT_TWIGS=0` | a bare, thinning or budding crown as cubes of its twig picture, as before it was crossed planes (`year::planes_of`, `mesh::bare_crown`) |
+//! | `PRIMITIVE_OPT_TWIGS=1` | a bare, thinning or budding crown as crossed planes of twigs (`year::planes_of`, `mesh::bare_crown`) instead of a cube of its thinned winter picture -- tried, and the owner found the wood worse for it |
 //! | `PRIMITIVE_OPT_SNOWED_TURF=0` | a turf's side under snow, and an autumn or winter bank, as they were: the summer's green strands hanging from the cut and no cap of snow over the brow (`Turn::Snowed`, `FaceLayers::is_turned_cut`) |
 //! | `PRIMITIVE_OPT_TURF_LIPS=1` | the mat of turf a sixteenth proud over every open cut and the strands a texel thick hanging from it, as before the owner asked for the small cubes along the edges of the blocks to go (`mesh::TurfLip`) |
 //! | `PRIMITIVE_OPT_SMOOTH_LEAF_SHADOW=1` | leaf shadows as they were: holes cut by a filtered fetch from the half-size picture, and far casters read where the fragment is rather than at its texel's middle -- the "before" of `shadow::leaf_shadow_level` and `texel_snapped`, the rippled smears under a palm and all |
@@ -741,12 +741,16 @@ pub fn seasons() -> bool {
 }
 
 /// **Whether a crown in its bare months is crossed planes**
-/// (`year::planes_of`): `PRIMITIVE_OPT_TWIGS=0` draws it as cubes of its
-/// twig picture, as before -- the before of the winter wood's look and of
-/// what the planes cost the cut-out pass, from one binary.
+/// (`year::planes_of`). Off: a bare crown is a cube again, wearing a
+/// thinned winter picture -- the dead leaves an oak keeps, a little under
+/// half of them, withered brown, the twigs between (`draw_seasons.py`,
+/// `WITHERED`). The planes were tried and the owner found the wood worse
+/// for them ("ты говорил будет не квадрат а по итогу еще хуже стало"):
+/// a cross in every cell of a crown repeats the crown's grid as rows of
+/// little burrs. `PRIMITIVE_OPT_TWIGS=1` brings the planes back.
 pub fn twigs() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
-    *ON.get_or_init(|| flag_or("PRIMITIVE_OPT_TWIGS", true))
+    *ON.get_or_init(|| flag_or("PRIMITIVE_OPT_TWIGS", false))
 }
 
 /// **Whether a turf's side follows the year below its top**
@@ -1103,7 +1107,7 @@ pub fn announce() {
         (!entity_watch(), "no-entity-watch"),
         (!sun_cursor(), "no-sun-cursor"),
         (!seasons(), "no-seasons"),
-        (!twigs(), "no-twigs"),
+        (twigs(), "twigs"),
         (!snowed_turf(), "no-snowed-turf"),
         (turf_lips(), "turf-lips"),
         (!own_figure_near(), "no-own-figure-near"),

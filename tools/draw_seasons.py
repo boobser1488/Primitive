@@ -253,6 +253,9 @@ CROWNS = {
 
 YOUNG = [(0.6, (126, 168, 62)), (0.4, (150, 178, 74))]
 MAPLE_YOUNG = [(0.6, (150, 110, 56)), (0.4, (128, 150, 62))]
+# A dead leaf left on a winter crown: the autumn colour dried to a dull
+# brown, a little grey -- an oak's leaves in January, not October's gold.
+WITHERED = (132, 98, 62)
 
 
 def line(mask, x0, y0, x1, y1):
@@ -393,7 +396,25 @@ def crown_turns(name, seed):
                 if p[3] > 0 and left[y][x] < 0.38:
                     thin.putpixel((x, y), p)
 
-    return {'autumn': autumn, 'thin': thin, 'bare': twigs, 'bud': buds, 'young': young}
+    # Bare: the owner's "просто сделай листву чуть редкую и под цвет" -- a
+    # winter crown is the crown thinned, not a cube of twigs and nothing
+    # else. Dead leaves hang on (an oak keeps them all winter), so the cube
+    # keeps a little under half its leaves in patches, withered to the dull
+    # brown of the autumn colour gone dry, with the twigs showing between.
+    # Twigs alone read as a cube of sticks; this reads as a wintering tree.
+    rng = random.Random(seed + 29)
+    kept = ranked(vnoise(rng, 4))
+    mean = mean_lum(autumn, lambda q: q[3] > 0)
+    winter = twigs.copy()
+    for y in range(N):
+        for x in range(N):
+            p = autumn.getpixel((x, y))
+            if p[3] > 0 and kept[y][x] < 0.45:
+                rel = max(0.7, min(1.15, lum(p) / mean))
+                c = scaled(WITHERED, mean * 0.95)
+                winter.putpixel((x, y), tuple(clamp(c[i] * rel) for i in range(3)) + (255,))
+
+    return {'autumn': autumn, 'thin': thin, 'bare': winter, 'bud': buds, 'young': young}
 
 
 # -- a bare crown as crossed planes -------------------------------------------

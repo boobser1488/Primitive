@@ -157,7 +157,7 @@ impl Turn {
     }
 
     /// Whether this turn is one a switch has taken out of the atlas: the
-    /// planes under `PRIMITIVE_OPT_TWIGS=0`, the snowed sides under
+    /// planes unless `PRIMITIVE_OPT_TWIGS=1`, the snowed sides under
     /// `PRIMITIVE_OPT_SNOWED_TURF=0` (`engine::opt`). A turn not loaded is a
     /// turn the table does not have, and everything that asks for it draws
     /// what it drew before -- the before of a before-and-after, from one

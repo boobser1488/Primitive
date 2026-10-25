@@ -313,8 +313,9 @@ PRIMITIVE_OPT_READOUT_EVERY_FRAME=1  the F3 page built on every frame the
 PRIMITIVE_OPT_SEASONS=0           summer's pictures in every month: the
                                   turf and the crowns as they were before
                                   `engine::year` turned them
-PRIMITIVE_OPT_TWIGS=0             a bare crown drawn as leaf cubes with a
-                                  twig picture again, not crossed planes
+PRIMITIVE_OPT_TWIGS=1             a bare crown drawn as crossed twig planes,
+                                  as tried and taken back, not a cube of its
+                                  thinned winter picture
 PRIMITIVE_OPT_SNOWED_TURF=0       a turf's side under snow as it was: the
                                   season's picture and the cut's fringe
 PRIMITIVE_OPT_TURF_LIPS=1         the mat of turf a sixteenth proud over
