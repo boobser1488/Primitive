@@ -1191,18 +1191,6 @@ fn standing(pose: &Pose, rig: &mut Rig) {
     // **Down onto a crouch**, from a landing or on purpose: the hips lowered
     // and the knees bent by exactly what keeps the feet under them.
     let low = 2.6 * pose.land.clamp(0.0, 1.0) + 3.0 * pose.crouch.clamp(0.0, 1.0);
-    sink(rig, low);
-    for side in 0..2 {
-        rig.shoulder[side][1] += 0.04 * low.max(0.0);
-    }
-}
-
-/// **The hips lowered by `low` and the knees bent by exactly what keeps the
-/// feet under them**: a crouch, a landing, and the eye's own figure with
-/// its back to a wall (`own_body::WALL_SINK`) -- whose arms, unlike a
-/// crouch's, are not spread for balance: they would go into a wall beside
-/// it.
-pub(crate) fn sink(rig: &mut Rig, low: f32) {
     if low > 0.0 {
         let (hip, knee) = bend_for_drop(low);
         for side in 0..2 {
@@ -1211,6 +1199,9 @@ pub(crate) fn sink(rig: &mut Rig, low: f32) {
         }
         rig.drop += low;
         rig.lean += 0.06 * low;
+        for side in 0..2 {
+            rig.shoulder[side][1] += 0.04 * low;
+        }
     }
 }
 

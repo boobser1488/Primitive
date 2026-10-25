@@ -280,21 +280,8 @@ pub fn build(
         &mut dynamic.item_vertices,
         &mut dynamic.item_indices,
     );
-    // ...and the player's own figure's, while its arms are the ones drawn
-    // (`OwnBody::screen_hands`): the same thing in the same fist as
-    // everybody else sees it.
-    if let Some(own_body) = own_body {
-        own_body.build_held_into(
-            render_origin,
-            face_layers,
-            light,
-            Some(&graphics.textures),
-            &mut dynamic.entity_vertices,
-            &mut dynamic.entity_indices,
-            &mut dynamic.item_vertices,
-            &mut dynamic.item_indices,
-        );
-    }
+    // (Not the player's own figure's: what its fists hold is drawn with its
+    // arms, over the world, with the screen's -- see below.)
     // ...and the lid of every chest somebody has open, which
     // is here for the set-down items' reason and one more:
     // it *moves*. A lid swings for a third of a second
@@ -530,9 +517,24 @@ pub fn build(
     // ...and its arms, with what the right hand holds in its fist, in
     // meshes of their own: drawn in the hand's slice of the depth range
     // (`OwnBody::build_hands_into`).
+    // **...and the figure's own arms and what its fists hold, into the
+    // same meshes**, at every look and whether the hand is shown or not --
+    // they are the figure's: whatever is in the hands is drawn over the
+    // world, so no hand goes into a wall (`OwnBody::build_arms_into`).
     dynamic.own_hands.clear();
     if let Some(own_body) = own_body {
         own_body.build_into(render_origin, light, &mut dynamic.actor_vertices, &mut dynamic.actor_indices);
+        own_body.build_arms_into(render_origin, light, &mut dynamic.own_hands.arms.0, &mut dynamic.own_hands.arms.1);
+        own_body.build_held_into(
+            render_origin,
+            face_layers,
+            light,
+            Some(&graphics.textures),
+            &mut dynamic.own_hands.held.0,
+            &mut dynamic.own_hands.held.1,
+            &mut dynamic.own_hands.items.0,
+            &mut dynamic.own_hands.items.1,
+        );
         if hand_shown && screen_hands {
             own_body.build_hands_into(
                 render_origin,

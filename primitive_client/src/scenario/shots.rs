@@ -193,6 +193,10 @@ pub(super) fn render_as(
                 let mut actors = (Vec::new(), Vec::new());
                 if scenario.shoot_own_body {
                     scenario.own_body.build_into(eye_block.as_vec3(), &light, &mut actors.0, &mut actors.1);
+                    // Its arms with it: the frame draws them over the world
+                    // (`OwnBody::build_arms_into`), a picture of the body
+                    // in the world's depth is near enough.
+                    scenario.own_body.build_arms_into(eye_block.as_vec3(), &light, &mut actors.0, &mut actors.1);
                 }
                 if scenario.shoot_others {
                     crate::net::remote_players::build_actor_mesh_into(&scenario.remote, None, eye_block.as_vec3(), &light, &mut actors.0, &mut actors.1);

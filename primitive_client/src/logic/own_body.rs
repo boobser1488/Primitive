@@ -37,6 +37,14 @@
 //!   at every look, for the reason `screen_hands` gives. Where the screen's
 //!   right fist keeps the thing past the hand-over, the figure's left arm
 //!   is drawn beside it (`left_beside_the_screen`): one of each.
+//! * **Whatever is in the hands is the view model's, at every look** --
+//!   Minecraft's hand. The screen's arms, the figure's arms and what either
+//!   holds are all drawn in the hand's own slice of the depth range, after
+//!   the world (`build_hands_into`, `build_arms_into`, `build_held_into`
+//!   into `FirstPersonHands`; `renderer::HAND_DEPTH_SLICE`), so no hand and
+//!   no tool is ever cut by a wall, however near; only the torso and the
+//!   legs are the world's (`build_into`). See `leave_out_the_buried` for
+//!   what that settled.
 //!
 //! ## What it replaced, and why
 //!
@@ -69,10 +77,14 @@
 //!   as a price, and then reported as walking backwards into blocks. It was
 //!   then brought forward out of the wall, which stood it under the eye
 //!   (the shoulders half the frame); then left where it stood with what of
-//!   it was in the wall not drawn, and parts of the body went ("части тела
-//!   просто пропадают"). It steps out of the wall now, as little as takes
-//!   it out, and its arms and what they hold are drawn back from one
-//!   (`keep_out_of_the_walls`).
+//!   it was in the wall not drawn, and arms and boots went ("части тела
+//!   просто пропадают"); then stepped out of the wall, and the body slid
+//!   away from under the eye ("почему камера отходит от тела рядом со
+//!   стеной? Почему нельзя сделать как в Майнкрафте?"). It stands where it
+//!   stands now, wall or not; the hands are Minecraft's, drawn over the
+//!   world; and what of the torso and legs is in a wall is left out, which
+//!   the eye sees only looking more than fifty-five degrees down with its
+//!   back to a wall or in a shaft (`leave_out_the_buried`).
 //!
 //! ## What it is not drawn for
 //!
@@ -201,9 +213,9 @@ pub struct LookingAbout {
 ///   at its own field.
 ///
 /// What it costs: the further back the wider the field -- and with the back
-/// to a wall the further it has to step out of it
-/// (`OwnBody::keep_out_of_the_walls`); at a hundred and twenty the whole
-/// figure stood back is behind the wall's face. And on a seat the eye is lower in this
+/// to a wall the more of it is in the wall, and left out
+/// (`OwnBody::leave_out_the_buried`); at a hundred and twenty the whole
+/// figure is behind the wall's face. And on a seat the eye is lower in this
 /// figure than standing (`posture::SEATED_EYE` is the seat's number: the
 /// chest's top is 0.13 under it, the eye at the figure's mouth), so a look
 /// straight down from a seat has the front of the shirt in its bottom fifth.
@@ -300,117 +312,6 @@ const FLOOR_SLACK: f32 = 0.08;
 /// The nearest the eye what is held is let be, in blocks along the look:
 /// where the screen's fist rests it is six tenths out (`HELD_DOWN`).
 const FLOOR_NEAREST: f32 = 0.3;
-
-/// **The screen's right arm drawn in from a wall** (`OwnBody::pulled_in`):
-/// where the fist goes, and the shoulder, off where it rests -- in towards
-/// the middle of the chest and down, the arm carried back nearly whole, so
-/// what it holds stands as it stood, low in the frame, its head under the
-/// crosshair: a tool held close in a tight place. In from the side as much
-/// as back, because the view model is drawn wider than it is at a wide
-/// field (`widen`) and a fist a third of a block right of the eye is drawn
-/// half a block right of it -- in a wall beside the player. Rolled out a
-/// little.
-///
-/// It was drawn in and *up* first, the shoulder dropped so the arm stood
-/// steeper and the haft tipped back towards the eye, the FPS rifle raised
-/// against a wall: everything in the frame three tenths of a block from
-/// the eye is drawn huge, and the axe's head and haft were a slab down the
-/// right edge of the frame, bigger than the axe through the wall had been.
-/// Then in and down all the way to the chest, a third of a block: the axe's
-/// head came to the bottom of the frame seen from above, a grey box under
-/// the eye. A sixth of a block in, the thing keeps its own look and goes on
-/// down out of the frame (`WALL_LOWER`) where the wall is nearer than that,
-/// and is never let be bigger in the frame than a quarter of it
-/// (`OwnBody::pulled_in`).
-const WALL_GUARD: Reach = Reach { fist: Vec3::new(-0.14, -0.16, 0.16), shoulder: Vec3::new(-0.12, -0.18, 0.15), roll: 0.10 };
-/// **...and let down out of the frame**, the whole view model, where even
-/// drawn in it is in a wall: down and back, as a change of slot lowers it
-/// (`EQUIP_DROP`).
-const WALL_LOWER: Vec3 = Vec3::new(0.04, -0.45, 0.12);
-/// How near the eye and how low in the frame the floor lets a thing drawn
-/// in from a wall be (`FLOOR_NEAREST`, `FLOOR`): the fist is at the chest.
-const GUARD_NEAREST: f32 = 0.08;
-const GUARD_FLOOR: f32 = 1.3;
-/// How far the screen's arms are drawn back at the most: in, and then
-/// down (`Posed::guard`, `Posed::lower`).
-const PULL_MOST: f32 = 2.0;
-/// How stiff the spring they are drawn in on as a wall comes is, and let
-/// out on after it, a second (`spring_toward`): settled in about a sixth
-/// and a quarter of a second.
-const PULL_IN: f32 = 30.0;
-const PULL_BACK: f32 = 14.0;
-/// How much further off the wall the eased pose is asked to keep, blocks:
-/// walking at a wall, it is drawn in as the wall comes rather than after.
-const PULL_MARGIN: f32 = 0.08;
-/// How near a wall has to be to the eye to be asked about at all, blocks:
-/// past it nothing of the arms can reach it.
-const PULL_LOOKS: f32 = 1.4;
-
-/// **How far the screen's arms are drawn back from a wall** (`OwnBody::
-/// pulled_in`): `pull` from nought to one draws the arm in to the chest
-/// (`WALL_GUARD`), and from one to two lets it down out of the frame
-/// (`WALL_LOWER`); `blow` is how much of a blow is struck from there.
-#[derive(Debug, Clone, Copy, PartialEq)]
-struct Posed {
-    pull: f32,
-    blow: f32,
-}
-
-impl Posed {
-    const FREE: Posed = Posed { pull: 0.0, blow: 1.0 };
-
-    fn guard(self) -> f32 {
-        let t = self.pull.clamp(0.0, 1.0);
-        t * t * (3.0 - 2.0 * t)
-    }
-
-    fn lower(self) -> f32 {
-        let t = (self.pull - 1.0).clamp(0.0, 1.0);
-        t * t * (3.0 - 2.0 * t)
-    }
-}
-
-/// **How much of the frame what the screen's fist holds covers**
-/// (`seen_in_view`), seen through `view` in a frame `fov_y` high.
-fn held_cover(hands: &FirstPersonHands, view: Mat4, fov_y: f32) -> f32 {
-    let points: Vec<Vec3> = hands.held.0.iter().map(|v| Vec3::from(v.position)).chain(hands.items.0.iter().map(|v| Vec3::from(v.position))).map(|p| view.transform_point3(p)).collect();
-    seen_in_view(&points, fov_y).1
-}
-
-/// **Whether anything of the arms and what they hold that is in the frame
-/// is in a wall** (`OwnBody::pulled_in`): every corner of what is held,
-/// and the arms' faces sampled five to an edge, seen through `view` (the
-/// world less the origin, to the eye's view) in a frame `fov_y` high and
-/// `VIEW_ASPECT` wide, and asked of `walls` from the feet -- `to_feet`
-/// taken from the world less the origin to there -- grown by `grow`. What
-/// is out of the frame is not drawn where anyone sees it.
-fn hands_in_walls(hands: &FirstPersonHands, view: Mat4, fov_y: f32, to_feet: Vec3, walls: &Walls, grow: f32) -> bool {
-    const N: usize = 4;
-    let mut points: Vec<Vec3> = hands.held.0.iter().map(|v| Vec3::from(v.position)).chain(hands.items.0.iter().map(|v| Vec3::from(v.position))).collect();
-    for tri in hands.arms.1.chunks_exact(3) {
-        let [a, b, c] = [0, 1, 2].map(|k| Vec3::from(hands.arms.0[tri[k] as usize].position));
-        for i in 0..=N {
-            for j in 0..=N - i {
-                points.push(a + (b - a) * (i as f32 / N as f32) + (c - a) * (j as f32 / N as f32));
-            }
-        }
-    }
-    // Only the walls round what is drawn: a frame asks this a dozen times.
-    let (mut low, mut high) = (Vec3::splat(f32::MAX), Vec3::splat(f32::MIN));
-    for &p in &points {
-        low = low.min(p + to_feet);
-        high = high.max(p + to_feet);
-    }
-    let near = Walls { boxes: walls.boxes.iter().copied().filter(|&(bmin, bmax)| (low - grow).cmplt(bmax).all() && (high + grow).cmpgt(bmin).all()).collect() };
-    if near.is_empty() {
-        return false;
-    }
-    let tan = (fov_y * 0.5).tan();
-    points.into_iter().any(|p| {
-        let v = view.transform_point3(p);
-        -v.z > IN_FRONT && v.y.abs() <= -v.z * tan && v.x.abs() <= -v.z * tan * VIEW_ASPECT && near.holds_point(p + to_feet, grow)
-    })
-}
 /// **The eye's own figure carries what it holds, and does not swing it**
 /// (`OwnBody::steady_carry`): the most the holding arm is brought forward
 /// to keep the fist where it is seen standing still, radians.
@@ -485,8 +386,8 @@ const FEET_HAFT: f32 = 1.2;
 ///
 /// The view model is posed at a level look and turned with the look as a
 /// whole, which is right for a look ahead and for the hand-over. Where the
-/// screen's arms are kept past the hand-over -- the figure's own in a wall
-/// behind the player (`keep_out_of_the_walls`), on a seat, astride -- a look
+/// screen's arms are kept past the hand-over -- on a seat, astride, and
+/// once with the figure's own in a wall behind the player -- a look
 /// straight down turned the arm to point straight down at the ground, end
 /// on from the eye: the owner's photograph with his back to a block, a
 /// box of skin standing up the middle of the frame and a block of sleeve
@@ -1194,161 +1095,23 @@ pub struct OwnBody {
     /// For each box of the figure that can be left out -- every part, and
     /// the pack at `PART_COUNT` -- how much longer it is left out, seconds:
     /// found in something solid it is `BURIED_LINGER`, and it counts down
-    /// once it is out (`keep_out_of_the_walls`). Nought is drawn. Only what
-    /// no step out of the wall takes out is ever found in one.
+    /// once it is out (`leave_out_the_buried`). Nought is drawn. Never an
+    /// arm: the arms are the view model's.
     buried: [f32; BURIABLE],
-    /// How far the arms have been taken off the figure and given back to the
-    /// screen because the figure's were in something, 0..1, eased
-    /// (`ARMS_ASIDE_SECONDS`): the hand-over to the figure's fist is undone
-    /// by as much (`handed_over`), as on a seat.
-    arms_aside: f32,
-    /// What is solid round the body this frame, from `feet`
-    /// (`keep_out_of_the_walls`).
-    walls: Walls,
-    /// How much longer the figure's fist is counted as holding its thing in
-    /// a wall, seconds, as a box is (`BURIED_LINGER`): the arms are the
-    /// screen's meanwhile (`arms_aside`).
-    held_lingers: f32,
-    /// **How far the figure has stepped out of what is round it**, in the
-    /// world, across: eased (`STEP_OUT_IN`, `STEP_OUT_BACK`) towards the
-    /// least step that takes every box of it out (`step_out_needed`).
-    step_out: Vec2,
-    /// **How flat the pack is pressed against a wall behind**, 0..1, eased
-    /// with the step (`player_model::PACK_PRESSED_KEEPS`): the step out of
-    /// the wall is taken with the pack flat, not the whole depth of it.
-    pack_pressed: f32,
-    /// **How far the figure leans on a wall behind it**, 0..1, eased with
-    /// the step (`WALL_SINK`).
-    backed: f32,
-    /// How fast the feet were going this frame, blocks a second: what the
-    /// step out of a wall looks ahead by (`STEP_OUT_AHEAD`).
-    velocity: Vec3,
-    /// The frame's length, and a count of the frames stepped: the screen's
-    /// arms are eased out of a wall once a frame however often they are
-    /// built in it (`build_hands_holding`).
-    dt: f32,
-    frame: u32,
-    /// **How far the screen's arms are drawn back from a wall**, eased, and
-    /// the frame it was last eased on (`pulled_in`, `WALL_GUARD`).
-    pull: std::cell::Cell<(f32, f32, u32)>,
-    /// **The rule before `keep_out_of_the_walls`**, for a before and after
-    /// from one binary: nothing stepped out of a wall or drawn back from
-    /// one, and what is in one left out.
+    /// **Everything drawn, walls or not**, for a measure of what leaving
+    /// the buried out changes from one binary (`the_walls_round_the_eye`).
     #[cfg(test)]
-    pub(crate) as_before: bool,
+    pub(crate) draw_the_buried: bool,
 }
 
-/// **What is solid round the body under the eye this frame**, as boxes
-/// measured from the feet it was stepped with (`Moment::feet`), the ground
-/// under the soles left out (`physics::solids_round`): what the figure and
-/// the arms on the screen are kept out of (`OwnBody::keep_out_of_the_walls`).
-#[derive(Debug, Default, Clone)]
-pub struct Walls {
-    boxes: Vec<(Vec3, Vec3)>,
-}
-
-/// How far round the feet the walls are gathered, blocks: across either way,
-/// under them and over them. The figure stands up to two thirds of a block
-/// behind the eye, and a blow's wind-up takes the axe's head half a block
-/// over it.
-const WALLS_ACROSS: f32 = 1.8;
-/// **A lip no higher than this over the collider's feet is ground, not a
-/// wall**, blocks: what the soles stand in. Digging at the feet takes the
-/// ground down a quarter at a time (`dig::lowered`), and each quarter left
-/// the turf round the hole a quarter high at the heels of a figure stood
-/// back behind the eye: stepped out of it, the body slid forward under a
-/// look down at every quarter, which is "при ломании тело будто вперёд
-/// отодвигается" over again
-/// (`breaking_a_block_in_front_or_underfoot_never_moves_the_body_at_a_wall_or_in_the_open`).
-/// A heel a hand into a turf lip is a foot standing in grass.
-const WALL_LIP: f32 = 0.26;
-const WALLS_BELOW: f32 = 0.5;
-const WALLS_ABOVE: f32 = 2.8;
-
-impl Walls {
-    /// What is solid round `feet`, the collider's own feet at `floor`.
-    pub fn round(chunks: &crate::logic::chunk_manager::ChunkManager, feet: DVec3, floor: f64) -> Self {
-        let lip = (floor - feet.y) as f32 + WALL_LIP;
-        let boxes = crate::logic::physics::solids_round(chunks, feet, floor, WALLS_ACROSS, WALLS_BELOW, WALLS_ABOVE);
-        Self { boxes: boxes.into_iter().filter(|&(_, high)| high.y > lip).collect() }
-    }
-
-    /// Walls given as boxes from the feet: what a test stands a body in.
-    #[cfg(test)]
-    pub(crate) fn of(boxes: Vec<(Vec3, Vec3)>) -> Self {
-        Self { boxes }
-    }
-
-    fn is_empty(&self) -> bool {
-        self.boxes.is_empty()
-    }
-
-    /// Whether the box `corners`, from the feet, is in any wall.
-    fn holds(&self, corners: &[Vec3; 8]) -> bool {
-        crate::logic::physics::box_in_any(&self.boxes, corners)
-    }
-
-    /// Whether the point `p`, from the feet, is in any wall grown by `grow`.
-    fn holds_point(&self, p: Vec3, grow: f32) -> bool {
-        if grow == 0.0 {
-            return crate::logic::physics::point_in_any(&self.boxes, p);
-        }
-        self.boxes.iter().any(|&(low, high)| (p - low).cmpgt(Vec3::splat(-grow)).all() && (high - p).cmpgt(Vec3::splat(-grow)).all())
-    }
-
-    /// Whether anything is within `reach` of the point `p`.
-    fn near(&self, p: Vec3, reach: f32) -> bool {
-        self.boxes.iter().any(|&(low, high)| (p - high).cmplt(Vec3::splat(reach)).all() && (low - p).cmplt(Vec3::splat(reach)).all())
-    }
-
-    /// The walls moved by `by`.
-    fn moved(&self, by: Vec3) -> Walls {
-        Walls { boxes: self.boxes.iter().map(|&(low, high)| (low + by, high + by)).collect() }
-    }
-}
-
-/// **How quickly the figure steps out of a wall and back**, a second: in
-/// quickly, as the wall comes, and back slowly, so a stride swinging a heel
-/// at a wall a hand behind does not rock the body to and fro with it
-/// (`OwnBody::keep_out_of_the_walls`). Forty-five hundredths of the way a
-/// frame in, a sixth out: a step settles in a tenth of a second and gives
-/// back over a quarter.
-const STEP_OUT_IN: f32 = 30.0;
-
-/// **How low the figure sinks with its back to a wall**, in the rig's own
-/// measure of a drop (`player_pose::sink`; a crouch is three): it leans on
-/// the wall, its knees a little bent, as a person standing against a wall
-/// does. Stepped out of the wall, the top of its chest is right under the
-/// eye, and a look straight down at seventy degrees saw it over 55% of the
-/// frame, against 18% in a field; let down a hand it is further from the
-/// eye and smaller in the frame. On the eye's own figure only, and only
-/// while something is behind it -- not for the look, which moves none of
-/// the body (`drawn_feet`).
-const WALL_SINK: f32 = 2.6;
-const STEP_OUT_BACK: f32 = 10.0;
-/// How far ahead of the feet, seconds of their going, the step out of a wall
-/// is asked for as well as where they are: backing into a wall, the body is
-/// stepped out as the wall comes rather than after.
-const STEP_OUT_AHEAD: f32 = 0.12;
-/// The furthest the figure steps out of a wall, blocks: forward to its feet
-/// a quarter of a block in front of the eye's plumb line -- a pack on the
-/// back and a stride's heel swung back at a wall behind need all of it -- back by a sixth,
-/// and either side by a fifth -- which a gap a block wide always has room
-/// for, the figure's shoulders and arms being three quarters of a block.
-const STEP_OUT_BACK_MOST: f32 = 0.16;
-const STEP_OUT_PAST_THE_EYE: f32 = 0.25;
-const STEP_OUT_ACROSS: f32 = 0.2;
-/// The spacing of the steps tried, blocks.
-const STEP_OUT_GRAIN: f32 = 0.02;
-
-/// How many boxes `OwnBody::keep_out_of_the_walls` decides about: every part
+/// How many boxes `OwnBody::leave_out_the_buried` decides about: every part
 /// of the figure, and the pack after them (`player_model::first_person_boxes`).
 const BURIABLE: usize = crate::logic::player_model::PART_COUNT + 1;
 // One bit a box in `OwnBody::left_out`.
 const _: () = assert!(BURIABLE <= 32);
 
 /// **How long a box of the figure stays left out after it was last in
-/// something**, seconds (`OwnBody::keep_out_of_the_walls`). A stride swings a
+/// something**, seconds (`OwnBody::leave_out_the_buried`). A stride swings a
 /// boot and a hand in and out of a wall a hand's breadth away twice a
 /// second, and a box that came and went with it would blink; a quarter of a
 /// second covers a stride's swing at a walk, and is short enough that a
@@ -1356,12 +1119,9 @@ const _: () = assert!(BURIABLE <= 32);
 /// look for it.
 const BURIED_LINGER: f32 = 0.25;
 
-/// **How long the arms take to go from the figure to the screen**, seconds,
-/// when the figure's are in something (`OwnBody::keep_out_of_the_walls`): the
-/// screen's arm, carried down to the figure's fist by the hand-over, is
-/// brought back up to where the eye holds it (`handed_over`) -- the thing in
-/// the fist travels, it does not jump.
-const ARMS_ASIDE_SECONDS: f32 = 0.2;
+/// The figure's arms, which are never left out: they are drawn with the
+/// screen's, over the world (`OwnBody::build_arms_into`).
+const ARM_PARTS: [usize; 4] = [crate::logic::player_model::ARM_RIGHT, crate::logic::player_model::FOREARM_RIGHT, crate::logic::player_model::ARM_LEFT, crate::logic::player_model::FOREARM_LEFT];
 
 /// **The eye's own bow's belly and string**, for the view model's levelled
 /// space `level`, raised `raised` of the way: the belly from a full draw's
@@ -1869,9 +1629,6 @@ impl OwnBody {
             Vec3::ZERO
         };
         self.last_feet = Some(moment.feet);
-        self.velocity = velocity;
-        self.dt = dt;
-        self.frame = self.frame.wrapping_add(1);
         let facing = fixed_facing(own, moment.horse_yaw, moment.oars_yaw);
         let arms = primitive_shared::protocol::Arms::from_wire(own.arms);
         // **With Alt held the figure looks where the body does**
@@ -1954,11 +1711,7 @@ impl OwnBody {
         if let Some(yaw) = facing {
             pose.yaw = yaw;
         }
-        let (mut rig, still) = still_under_the_blow(&pose, &self.whole, self.still, dt);
-        // **Leaning on the wall behind** (`WALL_SINK`), as far as the last
-        // frame found one there.
-        let backed = self.backed * self.backed * (3.0 - 2.0 * self.backed);
-        crate::logic::player_pose::sink(&mut rig, WALL_SINK * backed);
+        let (rig, still) = still_under_the_blow(&pose, &self.whole, self.still, dt);
         self.rig = rig;
         self.still = Some(still);
         self.pose = Some(pose);
@@ -1986,14 +1739,14 @@ impl OwnBody {
     /// Never by the look -- a person looking at their feet does not step
     /// back from them.
     ///
-    /// **...and stepped out of what is round it**, as little as takes every
-    /// box of it out, eased (`keep_out_of_the_walls`): with the back to a
-    /// wall the figure stands with its back on the wall, not in it.
+    /// **...and never moved for what is behind it**: a wall the figure would
+    /// stand in leaves the boxes in it out (`leave_out_the_buried`), and
+    /// moves none of it.
     fn drawn_feet(&self) -> Option<DVec3> {
         let pose = self.pose.as_ref()?;
         let facing = Vec3::new(pose.yaw.cos(), 0.0, pose.yaw.sin());
         let back = self.stood_back(pose, &self.rig);
-        Some(self.feet - facing.as_dvec3() * f64::from(back) + DVec3::new(f64::from(self.step_out.x), 0.0, f64::from(self.step_out.y)))
+        Some(self.feet - facing.as_dvec3() * f64::from(back))
     }
 
     /// The corners of the torso as `build_into` draws it, in world blocks --
@@ -2004,121 +1757,85 @@ impl OwnBody {
         Some(crate::logic::player_model::torso_corners(pose, &self.seen_rig(), feet.as_vec3()))
     }
 
-    /// **Keeps the figure, its arms and what they hold out of what is round
-    /// them**, once a frame after `step`, given what is solid round the feet
-    /// it was stepped with (`Walls::round`): the figure is stepped out of it
-    /// (`step_out_needed`), a blow is cut short where it would go into it
-    /// (`eye_rig`), the figure's arms hand what they hold to the screen's
-    /// where even at rest they would be in it (`arms_aside`), and the
-    /// screen's arms draw back from it (`build_hands_holding`). What is
-    /// left in something after all of that is not drawn -- the last resort,
-    /// see below.
+    /// **Leaves out what of the torso and the legs is in something solid**,
+    /// once a frame after `step`: `solid` is asked of every box the figure
+    /// can be drawn with but the arms (`player_model::first_person_boxes`),
+    /// as it is drawn this frame and from the feet it was stepped with,
+    /// whether it is in anything but the ground under the feet
+    /// (`physics::box_in_solid`). What is in is not drawn, and stays undrawn
+    /// for `BURIED_LINGER` after it is out.
     ///
-    /// "Раньше модель игрока заходила в блоки, теперь вместо этого части
-    /// тела просто пропадают. Сделай, чтобы модель игрока не проходила через
-    /// стены -- как в играх, где оружие не проходит через стену, как бы игрок
-    /// ни поворачивался." The figure is stood back off the collider along
-    /// the way it faces (`drawn_feet`), so with the collider against a wall
-    /// behind, its back, its pack, its heels and its calves were up to a
-    /// third of a block inside the wall; the rule before this one left every
-    /// box that was in something out (`leave_out_the_buried`, as it was
-    /// called) -- a boot gone, the pack gone, a forearm gone as a stride
-    /// swung it -- and a whole box went for a corner of it in the stone.
+    /// **The figure is never moved for a wall, and nothing is moved off
+    /// one.** It stands where it stands in a field, the top of its chest
+    /// just under a look straight down (`SHOULDERS_INSIDE_THE_FRAME`),
+    /// whatever is round it -- so what the eye sees of its body at a wall is
+    /// what it sees in the open, and walking up to a wall, backing into one
+    /// or striking at one moves nothing under the eye. **The hands are
+    /// Minecraft's**: the screen's arms, the figure's arms and whatever
+    /// either holds are drawn after the world in the hand's own slice of
+    /// the depth range (`build_hands_into`, `build_arms_into`,
+    /// `build_held_into`, `renderer::HAND_DEPTH_SLICE`), at every look, so
+    /// a hand or a tool three tenths of a block from a wall is drawn whole
+    /// over it and never needs drawing back. What is left to the world is
+    /// the torso and the legs, and the collider keeps those out of every
+    /// wall but the one behind: the figure stood back behind the eye has its
+    /// back, its pack and its heels in a wall at its back, and in a shaft a
+    /// block across. There the eye looks at the wall's face, which covers
+    /// them; only a look down past the wall's foot sees where one comes out
+    /// of the stone, and that box is left out.
     ///
-    /// **The figure steps out**, as a person standing with their back to a
-    /// wall stands with it on the wall: as little as takes every box of it
-    /// out -- forward off a wall behind, aside off one beside, back off a step
-    /// at the toes -- the least of the steps tried, a fiftieth of a block
-    /// apart, forward costing least. Eased in quickly as the wall comes and
-    /// back slowly (`STEP_OUT_IN`, `STEP_OUT_BACK`), asked a little ahead of
-    /// the feet as they go (`STEP_OUT_AHEAD`), and never drawn in the wall
-    /// whatever the easing says: where the eased step is still in it, it is
-    /// carried on towards the needed one as far as takes it out. It is
-    /// measured on the figure at rest (`resting_carry`), so a blow, a dig
-    /// and a stride's arms swinging move none of it -- the arms of a blow are
-    /// what is cut short instead.
+    /// "Почему камера отходит от тела рядом со стеной? Почему нельзя сделать
+    /// как в Майнкрафте?" Weighed, in the order they were tried:
     ///
-    /// Weighed:
-    ///
-    /// * *Leave out the boxes in something* -- what this replaced, and what
-    ///   the owner turned down: parts of the body simply went.
-    /// * *Shrink the figure* until it fits behind the eye: a body that is
-    ///   smaller with its back to a wall than in a field, with boots that
-    ///   do not meet their shadow's.
-    /// * *Push the camera off the wall*: the eye is where the collider holds
-    ///   it, and an eye that moves for what is behind it is a view that
-    ///   lurches as a player backs up -- and an eye nearer what is in front.
-    /// * *Lean the torso forward from the hips*, the heels left at the wall:
-    ///   the pack and the shoulders go forward and down, nearer a look
-    ///   straight down than a whole step brings them, and the hips stay in
-    ///   the wall with the pack's weight over the toes.
-    /// * *Lean it back onto the wall, the hips forward*: the pack's top is
-    ///   what touches, so the chest's top edge comes up towards the eye as it
-    ///   goes back, and a look straight down sees more of it, not less.
-    /// * **Step the whole figure out, upright** (chosen).
-    ///
-    /// What it costs: with the back flat to a wall a look straight down sees
-    /// the chest under the eye, as a person's own is seen -- the figure has
-    /// nowhere further back to stand, and the pack makes the chest's front
-    /// a little ahead of the eye's plumb line. A look forty-five degrees down
-    /// and higher is as in a field.
-    ///
-    /// **The last resort** is still to leave a box out, and only for what
-    /// no step within `STEP_OUT_ACROSS` of where it stands takes out: a
-    /// player in a hole a block square with a block at their back and
-    /// another at their toes, or a figure on a seat or crawling, which is
-    /// not stepped at all -- a chair is what it sits in. Standing, in every
-    /// place a collider can stand that is a block or more across, nothing is
-    /// left out (`near_a_wall_no_box_of_the_figure_or_of_the_held_thing_is_
-    /// inside_a_solid_block_and_none_is_hidden`).
+    /// * *Bring the figure forward until none of it is in the wall*
+    ///   (`stand_clear`): it stood under the eye, its shoulders half of a
+    ///   look straight down at seventy degrees (51% of the frame against 18%
+    ///   in a field), and every blow pulled it forward ("иногда при ломании
+    ///   тело будто вперёд отодвигается").
+    /// * *Leave out every box in something, arms and boots with the rest*:
+    ///   a stride at a wall took a forearm, a boot and the pack away and
+    ///   gave them back, and the thing in the figure's fist went to the
+    ///   screen's ("части тела просто пропадают").
+    /// * *Step the figure out of the wall*, forward, aside or back, the pack
+    ///   pressed flat and the knees bent against it: the body slid out from
+    ///   under the eye as the wall came, which reads as the camera leaving
+    ///   the body -- the owner's words above.
+    /// * *Draw the screen's arms in to the chest and down out of the frame
+    ///   at a wall*, a rifle kept off a wall: a pose for every wall, eased
+    ///   in and out, and a hand that is not where it was a moment ago.
+    ///   Minecraft's answer is the one already half here: draw the hand over
+    ///   the wall.
+    /// * *Lower the figure, shrink it, push the camera off the wall, cut the
+    ///   figure at the wall's face in the shader*: a body smaller or lower
+    ///   at a wall than in a field, an eye that lurches as the player backs
+    ///   up, or a texture of the cells round the eye and a test on every
+    ///   fragment for a cut the depth test already makes.
+    /// * **The figure where it stands, the hands over the world, and the
+    ///   buried torso and legs left out by the box** (chosen). Measured
+    ///   with `the_walls_round_the_eye` (`WALLS_RARE=1`): the back to a
+    ///   wall, in a corner and in a shaft, the look all the way round and
+    ///   from level to straight down, at seventy and ninety-five.
+    ///   Of 2736 looks, 1976 have a box of the trunk in the stone and 728
+    ///   see a pixel of difference for leaving it out -- every one of them
+    ///   at least fifty-five degrees down at ninety-five and sixty-five at
+    ///   seventy, none at a look ahead or a look forty-five down; the most
+    ///   is 7% of the frame, looking straight down in the shaft. Drawn
+    ///   instead and left to the depth test, the same looks see the chest
+    ///   and the legs cut off at the wall's face, the inside of the stone
+    ///   round them -- a body in a wall; left out, they see the arms over
+    ///   the floor and no chest, which is what Minecraft shows at every
+    ///   look.
     ///
     /// Not astride: the rider's legs are round the horse, and the horse is
     /// a body of its own.
-    pub fn keep_out_of_the_walls(&mut self, dt: f32, walls: Walls, models: Option<&crate::engine::texture::TextureManager>) {
-        use crate::logic::player_model as model;
+    pub fn leave_out_the_buried(&mut self, dt: f32, solid: impl Fn(&[Vec3; 8]) -> bool) {
         let dt = dt.max(0.0);
-        self.walls = walls;
-        let standing = self.pose.as_ref().is_some_and(|pose| pose.posture == Posture::Standing);
-        #[cfg(test)]
-        let standing = standing && !self.as_before;
-        if standing && !self.walls.is_empty() {
-            // The pack pressed flat wherever the figure has to step at all:
-            // with it, a wall behind is a step of the chest's depth and not
-            // of the chest's and the pack's.
-            let ahead = (self.velocity.length() > 0.3).then(|| self.walls.moved(-self.velocity * STEP_OUT_AHEAD));
-            let wanted = |press: f32| {
-                let needed = self.step_out_needed(&self.walls, press);
-                match ahead.as_ref().map(|walls| self.step_out_needed(walls, press)) {
-                    Some(further) if further.length() > needed.length() => further,
-                    _ => needed,
-                }
-            };
-            let unpressed = wanted(0.0);
-            let press_to = if unpressed == Vec2::ZERO { 0.0 } else { 1.0 };
-            // Backed to something: a step forward along the way the body
-            // faces.
-            let facing = self.pose.as_ref().map_or(Vec2::ZERO, |pose| Vec2::new(pose.yaw.cos(), pose.yaw.sin()));
-            let backed_to = if unpressed.dot(facing) > 0.02 { 1.0 } else { 0.0 };
-            let target = wanted(press_to);
-            self.backed += (backed_to - self.backed) * (1.0 - (-dt * if backed_to > self.backed { STEP_OUT_IN } else { STEP_OUT_BACK }).exp());
-            let rate = if target.length() > self.step_out.length() { STEP_OUT_IN } else { STEP_OUT_BACK };
-            let ease = 1.0 - (-dt * rate).exp();
-            let eased = self.step_out + (target - self.step_out) * ease;
-            self.pack_pressed += (press_to - self.pack_pressed) * (1.0 - (-dt * STEP_OUT_IN).exp());
-            let needed = self.step_out_needed(&self.walls, self.pack_pressed);
-            self.step_out = self.first_clear_between(eased, needed);
-        } else {
-            self.step_out = Vec2::ZERO;
-            self.pack_pressed = 0.0;
-            self.backed = 0.0;
-        }
-        let found = match (self.resting_pose(), self.drawn_feet()) {
-            (Some(pose), Some(feet)) if pose.posture != Posture::Mounted && !self.walls.is_empty() => {
+        let found = match (self.pose.as_ref(), self.drawn_feet()) {
+            (Some(pose), Some(feet)) if pose.posture != Posture::Mounted => {
                 let mut found = [false; BURIABLE];
                 let from = (feet - self.feet).as_vec3();
-                let rig = self.swung_back(self.resting_carry);
-                for (part, corners) in model::first_person_boxes(&pose, &rig, from, self.pack_pressed) {
-                    if part < BURIABLE && !found[part] && self.walls.holds(&corners) {
+                for (part, corners) in crate::logic::player_model::first_person_boxes(pose, &self.seen_rig(), from) {
+                    if part < BURIABLE && !ARM_PARTS.contains(&part) && !found[part] && solid(&corners) {
                         found[part] = true;
                     }
                 }
@@ -2126,169 +1843,25 @@ impl OwnBody {
             }
             _ => [false; BURIABLE],
         };
-        // ...and what the figure's fist holds, at rest: in a wall, it is the
-        // screen's fist that holds it (`arms_aside`), and nothing is left out.
-        let held_in = match (self.resting_pose(), self.drawn_feet()) {
-            (Some(pose), Some(feet)) if pose.posture == Posture::Standing && pose.outfit.holding != primitive_shared::types::BLOCK_AIR && !self.walls.is_empty() && standing => {
-                let figure = model::Figure::new(&pose, &self.swung_back(self.resting_carry), (feet - self.feet).as_vec3());
-                model::held_points_on(&pose, &figure, models).iter().any(|&p| self.walls.holds_point(p, 0.0))
-            }
-            _ => false,
-        };
-        self.held_lingers = if held_in { BURIED_LINGER } else { (self.held_lingers - dt).max(0.0) };
-        self.settle_the_buried(dt, found, models);
-    }
-
-    /// What is `found` in something this frame, by box, left out for
-    /// `BURIED_LINGER`, and the arms given to the screen while any of the
-    /// figure's is (`arms_aside`); and the blow, cut short of the walls
-    /// (`eye_rig`).
-    fn settle_the_buried(&mut self, dt: f32, found: [bool; BURIABLE], models: Option<&crate::engine::texture::TextureManager>) {
-        use crate::logic::player_model as model;
         for (left, found) in self.buried.iter_mut().zip(found) {
             *left = if found { BURIED_LINGER } else { (*left - dt).max(0.0) };
         }
-        let arms = [model::ARM_RIGHT, model::FOREARM_RIGHT, model::ARM_LEFT, model::FOREARM_LEFT];
-        let aside = if self.held_lingers > 0.0 || arms.iter().any(|&part| self.buried[part] > 0.0) { 1.0 } else { 0.0 };
-        let step = dt / ARMS_ASIDE_SECONDS;
-        self.arms_aside = if aside > self.arms_aside { (self.arms_aside + step).min(1.0) } else { (self.arms_aside - step).max(0.0) };
-        self.eye_rig = Some(self.eye_rig(models));
-    }
-
-    /// **`keep_out_of_the_walls` with the figure's arms in something, or
-    /// not, and nothing else**: no walls round it to step out of or draw the
-    /// screen's arms back from -- what the tests of the screen's arms taking
-    /// the thing over from the figure's ask.
-    #[cfg(test)]
-    pub(crate) fn with_the_arms_in_a_wall(&mut self, dt: f32, walled: bool) {
-        use crate::logic::player_model as model;
-        self.walls = Walls::default();
-        self.step_out = Vec2::ZERO;
-        let mut found = [false; BURIABLE];
-        for part in [model::ARM_RIGHT, model::FOREARM_RIGHT, model::ARM_LEFT, model::FOREARM_LEFT] {
-            found[part] = walled;
-        }
-        self.settle_the_buried(dt.max(0.0), found, None);
-    }
-
-    /// The boxes the step out of a wall is fitted by, from the feet, as the
-    /// figure stands with no step: the trunk, the legs, the pack and what is
-    /// worn on them, at rest (`resting_carry`) -- and the arms, where the
-    /// figure's own are the ones drawn, from a look `HANDOFF` down or with
-    /// Alt held. Swung back for a look ahead (`swung_back`), they are not
-    /// drawn, and a body stepped forward for arms nobody sees moves under a
-    /// look that has not come down yet.
-    fn fitted_boxes(&self, pressed: f32) -> Vec<[Vec3; 8]> {
-        use crate::logic::player_model as model;
-        let (Some(pose), Some(feet)) = (self.resting_pose(), self.drawn_feet()) else {
-            return Vec::new();
-        };
-        let from = (feet - self.feet).as_vec3() - Vec3::new(self.step_out.x, 0.0, self.step_out.y);
-        let arms = self.looking_about || self.hand_down() >= HANDOFF.1 - 5f32.to_radians();
-        let arm_parts = [model::ARM_RIGHT, model::FOREARM_RIGHT, model::ARM_LEFT, model::FOREARM_LEFT];
-        model::first_person_boxes(&pose, &self.swung_back(self.resting_carry), from, pressed)
-            .into_iter()
-            .filter(|(part, _)| arms || !arm_parts.contains(part))
-            .map(|(_, corners)| corners)
-            .collect()
-    }
-
-    /// Whether the figure stepped `by` (across, in the world) is out of
-    /// every wall.
-    fn clear_at(boxes: &[[Vec3; 8]], walls: &Walls, by: Vec2) -> bool {
-        let by = Vec3::new(by.x, 0.0, by.y);
-        boxes.iter().all(|corners| !walls.holds(&corners.map(|c| c + by)))
-    }
-
-    /// **The least step that takes the figure out of `walls`**, across, in
-    /// the world: nought where nothing is in anything; otherwise the
-    /// cheapest of the steps tried -- forward along the way the body faces
-    /// up to `STEP_OUT_PAST_THE_EYE` past the eye, back up to
-    /// `STEP_OUT_BACK_MOST`, aside up to `STEP_OUT_ACROSS`, a forward step
-    /// costing least -- that is clear; and where none is, the one that
-    /// leaves the fewest boxes in something.
-    fn step_out_needed(&self, walls: &Walls, pressed: f32) -> Vec2 {
-        let Some(pose) = self.pose.as_ref() else {
-            return Vec2::ZERO;
-        };
-        let boxes = self.fitted_boxes(pressed);
-        if boxes.is_empty() {
-            return Vec2::ZERO;
-        }
-        let forward_most = self.stood_back(pose, &self.rig) + STEP_OUT_PAST_THE_EYE;
-        // Only the walls the figure could reach in any step tried.
-        let (mut low, mut high) = (Vec3::splat(f32::MAX), Vec3::splat(f32::MIN));
-        for corners in &boxes {
-            for &c in corners {
-                low = low.min(c);
-                high = high.max(c);
-            }
-        }
-        let reach = Vec3::new(forward_most + STEP_OUT_ACROSS, 0.0, forward_most + STEP_OUT_ACROSS);
-        let near = Walls { boxes: walls.boxes.iter().copied().filter(|&(bmin, bmax)| (low - reach).cmplt(bmax).all() && (high + reach).cmpgt(bmin).all()).collect() };
-        if near.is_empty() || Self::clear_at(&boxes, &near, Vec2::ZERO) {
-            return Vec2::ZERO;
-        }
-        let facing = Vec2::new(pose.yaw.cos(), pose.yaw.sin());
-        let right = Vec2::new(-facing.y, facing.x);
-        let mut tries = Vec::new();
-        let steps = |most: f32| (most / STEP_OUT_GRAIN).round() as i32;
-        for f in -steps(STEP_OUT_BACK_MOST)..=steps(forward_most) {
-            for l in -steps(STEP_OUT_ACROSS)..=steps(STEP_OUT_ACROSS) {
-                let (f, l) = (f as f32 * STEP_OUT_GRAIN, l as f32 * STEP_OUT_GRAIN);
-                let cost = if f >= 0.0 { f } else { -2.0 * f } + 1.5 * l.abs();
-                tries.push((cost, facing * f + right * l));
-            }
-        }
-        tries.sort_by(|a, b| a.0.total_cmp(&b.0));
-        if let Some(&(_, by)) = tries.iter().find(|(_, by)| Self::clear_at(&boxes, &near, *by)) {
-            return by;
-        }
-        let in_walls = |by: Vec2| {
-            let by = Vec3::new(by.x, 0.0, by.y);
-            boxes.iter().filter(|corners| near.holds(&corners.map(|c| c + by))).count()
-        };
-        tries.iter().min_by_key(|(_, by)| in_walls(*by)).map_or(Vec2::ZERO, |&(_, by)| by)
-    }
-
-    /// The step nearest `eased` on the way to `needed` that leaves the
-    /// figure out of every wall: `eased` itself where it does. The easing of
-    /// the step is never the figure drawn in a wall.
-    fn first_clear_between(&self, eased: Vec2, needed: Vec2) -> Vec2 {
-        let boxes = self.fitted_boxes(self.pack_pressed);
-        if Self::clear_at(&boxes, &self.walls, eased) {
-            return eased;
-        }
-        if !Self::clear_at(&boxes, &self.walls, needed) {
-            return needed;
-        }
-        let (mut low, mut high) = (0.0f32, 1.0f32);
-        for _ in 0..10 {
-            let mid = 0.5 * (low + high);
-            if Self::clear_at(&boxes, &self.walls, eased.lerp(needed, mid)) {
-                high = mid;
-            } else {
-                low = mid;
-            }
-        }
-        eased.lerp(needed, high)
     }
 
     /// Which boxes `build_into` leaves out, as bits by part
-    /// (`keep_out_of_the_walls`).
-    /// **What of the figure that would be drawn is left out**, as bits by
-    /// part (`left_out`): the figure's arms count only while they are the
-    /// ones drawn -- what the tests call hidden.
+    /// (`leave_out_the_buried`).
     #[cfg(test)]
-    pub(crate) fn hidden(&self) -> u32 {
-        use crate::logic::player_model as model;
-        let left = 1u32 << model::ARM_LEFT | 1 << model::FOREARM_LEFT;
-        let arms = left | 1 << model::ARM_RIGHT | 1 << model::FOREARM_RIGHT;
-        let drawn = if self.figure_arms() { arms } else if self.left_beside_the_screen() { left } else { 0 };
-        self.left_out() & (!arms | drawn)
+    pub(crate) fn left_out_for_test(&self) -> u32 {
+        self.left_out()
     }
 
+    /// Which boxes `build_into` leaves out, as bits by part
+    /// (`leave_out_the_buried`).
     fn left_out(&self) -> u32 {
+        #[cfg(test)]
+        if self.draw_the_buried {
+            return 0;
+        }
         self.buried.iter().enumerate().filter(|(_, &left)| left > 0.0).fold(0, |bits, (part, _)| bits | 1 << part)
     }
 
@@ -2429,10 +2002,13 @@ impl OwnBody {
                 // and at seventy degrees of field the fist at the hip is
                 // under the frame to 47 degrees down.
                 //
-                // ...and while the figure's own arms are in something, and
-                // until the screen's have been carried back from its fist
-                // (`keep_out_of_the_walls`): as on a seat.
-                Posture::Standing => self.hand_down() < HANDOFF.1 || -self.pitch < HANDOFF.1 || !self.figure_shows || self.arms_aside > 0.0,
+                // **Not for a wall.** The figure's arms were given back to
+                // the screen while they were in something, and the thing in
+                // the fist travelled up the frame and back as a stride swung
+                // a hand into a wall behind; the figure's arms are drawn over
+                // the world now (`build_arms_into`), so a wall is nothing to
+                // them, as it is nothing to the screen's.
+                Posture::Standing => self.hand_down() < HANDOFF.1 || -self.pitch < HANDOFF.1 || !self.figure_shows,
                 Posture::Sitting | Posture::Mounted => true,
                 _ => false,
             }
@@ -2502,7 +2078,7 @@ impl OwnBody {
         // every change ("левая рука исчезает при повороте камеры").
         let pose = Pose { arm: None, yaw: self.look_yaw, head_yaw: 0.0, ..*pose };
         let facing = Vec3::new(pose.yaw.cos(), 0.0, pose.yaw.sin());
-        let feet = self.feet - facing.as_dvec3() * f64::from(self.stood_back(&pose, &self.rig)) + DVec3::new(f64::from(self.step_out.x), 0.0, f64::from(self.step_out.y));
+        let feet = self.feet - facing.as_dvec3() * f64::from(self.stood_back(&pose, &self.rig));
         let figure = crate::logic::player_model::Figure::new(&pose, &self.swung_back(self.resting_carry), (feet - self.feet).as_vec3());
         // Not yet built for this thing, it is the figure's: the next frame
         // has measured it.
@@ -2529,10 +2105,7 @@ impl OwnBody {
         }
         let (from, to) = HANDOFF;
         let t = ((self.hand_down() - from) / (to - from)).clamp(0.0, 1.0);
-        // ...and undone as the arms are taken off a figure whose own are in
-        // something (`keep_out_of_the_walls`).
-        let kept = 1.0 - self.arms_aside;
-        t * t * (3.0 - 2.0 * t) * kept * kept * (3.0 - 2.0 * kept)
+        t * t * (3.0 - 2.0 * t)
     }
 
     /// **Whether the figure's own arms are drawn**: whenever the screen's
@@ -2573,8 +2146,7 @@ impl OwnBody {
     ///
     /// Not with a bow in either fist (the bow is the left's, and the
     /// screen's left holds it), a shield up (the view model draws it), Alt
-    /// held (the figure has both already) or the arms in a wall
-    /// (`keep_out_of_the_walls`).
+    /// held (the figure has both already).
     fn left_beside_the_screen(&self) -> bool {
         let Some(pose) = self.pose.as_ref() else {
             return false;
@@ -2585,16 +2157,15 @@ impl OwnBody {
             && !self.looking_about
             && self.hand_down() >= HANDOFF.1
             && -self.pitch >= HANDOFF.1
-            && self.arms_aside <= 0.0
             && pose.shield.is_none()
             && !bow(Some(pose.outfit.holding))
             && !bow(self.equip.shows(None))
     }
 
-    /// **Which of the figure's arms `build_into` draws**: both with its own
-    /// pair (`figure_arms`), the left alone beside the screen's right
+    /// **Which of the figure's arms `build_arms_into` draws**: both with its
+    /// own pair (`figure_arms`), the left alone beside the screen's right
     /// (`left_beside_the_screen`) -- as the parts it leaves out, over what
-    /// is in a wall (`left_out`) -- or none.
+    /// of the trunk is in a wall (`left_out`) -- or none.
     fn figure_arms_drawn(&self) -> (bool, u32) {
         use crate::logic::player_model as model;
         if self.figure_arms() {
@@ -2628,9 +2199,11 @@ impl OwnBody {
         rig
     }
 
-    /// Whether the figure's own fist has something to draw this frame: what
-    /// the frame rebuilds the carried things for on every frame rather than
-    /// on its clock, or the tool would step behind the arm holding it.
+    /// Whether the figure's own fist has something to draw this frame. The
+    /// frame used to rebuild the world's carried things on every frame for
+    /// it; what the fist holds is built with the arms now, every frame
+    /// (`build_held_into`), and only the tests ask.
+    #[cfg(test)]
     pub fn figure_holds(&self) -> bool {
         self.figure_arms() && self.pose.as_ref().is_some_and(|pose| pose.outfit.holding != primitive_shared::types::BLOCK_AIR || pose.shield.is_some())
     }
@@ -2671,7 +2244,7 @@ impl OwnBody {
             return (Vec::new(), Vec::new());
         };
         let (mut vertices, mut indices) = (Vec::new(), Vec::new());
-        crate::logic::player_model::append_first_person(pose, &self.seen_rig(), (feet - origin.as_dvec3()).as_vec3(), false, self.left_out(), self.pack_pressed, &mut vertices, &mut indices);
+        crate::logic::player_model::append_first_person(pose, &self.seen_rig(), (feet - origin.as_dvec3()).as_vec3(), false, self.left_out(), &mut vertices, &mut indices);
         (vertices.iter().map(|v| Vec3::from(v.position)).collect(), indices)
     }
 
@@ -2687,7 +2260,7 @@ impl OwnBody {
         };
         let (arms, left_out) = self.figure_arms_drawn();
         let arm_parts = [model::ARM_RIGHT, model::FOREARM_RIGHT, model::ARM_LEFT, model::FOREARM_LEFT];
-        model::first_person_boxes(pose, &self.drawn_rig(), (feet - origin.as_dvec3()).as_vec3(), self.pack_pressed)
+        model::first_person_boxes(pose, &self.drawn_rig(), (feet - origin.as_dvec3()).as_vec3())
             .into_iter()
             .filter(|(part, _)| left_out & (1 << part) == 0 && (arms || !arm_parts.contains(part)))
             .collect()
@@ -2808,24 +2381,9 @@ impl OwnBody {
         let rest = self.swung_back(self.resting_carry);
         let (near_at_rest, cover_at_rest) = seen(&rest);
         let (nearest_let, cover_let) = (BLOW_CLEARS_THE_EYE.min(near_at_rest) - 1e-3, BLOW_FILLS_AT_MOST.max(cover_at_rest) + 1e-3);
-        // **...and never into a wall** (`keep_out_of_the_walls`): an axe
-        // swung up over the shoulder under a low roof, or back at a wall
-        // behind, stops where the stone is, as an arm swung at it does --
-        // the arms and what they hold, from the feet the walls are from.
-        let arm_parts = [crate::logic::player_model::ARM_RIGHT, crate::logic::player_model::FOREARM_RIGHT, crate::logic::player_model::ARM_LEFT, crate::logic::player_model::FOREARM_LEFT];
-        #[cfg(test)]
-        let before = self.as_before;
-        #[cfg(not(test))]
-        let before = false;
-        let in_walls = |rig: &Rig| {
-            !before
-                && !self.walls.is_empty()
-                && (crate::logic::player_model::first_person_boxes(pose, rig, at, self.pack_pressed).iter().any(|(part, corners)| arm_parts.contains(part) && self.walls.holds(corners))
-                    || held_points_on(pose, &Figure::new(pose, rig, at), models).iter().any(|&p| self.walls.holds_point(p, 0.0)))
-        };
         let clears = |rig: &Rig| {
             let (nearest, cover) = seen(rig);
-            nearest >= nearest_let && cover <= cover_let && !in_walls(rig)
+            nearest >= nearest_let && cover <= cover_let
         };
         if clears(&worked) {
             return worked;
@@ -2857,26 +2415,71 @@ impl OwnBody {
 
     /// The body, appended to the actor mesh, measured from `origin` and lit
     /// where it stands -- `build_actor_mesh_into`'s terms for everybody else:
-    /// the figure less its head, and less its arms while the screen's are
-    /// drawn (`screen_hands`).
+    /// the figure less its head, less its arms (`build_arms_into`) and less
+    /// what of it is in a wall (`leave_out_the_buried`). The torso and the
+    /// legs: what the world's depth decides about.
     pub fn build_into(&self, origin: Vec3, light: &LightMap, vertices: &mut Vec<ActorVertex>, indices: &mut Vec<u32>) {
         let (Some(pose), Some(feet)) = (self.pose.as_ref(), self.drawn_feet()) else {
             return;
         };
         let first = vertices.len();
+        crate::logic::player_model::append_first_person(pose, &self.drawn_rig(), (feet - origin.as_dvec3()).as_vec3(), false, self.left_out(), vertices, indices);
+        self.light_the_figure(light, &mut vertices[first..]);
+    }
+
+    /// **The figure's own arms, as many as are drawn** (`figure_arms_drawn`:
+    /// both past the hand-over, the left alone beside the screen's right),
+    /// posed and placed as `build_into` places the rest of it, lit as it is
+    /// -- into the screen's arms' mesh (`FirstPersonHands::arms`), which the
+    /// frame draws after the world in the hand's slice of the depth range
+    /// (`renderer::HAND_DEPTH_SLICE`). **Whatever is in the hands is the
+    /// view model's, at every look**, so the figure's fist at the hip with
+    /// the back to a wall, or reaching past a wall beside it at a look down,
+    /// is drawn over the wall as the screen's is, never cut by it -- and the
+    /// hand-over from the screen's arms to the figure's changes which arm is
+    /// drawn, never which pass. Weighed:
+    ///
+    /// * *The figure's arms in the world, left out where they are in a
+    ///   wall and the thing handed back to the screen's fist*: what this
+    ///   replaced -- an arm that went and a thing that travelled up the
+    ///   frame and back as a stride swung a hand at a wall behind.
+    /// * *The whole figure over the world*: the legs and the chest would be
+    ///   drawn through the floor of a pit and through a block at the shins.
+    /// * **The arms and what they hold over the world, the trunk in it**
+    ///   (chosen). What it costs: an arm drawn over the chest where, from
+    ///   the eye, the chest is in front of it -- which from an eye above
+    ///   the shoulders and in front of them it never is.
+    pub fn build_arms_into(&self, origin: Vec3, light: &LightMap, vertices: &mut Vec<ActorVertex>, indices: &mut Vec<u32>) {
+        let (Some(pose), Some(feet)) = (self.pose.as_ref(), self.drawn_feet()) else {
+            return;
+        };
         let (arms, left_out) = self.figure_arms_drawn();
-        crate::logic::player_model::append_first_person(pose, &self.drawn_rig(), (feet - origin.as_dvec3()).as_vec3(), arms, left_out, self.pack_pressed, vertices, indices);
+        if !arms {
+            return;
+        }
+        // Everything but the arms left out, and of the arms what
+        // `figure_arms_drawn` leaves out.
+        let arm_bits = ARM_PARTS.iter().fold(0u32, |bits, &part| bits | 1 << part);
+        let first = vertices.len();
+        crate::logic::player_model::append_first_person(pose, &self.drawn_rig(), (feet - origin.as_dvec3()).as_vec3(), true, !arm_bits | (left_out & arm_bits), vertices, indices);
+        self.light_the_figure(light, &mut vertices[first..]);
+    }
+
+    /// The figure's light, where its chest is, into `vertices`.
+    fn light_the_figure(&self, light: &LightMap, vertices: &mut [ActorVertex]) {
         let (sky, block) = crate::logic::entities::sampled_light(self.feet + DVec3::Y * CHEST, light);
         let word = crate::engine::mesh::pack_light(sky, block, 3, 0);
-        for vertex in &mut vertices[first..] {
+        for vertex in vertices {
             vertex.light = word | (vertex.light & crate::net::remote_players::SKIN_BITS);
         }
     }
 
     /// **What the figure's own fists hold**, while its arms are the ones
     /// drawn (`screen_hands`): the tool, the block, the drawn bow and the
-    /// raised shield, exactly as another player's are
-    /// (`remote_players::build_held_items_into`), into the same two meshes.
+    /// raised shield, built exactly as another player's are
+    /// (`remote_players::build_held_items_into`) -- into the meshes the
+    /// screen's fist's thing goes in (`FirstPersonHands::held`, `items`),
+    /// drawn over the world with the arms holding it (`build_arms_into`).
     #[allow(clippy::too_many_arguments)]
     pub fn build_held_into(
         &self,
@@ -2970,175 +2573,6 @@ impl OwnBody {
         hold: EyeHold,
         layers: &crate::engine::texture::FaceLayers,
         models: Option<&crate::engine::texture::TextureManager>,
-        out: &mut FirstPersonHands,
-    ) {
-        let posed = self.pulled_in(origin, light, to_world, fov_y, motion, held, hold, layers, models);
-        self.build_hands_posed(origin, light, to_world, fov_y, motion, held, hold, layers, models, posed, out);
-    }
-
-    /// **How far the screen's arms are drawn back from a wall this frame,
-    /// and how much of a blow is left them** (`WALL_GUARD`): the arms and
-    /// what they hold built as `build_hands_posed` builds them, and asked
-    /// whether anything of them that is in the frame is in a wall.
-    ///
-    /// "Как в играх, где оружие не проходит через стену, как бы игрок ни
-    /// поворачивался." The screen's arms are drawn in the hand's own slice
-    /// of the depth range (`renderer::HAND_DEPTH_SLICE`), so a wall never
-    /// cut them -- and a fist six tenths out and an axe's head over it were
-    /// drawn over a wall three tenths away, an arm reaching through the
-    /// stone. Now, as a player with a tool in a tight place does, the fist
-    /// comes in to the chest and what it holds is tipped up and back with
-    /// the arm (`WALL_GUARD`, the first share of the way); where even that
-    /// is in the wall -- a wall on the right at a wide field, which the
-    /// view model's widening draws the fist half a block towards -- the arm
-    /// is let down out of the frame (`WALL_LOWER`, the second). The least
-    /// that takes it out, a little more than that as the wall comes
-    /// (`PULL_MARGIN`), eased in quickly and out more slowly (`PULL_IN`,
-    /// `PULL_BACK`), and never less than the wall itself needs. A blow is
-    /// then struck from there, cut short where it would reach the stone.
-    ///
-    /// Weighed:
-    ///
-    /// * *Leave it to the depth slice*, as it was: the arm drawn over the
-    ///   wall it is in, which is the arm through the wall.
-    /// * *Draw the arms nearer, shrunk towards the eye by as much*, which
-    ///   leaves the picture exactly as it was: the same arm through the
-    ///   same wall, only now the numbers say it is not.
-    /// * **Draw them in, then down** (chosen): the pose a hand takes, and
-    ///   what the owner pointed at.
-    #[allow(clippy::too_many_arguments)]
-    fn pulled_in(
-        &self,
-        origin: Vec3,
-        light: &LightMap,
-        to_world: Mat4,
-        fov_y: f32,
-        motion: crate::logic::hand::BodyMotion,
-        held: Option<primitive_shared::types::BlockId>,
-        hold: EyeHold,
-        layers: &crate::engine::texture::FaceLayers,
-        models: Option<&crate::engine::texture::TextureManager>,
-    ) -> Posed {
-        let free = Posed::FREE;
-        #[cfg(test)]
-        if self.as_before {
-            return free;
-        }
-        let to_feet = (origin.as_dvec3() - self.feet).as_vec3();
-        let eye = to_world.transform_point3(Vec3::ZERO) + to_feet;
-        if self.walls.is_empty() || !self.walls.near(eye, PULL_LOOKS) {
-            // Nothing in reach: let out the rest of the way on the spring,
-            // not dropped back in one frame as the wall goes out of reach.
-            let (last, speed, when) = self.pull.get();
-            if when == self.frame {
-                return Posed { pull: last, ..free };
-            }
-            let (pull, speed) = if when.wrapping_add(1) == self.frame && last > 1e-3 { spring_toward(last, speed, 0.0, PULL_BACK, self.dt) } else { (0.0, 0.0) };
-            let pull = pull.max(0.0);
-            self.pull.set((pull, speed, self.frame));
-            return Posed { pull, ..free };
-        }
-        let view = to_world.inverse();
-        let built = |posed: Posed| {
-            let mut hands = FirstPersonHands::default();
-            self.build_hands_posed(origin, light, to_world, fov_y, motion, held, hold, layers, models, posed, &mut hands);
-            hands
-        };
-        // **...and never bigger in the frame than it is away from a wall,
-        // nor than a quarter of it** (`BLOW_FILLS_AT_MOST`): a thing drawn in
-        // near the eye is drawn big, and past that it goes on down out of
-        // the frame rather than fill it.
-        // Asked only once something is drawn in at all: most frames beside a
-        // wall have nothing near it.
-        let cover_let = std::cell::OnceCell::new();
-        // The size is asked of where the pose is eased to, not of the floor
-        // under it: a floor that jumped past a pose too big in the frame was
-        // the arm thrown out of the frame and back as it came out of a wall.
-        let sized = std::cell::Cell::new(true);
-        let blocked = |posed: Posed, grow: f32| {
-            let hands = built(posed);
-            hands_in_walls(&hands, view, fov_y, to_feet, &self.walls, grow)
-                || (sized.get() && posed.pull > 0.0 && held_cover(&hands, view, fov_y) > *cover_let.get_or_init(|| BLOW_FILLS_AT_MOST.max(held_cover(&built(Posed { pull: 0.0, blow: 0.0 }), view, fov_y)) + 1e-3))
-        };
-        // The least pull from `from` that clears: walked up in eighths and
-        // then halved, because the size of the thing is no steady rule --
-        // drawn in a little it may be clear and small, drawn in all the way
-        // big, and let down out of the frame clear again.
-        let least = |from: f32, grow: f32| {
-            if !blocked(Posed { pull: from, blow: 0.0 }, grow) {
-                return from;
-            }
-            let mut low = from;
-            let Some(high) = (1..=8).map(|k| from + (PULL_MOST - from) * k as f32 / 8.0).find(|&pull| {
-                let clear = !blocked(Posed { pull, blow: 0.0 }, grow);
-                if !clear {
-                    low = pull;
-                }
-                clear
-            }) else {
-                return PULL_MOST;
-            };
-            let mut high = high;
-            for _ in 0..4 {
-                let mid = 0.5 * (low + high);
-                if blocked(Posed { pull: mid, blow: 0.0 }, grow) {
-                    low = mid;
-                } else {
-                    high = mid;
-                }
-            }
-            high
-        };
-        let (last, speed, when) = self.pull.get();
-        let pull = if when == self.frame {
-            last
-        } else {
-            let target = least(0.0, PULL_MARGIN);
-            // Not drawn last frame, it starts where it is needed.
-            let (from, speed) = if when.wrapping_add(1) == self.frame { (last, speed) } else { (target, 0.0) };
-            // On a critically damped spring, so it sets off slowly and
-            // arrives without a knock: eased by a share of the gap a frame,
-            // the first frame of a walk away from the wall took the arm a
-            // fifth of the way up from under the frame at once.
-            let w = if target > from { PULL_IN } else { PULL_BACK };
-            let (eased, speed) = spring_toward(from, speed, target, w, self.dt);
-            // ...and never less than the wall itself needs.
-            sized.set(false);
-            let pull = least(eased.clamp(0.0, PULL_MOST), 0.0);
-            sized.set(true);
-            self.pull.set((pull, if pull > eased { 0.0 } else { speed }, self.frame));
-            pull
-        };
-        let working = motion.stroke.is_some() || motion.act.is_some() || motion.thrust != 0.0;
-        if !working || !blocked(Posed { pull, blow: 1.0 }, 0.0) {
-            return Posed { pull, blow: 1.0 };
-        }
-        let (mut low, mut high) = (0.0f32, 1.0f32);
-        for _ in 0..8 {
-            let mid = 0.5 * (low + high);
-            if blocked(Posed { pull, blow: mid }, 0.0) {
-                high = mid;
-            } else {
-                low = mid;
-            }
-        }
-        Posed { pull, blow: low }
-    }
-
-    /// `build_hands_holding`, drawn back from a wall as `posed` says.
-    #[allow(clippy::too_many_arguments)]
-    fn build_hands_posed(
-        &self,
-        origin: Vec3,
-        light: &LightMap,
-        to_world: Mat4,
-        fov_y: f32,
-        motion: crate::logic::hand::BodyMotion,
-        held: Option<primitive_shared::types::BlockId>,
-        hold: EyeHold,
-        layers: &crate::engine::texture::FaceLayers,
-        models: Option<&crate::engine::texture::TextureManager>,
-        posed: Posed,
         out: &mut FirstPersonHands,
     ) {
         use crate::logic::player_model as model;
@@ -3253,7 +2687,7 @@ impl OwnBody {
             // The rod is the view model's: its line hangs from that tip.
             if held.is_none_or(crate::logic::hand::body_can_hold) {
                 let rest = self.right_rest(motion.ready);
-                let reach = right_hand(hold, &motion, held, rest).scaled(posed.blow).add(equip).add(WALL_GUARD.scaled(posed.guard()));
+                let reach = right_hand(hold, &motion, held, rest).add(equip);
                 arms[0] = arm(0, rest, RIGHT_ARM_FROM, reach);
                 if let (Some(block), Some(right)) = (held, arms[0].as_ref()) {
                     let fist = model::fist_of(right, sides[0]);
@@ -3330,8 +2764,8 @@ impl OwnBody {
         // The arms lag a look at the feet turned about their fist
         // (`VIEW_MODEL_LOOK`); what the fist holds does not.
         let pivot = arms[0].as_ref().map(|right| model::fist_of(right, sides[0])).or_else(|| arms[1].as_ref().map(|left| model::fist_of(left, sides[1])));
-        let mut into_eye = self.view_model_to_world(to_world, fov_y, level, eye, handed, pivot, posed.lower());
-        let mut into_held = self.view_model_to_world(to_world, fov_y, level, eye, handed, None, posed.lower());
+        let mut into_eye = self.view_model_to_world(to_world, fov_y, level, eye, handed, pivot);
+        let mut into_held = self.view_model_to_world(to_world, fov_y, level, eye, handed, None);
         if handed > 0.0 {
             // The fist that holds the thing: the bow's is the left, which
             // the figure carries it in too (`player_pose::upper_body`). The
@@ -3339,7 +2773,7 @@ impl OwnBody {
             // let it jump to the left at the hand-over.
             let side = if bow.is_some() || arms[0].is_none() { 1 } else { 0 };
             if let (Some(screen_arm), Some(figure), Some(still)) = (arms[side].as_ref(), self.figure_seen(origin), self.unswung(origin)) {
-                let unwidened = self.view_model_to_world(to_world, fov_y, level, eye, 1.0, None, posed.lower());
+                let unwidened = self.view_model_to_world(to_world, fov_y, level, eye, 1.0, None);
                 let fist = model::fist_of(screen_arm, sides[side]);
                 // **Where the figure holds it, turned as it is held with the
                 // arms not swung back** (`seen_rig`, `unswung`): the arms
@@ -3442,18 +2876,11 @@ impl OwnBody {
             // hundred and twenty the figure stands far enough back that its
             // fist at the hip is behind the eye's own plane at forty degrees
             // down, and nothing lifted there comes into the frame.
-            //
-            // ...and drawn back from a wall (`WALL_GUARD`), the fist at the
-            // chest is let nearer and lower: the floor's lift would put the
-            // thing back out where the wall is.
-            // Let down out of the frame (`WALL_LOWER`), it is meant to go.
-            let guard = posed.guard();
-            let nearest = FLOOR_NEAREST + (GUARD_NEAREST - FLOOR_NEAREST) * guard;
-            let ahead = (-seen.z).max(nearest);
-            let floor = -(FLOOR + (GUARD_FLOOR - FLOOR) * guard) * (fov_y * 0.5).tan() * ahead;
-            if seen.y < floor || -seen.z < nearest {
+            let ahead = (-seen.z).max(FLOOR_NEAREST);
+            let floor = -FLOOR * (fov_y * 0.5).tan() * ahead;
+            if seen.y < floor || -seen.z < FLOOR_NEAREST {
                 let to = Vec3::new(seen.x, seen.y.max(floor), -ahead);
-                let lift = Mat4::from_translation(to_world.transform_vector3(to - seen) * (1.0 - posed.lower()));
+                let lift = Mat4::from_translation(to_world.transform_vector3(to - seen));
                 into_eye = lift * into_eye;
                 into_held = lift * into_held;
             }
@@ -3475,11 +2902,7 @@ impl OwnBody {
     /// `handed`, the share of the way to the figure's fist (`handed_over`):
     /// the figure is drawn through the slider's field, and a thing widened
     /// on one frame and not the next jumps.
-    ///
-    /// `lower` lets the whole of it down out of the frame, out of a wall the
-    /// arm drawn in is still in (`WALL_LOWER`).
-    #[allow(clippy::too_many_arguments)]
-    fn view_model_to_world(&self, to_world: Mat4, fov_y: f32, level: Mat3, eye: Vec3, handed: f32, fist: Option<Vec3>, lower: f32) -> Mat4 {
+    fn view_model_to_world(&self, to_world: Mat4, fov_y: f32, level: Mat3, eye: Vec3, handed: f32, fist: Option<Vec3>) -> Mat4 {
         let widen = widen(fov_y) + (1.0 - widen(fov_y)) * handed;
         // An arm turned back up about its `fist` by as much of the look as it
         // does not follow (`VIEW_MODEL_LOOK`), inside the widening, so the
@@ -3491,8 +2914,7 @@ impl OwnBody {
             }
             None => Mat4::IDENTITY,
         };
-        let lowered = Mat4::from_translation(WALL_LOWER * lower);
-        to_world * Mat4::from_scale(Vec3::new(widen, widen, 1.0)) * self.sway.carried() * behind * lowered * Mat4::from_mat3(level.transpose()) * Mat4::from_translation(-eye)
+        to_world * Mat4::from_scale(Vec3::new(widen, widen, 1.0)) * self.sway.carried() * behind * Mat4::from_mat3(level.transpose()) * Mat4::from_translation(-eye)
     }
 
     /// **The figure's pose with its right arm at rest**: the dig, the blow
@@ -3580,17 +3002,10 @@ fn follow_down(last: Option<(f32, f32)>, down: f32, dt: f32) -> (f32, f32) {
     let Some((at, rate)) = last else {
         return (down, 0.0);
     };
-    spring_toward(at, rate, down, HAND_FOLLOW, dt)
-}
-
-/// **`at`, going at `rate`, a step `dt` toward `to` on a critically damped
-/// spring of stiffness `w`** (radians a second): the closed form, so a long
-/// frame settles rather than overshoots.
-fn spring_toward(at: f32, rate: f32, to: f32, w: f32, dt: f32) -> (f32, f32) {
-    let off = at - to;
+    let (w, off) = (HAND_FOLLOW, at - down);
     let carry = rate + w * off;
     let fade = (-w * dt).exp();
-    (to + (off + carry * dt) * fade, (rate - w * carry * dt) * fade)
+    (down + (off + carry * dt) * fade, (rate - w * carry * dt) * fade)
 }
 
 /// **`handed` of the way along the move `to_figure`** (`handed_over`): the

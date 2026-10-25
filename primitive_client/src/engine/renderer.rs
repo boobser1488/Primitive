@@ -5909,7 +5909,11 @@ impl GraphicsState {
 
             // The player's own arms, in the hand's slice: the world's
             // projection and the figures' pipeline and skins, but nearer
-            // than anything in the world, as the thing they hold is.
+            // than anything in the world, as the thing they hold is. The
+            // screen's arms and, past the hand-over, the figure's own with
+            // what its fists hold (`OwnBody::build_arms_into`): whatever is
+            // in the hands is drawn here at every look, so no wall cuts a
+            // hand, however near -- Minecraft's view model.
             //
             // **Out of the sun's shadow map**, they and what they hold: they
             // are a view model (`OwnBody::build_hands_into`), drawn nowhere
