@@ -42,6 +42,13 @@ members = [
     "mods/marble_block",
     "mods/ping_pong",
     "mods/sepia",
+    # The checks every step of taking the engine out of the game must keep
+    # green (`docs/bad_engine_plan.md`, step 0): the wire's bytes, the line
+    # nothing under `engine/` may cross, and what the frames and the bench
+    # were before anything moved. A member so that `cargo test --workspace`
+    # runs them with everything else -- a gate somebody has to remember to
+    # run is a gate that is not run.
+    "engine_gates",
 ]
 
 [workspace.package]
