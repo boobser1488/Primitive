@@ -1,0 +1,41 @@
+[package]
+name = "bad_engine_render"
+# The engine's own number, not the game's -- see the same line in
+# `bad_engine_platform/Cargo.toml`.
+version = "0.1.0"
+edition.workspace = true
+license = "MIT"
+description = "Bad Engine's rendering infrastructure: the camera, the frustum and section culling, the vertex arena, GPU timing, frame capture, a texture atlas split across arrays for GLES phones, a full-screen pass over the frame, environment switches under a game's prefix, and one test device per binary -- written by AI, review before serious use"
+readme = "README.md"
+publish = false
+
+[lib]
+name = "bad_engine_render"
+path = "src/lib.rs"
+
+[dependencies]
+# Where a chunk is and how tall its sections are (`frustum`, `sections`).
+bad_engine_core = { path = "../bad_engine_core" }
+# The version the game's renderer is written against, because a device made
+# here is handed to it: two wgpus in one graph would be two device types
+# that cannot be passed to each other.
+wgpu = "0.19"
+glam = "0.27"
+# Blocking on the device's answers: a mapped buffer, an error scope, the
+# test device's adapter.
+pollster = "0.3"
+# A frame written to a file (`capture`).
+image = { version = "0.24", default-features = false, features = ["png"] }
+
+[dev-dependencies]
+# The full-screen pass and the split atlas are held to a WGSL validator,
+# the one wgpu itself runs.
+naga = { version = "0.19", features = ["wgsl-in"] }
+
+[features]
+# **One graphics device for every test in a binary** (`device::test_gpu`),
+# for a game's tests and this crate's own. It was `#[cfg(test)]` while it
+# lived in the game, and a game's test binary cannot see a dependency's
+# `cfg(test)`: a game names this feature in its `[dev-dependencies]`, so
+# its tests have the device and its build has no code for one.
+test-gpu = []
