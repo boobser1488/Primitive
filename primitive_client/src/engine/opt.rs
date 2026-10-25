@@ -55,6 +55,7 @@
 //! | `PRIMITIVE_OPT_SEASONS=0` | summer's pictures in every month: the turf and the crowns as they were before the year turned them (`engine::year`) |
 //! | `PRIMITIVE_OPT_TWIGS=1` | a bare, thinning or budding crown as crossed planes of twigs (`year::planes_of`, `mesh::bare_crown`) instead of a cube of its thinned winter picture -- tried, and the owner found the wood worse for it |
 //! | `PRIMITIVE_OPT_SNOWED_TURF=0` | a turf's side under snow, and an autumn or winter bank, as they were: the summer's green strands hanging from the cut and no cap of snow over the brow (`Turn::Snowed`, `FaceLayers::is_turned_cut`) |
+//! | `PRIMITIVE_OPT_DRIFT_LIT=0` | the snow in a plant's cell lit flat from the cell's own light with no corner occluded, as it was before it took the layer's light and occlusion (`mesh::lit_as_a_block_face`) -- the pale square under a tuft by a rise |
 //! | `PRIMITIVE_OPT_TURF_LIPS=1` | the mat of turf a sixteenth proud over every open cut and the strands a texel thick hanging from it, as before the owner asked for the small cubes along the edges of the blocks to go (`mesh::TurfLip`) |
 //! | `PRIMITIVE_OPT_SMOOTH_LEAF_SHADOW=1` | leaf shadows as they were: holes cut by a filtered fetch from the half-size picture, and far casters read where the fragment is rather than at its texel's middle -- the "before" of `shadow::leaf_shadow_level` and `texel_snapped`, the rippled smears under a palm and all |
 //!
@@ -763,6 +764,16 @@ pub fn snowed_turf() -> bool {
     *ON.get_or_init(|| flag_or("PRIMITIVE_OPT_SNOWED_TURF", true))
 }
 
+/// **Whether the snow a cell holds without its id saying so is lit as a
+/// layer there would be** (`mesh::lit_as_a_block_face`):
+/// `PRIMITIVE_OPT_DRIFT_LIT=0` lights it flat from its cell, no corner
+/// occluded -- the pale square under every tuft by a rise that the owner saw
+/// as "снег светлеет у кустов и травы", from the same binary.
+pub fn drift_lit() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| flag_or("PRIMITIVE_OPT_DRIFT_LIT", true))
+}
+
 /// **Whether a cut of turf wears its mat as boxes** (`mesh::TurfLip`):
 /// `PRIMITIVE_OPT_TURF_LIPS=1` puts back the sixteenth of turf standing proud
 /// of every open cut and the one to three strands a texel thick hanging from
@@ -1109,6 +1120,7 @@ pub fn announce() {
         (!seasons(), "no-seasons"),
         (twigs(), "twigs"),
         (!snowed_turf(), "no-snowed-turf"),
+        (!drift_lit(), "drift-lit-flat"),
         (turf_lips(), "turf-lips"),
         (!own_figure_near(), "no-own-figure-near"),
         (hollow_rock(), "hollow-rock"),

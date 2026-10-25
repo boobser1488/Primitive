@@ -161,6 +161,103 @@ fn a_meadow_held_at_every_depth_of_snow_holds_it_round_the_things_standing_in_it
     s.server().hold_snow_depth(None);
 }
 
+/// **Bushes and grass in a meadow under four eighths** -- "снег светлеет у
+/// кустов и травы", "сбоку снег, а сверху нет": a bush two cells tall and a
+/// one-cell bush beside it, tall grass round them and against a rise of turf,
+/// snowed on and held at four eighths. The client, from the blocks it was
+/// sent, finds snow under each bush shallower than the field (`drift::
+/// UNDER_A_CROWN`) and a cap on each bush's top (`drift::cap_on`), and walks
+/// across the grass on the snow's top. The frames are the picture: no bush
+/// in a pit, no pale square under a tuft by the rise.
+#[test]
+fn bushes_and_grass_in_a_snowed_meadow_stand_in_its_snow_and_the_bushes_carry_caps() {
+    use primitive_shared::drift::{cap_on, drift_in, ON_A_CROWN};
+    let mut s = Scenario::new();
+    let (x0, z0) = FIELD;
+    let bush = ((x0 + 7, GROUND + 1, z0), t::BLOCK_BUSH_LEAVES);
+    let crown = ((x0 + 7, GROUND + 2, z0), t::BLOCK_BUSH_LEAVES);
+    let low_bush = ((x0 + 7, GROUND + 1, z0 + 1), t::BLOCK_BUSH_LEAVES);
+    let mut meadow = vec![bush, crown, low_bush];
+    for (dx, dz) in [(5, -1), (5, 1), (6, 2), (8, -2), (9, 0), (9, 2), (10, -1), (11, 1)] {
+        meadow.push(((x0 + dx, GROUND + 1, z0 + dz), t::BLOCK_TALL_GRASS));
+    }
+    // A rise of turf two blocks high beside two of the tufts: the corners of
+    // the snow at its foot are occluded, and the snow in the tufts' cells
+    // has to be too.
+    for dz in -1..=1 {
+        meadow.push(((x0 + 12, GROUND + 1, z0 + dz), t::BLOCK_DIRT));
+        meadow.push(((x0 + 12, GROUND + 2, z0 + dz), t::BLOCK_GRASS));
+    }
+    s.stand_at(feet_on(x0, z0));
+    s.face(0.0);
+    s.seconds(0.5);
+    s.build(&meadow);
+    s.server().hold_snow_depth(Some(4));
+    let open = [(x0 + 6, z0), (x0 + 8, z0), (x0 + 3, z0 + 2)];
+    assert!(
+        s.until(10.0, |s| open.iter().all(|&(x, z)| s.block((x, GROUND + 1, z)) == Some(snow_layer(4)))),
+        "the meadow never came to four eighths"
+    );
+    s.seconds(0.5);
+    for &(cell, id) in &meadow {
+        assert_eq!(s.block(cell), Some(id), "four eighths of snow took the {}", t::block_name(id));
+    }
+    let near = |s: &Scenario, (x, y, z): (i32, i32, i32)| {
+        let around: Vec<_> = (-5..=5)
+            .flat_map(|dx| (-2..=2).flat_map(move |dy| (-5..=5).map(move |dz| (dx, dy, dz))))
+            .map(|(dx, dy, dz)| ((dx, dy, dz), s.block((x + dx, y + dy, z + dz)).unwrap_or(t::BLOCK_AIR)))
+            .collect();
+        move |dx: i32, dy: i32, dz: i32| {
+            around.iter().find(|&&(at, _)| at == (dx, dy, dz)).map_or(t::BLOCK_AIR, |&(_, id)| id)
+        }
+    };
+    for (foot, top) in [(bush.0, crown.0), (low_bush.0, low_bush.0)] {
+        let under = drift_in(t::BLOCK_BUSH_LEAVES, near(&s, foot));
+        assert!((1..4).contains(&under), "the snow under a bush at {foot:?} is {under} eighths, the field's four");
+        assert_eq!(cap_on(t::BLOCK_BUSH_LEAVES, near(&s, top)), Some(ON_A_CROWN), "no cap on the bush at {top:?}");
+    }
+    photograph_from(
+        &mut s,
+        DVec3::new((x0 + 8) as f64, (GROUND + 1) as f64, z0 as f64 + 0.5),
+        DVec3::new((x0 + 3) as f64, (GROUND + 4) as f64, z0 as f64 + 5.5),
+        "snow_bushes_1_the_meadow_at_four_eighths",
+    );
+    photograph_from(
+        &mut s,
+        DVec3::new((x0 + 7) as f64 + 0.5, (GROUND + 2) as f64, z0 as f64 + 0.5),
+        DVec3::new((x0 + 5) as f64, (GROUND + 4) as f64, z0 as f64 - 1.5),
+        "snow_bushes_2_a_bush_near",
+    );
+    // Straight down onto the tuft at the rise's foot: its cell's snow beside
+    // the layers' (`PRIMITIVE_OPT_DRIFT_LIT=0` is the before).
+    photograph_from(
+        &mut s,
+        DVec3::new((x0 + 11) as f64 + 0.5, (GROUND + 1) as f64 + 0.5, z0 as f64 + 1.5),
+        DVec3::new((x0 + 11) as f64 + 0.45, (GROUND + 4) as f64, z0 as f64 + 1.5),
+        "snow_bushes_3_a_tuft_by_the_rise_from_above",
+    );
+
+    // Across the grass, past the bushes, on the snow's top.
+    s.stand_at(feet_on(x0 + 4, z0 - 1));
+    s.face(0.0);
+    s.seconds(0.5);
+    s.hold(Action::Forward);
+    let mut lowest = f64::MAX;
+    let crossed = s.until(6.0, |s| {
+        let feet = s.feet();
+        if (f64::from(x0 + 5)..f64::from(x0 + 11)).contains(&feet.x) {
+            lowest = lowest.min(feet.y);
+        }
+        feet.x > f64::from(x0 + 11)
+    });
+    s.release(Action::Forward);
+    assert!(crossed, "the walker never crossed the meadow: feet at {:?}", s.feet());
+    let snow_top = f64::from(GROUND + 1) + 0.5;
+    assert!(lowest > snow_top - 0.05, "the walker went down to {lowest:.3} in a meadow whose snow is at {snow_top}");
+    no_corrections(&s);
+    s.server().hold_snow_depth(None);
+}
+
 /// **A yard and a hillside under deep snow, walked over** (`drift`): four
 /// eighths held over a row of things -- a stool, a table, a stalk of wheat,
 /// a second stool -- and the walker crosses them holding forward and never
