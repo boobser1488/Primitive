@@ -167,6 +167,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "bad_engine_core"
+version = "0.1.0"
+dependencies = [
+ "bincode",
+ "serde",
+ "tokio",
+]
+
+[[package]]
 name = "bad_engine_platform"
 version = "0.1.0"
 dependencies = [
@@ -1765,6 +1774,7 @@ dependencies = [
 name = "primitive_shared"
 version = "1.5.2"
 dependencies = [
+ "bad_engine_core",
  "bincode",
  "blake2",
  "getrandom 0.3.4",

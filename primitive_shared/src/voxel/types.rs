@@ -1,5 +1,3 @@
-use serde::{Deserialize, Serialize};
-
 // **The chunk itself is the engine's** (`bad_engine_core`, Bad Engine step
 // 4): its size, the block id, where a chunk is and how it keeps its blocks.
 // Re-exported under the names they always had, so `types::Chunk` and
@@ -88,7 +86,6 @@ pub use bad_engine_core::{BlockId, Chunk, ChunkPos, CHUNK_SIZE_X, CHUNK_SIZE_Z, 
 pub use bad_engine_core::CHUNK_SIZE_Y;
 /// The height every world had before [`CHUNK_SIZE_Y`] grew to 384, and the
 /// one every world but a planet still builds under. See there.
-pub const FORMER_WORLD_HEIGHT: usize = 256;
 pub const FORMER_WORLD_HEIGHT: usize = 256;
 
 /// Defined as the engine's empty cell, which is zero: the engine packs and

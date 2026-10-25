@@ -28,37 +28,30 @@
 //! That is the line, and the reason the list of adopted statics is short:
 //! one per piece of state that genuinely has no owner to hand it over.
 
-use std::sync::atomic::{AtomicPtr, Ordering};
 use std::sync::OnceLock;
 
 use serde::{Deserialize, Serialize};
+
+pub use bad_engine_core::adopt::Adopted;
+pub use bad_engine_core::fingerprint::{fold, hex};
 
 use crate::blocks::BlockDef;
 use crate::types::BlockId;
 
 // ---------------------------------------------------------------- stamp
 
-/// Parses the build script's sixteen hex digits at compile time.
-const fn hex(text: &str) -> u64 {
-    let bytes = text.as_bytes();
-    let mut value = 0u64;
-    let mut i = 0;
-    while i < bytes.len() {
-        let digit = match bytes[i] {
-            b'0'..=b'9' => bytes[i] - b'0',
-            b'a'..=b'f' => bytes[i] - b'a' + 10,
-            _ => 0,
-        };
-        value = value << 4 | digit as u64;
-        i += 1;
-    }
-    value
-}
-
 /// This crate's fingerprint, as compiled into whoever links it: the game,
-/// or a mod's copy of it. See `abi_stamp.rs` beside `Cargo.toml` for what
-/// goes into it.
-pub const FINGERPRINT: u64 = hex(env!("PRIMITIVE_ABI_FINGERPRINT"));
+/// or a mod's copy of it. See `engine/bad_engine_core/abi_stamp.rs` for
+/// what goes into it.
+///
+/// **This crate's own hash with the engine core's folded in.** The build
+/// script hashes this crate's `src/` and nothing else, and since Bad Engine
+/// step 4 `Chunk`, `ChunkPos` and the packed sections live in
+/// `bad_engine_core` -- a field added there would move every layout a mod
+/// shares with the game and leave this crate's own hash where it was. The
+/// stamp still carries one number for this crate (`STAMP_LAYOUT` did not
+/// move); that number now answers for the engine core too.
+pub const FINGERPRINT: u64 = fold(hex(env!("PRIMITIVE_ABI_FINGERPRINT")), bad_engine_core::FINGERPRINT);
 
 /// The compiler that built this copy: `release commit-hash`.
 pub const RUSTC: &str = env!("PRIMITIVE_ABI_RUSTC");
@@ -315,20 +308,13 @@ impl ModBlockTable {
     }
 }
 
-static HERE: ModBlockTable = ModBlockTable::new();
 /// The table this copy of the crate reads: its own, or -- in a mod, after
-/// [`adopt`] -- the host's.
-static TABLE: AtomicPtr<ModBlockTable> = AtomicPtr::new(std::ptr::null_mut());
+/// [`adopt`] -- the host's. The pointer-swap itself is the engine's
+/// (`bad_engine_core::adopt`); which statics are adopted is the game's.
+static TABLE: Adopted<ModBlockTable> = Adopted::new(ModBlockTable::new());
 
 fn table() -> &'static ModBlockTable {
-    let p = TABLE.load(Ordering::Acquire);
-    if p.is_null() {
-        &HERE
-    } else {
-        // SAFETY: only ever set by `adopt`, to a table that lives in the
-        // host's `.data` for the life of the process.
-        unsafe { &*p }
-    }
+    TABLE.get()
 }
 
 /// The row of a block a mod added, or `None`.
@@ -374,7 +360,8 @@ impl Globals {
 /// `globals` must come from [`Globals::here`] in the host, which outlives
 /// every mod (a Rust mod is never unloaded -- see `docs/modding.md`).
 pub unsafe fn adopt(globals: &Globals) {
-    TABLE.store(globals.blocks as *mut ModBlockTable, Ordering::Release);
+    // SAFETY: the caller's promise, passed on.
+    unsafe { TABLE.adopt(globals.blocks) };
 }
 
 /// The registrar for what a mod adds to the game's content -- once per

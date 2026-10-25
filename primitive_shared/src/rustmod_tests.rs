@@ -226,3 +226,14 @@ fn the_mods_range_is_past_every_block_the_game_has() {
     }
     assert!(usize::from(MOD_KINDS.end) <= 1024);
 }
+
+/// **The engine core answers in this crate's fingerprint.** `Chunk` and
+/// `ChunkPos` live in `bad_engine_core` since Bad Engine step 4, and the
+/// build script hashes only this crate's `src/`: unfolded, a field added to
+/// a chunk would leave the number a mod is checked by where it was.
+#[test]
+fn the_shared_fingerprint_folds_in_the_engine_core() {
+    assert_ne!(FINGERPRINT, hex(env!("PRIMITIVE_ABI_FINGERPRINT")), "the engine core was not folded in");
+    assert_eq!(FINGERPRINT, fold(hex(env!("PRIMITIVE_ABI_FINGERPRINT")), bad_engine_core::FINGERPRINT));
+    assert_eq!(STAMP_LAYOUT, 1, "the stamp's own layout is frozen; folding is how it carries more");
+}

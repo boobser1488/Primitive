@@ -80,3 +80,16 @@ fn the_client_has_a_fingerprint() {
     assert_ne!(FINGERPRINT, 0);
     assert_ne!(FINGERPRINT, SERVER_FINGERPRINT);
 }
+
+/// **The engine crates the client links answer in its fingerprint**: the
+/// number a mod is checked by is not the client's own source hash alone,
+/// so a layout that moved into `bad_engine_ui` (a widget a mod is handed)
+/// still refuses a mod built before it moved.
+#[test]
+fn the_clients_fingerprint_folds_in_the_engine_crates_it_links() {
+    use primitive_shared::rustmod::hex;
+    assert_ne!(FINGERPRINT, hex(env!("PRIMITIVE_ABI_FINGERPRINT")), "nothing was folded in");
+    for engine in [bad_engine_platform::FINGERPRINT, bad_engine_audio::FINGERPRINT, bad_engine_ui::FINGERPRINT] {
+        assert_ne!(engine, 0, "an engine crate's build script did not run");
+    }
+}

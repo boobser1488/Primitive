@@ -22,7 +22,7 @@ pub const CHUNK_SIZE_X: usize = 16;
 /// [`packed::SECTION_HEIGHT`](crate::packed::SECTION_HEIGHT), which the
 /// assertion under it holds at compile time.
 pub const CHUNK_SIZE_Y: usize = 384;
-const _: () = assert!(CHUNK_SIZE_Y % crate::packed::SECTION_HEIGHT == 0, "a chunk is a whole number of sections");
+const _: () = assert!(CHUNK_SIZE_Y.is_multiple_of(crate::packed::SECTION_HEIGHT), "a chunk is a whole number of sections");
 /// A chunk's depth, north to south, in blocks.
 pub const CHUNK_SIZE_Z: usize = 16;
 pub const CHUNK_VOLUME: usize = CHUNK_SIZE_X * CHUNK_SIZE_Y * CHUNK_SIZE_Z;
@@ -221,7 +221,7 @@ impl Chunk {
     /// **The floor is the caller's.** In the game this was
     /// `Chunk::generate_flat`, which laid the game's grass; an engine that
     /// named a block would be an engine with one game's blocks in it, so
-    /// the game passes its own (`Chunk::flat(pos, BLOCK_GRASS)`).
+    /// the game passes its own grass.
     pub fn flat(pos: ChunkPos, floor: BlockId) -> Self {
         let mut blocks = vec![AIR; CHUNK_VOLUME];
         for x in 0..CHUNK_SIZE_X {
