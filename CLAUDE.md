@@ -94,6 +94,14 @@ interface looks right and stops responding where it is drawn.
   fragment stage.
 - **Asset paths in an APK must be ASCII**, because `AAssetManager_open` takes
   a C string. The packaging script skips anything else, loudly.
+- **`shader.wgsl` is longer than a SPIR-V instruction**, and that once
+  looked like a driver bug. wgpu's `InstanceFlags::DEBUG` (on in every
+  debug build) has naga 0.19 put the WGSL text into one `OpSource`, whose
+  length is sixteen bits of words: past 262,123 bytes the count wraps, and
+  the GTX 1050 Ti lost the device compiling *any* pipeline over the
+  terrain shader -- in tests and tools only, since release has no `DEBUG`.
+  Both instances take `engine::instance_flags()`, which leaves `DEBUG`
+  out; a test says so. Do not put it back to get labels in a debugger.
 - **Chunk coordinates are i32 and the render origin moves in whole blocks**,
   so no GPU coordinate is ever a seven-digit number.
 
@@ -324,6 +332,10 @@ PRIMITIVE_OPT_DRIFT_LIT=0         the snow in a plant's cell lit flat by its
                                   layer of snow (the brighter patch by grass)
 PRIMITIVE_OPT_SNOWED_TURF=0       a turf's side under snow as it was: the
                                   season's picture and the cut's fringe
+PRIMITIVE_OPT_WATER_LOOK=0        the water as it was before it was a surface
+                                  over a volume: one window looked into and
+                                  along, the sky at three tenths and out of
+                                  the alpha (the water lid in shader.wgsl)
 PRIMITIVE_OPT_TURF_LIPS=1         the mat of turf a sixteenth proud over
                                   every open cut, with its strands a texel
                                   thick hanging from it (`mesh::TurfLip`):
