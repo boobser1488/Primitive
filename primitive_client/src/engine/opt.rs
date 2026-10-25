@@ -57,6 +57,7 @@
 //! | `PRIMITIVE_OPT_SNOWED_TURF=0` | a turf's side under snow, and an autumn or winter bank, as they were: the summer's green strands hanging from the cut and no cap of snow over the brow (`Turn::Snowed`, `FaceLayers::is_turned_cut`) |
 //! | `PRIMITIVE_OPT_DRIFT_LIT=0` | the snow in a plant's cell lit flat from the cell's own light with no corner occluded, as it was before it took the layer's light and occlusion (`mesh::lit_as_a_block_face`) -- the pale square under a tuft by a rise |
 //! | `PRIMITIVE_OPT_TURF_LIPS=1` | the mat of turf a sixteenth proud over every open cut and the strands a texel thick hanging from it, as before the owner asked for the small cubes along the edges of the blocks to go (`mesh::TurfLip`) |
+//! | `PRIMITIVE_OPT_WATER_LOOK=0` | water as it was before it was a surface over a volume: one window looked into and along, the sky at three tenths and nowhere in the alpha (the water lid in shader.wgsl, swapped for `water_before.wgsl`) |
 //! | `PRIMITIVE_OPT_SMOOTH_LEAF_SHADOW=1` | leaf shadows as they were: holes cut by a filtered fetch from the half-size picture, and far casters read where the fragment is rather than at its texel's middle -- the "before" of `shadow::leaf_shadow_level` and `texel_snapped`, the rippled smears under a palm and all |
 //!
 //! The last three change nothing about how the game draws -- they are the
@@ -410,7 +411,46 @@ pub fn specialise(source: std::borrow::Cow<'_, str>) -> std::borrow::Cow<'_, str
     if reflect != crate::engine::water::Reflections::Full {
         out = rewrite(out, SWITCH_LINES[9], &format!("const WATER_REFLECT: u32 = {}u;", reflect.level()));
     }
+    // ...and the water as it shipped before it was a surface over a
+    // volume, which is a piece of the shader rather than a line of it. See
+    // `water_as_before`.
+    if !water_look() {
+        out = water_as_before(out);
+    }
     graded(out)
+}
+
+/// The first and the last line of the water lid in `shader.wgsl`, and the
+/// one line of its alpha: what [`water_as_before`] swaps.
+pub(crate) const WATER_LID_START: &str =
+    "    // ---- the water lid: `engine::opt::water_as_before` swaps this for water_before.wgsl ----";
+pub(crate) const WATER_LID_END: &str = "    // ---- end of the water lid ----";
+const WATER_LID_ALPHA: &str = "    if (lid_alpha >= 0.0) { alpha = lid_alpha; } else if (in.translucent != 0u) {";
+const WATER_BEFORE_ALPHA: &str = "    if (in.translucent != 0u) {";
+
+/// **The terrain shader with the water lid as it shipped before**:
+/// `PRIMITIVE_OPT_WATER_LOOK=0`, and the before of every picture and
+/// timing of the water as it is (`water_repro::what_water_looks_like_from_its_bank`,
+/// `what_the_water_costs`).
+///
+/// **A piece of text swapped, not a constant choosing a branch**, which
+/// every other switch here is. A constant would have put both waters in
+/// every build of the module, and the before would have been the old
+/// arithmetic re-entered beside the new -- a reconstruction. This is the
+/// shipped branch, character for character (`water_before.wgsl`), in the
+/// place it was, and the stock shader carries one water.
+pub fn water_as_before(source: std::borrow::Cow<'_, str>) -> std::borrow::Cow<'_, str> {
+    let piece = include_str!("water_before.wgsl");
+    let piece = &piece[piece.find("    if (WATER_REFLECT").expect("water_before.wgsl holds the branch")..];
+    let start = source.find(WATER_LID_START).expect("shader.wgsl no longer marks where the water lid starts");
+    let end = source.find(WATER_LID_END).expect("shader.wgsl no longer marks where the water lid ends") + WATER_LID_END.len();
+    let after = source[end..].trim_start_matches(['\r', '\n']);
+    let mut out = String::with_capacity(source.len());
+    out.push_str(&source[..start]);
+    out.push_str(piece);
+    out.push_str(after);
+    debug_assert!(out.contains(WATER_LID_ALPHA), "shader.wgsl no longer carries {WATER_LID_ALPHA:?}");
+    std::borrow::Cow::Owned(out.replacen(WATER_LID_ALPHA, WATER_BEFORE_ALPHA, 1))
 }
 
 /// A shader that carries the shared grade, with [`grade`] compiled into it.
@@ -792,6 +832,17 @@ pub fn turf_lips() -> bool {
     *ON.get_or_init(|| flag_or("PRIMITIVE_OPT_TURF_LIPS", false))
 }
 
+/// **Whether water is drawn as a surface over a volume** (the water lid in
+/// shader.wgsl): `PRIMITIVE_OPT_WATER_LOOK=0` draws it as it was before --
+/// a sheet of tinted glass the sky barely touched, the same transparency
+/// looked into and looked along, the "слишком прозрачная и светлая, а
+/// отражения почти не видно" of the owner's report -- from the same binary,
+/// so the two can be photographed and timed side by side on a device.
+pub fn water_look() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| flag_or("PRIMITIVE_OPT_WATER_LOOK", true))
+}
+
 /// Whether the sun's rays walk through a `BlockCursor`:
 /// `PRIMITIVE_OPT_SUN_CURSOR=0` is a map lookup a cell, as before.
 pub fn sun_cursor() -> bool {
@@ -1125,6 +1176,7 @@ pub fn announce() {
         (!own_figure_near(), "no-own-figure-near"),
         (hollow_rock(), "hollow-rock"),
         (smooth_leaf_shadow(), "smooth-leaf-shadow"),
+        (!water_look(), "water as before"),
         (no_mottle(), "no-mottle"),
         (no_light(), "no-light"),
         (cheap_light(), "cheap-light"),

@@ -302,3 +302,104 @@ fn a_bog_closes_in_and_the_deep_is_darker_than_the_shallows() {
         was = now;
     }
 }
+
+/// **The lid is composed from the numbers `Lid` reads**: the shader's
+/// the water lid in `shade_lit_sky` and this file's `Lid::seen` are two copies of one
+/// surface, and the tests below speak for the shader only while the
+/// constants agree.
+#[test]
+fn the_shader_composes_the_lid_from_the_numbers_this_file_reads() {
+    let source = include_str!("shader.wgsl");
+    for (name, ours) in [
+        ("WATER_F0", LID_F0),
+        ("WATER_MIRROR", LID_MIRROR),
+        ("WATER_EXTINCTION", LID_EXTINCTION),
+        ("WATER_GRAZE", LID_GRAZE),
+    ] {
+        let head = format!("const {name}: f32 = ");
+        let at = source.find(&head).unwrap_or_else(|| panic!("shader.wgsl has no {name}")) + head.len();
+        let theirs: f32 = source[at..at + source[at..].find(';').expect("an unended constant")]
+            .trim()
+            .parse()
+            .expect("a constant that is not a number");
+        assert!((theirs - ours).abs() < 1e-6, "{name} is {theirs} in the shader and {ours} here");
+    }
+    // ...and the composition is the one the shader writes, not merely
+    // its numbers.
+    for line in [
+        "let lid = vec2<f32>(WATER_MIRROR * schlick, exp(-WATER_EXTINCTION * max(in.water_depth, 1.0) / max(steep, WATER_GRAZE)));",
+        "let alpha = 1.0 - (1.0 - lid.x) * lid.y;",
+        "color = (color * (WATER_BODY_LIGHT * (1.0 - lid.x) * (1.0 - lid.y)) + sky_seen * lid.x) / max(alpha, 1e-3);",
+    ] {
+        assert!(source.contains(line), "the water lid no longer says {line:?}");
+    }
+}
+
+/// The noon sky, a lit sand bed and plain water's body at a depth, in
+/// linear light: what the next tests compose a lid over.
+const NOON_SKY: Vec3 = Vec3::new(0.35, 0.59, 0.95);
+const SAND: Vec3 = Vec3::new(0.70, 0.62, 0.36);
+
+fn plain_at(depth: f32) -> Vec3 {
+    WaterTint { depth, ..WaterTint::PLAIN }.body()
+}
+
+/// **The reflected share grows toward the horizon**: a window looked into,
+/// a mirror looked along -- and never a whole mirror, because a lake has
+/// waves.
+#[test]
+fn the_reflected_share_grows_toward_the_horizon() {
+    let mut was = Lid::seen(1.0, 4.0).mirror;
+    assert!(was < 0.03, "straight down a lid gives back {was} of the sky");
+    for step in (0..100).rev() {
+        let steep = step as f32 / 100.0;
+        let now = Lid::seen(steep, 4.0).mirror;
+        assert!(now >= was, "the sky's share fell from {was} to {now} at a steepness of {steep}");
+        was = now;
+    }
+    assert!(Lid::seen(0.1, 4.0).mirror > 0.4, "ten per cent steep, the lid is {} sky", Lid::seen(0.1, 4.0).mirror);
+    assert!(was <= 0.8 + 1e-6, "along the surface the lid is {was} sky: a mirror, not a lake");
+}
+
+/// **Water at depth N is darker than at depth 1**, over the same sand and
+/// from the same eye: the deeper column hides more of its bright bed and
+/// shows more of its own dark colour -- from a standing eye a few paces
+/// off, and looked straight down into.
+#[test]
+fn water_over_sand_is_darker_the_deeper_it_stands() {
+    for steep in [1.0f32, 0.6, 0.3, 0.15] {
+        let luma = |depth: f32| Lid::seen(steep, depth).over(NOON_SKY, plain_at(depth), SAND).dot(LUMA);
+        let mut was = luma(1.0);
+        for depth in 2..=24 {
+            let now = luma(depth as f32);
+            assert!(now <= was, "at a steepness of {steep}, {depth} cells is {now} against {was} one cell shallower");
+            was = now;
+        }
+        assert!(luma(2.0) < luma(1.0), "at {steep}: two cells {} against one {}", luma(2.0), luma(1.0));
+        // Looked into rather than along, where the bed is most of what a
+        // shallow shows and the sky is little of anything, the deep is
+        // far darker; along the water the sky is most of both.
+        if steep >= 0.3 {
+            assert!(luma(12.0) < luma(1.0) * 0.7, "at {steep}: twelve cells {} against one {}", luma(12.0), luma(1.0));
+        }
+    }
+}
+
+/// **A shallow looked into shows its bed; deep water shows none of it
+/// from any angle.** The first is how a player tells how deep water is
+/// before walking in; the second is what the owner saw missing -- ten
+/// blocks of sea that still let a fifth of the bed through.
+#[test]
+fn a_shallow_shows_its_bed_and_the_open_water_hides_it() {
+    let puddle = Lid::seen(1.0, 1.0);
+    assert!(puddle.bed > 0.4, "a puddle looked straight into shows {} of its bed", puddle.bed);
+    let standing = Lid::seen(0.3, 1.0);
+    assert!(standing.bed < 0.25 && standing.bed > 0.05, "a shallow a few paces off shows {} of its bed", standing.bed);
+    for step in 1..=20 {
+        let steep = step as f32 / 20.0;
+        let sea = Lid::seen(steep, 10.0);
+        assert!(sea.bed < 0.01, "ten cells of sea at a steepness of {steep} show {} of the bed", sea.bed);
+        let total = sea.mirror + sea.bed + sea.water;
+        assert!((total - 1.0).abs() < 1e-5, "the shares sum to {total}");
+    }
+}

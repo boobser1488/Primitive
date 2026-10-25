@@ -1346,3 +1346,173 @@ fn what_a_tarn_in_the_hills_looks_like() {
         println!("  {seat:>12} -> {path}");
     }
 }
+
+/// **Water as a player on its bank sees it**, before and after the round
+/// that made it read as water rather than as tinted glass: "вода над
+/// поверхностью выглядит слишком прозрачной и светлой, а отражения почти
+/// не видно".
+///
+/// ```text
+/// GPU_REPRO_DIR=D:/primitive-night/water cargo test -p primitive_client --lib \
+///     what_water_looks_like_from_its_bank -- --ignored --nocapture
+/// ```
+///
+/// Every seat is drawn twice by one process from one mesh: once through
+/// the shader with the water lid swapped back for the one that shipped
+/// (`engine::opt::water_as_before`, which is also what
+/// `PRIMITIVE_OPT_WATER_LOOK=0` gives a device) -- and
+/// once as it is. Both at the player's lighting step with the sunset and
+/// the halo handed over (`OFFSCREEN_LIT`), because a dusk lake without its
+/// sunset is a lake under a grey sky and says nothing about reflections.
+///
+/// The seats: a lake from its shore at noon, at dusk and under a closed
+/// sky; the same shore looked along at a grazing angle; a river; clear
+/// shallows over sand looked down into; open water from a few blocks over
+/// it; and straight down. Found round the seed's spawn as
+/// `what_water_looks_like_in_a_generated_world` finds its places, and
+/// printed, so a picture can be taken again from the same eye.
+///
+/// `WATER_ONLY=<seat>` draws one seat.
+#[test]
+#[ignore = "a tool: needs a GPU; photographs water from its bank before and after, in one binary"]
+fn what_water_looks_like_from_its_bank() {
+    use crate::engine::renderer::offscreen_repro::OFFSCREEN_LIT;
+    let Some((device, queue)) = crate::engine::test_gpu() else {
+        println!("no GPU adapter on this machine; skipping");
+        return;
+    };
+    let out = std::env::var("GPU_REPRO_DIR").unwrap_or_else(|_| ".".to_string());
+    std::fs::create_dir_all(&out).expect("output directory");
+    let only = std::env::var("WATER_ONLY").ok();
+    // The owner's step rather than the default: High, with the sunset and
+    // the halo, is what the report was looked at through.
+    let mut settings = settings();
+    settings.lighting = crate::engine::lighting::Quality::High;
+    let assets = std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets"));
+    let textures = TextureManager::load(device, queue, assets, settings.anisotropy).expect("textures load");
+    let layers = textures.face_layers();
+    let world = WorldGen::new(seed());
+
+    let mut lit = crate::engine::opt::specialise(settings.lighting.specialise(include_str!("shader.wgsl"))).into_owned();
+    let before = crate::engine::opt::water_as_before(lit.as_str().into()).into_owned();
+    // `WATER_TUNE=NAME=0.4,OTHER=0.1` compiles the after at other numbers,
+    // so a constant is judged on the picture without a build between tries.
+    for pair in std::env::var("WATER_TUNE").unwrap_or_default().split(',').filter(|p| !p.is_empty()) {
+        let (name, value) = pair.split_once('=').expect("NAME=value");
+        let head = format!("const {name}: f32 = ");
+        let at = lit.find(&head).unwrap_or_else(|| panic!("no {name} to tune")) + head.len();
+        let end = at + lit[at..].find(';').expect("an ended constant");
+        lit.replace_range(at..end, value);
+        println!("tuned {name} = {value}");
+    }
+
+    let shallows = find(&world, Place::Shallows).expect("shallows round spawn");
+    let sea = find(&world, Place::Sea).expect("open water round spawn");
+    let river = find(&world, Place::River);
+
+    // **The bank**: from the shallows, the bearing over which the bed falls
+    // away fastest, and the first dry column behind the water on the other
+    // side of it.
+    let (sx, _, sz) = shallows;
+    let mut best = (i32::MIN, 0.0f32);
+    for step in 0..16 {
+        let a = step as f32 * std::f32::consts::TAU / 16.0;
+        let (dx, dz) = (a.cos(), a.sin());
+        let deep: i32 = (2..12)
+            .map(|r| {
+                let r = r as f32 * 4.0;
+                (SEA_LEVEL - world.height_at(sx + (dx * r) as i32, sz + (dz * r) as i32)).max(0)
+            })
+            .sum();
+        if deep > best.0 {
+            best = (deep, a);
+        }
+    }
+    let bearing = best.1;
+    let (dx, dz) = (bearing.cos(), bearing.sin());
+    let mut bank = Vec3::new(sx as f32 + 0.5, SEA_LEVEL as f32 + 1.62, sz as f32 + 0.5);
+    for r in 0..40 {
+        let (bx, bz) = (sx as f32 - dx * r as f32, sz as f32 - dz * r as f32);
+        let h = world.height_at(bx.floor() as i32, bz.floor() as i32);
+        if h >= SEA_LEVEL {
+            bank = Vec3::new(bx.floor() + 0.5, h as f32 + 1.0 + 1.62, bz.floor() + 0.5);
+            break;
+        }
+    }
+    let yaw_out = bearing.to_degrees();
+    println!("bank at {bank:?} looking {yaw_out:.0} degrees; shallows {shallows:?}; open water {sea:?}; river {river:?}");
+
+    let (chill, silt) = world.water_climate(sx, sz, SEA_LEVEL);
+    println!("the shallows' water: chill {chill:.2}, silt {silt:.2}");
+    let radius = std::env::var("WATER_RADIUS").ok().and_then(|r| r.parse().ok()).unwrap_or(8);
+    let mut patches: std::collections::HashMap<(i32, i32), Vec<(ChunkPos, MeshBuffers)>> = Default::default();
+
+    let mut rain = Sky::new(0.50, 100_000.0);
+    rain.set_weather(primitive_shared::weather::Weather::Rain);
+    for _ in 0..600 {
+        rain.tick(0.5);
+    }
+    let noon = Sky::new(0.50, 900.0);
+    let morning = Sky::new(0.40, 900.0);
+    let dusk = Sky::new(0.735, 900.0);
+    // The sun sets toward -x (`Sky::sun_direction`), so a seat that wants
+    // its path on the water looks that way.
+    let sunward = 180.0f32;
+    let (fx, fz) = (sea.0 as f32 + 0.5, sea.2 as f32 + 0.5);
+    let lid = SEA_LEVEL as f32;
+    let (hx, hz) = (sx as f32 + 0.5, sz as f32 + 0.5);
+    let grazing_eye = Vec3::new(bank.x, lid + 1.4, bank.z) + Vec3::new(dx, 0.0, dz) * 3.0;
+    // (seat, a column the patch is centred on, eye, yaw, pitch, sky)
+    type Seat<'a> = (&'a str, (i32, i32), Vec3, f32, f32, &'a Sky);
+    let mut seats: Vec<Seat> = vec![
+        ("lake_noon", (sx, sz), bank, yaw_out, -7.0, &noon),
+        ("lake_dusk", (sx, sz), bank, yaw_out, -7.0, &dusk),
+        ("lake_overcast", (sx, sz), bank, yaw_out, -7.0, &rain),
+        ("lake_grazing", (sx, sz), grazing_eye, yaw_out, -2.0, &morning),
+        ("shallows_down", (sx, sz), Vec3::new(hx, lid + 3.5, hz), yaw_out, -55.0, &noon),
+        ("open_water", (sea.0, sea.2), Vec3::new(fx, lid + 4.0, fz), 0.0, -30.0, &morning),
+        ("open_water_sunward", (sea.0, sea.2), Vec3::new(fx, lid + 3.0, fz), sunward, -6.0, &dusk),
+        ("straight_down", (sea.0, sea.2), Vec3::new(fx, lid + 3.0, fz), 0.0, -88.0, &noon),
+    ];
+    if let Some((rx, ry, rz)) = river {
+        seats.push(("river", (rx, rz), Vec3::new(rx as f32 + 0.5 - 6.0, ry as f32 + 3.4, rz as f32 + 0.5), 0.0, -20.0, &morning));
+    }
+
+    OFFSCREEN_LIT.with(|on| on.set(true));
+    for (seat, (cx, cz), eye, yaw, pitch, sky) in seats {
+        if only.as_deref().is_some_and(|o| o != seat) {
+            continue;
+        }
+        let centre = ChunkPos::from_global(cx, cz).0;
+        let meshes = patches.entry((centre.x, centre.z)).or_insert_with(|| patch(&world, centre, radius, &layers));
+        let mut camera = Camera::new(eye.as_dvec3(), SIZE.0 as f32 / SIZE.1 as f32);
+        camera.yaw = yaw.to_radians();
+        camera.pitch = pitch.to_radians();
+        camera.fov_y_radians = settings.fov_degrees.to_radians();
+        for (tag, source) in [("before", before.as_str()), ("after", lit.as_str())] {
+            let mut png = draw_scene(
+                device, queue, &textures, &settings, &camera, sky, meshes, SIZE, source,
+                Some((radius * 16) as f32), None, false, settings.msaa.max(1),
+            );
+            for pixel in png.pixels_mut() {
+                pixel.0[3] = 255;
+            }
+            // The lower middle of the frame, where the water is in every
+            // seat: its mean, in levels of 255.
+            let (mut sum, mut n) = ([0u64; 3], 0u64);
+            for y in SIZE.1 * 11 / 20..SIZE.1 * 17 / 20 {
+                for x in SIZE.0 / 4..SIZE.0 * 3 / 4 {
+                    let p = png.get_pixel(x, y).0;
+                    for c in 0..3 {
+                        sum[c] += u64::from(p[c]);
+                    }
+                    n += 1;
+                }
+            }
+            let path = format!("{out}/{seat}_{tag}.png");
+            png.save(&path).expect("write png");
+            println!("  {seat:>20} {tag:>6}: lower middle ({}, {}, {}) -> {path}", sum[0] / n, sum[1] / n, sum[2] / n);
+        }
+    }
+    OFFSCREEN_LIT.with(|on| on.set(false));
+}

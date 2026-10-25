@@ -2484,6 +2484,8 @@ impl GraphicsState {
             // maintaining a list of which platform has what, which is
             // wgpu's job and not this game's.
             backends: wgpu::Backends::all(),
+            // Never the shader's source in the SPIR-V: see `instance_flags`.
+            flags: crate::engine::instance_flags(),
             ..Default::default()
         });
 

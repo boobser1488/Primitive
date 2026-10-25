@@ -95,6 +95,33 @@ pub mod tracks;
 pub mod water;
 pub mod year;
 
+/// **wgpu's flags for a build, less `DEBUG`**: validation where the build
+/// has it, and never the shader's source carried into the SPIR-V.
+///
+/// `InstanceFlags::DEBUG` -- on in every build with debug assertions, which
+/// is every `cargo test` and every plain `cargo build` -- makes wgpu 0.19
+/// hand naga the WGSL text to write into the module as debug information,
+/// and naga 0.19 writes all of it into **one** `OpSource` instruction. An
+/// instruction's length is sixteen bits of words, so a source past
+/// 262,123 bytes wraps the count and the module is garbage. NVIDIA's
+/// driver does not refuse it: on the GTX 1050 Ti it lost the device (or
+/// took the process down outright) compiling *any* pipeline over the
+/// terrain shader, the cracks' included.
+///
+/// `shader.wgsl` crossed that line on 2026-10-25 by a few kilobytes of
+/// comment, adding the water lid -- and since the size was the whole of it,
+/// it looked like a driver cliff in the arithmetic: twenty small unused
+/// functions crashed it, a comment taken out cured it. A release build was
+/// never affected (no `DEBUG`), so the game shipped fine and only the tools
+/// and the tests fell over; this keeps the two the same.
+///
+/// Rejected: keeping the shader under 256 KiB. It is the one file this
+/// project explains itself in most, and a ceiling on its comments would be
+/// a ceiling on the explanations.
+pub fn instance_flags() -> wgpu::InstanceFlags {
+    wgpu::InstanceFlags::from_build_config().difference(wgpu::InstanceFlags::DEBUG)
+}
+
 /// One graphics device, shared by every test that needs one.
 ///
 /// ## Why one, and why it is not a tidy-up
@@ -120,6 +147,9 @@ pub mod year;
 /// `None` on a machine with no GPU at all, which is a CI runner. The
 /// tests that need one say so and pass, because a suite that cannot be
 /// run where it is most wanted is a suite nobody runs.
+///
+/// Made with [`instance_flags`], as the game's is, for the reason given
+/// there.
 #[cfg(test)]
 pub fn test_gpu() -> Option<&'static (wgpu::Device, wgpu::Queue)> {
     static DEVICE: std::sync::OnceLock<Option<(wgpu::Device, wgpu::Queue)>> =
@@ -128,6 +158,7 @@ pub fn test_gpu() -> Option<&'static (wgpu::Device, wgpu::Queue)> {
         .get_or_init(|| {
             let instance = wgpu::Instance::new(wgpu::InstanceDescriptor {
                 backends: wgpu::Backends::all(),
+                flags: instance_flags(),
                 ..Default::default()
             });
             let adapter =
