@@ -1,0 +1,28 @@
+[package]
+name = "engine_gates"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "The checks every step of taking Bad Engine out of Primitive has to keep green"
+publish = false
+
+# Explicit, for the reason `primitive_server/Cargo.toml` gives: a missing
+# file is then named rather than reported as "no targets".
+[lib]
+name = "engine_gates"
+path = "src/lib.rs"
+
+[[test]]
+name = "boundary"
+path = "tests/boundary.rs"
+
+[[test]]
+name = "wire_bytes"
+path = "tests/wire_bytes.rs"
+
+# Dev-dependencies only: the gates read the game, the game never reads the
+# gates, and nothing here is linked into anything a player runs.
+[dev-dependencies]
+primitive_shared = { path = "../primitive_shared" }
+serde = { workspace = true }
+toml = { workspace = true }

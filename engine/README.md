@@ -1,0 +1,22 @@
+# Bad Engine
+
+A voxel engine in Rust: chunked worlds with packed storage and flood-fill
+light, a greedy mesher with ambient occlusion, a wgpu renderer (shadows,
+sky, fog, a texture atlas that splits itself for GLES phones), a pixel UI
+toolkit, a generated-music mixer, an authoritative client/server loop with
+Noise-encrypted connections, and a scripted test harness that plays a real
+server and client together. Desktop and Android.
+
+**This engine was written by an AI (Claude, by Anthropic) at its author's
+direction.** No human has independently reviewed the code. It came out of
+a game, it runs that game, and it has tests — none of which means it is
+correct, secure or fit for your purpose. If you use it for anything that
+matters, review it yourself first: the networking, the encryption and the
+password handling in particular.
+
+Licence: MIT (see `LICENSE`). The engine ships with no art; the textures,
+font, models and music of the game it came from are not part of it.
+
+The crates are being moved into this folder out of the game one step at a
+time; until the first of them lands, it holds only this file and the
+licence.
