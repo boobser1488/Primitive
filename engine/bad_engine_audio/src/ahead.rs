@@ -53,8 +53,8 @@ use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
-use super::mixer::Shared;
-use super::music::Composer;
+use crate::mixer::Shared;
+use crate::music::Composer;
 
 /// How long a starved callback takes to fade the music out, and a fed
 /// one to bring it back, in seconds.
@@ -211,11 +211,14 @@ pub fn start(shared: Arc<Shared>, rate: f32, seed: u64) -> Tap {
     // waiting behind a minute of the old one.
     let ring = Arc::new(Ring::new((rate * 1.3) as usize));
     let tap = Tap::new(ring.clone(), rate);
+    // Made here and moved in, so that a book the composer refuses is
+    // refused on the thread that started the sound rather than in a
+    // thread whose panic nobody would see but as silence.
+    let mut composer = Composer::new(shared.book, rate, seed);
     let spawned = std::thread::Builder::new()
         .name("music".to_string())
         .spawn(move || {
-            super::priority::raise_for_music();
-            let mut composer = Composer::new(rate, seed);
+            crate::priority::raise_for_music();
             write(&ring, &shared, &mut composer);
         });
     if let Err(e) = spawned {

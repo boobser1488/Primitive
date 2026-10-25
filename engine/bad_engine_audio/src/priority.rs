@@ -14,7 +14,7 @@
 //!
 //! This is the change that mattered most. On the owner's four cores, a
 //! debug build, thirty seconds beside four busy threads
-//! (`glitch::the_device_on_this_machine`):
+//! (the game's `glitch::the_device_on_this_machine`):
 //!
 //! ```text
 //!   composer in the callback, thread as cpal left it   44 underruns/min
@@ -62,8 +62,9 @@ pub fn raise_for_music() {
     }
 }
 
-/// The calling thread's priority, as Windows numbers it.
-#[cfg(all(windows, test))]
+/// The calling thread's priority, as Windows numbers it -- what a device
+/// bench prints to show the raise took.
+#[cfg(windows)]
 pub fn current() -> i32 {
     win::current()
 }
@@ -113,7 +114,6 @@ mod win {
         }
     }
 
-    #[cfg(test)]
     pub fn current() -> i32 {
         // SAFETY: as above.
         unsafe { GetThreadPriority(GetCurrentThread()) }

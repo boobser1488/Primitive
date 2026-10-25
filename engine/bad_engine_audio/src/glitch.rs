@@ -1,11 +1,15 @@
 //! Instruments for what a speaker does wrong: clicks, clipping, and the
 //! device running dry.
 //!
-//! Test-only. Nothing here is heard; it is how "the music stutters,
-//! crackles and clicks" was turned into numbers before anything was
-//! changed, and how the change is held to them afterwards.
+//! Nothing here is heard; it is how "the music stutters, crackles and
+//! clicks" was turned into numbers before anything was changed, and how
+//! the change is held to them afterwards. In the build rather than under
+//! `cfg(test)` because the tests that use it are a game's -- they measure
+//! its music, which is its book -- and the `cfg(test)` of a crate one
+//! depends on is never set for them. Nothing in a game's own build calls
+//! it, so nothing of it is linked.
 
-use super::music::{Composer, Mood};
+use crate::music::{Composer, MotifBook};
 
 /// What went wrong in a stretch of interleaved stereo.
 #[derive(Debug, Default, Clone, Copy)]
@@ -66,10 +70,10 @@ pub fn inspect(stereo: &[f32], rate: f32) -> Damage {
     damage
 }
 
-/// Renders the composer the way the game hears it: one mood after
+/// Renders the composer the way a game hears it: one mood of `book` after
 /// another, each for `each` seconds, changed under whatever is playing.
-pub fn wander(moods: &[Mood], each: f32, rate: u32, seed: u64) -> Vec<f32> {
-    let mut composer = Composer::new(rate as f32, seed);
+pub fn wander(book: &'static MotifBook, moods: &[usize], each: f32, rate: u32, seed: u64) -> Vec<f32> {
+    let mut composer = Composer::new(book, rate as f32, seed);
     let mut out = Vec::new();
     for &mood in moods {
         composer.set_mood(mood);
@@ -81,7 +85,3 @@ pub fn wander(moods: &[Mood], each: f32, rate: u32, seed: u64) -> Vec<f32> {
     }
     out
 }
-
-#[cfg(test)]
-#[path = "glitch_tests.rs"]
-mod tests;

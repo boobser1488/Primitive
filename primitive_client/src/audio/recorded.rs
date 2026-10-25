@@ -40,19 +40,11 @@
 //!
 //! ## Why Vorbis, and why `lewton`
 //!
-//! Three ways to carry four hundred short clips (about six minutes of
-//! audio) were weighed:
-//!
-//! * **16-bit WAV**, which `hound` already reads: about 9 MB, embedded in
-//!   an eight-megabyte executable and packed again into every APK. Rejected
-//!   on size alone.
-//! * **`symphonia`**: decodes everything, and is a dozen crates to link
-//!   for one format.
-//! * **Ogg Vorbis through `lewton`** -- chosen. Pure Rust (nothing for the
-//!   NDK to compile), one small crate plus `ogg`, and the whole set is
-//!   4.6 MB at quality 0.3 mono (0.1 to 0.2 at 24 kHz for the beds, winds
-//!   and animals, 16 kHz for the horse), which on foley, rain and cries is not something anybody
-//!   can hear.
+//! See `bad_engine_audio::vorbis`, where the decoding went with the three
+//! ways that were weighed. What it means here: the whole set is 4.6 MB at
+//! quality 0.3 mono (0.1 to 0.2 at 24 kHz for the beds, winds and
+//! animals, 16 kHz for the horse), which on foley, rain and cries is not
+//! something anybody can hear.
 //!
 //! Decoding happens once, on its own thread while the game starts (it
 //! is most of a second even on a desktop -- see `Bank::load_recordings`),
@@ -714,30 +706,9 @@ pub fn bytes(assets_dir: &Path, file: &str) -> Option<Cow<'static, [u8]>> {
 }
 
 /// Decodes one Ogg Vorbis file into what the mixer plays: mono, 16-bit,
-/// at the device's rate, scaled by `gain`.
-///
-/// Channels are summed rather than the left one taken, for the reason
-/// `bank::read_wav` gives: two channels in opposite phase would cancel
-/// to nothing, and the files are mono anyway -- this is for the player's
-/// replacement that is not.
-pub fn decode(bytes: &[u8], gain: f32, device_rate: u32) -> Result<Clip, String> {
-    let mut reader = lewton::inside_ogg::OggStreamReader::new(std::io::Cursor::new(bytes))
-        .map_err(|e| e.to_string())?;
-    let channels = reader.ident_hdr.audio_channels.max(1) as usize;
-    let rate = reader.ident_hdr.audio_sample_rate.max(1);
-    let mut samples: Vec<i16> = Vec::new();
-    while let Some(packet) = reader.read_dec_packet_itl().map_err(|e| e.to_string())? {
-        for frame in packet.chunks(channels) {
-            let sum: i32 = frame.iter().map(|s| *s as i32).sum();
-            let mixed = (sum / channels as i32) as f32 * gain;
-            samples.push(mixed.clamp(i16::MIN as f32, i16::MAX as f32) as i16);
-        }
-    }
-    if samples.is_empty() {
-        return Err("no audio in the stream".to_string());
-    }
-    Ok(Clip { samples, sample_rate: rate }.ready_for(device_rate))
-}
+/// at the device's rate, scaled by a gain -- the engine's, and named here
+/// still because this is where every caller looks for it.
+pub use bad_engine_audio::vorbis::decode;
 
 /// [`decode`] for a row of the table: its gain, and its low-pass if it
 /// has one ([`Recording::soften`]). What the bank, the bench and the
@@ -746,13 +717,7 @@ pub fn decode(bytes: &[u8], gain: f32, device_rate: u32) -> Result<Clip, String>
 pub fn decode_recording(recording: &Recording, bytes: &[u8], device_rate: u32) -> Result<Clip, String> {
     let mut clip = decode(bytes, recording.gain, device_rate)?;
     if recording.soften > 0.0 {
-        let a = (-std::f32::consts::TAU * recording.soften / clip.sample_rate.max(1) as f32).exp();
-        let (mut one, mut two) = (0.0f32, 0.0f32);
-        for sample in &mut clip.samples {
-            one += (1.0 - a) * (f32::from(*sample) - one);
-            two += (1.0 - a) * (one - two);
-            *sample = two.round().clamp(i16::MIN as f32, i16::MAX as f32) as i16;
-        }
+        bad_engine_audio::vorbis::soften(&mut clip, recording.soften);
     }
     Ok(clip)
 }

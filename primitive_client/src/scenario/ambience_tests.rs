@@ -84,7 +84,8 @@ fn listen(s: &mut Scenario, sky: &mut crate::engine::sky::Sky, seconds: f32) -> 
 
 /// The events played through the mixer, as interleaved stereo.
 fn render(events: &[(f32, Played)], seconds: f32) -> Vec<f32> {
-    let shared = Arc::new(Shared::new(Arc::new(scene::loaded_bank(RATE))));
+    let bank = scene::loaded_bank(RATE);
+    let shared = Arc::new(Shared::new(&crate::audio::music::BOOK));
     shared.set_volumes(1.0, 1.0, 0.0);
     let mut mixer = Mixer::new(shared.clone(), RATE as f32, 3);
     let block = (RATE as f32 * FRAME) as usize;
@@ -95,7 +96,7 @@ fn render(events: &[(f32, Played)], seconds: f32) -> Vec<f32> {
         let now = n as f32 * FRAME;
         while next < events.len() && events[next].0 <= now {
             let (_, p) = events[next];
-            if let Some(clip) = shared.bank.pick(p.sfx, &mut rng) {
+            if let Some(clip) = bank.pick(p.sfx, &mut rng) {
                 shared.push(Start { clip, gain: p.gain, pan: p.pan, pitch: p.pitch });
             }
             next += 1;
@@ -263,14 +264,9 @@ fn report(name: &str, standing: &[f32], walking: &[f32], events: &[(f32, Played)
         let tag = std::env::var("PRIMITIVE_SCENE_TAG").unwrap_or_default();
         let dir = std::path::PathBuf::from(dir);
         let _ = std::fs::create_dir_all(&dir);
-        let spec = hound::WavSpec { channels: 2, sample_rate: RATE, bits_per_sample: 16, sample_format: hound::SampleFormat::Int };
         let path = dir.join(format!("{tag}{name}.wav"));
-        if let Ok(mut w) = hound::WavWriter::create(&path, spec) {
-            for s in standing.iter().chain(walking) {
-                let _ = w.write_sample((s.clamp(-1.0, 1.0) * i16::MAX as f32) as i16);
-            }
-            let _ = w.finalize();
-        }
+        let both: Vec<f32> = standing.iter().chain(walking).copied().collect();
+        let _ = bad_engine_audio::wav::write_stereo(&path, RATE, &both);
     }
 }
 

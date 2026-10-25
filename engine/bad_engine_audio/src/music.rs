@@ -15,11 +15,12 @@
 //!
 //! ## What is written by hand and what is not
 //!
-//! * **By hand:** the scales, the chord progressions, the motifs in
-//!   [`MOTIFS`], and the personality of each [`Mood`] -- including
-//!   which *kinds* of phrase it is allowed to play, which is what makes
-//!   a cave and a meadow differ in more than how far apart their notes
-//!   are (see [`Colour`]). Purely generated melody is famously aimless
+//! * **By hand, and not here:** the chord progressions, the motifs, and
+//!   the personality of each mood -- including which *kinds* of phrase it
+//!   is allowed to play, which is what makes a cave and a meadow differ in
+//!   more than how far apart their notes are (see [`Colour`]). They are a
+//!   game's art and arrive as a [`MotifBook`]; this file is the composer
+//!   and has no music in it. Purely generated melody is famously aimless
 //!   -- it wanders because nothing in it was ever *going* anywhere --
 //!   and the motifs are the thing that gives it somewhere to go.
 //! * **Generated:** which motif, where in it a quotation starts, at
@@ -79,241 +80,28 @@
 //! the sample where a note falls due, so a bar of music costs the same
 //! as a bar of silence plus six oscillators.
 
-use super::clip::Rng;
+use crate::clip::Rng;
 
-/// What the music should be about.
-///
-/// The client decides this from where the player is and what is
-/// happening to them -- see `soundscape` -- and hands it over as one
-/// value. Deliberately small: a mood per situation would mean writing a
-/// piece per situation, which is a soundtrack again.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub enum Mood {
-    /// The menus. Warm and slow: it is the first thing anybody hears.
-    #[default]
-    Menu,
-    /// Above ground, in daylight.
-    Day,
-    /// Above ground, after dark. The same world, a fifth of the tempo
-    /// taken out and the third flattened.
-    Night,
-    /// Below the surface. Barely music at all -- long notes, wide
-    /// spaces, and the most reverb of any mood.
-    Cave,
-    /// Rain. Dorian, which is the mode that manages to be minor without
-    /// being sad.
-    Rain,
-    /// A storm proper: lightning, and rain the weather system agreed to
-    /// call a storm.
-    ///
-    /// **Split off from [`Mood::Rain`] because they were the same
-    /// music.** Standing in drizzle and standing in a thunderstorm were
-    /// one recipe, which made the mood system claim a distinction the
-    /// ear could not find. A storm is the flat second -- Phrygian, the
-    /// one mode that sounds like weather rather than like a key -- low
-    /// and with the widest reverb here after the cave.
-    Storm,
-    /// Open water. Wide, slow, and the only mood built on Mixolydian:
-    /// the flat seventh never quite closes, which is what being a long
-    /// way from a shore feels like.
-    Sea,
-    /// Under a canopy, in daylight. Major pentatonic and a light bass --
-    /// the one mood with no semitone anywhere in its scale, so nothing
-    /// it plays can be sour.
-    Forest,
-    /// A fire, with a roof over it. The warmest and the closest: the
-    /// least reverb of any mood, because a hearth is a small room and
-    /// every other mood is outdoors or underground.
-    Hearth,
-    /// Badly hurt. Faster, lower, and the only mood with any urgency in
-    /// it.
-    Peril,
-}
-
-impl Mood {
-    /// The numbers and the phrase palette that make one mood different
-    /// from another.
-    fn recipe(self) -> Recipe {
-        match self {
-            Mood::Menu => Recipe {
-                root: 220.00, // A3
-                scale: MAJOR,
-                progression: &[0, 3, 4, 3],
-                note_gap: (5.0, 11.0),
-                drone_gap: (9.0, 18.0),
-                centre_gap: (20.0, 40.0),
-                colours: &[Colour::Settled, Colour::Falling, Colour::Open],
-                melody: 0.55,
-                bass: 0.5,
-                pad: 1.0,
-                reverb: 0.30,
-            },
-            Mood::Day => Recipe {
-                root: 261.63, // C4
-                scale: LYDIAN,
-                progression: &[0, 4, 5, 3],
-                note_gap: (4.0, 9.0),
-                drone_gap: (8.0, 16.0),
-                centre_gap: (18.0, 34.0),
-                colours: &[Colour::Settled, Colour::Rising, Colour::Open],
-                melody: 0.75,
-                bass: 0.6,
-                pad: 0.8,
-                reverb: 0.26,
-            },
-            Mood::Night => Recipe {
-                root: 220.00,
-                scale: MINOR,
-                progression: &[0, 5, 3, 4],
-                note_gap: (6.0, 14.0),
-                drone_gap: (11.0, 22.0),
-                centre_gap: (26.0, 48.0),
-                colours: &[Colour::Falling, Colour::Sparse, Colour::Open],
-                melody: 0.5,
-                bass: 0.55,
-                pad: 1.0,
-                reverb: 0.36,
-            },
-            Mood::Cave => Recipe {
-                root: 146.83, // D3
-                scale: MINOR_PENTATONIC,
-                progression: &[0, 0, 3, 3],
-                note_gap: (9.0, 22.0),
-                drone_gap: (14.0, 30.0),
-                centre_gap: (40.0, 75.0),
-                // **Two colours where every other mood has three.** A
-                // cave has less to say, and saying it with a narrower
-                // set of phrases is how that is heard rather than
-                // announced.
-                colours: &[Colour::Sparse, Colour::Open],
-                melody: 0.3,
-                bass: 0.7,
-                pad: 1.0,
-                reverb: 0.5,
-            },
-            Mood::Rain => Recipe {
-                root: 196.00, // G3
-                scale: DORIAN,
-                progression: &[0, 3, 4, 0],
-                note_gap: (5.0, 12.0),
-                drone_gap: (10.0, 20.0),
-                centre_gap: (20.0, 38.0),
-                colours: &[Colour::Settled, Colour::Falling, Colour::Restless],
-                melody: 0.6,
-                bass: 0.6,
-                pad: 0.9,
-                reverb: 0.34,
-            },
-            Mood::Storm => Recipe {
-                root: 155.56, // E flat 3
-                scale: PHRYGIAN,
-                // The flat second used as a chord centre, which is the
-                // sound nothing else here makes.
-                progression: &[0, 1, 4, 1],
-                note_gap: (4.0, 9.0),
-                drone_gap: (7.0, 15.0),
-                centre_gap: (14.0, 26.0),
-                colours: &[Colour::Restless, Colour::Falling, Colour::Open],
-                melody: 0.55,
-                bass: 0.85,
-                pad: 0.9,
-                reverb: 0.42,
-            },
-            Mood::Sea => Recipe {
-                root: 130.81, // C3
-                scale: MIXOLYDIAN,
-                progression: &[0, 4, 6, 4],
-                // The widest gaps of any mood above ground. A horizon is
-                // not a busy place.
-                note_gap: (7.0, 16.0),
-                drone_gap: (12.0, 26.0),
-                centre_gap: (30.0, 60.0),
-                colours: &[Colour::Rising, Colour::Sparse, Colour::Open],
-                melody: 0.45,
-                bass: 0.75,
-                pad: 1.0,
-                reverb: 0.42,
-            },
-            Mood::Forest => Recipe {
-                root: 233.08, // B flat 3
-                scale: MAJOR_PENTATONIC,
-                progression: &[0, 2, 4, 2],
-                note_gap: (5.0, 12.0),
-                drone_gap: (9.0, 19.0),
-                centre_gap: (22.0, 42.0),
-                colours: &[Colour::Settled, Colour::Rising, Colour::Sparse],
-                melody: 0.65,
-                bass: 0.5,
-                pad: 0.85,
-                reverb: 0.30,
-            },
-            Mood::Hearth => Recipe {
-                root: 174.61, // F3
-                scale: MAJOR,
-                progression: &[0, 4, 3, 0],
-                note_gap: (6.0, 13.0),
-                drone_gap: (10.0, 20.0),
-                centre_gap: (24.0, 44.0),
-                colours: &[Colour::Settled, Colour::Falling, Colour::Sparse],
-                melody: 0.5,
-                bass: 0.65,
-                pad: 1.0,
-                // A small room. Everything else here is a valley, a
-                // cave or the sea.
-                reverb: 0.18,
-            },
-            Mood::Peril => Recipe {
-                root: 164.81, // E3
-                scale: MINOR,
-                progression: &[0, 1, 0, 4],
-                note_gap: (3.0, 7.0),
-                drone_gap: (6.0, 13.0),
-                // The harmony moves twice as often as anywhere else,
-                // which is the only thing in this file that hurries.
-                centre_gap: (10.0, 20.0),
-                colours: &[Colour::Restless, Colour::Rising, Colour::Falling],
-                melody: 0.7,
-                bass: 0.9,
-                pad: 0.6,
-                reverb: 0.22,
-            },
-        }
-    }
-
-    /// Every mood there is. Written out rather than derived, because the
-    /// tests below iterate it and a mood missing from this list is a
-    /// mood nothing checks.
-    #[cfg(test)]
-    const ALL: &'static [Mood] = &[
-        Mood::Menu,
-        Mood::Day,
-        Mood::Night,
-        Mood::Cave,
-        Mood::Rain,
-        Mood::Storm,
-        Mood::Sea,
-        Mood::Forest,
-        Mood::Hearth,
-        Mood::Peril,
-    ];
-}
-
-struct Recipe {
+/// The numbers and the phrase palette that make one mood different from
+/// another: what a game writes, once per mood, into its [`MotifBook`].
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Recipe {
     /// Hz of the tonic, in the octave the bass plays in.
-    root: f32,
-    /// Semitones above the tonic, one octave's worth.
-    scale: &'static [i32],
+    pub root: f32,
+    /// Semitones above the tonic, one octave's worth -- one of the scales
+    /// below, or any other.
+    pub scale: &'static [i32],
     /// Which scale degree each bar's chord is rooted on. Four bars,
     /// repeated -- the oldest trick there is, and the reason a piece
     /// made of random motifs still sounds like it has a shape.
-    progression: &'static [i32],
+    pub progression: &'static [i32],
     /// Seconds between one sung note and the next, at the two ends of
     /// the range it is drawn from. There is no tempo -- see the module
     /// note -- so this is the only thing that decides how busy a mood
     /// is.
-    note_gap: (f32, f32),
+    pub note_gap: (f32, f32),
     /// ...and between one drone tone being renewed and the next.
-    drone_gap: (f32, f32),
+    pub drone_gap: (f32, f32),
     /// ...and between one chord of the progression and the next.
     ///
     /// **Per mood rather than the one 20-to-40-second range every mood
@@ -322,37 +110,40 @@ struct Recipe {
     /// player bleeding out changed chord at the same rate -- so two
     /// moods that were supposed to be opposites agreed about the one
     /// thing a listener actually follows.
-    centre_gap: (f32, f32),
+    pub centre_gap: (f32, f32),
     /// Which kinds of phrase this mood draws on. See [`Colour`].
-    colours: &'static [Colour],
+    pub colours: &'static [Colour],
     /// How likely a note event is to be a short fragment of a motif
     /// rather than a single tone.
-    melody: f32,
-    bass: f32,
-    pad: f32,
+    pub melody: f32,
+    pub bass: f32,
+    pub pad: f32,
     /// How much of the delay network is mixed back in.
-    reverb: f32,
+    pub reverb: f32,
 }
 
-const MAJOR: &[i32] = &[0, 2, 4, 5, 7, 9, 11];
-const MINOR: &[i32] = &[0, 2, 3, 5, 7, 8, 10];
-const DORIAN: &[i32] = &[0, 2, 3, 5, 7, 9, 10];
-const LYDIAN: &[i32] = &[0, 2, 4, 6, 7, 9, 11];
+/// The scales a recipe is usually written in, as semitones above the
+/// tonic. Music theory rather than anybody's music, so they are here for
+/// every book to use.
+pub const MAJOR: &[i32] = &[0, 2, 4, 5, 7, 9, 11];
+pub const MINOR: &[i32] = &[0, 2, 3, 5, 7, 8, 10];
+pub const DORIAN: &[i32] = &[0, 2, 3, 5, 7, 9, 10];
+pub const LYDIAN: &[i32] = &[0, 2, 4, 6, 7, 9, 11];
 /// The flat second is the whole of it: the one mode in this file that
 /// does not sound like a key somebody chose.
-const PHRYGIAN: &[i32] = &[0, 1, 3, 5, 7, 8, 10];
+pub const PHRYGIAN: &[i32] = &[0, 1, 3, 5, 7, 8, 10];
 /// Major with a flat seventh, so the octave never closes.
-const MIXOLYDIAN: &[i32] = &[0, 2, 4, 5, 7, 9, 10];
+pub const MIXOLYDIAN: &[i32] = &[0, 2, 4, 5, 7, 9, 10];
 /// Named for which one it is, because there are two now and the bare
 /// word was ambiguous the moment the second arrived.
-const MINOR_PENTATONIC: &[i32] = &[0, 3, 5, 7, 10];
+pub const MINOR_PENTATONIC: &[i32] = &[0, 3, 5, 7, 10];
 /// No semitone anywhere in it, which is why nothing written in it can
 /// come out sour however the chord under it moves.
-const MAJOR_PENTATONIC: &[i32] = &[0, 2, 4, 7, 9];
+pub const MAJOR_PENTATONIC: &[i32] = &[0, 2, 4, 7, 9];
 
 /// A rest, as a scale degree. Any degree far enough outside the useful
 /// range to be unmistakable.
-const REST: i32 = i32::MIN;
+pub const REST: i32 = i32::MIN;
 
 /// What a phrase is *for*, which is how a mood picks one.
 ///
@@ -364,7 +155,7 @@ const REST: i32 = i32::MIN;
 /// what a phrase does; a mood names the two or three words it is
 /// willing to say, and the rest of the table is closed to it.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-enum Colour {
+pub enum Colour {
     /// Goes somewhere and comes home. The backbone: a piece made only
     /// of the other five never appears to arrive anywhere.
     Settled,
@@ -390,197 +181,32 @@ enum Colour {
 
 /// One hand-written phrase: the degrees, their relative lengths, and
 /// what it is for.
-struct Motif {
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Motif {
     /// Degrees relative to the chord root, and how long each is held
-    /// relative to the others. `sing` turns a length into seconds.
-    notes: &'static [(i32, u32)],
-    colour: Colour,
+    /// relative to the others; [`REST`] is a silence. `sing` turns a
+    /// length into seconds.
+    pub notes: &'static [(i32, u32)],
+    pub colour: Colour,
 }
 
-/// The shortest and longest a motif may be, in its own units.
+/// Everything about a game's music that is not this file: the phrases it
+/// quotes, and a recipe for each of its moods.
 ///
-/// **A range where there used to be a single number.** Every motif was
-/// required to total exactly eight, a rule left over from when there
-/// were bars for them to fill. There are no bars any more -- nothing in
-/// the scheduler reads a motif's total at all -- so all the rule still
-/// did was guarantee that every phrase in the game was the same size of
-/// gesture, which is one of the ways a long session gave itself away.
-/// What is worth keeping is the bound: a two-unit phrase is not a
-/// phrase, and a twenty-unit one is a tune.
-/// Nothing but the tests reads either -- they are a rule about the
-/// table below rather than something the scheduler consults.
-#[cfg(test)]
-const MOTIF_MIN_UNITS: u32 = 4;
-#[cfg(test)]
-const MOTIF_MAX_UNITS: u32 = 12;
-
-/// The phrases every melody is built from.
+/// **Passed in, not written here**, because the motifs and the moods are
+/// the game's art and this is an engine with none. A mood is an index into
+/// [`MotifBook::moods`]; the first one is where the music starts and what
+/// an index past the end falls back to, so a mood the game forgot to give
+/// a recipe is heard as its first mood rather than as a panic on the
+/// audio thread.
 ///
-/// Degrees are relative to the chord's root, so the same motif is a
-/// different set of notes over each chord -- which is most of why a
-/// handful of short phrases do not wear out.
-///
-/// They are short on purpose. A long generated-sounding phrase is worse
-/// than a short human-sounding one repeated, and these are meant to be
-/// recognised rather than followed.
-///
-/// **What was wrong with the six this grew out of**, all of it audible
-/// over an evening rather than over a minute:
-///
-/// * every one of them ended on a chord tone, and three of the six
-///   ended on the same degree by the same descending step;
-/// * every one of them was exactly eight units long;
-/// * one of the six contained a rest and the other five were solid;
-/// * and `sing` took its single notes from the *head* of a motif, so
-///   over half the individual notes in a piece were a root or a fifth
-///   and the tails of the longer phrases were almost never heard.
-///
-/// The first three are fixed here and the fourth in `sing`.
-const MOTIFS: &[Motif] = &[
-    // ---------------------------------------------------------- settled
-    Motif {
-        // Rising and settling back. The plainest one there is, and the
-        // one that fits over any chord in any mood that can play it.
-        notes: &[(0, 2), (2, 2), (4, 2), (2, 2)],
-        colour: Colour::Settled,
-    },
-    Motif {
-        // A step away from home and a step back, all long notes. Three
-        // notes is the smallest thing that is still a sentence, and a
-        // mood that is mostly silence needs one.
-        notes: &[(0, 3), (1, 2), (0, 3)],
-        colour: Colour::Settled,
-    },
-    Motif {
-        // Two quick notes and a long one. The shortest motif here: five
-        // units, so a phrase built on it is over before the others
-        // would have reached their third note.
-        notes: &[(2, 1), (4, 1), (0, 3)],
-        colour: Colour::Settled,
-    },
-    Motif {
-        // A turn around the fifth. Ends on the fifth rather than the
-        // root -- stable, but not finished, which is what lets it be
-        // followed by anything.
-        notes: &[(4, 2), (5, 1), (4, 1), (2, 2), (4, 2)],
-        colour: Colour::Settled,
-    },
-    // ----------------------------------------------------------- rising
-    Motif {
-        // A run up to a held note, then a step down off it.
-        notes: &[(0, 1), (1, 1), (2, 1), (4, 3), (2, 2)],
-        colour: Colour::Rising,
-    },
-    Motif {
-        // Climbing in thirds and out of breath at the top: the last
-        // note is the seventh, held longest, and nothing resolves it.
-        notes: &[(0, 2), (2, 2), (4, 2), (6, 3)],
-        colour: Colour::Rising,
-    },
-    Motif {
-        // A leap and a sigh. The only phrase that moves a fifth in one
-        // step, which is why there is exactly one of it.
-        notes: &[(0, 1), (5, 4), (4, 2)],
-        colour: Colour::Rising,
-    },
-    // ---------------------------------------------------------- falling
-    Motif {
-        // A fall from the fifth onto a long tonic.
-        notes: &[(4, 1), (3, 1), (2, 2), (0, 4)],
-        colour: Colour::Falling,
-    },
-    Motif {
-        // Straight down past the root and left there. This one used to
-        // climb back to the tonic at the end, which made it the third
-        // phrase of six to finish at home by a step.
-        notes: &[(4, 2), (2, 1), (0, 1), (-2, 3)],
-        colour: Colour::Falling,
-    },
-    Motif {
-        // Three long notes letting go of one another. Eleven units, the
-        // longest thing here, and the only motif with no note shorter
-        // than three.
-        notes: &[(6, 4), (4, 3), (2, 4)],
-        colour: Colour::Falling,
-    },
-    Motif {
-        // Stumbling down, a pause, and then the bottom. The rest is
-        // inside the descent rather than at either end of it, which is
-        // where a person breathes.
-        notes: &[(4, 1), (3, 1), (2, 1), (REST, 2), (0, 3)],
-        colour: Colour::Falling,
-    },
-    // ------------------------------------------------------------- open
-    Motif {
-        // Ends on the second and stays there: the plainest question in
-        // the table.
-        notes: &[(0, 2), (2, 2), (1, 4)],
-        colour: Colour::Open,
-    },
-    Motif {
-        // Up to the sixth and stopped. Six units, so it is a question
-        // asked quickly.
-        notes: &[(2, 1), (4, 2), (5, 3)],
-        colour: Colour::Open,
-    },
-    Motif {
-        // Two notes a seventh apart, both held. Almost nothing -- and
-        // an interval left hanging is more of an event than a run of
-        // notes that resolves.
-        notes: &[(0, 4), (6, 4)],
-        colour: Colour::Open,
-    },
-    // ----------------------------------------------------------- sparse
-    Motif {
-        // With a hole in it. The rest is the point -- a piece of
-        // nothing but solid phrases is a machine.
-        notes: &[(2, 2), (REST, 1), (0, 2), (-3, 3)],
-        colour: Colour::Sparse,
-    },
-    Motif {
-        // The same note twice with silence between, which is what a
-        // bell does and what no scale-shaped phrase can imitate. On the
-        // third rather than the root, because the sparse phrases are
-        // the whole of what a cave plays and three of the four would
-        // otherwise sit on the same two degrees -- which is how a mood
-        // with a small palette ends up sounding like one note.
-        notes: &[(2, 3), (REST, 2), (2, 4)],
-        colour: Colour::Sparse,
-    },
-    Motif {
-        // Starts with the rest. Every other phrase begins by making a
-        // sound, and a mood that is mostly waiting needs one that
-        // begins by not.
-        notes: &[(REST, 2), (-2, 3), (0, 4)],
-        colour: Colour::Sparse,
-    },
-    Motif {
-        // One long note and nothing else. It is a motif because the
-        // scheduler has to be able to *choose* it: a single held fifth
-        // is the right thing to say in a cave, and taking it from the
-        // head of a longer phrase would mean saying more.
-        notes: &[(4, 6)],
-        colour: Colour::Sparse,
-    },
-    // --------------------------------------------------------- restless
-    Motif {
-        // Three quick steps and a landing.
-        notes: &[(0, 1), (1, 1), (2, 1), (1, 1), (0, 2)],
-        colour: Colour::Restless,
-    },
-    Motif {
-        // Turning on itself and refusing to settle: six notes, five of
-        // them the shortest value there is.
-        notes: &[(2, 1), (1, 1), (2, 1), (3, 1), (2, 1), (4, 2)],
-        colour: Colour::Restless,
-    },
-    Motif {
-        // Down in a hurry, and the one place a phrase is allowed to
-        // arrive home abruptly.
-        notes: &[(6, 1), (4, 1), (3, 2), (2, 1), (0, 3)],
-        colour: Colour::Restless,
-    },
-];
+/// `'static`, because the composer lives on a thread of its own for the
+/// whole session and a book is a table in the game's binary.
+#[derive(Debug, Clone, Copy)]
+pub struct MotifBook {
+    pub motifs: &'static [Motif],
+    pub moods: &'static [Recipe],
+}
 
 /// What an oscillator is pretending to be.
 ///
@@ -789,8 +415,8 @@ fn sine(phase: f32) -> f32 {
 ///
 /// Roughly G3 to B flat 5, which is a singer's range and not by
 /// accident: [`Timbre::Lead`] is a wooden flute and a person made it.
-const LEAD_FLOOR: f32 = 165.0;
-const LEAD_CEILING: f32 = 1250.0;
+pub const LEAD_FLOOR: f32 = 165.0;
+pub const LEAD_CEILING: f32 = 1250.0;
 
 /// Drops or lifts a note by whole octaves until it is in that window.
 ///
@@ -900,8 +526,12 @@ impl Delay {
 }
 
 /// What the composer is doing right now.
+///
+/// Public so that a game's own tests of its book can follow a piece from
+/// the outside -- wait for it to end, see a mood change fade -- without
+/// this file growing a test for every book.
 #[derive(Debug, Clone, Copy, PartialEq)]
-enum Phase {
+pub enum Phase {
     /// Between pieces. The usual state, by design.
     Resting,
     Playing,
@@ -911,16 +541,20 @@ enum Phase {
     Fading,
 }
 
-/// The whole music system. One of these lives inside the mixer.
+/// The whole music system. One of these lives on the music's own thread
+/// (`ahead`), writing into the ring the mixer copies out of.
 pub struct Composer {
+    /// The game's phrases and moods -- see [`MotifBook`].
+    book: &'static MotifBook,
     rate: f32,
     rng: Rng,
     voices: [Voice; Composer::VOICES],
     delay: Delay,
 
-    /// What the game has asked for, and what is actually sounding.
-    wanted: Mood,
-    playing: Mood,
+    /// What the game has asked for, and what is actually sounding, as
+    /// indices into the book's moods.
+    wanted: usize,
+    playing: usize,
 
     phase: Phase,
     /// Samples until the next sung note, and until the drone is
@@ -983,21 +617,32 @@ impl Composer {
     /// is a thing that never actually happens.
     const VOICES: usize = 24;
 
-    pub fn new(rate: f32, seed: u64) -> Composer {
+    /// A composer for `book`, at `rate` frames a second, its choices drawn
+    /// from `seed`.
+    ///
+    /// **A book with no moods or no motifs is refused here**, on the
+    /// thread that made it, rather than found out as an index out of range
+    /// on the music's thread the first time a note fell due.
+    pub fn new(book: &'static MotifBook, rate: f32, seed: u64) -> Composer {
+        assert!(
+            !book.moods.is_empty() && !book.motifs.is_empty(),
+            "a motif book needs at least one mood and one motif"
+        );
         Composer {
+            book,
             rate,
             rng: Rng::new(seed),
             voices: [Voice::IDLE; Composer::VOICES],
             delay: Delay::new(rate),
-            wanted: Mood::Menu,
-            playing: Mood::Menu,
+            wanted: 0,
+            playing: 0,
             phase: Phase::Resting,
             to_next_note: 0.0,
             to_next_drone: 0.0,
             to_next_centre: 0.0,
             centre: 0,
             piece_left: 0.0,
-            phrase_motif: MOTIFS.len(),
+            phrase_motif: book.motifs.len(),
             phrase_at: 0,
             phrase_octave: 2,
             phrase_left: 0,
@@ -1020,9 +665,11 @@ impl Composer {
         }
     }
 
-    /// What the game wants to hear. Cheap to call every frame with the
-    /// same value.
-    pub fn set_mood(&mut self, mood: Mood) {
+    /// What the game wants to hear, as an index into the book's moods.
+    /// Cheap to call every frame with the same value; one past the end is
+    /// the first mood (see [`MotifBook`]).
+    pub fn set_mood(&mut self, mood: usize) {
+        let mood = if mood < self.book.moods.len() { mood } else { 0 };
         if mood == self.wanted {
             return;
         }
@@ -1107,7 +754,7 @@ impl Composer {
             dry += sample;
         }
 
-        let reverb = self.playing.recipe().reverb;
+        let reverb = self.recipe().reverb;
         let (wet_left, wet_right) = self.delay.run(dry * 0.5, reverb);
         // The delay is fed the mono sum and mixed back per side, so the
         // dry signal keeps the panning the voices were given and the
@@ -1149,7 +796,7 @@ impl Composer {
         // lasts is a fact about how long somebody should be left alone
         // with it rather than a count of anything.
         self.piece_left = self.rate * self.rng.range(60.0, 150.0);
-        let centre_gap = self.playing.recipe().centre_gap;
+        let centre_gap = self.recipe().centre_gap;
         self.to_next_centre = self.rate * self.rng.range(centre_gap.0, centre_gap.1);
         // A phrase left half-sung when the last piece ended does not
         // carry over into this one, whose chords mean something else.
@@ -1179,7 +826,7 @@ impl Composer {
 
         self.to_next_centre -= 1.0;
         if self.to_next_centre <= 0.0 {
-            let recipe = self.playing.recipe();
+            let recipe = self.recipe();
             // **Usually the next chord, and now and then the one after
             // it.** Always stepping by one means every piece walks the
             // same four chords in the same order for as long as it
@@ -1211,7 +858,7 @@ impl Composer {
     /// happens to be harmonic, and the difference is most of what
     /// separates this from a keyboard.
     fn breathe(&mut self) {
-        let recipe = self.playing.recipe();
+        let recipe = self.recipe();
         let gap = self.rng.range(recipe.drone_gap.0, recipe.drone_gap.1);
         self.to_next_drone = self.rate * gap;
 
@@ -1239,7 +886,7 @@ impl Composer {
             1 | 2 => 0,
             _ => 1,
         };
-        let freq = self.degree_hz(&recipe, root + degree, octave);
+        let freq = self.degree_hz(recipe, root + degree, octave);
 
         // Ten to thirty seconds, with a third of it spent arriving.
         // Nothing here has an attack a listener could point at.
@@ -1266,7 +913,7 @@ impl Composer {
     /// attack; a phrase has to arrive one note at a time, at distances
     /// that are not multiples of each other.
     fn sing(&mut self) {
-        let recipe = self.playing.recipe();
+        let recipe = self.recipe();
 
         if self.phrase_left == 0 {
             // Never the same phrase twice running. One re-roll rather
@@ -1298,7 +945,7 @@ impl Composer {
             };
             // Mostly one note on its own. A fragment now and then is
             // what keeps the hand-written material in the piece -- see
-            // `MOTIFS` -- without any of it becoming a tune.
+            // `MotifBook` -- without any of it becoming a tune.
             self.phrase_left = if self.rng.chance(recipe.melody) {
                 2 + self.rng.below(3) as u32
             } else {
@@ -1314,9 +961,9 @@ impl Composer {
             // note lifted out of the middle of a phrase is still that
             // phrase's material; starting every quotation at the top is
             // what made it sound like a short list.
-            self.phrase_at = if self.phrase_left < MOTIFS[motif].notes.len() as u32 {
+            self.phrase_at = if self.phrase_left < self.book.motifs[motif].notes.len() as u32 {
                 self.rng
-                    .below(MOTIFS[motif].notes.len() + 1 - self.phrase_left as usize)
+                    .below(self.book.motifs[motif].notes.len() + 1 - self.phrase_left as usize)
             } else {
                 0
             };
@@ -1325,7 +972,7 @@ impl Composer {
         // The next thing in the motif that is not a rest. A rest inside
         // a fragment means nothing here: the gaps are already made of
         // rubato rather than of counted silence.
-        let motif = MOTIFS[self.phrase_motif].notes;
+        let motif = self.book.motifs[self.phrase_motif].notes;
         let mut found = None;
         while self.phrase_at < motif.len() {
             let (degree, length) = motif[self.phrase_at];
@@ -1345,7 +992,7 @@ impl Composer {
         self.phrase_left -= 1;
 
         let root = recipe.progression[self.centre];
-        let mut freq = fold_into_register(self.degree_hz(&recipe, root + degree, self.phrase_octave));
+        let mut freq = fold_into_register(self.degree_hz(recipe, root + degree, self.phrase_octave));
         // **A melody may repeat a note; it may not settle on one.** Two
         // in a row is a phrase doing it on purpose -- one of the motifs
         // is a bell, and strikes the same note twice. Three is the
@@ -1387,7 +1034,7 @@ impl Composer {
         // decide only how long the note rang, and the gap to the next
         // one was the same 1.2-to-2.8 seconds whether the motif said to
         // hold that note for one unit or for six -- so the rhythms in
-        // [`MOTIFS`] were, in the only sense a listener can hear,
+        // a book's motifs were, in the only sense a listener can hear,
         // not there. Half a second to a second per written unit, drawn
         // fresh each time: a motif's shape survives and its timing is
         // still nobody's idea of a beat, which is what
@@ -1407,14 +1054,15 @@ impl Composer {
     /// the audio thread, where the rule is not "be fast" but "do not
     /// allocate".
     fn pick_motif(&mut self, colours: &[Colour]) -> usize {
-        let matching = MOTIFS.iter().filter(|m| colours.contains(&m.colour)).count();
+        let motifs = self.book.motifs;
+        let matching = motifs.iter().filter(|m| colours.contains(&m.colour)).count();
         if matching == 0 {
             // Unreachable while every mood names a colour that exists,
             // and a silent melody would be the wrong way to find out.
-            return self.rng.below(MOTIFS.len());
+            return self.rng.below(motifs.len());
         }
         let mut nth = self.rng.below(matching);
-        for (i, motif) in MOTIFS.iter().enumerate() {
+        for (i, motif) in motifs.iter().enumerate() {
             if colours.contains(&motif.colour) {
                 if nth == 0 {
                     return i;
@@ -1465,7 +1113,7 @@ impl Composer {
     /// the same shape wherever its chord puts it. The `rem_euclid` is
     /// the whole reason negative degrees work: `-1 % 7` is `-1` in Rust
     /// and the sixth degree an octave down is what a musician means.
-    fn degree_hz(&self, recipe: &Recipe, degree: i32, octave: i32) -> f32 {
+    pub fn degree_hz(&self, recipe: &Recipe, degree: i32, octave: i32) -> f32 {
         let len = recipe.scale.len() as i32;
         let index = degree.rem_euclid(len) as usize;
         let octaves = octave + degree.div_euclid(len);
@@ -1522,16 +1170,15 @@ impl Composer {
         };
     }
 
-    /// Renders `seconds` of one mood into interleaved stereo, for
-    /// `--export-sounds`.
+    /// Renders `seconds` of one mood into interleaved stereo, for a game's
+    /// export of its music.
     ///
     /// Starts the piece immediately rather than waiting out the opening
     /// rest, because an exported file of forty seconds of silence
     /// followed by two bars is not what anybody asked for.
-    pub fn render(mood: Mood, seconds: f32, rate: u32, seed: u64) -> Vec<f32> {
-        let mut composer = Composer::new(rate as f32, seed);
-        composer.wanted = mood;
-        composer.start_piece();
+    pub fn render(book: &'static MotifBook, mood: usize, seconds: f32, rate: u32, seed: u64) -> Vec<f32> {
+        let mut composer = Composer::new(book, rate as f32, seed);
+        composer.begin(mood);
         let frames = (seconds * rate as f32) as usize;
         let mut out = Vec::with_capacity(frames * 2);
         for _ in 0..frames {
@@ -1540,7 +1187,7 @@ impl Composer {
             // the music does. The rest is capped so the file is not
             // mostly nothing.
             if composer.phase == Phase::Resting {
-                composer.rest_left = composer.rest_left.min(rate as f32 * 6.0);
+                composer.shorten_rest(rate as f32 * 6.0);
             }
             let (l, r) = composer.next();
             out.push(l);
@@ -1548,9 +1195,63 @@ impl Composer {
         }
         out
     }
+
+    /// Starts a piece of `mood` now, with no rest before it: what
+    /// [`Composer::render`] does, and what a test of a book does to hear a
+    /// mood without waiting out the opening silence.
+    pub fn begin(&mut self, mood: usize) {
+        self.wanted = if mood < self.book.moods.len() { mood } else { 0 };
+        self.start_piece();
+    }
+
+    /// Cuts the rest under way, if there is one, to at most `frames`.
+    ///
+    /// The rests are real and long; a measurement of what a mood sings
+    /// shortens them so that it is of music rather than mostly of silence.
+    pub fn shorten_rest(&mut self, frames: f32) {
+        self.rest_left = self.rest_left.min(frames);
+    }
+
+    /// Whether the composer is resting, playing or fading a piece out.
+    pub fn phase(&self) -> Phase {
+        self.phase
+    }
+
+    /// The mood actually sounding, which is not the one asked for until
+    /// the piece before it has faded.
+    pub fn playing(&self) -> usize {
+        self.playing
+    }
+
+    /// How many times a note has had to take a voice from another -- see
+    /// the field of the same name.
+    pub fn stolen(&self) -> u32 {
+        self.stolen
+    }
+
+    /// Every sung note -- not the drone -- that started within the last
+    /// `age` seconds, as (frequency, gain).
+    ///
+    /// **Read off the voices rather than off the scheduler**, because
+    /// what a book's tests want is what a listener would hear, and between
+    /// the scheduler and the listener sit the register fold, the phrase
+    /// contour and voice stealing -- all three of which are things that
+    /// have been wrong. Asked once a frame with a little over the frame's
+    /// length, it also catches a voice that was taken from somebody else.
+    pub fn new_notes(&self, age: f32) -> impl Iterator<Item = (f32, f32)> + '_ {
+        self.voices
+            .iter()
+            .filter(move |voice| voice.active && voice.timbre == Timbre::Lead && voice.age <= age)
+            .map(|voice| (voice.freq, voice.gain))
+    }
+
+    /// The recipe of the mood sounding now.
+    #[inline]
+    fn recipe(&self) -> &'static Recipe {
+        &self.book.moods[self.playing]
+    }
 }
 
 #[cfg(test)]
 #[path = "music_tests.rs"]
-mod tests;
-
+pub(crate) mod tests;

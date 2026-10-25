@@ -23,3 +23,4 @@ time. So far:
 | crate | what it is |
 |---|---|
 | `bad_engine_platform` | the window, keys, mouse and fingers as plain values; the winit backend (the only code naming winit); clipboard, console, crash log; Android logcat, asset unpack and activity glue |
+| `bad_engine_audio` | the output device and its silent fallback (the only code naming cpal); the mixer on the audio thread; a composer that writes music as it plays from a book of motifs and moods the game hands it; underrun watch, thread priority, Ogg Vorbis and WAV clips |

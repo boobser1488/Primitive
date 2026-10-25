@@ -121,6 +121,19 @@ fn enough_motifs_have_a_rest_in_them_to_be_noticed() {
     );
 }
 
+/// The mood crosses to the composer's thread as one byte -- its place in
+/// [`BOOK`] -- and is played there as whatever recipe sits at that place.
+/// A mood moved in the enum and not in the book would not fail to build:
+/// it would quietly play the menu's music in a thunderstorm.
+#[test]
+fn every_mood_survives_the_trip_to_the_audio_thread() {
+    assert_eq!(BOOK.moods.len(), Mood::ALL.len());
+    for &mood in Mood::ALL {
+        assert_eq!(BOOK.moods[mood.index()], mood.recipe(), "{mood:?} plays another mood's recipe");
+    }
+    assert_eq!(Mood::Menu.index(), 0, "the music starts on the book's first mood");
+}
+
 #[test]
 fn every_mood_has_a_playable_recipe() {
     for &mood in Mood::ALL {
@@ -205,27 +218,13 @@ fn no_two_moods_are_the_same_music() {
     }
 }
 
-/// Degrees are written relative to a chord root and routinely go
-/// negative. Rust's `%` would put those below the tonic *and* in the
-/// wrong octave.
-#[test]
-fn negative_degrees_land_an_octave_down() {
-    let composer = Composer::new(RATE, 1);
-    let recipe = Mood::Day.recipe();
-    let tonic = composer.degree_hz(&recipe, 0, 2);
-    let octave_up = composer.degree_hz(&recipe, recipe.scale.len() as i32, 2);
-    assert!((octave_up / tonic - 2.0).abs() < 0.001);
-    let octave_down = composer.degree_hz(&recipe, -(recipe.scale.len() as i32), 2);
-    assert!((tonic / octave_down - 2.0).abs() < 0.001);
-}
-
 /// The one thing that would be unforgivable on the audio thread: a
 /// sample that is not a number, or one loud enough to hurt. Run over
 /// a minute of every mood, which is several whole pieces.
 #[test]
 fn nothing_a_mood_produces_is_out_of_range() {
     for mood in [Mood::Menu, Mood::Cave, Mood::Storm, Mood::Sea, Mood::Peril] {
-        let rendered = Composer::render(mood, 60.0, 22_050, 42);
+        let rendered = render(mood, 60.0, 22_050, 42);
         assert!(rendered.iter().all(|s| s.is_finite()), "{mood:?} produced a NaN");
         let peak = rendered.iter().fold(0.0f32, |m, s| m.max(s.abs()));
         assert!(peak < 1.0, "{mood:?} peaked at {peak}");
@@ -328,7 +327,7 @@ fn the_music_has_no_beat() {
     // metre scores several times what a piece without one does.
     let pulse = beat_strength(&metronome(22_050.0, 240.0, 0.5), 22_050.0);
     for mood in [Mood::Menu, Mood::Day, Mood::Storm, Mood::Peril] {
-        let rendered = Composer::render(mood, 240.0, 22_050, 42);
+        let rendered = render(mood, 240.0, 22_050, 42);
         let beat = beat_strength(&rendered, 22_050.0);
         assert!(
             beat < pulse * 0.6,
@@ -421,7 +420,7 @@ fn energy_above(rendered: &[f32], rate: f32, cutoff: f32) -> f32 {
 #[test]
 fn the_music_does_not_squeal() {
     for &mood in Mood::ALL {
-        let rendered = Composer::render(mood, 60.0, 22_050, 7);
+        let rendered = render(mood, 60.0, 22_050, 7);
         let sharp = energy_above(&rendered, 22_050.0, 2_000.0);
         let high = energy_above(&rendered, 22_050.0, 1_000.0);
         assert!(
@@ -441,7 +440,7 @@ fn the_music_does_not_squeal() {
 /// be somewhere a note can be heard at all.
 #[test]
 fn the_music_is_not_all_bass_either() {
-    let rendered = Composer::render(Mood::Day, 60.0, 22_050, 7);
+    let rendered = render(Mood::Day, 60.0, 22_050, 7);
     let audible = energy_above(&rendered, 22_050.0, 120.0);
     assert!(
         audible > 0.2,
@@ -460,23 +459,18 @@ fn the_music_is_not_all_bass_either() {
 /// have been wrong. A note is new when its age is still one frame,
 /// which also catches a voice that was taken from somebody else.
 fn sung(mood: Mood, seconds: f32, seed: u64) -> Vec<(f32, f32)> {
-    let mut composer = Composer::new(SCHEDULE_RATE, seed);
-    composer.wanted = mood;
-    composer.start_piece();
+    let mut composer = composer(SCHEDULE_RATE, seed);
+    composer.begin(mood.index());
     let dt = 1.0 / SCHEDULE_RATE;
     let mut notes = Vec::new();
     for _ in 0..(seconds * SCHEDULE_RATE) as usize {
         // The rests are real and they are long; shortened here so a
         // measurement is of music rather than mostly of silence.
-        if composer.phase == Phase::Resting {
-            composer.rest_left = composer.rest_left.min(SCHEDULE_RATE * 6.0);
+        if composer.phase() == Phase::Resting {
+            composer.shorten_rest(SCHEDULE_RATE * 6.0);
         }
         composer.next();
-        for voice in composer.voices.iter() {
-            if voice.active && voice.timbre == Timbre::Lead && voice.age <= dt * 1.5 {
-                notes.push((voice.freq, voice.gain));
-            }
-        }
+        notes.extend(composer.new_notes(dt * 1.5));
     }
     notes
 }
@@ -637,25 +631,6 @@ fn the_melody_never_climbs_out_of_its_own_range() {
     }
 }
 
-/// ...and the fold that keeps it there moves notes by octaves, so
-/// what comes out is still the note that was asked for.
-#[test]
-fn folding_a_note_into_the_register_keeps_its_pitch_class() {
-    for hz in [55.0f32, 130.81, 261.63, 1046.5, 2637.0, 4186.0] {
-        let folded = fold_into_register(hz);
-        assert!((LEAD_FLOOR..=LEAD_CEILING).contains(&folded));
-        let octaves = (folded / hz).log2();
-        assert!(
-            (octaves - octaves.round()).abs() < 1e-4,
-            "{hz} became {folded}, which is {octaves} octaves"
-        );
-    }
-    // A frequency that could not be a note at all must not spin the
-    // loop for ever.
-    assert_eq!(fold_into_register(0.0), LEAD_FLOOR);
-    assert_eq!(fold_into_register(f32::NAN), LEAD_FLOOR);
-}
-
 /// The claim above `Composer::VOICES` -- that the array is deep
 /// enough that a note never has to take a voice from another note
 /// -- measured rather than remembered. Taking one is a step in the
@@ -663,16 +638,15 @@ fn folding_a_note_into_the_register_keeps_its_pitch_class() {
 #[test]
 fn no_note_ever_has_to_take_a_voice_away() {
     for &mood in Mood::ALL {
-        let mut composer = Composer::new(SCHEDULE_RATE, 77);
-        composer.wanted = mood;
-        composer.start_piece();
+        let mut composer = composer(SCHEDULE_RATE, 77);
+        composer.begin(mood.index());
         for _ in 0..(SCHEDULE_RATE as usize * 900) {
-            if composer.phase == Phase::Resting {
-                composer.rest_left = composer.rest_left.min(SCHEDULE_RATE * 4.0);
+            if composer.phase() == Phase::Resting {
+                composer.shorten_rest(SCHEDULE_RATE * 4.0);
             }
             composer.next();
         }
-        assert_eq!(composer.stolen, 0, "{mood:?} ran out of voices");
+        assert_eq!(composer.stolen(), 0, "{mood:?} ran out of voices");
     }
 }
 
@@ -748,7 +722,7 @@ fn a_piece_ends_by_dying_away_rather_than_being_cut() {
     // costs twenty times what the note-counting ones do. These four
     // are the ones whose pieces had something sounding at the end.
     for mood in [Mood::Night, Mood::Cave, Mood::Storm, Mood::Peril] {
-        let rendered = Composer::render(mood, 240.0, 22_050, 3);
+        let rendered = render(mood, 240.0, 22_050, 3);
         let level = level_before_silence(&rendered, 22_050.0);
         assert!(
             level < 0.08,
@@ -765,17 +739,16 @@ fn a_piece_ends_by_dying_away_rather_than_being_cut() {
 #[test]
 fn the_silence_between_pieces_is_actually_silent() {
     let rate = 22_050.0;
-    let mut composer = Composer::new(rate, 4);
-    composer.wanted = Mood::Night;
-    composer.start_piece();
+    let mut composer = composer(rate, 4);
+    composer.begin(Mood::Night.index());
     // Up to the end of the first piece, however long it turned out
     // to be.
     let mut frames = 0;
-    while composer.phase != Phase::Resting && frames < (rate as usize * 200) {
+    while composer.phase() != Phase::Resting && frames < (rate as usize * 200) {
         composer.next();
         frames += 1;
     }
-    assert_eq!(composer.phase, Phase::Resting, "the piece never ended");
+    assert_eq!(composer.phase(), Phase::Resting, "the piece never ended");
 
     // The release is under a second; a couple of seconds later
     // there must be nothing at all, and it must stay nothing.
@@ -799,15 +772,14 @@ fn the_silence_between_pieces_is_actually_silent() {
 #[test]
 fn nothing_echoes_back_after_a_mood_change_has_faded_out() {
     let rate = 22_050.0;
-    let mut composer = Composer::new(rate, 9);
-    composer.wanted = Mood::Storm;
-    composer.start_piece();
+    let mut composer = composer(rate, 9);
+    composer.begin(Mood::Storm.index());
     // Well into the piece, with the drone and a voice sounding.
     for _ in 0..(rate as usize * 20) {
         composer.next();
     }
-    composer.set_mood(Mood::Cave);
-    while composer.phase == Phase::Fading {
+    composer.set_mood(Mood::Cave.index());
+    while composer.phase() == Phase::Fading {
         composer.next();
     }
     let mut loudest = 0.0f32;
@@ -822,22 +794,21 @@ fn nothing_echoes_back_after_a_mood_change_has_faded_out() {
 /// actually arrive at the new mood.
 #[test]
 fn a_mood_change_is_answered() {
-    let mut composer = Composer::new(RATE, 9);
-    composer.wanted = Mood::Day;
-    composer.start_piece();
+    let mut composer = composer(RATE, 9);
+    composer.begin(Mood::Day.index());
     for _ in 0..(RATE as usize) {
         composer.next();
     }
-    composer.set_mood(Mood::Cave);
-    assert_eq!(composer.phase, Phase::Fading);
+    composer.set_mood(Mood::Cave.index());
+    assert_eq!(composer.phase(), Phase::Fading);
     // The three-second fade and a short rest -- not the minute and a
     // half a piece that ended by itself is followed by.
     let mut waited = 0;
-    while composer.phase != Phase::Playing && waited < RATE as usize * 120 {
+    while composer.phase() != Phase::Playing && waited < RATE as usize * 120 {
         composer.next();
         waited += 1;
     }
-    assert_eq!(composer.playing, Mood::Cave);
+    assert_eq!(composer.playing(), Mood::Cave.index());
     let seconds = waited as f32 / RATE;
     assert!(seconds < 7.0, "the cave's music took {seconds:.0} s to begin");
 }

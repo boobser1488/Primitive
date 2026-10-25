@@ -89,13 +89,6 @@ bytemuck = { version = "1", features = ["derive"] }
 glam = "0.27"
 toml = { workspace = true }
 image = { version = "0.24", default-features = false, features = ["png"] }
-hound = "3.5"
-# The recorded sound effects are Ogg Vorbis, and this is what reads them:
-# pure Rust (nothing for the NDK to compile) and one small crate plus
-# `ogg`. `symphonia` was the other candidate and is a dozen crates for
-# the one format; WAV through `hound` would have needed no new crate and
-# made the recordings five times the size. See `audio::recorded`.
-lewton = "0.10"
 # The window, the keys, the clipboard, the crash log and the Android
 # glue -- Bad Engine's platform crate, which was `src/platform/` here.
 # **winit is named there and nowhere in this manifest any more**, per
@@ -105,9 +98,16 @@ lewton = "0.10"
 # GameActivity 2.0.2). The client reaches winit only through it, so
 # the features the graph gets are exactly the ones that file asks for.
 bad_engine_platform = { path = "../engine/bad_engine_platform" }
+# The sound's machinery -- Bad Engine's audio crate, which was most of
+# `src/audio/`: the device and its silent fallback, the mixer, the
+# composer, the underrun watch, Vorbis and WAV. **cpal, `hound` and
+# `lewton` are named there and nowhere in this manifest any more**, cpal
+# per platform with `oboe-shared-stdcxx` on Android and the reason for it.
+# The game's sounds -- the bank, the recordings, the soundscape, the
+# moods and motifs the composer is handed -- stayed here.
+bad_engine_audio = { path = "../engine/bad_engine_audio" }
 
 [target.'cfg(not(target_os = "android"))'.dependencies]
-cpal = "0.15"
 # Native mods in a singleplayer world -- and everywhere except a phone.
 #
 # The same entry as above with one feature added; cargo unions the two,
@@ -120,18 +120,13 @@ primitive_server = { path = "../primitive_server", default-features = false, fea
     "mods",
 ] }
 
-# Android is not a smaller desktop. What differs for the client itself
-# is the sound: cpal reaches AAudio through `oboe`, which needs the JNI
-# handle the activity was given -- see `audio::android`. The window, the
-# activity and logcat differ too, and are the platform crate's (its
-# `Cargo.toml` and `android.rs`), along with `libc`, which was here only
-# for the logcat pipe.
+# Android is not a smaller desktop, and nothing that differs is the
+# client's own any more. The sound -- cpal reaching AAudio through `oboe`,
+# and the shared stdc++ runtime that needs -- is the audio crate's
+# (`engine/bad_engine_audio/Cargo.toml`); the window, the activity and
+# logcat are the platform crate's (its `Cargo.toml` and `android.rs`),
+# along with `libc`, which was here only for the logcat pipe.
 [target.'cfg(target_os = "android")'.dependencies]
-# cpal reaches AAudio through `oboe`, which is C++ -- hence the shared
-# stdc++ runtime, which is also what the NDK's own libraries link
-# against. Statically linking a second copy is how you get two C++
-# runtimes in one process and a crash nobody can read.
-cpal = { version = "0.15", features = ["oboe-shared-stdcxx"] }
 
 # No `jni` and no `ndk-context` any more, and their going is the point
 # of this change.

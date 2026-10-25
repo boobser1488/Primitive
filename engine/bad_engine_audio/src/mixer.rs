@@ -30,8 +30,8 @@
 //!
 //! ## Where a sound gets placed
 //!
-//! Distance and direction are worked out on the **game** thread, in
-//! [`super::Audio::play_at`], and arrive here as a gain and a pan. That
+//! Distance and direction are worked out on the **game** thread, by
+//! [`crate::placement`], and arrive here as a gain and a pan. That
 //! is not laziness about doppler or moving sources -- it is that every
 //! clip in the bank is under a second long, and a source that does not
 //! move over that time is a source that does not need tracking.
@@ -44,11 +44,10 @@ use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicU8, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
-use super::ahead::{self, Tap};
-use super::bank::Bank;
-use super::music::Mood;
-use super::clip::{hermite, Clip, Rng};
-use super::watch::Watch;
+use crate::ahead::{self, Tap};
+use crate::clip::{hermite, Clip, Rng};
+use crate::music::MotifBook;
+use crate::watch::Watch;
 
 /// How many clips can sound at once.
 ///
@@ -121,11 +120,19 @@ pub struct Start {
 /// `AtomicF32` does not exist and a lock for three numbers read once per
 /// buffer would be absurd.
 pub struct Shared {
-    pub bank: Arc<Bank>,
+    /// What the composer writes from. Here rather than handed to the
+    /// mixer because the composer's thread is started by the mixer and
+    /// everything the two threads are given travels in this.
+    pub book: &'static MotifBook,
     master: AtomicU32,
     sfx: AtomicU32,
     music: AtomicU32,
     submerged: AtomicBool,
+    /// The mood the game last asked for, as an index into the book's
+    /// moods -- one byte, because that is what an atomic can hold and the
+    /// game thread and the music's thread share nothing bigger. A game
+    /// with more than 255 moods has a soundtrack rather than moods; the
+    /// 256th and on are heard as the first (see `MotifBook`).
     mood: AtomicU8,
     queue: Mutex<Vec<Start>>,
     /// Bumped on every sound played, and used as the seed that picks a
@@ -154,7 +161,7 @@ pub struct Shared {
     /// world they left goes on raining behind their messages.
     ///
     /// Read by the mixer rather than acted on by stopping the stream
-    /// alone, and both are done (see `Audio::set_suspended`). Pausing a
+    /// alone, and both are done (see `Speaker::set_suspended`). Pausing a
     /// `cpal` stream is the part that saves the battery; this flag is
     /// the part that cannot fail -- a backend whose `pause` is a
     /// no-op still goes quiet.
@@ -188,15 +195,15 @@ fn load_f32(slot: &AtomicU32) -> f32 {
 }
 
 impl Shared {
-    pub fn new(bank: Arc<Bank>) -> Shared {
+    pub fn new(book: &'static MotifBook) -> Shared {
         Shared {
-            bank,
+            book,
             master: AtomicU32::new(1.0f32.to_bits()),
             sfx: AtomicU32::new(1.0f32.to_bits()),
             music: AtomicU32::new(1.0f32.to_bits()),
             submerged: AtomicBool::new(false),
             suspended: AtomicBool::new(false),
-            mood: AtomicU8::new(mood_index(Mood::Menu)),
+            mood: AtomicU8::new(0),
             queue: Mutex::new(Vec::with_capacity(MAX_QUEUED)),
             picks: AtomicU64::new(1),
             listener_at: Default::default(),
@@ -216,8 +223,8 @@ impl Shared {
     }
 
     /// The mood the game last asked for.
-    pub fn mood(&self) -> Mood {
-        mood_of(self.mood.load(Ordering::Relaxed))
+    pub fn mood(&self) -> usize {
+        usize::from(self.mood.load(Ordering::Relaxed))
     }
 
     /// Tells the sound whether there is anybody to hear it.
@@ -235,8 +242,8 @@ impl Shared {
         self.submerged.store(submerged, Ordering::Relaxed);
     }
 
-    pub fn set_mood(&self, mood: Mood) {
-        self.mood.store(mood_index(mood), Ordering::Relaxed);
+    pub fn set_mood(&self, mood: usize) {
+        self.mood.store(u8::try_from(mood).unwrap_or(u8::MAX), Ordering::Relaxed);
     }
 
     /// Where the ears are, and which way is right. The forward vector is
@@ -283,43 +290,6 @@ impl Shared {
             return;
         }
         queue.push(start);
-    }
-}
-
-/// A mood as one byte, because that is what an atomic can hold and the
-/// game thread and the audio thread do not share anything bigger.
-///
-/// The two functions are each other's inverse and
-/// `every_mood_survives_the_trip_to_the_audio_thread` says so: a mood
-/// added to one and forgotten in the other would arrive as the menu's
-/// music, which is the sort of thing that gets shipped.
-fn mood_index(mood: Mood) -> u8 {
-    match mood {
-        Mood::Menu => 0,
-        Mood::Day => 1,
-        Mood::Night => 2,
-        Mood::Cave => 3,
-        Mood::Rain => 4,
-        Mood::Peril => 5,
-        Mood::Storm => 6,
-        Mood::Sea => 7,
-        Mood::Forest => 8,
-        Mood::Hearth => 9,
-    }
-}
-
-fn mood_of(index: u8) -> Mood {
-    match index {
-        1 => Mood::Day,
-        2 => Mood::Night,
-        3 => Mood::Cave,
-        4 => Mood::Rain,
-        5 => Mood::Peril,
-        6 => Mood::Storm,
-        7 => Mood::Sea,
-        8 => Mood::Forest,
-        9 => Mood::Hearth,
-        _ => Mood::Menu,
     }
 }
 
@@ -395,7 +365,7 @@ impl Voice {
 /// Without look-ahead the first peak of a pile-up is flattened for one
 /// half-cycle, which is the price of adding no latency; everything after
 /// it is clean.
-pub(crate) struct Limiter {
+pub struct Limiter {
     gain: f32,
     recover: f32,
     hold: u32,
@@ -403,7 +373,7 @@ pub(crate) struct Limiter {
 }
 
 impl Limiter {
-    pub(crate) fn new(rate: f32) -> Limiter {
+    pub fn new(rate: f32) -> Limiter {
         Limiter {
             gain: 1.0,
             recover: 1.0 - (-1.0 / (LIMITER_RELEASE * rate)).exp(),
@@ -413,7 +383,7 @@ impl Limiter {
     }
 
     #[inline]
-    pub(crate) fn run(&mut self, left: f32, right: f32) -> (f32, f32) {
+    pub fn run(&mut self, left: f32, right: f32) -> (f32, f32) {
         let peak = left.abs().max(right.abs());
         let room = if peak > CEILING { CEILING / peak } else { 1.0 };
         if room < 1.0 && room < self.gain * 1.01 {
