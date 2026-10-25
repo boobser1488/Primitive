@@ -503,3 +503,128 @@ fn a_snowfall_grows_the_cover_over_minutes_not_in_one_tick() {
     assert!(!snow.still_growing(), "the snowfall is still falling on snow that has grown");
     assert_eq!(world.get(0, 20, 0), BLOCK_GRASS, "the snow took the ground");
 }
+
+/// Columns of a test field, by x and z.
+type Columns = Vec<(i32, i32)>;
+
+/// A field with two small trees on it, as offsets from the ground at `y = 20`:
+/// an oak with a bare crown three cells thick hanging two cells over the
+/// turf, and a fir -- needles in a cone round its trunk from the third cell
+/// up, its corners open, as the generator lays one. Answers the columns under
+/// each crown (the trunks' excepted).
+fn grove() -> (TestWorld, Columns, Columns) {
+    use primitive_shared::types::{BLOCK_FIR_LOG, BLOCK_FIR_NEEDLES, BLOCK_LOG};
+    let world = field(RADIUS);
+    let mut oak = Vec::new();
+    for x in 8..=12 {
+        for z in -2..=2 {
+            for y in 23..=25 {
+                world.put(x, y, z, BLOCK_LEAVES);
+            }
+            if (x, z) != (10, 0) {
+                oak.push((x, z));
+            }
+        }
+    }
+    for y in 21..=24 {
+        world.put(10, y, 0, BLOCK_LOG);
+    }
+    let mut fir = Vec::new();
+    let (fx, fz, top): (i32, i32, i32) = (-10, 0, 29);
+    for y in 22..=top {
+        let radius = (1 + (top - y) / 2).min(2);
+        for dz in -radius..=radius {
+            for dx in -radius..=radius {
+                if (dx.abs() == radius && dz.abs() == radius && radius > 1) || (dx, dz) == (0, 0) {
+                    continue;
+                }
+                world.put(fx + dx, y, fz + dz, BLOCK_FIR_NEEDLES);
+                if !fir.contains(&(fx + dx, fz + dz)) {
+                    fir.push((fx + dx, fz + dz));
+                }
+            }
+        }
+    }
+    world.put(fx, top + 1, fz, BLOCK_FIR_NEEDLES);
+    for y in 21..=top {
+        world.put(fx, y, fz, BLOCK_FIR_LOG);
+    }
+    (world, oak, fir)
+}
+
+/// The snow lying on the ground at `y = 21`, as a rank: nought bare, one the
+/// cover, then one more an eighth.
+fn rank_at(world: &TestWorld, x: i32, z: i32) -> u8 {
+    rank(world.get(x, 21, z))
+}
+
+/// **No wall at a crown's edge**: no column under a crown lies more than
+/// `drift::SLUMP` eighths below a neighbour.
+fn assert_no_wall(world: &TestWorld, under: &[(i32, i32)], what: &str) {
+    for &(x, z) in under {
+        for (dx, dz) in [(1, 0), (-1, 0), (0, 1), (0, -1), (1, 1), (1, -1), (-1, 1), (-1, -1)] {
+            let (here, there) = (rank_at(world, x, z), rank_at(world, x + dx, z + dz));
+            if world.get(x + dx, 21, z + dz) == BLOCK_AIR && there == 0 && here == 0 {
+                continue;
+            }
+            assert!(
+                there <= here + primitive_shared::drift::SLUMP || is_leafy(world.get(x + dx, 22, z + dz)),
+                "under the {what} at {x},{z} the snow stands {here} against {there} beside it: a wall"
+            );
+        }
+    }
+}
+
+/// **A long snowfall reaches the ground under a bare oak nearly whole and
+/// under a fir thinly**, and the field's edge slopes in under both: "ямы под
+/// низкими кронами". The ground under every small tree was bare turf at the
+/// bottom of a pit walled in white, because the walk down a column stopped at
+/// the first leaf.
+#[test]
+fn a_long_snowfall_lies_under_a_bare_oak_nearly_whole_and_under_a_fir_thinly_with_no_wall_round_either() {
+    let (world, oak, fir) = grove();
+    let mut snow = Snowfall::seeded(61);
+    run(&mut snow, &world, true, FREEZING, 9000);
+    assert_eq!(rank_at(&world, 0, 6), SNOW_LAYERS + 1, "the open field never filled");
+    let mean = |cells: &[(i32, i32)]| cells.iter().map(|&(x, z)| f32::from(rank_at(&world, x, z))).sum::<f32>() / cells.len() as f32;
+    let (under_oak, under_fir) = (mean(&oak), mean(&fir));
+    println!("[crowns] under the oak {under_oak:.2}, under the fir {under_fir:.2} (ranks; the field's is 9)");
+    assert!(under_oak >= 6.0, "the ground under a bare oak holds {under_oak:.2} of the field's 9: a pit");
+    assert!(oak.iter().all(|&(x, z)| rank_at(&world, x, z) <= 8), "the snow under the oak is as deep as the field's");
+    assert!((2.0..=6.0).contains(&under_fir), "the ground under a fir holds {under_fir:.2} of the field's 9");
+    let by_trunk = [(-11, 0), (-9, 0), (-10, 1), (-10, -1)];
+    assert!(
+        by_trunk.iter().all(|&(x, z)| (1..=4).contains(&rank_at(&world, x, z))),
+        "by the fir's trunk: {:?}",
+        by_trunk.map(|(x, z)| rank_at(&world, x, z))
+    );
+    assert_no_wall(&world, &oak, "oak");
+    assert_no_wall(&world, &fir, "fir");
+    for &(x, z) in oak.iter().chain(&fir) {
+        assert_eq!(world.get(x, 20, z), BLOCK_GRASS, "the snow took the ground under a crown at {x},{z}");
+        assert!(fir.contains(&(x, z)) || world.get(x, 22, z) == BLOCK_AIR, "snow stacked a second cell under the oak at {x},{z}");
+    }
+    assert_eq!(world.get(9, 26, 0), BLOCK_AIR, "snow lay on the oak's crown");
+}
+
+/// **A held depth lies under the crowns the same way** (`PRIMITIVE_SNOW_LAYERS`):
+/// the photograph's snow is the snowfall's, under a tree as in the open.
+#[test]
+fn a_held_depth_lies_under_crowns_at_their_share_and_meets_the_field_at_their_edge() {
+    let (world, oak, fir) = grove();
+    for depth in [8u8, 4] {
+        let mut snow = Snowfall::seeded(62);
+        snow.hold_depth(Some(depth));
+        for _ in 0..40 {
+            snow.pass(&world, &[(0, 21, 0)], Sky { precipitating: true, sunny: false }, 0.0, |_, _, _| FREEZING, |_| Some(45.0));
+        }
+        assert_eq!(world.get(0, 21, 6), primitive_shared::dig::snow_layer(depth), "the field never came to {depth}");
+        let oak_inside = rank_at(&world, 9, -1);
+        let want_oak = (f32::from(depth) * primitive_shared::drift::THROUGH_A_BARE_CROWN).round() as u8 + 1;
+        assert_eq!(oak_inside, want_oak, "{depth} eighths held: under the oak {oak_inside}");
+        let by_trunk = rank_at(&world, -11, 0);
+        assert!((1..=depth.saturating_sub(1).max(2)).contains(&by_trunk), "{depth} eighths held: by the fir's trunk {by_trunk}");
+        assert_no_wall(&world, &oak, "oak");
+        assert_no_wall(&world, &fir, "fir");
+    }
+}

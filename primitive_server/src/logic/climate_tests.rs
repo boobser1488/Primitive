@@ -1239,3 +1239,94 @@ fn a_coat_that_sheds_the_rain_keeps_its_wearer_drier_and_one_that_does_not_does_
     let swim = Ambient { in_water: true, swimming: true, getting_wet: true, ..Ambient::default() };
     assert_eq!(swim.step_wetness_dressed(0.0, 1.0, 1.0), swim.step_wetness(0.0, 1.0));
 }
+
+/// The generator's climate field for a column whose midwinter noon is about
+/// `air_c`, on the test world's latitude: the season's trough and the
+/// field's own span, nothing else (no night at noon, no sea).
+fn climate_for_noon_in_midwinter(air_c: f32) -> (f32, f32) {
+    let season = season::ambient_offset_c(midwinter() + 0.5) * season::seasonal_swing(Some(45.0));
+    ((air_c - season - COLDEST_C) / (HOTTEST_C - COLDEST_C), 0.5)
+}
+
+/// Seconds of `ambient` until a body that came out dry is `wet`, or `None`
+/// within `seconds`.
+fn seconds_to_wet(ambient: Ambient, wet: f32, seconds: u32) -> Option<u32> {
+    let mut wetness = 0.0;
+    for second in 1..=seconds {
+        wetness = ambient.step_wetness_dressed(wetness, 1.0, 0.0);
+        if wetness >= wet {
+            return Some(second);
+        }
+    }
+    None
+}
+
+/// **Dry snow at eight below barely wets anybody** -- "снегопад мочит как
+/// дождь": a hungry player in the owner's world was downed by the cold a
+/// minute or so into a snowfall, because the snow soaked them through in five
+/// seconds as rain does and a soaked coat keeps nothing out. Falling snow at
+/// a hard frost lands on a coat and is brushed off it; three minutes in it
+/// leaves the coat dry, and the air no colder than the frost already is.
+#[test]
+fn dry_snow_at_eight_below_does_not_soak_a_player_who_stands_in_it_for_three_minutes() {
+    let world = flat_world();
+    let fires = Fires::new();
+    let at = (0.5, ground(&world), 0.5);
+    let climate = climate_for_noon_in_midwinter(-8.0);
+    let noon = midwinter() + 0.5;
+    let under = |weather| Ambient::of_in(&world, &fires, at, noon, weather, None, |_, _, _| climate).0;
+    let snowing = under(Weather::Rain);
+    let dry = under(Weather::Clear);
+    assert!(
+        season::falls_as_snow_with_swing(climate.0, noon, season::seasonal_swing(Some(45.0))),
+        "the column chosen is not under snow"
+    );
+    assert!((-10.0..-6.0).contains(&dry.temperature_c), "the frost chosen is {} degrees", dry.temperature_c);
+    assert!(snowing.rained_on, "the snow did not reach a player under an open sky");
+    let mut wetness = 0.0;
+    for _ in 0..180 {
+        wetness = snowing.step_wetness_dressed(wetness, 1.0, 0.0);
+    }
+    assert!(wetness < 0.25, "three minutes of dry snow at {} degrees left a player {wetness:.2} wet", dry.temperature_c);
+    assert!(
+        snowing.temperature_c > dry.temperature_c - 1.0,
+        "dry snow chilled the air like rain: {} under it, {} in the dry",
+        snowing.temperature_c,
+        dry.temperature_c
+    );
+    // ...and rain over the same ground in a mild month soaks them as it did.
+    let rain = Ambient::of_in(&world, &fires, at, noon, Weather::Rain, None, |_, _, _| (0.6, 0.5)).0;
+    assert!(seconds_to_wet(rain, 0.9, 30).is_some(), "rain no longer soaks anybody");
+}
+
+/// **Snow that melts on a body wets it**: by a fire in a snowfall, where the
+/// air the player stands in is above freezing, the flakes land as water.
+/// Slower than rain -- a wet snowflake is less water than a raindrop on the
+/// same coat -- and it does soak.
+#[test]
+fn wet_snow_by_a_fire_soaks_a_player_but_slower_than_rain() {
+    let world = flat_world();
+    let y = ground(&world);
+    let mut fires = Fires::new();
+    let cell = (0, y as i32, 0);
+    world.set_block(cell.0, cell.1, cell.2, BLOCK_CAMPFIRE_LIT);
+    fires.light(cell);
+    let climate = climate_for_noon_in_midwinter(-3.0);
+    let noon = midwinter() + 0.5;
+    // Out from the fire until the air by it is a degree or two over freezing.
+    let by_the_fire = (0..60)
+        .map(|step| (0.5, y, 1.0 + step as f32 * 0.075))
+        .map(|at| Ambient::of_in(&world, &fires, at, noon, Weather::Rain, None, |_, _, _| climate).0)
+        .find(|a| (0.5..2.5).contains(&a.temperature_c))
+        .expect("nowhere by the fire is the air just above freezing");
+    assert!(by_the_fire.rained_on, "the snow did not reach a player by an open fire");
+    let rain = Ambient { temperature_c: by_the_fire.temperature_c, ..Ambient::of_in(&world, &fires, (0.5, y, 4.0), noon, Weather::Rain, None, |_, _, _| (0.6, 0.5)).0 };
+    let snow = seconds_to_wet(by_the_fire, 0.8, 600);
+    let rain = seconds_to_wet(rain, 0.8, 600);
+    println!("[wet snow] at {:.1} degrees by a fire: soaked in {snow:?} s; rain: {rain:?} s", by_the_fire.temperature_c);
+    let (Some(snow), Some(rain)) = (snow, rain) else {
+        panic!("wet snow {snow:?} s, rain {rain:?} s: one of them never soaked anybody");
+    };
+    assert!(snow > rain, "wet snow soaked a player in {snow} s, as fast as rain ({rain} s)");
+    assert!(snow <= 180, "wet snow took {snow} s to soak anybody: it is not wetting");
+}

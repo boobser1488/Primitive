@@ -162,6 +162,45 @@ pub const MORNING_THAW: f32 = 0.2;
 
 /// How much the rain takes off.
 pub const RAIN_CHILL_C: f32 = 5.0;
+
+/// **How hard falling snow wets a body, against rain**, at or under
+/// [`DRY_SNOW_C`]: next to nothing. Dry snow at a frost lands on a coat as
+/// powder and is shaken off it; what it leaves is a damp collar after an
+/// hour, not a soaking after five seconds.
+///
+/// It was rain's, whole: "snow and rain both wet", so a snowfall soaked a
+/// player through in the time rain does, a soaked coat keeps nothing out
+/// (`body::felt_ambient`), and in the owner's world a hungry player was
+/// downed by the cold a minute or so into the first snowfall of a winter --
+/// the season's whole decision (go out in the snow or not) answered by a
+/// number nobody could see. Rejected: **no wetting at all from snow.** Snow
+/// that melts on a body is water, and a coat is wet after a fall of wet snow
+/// or a snowfall stood in by a fire ([`WET_SNOW_SOAKS`]).
+pub const DRY_SNOW_SOAKS: f32 = 0.004;
+
+/// ...and at or over [`WET_SNOW_C`]: wet snow, which melts as it lands --
+/// soaks, but slower than rain, being less water on the same coat.
+pub const WET_SNOW_SOAKS: f32 = 0.6;
+
+/// The air, in degrees, at and under which falling snow is dry.
+pub const DRY_SNOW_C: f32 = -2.0;
+
+/// ...and at and over which it is wet snow, melting where it lands. A fire's
+/// warmth counts (`Ambient::of`): a snowfall over a campfire melts on
+/// whoever sits at it.
+pub const WET_SNOW_C: f32 = 2.0;
+
+/// **How hard snow falling in air this warm wets a body**, against rain: from
+/// [`DRY_SNOW_SOAKS`] to [`WET_SNOW_SOAKS`] across [`DRY_SNOW_C`] to
+/// [`WET_SNOW_C`], in a straight line -- the wet snow of a thaw is the dry
+/// snow of a frost with the water coming into it a degree at a time.
+pub fn snow_soaks(air_c: f32) -> f32 {
+    if !air_c.is_finite() {
+        return DRY_SNOW_SOAKS;
+    }
+    let wet = ((air_c - DRY_SNOW_C) / (WET_SNOW_C - DRY_SNOW_C)).clamp(0.0, 1.0);
+    DRY_SNOW_SOAKS + (WET_SNOW_SOAKS - DRY_SNOW_SOAKS) * wet
+}
 /// ...and a storm, which is the rain plus the wind.
 pub const STORM_CHILL_C: f32 = 11.0;
 
@@ -480,8 +519,14 @@ pub struct Ambient {
     pub swimming: bool,
     /// Whether rain is reaching them: no roof, no lean-to. Apart from
     /// `getting_wet`, which is the rain *or* the water, because a coat sheds
-    /// one and not the other ([`Ambient::step_wetness_dressed`]).
+    /// one and not the other ([`Ambient::step_wetness_dressed`]). Snow
+    /// counts: it reaches them as rain does, and wets them as hard as
+    /// `soaks` says.
     pub rained_on: bool,
+    /// **How hard what is falling on them wets them**, against rain: one for
+    /// rain, [`snow_soaks`] of the air for snow. One where nothing falls, so
+    /// a struct built by hand with `rained_on` is rain, as it always was.
+    pub soaks: f32,
     /// Degrees the sun adds on bare skin where they stand: zero at night,
     /// in rain, in water, under a roof and under a canopy. Apart from
     /// `temperature_c`, never added into it -- see `body::Exposure` for
@@ -507,6 +552,7 @@ impl Default for Ambient {
             in_water: false,
             swimming: false,
             rained_on: false,
+            soaks: 1.0,
             sun_c: 0.0,
             drying_per_second: DRYING_PER_SECOND,
             humidity: 0.5,
@@ -722,16 +768,33 @@ impl Ambient {
         // front is a dust storm over hot dry country
         // (`weather::Precipitation`), and dust neither soaks a player nor
         // chills them -- a player caught in one in the desert is hot and
-        // gritty, which is the opposite of what a soaking costs them. The
-        // snow line is not asked, for `wildfire::rained_on`'s reason:
-        // snow and rain both wet, so it could not change the answer.
-        let falling = primitive_shared::weather::Precipitation::of(weather, false, warmth, humidity);
+        // gritty, which is the opposite of what a soaking costs them.
+        //
+        // **And whether it is snow**, at the season's snow line -- the
+        // client's own question for its flakes (`falling_on`), so the snow a
+        // player sees is the snow they are wet by. It used not to be asked
+        // ("snow and rain both wet"), and dry snow at a frost soaked a body
+        // as fast as a cloudburst: see [`DRY_SNOW_SOAKS`].
+        let snowing = season::falls_as_snow_with_swing(warmth, world_time, swing);
+        let falling = primitive_shared::weather::Precipitation::of(weather, snowing, warmth, humidity);
         let raining_on_me = falling.wets() && !shelter.has_roof();
+        // The air the sky's own snow melts in, before the fire: what the
+        // chill below is.
+        let sky_air = degrees;
         if raining_on_me {
-            degrees -= match weather {
-                Weather::Storm => STORM_CHILL_C,
-                _ => RAIN_CHILL_C,
+            // **Rain chills by the water in it**, a storm by its wind as
+            // well; snow by as much water as it is ([`snow_soaks`]), and a
+            // blizzard by the same wind. Dry snow on a still day is the
+            // frost and nothing more.
+            let wind = match weather {
+                Weather::Storm => STORM_CHILL_C - RAIN_CHILL_C,
+                _ => 0.0,
             };
+            let water = match falling {
+                primitive_shared::weather::Precipitation::Snow => snow_soaks(sky_air),
+                _ => 1.0,
+            };
+            degrees -= wind + RAIN_CHILL_C * water;
         }
 
         // ---- the water ----
@@ -825,6 +888,12 @@ impl Ambient {
             overhead_sun
         };
 
+        // Snow wets as the air the player stands in melts it -- a fire's
+        // included, which is where a snowfall comes down as water on a body.
+        let soaks = match falling {
+            primitive_shared::weather::Precipitation::Snow => snow_soaks(degrees),
+            _ => 1.0,
+        };
         let ambient = Ambient {
             temperature_c: degrees,
             getting_wet: raining_on_me || in_water,
@@ -833,6 +902,7 @@ impl Ambient {
             in_water,
             swimming,
             rained_on: raining_on_me,
+            soaks,
             sun_c,
             // With the fire in it, which is why sitting at a hearth dries
             // a soaked player -- the thing `body::WET_METABOLIC_LOSS`
@@ -877,7 +947,10 @@ impl Ambient {
         let shed = if shed_rain.is_finite() { shed_rain.clamp(0.0, 1.0) } else { 0.0 };
         // Rain soaks more slowly than a lake does, which is the difference
         // between being caught out and going for a swim.
-        let rain = if self.rained_on { WETTING_PER_SECOND * 0.35 * (1.0 - shed) * dt } else { 0.0 };
+        // ...at what falls here wets ([`Ambient::soaks`]): rain, or snow by
+        // how wet it is.
+        let soaks = if self.soaks.is_finite() { self.soaks.clamp(0.0, 1.0) } else { 1.0 };
+        let rain = if self.rained_on { WETTING_PER_SECOND * 0.35 * (1.0 - shed) * soaks * dt } else { 0.0 };
         let next = if self.swimming {
             wetness + WETTING_PER_SECOND * dt
         } else if self.in_water {

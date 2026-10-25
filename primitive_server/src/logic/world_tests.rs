@@ -371,3 +371,56 @@ fn missing_save_file_is_not_an_error() {
     let dir = std::env::temp_dir().join("primitive_definitely_missing_dir");
     assert_eq!(world.load(&dir).unwrap(), 0);
 }
+
+/// A cleared patch of the test world with a table standing in a field of
+/// snow four eighths deep, and the table's cell.
+fn table_in_the_snow() -> (World, (i32, i32, i32)) {
+    use primitive_shared::types::{BLOCK_GRASS, BLOCK_TABLE};
+    let world = World::with_preset(7, primitive_shared::worldgen::Preset::Test, 1024);
+    for cx in -1..=1 {
+        for cz in -1..=1 {
+            let chunk = world.generate(ChunkPos::new(cx, cz));
+            world.insert(chunk);
+        }
+    }
+    let ground = primitive_shared::showcase::GROUND_Y;
+    for x in -6..=6 {
+        for z in -6..=6 {
+            world.set_block(x, ground, z, BLOCK_GRASS);
+            for y in ground + 2..ground + 8 {
+                world.set_block(x, y, z, BLOCK_AIR);
+            }
+            world.set_block(x, ground + 1, z, primitive_shared::dig::snow_layer(4));
+        }
+    }
+    let at = (0, ground + 1, 0);
+    world.set_block(at.0, at.1, at.2, BLOCK_TABLE);
+    (world, at)
+}
+
+/// **A thing that goes out of the snow by anything at all leaves the snow
+/// it stood in** -- a torch burnt away, a crop eaten, a rack's other cells,
+/// a sapling grown into a tree: they all write air through `set_block`, and
+/// only the player's break used to leave the snow (`drift::left_behind`),
+/// so each of the others left a pit the thing's shape in a white field.
+#[test]
+fn air_written_over_a_table_standing_in_snow_leaves_the_snow_it_stood_in() {
+    let (world, (x, y, z)) = table_in_the_snow();
+    assert!(world.set_block(x, y, z, BLOCK_AIR));
+    assert_eq!(world.cached_block(x, y, z), Some(primitive_shared::dig::snow_layer(4)), "the table left a pit");
+}
+
+/// **...and digging the snow beside it digs it**: air written over snow is
+/// the snow shovelled, melted or thawed, and stays air, the table in its
+/// own cell untouched.
+#[test]
+fn digging_the_snow_next_to_a_table_leaves_no_snow_behind() {
+    let (world, (x, y, z)) = table_in_the_snow();
+    assert!(world.set_block(x + 1, y, z, BLOCK_AIR));
+    assert_eq!(world.cached_block(x + 1, y, z), Some(BLOCK_AIR), "the dug snow came back");
+    assert_eq!(world.cached_block(x, y, z), Some(primitive_shared::types::BLOCK_TABLE));
+    // ...and a cover thawed off beside it, the same.
+    world.set_block(x - 1, y, z, primitive_shared::types::BLOCK_SNOW_COVER);
+    assert!(world.set_block(x - 1, y, z, BLOCK_AIR));
+    assert_eq!(world.cached_block(x - 1, y, z), Some(BLOCK_AIR), "a thawed cover came back");
+}

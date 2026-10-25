@@ -967,7 +967,7 @@ impl Server {
             global_x: x,
             global_y: y,
             global_z: z,
-            block_id: block,
+            block_id: as_written(&self.ctx, (x, y, z), block),
         };
         for subscriber in self.ctx.registry.subscribers(chunk_pos) {
             subscriber.send(ServerMessage::BlockUpdate(change));
@@ -1088,6 +1088,12 @@ impl Server {
     pub fn hold_snow_depth(&self, eighths: Option<u8>) {
         let code = eighths.map_or(SNOW_NOT_HELD, |e| e.min(primitive_shared::dig::SNOW_LAYERS));
         self.ctx.snow_held.store(code, std::sync::atomic::Ordering::Relaxed);
+    }
+
+    /// **Holds the climate field over the whole world** (`World::hold_climate`),
+    /// for a scenario that stands a player in a frost; `None` hands it back.
+    pub fn hold_climate(&self, held: Option<(f32, f32)>) {
+        self.ctx.world.hold_climate(held);
     }
 
     pub fn hurry_bite(&self, name: &str) -> bool {
@@ -9402,9 +9408,12 @@ fn exchange_in_hand(
 /// changes now -- the falling sand, the water, the fires going out and
 /// the bushes filling -- and four copies of this would be four places to
 /// forget the batching in.
-pub(crate) fn broadcast_changes(ctx: &Arc<Context>, changes: Vec<BlockChange>) {
+pub(crate) fn broadcast_changes(ctx: &Arc<Context>, mut changes: Vec<BlockChange>) {
     if changes.is_empty() {
         return;
+    }
+    for change in &mut changes {
+        change.block_id = as_written(ctx, (change.global_x, change.global_y, change.global_z), change.block_id);
     }
     // **Mods hear about every cell, players about every chunk.** The
     // batching below is a network decision -- one message per chunk
@@ -9432,6 +9441,23 @@ pub(crate) fn broadcast_changes(ctx: &Arc<Context>, changes: Vec<BlockChange>) {
         for subscriber in ctx.registry.subscribers(pos) {
             subscriber.send_frame(Arc::clone(&frame), &updates);
         }
+    }
+}
+
+/// **What a change of a cell to air really wrote**: air, or -- where a thing
+/// standing in the snow was taken out -- the snow it stood in, which
+/// `World::set_block` leaves in its place (`left_in_the_snow`). Every caller
+/// tells the clients what it asked for; read back here, at the two choke
+/// points, so no client is told of a pit the server does not have. Only
+/// fallen snow is taken from the world: anything else written since is
+/// another change, with its own message.
+fn as_written(ctx: &Arc<Context>, at: (i32, i32, i32), asked: primitive_shared::types::BlockId) -> primitive_shared::types::BlockId {
+    if asked != primitive_shared::types::BLOCK_AIR {
+        return asked;
+    }
+    match ctx.world.cached_block(at.0, at.1, at.2) {
+        Some(snow) if primitive_shared::dig::fallen_snow(snow).is_some() => snow,
+        _ => asked,
     }
 }
 
@@ -9521,6 +9547,7 @@ fn lying_down(state: &players::PlayerRuntime) -> bool {
 /// promised rather than one that is fired from wherever somebody
 /// remembered to.
 pub(crate) fn broadcast_block(ctx: &Arc<Context>, at: (i32, i32, i32), block_id: primitive_shared::types::BlockId) {
+    let block_id = as_written(ctx, at, block_id);
     block_changed(ctx, at, block_id);
     let (chunk_pos, _, _) = ChunkPos::from_global(at.0, at.2);
     let change = BlockChange {
@@ -19485,7 +19512,7 @@ fn fire_plugin_hook(
                         global_x: x,
                         global_y: y,
                         global_z: z,
-                        block_id: block,
+                        block_id: as_written(ctx, (x, y, z), block),
                     };
                     for subscriber in ctx.registry.subscribers(chunk_pos) {
                         subscriber.send(ServerMessage::BlockUpdate(change));
@@ -19558,7 +19585,7 @@ fn fire_plugin_hook(
                         global_x: x,
                         global_y: y,
                         global_z: z,
-                        block_id: block,
+                        block_id: as_written(ctx, (x, y, z), block),
                     };
                     for subscriber in ctx.registry.subscribers(chunk_pos) {
                         subscriber.send(ServerMessage::BlockUpdate(change));
