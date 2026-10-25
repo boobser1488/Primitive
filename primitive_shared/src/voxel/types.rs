@@ -9479,6 +9479,25 @@ pub fn is_canopy(id: BlockId) -> bool {
     )
 }
 
+/// **A crown that sheds its leaves for the winter**: the broadleaf kinds and
+/// the bush. The mesher draws them bare in winter (`engine::year`), the
+/// breeze drops their leaves in autumn, and the snowfall falls through them
+/// nearly whole (`drift::lets_through`) -- three readers of one fact, so one
+/// list. A needle, a palm, a saxaul and an acacia keep theirs.
+#[inline]
+pub fn deciduous(id: BlockId) -> bool {
+    matches!(
+        block_kind(id),
+        BLOCK_LEAVES
+            | BLOCK_BIRCH_LEAVES
+            | BLOCK_MAPLE_LEAVES
+            | BLOCK_WILLOW_LEAVES
+            | BLOCK_APPLE_LEAVES
+            | BLOCK_APPLE_LEAVES_FRUIT
+            | BLOCK_BUSH_LEAVES
+    )
+}
+
 /// A cell of a palm's crown: fronds, picked or not, or a bunch of coconuts.
 ///
 /// **Canopy, and not a canopy anything else grows on.** A frond is a leaf a

@@ -26,7 +26,15 @@
 //! the cover lies on the real top (`drift::snow_floor`), and a step, whose
 //! tread fills to its riser. Not on leaves (a crown of
 //! white squares), not under a roof, not on water, which is the frost's
-//! (`water::Frost`). Not *over* a plant, a stone or a stool either -- the
+//! (`water::Frost`).
+//!
+//! **Under a tree's crown, thinner** (`drift::lets_through`): the walk goes
+//! on down through the leaves to the ground under them, and lays it to four
+//! fifths of the field's depth under a bare oak and a quarter under a fir,
+//! never more than `drift::SLUMP` eighths below the snow beside it, so the
+//! field's edge slopes in under the boughs and does not stand round them in
+//! a wall. It used to stop at the first leaf, and the ground under every
+//! small tree was the turf of autumn at the bottom of a white-walled pit. Not *over* a plant, a stone or a stool either -- the
 //! snow would have to delete it -- but round it and into its cell, which is
 //! not this pass's to write (`drift::drift_in`): the snow in a stool's cell
 //! is the snow beside it.
@@ -122,11 +130,11 @@
 //! has one ([`Snowfall::hold_depth`]).
 
 use primitive_shared::dig::{fallen_snow, snow_eighths, snow_layer, thinner_snow, SNOW_LAYERS};
-use primitive_shared::drift::{on_a_step, snow_floor, ON_A_STEP};
+use primitive_shared::drift::{lets_through, on_a_step, snow_floor, ON_A_STEP, SLUMP, THROUGH_A_BARE_CROWN};
 use primitive_shared::protocol::BlockChange;
 use primitive_shared::season;
 use primitive_shared::types::{
-    blocks_the_sky, is_cross, is_flat, is_leafy, is_liquid, BlockId, BLOCK_AIR, BLOCK_SNOW_COVER,
+    blocks_the_sky, is_branch, is_cross, is_flat, is_leafy, is_liquid, BlockId, BLOCK_AIR, BLOCK_SNOW_COVER,
     CHUNK_SIZE_Y,
 };
 
@@ -435,7 +443,7 @@ impl Snowfall {
                 }
                 let x = px + self.rng.below(span) as i32 - radius;
                 let z = pz + self.rng.below(span) as i32 - radius;
-                let Some(top) = Self::top(world, x, py, z) else {
+                let Some((top, through)) = Self::top(world, x, py, z) else {
                     continue;
                 };
                 let swing = season::seasonal_swing(latitude(z));
@@ -450,6 +458,20 @@ impl Snowfall {
                 // than a cover while it snows, and a thaw as in the sun once
                 // it stops, whatever the air.
                 let heated = matches!(top, Top::Covered(..) | Top::Layer(..)) && heated(world, cell);
+                // **Under a crown, a step of the fall gets through one hit in
+                // so many** (`drift::lets_through`), and never past the
+                // crown's share of the field -- except where the snow beside
+                // stands more than `SLUMP` over it, which slumps in under the
+                // boughs whatever the crown lets through.
+                if snowing && !heated && through < 1.0 {
+                    let now = rank(top.lying());
+                    let beside = deepest_beside(world, cell);
+                    let behind = now + SLUMP < beside;
+                    let room = now < crown_cap(top.floor(), through, beside);
+                    if !room || !(behind || self.rng.below(1000) < (through * 1000.0) as u32) {
+                        continue;
+                    }
+                }
                 let id = match top {
                     Top::Bare(..) if snowing => BLOCK_SNOW_COVER,
                     Top::Covered(..) if snowing && !heated && self.rng.below(DEEPEN_ODDS) == 0 => snow_layer(1),
@@ -497,10 +519,13 @@ impl Snowfall {
             let column = (at % per_player) as u32;
             let x = px + (column % span) as i32 - self.radius;
             let z = pz + (column / span) as i32 - self.radius;
-            let Some(top) = Self::top(world, x, py, z) else {
+            let Some((top, through)) = Self::top(world, x, py, z) else {
                 continue;
             };
             let mut want = top.floor().holds(depth);
+            if through < 1.0 {
+                want = under_a_crown(top, want, depth, through, deepest_beside(world, top.cell()));
+            }
             if let Some(seconds) = self.growing {
                 want = grown_by(top, want, x, z, seconds);
             }
@@ -513,29 +538,52 @@ impl Snowfall {
         }
     }
 
-    /// The top of a column as the sky sees it, walking down from above.
+    /// The top of a column as the sky sees it, walking down from above, and
+    /// the share of the fall that reaches it: one under open sky, a crown's
+    /// share under one (`drift::lets_through`).
     ///
     /// A plant or a stone lying in a cell stops the walk and answers nothing,
     /// which is what keeps the snow off it rather than deleting it -- the
     /// snow in its cell is the snow round it (`drift::drift_in`). Water
     /// answers nothing: that surface is the frost's. So does anything the sky
-    /// shows through without being a floor -- a fence, a crown of leaves.
-    fn top(world: &dyn BlockWorld, x: i32, from_y: i32, z: i32) -> Option<Top> {
+    /// shows through without being a floor -- a fence.
+    ///
+    /// **A crown is walked through**, to the ground under it: never onto a
+    /// leaf (a crown of white squares), never into a leaf's cell -- a crown
+    /// down on the ground is a bush, whose snow is the field's round it
+    /// (`drift::UNDER_A_CROWN`) -- and never onto a bough inside one.
+    fn top(world: &dyn BlockWorld, x: i32, from_y: i32, z: i32) -> Option<(Top, f32)> {
         let top = (from_y + ABOVE).min(CHUNK_SIZE_Y as i32 - 2);
         let bottom = (from_y - BELOW).max(1);
         let floor_under = |y: i32| world.block(x, y - 1, z).and_then(floor_of).unwrap_or(Floor::Whole);
+        let mut through = 1.0f32;
+        let mut over = BLOCK_AIR;
         for y in (bottom..=top).rev() {
             // Unloaded is left alone, as it is everywhere a pass reads.
             let block: BlockId = world.block(x, y, z)?;
             if block == BLOCK_AIR {
+                over = block;
                 continue;
             }
             match fallen_snow(block) {
-                Some(0) => return Some(Top::Covered((x, y, z), floor_under(y))),
-                Some(_) => return Some(Top::Layer((x, y, z), snow_eighths(block)?, floor_under(y))),
+                Some(0) => return Some((Top::Covered((x, y, z), floor_under(y)), through)),
+                Some(_) => return Some((Top::Layer((x, y, z), snow_eighths(block)?, floor_under(y)), through)),
                 None => {}
             }
-            if is_liquid(block) || is_cross(block) || is_flat(block) || is_leafy(block) {
+            // **A limb is walked past as a bare crown is**: a tree's
+            // branches are a hand thick, and the snow falls round them.
+            // Stopped at, the ground under every limb of a young oak was a
+            // bare strip through the white under its crown.
+            if is_leafy(block) || is_branch(block) {
+                let share = if is_leafy(block) { lets_through(block) } else { THROUGH_A_BARE_CROWN };
+                through = through.min(share);
+                over = block;
+                continue;
+            }
+            if is_liquid(block) || is_cross(block) || is_flat(block) {
+                return None;
+            }
+            if through < 1.0 && (over != BLOCK_AIR || primitive_shared::wood::is_log(block)) {
                 return None;
             }
             // The cell over it was air, or the walk would have stopped there.
@@ -548,9 +596,62 @@ impl Snowfall {
             if !blocks_the_sky(block) || y >= top {
                 return None;
             }
-            return floor_of(block).map(|floor| Top::Bare((x, y + 1, z), floor));
+            return floor_of(block).map(|floor| (Top::Bare((x, y + 1, z), floor), through));
         }
         None
+    }
+}
+
+/// **The deepest fallen snow in the eight cells beside `cell`**, as a
+/// [`rank`]: nought where none of them holds any. What the snow under a
+/// crown slumps toward (`drift::SLUMP`). The same level only: a neighbour a
+/// cell up or down is a rise or a drop, which is the ground's step and not
+/// the crown's.
+fn deepest_beside(world: &dyn BlockWorld, (x, y, z): Cell) -> u8 {
+    let mut deepest = 0;
+    for dx in -1..=1 {
+        for dz in -1..=1 {
+            if (dx, dz) != (0, 0) {
+                if let Some(block) = world.block(x + dx, y, z + dz) {
+                    deepest = deepest.max(rank(block));
+                }
+            }
+        }
+    }
+    deepest
+}
+
+/// **The deepest a snowfall lays the ground under a crown**, as a [`rank`]:
+/// the crown's share of the deepest the floor holds (`drift::lets_through`),
+/// or the snow beside less `drift::SLUMP`, whichever is deeper -- and never
+/// past the floor's own most.
+fn crown_cap(floor: Floor, through: f32, beside: u8) -> u8 {
+    let own = rank(floor.holds((f32::from(floor.most()) * through).round() as u8));
+    own.max(beside.saturating_sub(SLUMP)).min(floor.most() + 1)
+}
+
+/// **What a held depth wants under a crown**: the crown's share of `depth`
+/// (`drift::lets_through`), brought up to `drift::SLUMP` under the snow
+/// beside, and never deeper than `field` -- what the column would hold under
+/// open sky.
+fn under_a_crown(top: Top, field: BlockId, depth: u8, through: f32, beside: u8) -> BlockId {
+    let own = top.floor().holds((f32::from(depth) * through).round() as u8);
+    let slumped = beside.saturating_sub(SLUMP);
+    let want = if rank(own) >= slumped { own } else { of_rank(slumped) };
+    if rank(want) > rank(field) {
+        field
+    } else {
+        want
+    }
+}
+
+/// The cell that is [`rank`] `r`: nothing, the cover, then a layer of
+/// `r - 1` eighths.
+fn of_rank(r: u8) -> BlockId {
+    match r {
+        0 => BLOCK_AIR,
+        1 => BLOCK_SNOW_COVER,
+        r => snow_layer((r - 1).min(SNOW_LAYERS)),
     }
 }
 

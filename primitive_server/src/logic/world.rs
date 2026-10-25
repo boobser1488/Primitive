@@ -114,6 +114,10 @@ struct SaveFile {
 /// installs nothing and the `Option` stays `None`.
 pub type Decorator = Box<dyn Fn(ChunkPos, u32, &mut [BlockId]) + Send + Sync>;
 
+/// [`World::climate_held`] when the climate is the generator's: two NaNs,
+/// which no held climate is.
+const CLIMATE_NOT_HELD: u64 = u64::MAX;
+
 pub struct World {
     shards: Vec<RwLock<Shard>>,
     /// Sparse player edits, applied on top of generated terrain.
@@ -127,6 +131,10 @@ pub struct World {
     dirty: AtomicU64,
     generated_total: AtomicU64,
     evicted_total: AtomicU64,
+    /// The climate field held over the whole world for a scenario
+    /// ([`World::hold_climate`]): two `f32`s in one word, or
+    /// [`CLIMATE_NOT_HELD`].
+    climate_held: AtomicU64,
     /// What `CachedChunk::last_access` counts from.
     epoch: Instant,
     /// `stamp()` as of the last `refresh_clock` call. `cached()` is the
@@ -325,6 +333,7 @@ impl World {
             dirty: AtomicU64::new(0),
             generated_total: AtomicU64::new(0),
             evicted_total: AtomicU64::new(0),
+            climate_held: AtomicU64::new(CLIMATE_NOT_HELD),
             epoch: Instant::now(),
             coarse_now: AtomicU64::new(0),
             decorator: RwLock::new(None),
@@ -516,7 +525,24 @@ impl World {
     /// world is what the server hands around, and one accessor is
     /// cheaper than threading a second reference through the tick loop.
     pub fn climate_at(&self, gx: i32, gy: i32, gz: i32) -> (f32, f32) {
+        let held = self.climate_held.load(Ordering::Relaxed);
+        if held != CLIMATE_NOT_HELD {
+            return (f32::from_bits((held >> 32) as u32), f32::from_bits(held as u32));
+        }
         self.gen.climate_at(gx, gy, gz)
+    }
+
+    /// **Holds the climate field at `(warmth, humidity)` everywhere**, on the
+    /// generator's 0..1 scales, or hands it back with `None`: for a scenario
+    /// that has to stand a player in a frost. The test world is one temperate
+    /// meadow, and the frost is the season's snow line and the air together,
+    /// which only the field moves in step -- so it is the field that is held,
+    /// and the snowfall, the air and the flakes on the server all read it
+    /// (the terrain does not: it was generated already). The client's flakes
+    /// are its own generator's, which a scenario does not draw.
+    pub fn hold_climate(&self, held: Option<(f32, f32)>) {
+        let word = held.map_or(CLIMATE_NOT_HELD, |(t, h)| (u64::from(t.to_bits()) << 32) | u64::from(h.to_bits()));
+        self.climate_held.store(word, Ordering::Relaxed);
     }
 
     /// The water at a column, as its colour is drawn: how cold, and what is
@@ -949,6 +975,7 @@ impl World {
         // cached there, would be a second copy of the block the rest of the
         // world never sees. The identity on a plane.
         let gx = self.gen.wrap().wrap_block(gx);
+        let block = self.left_in_the_snow(gx, gy, gz, block);
         let (pos, lx, lz) = ChunkPos::from_global(gx, gz);
         let index = Chunk::index(lx, gy as usize, lz) as u32;
 
@@ -979,6 +1006,47 @@ impl World {
             *entry.last_access.get_mut() = self.stamp();
         }
         true
+    }
+
+    /// **What `set_block` writes for `block` here**: `block` -- except air
+    /// written over a thing standing in the snow (`drift::holds_drift`: a
+    /// stool, a crop, a torch, a cell of a rack or a bed, a sapling, a
+    /// bush), which is the snow it stood in (`drift::left_behind`), level
+    /// with the field round it.
+    ///
+    /// "Яма, где вещь пропала не от удара": the player's break was the one
+    /// removal that left the snow (`net::connection`), and a torch that
+    /// burnt away, a crop a boar ate, the other three cells of a rack, the
+    /// sapling a tree grew out of, each left a pit the thing's shape in a
+    /// white field until the next snowfall happened to visit the column.
+    /// The snow in a thing's cell is not the thing's -- it is stored nowhere
+    /// and read off the field round it -- so "nothing here now" over a thing
+    /// in the snow *means* the field's snow, whoever says it.
+    ///
+    /// **Only over a thing.** Air written over snow is snow dug, shovelled,
+    /// melted by a fire or thawed, and stays air; air over air, over ground
+    /// or over water is what it says. A chunk loaded or generated is not
+    /// written through here at all.
+    ///
+    /// Weighed and rejected: **the rule at every caller that removes a
+    /// thing**, as the break handler has it. A dozen places do, the growth,
+    /// the animals, the wildfire, the racks and the beds among them, and the
+    /// next one written would be the next pit. And **this, with the
+    /// broadcast left saying air**: every caller tells the clients what it
+    /// asked for, so `broadcast_block` and `broadcast_changes` read back
+    /// what was written for an air change (`Context`'s choke points), or
+    /// the clients would draw the pit the server no longer has.
+    fn left_in_the_snow(&self, gx: i32, gy: i32, gz: i32, block: BlockId) -> BlockId {
+        use primitive_shared::{drift, types::BLOCK_AIR};
+        if block != BLOCK_AIR {
+            return block;
+        }
+        match self.cached_block(gx, gy, gz) {
+            Some(was) if drift::holds_drift(was) => drift::left_behind(was, |dx, dy, dz| {
+                self.cached_block(gx + dx, gy + dy, gz + dz).unwrap_or(BLOCK_AIR)
+            }),
+            _ => block,
+        }
     }
 
     /// Whether anything has ever been written to this cell since the

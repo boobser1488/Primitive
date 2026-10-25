@@ -384,19 +384,13 @@ pub fn ground_patch(x: i32, z: i32) -> f32 {
 }
 
 /// Whether a block is a crown that sheds: the broadleaf kinds, whose pictures
-/// have a bare turn. One list for the mesher's litter and `breeze`'s falling
-/// leaves (`breeze::sheds`), which must agree about which trees drop leaves.
+/// have a bare turn. One list for the mesher's litter, `breeze`'s falling
+/// leaves (`breeze::sheds`) and the server's snowfall through a bare crown
+/// (`drift::lets_through`), which must agree about which trees drop leaves:
+/// it lives with the rules (`types::deciduous`) and is only named here.
+#[inline]
 pub fn deciduous(id: BlockId) -> bool {
-    matches!(
-        types::block_kind(id),
-        types::BLOCK_LEAVES
-            | types::BLOCK_BIRCH_LEAVES
-            | types::BLOCK_MAPLE_LEAVES
-            | types::BLOCK_WILLOW_LEAVES
-            | types::BLOCK_APPLE_LEAVES
-            | types::BLOCK_APPLE_LEAVES_FRUIT
-            | types::BLOCK_BUSH_LEAVES
-    )
+    types::deciduous(id)
 }
 
 /// The litter a crown drops on the meadow under it.

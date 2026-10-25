@@ -378,3 +378,219 @@ fn a_yard_and_a_hillside_buried_in_snow_are_walked_over_without_a_pit_or_a_step(
     no_corrections(&s);
     s.server().hold_snow_depth(None);
 }
+
+/// A fir as the generator lays one, `height` tall over `at`: a cone of
+/// needles round its trunk from a quarter of the way up, its corners open.
+fn fir_at(at: (i32, i32, i32), height: i32) -> Vec<Laid> {
+    let (x, ground, z) = at;
+    let top = ground + height;
+    let mut cells = Vec::new();
+    for y in (ground + 1 + height / 4)..=top {
+        let radius = (1 + (top - y) / 2).min(2);
+        for dz in -radius..=radius {
+            for dx in -radius..=radius {
+                if (dx.abs() == radius && dz.abs() == radius && radius > 1) || (dx, dz) == (0, 0) {
+                    continue;
+                }
+                cells.push(((x + dx, y, z + dz), t::BLOCK_FIR_NEEDLES));
+            }
+        }
+    }
+    cells.push(((x, top + 1, z), t::BLOCK_FIR_NEEDLES));
+    for y in ground + 1..=top {
+        cells.push(((x, y, z), t::BLOCK_FIR_LOG));
+    }
+    cells
+}
+
+/// The columns round `(x, z)` with a crown over the ground and air at the
+/// ground's own cell: where the snow under a tree lies.
+fn under_crown(s: &Scenario, (x, z): (i32, i32)) -> Vec<(i32, i32)> {
+    let mut under = Vec::new();
+    for cx in x - 4..=x + 4 {
+        for cz in z - 4..=z + 4 {
+            let foot = s.block((cx, GROUND + 1, cz)).unwrap_or(t::BLOCK_AIR);
+            if t::is_leafy(foot) || t::is_branch(foot) || primitive_shared::wood::is_log(foot) {
+                continue;
+            }
+            if (GROUND + 2..GROUND + 14).any(|y| s.block((cx, y, cz)).is_some_and(t::is_leafy)) {
+                under.push((cx, cz));
+            }
+        }
+    }
+    under
+}
+
+/// The snow at the ground's cell as a rank: nought bare, one the cover, then
+/// one more an eighth.
+fn snow_rank(s: &Scenario, (x, z): (i32, i32)) -> u8 {
+    match s.block((x, GROUND + 1, z)).and_then(primitive_shared::dig::fallen_snow) {
+        None => 0,
+        Some(eighths) => eighths + 1,
+    }
+}
+
+/// **A small oak and a fir in a meadow held at four eighths of snow**, in
+/// midwinter: the ground under the oak's bare crown nearly as white and as
+/// deep as the field, under the fir thinly, and no column under either more
+/// than `drift::SLUMP` eighths below the snow beside it -- "ямы под низкими
+/// кронами", which the snowfall's walk stopping at the first leaf dug under
+/// every small tree. The first frame of each tree is that "before" (the
+/// snow taken off the ground under the crowns, which is all the old walk
+/// ever left there), the second the snow as it lies now.
+#[test]
+fn a_small_oak_and_a_fir_in_a_snowed_meadow_stand_in_its_snow_without_a_pit_under_either() {
+    let mut s = Scenario::new();
+    let (x0, z0) = FIELD;
+    let midwinter = (primitive_shared::season::MIDWINTER_DAY_OF_YEAR - primitive_shared::season::WORLD_OPENS_ON_DAY).floor();
+    s.server().set_world_days(midwinter + 0.45);
+    // A frost over the whole field, so nothing thaws while the hold is off
+    // for the "before".
+    s.server().hold_climate(Some((0.1, 0.5)));
+    s.server().console_command("/weather clear");
+    let oak_at = (x0 + 8, z0 - 4);
+    let fir_at_ = (x0 + 8, z0 + 5);
+    let oak: Vec<Laid> = primitive_shared::worldgen::tree_stage_cells(2, 11, t::BLOCK_LEAVES, |_, _| 0)
+        .expect("a young oak")
+        .into_iter()
+        .map(|((dx, dy, dz), b)| ((oak_at.0 + dx, GROUND + dy, oak_at.1 + dz), b))
+        .collect();
+    let fir = fir_at((fir_at_.0, GROUND, fir_at_.1), 8);
+    s.stand_at(feet_on(x0, z0));
+    s.face(0.0);
+    s.seconds(0.5);
+    // Leaves first and wood over them, as `branches::in_bark` writes a tree.
+    let is_wood = |b: t::BlockId| t::is_branch(b) || primitive_shared::wood::is_log(b);
+    let wood: Vec<Laid> = oak.iter().chain(&fir).copied().filter(|&(_, b)| is_wood(b)).collect();
+    let mut trees: Vec<Laid> = oak
+        .iter()
+        .chain(&fir)
+        .copied()
+        .filter(|&(c, b)| !is_wood(b) && !wood.iter().any(|&(w, _)| w == c))
+        .collect();
+    trees.sort_by_key(|&(c, _)| c);
+    trees.dedup_by_key(|&mut (c, _)| c);
+    trees.extend(wood);
+    lay(&mut s, &trees);
+    s.seconds(0.5);
+    let under_oak = under_crown(&s, oak_at);
+    let under_fir = under_crown(&s, fir_at_);
+    assert!(under_oak.len() >= 4 && under_fir.len() >= 4, "the crowns cover {} and {} columns", under_oak.len(), under_fir.len());
+
+    s.server().hold_snow_depth(Some(4));
+    let open = [(x0 + 3, z0), (x0 + 14, z0), (x0 + 3, z0 + 9)];
+    assert!(
+        s.until(10.0, |s| open.iter().all(|&(x, z)| s.block((x, GROUND + 1, z)) == Some(snow_layer(4)))),
+        "the meadow never came to four eighths"
+    );
+    s.seconds(3.0);
+    let ranks = |s: &Scenario, under: &[(i32, i32)]| under.iter().map(|&c| snow_rank(s, c)).collect::<Vec<_>>();
+    let (oak_ranks, fir_ranks) = (ranks(&s, &under_oak), ranks(&s, &under_fir));
+    println!("[crowns] under the oak {oak_ranks:?}; under the fir {fir_ranks:?} (the field's is 5)");
+    let mean = |r: &[u8]| r.iter().map(|&x| f32::from(x)).sum::<f32>() / r.len() as f32;
+    assert!(mean(&oak_ranks) >= 3.5, "the ground under a bare oak holds {:.2} of the field's 5: a pit", mean(&oak_ranks));
+    assert!(mean(&fir_ranks) <= mean(&oak_ranks), "a fir let more snow through than a bare oak");
+    assert!(fir_ranks.iter().all(|&r| r >= 1), "bare turf under the fir: {fir_ranks:?}");
+    for &(x, z) in under_oak.iter().chain(&under_fir) {
+        for (dx, dz) in [(1, 0), (-1, 0), (0, 1), (0, -1)] {
+            let beside = (x + dx, z + dz);
+            let solid = s.block((beside.0, GROUND + 1, beside.1)).is_some_and(|b| t::is_leafy(b) || is_wood(b));
+            assert!(
+                solid || snow_rank(&s, beside) <= snow_rank(&s, (x, z)) + primitive_shared::drift::SLUMP,
+                "a wall of snow at {beside:?} over {:?}: {} against {}",
+                (x, z),
+                snow_rank(&s, beside),
+                snow_rank(&s, (x, z))
+            );
+        }
+    }
+    let look = |s: &mut Scenario, (x, z): (i32, i32), name: &str| {
+        photograph_from(
+            s,
+            DVec3::new(f64::from(x) + 0.5, f64::from(GROUND + 2), f64::from(z) + 0.5),
+            DVec3::new(f64::from(x) - 6.5, f64::from(GROUND + 5), f64::from(z) + 3.5),
+            name,
+        );
+    };
+    look(&mut s, oak_at, "snow_crowns_oak_2_after");
+    look(&mut s, fir_at_, "snow_crowns_fir_2_after");
+
+    // The "before": the ground under the crowns as the old walk left it.
+    s.server().hold_snow_depth(None);
+    s.seconds(0.5);
+    let bare: Vec<Laid> = under_oak.iter().chain(&under_fir).map(|&(x, z)| ((x, GROUND + 1, z), t::BLOCK_AIR)).collect();
+    s.build(&bare);
+    s.seconds(0.5);
+    look(&mut s, oak_at, "snow_crowns_oak_1_before");
+    look(&mut s, fir_at_, "snow_crowns_fir_1_before");
+    s.server().hold_climate(None);
+}
+
+/// **Three minutes in a snowfall at eight below, and wet snow by a fire**
+/// -- "снегопад мочит как дождь": a hungry player in the owner's world went
+/// down from the cold a minute or so into a snowfall, soaked through as rain
+/// soaks. Standing out in dry snow at a hard frost for three minutes leaves
+/// the player dry and on their feet; by a fire, where the air is over
+/// freezing and the flakes melt as they land, the snow wets them -- slower
+/// than rain does.
+#[test]
+fn three_minutes_in_dry_snow_at_eight_below_leave_a_player_dry_and_wet_snow_by_a_fire_soaks_them_slower_than_rain() {
+    let mut s = Scenario::new();
+    let (x0, z0) = FIELD;
+    let name = s.name.clone();
+    let midwinter = (primitive_shared::season::MIDWINTER_DAY_OF_YEAR - primitive_shared::season::WORLD_OPENS_ON_DAY).floor();
+    s.server().set_world_days(midwinter + 0.45);
+    let season = primitive_shared::season::ambient_offset_c(midwinter + 0.5);
+    let field_for = |air_c: f32| (air_c - season + 12.0) / primitive_shared::season::CLIMATE_SPAN_C;
+    s.server().hold_climate(Some((field_for(-8.0), 0.5)));
+    s.server().console_command("/weather rain");
+    s.stand_at(feet_on(x0, z0));
+    s.seconds(1.0);
+    let air = s.server().player_ambient().expect("a player");
+    assert!((-12.0..-4.0).contains(&air), "the frost stood in is {air:.1} degrees");
+    s.seconds(180.0);
+    let wetness = s.server().wetness_of(&name).expect("a player");
+    let air = s.server().player_ambient().expect("a player");
+    println!("[dry snow] three minutes at {air:.1} degrees: wetness {wetness:.3}");
+    assert!(wetness < 0.25, "three minutes of dry snow at {air:.1} degrees left the player {wetness:.2} wet");
+    assert!(s.downed().is_none(), "three minutes in dry snow put the player down");
+
+    // By a fire, in a milder frost: out from it to where the air is a degree
+    // or two over freezing.
+    s.server().hold_climate(Some((field_for(-3.0), 0.5)));
+    let fire = (x0 + 10, GROUND + 1, z0);
+    s.server().place_block(fire.0, fire.1, fire.2, t::BLOCK_CAMPFIRE_LIT);
+    s.seconds(0.5);
+    let mut by_the_fire = None;
+    let mut felt = Vec::new();
+    // In from the edge of the fire's reach, a fifth of a block a step.
+    for step in 0..20 {
+        let at = (f64::from(fire.0) + 0.5, f64::from(GROUND + 1), f64::from(fire.2) + 5.3 - f64::from(step) * 0.2);
+        s.stand_at(at);
+        s.seconds(1.2);
+        let air = s.server().player_ambient().expect("a player");
+        felt.push(air);
+        if (0.5..3.5).contains(&air) {
+            by_the_fire = Some(air);
+            break;
+        }
+    }
+    let air = by_the_fire.unwrap_or_else(|| panic!("nowhere by the fire was the air just over freezing: {felt:?}"));
+    let from = s.server().wetness_of(&name).expect("a player");
+    let started = s.server().ticks();
+    assert!(s.until(120.0, |s| s.server().wetness_of(&name).unwrap_or(0.0) >= 0.8), "wet snow by a fire at {air:.1} degrees never soaked the player");
+    let snow_ticks = s.server().ticks() - started;
+
+    // Dried by the same fire under a clear sky, then rain over a mild field.
+    s.server().console_command("/weather clear");
+    assert!(s.until(120.0, |s| s.server().wetness_of(&name).unwrap_or(1.0) <= from), "the fire never dried the player");
+    s.server().hold_climate(Some((0.6, 0.5)));
+    s.stand_at(feet_on(x0, z0));
+    s.server().console_command("/weather rain");
+    let started = s.server().ticks();
+    assert!(s.until(60.0, |s| s.server().wetness_of(&name).unwrap_or(0.0) >= 0.8), "rain never soaked the player");
+    let rain_ticks = s.server().ticks() - started;
+    println!("[wet snow] at {air:.1} degrees by a fire: soaked in {snow_ticks} ticks from {from:.2}; rain from the same: {rain_ticks}");
+    assert!(snow_ticks > rain_ticks, "wet snow soaked the player in {snow_ticks} ticks, rain in {rain_ticks}");
+    s.server().hold_climate(None);
+}

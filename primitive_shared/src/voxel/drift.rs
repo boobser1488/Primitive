@@ -426,6 +426,76 @@ pub fn left_behind(id: BlockId, near: impl Fn(i32, i32, i32) -> BlockId) -> Bloc
 ///   id, and the bush is in it.
 pub const UNDER_A_CROWN: f32 = 0.5;
 
+/// **How much of a snowfall reaches the ground under a tree's crown**, as a
+/// share of the open field's: [`THROUGH_A_BARE_CROWN`] under a broadleaf,
+/// [`THROUGH_NEEDLES`] under anything that keeps its leaves. The snowfall
+/// lays the ground under a crown to this share of the field's depth, and
+/// [`SLUMP`] is how the two meet at the crown's edge (`logic::snowfall` on
+/// the server, `Floor`'s neighbour).
+///
+/// It was nought: the snowfall's walk down a column stopped at the first
+/// leaf, and the ground under a small tree's crown stayed the brown turf of
+/// autumn at the bottom of a square pit, walled in white by the field round
+/// it -- under an oak with no leaves on it, which a winter wood is white
+/// under. Weighed and rejected:
+///
+/// * **The whole field's depth under every crown.** A fir is not a bare oak:
+///   a conifer holds most of a fall on its boughs until it slides off or
+///   sublimes, and the snow under one is a thin cover and patches near the
+///   trunk while the clearing beside it is knee deep. A wood of firs as
+///   white underneath as the field would be the one picture a northern
+///   forest is not.
+/// * **A share for each leaf cell over the column**, so a thick crown lets
+///   less through than a thin one and the edge tapers by itself. A fir of
+///   the generator's is five to seven needles thick in every column under
+///   it, and a share a cell that leaves a quarter under an oak's three left
+///   nothing at all under a fir; and the edge it tapered was the crown's
+///   *thickness*, which on a cone is everywhere.
+/// * **Laid by the client from the crown over it**, stored nowhere, as the
+///   snow in a stool's cell is ([`drift_in`]). The cell under a crown is an
+///   empty cell, not a thing's: a layer fits in it, and laid there it is
+///   walked on, printed, thawed and saved like the field's with nothing new
+///   to learn. Only a cell with something in it needs its snow read off its
+///   neighbours.
+///
+/// **A broadleaf in a snowfall is bare**: the year bares it fourteen degrees
+/// above the snow line (`engine::year`'s `FROST_MARGIN`), so by the time the
+/// snow lies the crown is twigs, and twigs stop a fifth of it.
+#[inline]
+pub fn lets_through(leaf: BlockId) -> f32 {
+    if crate::types::deciduous(leaf) {
+        THROUGH_A_BARE_CROWN
+    } else {
+        THROUGH_NEEDLES
+    }
+}
+
+/// The share of a snowfall a bare broadleaf crown lets through to the ground
+/// under it ([`lets_through`]): most of it, a little less than the field.
+pub const THROUGH_A_BARE_CROWN: f32 = 0.8;
+
+/// ...and a crown that keeps its leaves -- a fir, a pine, a palm -- a
+/// quarter: the cover under it is thin and patchy, deepest at its edge.
+pub const THROUGH_NEEDLES: f32 = 0.25;
+
+/// **How many eighths shallower the snow under a crown may lie than the
+/// snow beside it**: three. Snow does not stand in a wall at a crown's
+/// edge: what falls past the outermost boughs and what blows in under them
+/// slumps the drift's edge into a slope, and the ground under the crown
+/// reaches its own thinner depth ([`lets_through`]) a cell or two in.
+///
+/// It is the owner's "никаких ям" for trees: the share alone laid a fir in
+/// a field eight eighths deep at two, a step of six eighths -- three
+/// quarters of a block -- at its drip line, the white-walled pit again with
+/// a white floor. Three eighths a cell is a slope a walker goes up and down
+/// without a jump (a step is four, `PLAYER_STEP_HEIGHT`), and under a small
+/// fir it means the deepest of the field reaches in to the trunk's
+/// neighbours at less than half: the well under a conifer, sloped. Rejected:
+/// **a real tree well**, steep-sided and deepest at the trunk, which is what
+/// deep snow round a big spruce is -- and in a game of blocks it is the
+/// square pit, at every fir in a winter wood.
+pub const SLUMP: u8 = 3;
+
 /// **Is the cell under a crown the ground**, for the snow under the crown
 /// ([`snow_top`]) and on it ([`cap_on`]): a floor the snow lies on that is
 /// neither another crown nor a tree's wood. A crown on its trunk or its
