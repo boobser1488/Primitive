@@ -80,7 +80,7 @@ fn a_player_by_the_date_line_has_a_copy_beside_whatever_is_over_it() {
 #[test]
 fn two_chunks_either_side_of_the_date_line_are_neighbours() {
     let w = round();
-    let a = crate::types::ChunkPos::new((WEST + LAP) / 16 - 1, 5);
-    let b = crate::types::ChunkPos::new(WEST / 16, 6);
+    let a = crate::ChunkPos::new((WEST + LAP) / 16 - 1, 5);
+    let b = crate::ChunkPos::new(WEST / 16, 6);
     assert_eq!(w.chunk_distance(a, b), 1);
 }

@@ -83,3 +83,8 @@ pub use items::{inventory, equipment, cache, trail};
 pub use fight::{combat, hit, archery, arms, throwing};
 pub use building::{build, lean_to, rack, raft, spikes, saltpan};
 pub use wire::{protocol, net, secure, notice, form};
+// `hook!` is the engine's now (`bad_engine_core::hook`) and is re-exported
+// where `#[macro_export]` used to put it, so `primitive_shared::hook!` -- the
+// name every chain in the game and every Rust mod is declared with -- did
+// not move. `__hook_ret` goes with it only because the macro names it.
+pub use bad_engine_core::{__hook_ret, hook};

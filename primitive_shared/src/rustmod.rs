@@ -28,37 +28,30 @@
 //! That is the line, and the reason the list of adopted statics is short:
 //! one per piece of state that genuinely has no owner to hand it over.
 
-use std::sync::atomic::{AtomicPtr, Ordering};
 use std::sync::OnceLock;
 
 use serde::{Deserialize, Serialize};
+
+pub use bad_engine_core::adopt::Adopted;
+pub use bad_engine_core::fingerprint::{fold, hex};
 
 use crate::blocks::BlockDef;
 use crate::types::BlockId;
 
 // ---------------------------------------------------------------- stamp
 
-/// Parses the build script's sixteen hex digits at compile time.
-const fn hex(text: &str) -> u64 {
-    let bytes = text.as_bytes();
-    let mut value = 0u64;
-    let mut i = 0;
-    while i < bytes.len() {
-        let digit = match bytes[i] {
-            b'0'..=b'9' => bytes[i] - b'0',
-            b'a'..=b'f' => bytes[i] - b'a' + 10,
-            _ => 0,
-        };
-        value = value << 4 | digit as u64;
-        i += 1;
-    }
-    value
-}
-
 /// This crate's fingerprint, as compiled into whoever links it: the game,
-/// or a mod's copy of it. See `abi_stamp.rs` beside `Cargo.toml` for what
-/// goes into it.
-pub const FINGERPRINT: u64 = hex(env!("PRIMITIVE_ABI_FINGERPRINT"));
+/// or a mod's copy of it. See `engine/bad_engine_core/abi_stamp.rs` for
+/// what goes into it.
+///
+/// **This crate's own hash with the engine core's folded in.** The build
+/// script hashes this crate's `src/` and nothing else, and since Bad Engine
+/// step 4 `Chunk`, `ChunkPos` and the packed sections live in
+/// `bad_engine_core` -- a field added there would move every layout a mod
+/// shares with the game and leave this crate's own hash where it was. The
+/// stamp still carries one number for this crate (`STAMP_LAYOUT` did not
+/// move); that number now answers for the engine core too.
+pub const FINGERPRINT: u64 = fold(hex(env!("PRIMITIVE_ABI_FINGERPRINT")), bad_engine_core::FINGERPRINT);
 
 /// The compiler that built this copy: `release commit-hash`.
 pub const RUSTC: &str = env!("PRIMITIVE_ABI_RUSTC");
@@ -258,124 +251,10 @@ impl std::fmt::Display for ModTag {
 }
 
 // ---------------------------------------------------------------- chains
-
-/// Declares one **chain**: a function of the game a mod may wrap or
-/// replace, and the native one it falls through to.
-///
-/// ```ignore
-/// hook! {
-///     /// One step of the player's body.
-///     pub mod player_step: fn(player: &mut Player, dt: f32);
-/// }
-/// ```
-///
-/// gives a module `player_step` with
-///
-/// * `Wrap` -- what a mod writes: `fn(&mut Player, f32, &Next) -> ()`. It
-///   calls `next.call(player, dt)` to run whatever is under it (another
-///   mod's wrap, or the game's own function), or does not, and then it has
-///   replaced it;
-/// * `Hook` -- what the host keeps: `wrap(owner, f)` and
-///   `call(native, args...)`.
-///
-/// **Why a chain and not a slot.** A slot holding one function pointer is
-/// a replacement, and two mods that both want the player's step would be a
-/// fight decided by load order, the loser silently gone. A chain gives
-/// each a `next`, so a low-gravity mod and a slippery-boots mod both run;
-/// one that truly wants to replace simply does not call it. That is
-/// Mixin's `@Inject` and `@Overwrite` in one shape.
-///
-/// **Why the native function is passed at the call and not stored.** The
-/// call site names it, so with nothing wrapped the call is `native(args)`
-/// behind one test of an empty vector -- the compiler sees the function
-/// and inlines it as it did before there were mods. A stored pointer would
-/// be an indirect call on every step of every player whether anyone had
-/// wrapped it or not.
-///
-/// The last wrap registered runs first (it is outermost): a mod loaded
-/// after another is the one that sees the other's result.
-#[macro_export]
-macro_rules! hook {
-    ($(#[$meta:meta])* $vis:vis mod $name:ident: fn($($arg:ident: $ty:ty),* $(,)?) $(-> $ret:ty)?;) => {
-        $(#[$meta])*
-        // `dead_code`: a chain declared for one caller (a test's) need not
-        // use every method the macro gives it.
-        #[allow(unused_imports, dead_code, clippy::all)]
-        $vis mod $name {
-            use super::*;
-
-            /// What the chain returns.
-            pub type Ret = $crate::__hook_ret!($($ret)?);
-            /// The game's own function, which the chain ends in.
-            pub type Native = fn($($ty),*) -> Ret;
-            /// What a mod writes.
-            pub type Wrap = fn($($ty,)* &Next<'_>) -> Ret;
-
-            /// The rest of the chain under a wrap.
-            #[derive(Clone, Copy)]
-            pub struct Next<'h> {
-                rest: &'h [Wrap],
-                native: Native,
-            }
-
-            impl<'h> Next<'h> {
-                /// Runs what is under this wrap: the next mod's, or the
-                /// game's own function.
-                #[inline]
-                pub fn call(&self, $($arg: $ty),*) -> Ret {
-                    match self.rest.split_first() {
-                        None => (self.native)($($arg),*),
-                        Some((first, rest)) => first($($arg,)* &Next { rest, native: self.native }),
-                    }
-                }
-            }
-
-            /// The chain as the host keeps it.
-            #[derive(Clone, Default)]
-            pub struct Hook {
-                wraps: Vec<Wrap>,
-                owners: Vec<String>,
-            }
-
-            impl Hook {
-                /// Puts `wrap` outermost. `owner` is the mod's name, for
-                /// the report of who wraps what.
-                pub fn wrap(&mut self, owner: &str, wrap: Wrap) {
-                    self.wraps.insert(0, wrap);
-                    self.owners.insert(0, owner.to_string());
-                }
-
-                /// Nothing wraps it: the call is the game's own function.
-                #[inline]
-                pub fn is_native(&self) -> bool {
-                    self.wraps.is_empty()
-                }
-
-                /// Who wraps it, outermost first.
-                pub fn owners(&self) -> &[String] {
-                    &self.owners
-                }
-
-                /// Runs the chain, ending in `native`.
-                #[inline(always)]
-                pub fn call(&self, native: Native, $($arg: $ty),*) -> Ret {
-                    if self.wraps.is_empty() {
-                        native($($arg),*)
-                    } else {
-                        Next { rest: &self.wraps, native }.call($($arg),*)
-                    }
-                }
-            }
-        }
-    };
-}
-
-#[doc(hidden)]
-#[macro_export]
-macro_rules! __hook_ret {
-    () => { () };
-    ($ret:ty) => { $ret };
-}
+//
+// `hook!` is the engine's (`bad_engine_core::hook`, Bad Engine step 4) and is
+// re-exported at this crate's root, so `primitive_shared::hook!` is the path
+// it always was. The chains the game declares with it are the game's.
 
 // ---------------------------------------------------------------- blocks
 
@@ -429,20 +308,13 @@ impl ModBlockTable {
     }
 }
 
-static HERE: ModBlockTable = ModBlockTable::new();
 /// The table this copy of the crate reads: its own, or -- in a mod, after
-/// [`adopt`] -- the host's.
-static TABLE: AtomicPtr<ModBlockTable> = AtomicPtr::new(std::ptr::null_mut());
+/// [`adopt`] -- the host's. The pointer-swap itself is the engine's
+/// (`bad_engine_core::adopt`); which statics are adopted is the game's.
+static TABLE: Adopted<ModBlockTable> = Adopted::new(ModBlockTable::new());
 
 fn table() -> &'static ModBlockTable {
-    let p = TABLE.load(Ordering::Acquire);
-    if p.is_null() {
-        &HERE
-    } else {
-        // SAFETY: only ever set by `adopt`, to a table that lives in the
-        // host's `.data` for the life of the process.
-        unsafe { &*p }
-    }
+    TABLE.get()
 }
 
 /// The row of a block a mod added, or `None`.
@@ -488,7 +360,8 @@ impl Globals {
 /// `globals` must come from [`Globals::here`] in the host, which outlives
 /// every mod (a Rust mod is never unloaded -- see `docs/modding.md`).
 pub unsafe fn adopt(globals: &Globals) {
-    TABLE.store(globals.blocks as *mut ModBlockTable, Ordering::Release);
+    // SAFETY: the caller's promise, passed on.
+    unsafe { TABLE.adopt(globals.blocks) };
 }
 
 /// The registrar for what a mod adds to the game's content -- once per

@@ -65,6 +65,12 @@ members = [
     # without a card. The screens themselves, the font sheet and the
     # game's style sheet stayed in the game.
     "engine/bad_engine_ui",
+    # Step 4: the core -- the block id, the chunk and where it is, its
+    # packed sections, the world's wrap, the stream framing, `hook!`, the
+    # adopted static and the layout fingerprint every engine crate now
+    # carries. Every block by name, and the stamp a mod loader reads,
+    # stayed in the game.
+    "engine/bad_engine_core",
 ]
 
 [workspace.package]
@@ -202,6 +208,15 @@ debug = "line-tables-only"
 opt-level = 1
 
 [profile.dev.package.primitive_shared]
+opt-level = 2
+
+# **The engine core at the shared crate's level, for the shared crate's
+# reason.** `packed` is read by the lighting flood-fill, the mesher's
+# neighbourhood and the server's water once a cell, and until Bad Engine
+# step 4 it was compiled at 2 as part of `primitive_shared`. Left to `"*"`
+# above it would drop to 1 in every debug build and test the day it moved
+# -- a move that made the scenarios slower for no change in the code.
+[profile.dev.package.bad_engine_core]
 opt-level = 2
 
 # **Code that only runs inside the compiler, unoptimised.** Proc macros

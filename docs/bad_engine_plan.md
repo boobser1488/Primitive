@@ -95,6 +95,35 @@ Each step is one branch merged into `content-1.5` only when: clippy silent; `car
 
 ~60k lines move. Steps 1–5: a few sessions each; 6–10: several each. Work can pause after step 5 without harm. Steps 6 and 9 need before/after performance numbers.
 
+### Progress
+
+| # | State | Where it is told |
+|---|---|---|
+| 0 | done | `engine_gates/`, CHANGELOG "Движок выходит из игры" |
+| 1 | done | `bad_engine_platform`, CHANGELOG "шаг 1" |
+| 2 | done | `bad_engine_audio`, CHANGELOG "шаг 2" |
+| 3 | done | `bad_engine_ui`, CHANGELOG "шаг 3" |
+| 4 | done | `bad_engine_core`, CHANGELOG "шаг 4", and below |
+
+**Step 4, what moved into `bad_engine_core`** (`git mv` where a whole file went, re-exports at every old path):
+
+- `chunk`: `BlockId` (`u16`), `AIR` (the one id the engine knows, 0; the game's `BLOCK_AIR` is defined as it), `CHUNK_SIZE_X/Y/Z`, `CHUNK_VOLUME`, `ChunkPos`, `Chunk` with its run-length serde (`rle_blocks`), `index`, `get`/`set`, `height_at`, `is_well_formed` — cut out of `voxel/types.rs`, field order and serde attributes unchanged. Re-exported from `types`.
+- `packed` (whole file, with its tests), `wrap` (whole file, with its tests), `net` (the framing; whole file).
+- `hook!` and `__hook_ret` (whole), re-exported at `primitive_shared`'s root, so `primitive_shared::hook!` is the path it was.
+- `adopt::Adopted<T>`: the pointer-swap behind `rustmod::adopt`; the game's `ModBlockTable` is now one `Adopted` static. `Globals` is unchanged (one pointer, `repr(C)`).
+- `fingerprint`: `FINGERPRINT`, `RUSTC`, `hex`, `fold`. `abi_stamp.rs` moved too and takes the variable prefix from its caller (`PRIMITIVE` for the game, `BAD_ENGINE` for the engine), so every crate is hashed by one file. Every engine crate (core, platform, audio, ui) now has a build script and a `FINGERPRINT`. The game folds them: `primitive_shared`'s number folds the core, the client's folds platform, audio and ui in that order. `STAMP_LAYOUT` is still 1; the stamp still carries one number per game crate.
+- `[profile.dev.package.bad_engine_core] opt-level = 2`, because `packed` was compiled at the shared crate's level before it moved.
+
+**What stayed in the game, though the step named it, and why:**
+
+- **`Stamp`, `Side`, `ModTag`, the stamp's magic and symbol names.** The stamp is a frozen C layout whose three numbers are the game's three crates, whose version field is the game's version, and whose magic (`PRIMRMOD`) and symbols (`primitive_rust_mod_*`) are the game's; making it the engine's means generalising its fields, which is a new `STAMP_LAYOUT` — forbidden here. The engine has what a stamp is built from (the fingerprint, `fold`, `RUSTC`) and the adopted static; the stamp itself is the game's ABI contract with its mods.
+- **`MOD_KINDS`, `ModBlockTable`, `Content`, `BlockLook`.** A range in the game's own id space (past `BLOCK_BURNING_*`) and rows of the game's `BlockDef`. Order unchanged.
+- **`Chunk::generate_flat`.** It laid the game's grass. The engine has `Chunk::flat(pos, floor)`; the two test callers pass `BLOCK_GRASS`.
+- **`FORMER_WORLD_HEIGHT` and the reasoning for 384**: the game's history, kept beside its re-export of `CHUNK_SIZE_Y`.
+- **The bits inside a `BlockId`** (`VARIANT_SHIFT`, `KIND_MASK`, the wood bits): how the game spends its sixteen bits, named after its furniture and torches. The engine knows the width, not the layout; `BlockTable` (step 6) is where that question comes back.
+- **The tests that need the game**: the two `packed` tests over chunks the game's generator makes stay in `voxel/packed.rs`; the framing test over a real `ServerMessage` stays in `wire/net.rs` (the engine has its own over a stand-in message); the `hook!` tests stay in `rustmod_tests.rs`, where they also prove the re-export a mod uses.
+- **`secure` (Noise)**: `bad_engine_net` per section 3, not core. **`rng`, `WorldClock`**: in `primitive_server`; they go with the server steps (10a) rather than drag server types into core now.
+
 ## 5. Risks — do not
 
 - change save formats (`Chunk`, `ChunkPos`, `SaveFile` serde order; `BlockId = u16`; y-major index; `MOD_KINDS` order);

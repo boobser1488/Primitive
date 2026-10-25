@@ -42,23 +42,22 @@ use crate::logic::physics::Player;
 use crate::net::network::NetworkHandle;
 
 /// This crate's fingerprint, as compiled into whoever links it.
+///
+/// **This crate's own hash with the engine crates it links folded in**, in
+/// one fixed order: the platform, the sound, the interface. The build
+/// script hashes the client's `src/` only, and since Bad Engine steps 1-3
+/// the window's events, the mixer and the widgets a mod is handed live in
+/// those crates -- a field added there would change a layout under a mod
+/// while the client's own number stood still. The engine core is not
+/// folded here: it reaches the stamp through `primitive_shared`'s number,
+/// which folds it. One number per crate in the stamp, as before
+/// (`STAMP_LAYOUT` did not move).
 pub const FINGERPRINT: u64 = {
-    const fn hex(text: &str) -> u64 {
-        let bytes = text.as_bytes();
-        let mut value = 0u64;
-        let mut i = 0;
-        while i < bytes.len() {
-            let digit = match bytes[i] {
-                b'0'..=b'9' => bytes[i] - b'0',
-                b'a'..=b'f' => bytes[i] - b'a' + 10,
-                _ => 0,
-            };
-            value = value << 4 | digit as u64;
-            i += 1;
-        }
-        value
-    }
-    hex(env!("PRIMITIVE_ABI_FINGERPRINT"))
+    use primitive_shared::rustmod::{fold, hex};
+    let own = hex(env!("PRIMITIVE_ABI_FINGERPRINT"));
+    let with_platform = fold(own, bad_engine_platform::FINGERPRINT);
+    let with_audio = fold(with_platform, bad_engine_audio::FINGERPRINT);
+    fold(with_audio, bad_engine_ui::FINGERPRINT)
 };
 
 primitive_shared::hook! {

@@ -1,5 +1,11 @@
 use super::*;
-use crate::types::{BLOCK_DIRT, BLOCK_GRASS, BLOCK_STONE};
+
+// Any three ids: the packing cares how many kinds a section holds, never
+// which. The game's own blocks are in the game's half of these tests
+// (`voxel/packed.rs` there), which also packs the chunks its generator
+// makes.
+const ROCK: BlockId = 3;
+const TURF: BlockId = 1;
 
 /// A tiny deterministic generator, so a test that goes red goes red
 /// the same way twice.
@@ -16,7 +22,7 @@ impl Noise {
 fn sky(pos: ChunkPos) -> Chunk {
     Chunk {
         pos,
-        blocks: vec![BLOCK_AIR; CHUNK_VOLUME],
+        blocks: vec![AIR; CHUNK_VOLUME],
     }
 }
 
@@ -30,7 +36,7 @@ fn a_section_of_one_block_keeps_no_cells_at_all() {
 
     let mut half = sky(ChunkPos::new(0, 0));
     for cell in half.blocks.iter_mut().take(CHUNK_VOLUME / 2) {
-        *cell = BLOCK_STONE;
+        *cell = ROCK;
     }
     assert_eq!(PackedChunk::pack(&half).heap_bytes(), 0, "stone below, sky above: still no cells");
 }
@@ -82,7 +88,7 @@ fn writes_of_every_kind_land_and_disturb_nothing_else() {
     let mut mirror = sky(ChunkPos::new(0, 0));
     for (index, cell) in mirror.blocks.iter_mut().enumerate() {
         if index < SECTION_CELLS * 4 {
-            *cell = BLOCK_STONE;
+            *cell = ROCK;
         }
     }
     let mut packed = PackedChunk::pack(&mirror);
@@ -122,23 +128,23 @@ fn a_palette_full_of_blocks_that_are_gone_is_compacted_rather_than_widened() {
     for kind in 1..=15 {
         packed.set_index(7, kind);
     }
-    packed.set_index(7, BLOCK_AIR);
+    packed.set_index(7, AIR);
     let before = packed.heap_bytes();
-    packed.set_index(8, BLOCK_GRASS);
+    packed.set_index(8, TURF);
     assert!(
         matches!(packed.sections[0], Blocks::Nibbles { .. }),
         "a section of two kinds went to {:?} bytes",
         packed.heap_bytes()
     );
     assert!(packed.heap_bytes() <= before);
-    assert_eq!(packed.get_index(8), BLOCK_GRASS);
-    assert_eq!(packed.get_index(7), BLOCK_AIR);
+    assert_eq!(packed.get_index(8), TURF);
+    assert_eq!(packed.get_index(7), AIR);
 }
 
 #[test]
 fn writing_what_a_uniform_section_already_holds_keeps_it_uniform() {
     let mut packed = PackedChunk::pack(&sky(ChunkPos::new(0, 0)));
-    packed.set(3, 200, 9, BLOCK_AIR);
+    packed.set(3, 200, 9, AIR);
     assert_eq!(packed.heap_bytes(), 0);
 }
 
@@ -164,59 +170,11 @@ fn a_run_copied_out_is_the_same_as_reading_it_a_cell_at_a_time() {
 }
 
 #[test]
-fn the_skyline_and_column_heights_agree_with_the_flat_chunk() {
-    let generator = crate::worldgen::WorldGen::new(4242);
-    let mut cases: Vec<Chunk> = [(0, 0), (5, -3), (-20, 11)]
-        .into_iter()
-        .map(|(x, z)| generator.generate_chunk(ChunkPos::new(x, z)))
-        .collect();
-    cases.push(sky(ChunkPos::new(1, 1)));
-    let mut roof = sky(ChunkPos::new(2, 2));
-    roof.blocks[Chunk::index(4, CHUNK_SIZE_Y - 1, 4)] = BLOCK_DIRT;
-    cases.push(roof);
-    let mut floor = sky(ChunkPos::new(3, 3));
-    floor.blocks[Chunk::index(0, 0, 0)] = BLOCK_DIRT;
-    cases.push(floor);
-
-    for chunk in &cases {
-        let packed = PackedChunk::pack(chunk);
-        let flat = (0..CHUNK_SIZE_Y)
-            .rev()
-            .find(|&y| chunk.blocks[y * PLANE..(y + 1) * PLANE].iter().any(|&b| b != BLOCK_AIR))
-            .map_or(0, |y| y as i32 + 1);
-        assert_eq!(packed.skyline(), flat, "chunk {:?}", chunk.pos);
-        for (x, z) in [(0, 0), (4, 4), (15, 15), (7, 3)] {
-            assert_eq!(packed.height_at(x, z), chunk.height_at(x, z), "chunk {:?} column {x},{z}", chunk.pos);
-        }
-    }
-}
-
-#[test]
-fn a_generated_chunk_keeps_less_than_a_fifth_of_its_flat_block_array() {
-    // The number the feature exists for, as a floor a regression has
-    // to break: real terrain measured at 12.4 KB a chunk against 131,
-    // headers and all (`tests/chunk_memory.rs`), and a fifth leaves
-    // room for the generator to change without this going red for no
-    // reason.
-    let generator = crate::worldgen::WorldGen::new(4242);
-    let (sx, sz) = generator.spawn_column();
-    let chunk = generator.generate_chunk(ChunkPos::from_global(sx, sz).0);
-    let packed = PackedChunk::pack(&chunk);
-    let flat = CHUNK_VOLUME * std::mem::size_of::<BlockId>();
-    assert!(
-        packed.heap_bytes() * 5 < flat,
-        "{} bytes packed against {flat} flat",
-        packed.heap_bytes()
-    );
-    assert_eq!(packed.to_blocks(), chunk.blocks);
-}
-
-#[test]
 #[should_panic(expected = "check is_well_formed before packing")]
 fn a_chunk_of_the_wrong_length_is_refused_rather_than_padded() {
     let _ = PackedChunk::pack(&Chunk {
         pos: ChunkPos::new(0, 0),
-        blocks: vec![BLOCK_STONE; CHUNK_VOLUME - 1],
+        blocks: vec![ROCK; CHUNK_VOLUME - 1],
     });
 }
 

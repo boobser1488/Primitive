@@ -12,6 +12,11 @@ name = "primitive_shared"
 path = "src/lib.rs"
 
 [dependencies]
+# Bad Engine's core (step 4): the chunk, its packed sections, the wrap, the
+# framing, `hook!` and the fingerprint machinery. Re-exported under the
+# old names (`types::Chunk`, `packed`, `wrap`, `net`, `hook!`), so nothing
+# that uses them changed.
+bad_engine_core = { path = "../engine/bad_engine_core" }
 tokio = { workspace = true }
 serde = { workspace = true }
 bincode = { workspace = true }
