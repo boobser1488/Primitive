@@ -37,10 +37,13 @@ feature has one correct answer, it is not a feature yet.
 disagreement is a correction the client applies. Anything that changes what is
 *true* about the world belongs in `primitive_server` or `primitive_shared`.
 
-**The platform layer.** `primitive_client/src/platform/` is the line between
-the game and whatever is holding the window. The game speaks
-`platform::{Event, Key, Size, Window}`; `platform::winit_backend` is the only
-file that names winit. Android is the same backend with different behaviour —
+**The platform layer.** `engine/bad_engine_platform` (the first crate of
+Bad Engine, see `docs/bad_engine_plan.md`) is the line between the game and
+whatever is holding the window; the client re-exports it as
+`crate::platform`, with only `platform/touch.rs` (the game's buttons on the
+glass) left in the client. The game speaks
+`platform::{Event, Key, Size, Window}`; its `winit_backend.rs` is the only
+file that names winit, and that crate the only one that depends on it. Android is the same backend with different behaviour —
 touch instead of a mouse, a surface that goes away when the activity does.
 Do not reach for winit outside that directory.
 
