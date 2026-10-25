@@ -1467,8 +1467,9 @@ async fn read_loop(
                 let mut cut_with = None;
                 if block_id == BLOCK_AIR {
                     // Breaking. Nothing is credited here -- the drop
-                    // goes into the world and is picked up by walking
-                    // over it.
+                    // goes into the world and is picked up by hand
+                    // (`crate::pick_up`), but for a crop, which the
+                    // reaper's other hand gathers (below).
                     //
                     // **What it costs is the tool.** One swing off
                     // whatever is in the selected slot, and if that was
@@ -1799,12 +1800,19 @@ async fn read_loop(
                         }
                         // A nettle cut with a knife gives its bast instead of
                         // its fibre (`types::strips_bast`).
+                        // **A crop reaped goes into the reaper's pack**
+                        // (`crate::reaped_into_the_pack`): dropped exactly as
+                        // any plant's drop is, and taken up before it lands.
+                        let mark = ctx.items.lock().unwrap_or_else(|e| e.into_inner()).mark();
                         if !crate::strip_nettle(&ctx, broken, cut_with, (global_x, global_y, global_z)) {
                             crate::spawn_block_drop(
                                 &ctx,
                                 broken,
                                 (global_x, global_y, global_z),
                             );
+                        }
+                        if crate::reaped_into_the_pack(broken) {
+                            crate::gather_the_harvest(&ctx, &handle, mark, (global_x, global_y, global_z));
                         }
                         // ...and a tuft pulled takes the grass round it: the
                         // turf it stood in is mown (`logic::garden::mow_under`),
@@ -2618,6 +2626,12 @@ async fn read_loop(
                 crate::eat_from_slot(&ctx, &handle, slot as usize);
             }
 
+            // A hand reaching for one thing on the ground, or for an arrow
+            // in a tree. See `crate::pick_up`.
+            ClientMessage::PickUp { entity } => {
+                crate::pick_up(&ctx, &handle, entity);
+            }
+
             ClientMessage::TreatInjury { slot, part } => {
                 crate::treat_from_slot(&handle, slot as usize, part as usize);
             }
@@ -2880,6 +2894,10 @@ fn barred_while_downed(msg: &ClientMessage) -> bool {
         | ClientMessage::TakeSomeFromJug { .. }
         // What saves a body is put into it or onto it.
         | ClientMessage::Eat { .. }
+        // ...or reached for: the dressing dropped beside them is the one
+        // within an arm of a body on the ground, and dragging it in is
+        // what a downed player would do first.
+        | ClientMessage::PickUp { .. }
         | ClientMessage::TreatInjury { .. }
         // A river to drink from, a spark for the hearth beside them. Beds
         // and seats are refused in `use_block` itself.

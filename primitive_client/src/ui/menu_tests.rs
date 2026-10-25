@@ -2088,7 +2088,9 @@ fn not_one_vertex_of_the_desktop_menu_moved() {
     // below the fold, which lengthens the thumb, and the drop row's word
     // is DROP / HOLD: THROW -- forty-two more vertices of letters, and
     // all three numbers move.
-    ("controls", 1788, 17573587330954709822, 1171988644163667583),
+    // ...and PICK UP (`keybinds::Action::PickUp`, E) took E from EAT, which
+    // moved to F: one more row, and both words on the screen changed.
+    ("controls", 1752, 3102339090794066122, 11031974026248921431),
     // Shape only: BACK is the middle third of the panel (`columns`).
     ("credits", 660, 9276851471066569224, 8839627669466572295),
     // Shape only, as the credits.

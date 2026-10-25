@@ -123,8 +123,8 @@ fn break_it(s: &mut Scenario, cell: (i32, i32, i32), seconds: f32) -> bool {
     gone
 }
 
-/// **The nearest thing lying on the ground, walked onto** until the pack
-/// holds more than `before`.
+/// **The nearest thing lying on the ground, walked up to and bent down for**
+/// until the pack holds more than `before`.
 fn pick_up(s: &mut Scenario, before: u32) -> bool {
     for _ in 0..3 {
         if s.inventory.total_items() > before {
@@ -138,7 +138,8 @@ fn pick_up(s: &mut Scenario, before: u32) -> bool {
             .map(|e| DVec3::new(e.x, e.y, e.z))
             .min_by(|a, b| across(*a, here).total_cmp(&across(*b, here)));
         let Some(at) = lying else { return s.until(1.0, |s| s.inventory.total_items() > before) };
-        walk_to(s, at, 0.3, 8.0);
+        walk_to(s, at, 1.2, 8.0);
+        s.pick_up_at(at);
         if s.until(1.5, |s| s.inventory.total_items() > before) {
             return true;
         }
@@ -214,7 +215,8 @@ fn carcass_near(s: &Scenario, near: DVec3, reach: i32) -> Option<(i32, i32, i32)
     found
 }
 
-/// Everything lying on the ground within `reach` of the feet, walked over.
+/// Everything lying on the ground within `reach` of the feet, walked up to
+/// and bent down for.
 fn gather_round(s: &mut Scenario, reach: f64) {
     for _ in 0..3 {
         let here = s.feet();
@@ -226,7 +228,12 @@ fn gather_round(s: &mut Scenario, reach: f64) {
             .filter(|at| across(*at, here) <= reach)
             .collect();
         for at in lying {
-            walk_to(s, at, 0.3, 5.0);
+            // Walked up to -- or, where the walk is stopped short of it (it
+            // used to be enough to come within a step and a half), stood over.
+            if !walk_to(s, at, 1.2, 5.0) {
+                s.stand_at((at.x, at.y - 0.15, at.z));
+            }
+            s.pick_up_at(at);
         }
         s.seconds(1.0);
     }

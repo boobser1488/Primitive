@@ -237,6 +237,24 @@ pub fn is_log(block: BlockId) -> bool {
     crate::wood::is_log(block)
 }
 
+/// Whether a thing lying on the ground with its middle at `at` lies in
+/// `cell`, for a firepit laid there: in the cell's column of air, **or
+/// spilled a hand's width over its edge.**
+///
+/// Things put down in one place make a heap (the server's `items::Heap`),
+/// and a heap is wider than the middle of a cell: the third stick thrown on
+/// two comes down on them and slides off, and the log after it does the
+/// same. The middle of what slid can be over the line, and a fire laid with
+/// three sticks and a log thrown on one spot was a fire short of a log. A
+/// hand's width is what a heap spills by, and it does not reach anything
+/// laid a cell further on. One answer, asked by the server that takes the
+/// makings and by the client that decides whether flint is a strike.
+pub fn lies_in(at: (f64, f64, f64), cell: (i32, i32, i32)) -> bool {
+    const OVER: f64 = 0.35;
+    let (x, z) = (f64::from(cell.0), f64::from(cell.2));
+    at.1.floor() as i32 == cell.1 && at.0 >= x - OVER && at.0 < x + 1.0 + OVER && at.2 >= z - OVER && at.2 < z + 1.0 + OVER
+}
+
 /// Is this fibre?
 #[inline]
 pub fn is_fibre(block: BlockId) -> bool {

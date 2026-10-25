@@ -73,6 +73,9 @@ pub fn step(
     // Handed in rather than read off `input`, which does not know the
     // bindings.
     careful_key: bool,
+    // Whether the pick-up key went down this frame (`Action::PickUp`), for
+    // `careful_key`'s reason.
+    pick_up_pressed: bool,
     inventory: &Inventory,
     player: &Player,
     remote_players: &mut RemotePlayers,
@@ -130,6 +133,12 @@ pub fn step(
     // (`hand::impact_seconds`), which can be after the
     // button was let go, so the button is not the only
     // reason to cast the ray any more.
+    // **The pick-up key**: a hand down for the thing in the crosshair
+    // (`interact::pick_up_aimed`), wherever the hands could swing: not dead,
+    // not paused, not on the ground, the cursor in the world.
+    if pick_up_pressed && can_mine {
+        crate::frame::interact::pick_up_aimed(net, camera, chunks, entities, debug_stats);
+    }
     let held_now = inventory.block_in(input.hotbar_slot);
     // **A raised shield, a drawn bow or a ringing head strikes nobody.** The
     // server refuses all three (`fight::Fighter::lands`); asked here first,

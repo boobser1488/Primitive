@@ -4158,6 +4158,7 @@ fn run(
                         &arms,
                         &input,
                         input.action_down(&settings.keybinds, crate::ui::keybinds::Action::Sprint) || input.uprooting,
+                        input.action_pressed(&settings.keybinds, crate::ui::keybinds::Action::PickUp),
                         &inventory,
                         &player,
                         &mut remote_players,
@@ -6166,7 +6167,7 @@ fn request_break(
         return; // the chunk went away mid-swing
     }
     // Nothing is credited here. The server drops what the block yields
-    // into the world, and it is picked up by walking over it.
+    // into the world, and it is picked up by hand (`ClientMessage::PickUp`).
     net.send(ClientMessage::SetBlock {
         global_x: cell.0,
         global_y: cell.1,
@@ -7093,24 +7094,24 @@ fn drain_network(
                 debug_stats.network_messages_out_this_second += 1;
             }
 
+            // Something taken up off the ground, by this player or one near:
+            // the hand and the thing, where it lay. See `frame::arms::picked_up`.
+            ServerMessage::PickedUp { block, at, .. } => {
+                frame::arms::picked_up(audio, block, glam::DVec3::new(at.0, at.1, at.2));
+            }
+
             ServerMessage::InventoryState { inventory: mut state } => {
                 // Repaired before it is trusted: slot counts and stack
                 // limits change between versions, and this arrived over
                 // a wire.
                 state.sanitize();
-                // Something arrived in the pack that was not there
-                // before. With both screens shut that can only be
-                // something walked over, which is the one case worth a
-                // sound of its own -- a stack moved between two squares
-                // of an open inventory already has one, and crafting
-                // has its own.
-                if state.total_items() > inventory.total_items()
-                    && !inventory_screen.open
-                    && !chest_screen.is_open()
-                            && !station_screen.is_open()
-                {
-                    audio.play(audio::Sfx::Pickup);
-                }
+                // **No sound for the pack growing.** It used to play the
+                // pick-up whenever the pack had more in it with the screens
+                // shut, which could only be something walked over. Nothing
+                // is walked up now; a thing taken up is said by the server,
+                // where it lay (`ServerMessage::PickedUp`), and a pack that
+                // grows for any other reason -- a fish off the line, a
+                // trade -- has a sound of its own.
                 *inventory = state;
                 // A pick-up in progress is only a slot index, and this
                 // may have just changed what is in it.

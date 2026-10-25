@@ -757,7 +757,14 @@ pub type PlayerId = u64;
 /// and takes a hand on the clock at once, and before this it could only tell
 /// the two apart by size -- so a `/time` of a few minutes slid the sun across
 /// the sky. A 78 client reads the count as the next message's bytes.
-pub const PROTOCOL_VERSION: u32 = 79;
+///
+/// **80: things are picked up by hand** -- `ClientMessage::PickUp` (the drop
+/// or the stuck arrow a player reaches for) and `ServerMessage::PickedUp`
+/// (the sound of it, where it lay) appended. A 79 server handed `PickUp`
+/// reads a variant it has never heard of, and a 79 client would wait in
+/// vain to walk anything up: nothing goes into a pack by walking over it
+/// any more.
+pub const PROTOCOL_VERSION: u32 = 80;
 
 /// How often the server tells every client what the clock reads, in the
 /// server's own seconds (its ticks, not the wall).
@@ -2794,6 +2801,15 @@ pub enum ClientMessage {
         channel: String,
         bytes: Vec<u8>,
     },
+    /// **A hand reaching for one thing**: the drop or the stuck arrow
+    /// `entity`, which the player is looking at -- the pick-up key, or the
+    /// use button aimed at it. The server measures the reach from its own
+    /// copy of the eye (`combat::block_within_reach`) and takes what the pack
+    /// has room for; nothing on the ground goes into a pack any other way.
+    /// Appended on eighty.
+    PickUp {
+        entity: EntityId,
+    },
 }
 
 /// Messages the server sends to the client.
@@ -3770,6 +3786,17 @@ pub enum ServerMessage {
         channel: String,
         bytes: Vec<u8>,
     },
+    /// **Something was taken up off the ground**, by `by`, where it lay: a
+    /// thing reached for (`ClientMessage::PickUp`), an arrow pulled out of
+    /// a tree, a sheaf reaped straight into the pack. Sent to everybody
+    /// near, for the sound -- the hand closing and what it closed on, at
+    /// the place it was (`frame::arms::picked_up`) -- because a stone taken
+    /// up is a sound the person beside you hears too. Appended on eighty.
+    PickedUp {
+        by: PlayerId,
+        block: BlockId,
+        at: (f64, f64, f64),
+    },
 }
 
 impl ClientMessage {
@@ -3869,6 +3896,8 @@ impl ClientMessage {
             | ClientMessage::Struggle
             // A mod's bytes: whatever place is in them is the mod's to wrap.
             | ClientMessage::Mod { .. }
+            // An entity, by its id: the server knows where it is.
+            | ClientMessage::PickUp { .. }
             // Slots in the pack, not places in the world.
             | ClientMessage::SealJug { .. }
             | ClientMessage::BreakSeal { .. }
@@ -3945,6 +3974,7 @@ impl ServerMessage {
             ServerMessage::Blood { at, .. }
             | ServerMessage::Staked { at, .. }
             | ServerMessage::Mounted { at, .. }
+            | ServerMessage::PickedUp { at, .. }
             | ServerMessage::Lightning { at, .. } => near(&mut at.0),
             ServerMessage::Posture { at, .. } => {
                 if let Some(at) = at {

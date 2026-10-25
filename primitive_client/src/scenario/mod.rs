@@ -283,6 +283,11 @@ mod raft_tests;
 // what a body meets in them. See `stones_tests`.
 #[cfg(test)]
 mod stones_tests;
+// Things lying on the ground: a heap tipped out in one cell, a thing picked
+// up by looking at it, a drop and an arrow kept over a quit, a field reaped
+// into the pack. See `litter_tests`.
+#[cfg(test)]
+mod litter_tests;
 
 /// One frame, as the game aims for it.
 pub const FRAME: f32 = 1.0 / 60.0;
@@ -1091,6 +1096,40 @@ impl Scenario {
         self.input.set_key(key, down);
     }
 
+    /// **Bends down for the thing lying at `at`**, as a player does: looks
+    /// at it and taps the pick-up key, through the frame's own hands
+    /// (`frame::interact::pick_up_aimed`). Nothing on the ground reaches the
+    /// pack any other way; a scenario that used to walk onto its drops walks
+    /// up to them and calls this.
+    pub fn pick_up_at(&mut self, at: DVec3) {
+        self.look_at(at);
+        self.frame();
+        self.key(Key::KeyE, true);
+        self.frame();
+        self.key(Key::KeyE, false);
+        self.frame();
+    }
+
+    /// Every thing lying within `reach` of the feet, bent down for one by
+    /// one (`pick_up_at`), nearest first.
+    pub fn pick_up_round(&mut self, reach: f64) {
+        let here = self.feet();
+        // The last snapshot's, not everything ever heard: what was picked
+        // up a moment ago is not in it.
+        let mut lying: Vec<DVec3> = self
+            .in_view
+            .iter()
+            .filter(|e| matches!(e.kind, primitive_shared::protocol::EntityKind::Item { .. }))
+            .map(|e| DVec3::new(e.x, e.y, e.z))
+            .filter(|at| at.distance(here) <= reach)
+            .collect();
+        lying.sort_by(|a, b| a.distance(here).total_cmp(&b.distance(here)));
+        for at in lying {
+            self.pick_up_at(at);
+        }
+        self.seconds(0.3);
+    }
+
     /// **The right click, through the frame's own dispatch.**
     ///
     /// It was a copy of that arm: the harness decided for itself what a
@@ -1107,6 +1146,10 @@ impl Scenario {
     /// What stays outside it is a raft and somebody lying on the ground.
     pub fn use_aimed(&mut self) {
         let held = self.inventory.block_in(self.input.hotbar_slot);
+        // A thing lying in the crosshair first, as `on_mouse_button` asks.
+        if crate::frame::interact::right_click_on_a_thing_lying(held, &self.net, &self.camera, &self.chunks, &self.sim, &mut self.debug) {
+            return;
+        }
         if crate::frame::interact::right_click_on_an_animal(
             held,
             self.horseback.is_some(),
@@ -1673,6 +1716,7 @@ impl Scenario {
             &self.arms,
             &self.input,
             self.input.action_down(&self.settings.keybinds, Action::Sprint) || self.input.uprooting,
+            self.input.action_pressed(&self.settings.keybinds, Action::PickUp),
             &self.inventory,
             &self.player,
             &mut self.remote,
@@ -1963,6 +2007,11 @@ impl Scenario {
                 // The ground, through the game's own arm (`logic::ground`):
                 // the shaking a scenario asserts on is the shaking a player
                 // would have felt.
+                // A thing taken up off the ground, heard where it lay, by the
+                // game's own arm (`frame::arms::picked_up`).
+                ServerMessage::PickedUp { block, at, .. } => {
+                    crate::frame::arms::picked_up(&self.audio, *block, DVec3::new(at.0, at.1, at.2));
+                }
                 ServerMessage::Upheaval { told } => {
                     crate::logic::ground::told(told, self.player.position, &mut self.shake, &mut self.particles, &self.audio);
                 }

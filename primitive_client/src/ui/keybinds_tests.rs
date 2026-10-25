@@ -168,3 +168,58 @@ fn settings_survive_being_written_and_read_back() {
     assert_eq!(back.key(Action::Drop), Some(KeyCode::KeyG));
     assert_eq!(back.key(Action::Forward), Some(KeyCode::KeyW));
 }
+
+/// A settings file as every one written before the pick-up key: every
+/// action named, eating on E, no pick-up.
+fn a_file_from_before_the_pick_up_key(extra: &str) -> Keybinds {
+    let mut text = String::new();
+    for action in Action::ALL {
+        if action == Action::PickUp {
+            continue;
+        }
+        let key = if action == Action::Eat { KeyCode::KeyE } else { action.default_key() };
+        text.push_str(&format!("{} = \"{}\"\n", action.key(), key_name(key)));
+    }
+    text.push_str(extra);
+    let mut binds: Keybinds = toml::from_str(&format!("[bound]\n{text}")).expect("parse");
+    binds.sanitize();
+    binds
+}
+
+#[test]
+fn a_file_with_eating_on_e_comes_back_with_e_picking_up_and_eating_on_f() {
+    let binds = a_file_from_before_the_pick_up_key("");
+    assert_eq!(binds.key(Action::PickUp), Some(KeyCode::KeyE), "E does not pick up");
+    assert_eq!(binds.key(Action::Eat), Some(KeyCode::KeyF), "eating did not move to F");
+}
+
+#[test]
+fn a_player_who_had_something_of_their_own_on_f_keeps_it_and_eating_waits_for_a_key() {
+    // Somebody who bound the map to F: the move must not take it.
+    let mut text = String::new();
+    for action in Action::ALL {
+        if action == Action::PickUp {
+            continue;
+        }
+        let key = match action {
+            Action::Eat => KeyCode::KeyE,
+            Action::Map => KeyCode::KeyF,
+            other => other.default_key(),
+        };
+        text.push_str(&format!("{} = \"{}\"\n", action.key(), key_name(key)));
+    }
+    let mut binds: Keybinds = toml::from_str(&format!("[bound]\n{text}")).expect("parse");
+    binds.sanitize();
+    assert_eq!(binds.key(Action::Map), Some(KeyCode::KeyF), "the player's own F was taken");
+    assert_eq!(binds.key(Action::PickUp), Some(KeyCode::KeyE));
+    assert_eq!(binds.key(Action::Eat), None, "eating was left on a key somebody else has");
+}
+
+#[test]
+fn eating_rebound_by_the_player_is_left_where_they_put_it() {
+    let mut binds = Keybinds::default();
+    binds.bind(Action::Eat, KeyCode::KeyH);
+    binds.sanitize();
+    assert_eq!(binds.key(Action::Eat), Some(KeyCode::KeyH));
+    assert_eq!(binds.key(Action::PickUp), Some(KeyCode::KeyE));
+}

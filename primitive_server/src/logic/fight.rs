@@ -661,38 +661,9 @@ pub(crate) fn tick_arrows(ctx: &Arc<Context>, handles: &[Arc<players::PlayerHand
             }
         }
     }
-    // Walking up to a stuck arrow takes it.
-    for handle in handles {
-        let feet = {
-            let state = handle.state.lock().unwrap_or_else(|e| e.into_inner());
-            if state.vitals.is_dead() {
-                continue;
-            }
-            state.position
-        };
-        let taken = ctx.arrows.lock().unwrap_or_else(|e| e.into_inner()).take_near(feet);
-        if taken.is_empty() {
-            continue;
-        }
-        let mut back = Vec::new();
-        {
-            let mut state = handle.state.lock().unwrap_or_else(|e| e.into_inner());
-            for arrow in taken {
-                if state.inventory.add(arrow.block, 1) > 0 {
-                    back.push(arrow);
-                } else {
-                    state.inventory_dirty = true;
-                }
-            }
-        }
-        if !back.is_empty() {
-            let mut arrows = ctx.arrows.lock().unwrap_or_else(|e| e.into_inner());
-            for arrow in back {
-                arrows.put_back(arrow);
-            }
-        }
-        crate::send_inventory(handle);
-    }
+    // A stuck arrow is pulled out by a hand that reaches for it
+    // (`crate::pick_up`); walking past it used to take it, into a pack that
+    // had not asked. See `arrows::Arrows::pull_out`.
 }
 
 /// The point a step back along a flight from where it arrived: where an

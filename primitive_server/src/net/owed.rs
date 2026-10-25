@@ -191,6 +191,7 @@ fn kind_of(message: &ServerMessage) -> Kind {
         | M::Struck { .. }
         | M::Flinch { .. }
         | M::ArrowStruck { .. }
+        | M::PickedUp { .. }
         | M::Upheaval { .. }
         | M::TreeFall(_)
         | M::Tracks(_)

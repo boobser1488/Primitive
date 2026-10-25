@@ -7,7 +7,8 @@
 //! players and the animals, and ends one of four ways:
 //!
 //! * **in a block** -- it stays, point in, shaft out along the way it was
-//!   going, until somebody walks up to it (`take_near`) or the block goes;
+//!   going, until somebody reaches for it (`pull_out`) or the block goes --
+//!   and it stays over a quit (`save`);
 //! * **in an animal** -- it stays in the animal, moving with it, and falls
 //!   to the ground where the animal falls;
 //! * **in a person** -- it is spent on them (`lib::arrow_hit_player`) and
@@ -42,12 +43,11 @@
 //!
 //! ## Why stuck arrows are not dropped items
 //!
-//! A dropped item is a spinning cube of its picture lying on the ground,
-//! picked up by walking over it. An arrow in a tree is at head height,
-//! pointing the way it flew, and is picked up by walking up to the tree.
-//! The pick-up rule is the item's (`items::PICKUP_RANGE`'s distance to the
-//! body), and the picture is its own (`EntityKind::Arrow`). What falls out of
-//! a dead animal or off a shield *is* a dropped item: it is lying on the
+//! A dropped item is its picture lying on the ground. An arrow in a tree is
+//! at head height, pointing the way it flew. Both are taken the same way --
+//! looked at and reached for (`ClientMessage::PickUp`, `crate::pick_up`) --
+//! and the picture is the arrow's own (`EntityKind::Arrow`). What falls out
+//! of a dead animal or off a shield *is* a dropped item: it is lying on the
 //! ground, and it should look like it.
 
 use primitive_shared::archery::{Flight, Landed};
@@ -76,11 +76,8 @@ pub const MOST_ARROWS: usize = 512;
 /// straight up comes down on the archer who shot it.
 const OWN_BODY_SECONDS: f32 = 0.3;
 
-/// How close a body has to come to a stuck arrow to take it: the dropped
-/// stack's reach, to the body's box.
-const TAKE_REACH: f64 = 1.4;
-/// ...and how long after it stuck before it can be: long enough to see it
-/// land.
+/// How long after it stuck before a stuck arrow can be pulled out: long
+/// enough to see it land.
 const TAKE_AFTER: f32 = 0.6;
 
 /// The chance of breaking is this much lower into something soft -- wood,
@@ -485,37 +482,108 @@ impl Arrows {
         self.arrows.retain(|a| a.id != arrow);
     }
 
-    /// The stuck arrows a body at `feet` is close enough to take, taken out
-    /// of the world. The caller puts them in the pack and gives back
-    /// (`put_back`) what does not fit.
-    pub fn take_near(&mut self, feet: (f64, f64, f64)) -> Vec<Arrow> {
-        let half = f64::from(primitive_shared::geometry::PLAYER_HALF_WIDTH);
-        let top = f64::from(primitive_shared::geometry::PLAYER_HEIGHT);
-        let near = |at: (f64, f64, f64)| {
-            let dx = (at.0 - feet.0).abs() - half;
-            let dz = (at.2 - feet.2).abs() - half;
-            let dy = if at.1 < feet.1 { feet.1 - at.1 } else { (at.1 - (feet.1 + top)).max(0.0) };
-            let (dx, dz) = (dx.max(0.0), dz.max(0.0));
-            dx * dx + dy * dy + dz * dz <= TAKE_REACH * TAKE_REACH
+    /// What the stuck arrow `id` is and where its shaft is, if it is stuck
+    /// in a block and has been long enough to be seen there: what a hand
+    /// reaching for it (`crate::pick_up`) is measured to. `None` for one in
+    /// the air or in an animal -- an arrow in a deer is the deer's until it
+    /// falls out of it.
+    pub fn stuck(&self, id: EntityId) -> Option<(BlockId, (f64, f64, f64))> {
+        self.arrows
+            .iter()
+            .find(|a| a.id == id && matches!(a.place, Where::Stuck { .. }) && a.still_for >= TAKE_AFTER)
+            .map(|a| (a.block, a.position()))
+    }
+
+    /// **Pulls the stuck arrow `id` out**, whole -- the breaking was rolled
+    /// when it went in -- and answers what it was. See `stuck`.
+    ///
+    /// It used to come out of the tree by itself the moment a body walked
+    /// within `TAKE_REACH` of it, into a pack that had not asked: a hunter
+    /// crossing a glade picked up arrows they had not looked at. Now it is a
+    /// hand on the shaft, the same as anything on the ground (`ClientMessage::PickUp`).
+    pub fn pull_out(&mut self, id: EntityId) -> Option<BlockId> {
+        let index = self
+            .arrows
+            .iter()
+            .position(|a| a.id == id && matches!(a.place, Where::Stuck { .. }) && a.still_for >= TAKE_AFTER)?;
+        Some(self.arrows.swap_remove(index).block)
+    }
+
+    /// **Writes every arrow stuck in a block**, atomically: what it is, who
+    /// shot it, where its point is, which way it points, the cell holding it
+    /// and how long it has been there -- so a volley into a hillside is still
+    /// in the hillside after a quit, and ten minutes are counted from when it
+    /// went in (`STUCK_SECONDS`).
+    ///
+    /// Not the arrows in the air, which are a second of flight, nor the ones
+    /// in an animal: the wild animals are not kept, and an arrow in a deer
+    /// that is not there tomorrow is an arrow that went with it.
+    pub fn save(&self, dir: &std::path::Path) -> std::io::Result<usize> {
+        std::fs::create_dir_all(dir)?;
+        let arrows: Vec<SavedArrow> = self
+            .arrows
+            .iter()
+            .filter_map(|a| match a.place {
+                Where::Stuck { at, heading, cell } => Some(SavedArrow {
+                    block: a.block,
+                    shooter: a.shooter,
+                    at,
+                    heading,
+                    cell,
+                    still_for: a.still_for,
+                }),
+                _ => None,
+            })
+            .collect();
+        let count = arrows.len();
+        let bytes = bincode::serialize(&ArrowsFile { version: ARROWS_FILE_VERSION, arrows })
+            .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))?;
+        let final_path = dir.join("arrows.bin");
+        let tmp_path = final_path.with_extension("bin.tmp");
+        std::fs::write(&tmp_path, &bytes)?;
+        std::fs::rename(&tmp_path, &final_path)?;
+        Ok(count)
+    }
+
+    /// Reads them back, stuck where they were, under ids of this process.
+    /// A missing, unreadable or newer file is no arrows -- see
+    /// `items::Items::load` for the bargain, and the version read first for
+    /// the same reason it is there.
+    pub fn load(&mut self, dir: &std::path::Path) -> std::io::Result<usize> {
+        let bytes = match std::fs::read(dir.join("arrows.bin")) {
+            Ok(bytes) => bytes,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(0),
+            Err(e) => return Err(e),
         };
-        let mut taken = Vec::new();
-        self.arrows.retain(|a| {
-            let takes = matches!(a.place, Where::Stuck { .. }) && a.still_for >= TAKE_AFTER && near(a.position());
-            if takes {
-                taken.push(*a);
+        let version: Option<u32> = bytes.get(..4).and_then(|head| bincode::deserialize(head).ok());
+        if version != Some(ARROWS_FILE_VERSION) {
+            return Ok(0);
+        }
+        let Ok(file) = bincode::deserialize::<ArrowsFile>(&bytes) else {
+            return Ok(0);
+        };
+        let mut loaded = 0;
+        for saved in file.arrows {
+            let finite = [saved.at.0, saved.at.1, saved.at.2].iter().all(|v| v.is_finite()) && saved.still_for.is_finite();
+            if !finite || !primitive_shared::types::is_known_block(saved.block) || self.arrows.len() >= MOST_ARROWS {
+                continue;
             }
-            !takes
-        });
-        taken
+            self.next += 1;
+            self.arrows.push(Arrow {
+                id: entity_id(EntitySource::Arrow, self.next),
+                block: saved.block,
+                shooter: saved.shooter,
+                wear: 0,
+                place: Where::Stuck { at: saved.at, heading: saved.heading, cell: saved.cell },
+                still_for: saved.still_for.clamp(0.0, STUCK_SECONDS),
+            });
+            loaded += 1;
+        }
+        Ok(loaded)
     }
 
-    /// An arrow that was taken and would not fit, back where it was.
-    pub fn put_back(&mut self, arrow: Arrow) {
-        self.arrows.push(arrow);
-    }
-
-    /// An arrow put straight into a block, for a test or a scenario.
-    #[cfg(test)]
+    /// An arrow put straight into a block, for a test or a scenario
+    /// (`Server::stick_arrow`).
     pub fn stick(&mut self, shooter: PlayerId, block: BlockId, at: (f64, f64, f64), cell: (i32, i32, i32)) -> EntityId {
         self.next += 1;
         let id = entity_id(EntitySource::Arrow, self.next);
@@ -528,6 +596,26 @@ impl Arrows {
     pub fn set_seed(&mut self, seed: u64) {
         self.seed = seed;
     }
+}
+
+/// The version `arrows.bin` is written at. See `Arrows::load`.
+const ARROWS_FILE_VERSION: u32 = 1;
+
+#[derive(serde::Serialize, serde::Deserialize)]
+struct ArrowsFile {
+    version: u32,
+    arrows: Vec<SavedArrow>,
+}
+
+/// One arrow stuck in a block, as `arrows.bin` holds it.
+#[derive(serde::Serialize, serde::Deserialize)]
+struct SavedArrow {
+    block: BlockId,
+    shooter: PlayerId,
+    at: (f64, f64, f64),
+    heading: (f32, f32, f32),
+    cell: (i32, i32, i32),
+    still_for: f32,
 }
 
 /// What a flight met: a person or an animal.

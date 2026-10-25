@@ -1210,6 +1210,13 @@ impl Server {
         self.ctx.items.lock().unwrap_or_else(|e| e.into_inner()).spawn(block, 1, at, (0.0, 0.0, 0.0), None, Instant::now())
     }
 
+    /// An arrow of `block` stuck point-first at `at` in the block at `cell`,
+    /// shot by nobody, for a scenario that needs one in a tree without a bow
+    /// drawn: the arrow store's own record, saved and pulled out like any.
+    pub fn stick_arrow(&self, block: primitive_shared::types::BlockId, at: (f64, f64, f64), cell: (i32, i32, i32)) -> primitive_shared::protocol::EntityId {
+        self.ctx.arrows.lock().unwrap_or_else(|e| e.into_inner()).stick(0, block, at, cell)
+    }
+
     /// Where every drop of `block` is, for a scenario following one.
     pub fn items_of(&self, block: primitive_shared::types::BlockId) -> Vec<(f64, f64, f64)> {
         self.ctx
@@ -2259,6 +2266,26 @@ fn build_context_keyed(
     // A world saved before carcasses spoiled has none, which reads as
     // "every kill out there is fresh" -- see `logic::carrion`.
     let mut carrion = carrion::Carrion::new();
+    // ...and what was lying on the ground and stuck in it: the drops, each as
+    // old as it was, and the arrows in the trees. A world saved before either
+    // was kept has none -- the ground as every restart used to leave it. See
+    // `items::Items::load` and `arrows::Arrows::load`.
+    let mut litter = items::Items::new();
+    let mut stuck = logic::arrows::Arrows::new();
+    if let Some(dir) = &world_dir {
+        match litter.load(dir, Instant::now()) {
+            Ok(0) => {}
+            Ok(n) if options.logging => println!("[world] {n} thing(s) lying on the ground"),
+            Ok(_) => {}
+            Err(e) => eprintln!("[world] could not load what was lying on the ground: {e}"),
+        }
+        match stuck.load(dir) {
+            Ok(0) => {}
+            Ok(n) if options.logging => println!("[world] {n} arrow(s) stuck where they were shot"),
+            Ok(_) => {}
+            Err(e) => eprintln!("[world] could not load the stuck arrows: {e}"),
+        }
+    }
     if let Some(dir) = &world_dir {
         match carrion.load(dir) {
             Ok(0) => {}
@@ -2597,7 +2624,7 @@ fn build_context_keyed(
             mechanics
         }),
         spills: std::sync::Mutex::new(water::Spills::new()),
-        items: std::sync::Mutex::new(items::Items::new()),
+        items: std::sync::Mutex::new(litter),
         fires: std::sync::Mutex::new(fires),
         pits: std::sync::Mutex::new(pits),
         wildfire: std::sync::Mutex::new(wildfire),
@@ -2609,7 +2636,7 @@ fn build_context_keyed(
         fishing: std::sync::Mutex::new(fishing),
         animals: std::sync::Mutex::new(herd),
         rafts: std::sync::Mutex::new(rafts),
-        arrows: std::sync::Mutex::new(logic::arrows::Arrows::new()),
+        arrows: std::sync::Mutex::new(stuck),
         tracks: std::sync::Mutex::new(logic::tracks::Tracks::new()),
         sky: std::sync::Mutex::new(weather::Sky::new()),
         storm: std::sync::Mutex::new(lightning::Storm::new()),
@@ -3626,9 +3653,8 @@ async fn tick_loop(ctx: Arc<Context>) {
 
         // --- dropped items ---
         //
-        // Stepped every tick, then offered to each player in range. The
-        // pickup pass holds the item list and one player's lock at a
-        // time, never both across an await -- there are none here.
+        // Stepped every tick, and that is all: nothing on the ground goes
+        // into a pack unless a hand reaches for it (`pick_up`).
         // --- tumbleweeds ---
         //
         // Before the drops are stepped, because they are drops: a ball that
@@ -3668,66 +3694,7 @@ async fn tick_loop(ctx: Arc<Context>) {
 
         {
             let now = Instant::now();
-            // Which cells hold items at all, sampled once after the
-            // step. The pickup pass below filters players against this
-            // *before* touching the items mutex or their own state
-            // lock: on a big server nearly everyone is standing nowhere
-            // near a drop, and the old shape took both locks for each
-            // of them anyway just to find that out.
-            let occupied = {
-                let mut items = ctx.items.lock().unwrap_or_else(|e| e.into_inner());
-                items.step(&ctx.world, tick_duration.as_secs_f32(), now);
-                items.occupied_cells()
-            };
-
-            if !occupied.is_empty() {
-                for handle in &handles {
-                    let (feet, dead) = {
-                        let state = handle.state.lock().unwrap_or_else(|e| e.into_inner());
-                        (state.position, state.vitals.is_dead())
-                    };
-                    if dead {
-                        continue; // a corpse does not pick things up
-                    }
-                    if !items::Items::any_within_reach(feet, &occupied) {
-                        continue; // nothing on the ground anywhere near
-                    }
-                    let mut took_something = false;
-                    // What was actually taken, collected here and
-                    // announced *after* both locks are let go. A mod
-                    // called from inside `collect_near` would be a mod
-                    // called while the item store and somebody's pack
-                    // are both held, which is the one thing this
-                    // subsystem forbids -- and is why
-                    // `Event::ItemPickedUp` is not cancellable.
-                    let mut taken_stacks: Vec<(primitive_shared::types::BlockId, u32)> =
-                        Vec::new();
-                    {
-                        let mut items = ctx.items.lock().unwrap_or_else(|e| e.into_inner());
-                        let mut state = handle.state.lock().unwrap_or_else(|e| e.into_inner());
-                        items.collect_near(handle.id, feet, now, |block, count, damage| {
-                            // Whatever does not fit stays on the ground.
-                            // `add_worn`, not `add`: picking a thing up
-                            // must not change any fact about it, and
-                            // wear is a fact about it.
-                            let left = state.inventory.add_worn(block, count, damage);
-                            let taken = count - left;
-                            if taken > 0 {
-                                state.inventory_dirty = true;
-                                took_something = true;
-                                taken_stacks.push((block, taken));
-                            }
-                            taken
-                        });
-                    }
-                    if took_something {
-                        send_inventory(handle);
-                        for (block, count) in taken_stacks {
-                            item_picked_up(&ctx, handle.id, block, count);
-                        }
-                    }
-                }
-            }
+            ctx.items.lock().unwrap_or_else(|e| e.into_inner()).step(&ctx.world, tick_duration.as_secs_f32(), now);
         }
 
         // **Whatever a full queue refused, again** -- after the pick-ups,
@@ -17499,6 +17466,117 @@ pub(crate) fn tree_felled(
 }
 
 /// A stack came off the ground.
+/// **A hand reaching for one thing**: the drop or the stuck arrow `entity`
+/// that the player is looking at (`ClientMessage::PickUp`).
+///
+/// Measured from the server's own copy of the eye to the thing, at a hand's
+/// reach to a block (`combat::block_within_reach`) -- the crosshair's own
+/// reach, so nothing the crosshair offers is refused and nothing past it is
+/// taken. What the pack has no room for stays where it lay; a thing somebody
+/// else took first is simply not there. Whatever went in is said to
+/// everybody near (`ServerMessage::PickedUp`), for the sound.
+///
+/// **There is no other way onto a pack from the ground.** Walking within a
+/// step and a half of a drop used to take it -- and an arrow out of a tree,
+/// and the sticks a player had thrown down by a firepit the moment they
+/// shifted their feet -- so that a field crossed was a field gathered. A
+/// person bends down for a thing they want; the rest stays on the ground.
+pub(crate) fn pick_up(ctx: &Arc<Context>, handle: &Arc<players::PlayerHandle>, entity: primitive_shared::protocol::EntityId) {
+    use primitive_shared::protocol::{entity_source, EntitySource};
+    let (eye, dead) = {
+        let state = handle.state.lock().unwrap_or_else(|e| e.into_inner());
+        let feet = state.position;
+        ((feet.0, feet.1 + f64::from(primitive_shared::geometry::EYE_HEIGHT), feet.2), state.vitals.is_dead())
+    };
+    if dead {
+        return;
+    }
+    let reachable = |at: (f64, f64, f64)| primitive_shared::combat::block_within_reach(eye, at);
+    let taken = match entity_source(entity) {
+        Some(EntitySource::Item) => {
+            // The items, then the pack: the order the step takes them in, and
+            // never both across anything that could call a mod.
+            let mut items = ctx.items.lock().unwrap_or_else(|e| e.into_inner());
+            if !items.position_of(entity).is_some_and(reachable) {
+                return;
+            }
+            let mut state = handle.state.lock().unwrap_or_else(|e| e.into_inner());
+            items.pick_up(entity, |block, count, damage| {
+                // `add_worn`, not `add`: picking a thing up must not change
+                // any fact about it, and wear is a fact about it.
+                count - state.inventory.add_worn(block, count, damage)
+            })
+        }
+        Some(EntitySource::Arrow) => {
+            let mut arrows = ctx.arrows.lock().unwrap_or_else(|e| e.into_inner());
+            let Some((block, at)) = arrows.stuck(entity).filter(|&(_, at)| reachable(at)) else {
+                return;
+            };
+            let mut state = handle.state.lock().unwrap_or_else(|e| e.into_inner());
+            if state.inventory.add(block, 1) > 0 {
+                return; // no room: it stays in the tree
+            }
+            arrows.pull_out(entity);
+            Some(items::Taken { block, count: 1, at })
+        }
+        _ => None,
+    };
+    let Some(taken) = taken.filter(|taken| taken.count > 0) else {
+        return;
+    };
+    handle.state.lock().unwrap_or_else(|e| e.into_inner()).inventory_dirty = true;
+    send_inventory(handle);
+    logic::fight::broadcast_near(ctx, taken.at, ServerMessage::PickedUp { by: handle.id, block: taken.block, at: taken.at });
+    item_picked_up(ctx, handle.id, taken.block, taken.count);
+}
+
+/// **Whether a plant broken by a hand goes straight into the pack** rather
+/// than onto the ground: a crop, reaped. Wheat, millet and cotton at every
+/// stage a hand can take them, wild wheat, and a bush or a cloudberry picked
+/// of its berries.
+///
+/// A field reaped used to be a field of sheaves on the ground, each to be
+/// walked over -- and with walking over gone, each to be bent for: forty
+/// stalks of wheat would be eighty gestures for one. A reaper's free hand
+/// gathers the stalks the other hand cuts, which is what a harvest is. A
+/// full pack still lets them fall where they were cut.
+pub(crate) fn reaped_into_the_pack(broken: primitive_shared::types::BlockId) -> bool {
+    use primitive_shared::types as t;
+    matches!(
+        t::block_kind(broken),
+        t::BLOCK_WHEAT
+            | t::BLOCK_WHEAT_RIPE
+            | t::BLOCK_WILD_WHEAT
+            | t::BLOCK_MILLET_PLANT
+            | t::BLOCK_MILLET_RIPE
+            | t::BLOCK_COTTON_PLANT
+            | t::BLOCK_COTTON_RIPE
+            | t::BLOCK_BERRY_BUSH
+            | t::BLOCK_CLOUDBERRY
+    )
+}
+
+/// Takes what a reaped plant just dropped (`Items::take_spawned_since` from
+/// `mark`) into the reaper's pack, and says it as a pick-up where the plant
+/// stood. See `reaped_into_the_pack`.
+pub(crate) fn gather_the_harvest(ctx: &Arc<Context>, handle: &Arc<players::PlayerHandle>, mark: u64, at: (i32, i32, i32)) {
+    let taken = {
+        let mut items = ctx.items.lock().unwrap_or_else(|e| e.into_inner());
+        let mut state = handle.state.lock().unwrap_or_else(|e| e.into_inner());
+        items.take_spawned_since(mark, |block, count, damage| count - state.inventory.add_worn(block, count, damage))
+    };
+    let Some(&(first, _)) = taken.first() else {
+        return;
+    };
+    handle.state.lock().unwrap_or_else(|e| e.into_inner()).inventory_dirty = true;
+    send_inventory(handle);
+    let middle = (f64::from(at.0) + 0.5, f64::from(at.1) + 0.5, f64::from(at.2) + 0.5);
+    logic::fight::broadcast_near(ctx, middle, ServerMessage::PickedUp { by: handle.id, block: first, at: middle });
+    for (block, count) in taken {
+        item_picked_up(ctx, handle.id, block, count);
+    }
+}
+
 pub(crate) fn item_picked_up(
     ctx: &Arc<Context>,
     player: PlayerId,

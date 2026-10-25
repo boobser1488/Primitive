@@ -104,6 +104,76 @@ pub fn right_click_on_an_animal(
     false
 }
 
+/// **The hand reaching for the thing in the crosshair**: a drop on the
+/// ground or an arrow stuck in a block, within a hand's reach of the eye
+/// and with nothing solid between (`Entities::aimed_pickup`). Answers whether
+/// there was one to reach for -- and so whether the gesture was taken.
+///
+/// The pick-up key's, always; and the use button's -- a right click, a tap
+/// on the glass -- when the crosshair is on a thing rather than on the
+/// ground under it (`events::on_mouse_button`), so a phone, which has no
+/// keys, picks things up with the gesture it does everything else with.
+///
+/// **The only way anything reaches the pack from the ground.** It used to be
+/// walking over it, and that is gone: see `items` on the server. What the
+/// server says back is the pack, and the sound of the thing taken up where
+/// it lay (`ServerMessage::PickedUp`, `frame::arms::picked_up`) -- not here,
+/// so a reach that found nothing, or a full pack, makes no sound at all.
+pub fn pick_up_aimed(
+    net: &network::NetworkHandle,
+    camera: &Camera,
+    chunks: &ChunkManager,
+    entities: &logic::entities::Entities,
+    debug_stats: &mut DebugStats,
+) -> bool {
+    let Some(entity) = aimed_pickup(camera, chunks, entities) else {
+        return false;
+    };
+    net.send(ClientMessage::PickUp { entity });
+    debug_stats.network_messages_out_this_second += 1;
+    true
+}
+
+/// **The use button on a thing in the crosshair** -- a drop on the ground,
+/// an arrow in a tree -- which takes it up before the ground under it is
+/// used. The tap on the glass is this same click, so a phone, with no
+/// pick-up key, takes things up the way it does everything else. Answers
+/// whether it was taken.
+///
+/// **Except flint at the makings of a fire**: struck at sticks and a log
+/// lying on the ground it lights them (`ground_fire_claim`), and the
+/// crosshair is on the sticks. Here rather than in `events` so that the
+/// scenarios' right click (`Scenario::use_aimed`) is the game's.
+pub fn right_click_on_a_thing_lying(
+    held: Option<BlockId>,
+    net: &network::NetworkHandle,
+    camera: &Camera,
+    chunks: &ChunkManager,
+    entities: &logic::entities::Entities,
+    debug_stats: &mut DebugStats,
+) -> bool {
+    !ground_fire_claim(chunks, entities, aimed_block(chunks, camera), held) && pick_up_aimed(net, camera, chunks, entities, debug_stats)
+}
+
+/// What the pick-up gesture would reach for: see `pick_up_aimed`.
+///
+/// **A tuft of grass in front of it is not in the way.** A thing dropped in
+/// a meadow lies in the cell a tuft stands in as often as not, and the
+/// block ray stops at the tuft -- it is something a hand can pull -- so
+/// "nothing between" asked as the animals ask it found the grass between
+/// the eye and every stone lying in it. What is in the way is something a
+/// body would bump into (`types::is_collidable`).
+pub fn aimed_pickup(camera: &Camera, chunks: &ChunkManager, entities: &logic::entities::Entities) -> Option<primitive_shared::protocol::EntityId> {
+    entities
+        .aimed_pickup(camera.position, camera.forward(), INTERACT_RANGE)
+        .filter(|&(_, distance)| {
+            physics::raycast_block(chunks, camera.position, camera.forward(), distance)
+                .and_then(|(cell, _)| chunks.block_at(cell.0, cell.1, cell.2))
+                .is_none_or(|block| !primitive_shared::types::is_collidable(block))
+        })
+        .map(|(id, _)| id)
+}
+
 /// **Is there a horse at hand**, for the act button on the glass
 /// (`platform::touch::HorseAtHand`): ridden, or -- on foot -- in the
 /// crosshair, in reach, with nothing between, wearing saddlebags. The same
