@@ -106,6 +106,12 @@ bad_engine_platform = { path = "../engine/bad_engine_platform" }
 # The game's sounds -- the bank, the recordings, the soundscape, the
 # moods and motifs the composer is handed -- stayed here.
 bad_engine_audio = { path = "../engine/bad_engine_audio" }
+# The interface's machinery -- Bad Engine's UI crate, which was most of
+# `src/ui/widgets.rs`, the text field, the input method's mirror, the
+# key-binding and style-sheet mechanisms and the font's metrics. The
+# screens, the font sheet, the game's style sheet and its actions stayed
+# here.
+bad_engine_ui = { path = "../engine/bad_engine_ui" }
 
 [target.'cfg(not(target_os = "android"))'.dependencies]
 # Native mods in a singleplayer world -- and everywhere except a phone.
@@ -163,3 +169,12 @@ primitive_server = { path = "../primitive_server", default-features = false, fea
 # (`the_sky_shader_compiles_for_a_phone`); wgpu's own GL backend already
 # builds naga with it, so this adds nothing to a build that has a GL path.
 naga = { version = "0.19", features = ["wgsl-in", "glsl-out"] }
+# The interface's test tools and its rasteriser, **for the tests and
+# nowhere else**: the recorders of what a painter wrote, the thread's own
+# pretend skin, phone and sheet, the contrast arithmetic -- `#[cfg(test)]`
+# while they were in this crate, which a dependency's tests cannot see --
+# and the CPU painting `ui::snapshot` and the golden frames are made of.
+# Cargo unites features only for the build that asks, so the game has
+# none of it; a binary built by `cargo test` itself is a test build and
+# draws its pictures and sheet per thread.
+bad_engine_ui = { path = "../engine/bad_engine_ui", features = ["test-support", "snapshot"] }

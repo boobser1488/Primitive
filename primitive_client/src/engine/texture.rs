@@ -1711,139 +1711,10 @@ pub fn has_glyph(c: char) -> bool {
 }
 
 /// Where the font lives in the texture array, and where in a layer each
-/// glyph sits.
-///
-/// ## Why a glyph is not a layer any more
-///
-/// It was, and that was the point of the whole arrangement: one glyph
-/// per array layer makes a character one textured quad instead of the
-/// dozen a per-pixel renderer needs. What it cost was **179 layers**,
-/// one per entry in `GLYPHS` -- against an array that wgpu's default
-/// limits cap at 256. 1.5 added twenty-odd block textures, the array
-/// came to 260, and the game refused to create it at all.
-///
-/// That cap turned out to be wgpu's portability floor rather than the
-/// card's answer -- the card offers 2048, and the game now asks for it
-/// (see `renderer::terrain_limits`). The packing stays regardless: it is
-/// what makes a font cost fifteen layers instead of a hundred and
-/// seventy-nine, and layers spent on glyphs are layers not spent on the
-/// world.
-///
-/// So the glyphs are *packed*: as many per layer as the resolution has
-/// room for, laid out in a grid, and this carries where each one landed.
-/// Nothing about the drawing changes except that a glyph quad starts at
-/// an offset rather than at the corner.
-///
-/// **Since the font went to sixteen by sixteen** (`font::CELL`) a glyph's
-/// quad is ten texels by sixteen, and its cell eleven by seventeen with
-/// the gap: two to a layer at the pack's 32x32, so the 186 glyphs cost 93
-/// layers where the six-by-nine face cost 16. The display face that went
-/// with it (a second hand for titles, 93 layers of its own) is gone, so
-/// the font as a whole is sixteen layers *cheaper* than it was. At a
-/// 16x16 pack a glyph has a layer to itself.
-///
-/// The cells are strided rather than packed edge to edge, which leaves a
-/// gap of empty texels between neighbours. That is not tidiness: the
-/// interface reads a glyph four times a pixel (`hotbar.wgsl`), and the
-/// tap a quarter of a pixel past a quad's edge lands in the gap rather
-/// than in the next letter. See `font::CELL_WIDTH`.
-///
-/// `Copy` and small, so it is passed by value to everything that draws
-/// text rather than reached for through the renderer.
-#[derive(Debug, Clone, Copy)]
-pub struct FontAtlas {
-    /// Where the glyphs start in the texture array.
-    ///
-    /// A field rather than the constant it was, because the font moved
-    /// to the **end** of the array in 1.5 and the end is not a fixed
-    /// place -- it is one past however many block images the pack turned
-    /// out to have.
-    pub base: u32,
-    /// Fraction of the layer one glyph covers: `6/resolution` by
-    /// `9/resolution` at the stock size. Measured from wherever the
-    /// glyph's cell starts -- see `place`.
-    pub u_max: f32,
-    pub v_max: f32,
-    /// How many glyphs share a layer, and how many of them across.
-    per_layer: u32,
-    columns: u32,
-    /// The size of one cell as a fraction of the layer, which is the
-    /// step from one glyph's corner to the next one's.
-    stride_u: f32,
-    stride_v: f32,
-}
-
-impl FontAtlas {
-    /// A font atlas for a stated resolution, with the glyphs where
-    /// `load` would have put them.
-    ///
-    /// For the tests, and for the screen snapshotter -- see the
-    /// `ui_snapshot` example, which draws the interface into a PNG so it
-    /// can be *looked at* without a graphics card. An interface nobody
-    /// can see is an interface nobody can review.
-    #[cfg_attr(not(test), allow(dead_code))]
-    pub fn for_size(resolution: u32, base: u32) -> Self {
-        let (columns, rows) = Self::grid(resolution);
-        let per_layer = (columns * rows).max(1);
-        Self {
-            base,
-            u_max: crate::engine::font::GLYPH_WIDTH as f32 / resolution as f32,
-            v_max: crate::engine::font::CELL as f32 / resolution as f32,
-            per_layer,
-            columns,
-            stride_u: crate::engine::font::CELL_WIDTH as f32 / resolution as f32,
-            stride_v: crate::engine::font::CELL_HEIGHT as f32 / resolution as f32,
-        }
-    }
-
-    /// How the glyphs are laid out at a given texture resolution.
-    ///
-    /// Answers `(columns, rows)`, at least one of each: a pack whose
-    /// tiles are smaller than a glyph gets one glyph per layer and a
-    /// clipped one, which is what it asked for.
-    fn grid(resolution: u32) -> (u32, u32) {
-        use crate::engine::font::{CELL_HEIGHT, CELL_WIDTH};
-        (
-            (resolution / CELL_WIDTH as u32).max(1),
-            (resolution / CELL_HEIGHT as u32).max(1),
-        )
-    }
-
-    /// The layer holding a character, and where in it the glyph starts.
-    ///
-    /// Layer 0 with no offset for anything outside `GLYPHS`, which draws
-    /// the same visible box a missing glyph would.
-    #[inline]
-    pub fn place(&self, c: char) -> (u32, f32, f32) {
-        let Some(index) = GLYPHS.chars().position(|g| g == c) else {
-            return (0, 0.0, 0.0);
-        };
-        let index = index as u32;
-        let slot = index % self.per_layer;
-        (
-            self.base + index / self.per_layer,
-            (slot % self.columns) as f32 * self.stride_u,
-            (slot / self.columns) as f32 * self.stride_v,
-        )
-    }
-
-    /// A stand-in for tests, which lay text out without a GPU.
-    ///
-    /// One glyph per layer and a whole layer each, so a test that maps a
-    /// quad back to the character it stands for can do it by layer alone
-    /// -- see `widgets::dump_to_png`.
-    pub fn for_test() -> Self {
-        Self {
-            base: 1,
-            u_max: 1.0,
-            v_max: 1.0,
-            per_layer: 1,
-            columns: 1,
-            stride_u: 1.0,
-            stride_v: 1.0,
-        }
-    }
-}
+/// glyph sits: Bad Engine's (`bad_engine_ui::font::FontAtlas`), where the
+/// reasons for packing glyphs several to a layer, and for the gap between
+/// their cells, are written.
+pub use bad_engine_ui::font::FontAtlas;
 
 /// One layer of the font: as many glyphs as fit, drawn
 /// white-on-transparent at their native size in a grid.
@@ -2880,21 +2751,11 @@ impl TextureManager {
             clouds,
             resolution,
             layer_count,
-            font: FontAtlas {
-                base: font_base,
-                u_max: crate::engine::font::GLYPH_WIDTH as f32 / resolution as f32,
-                v_max: crate::engine::font::CELL as f32 / resolution as f32,
-                per_layer: per_layer as u32,
-                columns,
-                // The *cell*, not the glyph and not the layer divided by
-                // the count: the gap between ink and cell is what keeps
-                // a glyph out of its neighbour at every mip level below
-                // the first, and dividing the layer instead put the two
-                // readings of this table a texel apart at every
-                // resolution but sixteen. See `font::CELL_WIDTH`.
-                stride_u: crate::engine::font::CELL_WIDTH as f32 / resolution as f32,
-                stride_v: crate::engine::font::CELL_HEIGHT as f32 / resolution as f32,
-            },
+            // The same grid the glyph sheets above were laid out by
+            // (`FontAtlas::grid`), described by the one function that
+            // says where a glyph is -- see `FontAtlas::for_size` for why
+            // its stride is the cell and not the glyph.
+            font: FontAtlas::for_size(resolution, font_base),
             face_layers,
             max_block_id,
             break_layers,

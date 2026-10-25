@@ -120,6 +120,11 @@ fn wear_the_skin() {
     // a picture of a 1024x1024 window drawn with a 1920x1080 window's rail
     // would be a picture of a screen nobody sees. Every tool here starts
     // with this call, which is why it rides on it.
+    //
+    // ...and says what points at the screens, which the game says at the
+    // top of `start` and a test binary never reaches: `PRIMITIVE_TOUCH_UI=1`
+    // lays these pictures out for a phone, as it always did.
+    crate::ui::widgets::publish_primary_hand(crate::ui::widgets::Hand::from_touch(crate::ui::lang::touch_primary()));
     crate::ui::inventory_screen::lay_out_for(snapshot_layout());
     if std::env::var("UI_SNAPSHOT_SKIN").as_deref() == Ok("0") {
         return;
@@ -1274,7 +1279,7 @@ fn paint(vertices: &[HotbarVertex], font: FontAtlas) -> Vec<Pixel> {
     // The rasteriser lives in `ui::preview`, which other test tools paint
     // the game's screens with too.
     let mut canvas = crate::ui::preview::Canvas { width: width(), height: height(), pixels: ground() };
-    canvas.paint(vertices, font);
+    canvas.paint(vertices, font, &crate::ui::preview::Game::pictures());
     canvas.pixels
 }
 
@@ -3953,7 +3958,7 @@ fn layout_sheet_snapshot() {
         let mut p = crate::ui::widgets::Painter::onto(preview::font(), Vec::new());
         p.text("ДО", -aspect + 0.5, 0.5, 16.0, crate::ui::widgets::ink::accent());
         p.text("ПОСЛЕ", 0.5, 0.5, 16.0, crate::ui::widgets::ink::accent());
-        strip.paint(&p.into_vertices(), preview::font());
+        strip.paint(&p.into_vertices(), preview::font(), &preview::Game::pictures());
         put(&mut sheet, &strip, 0);
         let path = format!("{out}/до_после_{}.png", shot.key());
         sheet.save(&path).expect("write the sheet");
@@ -3990,7 +3995,7 @@ fn small_window_text_snapshot() {
         draw(&mut painter);
         let vertices = painter.into_vertices();
         let mut canvas = Canvas::flat(w, h, [96, 104, 88]);
-        canvas.paint(&vertices, font);
+        canvas.paint(&vertices, font, &crate::ui::preview::Game::pictures());
         // The box the drawing occupies, a few pixels wider.
         let (mut x0, mut y0, mut x1, mut y1) = (f32::MAX, f32::MAX, f32::MIN, f32::MIN);
         for v in &vertices {

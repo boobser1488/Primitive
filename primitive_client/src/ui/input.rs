@@ -1,18 +1,23 @@
-use std::collections::HashSet;
+//! What the player is holding down, and what that means in this game.
+//!
+//! Which keys are held and which went down this frame -- the press edge a
+//! jump fires on -- is Bad Engine's (`bad_engine_ui::input::Keys`). What
+//! is here is what the keys and the pointer *mean* to this game: the
+//! square of the belt a number picks, the button held to mine, the thumb
+//! on the stick, the rein and the shield.
+
 use crate::platform::Key as KeyCode;
+
+use bad_engine_ui::input::Keys;
 
 use crate::logic::inventory::HOTBAR_SLOTS;
 
 #[derive(Default)]
 pub struct InputState {
-    pressed: HashSet<KeyCode>,
+    /// The keys held, and the ones that went down this frame.
+    keys: Keys,
     pub mouse_dx: f32,
     pub mouse_dy: f32,
-    /// Keys that went down this frame. Kept as a set rather than one
-    /// jump flag because "was this action just pressed" is a question
-    /// every rebindable action can ask, and hard-coding Space meant
-    /// rebinding jump left the old key still jumping.
-    pressed_this_frame: HashSet<KeyCode>,
     pub mouse_grabbed: bool,
     /// Which hotbar slot is selected. What is *in* that slot is the
     /// inventory's business -- it changes as the player mines, and input
@@ -66,22 +71,17 @@ pub struct InputState {
 impl InputState {
     pub fn set_key(&mut self, code: KeyCode, is_pressed: bool) {
         if is_pressed {
-            if !self.pressed.contains(&code) {
-                self.pressed_this_frame.insert(code);
-            }
             if let Some(slot) = hotbar_slot_for(code) {
                 if slot < HOTBAR_SLOTS {
                     self.hotbar_slot = slot;
                 }
             }
-            self.pressed.insert(code);
-        } else {
-            self.pressed.remove(&code);
         }
+        self.keys.set(code, is_pressed);
     }
 
     pub fn is_down(&self, code: KeyCode) -> bool {
-        self.pressed.contains(&code)
+        self.keys.is_down(code)
     }
 
     /// Whether the key bound to an action is held.
@@ -91,7 +91,7 @@ impl InputState {
     /// a player on a non-QWERTY layout is not walking forward with the
     /// key labelled Z.
     pub fn action_down(&self, binds: &crate::ui::keybinds::Keybinds, action: crate::ui::keybinds::Action) -> bool {
-        binds.key(action).is_some_and(|key| self.is_down(key))
+        self.keys.action_down(binds, action)
     }
 
     /// Whether the key bound to an action went down this frame.
@@ -103,9 +103,7 @@ impl InputState {
         binds: &crate::ui::keybinds::Keybinds,
         action: crate::ui::keybinds::Action,
     ) -> bool {
-        binds
-            .key(action)
-            .is_some_and(|key| self.pressed_this_frame.contains(&key))
+        self.keys.action_pressed(binds, action)
     }
 
     /// Moves the selection across the hotbar.
@@ -174,8 +172,7 @@ impl InputState {
     /// isn't focused, so without this the player comes back still
     /// walking forward into whatever they were walking into.
     pub fn release_all(&mut self) {
-        self.pressed.clear();
-        self.pressed_this_frame.clear();
+        self.keys.release_all();
         self.mouse_dx = 0.0;
         self.mouse_dy = 0.0;
         // A thumb that was on the glass when the window went does not
@@ -192,10 +189,10 @@ impl InputState {
     pub fn end_frame(&mut self) {
         self.mouse_dx = 0.0;
         self.mouse_dy = 0.0;
-        self.pressed_this_frame.clear();
+        self.keys.end_frame();
         self.use_tapped = false;
         if let Some(key) = self.let_up.take() {
-            self.pressed.remove(&key);
+            self.keys.release(key);
         }
     }
 }
@@ -206,21 +203,9 @@ impl InputState {
 /// "send what I am pointing at to slot 3", and two tables would be two
 /// tables to keep in step.
 pub fn hotbar_slot_for(code: KeyCode) -> Option<usize> {
-    match code {
-        KeyCode::Digit1 => Some(0),
-        KeyCode::Digit2 => Some(1),
-        KeyCode::Digit3 => Some(2),
-        KeyCode::Digit4 => Some(3),
-        KeyCode::Digit5 => Some(4),
-        KeyCode::Digit6 => Some(5),
-        KeyCode::Digit7 => Some(6),
-        KeyCode::Digit8 => Some(7),
-        KeyCode::Digit9 => Some(8),
-        // The numeric row wraps to 0 for the tenth slot, the way the
-        // key itself sits on the keyboard.
-        KeyCode::Digit0 => Some(9),
-        _ => None,
-    }
+    // The number row, in the order it sits on the keyboard: `0` is the
+    // tenth square.
+    bad_engine_ui::input::number_row(code)
 }
 
 #[cfg(test)]

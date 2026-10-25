@@ -674,7 +674,7 @@ fn window(s: &Scenario, picture: &mut image::RgbaImage) {
     crate::ui::widgets::scale_about(&mut quads, (0.0, 0.0), s.chest_screen.grow_by(layout));
     let pixels = picture.pixels().map(|p| [from_srgb(p.0[0]), from_srgb(p.0[1]), from_srgb(p.0[2]), 1.0]).collect();
     let mut canvas = Canvas { width: w, height: h, pixels };
-    canvas.paint(&quads, font);
+    canvas.paint(&quads, font, &crate::ui::preview::Game::pictures());
     let to_srgb = |c: f32| {
         let c = c.clamp(0.0, 1.0);
         let v = if c <= 0.003_130_8 { c * 12.92 } else { 1.055 * c.powf(1.0 / 2.4) - 0.055 };

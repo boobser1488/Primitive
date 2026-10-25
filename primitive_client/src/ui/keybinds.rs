@@ -1,30 +1,27 @@
-//! What each key does, and how that survives a restart.
+//! This game's actions, and the keys they start on.
 //!
-//! ## Why the indirection
-//!
-//! Every action used to name its key inline -- `is_down(KeyCode::KeyW)`
-//! scattered through the frame loop, `KeyCode::KeyI` in the event match.
-//! That is fine right up until someone wants a different layout, at
-//! which point the answer is "edit the source", and it is silently wrong
-//! for anyone not on QWERTY: `KeyCode` is a *physical* position, so a
-//! player on AZERTY walks forward with the key labelled Z.
-//!
-//! ## Why names rather than codes on disk
-//!
-//! `KeyCode` has no stable numeric form and no serde support, and a
-//! settings file full of integers is a settings file nobody can edit by
-//! hand. The table below maps both ways; anything not in it cannot be
-//! bound, which is the point -- an unbindable key is better than a
-//! binding that silently does nothing.
+//! How a binding is stored, stolen, sanitised and read back is Bad
+//! Engine's (`bad_engine_ui::keybinds`, re-exported here): it is the same
+//! for any game, and the reasons for each of its rules -- names rather
+//! than codes on disk, stealing rather than refusing, a dead binding never
+//! surviving a hand-edited file -- are written there. What is here is the
+//! list: what a player of this game can do with a key, what each is
+//! called in the settings file and on the controls screen, where it
+//! starts, and the one repair this game's history needs ([`Action`]'s
+//! `migrate`: eating moved off E).
 
-use serde::{Deserialize, Serialize};
-// The game's own key type, not the window library's. Aliased to the
+pub use bad_engine_ui::keybinds::*;
+// The engine's own key type, not the window library's. Aliased to the
 // name the table below already used, because every entry means exactly
 // what it did before -- a physical position -- and renaming sixty rows
 // to say so would be churn. See `crate::platform::Key`.
 use crate::platform::Key as KeyCode;
 
 use crate::ui::lang::{Language, Msg};
+
+/// The bindings, as they are stored and used: the engine's table over
+/// this game's actions. Serialised as it always was, a map of names.
+pub type Keybinds = Bindings<Action>;
 
 /// Something the player can bind a key to.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -260,164 +257,32 @@ impl Action {
     }
 }
 
-/// The bindings, as they are stored and used.
-///
-/// A plain map keyed by the settings-file name, so an unknown entry in
-/// the file is ignored rather than fatal and a missing one falls back to
-/// the default.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(default)]
-pub struct Keybinds {
-    bound: std::collections::BTreeMap<String, String>,
-}
+impl Bindable for Action {
+    const ALL: &'static [Action] = &Action::ALL;
 
-impl Default for Keybinds {
-    fn default() -> Self {
-        let mut bound = std::collections::BTreeMap::new();
-        for action in Action::ALL {
-            bound.insert(
-                action.key().to_string(),
-                key_name(action.default_key()).to_string(),
-            );
-        }
-        Self { bound }
-    }
-}
-
-impl Keybinds {
-    /// The key bound to an action, if it has one.
-    ///
-    /// `None` is a real state, not an error: binding a key that another
-    /// action already held leaves that other action with nothing, and
-    /// the controls screen says so. Pretending it fell back to its
-    /// default would put two actions on one key again, which is the bug
-    /// this returns an `Option` to avoid.
-    ///
-    /// A *missing* entry is different from an unbound one -- it means a
-    /// settings file written before this action existed, and it gets the
-    /// default.
-    pub fn key(&self, action: Action) -> Option<KeyCode> {
-        match self.bound.get(action.key()) {
-            Some(name) if name == NONE => None,
-            Some(name) => key_from_name(name),
-            None => Some(action.default_key()),
-        }
+    fn setting_name(self) -> &'static str {
+        self.key()
     }
 
-    /// What to show on the controls screen.
-    pub fn label(&self, action: Action) -> &'static str {
-        match self.key(action) {
-            Some(key) => key_name(key),
-            None => NONE,
-        }
+    fn default_key(self) -> KeyCode {
+        Action::default_key(self)
     }
 
-    /// Binds a key, taking it off whatever else had it.
-    ///
-    /// Stealing rather than refusing: a player rebinding forward to `E`
-    /// when `E` is already something else means they want it on forward,
-    /// and a refusal leaves them hunting for what is holding it. The
-    /// action that lost its key falls back to its default, which is
-    /// visible on the same screen.
-    pub fn bind(&mut self, action: Action, key: KeyCode) {
-        let name = key_name(key);
-        if name == UNKNOWN {
-            return;
-        }
-        for other in Action::ALL {
-            if other != action && self.key(other) == Some(key) {
-                // Explicitly unbound, not merely forgotten: a forgotten
-                // entry falls back to its default, which is usually the
-                // very key that was just taken.
-                self.bound.insert(other.key().to_string(), NONE.to_string());
-            }
-        }
-        self.bound.insert(action.key().to_string(), name.to_string());
-    }
-
-    pub fn reset(&mut self) {
-        *self = Self::default();
-    }
-
-    /// Drops entries that no longer name a real action or a real key, so
-    /// a file edited by hand cannot leave a binding that does nothing.
-    pub fn sanitize(&mut self) {
-        self.bound.retain(|action, key| {
-            Action::ALL.iter().any(|a| a.key() == action)
-                && (key == NONE || key_from_name(key).is_some())
-        });
-        // **E went from eating to picking up.** Every file written before
-        // the pick-up key existed names every action, eating on E among
-        // them, and names no pick-up -- which then falls back to its
-        // default, E, and two actions share a key: the first in `ALL` wins
-        // and the other is dead. So a file like that is moved to the layout
-        // that ships, eating to F -- unless the player has put something of
-        // their own on F, in which case eating is left unbound, where the
-        // controls screen shows it, rather than taking their key.
-        if !self.bound.contains_key(Action::PickUp.key()) && self.key(Action::Eat) == Some(Action::PickUp.default_key()) {
+    /// **E went from eating to picking up.** Every file written before
+    /// the pick-up key existed names every action, eating on E among
+    /// them, and names no pick-up -- which then falls back to its
+    /// default, E, and two actions share a key: the first in `ALL` wins
+    /// and the other is dead. So a file like that is moved to the layout
+    /// that ships, eating to F -- unless the player has put something of
+    /// their own on F, in which case eating is left unbound, where the
+    /// controls screen shows it, rather than taking their key.
+    fn migrate(binds: &mut Keybinds) {
+        if !binds.is_written(Action::PickUp) && binds.key(Action::Eat) == Some(Action::PickUp.default_key()) {
             let moved = Action::Eat.default_key();
-            let taken = Action::ALL.iter().any(|&other| other != Action::Eat && self.key(other) == Some(moved));
-            let to = if taken { NONE } else { key_name(moved) };
-            self.bound.insert(Action::Eat.key().to_string(), to.to_string());
+            let taken = Action::ALL.iter().any(|&other| other != Action::Eat && binds.key(other) == Some(moved));
+            binds.write(Action::Eat, if taken { None } else { Some(moved) });
         }
     }
-}
-
-const UNKNOWN: &str = "?";
-/// What an action with no key at all is written as.
-const NONE: &str = "--";
-
-/// Keys a player may bind, and what to call them.
-///
-/// Deliberately not exhaustive. Modifiers that the window manager eats,
-/// and keys with no printed label, are worse than useless as bindings --
-/// they look bound and do nothing.
-const KEYS: &[(KeyCode, &str)] = &[
-    (KeyCode::KeyA, "A"), (KeyCode::KeyB, "B"), (KeyCode::KeyC, "C"),
-    (KeyCode::KeyD, "D"), (KeyCode::KeyE, "E"), (KeyCode::KeyF, "F"),
-    (KeyCode::KeyG, "G"), (KeyCode::KeyH, "H"), (KeyCode::KeyI, "I"),
-    (KeyCode::KeyJ, "J"), (KeyCode::KeyK, "K"), (KeyCode::KeyL, "L"),
-    (KeyCode::KeyM, "M"), (KeyCode::KeyN, "N"), (KeyCode::KeyO, "O"),
-    (KeyCode::KeyP, "P"), (KeyCode::KeyQ, "Q"), (KeyCode::KeyR, "R"),
-    (KeyCode::KeyS, "S"), (KeyCode::KeyT, "T"), (KeyCode::KeyU, "U"),
-    (KeyCode::KeyV, "V"), (KeyCode::KeyW, "W"), (KeyCode::KeyX, "X"),
-    (KeyCode::KeyY, "Y"), (KeyCode::KeyZ, "Z"),
-    (KeyCode::Space, "SPACE"),
-    (KeyCode::ShiftLeft, "L SHIFT"),
-    (KeyCode::ShiftRight, "R SHIFT"),
-    (KeyCode::ControlLeft, "L CTRL"),
-    (KeyCode::ControlRight, "R CTRL"),
-    (KeyCode::AltLeft, "L ALT"),
-    (KeyCode::Tab, "TAB"),
-    (KeyCode::Slash, "/"),
-    (KeyCode::CapsLock, "CAPS"),
-    (KeyCode::ArrowUp, "UP"),
-    (KeyCode::ArrowDown, "DOWN"),
-    (KeyCode::ArrowLeft, "LEFT"),
-    (KeyCode::ArrowRight, "RIGHT"),
-    (KeyCode::F1, "F1"), (KeyCode::F2, "F2"), (KeyCode::F3, "F3"),
-    (KeyCode::F4, "F4"), (KeyCode::F5, "F5"), (KeyCode::F6, "F6"),
-    (KeyCode::F7, "F7"), (KeyCode::F8, "F8"),
-    (KeyCode::F9, "F9"), (KeyCode::F10, "F10"), (KeyCode::F11, "F11"),
-    (KeyCode::F12, "F12"),
-];
-
-pub fn key_name(key: KeyCode) -> &'static str {
-    KEYS.iter()
-        .find(|(code, _)| *code == key)
-        .map(|(_, name)| *name)
-        .unwrap_or(UNKNOWN)
-}
-
-pub fn key_from_name(name: &str) -> Option<KeyCode> {
-    KEYS.iter()
-        .find(|(_, label)| label.eq_ignore_ascii_case(name))
-        .map(|(code, _)| *code)
-}
-
-/// Whether a key may be bound at all.
-pub fn is_bindable(key: KeyCode) -> bool {
-    key_name(key) != UNKNOWN
 }
 
 #[cfg(test)]

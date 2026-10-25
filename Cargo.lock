@@ -177,6 +177,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "bad_engine_ui"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "bad_engine_platform",
+ "bytemuck",
+ "image",
+ "serde",
+ "toml",
+]
+
+[[package]]
 name = "base64"
 version = "0.21.7"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1707,6 +1719,7 @@ dependencies = [
  "anyhow",
  "bad_engine_audio",
  "bad_engine_platform",
+ "bad_engine_ui",
  "bincode",
  "bytemuck",
  "glam",

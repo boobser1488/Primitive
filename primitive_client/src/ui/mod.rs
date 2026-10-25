@@ -5,7 +5,7 @@
 //! * **Output** -- `widgets` (panels, buttons, text), and the screens
 //!   built out of them: `menu`, `hud`, `hotbar`, `chat`, `death`,
 //!   `debug`, `inventory_screen` and `chest_screen`. All of them emit
-//!   `HotbarVertex` into one list, so the whole interface is a single
+//!   `HotbarVertex` (Bad Engine's `UiVertex`) into one list, so the whole interface is a single
 //!   draw call through a single pipeline. There is no second shader and
 //!   no second buffer to keep in step.
 //! * **Input** -- `input` (what is held down and where the mouse went)
@@ -24,7 +24,9 @@ pub mod chest_screen;
 pub mod death;
 pub mod downed;
 pub mod debug;
-pub mod field;
+// One editable line of text -- Bad Engine's now, under the path every
+// screen already used.
+pub use bad_engine_ui::field;
 pub mod give_screen;
 pub mod hotbar;
 pub mod hints;
