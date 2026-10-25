@@ -320,6 +320,10 @@ struct UiKey {
     /// step of it, so the bar is laid out again on every frame it moves and
     /// on none once it is full. See `hud::LineGauge`.
     line_gauge: hud::LineGauge,
+    /// The line under the crosshair on a thing a hand can take, by its
+    /// words: it comes and goes with the look, and a look moves nothing
+    /// else on this key. See `hud::pick_up_hint`.
+    pick_up_hint: Option<u64>,
 }
 
 impl UiKey {
@@ -3505,6 +3509,11 @@ fn run(
                         });
                         touch.set_uproot_here(here);
                         input.uprooting = touch.is_uprooting();
+                        // ...and PICK UP, with a thing lying in the
+                        // crosshair: the same test the key makes.
+                        touch.set_pick_up_here(
+                            frame::interact::aimed_pickup(&camera, &chunks, &entities).is_some(),
+                        );
                         // ...and the rein or the bags, with a horse at hand.
                         touch.set_horse_here(frame::interact::horse_at_hand(
                             entities.horseback.is_some(),
@@ -4617,6 +4626,17 @@ fn run(
                     if !tiles.is_empty() {
                         graphics.upload_map_tiles(&tiles);
                     }
+                    // «E — поднять» under the crosshair, while it is on a
+                    // thing a hand can take and the hands are free to.
+                    let pick_up_hint = frame::interact::pick_up_hint(
+                        world_ready && !paused && !death.is_open() && body.downed.is_none(),
+                        &camera,
+                        &chunks,
+                        &entities,
+                        &settings.keybinds,
+                        settings.language,
+                        touch_controls,
+                    );
                     let ui_rebuilt = frame::interface::build(
                         now,
                         &settings,
@@ -4655,6 +4675,7 @@ fn run(
                         arms.draw_power(),
                         arms.throw_charge(),
                         fishing_float,
+                        pick_up_hint.as_deref(),
                         &touch,
                         &journal,
                         &chat,
@@ -8800,6 +8821,18 @@ mod ui_key_tests {
             ..game_key()
         };
         assert!(game_key() != hurt, "losing health was invisible to the key");
+    }
+
+    /// A look onto a stone and off it moves nothing else the key holds --
+    /// no gauge, no breath, no pack -- so a line the key did not carry
+    /// would come up on whatever frame something else happened to change,
+    /// the throw gauge's old bug (`hud::LineGauge`).
+    #[test]
+    fn a_look_onto_a_thing_lying_and_off_it_changes_the_key_both_ways() {
+        let looking = UiKey { pick_up_hint: Some(text_fingerprint("E — pick up")), ..game_key() };
+        assert!(game_key() != looking, "the pick-up line coming up was invisible to the key");
+        let rebound = UiKey { pick_up_hint: Some(text_fingerprint("G — pick up")), ..game_key() };
+        assert!(looking != rebound, "a rebound pick-up key left the old key's name on the screen");
     }
 
     #[test]

@@ -1886,6 +1886,40 @@ pub fn line_gauge(painter: &mut Painter, gauge: LineGauge) {
     }
 }
 
+/// Where the pick-up line hangs from: under the gauge at the crosshair and
+/// clear of its notch, because the two can be up at once -- a bow drawn
+/// with the crosshair on an arrow in a tree is both a draw and a thing a
+/// hand can take.
+const PICK_UP_HINT_TOP: f32 = LINE_BAR_Y - LINE_BAR_THICK - LINE_BAR_NOTCH_PROUD - 0.03;
+/// Smaller than the sky's line: it is read in passing, beside the thing,
+/// and a plate as big as the first minute's under the crosshair would be a
+/// box over the very stone it names.
+const PICK_UP_HINT_SCALE: f32 = 0.7;
+
+/// **«E — поднять»: what the hand would do with the thing in the
+/// crosshair**, while the crosshair is on one (`interact::pick_up_hint`
+/// says when). A drop lying in the grass took a key nobody was told about
+/// -- E, since things stopped being walked up (`items` on the server) --
+/// and a player who had never read the controls screen walked over the
+/// stones they had just knocked off a rock and found nothing happened.
+///
+/// **Under the crosshair, not in the banner over the belt.** The banner is
+/// where the server's refusals go, and it holds a line for seconds; this
+/// comes and goes with the look, every time, so it is drawn where the look
+/// is -- and on the gauge's plate, so the two read as one family of things
+/// said at the crosshair. The key's name and not a picture of a key: it is
+/// whatever the player bound, and the font prints every name the controls
+/// screen does.
+///
+/// Never on a phone: there the act button is PICK UP itself
+/// (`touch::ActOnGlass::PickUp`), and a line naming a key under it would
+/// be an instruction for hardware the player has not got.
+pub fn pick_up_hint(painter: &mut Painter, text: &str) {
+    // Never under a pixel a font pixel, for the first minute's reason.
+    let scale = painter.legible(PICK_UP_HINT_SCALE);
+    line_on_a_plate(painter, text, PICK_UP_HINT_TOP, scale, LINE_BAR_BACK, widgets::ink::text());
+}
+
 pub fn touch_controls(
     painter: &mut Painter,
     layout: &crate::platform::touch::Layout,

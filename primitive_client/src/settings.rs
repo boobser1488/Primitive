@@ -937,6 +937,8 @@ pub enum Emits {
     ///   at a horse wearing saddlebags: BAGS**, which opens them
     ///   (`touch::ActOnGlass::Rein`, `ActOnGlass::Bags`). Before these a
     ///   rider on a phone could not get down at all.
+    /// * **The crosshair on a thing lying or an arrow in a tree: PICK UP**,
+    ///   the pick-up key under a thumb (`touch::ActOnGlass::PickUp`).
     /// * **None of them: off the glass.**
     ///
     /// **One button and not two**, because the two could not both have a
@@ -1056,6 +1058,7 @@ impl Emits {
             (Emits::Act, ActOnGlass::Rein) => language.text(Msg::ThumbRein),
             (Emits::Act, ActOnGlass::Bags) => language.text(Msg::ThumbBags),
             (Emits::Act, ActOnGlass::Throw) => language.text(Msg::ThumbThrow),
+            (Emits::Act, ActOnGlass::PickUp) => language.text(Msg::ThumbPickUp),
             _ => self.label_in(language),
         }
     }

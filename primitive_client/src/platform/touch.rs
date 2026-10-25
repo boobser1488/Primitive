@@ -1528,6 +1528,9 @@ pub struct Touch {
     /// Whether there is a horse at hand, as the game last said
     /// (`set_horse_here`), for the wheel's reason.
     horse_here: HorseAtHand,
+    /// Whether the crosshair is on a thing a hand can take, as the game last
+    /// said (`set_pick_up_here`), for the wheel's reason.
+    pick_up_here: bool,
     /// The finger on the act button and the role it pressed, held until it
     /// lifts. See [`Touch::act_now`].
     act_hold: Option<(TouchId, ActOnGlass)>,
@@ -1610,6 +1613,19 @@ pub enum ActOnGlass {
     /// went to on purpose -- a bow drawn, a horse ridden, a plant aimed at --
     /// where a stone in the hand is often only what was picked up last.
     Throw,
+    /// **The crosshair on a thing lying, or an arrow in a tree: PICK UP.** A
+    /// tap is the pick-up key's press (`frame::events::act_on_the_glass`),
+    /// so it goes down the one path the key goes down
+    /// (`interact::pick_up_aimed`).
+    ///
+    /// A tap in the look area on the thing already took it
+    /// (`interact::right_click_on_a_thing_lying`), and that is not a reason
+    /// to leave this off: nothing on the glass *said* so. On a keyboard the
+    /// line under the crosshair says it (`hud::pick_up_hint`); on a phone
+    /// the line would name a key nobody has, so the act button is the line
+    /// -- a word where the thumb already looks, there exactly while there is
+    /// something to take.
+    PickUp,
 }
 
 /// Which of the horse's two roles the act button has, if either: the game's
@@ -1633,13 +1649,22 @@ pub enum HorseAtHand {
 /// **The horse before the plant**: a rider cannot dig, and a horse in the
 /// crosshair is nearer the hand than the fern under its hooves. **The throw
 /// after all of them** (`ActOnGlass::Throw` says why).
-pub fn act_for(bow: bool, horse: HorseAtHand, uproot_here: bool, throw: bool) -> ActOnGlass {
+///
+/// **The thing lying before the plant**, for the order a right click is
+/// tried in on a keyboard (`interact::right_click_on_a_thing_lying` comes
+/// before anything the ground is asked): a stone dropped in a meadow lies in
+/// a tuft's cell as often as not, and DIG UP over it would tear up the tuft
+/// the player was not looking at. **After the horse**: the rein is the only
+/// way off one, and the bags are a thing the player walked up to on purpose.
+pub fn act_for(bow: bool, horse: HorseAtHand, pick_up_here: bool, uproot_here: bool, throw: bool) -> ActOnGlass {
     if bow {
         ActOnGlass::Bow
     } else if horse == HorseAtHand::Riding {
         ActOnGlass::Rein
     } else if horse == HorseAtHand::Bags {
         ActOnGlass::Bags
+    } else if pick_up_here {
+        ActOnGlass::PickUp
     } else if uproot_here {
         ActOnGlass::Uproot
     } else if throw {
@@ -1735,7 +1760,7 @@ impl Touch {
     pub fn act_now(&self) -> ActOnGlass {
         match self.act_hold {
             Some((_, role)) => role,
-            None => act_for(self.holding.bow, self.horse_here, self.uproot_here, self.holding.throw),
+            None => act_for(self.holding.bow, self.horse_here, self.pick_up_here, self.uproot_here, self.holding.throw),
         }
     }
 
@@ -1827,6 +1852,17 @@ impl Touch {
             return;
         }
         self.horse_here = horse;
+        self.relayout();
+    }
+
+    /// Tells the glass whether the crosshair is on a thing a hand can take
+    /// (`interact::aimed_pickup`), and re-lays the controls at once if that
+    /// changed, for `set_uproot_here`'s reason.
+    pub fn set_pick_up_here(&mut self, here: bool) {
+        if self.pick_up_here == here {
+            return;
+        }
+        self.pick_up_here = here;
         self.relayout();
     }
 
