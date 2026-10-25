@@ -49,6 +49,11 @@ members = [
     # runs them with everything else -- a gate somebody has to remember to
     # run is a gate that is not run.
     "engine_gates",
+    # Bad Engine, a crate at a time (`docs/bad_engine_plan.md`, section 3):
+    # in this workspace until step 11, so that a move that breaks the game
+    # breaks the build in the same commit. Step 1: the window, the input,
+    # the crash log and the Android glue -- the only crate naming winit.
+    "engine/bad_engine_platform",
 ]
 
 [workspace.package]

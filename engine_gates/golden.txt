@@ -1,5 +1,5 @@
 # Golden frames: SHA-256 of every picture tools/golden_frames.ps1 draws.
-# Written 2026-10-25 from 47b6627b, --profile quick.
+# Written 2026-10-25 from e3020dcf, --profile quick.
 #
 # ui/  is drawn on the CPU (ui/snapshot.rs): comparable on any machine.
 # gpu/ is drawn by the card through the real pipelines: comparable ONLY

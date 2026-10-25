@@ -1,5 +1,14 @@
 //! The line between the game and whatever is holding the window.
 //!
+//! Bad Engine's platform crate: the window, the keyboard, the mouse and
+//! the fingers in the game's own words, the clipboard, the console, the
+//! crash log, and getting a program onto an Android phone. **The only
+//! crate of the engine that names winit**, and the only one a game has to
+//! name to open a window. It was the client's `platform/` folder until the
+//! engine was taken out of the game; the touch layer -- what a finger on
+//! the glass *means*: a stick, a button, a swipe across the hotbar -- is
+//! the game's and stayed with it, built on the types here.
+//!
 //! ## Why this exists
 //!
 //! The game used to speak winit directly: `winit::keyboard::KeyCode` was
@@ -15,7 +24,7 @@
 //! a key went down, the window changed size, a finger touched the
 //! screen -- and say nothing about who noticed. A backend's whole job is
 //! to turn its own events into these; see `winit_backend`, which is the
-//! only file in the client that still mentions winit at all.
+//! only file that still mentions winit at all.
 //!
 //! ## Why an enum rather than a trait for keys
 //!
@@ -28,7 +37,7 @@
 
 pub mod clipboard;
 pub mod console;
-pub mod touch;
+pub mod crash;
 pub mod winit_backend;
 
 /// Getting the game's own files out of the APK, and its working
@@ -48,8 +57,8 @@ pub mod android;
 /// work would be a second backend to keep in step for no gain. What
 /// Android actually needs is different *behaviour* -- touch instead of
 /// a mouse, a surface that goes away when the activity does -- and that
-/// lives in `platform::touch` and in the `Suspended`/`Resumed` events,
-/// both of which are above this line rather than behind it.
+/// lives in the game's touch layer and in the `Suspended`/`Resumed`
+/// events, both of which are above this line rather than behind it.
 pub use winit_backend as backend;
 
 /// The activity, from the moment `android_main` is handed it.
@@ -64,18 +73,27 @@ pub use winit_backend as backend;
 ///
 /// Written exactly once, before anything reads it, and never again.
 #[cfg(target_os = "android")]
-static ANDROID_APP: std::sync::OnceLock<winit::platform::android::activity::AndroidApp> =
-    std::sync::OnceLock::new();
+static ANDROID_APP: std::sync::OnceLock<AndroidApp> = std::sync::OnceLock::new();
+
+/// The activity's type, for the one place outside this crate that has to
+/// spell it: the game's `android_main`, which the system calls with one.
+///
+/// winit's re-export, not `android-activity` named directly -- see the
+/// note in this crate's `Cargo.toml` about there being only one
+/// `AndroidApp` in a build. A game that named the crate itself to write
+/// this one signature would be how a second one got in.
+#[cfg(target_os = "android")]
+pub use winit::platform::android::activity::AndroidApp;
 
 /// Remembers the activity for the rest of the process's life.
 #[cfg(target_os = "android")]
-pub fn set_android_app(app: winit::platform::android::activity::AndroidApp) {
+pub fn set_android_app(app: AndroidApp) {
     let _ = ANDROID_APP.set(app);
 }
 
 /// The activity, if `android_main` has run.
 #[cfg(target_os = "android")]
-pub fn android_app() -> Option<winit::platform::android::activity::AndroidApp> {
+pub fn android_app() -> Option<AndroidApp> {
     ANDROID_APP.get().cloned()
 }
 
@@ -455,6 +473,17 @@ pub struct WindowConfig {
     /// loading it stays the game's business and displaying it stays the
     /// backend's. A backend with nowhere to put an icon drops it.
     pub icon: Option<(Vec<u8>, u32, u32)>,
+    /// Whether a desktop stands in for a phone's input method, holding
+    /// the focused field's text the way GameTextInput does on a device.
+    /// See `winit_backend`'s note on the stand-in editor for why a
+    /// desktop pretends to be a phone at all. Ignored on Android, where
+    /// the editor is real.
+    ///
+    /// **A field and not an environment switch read here**, because the
+    /// switches belong to the game: it names them, it documents them, and
+    /// one of the two that turns this on also drives the game's own text
+    /// probe. The engine is told the answer.
+    pub stand_in_editor: bool,
 }
 
 /// The one thing a frame handler can tell the loop: stop.

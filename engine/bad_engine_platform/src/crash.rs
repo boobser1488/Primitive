@@ -19,6 +19,26 @@
 use std::io::Write;
 use std::path::PathBuf;
 
+/// Whose crash it is: the name the banner says has stopped and the
+/// version the log entry is filed under.
+///
+/// **Handed in by the game, not read from here.** `env!("CARGO_PKG_VERSION")`
+/// in this file is the engine crate's version, and a crash report filed
+/// under the engine's number says nothing about which build of the game
+/// a player had -- which is the first question a report has to answer.
+/// The name is the game's for the same reason, and because one game
+/// can be built under two (a build with no name on it says something
+/// else wherever the title would be).
+///
+/// Passed to each call rather than set once in a global, so that a
+/// banner printed before anything was set cannot come out nameless:
+/// the type system says every caller has one.
+#[derive(Debug, Clone, Copy)]
+pub struct Identity {
+    pub name: &'static str,
+    pub version: &'static str,
+}
+
 /// Where the log goes: next to the executable, falling back to the
 /// working directory.
 ///
@@ -34,7 +54,7 @@ pub fn log_path() -> PathBuf {
     // error with no artefact and a misleading line about where to find
     // one.
     //
-    // The working directory instead, which `platform::android::bootstrap`
+    // The working directory instead, which `android::bootstrap`
     // points at the app's own data folder before anything can fail. The
     // gap between the panic handler being installed and that call is a
     // few statements wide; a crash inside it lands in whatever the
@@ -56,28 +76,29 @@ const FILENAME: &str = "crash.log";
 /// Keeps the default hook and adds to it rather than replacing it: the
 /// default prints a backtrace when `RUST_BACKTRACE` is set, which is
 /// exactly what a developer wants and what the file cannot replace.
-pub fn install_panic_handler() {
+pub fn install_panic_handler(who: Identity) {
     let previous = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |info| {
         let message = describe_panic(info);
-        write_log("panic", &message);
-        eprintln!("\n{}", banner(&message));
+        write_log(who, "panic", &message);
+        eprintln!("\n{}", banner(who.name, &message));
         previous(info);
     }));
 }
 
 /// Records a fatal error that isn't a panic -- a missing GPU, a window
 /// that wouldn't open, a runtime that wouldn't start.
-pub fn report_fatal(context: &str, error: &dyn std::fmt::Display) {
+pub fn report_fatal(who: Identity, context: &str, error: &dyn std::fmt::Display) {
     let message = format!("{context}: {error}");
-    write_log("error", &message);
-    eprintln!("\n{}", banner(&message));
+    write_log(who, "error", &message);
+    eprintln!("\n{}", banner(who.name, &message));
 }
 
-pub(crate) fn banner(message: &str) -> String {
+/// What is printed on the way out: who stopped, why, and where the log
+/// is.
+pub fn banner(name: &str, message: &str) -> String {
     format!(
-        "{} has stopped.\n\n  {message}\n\nWritten to {}\n",
-        crate::brand::NAME,
+        "{name} has stopped.\n\n  {message}\n\nWritten to {}\n",
         log_path().display()
     )
 }
@@ -85,7 +106,7 @@ pub(crate) fn banner(message: &str) -> String {
 /// Appends an entry. Appends rather than truncates so a crash that only
 /// happens every tenth launch still has its predecessors for company,
 /// and capped so a crash loop cannot fill a disk.
-fn write_log(kind: &str, message: &str) {
+fn write_log(who: Identity, kind: &str, message: &str) {
     const MAX_BYTES: u64 = 256 * 1024;
 
     let path = log_path();
@@ -104,8 +125,8 @@ fn write_log(kind: &str, message: &str) {
     let _ = writeln!(
         file,
         "---- {kind} | {} {} | {} {} ----\n{message}",
-        crate::brand::NAME,
-        env!("CARGO_PKG_VERSION"),
+        who.name,
+        who.version,
         std::env::consts::OS,
         std::env::consts::ARCH,
     );
@@ -146,7 +167,8 @@ mod tests {
     fn the_banner_says_where_to_look() {
         // The message on the way out has to name the file, or nobody
         // will know there is one.
-        let text = banner("something went wrong");
+        let text = banner("A game", "something went wrong");
+        assert!(text.starts_with("A game has stopped."));
         assert!(text.contains("something went wrong"));
         assert!(text.contains(FILENAME));
     }

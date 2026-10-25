@@ -96,22 +96,17 @@ hound = "3.5"
 # the one format; WAV through `hound` would have needed no new crate and
 # made the recordings five times the size. See `audio::recorded`.
 lewton = "0.10"
+# The window, the keys, the clipboard, the crash log and the Android
+# glue -- Bad Engine's platform crate, which was `src/platform/` here.
+# **winit is named there and nowhere in this manifest any more**, per
+# platform and with every reason that used to be written here: the X11
+# restriction on a desktop, `android-game-activity` and the version
+# chain it is bound to (winit 0.29 -> android-activity 0.5 ->
+# GameActivity 2.0.2). The client reaches winit only through it, so
+# the features the graph gets are exactly the ones that file asks for.
+bad_engine_platform = { path = "../engine/bad_engine_platform" }
 
-# winit, per platform, because the backends are not the same thing.
-#
-# A desktop gets X11 only: winit's default features pull in Wayland too,
-# whose dependency chain (wayland-scanner -> quick-xml, etc.) needed
-# newer Cargo-edition features than the toolchain this was built with
-# supports. X11-only is fine for this prototype, and irrelevant on
-# Windows/macOS where winit uses a different backend entirely -- drop
-# the restriction if you want Wayland on Linux and have a modern-enough
-# toolchain.
-#
-# Features are additive across target sections, so this cannot be one
-# entry with an extra feature: asking for `x11` in the shared table
-# would ask for it on Android too, where there is no X server to find.
 [target.'cfg(not(target_os = "android"))'.dependencies]
-winit = { version = "0.29", default-features = false, features = ["rwh_06", "x11"] }
 cpal = "0.15"
 # Native mods in a singleplayer world -- and everywhere except a phone.
 #
@@ -125,72 +120,18 @@ primitive_server = { path = "../primitive_server", default-features = false, fea
     "mods",
 ] }
 
-# Android is not a smaller desktop. Three things differ, and all three
-# are here rather than behind a `cfg` in the source:
-#
-#   * winit talks to an *activity*, not a compositor, and the backend
-#     that does so is a feature rather than the default.
-#   * cpal reaches AAudio through `oboe`, which needs the JNI handle the
-#     activity was given -- see `audio::android`.
-#   * `ndk-*` is how a Rust library sees the APK it was loaded from:
-#     the assets are in a zip inside the package, not on a filesystem
-#     anything can `open`. See `platform::android::unpack_assets`.
+# Android is not a smaller desktop. What differs for the client itself
+# is the sound: cpal reaches AAudio through `oboe`, which needs the JNI
+# handle the activity was given -- see `audio::android`. The window, the
+# activity and logcat differ too, and are the platform crate's (its
+# `Cargo.toml` and `android.rs`), along with `libc`, which was here only
+# for the logcat pipe.
 [target.'cfg(target_os = "android")'.dependencies]
-winit = { version = "0.29", default-features = false, features = [
-    "rwh_06",
-    # ## Why GameActivity and not NativeActivity
-    #
-    # This used to say `android-native-activity`, and the game could not
-    # be typed in. A `NativeActivity`'s content view is a plain `View`,
-    # so it does not implement `onCreateInputConnection` -- and a view
-    # with no input connection is described to the input method as
-    # `TYPE_NULL`. What a `TYPE_NULL` editor is sent is *key events*,
-    # not text.
-    #
-    # Key events carry keycodes, and **there is no keycode for `щ`**.
-    # The font in `engine::texture` declares ASCII, the whole of
-    # Cyrillic and Polish diacritics, and the interface ships in
-    # Russian: three of those four alphabets cannot be expressed as
-    # keycodes at all. That is not a bug to be tuned out of the
-    # NativeActivity path; it is the path being incapable.
-    #
-    # `GameActivity` is a real Java activity whose view *does* return an
-    # input connection -- GameTextInput's -- so the input method commits
-    # whole text rather than pressing keys at us. See
-    # `platform::winit_backend`'s `ime_text` for how the game reads it.
-    #
-    # The price is a Java class in the package, which is why
-    # `package-android.sh` now runs `d8` and the manifest says
-    # `hasCode="true"`. It is one 21 KB `classes.dex` and no Gradle.
-    #
-    # ## Why not `android-activity` 0.6
-    #
-    # Because winit 0.29 depends on 0.5, and the two crates must agree:
-    # winit's `EventLoopBuilder::with_android_app` takes *its own*
-    # `AndroidApp`, and a second copy of the glue in the graph is a
-    # second `ALooper`, a second input queue and a type mismatch at the
-    # one call site that matters. 0.6 arrives with winit 0.30, which is
-    # the `ApplicationHandler` rewrite of the whole event loop -- a
-    # migration that has nothing to do with typing Russian.
-    #
-    # So the version pair is decided by winit, and it decides the Java
-    # side too: android-activity 0.5.2 vendors GameActivity 2.0.2, and
-    # the `.aar` whose classes go in the package has to be that exact
-    # version. The C++ and the Java halves of GameActivity are one
-    # library split across two languages; mixing versions is a
-    # `NoSuchMethodError` on a background thread at startup. See
-    # `android/README-games-activity.txt`.
-    "android-game-activity",
-] }
 # cpal reaches AAudio through `oboe`, which is C++ -- hence the shared
 # stdc++ runtime, which is also what the NDK's own libraries link
 # against. Statically linking a second copy is how you get two C++
 # runtimes in one process and a crash nobody can read.
 cpal = { version = "0.15", features = ["oboe-shared-stdcxx"] }
-# For the two things that need a system call rather than a crate: the
-# pipe that carries the game's output to logcat, and `__android_log_write`
-# at the far end of it. See `platform::android::log_to_logcat`.
-libc = "0.2"
 
 # No `jni` and no `ndk-context` any more, and their going is the point
 # of this change.
@@ -200,16 +141,17 @@ libc = "0.2"
 # `showSoftInput` would stop being dropped with
 # `Ignoring showSoftInput() as view=NativeContentView is not served`.
 # That got a keyboard on screen and never got a letter out of it -- see
-# the note on `android-game-activity` above. GameActivity's view is
+# the note on `android-game-activity` in
+# `engine/bad_engine_platform/Cargo.toml`. GameActivity's view is
 # served and has an input connection because it is written to be one,
 # so there is nothing left here to reach through JNI for.
 
-# No `android-activity` or `ndk` entry here on purpose. winit already
-# depends on both, and naming them again is how you end up with two
-# versions in one graph and an `AndroidApp` that is not the `AndroidApp`
-# winit's own event loop will accept. The types come from
-# `winit::platform::android::activity` instead, which is winit's
-# re-export of exactly the version it was built against.
+# No `winit`, `android-activity` or `ndk` entry here on purpose. The
+# platform crate depends on winit, winit on the other two, and naming
+# any of them again is how you end up with two versions in one graph and
+# an `AndroidApp` that is not the `AndroidApp` winit's own event loop
+# will accept. `android_main` takes `platform::AndroidApp`, which is
+# winit's re-export of exactly the version it was built against.
 
 [dev-dependencies]
 # The scripting engine, **for the scenarios and nowhere else.** The game

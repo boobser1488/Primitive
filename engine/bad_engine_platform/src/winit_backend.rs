@@ -1,7 +1,7 @@
 //! winit, translated.
 //!
-//! This is the only file in the client that names a winit type, and that
-//! is the whole point of it. Everything above it -- the frame loop, the
+//! This is the only file -- in the engine or in a game built on it --
+//! that names a winit type, and that is the whole point of it. Everything above it -- the frame loop, the
 //! keybindings, the renderer's idea of how big it is -- speaks
 //! `platform::Event`, `platform::Key` and `platform::Size`, so a second
 //! backend is a second file rather than a second game.
@@ -30,11 +30,14 @@ use super::{Key, MouseButton, Size, TouchPhase};
 /// A winit window, wearing the game's interface.
 pub struct Window {
     window: Arc<WinitWindow>,
+    /// The stand-in editor, when the game asked for one. See
+    /// `StandInEditor`.
+    editor: Option<StandInEditor>,
 }
 
 impl Window {
     pub fn new(window: Arc<WinitWindow>) -> Self {
-        Self { window }
+        Self { window, editor: None }
     }
 
     /// The winit window underneath.
@@ -148,13 +151,13 @@ impl super::Window for Window {
         // method; a desktop with a touchscreen still does not.
         //
         // ...unless a desktop has been asked to stand in for one. See
-        // `stand_in_editor`.
-        cfg!(target_os = "android") || stand_in_editor().is_some()
+        // `StandInEditor`.
+        cfg!(target_os = "android") || self.editor.is_some()
     }
 
     fn ime_text(&self) -> Option<String> {
-        if let Some(editor) = stand_in_editor() {
-            return Some(editor.lock().expect("the stand-in editor").clone());
+        if let Some(editor) = &self.editor {
+            return Some(editor.0.lock().expect("the stand-in editor").clone());
         }
         #[cfg(target_os = "android")]
         {
@@ -180,8 +183,8 @@ impl super::Window for Window {
     }
 
     fn set_ime_text(&self, text: &str) {
-        if let Some(editor) = stand_in_editor() {
-            text.clone_into(&mut editor.lock().expect("the stand-in editor"));
+        if let Some(editor) = &self.editor {
+            text.clone_into(&mut editor.0.lock().expect("the stand-in editor"));
             return;
         }
         #[cfg(not(target_os = "android"))]
@@ -390,25 +393,24 @@ fn show_the_keyboard(visible: bool) {
 /// doubled key events, the composing region. Those need a device and
 /// are said so plainly rather than pretended at.
 ///
-/// Off unless asked for. `PRIMITIVE_IME_TYPE` implies it, because a
-/// scripted run of the text path with no editor to commit into is a run
-/// that proves nothing; `PRIMITIVE_IME_EDITOR=1` turns it on by itself,
-/// for driving the forms by hand on a desktop.
-fn stand_in_editor() -> Option<&'static std::sync::Mutex<String>> {
-    // Never on a device: there is a real editor there, and a second one
-    // in front of it would be a game talking to itself.
-    if cfg!(target_os = "android") {
-        return None;
+/// Off unless the game asks for one (`WindowConfig::stand_in_editor`):
+/// a scripted run of the text path with no editor to commit into is a
+/// run that proves nothing, and driving the forms by hand on a desktop
+/// wants one too, but which switches say so is the game's to decide.
+///
+/// Held by the window it belongs to. It used to be a process-wide
+/// static that read the game's switches on first use, which was the
+/// engine naming the game's environment; the window is the only thing
+/// that ever asked it anything, so the window is where it lives.
+struct StandInEditor(std::sync::Mutex<String>);
+
+impl StandInEditor {
+    /// One, if it was asked for -- and never on a device: there is a real
+    /// editor there, and a second one in front of it would be a game
+    /// talking to itself.
+    fn if_asked(asked: bool) -> Option<Self> {
+        (asked && !cfg!(target_os = "android")).then(|| Self(std::sync::Mutex::new(String::new())))
     }
-    static EDITOR: std::sync::OnceLock<Option<std::sync::Mutex<String>>> =
-        std::sync::OnceLock::new();
-    EDITOR
-        .get_or_init(|| {
-            let asked = std::env::var_os("PRIMITIVE_IME_TYPE").is_some()
-                || std::env::var("PRIMITIVE_IME_EDITOR").is_ok_and(|v| v != "0");
-            asked.then(|| std::sync::Mutex::new(String::new()))
-        })
-        .as_ref()
 }
 
 /// The event loop and the window it owns, before either has started.
@@ -490,7 +492,8 @@ impl App {
             )
             .build(&event_loop)?;
 
-        let window = Window::new(Arc::new(window));
+        let mut window = Window::new(Arc::new(window));
+        window.editor = StandInEditor::if_asked(config.stand_in_editor);
         // Now rather than in `android_main`, because it is a property of
         // a window and there was none until this line.
         #[cfg(target_os = "android")]
@@ -1111,12 +1114,17 @@ pub fn touch_phase_from_winit(phase: winit::event::TouchPhase) -> TouchPhase {
 /// rather than by a second match, so there is no reverse table to drift
 /// out of step with the forward one.
 ///
-/// Test-only, and that is not an oversight. The game never asks: the
-/// translation runs one way at runtime, and a key that cannot arrive
-/// simply never arrives. The question is worth asking *once*, at build
-/// time, so that `ui::keybinds` cannot offer a binding this backend
-/// could never fire -- which is what the test in that module does.
-#[cfg(test)]
+/// A game never asks it at runtime: the translation runs one way, and a
+/// key that cannot arrive simply never arrives. The question is worth
+/// asking *once*, in a test, so that a game's key-binding screen cannot
+/// offer a binding this backend could never fire -- which is what the
+/// test beside the game's `ui::keybinds` does.
+///
+/// It was `#[cfg(test)]` while it lived in the game's own crate, and
+/// stopped being when it moved: `cfg(test)` is set for the crate whose
+/// tests are being built, never for its dependencies, so the game's
+/// test could no longer see it. A function nothing calls in a release
+/// costs nothing in one -- it is not linked.
 pub fn can_produce(key: Key) -> bool {
     use winit::keyboard::KeyCode as W;
     const CANDIDATES: &[W] = &[

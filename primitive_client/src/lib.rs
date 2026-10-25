@@ -74,7 +74,38 @@ pub mod ui;
 // What the game calls itself; `--features unbranded` is a build that
 // calls itself something else. See the module.
 pub mod brand;
-mod crash;
+/// The crash log, which is the engine's (`bad_engine_platform::crash`),
+/// told whose game it is.
+///
+/// Here as a module of three short functions rather than the engine's
+/// re-exported, because every call in this file was written as
+/// `crash::report_fatal(context, error)` and the engine's form also
+/// takes the name and version: a crash report has to say which build of
+/// *the game* a player had, which the engine cannot know (its own
+/// version is its own), and the name has to follow `--features
+/// unbranded`. One place says it instead of every call.
+mod crash {
+    use bad_engine_platform::crash::{self as engine, Identity};
+
+    const GAME: Identity = Identity {
+        name: crate::brand::NAME,
+        version: env!("CARGO_PKG_VERSION"),
+    };
+
+    pub fn install_panic_handler() {
+        engine::install_panic_handler(GAME);
+    }
+
+    pub fn report_fatal(context: &str, error: &dyn std::fmt::Display) {
+        engine::report_fatal(GAME, context, error);
+    }
+
+    /// What `brand`'s unbranded test reads the first line of.
+    #[cfg(all(test, feature = "unbranded"))]
+    pub fn banner(message: &str) -> String {
+        engine::banner(GAME.name, message)
+    }
+}
 mod embedded;
 pub mod settings;
 // The short way in for presentation, and the owner's one hook into it.
@@ -603,11 +634,17 @@ pub fn desktop_main() -> std::process::ExitCode {
 /// see `platform::android`.
 #[cfg(target_os = "android")]
 #[no_mangle]
-fn android_main(app: winit::platform::android::activity::AndroidApp) {
+fn android_main(app: platform::AndroidApp) {
     // First, before anything can have something to say. A Rust
     // program's stdout on Android goes nowhere at all, so until this
     // runs the game is mute -- including about why it did not start.
-    platform::android::log_to_logcat();
+    //
+    // Filed under `Primitive` in every build, the unbranded one too:
+    // `adb logcat -s Primitive:*` is how every measurement and every
+    // device report reads the game (CLAUDE.md), and a tag that followed
+    // the brand would be a second command line to remember for the
+    // same library.
+    platform::android::log_to_logcat("Primitive");
     crash::install_panic_handler();
 
     // The activity, stashed before anything can need it: winit cannot
@@ -618,7 +655,17 @@ fn android_main(app: winit::platform::android::activity::AndroidApp) {
     // Assets out of the package and the working directory somewhere
     // writable. Fatal if it fails -- there is no game without textures,
     // and no way to say so on screen before there is a screen.
-    let assets_dir = match platform::android::bootstrap(&app) {
+    //
+    // The game's version is what the unpack stamp records, and only
+    // `PRIMITIVE_*` may be set by `primitive.env` -- in the app's own
+    // directory or, on a phone whose `run-as` cannot write there, in
+    // `/data/local/tmp`. See `platform::android::read_env_file`.
+    let package = platform::android::Package {
+        version: env!("CARGO_PKG_VERSION"),
+        env_prefix: "PRIMITIVE_",
+        env_file: "primitive.env",
+    };
+    let assets_dir = match platform::android::bootstrap(&app, &package) {
         Ok(dir) => dir,
         Err(e) => {
             crash::report_fatal("could not unpack the game's files", &e);
@@ -725,6 +772,16 @@ fn run(
         height: settings.window_height,
         fullscreen: settings.fullscreen,
         icon,
+        // A desktop holding a field's text the way a phone's input
+        // method does (the backend's `StandInEditor`), for checking the
+        // Android text path where it can be run twice.
+        // `PRIMITIVE_IME_TYPE` implies it, because a scripted run of the
+        // text path with no editor to commit into is a run that proves
+        // nothing; `PRIMITIVE_IME_EDITOR=1` turns it on by itself, for
+        // driving the forms by hand on a desktop. Read here rather than
+        // in the backend because the switches are the game's.
+        stand_in_editor: std::env::var_os("PRIMITIVE_IME_TYPE").is_some()
+            || std::env::var("PRIMITIVE_IME_EDITOR").is_ok_and(|v| v != "0"),
     })?;
 
     println!("assets dir: {}", assets_dir.display());
