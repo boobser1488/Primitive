@@ -665,15 +665,10 @@ fn packing_the_font_puts_every_glyph_somewhere_of_its_own() {
     // Glyphs share a layer now, so "somewhere" is a layer *and* a
     // corner -- and two characters landing on the same corner of the
     // same layer is one of them drawn as the other.
-    let atlas = FontAtlas {
-        base: 7,
-        u_max: 10.0 / 32.0,
-        v_max: 16.0 / 32.0,
-        per_layer: 2,
-        columns: 2,
-        stride_u: 11.0 / 32.0,
-        stride_v: 17.0 / 32.0,
-    };
+    // A 32-texel pack: two glyphs to a layer, each 10 by 16 texels in a
+    // cell of 11 by 17.
+    let atlas = FontAtlas::for_size(32, 7);
+    assert_eq!((atlas.u_max, atlas.v_max), (10.0 / 32.0, 16.0 / 32.0));
     let mut seen = std::collections::HashSet::new();
     for c in GLYPHS.chars() {
         let (layer, u, v) = atlas.place(c);

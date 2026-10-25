@@ -471,7 +471,7 @@ fn hunger_and_thirst_are_marked_with_a_stomach_and_a_drop() {
     let layers = |draw: &dyn Fn(&mut Painter)| {
         let mut p = widgets::with_skin(SKIN, painter);
         draw(&mut p);
-        p.into_vertices().iter().filter_map(|v| skin.piece_of(v.tex_layer)).collect::<Vec<_>>()
+        p.into_vertices().iter().filter_map(|v| widgets::piece_of(skin, v.tex_layer)).collect::<Vec<_>>()
     };
     assert!(layers(&|p| nourishment_bar(p, 0.5)).contains(&Piece::Stomach), "hunger's strip has no stomach");
     assert!(layers(&|p| hydration_bar(p, 0.5)).contains(&Piece::Drop), "thirst's strip has no drop");

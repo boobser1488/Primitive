@@ -15,6 +15,8 @@ struct Fake {
 }
 
 impl Fields for Fake {
+    type Target = Target;
+
     fn focused(&self) -> Option<Target> {
         self.target
     }

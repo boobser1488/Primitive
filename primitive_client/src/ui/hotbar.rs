@@ -11,25 +11,18 @@
 //! vertex shader divides x by the aspect ratio. Y is up (NDC), so the bar
 //! sits at negative y.
 
-use bytemuck::{Pod, Zeroable};
-
 use primitive_shared::types::BlockId;
 
 use crate::engine::texture::{TextureManager, FACE_SOUTH, FACE_TOP};
 
-#[repr(C)]
-#[derive(Copy, Clone, Debug, Pod, Zeroable)]
-pub struct HotbarVertex {
-    pub position: [f32; 2],
-    pub uv: [f32; 2],
-    /// `UNTEXTURED` draws flat `tint` instead of sampling -- used for
-    /// the slot frames and the selection box.
-    pub tex_layer: u32,
-    pub tint: [f32; 4],
-}
+/// One corner of one quad of the interface: Bad Engine's `UiVertex`,
+/// under the name the renderer, the screens and the tests have always
+/// called it. Every screen emits these into one list, drawn by
+/// `hotbar.wgsl` in one call.
+pub type HotbarVertex = bad_engine_ui::UiVertex;
 
 /// Must match `UNTEXTURED` in hotbar.wgsl.
-pub const UNTEXTURED: u32 = u32::MAX;
+pub use bad_engine_ui::UNTEXTURED;
 
 /// The bar holds every placeable block. Keys 1-9 reach the first nine
 /// and 0 reaches the tenth, which is where the numeric row runs out --

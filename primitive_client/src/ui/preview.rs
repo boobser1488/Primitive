@@ -13,6 +13,9 @@
 //!
 //! * [`Canvas`] -- the quads-to-pixels rasteriser, in linear light, the
 //!   way the card blends into an sRGB target (see `snapshot::ground`).
+//!   Bad Engine's now (`bad_engine_ui::snapshot`, behind its `snapshot`
+//!   feature); what this game hands it is [`Game`]: the letters of its
+//!   own font, its map's layers and its skin's pictures.
 //! * [`Shot`] / [`build`] -- each screen the editor offers, built by the
 //!   screen's own code with the elements it placed recorded
 //!   (`style::while_recording_places`).
@@ -23,367 +26,49 @@
 //! would be held to nothing, and an editor whose picture drifted from the
 //! game's would be moving buttons on a screen nobody plays.
 
-use crate::engine::font::{glyph, lit, CELL, GLYPH_WIDTH};
-use crate::engine::texture::{FaceLayers, FontAtlas, GLYPHS};
-use crate::ui::hotbar::{HotbarVertex, UNTEXTURED};
+use crate::engine::texture::{FaceLayers, FontAtlas};
+use crate::ui::hotbar::HotbarVertex;
 use crate::ui::lang::Language;
 use crate::ui::style::Placed;
 use crate::ui::widgets::{Layout, Rect};
 
-/// One pixel: linear light, alpha carried and ignored.
-pub type Pixel = [f32; 4];
+pub use bad_engine_ui::snapshot::{edge, from_srgb, Canvas, Pixel};
+use bad_engine_ui::snapshot::{Pictures, Sampling};
 
-/// The sRGB transfer curve, byte in, linear light out.
-pub fn from_srgb(byte: u8) -> f32 {
-    let c = byte as f32 / 255.0;
-    if c <= 0.04045 {
-        c / 12.92
-    } else {
-        ((c + 0.055) / 1.055).powf(2.4)
+/// What the rasteriser needs of this game: its letters, the map's layers
+/// and the skin's pictures -- asked in that order, the map before the
+/// skin, as the rasteriser always asked them.
+pub struct Game {
+    /// Taken once, when a picture is begun, the way a painter takes it.
+    skin: crate::ui::widgets::Skin,
+}
+
+impl Game {
+    /// The game's pictures, with the skin this thread is drawing in.
+    pub fn pictures() -> Game {
+        Game { skin: crate::ui::widgets::skin() }
     }
 }
 
-/// A picture being painted, in linear light.
-pub struct Canvas {
-    pub width: u32,
-    pub height: u32,
-    pub pixels: Vec<Pixel>,
-}
-
-impl Canvas {
-    /// A canvas of one flat colour, named in sRGB bytes.
-    pub fn flat(width: u32, height: u32, grey: [u8; 3]) -> Self {
-        let colour = [from_srgb(grey[0]), from_srgb(grey[1]), from_srgb(grey[2]), 1.0];
-        Self { width, height, pixels: vec![colour; (width * height) as usize] }
+impl Pictures for Game {
+    fn glyph(&self, c: char) -> crate::engine::font::Rows {
+        crate::engine::font::glyph(c)
     }
 
-    fn aspect(&self) -> f32 {
-        self.width as f32 / self.height as f32
+    fn picture(&self, layer: u32, draw: &mut dyn FnMut(&image::RgbaImage, Sampling)) -> bool {
+        if layer >= crate::ui::map_sketch::MAP_BASE {
+            let layer = layer - crate::ui::map_sketch::MAP_BASE;
+            crate::ui::map_sketch::held_for_pictures::with_layer(layer, |picture| {
+                draw(picture, Sampling::Smooth { repeat: layer == crate::ui::map_sketch::PAPER_LAYER });
+            });
+            return true;
+        }
+        if let Some(piece) = crate::ui::widgets::piece_of(self.skin, layer) {
+            draw(skin_picture(piece), Sampling::Nearest);
+            return true;
+        }
+        false
     }
-
-    /// Interface space to pixels: x in [-aspect, aspect], y up in [-1, 1].
-    pub fn to_pixel(&self, (x, y): (f32, f32)) -> (f32, f32) {
-        ((x / self.aspect() + 1.0) * 0.5 * self.width as f32, (1.0 - (y + 1.0) * 0.5) * self.height as f32)
-    }
-
-    /// Turns the quads into pixels.
-    ///
-    /// Two triangles a quad, and nearly every quad is axis-aligned, so
-    /// this fills rectangles: the corners of each six-vertex run are its
-    /// bounds. Text comes off the game's own bitmap font, the skin off the
-    /// pictures compiled into the binary; a block icon is a flat plate,
-    /// because a block's texture lives on the card.
-    pub fn paint(&mut self, vertices: &[HotbarVertex], font: FontAtlas) {
-        let glyphs = glyph_lookup(font);
-        let skin = crate::ui::widgets::skin();
-        for quad in vertices.chunks_exact(6) {
-            let xs = quad.iter().map(|v| v.position[0]);
-            let ys = quad.iter().map(|v| v.position[1]);
-            let (x0, x1) = (xs.clone().fold(f32::MAX, f32::min), xs.fold(f32::MIN, f32::max));
-            let (y0, y1) = (ys.clone().fold(f32::MAX, f32::min), ys.fold(f32::MIN, f32::max));
-            let tint = quad[0].tint;
-
-            // **Two triangles that are not a box.** The map's arrows are
-            // triangles (`map_screen::arrow`), and filled as their bounds
-            // they came out as black squares.
-            //
-            // **Or a box whose corners differ in colour.** The globes of
-            // `ui::orbit` other than the pixel one are meshes with a colour
-            // at every corner, which `hotbar.wgsl` blends across each
-            // triangle; filled flat from the first corner they came out
-            // here as the very pixels they were made to replace.
-            let blended = quad.iter().any(|v| v.tint != tint);
-            if quad[0].tex_layer == UNTEXTURED && (blended || !is_a_box(quad, (x0, y0, x1, y1))) {
-                for triangle in quad.chunks_exact(3) {
-                    self.fill_triangle(
-                        [
-                            (triangle[0].position[0], triangle[0].position[1]),
-                            (triangle[1].position[0], triangle[1].position[1]),
-                            (triangle[2].position[0], triangle[2].position[1]),
-                        ],
-                        [triangle[0].tint, triangle[1].tint, triangle[2].tint],
-                    );
-                }
-                continue;
-            }
-
-            let layer = quad[0].tex_layer;
-            if layer != UNTEXTURED && layer >= crate::ui::map_sketch::MAP_BASE {
-                let us = quad.iter().map(|v| v.uv[0]);
-                let vs = quad.iter().map(|v| v.uv[1]);
-                let (u0, u1) = (us.clone().fold(f32::MAX, f32::min), us.fold(f32::MIN, f32::max));
-                let (v0, v1) = (vs.clone().fold(f32::MAX, f32::min), vs.fold(f32::MIN, f32::max));
-                let layer = layer - crate::ui::map_sketch::MAP_BASE;
-                crate::ui::map_sketch::held_for_pictures::with_layer(layer, |picture| {
-                    self.fill_filtered(picture, (x0, y0, x1, y1), (u0, v0, u1, v1), tint, layer == crate::ui::map_sketch::PAPER_LAYER);
-                });
-                continue;
-            }
-
-            if let Some(piece) = skin.piece_of(quad[0].tex_layer) {
-                let us = quad.iter().map(|v| v.uv[0]);
-                let vs = quad.iter().map(|v| v.uv[1]);
-                let (u0, u1) = (us.clone().fold(f32::MAX, f32::min), us.fold(f32::MIN, f32::max));
-                let (v0, v1) = (vs.clone().fold(f32::MAX, f32::min), vs.fold(f32::MIN, f32::max));
-                self.fill_picture(skin_picture(piece), (x0, y0, x1, y1), (u0, v0, u1, v1), tint);
-                continue;
-            }
-
-            match quad[0].tex_layer {
-                UNTEXTURED => self.fill(x0, y0, x1, y1, tint),
-                // A glyph quad's corner is its *smallest* uv, whichever
-                // corner comes first -- see `FontAtlas::place`.
-                layer => match glyphs.get(&(
-                    layer,
-                    key(quad.iter().map(|v| v.uv[0]).fold(f32::MAX, f32::min)),
-                    key(quad.iter().map(|v| v.uv[1]).fold(f32::MAX, f32::min)),
-                )) {
-                    Some(&c) => self.draw_glyph(c, x0, y0, x1, y1, tint),
-                    // A block icon: a plate through its own tint, so a
-                    // garment comes out its garment's colour and an empty
-                    // square's ghost comes out faint (see the history in
-                    // `snapshot`).
-                    None => {
-                        let plate = [0.36 * tint[0], 0.44 * tint[1], 0.52 * tint[2], tint[3]];
-                        let lip = [0.5 * tint[0], 0.6 * tint[1], 0.7 * tint[2], tint[3]];
-                        self.fill(x0, y0, x1, y1, plate);
-                        self.fill(x0, y0, x1, y0 + 0.004, lip);
-                    }
-                },
-            }
-        }
-    }
-
-    /// One glyph over its quad, **the way `hotbar.wgsl` draws it**: four
-    /// samples a pixel, a quarter of a pixel either side of its centre,
-    /// each reading the nearest font pixel, and the share of them that
-    /// land on ink is how much of the tint the pixel takes.
-    ///
-    /// It used to fill each font pixel as a rectangle rounded to whole
-    /// screen pixels, which was the truth while a font pixel was always
-    /// more than a screen pixel. Since the font went to sixteen by sixteen
-    /// it is not, at the note size on a 720-line window -- and a rounded
-    /// rectangle less than a pixel wide is either a whole pixel or none,
-    /// so this harness showed letters with strokes missing that the game
-    /// draws grey. A picture of the interface that disagrees with the
-    /// interface about whether a letter can be read is worse than none.
-    fn draw_glyph(&mut self, c: char, x0: f32, y0: f32, x1: f32, y1: f32, tint: [f32; 4]) {
-        let rows = glyph(c);
-        let (left, top) = self.to_pixel((x0, y1));
-        let (right, bottom) = self.to_pixel((x1, y0));
-        let (across, down) = ((right - left).max(1e-3), (bottom - top).max(1e-3));
-        let (w, h) = (self.width as i32, self.height as i32);
-        let (px0, px1) = ((left.floor() as i32).max(0), (right.ceil() as i32).min(w));
-        let (py0, py1) = ((top.floor() as i32).max(0), (bottom.ceil() as i32).min(h));
-        let alpha = tint[3].clamp(0.0, 1.0);
-        for y in py0..py1 {
-            for x in px0..px1 {
-                // The card only shades a pixel whose centre is inside the
-                // quad, and so does this.
-                let (cx, cy) = (x as f32 + 0.5, y as f32 + 0.5);
-                if cx < left || cx >= right || cy < top || cy >= bottom {
-                    continue;
-                }
-                let mut ink = 0u32;
-                for (ox, oy) in [(-0.25, -0.25), (0.25, -0.25), (-0.25, 0.25), (0.25, 0.25)] {
-                    let column = ((cx + ox - left) / across * GLYPH_WIDTH as f32).floor();
-                    let row = ((cy + oy - top) / down * CELL as f32).floor();
-                    if column >= 0.0 && row >= 0.0 && lit(&rows, row as usize, column as usize) && (column as usize) < GLYPH_WIDTH {
-                        ink += 1;
-                    }
-                }
-                if ink == 0 {
-                    continue;
-                }
-                let a = alpha * ink as f32 / 4.0;
-                let at = (y * w + x) as usize;
-                let under = self.pixels[at];
-                for channel in 0..3 {
-                    let over = tint[channel].clamp(0.0, 1.0);
-                    self.pixels[at][channel] = under[channel] * (1.0 - a) + over * a;
-                }
-            }
-        }
-    }
-
-    /// Fills one rectangle in interface coordinates, blended by its alpha.
-    pub fn fill(&mut self, x0: f32, y0: f32, x1: f32, y1: f32, tint: [f32; 4]) {
-        let (w, h) = (self.width as i32, self.height as i32);
-        let (left, top) = self.to_pixel((x0, y1));
-        let (right, bottom) = self.to_pixel((x1, y0));
-        let (px0, px1) = ((left.round() as i32).max(0), (right.round() as i32).min(w));
-        let (py0, py1) = ((top.round() as i32).max(0), (bottom.round() as i32).min(h));
-        let alpha = tint[3].clamp(0.0, 1.0);
-        for y in py0..py1 {
-            for x in px0..px1 {
-                let at = (y * w + x) as usize;
-                let under = self.pixels[at];
-                for channel in 0..3 {
-                    // Linear in, linear stored: the blend the card does
-                    // into an sRGB target.
-                    let over = tint[channel].clamp(0.0, 1.0);
-                    self.pixels[at][channel] = under[channel] * (1.0 - alpha) + over * alpha;
-                }
-            }
-        }
-    }
-
-    /// Fills one triangle, whichever way it is wound, its colour blended
-    /// between its corners' as the card blends the tint.
-    fn fill_triangle(&mut self, points: [(f32, f32); 3], tints: [[f32; 4]; 3]) {
-        let p = points.map(|q| self.to_pixel(q));
-        let area = edge(p[0], p[1], p[2]);
-        if area.abs() < 1e-6 {
-            return;
-        }
-        let (w, h) = (self.width as i64, self.height as i64);
-        let min_x = p.iter().map(|q| q.0).fold(f32::MAX, f32::min).floor().max(0.0) as i64;
-        let max_x = (p.iter().map(|q| q.0).fold(f32::MIN, f32::max).ceil() as i64).clamp(0, w);
-        let min_y = p.iter().map(|q| q.1).fold(f32::MAX, f32::min).floor().max(0.0) as i64;
-        let max_y = (p.iter().map(|q| q.1).fold(f32::MIN, f32::max).ceil() as i64).clamp(0, h);
-        for y in min_y..max_y {
-            for x in min_x..max_x {
-                let at = (x as f32 + 0.5, y as f32 + 0.5);
-                let weights = [edge(p[1], p[2], at) / area, edge(p[2], p[0], at) / area, edge(p[0], p[1], at) / area];
-                if weights.iter().any(|&e| e < 0.0) {
-                    continue;
-                }
-                let tint: [f32; 4] =
-                    std::array::from_fn(|k| weights[0] * tints[0][k] + weights[1] * tints[1][k] + weights[2] * tints[2][k]);
-                let alpha = tint[3].clamp(0.0, 1.0);
-                let index = (y * w + x) as usize;
-                let under = self.pixels[index];
-                for channel in 0..3 {
-                    let over = tint[channel].clamp(0.0, 1.0);
-                    self.pixels[index][channel] = under[channel] * (1.0 - alpha) + over * alpha;
-                }
-            }
-        }
-    }
-
-    /// A layer of the map's array, sampled between texels the way its two
-    /// samplers do (`engine::map_paper`): repeating for the paper, held
-    /// at the edge for a tile or a mark. Decoded out of sRGB first and
-    /// blended by its straight alpha, as the card does.
-    fn fill_filtered(
-        &mut self,
-        picture: &image::RgbaImage,
-        (x0, y0, x1, y1): (f32, f32, f32, f32),
-        (u0, v0, u1, v1): (f32, f32, f32, f32),
-        tint: [f32; 4],
-        repeat: bool,
-    ) {
-        let (cw, ch) = (self.width as i32, self.height as i32);
-        let (left, top) = self.to_pixel((x0, y1));
-        let (right, bottom) = self.to_pixel((x1, y0));
-        let (px0, px1) = ((left.round() as i32).max(0), (right.round() as i32).min(cw));
-        let (py0, py1) = ((top.round() as i32).max(0), (bottom.round() as i32).min(ch));
-        if px1 <= px0 || py1 <= py0 {
-            return;
-        }
-        let (w, h) = (picture.width() as i32, picture.height() as i32);
-        let texel = |x: i32, y: i32| -> [f32; 4] {
-            let (x, y) = if repeat { (x.rem_euclid(w), y.rem_euclid(h)) } else { (x.clamp(0, w - 1), y.clamp(0, h - 1)) };
-            let p = picture.get_pixel(x as u32, y as u32).0;
-            [from_srgb(p[0]), from_srgb(p[1]), from_srgb(p[2]), f32::from(p[3]) / 255.0]
-        };
-        let (across, down) = ((right - left).max(1e-3), (bottom - top).max(1e-3));
-        for y in py0..py1 {
-            let v = v0 + (v1 - v0) * ((y as f32 + 0.5 - top) / down);
-            let fy = v * h as f32 - 0.5;
-            let (ty, sy) = (fy - fy.floor(), fy.floor() as i32);
-            for x in px0..px1 {
-                let u = u0 + (u1 - u0) * ((x as f32 + 0.5 - left) / across);
-                let fx = u * w as f32 - 0.5;
-                let (tx, sx) = (fx - fx.floor(), fx.floor() as i32);
-                let (a, b, c, d) = (texel(sx, sy), texel(sx + 1, sy), texel(sx, sy + 1), texel(sx + 1, sy + 1));
-                let mut s = [0.0f32; 4];
-                for k in 0..4 {
-                    s[k] = (a[k] * (1.0 - tx) + b[k] * tx) * (1.0 - ty) + (c[k] * (1.0 - tx) + d[k] * tx) * ty;
-                }
-                let alpha = s[3] * tint[3].clamp(0.0, 1.0);
-                if alpha <= 0.0 {
-                    continue;
-                }
-                let at = (y * cw + x) as usize;
-                let under = self.pixels[at];
-                for k in 0..3 {
-                    let over = (s[k] * tint[k]).clamp(0.0, 1.0);
-                    self.pixels[at][k] = under[k] * (1.0 - alpha) + over * alpha;
-                }
-            }
-        }
-    }
-
-    /// A piece of the skin, sampled nearest the way `build_ui_sampler`
-    /// does, decoded out of sRGB the way an `Rgba8UnormSrgb` fetch is,
-    /// and multiplied by the tint exactly as `hotbar.wgsl` does.
-    fn fill_picture(
-        &mut self,
-        picture: &image::RgbaImage,
-        (x0, y0, x1, y1): (f32, f32, f32, f32),
-        (u0, v0, u1, v1): (f32, f32, f32, f32),
-        tint: [f32; 4],
-    ) {
-        let (cw, ch) = (self.width as i32, self.height as i32);
-        let (l, t) = self.to_pixel((x0, y1));
-        let (r, b) = self.to_pixel((x1, y0));
-        let (left, right, top, bottom) = (l.round() as i32, r.round() as i32, t.round() as i32, b.round() as i32);
-        let (px0, px1) = (left.max(0), right.min(cw));
-        let (py0, py1) = (top.max(0), bottom.min(ch));
-        if px1 <= px0 || py1 <= py0 {
-            return;
-        }
-        let (w, h) = (picture.width().max(1), picture.height().max(1));
-        let (across, down) = (((right - left) as f32).max(1.0), ((bottom - top) as f32).max(1.0));
-        for y in py0..py1 {
-            // Measured at the pixel's middle, which is what stops the last
-            // row of one tile coming out of the next tile.
-            let share = (y as f32 + 0.5 - top as f32) / down;
-            let sy = (((v0 + (v1 - v0) * share) * h as f32) as i64).clamp(0, h as i64 - 1) as u32;
-            for x in px0..px1 {
-                let share = (x as f32 + 0.5 - left as f32) / across;
-                let sx = (((u0 + (u1 - u0) * share) * w as f32) as i64).clamp(0, w as i64 - 1) as u32;
-                let texel = picture.get_pixel(sx, sy).0;
-                let alpha = (texel[3] as f32 / 255.0) * tint[3].clamp(0.0, 1.0);
-                if alpha <= 0.0 {
-                    continue;
-                }
-                let at = (y * cw + x) as usize;
-                let under = self.pixels[at];
-                for channel in 0..3 {
-                    let over = (from_srgb(texel[channel]) * tint[channel]).clamp(0.0, 1.0);
-                    self.pixels[at][channel] = under[channel] * (1.0 - alpha) + over * alpha;
-                }
-            }
-        }
-    }
-}
-
-/// Whether six vertices are the corners of the box they span.
-fn is_a_box(quad: &[HotbarVertex], (x0, y0, x1, y1): (f32, f32, f32, f32)) -> bool {
-    let on = |v: f32, a: f32, b: f32| (v - a).abs() < 1e-5 || (v - b).abs() < 1e-5;
-    quad.iter().all(|v| on(v.position[0], x0, x1) && on(v.position[1], y0, y1))
-}
-
-pub fn edge(a: (f32, f32), b: (f32, f32), c: (f32, f32)) -> f32 {
-    (b.0 - a.0) * (c.1 - a.1) - (b.1 - a.1) * (c.0 - a.0)
-}
-
-/// Which character each (layer, u, v) is, so text can be drawn back.
-fn glyph_lookup(font: FontAtlas) -> std::collections::HashMap<(u32, i32, i32), char> {
-    GLYPHS
-        .chars()
-        .map(|c| {
-            let (layer, u, v) = font.place(c);
-            ((layer, key(u), key(v)), c)
-        })
-        .collect()
-}
-
-/// UVs come back through a float; a rounded key compares them safely.
-fn key(v: f32) -> i32 {
-    (v * 10_000.0).round() as i32
 }
 
 /// One of the interface's own pictures, decoded once for the process,
@@ -981,7 +666,7 @@ fn a_server_window() -> primitive_shared::protocol::ServerMessage {
 /// The screen painted, over the snapshot harness's flat ground.
 pub fn paint(built: &Built, width: u32, height: u32) -> Canvas {
     let mut canvas = Canvas::flat(width, height, [70, 78, 92]);
-    canvas.paint(&built.vertices, font());
+    canvas.paint(&built.vertices, font(), &Game::pictures());
     canvas
 }
 

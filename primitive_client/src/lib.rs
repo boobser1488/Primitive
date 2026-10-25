@@ -685,6 +685,14 @@ fn android_main(app: platform::AndroidApp) {
 /// settings file and the usual search decide -- see
 /// `texture::resolve_assets_dir`.
 fn start(assets_override: Option<std::path::PathBuf>) -> anyhow::Result<()> {
+    // **What the interface has to be told before anything is laid out**,
+    // now that it is Bad Engine's and no longer reaches into the game for
+    // it: the game's own style sheet, and whether a finger rather than a
+    // mouse is what points at it. A layout made before the second is a
+    // desktop's layout on a phone -- buttons under a finger's size, a text
+    // box under the keyboard.
+    ui::style::install();
+    ui::widgets::publish_primary_hand(ui::widgets::Hand::from_touch(ui::lang::touch_primary()));
     let mut settings = ClientSettings::load_or_default();
     if let Some(dir) = assets_override {
         settings.assets_dir = dir.to_string_lossy().into_owned();

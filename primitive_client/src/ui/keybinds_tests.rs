@@ -93,15 +93,15 @@ fn rebinding_something_to_its_own_key_is_harmless() {
 #[test]
 fn a_hand_edited_file_cannot_leave_a_dead_binding() {
     let mut binds = Keybinds::default();
-    binds.bound.insert("forward".to_string(), "NOT A KEY".to_string());
-    binds.bound.insert("fly".to_string(), "F".to_string());
+    binds.written_mut().insert("forward".to_string(), "NOT A KEY".to_string());
+    binds.written_mut().insert("fly".to_string(), "F".to_string());
     binds.sanitize();
     assert_eq!(
         binds.key(Action::Forward),
         Some(KeyCode::KeyW),
         "a nonsense key should fall back to the default"
     );
-    assert!(!binds.bound.contains_key("fly"), "an unknown action survived");
+    assert!(!binds.written_mut().contains_key("fly"), "an unknown action survived");
 }
 
 #[test]

@@ -1,4 +1,24 @@
 use super::*;
+use crate::ui::widgets::Rect;
+
+/// **The game's tests draw in the engine's sheet, so it has to be the
+/// game's.** Nothing hands `DEFAULT_SHEET` over in a test binary -- that
+/// is `start`'s first line, and a test never reaches it -- so every screen
+/// a test lays out or a golden frame pictures is drawn with the sheet Bad
+/// Engine carries (`engine/bad_engine_ui/src/style.toml`). A change to the
+/// look made in `assets/ui/style.toml` and not there would leave the suite
+/// checking a different game from the one that ships; this is where that
+/// goes red.
+#[test]
+fn the_engine_draws_the_tests_in_the_sheet_the_game_ships() {
+    let ours = Style::parse(DEFAULT_SHEET).expect("the game's sheet parses");
+    let engines = Style::parse(ENGINE_SHEET).expect("the engine's sheet parses");
+    assert_eq!(
+        ours, engines,
+        "assets/ui/style.toml and engine/bad_engine_ui/src/style.toml say different things: \
+         the game draws with the first and its tests with the second -- change both"
+    );
+}
 
 #[test]
 fn the_world_constant_is_the_material_the_sheet_ships() {
