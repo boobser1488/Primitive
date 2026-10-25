@@ -307,6 +307,7 @@ fn what_the_eye_sees_of_its_own_body() {
         }
         if s.body {
             body.build_into(ORIGIN, &world.light, &mut g.actor.0, &mut g.actor.1);
+            body.build_arms_into(ORIGIN, &world.light, &mut g.actor.0, &mut g.actor.1);
             body.build_shadow_into(ORIGIN, &mut g.figures.0, &mut g.figures.1);
             g.own_figure = true;
         }
@@ -532,6 +533,7 @@ fn how_big_a_body_is_and_where_its_feet_stand() {
         }
         let mut g = Geometry::default();
         body.build_into(ORIGIN, &world.light, &mut g.actor.0, &mut g.actor.1);
+        body.build_arms_into(ORIGIN, &world.light, &mut g.actor.0, &mut g.actor.1);
         let models = models(device, &g);
         let look = Vec3::new(down.cos(), down.sin(), 0.0);
         rig.frame(Look::After, Quality::Balanced, true, &world, &models, (eye, eye + look), noon);
@@ -865,6 +867,7 @@ fn the_eye_s_hands_at_work() {
                 if w.name == "lip-5" && frame + 4 >= lip_walk.1 && frame <= lip_walk.1 + 8 {
                     let (mut v, mut i) = (Vec::new(), Vec::new());
                     body.build_into(ORIGIN, &world.light, &mut v, &mut i);
+                    body.build_arms_into(ORIGIN, &world.light, &mut v, &mut i);
                     let x = v.iter().map(|v| v.position[0] + ORIGIN.x).sum::<f32>() / v.len().max(1) as f32;
                     println!("fov {fov} lip frame {:+3}: body's middle {:.3} ahead of the feet", frame as i64 - lip_walk.1 as i64, x - feet.x);
                 }
@@ -874,6 +877,7 @@ fn the_eye_s_hands_at_work() {
                 if w.lip.is_some() && fov == 70.0 && frame + 6 >= lip_walk.1 && frame <= lip_walk.1 + 24 {
                     let (mut v, mut i) = (Vec::new(), Vec::new());
                     body.build_into(ORIGIN, &world.light, &mut v, &mut i);
+                    body.build_arms_into(ORIGIN, &world.light, &mut v, &mut i);
                     let ys = v.iter().map(|v| v.position[1] + ORIGIN.y);
                     let (low, high) = ys.fold((f32::MAX, f32::MIN), |(a, b), y| (a.min(y), b.max(y)));
                     println!(
@@ -931,6 +935,7 @@ fn the_eye_s_hands_at_work() {
             }
             let mut g = Geometry::default();
             body.build_into(ORIGIN, &world.light, &mut g.actor.0, &mut g.actor.1);
+            body.build_arms_into(ORIGIN, &world.light, &mut g.actor.0, &mut g.actor.1);
             body.build_shadow_into(ORIGIN, &mut g.figures.0, &mut g.figures.1);
             g.own_figure = true;
             if w.loosed.is_some() {
@@ -1083,7 +1088,7 @@ struct Mod {
     /// the same map, and nothing of the player near what the eye holds.
     figure_aside: bool,
     /// Every box of the figure in something solid until this frame, and
-    /// nothing after (`OwnBody::with_the_arms_in_a_wall`): the arms going back
+    /// nothing after (`OwnBody::leave_out_the_buried`): the arms going back
     /// to the figure from the screen as a wall is stepped away from.
     buried_until: Option<usize>,
 }
@@ -1701,7 +1706,7 @@ fn shoot_for_the_mod(s: &Mod, device: &wgpu::Device, rig: &Rig, world: &World, t
         }
         eye = step_for_the_mod(&mut body, feet, resting.eye(feet.as_dvec3()).as_vec3(), look_yaw, pitch, &own, rider, free, s.fov);
         if let Some(until) = s.buried_until {
-            body.with_the_arms_in_a_wall(1.0 / FPS, frame < until);
+            body.leave_out_the_buried(1.0 / FPS, |_| frame < until);
         }
         if let Some(into) = s.chop {
             hand.aim(Some(primitive_shared::blocks::Work::Wood));
@@ -1865,6 +1870,7 @@ fn draw_for_the_mod(
 ) {
     let layers = textures.face_layers();
     body.build_into(ORIGIN, &world.light, &mut g.actor.0, &mut g.actor.1);
+    body.build_arms_into(ORIGIN, &world.light, &mut g.actor.0, &mut g.actor.1);
     body.build_shadow_into(ORIGIN, &mut g.figures.0, &mut g.figures.1);
     g.own_figure = true;
     body.build_held_into(ORIGIN, &layers, &world.light, Some(textures), &mut g.entity.0, &mut g.entity.1, &mut g.item.0, &mut g.item.1);
@@ -2569,6 +2575,7 @@ fn the_axe_swung_frame_by_frame() {
             // As `draw_for_the_mod` draws it, an empty hand and all.
             let mut g = Geometry::default();
             body.build_into(ORIGIN, &world.light, &mut g.actor.0, &mut g.actor.1);
+            body.build_arms_into(ORIGIN, &world.light, &mut g.actor.0, &mut g.actor.1);
             body.build_shadow_into(ORIGIN, &mut g.figures.0, &mut g.figures.1);
             g.own_figure = true;
             body.build_held_into(ORIGIN, &layers, &world.light, Some(&textures), &mut g.entity.0, &mut g.entity.1, &mut g.item.0, &mut g.item.1);
@@ -2722,7 +2729,7 @@ pub(super) fn a_change_of_slot(
             dt,
             &Moment { feet: STAND.as_dvec3(), look_yaw, pitch, on_ground: true, own: Some(&own), horse_yaw: None, oars_yaw: None, free_look: None, fov_y: fov.to_radians() },
         );
-        body.keep_out_of_the_walls(dt, crate::logic::own_body::Walls::round(&world.chunks, STAND.as_dvec3(), f64::from(STAND.y)), None);
+        body.leave_out_the_buried(dt, |corners| crate::logic::physics::box_in_solid(&world.chunks, STAND.as_dvec3(), f64::from(STAND.y), corners));
         hand.update(dt, false, 0.0, true, held);
         body.step_hands(dt, held, Some(textures));
         body.follow_hand(hand.body_motion(held).stroke);
@@ -2786,6 +2793,7 @@ fn the_left_arm_through_every_change_of_slot() {
         let frames = a_change_of_slot(&textures, &world, fov, c, |i, body, hand, eye, to_world, held| {
             let mut g = Geometry::default();
             body.build_into(ORIGIN, &world.light, &mut g.actor.0, &mut g.actor.1);
+            body.build_arms_into(ORIGIN, &world.light, &mut g.actor.0, &mut g.actor.1);
             g.own_figure = true;
             body.build_held_into(ORIGIN, &layers, &world.light, Some(&textures), &mut g.entity.0, &mut g.entity.1, &mut g.item.0, &mut g.item.1);
             let mut hands = crate::logic::own_body::FirstPersonHands::default();
@@ -2895,7 +2903,7 @@ const BACKED: [(&str, Vec3, f32); 5] = [
 /// Keeps the body out of what is behind it, once a frame after `step`, as
 /// the frame does.
 fn keep_out_of_the_blocks(body: &mut OwnBody, world: &World, feet: Vec3) {
-    body.keep_out_of_the_walls(1.0 / FPS, crate::logic::own_body::Walls::round(&world.chunks, feet.as_dvec3(), f64::from(feet.y)), None);
+    body.leave_out_the_buried(1.0 / FPS, |corners| crate::logic::physics::box_in_solid(&world.chunks, feet.as_dvec3(), f64::from(feet.y), corners));
 }
 
 /// **The back to a wall, a corner, a chest and a stair, and a dig at a wall
@@ -2936,6 +2944,7 @@ fn the_back_to_things_and_a_dig_as_the_eye_sees_them() {
     let picture = |body: &OwnBody, hand: &crate::logic::hand::Hand, eye: Vec3, look_yaw: f32, pitch: f32| {
         let mut g = Geometry::default();
         body.build_into(ORIGIN, &world.light, &mut g.actor.0, &mut g.actor.1);
+        body.build_arms_into(ORIGIN, &world.light, &mut g.actor.0, &mut g.actor.1);
         body.build_shadow_into(ORIGIN, &mut g.figures.0, &mut g.figures.1);
         g.own_figure = true;
         hand.set_body_holds(true);
@@ -3335,7 +3344,8 @@ fn looking_at_one_s_own_feet() {
 
 /// What `the_walls_round_the_eye` stands the player in, in world cells on
 /// the grass (y = 4): a wall in front, a wall on the right, a wall behind,
-/// a corner behind and to the right, and a roof two blocks up.
+/// a corner behind and to the right, a roof two blocks up, and a shaft a
+/// block square.
 fn walls_round_world() -> Vec<((i32, i32, i32), BlockId)> {
     let mut placed = Vec::new();
     for y in 4..=6 {
@@ -3354,6 +3364,9 @@ fn walls_round_world() -> Vec<((i32, i32, i32), BlockId)> {
         for x in 7..=12 {
             placed.push(((x, y, 25), BLOCK_COBBLESTONE));
         }
+        for (x, z) in [(29, 29), (30, 29), (31, 29), (29, 30), (31, 30), (29, 31), (30, 31), (31, 31)] {
+            placed.push(((x, y, z), BLOCK_COBBLESTONE));
+        }
     }
     for x in 18..=26 {
         for z in -2..=6 {
@@ -3366,8 +3379,8 @@ fn walls_round_world() -> Vec<((i32, i32, i32), BlockId)> {
 /// Where the player stands in `walls_round_world`, all facing +X: the eye
 /// three tenths, a half and eight tenths of a block off the wall in front,
 /// the collider a hundredth off the wall on the right and the one behind,
-/// in the corner, and under the roof.
-const WALLS_ROUND: [(&str, Vec3); 7] = [
+/// in the corner, under the roof, and in the middle of the shaft.
+const WALLS_ROUND: [(&str, Vec3); 8] = [
     ("front-0.3", Vec3::new(12.0 - 0.31, GROUND, 2.5)),
     ("front-0.5", Vec3::new(11.5, GROUND, 2.5)),
     ("front-0.8", Vec3::new(11.2, GROUND, 2.5)),
@@ -3375,29 +3388,39 @@ const WALLS_ROUND: [(&str, Vec3); 7] = [
     ("back", Vec3::new(8.31, GROUND, 14.5)),
     ("corner", Vec3::new(8.31, GROUND, 25.0 - 0.31)),
     ("ceiling", Vec3::new(21.5, GROUND, 2.5)),
+    ("pit", Vec3::new(30.5, GROUND, 30.5)),
 ];
 
-/// **The walls round the eye, before and after** -- "раньше модель игрока
-/// заходила в блоки, теперь вместо этого части тела просто пропадают.
-/// Сделай, чтобы модель игрока не проходила через стены -- как в играх, где
-/// оружие не проходит через стену". The player facing a wall at three
-/// tenths, a half and eight tenths of a block, beside one, with the back to
-/// one, in a corner and under a roof two blocks up; looking level, 45 and 89
-/// degrees down and 45 up; empty handed, with an axe, a knife, a torch and
-/// a block; at the owner's field of ninety-five and at seventy.
+/// **The walls round the eye** -- "почему камера отходит от тела рядом со
+/// стеной? Почему нельзя сделать как в Майнкрафте?" The player facing a
+/// wall at three tenths, a half and eight tenths of a block, beside one,
+/// with the back to one, in a corner, under a roof two blocks up and in a
+/// shaft a block square; looking level, 45 and 89 degrees down and 45 up;
+/// empty handed, with an axe, a knife, a torch and a block; at the owner's
+/// field of ninety-five and at seventy. The figure's arms and what its
+/// fists hold are drawn where the frame draws them, in the view model's
+/// slice of the depth range with the screen's (`frame::scene`).
 ///
 /// ```text
-/// GPU_REPRO_DIR=D:/primitive-night/wall2 \
+/// GPU_REPRO_DIR=D:/primitive-night/wall3 \
 ///     cargo test -p primitive_client --lib the_walls_round_the_eye -- --ignored --nocapture
 /// ```
 ///
-/// `{before,after}-{fov}-{thing}-{place}-{look}.png`, the before taken by
-/// the rule this replaced from the same binary (`OwnBody::as_before`), and
-/// one sheet a field and a thing, `стены-{fov}-{thing}.png`: a row a place,
-/// each look's before beside its after. Then a slow walk up to the wall in
-/// front and away with the axe, every third frame, `walk-{fov}-{down}-
-/// {frame}.png` (`WALLS_WALK=0` leaves it out, `=95` takes only that field),
-/// which `ffmpeg` makes a clip of at twenty frames a second.
+/// `after-{fov}-{thing}-{place}-{look}.png`; where `before-` pictures of
+/// the same names are already in the directory (taken by an older binary),
+/// one sheet a field and a thing, `стены-{fov}-{thing}.png`, and the five
+/// cases the owner's complaint is about, `пять-случаев-{fov}-{thing}.png`.
+/// `WALLS_ONLY=axe,torch` takes only those things, `WALLS_FOV=95` only that
+/// field. Then a walk up to the wall in front and away with the axe, every
+/// third frame, `walk-{fov}-{down}-{frame}.png` (`WALLS_WALK=0` leaves it
+/// out).
+///
+/// `WALLS_RARE=1` measures instead **how often leaving out what of the
+/// torso and legs is in a wall is seen at all** (`OwnBody::leave_out_the_
+/// buried`): with the back to a wall, in a corner and in the shaft, the look
+/// turned all the way round by fifteen degrees and down from level to 89,
+/// at seventy and ninety-five -- every look with a box left out drawn twice,
+/// left out and drawn, and the pixels that differ counted.
 #[test]
 #[ignore = "a tool: needs a GPU; photographs the eye's body and arms against walls to GPU_REPRO_DIR"]
 fn the_walls_round_the_eye() {
@@ -3415,17 +3438,19 @@ fn the_walls_round_the_eye() {
     let dt = 1.0 / FPS;
     let things = [("empty", BLOCK_AIR), ("axe", BLOCK_STONE_AXE), ("knife", BLOCK_FLINT_KNIFE), ("torch", BLOCK_TORCH), ("block", BLOCK_COBBLESTONE)];
     let looks = [0.0f32, 45.0, 89.0, -45.0];
-    // One frame of the body as `run` steps it, the walls round the feet
-    // asked as the frame asks them.
-    let frame_of = |body: &mut OwnBody, hand: &mut crate::logic::hand::Hand, own: &PlayerState, feet: Vec3, pitch: f32, fov: f32, held: BlockId| {
+    // One frame of the body as `run` steps it, what of it is in a wall asked
+    // as the frame asks it.
+    let frame_of = |body: &mut OwnBody, hand: &mut crate::logic::hand::Hand, own: &PlayerState, feet: Vec3, yaw: f32, pitch: f32, fov: f32, held: BlockId| {
         let shown = (held != BLOCK_AIR).then_some(held);
-        body.step(dt, &Moment { feet: feet.as_dvec3(), look_yaw: 0.0, pitch, on_ground: true, own: Some(own), horse_yaw: None, oars_yaw: None, free_look: None, fov_y: fov.to_radians() });
-        body.keep_out_of_the_walls(dt, crate::logic::own_body::Walls::round(&world.chunks, feet.as_dvec3(), f64::from(feet.y)), Some(&textures));
+        body.step(dt, &Moment { feet: feet.as_dvec3(), look_yaw: yaw, pitch, on_ground: true, own: Some(own), horse_yaw: None, oars_yaw: None, free_look: None, fov_y: fov.to_radians() });
+        body.leave_out_the_buried(dt, |corners| crate::logic::physics::box_in_solid(&world.chunks, feet.as_dvec3(), f64::from(feet.y), corners));
         hand.update(dt, false, 0.0, true, shown);
         body.step_hands(dt, shown, Some(&textures));
         body.follow_hand(hand.body_motion(shown).stroke);
     };
-    let picture = |body: &OwnBody, hand: &crate::logic::hand::Hand, eye: Vec3, pitch: f32, fov: f32, held: BlockId| {
+    // The frame as `frame::scene` builds it: the torso and legs in the
+    // world, the figure's arms and what they hold with the screen's.
+    let picture = |body: &OwnBody, hand: &crate::logic::hand::Hand, eye: Vec3, yaw: f32, pitch: f32, fov: f32, held: BlockId| {
         let shown = (held != BLOCK_AIR).then_some(held);
         rig.fov.set(fov);
         let mut g = Geometry::default();
@@ -3433,17 +3458,18 @@ fn the_walls_round_the_eye() {
         body.build_shadow_into(ORIGIN, &mut g.figures.0, &mut g.figures.1);
         g.own_figure = true;
         hand.set_body_holds(true);
-        hand.build_into(true, shown, &layers, Some(&textures), crate::logic::entities::sampled_light(eye.as_dvec3(), &world.light), None, &mut g.hand.0, &mut g.hand.1);
-        let look = Vec3::new(pitch.cos(), pitch.sin(), 0.0);
+        hand.build_into(!body.figure_arms(), shown, &layers, Some(&textures), crate::logic::entities::sampled_light(eye.as_dvec3(), &world.light), None, &mut g.hand.0, &mut g.hand.1);
+        let look = Vec3::new(yaw.cos() * pitch.cos(), pitch.sin(), yaw.sin() * pitch.cos());
         let to_world = glam::Mat4::look_to_rh(eye - ORIGIN, look, Vec3::Y).inverse();
+        let mut hands = crate::logic::own_body::FirstPersonHands::default();
         if body.screen_hands() {
-            let mut hands = crate::logic::own_body::FirstPersonHands::default();
             body.build_hands_into(ORIGIN, &world.light, to_world, fov.to_radians(), hand.body_motion(shown), shown, &layers, Some(&textures), &mut hands);
-            g.arms = hands.arms;
-            g.held = hands.held;
-            g.held_items = hands.items;
         }
-        body.build_held_into(ORIGIN, &layers, &world.light, Some(&textures), &mut g.entity.0, &mut g.entity.1, &mut g.item.0, &mut g.item.1);
+        body.build_arms_into(ORIGIN, &world.light, &mut hands.arms.0, &mut hands.arms.1);
+        body.build_held_into(ORIGIN, &layers, &world.light, Some(&textures), &mut hands.held.0, &mut hands.held.1, &mut hands.items.0, &mut hands.items.1);
+        g.arms = hands.arms;
+        g.held = hands.held;
+        g.held_items = hands.items;
         let models = models(device, &g);
         rig.frame(Look::After, Quality::Balanced, true, &world, &models, (eye, eye + look), 0.5);
         rig.read()
@@ -3452,8 +3478,63 @@ fn the_walls_round_the_eye() {
         let path = format!("{out}/{name}.png");
         shot.save(&path).expect("write png");
     };
+    let settled = |feet: Vec3, yaw: f32, pitch: f32, fov: f32, held: BlockId| {
+        let own = me(Posture::Standing, dressed(held), feet, yaw, false);
+        let mut body = OwnBody::new();
+        let mut hand = crate::logic::hand::Hand::new();
+        for _ in 0..60 {
+            frame_of(&mut body, &mut hand, &own, feet, yaw, pitch, fov, held);
+        }
+        (body, hand)
+    };
+    let fovs: Vec<f32> = std::env::var("WALLS_FOV").ok().and_then(|v| v.parse().ok()).map_or(vec![95.0, 70.0], |f| vec![f]);
+    if std::env::var_os("WALLS_RARE").is_some() {
+        let mut lines = Vec::new();
+        let (mut looks_all, mut looks_left, mut looks_seen, mut worst) = (0usize, 0usize, 0usize, (0.0f32, String::new()));
+        for &fov in &fovs {
+            for (place, feet) in WALLS_ROUND.iter().copied().filter(|(place, _)| ["back", "corner", "pit"].contains(place)) {
+                let eye = Resting::Standing.eye(feet.as_dvec3()).as_vec3();
+                for turn in 0..24 {
+                    let yaw = (turn as f32 * 15.0).to_radians();
+                    for down in (0..=17).map(|k| k as f32 * 5.0).chain([89.0]) {
+                        let pitch = -down.to_radians();
+                        let (mut body, hand) = settled(feet, yaw, pitch, fov, BLOCK_STONE_AXE);
+                        looks_all += 1;
+                        if body.left_out_for_test() == 0 {
+                            continue;
+                        }
+                        looks_left += 1;
+                        let left = picture(&body, &hand, eye, yaw, pitch, fov, BLOCK_STONE_AXE);
+                        body.draw_the_buried = true;
+                        let drawn = picture(&body, &hand, eye, yaw, pitch, fov, BLOCK_STONE_AXE);
+                        let differ = left.pixels().zip(drawn.pixels()).filter(|(a, b)| a.0.iter().zip(b.0.iter()).any(|(x, y)| x.abs_diff(*y) > 8)).count();
+                        if differ > 0 {
+                            looks_seen += 1;
+                            let share = differ as f32 / (left.width() * left.height()) as f32;
+                            let name = format!("{fov:.0}-{place}-{:.0}-{down:.0}", yaw.to_degrees());
+                            lines.push(format!("{name}: {:.2}% of the frame", share * 100.0));
+                            if share > worst.0 {
+                                worst = (share, name.clone());
+                                save(&format!("rare-left-{name}"), left);
+                                save(&format!("rare-drawn-{name}"), drawn);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        println!("{}", lines.join("\n"));
+        println!(
+            "looks {looks_all}; with a box of the torso or legs in a wall {looks_left}; where leaving it out changes a pixel {looks_seen} ({:.1}% of all, {:.1}% of those with one in a wall); worst {:.2}% of the frame at {}",
+            100.0 * looks_seen as f32 / looks_all as f32,
+            100.0 * looks_seen as f32 / looks_left.max(1) as f32,
+            worst.0 * 100.0,
+            worst.1
+        );
+        return;
+    }
     let only = std::env::var("WALLS_ONLY").ok();
-    for fov in [95.0f32, 70.0] {
+    for &fov in &fovs {
         for (thing, held) in things {
             if only.as_deref().is_some_and(|only| !only.split(',').any(|o| o == thing)) {
                 continue;
@@ -3464,16 +3545,8 @@ fn the_walls_round_the_eye() {
                 let mut row = Vec::new();
                 for down in looks {
                     let pitch = -down.to_radians();
-                    for tag in ["before", "after"] {
-                        let own = me(Posture::Standing, dressed(held), feet, 0.0, false);
-                        let mut body = OwnBody::new();
-                        body.as_before = tag == "before";
-                        let mut hand = crate::logic::hand::Hand::new();
-                        for _ in 0..60 {
-                            frame_of(&mut body, &mut hand, &own, feet, pitch, fov, held);
-                        }
-                        save(&format!("{tag}-{fov:.0}-{thing}-{place}-{down:.0}"), picture(&body, &hand, eye, pitch, fov, held));
-                    }
+                    let (body, hand) = settled(feet, 0.0, pitch, fov, held);
+                    save(&format!("after-{fov:.0}-{thing}-{place}-{down:.0}"), picture(&body, &hand, eye, 0.0, pitch, fov, held));
                     row.push(format!("{fov:.0}-{thing}-{place}-{down:.0}"));
                 }
                 rows.push(row);
@@ -3483,12 +3556,17 @@ fn the_walls_round_the_eye() {
                 sheet.save(&path).expect("write the sheet");
                 println!("{path}");
             }
+            // The four cases of the owner's sheet and the wall at three
+            // tenths: before over after.
+            let five: Vec<String> = [("front-0.5", 0), ("side", 0), ("back", 45), ("ceiling", 0), ("front-0.3", 0)].iter().map(|(place, down)| format!("{fov:.0}-{thing}-{place}-{down}")).collect();
+            if let Some(sheet) = compose_before_after(&out, &[five], None) {
+                let path = format!("{out}/пять-случаев-{fov:.0}-{thing}.png");
+                sheet.save(&path).expect("write the sheet");
+                println!("{path}");
+            }
         }
-        // `WALLS_WALK=0` leaves the walk out, `WALLS_WALK=95` takes it at
-        // that field alone.
-        match std::env::var("WALLS_WALK").ok().and_then(|v| v.parse::<f32>().ok()) {
-            Some(only) if only != fov => continue,
-            _ => {}
+        if std::env::var("WALLS_WALK").is_ok_and(|v| v == "0") {
+            continue;
         }
         // **A slow walk up to the wall in front and away**: from a block and
         // a half off it at half a walk, a second against it, and back.
@@ -3506,13 +3584,97 @@ fn the_walls_round_the_eye() {
                 let going = if frame < 30 { 0.0 } else if frame < 150 { 1.0 } else if frame < 210 { 0.0 } else { -1.0 };
                 x = (x + going * pace).min(face);
                 let feet = Vec3::new(x, GROUND, start.z);
-                frame_of(&mut body, &mut hand, &own, feet, pitch, fov, held);
+                frame_of(&mut body, &mut hand, &own, feet, 0.0, pitch, fov, held);
                 if frame % 3 == 0 {
                     let eye = Resting::Standing.eye(feet.as_dvec3()).as_vec3();
-                    save(&format!("walk-{fov:.0}-{down:.0}-{:03}", frame / 3), picture(&body, &hand, eye, pitch, fov, held));
+                    save(&format!("walk-{fov:.0}-{down:.0}-{:03}", frame / 3), picture(&body, &hand, eye, 0.0, pitch, fov, held));
                 }
             }
             println!("{out}/walk-{fov:.0}-{down:.0}-*.png");
         }
     }
+}
+
+/// **The hands are drawn over a wall three tenths of a block from the eye,
+/// whole** -- Minecraft's view model: the screen's arm with an axe looking
+/// level into the wall in front at three tenths, and the figure's own arms
+/// with the axe looking sixty degrees down beside a wall on the right,
+/// through the real pipeline at ninety-five degrees. Every pixel the hands
+/// cover in an empty field they cover in front of the wall too: the
+/// pixels a frame changes by drawing them are the same set either way, but
+/// for a few where a hand happens to match the stone.
+///
+/// The figure's arms and what its fist holds were the world's until this,
+/// and a wall beside the player cut the right forearm and the axe at its
+/// face; the screen's were already in the hand's slice
+/// (`renderer::HAND_DEPTH_SLICE`), which was then drawn back from walls
+/// instead (`keep_out_of_the_walls`, gone).
+#[test]
+fn a_hand_three_tenths_from_a_wall_is_drawn_whole_over_it() {
+    let Some((device, queue)) = crate::engine::test_gpu() else {
+        println!("no GPU adapter on this machine; skipping");
+        return;
+    };
+    let textures = TextureManager::load(device, queue, assets(), 16).expect("textures load");
+    let walled = world_of(device, queue, &textures, &walls_round_world(), &[]);
+    let open = world_of(device, queue, &textures, &[], &[]);
+    let rig = Rig::new(device, queue, &textures, assets(), (480, 270), 1);
+    let layers = textures.face_layers();
+    let (dt, fov, held) = (1.0 / FPS, 95.0f32, BLOCK_STONE_AXE);
+    rig.fov.set(fov);
+    let mut wrong = Vec::new();
+    for (place, down) in [("front-0.3", 0.0f32), ("side", 60.0)] {
+        let feet = WALLS_ROUND.iter().find(|(name, _)| *name == place).expect("a place").1;
+        let pitch = -down.to_radians();
+        let eye = Resting::Standing.eye(feet.as_dvec3()).as_vec3();
+        let own = me(Posture::Standing, dressed(held), feet, 0.0, false);
+        let mut body = OwnBody::new();
+        let mut hand = crate::logic::hand::Hand::new();
+        for _ in 0..60 {
+            body.step(dt, &Moment { feet: feet.as_dvec3(), look_yaw: 0.0, pitch, on_ground: true, own: Some(&own), horse_yaw: None, oars_yaw: None, free_look: None, fov_y: fov.to_radians() });
+            body.leave_out_the_buried(dt, |corners| crate::logic::physics::box_in_solid(&walled.chunks, feet.as_dvec3(), f64::from(feet.y), corners));
+            hand.update(dt, false, 0.0, true, Some(held));
+            body.step_hands(dt, Some(held), Some(&textures));
+            let mut scratch = crate::logic::own_body::FirstPersonHands::default();
+            body.build_held_into(ORIGIN, &layers, &walled.light, Some(&textures), &mut scratch.held.0, &mut scratch.held.1, &mut scratch.items.0, &mut scratch.items.1);
+        }
+        let look = Vec3::new(pitch.cos(), pitch.sin(), 0.0);
+        let to_world = glam::Mat4::look_to_rh(eye - ORIGIN, look, Vec3::Y).inverse();
+        let mut hands = crate::logic::own_body::FirstPersonHands::default();
+        if body.screen_hands() {
+            body.build_hands_into(ORIGIN, &walled.light, to_world, fov.to_radians(), hand.body_motion(Some(held)), Some(held), &layers, Some(&textures), &mut hands);
+        }
+        body.build_arms_into(ORIGIN, &walled.light, &mut hands.arms.0, &mut hands.arms.1);
+        body.build_held_into(ORIGIN, &layers, &walled.light, Some(&textures), &mut hands.held.0, &mut hands.held.1, &mut hands.items.0, &mut hands.items.1);
+        let shot = |world: &World, with_hands: bool| {
+            let mut g = Geometry::default();
+            body.build_into(ORIGIN, &world.light, &mut g.actor.0, &mut g.actor.1);
+            if with_hands {
+                g.arms = hands.arms.clone();
+                g.held = hands.held.clone();
+                g.held_items = hands.items.clone();
+            }
+            let models = models(device, &g);
+            rig.frame(Look::After, Quality::Balanced, false, world, &models, (eye, eye + look), 0.5);
+            rig.read()
+        };
+        let changed = |without: &image::RgbaImage, with: &image::RgbaImage| -> Vec<bool> {
+            without.pixels().zip(with.pixels()).map(|(a, b)| a.0.iter().zip(b.0.iter()).any(|(x, y)| x.abs_diff(*y) > 12)).collect()
+        };
+        // The hands' pixels: what drawing them changes in the open. At the
+        // wall each of them is the hand's own colour -- the same as in the
+        // open, the hands lit the same -- or the wall is in front of it.
+        let hands_in_the_open = shot(&open, true);
+        let in_the_open = changed(&shot(&open, false), &hands_in_the_open);
+        let at_the_wall = changed(&hands_in_the_open, &shot(&walled, true));
+        let covered = in_the_open.iter().filter(|&&c| c).count();
+        let lost = in_the_open.iter().zip(&at_the_wall).filter(|(&hand, &differs)| hand && differs).count();
+        println!("{place}, {down} down: the hands cover {covered} pixels in the open, {lost} of them another colour at the wall");
+        if covered < 500 {
+            wrong.push(format!("{place}: the hands cover only {covered} pixels -- not in the frame"));
+        } else if lost as f32 > 0.02 * covered as f32 {
+            wrong.push(format!("{place}, {down} down: {lost} of the {covered} pixels the hands cover in the open are the wall's at the wall"));
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }

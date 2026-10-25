@@ -19,15 +19,10 @@
 //!   it: every triangle `build_into` hands the frame, sampled across its
 //!   face, at every frame of the walk back and the stop.
 //!
-//! * **nothing of the body that would be drawn is left out** of it
-//!   (`OwnBody::hidden`).
-//!
 //! And once the player has stopped with their back to it, looking ahead,
-//! forty-five degrees down and eighty-nine: **the body fills no more of the
+//! forty-five degrees down and eighty-nine: **no more of the body is in the
 //! frame than in the same look from where they started**, a block and a
-//! half out in the open, **or than a chest under the eye does** -- a fifth
-//! at ninety-five degrees and over, a third at seventy, nothing looking
-//! ahead.
+//! half out in the open.
 //!
 //! The third went red first. The collider has no front and was never in the
 //! wall; the eye is at its middle and never was either. The figure under
@@ -36,12 +31,9 @@
 //! the collider against a wall behind, the figure's heels, calves and back
 //! were up to a third of a block inside it. Then the last went red: the body
 //! was brought forward until none of it was in the wall, which with the back
-//! flat against one is the whole setback, and stood it under the eye. Then
-//! the body stayed where it stood and what of it was in something was not
-//! drawn, and the owner saw parts of the body go. Now it steps out of what is
-//! round it, its pack pressed flat and its knees a little bent, leaning on
-//! the wall (`OwnBody::keep_out_of_the_walls`), and the second half of the
-//! fourth asks how much of a look a chest under the eye may fill.
+//! flat against one is the whole setback, and stood it under the eye. Now
+//! the body stays where it stands and what of it is in something is not
+//! drawn (`OwnBody::leave_out_the_buried`).
 //!
 //! There is no crouch key in this game; the one crouch is the figure's at
 //! work at its feet.
@@ -82,20 +74,15 @@ struct Worst {
     /// the player started and with their back to it.
     open: [f32; 3],
     backed: [f32; 3],
-    /// What of the body that would be drawn was ever left out, by part.
-    hidden: u32,
 }
 
 impl Worst {
     fn went_in(&self) -> bool {
-        self.collider > 1e-3 || self.eye > 0.0 || self.drawn > BODY_SLACK || self.hidden != 0
+        self.collider > 1e-3 || self.eye > 0.0 || self.drawn > BODY_SLACK
     }
 
-    /// More of the frame than in the open, past what a chest under the eye
-    /// fills through a field `fov` high (degrees).
-    fn shows_more(&self, fov: f32) -> bool {
-        let most = |k: usize| -> f32 { if LOOKS[k] == 0.0 { 0.0 } else if fov >= 95.0 { 0.20 } else { 0.33 } };
-        self.open.iter().zip(&self.backed).enumerate().any(|(k, (open, backed))| *backed > (open + COVER_SLACK).max(most(k)))
+    fn shows_more(&self) -> bool {
+        self.open.iter().zip(&self.backed).any(|(open, backed)| *backed > open + COVER_SLACK)
     }
 }
 
@@ -257,7 +244,6 @@ fn back_into(s: &mut Scenario, start: (f64, f64, f64), yaw: f32, pitch: f32, run
             }
         }
         worst.travelled = worst.travelled.max((s.feet() - from).dot(back));
-        worst.hidden |= s.own_body.hidden();
     }
     assert!(still_for >= 30, "the player never came to a stop");
     worst.backed = covers(s, pitch);
@@ -372,7 +358,7 @@ fn backing_into_a_wall_puts_neither_the_body_nor_the_eye_into_it_nor_more_of_the
     for fixture in &fixtures {
         let worst = play(&mut s, fixture);
         assert!(worst.travelled > 0.8, "{}: the player never got back to the wall ({:.2})", fixture.name, worst.travelled);
-        if worst.went_in() || worst.shows_more(s.camera.fov_y_radians.to_degrees().round()) {
+        if worst.went_in() || worst.shows_more() {
             failures.push(format!("{}: {worst:?}", fixture.name));
         }
     }
@@ -444,7 +430,7 @@ fn backing_into_a_corner_a_step_a_slab_a_shelter_and_furniture_goes_into_none_of
     for fixture in &fixtures {
         let worst = play(&mut s, fixture);
         assert!(worst.travelled > 0.6, "{}: the player never got back to it ({:.2})", fixture.name, worst.travelled);
-        if worst.went_in() || worst.shows_more(s.camera.fov_y_radians.to_degrees().round()) {
+        if worst.went_in() || worst.shows_more() {
             failures.push(format!("{}: {worst:?}", fixture.name));
         }
     }
@@ -469,26 +455,10 @@ fn torso_through_a_dig(s: &mut Scenario, cell: (i32, i32, i32)) -> (f32, usize) 
     let start = s.own_body.drawn_torso().expect("a body").map(|c| c - drawn_from(s));
     s.input.breaking = true;
     let (mut moved, mut frames) = (0.0f32, 0);
-    // **Between the drops of the ground under the feet**: a quarter dug
-    // underfoot is the feet going down into a pit, its sides at the heels
-    // of a figure stood back behind the eye, and the figure steps out of
-    // them (`OwnBody::keep_out_of_the_walls`) -- once, eased, a third of a
-    // second after the drop. Every stroke between is asked to move nothing.
-    const SETTLES: usize = 20;
-    let (mut start, mut last_y, mut since_drop) = (start, s.player.position.y, usize::MAX);
     while s.block(cell).is_some_and(|b| b != t::BLOCK_AIR) && frames < 20 * 60 {
         s.frame();
         frames += 1;
         let now = s.own_body.drawn_torso().expect("a body").map(|c| c - drawn_from(s));
-        if (s.player.position.y - last_y).abs() > 1e-4 {
-            since_drop = 0;
-        }
-        last_y = s.player.position.y;
-        since_drop = since_drop.saturating_add(1);
-        if since_drop <= SETTLES {
-            start = now;
-            continue;
-        }
         moved = start.iter().zip(&now).map(|(a, b)| a.distance(*b)).fold(moved, f32::max);
     }
     s.input.breaking = false;
@@ -501,10 +471,7 @@ fn torso_through_a_dig(s: &mut Scenario, cell: (i32, i32, i32)) -> (f32, usize) 
 /// real server with a pick: a block of dirt in front at the shins and the
 /// ground under the feet, dug out in the open and with the back to a wall,
 /// every frame of it. The torso, against the feet it is drawn from, stays
-/// where it stood before the first stroke -- and underfoot, where it
-/// stood a third of a second after the ground under the feet last went
-/// down a quarter: in a pit a block across, a figure stood back behind the
-/// eye has its heels in the pit's side, and steps out of it once.
+/// where it stood before the first stroke.
 ///
 /// Red two ways. Underfoot, in the open and at the wall alike, by 0.12: the
 /// ground being dug goes down a quarter at a time, each quarter is a short

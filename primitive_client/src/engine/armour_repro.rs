@@ -177,6 +177,7 @@ fn every_garment_on_every_posture() {
         }
         let mut g = Geometry::default();
         body.build_into(ORIGIN, &world.light, &mut g.actor.0, &mut g.actor.1);
+        body.build_arms_into(ORIGIN, &world.light, &mut g.actor.0, &mut g.actor.1);
         // `ARMOUR_HELD=none` photographs the empty hand, which is most of a
         // player's early game and the case a first look at this sheet saw
         // magenta in.

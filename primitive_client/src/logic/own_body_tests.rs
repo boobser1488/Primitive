@@ -90,6 +90,7 @@ fn a_dig_at_the_feet_crouches_the_body_and_keeps_its_feet_on_the_ground() {
     assert!(body.pose().expect("a body").crouch > 0.6, "digging at the feet did not crouch");
     let (mut vertices, mut indices) = (Vec::new(), Vec::new());
     body.build_into(Vec3::ZERO, &LightMap::new(), &mut vertices, &mut indices);
+    body.build_arms_into(Vec3::ZERO, &LightMap::new(), &mut vertices, &mut indices);
     let lowest = vertices.iter().map(|v| v.position[1]).fold(f32::MAX, f32::min);
     // Within a sixteenth and a half: a crouched shin stands tilted, and
     // the toe of its sole dips that far under the ground on everybody
@@ -888,6 +889,7 @@ fn settled(posture: Posture, outfit: Outfit, look_yaw: f32, pitch: f32, free: Op
     }
     let (mut vertices, mut indices) = (Vec::new(), Vec::new());
     body.build_into(Vec3::ZERO, &LightMap::new(), &mut vertices, &mut indices);
+    body.build_arms_into(Vec3::ZERO, &LightMap::new(), &mut vertices, &mut indices);
     (body, vertices.iter().map(|v| Vec3::from(v.position)).collect())
 }
 
@@ -895,7 +897,7 @@ fn settled(posture: Posture, outfit: Outfit, look_yaw: f32, pitch: f32, free: Op
 /// without, for the pose and rig a body was stepped to.
 fn corners_with_arms(body: &OwnBody, arms: bool) -> usize {
     let (mut vertices, mut indices) = (Vec::new(), Vec::new());
-    crate::logic::player_model::append_first_person(body.pose().expect("a body"), &body.rig, Vec3::ZERO, arms, 0, 0.0, &mut vertices, &mut indices);
+    crate::logic::player_model::append_first_person(body.pose().expect("a body"), &body.rig, Vec3::ZERO, arms, 0, &mut vertices, &mut indices);
     vertices.len()
 }
 
@@ -1300,6 +1302,7 @@ fn framed(seen: Seen) -> Framed {
     let eye = eye_over(seen.posture, feet, 0.0).as_vec3();
     let (mut vertices, mut indices) = (Vec::new(), Vec::new());
     body.build_into(Vec3::ZERO, &LightMap::new(), &mut vertices, &mut indices);
+    body.build_arms_into(Vec3::ZERO, &LightMap::new(), &mut vertices, &mut indices);
     assert!(!vertices.is_empty() && indices.len() % 36 == 0, "{seen:?}: the figure is not whole boxes");
     let at = |i: u32| Vec3::from(vertices[i as usize].position);
     let look = Vec3::new(look_yaw.cos() * pitch.cos(), pitch.sin(), look_yaw.sin() * pitch.cos());
@@ -2210,6 +2213,7 @@ const GRID: (usize, usize) = (192, 108);
 fn body_cover(body: &OwnBody, eye: Vec3, look_yaw: f32, pitch: f32, fov: f32) -> f32 {
     let (mut vertices, mut indices) = (Vec::new(), Vec::new());
     body.build_into(Vec3::ZERO, &LightMap::new(), &mut vertices, &mut indices);
+    body.build_arms_into(Vec3::ZERO, &LightMap::new(), &mut vertices, &mut indices);
     let look = Vec3::new(look_yaw.cos() * pitch.cos(), pitch.sin(), look_yaw.sin() * pitch.cos());
     let view = Mat4::look_to_rh(eye, look, Vec3::Y);
     let lerp3 = |a: Vec3, b: Vec3, t: f32| a.lerp(b, t);
@@ -2262,7 +2266,7 @@ fn deepest_in_the_wall(body: &OwnBody) -> f32 {
 /// `WALL_AT` from the feet: a box is in it when it reaches past its face by
 /// more than a hair, anywhere above the floor.
 fn against_the_wall(body: &mut OwnBody) {
-    body.keep_out_of_the_walls(FRAME, Walls::of(vec![(Vec3::new(WALL_AT - 4.0, 0.0, -6.0), Vec3::new(WALL_AT, 3.0, 6.0))]), None);
+    body.leave_out_the_buried(FRAME, |corners| corners.iter().any(|c| c.x < WALL_AT - 0.003) && corners.iter().any(|c| c.y > 0.02));
 }
 
 fn dressed_with(held: primitive_shared::types::BlockId) -> Outfit {
@@ -2275,29 +2279,23 @@ fn dressed_with(held: primitive_shared::types::BlockId) -> Outfit {
     outfit
 }
 
-/// **With the back to a wall the body stands out of it whole, and fills no
-/// more of a look than a chest under the eye does** -- "если стоять рядом
-/// со стеной, то можно увидеть то, что на картинке" (the shoulders across the
-/// bottom of the frame), and then "части тела просто пропадают". Dressed and
-/// carrying a pack, empty handed and with a pick, through the three fields
-/// the slider is checked at, from a level look to straight down: no point
-/// of a drawn triangle is past the wall's face, nothing of the figure is
-/// left out, a level look sees none of it, and the share of the frame the
-/// drawn body covers, as the union of its triangles, is no more than a
-/// fifth at ninety-five degrees and over, and a third at seventy.
+/// **With the back to a wall the eye sees no more of its body than in a
+/// field, and nothing of it inside the wall** -- "если стоять рядом со
+/// стеной, то можно увидеть то, что на картинке": the shoulders across the
+/// bottom of the frame. Dressed and carrying a pack, empty handed and with
+/// a pick, through the three fields the slider is checked at, from a level
+/// look to straight down: the share of the frame the drawn body covers, as
+/// the union of its triangles, is no more than the same body's in the open,
+/// and no point of a drawn triangle is past the wall's face.
 ///
-/// It was "no more than the same body in a field" while what was in the
-/// wall was left out -- which is what the owner turned down. Stepped out of
-/// a wall a third of a block behind the eye, the top of the chest cannot be
-/// further back than under the eye; what is left to choose is how big it
-/// is there. Red on the step alone, the pack its full depth and the figure
-/// upright (`WALL_SINK`, `player_model::PACK_PRESSED_KEEPS`): 55% of a look
-/// straight down at seventy degrees, against 18% in a field, and 10% of a
-/// look forty-five degrees down at ninety-five, against nothing. Red before
-/// that on `stand_clear`, the step measured with the pack and the blow's
-/// lean: 51% at seventy, the pack and boots 0.14 into the wall.
+/// Red on the rule before it (`stand_clear`, the body brought forward until
+/// none of it was in the wall): 51% of a look straight down at seventy
+/// degrees against 18% in a field, 21% of a look sixty degrees down at
+/// ninety-five against 2%, 16% at forty-five degrees and a hundred and
+/// twenty against nothing -- and the pack and the boots it did not bring
+/// out 0.14 into the wall at every look.
 #[test]
-fn with_the_back_to_a_wall_the_body_stands_out_of_it_whole_and_fills_no_more_of_a_look_than_a_chest_under_the_eye() {
+fn with_the_back_to_a_wall_the_body_is_in_the_frame_no_more_than_in_a_field_and_none_of_it_in_the_wall() {
     use primitive_shared::types::{BLOCK_AIR, BLOCK_STONE_PICKAXE};
     let eye = eye_over(Posture::Standing, FEET, 0.0).as_vec3();
     let mut wrong = Vec::new();
@@ -2322,20 +2320,14 @@ fn with_the_back_to_a_wall_the_body_stands_out_of_it_whole_and_fills_no_more_of_
                 let (open, back) = (body_cover(&field, eye, 0.0, pitch, fov), body_cover(&walled, eye, 0.0, pitch, fov));
                 let deep = deepest_in_the_wall(&walled);
                 table.push(format!("{fov_degrees} {down} {held}: field {open:.4}, wall {back:.4}, in the wall {deep:.3}"));
-                let most: f32 = if down == 0.0 { 0.002 } else if fov_degrees >= 95.0 { 0.20 } else { 0.33 };
-                if back > most.max(open + 0.002) || deep > 0.005 || walled.hidden() != 0 {
-                    wrong.push(format!(
-                        "{down} degrees down at {fov_degrees} holding {held}: {:.1}% of the frame against {:.1}% in a field, {deep:.3} into the wall, left out {:b}",
-                        back * 100.0,
-                        open * 100.0,
-                        walled.hidden()
-                    ));
+                if back > open + 0.002 || deep > 0.005 {
+                    wrong.push(format!("{down} degrees down at {fov_degrees} holding {held}: {:.1}% of the frame against {:.1}% in a field, {deep:.3} into the wall", back * 100.0, open * 100.0));
                 }
             }
         }
     }
     println!("{}", table.join("\n"));
-    assert!(wrong.is_empty(), "{} looks against a wall fill too much of the frame, or have body inside the wall or left out:\n{}", wrong.len(), wrong.join("\n"));
+    assert!(wrong.is_empty(), "{} looks against a wall show more body than a field, or body inside the wall:\n{}", wrong.len(), wrong.join("\n"));
 }
 
 /// **A blow and a dig move the arms and never the body -- at a wall too**:
@@ -2402,306 +2394,62 @@ fn a_blow_at_a_wall_moves_the_arms_and_never_the_body() {
     assert!(wrong.is_empty(), "{} moved the body:\n{}", wrong.len(), wrong.join("\n"));
 }
 
-/// **With the figure's arms in a wall the screen's hold what is held, and
-/// it travels there**: looking sixty degrees down in the open the figure's
-/// own fist holds the pick; with its arms put in a wall -- where no step
-/// out of it takes them out -- the screen's arm takes the pick back over `ARMS_ASIDE_SECONDS` -- the
-/// pick moving a little each frame, never a jump -- and keeps it there, one
-/// pair of arms all the while; off the wall again the figure has it back.
+/// **With the back to a wall the figure keeps its arms and what it holds**:
+/// looking sixty degrees down, with a pick, in the open and backed to a
+/// wall whose stone the figure's back and pack are in, the figure's own
+/// arms are the ones drawn and its fist holds the pick, exactly where they
+/// are in the open -- and they are drawn by `build_arms_into`, with the
+/// screen's over the world, never by `build_into` with the trunk.
+///
+/// The rule before gave the arms back to the screen while the figure's
+/// were in something, and the pick travelled up the frame to the screen's
+/// fist and back as a stride swung a hand into the wall behind.
 #[test]
-fn with_the_figure_s_arms_in_a_wall_the_screen_s_hold_what_is_held_and_it_travels() {
+fn with_the_back_to_a_wall_the_figure_keeps_its_arms_and_what_it_holds() {
     use primitive_shared::types::BLOCK_STONE_PICKAXE;
     let own = me(Posture::Standing, dressed_with(BLOCK_STONE_PICKAXE));
     let pitch = -60f32.to_radians();
-    let eye = eye_over(Posture::Standing, FEET, 0.0).as_vec3();
-    let look = Vec3::new(pitch.cos(), pitch.sin(), 0.0);
-    let to_world = Mat4::look_to_rh(eye, look, Vec3::Y).inverse();
-    let mut body = OwnBody::new();
-    // What the screen's fist holds, where the frame draws it -- only while
-    // the screen's arms are the ones drawn (`frame::scene`).
-    let held_at = |body: &OwnBody| -> Option<Vec3> {
-        if !body.screen_hands() {
-            return None;
-        }
-        let mut hands = FirstPersonHands::default();
-        body.build_hands_holding(
-            Vec3::ZERO,
-            &LightMap::new(),
-            to_world,
-            FOV,
-            crate::logic::hand::BodyMotion::default(),
-            Some(BLOCK_STONE_PICKAXE),
-            EyeHold::Haft(0.9),
-            &crate::engine::texture::FaceLayers::empty_for_test(),
-            None,
-            &mut hands,
-        );
-        let points: Vec<Vec3> = hands.held.0.iter().map(|v| Vec3::from(v.position)).collect();
-        (!points.is_empty()).then(|| points.iter().sum::<Vec3>() / points.len() as f32)
-    };
-    // The figure's arms put in a wall whatever is round it: a figure
-    // standing anywhere a body can stand steps out of what is behind it
-    // (`keep_out_of_the_walls`), and its arms come to be in one only where
-    // no step takes them out.
-    let step = |body: &mut OwnBody, walled: bool| {
-        body.step(FRAME, &Moment { feet: FEET, look_yaw: 0.0, pitch, on_ground: true, own: Some(&own), horse_yaw: None, oars_yaw: None, free_look: None, fov_y: FOV });
-        body.with_the_arms_in_a_wall(FRAME, walled);
-    };
-    for _ in 0..90 {
-        step(&mut body, false);
-    }
-    assert!(body.figure_arms() && !body.screen_hands(), "in the open, sixty degrees down, the figure's arms are not the ones drawn");
-    let mut last = held_at(&body);
-    assert!(last.is_none(), "the screen's fist holds the pick while the figure's does");
-    let mut screen_from = None;
-    for frame in 0..60 {
-        step(&mut body, true);
-        assert_ne!(body.figure_arms(), body.screen_hands(), "frame {frame}: two pairs of arms, or none");
-        let now = held_at(&body);
-        if let (Some(a), Some(b)) = (last, now) {
-            assert!(a.distance(b) < 0.08, "frame {frame}: the pick jumped {:.3} on the screen's fist", a.distance(b));
-        }
-        if now.is_some() && screen_from.is_none() {
-            screen_from = Some(frame);
-        }
-        last = now;
-    }
-    assert_eq!(screen_from, Some(0), "the screen's arm did not take the pick when the figure's went into the wall");
-    assert!(body.screen_hands(), "at the wall the figure's arms are drawn in the stone");
-    for _ in 0..60 {
-        step(&mut body, false);
-    }
-    assert!(body.figure_arms(), "off the wall the figure did not get its arms back");
-}
-
-// ---- close to walls: nothing in them, nothing hidden ----
-
-/// Where the walls stand round a body at `FEET` facing +X, as boxes from
-/// the feet: in front of the eye at three distances, beside it on the
-/// right and on the left, behind it, in a corner behind and to the right,
-/// down a corridor a block wide, and under a roof two blocks up.
-fn wall_places() -> Vec<(&'static str, Vec<(Vec3, Vec3)>)> {
-    let half = primitive_shared::geometry::PLAYER_HALF_WIDTH + 0.01;
-    let front = |d: f32| (Vec3::new(d, 0.0, -6.0), Vec3::new(d + 3.0, 3.0, 6.0));
-    let right = (Vec3::new(-6.0, 0.0, half), Vec3::new(6.0, 3.0, half + 3.0));
-    let left = (Vec3::new(-6.0, 0.0, -half - 3.0), Vec3::new(6.0, 3.0, -half));
-    let back = (Vec3::new(-half - 3.0, 0.0, -6.0), Vec3::new(-half, 3.0, 6.0));
-    vec![
-        ("facing a wall at 0.31", vec![front(half)]),
-        ("facing a wall at 0.5", vec![front(0.5)]),
-        ("facing a wall at 0.8", vec![front(0.8)]),
-        ("a wall on the right", vec![right]),
-        ("a wall on the left", vec![left]),
-        ("the back to a wall", vec![back]),
-        ("in a corner", vec![back, right]),
-        ("facing into a corner", vec![front(half), right]),
-        ("down a corridor a block wide", vec![(Vec3::new(-6.0, 0.0, 0.5), Vec3::new(6.0, 3.0, 3.0)), (Vec3::new(-6.0, 0.0, -3.0), Vec3::new(6.0, 3.0, -0.5))]),
-        ("under a roof two blocks up", vec![(Vec3::new(-6.0, 2.0, -6.0), Vec3::new(6.0, 3.0, 6.0))]),
-    ]
-}
-
-/// What is held in `near_a_wall_...`: nothing, a knife, an axe, a torch and
-/// a block, each held as the atlas's model of it would be (`eye_hold`).
-fn wall_things() -> [(&'static str, primitive_shared::types::BlockId, EyeHold); 5] {
-    use primitive_shared::types::{BLOCK_AIR, BLOCK_COBBLESTONE, BLOCK_FLINT_KNIFE, BLOCK_STONE_AXE, BLOCK_TORCH};
-    [
-        ("an empty hand", BLOCK_AIR, EyeHold::Empty),
-        ("a knife", BLOCK_FLINT_KNIFE, EyeHold::Haft(0.5)),
-        ("an axe", BLOCK_STONE_AXE, EyeHold::Haft(0.8)),
-        ("a torch", BLOCK_TORCH, EyeHold::Haft(0.6)),
-        ("a block", BLOCK_COBBLESTONE, EyeHold::Block),
-    ]
-}
-
-/// **Everything a body at `feet` draws this frame that is in `walls`** --
-/// the walls being from those feet: the boxes of the figure
-/// (`drawn_boxes`), what the figure's fist holds (`build_held_into`), and
-/// what of the screen's arms and what they hold is in the frame
-/// (`build_hands_holding`, `hands_in_walls`) through a look `pitch` from
-/// the eye in a field `fov` high, `motion` what the hand is doing -- and
-/// what of the figure is not drawn (`left_out`).
-#[allow(clippy::too_many_arguments)]
-fn what_is_in_the_walls(body: &OwnBody, feet: DVec3, pitch: f32, fov: f32, held: primitive_shared::types::BlockId, hold: EyeHold, motion: crate::logic::hand::BodyMotion, walls: &Walls) -> Vec<String> {
-    use crate::logic::player_model::PARTS;
-    let mut found = Vec::new();
-    let origin = feet.as_vec3();
-    // Left out of what would be drawn (`hidden`).
-    let hidden = body.hidden();
-    if hidden != 0 {
-        let parts: Vec<&str> = (0..BURIABLE).filter(|part| hidden & (1 << part) != 0).map(|part| PARTS.get(part).map_or("the pack", |p| p.name)).collect();
-        found.push(format!("left out: {parts:?}"));
-    }
-    for (part, corners) in body.drawn_boxes(origin) {
-        if walls.holds(&corners) {
-            found.push(format!("{} in a wall", PARTS.get(part).map_or("the pack", |p| p.name)));
-        }
-    }
     let layers = crate::engine::texture::FaceLayers::empty_for_test();
-    let mut figure = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
-    body.build_held_into(origin, &layers, &LightMap::new(), None, &mut figure.0, &mut figure.1, &mut figure.2, &mut figure.3);
-    if body.figure_arms() && figure.0.iter().map(|v| Vec3::from(v.position)).chain(figure.2.iter().map(|v| Vec3::from(v.position))).any(|p| walls.holds_point(p, 0.0)) {
-        found.push("what the figure's fist holds is in a wall".to_string());
-    }
-    if body.screen_hands() {
-        let eye = eye_over(Posture::Standing, feet, 0.0).as_vec3() - origin;
-        let look = Vec3::new(pitch.cos(), pitch.sin(), 0.0);
-        let to_world = Mat4::look_to_rh(eye, look, Vec3::Y).inverse();
-        let mut hands = FirstPersonHands::default();
-        let shown = (held != primitive_shared::types::BLOCK_AIR).then_some(held);
-        body.build_hands_holding(origin, &LightMap::new(), to_world, fov, motion, shown, hold, &layers, None, &mut hands);
-        if hands_in_walls(&hands, to_world.inverse(), fov, Vec3::ZERO, walls, 0.0) {
-            found.push(format!("the screen's arm or what it holds is in a wall (drawn back {:.2})", body.pull.get().0));
-        }
-    }
-    found
-}
-
-/// **Near a wall no box of the figure or of the held thing is inside a
-/// solid block, and none is hidden** -- "раньше модель игрока заходила в
-/// блоки, теперь вместо этого части тела просто пропадают. Сделай, чтобы
-/// модель игрока не проходила через стены". Facing a wall at three
-/// distances, beside one on either side, with the back to one, in a corner
-/// and facing into one, down a corridor a block wide and under a roof two
-/// blocks up; looking level, forty-five and eighty-nine degrees down and
-/// forty-five up; at fields of seventy and ninety-five; empty handed and
-/// with a knife, an axe, a torch and a block, standing and in the middle of
-/// a blow: nothing the frame draws of the figure, of what its fist holds or
-/// of the screen's arm and what that holds is in a wall, and nothing of the
-/// figure is left out.
-///
-/// Red on the rule before it (`leave_out_the_buried`, the figure left where
-/// it stood and what of it was in a wall not drawn, and the screen's arms
-/// drawn through walls in the hand's slice of the depth range; `WALLS_BEFORE=1`
-/// asks it again): 416 of 640 -- the torso, the legs and the pack left out in
-/// all 128 with the back to a wall or in a corner, the screen's arm or what
-/// it held in a wall in 353, at every distance in front, beside, down the
-/// corridor and under the roof.
-#[test]
-fn near_a_wall_no_box_of_the_figure_or_of_the_held_thing_is_inside_a_solid_block_and_none_is_hidden() {
-    let mut wrong = Vec::new();
-    let mut asked = 0;
-    for (place, boxes) in wall_places() {
-        let walls = Walls::of(boxes);
-        for fov_degrees in [70.0f32, 95.0] {
-            let fov = fov_degrees.to_radians();
-            for down in [0.0f32, 45.0, 89.0, -45.0] {
-                let pitch = -down.to_radians();
-                for (name, held, hold) in wall_things() {
-                    for striking in [false, true] {
-                        // A blow with what is swung; a block and a fist are
-                        // pushed, and pushed the same at every wall.
-                        if striking && !matches!(hold, EyeHold::Haft(_)) {
-                            continue;
-                        }
-                        let own = me(Posture::Standing, dressed_with(held));
-                        let mut body = OwnBody::new();
-                        // `WALLS_BEFORE=1` asks the same of the rule before
-                        // (`OwnBody::as_before`): the red this was written
-                        // against, from the same binary.
-                        body.as_before = std::env::var_os("WALLS_BEFORE").is_some();
-                        let mut hand = crate::logic::hand::Hand::new();
-                        let shown = (held != primitive_shared::types::BLOCK_AIR).then_some(held);
-                        let mut faults = Vec::new();
-                        for frame in 0..76 {
-                            body.step(FRAME, &Moment { feet: FEET, look_yaw: 0.0, pitch, on_ground: true, own: Some(&own), horse_yaw: None, oars_yaw: None, free_look: None, fov_y: fov });
-                            body.keep_out_of_the_walls(FRAME, walls.clone(), None);
-                            if striking && frame == 48 {
-                                hand.aim(Some(primitive_shared::blocks::Work::Wood));
-                                hand.strike(shown);
-                            }
-                            hand.update(FRAME, false, 0.0, true, shown);
-                            body.follow_hand(hand.body_motion(shown).stroke);
-                            body.step_hands_holding(FRAME, shown, hold, None);
-                            // Settled, and then every frame of the blow.
-                            if frame >= 40 && frame % 3 == 0 {
-                                for fault in what_is_in_the_walls(&body, FEET, pitch, fov, held, hold, hand.body_motion(shown), &walls) {
-                                    if !faults.contains(&fault) {
-                                        faults.push(fault);
-                                    }
-                                }
-                            }
-                        }
-                        asked += 1;
-                        if !faults.is_empty() {
-                            let work = if striking { "striking" } else { "standing" };
-                            wrong.push(format!("{place}, {down} degrees down at {fov_degrees}, {name}, {work}: {}", faults.join("; ")));
-                        }
-                    }
-                }
+    let settle = |walled: bool| {
+        let mut body = OwnBody::new();
+        for _ in 0..90 {
+            body.step(FRAME, &Moment { feet: FEET, look_yaw: 0.0, pitch, on_ground: true, own: Some(&own), horse_yaw: None, oars_yaw: None, free_look: None, fov_y: FOV });
+            if walled {
+                against_the_wall(&mut body);
+            } else {
+                body.leave_out_the_buried(FRAME, |_| false);
             }
         }
+        body
+    };
+    let drawn = |body: &OwnBody| {
+        let (mut arms, mut arm_indices) = (Vec::new(), Vec::new());
+        body.build_arms_into(Vec3::ZERO, &LightMap::new(), &mut arms, &mut arm_indices);
+        let (mut held, mut held_indices, mut items, mut item_indices) = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
+        body.build_held_into(Vec3::ZERO, &layers, &LightMap::new(), None, &mut held, &mut held_indices, &mut items, &mut item_indices);
+        let arms: Vec<Vec3> = arms.iter().map(|v| Vec3::from(v.position)).collect();
+        let held: Vec<Vec3> = held.iter().map(|v| Vec3::from(v.position)).chain(items.iter().map(|v| Vec3::from(v.position))).collect();
+        (arms, held)
+    };
+    let (open, walled) = (settle(false), settle(true));
+    assert!(walled.left_out_for_test() != 0, "nothing of the figure is in the wall: the test stands it in none");
+    for (place, body) in [("in the open", &open), ("at the wall", &walled)] {
+        assert!(body.figure_arms() && !body.screen_hands(), "{place}: the figure's arms are not the ones drawn sixty degrees down");
+        // The trunk alone in the world's mesh: as many vertices as the
+        // figure drawn with no arms.
+        let (mut trunk, mut trunk_indices) = (Vec::new(), Vec::new());
+        body.build_into(Vec3::ZERO, &LightMap::new(), &mut trunk, &mut trunk_indices);
+        let (pose, rig, feet) = (body.pose().expect("a body"), body.drawn_rig(), body.drawn_feet().expect("a body").as_vec3());
+        let (mut bare, mut bare_indices) = (Vec::new(), Vec::new());
+        crate::logic::player_model::append_first_person(pose, &rig, feet, false, body.left_out_for_test(), &mut bare, &mut bare_indices);
+        assert_eq!(trunk.len(), bare.len(), "{place}: `build_into` draws an arm into the world");
     }
-    assert!(wrong.is_empty(), "{} of {asked} have something in a wall or hidden:\n{}", wrong.len(), wrong.join("\n"));
-}
-
-/// **The pose out of a wall eases rather than jumps**: walking up to a wall
-/// in front at a walk, stopping against it for a second and walking back
-/// away -- and the same with the back to it -- with an axe, at fields of
-/// seventy and ninety-five, looking level and sixty degrees down. On every
-/// frame nothing is in the wall; the figure's step out of it moves the body
-/// against the feet by no more than six hundredths of a block a frame -- a
-/// quarter of a block's step is five frames or more -- and what the
-/// screen's fist holds moves across the screen by no more than an eighth of
-/// the frame's height a frame: never a pop.
-#[test]
-fn the_pose_out_of_a_wall_eases_rather_than_jumps() {
-    use primitive_shared::types::BLOCK_STONE_AXE;
-    let mut wrong = Vec::new();
-    let half = primitive_shared::geometry::PLAYER_HALF_WIDTH + 0.01;
-    for (place, wall_x, way) in [("in front", 1.5f32, 1.0f32), ("behind", -1.5, -1.0)] {
-        for fov_degrees in [70.0f32, 95.0] {
-            let fov = fov_degrees.to_radians();
-            for down in [0.0f32, 60.0] {
-                let pitch = -down.to_radians();
-                let own = me(Posture::Standing, dressed_with(BLOCK_STONE_AXE));
-                let mut body = OwnBody::new();
-                let hold = EyeHold::Haft(0.8);
-                let shown = Some(BLOCK_STONE_AXE);
-                // The wall's face, in the world; the feet walk to a hundredth
-                // off it, stand a second and walk back.
-                let face = FEET.x as f32 + wall_x;
-                let wall = |feet: DVec3| {
-                    let at = face - feet.x as f32;
-                    let (low, high) = if way > 0.0 { (at, at + 3.0) } else { (at - 3.0, at) };
-                    Walls::of(vec![(Vec3::new(low, 0.0, -6.0), Vec3::new(high, 3.0, 6.0))])
-                };
-                let speed = crate::logic::player_pose::WALKING * FRAME;
-                let closest = f64::from(wall_x - way * half);
-                let mut x = 0.0f64;
-                let mut last: Option<(Vec3, Option<Vec2>)> = None;
-                for frame in 0..300 {
-                    let going = if frame < 120 { way } else if frame < 180 { 0.0 } else { -way };
-                    x += f64::from(going * speed);
-                    x = if way > 0.0 { x.min(closest) } else { x.max(closest) };
-                    let feet = FEET + DVec3::X * x;
-                    let walls = wall(feet);
-                    body.step(FRAME, &Moment { feet, look_yaw: 0.0, pitch, on_ground: true, own: Some(&own), horse_yaw: None, oars_yaw: None, free_look: None, fov_y: fov });
-                    body.keep_out_of_the_walls(FRAME, walls.clone(), None);
-                    body.step_hands_holding(FRAME, shown, hold, None);
-                    for fault in what_is_in_the_walls(&body, feet, pitch, fov, BLOCK_STONE_AXE, hold, crate::logic::hand::BodyMotion::default(), &walls) {
-                        wrong.push(format!("{place}, {down} down at {fov_degrees}, frame {frame}: {fault}"));
-                    }
-                    let stood = (body.drawn_feet().expect("a body") - feet).as_vec3();
-                    let eye = eye_over(Posture::Standing, feet, 0.0).as_vec3();
-                    let look = Vec3::new(pitch.cos(), pitch.sin(), 0.0);
-                    let to_world = Mat4::look_to_rh(eye, look, Vec3::Y).inverse();
-                    let seen = body.screen_hands().then(|| body.what_the_eye_sees_held(0.0, Vec3::ZERO, to_world, fov, crate::logic::hand::BodyMotion::default(), BLOCK_STONE_AXE, Some(0.8)).middle).flatten();
-                    if let Some((was, seen_was)) = last {
-                        if frame > 30 && was.distance(stood) > 0.06 {
-                            wrong.push(format!("{place}, {down} down at {fov_degrees}, frame {frame}: the body jumped {:.3} against the feet", was.distance(stood)));
-                        }
-                        if let (Some(a), Some(b)) = (seen_was, seen) {
-                            if frame > 30 && a.distance(b) > 0.25 {
-                                wrong.push(format!("{place}, {down} down at {fov_degrees}, frame {frame}: the axe jumped {:.3} of the frame's half-height", a.distance(b)));
-                            }
-                        }
-                    }
-                    last = Some((stood, seen));
-                }
-            }
-        }
-    }
-    assert!(wrong.is_empty(), "{} frames went into the wall or jumped:\n{}", wrong.len(), wrong.join("\n"));
+    let ((open_arms, open_held), (wall_arms, wall_held)) = (drawn(&open), drawn(&walled));
+    assert!(!open_held.is_empty(), "the figure's fist holds nothing to measure");
+    assert_eq!(open_arms.len(), wall_arms.len(), "the wall took an arm away");
+    assert_eq!(open_held.len(), wall_held.len(), "the wall took the pick away");
+    let moved = open_arms.iter().zip(&wall_arms).chain(open_held.iter().zip(&wall_held)).map(|(a, b)| a.distance(*b)).fold(0.0, f32::max);
+    assert!(moved < 1e-5, "at the wall the arms or the pick moved {moved:.4}");
 }
 
 // ---- an axe swung at grass, into air and at a trunk ----
@@ -3011,12 +2759,13 @@ fn arms_past_the_hand_over(held: primitive_shared::types::BlockId, down: f32, tu
     }
     let (mut vertices, mut indices) = (Vec::new(), Vec::new());
     body.build_into(Vec3::ZERO, &LightMap::new(), &mut vertices, &mut indices);
+    body.build_arms_into(Vec3::ZERO, &LightMap::new(), &mut vertices, &mut indices);
     // The same figure drawn with both arms, with the left alone, and with
     // none, by the corners each draws.
     let (pose, rig, feet) = (body.pose().expect("a body"), body.drawn_rig(), body.drawn_feet().expect("a body").as_vec3());
     let count = |arms: bool, left_out: u32| {
         let (mut vertices, mut indices) = (Vec::new(), Vec::new());
-        model::append_first_person(pose, &rig, feet, arms, left_out, 0.0, &mut vertices, &mut indices);
+        model::append_first_person(pose, &rig, feet, arms, left_out, &mut vertices, &mut indices);
         vertices.len()
     };
     let (both, left_alone) = (count(true, 0), count(true, 1 << model::ARM_RIGHT | 1 << model::FOREARM_RIGHT));
@@ -3155,7 +2904,7 @@ fn looking_at_the_feet_and_back_no_arm_stands_up_the_frame() {
                         }
                         let pitch = -down.to_radians();
                         body.step(FRAME, &Moment { feet, look_yaw: 0.0, pitch, on_ground: true, own: Some(&own), horse_yaw: None, oars_yaw: None, free_look: None, fov_y: fov });
-                        body.with_the_arms_in_a_wall(FRAME, walled);
+                        body.leave_out_the_buried(FRAME, |_| walled);
                         body.step_hands_holding(FRAME, (held != BLOCK_AIR).then_some(held), hold, None);
                         let eye = eye_over(Posture::Standing, feet, 0.0).as_vec3();
                         for fault in feet_frame_faults(&body, eye, pitch, fov, held, hold, down) {
@@ -3192,78 +2941,157 @@ fn seated_or_astride_looking_down_the_screen_s_arm_does_not_hang_from_the_eye() 
     assert!(faults.is_empty(), "{}", faults.join("\n"));
 }
 
-/// **Coming back from a wall at a look at the feet, the screen's arm turns
-/// into the line of the figure's as it is carried to the figure's fist**:
-/// the figure's arms in a wall for a second, then out, at 75 and 89 degrees
-/// down, through fields of seventy and ninety-five, empty handed and with a
-/// block. Wherever the hand-over has carried the arm nine tenths of the way,
-/// its line is within twelve degrees of the line from the figure's fist to
-/// its shoulder.
+// ---- Minecraft's hand: nothing moves for a wall ----
+
+/// Everything of the body that the frame draws, as points from the world's
+/// nought: the trunk (`build_into`), the figure's arms and what its fist
+/// holds (`build_arms_into`, `build_held_into`), and the screen's arms and
+/// what they hold (`build_hands_holding`) seen from `eye` along `pitch`
+/// through a field `fov` high -- four lists, so a test can say which moved.
+fn everything_drawn(body: &OwnBody, eye: Vec3, pitch: f32, fov: f32, held: primitive_shared::types::BlockId, hold: EyeHold) -> [Vec<Vec3>; 4] {
+    let layers = crate::engine::texture::FaceLayers::empty_for_test();
+    let light = LightMap::new();
+    let points = |v: &[ActorVertex]| v.iter().map(|v| Vec3::from(v.position)).collect::<Vec<_>>();
+    let (mut trunk, mut trunk_indices) = (Vec::new(), Vec::new());
+    body.build_into(Vec3::ZERO, &light, &mut trunk, &mut trunk_indices);
+    let (mut arms, mut arm_indices) = (Vec::new(), Vec::new());
+    body.build_arms_into(Vec3::ZERO, &light, &mut arms, &mut arm_indices);
+    let (mut fist, mut fist_indices, mut items, mut item_indices) = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
+    body.build_held_into(Vec3::ZERO, &layers, &light, None, &mut fist, &mut fist_indices, &mut items, &mut item_indices);
+    let figure: Vec<Vec3> = points(&arms).into_iter().chain(fist.iter().map(|v| Vec3::from(v.position))).chain(items.iter().map(|v| Vec3::from(v.position))).collect();
+    let mut hands = FirstPersonHands::default();
+    if body.screen_hands() {
+        let look = Vec3::new(pitch.cos(), pitch.sin(), 0.0);
+        let to_world = Mat4::look_to_rh(eye, look, Vec3::Y).inverse();
+        let shown = (held != primitive_shared::types::BLOCK_AIR).then_some(held);
+        body.build_hands_holding(Vec3::ZERO, &light, to_world, fov, crate::logic::hand::BodyMotion::default(), shown, hold, &layers, None, &mut hands);
+    }
+    let screen: Vec<Vec3> = points(&hands.arms.0).into_iter().chain(hands.held.0.iter().map(|v| Vec3::from(v.position))).chain(hands.items.0.iter().map(|v| Vec3::from(v.position))).collect();
+    [points(&trunk), figure, screen, body.drawn_torso().map_or_else(Vec::new, |t| t.to_vec())]
+}
+
+/// How far apart two of `everything_drawn`'s lists are, by the point; or
+/// infinity if they are not the same shape.
+fn apart(a: &[Vec3], b: &[Vec3]) -> f32 {
+    if a.len() != b.len() {
+        return f32::INFINITY;
+    }
+    a.iter().zip(b).map(|(a, b)| a.distance(*b)).fold(0.0, f32::max)
+}
+
+/// **The figure is where it stands in a field, whatever is round it, and
+/// so are the hands** -- "почему камера отходит от тела рядом со стеной?
+/// Почему нельзя сделать как в Майнкрафте?" Facing a wall three tenths of a
+/// block from the eye, beside one, with the back to one and under a roof
+/// as low as the collider allows; looking from level to straight down and
+/// up; empty handed, with an axe and with a torch; at seventy and ninety-
+/// five: the torso, the figure's arms and what its fist holds, and the
+/// screen's arms and what they hold are where they are in a field, to a
+/// hundred-thousandth of a block. Only what of the trunk is in the stone
+/// may be left out, and a wall in front, beside or overhead leaves nothing
+/// out at all.
 ///
-/// It kept the line the view model gave it, along the look from behind the
-/// eye, and was only moved: carried down to the figure's fist at the hip
-/// under a look at the feet it was a box of skin end on from the bottom edge
-/// to the middle of the frame, the sleeve at its foot -- the owner's
-/// photograph beside a block (`looking_at_one_s_own_feet`, `aside`).
+/// Red on the rule before (`keep_out_of_the_walls`): the figure stepped
+/// forward off a wall behind and aside off one beside, its knees bent and
+/// its pack pressed flat, and the screen's arms were drawn in to the chest
+/// and down out of the frame from a wall in front.
 #[test]
-fn coming_back_from_a_wall_the_screen_s_arm_turns_into_the_figure_s_arm() {
-    use crate::logic::player_model as model;
-    use primitive_shared::types::{BLOCK_AIR, BLOCK_COBBLESTONE};
+fn the_body_and_the_hands_stand_at_a_wall_as_in_a_field() {
+    use primitive_shared::geometry::PLAYER_HALF_WIDTH;
+    use primitive_shared::types::{BLOCK_AIR, BLOCK_STONE_AXE, BLOCK_TORCH};
+    type Solid = fn(&[Vec3; 8]) -> bool;
+    let walls: [(&str, Solid, bool); 4] = [
+        ("a wall in front at three tenths", |c| c.iter().any(|c| c.x > PLAYER_HALF_WIDTH + 0.01) && c.iter().any(|c| c.y > 0.02), false),
+        ("a wall beside", |c| c.iter().any(|c| c.z > PLAYER_HALF_WIDTH + 0.01) && c.iter().any(|c| c.y > 0.02), false),
+        ("a wall behind", |c| c.iter().any(|c| c.x < WALL_AT - 0.003) && c.iter().any(|c| c.y > 0.02), true),
+        ("a roof overhead", |c| c.iter().any(|c| c.y > primitive_shared::geometry::PLAYER_HEIGHT + 0.01), false),
+    ];
+    let things = [(BLOCK_AIR, EyeHold::Empty), (BLOCK_STONE_AXE, EyeHold::Haft(0.8)), (BLOCK_TORCH, EyeHold::Haft(0.5))];
     let mut wrong = Vec::new();
-    let mut asked = 0;
     for fov_degrees in [70.0f32, 95.0] {
         let fov = fov_degrees.to_radians();
-        for down in [75.0f32, 89.0] {
-            for (held, hold) in [(BLOCK_AIR, EyeHold::Empty), (BLOCK_COBBLESTONE, EyeHold::Block)] {
-                let own = me(Posture::Standing, Outfit { holding: held, ..Outfit::BARE });
-                let mut body = OwnBody::new();
-                let pitch = -down.to_radians();
-                let eye = eye_over(Posture::Standing, FEET, 0.0).as_vec3();
-                let look = Vec3::new(pitch.cos(), pitch.sin(), 0.0);
-                for frame in 0..100 {
-                    body.step(FRAME, &Moment { feet: FEET, look_yaw: 0.0, pitch, on_ground: true, own: Some(&own), horse_yaw: None, oars_yaw: None, free_look: None, fov_y: fov });
-                    body.with_the_arms_in_a_wall(FRAME, frame < 60);
-                    body.step_hands_holding(FRAME, (held != BLOCK_AIR).then_some(held), hold, None);
-                    let handed = body.handed_over();
-                    if !body.screen_hands() || handed < 0.9 {
-                        continue;
+        for down in [0.0f32, 30.0, 45.0, 60.0, 75.0, 89.0, -45.0] {
+            let pitch = -down.to_radians();
+            let eye = eye_over(Posture::Standing, FEET, 0.0).as_vec3();
+            for (held, hold) in things {
+                let own = me(Posture::Standing, dressed_with(held));
+                let settle = |solid: Option<Solid>| {
+                    let mut body = OwnBody::new();
+                    for _ in 0..60 {
+                        body.step(FRAME, &Moment { feet: FEET, look_yaw: 0.0, pitch, on_ground: true, own: Some(&own), horse_yaw: None, oars_yaw: None, free_look: None, fov_y: fov });
+                        body.leave_out_the_buried(FRAME, |corners| solid.is_some_and(|solid| solid(corners)));
+                        body.step_hands_holding(FRAME, (held != BLOCK_AIR).then_some(held), hold, None);
+                        let _ = everything_drawn(&body, eye, pitch, fov, held, hold);
                     }
-                    let mut hands = FirstPersonHands::default();
-                    let layers = crate::engine::texture::FaceLayers::empty_for_test();
-                    let to_world = Mat4::look_to_rh(eye, look, Vec3::Y).inverse();
-                    body.build_hands_holding(Vec3::ZERO, &LightMap::new(), to_world, fov, crate::logic::hand::BodyMotion::default(), (held != BLOCK_AIR).then_some(held), hold, &layers, None, &mut hands);
-                    let corners: Vec<Vec3> = hands.arms.0.iter().map(|v| Vec3::from(v.position)).collect();
-                    let mut far = (0.0f32, Vec3::ZERO);
-                    for a in &corners {
-                        for b in &corners {
-                            if a.distance(*b) > far.0 {
-                                far = (a.distance(*b), (*a - *b).normalize());
-                            }
+                    body
+                };
+                let field = everything_drawn(&settle(None), eye, pitch, fov, held, hold);
+                for (name, solid, may_leave_out) in walls {
+                    let body = settle(Some(solid));
+                    let walled = everything_drawn(&body, eye, pitch, fov, held, hold);
+                    let what = format!("{name}, {down} degrees down at {fov_degrees}, holding {}", primitive_shared::types::block_name(held));
+                    for (k, part) in ["the figure's arms and what they hold", "the screen's arms and what they hold", "the torso"].iter().enumerate() {
+                        let off = apart(&field[k + 1], &walled[k + 1]);
+                        if off > 1e-5 {
+                            wrong.push(format!("{what}: {part} moved {off:.4}"));
                         }
                     }
-                    // The box's own axis: the middles of the corners at its
-                    // two ends, not its diagonal, which leans off it.
-                    let along = |p: &Vec3| p.dot(far.1);
-                    let (low, high) = corners.iter().map(along).fold((f32::MAX, f32::MIN), |(l, h), x| (l.min(x), h.max(x)));
-                    let end = |at: f32| {
-                        let near: Vec<Vec3> = corners.iter().copied().filter(|p| (along(p) - at).abs() < 0.25).collect();
-                        near.iter().copied().sum::<Vec3>() / near.len() as f32
-                    };
-                    let far = (far.0, (end(high) - end(low)).normalize());
-                    let (Some(figure), Some(resting), Some(feet)) = (body.figure_seen(Vec3::ZERO), body.resting_pose(), body.drawn_feet()) else { continue };
-                    let shoulder = model::first_person_shoulders(&resting, &body.swung_back(body.resting_carry), feet.as_vec3())[0];
-                    let line = (model::fist_of(&figure, crate::logic::player_pose::Side::Right) - shoulder).normalize();
-                    // A line, not a way: the farthest two corners come in
-                    // either order.
-                    let off = far.1.dot(line).abs().min(1.0).acos().to_degrees();
-                    asked += 1;
-                    if off > 12.0 {
-                        wrong.push(format!("{} at {fov_degrees}, {down} down, frame {frame}, {handed:.2} handed over: the arm is {off:.0} degrees off the figure's", primitive_shared::types::block_name(held)));
+                    if !may_leave_out && body.left_out_for_test() != 0 {
+                        wrong.push(format!("{what}: something was left out ({:#b})", body.left_out_for_test()));
+                    }
+                    if !may_leave_out && apart(&field[0], &walled[0]) > 1e-5 {
+                        wrong.push(format!("{what}: the trunk drawn is not the field's"));
                     }
                 }
             }
         }
     }
-    assert!(asked > 0, "the hand-over never carried the arm nine tenths of the way, so nothing was asked");
-    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+    assert!(wrong.is_empty(), "{} looks at a wall are not the field's:\n{}", wrong.len(), wrong.join("\n"));
+}
+
+/// **Walking up to a wall and away, nothing pops**: at half a walk from a
+/// block and a half off a wall in front until the collider is against it, a
+/// second there, and back, looking level, forty-five and seventy degrees
+/// down, with an axe, at ninety-five. On every frame everything the frame
+/// draws of the body -- the trunk, the figure's arms and the axe in its
+/// fist, the screen's arms and the axe in theirs -- is exactly what the
+/// same walk across a field draws, and nothing is left out: there is
+/// nothing for it to pop from.
+///
+/// Red on the rule before (`keep_out_of_the_walls`): the screen's arm was
+/// drawn in to the chest on a spring as the wall came and let down out of
+/// the frame, a quarter of a second each way.
+#[test]
+fn walking_up_to_a_wall_and_away_nothing_pops() {
+    use primitive_shared::geometry::PLAYER_HALF_WIDTH;
+    use primitive_shared::types::BLOCK_STONE_AXE;
+    let fov = 95f32.to_radians();
+    let hold = EyeHold::Haft(0.8);
+    let own = me(Posture::Standing, dressed_with(BLOCK_STONE_AXE));
+    let wall = FEET.x + 1.5 + f64::from(PLAYER_HALF_WIDTH) + 0.01;
+    let pace = f64::from(crate::logic::player_pose::WALKING * 0.5 * FRAME);
+    let mut wrong = Vec::new();
+    for down in [0.0f32, 45.0, 70.0] {
+        let pitch = -down.to_radians();
+        let (mut walled, mut field) = (OwnBody::new(), OwnBody::new());
+        let mut x = FEET.x;
+        for frame in 0..330 {
+            let going = if frame < 30 { 0.0 } else if frame < 150 { 1.0 } else if frame < 210 { 0.0 } else { -1.0 };
+            x = (x + going * pace).min(wall - f64::from(PLAYER_HALF_WIDTH) - 0.01);
+            let feet = DVec3::new(x, FEET.y, FEET.z);
+            let eye = eye_over(Posture::Standing, feet, 0.0).as_vec3();
+            let mut drawn = Vec::new();
+            for (body, walls) in [(&mut walled, true), (&mut field, false)] {
+                body.step(FRAME, &Moment { feet, look_yaw: 0.0, pitch, on_ground: true, own: Some(&own), horse_yaw: None, oars_yaw: None, free_look: None, fov_y: fov });
+                body.leave_out_the_buried(FRAME, |corners| walls && corners.iter().any(|c| x + f64::from(c.x) > wall) && corners.iter().any(|c| c.y > 0.02));
+                body.step_hands_holding(FRAME, Some(BLOCK_STONE_AXE), hold, None);
+                drawn.push(everything_drawn(body, eye, pitch, fov, BLOCK_STONE_AXE, hold));
+            }
+            let off = (0..4).map(|k| apart(&drawn[0][k], &drawn[1][k])).fold(0.0, f32::max);
+            if off > 1e-5 || walled.left_out_for_test() != 0 {
+                wrong.push(format!("{down} degrees down, frame {frame}, {:.2} off the wall: {off:.4} from the field's, left out {:#b}", wall - x, walled.left_out_for_test()));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{} frames of the walk differ from the field's:\n{}", wrong.len(), wrong.join("\n"));
 }

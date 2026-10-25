@@ -970,9 +970,6 @@ fn run(
     // When the moving geometry was last rebuilt. See
     // `DYNAMIC_REBUILD_HZ`.
     let mut last_rebuild: Option<Instant> = None;
-    // Whether the player's own figure held something on the frame before:
-    // the frame it lets go is a rebuild too (`OwnBody::figure_holds`).
-    let mut figure_held = false;
     // The interface's vertices, and the inputs they were built from.
     // Both persist across frames: the vertices so an unchanged frame
     // re-uses them (and their allocation), the key so "unchanged" is
@@ -3941,17 +3938,16 @@ fn run(
                             fov_y: camera.fov_y_radians,
                         },
                     );
-                    // ...and kept out of what is round it, stepped out of a
-                    // wall and its arms drawn back from one: "игрок может
-                    // задом войти в блок", and then "части тела просто
-                    // пропадают". Asked from the feet it was stepped with,
-                    // over the ground the collider stands on.
+                    // ...and with whatever of its torso and legs is in a
+                    // wall left out: "игрок может задом войти в блок". Asked
+                    // from the feet it was stepped with, over the ground the
+                    // collider stands on. Nothing of it moves for a wall,
+                    // and its arms are drawn over the world with the
+                    // screen's (`OwnBody::leave_out_the_buried`).
                     let (drawn_at, floor) = (player.position - trail, player.position.y);
-                    own_body.keep_out_of_the_walls(
-                        dt,
-                        logic::own_body::Walls::round(&chunks, drawn_at, floor),
-                        Some(&graphics.textures),
-                    );
+                    own_body.leave_out_the_buried(dt, |corners| {
+                        logic::physics::box_in_solid(&chunks, drawn_at, floor, corners)
+                    });
 
                     // The view is settled here, which is the only place
                     // it can be compared with the last one. See
@@ -4523,20 +4519,7 @@ fn run(
                         // thirty a second tips in steps, and a picture let go
                         // on a frame that was not rebuilt stays a frame too
                         // long over the logs that replaced it.
-                        | entities.falls.step(now, |pos| chunks.mesh_on_screen(pos))
-                        // ...and every frame the player's own figure holds
-                        // something where the eye can see it
-                        // (`OwnBody::figure_holds`): the figure is drawn on
-                        // every frame, and a tool drawn on this clock would
-                        // trail the fist holding it.
-                        | own_body.figure_holds()
-                        // ...and the frame it stops, when the screen's fist
-                        // takes the thing back: the figure's copy is in the
-                        // buffers this clock rebuilds, and past a hundred and
-                        // twenty frames a second a frame that was not due
-                        // drew it there beside the screen's -- the thing
-                        // twice, the figure's one a frame stale.
-                        | std::mem::replace(&mut figure_held, own_body.figure_holds());
+                        | entities.falls.step(now, |pos| chunks.mesh_on_screen(pos));
                     // How long the moving geometry has stood as it is. What a
                     // chest's lid swings by on the frame it is rebuilt: it is
                     // drawn on this clock, so it moves on this clock, and the
