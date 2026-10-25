@@ -261,24 +261,6 @@ fn a_jug_stacks_to_one_because_its_contents_do_not_split() {
 }
 
 #[test]
-fn negative_coords_map_correctly() {
-    // -1 should land in chunk -1, local index 15 (last cell), not panic
-    // or wrap into chunk 0 the way naive `%` would.
-    let (pos, lx, lz) = ChunkPos::from_global(-1, -1);
-    assert_eq!(pos, ChunkPos::new(-1, -1));
-    assert_eq!(lx, 15);
-    assert_eq!(lz, 15);
-}
-
-#[test]
-fn chunk_index_roundtrip() {
-    let mut chunk = Chunk::generate_flat(ChunkPos::new(0, 0));
-    chunk.set(3, 0, 7, BLOCK_STONE);
-    assert_eq!(chunk.get(3, 0, 7), BLOCK_STONE);
-    assert_eq!(chunk.get(0, 0, 0), BLOCK_GRASS);
-}
-
-#[test]
 fn block_properties_are_consistent() {
     assert!(!is_opaque(BLOCK_AIR));
     assert!(is_opaque(BLOCK_STONE));
@@ -333,37 +315,6 @@ fn the_list_of_what_can_be_placed_and_the_flag_that_says_so_are_one_answer() {
     let mut unique = listed.clone();
     unique.dedup();
     assert_eq!(unique.len(), listed.len(), "a block is listed twice");
-}
-
-#[test]
-fn chunk_distance_is_chebyshev() {
-    assert_eq!(
-        ChunkPos::new(0, 0).chebyshev_distance(ChunkPos::new(3, -5)),
-        5
-    );
-}
-
-#[test]
-fn a_chunk_at_the_end_of_the_number_line_is_far_away_rather_than_a_panic() {
-    // A `ChunkPos` arrives off a socket, and the first thing done
-    // with one is this subtraction. `i32::MIN` overflowed it: a
-    // panic on the reader task in debug, and in release a *negative*
-    // distance that sailed through the anti-cheat's range check and
-    // set the generator to work on the far side of the world.
-    let here = ChunkPos::new(0, 0);
-    for absurd in [
-        ChunkPos::new(i32::MIN, 0),
-        ChunkPos::new(0, i32::MIN),
-        ChunkPos::new(i32::MAX, i32::MIN),
-        ChunkPos::new(i32::MIN, i32::MIN),
-    ] {
-        let d = here.chebyshev_distance(absurd);
-        assert!(d > 0, "{absurd:?} came out {d} chunks away");
-        assert_eq!(d, here.chebyshev_distance(absurd), "not symmetric in itself");
-    }
-    // ...and the far corner measured from the other far corner is
-    // still a number, not a wrap.
-    assert!(ChunkPos::new(i32::MIN, i32::MIN).chebyshev_distance(ChunkPos::new(i32::MAX, i32::MAX)) > 0);
 }
 
 /// **"Горящий костёр" is not a thing to carry.** Every way a pack is

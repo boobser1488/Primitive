@@ -69,7 +69,7 @@ use primitive_shared::types::{ChunkPos, BLOCK_AIR, BLOCK_CAMPFIRE_LIT, BLOCK_STO
 /// A world one chunk wide, filled to `height` with stone.
 fn flat_world(height: usize) -> ChunkManager {
     let mut chunks = ChunkManager::new(4);
-    let mut chunk = primitive_shared::types::Chunk::generate_flat(ChunkPos::new(0, 0));
+    let mut chunk = primitive_shared::types::Chunk::flat(ChunkPos::new(0, 0), primitive_shared::types::BLOCK_GRASS);
     for x in 0..primitive_shared::types::CHUNK_SIZE_X {
         for z in 0..primitive_shared::types::CHUNK_SIZE_Z {
             for y in 0..CHUNK_SIZE_Y {

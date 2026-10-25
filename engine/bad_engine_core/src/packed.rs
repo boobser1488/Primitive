@@ -35,7 +35,7 @@
 //!
 //! ## The three ways it could have gone
 //!
-//! * **Run-length in memory, as on the wire** (`types::rle_blocks`). The
+//! * **Run-length in memory, as on the wire** (`chunk::rle_blocks`). The
 //!   smallest of all, and every read a scan: physics asks about single
 //!   cells from the middle of columns several times a frame, the server's
 //!   water asks six cells per queued cell, and an edit in the middle of a
@@ -68,7 +68,7 @@
 //! them; thirty-two would find almost none, because every thirty-two-block
 //! slab of a hillside has both ground and sky in it.
 
-use crate::types::{BlockId, Chunk, ChunkPos, BLOCK_AIR, CHUNK_SIZE_X, CHUNK_SIZE_Y, CHUNK_SIZE_Z, CHUNK_VOLUME};
+use crate::{BlockId, Chunk, ChunkPos, AIR, CHUNK_SIZE_X, CHUNK_SIZE_Y, CHUNK_SIZE_Z, CHUNK_VOLUME};
 
 /// Blocks of height per section.
 pub const SECTION_HEIGHT: usize = 16;
@@ -200,7 +200,7 @@ impl Blocks {
                 last_slot = match slot_for(&mut palette, id, BYTE_KINDS) {
                     Some(found) => found as u8,
                     None => {
-                        let mut wide = boxed::<BlockId, SECTION_CELLS>(BLOCK_AIR);
+                        let mut wide = boxed::<BlockId, SECTION_CELLS>(AIR);
                         wide.copy_from_slice(cells);
                         return Blocks::Wide(wide);
                     }
@@ -215,7 +215,7 @@ impl Blocks {
             for (cell, &slot) in slots.iter().enumerate() {
                 packed[cell >> 1] |= slot << ((cell & 1) * 4);
             }
-            let mut table = [BLOCK_AIR; NIBBLE_KINDS];
+            let mut table = [AIR; NIBBLE_KINDS];
             table[..palette.len()].copy_from_slice(&palette);
             Blocks::Nibbles {
                 kinds: palette.len() as u8,
@@ -250,7 +250,7 @@ impl Blocks {
                 // array is right as it stands except for this one cell.
                 let mut cells = boxed::<u8, { SECTION_CELLS / 2 }>(0);
                 write_nibble(&mut cells, cell, 1);
-                let mut palette = [BLOCK_AIR; NIBBLE_KINDS];
+                let mut palette = [AIR; NIBBLE_KINDS];
                 palette[0] = *current;
                 palette[1] = id;
                 *self = Blocks::Nibbles {
@@ -300,7 +300,7 @@ impl Blocks {
     /// costs one pass over 4096 cells, and only on the write that
     /// overflows.
     fn repack_with(&mut self, cell: usize, id: BlockId) {
-        let mut flat = [BLOCK_AIR; SECTION_CELLS];
+        let mut flat = [AIR; SECTION_CELLS];
         self.copy_run(0, &mut flat);
         flat[cell] = id;
         *self = Blocks::pack(&flat);
@@ -408,7 +408,7 @@ impl PackedChunk {
 
     /// The flat block array alone.
     pub fn to_blocks(&self) -> Vec<BlockId> {
-        let mut blocks = vec![BLOCK_AIR; CHUNK_VOLUME];
+        let mut blocks = vec![AIR; CHUNK_VOLUME];
         for (section, cells) in self.sections.iter().zip(blocks.as_chunks_mut::<SECTION_CELLS>().0.iter_mut()) {
             section.copy_run(0, cells);
         }
@@ -484,7 +484,7 @@ impl PackedChunk {
     /// of the chunk dismissed in a dozen branches.
     pub fn skyline(&self) -> i32 {
         for (index, section) in self.sections.iter().enumerate().rev() {
-            if !section.may_hold(BLOCK_AIR) {
+            if !section.may_hold(AIR) {
                 // No air anywhere in it, so its top plane is not air.
                 return ((index + 1) * SECTION_HEIGHT) as i32;
             }
@@ -493,7 +493,7 @@ impl PackedChunk {
             }
             for plane in (0..SECTION_HEIGHT).rev() {
                 let start = plane * PLANE;
-                if (start..start + PLANE).any(|cell| section.get(cell) != BLOCK_AIR) {
+                if (start..start + PLANE).any(|cell| section.get(cell) != AIR) {
                     return (index * SECTION_HEIGHT + plane + 1) as i32;
                 }
             }
@@ -505,12 +505,12 @@ impl PackedChunk {
     /// `Chunk::height_at`.
     pub fn height_at(&self, x: usize, z: usize) -> i32 {
         for y in (0..CHUNK_SIZE_Y).rev() {
-            if self.sections[y / SECTION_HEIGHT].may_hold(BLOCK_AIR)
+            if self.sections[y / SECTION_HEIGHT].may_hold(AIR)
                 && matches!(self.sections[y / SECTION_HEIGHT], Blocks::Uniform(_))
             {
                 continue;
             }
-            if self.get(x, y, z) != BLOCK_AIR {
+            if self.get(x, y, z) != AIR {
                 return y as i32;
             }
         }
@@ -657,24 +657,27 @@ mod tests;
 mod finding_tests {
     use super::*;
 
-    /// **A body is found wherever it lies in the chunk**, and nothing else
-    /// is: in a section of a dozen kinds, in a section of sky, and at the
+    /// **A wanted block is found wherever it lies in the chunk**, and nothing
+    /// else is: in a section of a dozen kinds, in a section of sky, and at the
     /// last cell of the top section -- the three shapes a section is kept in
-    /// that a corpse can land in.
+    /// that the block a game hunts for (a body, in the game this came from)
+    /// can land in. The ids are any three; the engine names none.
     #[test]
     fn every_cell_of_a_wanted_block_is_found_and_no_other() {
-        use crate::types::{BLOCK_CORPSE, BLOCK_DIRT, BLOCK_STONE};
-        let mut blocks = vec![BLOCK_AIR; CHUNK_VOLUME];
+        const ROCK: BlockId = 3;
+        const SOIL: BlockId = 2;
+        const WANTED: BlockId = 777;
+        let mut blocks = vec![AIR; CHUNK_VOLUME];
         for (i, cell) in blocks.iter_mut().enumerate().take(PLANE * 3) {
-            *cell = if i % 3 == 0 { BLOCK_STONE } else { BLOCK_DIRT };
+            *cell = if i % 3 == 0 { ROCK } else { SOIL };
         }
         let wanted = [(3usize, 1usize, 7usize), (15, 255, 15), (0, 100, 9)];
         for &(x, y, z) in &wanted {
-            blocks[Chunk::index(x, y, z)] = BLOCK_CORPSE;
+            blocks[Chunk::index(x, y, z)] = WANTED;
         }
         let packed = PackedChunk::pack(&Chunk { pos: ChunkPos::new(0, 0), blocks });
         let mut seen = Vec::new();
-        packed.cells_where(|id| id == BLOCK_CORPSE, |x, y, z| seen.push((x, y, z)));
+        packed.cells_where(|id| id == WANTED, |x, y, z| seen.push((x, y, z)));
         seen.sort();
         let mut expected = wanted.to_vec();
         expected.sort();

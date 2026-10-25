@@ -77,7 +77,7 @@ impl Wrap {
     /// walk-over scenario waited for it in vain. Fifteen blocks either way
     /// moves nothing on the ground; the generator's own origin is untouched.
     pub fn round(circumference: i32, west: i32) -> Wrap {
-        let size = crate::types::CHUNK_SIZE_X as i32;
+        let size = crate::CHUNK_SIZE_X as i32;
         debug_assert!(circumference > 0 && circumference % size == 0);
         Wrap { lap: Some(f64::from(circumference)), blocks: circumference, west: west.div_euclid(size) * size }
     }
@@ -125,7 +125,7 @@ impl Wrap {
     pub fn wrap_chunk(self, cx: i32) -> i32 {
         match self.lap {
             Some(_) => {
-                let size = crate::types::CHUNK_SIZE_X as i32;
+                let size = crate::CHUNK_SIZE_X as i32;
                 let (west, round) = (i64::from(self.west.div_euclid(size)), i64::from(self.blocks / size));
                 ((i64::from(cx) - west).rem_euclid(round) + west) as i32
             }
@@ -159,7 +159,7 @@ impl Wrap {
     pub fn near_chunk(self, cx: i32, to: i32) -> i32 {
         match self.lap {
             Some(_) => {
-                let round = i64::from(self.blocks / crate::types::CHUNK_SIZE_X as i32);
+                let round = i64::from(self.blocks / crate::CHUNK_SIZE_X as i32);
                 let (cx, to) = (i64::from(cx), i64::from(to));
                 let laps = (to - cx + round / 2).div_euclid(round);
                 (cx + laps * round) as i32
@@ -221,8 +221,8 @@ impl Wrap {
     }
 
     /// The Chebyshev distance between two chunks, the short way round.
-    pub fn chunk_distance(self, a: crate::types::ChunkPos, b: crate::types::ChunkPos) -> i32 {
-        let near = crate::types::ChunkPos::new(self.near_chunk(b.x, a.x), b.z);
+    pub fn chunk_distance(self, a: crate::ChunkPos, b: crate::ChunkPos) -> i32 {
+        let near = crate::ChunkPos::new(self.near_chunk(b.x, a.x), b.z);
         a.chebyshev_distance(near)
     }
 }

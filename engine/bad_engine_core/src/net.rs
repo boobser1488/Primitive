@@ -1,3 +1,11 @@
+//! Length-prefixed framing over a stream: four bytes of length, big-endian,
+//! then the bincode of one message.
+//!
+//! The engine owns the frame and never the message (plan section 2j): a
+//! game's message enums, their order and their tags are the game's, and
+//! they pass through here as any `Serialize` -- so the bytes a game puts on
+//! the wire are exactly what they were when this file was the game's.
+
 use serde::{de::DeserializeOwned, Serialize};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
@@ -100,7 +108,15 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::protocol::ServerMessage;
+    use serde::Deserialize;
+
+    /// Any message will do: the framing never looks inside one. A game
+    /// keeps its own copy of this test that sends one of its real messages.
+    #[derive(Debug, PartialEq, Serialize, Deserialize)]
+    enum Message {
+        Hello,
+        Clock { tick: u64, time_of_day: f32, days: f64, jumps: u32 },
+    }
 
     /// The pre-serialised broadcast path and the per-message path must
     /// put identical bytes on the wire. This is the property the whole
@@ -109,12 +125,7 @@ mod tests {
     /// protocol fork.
     #[tokio::test]
     async fn a_prebuilt_frame_matches_what_write_message_sends() {
-        let msg = ServerMessage::TimeSync {
-            tick: 12345,
-            time_of_day: 0.25,
-            world_days: 7.25,
-            jumps: 2,
-        };
+        let msg = Message::Clock { tick: 12345, time_of_day: 0.25, days: 7.25, jumps: 2 };
         let frame = frame_message(&msg).expect("framing failed");
 
         let mut written: Vec<u8> = Vec::new();
@@ -127,7 +138,20 @@ mod tests {
 
         // ...and the frame is a real message, not merely self-consistent.
         let mut cursor = std::io::Cursor::new(written);
-        let back: ServerMessage = read_message(&mut cursor).await.expect("read failed");
-        assert!(matches!(back, ServerMessage::TimeSync { tick: 12345, .. }));
+        let back: Message = read_message(&mut cursor).await.expect("read failed");
+        assert_eq!(back, msg);
+        assert_ne!(frame_message(&Message::Hello).expect("framing failed"), frame);
+    }
+
+    /// **A length past the cap is refused before anything is allocated**:
+    /// the four bytes in front of a message are a claim the sender makes,
+    /// and a claim of four gigabytes must cost the reader nothing.
+    #[tokio::test]
+    async fn a_frame_claiming_more_than_the_cap_is_refused_unread() {
+        let mut bytes = (MAX_MESSAGE_BYTES + 1).to_be_bytes().to_vec();
+        bytes.extend_from_slice(&[0; 16]);
+        let mut cursor = std::io::Cursor::new(bytes);
+        let back: Result<Message, _> = read_message(&mut cursor).await;
+        assert!(matches!(back, Err(NetError::MessageTooLarge(n)) if n == MAX_MESSAGE_BYTES + 1));
     }
 }

@@ -1,8 +1,13 @@
 // The fingerprint a native Rust mod is checked against. Included by the
-// build script of each of the three game crates (`include!`), so the
-// three are worked out one way.
+// build script of every crate that has one (`include!`) -- each engine
+// crate, and each crate of a game built on them -- so they are all worked
+// out one way. A game folds the fingerprint of every engine crate it links
+// into its own (`bad_engine_core::fingerprint::fold`), because its own
+// hash covers its own `src/` and nothing else: a `Chunk` that moved into
+// the engine would otherwise change shape without the game's number
+// noticing.
 //
-// **What it is for.** A Rust mod (`docs/modding.md`) is not a C library
+// **What it is for.** A Rust mod is not a C library
 // talking through a frozen table: it is compiled against the game's own
 // crates and handed `&mut` to the game's own structures. That only works
 // if the mod's idea of every struct's layout is the host's, and Rust
@@ -35,7 +40,7 @@
 // Rejected too: **hashing `Cargo.lock`**. A mod outside the workspace
 // resolves its own dependencies and the lock the build script could find is
 // the game's, not the mod's -- the check would pass while `glam` differed.
-// `docs/modding.md` says to build a mod inside the game's workspace instead,
+// A game's modding guide says to build a mod inside its workspace instead,
 // which is the one arrangement under which the lock *is* shared.
 
 fn fnv(hash: &mut u64, bytes: &[u8]) {
@@ -76,9 +81,15 @@ fn rustc_commit() -> String {
 }
 
 /// Works out the fingerprint and hands it to the crate as
-/// `PRIMITIVE_ABI_FINGERPRINT` (sixteen hex digits) and the compiler as
-/// `PRIMITIVE_ABI_RUSTC`.
-fn stamp_abi() {
+/// `{prefix}_ABI_FINGERPRINT` (sixteen hex digits) and the compiler as
+/// `{prefix}_ABI_RUSTC`.
+///
+/// **The prefix is the caller's**, so a game keeps the names its crates
+/// have always read and the engine's crates read `BAD_ENGINE_ABI_*`. Two
+/// crates of one build saying the same name would not collide -- a
+/// `rustc-env` belongs to the crate whose script printed it -- but a reader
+/// of the engine should not find the name of a game in it.
+fn stamp_abi(prefix: &str) {
     let manifest = std::path::PathBuf::from(std::env::var("CARGO_MANIFEST_DIR").unwrap_or_default());
     let src = manifest.join("src");
     println!("cargo:rerun-if-changed=src");
@@ -125,6 +136,6 @@ fn stamp_abi() {
         fnv(&mut hash, &text);
     }
 
-    println!("cargo:rustc-env=PRIMITIVE_ABI_FINGERPRINT={hash:016x}");
-    println!("cargo:rustc-env=PRIMITIVE_ABI_RUSTC={rustc}");
+    println!("cargo:rustc-env={prefix}_ABI_FINGERPRINT={hash:016x}");
+    println!("cargo:rustc-env={prefix}_ABI_RUSTC={rustc}");
 }
