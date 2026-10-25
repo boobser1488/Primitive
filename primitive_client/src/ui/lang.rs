@@ -1299,6 +1299,14 @@ pub enum Msg {
     ThumbRein,
     /// The saddlebags' button on the glass, at a horse wearing them.
     ThumbBags,
+    /// The act button on the glass with the crosshair on a thing lying on
+    /// the ground or an arrow in a tree. See
+    /// `platform::touch::ActOnGlass::PickUp`.
+    ThumbPickUp,
+    /// **The line under the crosshair on a thing a hand can take**: `{key}`
+    /// is the pick-up key's name as the controls screen prints it. See
+    /// `hud::pick_up_hint`.
+    PickUpHint,
     /// **How a rider gets down**, said once a ride when the banner is free:
     /// `{key}` is the rein key's name, or the rein button's on a phone. The
     /// owner could not find the way off a horse; a key nobody is told about
@@ -2486,6 +2494,11 @@ pub const STRINGS: &[Line] = &[
     Line { msg: Msg::ThumbDraw,    en: "BOW",          simple: "BOW",        ru: "ЛУК",   pl: "ŁUK" },
     Line { msg: Msg::ThumbRein,    en: "REIN",         simple: "SLOW/OFF",   ru: "ПОВОД", pl: "WODZE" },
     Line { msg: Msg::ThumbBags,    en: "BAGS",         simple: "BAGS",       ru: "СУМЫ",  pl: "JUKI" },
+    Line { msg: Msg::ThumbPickUp,  en: "PICK UP",      simple: "TAKE",       ru: "ПОДНЯТЬ", pl: "PODNIEŚ" },
+    // The owner's own words for it: «E — поднять». The key first, because
+    // it is what the eye is looking for; the dash is in the font
+    // (`font::ORDER`'s last row).
+    Line { msg: Msg::PickUpHint,   en: "{key} — pick up", simple: "{key} — take it", ru: "{key} — поднять", pl: "{key} — podnieś" },
     Line { msg: Msg::HeldByPython, en: "a python has you: pull away, or hit it ({pct}%)", simple: "a big snake holds you: walk away or hit it ({pct}%)", ru: "вас держит питон: вырывайтесь или бейте его ({pct}%)", pl: "trzyma cię pyton: wyrywaj się albo go bij ({pct}%)" },
     Line { msg: Msg::PythonLetGo, en: "the python has let you go", simple: "the snake let you go", ru: "питон вас отпустил", pl: "pyton cię puścił" },
     Line { msg: Msg::HowToGetDown, en: "{key}: walk on; pressed alone, the horse stops and you get down", simple: "{key}: go slow; press it alone to stop the horse and get down", ru: "{key}: шагом; нажать одну - лошадь встанет, и вы спешитесь", pl: "{key}: stępa; wciśnięty sam - koń stanie i zsiądziesz" },

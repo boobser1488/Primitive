@@ -590,7 +590,8 @@ pub fn use_button(input: &mut input::InputState, pressed: bool, in_the_world: bo
 }
 
 /// **The act button as the rein or the bags** (`touch::ActOnGlass::Rein`,
-/// `ActOnGlass::Bags`): the rein key, down for as long as the thumb is.
+/// `ActOnGlass::Bags`): the rein key, down for as long as the thumb is --
+/// and as PICK UP, the pick-up key for one frame.
 ///
 /// The key is put down here, on the press, and not sent as a key event:
 /// `Hit::Released` for the act button comes after the role is already
@@ -608,6 +609,19 @@ pub fn act_on_the_glass(
 ) -> Option<platform::Event> {
     use platform::touch::ActOnGlass;
     let role = touch.act_now();
+    // **PICK UP is the pick-up key, tapped**: down on the press and let up
+    // at the frame's end (`InputState::let_up`), so the hands see the key
+    // go down once (`frame::hands`, `action_pressed`) and take what the
+    // crosshair is on through the key's own path. Not a right click, which
+    // is what a tap in the look area already is: the click asks the fire
+    // first (`interact::right_click_on_a_thing_lying`), and a button that
+    // says PICK UP and lights the sticks under the crosshair is a lie.
+    if pressed && role == ActOnGlass::PickUp {
+        let key = keybinds.key(keybinds::Action::PickUp)?;
+        input.set_key(key, true);
+        input.let_up = Some(key);
+        return None;
+    }
     if !pressed || !matches!(role, ActOnGlass::Rein | ActOnGlass::Bags) {
         return None;
     }

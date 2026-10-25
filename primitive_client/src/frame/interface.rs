@@ -85,6 +85,9 @@ pub fn build(
     bow_draw: Option<f32>,
     throw_charge: Option<f32>,
     fishing_float: Option<logic::fishing::Float>,
+    // «E — поднять», while the crosshair is on a thing a hand can take
+    // (`interact::pick_up_hint`, which says when).
+    pick_up_hint: Option<&str>,
     touch: &platform::touch::Touch,
     journal: &ui::journal::Journal,
     chat: &chat::Chat,
@@ -192,6 +195,7 @@ pub fn build(
         // is time alone, and is `ui_animating`'s.
         sky_hint: sky_reading.filter(|_| sky_alpha > 0.0).map(|r| (r, sky_alpha >= 1.0)),
         line_gauge,
+        pick_up_hint: pick_up_hint.map(text_fingerprint),
     };
     // The parts that change with no event behind them,
     // for which time is the only trigger there is.
@@ -368,6 +372,26 @@ pub fn build(
                 std::mem::take(ui_vertices),
             );
             hud::line_gauge(&mut painter, line_gauge);
+            *ui_vertices = painter.into_vertices();
+            widgets::scale_about(
+                &mut ui_vertices[from..],
+                widgets::anchor::CENTRE(ui_aspect),
+                ui_scale,
+            );
+        }
+        // **...and under it, what the hand would do with the thing in the
+        // crosshair** (`hud::pick_up_hint`): pinned to the crosshair and
+        // grown about it with the gauge, so the two keep their gap at every
+        // interface size. Told the window, for the sky's line's reason.
+        if let Some(line) = pick_up_hint {
+            let from = ui_vertices.len();
+            let size = graphics.size;
+            let mut painter = widgets::Painter::onto(
+                graphics.textures.font,
+                std::mem::take(ui_vertices),
+            )
+            .on_screen(widgets::Screen::new(size.width, size.height).grown_by(ui_scale));
+            hud::pick_up_hint(&mut painter, line);
             *ui_vertices = painter.into_vertices();
             widgets::scale_about(
                 &mut ui_vertices[from..],

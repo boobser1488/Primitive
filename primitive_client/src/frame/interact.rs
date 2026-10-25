@@ -174,6 +174,35 @@ pub fn aimed_pickup(camera: &Camera, chunks: &ChunkManager, entities: &logic::en
         .map(|(id, _)| id)
 }
 
+/// **The line under the crosshair on a thing a hand can take**
+/// (`hud::pick_up_hint`): «E — поднять», with the key the player actually
+/// has on picking up, while `aimed_pickup` finds something -- the same test
+/// the key makes, so the line is up exactly when a press would reach.
+///
+/// `None` with the hands not free to reach (`free`: the frame's own
+/// answer -- not dead, not paused, not lying on the ground), with the key
+/// unbound -- a player who took it off has said they know -- and on glass,
+/// where the act button says PICK UP instead (`touch::ActOnGlass::PickUp`).
+///
+/// **One function for the frame and the scenarios**, so a test that looks
+/// at a heap and reads the line is reading what `run` would have drawn.
+pub fn pick_up_hint(
+    free: bool,
+    camera: &Camera,
+    chunks: &ChunkManager,
+    entities: &logic::entities::Entities,
+    keys: &keybinds::Keybinds,
+    language: ui::lang::Language,
+    touch: bool,
+) -> Option<String> {
+    if !free || touch {
+        return None;
+    }
+    let key = keys.key(keybinds::Action::PickUp)?;
+    aimed_pickup(camera, chunks, entities)?;
+    Some(language.text(ui::lang::Msg::PickUpHint).replace("{key}", keybinds::key_name(key)))
+}
+
 /// **Is there a horse at hand**, for the act button on the glass
 /// (`platform::touch::HorseAtHand`): ridden, or -- on foot -- in the
 /// crosshair, in reach, with nothing between, wearing saddlebags. The same

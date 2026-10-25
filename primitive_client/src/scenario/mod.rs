@@ -1110,6 +1110,21 @@ impl Scenario {
         self.frame();
     }
 
+    /// **The line under the crosshair** -- «E — поднять» -- as `run` would
+    /// draw it on this frame on a keyboard (`interact::pick_up_hint`, the
+    /// one function both call), or `None`.
+    pub fn pick_up_hint(&self) -> Option<String> {
+        crate::frame::interact::pick_up_hint(
+            self.world_ready && !self.death.is_open() && self.body.downed.is_none(),
+            &self.camera,
+            &self.chunks,
+            &self.sim,
+            &self.settings.keybinds,
+            self.settings.language,
+            false,
+        )
+    }
+
     /// Every thing lying within `reach` of the feet, bent down for one by
     /// one (`pick_up_at`), nearest first.
     pub fn pick_up_round(&mut self, reach: f64) {

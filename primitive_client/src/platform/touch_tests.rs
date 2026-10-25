@@ -1631,10 +1631,10 @@ fn the_act_button_is_the_rein_in_the_saddle_and_the_bags_at_a_laden_horse_and_th
         (false, HorseAtHand::None, true, ActOnGlass::Uproot),
         (false, HorseAtHand::None, false, ActOnGlass::Off),
     ] {
-        assert_eq!(act_for(bow, horse, plant, false), role, "bow {bow}, horse {horse:?}, plant {plant}");
+        assert_eq!(act_for(bow, horse, false, plant, false), role, "bow {bow}, horse {horse:?}, plant {plant}");
         // ...and a stone in the hand changes none of them.
         if role != ActOnGlass::Off {
-            assert_eq!(act_for(bow, horse, plant, true), role, "a stone in the hand took the {role:?}");
+            assert_eq!(act_for(bow, horse, false, plant, true), role, "a stone in the hand took the {role:?}");
         }
     }
     // On the glass and held as the rein for as long as the thumb is on it.
@@ -1690,6 +1690,36 @@ fn the_act_button_keeps_the_role_it_was_pressed_in_until_the_thumb_lifts() {
     assert_eq!(touch.handle(2, TouchPhase::Moved, lx, ly, moment(100)), Hit::Released(slot), "a dig slid off was not let go");
     assert_eq!(touch.act_now(), ActOnGlass::Bow, "the role did not follow the hands once the thumb was off");
     assert_eq!(touch.layout().act(), ActOnGlass::Bow);
+}
+
+/// **A thing lying in the crosshair: PICK UP**, after the bow and the horse
+/// and before the plant and the throw (`act_for` says why each), and gone
+/// from the glass the moment there is nothing to take.
+#[test]
+fn a_thing_lying_in_the_crosshair_puts_pick_up_on_the_act_button_before_the_plant_and_the_throw() {
+    // (bow, horse, thing lying, plant, stone in the hand) -> the role.
+    for (bow, horse, lying, plant, throw, role) in [
+        (true, HorseAtHand::None, true, false, false, ActOnGlass::Bow),
+        (false, HorseAtHand::Riding, true, false, false, ActOnGlass::Rein),
+        (false, HorseAtHand::Bags, true, false, false, ActOnGlass::Bags),
+        (false, HorseAtHand::None, true, true, false, ActOnGlass::PickUp),
+        (false, HorseAtHand::None, true, false, true, ActOnGlass::PickUp),
+        (false, HorseAtHand::None, false, true, true, ActOnGlass::Uproot),
+    ] {
+        assert_eq!(act_for(bow, horse, lying, plant, throw), role, "bow {bow}, horse {horse:?}, lying {lying}, plant {plant}, throw {throw}");
+    }
+    let mut touch = Touch::default();
+    touch.resize(Size::new(2400, 1080), crate::settings::TouchLayout::default(), 1.0);
+    let slot = touch.layout().buttons.iter().position(|b| b.emits == crate::settings::Emits::Act).expect("an act button");
+    assert!(!touch.layout().buttons[slot].shown, "the act button stood on the glass with nothing at hand");
+    touch.set_pick_up_here(true);
+    let button = touch.layout().buttons[slot];
+    assert!(button.shown, "no PICK UP on the glass with a thing in the crosshair");
+    for language in crate::ui::lang::Language::ALL.iter().copied() {
+        assert_eq!(button.emits.label_as(touch.layout().act(), language), language.text(crate::ui::lang::Msg::ThumbPickUp));
+    }
+    touch.set_pick_up_here(false);
+    assert!(!touch.layout().buttons[slot].shown, "PICK UP stayed on the glass with nothing to take");
 }
 
 #[test]

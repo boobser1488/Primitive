@@ -3718,6 +3718,50 @@ fn a_throw_wound_back_frame_by_frame() {
     println!("[bar {tag}] the overlay was laid out on {rebuilt} of 72 frames");
 }
 
+/// **«E — поднять» under the crosshair** (`hud::pick_up_hint`), in every
+/// language, alone and under a drawn bow's gauge -- the crowded case, an
+/// arrow in a tree looked at with the bow up -- over the belt, with a
+/// stand-in for the crosshair the overlay's shader draws.
+///
+/// Not among the golden frames (`tools/golden_frames.ps1`): when the line
+/// is up is held by a scenario
+/// (`looking_at_a_thing_lying_says_which_key_takes_it_...`), and this is a
+/// tool to look at how it reads.
+///
+/// ```text
+/// UI_SNAPSHOT_DIR=shots/pick_up cargo test -p primitive_client --lib pick_up_hint_snapshot -- --ignored
+/// ```
+#[test]
+#[ignore = "a tool: writes PNGs of the pick-up line for a person to look at"]
+fn pick_up_hint_snapshot() {
+    use crate::ui::widgets::{anchor, scale_about, Painter, Rect, Screen};
+    wear_the_skin();
+    let out = std::env::var("UI_SNAPSHOT_DIR").unwrap_or_else(|_| ".".to_string());
+    std::fs::create_dir_all(&out).expect("output directory");
+    let font = FontAtlas::for_size(32, 1_000);
+    let aspect = width() as f32 / height() as f32;
+    let keys = crate::ui::keybinds::Keybinds::default();
+    let key = crate::ui::keybinds::key_name(keys.key(crate::ui::keybinds::Action::PickUp).expect("pick-up is bound"));
+    for (language, lang) in [(Language::English, "en"), (Language::SimpleEnglish, "simple"), (Language::Russian, "ru"), (Language::Polish, "pl")] {
+        let line = language.text(crate::ui::lang::Msg::PickUpHint).replace("{key}", key);
+        for (gauge, when) in [(None, "alone"), (Some(crate::ui::hud::LineGauge::reading(None, Some(0.7), None, None)), "under_a_bow")] {
+            let mut v = belt_stand_in(font, 0);
+            let mut p = Painter::onto(font, Vec::new()).on_screen(Screen::new(width(), height()).grown_by(ui_scale()));
+            p.quad(Rect::centred(0.0, 0.0, 0.004, 0.03), [1.0, 1.0, 1.0, 0.8]);
+            p.quad(Rect::centred(0.0, 0.0, 0.03, 0.004), [1.0, 1.0, 1.0, 0.8]);
+            if let Some(gauge) = gauge {
+                crate::ui::hud::line_gauge(&mut p, gauge);
+            }
+            crate::ui::hud::pick_up_hint(&mut p, &line);
+            let mut at_the_crosshair = p.into_vertices();
+            scale_about(&mut at_the_crosshair, anchor::CENTRE(aspect), ui_scale());
+            v.extend(at_the_crosshair);
+            write(&format!("{out}/pick_up_{lang}_{when}.png"), &v, font);
+        }
+    }
+    println!("wrote the pick-up line to {out}");
+}
+
 /// **The chat and a body, at whatever size the run says** -- the pictures
 /// the second chat pass and the body's leather were checked by: the pack
 /// beside a body's two pages, and the chat shut and fading, open with a

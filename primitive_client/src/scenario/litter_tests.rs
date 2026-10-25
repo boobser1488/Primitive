@@ -240,6 +240,106 @@ fn the_pick_up_key_takes_the_thing_looked_at_with_a_sound_and_walking_over_thing
     no_corrections(&s);
 }
 
+/// **«E — поднять» under the crosshair**: a player looking at a thing lying
+/// is told which key takes it -- the key they have, in their language -- and
+/// the line goes when the look goes and when the thing does. On a phone the
+/// act button is PICK UP instead, and a tap on it takes what the key would.
+///
+/// The owner's queue: things on the ground had no prompt, and the key that
+/// takes them had moved (E, with eating gone to F) the same week.
+#[test]
+fn looking_at_a_thing_lying_says_which_key_takes_it_and_the_line_goes_with_the_look_and_the_thing() {
+    use crate::platform::touch::{ActOnGlass, Hit, Touch};
+    use crate::platform::{Key, Size, TouchPhase};
+    use crate::ui::keybinds::Action;
+    use crate::ui::lang::Language;
+    let mut s = Scenario::new();
+    let (x, z) = FIELD;
+    let x = x + 20;
+    s.stand_at(feet_on(x, z));
+    let flint = (f64::from(x) + 1.7, f64::from(GROUND) + 1.5, f64::from(z) + 0.5);
+    let bone = (f64::from(x) + 1.7, f64::from(GROUND) + 1.5, f64::from(z) - 0.6);
+    assert!(s.server().drop_item(t::BLOCK_FLINT, flint));
+    assert!(s.server().drop_item(t::BLOCK_BONE, bone));
+    s.seconds(2.0);
+    // Away over the field, at the sky over the far side: nothing to take.
+    let away = DVec3::new(f64::from(x) - 30.0, f64::from(GROUND) + 4.0, f64::from(z));
+    s.look_at(away);
+    s.frame();
+    assert_eq!(s.pick_up_hint(), None, "the line stood under a crosshair on empty ground");
+
+    // At the flint: the line, naming the key.
+    let lying = s.server().items_of(t::BLOCK_FLINT)[0];
+    let at_flint = DVec3::new(lying.0, lying.1, lying.2);
+    s.look_at(at_flint);
+    s.frame();
+    assert_eq!(s.pick_up_hint().as_deref(), Some("E — pick up"));
+    s.shot("litter/the-pick-up-line-at-the-flint");
+    // ...in the player's language, every one of them, with the key's name
+    // in it...
+    for language in Language::ALL.iter().copied() {
+        s.settings.language = language;
+        let line = s.pick_up_hint().unwrap_or_else(|| panic!("no line in {language:?}"));
+        assert!(line.starts_with("E — ") && line.len() > "E — ".len(), "{language:?} lost the key or the words: {line}");
+    }
+    s.settings.language = Language::Russian;
+    assert_eq!(s.pick_up_hint().as_deref(), Some("E — поднять"));
+    s.settings.language = Language::English;
+    // ...and the key the player put it on, not the key it ships on.
+    s.settings.keybinds.bind(Action::PickUp, Key::KeyG);
+    assert_eq!(s.pick_up_hint().as_deref(), Some("G — pick up"), "the line named a key that no longer picks up");
+    s.settings.keybinds.reset();
+
+    // Looked away: gone. Looked back: there again.
+    s.look_at(away);
+    s.frame();
+    assert_eq!(s.pick_up_hint(), None, "the line outlived the look");
+    s.look_at(at_flint);
+    s.frame();
+    assert!(s.pick_up_hint().is_some(), "the line did not come back with the look");
+
+    // Taken: gone with the thing, the crosshair on the grass it lay on.
+    press_pick_up(&mut s);
+    assert!(s.until(2.0, |s| s.inventory.count(t::BLOCK_FLINT) == 1), "the flint in the crosshair never reached the pack");
+    assert!(s.until(0.5, |s| s.pick_up_hint().is_none()), "the line outlived the flint: {:?}", s.pick_up_hint());
+
+    // **On glass: PICK UP on the act button, and no line naming a key.**
+    let lying = s.server().items_of(t::BLOCK_BONE)[0];
+    s.look_at(DVec3::new(lying.0, lying.1, lying.2));
+    s.frame();
+    let keybinds = s.settings.keybinds.clone();
+    let on_glass = |s: &Scenario| {
+        crate::frame::interact::pick_up_hint(true, &s.camera, &s.chunks, &s.sim, &keybinds, Language::English, true)
+    };
+    assert_eq!(on_glass(&s), None, "the keyboard's line was drawn on glass");
+    let arrangement = crate::settings::TouchLayout::default();
+    let slot = (0..crate::settings::TouchLayout::BUTTONS)
+        .find(|&i| arrangement.buttons[i].emits == crate::settings::Emits::Act)
+        .expect("the arrangement has no act button");
+    let mut touch = Touch::default();
+    // The glass, as the frame keeps it each frame.
+    let glass = |s: &Scenario, touch: &mut Touch| {
+        touch.resize(Size { width: 2712, height: 1220 }, arrangement, 1.0);
+        touch.set_pick_up_here(crate::frame::interact::aimed_pickup(&s.camera, &s.chunks, &s.sim).is_some());
+    };
+    glass(&s, &mut touch);
+    assert_eq!(touch.layout().act(), ActOnGlass::PickUp, "at the bone the act button is not PICK UP");
+    assert_eq!(crate::settings::Emits::Act.label_as(touch.layout().act(), Language::English), "PICK UP");
+    let button = touch.layout().buttons[slot];
+    assert!(button.shown, "PICK UP is not on the glass");
+    let now = std::time::Instant::now();
+    assert_eq!(touch.handle(1, TouchPhase::Started, button.centre.0, button.centre.1, now), Hit::Pressed(slot));
+    assert_eq!(crate::frame::events::act_on_the_glass(true, &touch, &mut s.input, &keybinds), None);
+    s.frame();
+    touch.handle(1, TouchPhase::Ended, button.centre.0, button.centre.1, now);
+    assert!(s.until(2.0, |s| s.inventory.count(t::BLOCK_BONE) == 1), "a tap on PICK UP did not take the bone");
+    assert!(!s.input.action_down(&keybinds, Action::PickUp), "the pick-up key stayed down after the tap");
+    assert!(s.until(0.5, |s| crate::frame::interact::aimed_pickup(&s.camera, &s.chunks, &s.sim).is_none()), "the bone is still in the crosshair");
+    glass(&s, &mut touch);
+    assert!(!touch.layout().buttons[slot].shown, "PICK UP stayed on the glass with nothing to take");
+    no_corrections(&s);
+}
+
 /// **A dropped thing and an arrow in a tree are still there after the game
 /// is closed and opened again** -- where they were, and both still to be
 /// picked up.

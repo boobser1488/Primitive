@@ -242,11 +242,34 @@ fn one_drought_dries_both_gardens_and_spares_the_watered_row() {
     // An afternoon and more of it.
     host.server().advance_growth(primitive_shared::drought::PARCHED_SECONDS * 1.6);
     let dead = |s: &Scenario, row: &[(i32, i32, i32)]| row.iter().all(|&c| s.block(c) == Some(t::BLOCK_WITHERED_CROP));
+    // **Waited for the whole afternoon, not for the first of it.** The
+    // afternoon is twenty steps (`Server::advance_growth`), and every step is
+    // a broadcast of its own. The dry rows wither in the step that crosses
+    // `PARCHED_SECONDS`, about the thirteenth; a watered seed that comes up
+    // does so in the nineteenth or the twentieth, when its wait -- a crop
+    // stage, give or take a quarter (`growth::CROP_STAGE_SECONDS`) -- falls
+    // under the 720 seconds run, which for one of the three seeds or more is
+    // a run in three or four. This used to wait for the dead rows alone, and so it
+    // returned the frame both players had the thirteenth message, while the
+    // twentieth could still be in flight to one of them: "the two players see
+    // the watered row differently", one run in a few dozen, more under load,
+    // never at the same cell -- the same stream, read by two clients at two
+    // places in it. So the wait is for every cell asserted on below, as the
+    // server wrote it: the server's copy is what the players are waited
+    // *towards*, and what is asserted is still what each of them was told
+    // (the module note). A client that was never told stays red, eight
+    // seconds later than before.
+    let told = |s: &Scenario, row: &[(i32, i32, i32)]| row.iter().all(|&c| s.block(c) == s.server().block_at(c.0, c.1, c.2));
     assert!(
-        host.until_both(&mut friend, 8.0, |h, f| dead(h, &hosts) && dead(f, &hosts) && dead(h, &friends) && dead(f, &friends)),
-        "the drought did not dry both gardens for both players: host's row {:?}, friend's row {:?}",
+        host.until_both(&mut friend, 8.0, |h, f| {
+            dead(h, &hosts) && dead(f, &hosts) && dead(h, &friends) && dead(f, &friends) && told(h, &watered) && told(f, &watered)
+        }),
+        "the drought did not reach both gardens for both players: host's row {:?}, friend's row {:?}, the watered row {:?} / {:?} against the server's {:?}",
         hosts.iter().map(|&c| friend.block(c)).collect::<Vec<_>>(),
-        friends.iter().map(|&c| host.block(c)).collect::<Vec<_>>()
+        friends.iter().map(|&c| host.block(c)).collect::<Vec<_>>(),
+        watered.iter().map(|&c| host.block(c)).collect::<Vec<_>>(),
+        watered.iter().map(|&c| friend.block(c)).collect::<Vec<_>>(),
+        watered.iter().map(|&c| host.server().block_at(c.0, c.1, c.2)).collect::<Vec<_>>()
     );
     // The watered row is alive -- and, watered, it has grown on through the
     // drought, which is what the ditch was for.
