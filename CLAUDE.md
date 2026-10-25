@@ -316,6 +316,9 @@ PRIMITIVE_OPT_SEASONS=0           summer's pictures in every month: the
 PRIMITIVE_OPT_TWIGS=1             a bare crown drawn as crossed twig planes,
                                   as tried and taken back, not a cube of its
                                   thinned winter picture
+PRIMITIVE_OPT_DRIFT_LIT=0         the snow in a plant's cell lit flat by its
+                                  own cell, as before it was lit like a
+                                  layer of snow (the brighter patch by grass)
 PRIMITIVE_OPT_SNOWED_TURF=0       a turf's side under snow as it was: the
                                   season's picture and the cut's fringe
 PRIMITIVE_OPT_TURF_LIPS=1         the mat of turf a sixteenth proud over
