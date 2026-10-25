@@ -34,19 +34,10 @@ fn throwing_a_worn_tool_on_the_ground_does_not_repair_it() {
 
     drop_from_slot(&ctx, &handle, 0, true);
 
-    // ...and picked back up, through exactly the closure the tick loop
-    // uses -- by a thrower who stepped away from it and came back, the
-    // way a throw is given back (`items::RECLAIM_AFTER`).
-    let later = Instant::now() + std::time::Duration::from_secs(5);
-    {
-        let mut items = ctx.items.lock().unwrap();
-        let mut state = handle.state.lock().unwrap();
-        items.collect_near(handle.id, (feet.0 + 3.0, feet.1, feet.2), later, |_, _, _| 0);
-        items.collect_near(handle.id, feet, later, |block, count, damage| {
-            let left = state.inventory.add_worn(block, count, damage);
-            count - left
-        });
-    }
+    // ...and picked back up by hand, through exactly the path a player's
+    // `ClientMessage::PickUp` takes.
+    let thrown = ctx.items.lock().unwrap().iter().next().expect("the pick never reached the ground").id;
+    pick_up(&ctx, &handle, thrown);
 
     let state = handle.state.lock().unwrap();
     let back = state

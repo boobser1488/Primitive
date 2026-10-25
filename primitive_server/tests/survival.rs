@@ -444,6 +444,30 @@ use primitive_shared::inventory::Inventory;
 use primitive_shared::types::{block_drop, BLOCK_AIR};
 
 impl Client {
+    /// **Bends down for what fell out of `cell`**: waits until the drops
+    /// lying round it are seen, and reaches for each (`ClientMessage::PickUp`).
+    /// Nothing reaches a pack by walking over it.
+    async fn pick_up_what_fell(&mut self, cell: (i32, i32, i32)) {
+        let lying = self
+            .wait_for(|m| match m {
+                ServerMessage::Entities { states, .. } => {
+                    let ids: Vec<_> = states
+                        .iter()
+                        .filter(|s| matches!(s.kind, primitive_shared::protocol::EntityKind::Item { .. }))
+                        .filter(|s| (s.x - (f64::from(cell.0) + 0.5)).abs() < 2.0 && (s.z - (f64::from(cell.2) + 0.5)).abs() < 2.0)
+                        .map(|s| s.id)
+                        .collect();
+                    (!ids.is_empty()).then_some(ids)
+                }
+                _ => None,
+            })
+            .await
+            .unwrap_or_default();
+        for entity in lying {
+            self.send(ClientMessage::PickUp { entity }).await;
+        }
+    }
+
     /// Waits for the next inventory snapshot.
     async fn wait_for_inventory(&mut self) -> Option<Inventory> {
         self.wait_for(|m| match m {
@@ -484,7 +508,7 @@ async fn a_new_player_is_sent_an_empty_inventory() {
 }
 
 #[tokio::test]
-async fn breaking_a_block_drops_it_and_walking_over_it_picks_it_up() {
+async fn breaking_a_block_drops_it_and_a_hand_reached_for_it_picks_it_up() {
     let server = primitive_server::start(test_settings(), RunOptions::embedded())
         .await
         .expect("start");
@@ -511,13 +535,14 @@ async fn breaking_a_block_drops_it_and_walking_over_it_picks_it_up() {
 
     client.break_block(cell).await;
 
-    // Stand in the hole that just appeared, which is where a real
-    // player ends up, and keep reporting it: pickup runs on the tick
-    // loop against the last position the server accepted.
+    // Stand in the hole that just appeared, which is where a real player
+    // ends up -- walking there takes nothing -- and reach for what fell,
+    // which the server measures from the last place it accepted.
     for _ in 0..40 {
         client.move_to(y - 1.0, true).await;
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
+    client.pick_up_what_fell(cell).await;
 
     let inventory = client
         .wait_for_inventory()
@@ -1000,7 +1025,7 @@ async fn dying_with_something_on_you_leaves_it_on_your_body() {
     client.wait_for_inventory().await.expect("opening inventory");
 
     // Something to lose. The ground under the spawn point, dug up and
-    // walked over, which is the only way to fill a pack from out here.
+    // picked up by hand, which is the only way to fill a pack from out here.
     let (x, y, z) = client.spawn;
     let cell = (x.floor() as i32, y.floor() as i32 - 1, z.floor() as i32);
     client
@@ -1017,6 +1042,7 @@ async fn dying_with_something_on_you_leaves_it_on_your_body() {
         client.move_to(y - 1.0, true).await;
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
+    client.pick_up_what_fell(cell).await;
     let mut carried_items = 0;
     for _ in 0..8 {
         let pack = client.wait_for_inventory().await.expect("no inventory");
@@ -1125,6 +1151,7 @@ async fn the_way_back_points_at_the_body_and_is_forgotten_once_it_is_emptied() {
         client.move_to(y - 1.0, true).await;
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
+    client.pick_up_what_fell(cell).await;
     let mut carrying = false;
     for _ in 0..8 {
         let pack = client.wait_for_inventory().await.expect("no inventory");

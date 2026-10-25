@@ -196,6 +196,25 @@ pub fn dropped(audio: &Audio, thing: Option<primitive_shared::types::BlockId>) {
     }
 }
 
+/// **The sound of a thing taken up off the ground**, where it lay
+/// (`ServerMessage::PickedUp`): the hand closing on it, and the thing itself
+/// lifted off what it lay on -- a stone's knock, a stick's rattle, a hide's
+/// slither -- quieter and a little higher than the same thing set down
+/// (`dropped`), because a lift is the end of a contact and a drop the start
+/// of one.
+///
+/// Recordings the bank already has (`audio::recorded`): the hand is
+/// `Sfx::Pickup` -- leather and cloth handled, never a note -- and the thing
+/// is its material's own setting-down, moved. What a player listens for is
+/// what they picked up; a pick-up that sounded the same for an ingot and a
+/// handful of berries is the button-press `dropped` was written to stop.
+/// Played by whoever is near enough to hear it, not only the one who bent
+/// down: a stone taken up beside you is a sound in your world too.
+pub fn picked_up(audio: &Audio, thing: primitive_shared::types::BlockId, at: glam::DVec3) {
+    audio.play_at(audio::Sfx::Pickup, at, 0.8, 1.0);
+    audio.play_at(audio::Sfx::Material(audio::bank::Impact::Place, audio::bank::Material::of(thing)), at, 0.35, 1.15);
+}
+
 /// What the arms sound like.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Heard {

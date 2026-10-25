@@ -148,6 +148,11 @@ fn a_cache_buried_by_one_player_is_earth_to_another_until_they_dig_in_the_right_
     host.server().place_block(hole.0, hole.1, hole.2, t::BLOCK_AIR);
     host.stand_at(feet_on(hole.0 - 1, hole.2));
     assert!(host.until(5.0, |s| s.block(hole) == Some(t::BLOCK_AIR)), "the hole never arrived");
+    // Whatever stood on the turf fell into the hole when it went; it is
+    // taken out by hand before the bundle goes in, or the click aimed into
+    // the hole is a hand reaching for it (`interact::right_click_on_a_thing_lying`).
+    host.seconds(0.6);
+    host.pick_up_round(3.0);
 
     // The bundle into it: an ordinary placement, a tap on glass. **Big and
     // plain in the open pit**, the owner's word -- photographed close and
@@ -223,6 +228,9 @@ fn a_cache_buried_by_one_player_is_earth_to_another_until_they_dig_in_the_right_
     );
     assert!(guest.server().cache_at(hole).is_none(), "the cache is still listed after it was dug up");
     photograph(&mut guest, hole, 1.0, 2.3, "cache/dug_up");
+    // The earth that came off it lies in the hole on the bundle; it is
+    // taken up first, or the click at the bundle is a hand for the earth.
+    guest.pick_up_round(3.0);
     open(&mut guest, hole);
     assert!(
         guest.until(3.0, |s| last_contents(s).count(t::BLOCK_COPPER_INGOT) == 12),

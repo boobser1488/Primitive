@@ -182,11 +182,12 @@ fn a_mods_block_is_placed_drawn_broken_and_outlives_a_restart() {
         let held = s.inventory.count(marble);
         dig_out(&mut s, broken);
         // It falls out as a thing lying on the ground, as any block does,
-        // and is picked up by walking onto it.
+        // and is picked up by hand.
         let lying = s.until(3.0, |s| !s.server().items_of(marble).is_empty());
         assert!(lying, "a broken column left nothing on the ground");
+        s.seconds(0.5);
         let at = s.server().items_of(marble)[0];
-        s.stand_at((at.0, f64::from(GROUND + 1), at.2));
+        s.pick_up_at(DVec3::new(at.0, at.1, at.2));
         let back = s.until(5.0, |s| s.inventory.count(marble) > held);
         assert!(back, "a broken column did not come back into the pack");
         no_corrections(&s);

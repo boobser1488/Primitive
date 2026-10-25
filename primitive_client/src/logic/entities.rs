@@ -1235,9 +1235,47 @@ impl Entities {
                 EntityKind::Item { block, count } if wanted(block) => Some((entity.current, count)),
                 _ => None,
             })
-            .filter(|(at, _)| (at.x.floor() as i32, at.y.floor() as i32, at.z.floor() as i32) == cell)
+            // The server's own test, spill over the edge and all
+            // (`pit::lies_in`): asked differently here, a stick that slid a
+            // hand's width off the heap into the next cell was a strike the
+            // client never sent.
+            .filter(|(at, _)| primitive_shared::pit::lies_in((at.x, at.y, at.z), cell))
             .map(|(_, count)| count)
             .sum()
+    }
+
+    /// **The thing a hand would reach for**: the drop on the ground, or the
+    /// arrow stuck in a block, that a look ray meets first, and how far
+    /// along it -- what the pick-up key and the use button aimed at the
+    /// ground take (`frame::interact::pick_up_aimed`).
+    ///
+    /// A drop is aimed at by the box its picture is drawn in -- a block's
+    /// cube, and the half again wider a sprite is drawn (`ITEM_DRAWN`) --
+    /// because a player aims at what they see, and a knife lying flat is
+    /// wider than the box it is moved in. An arrow by a box round the
+    /// middle of its shaft, the part of it outside what it hit: its point
+    /// is inside the trunk (`ARROW_LENGTH`'s note on the light says why).
+    pub fn aimed_pickup(&self, eye: DVec3, dir: Vec3, range: f32) -> Option<(EntityId, f32)> {
+        let now = self.now.unwrap_or_else(Instant::now);
+        self.entities
+            .iter()
+            .filter_map(|(&id, entity)| {
+                let (middle, half) = match entity.kind {
+                    // A tumbleweed by the ball it is drawn as.
+                    EntityKind::Item { block, .. } if primitive_shared::types::block_kind(block) == primitive_shared::types::BLOCK_TUMBLEWEED => {
+                        (entity.drawn(now), Vec3::splat(crate::logic::tumbleweed_model::RADIUS))
+                    }
+                    EntityKind::Item { .. } => (entity.drawn(now), Vec3::new(ITEM_DRAWN * 0.5, ITEM_SCALE * 0.5, ITEM_DRAWN * 0.5)),
+                    EntityKind::Arrow { stuck: true, velocity, block, .. } if primitive_shared::arms::is_arrow(block) => {
+                        let heading = Vec3::from_array(velocity).normalize_or_zero();
+                        (entity.drawn(now) - (heading * ARROW_LENGTH * 0.5).as_dvec3(), Vec3::splat(ARROW_LENGTH * 0.25))
+                    }
+                    _ => return None,
+                };
+                let centre = (middle - eye).as_vec3();
+                ray_hits_box(Vec3::ZERO, dir, centre, half, range).map(|distance| (id, distance))
+            })
+            .min_by(|a, b| a.1.total_cmp(&b.1))
     }
 
     /// The raft a look ray meets first, and how far off it is: what a right

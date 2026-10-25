@@ -30,7 +30,7 @@ fn fly_until_still(arrows: &mut Arrows, world: &dyn BlockWorld, bodies: &[Body])
 }
 
 #[test]
-fn an_arrow_into_a_tree_stays_in_it_point_first_and_can_be_walked_up_to_and_taken() {
+fn an_arrow_into_a_tree_stays_in_it_point_first_and_can_be_pulled_out() {
     let mut arrows = Arrows::new();
     // A seed whose first roll does not break a flint arrow into wood.
     let seed = (0u64..).find(|s| primitive_shared::injury::roll(s + 1) > 0.5).unwrap();
@@ -46,12 +46,47 @@ fn an_arrow_into_a_tree_stays_in_it_point_first_and_can_be_walked_up_to_and_take
         EntityKind::Arrow { stuck: true, velocity, .. } => assert!(velocity[0] > 0.9, "the shaft points the wrong way"),
         other => panic!("{other:?}"),
     }
-    // Too far to take from the archer's spot; close enough from beside the tree.
-    assert!(arrows.take_near((0.5, 40.0, 0.5)).is_empty());
+    // Not to be pulled out the instant it went in; then a hand on the shaft.
+    let id = stuck.id;
+    assert!(arrows.stuck(id).is_none(), "the arrow could be taken before anybody saw it land");
     let _ = arrows.step(1.0, (0.0, 0.0), &Wall, &[], &Animals::new());
-    let taken = arrows.take_near((11.0, 39.8, 0.5));
-    assert_eq!(taken.len(), 1, "walking up to the tree did not take the arrow");
+    assert_eq!(arrows.stuck(id).map(|(block, _)| block), Some(arms::BLOCK_FLINT_ARROW));
+    assert_eq!(arrows.pull_out(id), Some(arms::BLOCK_FLINT_ARROW), "the arrow would not come out");
     assert!(arrows.is_empty());
+}
+
+/// **Nobody walking past a tree takes the arrows out of it**: a stuck arrow
+/// stays stuck however long a body stands beside it, until a hand reaches
+/// for it. It used to jump into the pack of whoever came within a step and
+/// a half.
+#[test]
+fn an_arrow_stuck_in_a_tree_stays_there_while_somebody_stands_beside_it() {
+    let mut arrows = Arrows::new();
+    let id = arrows.stick(1, arms::BLOCK_FLINT_ARROW, (12.1, 40.5, 0.5), (12, 40, 0));
+    let beside = [Body { id: 2, feet: (11.0, 39.8, 0.5), riding: None }];
+    for _ in 0..100 {
+        let _ = arrows.step(0.05, (0.0, 0.0), &Wall, &beside, &Animals::new());
+    }
+    assert!(arrows.stuck(id).is_some(), "the arrow left the tree on its own");
+}
+
+/// **Stuck arrows outlive a quit**, where they were and as long in as they
+/// had been; one in the air does not -- it is a second of flight.
+#[test]
+fn an_arrow_stuck_in_a_tree_is_still_there_after_a_restart() {
+    let dir = std::env::temp_dir().join(format!("primitive_arrows_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let mut arrows = Arrows::new();
+    arrows.stick(7, arms::BLOCK_FLINT_ARROW, (12.1, 40.5, 0.5), (12, 40, 0));
+    let flight = Flight::loose((0.5, 41.6, 0.5), (1.0, 0.0, 0.0), 36.0).unwrap();
+    arrows.loose(1, arms::BLOCK_FLINT_ARROW, flight);
+    assert_eq!(arrows.save(&dir).expect("save"), 1, "an arrow in the air was written");
+    let mut back = Arrows::new();
+    assert_eq!(back.load(&dir).expect("load"), 1);
+    let arrow = back.iter().next().expect("the arrow did not come back");
+    assert_eq!((arrow.block, arrow.shooter, arrow.position()), (arms::BLOCK_FLINT_ARROW, 7, (12.1, 40.5, 0.5)));
+    assert!(back.stuck(arrow.id).is_some(), "it came back but not stuck");
+    let _ = std::fs::remove_dir_all(&dir);
 }
 
 /// **An arrow shot at the sky comes down, sticks, and can be fetched**:
@@ -90,7 +125,8 @@ fn an_arrow_shot_straight_up_comes_down_sticks_in_the_ground_and_is_taken_where_
         other => panic!("{other:?}"),
     }
     let _ = arrows.step(1.0, (0.0, 0.0), &Ground, &[], &animals);
-    assert_eq!(arrows.take_near((at.0 + 0.6, 40.0, at.2)).len(), 1, "walking up to where it fell did not take it");
+    let id = arrows.iter().next().unwrap().id;
+    assert!(arrows.pull_out(id).is_some(), "the arrow where it fell could not be pulled out");
 }
 
 #[test]
