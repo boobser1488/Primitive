@@ -137,20 +137,26 @@ pub fn on_the_tread(step: BlockId, above: BlockId) -> Option<u8> {
 /// Not a wall or anything else that fills its cell (a pane of glass, a
 /// block of ice: snow does not lie *inside* those), not water or snow, not a
 /// part block (a lowered top holds its own hollow: [`fill_from`]), not a
-/// step or a slab (a roof: [`snow_floor`]), not a tree (a leaf, a branch, a
+/// step or a slab (a roof: [`snow_floor`]), not a tree's wood (a branch, a
 /// trunk, a cactus), not a lean-to (a hut, not a thing in a field), not a
 /// door (a doorway is the edge of a room), and nothing burning: a fire melts
 /// what falls into it.
+///
+/// **A crown is such a thing where it stands on the ground** -- a bush, a
+/// hedge -- and holds less than the field round it ([`UNDER_A_CROWN`]); a
+/// crown up a tree holds none, which [`snow_top`] asks of the cell under it.
 #[inline]
 pub fn holds_drift(id: BlockId) -> bool {
     use crate::types::*;
     if id == BLOCK_AIR || is_liquid(id) || is_snow(id) || is_opaque(id) || is_burning(id) {
         return false;
     }
+    if is_leafy(id) {
+        return true;
+    }
     if crate::dig::is_part(id)
         || is_step(id)
         || is_slab(id)
-        || is_leafy(id)
         || is_branch(id)
         || is_door(id)
         || stands_in_water(id)
@@ -234,11 +240,19 @@ pub fn drift_in(id: BlockId, near: impl Fn(i32, i32, i32) -> BlockId) -> u8 {
 /// bare ground counted at its own height: a fence between a field and a
 /// cleared path stands in half the field's snow.
 pub fn snow_top(id: BlockId, near: impl Fn(i32, i32, i32) -> BlockId) -> Option<f32> {
-    if !holds_drift(id) || snow_floor(near(0, -1, 0)).is_none() {
+    let ground = snow_ground(id, &near)?;
+    let round = snow_round(&near)?;
+    if round.snowy == 0 {
         return None;
     }
-    let round = snow_round(&near)?;
-    (round.snowy > 0).then(|| round.height / round.said as f32)
+    let top = round.height / round.said as f32;
+    if !crate::types::is_leafy(id) {
+        return Some(top);
+    }
+    // Under a crown the snow is [`UNDER_A_CROWN`] as deep over what it lies
+    // on as round it: measured from the ground's real top, a lip's included,
+    // so a bush on a lip stands in a dip and not in a step of its own.
+    Some(ground + (top - ground) * UNDER_A_CROWN)
 }
 
 /// **How far out a thing looks for the snow round it**, in rings of cells:
@@ -306,7 +320,7 @@ pub fn snow_round(near: impl Fn(i32, i32, i32) -> BlockId) -> Option<Round> {
 /// patch has nothing but plants there: the turf under the whole patch
 /// stayed dark under the first snow of a winter.
 pub fn lies_under_cover(id: BlockId, near: impl Fn(i32, i32, i32) -> BlockId) -> bool {
-    if !holds_drift(id) || snow_floor(near(0, -1, 0)).is_none() {
+    if snow_ground(id, &near).is_none() {
         return false;
     }
     snow_round(&near).is_some_and(|round| round.snowy * 8 >= round.said * 3)
@@ -389,6 +403,123 @@ pub fn left_behind(id: BlockId, near: impl Fn(i32, i32, i32) -> BlockId) -> Bloc
         0 => BLOCK_AIR,
         eighths => crate::dig::snow_layer(eighths),
     }
+}
+
+/// **How much of the snow round a bush lies under it**: half. A crown on
+/// the ground -- a bush, a hedge, a fallen crown -- takes part of the fall
+/// on its twigs and lets the rest through, so the snow in its cell is
+/// shallower than the open field's, and the hollow under a bush is a dip in
+/// a white meadow with a white floor, not a pit to the turf.
+///
+/// It held none, and that was the owner's "сбоку снег, а сверху нет": a
+/// crown was "not a thing in a field" ([`holds_drift`]), the field's layers
+/// round it showed their white sides, and the bottom of every bush was the
+/// brown turf of autumn. Weighed and rejected:
+///
+/// * **The whole of the field's depth**, as a stool holds. A bush is not a
+///   stool: the snow lies on it, not past it, and a bush up to its waist in
+///   level snow reads as one standing in a white floor.
+/// * **None, and the field's walls cut away round it.** The walls are the
+///   field's own sides, and a meadow with no snow under its bushes is the
+///   picture that was wrong.
+/// * **The snowfall laying layers into a bush's cell.** A cell holds one
+///   id, and the bush is in it.
+pub const UNDER_A_CROWN: f32 = 0.5;
+
+/// **Is the cell under a crown the ground**, for the snow under the crown
+/// ([`snow_top`]) and on it ([`cap_on`]): a floor the snow lies on that is
+/// neither another crown nor a tree's wood. A crown on its trunk or its
+/// boughs is a tree's, up in the air whatever its cells say, and the snow
+/// under a tree is the snow of the ground under it, a cell or more down.
+#[inline]
+fn ground_under_a_crown(under: BlockId) -> bool {
+    use crate::types::{is_branch, is_leafy};
+    // The leaf first: a crown up a tree is asked this of every cell of it,
+    // and nearly every one has another leaf under it.
+    !is_leafy(under) && !is_branch(under) && !crate::wood::is_log(under) && snow_floor(under).is_some()
+}
+
+/// How many cells tall a bush is looked down for its foot ([`crown_foot`]):
+/// the generator's are one cell to three, and a crown taller than that is a
+/// tree's, standing on its trunk however low it hangs.
+const BUSH_TALLEST: i32 = 3;
+
+/// **Where the crown in this cell stands on the ground**: the offset of its
+/// lowest cell (nought, or below for a cell of a bush with more of the bush
+/// under it), walking down its own leaves no more than [`BUSH_TALLEST`]
+/// cells to a cell whose underside is the ground ([`ground_under_a_crown`]).
+/// `None` for a crown up a tree.
+///
+/// **A cell of the bush and not only its foot**, for the generator's
+/// thickets: a bush three cells tall sunk in a hollow had its foot walled in
+/// by earth and the meadow's snow round its *second* cell, and that cell --
+/// a crown over a crown -- held none, so the bush stood in the old pit one
+/// cell up.
+fn crown_foot(near: &impl Fn(i32, i32, i32) -> BlockId) -> Option<i32> {
+    let mut foot = 0;
+    while crate::types::is_leafy(near(0, foot - 1, 0)) {
+        foot -= 1;
+        if -foot >= BUSH_TALLEST {
+            return None;
+        }
+    }
+    ground_under_a_crown(near(0, foot - 1, 0)).then_some(foot)
+}
+
+/// **What the snow in `id`'s cell lies on**, as a height over the cell's
+/// floor, or `None` where it holds none: a thing that holds a drift
+/// ([`holds_drift`]) on a floor the snow lies on, at that floor's real top;
+/// a crown on the ground ([`crown_foot`]) at the ground's top, or -- a cell
+/// of a bush over more of the bush -- on the leaves under it, the cell's
+/// floor.
+fn snow_ground(id: BlockId, near: &impl Fn(i32, i32, i32) -> BlockId) -> Option<f32> {
+    if !holds_drift(id) {
+        return None;
+    }
+    let under = near(0, -1, 0);
+    if crate::types::is_leafy(id) && crown_foot(near)? < 0 {
+        return Some(0.0);
+    }
+    snow_floor(under).map(|rest| rest - 1.0)
+}
+
+/// The thickest cap of snow a bush carries, in eighths ([`cap_on`]): a
+/// quarter of a block, whatever the field round it holds.
+pub const ON_A_CROWN: u8 = 2;
+
+/// **How many eighths of snow lie on this crown's top**, or `None`: the cap
+/// of snow a bush carries when the meadow round its foot is under snow --
+/// the field's depth, an eighth at least and [`ON_A_CROWN`] at most -- on
+/// its top cell, under open air. None on a bush in a green meadow, on a
+/// cell of a bush that has another over it, and on a tree's crown: its foot
+/// is a trunk and not the ground ([`ground_under_a_crown`]), and a conifer's
+/// top is white by its own picture (`engine::year`'s `Turn::Snow`).
+///
+/// **Read off the snow round its foot and stored nowhere**, for the reasons
+/// in the module note: the snowfall never lays a layer on a crown (its
+/// walk stops at leaves, `logic::snowfall`), and the cap comes and goes with
+/// the field round the bush, in the same remesh. Drawn and not collided: a
+/// quarter of a block on top of a bush nobody stands on is not worth a
+/// second rule for the collider to keep in step with the picture.
+///
+/// "Сверху на кусте шапка": a white top on a bare crown standing in a white
+/// field, which is what a bush in winter is -- the sides of the field round
+/// it were never meant to be the only white on it.
+///
+/// `near` is asked by offset from the crown's top cell.
+pub fn cap_on(id: BlockId, near: impl Fn(i32, i32, i32) -> BlockId) -> Option<u8> {
+    if !crate::types::is_leafy(id) || near(0, 1, 0) != BLOCK_AIR {
+        return None;
+    }
+    let foot = crown_foot(&near)?;
+    // The meadow's snow round the bush, at its foot or -- a bush in a hollow,
+    // walled in by earth at its foot -- at the first of its cells the snow
+    // reaches.
+    let round = (foot..=0)
+        .filter_map(|level| snow_round(|dx, dy, dz| near(dx, level + dy, dz)))
+        .find(|round| round.snowy > 0)?;
+    let depth = round.height / round.said as f32 * f32::from(SNOW_LAYERS);
+    Some((depth.round().max(1.0) as u8).min(ON_A_CROWN))
 }
 
 #[cfg(test)]

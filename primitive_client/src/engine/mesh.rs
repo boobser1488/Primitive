@@ -2193,9 +2193,20 @@ const DRIFT_SINK: f32 = 0.125;
 ///
 /// One box across the cell and through the thing's legs, and nothing cut
 /// round them: the depth test hides what is under the snow, and a box is
-/// six quads where a cut round a stool's four legs is forty. Lit flat from
-/// the cell's own light, which in a field is the sky's, as the field round
-/// it is.
+/// six quads where a cut round a stool's four legs is forty.
+///
+/// **Lit as a layer in its place would be** ([`lit_as_a_block_face`]):
+/// every corner the light of the cells before it, darkened by every wall
+/// at its edge. It was lit flat from the cell's own light with no corner
+/// occluded, which in the open middle of a field is the same thing -- and
+/// beside a rise, a bank or a wall is not: the layer's corners there went
+/// down a shade and the drift's stayed at full, and every plant on a
+/// hillside meadow stood on a pale square ("снег светлеет у кустов и
+/// травы"). Rejected: occluding nothing on the layers either. The shade
+/// in a crease is what tells a step in a white field from no step at all.
+///
+/// ...and **a bush's cap** (`drift::cap_on`): the snow on a crown's top,
+/// drawn on it in the cell over it -- see [`cap_box`].
 ///
 /// [`drift::drift_in`]: primitive_shared::drift::drift_in
 /// [`drift::fill_from`]: primitive_shared::drift::fill_from
@@ -2212,6 +2223,7 @@ fn drift_box(
 ) {
     use primitive_shared::drift;
     let near = |dx: i32, dy: i32, dz: i32| cache.block(x + dx, y + dy, z + dz);
+    cap_box(cache, cell, [x, y, z], id, textures, cover_table, vertices, indices);
     let (from, to, lit_from) = match drift::drift_in(id, near) {
         0 => match drift::fill_from(id, near) {
             Some((rest, top)) => (rest * 16.0, top * 16.0, 1),
@@ -2222,19 +2234,25 @@ fn drift_box(
     // The floor is never seen, and neither is the top of a hollow's snow
     // filled to the cell's top, which the layer or the drift over it stands
     // on. A hollow filled part way -- a plant on a lip, in snow shallower
-    // than the lip is low -- shows its top. A side against a wall is buried.
+    // than the lip is low -- shows its top. A side against a wall is buried,
+    // and so is one against a layer at least as deep standing on the same
+    // floor (`snow_hides`' rule for two layers): the snow under a bush is
+    // shallower than the field round it, and its four sides stood inside
+    // the field's snow, where nobody sees them.
     let mut open = 0b10u8;
     if (lit_from == 1 && to >= 16.0) || cover_table[near(0, 1, 0) as usize] == FULL_COVER {
         open |= 0b1;
     }
     for (bit, (dx, dz)) in [(2u8, (1, 0)), (3, (-1, 0)), (4, (0, 1)), (5, (0, -1))] {
-        if cover_table[near(dx, 0, dz) as usize] == FULL_COVER {
+        let beside = near(dx, 0, dz);
+        let buried = from == 0.0 && floor_standing(beside).is_some_and(|reach| reach * 16.0 >= to);
+        if cover_table[beside as usize] == FULL_COVER || buried {
             open |= 1 << bit;
         }
     }
     let snow = primitive_shared::types::BLOCK_SNOW;
     let (top, side) = (textures.layer_for_face(snow, 0), textures.layer_for_face(snow, 2));
-    let light = cache.light_near(cell, y, 0, lit_from, 0);
+    let first = vertices.len();
     push_box_as_written(
         [x as f32, y as f32, z as f32],
         [0.0, from, 0.0],
@@ -2243,13 +2261,144 @@ fn drift_box(
         None,
         [top, top, side, side, side, side],
         true,
-        light & 0x0F,
-        (light >> 4) & 0x0F,
+        0,
+        0,
         0,
         open,
         vertices,
         indices,
     );
+    lit_as_a_block_face(cache, cell, y, cache.light_near(cell, y, 0, lit_from, 0), &mut vertices[first..]);
+}
+
+/// **The cap of snow on a bush** (`drift::cap_on`), drawn over its top cell
+/// as a box of snow as deep as the cap, across the whole cell, lit as a
+/// layer standing there would be ([`lit_as_a_block_face`]).
+///
+/// **On the crown and not in it.** In the top of the crown's own cell the
+/// box's sides would stand in the planes of the leaves' own faces, which
+/// shiver in the wind (`sway::LEAF_REACH`) and would come through the white
+/// in flecks. Over it, the leaves' top is under the cap's floor and the
+/// cap is a lid the shiver stays beneath. Its floor is not drawn -- it lies
+/// on the leaves -- nor a side against a wall or against the cap of the
+/// bush beside it, which is the same snow.
+#[allow(clippy::too_many_arguments)]
+fn cap_box(
+    cache: &Neighbourhood,
+    cell: usize,
+    [x, y, z]: [i32; 3],
+    id: BlockId,
+    textures: &FaceLayers,
+    cover_table: &[u8; 1 << 16],
+    vertices: &mut Vec<Vertex>,
+    indices: &mut Vec<u32>,
+) {
+    use primitive_shared::drift::cap_on;
+    if !primitive_shared::types::is_leafy(id) || y + 1 >= CHUNK_SIZE_Y as i32 {
+        return;
+    }
+    let near = |dx: i32, dy: i32, dz: i32| cache.block(x + dx, y + dy, z + dz);
+    let Some(eighths) = cap_on(id, near) else {
+        return;
+    };
+    let mut open = 0b10u8;
+    for (bit, (dx, dz)) in [(2u8, (1, 0)), (3, (-1, 0)), (4, (0, 1)), (5, (0, -1))] {
+        let over = near(dx, 1, dz);
+        let beside = near(dx, 0, dz);
+        let capped = || cap_on(beside, |ox, oy, oz| near(dx + ox, oy, dz + oz)).is_some_and(|other| other >= eighths);
+        if cover_table[over as usize] == FULL_COVER || capped() {
+            open |= 1 << bit;
+        }
+    }
+    let snow = primitive_shared::types::BLOCK_SNOW;
+    let (top, side) = (textures.layer_for_face(snow, 0), textures.layer_for_face(snow, 2));
+    let first = vertices.len();
+    push_box_as_written(
+        [x as f32, (y + 1) as f32, z as f32],
+        [0.0, 0.0, 0.0],
+        [16.0, f32::from(eighths) * 2.0, 16.0],
+        0,
+        None,
+        [top, top, side, side, side, side],
+        true,
+        0,
+        0,
+        0,
+        open,
+        vertices,
+        indices,
+    );
+    let over = (cell as isize + STRIDE_Y) as usize;
+    lit_as_a_block_face(cache, over, y + 1, cache.light_near(over, y + 1, 0, 0, 0), &mut vertices[first..]);
+}
+
+/// **Lights the faces of a box of snow standing in `cell` as the face loop
+/// lights a layer's** -- each corner the mean light of the cells before the
+/// face that touch it, and occluded by the walls among them
+/// (`corner_light`, `vertex_ao`) -- or flat from the cell before the face
+/// in a coarse chunk, as every face of one is. The face each quad is comes
+/// from its light word (`push_box_as_written` writes it), and which corner
+/// of the face a vertex is, from which side of the quad's middle it lies.
+///
+/// A copy of the face loop's sampling and not a call into it: that loop is
+/// the hottest code in the client and is measured as it stands, and this
+/// runs for the snow in a plant's cell only. `the_snow_in_a_plants_cell_is_
+/// lit_like_a_layer_of_it_would_be` holds the two to one answer.
+fn lit_as_a_block_face(cache: &Neighbourhood, cell: usize, y: i32, flat_light: u8, vertices: &mut [Vertex]) {
+    // The "before", from the same binary (`opt::drift_lit`): one light --
+    // `flat_light`, the one the box was lit by before -- and no corner
+    // occluded.
+    if !crate::engine::opt::drift_lit() {
+        let light = flat_light;
+        for vertex in vertices.iter_mut() {
+            vertex.packed = (vertex.packed & !0x3FF) | (pack_light(light & 0x0F, (light >> 4) & 0x0F, 3, 0) & 0x3FF);
+        }
+        return;
+    }
+    let cover_table = cover_table();
+    let face_defs = faces();
+    let flat = cache.is_coarse();
+    for quad in vertices.chunks_exact_mut(4) {
+        let face = &face_defs[((quad[0].packed >> 10) & 7) as usize];
+        let n = face.neighbor;
+        let (axis_a, axis_b) = other_axes(face.normal_axis);
+        // **Over the chunk's skyline is open sky**, and is not read: `fill`
+        // copies one plane over the ceiling and no more, and the planes
+        // above keep what the last chunk meshed in this pooled snapshot
+        // left there. The face loop never looks higher than that plane; a
+        // bush's cap stands one cell over the bush, and its top looks one
+        // further -- where it found nought, and every cap on the tallest
+        // thing in its chunk came out black.
+        let sky = |dy: i32| y + dy > cache.ceiling;
+        let mut ring_light = [[if sky(n[1]) { 0x0F } else { cache.light_near(cell, y, n[0], n[1], n[2]) }; 3]; 3];
+        let mut ring_opaque = [[false; 3]; 3];
+        if !flat {
+            for (ia, da) in [-1i32, 0, 1].into_iter().enumerate() {
+                for (ib, db) in [-1i32, 0, 1].into_iter().enumerate() {
+                    let mut off = n;
+                    off[axis_a] += da;
+                    off[axis_b] += db;
+                    if sky(off[1]) {
+                        (ring_light[ia][ib], ring_opaque[ia][ib]) = (0x0F, false);
+                        continue;
+                    }
+                    ring_light[ia][ib] = cache.light_near(cell, y, off[0], off[1], off[2]);
+                    ring_opaque[ia][ib] =
+                        cover_table[cache.block_near(cell, y, off[0], off[1], off[2]) as usize] == FULL_COVER;
+                }
+            }
+        }
+        let middle = |axis: usize| quad.iter().map(|v| v.position[axis]).sum::<f32>() / 4.0;
+        let (mid_a, mid_b) = (middle(axis_a), middle(axis_b));
+        for vertex in quad.iter_mut() {
+            let ia = if vertex.position[axis_a] > mid_a { 2 } else { 0 };
+            let ib = if vertex.position[axis_b] > mid_b { 2 } else { 0 };
+            let (side1, side2, diagonal) = (ring_opaque[ia][1], ring_opaque[1][ib], ring_opaque[ia][ib]);
+            let ao = vertex_ao(side1, side2, diagonal);
+            let (sky, block_light) = corner_light(&ring_light, ia, ib, side1, side2, diagonal);
+            vertex.packed = (vertex.packed & !0x3FF) | (pack_light(sky, block_light, ao, 0) & 0x3FF);
+        }
+    }
 }
 
 /// **The snow on a step** (`drift::on_the_tread`): a sheet on the riser's
@@ -12498,3 +12647,7 @@ pub(crate) fn tint_in_the_world(world: &primitive_shared::worldgen::WorldGen, bl
         surface_tint(block).unwrap_or(0)
     }
 }
+
+#[cfg(test)]
+#[path = "mesh_snow_drift_tests.rs"]
+mod snow_drift_tests;

@@ -231,3 +231,66 @@ fn a_plant_shorter_than_the_snow_round_it_is_under_it_and_a_taller_one_sticks_ou
     // quarter over the tuft's roots.
     assert!(at(snow_layer(4), dig::lowered(BLOCK_GRASS, 1)), "a tuft three quarters down a lip stood out of the field's snow");
 }
+
+/// "Снег на кустах: сбоку снег, а сверху нет." A bush in a snowed meadow
+/// stood in a square pit: the field's white walls round it, bare turf at
+/// the bottom, because a crown was "not a thing in a field" and held no
+/// snow. Under a bush there is snow, less than in the open: the canopy took
+/// some of the fall. A leaf on a trunk -- a tree's crown -- is not on the
+/// ground and holds none.
+#[test]
+fn a_bush_in_a_snowed_meadow_stands_in_snow_shallower_than_the_field_round_it() {
+    use crate::types::{BLOCK_BUSH_LEAVES, BLOCK_LOG};
+    for eighths in [2u8, 4, 8] {
+        let world = field(snow_layer(eighths), &[((0, 1, 0), BLOCK_BUSH_LEAVES), ((0, 2, 0), BLOCK_BUSH_LEAVES)]);
+        let under = drift_in(BLOCK_BUSH_LEAVES, |dx, dy, dz| world(dx, 1 + dy, dz));
+        assert!(under > 0, "a bush in {eighths} eighths stands in a pit of bare turf");
+        assert!(under < eighths, "the snow under a bush is as deep as the open field's ({under} of {eighths})");
+        let top = boxes(&world, (0, 1, 0)).iter().map(|(_, max)| max[1]).fold(f32::MIN, f32::max);
+        assert!(top >= 1.0, "the collider lost the bush itself: {top}");
+    }
+    let bare = field(BLOCK_AIR, &[((0, 1, 0), BLOCK_BUSH_LEAVES)]);
+    assert_eq!(drift_in(BLOCK_BUSH_LEAVES, |dx, dy, dz| bare(dx, 1 + dy, dz)), 0, "snow under a bush in a green meadow");
+    let crown = field(snow_layer(4), &[((0, 1, 0), BLOCK_LOG), ((0, 2, 0), BLOCK_BUSH_LEAVES)]);
+    assert_eq!(drift_in(BLOCK_BUSH_LEAVES, |dx, dy, dz| crown(dx, 2 + dy, dz)), 0, "a crown on its trunk holds a drift");
+}
+
+/// **A bush sunk in a hollow** -- three cells tall, its foot walled in by
+/// earth and the meadow's snow round its second cell, as the owner's
+/// thickets stand on a chalk hillside: the second cell holds the snow (on the
+/// leaves under it), and the top wears the cap. Asked only at the foot, both
+/// found earth and nothing else, and the bush stood in the pit one cell up.
+#[test]
+fn a_bush_sunk_in_a_hollow_holds_the_snow_at_the_meadows_level_and_wears_a_cap() {
+    use crate::types::BLOCK_BUSH_LEAVES;
+    let world = field(
+        snow_layer(4),
+        &[((0, 0, 0), BLOCK_BUSH_LEAVES), ((0, 1, 0), BLOCK_BUSH_LEAVES), ((0, 2, 0), BLOCK_BUSH_LEAVES)],
+    );
+    assert_eq!(drift_in(BLOCK_BUSH_LEAVES, &world), 0, "snow in the bush's foot, walled in by earth");
+    let level = drift_in(BLOCK_BUSH_LEAVES, |dx, dy, dz| world(dx, 1 + dy, dz));
+    assert!((1..4).contains(&level), "the bush's cell at the meadow's level holds {level} eighths of the field's four");
+    assert_eq!(cap_on(BLOCK_BUSH_LEAVES, |dx, dy, dz| world(dx, 2 + dy, dz)), Some(ON_A_CROWN), "no cap on a bush in a hollow");
+}
+
+/// **A bush carries a cap of snow on its top** when the meadow round its
+/// foot is under snow: thin, never more than [`ON_A_CROWN`], and none on a
+/// bush in a green meadow, none on the bush's lower cells and none on a
+/// tree's crown, which stands on its trunk and not on the snow.
+#[test]
+fn a_bush_carries_a_cap_of_snow_on_its_top_and_nowhere_else() {
+    use crate::types::{BLOCK_BUSH_LEAVES, BLOCK_LOG};
+    let bush = [((0, 1, 0), BLOCK_BUSH_LEAVES), ((0, 2, 0), BLOCK_BUSH_LEAVES)];
+    for eighths in [1u8, 4, 8] {
+        let world = field(snow_layer(eighths), &bush);
+        let cap = cap_on(BLOCK_BUSH_LEAVES, |dx, dy, dz| world(dx, 2 + dy, dz));
+        assert_eq!(cap, Some(eighths.min(ON_A_CROWN)), "the cap on a bush in {eighths} eighths");
+        assert_eq!(cap_on(BLOCK_BUSH_LEAVES, |dx, dy, dz| world(dx, 1 + dy, dz)), None, "a cap inside the bush");
+    }
+    let covered = field(BLOCK_SNOW_COVER, &bush);
+    assert_eq!(cap_on(BLOCK_BUSH_LEAVES, |dx, dy, dz| covered(dx, 2 + dy, dz)), Some(1), "no cap on a bush under the cover");
+    let green = field(BLOCK_AIR, &bush);
+    assert_eq!(cap_on(BLOCK_BUSH_LEAVES, |dx, dy, dz| green(dx, 2 + dy, dz)), None, "a cap on a bush in a green meadow");
+    let crown = field(snow_layer(4), &[((0, 1, 0), BLOCK_LOG), ((0, 2, 0), BLOCK_BUSH_LEAVES)]);
+    assert_eq!(cap_on(BLOCK_BUSH_LEAVES, |dx, dy, dz| crown(dx, 2 + dy, dz)), None, "a cap on a crown on its trunk");
+}
