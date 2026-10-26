@@ -1,0 +1,198 @@
+//! **The collider, held to the numbers it gave before it moved.**
+//!
+//! Bad Engine step 7 took the sweep, the overlap tests and the walk over the
+//! cells out of this file and into `bad_engine_voxel::collide`, with the
+//! game's boxes handed in through a `BoxSource`. A move like that is only a
+//! move if nothing a player does comes out different by a single bit -- a
+//! sweep that stops a ten-thousandth sooner is a wall that is a little
+//! further away, and the anticheat and the scenarios would each take a while
+//! to notice. So a fixed walk through generated terrain strewn with every
+//! block whose boxes are not one whole cell (slabs, steps, racks, branches,
+//! palms, bodies, beds...) is hashed position by position, together with the
+//! walk's own boxes and sweeps asked directly, and the hash is the one the
+//! code gave before step 7 (`41b77ece`).
+//!
+//! When this goes red and the change was meant to move a player, the number
+//! is to be retaken -- with the change's paragraph in the CHANGELOG saying
+//! why players now stand somewhere else. When it goes red and nothing was
+//! meant to move, the collider has drifted.
+
+use super::solidity_tests::Wander;
+use super::*;
+use primitive_shared::types::{ChunkPos, BLOCK_AIR};
+use primitive_shared::worldgen::WorldGen;
+
+/// Every known block id whose boxes, alone in a cell, are anything but the
+/// one whole cell: the shapes the collider has to get right.
+fn partial_blocks() -> Vec<primitive_shared::types::BlockId> {
+    (0..=u16::MAX)
+        .filter(|&id| id != BLOCK_AIR && primitive_shared::types::is_known_block(id))
+        .filter(|&id| {
+            let mut boxes = Vec::new();
+            primitive_shared::geometry::for_each_block_box(id, 0, 0, 0, |_, _, _| BLOCK_AIR, |lo, hi| boxes.push((lo, hi)));
+            !matches!(boxes.as_slice(), [(lo, hi)] if *lo == [0.0; 3] && *hi == [1.0; 3])
+        })
+        .collect()
+}
+
+/// Nine chunks of the generator's ground with the partial blocks laid on top
+/// of it, every other cell of the middle, some of them two high.
+pub(super) fn strewn_world() -> ChunkManager {
+    let generator = WorldGen::new(1337);
+    let blocks = partial_blocks();
+    assert!(blocks.len() > 50, "only {} partial blocks: the strewn world tests nothing", blocks.len());
+    let mut chunks = ChunkManager::new(4);
+    let mut next = 0usize;
+    for cx in -1..=1 {
+        for cz in -1..=1 {
+            let mut chunk = generator.generate_chunk(ChunkPos::new(cx, cz));
+            for lz in 0..16usize {
+                for lx in 0..16usize {
+                    if (lx + lz) % 2 == 1 {
+                        continue;
+                    }
+                    let top = chunk.height_at(lx, lz);
+                    if top < 1 || top + 3 >= primitive_shared::types::CHUNK_SIZE_Y as i32 {
+                        continue;
+                    }
+                    let block = blocks[next % blocks.len()];
+                    next += 1;
+                    chunk.set(lx, top as usize + 1, lz, block);
+                    if next % 5 == 0 {
+                        chunk.set(lx, top as usize + 2, lz, blocks[(next * 7) % blocks.len()]);
+                    }
+                }
+            }
+            chunks.insert(chunk);
+        }
+    }
+    chunks
+}
+
+/// FNV-1a, a word at a time: enough to tell one bit from another.
+struct Fnv(u64);
+
+impl Fnv {
+    fn word(&mut self, w: u64) {
+        for byte in w.to_le_bytes() {
+            self.0 ^= u64::from(byte);
+            self.0 = self.0.wrapping_mul(0x0100_0000_01b3);
+        }
+    }
+    fn f32(&mut self, v: f32) {
+        self.word(u64::from(v.to_bits()));
+    }
+}
+
+/// Where the fixed walk starts, and who else is standing about.
+const STARTS: usize = 8;
+const FRAMES: usize = 600;
+
+/// The walk itself: `STARTS` players, `FRAMES` frames each, turning, jumping,
+/// sprinting and backing off by a fixed sequence, one of them with another
+/// player in the way. Hands every frame's feet and ground to `frame`.
+pub(super) fn fixed_walk(chunks: &ChunkManager, mut frame: impl FnMut(&Player)) {
+    let generator = WorldGen::new(1337);
+    let mut rng = Wander(0x0057_E907);
+    for start in 0..STARTS {
+        let x = -10.5 + 4.0 * start as f64;
+        let z = 3.5 - 2.0 * start as f64;
+        let ground = f64::from(generator.height_at(x.floor() as i32, z.floor() as i32)) + 3.0;
+        let mut player = Player::new(DVec3::new(x, ground, z), DEFAULT_MOVE_SPEED);
+        let others: Vec<DVec3> = if start % 3 == 0 { vec![DVec3::new(x + 1.5, ground, z + 0.4)] } else { Vec::new() };
+        let mut wish = Vec3::X;
+        for f in 0..FRAMES {
+            if f % 23 == 0 {
+                let angle = rng.next() * std::f32::consts::TAU;
+                wish = if rng.next() < 0.1 { Vec3::ZERO } else { Vec3::new(angle.cos(), 0.0, angle.sin()) };
+            }
+            let jump = rng.next() < 0.04;
+            let sprint = rng.next() < 0.5;
+            let look = if wish == Vec3::ZERO { Vec3::X } else { wish };
+            player.update(chunks, &others, wish, look, jump, jump, sprint, 1.0 / 60.0);
+            frame(&player);
+        }
+    }
+}
+
+/// The hash of the walk, the boxes and the sweeps, as this build computes it.
+fn this_builds_hash() -> (u64, u64, u64) {
+    let chunks = strewn_world();
+
+    let mut walk = Fnv(0xcbf2_9ce4_8422_2325);
+    fixed_walk(&chunks, |player| {
+        walk.word(player.position.x.to_bits());
+        walk.word(player.position.y.to_bits());
+        walk.word(player.position.z.to_bits());
+        walk.word(u64::from(player.grounded));
+    });
+
+    // The walk over the cells, asked directly: every box with its tag, in
+    // the order it is handed over, for a grid of collider-sized regions.
+    let generator = WorldGen::new(1337);
+    let mut boxes = Fnv(0xcbf2_9ce4_8422_2325);
+    let mut sweeps = Fnv(0xcbf2_9ce4_8422_2325);
+    for gz in -14..30 {
+        for gx in -14..30 {
+            let (x, z) = (gx as f32 + 0.37, gz as f32 + 0.61);
+            let y = generator.height_at(gx, gz) as f32 + 0.75;
+            let feet = Vec3::new(x, y, z);
+            let (min, max) = player_box(feet);
+            for_each_solid_tagged(&chunks, min - Vec3::splat(0.3), max + Vec3::splat(0.3), |lo, hi, bark| {
+                for v in lo.iter().chain(hi.iter()) {
+                    boxes.f32(*v);
+                }
+                boxes.word(u64::from(bark));
+            });
+            for axis in 0..3 {
+                for delta in [-0.73f32, -0.05, 0.05, 0.73] {
+                    let others = [Vec3::new(x + 0.7, y, z)];
+                    let others: &[Vec3] = if gx % 4 == 0 { &others } else { &[] };
+                    let hit = sweep_axis(&chunks, others, feet, delta, axis);
+                    sweeps.f32(hit.allowed);
+                    sweeps.word(u64::from(hit.blocked));
+                    sweeps.f32(hit.top);
+                }
+            }
+            sweeps.word(u64::from(aabb_intersects_solid(&chunks, feet)));
+        }
+    }
+    (walk.0, boxes.0, sweeps.0)
+}
+
+/// What the collider gave at `41b77ece`, before it moved into the engine.
+const BEFORE_STEP_7: (u64, u64, u64) = (0x706d_6eea_c96e_9a1e, 0xa246_170f_4ceb_d2c5, 0x73f1_79c0_febf_a29d);
+
+#[test]
+fn a_fixed_walk_through_terrain_strewn_with_partial_blocks_lands_where_it_did_before_the_collider_moved() {
+    let now = this_builds_hash();
+    assert_eq!(
+        now, BEFORE_STEP_7,
+        "the collider no longer gives the numbers it gave before step 7 \
+         (walk, boxes, sweeps as hashed now: {now:#018x?})"
+    );
+}
+
+/// The same walk, timed: the collider's cost before and after a change, on
+/// the same frames. An ignored test, run in a release build:
+///
+/// ```text
+/// cargo test --release -p primitive_client --lib -- --ignored --nocapture bench_fixed_walk
+/// ```
+///
+/// The fastest of seven batches, for `bench_physics`'s reason: interruptions
+/// only ever make a batch slower.
+#[test]
+#[ignore = "a measurement, not an assertion -- run it explicitly"]
+fn bench_fixed_walk() {
+    let chunks = strewn_world();
+    let mut best = f64::MAX;
+    let mut sink = 0.0f64;
+    for _ in 0..7 {
+        let started = std::time::Instant::now();
+        fixed_walk(&chunks, |player| sink += player.position.y);
+        best = best.min(started.elapsed().as_secs_f64() * 1e6 / (STARTS * FRAMES) as f64);
+    }
+    std::hint::black_box(sink);
+    println!("\nfixed walk  {best:.3} us/update ({} updates a batch)", STARTS * FRAMES);
+}

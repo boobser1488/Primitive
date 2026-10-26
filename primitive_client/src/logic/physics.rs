@@ -3562,3 +3562,9 @@ mod thrown_item_tests;
 #[cfg(test)]
 #[path = "physics_far_from_zero_tests.rs"]
 mod far_from_zero_tests;
+
+/// The collider held bit for bit to what it gave before Bad Engine step 7
+/// moved it into `bad_engine_voxel::collide`, and the walk that times it.
+#[cfg(test)]
+#[path = "physics_sweep_identity_tests.rs"]
+mod sweep_identity_tests;
