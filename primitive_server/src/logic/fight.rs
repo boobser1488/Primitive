@@ -768,8 +768,9 @@ fn thrown_lands(
     use crate::logic::arrows::{Struck, INTO_FLESH, INTO_SHIELD};
     let damage = primitive_shared::throwing::thrown_damage(block, speed_of(velocity));
     let lies = match struck {
-        Struck::World { into } => {
+        Struck::World { into, cell } => {
             broadcast_near(ctx, at, ServerMessage::ArrowStruck { x: at.0 as f32, y: at.1 as f32, z: at.2 as f32, into });
+            hive_struck(ctx, block, damage, cell);
             at
         }
         // **Whatever it met, it comes down.** The two below used to `return`
@@ -827,6 +828,74 @@ fn thrown_lands(
         }
     };
     ctx.items.lock().unwrap_or_else(|e| e.into_inner()).spawn_worn(block, 1, wear, lies, (0.0, 0.0, 0.0), None, Instant::now());
+}
+
+/// **A thing thrown at a wild hive** (`bees::thrown_at`): the combs it knocks
+/// out fall at the hive's foot and the hive is left with what it still holds;
+/// the swarm stings everybody within `SWARM_REACH` of the tree, the thrower
+/// among them if they stand that near.
+///
+/// What the thing weighs and what it hurts are the two numbers the rule
+/// reads, and both are already here: the weight is the pack's own, and the
+/// damage is what the same throw would take off a body (`thrown_damage`), at
+/// the speed it arrived at.
+fn hive_struck(ctx: &Arc<Context>, thrown: BlockId, damage: f32, cell: (i32, i32, i32)) {
+    use primitive_shared::bees;
+    let Some(hive) = ctx.world.cached_block(cell.0, cell.1, cell.2).filter(|&b| bees::is_hive(b)) else {
+        return;
+    };
+    let weather = ctx.sky.lock().unwrap_or_else(|e| e.into_inner()).weather();
+    let air = crate::water_c_at(ctx, cell, weather);
+    let smoked = crate::hive_is_smoked(ctx, cell, None);
+    let hit = bees::thrown_at(hive, primitive_shared::types::block_weight(thrown), damage, smoked, air);
+    if hit == bees::HiveHit::NONE {
+        return;
+    }
+    if hit.combs > 0 {
+        let left = bees::hive_holding(bees::honey_in(hive) - hit.combs);
+        if ctx.world.set_block(cell.0, cell.1, cell.2, left) {
+            ctx.metrics.block_edits.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            crate::broadcast_block(ctx, cell, left);
+            crate::notify_mechanics(ctx, cell.0, cell.1, cell.2);
+        }
+        // **From the cell in front of the comb, so that it falls to the foot of
+        // the tree.** A dropped thing is stopped by a hive's whole cell (the
+        // collider of `geometry::block_box` is the cube, kept whole for the
+        // aim), though the comb is drawn on one half of it: a comb spawned
+        // inside the cell was pushed up out of the block and lay on the
+        // hive's own roof, out of anybody's reach. The cell on the side away
+        // from the bark is air on any hive a tree carries; where it is not,
+        // the roof is what is left.
+        let (away_x, away_z) = primitive_shared::types::hive_side(hive).step();
+        let front = (cell.0 - away_x, cell.1, cell.2 - away_z);
+        let open = ctx.world.cached_block(front.0, front.1, front.2).is_none_or(|b| !primitive_shared::types::is_collidable(b));
+        let foot = if open {
+            (f64::from(front.0) + 0.5, f64::from(cell.1) + 0.3, f64::from(front.2) + 0.5)
+        } else {
+            (f64::from(cell.0) + 0.5, f64::from(cell.1) + 1.2, f64::from(cell.2) + 0.5)
+        };
+        let mut items = ctx.items.lock().unwrap_or_else(|e| e.into_inner());
+        for _ in 0..hit.combs {
+            items.spawn(primitive_shared::types::BLOCK_HONEY, 1, foot, (0.0, 0.0, 0.0), None, Instant::now());
+        }
+    }
+    if hit.stings == 0 {
+        return;
+    }
+    let centre = (f64::from(cell.0) + 0.5, f64::from(cell.1) + 0.5, f64::from(cell.2) + 0.5);
+    let reach = f64::from(bees::SWARM_REACH);
+    for handle in ctx.registry.handles() {
+        let near = {
+            let state = handle.state.lock().unwrap_or_else(|e| e.into_inner());
+            // From the middle of the body, not the feet: the swarm is round
+            // the head.
+            let (dx, dy, dz) = (state.position.0 - centre.0, state.position.1 + 0.9 - centre.1, state.position.2 - centre.2);
+            dx * dx + dy * dy + dz * dz <= reach * reach
+        };
+        if near && crate::sting_player(&handle, hit.stings) {
+            crate::send_health(&handle);
+        }
+    }
 }
 
 /// An arrow into an animal: where it went in, the blow, the paste, and the

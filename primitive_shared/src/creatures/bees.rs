@@ -43,6 +43,12 @@
 //! no packet. The stings are the server's, because a sting changes what is
 //! true about a player.
 //!
+//! ## Thrown at
+//!
+//! A hive can be hit from a distance (`thrown_at`): what the thing weighs
+//! knocks combs down, what it hurts angers the swarm, and the swarm stings
+//! whoever stands near the tree ([`SWARM_REACH`]) and nobody who does not.
+//!
 //! ## Rejected
 //!
 //! * **Bees as server animals that chase.** A swarm is dozens of bodies, and
@@ -156,6 +162,93 @@ pub fn stings(hive: BlockId, smoked: bool, air_c: f32) -> u8 {
     } else {
         angry
     }
+}
+
+// ---------------------------------------------------------------- thrown
+
+/// The least a thrown thing hurts, in the pack's points (`throwing::thrown_damage`),
+/// to be felt by a hive at all.
+///
+/// **A berry, a feather, a hide hurt nobody** (`thrown_damage` says nought for
+/// them), and nothing that does not hurt is more than a leaf to a hive: it is
+/// not a hit. A pebble thrown hard is about a point, which is.
+pub const MIN_STIRRING_DAMAGE: f32 = 0.3;
+
+/// What a thrown thing has to weigh, in the pack's kilograms, to knock one
+/// comb out of a hive: a little under half a kilo, so a pebble (0.15) knocks
+/// none, a knife (0.5) one, an axe (0.9 stone, 1.3 iron) two, and a hammer
+/// (1.4) the whole hive. The pack's weights are heavy for what they are -- a
+/// stick is a kilo -- and this is read in them, not in what a stick really
+/// weighs.
+///
+/// **Weight is what moves a comb, and damage is what angers the bees** -- the
+/// owner's words, "the effect depends on the weight and the damage of what is
+/// thrown": a heavy thing shakes the honey down, a hard one is what the swarm
+/// answers, and a thrown tool is both.
+pub const KG_PER_COMB: f32 = 0.45;
+
+/// A hit this hard, in the same points, stirs the swarm twice over: a thrown
+/// hammer and an axe at their fastest, not a pebble.
+pub const HARD_HIT: f32 = 1.5;
+
+/// How far from the hive the swarm reaches the people it is angry at, in
+/// blocks, when something has struck it.
+///
+/// **Six**: a thrower beside the tree is stung and one at the far end of a
+/// throw is not. The bees are a drawing and a handful of stings, not a chase
+/// (the note above); what is decided is where a player stands when they throw,
+/// and a hit from a distance is the cheaper raid for its cost -- a tool left
+/// lying at the foot of the tree, and what it knocks down is only what the
+/// hive had. Rejected: *an anger that lingers* for a minute, to sting whoever
+/// then walks up to the fallen comb. It is the second deadline the comb's
+/// own emptiness already stands in for, and a state kept for a thing nobody
+/// can see.
+pub const SWARM_REACH: f32 = 6.0;
+
+/// What a thing thrown at a hive does to it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct HiveHit {
+    /// Combs knocked out of it, to fall at its foot.
+    pub combs: u8,
+    /// Stings on each person within [`SWARM_REACH`].
+    pub stings: u8,
+}
+
+impl HiveHit {
+    /// Nothing happened: not a hive, or not a hit.
+    pub const NONE: HiveHit = HiveHit { combs: 0, stings: 0 };
+}
+
+/// What a thrown thing of `weight` kilograms that hurts `damage` points does
+/// to `hive`, in air of `air_c`, with the hive smoked or not.
+///
+/// * **Too soft to be a hit** ([`MIN_STIRRING_DAMAGE`]): nothing.
+/// * **A comb for every [`KG_PER_COMB`]**, never more than the hive holds. A
+///   heavy thing that finds an empty hive knocks nothing out, and is still a
+///   hit.
+/// * **The stings**: with combs down, a raid's own (`stings`, on the hive as
+///   it is left -- the emptier, the angrier); without, one, or two for a
+///   [`HARD_HIT`] -- and smoke takes a stirring to none and a raid to a third,
+///   as it takes a hand's. In the cold, nothing, as everywhere
+///   ([`BEES_FLY_C`]), and the honey still falls: it is the safe raid.
+pub fn thrown_at(hive: BlockId, weight: f32, damage: f32, smoked: bool, air_c: f32) -> HiveHit {
+    if !is_hive(hive) || !damage.is_finite() || damage < MIN_STIRRING_DAMAGE || !weight.is_finite() {
+        return HiveHit::NONE;
+    }
+    let honey = honey_in(hive);
+    let combs = ((weight.max(0.0) / KG_PER_COMB) as u8).min(honey);
+    let stings = if air_c < BEES_FLY_C {
+        0
+    } else if combs > 0 {
+        stings(hive_holding(honey - combs), smoked, air_c)
+    } else if smoked {
+        0
+    } else if damage >= HARD_HIT {
+        2
+    } else {
+        1
+    };
+    HiveHit { combs, stings }
 }
 
 /// What a raid of `count` stings costs a player at full health, in health:
@@ -293,5 +386,55 @@ mod tests {
         assert!(!smokes_bees(BLOCK_CAMPFIRE));
         assert!(!smokes_bees(BLOCK_TORCH));
         assert!(!smokes_bees(BLOCK_TORCH_SPENT));
+    }
+
+    #[test]
+    fn a_berry_or_a_hide_thrown_at_a_hive_is_no_hit_at_all() {
+        for honey in 0..=HIVE_FULL {
+            assert_eq!(thrown_at(hive_holding(honey), 0.05, 0.0, false, SUMMER), HiveHit::NONE);
+            assert_eq!(thrown_at(hive_holding(honey), 3.0, MIN_STIRRING_DAMAGE - 0.01, false, SUMMER), HiveHit::NONE);
+        }
+        assert_eq!(thrown_at(crate::types::BLOCK_LOG, 1.2, 2.0, false, SUMMER), HiveHit::NONE, "a log was a hive");
+    }
+
+    #[test]
+    fn a_pebble_stirs_the_swarm_and_knocks_nothing_down() {
+        let hit = thrown_at(hive_holding(HIVE_FULL), 0.12, 1.0, false, SUMMER);
+        assert_eq!(hit, HiveHit { combs: 0, stings: 1 });
+        // ...and smoke calms a stirring altogether.
+        assert_eq!(thrown_at(hive_holding(HIVE_FULL), 0.12, 1.0, true, SUMMER).stings, 0);
+    }
+
+    #[test]
+    fn what_weighs_more_knocks_more_combs_down_and_never_more_than_the_hive_holds() {
+        let mut last = 0;
+        for tenths in 0u8..=20 {
+            let weight = f32::from(tenths) * 0.1;
+            let combs = thrown_at(hive_holding(HIVE_FULL), weight, 1.5, false, SUMMER).combs;
+            assert!(combs >= last, "{weight} kg knocked fewer than a lighter thing");
+            assert!(combs <= HIVE_FULL);
+            last = combs;
+        }
+        assert_eq!(last, HIVE_FULL, "even a kilo and a half never emptied a full hive");
+        assert_eq!(thrown_at(hive_holding(1), 1.2, 1.5, false, SUMMER).combs, 1, "knocked down what was not there");
+        assert_eq!(thrown_at(hive_holding(0), 1.2, 1.5, false, SUMMER).combs, 0);
+    }
+
+    #[test]
+    fn a_harder_hit_angers_the_swarm_more_and_a_hit_that_took_honey_stings_as_a_raid_does() {
+        let soft = thrown_at(hive_holding(0), 0.2, 0.6, false, SUMMER).stings;
+        let hard = thrown_at(hive_holding(0), 0.2, HARD_HIT, false, SUMMER).stings;
+        assert!(hard > soft, "a harder hit stung no more: {hard} against {soft}");
+        // A raid by a thrown axe: two combs of three down, the hive left with one.
+        let raid = thrown_at(hive_holding(HIVE_FULL), 1.0, 2.0, false, SUMMER);
+        assert_eq!(raid.combs, 2);
+        assert_eq!(raid.stings, stings(hive_holding(1), false, SUMMER));
+        assert!(thrown_at(hive_holding(HIVE_FULL), 1.0, 2.0, true, SUMMER).stings < raid.stings, "smoke did not calm it");
+    }
+
+    #[test]
+    fn in_the_cold_a_thrown_hammer_brings_the_honey_down_and_nobody_is_stung() {
+        let hit = thrown_at(hive_holding(HIVE_FULL), 1.4, 2.0, false, BEES_FLY_C - 1.0);
+        assert_eq!(hit, HiveHit { combs: 3, stings: 0 });
     }
 }

@@ -306,7 +306,11 @@ pub fn sticks(id: BlockId, hard: bool, speed: f32) -> bool {
 /// are hard" would be a knife that sticks on this side of the wire and rings
 /// off on the other.
 pub fn sticks_into(id: BlockId, hit: BlockId, speed: f32) -> bool {
-    sticks(id, crate::blocks::definition(hit).work == crate::blocks::Work::Stone, speed)
+    // **Not into a hive**: a knife that went into the comb would be a stuck
+    // thing in a block that is itself the thing struck, and what a hit on a hive
+    // does (`bees::thrown_at`) is the hit's, not the blade's. It falls at the
+    // foot of the tree, like anything thrown at one.
+    !crate::bees::is_hive(hit) && sticks(id, crate::blocks::definition(hit).work == crate::blocks::Work::Stone, speed)
 }
 
 /// What a thrown `id` arriving at `speed` takes off a body -- a person and

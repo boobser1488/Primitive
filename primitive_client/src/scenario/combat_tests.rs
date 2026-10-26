@@ -628,6 +628,86 @@ fn a_knife_thrown_hard_at_a_tree_stays_in_it_and_at_a_stone_wall_falls_and_both_
     no_corrections(&watcher);
 }
 
+/// **A hive hit from a distance**: a pebble stirs the bees and knocks nothing
+/// down; a thrown axe shakes combs out of the hive, to lie at the foot of the
+/// tree and be picked up, and the swarm stings the thrower who stood near.
+/// What it weighs is how much falls, what it hurts is how angry they are
+/// (`bees::thrown_at`). The frames are `throw/hive_hit` under
+/// `PRIMITIVE_SCENARIO_SHOTS`.
+#[test]
+fn a_pebble_thrown_at_a_hive_only_stirs_it_and_a_thrown_axe_shakes_the_honey_down_and_stings_the_thrower() {
+    use primitive_shared::bees::{hive_holding, honey_in, HIVE_FULL};
+    let mut s = Scenario::new();
+    let summer = (0..400)
+        .map(|q| q as f32 * 0.25)
+        .find(|&day| primitive_shared::season::Season::at(day) == primitive_shared::season::Season::Summer)
+        .expect("a year with no summer");
+    s.server().set_world_days(summer + 2.5);
+    let (x0, z) = FIELD;
+    s.stand_at(feet_on(x0, z));
+    // A trunk six blocks off, a full hive on its near side, the comb against
+    // the bark.
+    let trunk = x0 + 6;
+    let hive = (trunk - 1, GROUND + 2, z);
+    let comb = primitive_shared::types::hive_against(hive_holding(HIVE_FULL), primitive_shared::types::Facing::East);
+    s.build(&[
+        ((trunk, GROUND + 1, z), t::BLOCK_LOG),
+        ((trunk, GROUND + 2, z), t::BLOCK_LOG),
+        ((trunk, GROUND + 3, z), t::BLOCK_LOG),
+        (hive, comb),
+    ]);
+    s.face(0.0);
+    s.camera.pitch = 0.0;
+    s.give(t::BLOCK_PEBBLE, 3);
+    s.give(t::BLOCK_IRON_AXE, 1);
+    s.select(t::BLOCK_PEBBLE);
+    s.seconds(0.3);
+
+    // A pebble thrown as hard as an arm goes: a sting, and every comb still there.
+    let health = s.health;
+    let mut other = s.join("watcher");
+    other.stand_at(feet_on(x0 + 20, z + 12));
+    whole_throw(&mut s, &mut other);
+    let stung = s.until_both(&mut other, 3.0, |s, _| s.health < health);
+    assert!(stung, "the bees did not sting a thrower standing five blocks from the hive");
+    assert_eq!(s.block(hive).map(honey_in), Some(HIVE_FULL), "a pebble knocked honey out of the hive");
+    assert!(s.server().items_of(primitive_shared::types::BLOCK_HONEY).is_empty(), "a comb fell for a pebble");
+
+    // A thrown axe, at the same hive: combs come down, the hive is left with
+    // what it held less what fell, and the thrower is stung for a raid.
+    let health = s.health;
+    //
+    // **Rested, and aimed up**: the pebble cost breath, and a tired arm
+    // throws an axe at half speed, into the grass short of the hive; an axe
+    // at eleven blocks a second drops more than a block over six. Both
+    // are what a player does with an axe in the hand.
+    s.select(t::BLOCK_IRON_AXE);
+    s.seconds(6.0);
+    s.camera.pitch = 0.22;
+    whole_throw(&mut s, &mut other);
+    let shaken = s.until_both(&mut other, 4.0, |s, _| s.block(hive).is_some_and(|b| honey_in(b) < HIVE_FULL));
+    assert!(shaken, "a thrown axe did not shake the hive: arrows {:?}, axes on the ground {:?}, hive {:?}", s.server().arrows(), s.server().items_of(t::BLOCK_IRON_AXE), s.block(hive));
+    let left = s.block(hive).map(honey_in).unwrap();
+    s.until_both(&mut other, 1.0, |_, _| false);
+    let fallen = s.server().items_of(primitive_shared::types::BLOCK_HONEY).len();
+    assert_eq!(usize::from(HIVE_FULL - left), fallen, "{left} combs left in the hive and {fallen} on the ground");
+    assert!(s.health < health, "a raid from five blocks stung nobody");
+    // The watcher walks up and looks at what is left of the hive and at what
+    // lies below it.
+    other.stand_at(feet_on(x0 + 3, z + 4));
+    other.look_at(DVec3::new(f64::from(hive.0) + 0.5, f64::from(hive.1) - 0.3, f64::from(hive.2) + 0.5));
+    other.until_both(&mut s, 0.4, |_, _| false);
+    other.shot("throw/hive_hit");
+
+    // The honey is there to be picked up.
+    let at = s.server().items_of(primitive_shared::types::BLOCK_HONEY)[0];
+    s.stand_at((at.0 - 1.5, f64::from(GROUND + 1), at.2));
+    s.pick_up_at(DVec3::new(at.0, at.1, at.2));
+    let got = s.until(3.0, |s| s.inventory.count(primitive_shared::types::BLOCK_HONEY) >= 1);
+    assert!(got, "the comb that fell was not picked up: it lay at {at:?}, now {:?}, feet {:?}", s.server().items_of(primitive_shared::types::BLOCK_HONEY), s.feet());
+    no_corrections(&s);
+}
+
 /// A pebble thrown at a person is a blow they feel; a log is not thrown at
 /// all, only let fall; and the act button on the glass, held, throws as the
 /// key held does.
