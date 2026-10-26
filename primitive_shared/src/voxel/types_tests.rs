@@ -9,6 +9,19 @@ use super::*;
 /// cell, seven sixteenths of daylight between it and a trunk that was
 /// anywhere but north ("улей не прикреплён к дереву").
 #[test]
+fn a_mushroom_and_a_toadstool_take_turf_as_well_as_bare_earth() {
+    // The owner's request, and the fairy ring's own ground: caps in a lawn.
+    // Both fungi, because they are told apart by the flecks and by nothing
+    // under them (the comment on the rule).
+    for cap in [BLOCK_MUSHROOM, BLOCK_TOADSTOOL] {
+        assert!(can_grow_on(cap, BLOCK_GRASS), "{} refused turf", block_name(cap));
+        assert!(can_grow_on(cap, BLOCK_DIRT), "{} refused bare earth", block_name(cap));
+    }
+    // ...and not the other living grounds: sand and water still bear none.
+    assert!(!can_grow_on(BLOCK_MUSHROOM, BLOCK_SAND));
+}
+
+#[test]
 fn a_hive_stays_on_the_tree_it_grew_on_through_being_robbed_and_filling_again() {
     use crate::bees::{hive_holding, honey_in, HIVE_FULL};
     for facing in [Facing::North, Facing::East, Facing::South, Facing::West] {

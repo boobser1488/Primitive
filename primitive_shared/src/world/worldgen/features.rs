@@ -32,8 +32,8 @@
 //!   limestone, which is where flint forms (`flint_spacing`). A flake is a
 //!   blade already knapped: a knife without the risk of shattering the
 //!   nodule.
-//! * **A ring of mushrooms** -- caps in a circle on bared earth in a dark
-//!   wood, one in four of them the toadstool. The only fungus in daylight:
+//! * **A ring of mushrooms** -- caps in a circle on turf or bare earth in a
+//!   dark wood, one in four of them the toadstool. The only fungus in daylight:
 //!   food without a cave, and a quarter of it poison, so a ring is the one
 //!   place the flecks on the cap (`BLOCK_TOADSTOOL`) are the whole question.
 //!
@@ -605,10 +605,12 @@ impl WorldGen {
     }
 
     /// A column of a ring that can hold a cap: turf or bare earth at the
-    /// ring's height, whole, and **not under a tree's own foot**. The ring
-    /// bares the turf it stands on, and a trunk left rooted in bare earth
-    /// is a tree the tree tests call planted wrong -- so a ring passes
-    /// round a trunk the way a real one does.
+    /// ring's height, whole, and **not under a tree's own foot**. The
+    /// rule dates from when a ring bared the turf it stood on and a trunk
+    /// left rooted in bare earth was a tree the tree tests called planted
+    /// wrong; the ring no longer bares anything, and the rule stays so that
+    /// a ring still passes round a trunk the way a real one does -- and so
+    /// that every ring of every world is where it was.
     fn ring_column(&self, site: &Feature, gx: i32, gz: i32) -> Option<Column> {
         let here = column(self, gx, gz);
         if !dry(&here)
@@ -919,13 +921,12 @@ impl WorldGen {
             let Some(here) = self.ring_column(site, gx, gz) else {
                 continue;
             };
-            // **The ring bares the turf it stands on**, which is what a
-            // fairy ring does to a lawn, and it is also the only way a cap
-            // can stand here: a mushroom does not grow on living turf
-            // (`types::can_grow_on`).
-            if block_kind(here.surface.top) == BLOCK_GRASS {
-                emit(gx, here.height, gz, BLOCK_DIRT, true);
-            }
+            // **The ring leaves the turf it stands on.** It used to bare it
+            // -- a mushroom did not grow on living turf
+            // (`types::can_grow_on`) -- and a fairy ring came out as a
+            // circle of bald dirt, which is what a ring looks like on a
+            // path, not on a lawn. Caps now stand in the grass, and bare
+            // earth is just the other ground the ring may be on.
             let roll = site.hash_at(gx, gz, 0x4105);
             if roll % 10 < 7 {
                 // One cap in four the toadstool, the share the caves keep,

@@ -4680,6 +4680,68 @@ fn mushrooms_are_underground_and_bushes_are_not() {
 }
 
 #[test]
+fn a_fairy_ring_stands_in_the_grass_and_does_not_bare_it() {
+    // The ring used to strip the turf under every cap (a mushroom did not
+    // grow on turf), and came out as a circle of bald dirt. It must now leave
+    // the grass where the caps stand, in at least one ring, and every cap
+    // still stands on ground that can bear it.
+    //
+    // Rings are rare (one candidate to a hundred and forty-four blocks, and a
+    // dark wood to put it in), so the ones to look at are found among the
+    // finds first, and only the chunks round them are generated. The
+    // first version searched two hundred chunks a side in twelve worlds
+    // and took twelve minutes; it stops at the first ring that has grass.
+    let reach = FeatureKind::MushroomRing.reach();
+    let (mut on_grass, mut caps, mut rings_seen) = (0, 0, 0);
+    for seed in 1..=12 {
+        if on_grass > 0 {
+            break;
+        }
+        let gen = WorldGen::new(seed);
+        let rings: Vec<Feature> = features_in(&gen, (-24 * 16, -24 * 16), (24 * 16, 24 * 16))
+            .into_iter()
+            .filter(|f| f.kind == FeatureKind::MushroomRing)
+            .take(3)
+            .collect();
+        for ring in &rings {
+            rings_seen += 1;
+            for cx in (ring.x - reach).div_euclid(16)..=(ring.x + reach).div_euclid(16) {
+                for cz in (ring.z - reach).div_euclid(16)..=(ring.z + reach).div_euclid(16) {
+                    let chunk = gen.generate_chunk(ChunkPos::new(cx, cz));
+                    for y in 1..CHUNK_SIZE_Y {
+                        for z in 0..CHUNK_SIZE_Z {
+                            for x in 0..CHUNK_SIZE_X {
+                                let cap = chunk.get(x, y, z);
+                                if cap != BLOCK_MUSHROOM && cap != crate::types::BLOCK_TOADSTOOL {
+                                    continue;
+                                }
+                                let (gx, gz) = (cx * 16 + x as i32, cz * 16 + z as i32);
+                                if (ring.x - gx).abs() > reach || (ring.z - gz).abs() > reach || (y as i32) < SEA_LEVEL {
+                                    continue;
+                                }
+                                let under = chunk.get(x, y - 1, z);
+                                caps += 1;
+                                if crate::ground::as_common(under) == BLOCK_GRASS {
+                                    on_grass += 1;
+                                }
+                                assert!(
+                                    crate::types::can_grow_on(cap, under),
+                                    "a cap at ({gx}, {y}, {gz}) stands on {}",
+                                    crate::types::block_name(under)
+                                );
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    assert!(rings_seen > 0, "no ring in twelve worlds: the test would pass for nothing");
+    assert!(caps > 0, "{rings_seen} rings and no cap above the sea");
+    assert!(on_grass > 0, "{caps} ring caps and not one stands in grass: the ring still bares the turf");
+}
+
+#[test]
 fn reeds_stand_in_the_water_rather_than_up_the_bank() {
     // The narrowest placement rule in the generator, and the one
     // most likely to be broken by a later edit: reeds have to be at

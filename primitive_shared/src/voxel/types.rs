@@ -9824,10 +9824,18 @@ pub fn can_grow_on(plant: BlockId, ground: BlockId) -> bool {
         BLOCK_DOOR => full_floor && !is_door(whole),
         BLOCK_DOOR_TOP => door_partner((0, 1, 0), plant) == Some(((0, 0, 0), whole)),
         // A mushroom wants what has rotted rather than what is growing:
-        // bare earth, cave floor, gravel, the ash of a burnt wood. Not
-        // turf -- a living skin of grass is exactly what a fungus is
-        // not found on, and the rule is also what keeps mushrooms in
-        // the dark places they are worth walking into.
+        // bare earth, cave floor, gravel, the ash of a burnt wood -- **and
+        // turf**. It was not turf once: a living skin of grass was "exactly
+        // what a fungus is not found on", and the rule kept mushrooms in the
+        // dark places they were worth walking into. The player asked for
+        // grass (2026-10-26), and the ground says why: the fairy ring, the
+        // one fungus a lawn is famous for, is caps standing in turf, and a
+        // rule that refused it had the generator strip the grass under every
+        // cap first -- a ring that looked like a ring of bald patches. What
+        // keeps the surface from being full of them is the generator, not
+        // this rule: nothing scatters a cap in the open, only a ring in a
+        // dark wood and the foot of a fallen trunk (`features`,
+        // `place_deadfall`).
         // ...and the toadstool wants exactly what the mushroom wants,
         // which is the point of it: the two grow in the same places, so
         // telling them apart is a thing a player does with their eyes
@@ -9840,6 +9848,7 @@ pub fn can_grow_on(plant: BlockId, ground: BlockId) -> bool {
             matches!(
                 ground,
                 BLOCK_DIRT
+                    | BLOCK_GRASS
                     | BLOCK_STONE
                     | BLOCK_COBBLESTONE
                     | BLOCK_GRAVEL
