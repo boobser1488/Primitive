@@ -71,6 +71,13 @@ members = [
     # carries. Every block by name, and the stamp a mod loader reads,
     # stayed in the game.
     "engine/bad_engine_core",
+    # Step 5: what a renderer stands on -- the camera, the frustum and the
+    # section walk, the vertex arena, GPU timing, frame capture, the
+    # atlas's split across arrays for GLES phones, a mod's pass over the
+    # frame, environment switches under the game's prefix, the device's
+    # flags and limits and the one test device. The renderer, its shaders,
+    # the colour grade and every switch naming what the game draws stayed.
+    "engine/bad_engine_render",
 ]
 
 [workspace.package]

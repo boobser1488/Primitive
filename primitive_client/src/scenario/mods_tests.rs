@@ -231,7 +231,7 @@ fn the_sepia_mods_pass_is_a_valid_shader_whole_and_split() {
     let pass = crate::rustmod::ModPass { owner: "sepia".into(), name: "sepia".into(), wgsl: sepia::WGSL.into() };
     for ceiling in [2048, 256] {
         let text = AtlasSplit::new(700, ceiling).specialise(crate::engine::mod_pass::source(&pass).into());
-        crate::engine::mod_pass::tests::validates(&text).unwrap_or_else(|e| panic!("{e}\n{text}"));
+        crate::engine::mod_pass::validates(&text).unwrap_or_else(|e| panic!("{e}\n{text}"));
     }
 }
 
@@ -261,7 +261,7 @@ fn a_mods_pass_turns_the_frame_sepia() {
         return;
     };
     let plain = shots::render(&s, &[]).expect("a picture");
-    let toned = crate::engine::mod_pass::over_image(device, queue, textures, &s.net.mods.passes, &plain)
+    let toned = crate::engine::mod_pass::over_image(device, queue, &textures.binding(), &s.net.mods.passes, &plain)
         .unwrap_or_else(|e| panic!("the sepia pass did not run: {e}"));
     if let Ok(dir) = std::env::var("PRIMITIVE_SCENARIO_SHOTS") {
         let dir = std::path::Path::new(&dir).join("mods");

@@ -44,11 +44,13 @@ use crate::net::network::NetworkHandle;
 /// This crate's fingerprint, as compiled into whoever links it.
 ///
 /// **This crate's own hash with the engine crates it links folded in**, in
-/// one fixed order: the platform, the sound, the interface. The build
-/// script hashes the client's `src/` only, and since Bad Engine steps 1-3
-/// the window's events, the mixer and the widgets a mod is handed live in
-/// those crates -- a field added there would change a layout under a mod
-/// while the client's own number stood still. The engine core is not
+/// one fixed order: the platform, the sound, the interface, the renderer's
+/// infrastructure. The build script hashes the client's `src/` only, and
+/// since Bad Engine steps 1-3 and 5 the window's events, the mixer, the
+/// widgets and the pass a mod is handed live in those crates -- a field
+/// added there would change a layout under a mod while the client's own
+/// number stood still. The renderer goes last so the three before it fold
+/// exactly as they did. The engine core is not
 /// folded here: it reaches the stamp through `primitive_shared`'s number,
 /// which folds it. One number per crate in the stamp, as before
 /// (`STAMP_LAYOUT` did not move).
@@ -57,7 +59,8 @@ pub const FINGERPRINT: u64 = {
     let own = hex(env!("PRIMITIVE_ABI_FINGERPRINT"));
     let with_platform = fold(own, bad_engine_platform::FINGERPRINT);
     let with_audio = fold(with_platform, bad_engine_audio::FINGERPRINT);
-    fold(with_audio, bad_engine_ui::FINGERPRINT)
+    let with_ui = fold(with_audio, bad_engine_ui::FINGERPRINT);
+    fold(with_ui, bad_engine_render::FINGERPRINT)
 };
 
 primitive_shared::hook! {
@@ -101,14 +104,10 @@ pub type FrameFn = fn(frame: &mut Frame<'_>);
 pub type MessageFn = fn(heard: &mut Heard<'_>, bytes: &[u8]);
 
 /// A full-screen pass a mod draws over the finished frame. See
-/// `engine::mod_pass` for the WGSL it is wrapped in.
-#[derive(Clone, Debug)]
-pub struct ModPass {
-    pub owner: String,
-    pub name: String,
-    /// WGSL defining `fn mod_pass(colour: vec4<f32>, uv: vec2<f32>) -> vec4<f32>`.
-    pub wgsl: String,
-}
+/// `engine::mod_pass` for the WGSL it is wrapped in. The engine's since
+/// Bad Engine step 5 (three strings, unchanged); how a mod hands one over
+/// -- `ClientRegistrar::render_pass` -- is still the game's.
+pub use bad_engine_render::mod_pass::ModPass;
 
 /// Every chain and list of one client.
 #[derive(Default)]

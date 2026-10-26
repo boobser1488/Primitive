@@ -1333,7 +1333,7 @@ fn run(
     // takes the crosshair out down in `renderer::overlay_into`. Tab still
     // works from there, which is what makes "hide it, then show it again"
     // reachable in a photographed run.
-    let mut hud_hidden = engine::capture::hud_hidden_by_env();
+    let mut hud_hidden = engine::capture::hud_hidden_by_env(engine::opt::ENV);
     debug_stats.console_enabled = settings.debug_overlay_on_start;
 
     // How shut in the eye is, carried between frames because it settles
@@ -1394,7 +1394,7 @@ fn run(
     // The world's half of `ui::snapshot`, and it exists for the same
     // reason: what can only be looked at by launching the game and
     // taking a photograph gets looked at once. See `engine::capture`.
-    let mut pending_shot = engine::capture::Pending::from_env();
+    let mut pending_shot = engine::capture::Pending::from_env(engine::opt::ENV);
     let mut world_ready_since: Option<Instant> = None;
     // Whether `PRIMITIVE_CHAT_SEND`'s line has already gone. See the
     // send site: the world becoming ready is not a once-per-run event.
@@ -1411,9 +1411,9 @@ fn run(
     // `PRIMITIVE_LOOK_SWEEP` it is also the only way to get two frames
     // that differ by a fraction of a degree, which is what a flicker
     // *is* -- see `engine::capture::Look`.
-    let forced_look = engine::capture::Look::from_env();
-    let forced_eye = engine::capture::forced_eye();
-    let eye_drift = engine::capture::eye_drift();
+    let forced_look = engine::capture::Look::from_env(engine::opt::ENV);
+    let forced_eye = engine::capture::forced_eye(engine::opt::ENV);
+    let eye_drift = engine::capture::eye_drift(engine::opt::ENV);
     let look_frames = forced_look.as_ref().map_or(1, |look| look.frames);
     let mut shots_taken: u32 = 0;
     // See the menu's shot: a turning globe photographed a frame at a time.

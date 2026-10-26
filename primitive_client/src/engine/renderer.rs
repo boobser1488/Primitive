@@ -2125,68 +2125,10 @@ fn multi_draw_features(adapter: &wgpu::Adapter) -> wgpu::Features {
     }
 }
 
-/// The limits to make the device with: wgpu's defaults, except that the
-/// terrain arena may be as large as the card actually allows.
-///
-/// **`Limits::default()` caps a buffer at 256 MB on every machine**, and
-/// that is a portability floor rather than a property of the hardware --
-/// the number is chosen so code written against it runs on a phone. The
-/// terrain arena doubles as a world is walked through, and at render
-/// distance 24 the doubling from 167 MB asked for 320 and the game died
-/// on the spot with `Buffer size 335544320 is greater than the maximum
-/// buffer size (268435456)`. The GTX 1050 Ti it died on offers
-/// gigabytes.
-///
-/// Asked of the adapter and never written down, and `max`ed with the
-/// default so this can only ever raise the ceiling: a device whose
-/// adapter reports *less* than the default keeps the default, which is
-/// what every other limit here does. `engine::arena` reads the number
-/// back off the finished device and stops one short of it, so the
-/// ceiling that remains is a refused chunk rather than a panic.
-pub(crate) fn terrain_limits(adapter: &wgpu::Adapter) -> wgpu::Limits {
-    let default = wgpu::Limits::default();
-    wgpu::Limits {
-        max_buffer_size: buffer_ceiling(adapter.limits().max_buffer_size, default.max_buffer_size),
-        // **The same mistake as the buffer, made twice.**
-        //
-        // `Limits::default()` caps a texture array at 256 layers, and
-        // this repository recorded that number for two years as a card
-        // refusing to make a larger one -- "a GTX 1050 Ti refuses more,
-        // before the first frame". It does not. Asked directly, that
-        // card reports 2048 (Vulkan, measured on the machine this was
-        // written on); the 256 is the same portability floor as the
-        // 256 MB above, chosen so code written against it runs on a
-        // phone.
-        //
-        // Believing it cost the atlas dearly: 1.5 filled the array to
-        // exactly 256 layers and the next picture could not be added at
-        // all, which is a strange place for a game to stop. Raised here
-        // and `max`ed the same way, so a device reporting less than the
-        // default keeps the default and this can only ever lift.
-        //
-        // It is not a promise of room. Vulkan guarantees 2048 and every
-        // Android device with a Vulkan driver has it, but GLES only
-        // guarantees 256 -- so `TextureManager::load` asks the finished
-        // *device* what it got rather than trusting this, and lays the
-        // atlas across as many arrays of that depth as it takes
-        // (`texture::AtlasSplit`).
-        max_texture_array_layers: adapter
-            .limits()
-            .max_texture_array_layers
-            .max(default.max_texture_array_layers),
-        ..default
-    }
-}
-
-/// The larger of what the card offers and what wgpu guarantees.
-///
-/// Its own function because the direction is the whole point and a
-/// `min` here would be the same crash with more steps: asking for less
-/// than the default would *lower* every other machine's ceiling, and
-/// asking for more than the adapter has fails device creation outright.
-fn buffer_ceiling(adapter_max: u64, default_max: u64) -> u64 {
-    adapter_max.max(default_max)
-}
+// The limits the device is made with, and the larger-of rule under them,
+// are the engine's (`bad_engine_render::device`): a test device and the
+// game's have to ask for the same, and the engine makes the test one.
+pub(crate) use bad_engine_render::device::terrain_limits;
 
 /// The feature that makes the adapter's *reported* sample counts the
 /// ones a texture may actually be created at.
@@ -3382,7 +3324,7 @@ impl GraphicsState {
             return Vec::new();
         }
         let (built, report) =
-            crate::engine::mod_pass::ModPasses::new(&self.device, self.config.format, &self.textures, passes);
+            crate::engine::mod_pass::ModPasses::new(&self.device, self.config.format, &self.textures.binding(), passes);
         self.mod_passes = (!built.is_empty()).then_some(built);
         report
     }

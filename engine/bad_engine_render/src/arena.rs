@@ -190,7 +190,7 @@ pub struct Arena {
 /// was measured.** A growth copies the whole buffer and waits for the
 /// GPU twice, so the factor trades video memory against how many of
 /// those a session pays for -- and doubling was spending the memory. The
-/// benchmark world at render distance 24 (`world_cost` below) streams
+/// benchmark world at render distance 24 (its game's world-cost test) streams
 /// 119 MB of vertices and 40 MB of indices into the arena, and doubling
 /// had grown the buffers to 160 and 64 by then: **224 MB on the card for
 /// 159 MB of terrain**, the difference allocated and never drawn from.
@@ -205,7 +205,11 @@ pub struct Arena {
 /// what a finer step saves depends on where this particular world's
 /// terrain stops against the steps, while the extra copies are paid
 /// every time.
-fn grown_capacity(old: u64, needed: u64, cap_elements: u64) -> Option<u64> {
+///
+/// Public, with the sizes below, so that a game can run its own world
+/// through the same arithmetic: what the terrain costs is a fact about
+/// the terrain, and only the game has one.
+pub fn grown_capacity(old: u64, needed: u64, cap_elements: u64) -> Option<u64> {
     let wanted = (old + old / 2).max(needed).min(cap_elements);
     // Strictly bigger: a "growth" to the size it already is would spend
     // a buffer copy and two GPU waits to change nothing, and then be
@@ -237,8 +241,8 @@ const QUARANTINE_FRAMES: u64 = 3;
 /// Sized to make growth rare rather than impossible. Growing is correct
 /// but it is not free -- it copies the whole buffer and waits for the
 /// GPU twice -- and the cheapest growth is the one that never happens.
-const INITIAL_VERTICES: u64 = 1 << 21;
-const INITIAL_INDICES: u64 = 1 << 22;
+pub const INITIAL_VERTICES: u64 = 1 << 21;
+pub const INITIAL_INDICES: u64 = 1 << 22;
 
 /// The largest either buffer is allowed to become, whatever the driver
 /// says it would accept.
@@ -255,7 +259,7 @@ const INITIAL_INDICES: u64 = 1 << 22;
 /// (measured: 167 MB of vertices), so nothing a player is likely to set
 /// reaches it -- and a world that does gets chunks refused with a line
 /// saying so, which is a thing to read rather than a thing to debug.
-const MAX_ARENA_BYTES: u64 = 1 << 30;
+pub const MAX_ARENA_BYTES: u64 = 1 << 30;
 
 /// The ceiling in force on this device: ours, or the driver's if it is
 /// somehow lower. Public so the startup line and the arena cannot
@@ -571,31 +575,6 @@ fn grow(
 #[cfg(test)]
 #[path = "arena_tests.rs"]
 mod tests;
-
-/// What a real world asks of the arena, measured without a GPU.
-///
-/// ```text
-/// cargo test --release -p primitive_client --lib what_a_world_asks_of_the_arena \
-///     -- --ignored --nocapture
-/// ```
-///
-/// **The arena's size is a fact about the terrain, not about the card**,
-/// so it can be measured where the terrain is: the benchmark world
-/// (`saves/night`, seed 4242) at render distance 24, streamed as the
-/// client streams it -- nearest first, lit through the same `LightMap`,
-/// levelled by the same `lod::level_at` with the stock settings, and
-/// meshed by the real `build_mesh`. The layers are `numbered_for_test`,
-/// one picture per block, which merges a little *less* than the real
-/// atlas (where some blocks share a file): an upper bound rather than a
-/// flattering one.
-///
-/// What a card would hold is then two numbers: what the meshes use, and
-/// what the doubling in `claim_vertices` would have grown the buffers to
-/// by the time the last of them went in. The gap between those two is
-/// memory that is allocated and never drawn from.
-#[cfg(test)]
-#[path = "arena_world_cost_tests.rs"]
-mod world_cost;
 
 /// The arena against a real GPU.
 ///

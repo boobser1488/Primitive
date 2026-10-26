@@ -12,7 +12,7 @@
 
 use glam::{Mat4, Vec3};
 
-use primitive_shared::types::{ChunkPos, CHUNK_SIZE_X, CHUNK_SIZE_Y, CHUNK_SIZE_Z};
+use bad_engine_core::chunk::{ChunkPos, CHUNK_SIZE_X, CHUNK_SIZE_Y, CHUNK_SIZE_Z};
 
 /// A plane as (normal.xyz, distance), normals pointing *into* the volume.
 #[derive(Debug, Clone, Copy)]

@@ -1,8 +1,11 @@
 //! One frame of the world, written to a PNG.
 //!
+//! Every switch here is read through an [`Env`]: `<PREFIX>` below is the
+//! game's prefix, and the engine's own `BAD_` answers too (`switch`).
+//!
 //! ## Why this exists
 //!
-//! `ui::snapshot` makes the same argument about the interface and makes
+//! `bad_engine_ui::snapshot` makes the same argument about the interface and makes
 //! it well: *an interface that can only be reviewed by launching the
 //! game and taking a photograph is an interface that gets reviewed
 //! once.* All of that is true of the world too, and more so -- the
@@ -14,15 +17,14 @@
 //! and get a file.
 //!
 //! ```text
-//! PRIMITIVE_AUTOSTART=myworld PRIMITIVE_SHOT=shot.png \
-//!     PRIMITIVE_SHOT_AFTER=6 cargo run --release -p primitive_client
+//! BAD_SHOT=shot.png BAD_SHOT_AFTER=6 cargo run --release -p <the game>
 //! ```
 //!
-//! It waits `PRIMITIVE_SHOT_AFTER` seconds (default six) so the terrain
-//! has arrived and the light has settled, writes the file, and -- with
-//! `PRIMITIVE_BENCH` alongside it -- the run ends on its own. What comes
-//! out is what the player sees, at whatever the window's size is,
-//! interface included.
+//! It waits `<PREFIX>SHOT_AFTER` seconds (default six) so the terrain
+//! has arrived and the light has settled, writes the file, and -- with a
+//! game's own "run, then exit" switch alongside it -- the run ends on its
+//! own. What comes out is what the player sees, at whatever the window's
+//! size is, interface included.
 //!
 //! ## Why it is a whole file for one copy
 //!
@@ -40,6 +42,7 @@
 //! Each of those is one line and a paragraph, and none of them belongs
 //! in the middle of `render`.
 
+use crate::switch::Env;
 use std::path::{Path, PathBuf};
 
 /// A screenshot that has been asked for but not taken yet.
@@ -52,26 +55,25 @@ pub struct Pending {
     pub path: PathBuf,
     /// Seconds to wait before taking it.
     pub after: f32,
-    /// **Seconds between the shots of a sweep**, `PRIMITIVE_SHOT_EVERY`:
+    /// **Seconds between the shots of a sweep**, `<PREFIX>SHOT_EVERY`:
     /// nought, a shot every frame, as a sweep has always been taken.
     ///
     /// A sweep is a turn of the head, a frame apart. A winter arriving is
-    /// a minute and a half (`PRIMITIVE_SNOW_LAYERS`), and photographed a
+    /// a minute and a half (a game that grows its snow on a switch), and photographed a
     /// frame at a time it was three hundred pictures of nearly the same
-    /// field; with a still look (`PRIMITIVE_LOOK_SWEEP="90x0"`) and a shot a
+    /// field; with a still look (`<PREFIX>LOOK_SWEEP="90x0"`) and a shot a
     /// second it is a time-lapse an encoder makes a clip of.
     pub every: f32,
 }
 
 impl Pending {
     /// What the environment asked for, if anything.
-    pub fn from_env() -> Option<Pending> {
-        let path = std::env::var("PRIMITIVE_SHOT").ok()?;
+    pub fn from_env(env: Env) -> Option<Pending> {
+        let path = env.var("SHOT")?;
         if path.trim().is_empty() {
             return None;
         }
-        let after = std::env::var("PRIMITIVE_SHOT_AFTER")
-            .ok()
+        let after = env.var("SHOT_AFTER")
             .and_then(|v| v.parse::<f32>().ok())
             .filter(|s| s.is_finite() && *s >= 0.0)
             // Six seconds: long enough for the chunks around the spawn
@@ -79,8 +81,7 @@ impl Pending {
             // separates a screenshot of the world from a screenshot of
             // the fog.
             .unwrap_or(6.0);
-        let every = std::env::var("PRIMITIVE_SHOT_EVERY")
-            .ok()
+        let every = env.var("SHOT_EVERY")
             .and_then(|v| v.parse::<f32>().ok())
             .filter(|s| s.is_finite() && *s >= 0.0)
             .unwrap_or(0.0);
@@ -88,7 +89,7 @@ impl Pending {
     }
 }
 
-/// **`PRIMITIVE_NO_HUD=1` takes the interface out of the picture.**
+/// **`<PREFIX>NO_HUD=1` takes the interface out of the picture.**
 ///
 /// Tab already hides the hotbar and the gauges; this is the same from the
 /// start of the run, the chat included, for a photograph taken for a shop
@@ -98,17 +99,17 @@ impl Pending {
 /// Read once and remembered. It is consulted from the overlay builder,
 /// which runs every frame, and a `getenv` on that path to serve a switch
 /// nobody set is exactly what this file argues against above.
-pub fn hud_hidden_by_env() -> bool {
+pub fn hud_hidden_by_env(env: Env) -> bool {
     static ASKED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *ASKED.get_or_init(|| {
-        std::env::var("PRIMITIVE_NO_HUD").is_ok_and(|value| {
+        env.var("NO_HUD").is_some_and(|value| {
             let value = value.trim();
             !value.is_empty() && value != "0"
         })
     })
 }
 
-/// **`PRIMITIVE_EYE=<x>,<y>,<z>` stands the camera somewhere.**
+/// **`<PREFIX>EYE=<x>,<y>,<z>` stands the camera somewhere.**
 ///
 /// `Look` below aims the camera and this places it, and they are a pair:
 /// a photograph needs a place as well as a direction, and the only place
@@ -120,26 +121,26 @@ pub fn hud_hidden_by_env() -> bool {
 /// and a camera can.
 ///
 /// The feet go under the eye, so the chunks stream round the shot and
-/// the server is told somewhere sensible; see the use site in `lib.rs`.
+/// the server is told somewhere sensible; see the use site in the game's loop.
 ///
 /// **A singleplayer world only**, in practice: a world of one's own runs
-/// no anticheat (`settings::singleplayer_server`), and a shared server
+/// no anticheat (in the game this came from), and a shared server
 /// would read a camera held six blocks over the trees as a hover and
 /// correct it -- which is right of it. A photograph is taken in a world
 /// the photographer owns.
-pub fn forced_eye() -> Option<glam::DVec3> {
-    let raw = std::env::var("PRIMITIVE_EYE").ok()?;
+pub fn forced_eye(env: Env) -> Option<glam::DVec3> {
+    let raw = env.var("EYE")?;
     let mut parts = raw.split([',', ' ']).filter(|part| !part.trim().is_empty());
     let mut next = || parts.next()?.trim().parse::<f64>().ok();
     let (x, y, z) = (next()?, next()?, next()?);
     if ![x, y, z].iter().all(|value| value.is_finite()) {
-        eprintln!("[eye] PRIMITIVE_EYE wants x,y,z in blocks");
+        eprintln!("[eye] {} wants x,y,z in blocks", env.name("EYE"));
         return None;
     }
     Some(glam::DVec3::new(x, y, z))
 }
 
-/// **`PRIMITIVE_EYE_DRIFT=<dx>,<dz>` carries the placed eye along**, in
+/// **`<PREFIX>EYE_DRIFT=<dx>,<dz>` carries the placed eye along**, in
 /// blocks a second on the wall clock from the moment the world is ready.
 ///
 /// It exists for the measurement nobody could take: what streaming costs
@@ -150,11 +151,11 @@ pub fn forced_eye() -> Option<glam::DVec3> {
 /// a hand on a key, and this project's rule for a hand on a key is a hook.
 /// A camera drifting at a fixed height and rate crosses the same ground in
 /// every run, so a run before a change and a run after it stream the same
-/// chunks in the same order. Only alongside `PRIMITIVE_EYE`, and for its
+/// chunks in the same order. Only alongside `<PREFIX>EYE`, and for its
 /// reason only in a world of one's own: a shared server would correct a
 /// camera flying over the trees, rightly.
-pub fn eye_drift() -> glam::DVec2 {
-    let Ok(raw) = std::env::var("PRIMITIVE_EYE_DRIFT") else {
+pub fn eye_drift(env: Env) -> glam::DVec2 {
+    let Some(raw) = env.var("EYE_DRIFT") else {
         return glam::DVec2::ZERO;
     };
     let mut parts = raw.split([',', ' ']).filter(|part| !part.trim().is_empty());
@@ -162,7 +163,7 @@ pub fn eye_drift() -> glam::DVec2 {
     match (next(), next()) {
         (Some(dx), Some(dz)) => glam::DVec2::new(dx, dz),
         _ => {
-            eprintln!("[eye] PRIMITIVE_EYE_DRIFT wants dx,dz in blocks a second");
+            eprintln!("[eye] {} wants dx,dz in blocks a second", env.name("EYE_DRIFT"));
             glam::DVec2::ZERO
         }
     }
@@ -175,7 +176,7 @@ pub fn eye_drift() -> glam::DVec2 {
 /// -- the one this was written for -- is invisible in a still frame and
 /// obvious the moment the player turns: single pixels that flicker as
 /// the sub-pixel alignment between the geometry and the pixel grid
-/// changes. `PRIMITIVE_SHOT` photographs the view the save file happens
+/// changes. `<PREFIX>SHOT` photographs the view the save file happens
 /// to hold, once, and a still photograph of a flicker is a photograph of
 /// nothing. Turning the camera to look at the fault, and turning it a
 /// fraction of a degree between two frames, are both things that were
@@ -184,18 +185,18 @@ pub fn eye_drift() -> glam::DVec2 {
 /// hook rather than a hand-run experiment nobody can repeat.
 ///
 /// ```text
-/// PRIMITIVE_LOOK="135 -8"        # yaw and pitch in degrees
-/// PRIMITIVE_LOOK_SWEEP="16x0.2"  # sixteen shots, a fifth of a degree apart
-/// PRIMITIVE_LOOK_SPIN=240        # or turning at 240 degrees a second
-/// PRIMITIVE_LOOK_SHAKE="40,3"    # or shaking 40 degrees either way, 3 times a second
-/// PRIMITIVE_LOOK_NOD="20,80,6"   # and the look coming down 20 degrees a second, to 80, from 6 s in
+/// <PREFIX>LOOK="135 -8"        # yaw and pitch in degrees
+/// <PREFIX>LOOK_SWEEP="16x0.2"  # sixteen shots, a fifth of a degree apart
+/// <PREFIX>LOOK_SPIN=240        # or turning at 240 degrees a second
+/// <PREFIX>LOOK_SHAKE="40,3"    # or shaking 40 degrees either way, 3 times a second
+/// <PREFIX>LOOK_NOD="20,80,6"   # and the look coming down 20 degrees a second, to 80, from 6 s in
 /// ```
 ///
 /// Yaw is measured the way `Camera::forward` builds it: 0 looks along
 /// +X, 90 along +Z. Pitch is positive upward. Degrees rather than
 /// radians because the number is typed by a person on a command line.
 ///
-/// With a sweep, `PRIMITIVE_SHOT=shot.png` writes `shot.000.png`,
+/// With a sweep, `<PREFIX>SHOT=shot.png` writes `shot.000.png`,
 /// `shot.001.png` and so on, one per frame, so the files can be
 /// subtracted from each other. **Flicker is the difference between
 /// frames, not the brightness inside one** -- a detector that looks for
@@ -209,7 +210,7 @@ pub struct Look {
     pub sweep_step: f32,
     /// How many shots the sweep is. One when no sweep was asked for.
     pub frames: u32,
-    /// Degrees of yaw a second, on the wall clock: `PRIMITIVE_LOOK_SPIN`.
+    /// Degrees of yaw a second, on the wall clock: `<PREFIX>LOOK_SPIN`.
     ///
     /// **A sweep is not a head being turned.** It moves the angle once a
     /// shot, and a shot is a readback and a PNG -- a third of a second a
@@ -218,15 +219,15 @@ pub struct Look {
     /// eases over time sees a still camera. "Если быстро мотать головой,
     /// то солнце чернеет" was about exactly such a thing, and was invisible
     /// in every sweep; this turns the view at a real rate, a frame at a
-    /// time, and `PRIMITIVE_SHOT` catches it mid-turn.
+    /// time, and `<PREFIX>SHOT` catches it mid-turn.
     pub spin: f32,
     /// Degrees either way and turns a second of a head shaken from side to
-    /// side: `PRIMITIVE_LOOK_SHAKE`. A spin never turns back, and what a
+    /// side: `<PREFIX>LOOK_SHAKE`. A spin never turns back, and what a
     /// player does with a mouse is turn back.
     pub shake: (f32, f32),
     /// Degrees a second the look comes down at, on the wall clock, how far
     /// down it stops, and how many seconds into the world it starts:
-    /// `PRIMITIVE_LOOK_NOD="20,80,6"`. "При взгляде вниз
+    /// `<PREFIX>LOOK_NOD="20,80,6"`. "При взгляде вниз
     /// рука трясётся и мерцает" happened while the look went down past the
     /// arms' hand-over, and a look that only turns about the upright never
     /// crosses it.
@@ -234,8 +235,8 @@ pub struct Look {
 }
 
 impl Look {
-    pub fn from_env() -> Option<Look> {
-        let raw = std::env::var("PRIMITIVE_LOOK").ok()?;
+    pub fn from_env(env: Env) -> Option<Look> {
+        let raw = env.var("LOOK")?;
         let mut parts = raw.split_whitespace();
         let yaw_degrees: f32 = parts.next()?.parse().ok()?;
         // Pitch is optional: level is the common case and typing a
@@ -244,23 +245,21 @@ impl Look {
         if !yaw_degrees.is_finite() || !pitch_degrees.is_finite() {
             return None;
         }
-        let (frames, sweep_step) = parse_sweep(std::env::var("PRIMITIVE_LOOK_SWEEP").ok());
+        let (frames, sweep_step) = parse_sweep(env.var("LOOK_SWEEP"));
         Some(Look {
             yaw_degrees,
             pitch_degrees,
             sweep_step,
             frames,
-            spin: std::env::var("PRIMITIVE_LOOK_SPIN").ok().and_then(|v| v.trim().parse::<f32>().ok()).filter(|v| v.is_finite()).unwrap_or(0.0),
-            shake: std::env::var("PRIMITIVE_LOOK_SHAKE")
-                .ok()
+            spin: env.var("LOOK_SPIN").and_then(|v| v.trim().parse::<f32>().ok()).filter(|v| v.is_finite()).unwrap_or(0.0),
+            shake: env.var("LOOK_SHAKE")
                 .and_then(|v| {
                     let (amplitude, rate) = v.split_once(',')?;
                     Some((amplitude.trim().parse::<f32>().ok()?, rate.trim().parse::<f32>().ok()?))
                 })
                 .filter(|(amplitude, rate)| amplitude.is_finite() && rate.is_finite())
                 .unwrap_or((0.0, 0.0)),
-            nod: std::env::var("PRIMITIVE_LOOK_NOD")
-                .ok()
+            nod: env.var("LOOK_NOD")
                 .and_then(|v| {
                     let mut parts = v.split(',').map(|part| part.trim().parse::<f32>().ok());
                     Some((parts.next()??, parts.next()??, parts.next().flatten().unwrap_or(0.0)))
@@ -316,7 +315,7 @@ fn parse_sweep(raw: Option<String>) -> (u32, f32) {
 /// Numbered rather than suffixed with the angle, because the angles are
 /// fractions of a degree and a file called `shot.-0.20.png` sorts
 /// nowhere useful. A single shot keeps the name it was given, so the
-/// plain `PRIMITIVE_SHOT` case is unchanged.
+/// plain `<PREFIX>SHOT` case is unchanged.
 pub fn frame_path(base: &Path, index: u32, frames: u32) -> PathBuf {
     if frames <= 1 {
         return base.to_path_buf();
@@ -476,7 +475,7 @@ mod tests {
         assert_eq!(parse_sweep(Some("16x0.2".into())), (16, 0.2));
         assert_eq!(parse_sweep(Some(" 4 X -1.5 ".into())), (4, -1.5));
         // Nothing asked for, nonsense asked for, and impossible asked
-        // for all mean the same thing: the one frame `PRIMITIVE_SHOT`
+        // for all mean the same thing: the one frame `<PREFIX>SHOT`
         // already promised.
         assert_eq!(parse_sweep(None), (1, 0.0));
         assert_eq!(parse_sweep(Some("16".into())), (1, 0.0));
@@ -505,9 +504,10 @@ mod tests {
         // answer for the case that costs something: an empty variable is
         // somebody clearing it, not somebody asking for a file called
         // "".
-        std::env::set_var("PRIMITIVE_SHOT", "   ");
-        assert!(Pending::from_env().is_none());
-        std::env::remove_var("PRIMITIVE_SHOT");
-        assert!(Pending::from_env().is_none());
+        let env = Env::with_prefix("CAPTURE_TEST_");
+        std::env::set_var("CAPTURE_TEST_SHOT", "   ");
+        assert!(Pending::from_env(env).is_none());
+        std::env::remove_var("CAPTURE_TEST_SHOT");
+        assert!(Pending::from_env(env).is_none());
     }
 }

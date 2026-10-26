@@ -21,21 +21,31 @@ bad_engine_core = { path = "../bad_engine_core" }
 # that cannot be passed to each other.
 wgpu = "0.19"
 glam = "0.27"
+# Vertices, indices and timestamps go to and from the card as the bytes
+# they are laid out as.
+bytemuck = "1"
 # Blocking on the device's answers: a mapped buffer, an error scope, the
 # test device's adapter.
 pollster = "0.3"
 # A frame written to a file (`capture`).
 image = { version = "0.24", default-features = false, features = ["png"] }
 
-[dev-dependencies]
 # The full-screen pass and the split atlas are held to a WGSL validator,
-# the one wgpu itself runs.
+# the one wgpu itself runs. Only for tests -- this crate's and a game's,
+# through `test-support` -- because a shipped game compiles its shaders
+# through wgpu and has no use for a second front end.
+naga = { version = "0.19", features = ["wgsl-in"], optional = true }
+
+[dev-dependencies]
 naga = { version = "0.19", features = ["wgsl-in"] }
 
 [features]
-# **One graphics device for every test in a binary** (`device::test_gpu`),
-# for a game's tests and this crate's own. It was `#[cfg(test)]` while it
-# lived in the game, and a game's test binary cannot see a dependency's
+# **What a game's own tests need of the renderer**, and nothing a player
+# runs: one graphics device for every test in a binary
+# (`device::test_gpu`), the mods' passes drawn over a picture rather than
+# a window (`mod_pass::over_image`) and the validator a pass is held to
+# (`mod_pass::validates`). All of it was `#[cfg(test)]` while it lived in
+# the game, and a game's test binary cannot see a dependency's
 # `cfg(test)`: a game names this feature in its `[dev-dependencies]`, so
-# its tests have the device and its build has no code for one.
-test-gpu = []
+# its tests have the tools and its build has none of them.
+test-support = ["dep:naga"]

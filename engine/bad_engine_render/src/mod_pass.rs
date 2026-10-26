@@ -14,7 +14,7 @@
 //! through `AtlasSplit::specialise`, exactly as the terrain's does -- so a
 //! mod that samples the atlas works on a phone whose GLES offers 256 layers
 //! an array, where an unspecialised shader would draw the wrong picture for
-//! every block past the first array (see `texture::AtlasSplit`).
+//! every block past the first array (see `atlas::AtlasSplit`).
 //!
 //! ## Where it runs, and what was rejected
 //!
@@ -34,8 +34,21 @@
 //! (`GraphicsState::render` tests `is_empty` first), no texture is made and
 //! nothing is copied.
 
-use crate::engine::texture::TextureManager;
-use crate::rustmod::ModPass;
+use crate::atlas::AtlasBinding;
+
+/// A full-screen pass a mod draws over the finished frame: who asked for
+/// it, what it is called in a report, and the WGSL of its one function.
+///
+/// Three strings and nothing of the mod loader's, so that what a pass *is*
+/// can be the engine's while how a mod hands one over -- its registrar,
+/// its stamp, its ABI -- stays the game's.
+#[derive(Clone, Debug)]
+pub struct ModPass {
+    pub owner: String,
+    pub name: String,
+    /// WGSL defining `fn mod_pass(colour: vec4<f32>, uv: vec2<f32>) -> vec4<f32>`.
+    pub wgsl: String,
+}
 
 /// What every mod pass is wrapped in. `{atlas}` is where the atlas
 /// declarations go; the mod's own text follows the prelude.
@@ -105,7 +118,7 @@ impl ModPasses {
     /// Compiles every pass for targets of `format`. A pass whose WGSL does
     /// not compile is left out and named in the report -- **a mod's typo is
     /// a line in the log, not a renderer that will not start**.
-    pub fn new(device: &wgpu::Device, format: wgpu::TextureFormat, textures: &TextureManager, passes: &[ModPass]) -> (Self, Vec<String>) {
+    pub fn new(device: &wgpu::Device, format: wgpu::TextureFormat, binding: &AtlasBinding<'_>, passes: &[ModPass]) -> (Self, Vec<String>) {
         let mut report = Vec::new();
         let frame_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("mod pass frame layout"),
@@ -139,15 +152,15 @@ impl ModPasses {
             ],
         });
         // The atlas the way every pipeline over it takes it: its layout from
-        // the split, its bind group from the split (`texture::AtlasSplit`).
+        // the split, its bind group from the split (`atlas::AtlasSplit`).
         let atlas_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("mod pass atlas layout"),
-            entries: &textures.split.layout_entries(),
+            entries: &binding.split.layout_entries(),
         });
         let atlas = device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("mod pass atlas"),
             layout: &atlas_layout,
-            entries: &textures.bind_entries(&textures.sampler),
+            entries: &binding.bind_entries(),
         });
         let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("mod pass layout"),
@@ -156,7 +169,7 @@ impl ModPasses {
         });
         let mut built = Vec::new();
         for pass in passes {
-            let text = textures.split.specialise(source(pass).into());
+            let text = binding.split.specialise(source(pass).into());
             device.push_error_scope(wgpu::ErrorFilter::Validation);
             let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
                 label: Some(&pass.name),
@@ -285,16 +298,16 @@ impl ModPasses {
 /// it, through [`ModPasses::apply`] itself -- the same copy, the same
 /// pipelines, the same specialised WGSL -- into an `Rgba8UnormSrgb` target
 /// and back. `Err` names a pass that did not compile.
-#[cfg(test)]
-pub(crate) fn over_image(
+#[cfg(any(test, feature = "test-support"))]
+pub fn over_image(
     device: &wgpu::Device,
     queue: &wgpu::Queue,
-    textures: &TextureManager,
+    atlas: &AtlasBinding<'_>,
     passes: &[ModPass],
     image: &image::RgbaImage,
 ) -> Result<image::RgbaImage, String> {
     let format = wgpu::TextureFormat::Rgba8UnormSrgb;
-    let (mut built, report) = ModPasses::new(device, format, textures, passes);
+    let (mut built, report) = ModPasses::new(device, format, atlas, passes);
     if built.built.len() != passes.len() {
         return Err(report.join("; "));
     }
@@ -353,6 +366,19 @@ pub(crate) fn over_image(
     image::RgbaImage::from_raw(width, height, pixels).ok_or_else(|| "the picture came back the wrong size".to_string())
 }
 
+/// **Whether `text` is a shader wgpu would take**, by the validator wgpu
+/// runs: what a test holds a pass to without a device, and what it names
+/// when a pass does not compile.
+#[cfg(any(test, feature = "test-support"))]
+pub fn validates(text: &str) -> Result<(), String> {
+    use naga::valid::{Capabilities, ValidationFlags, Validator};
+    let module = naga::front::wgsl::parse_str(text).map_err(|e| e.emit_to_string(text))?;
+    Validator::new(ValidationFlags::all(), Capabilities::all())
+        .validate(&module)
+        .map(|_| ())
+        .map_err(|e| format!("{e:?}"))
+}
+
 #[cfg(test)]
 #[path = "mod_pass_tests.rs"]
-pub(crate) mod tests;
+mod tests;

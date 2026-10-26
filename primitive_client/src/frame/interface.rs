@@ -549,7 +549,7 @@ pub fn build(
         // reason; a line being typed is the one thing that stays.
         if chat.has_anything_to_draw(now)
             && (!a_screen_is_open || chat.is_typing())
-            && !crate::engine::capture::hud_hidden_by_env()
+            && !crate::engine::capture::hud_hidden_by_env(crate::engine::opt::ENV)
         {
             let from = ui_vertices.len();
             chat.build_into(

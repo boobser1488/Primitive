@@ -186,6 +186,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "bad_engine_render"
+version = "0.1.0"
+dependencies = [
+ "bad_engine_core",
+ "bytemuck",
+ "glam",
+ "image",
+ "naga",
+ "pollster",
+ "wgpu",
+]
+
+[[package]]
 name = "bad_engine_ui"
 version = "0.1.0"
 dependencies = [
@@ -1728,6 +1741,7 @@ dependencies = [
  "anyhow",
  "bad_engine_audio",
  "bad_engine_platform",
+ "bad_engine_render",
  "bad_engine_ui",
  "bincode",
  "bytemuck",

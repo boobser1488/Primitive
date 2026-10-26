@@ -246,10 +246,36 @@
 
 use std::sync::OnceLock;
 
-/// Whether a switch is on, given what it is when nobody sets it. Anything
-/// but `0`, `false`, `off`, `no` and the empty string counts as on, so
-/// `=1` and `=yes` and a bare `=` that the env file wrote as an empty
-/// value all read the way they look.
+/// **Where the game's switches live in the environment**: `PRIMITIVE_`
+/// and then the rest of the name, with the engine's own `BAD_` spelling
+/// read after it (`bad_engine_render::switch`, plan section 2m). Every
+/// switch below keeps the name it has had in scripts, env files on devices
+/// and this repository's notes; `BAD_OPT_LOD=4` now means what
+/// `PRIMITIVE_OPT_LOD=4` does, and where both are set the game's wins.
+///
+/// Handed to every engine module that reads a switch (`capture`), rather
+/// than set once for the process, for the reason the engine gives: a
+/// switch is read once and remembered, and a prefix that arrived late would
+/// be a run that silently read the wrong variable.
+pub const ENV: bad_engine_render::switch::Env = bad_engine_render::switch::Env::with_prefix(PREFIX);
+
+const PREFIX: &str = "PRIMITIVE_";
+
+/// The rest of a switch's name, after the game's prefix. The names in this
+/// file are written whole so that the one people search for is the one
+/// they find; this is where the prefix comes back off them.
+fn rest(name: &str) -> &str {
+    name.strip_prefix(PREFIX).unwrap_or_else(|| panic!("{name} is not one of the game's switches"))
+}
+
+/// A switch's value, under its whole name. See [`ENV`].
+fn var(name: &str) -> Option<String> {
+    ENV.var(rest(name))
+}
+
+/// Whether a switch is on, given what it is when nobody sets it
+/// (`Env::flag_or`: anything but `0`, `false`, `off`, `no` and the empty
+/// string is on).
 ///
 /// **The default is a parameter because a switch that wins becomes the
 /// game.** Trilinear filtering was measured on a device, cost nothing and
@@ -257,29 +283,16 @@ use std::sync::OnceLock;
 /// to stay available, or the next device cannot re-take it.
 /// `PRIMITIVE_OPT_TRILINEAR=0` is the whole reason for the argument.
 fn flag_or(name: &str, default: bool) -> bool {
-    match std::env::var(name) {
-        Ok(value) => !matches!(
-            value.trim().to_ascii_lowercase().as_str(),
-            "" | "0" | "false" | "off" | "no"
-        ),
-        Err(_) => default,
-    }
+    ENV.flag_or(rest(name), default)
 }
 
 /// A number from the environment, or `None` where the variable is absent
 /// or is not a number. **Not a panic and not a default**: a typo in a
 /// file on a phone would otherwise either kill the game at startup or
 /// silently measure the wrong thing, and neither is readable from a
-/// logcat line. It is said out loud instead.
+/// logcat line. It is said out loud instead, as an `[opt]` line.
 fn number<T: std::str::FromStr>(name: &str) -> Option<T> {
-    let raw = std::env::var(name).ok()?;
-    match raw.trim().parse() {
-        Ok(value) => Some(value),
-        Err(_) => {
-            println!("[opt] {name}={raw:?} is not a number, ignored");
-            None
-        }
-    }
+    ENV.number("opt", rest(name))
 }
 
 /// **Minification filters, magnification stays nearest.** On unless the
@@ -666,7 +679,7 @@ pub fn sun_effects(setting: crate::engine::sun_fx::SunEffects) -> crate::engine:
     use crate::engine::sun_fx::SunEffects;
     static OVERRIDE: OnceLock<Option<SunEffects>> = OnceLock::new();
     let forced = OVERRIDE.get_or_init(|| {
-        std::env::var("PRIMITIVE_OPT_SUN").ok().and_then(|value| match value.trim() {
+        var("PRIMITIVE_OPT_SUN").and_then(|value| match value.trim() {
             "off" | "0" => Some(SunEffects::Off),
             "glare" | "1" => Some(SunEffects::Glare),
             "flare" | "2" => Some(SunEffects::Flare),
@@ -712,9 +725,7 @@ pub fn section_cull(multi_draw: bool) -> bool {
 pub fn section_cull_override() -> Option<bool> {
     static OVERRIDE: OnceLock<Option<bool>> = OnceLock::new();
     *OVERRIDE.get_or_init(|| {
-        std::env::var("PRIMITIVE_OPT_SECTION_CULL")
-            .ok()
-            .map(|_| flag_or("PRIMITIVE_OPT_SECTION_CULL", false))
+        var("PRIMITIVE_OPT_SECTION_CULL").map(|_| flag_or("PRIMITIVE_OPT_SECTION_CULL", false))
     })
 }
 
@@ -959,18 +970,15 @@ pub fn block_shade() -> bool {
 /// desktop, and unset leaves the settings file in charge.
 static BLOCK_SHADE_OVERRIDE: OnceLock<Option<bool>> = OnceLock::new();
 
-/// A switch with three answers: on, off, and "nobody said".
+/// A switch with three answers: on, off, and "nobody said"
+/// (`Env::tristate`).
 ///
 /// `flag_or` cannot express the third, because it takes the default *for*
 /// the caller and so an unset variable and a variable set to the default
 /// are the same thing to it. Here they are not: one means the settings
 /// file decides and the other means it does not.
 fn tristate(name: &str) -> Option<bool> {
-    let value = std::env::var(name).ok()?;
-    Some(!matches!(
-        value.trim().to_ascii_lowercase().as_str(),
-        "" | "0" | "false" | "off" | "no"
-    ))
+    ENV.tristate(rest(name))
 }
 
 /// What the settings say, until they say otherwise.
@@ -1036,7 +1044,7 @@ pub fn set_ground_variation(on: bool) -> bool {
 pub fn water_reflections() -> crate::engine::water::Reflections {
     use crate::engine::water::Reflections;
     let forced = WATER_OVERRIDE.get_or_init(|| {
-        std::env::var("PRIMITIVE_OPT_WATER").ok().and_then(|value| match value.trim() {
+        var("PRIMITIVE_OPT_WATER").and_then(|value| match value.trim() {
             "off" | "0" => Some(Reflections::Off),
             "sky" | "1" => Some(Reflections::Sky),
             "full" | "2" => Some(Reflections::Full),

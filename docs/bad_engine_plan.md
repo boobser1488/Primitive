@@ -104,6 +104,7 @@ Each step is one branch merged into `content-1.5` only when: clippy silent; `car
 | 2 | done | `bad_engine_audio`, CHANGELOG "шаг 2" |
 | 3 | done | `bad_engine_ui`, CHANGELOG "шаг 3" |
 | 4 | done | `bad_engine_core`, CHANGELOG "шаг 4", and below |
+| 5 | done, in part (see below) | `bad_engine_render`, CHANGELOG "шаг 5", and below |
 
 **Step 4, what moved into `bad_engine_core`** (`git mv` where a whole file went, re-exports at every old path):
 
@@ -123,6 +124,25 @@ Each step is one branch merged into `content-1.5` only when: clippy silent; `car
 - **The bits inside a `BlockId`** (`VARIANT_SHIFT`, `KIND_MASK`, the wood bits): how the game spends its sixteen bits, named after its furniture and torches. The engine knows the width, not the layout; `BlockTable` (step 6) is where that question comes back.
 - **The tests that need the game**: the two `packed` tests over chunks the game's generator makes stay in `voxel/packed.rs`; the framing test over a real `ServerMessage` stays in `wire/net.rs` (the engine has its own over a stand-in message); the `hook!` tests stay in `rustmod_tests.rs`, where they also prove the re-export a mod uses.
 - **`secure` (Noise)**: `bad_engine_net` per section 3, not core. **`rng`, `WorldClock`**: in `primitive_server`; they go with the server steps (10a) rather than drag server types into core now.
+
+**Step 5, what moved into `bad_engine_render`** (`git mv` where a whole file went, re-exports at every old path):
+
+- `camera`, `frustum`, `sections`, `arena`, `gpu_timing`, `capture`, `mod_pass` (whole files, with their tests). `frustum` and `sections` now read `ChunkPos`, the chunk's sizes and the section height from `bad_engine_core`. The arena's growth arithmetic and its sizes (`grown_capacity`, `INITIAL_*`, `MAX_ARENA_BYTES`) are public so a game can run its own world through them.
+- `atlas`: `AtlasSplit`, `MIN_PER_ARRAY`/`MAX_PER_ARRAY`/`MAX_ARRAYS`, the fetch rewrite (`rewrite_calls`), cut out of `texture.rs` without a character of the arithmetic or the appended WGSL changed. New: `MAX_LAYERS` (2048, what a vertex can name), which the game's `texture.rs` holds equal to `mesh::MAX_TEXTURE_LAYERS` by a compile-time assert; and `AtlasBinding` (the split, one view an array, the sampler), which is what a pass that is not the game's own is handed instead of `TextureManager` (`TextureManager::binding`). `AtlasSplit::ONE` and `layer` are no longer `cfg(test)`.
+- `device`: `instance_flags` (still without `DEBUG`; the game's test that says so stays in `renderer_tests`), `terrain_limits` and `buffer_ceiling` (out of `renderer.rs`; the game re-exports `terrain_limits` there), and `test_gpu`.
+- `switch`: plan item **m**. An `Env` carries a game's prefix (`Env::with_prefix("PRIMITIVE_")`, the game's `opt::ENV`) and reads `<PREFIX>NAME` first and `BAD_NAME` after it; `flag_or`, `tristate` and `number` are the readers `opt.rs` had. Every `PRIMITIVE_OPT_*` and capture switch keeps its name; each also answers to `BAD_*` now. **Handed in as a value, not set once for the process**: every switch is read once into a `OnceLock`, and a process-wide prefix set late would leave a switch read early remembering the wrong variable for the whole run, silently.
+- `ModPass` (three strings) is the engine's; `rustmod` re-exports it, and `ClientRegistrar::render_pass` -- how a mod hands one over -- is the game's.
+- Fingerprints: `bad_engine_render` has its build script and `FINGERPRINT`; the client folds it after platform, audio and ui, so the three fold exactly as before. `STAMP_LAYOUT` unchanged.
+
+**`test_gpu` is in `bad_engine_render` behind `test-support`, not in a `bad_engine_test` crate yet.** Section 3 draws `bad_engine_test` over the renderer, the server and the network (the frame-driven clock, the shot writer, the harness), and two of the three are not in the engine yet; a crate for one function would be kept in step for nothing. One device per test binary still holds: the static lives in one crate, linked once into each binary. When the harness moves (step 10 or 11), `test_gpu` moves into it behind a re-export. The same feature carries `mod_pass::over_image` and `mod_pass::validates` (naga is an optional dependency of it), which the scenarios use.
+
+**What stayed in the game, though the step named it, and why:**
+
+- **`grade`.** It reads its eight numbers out of `shader.wgsl` (`include_str!`), the game's shader until step 8, and those numbers -- the olive, the foliage saturation, the warmth -- are the game's look. It goes with the shaders in step 8, as a function over numbers a game hands it.
+- **The switches of `opt.rs`.** The engine half of it is the mechanism (`switch`, above). The switches themselves either name what the game draws (seasons, twigs, turf lips, snowed turf, drift light, crowns, hollow rock, water look, haze, sun) or rewrite lines of `shader.wgsl`, and the generic ones (trilinear, mip bias, anisotropy, resolution, depth16, section cull, readout) are read by `renderer.rs`, `texture.rs` and the frame loop, all still the game's. Each moves with the code that reads it (step 8 for most); until then `opt.rs` reads them all through the engine's `Env`, and `announce` still prints the one `[opt]` line.
+- **`arena_world_cost_tests`.** It streams, lights and meshes the game's benchmark world; it is the game's measurement of the engine's arithmetic, and lives in `engine/arena_world_cost_tests.rs` in the client.
+- **The atlas's tests over the game's shaders** (`the_split_shaders_compile_...`, `a_phone_with_the_gles_minimum_...`, `an_atlas_the_device_can_hold_whole_...`, `the_device_makes_every_array_...`) stay in `texture_tests.rs`: they hold *this* game's shaders and texture count to the contract. The round trip at every array boundary moved to the engine, which also gained a stand-in shader fetched every way a shader can, split and validated.
+- **The capture switches' meaning in the game's loop** (`lib.rs` passes `engine::opt::ENV` to `Pending::from_env`, `Look::from_env`, `forced_eye`, `eye_drift`, `hud_hidden_by_env`) -- the call sites changed by one argument; the behaviour did not.
 
 ## 5. Risks — do not
 

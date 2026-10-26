@@ -34,6 +34,15 @@
 //! | `font`     | the bitmap glyphs the UI layer draws with               |
 //! | `capture`  | one frame of it, written to a PNG                        |
 //!
+//! ## What is Bad Engine's now
+//!
+//! `camera`, `frustum`, `sections`, `arena`, `gpu_timing`, `capture` and
+//! `mod_pass` are `bad_engine_render`'s since Bad Engine step 5, and are
+//! re-exported here under the names they always had, as are the atlas's
+//! split (`texture::AtlasSplit`), [`instance_flags`] and `test_gpu`. The
+//! renderer, the shaders, the pictures and every switch that names what
+//! the game draws are still here (`docs/bad_engine_plan.md`, step 5).
+//!
 //! ## The three seams that go the other way
 //!
 //! `renderer` imports the vertex layouts of the hotbar, the remote
@@ -45,10 +54,13 @@
 //! caller to satisfy the diagram. Noted rather than hidden: they are the
 //! only upward references in this layer, and they carry no behaviour.
 
-pub mod arena;
+pub use bad_engine_render::arena;
+/// What a real world asks of the arena, measured without a GPU: the
+/// engine's growth arithmetic over the game's own terrain. See the file.
+#[cfg(test)]
+mod arena_world_cost_tests;
 pub mod breeze;
-pub mod capture;
-pub mod camera;
+pub use bad_engine_render::{camera, capture};
 pub mod critters;
 pub mod curvature;
 pub mod pebble_art;
@@ -56,9 +68,7 @@ pub mod font;
 pub mod fog;
 pub mod grade;
 pub mod haze;
-pub mod frustum;
-pub mod sections;
-pub mod gpu_timing;
+pub use bad_engine_render::{frustum, gpu_timing, sections};
 pub mod item_model;
 pub mod lamp_shadow;
 /// The lean-to's model held to its colliders, its aim and its light.
@@ -69,7 +79,7 @@ pub mod lod;
 pub mod map_paper;
 pub mod meadow;
 // A Rust mod's full-screen pass over the frame. See `rustmod`.
-pub mod mod_pass;
+pub use bad_engine_render::mod_pass;
 pub mod mesh;
 /// Every model held to the collider it is walked into as.
 #[cfg(test)]
@@ -95,106 +105,12 @@ pub mod tracks;
 pub mod water;
 pub mod year;
 
-/// **wgpu's flags for a build, less `DEBUG`**: validation where the build
-/// has it, and never the shader's source carried into the SPIR-V.
-///
-/// `InstanceFlags::DEBUG` -- on in every build with debug assertions, which
-/// is every `cargo test` and every plain `cargo build` -- makes wgpu 0.19
-/// hand naga the WGSL text to write into the module as debug information,
-/// and naga 0.19 writes all of it into **one** `OpSource` instruction. An
-/// instruction's length is sixteen bits of words, so a source past
-/// 262,123 bytes wraps the count and the module is garbage. NVIDIA's
-/// driver does not refuse it: on the GTX 1050 Ti it lost the device (or
-/// took the process down outright) compiling *any* pipeline over the
-/// terrain shader, the cracks' included.
-///
-/// `shader.wgsl` crossed that line on 2026-10-25 by a few kilobytes of
-/// comment, adding the water lid -- and since the size was the whole of it,
-/// it looked like a driver cliff in the arithmetic: twenty small unused
-/// functions crashed it, a comment taken out cured it. A release build was
-/// never affected (no `DEBUG`), so the game shipped fine and only the tools
-/// and the tests fell over; this keeps the two the same.
-///
-/// Rejected: keeping the shader under 256 KiB. It is the one file this
-/// project explains itself in most, and a ceiling on its comments would be
-/// a ceiling on the explanations.
-pub fn instance_flags() -> wgpu::InstanceFlags {
-    wgpu::InstanceFlags::from_build_config().difference(wgpu::InstanceFlags::DEBUG)
-}
+/// **wgpu's flags for a build, less `DEBUG`** -- the engine's, and never to
+/// be put back: see `bad_engine_render::device::instance_flags` for the
+/// `OpSource` that `shader.wgsl` overflows.
+pub use bad_engine_render::device::instance_flags;
 
-/// One graphics device, shared by every test that needs one.
-///
-/// ## Why one, and why it is not a tidy-up
-///
-/// Because the suite was crashing. Each GPU test used to build its own
-/// `Instance`, adapter and `Device` -- two copies of the same twenty
-/// lines, in `arena` and in `renderer` -- and cargo runs tests on
-/// several threads at once. Creating and dropping graphics devices
-/// concurrently is the thing drivers are worst at: the run died with
-/// `STATUS_ACCESS_VIOLATION` about one time in three, somewhere inside
-/// the driver and never in the same test twice.
-///
-/// A suite that fails a third of the time is worse than a suite that
-/// fails: "the tests are green" stops being a fact and becomes a thing
-/// you re-run until it is true, and a real failure hides in the noise.
-/// This project's standard is that the tests pass, so the flake had to
-/// go.
-///
-/// One device, made once, handed out by reference. It is never dropped
-/// -- the process ends holding it, which is the one time letting a
-/// resource leak is right: there is no thread left to race with.
-///
-/// `None` on a machine with no GPU at all, which is a CI runner. The
-/// tests that need one say so and pass, because a suite that cannot be
-/// run where it is most wanted is a suite nobody runs.
-///
-/// Made with [`instance_flags`], as the game's is, for the reason given
-/// there.
+/// One graphics device, shared by every test that needs one -- the
+/// engine's, one per test binary. See `bad_engine_render::device::test_gpu`.
 #[cfg(test)]
-pub fn test_gpu() -> Option<&'static (wgpu::Device, wgpu::Queue)> {
-    static DEVICE: std::sync::OnceLock<Option<(wgpu::Device, wgpu::Queue)>> =
-        std::sync::OnceLock::new();
-    DEVICE
-        .get_or_init(|| {
-            let instance = wgpu::Instance::new(wgpu::InstanceDescriptor {
-                backends: wgpu::Backends::all(),
-                flags: instance_flags(),
-                ..Default::default()
-            });
-            let adapter =
-                pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
-                    power_preference: wgpu::PowerPreference::HighPerformance,
-                    compatible_surface: None,
-                    force_fallback_adapter: false,
-                }))?;
-            // **A software rasteriser is not a GPU.** A Windows runner has
-            // no graphics card but does have WARP, and wgpu hands it out as
-            // an adapter like any other: every GPU test then ran on the
-            // processor, and the client's test binary died on the runner
-            // with a bare exit code and no test named -- while passing on
-            // any machine with a real card. `None` is what this function
-            // promises a machine without one.
-            if adapter.get_info().device_type == wgpu::DeviceType::Cpu {
-                return None;
-            }
-            // **The limits the game asks for, not wgpu's defaults.**
-            // A test device made with the defaults is capped at 256
-            // texture array layers while the real one is not (see
-            // `renderer::terrain_limits`), and the difference is not
-            // academic: the atlas is larger than that, so every GPU test
-            // would fail to load the textures the game loads fine.
-            pollster::block_on(adapter.request_device(
-                &wgpu::DeviceDescriptor {
-                    label: Some("the test device"),
-                    // The one optional feature a tool asks for: counting
-                    // fragments (`draw_scene`'s overdraw line). Taken only
-                    // where offered, so nothing else can come to depend on it.
-                    required_features: adapter.features() & wgpu::Features::PIPELINE_STATISTICS_QUERY,
-                    required_limits: crate::engine::renderer::terrain_limits(&adapter),
-                },
-                None,
-            ))
-            .ok()
-        })
-        .as_ref()
-}
+pub use bad_engine_render::device::test_gpu;

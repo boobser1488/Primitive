@@ -163,38 +163,6 @@ fn the_whole_atlas_fits_in_what_the_gles_minimum_can_address() {
     assert_eq!(AtlasSplit::new(total, MAX_PER_ARRAY).arrays, 1, "{total} layers split on Vulkan");
 }
 
-/// **A layer comes back from its array and slot**, at every edge an
-/// array has. A slip of one here is not a crash: it is the last
-/// picture of one array drawn where the first of the next belongs --
-/// one block in the world in somebody else's texture, on phones only.
-#[test]
-fn a_layer_comes_back_from_its_array_and_slot_at_every_array_boundary() {
-    let layers = crate::engine::mesh::MAX_TEXTURE_LAYERS;
-    for ceiling in [MIN_PER_ARRAY, 300, 512, 1000, 1024] {
-        let split = AtlasSplit::new(layers, ceiling);
-        assert!(split.addresses(layers), "{ceiling}: {split:?} cannot address {layers}");
-        let depths: u32 = (0..split.arrays).map(|a| split.depth(a, layers)).sum();
-        assert_eq!(depths, layers, "{ceiling}: the arrays do not hold the atlas exactly");
-        let mut edges = vec![0, layers - 1];
-        for array in 1..split.arrays {
-            let first = array * split.per_array;
-            edges.extend([first - 1, first, first + 1]);
-        }
-        for layer in edges {
-            let (array, slot) = split.locate(layer);
-            assert!(array < split.arrays, "{ceiling}: layer {layer} in array {array}");
-            assert!(
-                slot < split.depth(array, layers),
-                "{ceiling}: layer {layer} is slot {slot} of an array {} deep",
-                split.depth(array, layers)
-            );
-            assert_eq!(split.layer(array, slot), layer, "{ceiling}: layer {layer} did not come back");
-        }
-        assert_eq!(split.locate(split.per_array - 1), (0, split.per_array - 1));
-        assert_eq!(split.locate(split.per_array), (1, 0));
-    }
-}
-
 /// **Where one array holds the atlas, one array is what is made** --
 /// and the shaders are the text in their files, so the frame on a
 /// desktop is the frame from before the split existed.
