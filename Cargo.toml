@@ -78,6 +78,11 @@ members = [
     # flags and limits and the one test device. The renderer, its shaders,
     # the colour grade and every switch naming what the game draws stayed.
     "engine/bad_engine_render",
+    # Step 6: the block table -- one row of facts per id, filled by the
+    # game from its predicates (in the core) -- and the light, which reads
+    # it instead of the predicates (`bad_engine_voxel`). Which blocks hold
+    # light, and every exception the predicates argue, stayed in the game.
+    "engine/bad_engine_voxel",
 ]
 
 [workspace.package]
@@ -224,6 +229,13 @@ opt-level = 2
 # above it would drop to 1 in every debug build and test the day it moved
 # -- a move that made the scenarios slower for no change in the code.
 [profile.dev.package.bad_engine_core]
+opt-level = 2
+
+# **The light at the level it was built at in the shared crate**, for the
+# core's reason above: the flood-fill moved here at Bad Engine step 6, and
+# at `"*"`'s 1 every scenario that streams terrain would have lit it slower
+# for no change in the code.
+[profile.dev.package.bad_engine_voxel]
 opt-level = 2
 
 # **Code that only runs inside the compiler, unoptimised.** Proc macros

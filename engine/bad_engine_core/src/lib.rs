@@ -4,6 +4,7 @@
 //! | module        | what it settles                                         |
 //! |---------------|---------------------------------------------------------|
 //! | `chunk`       | the block id, a chunk's size and place, its blocks, how it travels |
+//! | `block_table` | what the engine knows about each id, as a row the game fills |
 //! | `packed`      | how a chunk and its light are kept in memory, a section at a time |
 //! | `wrap`        | a world closed east to west: one number and the range x is kept in |
 //! | `net`         | length-prefixed framing over a stream                   |
@@ -23,9 +24,10 @@
 //! Any block by name. The engine knows exactly one id, [`AIR`], the empty
 //! cell a chunk is born full of; what any other id *is* -- solid, lit,
 //! wet -- is the game's, and reaches the engine as a table the game fills
-//! (a later step), never as a constant the engine names.
+//! ([`BlockTable`]), never as a constant the engine names.
 
 pub mod adopt;
+pub mod block_table;
 pub mod chunk;
 pub mod fingerprint;
 pub mod hook;
@@ -34,4 +36,5 @@ pub mod packed;
 pub mod wrap;
 
 pub use chunk::{BlockId, Chunk, ChunkPos, AIR, CHUNK_SIZE_X, CHUNK_SIZE_Y, CHUNK_SIZE_Z, CHUNK_VOLUME};
+pub use block_table::{BlockFacts, BlockTable, MAX_LIGHT};
 pub use fingerprint::FINGERPRINT;
