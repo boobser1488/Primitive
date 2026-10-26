@@ -689,8 +689,11 @@ fn a_pebble_thrown_at_a_hive_only_stirs_it_and_a_thrown_axe_shakes_the_honey_dow
     assert!(shaken, "a thrown axe did not shake the hive: arrows {:?}, axes on the ground {:?}, hive {:?}", s.server().arrows(), s.server().items_of(t::BLOCK_IRON_AXE), s.block(hive));
     let left = s.block(hive).map(honey_in).unwrap();
     s.until_both(&mut other, 1.0, |_, _| false);
-    let fallen = s.server().items_of(primitive_shared::types::BLOCK_HONEY).len();
-    assert_eq!(usize::from(HIVE_FULL - left), fallen, "{left} combs left in the hive and {fallen} on the ground");
+    // Counted by what is in the stacks: two combs that fell together may lie
+    // as one stack of two, which is how this went red one run in four on a
+    // loaded machine when it counted the stacks.
+    let fallen = s.server().count_on_the_ground(primitive_shared::types::BLOCK_HONEY);
+    assert_eq!(u32::from(HIVE_FULL - left), fallen, "{left} combs left in the hive and {fallen} on the ground");
     assert!(s.health < health, "a raid from five blocks stung nobody");
     // The watcher walks up and looks at what is left of the hive and at what
     // lies below it.

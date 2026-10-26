@@ -1229,6 +1229,20 @@ impl Server {
             .collect()
     }
 
+    /// How many of `block` lie on the ground in all, stacks counted by what
+    /// is in them: two combs that fell together and lie as one stack of two
+    /// are two (`items_of` is one place per stack).
+    pub fn count_on_the_ground(&self, block: primitive_shared::types::BlockId) -> u32 {
+        self.ctx
+            .items
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .iter()
+            .filter(|item| primitive_shared::types::block_kind(item.block) == primitive_shared::types::block_kind(block))
+            .map(|item| item.count)
+            .sum()
+    }
+
     /// An animal of `species` at `at`, for a scenario: the spawner's own
     /// `Animals::spawn`, so it is capped and announced like any other.
     pub fn spawn_animal(&self, species: primitive_shared::animals::Species, at: (f32, f32, f32)) -> Option<primitive_shared::protocol::EntityId> {
