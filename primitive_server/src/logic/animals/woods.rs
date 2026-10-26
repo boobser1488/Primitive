@@ -970,6 +970,41 @@ pub(super) const FROG_HUSHES_FOR: f32 = 12.0;
 /// at six, a walking one at ten, a running one at sixteen.
 const HUSH_REACH: (f32, f32) = (4.0, 6.0);
 
+/// Does a frog hear this person, this far off? See `HUSH_REACH`.
+fn frog_hears(figure: &Figure, distance: f32) -> bool {
+    distance <= HUSH_REACH.0 + HUSH_REACH.1 * figure.loudness
+}
+
+/// **Would a frog that is still singing go quiet for somebody, if it thought
+/// now?** Asked by `think`'s listen between thoughts, twice a second, which
+/// brings the next thought forward when it says yes.
+///
+/// **The frog's own reach, not the shared ears'.** The listen used to be
+/// `notice` and nothing else, which hears a walker at `Species::hearing` --
+/// seven blocks for a frog -- while the frog goes quiet at ten and bolts
+/// inside five (`awareness`). At ease a frog thinks every two to five
+/// seconds, so a frog went quiet at ten only if one of those thoughts
+/// happened to fall in the second and a bit the walk spends between ten and
+/// five. Otherwise the listen was its only other chance, and that left it two
+/// blocks, seven to five, while a walker covers two and a bit between
+/// listens: mostly the frog went quiet with the player a few strides off,
+/// and now and then the listen stepped clean over the two blocks and the
+/// frog bolted for the water without going quiet first. The marsh scenario
+/// went red so in one or two runs of sixteen with four copies of it running
+/// at once. The dice it lost on come from the clock (`Animals::new`), so a
+/// player walking up to a pond drew the same lottery. With the listen
+/// reaching as far as the hush, a walker is heard between ten and eight
+/// blocks off, still more than half a second short of the bolt.
+///
+/// Only for people: an animal that means harm (`FROG_HUSHES_FOR`) is still
+/// noticed at the thought, which is the only tick the neighbour scan is paid
+/// for.
+pub(super) fn frog_would_hush(animal: &Animal, figures: &[Figure]) -> bool {
+    animal.species == Species::Frog
+        && animal.wary_for <= 0.0
+        && figures.iter().any(|f| frog_hears(f, (f.at.0 - animal.at().0).hypot(f.at.2 - animal.at().2)))
+}
+
 /// **The frog**: goes quiet when anything comes near, and keeps to its water.
 ///
 /// The quiet is `Attitude::Alert` held for `HUSH_SECONDS` -- the client's
@@ -980,8 +1015,8 @@ const HUSH_REACH: (f32, f32) = (4.0, 6.0);
 fn frog(animal: &mut Animal, figures: &[Figure], seen: &Neighbours, world: &dyn BlockWorld, rng: &mut Rng) -> bool {
     let heard = figures
         .iter()
-        .map(|f| (f.at, (f.at.0 - animal.at().0).hypot(f.at.2 - animal.at().2), f.loudness))
-        .find(|&(_, d, loud)| d <= HUSH_REACH.0 + HUSH_REACH.1 * loud)
+        .map(|f| (f.at, (f.at.0 - animal.at().0).hypot(f.at.2 - animal.at().2), f))
+        .find(|&(_, d, f)| frog_hears(f, d))
         .map(|(at, d, _)| (at, d))
         .or_else(|| seen.threat.map(|at| (at, (at.0 - animal.at().0).hypot(at.2 - animal.at().2))));
     if let Some((at, distance)) = heard {

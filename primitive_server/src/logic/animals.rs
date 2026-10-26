@@ -6941,7 +6941,12 @@ fn think(
             let acuity = seabird_reach(animal, 1.0, world, time_of_day);
             let mut no_rays = 0;
             let mut ears = Senses { figures: senses.figures, wind: senses.wind, rays: &mut no_rays };
-            if matches!(notice(world, animal, &mut ears, acuity), Some((_, _, _, Perception::Sure | Perception::Maybe))) {
+            // ...and a frog listens out to where it would go quiet, which is
+            // further than its ears reach for anything else: see
+            // `woods::frog_would_hush`.
+            if matches!(notice(world, animal, &mut ears, acuity), Some((_, _, _, Perception::Sure | Perception::Maybe)))
+                || woods::frog_would_hush(animal, senses.figures)
+            {
                 animal.next_thought = 0.0;
             }
         }
