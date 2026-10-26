@@ -708,3 +708,43 @@ fn backing_off_with_the_sprint_held_fits_inside_the_servers_pace_for_backing_off
     let pace = backer.horizontal_speed();
     assert!(pace < BACKING_SPEED, "backing off with the sprint held is {pace} b/s, past the server's {BACKING_SPEED}");
 }
+
+/// **One sweep, two worlds, the same boxes.** The client walks its chunk
+/// store and the server its cached world, both through the engine's walk
+/// (`bad_engine_voxel::collide::for_each_box`) and the game's one answer for
+/// what a block is to a body (`collider::BodyBoxes`). Asked of the same
+/// ground strewn with every partial block, the two must hand over the same
+/// boxes in the same order, bit for bit -- a store that answered a column
+/// differently (a wrap, an edge of the world, an unarrived chunk taken for
+/// air) is a wall one side walks into and the other does not.
+#[test]
+fn the_server_and_the_client_hand_the_sweep_the_same_boxes() {
+    use primitive_shared::collider::{for_each_box, sweep_axis, BodyBoxes};
+    let chunks = super::sweep_identity_tests::strewn_world();
+    let world = World::new(1337, 64);
+    for cx in -1..=1 {
+        for cz in -1..=1 {
+            world.insert(chunks.get(ChunkPos::new(cx, cz)).expect("the strewn world is nine chunks").unpack());
+        }
+    }
+    let generator = primitive_shared::worldgen::WorldGen::new(1337);
+    let mut compared = 0usize;
+    for gz in -20..36 {
+        for gx in -20..36 {
+            let y = generator.height_at(gx, gz) as f32 + 0.5;
+            let min = [gx as f32 + 0.2, y, gz as f32 + 0.4];
+            let max = [gx as f32 + 0.8, y + 1.8, gz as f32 + 1.0];
+            let (mut client, mut server) = (Vec::new(), Vec::new());
+            for_each_box(&chunks, &BodyBoxes, min, max, |lo, hi, bark| client.push((lo, hi, bark)));
+            for_each_box(&world, &BodyBoxes, min, max, |lo, hi, bark| server.push((lo, hi, bark)));
+            assert_eq!(client, server, "the two sides see different boxes round ({gx}, {y}, {gz})");
+            for axis in 0..3 {
+                let a = sweep_axis(&chunks, &BodyBoxes, min, max, -0.6, axis, []);
+                let b = sweep_axis(&world, &BodyBoxes, min, max, -0.6, axis, []);
+                assert_eq!(a, b, "the two sides sweep differently at ({gx}, {y}, {gz}) along {axis}");
+            }
+            compared += client.len();
+        }
+    }
+    assert!(compared > 2_000, "only {compared} boxes compared: the strewn world is mostly air");
+}

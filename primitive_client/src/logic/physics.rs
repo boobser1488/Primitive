@@ -16,6 +16,7 @@
 use glam::{DVec3, Vec3};
 
 use crate::logic::chunk_manager::ChunkManager;
+use primitive_shared::collider::{self, BodyBoxes, CellColumn, Cells, Contact};
 
 // Re-exported from the shared crate so the client and the server can't
 // drift apart on what counts as "inside a player".
@@ -23,13 +24,11 @@ pub use primitive_shared::geometry::{
     EYE_HEIGHT, PLAYER_HALF_WIDTH, PLAYER_HEIGHT, PLAYER_STEP_HEIGHT,
 };
 
-/// How much clearance a resolved collision leaves.
-///
-/// A sweep that puts the collider exactly against a face leaves the two
-/// touching, and the next frame's overlap test then has to decide what
-/// "exactly touching" means with numbers that have already been rounded
-/// twice. A tenth of a millimetre is invisible and removes the question.
-const CONTACT_SKIN: f32 = 1e-4;
+/// How much clearance a resolved collision leaves: the engine's sweep's own
+/// (`bad_engine_voxel::collide`, whose note says why a tenth of a
+/// millimetre), named here because the step, the settle and the escape add
+/// it to their own arithmetic and must add the same number the sweep does.
+use primitive_shared::collider::CONTACT_SKIN;
 
 /// How long the view takes to catch up with a step.
 ///
@@ -599,15 +598,15 @@ const FLY_CLIMB_FACTOR: f32 = 0.8;
 /// `protocol::ServerMessage::Flight`.
 pub const DEFAULT_FLY_SPEED: f32 = 12.0;
 
-/// What the collider asks of the world: a column of cells, or one cell.
+/// What the collider asks of the world: a column of cells, or one cell
+/// (the engine's [`Cells`], which the sweep walks), and the two things only
+/// this game's player asks besides.
 ///
 /// A trait rather than the chunk store itself so that the same sweep can be
 /// run against the store as it is (the tests, which stand near zero) and
 /// against the store seen from beside the player ([`Local`]), which is what
 /// `update` does.
-pub trait Solids {
-    fn column(&self, bx: i32, bz: i32) -> Option<crate::logic::chunk_manager::Column<'_>>;
-    fn block_at(&self, x: i32, y: i32, z: i32) -> Option<primitive_shared::types::BlockId>;
+pub trait Solids: Cells {
     /// A raft, as this view of the world measures it.
     fn deck(&self, deck: &primitive_shared::raft::Body) -> primitive_shared::raft::Body {
         *deck
@@ -619,7 +618,8 @@ pub trait Solids {
     }
 }
 
-impl Solids for ChunkManager {
+impl Cells for ChunkManager {
+    type Column<'a> = crate::logic::chunk_manager::Column<'a>;
     #[inline]
     fn column(&self, bx: i32, bz: i32) -> Option<crate::logic::chunk_manager::Column<'_>> {
         ChunkManager::column(self, bx, bz)
@@ -627,6 +627,15 @@ impl Solids for ChunkManager {
     #[inline]
     fn block_at(&self, x: i32, y: i32, z: i32) -> Option<primitive_shared::types::BlockId> {
         ChunkManager::block_at(self, x, y, z)
+    }
+}
+
+impl Solids for ChunkManager {}
+
+impl CellColumn for crate::logic::chunk_manager::Column<'_> {
+    #[inline]
+    fn block(&self, y: i32) -> primitive_shared::types::BlockId {
+        crate::logic::chunk_manager::Column::block(self, y)
     }
 }
 
@@ -693,6 +702,18 @@ impl<'a> Local<'a> {
 
 }
 
+impl Cells for Local<'_> {
+    type Column<'a> = crate::logic::chunk_manager::Column<'a> where Self: 'a;
+    #[inline]
+    fn column(&self, bx: i32, bz: i32) -> Option<crate::logic::chunk_manager::Column<'_>> {
+        self.chunks.column(bx + self.x, bz + self.z)
+    }
+    #[inline]
+    fn block_at(&self, x: i32, y: i32, z: i32) -> Option<primitive_shared::types::BlockId> {
+        self.chunks.block_at(x + self.x, y, z + self.z)
+    }
+}
+
 impl Solids for Local<'_> {
     /// A raft, moved into the frame.
     fn deck(&self, deck: &primitive_shared::raft::Body) -> primitive_shared::raft::Body {
@@ -701,14 +722,6 @@ impl Solids for Local<'_> {
             z: deck.z - f64::from(self.z),
             ..*deck
         }
-    }
-    #[inline]
-    fn column(&self, bx: i32, bz: i32) -> Option<crate::logic::chunk_manager::Column<'_>> {
-        self.chunks.column(bx + self.x, bz + self.z)
-    }
-    #[inline]
-    fn block_at(&self, x: i32, y: i32, z: i32) -> Option<primitive_shared::types::BlockId> {
-        self.chunks.block_at(x + self.x, y, z + self.z)
     }
     fn frame(&self) -> (i32, i32) {
         (self.x, self.z)
@@ -2917,13 +2930,6 @@ pub fn ground_under(chunks: &impl Solids, min: Vec3, max: Vec3) -> Option<f32> {
 /// Hands every solid block box overlapping the world-space region to
 /// `visit`.
 ///
-/// Column by column rather than cell by cell. The block store is a hash
-/// map keyed by chunk, so asking it for a cell costs a hash; a player's
-/// collider spans four columns and three cells of height, which is
-/// twelve hashes for four chunks' worth of answer. Physics runs this
-/// three times a frame (once per axis) plus once more to settle, so the
-/// difference is not academic.
-///
 /// **Every collision the player has comes through here**, which is why
 /// the box itself is not computed here. `sweep_axis`, `escape_solids`,
 /// `settle_onto_step`, the ground probe and the penetration assert all
@@ -2932,15 +2938,11 @@ pub fn ground_under(chunks: &impl Solids, min: Vec3, max: Vec3) -> Option<f32> {
 /// believes the same thing because `geometry::block_box` is what
 /// `block_overlaps_player` reads when it refuses a placement.
 ///
-/// **And the ring of columns round the region, for a palm.** A leaning palm
-/// is walked into at its bark (`geometry::for_each_block_box`), and its bark
-/// stands out of the piece it grew in by up to `geometry::BOX_OVERHANG` --
-/// so a player whose collider was wholly in the cell beside a trunk walked
-/// through the lean, because that cell was all this looked at. The ring is
-/// asked for palms and nothing else, and a palm's slice is handed over only
-/// where it reaches into the region: `settle_onto_step` lifts onto any box
-/// top within a step and asks no more, and a slice a quarter of a cell tall
-/// standing beside the player is not something to be lifted onto.
+/// The walk over the cells -- column by column, the ring round the region
+/// for a leaning palm, an unarrived chunk as nothing -- is the engine's
+/// since Bad Engine step 7 (`bad_engine_voxel::collide::for_each_box`); what
+/// a block's boxes are is this game's, in the shared crate
+/// (`collider::BodyBoxes`), where the server reads the same answer.
 fn for_each_solid(
     chunks: &impl Solids,
     min: Vec3,
@@ -2952,192 +2954,31 @@ fn for_each_solid(
 
 /// `for_each_solid`, saying of each box whether it is **bark** -- a slice of
 /// a palm's trunk -- which is walked into like anything else and is never
-/// stepped or lifted onto.
-///
-/// "когда пытался залезть на пальму от 1 шага влез почти на верхушку с
-/// огромной скоростью". A palm's trunk is collided as quarter-cell slices
-/// that move sideways with its lean (`palm::trunk_slices`), so its side is a
-/// staircase of treads a sixteenth wide and a quarter high -- and a quarter is
-/// under `PLAYER_STEP_HEIGHT`. Walking into it zeroed the speed along the
-/// lean; the next frame's travel, re-accelerating from nothing, was shorter
-/// than the offset to the next slice, so `try_step`'s "the move has to finish
-/// up there" held and the player went up a quarter. Every frame or two: four
-/// and three-quarter blocks in twenty-two frames, measured, with the client
-/// honestly reporting ground under its feet the whole way -- which is why
-/// the server's ascent check never said a word.
-///
-/// Three ways out were weighed:
-///
-/// * *One box per cell for stepping, the slices for walking into.* A player
-///   would then step onto the air beside a lean, the invisible ledge the
-///   slices were brought in to remove.
-/// * *A minimum tread for any step* -- nothing narrower than some fraction
-///   of the collider can be stepped onto. It is a new number every solid in
-///   the game would be measured against, for one trunk, and the half-block
-///   slab a player lays against a wall is exactly as narrow at its edge.
-/// * **Bark is not a step (chosen).** Nothing in the game climbs a palm --
-///   coconuts are shaken down (`GUIDE.md`) -- so the trunk is what a wall is
-///   to the step, the settle and the escape upward: something to walk into
-///   and round. The tag rides out of the one function that already knows a
-///   box is a palm's.
-///
-/// **The wood of every other tree is not bark**, though it is walked into at
-/// its shape the same way ("добавь коллизию веткам", `branch`). The ratchet
-/// needs treads that climb: a palm's quarter slices stand a quarter apart all
-/// the way up. A branch's horizontal wood is centred on the middle of its cell,
-/// so its tops lie between nine and sixteen sixteenths of that cell -- two
-/// pieces at one height are at most seven sixteenths apart, and the next
-/// height is a whole cell further, which no step reaches. What tagging it would
-/// cost is real: a limb tapers a sixteenth a piece toward its tip, and a player
-/// walking along one toward the trunk would be stopped by every taper.
-/// `walking_into_a_tree_from_any_side_never_lifts_a_player_more_than_a_step`
-/// holds the argument to the generator's own trees.
+/// stepped or lifted onto. Why a palm and nothing else, and the three ways
+/// out that were weighed, are written at `collider::BodyBoxes`.
+#[inline]
 fn for_each_solid_tagged(
     chunks: &impl Solids,
     min: Vec3,
     max: Vec3,
-    mut visit: impl FnMut([f32; 3], [f32; 3], bool),
+    visit: impl FnMut([f32; 3], [f32; 3], bool),
 ) {
-    use primitive_shared::geometry::BOX_OVERHANG;
-    use primitive_shared::types::{block_kind, BLOCK_AIR, BLOCK_PALM_TRUNK};
-    let (x0, x1) = (min.x.floor() as i32, (max.x - CONTACT_SKIN).floor() as i32);
-    let (y0, y1) = (min.y.floor() as i32, (max.y - CONTACT_SKIN).floor() as i32);
-    let (z0, z1) = (min.z.floor() as i32, (max.z - CONTACT_SKIN).floor() as i32);
-    let (ring_x0, ring_x1) = ((min.x - BOX_OVERHANG).floor() as i32, (max.x - CONTACT_SKIN + BOX_OVERHANG).floor() as i32);
-    let (ring_z0, ring_z1) = ((min.z - BOX_OVERHANG).floor() as i32, (max.z - CONTACT_SKIN + BOX_OVERHANG).floor() as i32);
-    let reaches_in = |bmin: [f32; 3], bmax: [f32; 3]| {
-        bmin[0] < max.x - CONTACT_SKIN && bmax[0] > min.x && bmin[2] < max.z - CONTACT_SKIN && bmax[2] > min.z
-    };
+    collider::for_each_box(chunks, &BodyBoxes, min.into(), max.into(), visit);
+}
 
-    for bz in ring_z0..=ring_z1 {
-        for bx in ring_x0..=ring_x1 {
-            let ring = !(x0..=x1).contains(&bx) || !(z0..=z1).contains(&bz);
-            let Some(column) = chunks.column(bx, bz) else {
-                // A chunk that has not arrived is nothing to collide
-                // with, and it has to stay that way.
-                //
-                // **This was briefly a wall**, on the argument that
-                // falling out of the world at the edge of the loaded
-                // area is worse than being stopped by something
-                // invisible. It made things very much worse. A player
-                // walking normally straddles a chunk seam several times
-                // a minute, and the column on the far side of it is
-                // *routinely* a frame or two behind -- so the collider
-                // was inside a wall constantly, and `escape_solids`,
-                // whose whole job is to push a player out of a wall,
-                // teleported them a metre sideways every time it
-                // happened. A rule that fires on the exception has to
-                // be right about the exception; this one turned the
-                // ordinary case into the exception.
-                //
-                // Falling through an unarrived chunk is what the
-                // loading gate is for: physics does not run until the
-                // 3x3 around the player is in.
-                continue;
-            };
-            for by in y0..=y1 {
-                let block = column.block(by);
-                if block_kind(block) == BLOCK_PALM_TRUNK {
-                    let near = |dx: i32, dy: i32, dz: i32| chunks.block_at(bx + dx, by + dy, bz + dz).unwrap_or(BLOCK_AIR);
-                    primitive_shared::geometry::for_each_block_box(block, bx, by, bz, near, |bmin, bmax| {
-                        if reaches_in(bmin, bmax) {
-                            visit(bmin, bmax, true);
-                        }
-                    });
-                    continue;
-                }
-                // ...and a body, which lies along its cell and out of it at the
-                // ends (`corpse`): walked into and stood on at the figure, on
-                // the lip under it (`geometry::for_each_block_box`), from the
-                // cell beside it as much as from its own. Not bark: a body is
-                // stepped onto, like a pack.
-                // ...and a carcass, which lies along its cell the same way
-                // (`carcass`): a deer's head out over the next cell is stood
-                // on and walked into where it is drawn.
-                if primitive_shared::corpse::lies_along(block) || primitive_shared::types::is_carcass(block) {
-                    let near = |dx: i32, dy: i32, dz: i32| chunks.block_at(bx + dx, by + dy, bz + dz).unwrap_or(BLOCK_AIR);
-                    primitive_shared::geometry::for_each_block_box(block, bx, by, bz, near, |bmin, bmax| {
-                        if reaches_in(bmin, bmax) {
-                            visit(bmin, bmax, false);
-                        }
-                    });
-                    continue;
-                }
-                if ring {
-                    continue;
-                }
-                // **A piece of branch is its wood**, a post and an arm to each
-                // piece beside it, read off the cells round it
-                // (`geometry::for_each_block_box`). Inside its own cell, so not
-                // in the ring -- and not bark: see the note on this function.
-                // ...and a step is its tread and its riser, for the same
-                // reason: its `block_box` is the whole cell, a metre wall the
-                // step-up would never ride (`geometry::step_boxes`).
-                if primitive_shared::types::is_branch(block) || primitive_shared::types::is_step(block) {
-                    let near = |dx: i32, dy: i32, dz: i32| chunks.block_at(bx + dx, by + dy, bz + dz).unwrap_or(BLOCK_AIR);
-                    primitive_shared::geometry::for_each_block_box(block, bx, by, bz, near, |bmin, bmax| {
-                        visit(bmin, bmax, false);
-                    });
-                    continue;
-                }
-                // **The block's box, not its cell.** This was built
-                // here out of `collision_height` and two literal ones,
-                // which said that everything solid is as wide as its
-                // cell -- and one block is not. A drying rack is a
-                // frame of poles two and a half sixteenths deep
-                // standing in the middle of its cell, and a tanner
-                // could not walk past their own rack: they could see
-                // straight through it and it stopped them like stone.
-                // Reported as "the rack has the collision of a full
-                // block when it is smaller".
-                //
-                // Asking `geometry::block_box` instead is also what
-                // keeps the height right -- a campfire is a quarter of
-                // a cell and a backpack half, and reading either as a
-                // boolean would stand a player in mid-air over their
-                // own pack. One function answers both, and it is the
-                // one the server answers placements with.
-                //
-                // **...and every box of it, not the box round them**
-                // (`geometry::for_each_block_box`, which is `block_box` for
-                // a block of one box). A cell of a lean-to is the boughs and
-                // posts it holds, a pile of logs is its logs, a standing
-                // torch is its pole; the box round them was a solid cube of
-                // the cell to this collider while the server's
-                // (`body_fits`) walked the boxes themselves. The lean-to was
-                // where it showed: fifteen cells each solid to its outermost
-                // bough, a stepped heap a body walked up the side of and
-                // could not walk under -- "коллизия сейчас пирамидой".
-                let near = |dx: i32, dy: i32, dz: i32| chunks.block_at(bx + dx, by + dy, bz + dz).unwrap_or(BLOCK_AIR);
-                primitive_shared::geometry::for_each_block_box(block, bx, by, bz, near, |bmin, bmax| {
-                    visit(bmin, bmax, false);
-                });
-            }
-        }
-    }
+/// Other players' colliders, as the engine's sweep takes boxes.
+fn others_boxes(other_players: &[Vec3]) -> impl Iterator<Item = ([f32; 3], [f32; 3])> + '_ {
+    other_players.iter().map(|&other_feet| {
+        let (omin, omax) = player_box(other_feet);
+        (omin.into(), omax.into())
+    })
 }
 
 /// Hands every box the collider at `feet` is actually *inside* to
-/// `visit` -- blocks and other players alike.
-///
-/// `for_each_solid` answers a coarser question, and deliberately: it
-/// walks the cells the collider spans and hands over every solid box in
-/// them, touched or not, because a sweep does its own overlap test per
-/// axis and wants the candidates rather than the answers.
-///
-/// It is the wrong question for "get me out of here": measuring the way
-/// out against a box the collider is not touching asks the player to
-/// travel a distance that means nothing, and past `MAX_ESCAPE` that
-/// side is refused outright -- so the escape leaves by some other face
-/// and the player is flung across the room.
-///
-/// **Now that every solid fills its cell, blocks cannot produce that.**
-/// The cell range is derived from the collider's own box, so every box
-/// in it overlaps by construction; the filter costs a comparison and
-/// finds nothing. Other players are the case that survives. Their boxes
-/// are nearly two blocks tall and are placed by the network rather than
-/// by this grid, so one can sit squarely inside the cells the collider
-/// spans while touching none of it.
+/// `visit` -- blocks and other players alike
+/// (`bad_engine_voxel::collide::for_each_overlap`, whose note says why a
+/// box the collider is only near is the wrong answer to "get me out of
+/// here").
 ///
 /// Each box comes with whether it is bark, as `for_each_solid_tagged` says;
 /// another player never is.
@@ -3145,54 +2986,15 @@ fn for_each_overlap(
     chunks: &impl Solids,
     other_players: &[Vec3],
     feet: Vec3,
-    mut visit: impl FnMut([f32; 3], [f32; 3], bool),
+    visit: impl FnMut([f32; 3], [f32; 3], bool),
 ) {
     let (min, max) = player_box(feet);
-    // The same "touching is not overlapping" margin the rest of the
-    // collider uses: a sweep leaves the two flush on purpose, and
-    // calling that an overlap would have every landing push the player
-    // somewhere.
-    let overlaps = |bmin: [f32; 3], bmax: [f32; 3]| {
-        min.x < bmax[0] - CONTACT_SKIN
-            && max.x > bmin[0] + CONTACT_SKIN
-            && min.y < bmax[1] - CONTACT_SKIN
-            && max.y > bmin[1] + CONTACT_SKIN
-            && min.z < bmax[2] - CONTACT_SKIN
-            && max.z > bmin[2] + CONTACT_SKIN
-    };
-    for_each_solid_tagged(chunks, min, max, |bmin, bmax, bark| {
-        if overlaps(bmin, bmax) {
-            visit(bmin, bmax, bark);
-        }
-    });
-    for &other_feet in other_players {
-        let (omin, omax) = player_box(other_feet);
-        let (bmin, bmax): ([f32; 3], [f32; 3]) = (omin.into(), omax.into());
-        if overlaps(bmin, bmax) {
-            visit(bmin, bmax, false);
-        }
-    }
-}
-
-/// What a sweep along one axis found.
-struct Contact {
-    /// How far the move may go, in the same sign as it was asked for.
-    allowed: f32,
-    /// Whether anything stopped it short.
-    blocked: bool,
-    /// The highest surface among the things that stopped it -- what a
-    /// step up would have to climb. Infinite when bark stopped it, which no
-    /// step climbs: see `for_each_solid_tagged`.
-    top: f32,
+    collider::for_each_overlap(chunks, &BodyBoxes, min.into(), max.into(), others_boxes(other_players), visit);
 }
 
 /// How far the player may travel along one axis before something stops
-/// them.
-///
-/// Only boxes that overlap on the *other* two axes can be hit, and that
-/// overlap is strict: a player standing exactly on a floor is not
-/// blocked from walking along it, and one flush against a wall is not
-/// blocked from sliding down it.
+/// them: the engine's sweep (`bad_engine_voxel::collide::sweep_axis`) over
+/// this game's boxes and the other players'.
 fn sweep_axis(
     chunks: &impl Solids,
     other_players: &[Vec3],
@@ -3201,98 +3003,7 @@ fn sweep_axis(
     axis: usize,
 ) -> Contact {
     let (min, max) = player_box(feet);
-    let mut lo = min;
-    let mut hi = max;
-    if delta > 0.0 {
-        hi[axis] += delta;
-    } else {
-        lo[axis] += delta;
-    }
-
-    let mut contact = Contact {
-        allowed: delta,
-        blocked: false,
-        top: f32::NEG_INFINITY,
-    };
-    let mut consider = |bmin: [f32; 3], bmax: [f32; 3], bark: bool| {
-        let surface = if bark { f32::INFINITY } else { bmax[1] };
-        for other in 0..3 {
-            if other == axis {
-                continue;
-            }
-            if min[other] >= bmax[other] - CONTACT_SKIN || max[other] <= bmin[other] + CONTACT_SKIN {
-                return;
-            }
-        }
-        // **And the same question on the axis being swept: a box the
-        // collider has already gone past cannot stop it going further.**
-        //
-        // The clamp below turns a negative gap -- "this is behind me" --
-        // into zero, and a zero gap is exactly what "touching, stop
-        // here" looks like. While every solid filled its cell that could
-        // never fire, because the box holding a player up is in the cell
-        // *below* their feet and `for_each_solid` starts at the cell the
-        // feet are in. A campfire is a quarter of a cell and a backpack
-        // half of one, so the thing you stand on top of is in the very
-        // cell your feet occupy -- and every upward sweep was handed it
-        // as an obstacle overhead.
-        //
-        // **That is why jumping off a campfire did nothing.** The jump
-        // fired, the velocity was set, the sweep reported blocked with
-        // zero travel, and `move_axis` zeroed the velocity again. Not a
-        // short hop: no movement at all, every time, on the three blocks
-        // in the game that are shorter than their cell.
-        //
-        // Only the side being moved away from is rejected. A box the
-        // collider is *inside* still blocks, which is what keeps
-        // somebody buried in a wall from walking out through it and
-        // leaves that case to `escape_solids`, where it belongs.
-        let behind = if delta > 0.0 {
-            bmax[axis] <= max[axis] + CONTACT_SKIN
-        } else {
-            bmin[axis] >= min[axis] - CONTACT_SKIN
-        };
-        if behind {
-            return;
-        }
-        let gap = if delta > 0.0 {
-            (bmin[axis] - max[axis] - CONTACT_SKIN).max(0.0)
-        } else {
-            (bmax[axis] - min[axis] + CONTACT_SKIN).min(0.0)
-        };
-        // **No slack for a short step.** This used to require the gap
-        // to be a contact skin *nearer* than the move before it counted
-        // as blocking, which quietly means a move shorter than the skin
-        // can never be blocked by anything. A player pressed against a
-        // wall and sliding along it asks for exactly such a move on the
-        // blocked axis every frame -- and each one takes them a
-        // ten-thousandth of a block further in. It is invisible until
-        // the total passes the skin, at which point they are *inside*
-        // the wall as far as `escape_solids` is concerned, and it
-        // launches them onto its roof.
-        if gap.abs() < contact.allowed.abs() {
-            // Nearer than anything found so far: it alone decides both
-            // where the move stops and how high a step would have to be.
-            contact.allowed = gap;
-            contact.blocked = true;
-            contact.top = surface;
-        } else if contact.blocked && gap.abs() <= contact.allowed.abs() + CONTACT_SKIN {
-            // Level with the nearest: a wall of two blocks is stepped
-            // over only if the *taller* of them can be.
-            contact.top = contact.top.max(surface);
-        }
-    };
-
-    for_each_solid_tagged(chunks, lo, hi, &mut consider);
-    for &other_feet in other_players {
-        let (omin, omax) = player_box(other_feet);
-        if omin.x < hi.x && omax.x > lo.x && omin.y < hi.y && omax.y > lo.y && omin.z < hi.z
-            && omax.z > lo.z
-        {
-            consider(omin.into(), omax.into(), false);
-        }
-    }
-    contact
+    collider::sweep_axis(chunks, &BodyBoxes, min.into(), max.into(), delta, axis, others_boxes(other_players))
 }
 
 /// Would the player standing here be inside anything at all?
@@ -3310,17 +3021,7 @@ fn overlaps_anything(
 /// True if the player's collider at `feet_pos` overlaps any solid block.
 fn aabb_intersects_solid(chunks: &impl Solids, feet_pos: Vec3) -> bool {
     let (min, max) = player_box(feet_pos);
-    let mut hit = false;
-    for_each_solid(chunks, min, max, |bmin, bmax| {
-        hit = hit
-            || (min.x < bmax[0] - CONTACT_SKIN
-                && max.x > bmin[0] + CONTACT_SKIN
-                && min.y < bmax[1] - CONTACT_SKIN
-                && max.y > bmin[1] + CONTACT_SKIN
-                && min.z < bmax[2] - CONTACT_SKIN
-                && max.z > bmin[2] + CONTACT_SKIN);
-    });
-    hit
+    collider::overlaps_any(chunks, &BodyBoxes, min.into(), max.into())
 }
 
 /// "Хитбоксы игрокам": AABB-vs-AABB overlap between the local player at
@@ -3562,3 +3263,9 @@ mod thrown_item_tests;
 #[cfg(test)]
 #[path = "physics_far_from_zero_tests.rs"]
 mod far_from_zero_tests;
+
+/// The collider held bit for bit to what it gave before Bad Engine step 7
+/// moved it into `bad_engine_voxel::collide`, and the walk that times it.
+#[cfg(test)]
+#[path = "physics_sweep_identity_tests.rs"]
+mod sweep_identity_tests;
