@@ -73,7 +73,9 @@ pub struct BodyBoxes;
 impl BoxSource for BodyBoxes {
     const OVERHANG: f32 = BOX_OVERHANG;
 
-    #[inline]
+    // `always`, not `inline`: as a call per cell this was 15% of a player's
+    // update -- `bad_engine_voxel::collide::for_each_box` has the numbers.
+    #[inline(always)]
     fn cell_boxes(
         &self,
         block: BlockId,

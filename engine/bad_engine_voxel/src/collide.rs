@@ -26,9 +26,11 @@
 //!   settled once more; a call the optimiser cannot see through, per cell, is
 //!   the cost the light refused in step 6 for the same reason.
 //! * **A trait both walks are generic over (chosen).** The game's answer is
-//!   compiled into the walk exactly as it was when the walk was the game's,
-//!   so moving it cost nothing (`physics_sweep_identity_tests` times the
-//!   same walk before and after).
+//!   compiled into the walk exactly as it was when the walk was the game's
+//!   -- *provided it is inlined into it*, which generic alone did not get:
+//!   see the `#[inline(always)]` on [`for_each_box`].
+//!   `physics_sweep_identity_tests::bench_fixed_walk` times the same walk
+//!   before and after.
 //!
 //! Nothing here names a block but air.
 
@@ -121,6 +123,15 @@ pub trait BoxSource {
 /// wide, for a block whose boxes stand out of the cell it is in: a body
 /// whose collider was wholly in the cell beside one walked through it,
 /// because that cell was all the walk looked at.
+///
+/// **`always`, here and on the game's `cell_boxes`**: the walk and the
+/// answer have to be one loop body. Moved out of `physics.rs` as two plain
+/// generic functions, the same code made a player's update 15% slower
+/// (`bench_fixed_walk`, release, interleaved: 11.88 us against 10.33),
+/// with fat LTO and one codegen unit -- the optimiser kept `cell_boxes` a
+/// call per cell, its region, `near` and `visit` passed through memory.
+/// Both forced inline, 10.39: the walk as it was in the game.
+#[inline(always)]
 pub fn for_each_box<C: Cells, S: BoxSource>(
     cells: &C,
     source: &S,
