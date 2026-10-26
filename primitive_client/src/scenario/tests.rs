@@ -6737,7 +6737,6 @@ fn two_players_see_a_prickly_pear_picked_cut_and_planted_the_same() {
     assert!(felled, "the stand was not taken whole: foot {:?}, top {:?}", host.block(foot), host.block(top));
     friend.until_both(&mut host, 1.0, |_, _| false);
     friend.pick_up_round(3.5);
-    friend.pick_up_round(3.5);
     assert!(
         friend.until(6.0, |f| f.inventory.count(t::BLOCK_CACTUS) == pads + 6
             && f.inventory.count(t::BLOCK_PRICKLY_PEAR) == fruit + u32::from(FRUIT_ON_A_CLUMP)),

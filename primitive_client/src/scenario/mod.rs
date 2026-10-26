@@ -1140,22 +1140,56 @@ impl Scenario {
         )
     }
 
-    /// Every thing lying within `reach` of the feet, bent down for one by
-    /// one (`pick_up_at`), nearest first.
+    /// Every thing lying within `reach` of the feet, bent down for one at a
+    /// time (`pick_up_at`), nearest first, until nothing is left lying.
+    ///
+    /// **One press, then wait for what it took to be gone, then the next.**
+    /// It was one press per thing in the view, three frames apart, each aimed
+    /// at where that thing lay. A hole dug three blocks deep has the turf's
+    /// earth, the dirt and the clay lying in it at one point, and the
+    /// crosshair at that point takes whichever the client still shows
+    /// there; a press made before the snapshot without the last one taken
+    /// had come in reached for that one again and got nothing. Three presses
+    /// for three heaps left one behind, and which one was the sockets'
+    /// timing: `a_player_who_walks_to_the_brink_of_a_bank_sees_the_clay_in_its_face`
+    /// went red in ten runs of thirty-two with four copies of it running at
+    /// once, with the clay still lying in the hole and the pack empty. The
+    /// cactus scenario called this twice in a row for the same reason. A
+    /// player presses, sees the heap go, and presses again; so does this.
+    ///
+    /// **Bounded**: a thing still there a second after the press that
+    /// reached for it -- a full pack, a heap the crosshair cannot find -- is
+    /// left where it is, and no round makes more than `MOST` presses.
     pub fn pick_up_round(&mut self, reach: f64) {
-        let here = self.feet();
-        // The last snapshot's, not everything ever heard: what was picked
-        // up a moment ago is not in it.
-        let mut lying: Vec<DVec3> = self
-            .in_view
-            .iter()
-            .filter(|e| matches!(e.kind, primitive_shared::protocol::EntityKind::Item { .. }))
-            .map(|e| DVec3::new(e.x, e.y, e.z))
-            .filter(|at| at.distance(here) <= reach)
-            .collect();
-        lying.sort_by(|a, b| a.distance(here).total_cmp(&b.distance(here)));
-        for at in lying {
-            self.pick_up_at(at);
+        const MOST: usize = 32;
+        let is_lying = |e: &primitive_shared::protocol::EntityState| {
+            matches!(e.kind, primitive_shared::protocol::EntityKind::Item { .. })
+        };
+        let mut left: Vec<primitive_shared::protocol::EntityId> = Vec::new();
+        for _ in 0..MOST {
+            let here = self.feet();
+            // The last snapshot's, not everything ever heard: what was picked
+            // up a moment ago is not in it.
+            let nearest = self
+                .in_view
+                .iter()
+                .filter(|e| is_lying(e) && !left.contains(&e.id))
+                .map(|e| (e.id, DVec3::new(e.x, e.y, e.z)))
+                .filter(|(_, at)| at.distance(here) <= reach)
+                .min_by(|a, b| a.1.distance(here).total_cmp(&b.1.distance(here)));
+            let Some((id, at)) = nearest else { break };
+            self.look_at(at);
+            self.frame();
+            // What the press will take, which among things lying at one
+            // point need not be the one aimed at.
+            let reached = crate::frame::interact::aimed_pickup(&self.camera, &self.chunks, &self.sim).unwrap_or(id);
+            self.key(Key::KeyE, true);
+            self.frame();
+            self.key(Key::KeyE, false);
+            self.frame();
+            if !self.until(1.0, |s| !s.in_view.iter().any(|e| e.id == reached)) {
+                left.extend([reached, id]);
+            }
         }
         self.seconds(0.3);
     }
