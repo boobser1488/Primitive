@@ -30,6 +30,9 @@ bytemuck = { version = "1", features = ["derive"] }
 pollster = "0.3"
 # A frame written to a file (`capture`).
 image = { version = "0.24", default-features = false, features = ["png"] }
+# `sun_fx::SunEffects` is a row of a game's settings file, written by
+# variant name; see the note on the enum.
+serde = { workspace = true }
 
 # The full-screen pass and the split atlas are held to a WGSL validator,
 # the one wgpu itself runs. Only for tests -- this crate's and a game's,

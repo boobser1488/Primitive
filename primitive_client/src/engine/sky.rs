@@ -7,6 +7,14 @@
 //! the whole point of syncing it rather than each client running its own
 //! clock.
 //!
+//! **The clock itself is the engine's** since step 8b-1
+//! (`bad_engine_render::sky::SkyClock`: the sync, the catch-up, the jump
+//! onto a clock somebody set, and the sun's and the moon's circle). What is
+//! here is what has a colour, a weather or a calendar in it: this game's
+//! blues and oranges, how dark a storm is, how the moon's phase lights the
+//! night, the bolt, the cloud deck's drift with the raft's wind -- and the
+//! sky's WGSL, which is a look.
+//!
 //! Only the sun *direction* and *strength* change here. The per-block
 //! light levels baked into the chunk meshes never move, so a full
 //! day/night cycle costs zero re-meshing -- the shader does
@@ -165,23 +173,20 @@ const FLASH_LIGHT: f32 = 0.9;
 const FLASH_SKY: f32 = 0.55;
 
 pub struct Sky {
-    /// The hour the sky is drawn at, as the world's age in days with the
-    /// hour in the fraction -- the calendar and the clock in one number, so
-    /// the season and the hour cannot disagree about which day it is. `f64`
-    /// for the server clock's reason (`WorldClock::origin`).
-    shown: f64,
-    /// 0.0 = midnight, 0.5 = noon: `shown` wrapped, kept beside it for the
+    /// The hour the sky is drawn at, and how a server's word on it is
+    /// followed: the engine's [`SkyClock`](bad_engine_render::sky::SkyClock)
+    /// since step 8b-1, which holds the world's age in days with the hour
+    /// in the fraction -- the calendar and the clock in one number, so the
+    /// season and the hour cannot disagree about which day it is. `f64` for
+    /// the server clock's reason (`WorldClock::origin`).
+    clock: bad_engine_render::sky::SkyClock,
+    /// 0.0 = midnight, 0.5 = noon: the clock's hour, kept beside it for the
     /// many readers that want only the hour. Written by the sky whenever the
-    /// clock moves; a write from outside is overwritten on the next frame.
+    /// clock moves (`sync_hour`); a write from outside is overwritten on the
+    /// next frame. **A copy and not a method** because it is a public field
+    /// read in a hundred places, and a field that became a call would have
+    /// been a hundred call sites changed for a move that changes nothing.
     pub time_of_day: f32,
-    day_length_seconds: f32,
-    /// What the server last said the clock read, and how long ago by this
-    /// side's frames; `None` for a sky no server has spoken to, which runs on
-    /// its own. See `run_the_clock`.
-    told: Option<Told>,
-    /// A sync read off the socket this frame and not yet taken: see
-    /// `on_server_sync`.
-    news: Option<News>,
     /// What is falling out of it. See `set_weather`.
     weather: primitive_shared::weather::Weather,
     /// How far the sky has *actually* got toward that weather, 0..1.
@@ -253,52 +258,12 @@ const CLOUD_WRAP: f32 = 78.0;
 const CLOUD_CALM_SPEED: f32 = 1.2;
 const CLOUD_WIND_SPEED: f32 = 12.0;
 
-/// The server's word on the clock, as the sky holds it.
-struct Told {
-    /// What the clock read, in days.
-    days: f64,
-    /// Seconds of this side's frames since it was taken.
-    since: f32,
-    /// How many times the server's clock had been set, when it said so;
-    /// `None` until a sync off the wire has said (`Welcome` does not).
-    jumps: Option<u32>,
-}
-
-impl Told {
-    /// The world's age in days from a sync's two numbers: the day from
-    /// `world_days`, the hour from `time_of_day`. The hour is the finer of
-    /// the two -- `world_days` is an `f32` carrying the whole calendar, a
-    /// twentieth of a second coarse a year in -- and near midnight the two
-    /// can round to different days, so the day is the one nearest to
-    /// both rather than `world_days`' floor.
-    fn read(time_of_day: f32, world_days: f32) -> f64 {
-        let hour = f64::from(time_of_day.rem_euclid(1.0));
-        (f64::from(world_days) - hour).round() + hour
-    }
-}
-
-/// A sync waiting for the frame's step.
-struct News {
-    days: f64,
-    jumps: Option<u32>,
-    /// Somebody set the clock: the count moved since the last word.
-    set: bool,
-}
-
-/// How fast the sky closes a gap behind the server's clock, as a share of
-/// the gap a second: the gap halves in about a third of a second. See
-/// `run_the_clock`.
-const CATCH_UP: f32 = 2.0;
-
 impl Sky {
     pub fn new(time_of_day: f32, day_length_seconds: f32) -> Self {
-        let hour = time_of_day.rem_euclid(1.0);
+        let clock = bad_engine_render::sky::SkyClock::new(time_of_day, day_length_seconds, primitive_shared::protocol::TIME_SYNC_SECONDS);
         Self {
-            shown: f64::from(hour),
-            time_of_day: hour,
-            day_length_seconds: day_length_seconds.max(1.0),
-            told: None,
-            news: None,
+            time_of_day: clock.time_of_day(),
+            clock,
             // A world opens dry, and so does a session: the server
             // sends the real weather with the handshake, and starting
             // from clear means the first frame is never a storm that
@@ -320,60 +285,25 @@ impl Sky {
     /// (`Welcome`), and every tool or test that wants a sky at an hour. A
     /// sync off the wire goes through [`on_server_sync`](Self::on_server_sync).
     pub fn on_time_sync(&mut self, time_of_day: f32, world_days: f32) {
-        self.take(Told::read(time_of_day, world_days), None, false);
+        self.clock.on_time_sync(time_of_day, world_days);
+        self.sync_hour();
     }
 
     /// The clock as `Welcome` has it, taken at once, with how many times it
     /// had been set (`Welcome::clock_jumps`) -- so the first `/time` after
     /// joining is known for one.
     pub fn on_welcome(&mut self, time_of_day: f32, world_days: f32, clock_jumps: u32) {
-        self.take(Told::read(time_of_day, world_days), Some(clock_jumps), false);
+        self.clock.on_welcome(time_of_day, world_days, clock_jumps);
+        self.sync_hour();
     }
 
     /// A `TimeSync` off the wire, with the count of times the server's clock
-    /// has been set (`ServerMessage::TimeSync::jumps`).
-    ///
-    /// **Kept for the frame's step, not taken here.** The socket is drained
-    /// at the top of the frame, and the frame's length is the time *before*
-    /// that: a sync read now is news of the end of the step
-    /// [`tick`](Self::tick) is about to take. Taken first and stepped after,
-    /// a frame three seconds long ran the sun three seconds past what the
-    /// server had just said -- the client ahead of the server by however
-    /// long its last frame was.
+    /// has been set (`ServerMessage::TimeSync::jumps`). Kept for the frame's
+    /// step, not taken here: see the engine's
+    /// [`SkyClock::on_server_sync`](bad_engine_render::sky::SkyClock::on_server_sync)
+    /// for the frame three seconds long that this order was written for.
     pub fn on_server_sync(&mut self, time_of_day: f32, world_days: f32, jumps: u32) {
-        let counted = |before: Option<u32>| before.is_some_and(|before| before != jumps);
-        let set = self.news.as_ref().is_some_and(|news| news.set || counted(news.jumps))
-            || counted(self.told.as_ref().and_then(|told| told.jumps));
-        self.news = Some(News { days: Told::read(time_of_day, world_days), jumps: Some(jumps), set });
-    }
-
-    /// The server's word taken.
-    ///
-    /// **Jumped onto when somebody set the clock, or when the two are too
-    /// far apart to be drift**; otherwise the sky stays where it is and
-    /// `run_the_clock` closes the gap. A *large* gap is not drift -- it is a
-    /// session that has just begun, or a client that was asleep -- and easing
-    /// onto that is the sun visibly sliding across the sky, which a player
-    /// reported once. And a `/time`, however small, is somebody putting the
-    /// sun somewhere: it used to be told from drift by size alone, so a
-    /// `/time` of a few minutes slid there over a second or two. The server
-    /// says when its clock was set now (`jumps`), and that is taken at once.
-    fn take(&mut self, days: f64, jumps: Option<u32>, set: bool) {
-        if self.told.is_none() {
-            // The first word: until now this sky knew the hour and not the
-            // day (`Sky::new`). The hour is kept and the day is the
-            // server's, the one nearest -- so an hour a little before
-            // midnight against a server just past it is a little behind,
-            // not most of a day.
-            let hour = self.shown.rem_euclid(1.0);
-            self.shown = (days - hour).round() + hour;
-        }
-        if set || (days - self.shown).abs() > f64::from(SNAP_BEYOND) {
-            self.shown = days;
-        }
-        let jumps = jumps.or(self.told.as_ref().and_then(|told| told.jumps));
-        self.told = Some(Told { days, since: 0.0, jumps });
-        self.time_of_day = self.shown.rem_euclid(1.0) as f32;
+        self.clock.on_server_sync(time_of_day, world_days, jumps);
     }
 
     /// The world's age in days with the hour in the fraction: the hour the
@@ -381,60 +311,26 @@ impl Sky {
     /// as they are on the server (`primitive_shared::season`, "how time is
     /// told").
     pub fn world_days(&self) -> f32 {
-        self.shown as f32
+        self.clock.world_days()
+    }
+
+    /// `time_of_day` brought back in step with the clock, after anything
+    /// that moved it.
+    fn sync_hour(&mut self) {
+        self.time_of_day = self.clock.time_of_day();
     }
 
     pub fn tick(&mut self, dt: f32) {
         let dt = dt.max(0.0);
         self.elapsed += dt;
-        self.run_the_clock(dt);
-        if let Some(news) = self.news.take() {
-            self.take(news.days, news.jumps, news.set);
-        }
+        // The hour moves on and the word that came in this frame is taken
+        // after it, in that order, inside the clock: the order is the
+        // fix for a client a frame ahead of its server.
+        self.clock.tick(dt);
+        self.sync_hour();
         self.flash = (self.flash - dt).max(0.0);
         self.step_the_weather(dt);
         self.blow_the_clouds(dt);
-    }
-
-    /// The hour moved on by `dt` seconds of this side's frames.
-    ///
-    /// A sky no server has spoken to (the menu's backdrop, a tool's picture)
-    /// runs on its own at the day's pace. One a server has spoken to runs
-    /// toward what the server last said plus the time since, **never further
-    /// past it than one sync** (`TIME_SYNC_SECONDS`), and never backwards:
-    ///
-    /// * *behind* -- a hitch, a long frame, a sync that came late -- it runs
-    ///   a little faster than the day until it is there ([`CATCH_UP`]): fast
-    ///   enough that nobody waits on it, slow enough that a sun a few seconds
-    ///   behind is not seen to leap;
-    /// * *ahead* -- a server held still, stalled, or slower than its own tick
-    ///   rate -- it stands until the server's word passes it.
-    ///
-    /// **It used to run freely and be pulled back.** The sky stepped itself
-    /// by the client's frames and eased onto each sync from wherever that had
-    /// got it, so the day ran on the client: a server held for twenty seconds
-    /// had a client twenty seconds of sun ahead of it, and a server at half
-    /// its pace had a client whose sun went forward and was drawn back every
-    /// two seconds (`clock_tests` measured both). Rejected: drawing the sky a
-    /// sync behind and interpolating between the last two, as remote players
-    /// are drawn. It is never ahead by construction, but it is always two
-    /// seconds late -- a `/time` included, unless special-cased -- and a late
-    /// sync stops it all the same, which this does no worse.
-    fn run_the_clock(&mut self, dt: f32) {
-        let day = f64::from(self.day_length_seconds);
-        let pace = f64::from(dt) / day;
-        if let Some(told) = self.told.as_mut() {
-            told.since += dt;
-            let reach = told.days + f64::from(told.since.min(primitive_shared::protocol::TIME_SYNC_SECONDS)) / day;
-            let mut next = self.shown + pace;
-            if next < reach {
-                next += (reach - next) * f64::from((dt * CATCH_UP).min(1.0));
-            }
-            self.shown = next.min(reach).max(self.shown);
-        } else {
-            self.shown += pace;
-        }
-        self.time_of_day = self.shown.rem_euclid(1.0) as f32;
     }
 
     /// A bolt came down. See `flash`.
@@ -515,12 +411,7 @@ impl Sky {
         // it, so the whole sky -- light, colour and cloud deck -- moves
         // together and takes about a quarter of a minute to do it.
         let wanted = self.weather.intensity();
-        let step = OVERCAST_RATE * dt.max(0.0);
-        self.overcast = if self.overcast < wanted {
-            (self.overcast + step).min(wanted)
-        } else {
-            (self.overcast - step).max(wanted)
-        };
+        self.overcast = bad_engine_render::sky::ease_toward(self.overcast, wanted, OVERCAST_RATE, dt);
     }
 
     /// How thoroughly the sky is covered, 0..1 -- the eased figure, not
@@ -533,18 +424,16 @@ impl Sky {
     /// Height of the sun above the horizon, -1..1. 0 = exactly at the
     /// horizon, 1 = directly overhead.
     pub fn sun_elevation(&self) -> f32 {
-        ((self.time_of_day - 0.25) * std::f32::consts::TAU).sin()
+        bad_engine_render::sky::sun_elevation(self.time_of_day)
     }
 
     /// Direction the sunlight *travels* (from the sun toward the ground),
     /// which is what the shader wants for a dot product against a face
-    /// normal.
+    /// normal. The circle and its tilt are the engine's
+    /// (`bad_engine_render::sky::SUN_TILT`); read from `time_of_day` the
+    /// field, which is what a tool that writes it moves.
     pub fn sun_direction(&self) -> Vec3 {
-        let angle = (self.time_of_day - 0.25) * std::f32::consts::TAU;
-        // A little Z tilt so faces on the north/south axis aren't lit
-        // perfectly evenly all day, which reads as flat.
-        let to_sun = Vec3::new(angle.cos(), angle.sin(), 0.25).normalize();
-        -to_sun
+        bad_engine_render::sky::sun_direction(self.time_of_day)
     }
 
     /// Direction the moonlight travels, as [`sun_direction`](Self::sun_direction)
@@ -557,9 +446,7 @@ impl Sky {
     /// the morning at the last. The sky draws the lit part from where the sun
     /// is (`sky.wgsl`), so this is also what gives a crescent its shape.
     pub fn moon_direction(&self) -> Vec3 {
-        let angle = (self.time_of_day - 0.25) * std::f32::consts::TAU
-            - primitive_shared::moon::phase(self.world_days()) * std::f32::consts::TAU;
-        -Vec3::new(angle.cos(), angle.sin(), 0.25).normalize()
+        bad_engine_render::sky::moon_direction(self.time_of_day, primitive_shared::moon::phase(self.world_days()))
     }
 
     /// How much moonlight falls on open ground, 0..1: how much of the moon is
@@ -1040,17 +927,6 @@ fn smoothstep(edge0: f32, edge1: f32, x: f32) -> f32 {
     let t = ((x - edge0) / (edge1 - edge0)).clamp(0.0, 1.0);
     t * t * (3.0 - 2.0 * t)
 }
-
-/// How far out the client has to be before a sync nobody set the clock for
-/// is a jump rather than a glide.
-///
-/// Two hundredths of a day, which at the thirty-minute day this game runs
-/// is thirty-six seconds -- far more than a hitch leaves behind and far
-/// less than the difference between a menu at dusk and a world at noon.
-/// Midnight needs no care of its own any more: the hours compared are the
-/// world's age in days (`Sky::shown`), in which a hundredth before midnight
-/// is a hundredth away, not most of a day.
-const SNAP_BEYOND: f32 = 0.02;
 
 #[cfg(test)]
 #[path = "sky_tests.rs"]
