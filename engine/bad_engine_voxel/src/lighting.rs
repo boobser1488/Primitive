@@ -36,13 +36,24 @@
 //! daylight reaches the bottom of a hole undimmed instead of fading with
 //! depth. Sideways it attenuates normally. This is the standard voxel
 //! trick and it's what makes a lit column look like a lit column.
+//!
+//! ## What a block is, to the light
+//!
+//! Four facts and no more: whether it fills its cell and stops light
+//! (opaque), how much it dims what crosses it (opacity), what it makes
+//! (emission), and whether it holds light (`holds_light`). The light reads
+//! them from a [`BlockTable`] the game filled, one load a cell, where it
+//! used to call the game's predicates -- each of them a walk through the
+//! game's exceptions (a shut door, a step, a pot) for every neighbour of
+//! every cell the flood popped. The table is handed to a [`LightMap`] when
+//! it is made and to [`compute_isolated`] with the blocks.
 
 use std::collections::{HashMap, HashSet, VecDeque};
 
-use crate::packed::{PackedChunk, PackedLight, SECTIONS, SECTION_HEIGHT};
-use crate::types::{
-    is_opaque, light_emission, light_opacity, BlockId, Chunk, ChunkPos, BLOCK_AIR, CHUNK_SIZE_X,
-    CHUNK_SIZE_Y, CHUNK_SIZE_Z, CHUNK_VOLUME, MAX_LIGHT,
+use bad_engine_core::packed::{PackedChunk, PackedLight, SECTIONS, SECTION_HEIGHT};
+use bad_engine_core::{
+    BlockFacts, BlockId, BlockTable, Chunk, ChunkPos, AIR, CHUNK_SIZE_X, CHUNK_SIZE_Y, CHUNK_SIZE_Z, CHUNK_VOLUME,
+    MAX_LIGHT,
 };
 
 /// Read access to world blocks in global coordinates. `None` means "that
@@ -99,16 +110,16 @@ pub enum Channel {
 /// own cell; what goes on down the column under it is nought, and the
 /// column passes ask [`sky_onward`] for that.
 #[inline]
-fn sky_below(level: u8, id: BlockId) -> u8 {
-    if is_opaque(id) {
+fn sky_below(level: u8, block: BlockFacts) -> u8 {
+    if block.is_opaque() {
         return 0;
     }
-    let opacity = light_opacity(id);
+    let opacity = block.opacity();
     if level == MAX_LIGHT && opacity == 0 {
         // Full-strength sunlight falls without loss.
         MAX_LIGHT
     } else if opacity >= MAX_LIGHT {
-        match holds_light(id) {
+        match holds_light(block) {
             Some(sealed) if sealed != UP => {
                 if level == MAX_LIGHT {
                     MAX_LIGHT
@@ -126,8 +137,8 @@ fn sky_below(level: u8, id: BlockId) -> u8 {
 /// What the sky column carries on below a cell whose own level is `here`:
 /// `here` itself, unless the cell holds its light and passes none of it on.
 #[inline]
-fn sky_onward(here: u8, id: BlockId) -> u8 {
-    if here > 0 && holds_light(id).is_some() {
+fn sky_onward(here: u8, block: BlockFacts) -> u8 {
+    if here > 0 && holds_light(block).is_some() {
         0
     } else {
         here
@@ -144,7 +155,8 @@ const UP: u8 = 2;
 /// cell the block covers whole -- light cannot come in that way -- as an
 /// index into [`NEIGHBOURS`] of the step out of the cell through it.
 ///
-/// "у листвы, когда стоит рядом с неполным, чернеет бок": the lip of a
+/// "у листвы, когда стоит рядом с неполным, чернеет бок" -- told of the
+/// game this light was written for, whose paths these are: the lip of a
 /// slope is turf lowered a quarter at a time (`dig::lowered`), and turf's
 /// row stops all light, so the flood left the lip's cell at nought -- under
 /// open noon sky. Every face that looks into that cell takes its light
@@ -179,24 +191,24 @@ const UP: u8 = 2;
 /// Its own glow still leaves it -- `spreads` -- because an emitter's light
 /// is made in the cell rather than let through it.
 ///
-/// Not the shut door, which is a thin board the way a bite is a thin rock
-/// but is a wall with a room on each side of it: see `types::light_opacity`
-/// for why its cell is dark.
-fn holds_light(id: BlockId) -> Option<u8> {
-    match holder_table()[id as usize] {
-        0 => None,
-        side => Some(side - 1),
-    }
+/// **Which blocks hold light is the game's**: a row's
+/// [`BlockFacts::holds_light`], filled from the game's own list of what
+/// stops light without filling its cell (the game's `block_table`, which
+/// also says why a shut door is not one). What holding it *means* is the
+/// light's, and is this note.
+#[inline]
+fn holds_light(block: BlockFacts) -> Option<u8> {
+    block.holds_light()
 }
 
-/// The level a cell at `level` holding `id` gives away to its neighbours:
+/// The level a cell at `level` holding `block` gives away to its neighbours:
 /// all of it, unless it holds light, when only what it makes itself.
 #[inline]
-fn spreads(level: u8, id: BlockId, channel: Channel, holders: &[u8; 1 << 16]) -> u8 {
-    if holders[id as usize] == 0 {
+fn spreads(level: u8, block: BlockFacts, channel: Channel) -> u8 {
+    if block.holder_code() == 0 {
         level
     } else if channel == Channel::Block {
-        light_emission(id).min(level)
+        block.emission().min(level)
     } else {
         0
     }
@@ -219,46 +231,6 @@ fn into_holder(level: u8, hold: u8, k: usize, channel: Channel) -> u8 {
     }
 }
 
-/// [`holds_light`] for every id at once, one byte each: nought for
-/// everything else, the sealed side plus one for a holder. A table because
-/// the flood asks it of every cell it pops, and the answer depends on the
-/// id alone (the mesher's cover table is the same argument).
-fn holder_table() -> &'static [u8; 1 << 16] {
-    static TABLE: std::sync::OnceLock<Box<[u8; 1 << 16]>> = std::sync::OnceLock::new();
-    TABLE.get_or_init(|| {
-        let mut table = Box::new([0u8; 1 << 16]);
-        for (id, slot) in table.iter_mut().enumerate() {
-            let id = id as BlockId;
-            if is_opaque(id) || light_opacity(id) < MAX_LIGHT {
-                continue;
-            }
-            // The side the rock is pushed against is the one opposite the
-            // side it was eaten from (`dig::bite_box`).
-            let sealed = if let Some((side, _)) = crate::dig::bite(id) {
-                use crate::dig::Side;
-                match side {
-                    Side::PosX => 1,
-                    Side::NegX => 0,
-                    Side::PosY => 3,
-                    Side::NegY => 2,
-                    Side::PosZ => 5,
-                    Side::NegZ => 4,
-                }
-            } else if crate::types::is_partial(id) || crate::types::is_step(id) {
-                // A slab, a layer and every shape of step stand on the
-                // whole floor of their cell and nowhere cover a whole side
-                // (`geometry::step_pose_boxes`: the tread is the lower half
-                // in all of them).
-                3
-            } else {
-                continue;
-            };
-            *slot = sealed + 1;
-        }
-        table
-    })
-}
-
 const NEIGHBOURS: [(i32, i32, i32); 6] = [
     (1, 0, 0),
     (-1, 0, 0),
@@ -278,10 +250,17 @@ const NEIGHBOURS: [(i32, i32, i32); 6] = [
 /// every cell while a section of deep rock is zero in every cell: 77.5%
 /// of sections on real terrain are one value and cost one byte. Reads and
 /// writes stay a byte at an index; a section is only made dense by a
-/// write that changes it. See `primitive_shared::packed`.
-#[derive(Default)]
+/// write that changes it. See `bad_engine_core::packed`.
+///
+/// **It carries the block table it was made with**, rather than taking one
+/// on every call: a map is lit by one game's blocks for its whole life, and
+/// a table passed per call is a table a caller can get wrong between two
+/// edits of the same map. `'static` because a game's table lives as long
+/// as the process does, and a borrowed one would put a lifetime on every
+/// struct that owns a map.
 pub struct LightMap {
     chunks: HashMap<ChunkPos, PackedLight>,
+    table: &'static BlockTable,
 }
 
 #[inline]
@@ -291,8 +270,14 @@ fn split(gx: i32, gy: i32, gz: i32) -> (ChunkPos, usize) {
 }
 
 impl LightMap {
-    pub fn new() -> Self {
-        Self::default()
+    pub fn new(table: &'static BlockTable) -> Self {
+        Self { chunks: HashMap::new(), table }
+    }
+
+    /// The block table this map is lit by.
+    #[inline]
+    pub fn table(&self) -> &'static BlockTable {
+        self.table
     }
 
     pub fn is_lit(&self, pos: ChunkPos) -> bool {
@@ -429,7 +414,7 @@ impl LightMap {
     /// the chunk-integration budget was blown by a single chunk, which
     /// is what made the game hitch while streaming terrain.
     pub fn load_chunk<S: BlockSource>(&mut self, src: &S, pos: ChunkPos) -> HashSet<ChunkPos> {
-        let data = compute_isolated(&chunk_blocks(src, pos));
+        let data = compute_isolated(&chunk_blocks(src, pos), self.table);
         self.insert_precomputed(src, pos, data)
     }
 
@@ -492,7 +477,7 @@ impl LightMap {
             // 16,384 pairs of reads per seam, four seams a chunk. With the
             // skip, the whole of this reconciliation measures 0.081 ms a
             // chunk over 1793 chunks of the benchmark world, against 0.078
-            // when the map was flat (`tests/chunk_memory.rs`, on an idle
+            // when the map was flat (the game's `tests/chunk_memory.rs`, on an idle
             // machine: a reading of 0.214 taken while cargo compiled on
             // the same cores was the machine, not this). Two sections that are each
             // one value are either within a level of each other in both
@@ -577,7 +562,7 @@ impl LightMap {
 
         // --- block light ---
         let mut refill = self.remove(src, Channel::Block, (gx, gy, gz), &mut dirty);
-        let emission = light_emission(new_id);
+        let emission = self.table.emission(new_id);
         if emission > 0 {
             self.set(Channel::Block, gx, gy, gz, emission, &mut dirty);
             refill.push_back((gx, gy, gz));
@@ -602,13 +587,13 @@ impl LightMap {
         // may have opened a shaft, placing one may have closed it.
         let mut level = MAX_LIGHT;
         for y in (0..CHUNK_SIZE_Y as i32).rev() {
-            let id = src.block_at(gx, y, gz).unwrap_or(BLOCK_AIR);
-            let here = sky_below(level, id);
+            let block = self.table.get(src.block_at(gx, y, gz).unwrap_or(AIR));
+            let here = sky_below(level, block);
             if here > self.sky(gx, y, gz) {
                 self.set(Channel::Sky, gx, y, gz, here, &mut dirty);
                 refill.push_back((gx, y, gz));
             }
-            level = sky_onward(here, id);
+            level = sky_onward(here, block);
             if level == 0 {
                 break;
             }
@@ -635,7 +620,7 @@ impl LightMap {
         mut queue: VecDeque<(i32, i32, i32)>,
         dirty: &mut HashSet<ChunkPos>,
     ) {
-        let holders = holder_table();
+        let table = self.table;
         while let Some((gx, gy, gz)) = queue.pop_front() {
             let level = self.get(channel, gx, gy, gz);
             if level <= 1 {
@@ -643,7 +628,7 @@ impl LightMap {
             }
             // A cell that holds light gives none of it away (`holds_light`).
             let level = match src.block_at(gx, gy, gz) {
-                Some(here) => spreads(level, here, channel, holders),
+                Some(here) => spreads(level, table.get(here), channel),
                 None => level,
             };
             if level <= 1 {
@@ -662,12 +647,13 @@ impl LightMap {
                 let Some(id) = src.block_at(nx, ny, nz) else {
                     continue;
                 };
-                if is_opaque(id) {
+                let block = table.get(id);
+                if block.is_opaque() {
                     continue;
                 }
 
-                let opacity = light_opacity(id);
-                let hold = if opacity >= MAX_LIGHT { holders[id as usize] } else { 0 };
+                let opacity = block.opacity();
+                let hold = if opacity >= MAX_LIGHT { block.holder_code() } else { 0 };
                 let sunbeam = channel == Channel::Sky && dy == -1 && level == MAX_LIGHT && opacity == 0;
                 let new_level = if hold != 0 {
                     into_holder(level, hold, k, channel)
@@ -708,7 +694,7 @@ impl LightMap {
         }
         self.set(channel, start.0, start.1, start.2, 0, dirty);
 
-        let holders = holder_table();
+        let table = self.table;
         let mut lamps = Vec::new();
         let mut queue = VecDeque::from([(start, start_level)]);
         while let Some(((gx, gy, gz), level)) = queue.pop_front() {
@@ -718,10 +704,10 @@ impl LightMap {
             // the cell the edit is at -- the block there now is not the
             // block the light flowed out of.
             let holder = (gx, gy, gz) != start
-                && src.block_at(gx, gy, gz).is_some_and(|id| holders[id as usize] != 0);
+                && src.block_at(gx, gy, gz).is_some_and(|id| table.get(id).holder_code() != 0);
             if holder {
                 if channel == Channel::Block {
-                    let glow = src.block_at(gx, gy, gz).map_or(0, light_emission);
+                    let glow = src.block_at(gx, gy, gz).map_or(0, |id| table.emission(id));
                     if glow > 0 {
                         self.set(channel, gx, gy, gz, glow, dirty);
                         refill.push_back((gx, gy, gz));
@@ -765,7 +751,7 @@ impl LightMap {
                     self.set(channel, nx, ny, nz, 0, dirty);
                     queue.push_back(((nx, ny, nz), neighbour_level));
                     if channel == Channel::Block {
-                        let glow = src.block_at(nx, ny, nz).map_or(0, light_emission);
+                        let glow = src.block_at(nx, ny, nz).map_or(0, |id| table.emission(id));
                         if glow > 0 {
                             lamps.push(((nx, ny, nz), glow));
                         }
@@ -854,14 +840,14 @@ pub fn chunk_blocks<S: BlockSource>(src: &S, pos: ChunkPos) -> Vec<BlockId> {
     }
     let origin_x = pos.x * CHUNK_SIZE_X as i32;
     let origin_z = pos.z * CHUNK_SIZE_Z as i32;
-    let mut blocks = vec![BLOCK_AIR; CHUNK_VOLUME];
+    let mut blocks = vec![AIR; CHUNK_VOLUME];
     for lz in 0..CHUNK_SIZE_Z {
         for lx in 0..CHUNK_SIZE_X {
             let gx = origin_x + lx as i32;
             let gz = origin_z + lz as i32;
             for y in 0..CHUNK_SIZE_Y {
                 blocks[Chunk::index(lx, y, lz)] =
-                    src.block_at(gx, y as i32, gz).unwrap_or(BLOCK_AIR);
+                    src.block_at(gx, y as i32, gz).unwrap_or(AIR);
             }
         }
     }
@@ -871,7 +857,7 @@ pub fn chunk_blocks<S: BlockSource>(src: &S, pos: ChunkPos) -> Vec<BlockId> {
 /// Lights one chunk as if it were alone in the world, into a fresh
 /// nibble-packed array. Pure array indexing -- this is the fast path that
 /// does the bulk of the work; the seams are reconciled afterwards.
-pub fn compute_isolated(blocks: &[BlockId]) -> Vec<u8> {
+pub fn compute_isolated(blocks: &[BlockId], table: &BlockTable) -> Vec<u8> {
     let mut data = vec![0u8; CHUNK_VOLUME];
     let mut sky_queue: VecDeque<usize> = VecDeque::new();
     let mut block_queue: VecDeque<usize> = VecDeque::new();
@@ -888,7 +874,7 @@ pub fn compute_isolated(blocks: &[BlockId]) -> Vec<u8> {
     const PLANE: usize = CHUNK_SIZE_X * CHUNK_SIZE_Z;
     let skyline = (0..CHUNK_SIZE_Y)
         .rev()
-        .find(|&y| blocks[y * PLANE..(y + 1) * PLANE].iter().any(|&id| id != BLOCK_AIR))
+        .find(|&y| blocks[y * PLANE..(y + 1) * PLANE].iter().any(|&id| id != AIR))
         .map_or(0, |y| y + 1);
     data[skyline * PLANE..].fill(MAX_LIGHT);
 
@@ -923,9 +909,9 @@ pub fn compute_isolated(blocks: &[BlockId]) -> Vec<u8> {
                 if level[column] == 0 {
                     continue;
                 }
-                let id = blocks[plane + column];
-                let next = sky_below(level[column], id);
-                level[column] = sky_onward(next, id);
+                let block = table.get(blocks[plane + column]);
+                let next = sky_below(level[column], block);
+                level[column] = sky_onward(next, block);
                 // A whole byte rather than the low nibble of one: block
                 // light has not been written yet, so the high nibble is
                 // still the zero the array was made with. The emission
@@ -964,7 +950,7 @@ pub fn compute_isolated(blocks: &[BlockId]) -> Vec<u8> {
                 if level <= 1 {
                     continue;
                 }
-                if spreads_sideways(blocks, &data, plane, lx, lz, level) {
+                if spreads_sideways(blocks, &data, plane, lx, lz, level, table) {
                     sky_queue.push_back(idx);
                 }
             }
@@ -972,15 +958,15 @@ pub fn compute_isolated(blocks: &[BlockId]) -> Vec<u8> {
     }
 
     for (idx, &id) in blocks[..skyline * PLANE].iter().enumerate() {
-        let emission = light_emission(id);
+        let emission = table.emission(id);
         if emission > 0 {
             data[idx] = (data[idx] & 0x0F) | (emission << 4);
             block_queue.push_back(idx);
         }
     }
 
-    flood_local(blocks, &mut data, sky_queue, Channel::Sky);
-    flood_local(blocks, &mut data, block_queue, Channel::Block);
+    flood_local(blocks, &mut data, sky_queue, Channel::Sky, table);
+    flood_local(blocks, &mut data, block_queue, Channel::Block, table);
     data
 }
 
@@ -992,7 +978,15 @@ pub fn compute_isolated(blocks: &[BlockId]) -> Vec<u8> {
 ///
 /// `plane` is the index the cell's y layer starts at, so a neighbour is
 /// an add rather than three coordinates put back through `Chunk::index`.
-fn spreads_sideways(blocks: &[BlockId], data: &[u8], plane: usize, lx: usize, lz: usize, level: u8) -> bool {
+fn spreads_sideways(
+    blocks: &[BlockId],
+    data: &[u8],
+    plane: usize,
+    lx: usize,
+    lz: usize,
+    level: u8,
+    table: &BlockTable,
+) -> bool {
     // The four horizontal steps, as their indices in `NEIGHBOURS`.
     for (k, (dx, dz)) in [(0usize, (1i32, 0i32)), (1, (-1, 0)), (4, (0, 1)), (5, (0, -1))] {
         let nx = lx as i32 + dx;
@@ -1014,13 +1008,13 @@ fn spreads_sideways(blocks: &[BlockId], data: &[u8], plane: usize, lx: usize, lz
         if current + 1 >= level {
             continue;
         }
-        let id = blocks[nidx];
-        if is_opaque(id) {
+        let block = table.get(blocks[nidx]);
+        if block.is_opaque() {
             continue;
         }
-        let opacity = light_opacity(id);
+        let opacity = block.opacity();
         let arriving = if opacity >= MAX_LIGHT {
-            match holder_table()[id as usize] {
+            match block.holder_code() {
                 0 => 0,
                 hold => into_holder(level, hold, k, Channel::Sky),
             }
@@ -1029,7 +1023,7 @@ fn spreads_sideways(blocks: &[BlockId], data: &[u8], plane: usize, lx: usize, lz
         };
         if arriving > current {
             // ...and only if this cell gives light away at all.
-            return holder_table()[blocks[plane + lz * CHUNK_SIZE_X + lx] as usize] == 0;
+            return table.get(blocks[plane + lz * CHUNK_SIZE_X + lx]).holder_code() == 0;
         }
     }
     false
@@ -1040,11 +1034,11 @@ fn flood_local(
     data: &mut [u8],
     mut queue: VecDeque<usize>,
     channel: Channel,
+    table: &BlockTable,
 ) {
     let sx = CHUNK_SIZE_X;
     let sy = CHUNK_SIZE_Y;
     let sz = CHUNK_SIZE_Z;
-    let holders = holder_table();
 
     while let Some(idx) = queue.pop_front() {
         let level = match channel {
@@ -1052,7 +1046,7 @@ fn flood_local(
             Channel::Block => (data[idx] >> 4) & 0x0F,
         };
         // A cell that holds light gives none of it away (`holds_light`).
-        let level = spreads(level, blocks[idx], channel, holders);
+        let level = spreads(level, table.get(blocks[idx]), channel);
         if level <= 1 {
             continue;
         }
@@ -1073,13 +1067,13 @@ fn flood_local(
                 continue;
             }
             let nidx = Chunk::index(nx as usize, ny as usize, nz as usize);
-            let id = blocks[nidx];
-            if is_opaque(id) {
+            let block = table.get(blocks[nidx]);
+            if block.is_opaque() {
                 continue;
             }
 
-            let opacity = light_opacity(id);
-            let hold = if opacity >= MAX_LIGHT { holders[id as usize] } else { 0 };
+            let opacity = block.opacity();
+            let hold = if opacity >= MAX_LIGHT { block.holder_code() } else { 0 };
             let sunbeam = channel == Channel::Sky && dy == -1 && level == MAX_LIGHT && opacity == 0;
             let new_level = if hold != 0 {
                 into_holder(level, hold, k, channel)
@@ -1110,267 +1104,55 @@ fn flood_local(
     }
 }
 
-#[cfg(test)]
-pub(crate) mod tests_support {
-    pub use super::tests::*;
+/// `compute_isolated` written the plain way: a column at a time, and
+/// every lit cell queued rather than only the ones with a darker
+/// neighbour.
+///
+/// Slow and obviously right, which is the entire job. The real one
+/// sweeps planes instead of columns and decides what to seed from the
+/// light array alone -- two arguments about *order* and *what can be
+/// skipped*, neither of which is visible in the answer. This is what
+/// makes "neither of which is visible" a thing the test suite checks
+/// rather than a thing the comments claim. Public under `test-support`
+/// because the terrain worth checking it over is a game's.
+#[cfg(any(test, feature = "test-support"))]
+pub fn plainly(blocks: &[BlockId], table: &BlockTable) -> Vec<u8> {
+    let mut data = vec![0u8; CHUNK_VOLUME];
+    let mut sky = VecDeque::new();
+    let mut block = VecDeque::new();
 
-    use crate::types::BlockId;
-    pub fn world_block(world: &super::tests::World, gx: i32, gy: i32, gz: i32) -> BlockId {
-        use crate::lighting::BlockSource;
-        world.block_at(gx, gy, gz).unwrap()
+    for lz in 0..CHUNK_SIZE_Z {
+        for lx in 0..CHUNK_SIZE_X {
+            let mut level = MAX_LIGHT;
+            for y in (0..CHUNK_SIZE_Y).rev() {
+                let idx = Chunk::index(lx, y, lz);
+                let facts = table.get(blocks[idx]);
+                let here = sky_below(level, facts);
+                data[idx] = (data[idx] & 0xF0) | here;
+                level = sky_onward(here, facts);
+                if level == 0 {
+                    break;
+                }
+            }
+        }
     }
+    for (idx, cell) in data.iter().enumerate() {
+        if cell & 0x0F > 1 {
+            sky.push_back(idx);
+        }
+    }
+    for (idx, &id) in blocks.iter().enumerate() {
+        let emission = table.emission(id);
+        if emission > 0 {
+            data[idx] = (data[idx] & 0x0F) | (emission << 4);
+            block.push_back(idx);
+        }
+    }
+    flood_local(blocks, &mut data, sky, Channel::Sky, table);
+    flood_local(blocks, &mut data, block, Channel::Block, table);
+    data
 }
 
 #[cfg(test)]
 #[path = "lighting_tests.rs"]
-pub(crate) mod tests;
-
-#[cfg(test)]
-mod regression_tests {
-    use super::tests_support::*;
-    use super::*;
-    use crate::types::{BLOCK_GLOWSTONE, BLOCK_STONE};
-
-    /// The first of the two "sometimes wrong" bugs: an unloaded chunk
-    /// used to read as full daylight, so sunlight leaked sideways out of
-    /// nothing into sealed rock. Only visible near the frontier of the
-    /// loaded area, which is why it seemed intermittent.
-    #[test]
-    fn light_does_not_leak_in_from_an_unloaded_neighbour() {
-        let pos = ChunkPos::new(0, 0);
-        let (mut world, mut light) = world_with(&[pos]);
-
-        // Carve a sealed pocket deep inside the slab, right against the
-        // seam with the (unloaded) chunk to the east.
-        world.set(15, 20, 8, BLOCK_AIR);
-        light.set_block(&world, 15, 20, 8, BLOCK_AIR);
-
-        assert_eq!(
-            light.sky(15, 20, 8),
-            0,
-            "a sealed pocket inside rock must be dark, even next to unloaded space"
-        );
-    }
-
-    /// The second: breaking a block opens a cell with no light of its
-    /// own, so nothing seeded the refill and the new cell stayed black
-    /// however close the light source was.
-    #[test]
-    fn a_newly_broken_cell_is_lit_by_a_nearby_source() {
-        let pos = ChunkPos::new(0, 0);
-        let (mut world, mut light) = world_with(&[pos]);
-
-        // A glowstone in a pocket, and solid stone beside it.
-        world.set(8, 20, 8, BLOCK_AIR);
-        light.set_block(&world, 8, 20, 8, BLOCK_AIR);
-        world.set(8, 20, 8, BLOCK_GLOWSTONE);
-        light.set_block(&world, 8, 20, 8, BLOCK_GLOWSTONE);
-
-        // Dig the neighbouring block out.
-        assert_eq!(world_block(&world, 9, 20, 8), BLOCK_STONE);
-        world.set(9, 20, 8, BLOCK_AIR);
-        light.set_block(&world, 9, 20, 8, BLOCK_AIR);
-
-        assert!(
-            light.block(9, 20, 8) > 0,
-            "the cell next to a glowstone must light up when opened"
-        );
-    }
-}
-
-#[cfg(test)]
-#[path = "lighting_recheck_tests.rs"]
-mod recheck_tests;
-
-#[cfg(test)]
-#[path = "lighting_real_terrain_lighting_tests.rs"]
-mod real_terrain_lighting;
-
-#[cfg(test)]
-mod bench {
-    use super::*;
-    use std::time::Instant;
-
-    /// What it costs to light one chunk of real terrain, in isolation.
-    ///
-    /// A measurement rather than an assertion -- run it with
-    /// `cargo test -p primitive_shared --release bench_lighting -- --ignored --nocapture`.
-    /// Real generated terrain rather than a slab, because the cost is
-    /// dominated by how much of the column is rock with caves in it, and
-    /// a flat slab has neither.
-    #[test]
-    #[ignore = "a measurement, not an assertion -- run it explicitly"]
-    fn bench_lighting() {
-        const ROUNDS: usize = 200;
-        const BATCHES: usize = 9;
-
-        let gen = crate::worldgen::WorldGen::new(1337);
-        let chunks: Vec<_> = [(5, 5), (0, 0), (-3, 7), (11, -2)]
-            .map(|(cx, cz)| gen.generate_chunk(ChunkPos::new(cx, cz)))
-            .into_iter()
-            .collect();
-
-        // The fastest batch, not the average of all of them: a desktop
-        // measuring itself is interrupted constantly, and interruptions
-        // only ever make a batch slower. Same argument as the client's
-        // `bench_meshing`.
-        let mut best = f64::MAX;
-        for _ in 0..BATCHES {
-            let started = Instant::now();
-            for _ in 0..ROUNDS {
-                for chunk in &chunks {
-                    std::hint::black_box(compute_isolated(std::hint::black_box(&chunk.blocks)));
-                }
-            }
-            best = best.min(started.elapsed().as_secs_f64() * 1000.0 / ROUNDS as f64);
-        }
-        println!("\ncompute_isolated: {:.4} ms per chunk", best / chunks.len() as f64);
-    }
-
-    /// A world that hands its chunks out whole, as the client's
-    /// `ChunkManager` and the server's store do -- the per-cell
-    /// `block_at` fallback of the test fixture would put 65,536 hash
-    /// lookups a chunk into what is meant to be the light's own cost.
-    struct Region {
-        chunks: HashMap<ChunkPos, Chunk>,
-    }
-
-    impl BlockSource for Region {
-        fn block_at(&self, gx: i32, gy: i32, gz: i32) -> Option<BlockId> {
-            if gy < 0 || gy >= CHUNK_SIZE_Y as i32 {
-                return Some(BLOCK_AIR);
-            }
-            let (pos, lx, lz) = ChunkPos::from_global(gx, gz);
-            self.chunks.get(&pos).map(|c| c.get(lx, gy as usize, lz))
-        }
-        fn chunk_data(&self, pos: ChunkPos) -> Option<&[BlockId]> {
-            self.chunks.get(&pos).map(|c| c.blocks.as_slice())
-        }
-    }
-
-    impl Region {
-        fn set(&mut self, gx: i32, gy: i32, gz: i32, id: BlockId) {
-            let (pos, lx, lz) = ChunkPos::from_global(gx, gz);
-            if let Some(c) = self.chunks.get_mut(&pos) {
-                c.set(lx, gy as usize, lz, id);
-            }
-        }
-    }
-
-    /// FNV-1a over every light byte of `positions`, in the order given.
-    fn light_hash(light: &LightMap, positions: &[ChunkPos]) -> u64 {
-        let mut hash = 0xcbf2_9ce4_8422_2325u64;
-        for &pos in positions {
-            let data = light.chunk_light(pos).expect("lit");
-            for idx in 0..CHUNK_VOLUME {
-                hash ^= u64::from(data.get(idx));
-                hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
-            }
-        }
-        hash
-    }
-
-    /// **The light of a whole region, as the game pays for it**: every
-    /// chunk lit alone, then joined to its neighbours at the seams, then a
-    /// run of edits -- shafts dug down from the surface, a glowstone at the
-    /// foot of each, and the shaft filled back in. The three phases are the
-    /// three ways the light engine is entered (`compute_isolated` on a
-    /// worker, `load_chunk` on the owning thread, `set_block` for a
-    /// player's click), and the hash at the end is the light itself: a
-    /// change to how the engine learns what a block is must leave it
-    /// byte for byte where it was, which a hash printed by the binary
-    /// before and the binary after says without a fixture to keep.
-    ///
-    /// A measurement, not an assertion -- run it with
-    /// `cargo test -p primitive_shared --release bench_light_region -- --ignored --nocapture`,
-    /// and compare two builds as interleaved runs of their test binaries
-    /// (`engine_gates/baseline.md`).
-    #[test]
-    #[ignore = "a measurement, not an assertion -- run it explicitly"]
-    fn bench_light_region() {
-        const SIDE: i32 = 6;
-        const BATCHES: usize = 7;
-
-        let gen = crate::worldgen::WorldGen::new(1337);
-        let positions: Vec<ChunkPos> =
-            (0..SIDE).flat_map(|cx| (0..SIDE).map(move |cz| ChunkPos::new(cx - 2, cz + 3))).collect();
-        let pristine = Region { chunks: positions.iter().map(|&p| (p, gen.generate_chunk(p))).collect() };
-
-        // Phase 1: every chunk alone.
-        let mut isolated = f64::MAX;
-        for _ in 0..BATCHES {
-            let started = Instant::now();
-            for pos in &positions {
-                std::hint::black_box(compute_isolated(std::hint::black_box(&pristine.chunks[pos].blocks)));
-            }
-            isolated = isolated.min(started.elapsed().as_secs_f64() * 1000.0);
-        }
-
-        // Phase 2: the region loaded into one map, seams and all.
-        let mut loaded = f64::MAX;
-        let mut load_hash = 0;
-        for _ in 0..BATCHES {
-            let started = Instant::now();
-            let mut light = LightMap::new();
-            for &pos in &positions {
-                std::hint::black_box(light.load_chunk(&pristine, pos));
-            }
-            loaded = loaded.min(started.elapsed().as_secs_f64() * 1000.0);
-            load_hash = light_hash(&light, &positions);
-        }
-
-        // Phase 3: edits. Columns spread over the inner chunks, so every
-        // shaft has loaded ground on all four sides of it.
-        let columns: Vec<(i32, i32)> =
-            (0..24).map(|i| (-16 + (i * 37) % 64 + 3, 3 * 16 + (i * 53) % 64 + 5)).collect();
-        let mut edited = f64::MAX;
-        let mut edit_hash = 0;
-        let mut edits = 0;
-        for _ in 0..BATCHES {
-            let mut world = Region { chunks: pristine.chunks.clone() };
-            let mut light = LightMap::new();
-            for &pos in &positions {
-                light.load_chunk(&world, pos);
-            }
-            edits = 0;
-            let started = Instant::now();
-            for &(gx, gz) in &columns {
-                let top = (0..CHUNK_SIZE_Y as i32)
-                    .rev()
-                    .find(|&y| world.block_at(gx, y, gz).is_some_and(|id| id != BLOCK_AIR))
-                    .unwrap_or(0);
-                let foot = (top - 12).max(1);
-                let mut dug = Vec::new();
-                for y in (foot..=top).rev() {
-                    dug.push((y, world.block_at(gx, y, gz).unwrap_or(BLOCK_AIR)));
-                    world.set(gx, y, gz, BLOCK_AIR);
-                    light.set_block(&world, gx, y, gz, BLOCK_AIR);
-                    edits += 1;
-                }
-                world.set(gx, foot, gz, crate::types::BLOCK_GLOWSTONE);
-                light.set_block(&world, gx, foot, gz, crate::types::BLOCK_GLOWSTONE);
-                edits += 1;
-                // Half the shafts are filled back in, the glowstone too.
-                if gx % 2 == 0 {
-                    for &(y, id) in dug.iter().rev() {
-                        world.set(gx, y, gz, id);
-                        light.set_block(&world, gx, y, gz, id);
-                        edits += 1;
-                    }
-                }
-            }
-            edited = edited.min(started.elapsed().as_secs_f64() * 1000.0);
-            edit_hash = light_hash(&light, &positions);
-        }
-
-        let n = positions.len() as f64;
-        println!(
-            "\n[light-region] isolated {:.4} ms/chunk  loaded {:.4} ms/chunk  edits {:.4} ms/edit ({edits})  \
-             hash load {load_hash:016x} edit {edit_hash:016x}",
-            isolated / n,
-            loaded / n,
-            edited / edits as f64,
-        );
-    }
-}
-
+mod tests;

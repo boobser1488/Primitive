@@ -17,6 +17,10 @@ path = "src/lib.rs"
 # old names (`types::Chunk`, `packed`, `wrap`, `net`, `hook!`), so nothing
 # that uses them changed.
 bad_engine_core = { path = "../engine/bad_engine_core" }
+# Bad Engine's light (step 6), read through the block table this crate
+# fills (`block_table`). Re-exported as `lighting`, so nothing that lights
+# a chunk changed.
+bad_engine_voxel = { path = "../engine/bad_engine_voxel" }
 tokio = { workspace = true }
 serde = { workspace = true }
 bincode = { workspace = true }
@@ -29,4 +33,7 @@ getrandom = { workspace = true }
 # picture of the world so terrain can be *looked* at. Nothing a check
 # can assert tells you that a coastline reads as a coastline.
 [dev-dependencies]
+# The plain, slow flood the fast one is held to over generated terrain
+# (`lighting::real_terrain_lighting`).
+bad_engine_voxel = { path = "../engine/bad_engine_voxel", features = ["test-support"] }
 image = { version = "0.24", default-features = false, features = ["png"] }

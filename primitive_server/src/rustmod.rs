@@ -127,6 +127,12 @@ fn run_content(m: &RustMod) -> Option<String> {
     // type, and the stamp said it was built against this crate's source.
     unsafe { entry(&mut content as *mut _ as *mut c_void) };
     let added = content.added();
+    // The light reads a block from a table filled once (`block_table`),
+    // which answered for these kinds as the unknown block until now. Here
+    // and not in `Content::block`: in a mod built as a library that code is
+    // the library's copy of the shared crate, whose statics -- this table
+    // among them -- are not the host's (only the mod rows are adopted).
+    primitive_shared::block_table::refresh(added);
     (!added.is_empty()).then(|| format!("'{}' added blocks {:?}", m.tag.name, added))
 }
 

@@ -211,6 +211,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "bad_engine_voxel"
+version = "0.1.0"
+dependencies = [
+ "bad_engine_core",
+]
+
+[[package]]
 name = "base64"
 version = "0.21.7"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1789,6 +1796,7 @@ name = "primitive_shared"
 version = "1.5.2"
 dependencies = [
  "bad_engine_core",
+ "bad_engine_voxel",
  "bincode",
  "blake2",
  "getrandom 0.3.4",
