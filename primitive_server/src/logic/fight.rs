@@ -646,8 +646,8 @@ pub(crate) fn tick_arrows(ctx: &Arc<Context>, handles: &[Arc<players::PlayerHand
                     ServerMessage::ArrowStruck { x: at.0 as f32, y: at.1 as f32, z: at.2 as f32, into: arrows_mod::heard(into) },
                 );
             }
-            Event::Fell { block, at } => {
-                ctx.items.lock().unwrap_or_else(|e| e.into_inner()).spawn(block, 1, at, (0.0, 0.0, 0.0), None, Instant::now());
+            Event::Fell { block, wear, at } => {
+                ctx.items.lock().unwrap_or_else(|e| e.into_inner()).spawn_worn(block, 1, wear, at, (0.0, 0.0, 0.0), None, Instant::now());
             }
             Event::Player { arrow, block, shooter, victim, at, velocity } => {
                 ctx.arrows.lock().unwrap_or_else(|e| e.into_inner()).remove(arrow);

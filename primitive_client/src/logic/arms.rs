@@ -588,7 +588,8 @@ impl Arms {
     ///
     /// **A thrown thing comes back off what it met** (`throwing::comes_to_rest`),
     /// where the server will lay it down, rather than standing in the wall
-    /// point first.
+    /// point first -- unless it is a blade that sticks
+    /// (`throwing::sticks_into`), which does stand in it.
     pub fn fly(&mut self, dt: f32, wind: (f32, f32), block_at: impl Fn(i32, i32, i32) -> Option<BlockId> + Copy) {
         for predicted in &mut self.flights {
             if let Some(age) = predicted.landed.as_mut() {
@@ -597,8 +598,16 @@ impl Arms {
             }
             let landed = predicted.flight.fly(dt, wind, block_at, |_, _| None::<((), f32)>);
             match landed {
-                Some(Landed::Block { at, .. }) => {
-                    predicted.flight.at = if arms::is_arrow(predicted.block) {
+                Some(Landed::Block { at, cell }) => {
+                    // **A blade that sticks stands where it went in**, as an
+                    // arrow does: the server decides by the same rule
+                    // (`throwing::sticks_into`), and the knife drawn here is
+                    // the one that will be in the trunk.
+                    let hit = block_at(cell.0, cell.1, cell.2).unwrap_or(primitive_shared::types::BLOCK_AIR);
+                    let speed = predicted.flight.speed();
+                    predicted.flight.at = if arms::is_arrow(predicted.block)
+                        || primitive_shared::throwing::sticks_into(predicted.block, hit, speed)
+                    {
                         at
                     } else {
                         primitive_shared::throwing::comes_to_rest(at, predicted.flight.velocity)

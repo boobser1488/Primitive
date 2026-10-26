@@ -148,3 +148,36 @@ fn a_thrown_thing_comes_to_rest_on_the_near_side_of_what_it_hit() {
     // Still: nowhere to come back from.
     assert_eq!(comes_to_rest((1.0, 2.0, 3.0), (0.0, 0.0, 0.0)), (1.0, 2.0, 3.0));
 }
+
+#[test]
+fn a_knife_or_an_axe_thrown_hard_into_wood_sticks_and_a_stone_never_does() {
+    let blades = [
+        t::BLOCK_FLINT_KNIFE,
+        t::BLOCK_COPPER_KNIFE,
+        t::BLOCK_BRONZE_KNIFE,
+        t::BLOCK_IRON_KNIFE,
+        t::BLOCK_STONE_AXE,
+        t::BLOCK_COPPER_AXE,
+        t::BLOCK_BRONZE_AXE,
+        t::BLOCK_IRON_AXE,
+    ];
+    for blade in blades {
+        let whole = throwable(blade).unwrap_or_else(|| panic!("{} cannot be thrown", t::block_name(blade))).speed;
+        assert!(sticks(blade, false, whole), "{} thrown as hard as an arm goes did not stick", t::block_name(blade));
+        assert!(!sticks(blade, true, whole), "{} stuck in stone", t::block_name(blade));
+        assert!(!sticks(blade, false, LEAST_SPEED), "{} stuck from a toss at the feet", t::block_name(blade));
+    }
+    for not_a_blade in [t::BLOCK_PEBBLE, t::BLOCK_FLINT, t::BLOCK_STICK, t::BLOCK_BONE] {
+        assert!(!sticks(not_a_blade, false, 20.0), "{} stuck", t::block_name(not_a_blade));
+    }
+    assert!(!sticks(t::BLOCK_IRON_KNIFE, false, f32::NAN), "a speed that is not a number stuck a knife");
+}
+
+#[test]
+fn a_hold_of_half_a_second_sticks_a_knife_but_an_axe_wants_more() {
+    let knife = throwable(t::BLOCK_IRON_KNIFE).unwrap().speed;
+    let axe = throwable(t::BLOCK_IRON_AXE).unwrap().speed;
+    let half = charge(0.5);
+    assert!(sticks(t::BLOCK_IRON_KNIFE, false, speed_at(knife, half)));
+    assert!(!sticks(t::BLOCK_IRON_AXE, false, speed_at(axe, half)), "an axe at half a hold stuck: it should be a decision how hard to throw it");
+}

@@ -17515,7 +17515,9 @@ pub(crate) fn pick_up(ctx: &Arc<Context>, handle: &Arc<players::PlayerHandle>, e
                 return;
             };
             let mut state = handle.state.lock().unwrap_or_else(|e| e.into_inner());
-            if state.inventory.add(block, 1) > 0 {
+            // `add_worn`, as for anything picked up: a knife pulled out of a
+            // trunk comes out as worn as it went in.
+            if state.inventory.add_worn(block, 1, arrows.stuck_wear(entity)) > 0 {
                 return; // no room: it stays in the tree
             }
             arrows.pull_out(entity);

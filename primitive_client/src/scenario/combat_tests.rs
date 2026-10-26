@@ -559,6 +559,75 @@ fn a_thrown_stick_flies_an_arc_turning_over_and_lies_where_it_fell_until_it_is_p
     no_corrections(&watcher);
 }
 
+/// **A knife thrown hard at a tree stays in it**, point first, on the
+/// thrower's screen and a watcher's -- and is the thrower's again when they
+/// walk up and reach for it. The same knife thrown at a stone wall rings off
+/// it and lies on the grass, as every throw did. The watcher's frames are
+/// `throw/knife_in_the_wood` under `PRIMITIVE_SCENARIO_SHOTS`.
+#[test]
+fn a_knife_thrown_hard_at_a_tree_stays_in_it_and_at_a_stone_wall_falls_and_both_are_picked_up_again() {
+    let mut thrower = Scenario::new();
+    let mut watcher = thrower.join("watcher");
+    let (x0, z) = FIELD;
+    thrower.stand_at(feet_on(x0, z));
+    // A trunk's worth of log seven blocks ahead, and stone beside it -- built
+    // once the client stands where it hears about them.
+    thrower.fill((x0 + 7, GROUND + 1, z - 3), (x0 + 7, GROUND + 5, z + 3), t::BLOCK_LOG);
+    thrower.fill((x0 + 7, GROUND + 1, z + 8), (x0 + 7, GROUND + 5, z + 14), t::BLOCK_STONE);
+    watcher.stand_at(feet_on(x0 + 4, z + 6));
+    watcher.face(-std::f32::consts::FRAC_PI_2);
+    watcher.camera.pitch = 0.1;
+    thrower.give(t::BLOCK_IRON_KNIFE, 2);
+    thrower.select(t::BLOCK_IRON_KNIFE);
+    thrower.face(0.0);
+    thrower.camera.pitch = 0.0;
+    thrower.until_both(&mut watcher, 0.3, |_, _| false);
+
+    whole_throw(&mut thrower, &mut watcher);
+    let stuck = thrower.until_both(&mut watcher, 3.0, |s, _| s.server().arrows().iter().any(|(_, _, stuck)| *stuck));
+    assert!(stuck, "the knife never stuck in the tree: {:?}", thrower.server().arrows());
+    assert_eq!(thrower.inventory.count(t::BLOCK_IRON_KNIFE), 1, "the throw did not take one knife from the pack");
+    let (at, heading, _) = thrower.server().arrows()[0];
+    assert!(at.0 > f64::from(x0 + 7) && heading[0] > 0.9, "the knife is at {at:?} pointing {heading:?}, not into the trunk");
+    assert!(thrower.server().items_of(t::BLOCK_IRON_KNIFE).is_empty(), "the knife that stuck also lay on the ground");
+
+    // One knife, in the wood, on each screen -- not turning over.
+    thrower.until_both(&mut watcher, 1.0, |_, _| false);
+    for (who, s) in [("thrower", &thrower), ("watcher", &watcher)] {
+        let seen: Vec<_> = s.sim.arrows_seen().into_iter().filter(|a| a.is_thrown()).collect();
+        assert_eq!(seen.len(), 1, "the {who} saw {} knives from one throw", seen.len());
+        assert!(seen[0].stuck, "the {who} saw the knife still in the air");
+    }
+    watcher.shot("throw/knife_in_the_wood");
+    // ...and from two blocks off, looking at it: the picture a player has
+    // when they walk up to reach for it.
+    let point = DVec3::new(at.0, at.1, at.2);
+    watcher.stand_at((at.0 - 1.6, f64::from(GROUND + 1), at.2 + 1.6));
+    watcher.look_at(point);
+    watcher.until_both(&mut thrower, 0.3, |_, _| false);
+    watcher.shot("throw/knife_in_the_wood_close");
+
+    // The act of reaching for it: looked at, and E.
+    let middle = DVec3::new(at.0 - f64::from(heading[0]) * 0.3, at.1 - f64::from(heading[1]) * 0.3, at.2 - f64::from(heading[2]) * 0.3);
+    thrower.stand_at((f64::from(x0 + 5), f64::from(GROUND + 1), z as f64 + 0.5));
+    thrower.pick_up_at(middle);
+    let back = thrower.until_both(&mut watcher, 3.0, |s, _| s.inventory.count(t::BLOCK_IRON_KNIFE) == 2);
+    assert!(back, "the knife was never pulled out of the trunk");
+    assert!(thrower.server().arrows().is_empty(), "the knife is in the pack and in the tree");
+
+    // The same throw at stone: it falls.
+    thrower.stand_at(feet_on(x0, z + 11));
+    thrower.face(0.0);
+    thrower.camera.pitch = 0.0;
+    thrower.until_both(&mut watcher, 0.3, |_, _| false);
+    whole_throw(&mut thrower, &mut watcher);
+    let lies = thrower.until_both(&mut watcher, 3.0, |s, _| !s.server().items_of(t::BLOCK_IRON_KNIFE).is_empty());
+    assert!(lies, "the knife thrown at stone was not on the ground");
+    assert!(thrower.server().arrows().is_empty(), "a knife stuck in stone: {:?}", thrower.server().arrows());
+    no_corrections(&thrower);
+    no_corrections(&watcher);
+}
+
 /// A pebble thrown at a person is a blow they feel; a log is not thrown at
 /// all, only let fall; and the act button on the glass, held, throws as the
 /// key held does.

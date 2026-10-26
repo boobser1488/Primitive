@@ -160,3 +160,129 @@ fn an_arrow_stuck_in_a_block_that_goes_falls_out_of_it() {
     assert!(matches!(events.as_slice(), [Event::Fell { .. }]), "{events:?}");
     assert!(arrows.is_empty());
 }
+
+struct StoneWall;
+impl BlockWorld for StoneWall {
+    fn block(&self, x: i32, _: i32, _: i32) -> Option<BlockId> {
+        Some(if x == 12 { primitive_shared::types::BLOCK_STONE } else { BLOCK_AIR })
+    }
+    fn set(&self, _: i32, _: i32, _: i32, _: BlockId) {}
+}
+
+fn thrown_at(arrows: &mut Arrows, block: BlockId, wear: u32, speed: f32) {
+    let flight = Flight::loose((0.5, 40.5, 0.5), (1.0, 0.0, 0.0), speed).unwrap();
+    arrows.throw(1, block, wear, flight);
+}
+
+/// **A knife thrown hard into a tree stays in it**, point first, as worn as
+/// it left the hand -- and comes out of it as worn as it went in.
+#[test]
+fn a_knife_thrown_hard_into_a_tree_sticks_and_is_pulled_out_as_worn_as_it_went_in() {
+    let mut arrows = Arrows::new();
+    thrown_at(&mut arrows, primitive_shared::types::BLOCK_IRON_KNIFE, 37, 21.0);
+    let events = fly_until_still(&mut arrows, &Wall, &[]);
+    assert!(events.iter().any(|e| matches!(e, Event::Landed { into: INTO_WOOD, .. })), "{events:?}");
+    assert!(!events.iter().any(|e| matches!(e, Event::Thrown { .. })), "it came off the wood as a drop: {events:?}");
+    let stuck = arrows.iter().next().expect("the knife is gone");
+    assert!(!stuck.is_flying() && stuck.position().0 > 12.0, "the point is not in the wood");
+    match stuck.state().kind {
+        EntityKind::Arrow { stuck: true, block, velocity, .. } => {
+            assert_eq!(block, primitive_shared::types::BLOCK_IRON_KNIFE);
+            assert!(velocity[0] > 0.9, "the knife points {velocity:?}, not the way it went");
+        }
+        other => panic!("{other:?}"),
+    }
+    let id = stuck.id;
+    assert_eq!(arrows.stuck_wear(id), 37);
+    let _ = arrows.step(1.0, (0.0, 0.0), &Wall, &[], &Animals::new());
+    assert_eq!(arrows.pull_out_worn(id), Some((primitive_shared::types::BLOCK_IRON_KNIFE, 37)), "the knife came out mended or not at all");
+    assert!(arrows.is_empty());
+}
+
+#[test]
+fn a_knife_thrown_at_stone_rings_off_it_and_is_a_drop_as_it_always_was() {
+    let mut arrows = Arrows::new();
+    thrown_at(&mut arrows, primitive_shared::types::BLOCK_IRON_KNIFE, 5, 21.0);
+    let events = fly_until_still(&mut arrows, &StoneWall, &[]);
+    assert!(events.iter().any(|e| matches!(e, Event::Thrown { struck: Struck::World { .. }, wear: 5, .. })), "{events:?}");
+    assert!(arrows.is_empty(), "the knife stayed in the stone");
+}
+
+#[test]
+fn a_knife_tossed_gently_at_a_tree_falls_and_a_stone_thrown_hard_never_sticks() {
+    // A toss from two blocks short of the wall, at the speed the weakest
+    // throw leaves the hand at.
+    let mut gentle = Arrows::new();
+    let flight = Flight::loose((10.5, 40.5, 0.5), (1.0, 0.2, 0.0), 6.0).unwrap();
+    gentle.throw(1, primitive_shared::types::BLOCK_IRON_KNIFE, 0, flight);
+    let events = fly_until_still(&mut gentle, &Wall, &[]);
+    assert!(events.iter().any(|e| matches!(e, Event::Thrown { .. })), "a gentle toss stuck or vanished: {events:?}");
+    assert!(gentle.is_empty(), "a gentle toss stuck in the tree");
+
+    let mut stone = Arrows::new();
+    thrown_at(&mut stone, primitive_shared::types::BLOCK_FLINT, 0, 24.0);
+    let events = fly_until_still(&mut stone, &Wall, &[]);
+    assert!(events.iter().any(|e| matches!(e, Event::Thrown { .. })), "{events:?}");
+    assert!(stone.is_empty(), "a stone stuck in a tree");
+}
+
+/// A knife stuck in a tree whose wood is cut away falls out of it, worn.
+#[test]
+fn a_knife_in_a_tree_that_goes_falls_out_with_its_wear() {
+    struct Tree(std::cell::Cell<bool>);
+    impl BlockWorld for Tree {
+        fn block(&self, x: i32, _: i32, _: i32) -> Option<BlockId> {
+            Some(if x == 12 && self.0.get() { BLOCK_LOG } else { BLOCK_AIR })
+        }
+        fn set(&self, _: i32, _: i32, _: i32, _: BlockId) {}
+    }
+    let tree = Tree(std::cell::Cell::new(true));
+    let mut arrows = Arrows::new();
+    thrown_at(&mut arrows, primitive_shared::types::BLOCK_IRON_AXE, 12, 11.5);
+    let _ = fly_until_still(&mut arrows, &tree, &[]);
+    assert_eq!(arrows.iter().filter(|a| !a.is_flying()).count(), 1, "the axe did not stick at an axe's full throw");
+    tree.0.set(false);
+    let events = arrows.step(0.05, (0.0, 0.0), &tree, &[], &Animals::new());
+    assert!(
+        events.iter().any(|e| matches!(e, Event::Fell { block, wear: 12, .. } if *block == primitive_shared::types::BLOCK_IRON_AXE)),
+        "{events:?}"
+    );
+    assert!(arrows.is_empty());
+}
+
+/// Stuck blades outlive a quit with their wear, and a file written before
+/// there was any wear still gives its arrows back.
+#[test]
+fn a_stuck_knife_keeps_its_wear_over_a_restart_and_an_old_file_still_loads() {
+    let dir = std::env::temp_dir().join(format!("primitive_arrows_wear_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let mut arrows = Arrows::new();
+    thrown_at(&mut arrows, primitive_shared::types::BLOCK_BRONZE_KNIFE, 21, 21.0);
+    let _ = fly_until_still(&mut arrows, &Wall, &[]);
+    arrows.stick(7, arms::BLOCK_FLINT_ARROW, (12.1, 40.5, 0.5), (12, 40, 0));
+    assert_eq!(arrows.save(&dir).expect("save"), 2);
+    let mut back = Arrows::new();
+    assert_eq!(back.load(&dir).expect("load"), 2);
+    let knife = back.iter().find(|a| a.block == primitive_shared::types::BLOCK_BRONZE_KNIFE).expect("the knife did not come back");
+    assert_eq!(back.stuck_wear(knife.id), 21);
+
+    // The old file: version one, no wear.
+    let old = ArrowsFileV1 {
+        version: 1,
+        arrows: vec![SavedArrowV1 {
+            block: arms::BLOCK_FLINT_ARROW,
+            shooter: 3,
+            at: (12.1, 40.5, 0.5),
+            heading: (1.0, 0.0, 0.0),
+            cell: (12, 40, 0),
+            still_for: 5.0,
+        }],
+    };
+    std::fs::write(dir.join("arrows.bin"), bincode::serialize(&old).unwrap()).unwrap();
+    let mut older = Arrows::new();
+    assert_eq!(older.load(&dir).expect("load"), 1, "a version-one file gave up its arrows");
+    let arrow = older.iter().next().unwrap();
+    assert_eq!((arrow.block, arrow.shooter), (arms::BLOCK_FLINT_ARROW, 3));
+    assert_eq!(older.stuck_wear(arrow.id), 0);
+    let _ = std::fs::remove_dir_all(&dir);
+}

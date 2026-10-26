@@ -1270,6 +1270,13 @@ impl Entities {
                         let heading = Vec3::from_array(velocity).normalize_or_zero();
                         (entity.drawn(now) - (heading * ARROW_LENGTH * 0.5).as_dvec3(), Vec3::splat(ARROW_LENGTH * 0.25))
                     }
+                    // A knife or an axe in a trunk, by a box round the part
+                    // of it that stands out: its drawn length is a drop's
+                    // (`STUCK_BLADE_LENGTH`), and the point is inside.
+                    EntityKind::Arrow { stuck: true, velocity, block, .. } if primitive_shared::throwing::is_stuck_blade(block) => {
+                        let heading = Vec3::from_array(velocity).normalize_or_zero();
+                        (entity.drawn(now) - (heading * STUCK_BLADE_LENGTH * 0.5).as_dvec3(), Vec3::splat(STUCK_BLADE_LENGTH * 0.35))
+                    }
                     _ => return None,
                 };
                 let centre = (middle - eye).as_vec3();
@@ -2015,6 +2022,15 @@ impl Entities {
         // Every arrow, from the one list a test can count (`arrows_seen`) --
         // and every thrown thing, turning over as it goes.
         for seen in self.arrows_seen() {
+            // **A blade that has stuck is in the wood point first**, not
+            // turning over on the grass: laid along its flight like an
+            // arrow, by its own drawn corner.
+            if seen.stuck && primitive_shared::throwing::is_stuck_blade(seen.block) {
+                if let Some(blade) = models.and_then(|m| m.item_model(seen.block)) {
+                    append_stuck_blade(blade, &seen, origin, layers, light, item_vertices, item_indices);
+                    continue;
+                }
+            }
             if seen.is_thrown() {
                 match models.and_then(|m| m.item_model(seen.block)) {
                     Some(model) => append_thrown(model, &seen, origin, layers, light, item_vertices, item_indices),
@@ -2902,6 +2918,51 @@ fn turned_over(block: BlockId, at: DVec3, velocity: Vec3) -> f32 {
     // fraction of a turn left at that size.
     let along = at.x * heading.x + at.z * heading.y;
     (along * f64::from(primitive_shared::throwing::TURNS_PER_BLOCK)).rem_euclid(std::f64::consts::TAU) as f32
+}
+
+/// How long a stuck knife or axe is drawn, point to the end of its haft: the
+/// longest side of a drop, along the diagonal it is drawn on.
+const STUCK_BLADE_LENGTH: f32 = ITEM_DRAWN * std::f32::consts::SQRT_2;
+
+/// A knife or an axe stuck in a block: its picture laid along the way it
+/// flew with its **drawn corner, the top right, at the point where it went
+/// in**.
+///
+/// The arrow's pose (`append_arrow`) with the arrow's two constants taken
+/// from the picture instead: every haft in the pack is drawn on the diagonal,
+/// head top right, so the same quarter-turn's half lays it along the flight --
+/// but a knife's blade does not reach the corner by a texel and an axe's head
+/// by three, and a constant for the arrow would stand one of them off the
+/// wood or sink it. `ItemModel::drawn_box` has the corner. Rejected: *the
+/// thrown thing's own pose* (`append_thrown`), which turns it end over end;
+/// a knife tumbling in a tree trunk is the one thing a stuck knife is not.
+fn append_stuck_blade(
+    model: &crate::engine::item_model::ItemModel,
+    seen: &SeenArrow,
+    origin: Vec3,
+    layers: &FaceLayers,
+    light: &primitive_shared::lighting::LightMap,
+    item_vertices: &mut Vec<ItemVertex>,
+    item_indices: &mut Vec<u32>,
+) {
+    let forward = seen.velocity.try_normalize().unwrap_or(Vec3::X);
+    let side = forward.cross(Vec3::Y).try_normalize().unwrap_or(Vec3::Z);
+    let up = side.cross(forward);
+    let frame = glam::Mat4::from_cols(forward.extend(0.0), up.extend(0.0), side.extend(0.0), glam::Vec4::W);
+    let (_, corner) = model.drawn_box();
+    // Along the diagonal, the picture's corner is this far from its middle.
+    let tip = (corner[0] + corner[1]) * std::f32::consts::FRAC_1_SQRT_2;
+    let scale = dropped_scale(model) * dropped_boost(seen.block);
+    // Lit where the haft stands out of the wood, not where the point is in it
+    // (`arrow_light_point`'s reason, at a blade's length).
+    let (sky, block_light) = sampled_light(seen.at - (forward * (STUCK_BLADE_LENGTH * 0.5)).as_dvec3(), light);
+    let transform = glam::Mat4::from_translation((seen.at - origin.as_dvec3()).as_vec3())
+        * frame
+        * glam::Mat4::from_scale(Vec3::splat(scale))
+        * glam::Mat4::from_translation(Vec3::new(-tip, 0.0, 0.0))
+        * glam::Mat4::from_rotation_z(-std::f32::consts::FRAC_PI_4);
+    let layer = layers.layer_for_item(seen.block).unwrap_or_else(|| layers.layer_for_face(seen.block, 0));
+    model.append_transformed(item_vertices, item_indices, transform, layer, sky, block_light);
 }
 
 /// A thrown thing in the air, or at rest where it came down: its picture at

@@ -25,12 +25,21 @@
 //!
 //! A stone, a stick or a knife thrown by hand (`throwing`, `fight::throw`)
 //! is an `Arrow` whose `block` is not an arrow. It flies the same flight
-//! against the same bodies, and it ends differently: **it never sticks**.
+//! against the same bodies, and it ends differently: **it never breaks**.
 //! Into a block it comes back off the face (`throwing::comes_to_rest`) and
 //! is a dropped stack there; into a body it lands its blow and falls at the
 //! body's feet. Either way it is what it was, wear and all, and it is picked
 //! up the way anything dropped is -- which is the whole of "and it can be
 //! picked up again".
+//!
+//! **A knife or an axe that arrives hard enough into something it can bite
+//! sticks** (`throwing::sticks`): it is stuck exactly as an arrow is, point
+//! in and shaft out along its flight, pulled out by a hand, saved over a quit
+//! -- with its wear, which an arrow has none of. It used to be "never
+//! sticks", written down here as the rule; the player asked for the blade to
+//! stand in the trunk, and the rule had been a way of not having the second
+//! kind of stuck thing, not a reason against it. A blade that goes into stone
+//! still comes back off it.
 //!
 //! Rejected: **a second collection beside this one, and a second entity
 //! kind** (`EntityKind::Thrown`). Everything a thrown thing needs is already
@@ -168,7 +177,8 @@ pub enum Event {
     /// Into the world: `into` as `ServerMessage::ArrowStruck` counts it.
     Landed { at: (f64, f64, f64), into: u8 },
     /// Something that was holding an arrow let it go, and it is lying here now.
-    Fell { block: BlockId, at: (f64, f64, f64) },
+    /// `wear` is nought for an arrow and a blade's own for a thrown knife.
+    Fell { block: BlockId, wear: u32, at: (f64, f64, f64) },
     /// A thrown thing (not an arrow) met a person, an animal or the world:
     /// `struck` says which, and it is out of the air already. The tick loop
     /// lands the blow and lays it down where it came to rest.
@@ -326,9 +336,21 @@ impl Arrows {
                             }
                             Some(Landed::Block { cell, at }) => {
                                 let block = world.block(cell.0, cell.1, cell.2).unwrap_or(primitive_shared::types::BLOCK_AIR);
-                                let rest = primitive_shared::throwing::comes_to_rest(at, flight.velocity);
-                                events.push(thrown(Struck::World { into: heard(into_what(block)) }, rest));
-                                gone.push(index);
+                                let into = into_what(block);
+                                if primitive_shared::throwing::sticks_into(arrow.block, block, flight.speed()) {
+                                    // **A blade goes in**, no breaking roll: it is
+                                    // pulled out as it went in, wear and all.
+                                    let speed = flight.speed().max(1e-3);
+                                    let v = flight.velocity;
+                                    events.push(Event::Landed { at, into });
+                                    self.arrows[index].place =
+                                        Where::Stuck { at, heading: (v.0 / speed, v.1 / speed, v.2 / speed), cell };
+                                    self.arrows[index].still_for = 0.0;
+                                } else {
+                                    let rest = primitive_shared::throwing::comes_to_rest(at, flight.velocity);
+                                    events.push(thrown(Struck::World { into: heard(into) }, rest));
+                                    gone.push(index);
+                                }
                             }
                         }
                         continue;
@@ -381,9 +403,15 @@ impl Arrows {
                     self.arrows[index].still_for += dt;
                     let holds = world.block(cell.0, cell.1, cell.2).is_none_or(primitive_shared::types::is_collidable);
                     if !holds {
-                        events.push(Event::Fell { block: arrow.block, at });
+                        events.push(Event::Fell { block: arrow.block, wear: arrow.wear, at });
                         gone.push(index);
                     } else if self.arrows[index].still_for > STUCK_SECONDS {
+                        // An arrow in a tree is gone; a knife is not lost
+                        // with it: it comes out and lies there, to last as
+                        // long as anything dropped does.
+                        if !arms::is_arrow(arrow.block) {
+                            events.push(Event::Fell { block: arrow.block, wear: arrow.wear, at });
+                        }
                         gone.push(index);
                     }
                 }
@@ -404,7 +432,7 @@ impl Arrows {
                         }
                         // Dead, or gone: it falls where the animal was.
                         None => {
-                            events.push(Event::Fell { block: arrow.block, at });
+                            events.push(Event::Fell { block: arrow.block, wear: arrow.wear, at });
                             gone.push(index);
                         }
                     }
@@ -502,11 +530,25 @@ impl Arrows {
     /// crossing a glade picked up arrows they had not looked at. Now it is a
     /// hand on the shaft, the same as anything on the ground (`ClientMessage::PickUp`).
     pub fn pull_out(&mut self, id: EntityId) -> Option<BlockId> {
+        self.pull_out_worn(id).map(|(block, _)| block)
+    }
+
+    /// The wear on the stuck thing `id`: nought for an arrow, a blade's own
+    /// for a knife thrown into a tree. What the pack must be given back with
+    /// it (`inventory.add_worn`), or a knife pulled from a trunk would come
+    /// out mended.
+    pub fn stuck_wear(&self, id: EntityId) -> u32 {
+        self.arrows.iter().find(|a| a.id == id).map_or(0, |a| a.wear)
+    }
+
+    /// `pull_out`, with the wear it came out with.
+    pub fn pull_out_worn(&mut self, id: EntityId) -> Option<(BlockId, u32)> {
         let index = self
             .arrows
             .iter()
             .position(|a| a.id == id && matches!(a.place, Where::Stuck { .. }) && a.still_for >= TAKE_AFTER)?;
-        Some(self.arrows.swap_remove(index).block)
+        let taken = self.arrows.swap_remove(index);
+        Some((taken.block, taken.wear))
     }
 
     /// **Writes every arrow stuck in a block**, atomically: what it is, who
@@ -531,6 +573,7 @@ impl Arrows {
                     heading,
                     cell,
                     still_for: a.still_for,
+                    wear: a.wear,
                 }),
                 _ => None,
             })
@@ -556,11 +599,31 @@ impl Arrows {
             Err(e) => return Err(e),
         };
         let version: Option<u32> = bytes.get(..4).and_then(|head| bincode::deserialize(head).ok());
-        if version != Some(ARROWS_FILE_VERSION) {
-            return Ok(0);
-        }
-        let Ok(file) = bincode::deserialize::<ArrowsFile>(&bytes) else {
-            return Ok(0);
+        let file = match version {
+            Some(ARROWS_FILE_VERSION) => match bincode::deserialize::<ArrowsFile>(&bytes) {
+                Ok(file) => file,
+                Err(_) => return Ok(0),
+            },
+            Some(ARROWS_FILE_VERSION_WITHOUT_WEAR) => match bincode::deserialize::<ArrowsFileV1>(&bytes) {
+                Ok(old) => ArrowsFile {
+                    version: ARROWS_FILE_VERSION,
+                    arrows: old
+                        .arrows
+                        .into_iter()
+                        .map(|a| SavedArrow {
+                            block: a.block,
+                            shooter: a.shooter,
+                            at: a.at,
+                            heading: a.heading,
+                            cell: a.cell,
+                            still_for: a.still_for,
+                            wear: 0,
+                        })
+                        .collect(),
+                },
+                Err(_) => return Ok(0),
+            },
+            _ => return Ok(0),
         };
         let mut loaded = 0;
         for saved in file.arrows {
@@ -573,7 +636,7 @@ impl Arrows {
                 id: entity_id(EntitySource::Arrow, self.next),
                 block: saved.block,
                 shooter: saved.shooter,
-                wear: 0,
+                wear: saved.wear,
                 place: Where::Stuck { at: saved.at, heading: saved.heading, cell: saved.cell },
                 still_for: saved.still_for.clamp(0.0, STUCK_SECONDS),
             });
@@ -599,7 +662,14 @@ impl Arrows {
 }
 
 /// The version `arrows.bin` is written at. See `Arrows::load`.
-const ARROWS_FILE_VERSION: u32 = 1;
+///
+/// **Two, since a knife can be stuck in a tree** and a knife is worn: version
+/// one had no wear because an arrow has none. Version one is still read --
+/// a world saved with arrows in it keeps them -- with no wear on any of them.
+const ARROWS_FILE_VERSION: u32 = 2;
+
+/// The version before wear (`SavedArrowV1`).
+const ARROWS_FILE_VERSION_WITHOUT_WEAR: u32 = 1;
 
 #[derive(serde::Serialize, serde::Deserialize)]
 struct ArrowsFile {
@@ -610,6 +680,25 @@ struct ArrowsFile {
 /// One arrow stuck in a block, as `arrows.bin` holds it.
 #[derive(serde::Serialize, serde::Deserialize)]
 struct SavedArrow {
+    block: BlockId,
+    shooter: PlayerId,
+    at: (f64, f64, f64),
+    heading: (f32, f32, f32),
+    cell: (i32, i32, i32),
+    still_for: f32,
+    /// A thrown blade's wear; nought on an arrow.
+    wear: u32,
+}
+
+/// Version one of the file: the same, without the wear.
+#[derive(serde::Serialize, serde::Deserialize)]
+struct ArrowsFileV1 {
+    version: u32,
+    arrows: Vec<SavedArrowV1>,
+}
+
+#[derive(serde::Serialize, serde::Deserialize)]
+struct SavedArrowV1 {
     block: BlockId,
     shooter: PlayerId,
     at: (f64, f64, f64),

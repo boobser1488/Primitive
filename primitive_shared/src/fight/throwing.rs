@@ -32,6 +32,21 @@
 //! is the one number the client says that the server cannot check, and the
 //! server holds it to a whole throw (`fight::throw` there).
 //!
+//! ## A blade sticks
+//!
+//! A thrown thing used to *fall*, always: into a block it came back off the
+//! face and lay on the ground. For a stone that is right. A knife or an axe
+//! thrown at a trunk does not bounce off it -- it goes in point first and
+//! stays, and the player asked for exactly that. So [`sticks`] says when:
+//! **a blade, thrown hard enough, into something it can bite** -- wood,
+//! earth, sand, snow, turf -- and **never into stone**: a knife thrown at a
+//! rock rings and falls, and that is a choice, not a rule that cannot be
+//! worked round (throw it at the tree beside it). Rejected: *a chance to
+//! stick, rolled* -- the throw was the player's skill (the aim, the hold), and
+//! a dice roll on top of it would be the bow's breaking roll again, for a
+//! thing that is not meant to be spent. A blade that sticks is not worn by it
+//! either; it is pulled out as it went in (`ClientMessage::PickUp`).
+//!
 //! ## What is not thrown
 //!
 //! Anything that is a whole block -- a log, a stone, a chest -- and
@@ -243,6 +258,55 @@ pub fn throwable(id: BlockId) -> Option<Throw> {
     }
     let speed = ARM_SPEED / (1.0 + weight / ARM_KG).sqrt();
     Some(Throw { weight, speed, spin: speed * TURNS_PER_BLOCK })
+}
+
+/// The slowest a blade can arrive at and still stand in what it hit, in
+/// blocks a second.
+///
+/// **Seven**: a knife thrown hard goes at twenty and an axe at eleven, so a
+/// whole throw sticks either one, a hold of half a second sticks a knife but
+/// not yet an axe, and what is lobbed or let go at the feet (the weakest
+/// throw is two and a half) falls over and lies where it fell, as every
+/// throw did before.
+pub const STICKS_AT: f32 = 7.0;
+
+/// Whether this is a blade that can stand in what it was thrown at: the
+/// knives and the axes, of every age.
+///
+/// Not the spears, though they could (`types::is_weapon`): a spear is the
+/// thrown weapon already, with its own reach and its own blow, and when it
+/// sticks should be argued with its own numbers. Not the hammers, which have
+/// no point to go in with.
+pub fn is_stuck_blade(id: BlockId) -> bool {
+    use crate::types as t;
+    matches!(
+        t::block_kind(id),
+        t::BLOCK_FLINT_KNIFE
+            | t::BLOCK_COPPER_KNIFE
+            | t::BLOCK_BRONZE_KNIFE
+            | t::BLOCK_IRON_KNIFE
+            | t::BLOCK_STONE_AXE
+            | t::BLOCK_COPPER_AXE
+            | t::BLOCK_BRONZE_AXE
+            | t::BLOCK_IRON_AXE
+    )
+}
+
+/// Whether a thrown `id` arriving at `speed` stands in what it met, `hard`
+/// being stone, ore and brick (the arrow's own distinction,
+/// `arrows::into_what`). See the note on blades above.
+pub fn sticks(id: BlockId, hard: bool, speed: f32) -> bool {
+    !hard && speed.is_finite() && speed >= STICKS_AT && is_stuck_blade(id) && throwable(id).is_some()
+}
+
+/// [`sticks`] asked of the block it met: stone and what is worked as stone
+/// (`blocks::Work::Stone`) is hard, everything else is something a blade
+/// bites. **The one place that says so**, for the server that decides and
+/// the client that draws the throw ahead of it -- two copies of "which blocks
+/// are hard" would be a knife that sticks on this side of the wire and rings
+/// off on the other.
+pub fn sticks_into(id: BlockId, hit: BlockId, speed: f32) -> bool {
+    sticks(id, crate::blocks::definition(hit).work == crate::blocks::Work::Stone, speed)
 }
 
 /// What a thrown `id` arriving at `speed` takes off a body -- a person and
