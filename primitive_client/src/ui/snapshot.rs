@@ -809,8 +809,13 @@ fn ui_snapshot() {
 /// never opened at all, and a name long enough to be truncated. The
 /// caller removes the folder.
 fn a_few_worlds() -> (std::path::PathBuf, crate::logic::worlds::Worlds) {
-    use crate::logic::worlds::{unix_now, Worlds};
+    use crate::logic::worlds::{unix_now, Worlds, FROZEN_NOW};
     use primitive_shared::worldgen::{Preset, Zone};
+    // Noon UTC on 25 October 2026, the day `golden.txt` first held these
+    // screens; noon, so "three minutes ago" is the same date in every
+    // timezone the row could be read in. Left set for the rest of the
+    // thread, which is the test that draws the screen.
+    FROZEN_NOW.with(|now| now.set(Some(1_792_929_600)));
     let root = std::env::temp_dir().join(format!("primitive-snapshot-worlds-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&root);
     std::fs::create_dir_all(&root).expect("a saves folder");

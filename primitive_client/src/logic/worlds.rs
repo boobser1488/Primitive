@@ -939,10 +939,26 @@ fn directory_bytes(directory: &Path) -> u64 {
 }
 
 pub fn unix_now() -> u64 {
+    #[cfg(test)]
+    if let Some(now) = FROZEN_NOW.with(std::cell::Cell::get) {
+        return now;
+    }
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_secs())
         .unwrap_or(0)
+}
+
+#[cfg(test)]
+thread_local! {
+    /// **The "now" a snapshot of the worlds screen is taken at**, so its
+    /// picture is the same every day. The screen prints the date a world
+    /// was last played (`played_on`), and with the fixture's worlds dated
+    /// from the wall clock the golden hashes of three screens went stale
+    /// at every midnight -- read as a regression by whoever checked them
+    /// the next morning. Per thread, because a test that sets it must not
+    /// move the clock under another one running beside it.
+    pub static FROZEN_NOW: std::cell::Cell<Option<u64>> = const { std::cell::Cell::new(None) };
 }
 
 #[cfg(test)]
