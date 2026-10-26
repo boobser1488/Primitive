@@ -88,12 +88,13 @@ $gpuTests = @(
     "engine::renderer::model_light_repro::shadow_edges::what_shadow_edges_look_like",
     "engine::renderer::terrain_repro::what_the_slopes_look_like",
     "engine::renderer::water_repro::what_water_looks_like_in_a_generated_world",
-    "engine::renderer::water_repro::what_ice_on_water_looks_like"
+    "engine::renderer::water_repro::what_ice_on_water_looks_like",
+    "engine::renderer::water_repro::what_water_looks_like_beside_partial_blocks"
 )
 
 $cleared = @{}
 foreach ($item in Get-ChildItem Env:) {
-    if ($item.Name -match '^(PRIMITIVE_|BAD_|UI_|GPU_REPRO|BLOCK_MODEL|HAND_POSE|TERRAIN_|WATER_|EDGE_|SHADOW_|LEAFICE_|ATLAS_SPLIT|BAR_TAG|ORBIT_|TARN_)') {
+    if ($item.Name -match '^(PRIMITIVE_|BAD_|UI_|GPU_REPRO|BLOCK_MODEL|HAND_POSE|TERRAIN_|WATER_|EDGE_|SHADOW_|LEAFICE_|JUNCTION_|ATLAS_SPLIT|BAR_TAG|ORBIT_|TARN_)') {
         $cleared[$item.Name] = $item.Value
         Remove-Item "Env:$($item.Name)"
     }

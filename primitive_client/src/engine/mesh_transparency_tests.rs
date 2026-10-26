@@ -1036,6 +1036,70 @@ fn a_fish_trap_in_a_pool_holds_its_water_and_the_water_round_it_draws_no_wall() 
 }
 
 #[test]
+fn a_slab_a_step_a_stool_a_lip_and_a_wall_in_a_pool_hold_its_water_and_stand_in_no_wall_of_it() {
+    // **"проработать полностью воду: её стыки с переходами, плитами,
+    // ступеньками и прочим".** Every one of these is solid to the flow, so
+    // the pool round it drew a wall of surface in the plane of each of its
+    // sides -- a pane standing over the slab's top, a basket round the
+    // stool -- and its own cell drew no water: a dry square hole in the
+    // pool over each. See `part_in_water`. A slab on dry ground beside the
+    // pool is still dry.
+    use primitive_shared::types::{faced, Facing, BLOCK_PLANK_STAIRS, BLOCK_STOOL, BLOCK_TILE_SLAB, WOOD_LOW_SHIFT};
+    let wall = primitive_shared::types::BLOCK_DRY_STONE_WALL | (1 << WOOD_LOW_SHIFT);
+    let pool = |x: i32, z: i32| (3..=9).contains(&x) && (3..=9).contains(&z);
+    let parts: [((i32, i32), BlockId); 5] = [
+        ((4, 4), BLOCK_TILE_SLAB),
+        ((6, 4), faced(BLOCK_PLANK_STAIRS, Facing::East)),
+        ((8, 4), BLOCK_STOOL),
+        ((4, 6), primitive_shared::dig::lowered(BLOCK_STONE, 2)),
+        ((6, 6), wall),
+    ];
+    let out = mesh_of(&cache_of(|x, y, z| match y {
+        _ if y < 10 => BLOCK_STONE,
+        10 if (x, z) == (12, 12) => BLOCK_TILE_SLAB,
+        10 => match parts.iter().find(|(at, _)| *at == (x, z)) {
+            Some(&(_, id)) => id,
+            None if pool(x, z) => BLOCK_WATER,
+            None if x >= 10 => BLOCK_AIR,
+            None => BLOCK_STONE,
+        },
+        _ => BLOCK_AIR,
+    }));
+    let quads_of = |range: &[u32]| -> Vec<Vec<[f32; 3]>> {
+        range.chunks(6).map(|q| [q[0], q[1], q[2], q[5]].iter().map(|&i| out.vertices[i as usize].position).collect()).collect()
+    };
+    let span = |q: &Vec<[f32; 3]>, a: usize| {
+        (q.iter().map(|c| c[a]).fold(f32::MAX, f32::min), q.iter().map(|c| c[a]).fold(f32::MIN, f32::max))
+    };
+    let within = |q: &Vec<[f32; 3]>, cx: f32, cz: f32| {
+        let ((x0, x1), (z0, z1)) = (span(q, 0), span(q, 2));
+        x0 > cx - 0.01 && x1 < cx + 1.01 && z0 > cz - 0.01 && z1 < cz + 1.01
+    };
+    let blended = quads_of(&out.indices[out.sprite_end as usize..]);
+    for &((x, z), id) in &parts {
+        let (cx, cz) = (x as f32, z as f32);
+        let name = primitive_shared::types::block_name(id);
+        assert!(
+            blended.iter().any(|q| {
+                let (y0, y1) = span(q, 1);
+                (y1 - y0).abs() < 1e-3 && y0 > 10.5 && y0 < 10.95 && within(q, cx, cz)
+            }),
+            "the {name} in the pool holds no water: no surface over its cell"
+        );
+        for q in &blended {
+            let ((x0, x1), (y0, y1), (z0, z1)) = (span(q, 0), span(q, 1), span(q, 2));
+            let across_x = (x1 - x0).abs() < 1e-3 && (x0 - cx).abs().min((x0 - cx - 1.0).abs()) < 1e-3 && z0 < cz + 0.9 && z1 > cz + 0.1;
+            let across_z = (z1 - z0).abs() < 1e-3 && (z0 - cz).abs().min((z0 - cz - 1.0).abs()) < 1e-3 && x0 < cx + 0.9 && x1 > cx + 0.1;
+            assert!(
+                !((across_x || across_z) && y0 < 10.9 && y1 > 10.1),
+                "a wall of water stands in the plane of the {name}'s side: {q:?}"
+            );
+        }
+    }
+    assert!(!blended.iter().any(|q| within(q, 12.0, 12.0)), "the dry slab on the ground was filled with water");
+}
+
+#[test]
 fn a_drowned_snag_is_a_post_standing_in_its_pool_and_not_a_hole_in_it() {
     // **"болотные ветки не заполнены водой и вытесняют ее".** A snag's
     // foot is drowned wood (`types::BLOCK_DROWNED_BOUGH`): the post of

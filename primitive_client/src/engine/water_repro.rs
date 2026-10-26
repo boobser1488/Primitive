@@ -1516,3 +1516,223 @@ fn what_water_looks_like_from_its_bank() {
     }
     OFFSCREEN_LIT.with(|on| on.set(false));
 }
+
+/// **Water where it meets the blocks that do not fill their cell**, through
+/// the real passes: a pond with a row of part blocks standing in its
+/// surface, the same row sunk under it, and a shore built of them at the
+/// waterline -- slabs, the four facings of a step, a wall two courses up,
+/// wattle, a stake, a pit prop, a stool, a table, a barrel, a block lowered
+/// by half, and a whole cobble beside them to compare with.
+///
+/// ```text
+/// GPU_REPRO_DIR=C:/abs/shots/water_junctions WATER_TAG=before cargo test -p primitive_client --lib \
+///     what_water_looks_like_beside_partial_blocks -- --ignored --nocapture
+/// ```
+///
+/// `JUNCTION_ONLY=seat,seat` takes those seats alone, and
+/// `JUNCTION_BACKDROP=1` clears to magenta and leaves the sky out, so a
+/// pixel nothing covered -- a slot between the water and a block -- cannot
+/// pass for sky.
+///
+/// Written for "проработать полностью воду: её стыки с переходами, плитами,
+/// ступеньками и прочим". The water's own look had just been reworked
+/// (`water::Lid`); where it meets a block that is not a cube had not.
+#[test]
+#[ignore = "a tool: needs a GPU; photographs water against slabs, steps, walls and models"]
+fn what_water_looks_like_beside_partial_blocks() {
+    use primitive_shared::build::ALONG_X;
+    use primitive_shared::dig::lowered;
+    use primitive_shared::types::{
+        faced, BlockId, Facing, BLOCK_BARREL, BLOCK_COBBLESTONE, BLOCK_DRY_STONE_WALL, BLOCK_GRASS,
+        BLOCK_PEBBLE, BLOCK_PLANK_STAIRS, BLOCK_PROP, BLOCK_STAKE, BLOCK_STONE, BLOCK_STOOL, BLOCK_TABLE,
+        BLOCK_TALL_GRASS, BLOCK_TILE_SLAB, BLOCK_WATER, BLOCK_WATTLE, CHUNK_VOLUME, PROP_CENTRED, STAKE_UPRIGHT, WOOD_LOW_SHIFT,
+    };
+    let Some((device, queue)) = crate::engine::test_gpu() else {
+        println!("no GPU adapter on this machine; skipping");
+        return;
+    };
+    let out = std::env::var("GPU_REPRO_DIR").unwrap_or_else(|_| ".".to_string());
+    std::fs::create_dir_all(&out).expect("output directory");
+    let tag = std::env::var("WATER_TAG").unwrap_or_else(|_| "now".to_string());
+    let settings = settings();
+    let assets = std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets"));
+    let textures = TextureManager::load(device, queue, assets, settings.anisotropy).expect("textures load");
+    let layers = textures.face_layers();
+
+    // The pond: a bed at 15, full water to 20 (its surface at 20.88), the
+    // land round it a turf at 20 whose top is a hair over the water.
+    const SPAN: i32 = 3;
+    let pond = |gx: i32, gz: i32| (2..=45).contains(&gx) && (2..=33).contains(&gz);
+    let wall = |courses: BlockId| BLOCK_DRY_STONE_WALL | ((courses - 1) << WOOD_LOW_SHIFT);
+    let wattle = BLOCK_WATTLE | (2 << WOOD_LOW_SHIFT) | ALONG_X;
+    // The row stood in the water, one every three cells along x from 4.
+    let row: [BlockId; 14] = [
+        BLOCK_TILE_SLAB,
+        faced(BLOCK_PLANK_STAIRS, Facing::North),
+        faced(BLOCK_PLANK_STAIRS, Facing::East),
+        faced(BLOCK_PLANK_STAIRS, Facing::South),
+        faced(BLOCK_PLANK_STAIRS, Facing::West),
+        wall(2),
+        wattle,
+        BLOCK_STAKE | STAKE_UPRIGHT,
+        BLOCK_PROP | PROP_CENTRED,
+        BLOCK_STOOL,
+        BLOCK_TABLE,
+        BLOCK_BARREL,
+        lowered(BLOCK_STONE, 2),
+        BLOCK_COBBLESTONE,
+    ];
+    // The shore at the waterline, three cells of each along x from 4.
+    let shore: [BlockId; 12] = [
+        lowered(BLOCK_GRASS, 1),
+        lowered(BLOCK_GRASS, 2),
+        lowered(BLOCK_GRASS, 3),
+        BLOCK_GRASS,
+        BLOCK_TILE_SLAB,
+        faced(BLOCK_PLANK_STAIRS, Facing::North),
+        faced(BLOCK_PLANK_STAIRS, Facing::South),
+        wall(2),
+        wattle,
+        BLOCK_COBBLESTONE,
+        BLOCK_TALL_GRASS,
+        BLOCK_PEBBLE,
+    ];
+    let place = |gx: i32, y: i32, gz: i32| -> Option<BlockId> {
+        let slot = ((gx - 4) / 3) as usize;
+        let on_slot = gx >= 4 && (gx - 4) % 3 == 0 && slot < row.len();
+        // Row A: on a stone pier to 19, the block in the surface cell.
+        if on_slot && gz == 10 {
+            return match y {
+                15..=19 => Some(BLOCK_STONE),
+                20 => Some(row[slot]),
+                _ => None,
+            };
+        }
+        // Row B: on a pier to 17, the block under two cells of water.
+        if on_slot && gz == 20 {
+            return match y {
+                15..=17 => Some(BLOCK_STONE),
+                18 => Some(row[slot]),
+                _ => None,
+            };
+        }
+        // Row C: the shore's first cell at the waterline.
+        if gz == 34 && y == 20 && gx >= 4 {
+            return shore.get(slot).copied();
+        }
+        None
+    };
+    let mut chunks = ChunkManager::new(SPAN + 2);
+    for cz in 0..SPAN {
+        for cx in 0..SPAN {
+            let mut data = vec![BLOCK_AIR; CHUNK_VOLUME];
+            for x in 0..16 {
+                for z in 0..16 {
+                    let (gx, gz) = (cx * 16 + x as i32, cz * 16 + z as i32);
+                    for y in 0..=20 {
+                        let id = if let Some(id) = place(gx, y, gz) {
+                            id
+                        } else if pond(gx, gz) && y >= 15 {
+                            BLOCK_WATER
+                        } else if y == 20 {
+                            BLOCK_GRASS
+                        } else {
+                            BLOCK_STONE
+                        };
+                        data[Chunk::index(x, y as usize, z)] = id;
+                    }
+                }
+            }
+            chunks.insert(Chunk { pos: ChunkPos::new(cx, cz), blocks: data });
+        }
+    }
+    let mut light = LightMap::new();
+    for cz in 0..SPAN {
+        for cx in 0..SPAN {
+            light.load_chunk(&chunks, ChunkPos::new(cx, cz));
+        }
+    }
+    let mut cache = Box::<Neighbourhood>::default();
+    let generator = WorldGen::new(0);
+    let mut mesh = || -> Vec<(ChunkPos, MeshBuffers)> {
+        (0..SPAN * SPAN)
+            .map(|i| {
+                let pos = ChunkPos::new(i % SPAN, i / SPAN);
+                cache.fill(pos, &chunks, &light);
+                let mut buffers = MeshBuffers::default();
+                build_mesh(pos, &cache, &layers, &generator, &mut buffers);
+                (pos, buffers)
+            })
+            .collect()
+    };
+    // `JUNCTION_COMPARE=1` draws every seat twice from one binary: `before`,
+    // the part blocks left dry (`mesh::PARTS_DRY_AS_BEFORE`), and `after`.
+    let modes: Vec<(String, bool)> = if std::env::var("JUNCTION_COMPARE").is_ok() {
+        vec![("before".to_string(), true), ("after".to_string(), false)]
+    } else {
+        vec![(tag, false)]
+    };
+    let drawn: Vec<(String, Vec<(ChunkPos, MeshBuffers)>)> = modes
+        .into_iter()
+        .map(|(tag, dry)| {
+            crate::engine::mesh::PARTS_DRY_AS_BEFORE.with(|on| on.set(dry));
+            let meshes = mesh();
+            crate::engine::mesh::PARTS_DRY_AS_BEFORE.with(|on| on.set(false));
+            (tag, meshes)
+        })
+        .collect();
+    // (seat, eye, yaw, pitch, under water). Yaw 0 looks along +x, 90 along +z.
+    // The row in the surface two blocks a picture, from over the water and
+    // from under it: slab and step, the step's other three facings, wall and
+    // wattle, stake and prop, stool and table, barrel and lowered stone, and
+    // the lowered stone beside the cobble.
+    let pairs = [("slab_step_n", 5.5), ("steps_e_s", 11.5), ("step_w_wall", 17.5), ("wattle_stake", 23.5),
+        ("prop_stool", 29.5), ("table_barrel", 35.5), ("lowered_cobble", 41.5)];
+    let mut seats: Vec<(String, Vec3, f32, f32, bool)> = Vec::new();
+    for (name, x) in pairs {
+        seats.push((format!("row_{name}"), Vec3::new(x, 22.7, 7.0), 90.0, -38.0, false));
+        seats.push((format!("row_{name}_under"), Vec3::new(x, 19.4, 7.2), 90.0, 16.0, true));
+    }
+    seats.extend([
+        ("row_level".to_string(), Vec3::new(13.0, 21.1, 6.5), 90.0, -4.0, false),
+        ("row_back".to_string(), Vec3::new(13.0, 22.7, 13.0), 270.0, -38.0, false),
+        ("sunk_slab_steps".to_string(), Vec3::new(10.0, 19.6, 16.0), 90.0, -28.0, true),
+        ("sunk_walls_models".to_string(), Vec3::new(28.0, 19.6, 16.0), 90.0, -28.0, true),
+        ("sunk_over".to_string(), Vec3::new(10.0, 23.5, 16.5), 90.0, -55.0, false),
+        ("shore_lips".to_string(), Vec3::new(8.5, 23.0, 30.0), 90.0, -38.0, false),
+        ("shore_slab_steps".to_string(), Vec3::new(20.5, 23.0, 30.0), 90.0, -38.0, false),
+        ("shore_walls".to_string(), Vec3::new(29.5, 23.0, 30.0), 90.0, -38.0, false),
+        ("shore_tufts".to_string(), Vec3::new(37.5, 22.2, 31.0), 90.0, -30.0, false),
+        ("shore_level".to_string(), Vec3::new(18.0, 21.1, 31.0), 90.0, -4.0, false),
+        ("shore_under".to_string(), Vec3::new(18.0, 19.5, 31.5), 90.0, 14.0, true),
+    ]);
+    let backdrop = std::env::var("JUNCTION_BACKDROP")
+        .is_ok()
+        .then_some(wgpu::Color { r: 1.0, g: 0.0, b: 1.0, a: 1.0 });
+    let only = std::env::var("JUNCTION_ONLY").ok();
+    let sky = Sky::new(0.42, 900.0);
+    for (seat, eye, yaw, pitch, submerged) in seats {
+        if only.as_deref().is_some_and(|only| !only.split(',').any(|s| s == seat)) {
+            continue;
+        }
+        let mut camera = Camera::new(eye.as_dvec3(), SIZE.0 as f32 / SIZE.1 as f32);
+        camera.yaw = yaw.to_radians();
+        camera.pitch = pitch.to_radians();
+        // A narrower lens than the player's: a junction is a hand's width,
+        // and at 95 degrees it is a few pixels of the picture.
+        camera.fov_y_radians = 60f32.to_radians();
+        for (tag, meshes) in &drawn {
+            let mut png = draw_scene(
+                device, queue, &textures, &settings, &camera, &sky, meshes, SIZE,
+                include_str!("shader.wgsl"), None, backdrop, submerged, settings.msaa.max(1),
+            );
+            // Saved opaque, as the window shows it (see `what_leaves_and_ice_look_like`).
+            for pixel in png.pixels_mut() {
+                pixel.0[3] = 255;
+            }
+            let path = format!("{out}/junction_{tag}_{seat}.png");
+            png.save(&path).expect("write png");
+            println!("  {seat:>18} -> {path}");
+        }
+    }
+}
