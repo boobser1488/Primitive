@@ -2060,8 +2060,14 @@ async fn read_loop(
                 // already has both positions, so it costs two floors a
                 // transform and nothing at all to a server with no rule.
                 let mut stepped = None;
+                // Whether the body was on the ground at its last accepted
+                // transform and how high, read before this one overwrites
+                // them: the push off a jump is the one thing that is a
+                // difference of the two (`logic::thin_ice`).
+                let was: (bool, f64);
                 let verdict = {
                     let mut state = handle.state.lock().unwrap_or_else(|e| e.into_inner());
+                    was = (state.on_ground, state.position.1);
                     // A body on the ground is judged as a crawl
                     // (`AntiCheat::set_crawling`), read here from the same
                     // vitals that downed it so the two cannot disagree.
@@ -2225,6 +2231,31 @@ async fn read_loop(
                         crate::logic::seals::tipped_by_a_fall(&ctx, &handle);
                     }
                     crate::report_vitals(&ctx, &handle, outcome);
+                    // **And the ice under the feet** (`logic::thin_ice`): a
+                    // sheet gives way under the body's weight, a push off it
+                    // or a landing on it, whichever is pressing now.
+                    let (landing, mass, flying) = {
+                        let mut state = handle.state.lock().unwrap_or_else(|e| e.into_inner());
+                        let carried = state.inventory.total_weight() + state.equipment.weight();
+                        (state.vitals.take_landing(), primitive_shared::ice::BODY_KG + carried, state.flying)
+                    };
+                    let press = if flying {
+                        None
+                    } else if let Some(blocks) = landing {
+                        Some(crate::logic::thin_ice::Press::Landing(blocks))
+                    } else if was.0 && !on_ground && y > was.1 + 0.02 {
+                        Some(crate::logic::thin_ice::Press::PushingOff)
+                    } else if on_ground {
+                        Some(crate::logic::thin_ice::Press::Standing)
+                    } else {
+                        None
+                    };
+                    if let Some(press) = press {
+                        // A push off is the sheet the body *left*: the feet are
+                        // already above it.
+                        let feet = if press == crate::logic::thin_ice::Press::PushingOff { (x, was.1, z) } else { (x, y, z) };
+                        crate::logic::thin_ice::weigh(&ctx, feet, mass, press);
+                    }
                 }
                 if let Some((from, to)) = stepped {
                     crate::game::rules::moved_cell(&ctx, &handle, from, to);

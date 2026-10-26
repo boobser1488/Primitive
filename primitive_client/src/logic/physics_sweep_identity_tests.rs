@@ -27,6 +27,12 @@ use primitive_shared::worldgen::WorldGen;
 fn partial_blocks() -> Vec<primitive_shared::types::BlockId> {
     (0..=u16::MAX)
         .filter(|&id| id != BLOCK_AIR && primitive_shared::types::is_known_block(id))
+        // **Not the sheets of ice** (`ice`): they are partial and they are new,
+        // and seven more ids in this list move every block strewn after them --
+        // a different walk through a different world, which is not what this
+        // asks (did the collider move?). The sheets' own boxes are held where
+        // they are made (`ice_tests`, `scenario::ice_tests`).
+        .filter(|&id| !primitive_shared::ice::is_sheet(id))
         .filter(|&id| {
             let mut boxes = Vec::new();
             primitive_shared::geometry::for_each_block_box(id, 0, 0, 0, |_, _, _| BLOCK_AIR, |lo, hi| boxes.push((lo, hi)));

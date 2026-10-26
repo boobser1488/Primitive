@@ -613,6 +613,7 @@ pub const BLOCKS: &[Name] = &[
     Name { id: "bloomery_lit", en: "Lit bloomery", simple: "Burning iron furnace", ru: "Горящая домница", pl: "Rozpalona dymarka" },
     Name { id: "iron_bloom", en: "Iron bloom", simple: "Lump of raw iron", ru: "Крица", pl: "Łupa żelaza" },
     Name { id: "ice", en: "Ice", simple: "Ice", ru: "Лёд", pl: "Lód" },
+    Name { id: "ice_sheet", en: "Thin ice", simple: "Thin ice", ru: "Тонкий лёд", pl: "Cienki lód" },
     Name { id: "leather", en: "Leather", simple: "Leather", ru: "Кожа", pl: "Skóra garbowana" },
     Name { id: "drying_rack", en: "Drying rack", simple: "Meat and fish rack", ru: "Сушилка", pl: "Suszarnia" },
     Name { id: "hide_frame", en: "Hide frame", simple: "Skin frame", ru: "Рама для шкуры", pl: "Rama na skórę" },

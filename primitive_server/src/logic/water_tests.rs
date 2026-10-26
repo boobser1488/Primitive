@@ -2,7 +2,7 @@ use super::*;
 use crate::logic::falling::tests::TestWorld;
 use crate::logic::rng::Rng;
 use primitive_shared::types::{
-    block_kind, BLOCK_AIR, BLOCK_STONE, BLOCK_TALL_GRASS, BLOCK_WATER,
+    block_kind, BLOCK_AIR, BLOCK_CAMPFIRE_LIT, BLOCK_STONE, BLOCK_TALL_GRASS, BLOCK_WATER,
 };
 use primitive_shared::season;
 
@@ -21,14 +21,16 @@ fn midsummer() -> f32 {
     season::MIDSUMMER_WORLD_TIME
 }
 
-/// A cold temperate lake: a floor of stone, a pool of full water on it,
-/// open sky above. The climate is handed in whole, so what is under
-/// test is the season and never a seed.
+/// A cold temperate lake: a floor of stone, a pool of full water on it with a
+/// rim of stone round it (a bank is what ice starts from), open sky above.
+/// The climate is handed in whole, so what is under test is the season and
+/// never a seed.
 fn a_pool() -> TestWorld {
     let world = floored();
-    for x in -4..=4 {
-        for z in -4..=4 {
-            world.put(x, 1, z, BLOCK_WATER);
+    for x in -5i32..=5 {
+        for z in -5i32..=5 {
+            let rim = x.abs() == 5 || z.abs() == 5;
+            world.put(x, 1, z, if rim { BLOCK_STONE } else { BLOCK_WATER });
         }
     }
     world
@@ -56,7 +58,19 @@ fn weather_on(frost: &mut Frost, world: &TestWorld, warmth: f32, time: f32, pass
     changed
 }
 
+/// Cells of the pool with ice in them, of any thickness.
 fn ice_cells(world: &TestWorld) -> usize {
+    let mut n = 0;
+    for x in -4..=4 {
+        for z in -4..=4 {
+            n += usize::from(ice::eighths(world.get(x, 1, z)).is_some());
+        }
+    }
+    n
+}
+
+/// Cells of the pool that are whole blocks of ice.
+fn blocks_of_ice(world: &TestWorld) -> usize {
     let mut n = 0;
     for x in -4..=4 {
         for z in -4..=4 {
@@ -64,6 +78,11 @@ fn ice_cells(world: &TestWorld) -> usize {
         }
     }
     n
+}
+
+/// Thickness of the ice in a cell, in eighths: nought for water.
+fn thickness(world: &TestWorld, x: i32, z: i32) -> u8 {
+    ice::eighths(world.get(x, 1, z)).unwrap_or(0)
 }
 
 /// The whole mechanic in one sentence, and the answer to "на севере вся
@@ -84,9 +103,12 @@ fn a_bay_freezes_over_in_winter_and_opens_again_in_summer() {
     assert_eq!(weather_on(&mut frost, &world, warmth, midsummer(), SEASON), 0);
     assert_eq!(ice_cells(&world), 0, "a lake froze in July");
 
-    // Midwinter closes it.
+    // Midwinter closes it, and not into one block of ice: into a lid of
+    // every thickness, the coldest corners the thickest.
     weather_on(&mut frost, &world, warmth, midwinter(), SEASON);
     assert_eq!(ice_cells(&world), 81, "the bay did not close: {} of 81 cells", ice_cells(&world));
+    let thicknesses: Vec<u8> = (-4..=4).flat_map(|x| (-4..=4).map(move |z| (x, z))).map(|(x, z)| thickness(&world, x, z)).collect();
+    assert!(thicknesses.iter().all(|&t| t >= 2), "a cell of the bay is a skin: {thicknesses:?}");
 
     // ...and the summer opens it again, back into water rather than
     // into nothing: what a thaw leaves has to be what a freeze took.
@@ -113,20 +135,26 @@ fn the_ice_closes_over_a_bay_gradually_rather_than_in_one_pass() {
     let warmth = primitive_shared::worldgen::CLIMATE_FREEZING + 0.10;
     let world = a_pool();
     let mut frost = Frost::seeded(11);
-    // A tenth of a season -- four and a half minutes of play, and about
-    // a game day and a half. Enough that the ice is plainly coming and
-    // nowhere near enough that it is finished.
-    weather_on(&mut frost, &world, warmth, midwinter(), SEASON / 10);
+    // A few passes: a few seconds of a hard winter. Ice has begun, and it
+    // is a skin -- no cell of it is a block, and none is thicker than the
+    // visits there have been.
+    weather_on(&mut frost, &world, warmth, midwinter(), 12);
     let so_far = ice_cells(&world);
-    assert!(so_far > 0, "a day and a half of midwinter froze nothing at all");
-    assert!(so_far < 81, "the whole bay closed in a tenth of a season");
+    assert!(so_far > 0, "twelve seconds of midwinter froze nothing at all");
+    assert!(so_far < 81, "the whole bay closed in twelve passes");
+    assert_eq!(blocks_of_ice(&world), 0, "a cell of the bay was a block of ice in twelve passes");
+    // ...and the pool is not finished with a tenth of a season either: the
+    // ice is still thickening.
+    weather_on(&mut frost, &world, warmth, midwinter(), SEASON / 20);
+    assert!(blocks_of_ice(&world) < 81, "the whole bay was blocks of ice in an eighth of a season");
 }
 
 /// **The shore does not twitch.** The line ice is decided on moves with
 /// the season and nothing else, and a column sitting exactly on it is
-/// held where it is by `THAW_MARGIN`. Without the margin a cell on the
-/// line freezes and thaws on alternate passes, which at two seconds a
-/// pass is a shoreline that strobes.
+/// held where it is by `ice::THAW_MARGIN_C`: ice stays as thick as the cold
+/// and half a degree more would make it. Without the margin a cell on the
+/// line freezes and thaws on alternate passes, which at a pass a second is a
+/// shoreline that strobes.
 #[test]
 fn a_column_exactly_on_the_freezing_line_does_not_strobe() {
     let world = a_pool();
@@ -134,15 +162,23 @@ fn a_column_exactly_on_the_freezing_line_does_not_strobe() {
     // The day the shift is zero is the day the world opens, so the line
     // is the generator's own -- and this column is on it to the digit.
     let on_the_line = primitive_shared::worldgen::CLIMATE_FREEZING;
-    let mut changes = 0;
+    let mut was = [[0u8; 9]; 9];
+    let (mut grew, mut thinned) = (0, 0);
     for _ in 0..SEASON {
-        changes += frost
-            .pass(&world, &[(0, 1, 0)], 0.0, |_, _, _| on_the_line, |_| Some(45.0))
-            .len();
+        frost.pass(&world, &[(0, 1, 0)], 0.0, |_, _, _| on_the_line, |_| Some(45.0));
+        for x in -4..=4 {
+            for z in -4..=4 {
+                let now = thickness(&world, x, z);
+                let before = &mut was[(x + 4) as usize][(z + 4) as usize];
+                grew += usize::from(now > *before);
+                thinned += usize::from(now < *before);
+                *before = now;
+            }
+        }
     }
-    // Every cell may settle once -- the water is on the cold side of
-    // the line, so it freezes -- and none of them may change twice.
-    assert!(changes <= 81, "the shore changed {changes} times over 81 cells");
+    // With the weather held, a cell may thicken -- the water is on the cold
+    // side of the line, so it freezes -- and none of them may thin again.
+    assert_eq!(thinned, 0, "{thinned} cells on the line thinned again after {grew} thickened");
 }
 
 /// A tropical lagoon has a winter of about two degrees
@@ -201,7 +237,12 @@ fn ice_under_a_roof_survives_the_summer_and_ice_under_leaves_is_weather() {
     world.put(3, 1, 0, BLOCK_ICE);
     world.put(3, 2, 0, BLOCK_TALL_GRASS);
     let mut frost = Frost::seeded(13);
-    for _ in 0..SEASON {
+    // Three seasons of passes: a lone column is offered a pass about nine
+    // times a season, and a block of ice thaws an eighth a visit -- eight
+    // visits, which a single season gives only about two times in three
+    // (a pond's cells have eight neighbours to be visited by, and a lone one
+    // has none).
+    for _ in 0..SEASON * 3 {
         frost.pass(&world, &[(0, 1, 0)], midsummer(), |_, _, _| warmth, |_| Some(45.0));
     }
     assert_eq!(world.get(0, 1, 0), BLOCK_ICE, "a roofed store melted");
@@ -221,6 +262,8 @@ fn a_puddle_an_eighth_deep_grows_no_ice() {
     let world = floored();
     world.put(0, 1, 0, flowing(1));
     world.put(2, 1, 0, BLOCK_WATER);
+    // ...with a bank beside it, which is what ice starts from.
+    world.put(3, 1, 0, BLOCK_STONE);
     let mut frost = Frost::seeded(17);
     for _ in 0..SEASON {
         frost.pass(
@@ -232,7 +275,7 @@ fn a_puddle_an_eighth_deep_grows_no_ice() {
         );
     }
     assert_eq!(world.get(0, 1, 0), flowing(1), "a film of water grew a lid");
-    assert_eq!(world.get(2, 1, 0), BLOCK_ICE, "the full cell beside it did not freeze");
+    assert!(ice::eighths(world.get(2, 1, 0)).is_some(), "the full cell beside it did not freeze: {}", world.get(2, 1, 0));
 }
 
 /// Unloaded terrain is left alone, on the rule every mechanic in this
@@ -3050,4 +3093,275 @@ fn the_four_places_timed() {
             println!("TIMED {name}: {} us in all, worst step {} us, {} steps", cost.micros, cost.worst_micros, cost.steps);
         }
     }
+}
+
+// ---- ice in patches, in layers, and what moves the line ----
+
+/// The climate that puts a column `margin_c` degrees under the freezing line
+/// at midwinter, at forty-five degrees of latitude (the swing is one).
+fn warmth_for_margin(margin_c: f32) -> f32 {
+    primitive_shared::worldgen::CLIMATE_FREEZING + season::snow_line_shift(midwinter()) - margin_c / season::CLIMATE_SPAN_C
+}
+
+/// Runs the frost over a world until `passes` have gone by, and calls `look`
+/// after every `every` of them with how many passes that is.
+fn weather_looking(
+    frost: &mut Frost,
+    world: &TestWorld,
+    warmth: f32,
+    passes: usize,
+    every: usize,
+    mut look: impl FnMut(usize),
+) {
+    for pass in 1..=passes {
+        frost.pass(world, &[(0, 1, 0)], midwinter(), |_, _, _| warmth, |_| Some(45.0));
+        if pass % every == 0 {
+            look(pass);
+        }
+    }
+}
+
+/// A pond `half` cells each way, a rim of stone round it.
+fn a_pond(half: i32) -> TestWorld {
+    let world = floored();
+    for x in -half - 1..=half + 1 {
+        for z in -half - 1..=half + 1 {
+            let rim = x.abs() > half || z.abs() > half;
+            world.put(x, 1, z, if rim { BLOCK_STONE } else { BLOCK_WATER });
+        }
+    }
+    world
+}
+
+/// **Ice is never a freckle in open water.** Every cell of it is joined to a
+/// bank through ice no more than `NUCLEUS_REACH` cells from the next -- which
+/// is the property that makes a front out of a freeze, and the one the old
+/// rule (a random column froze whole) did not have.
+#[test]
+fn ice_in_a_wide_pond_is_always_joined_to_the_shore_and_never_a_dot_in_the_middle() {
+    let half = 10;
+    let world = a_pond(half);
+    let mut frost = Frost::seeded(29);
+    let mut checked = 0;
+    let (mut first_any, mut first_centre) = (None, None);
+    weather_looking(&mut frost, &world, warmth_for_margin(3.0), 600, 10, |pass| {
+        let frozen: Vec<(i32, i32)> = (-half..=half)
+            .flat_map(|x| (-half..=half).map(move |z| (x, z)))
+            .filter(|&(x, z)| ice::eighths(world.get(x, 1, z)).is_some())
+            .collect();
+        if frozen.is_empty() {
+            return;
+        }
+        first_any.get_or_insert(pass);
+        if frozen.contains(&(0, 0)) {
+            first_centre.get_or_insert(pass);
+        }
+        // Grown from the rim through ice: a flood fill.
+        let on_the_bank = |&(x, z): &(i32, i32)| {
+            (-1..=1).any(|dx| (-1..=1).any(|dz| world.get(x + dx, 1, z + dz) == BLOCK_STONE))
+        };
+        let mut reached: Vec<(i32, i32)> = frozen.iter().copied().filter(on_the_bank).collect();
+        let mut i = 0;
+        while i < reached.len() {
+            let (x, z) = reached[i];
+            i += 1;
+            for &other in &frozen {
+                if !reached.contains(&other) && (other.0 - x).abs() <= NUCLEUS_REACH && (other.1 - z).abs() <= NUCLEUS_REACH {
+                    reached.push(other);
+                }
+            }
+        }
+        assert_eq!(
+            reached.len(),
+            frozen.len(),
+            "pass {pass}: {} frozen cells are not joined to a bank",
+            frozen.len() - reached.len()
+        );
+        checked += 1;
+    });
+    assert!(checked > 5, "the pond was frozen at only {checked} of the moments it was looked at");
+    let (any, centre) = (first_any.unwrap(), first_centre.expect("the middle of the pond never froze"));
+    assert!(centre > any, "the middle of a pond froze ({centre}) no later than its first cell did ({any})");
+}
+
+/// **A fire keeps its corner open**, and what it opens is a slope: right by
+/// it the water is thin or open, further off it freezes as it does anywhere.
+#[test]
+fn a_campfire_at_the_water_keeps_the_water_beside_it_thinner_than_the_same_water_without_it() {
+    let thicknesses = |fire: bool| {
+        let world = a_pool();
+        if fire {
+            world.put(5, 1, 0, BLOCK_CAMPFIRE_LIT);
+        }
+        let mut frost = Frost::seeded(31);
+        weather_on(&mut frost, &world, warmth_for_margin(5.0), midwinter(), SEASON);
+        (0..9).map(|i| (0..9).map(|j| thickness(&world, i - 4, j - 4)).collect::<Vec<_>>()).collect::<Vec<_>>()
+    };
+    let (without, with) = (thicknesses(false), thicknesses(true));
+    // The cell beside the fire and the one two off it.
+    assert!(with[8][4] < without[8][4], "the cell beside a campfire is as thick as without it: {} and {}", with[8][4], without[8][4]);
+    assert!(with[6][4] < without[6][4], "two blocks from a campfire the ice is as thick as without it");
+    // Nothing is thicker for a fire, and the far end of the pond does not care.
+    for x in 0..9 {
+        for z in 0..9 {
+            assert!(with[x][z] <= without[x][z], "a fire thickened the ice at {x},{z}");
+        }
+    }
+    assert_eq!(with[0][4], without[0][4], "a campfire at one end of a pond changed the other end");
+}
+
+#[test]
+fn a_fire_lit_beside_frozen_water_thins_the_ice_round_it_and_the_rest_stays() {
+    let world = a_pool();
+    let mut frost = Frost::seeded(37);
+    weather_on(&mut frost, &world, warmth_for_margin(9.0), midwinter(), SEASON);
+    assert_eq!(blocks_of_ice(&world), 81, "the pond was not blocks of ice in a hard frost");
+    world.put(5, 1, 0, BLOCK_CAMPFIRE_LIT);
+    weather_on(&mut frost, &world, warmth_for_margin(9.0), midwinter(), SEASON);
+    assert!(thickness(&world, 4, 0) < 8, "the ice beside a lit fire did not thin");
+    assert_eq!(thickness(&world, -4, 0), 8, "the ice at the far end of the pond thinned for a fire at the near end");
+}
+
+#[test]
+fn shallow_water_freezes_thicker_than_deep_water_at_the_same_cold() {
+    // A pond one cell deep and a pond six deep, a few blocks apart.
+    let world = floored();
+    for x in -12i32..=-4 {
+        for z in -4i32..=4 {
+            let rim = x == -12 || x == -4 || z.abs() == 4;
+            world.put(x, 1, z, if rim { BLOCK_STONE } else { BLOCK_WATER });
+        }
+    }
+    for x in 4i32..=12 {
+        for z in -4i32..=4 {
+            let rim = x == 4 || x == 12 || z.abs() == 4;
+            for y in 1..=6 {
+                world.put(x, y, z, if rim { BLOCK_STONE } else { BLOCK_WATER });
+            }
+        }
+    }
+    let mut frost = Frost::seeded(41);
+    for _ in 0..SEASON {
+        frost.pass(&world, &[(0, 1, 0)], midwinter(), |_, _, _| warmth_for_margin(2.0), |_| Some(45.0));
+    }
+    let mean = |cells: &mut dyn Iterator<Item = u8>| {
+        let all: Vec<f32> = cells.map(f32::from).collect();
+        all.iter().sum::<f32>() / all.len() as f32
+    };
+    let shallow = mean(
+        &mut (-11..=-5)
+            .flat_map(|x| (-3..=3).map(move |z| (x, z)))
+            .map(|(x, z)| ice::eighths(world.get(x, 1, z)).unwrap_or(0)),
+    );
+    let deep = mean(
+        &mut (5..=11)
+            .flat_map(|x| (-3..=3).map(move |z| (x, z)))
+            .map(|(x, z)| ice::eighths(world.get(x, 6, z)).unwrap_or(0)),
+    );
+    assert!(shallow > deep + 1.0, "the shallow pond's ice is {shallow:.2} eighths and the deep one's {deep:.2}");
+}
+
+#[test]
+fn a_pond_under_a_canopy_freezes_thicker_than_an_open_one() {
+    let mean_thickness = |canopy: bool| {
+        let world = a_pond(4);
+        if canopy {
+            for x in -9i32..=9 {
+                for z in -9i32..=9 {
+                    for y in 2..=3 {
+                        if x.abs() > 4 || z.abs() > 4 {
+                            world.put(x, y, z, primitive_shared::types::BLOCK_LEAVES);
+                        }
+                    }
+                }
+            }
+        }
+        let mut frost = Frost::seeded(43);
+        for _ in 0..SEASON {
+            frost.pass(&world, &[(0, 1, 0)], midwinter(), |_, _, _| warmth_for_margin(1.5), |_| Some(45.0));
+        }
+        let world = &world;
+        let all: Vec<f32> = (-4..=4).flat_map(|x| (-4..=4).map(move |z| f32::from(thickness(world, x, z)))).collect();
+        all.iter().sum::<f32>() / all.len() as f32
+    };
+    let (open, sheltered) = (mean_thickness(false), mean_thickness(true));
+    assert!(sheltered > open, "a wood round the pond left its ice at {sheltered:.2} eighths against the open pond's {open:.2}");
+}
+
+#[test]
+fn moving_water_freezes_later_than_standing_water_beside_it() {
+    let world = a_pond(5);
+    // A film running into the pond: a side that is water and not a full cell.
+    world.put(0, 1, 6, flowing(3));
+    world.put(0, 1, 5, flowing(3));
+    let mut frost = Frost::seeded(47);
+    for _ in 0..SEASON {
+        frost.pass(&world, &[(0, 1, 0)], midwinter(), |_, _, _| warmth_for_margin(2.5), |_| Some(45.0));
+    }
+    let near_the_stream = f32::from(thickness(&world, -1, 4) + thickness(&world, 0, 4) + thickness(&world, 1, 4)) / 3.0;
+    let far_from_it = f32::from(thickness(&world, -1, -4) + thickness(&world, 0, -4) + thickness(&world, 1, -4)) / 3.0;
+    assert!(
+        near_the_stream < far_from_it + 0.01,
+        "ice beside a stream ({near_the_stream}) is thicker than the same ice away from it ({far_from_it})"
+    );
+}
+
+/// **Layers**: with the cold held, each cell goes from water to a block an
+/// eighth a visit and never more than two layers between two passes, and in
+/// a thaw goes back the same steps.
+#[test]
+fn ice_thickens_a_layer_at_a_time_to_a_block_and_thins_the_same_way_to_water() {
+    use std::cell::Cell;
+    let world = a_pond(4);
+    let mut frost = Frost::seeded(53);
+    let mut was = [[0u8; 9]; 9];
+    let seen = Cell::new([false; 9]);
+    let (worst_up, worst_down) = (Cell::new(0i32), Cell::new(0i32));
+    let mut watch = |frost: &mut Frost, warmth: f32, passes: usize| {
+        for _ in 0..passes {
+            frost.pass(&world, &[(0, 1, 0)], midwinter(), |_, _, _| warmth, |_| Some(45.0));
+            for x in -4..=4 {
+                for z in -4..=4 {
+                    let now = thickness(&world, x, z);
+                    let before = &mut was[(x + 4) as usize][(z + 4) as usize];
+                    worst_up.set(worst_up.get().max(i32::from(now) - i32::from(*before)));
+                    worst_down.set(worst_down.get().max(i32::from(*before) - i32::from(now)));
+                    let mut s = seen.get();
+                    s[usize::from(now)] = true;
+                    seen.set(s);
+                    *before = now;
+                }
+            }
+        }
+    };
+    watch(&mut frost, warmth_for_margin(9.0), SEASON);
+    assert_eq!(blocks_of_ice(&world), 81, "a hard frost did not make blocks of ice of the pond");
+    assert!(seen.get()[1..8].iter().all(|&s| s), "some thickness was never seen between water and a block: {:?}", seen.get());
+    assert_eq!(worst_down.get(), 0, "a cell thinned in a hard frost");
+    assert!(worst_up.get() <= 2, "a cell gained {} layers between two passes", worst_up.get());
+    // A thaw: the cold gone and then some.
+    worst_up.set(0);
+    watch(&mut frost, warmth_for_margin(-9.0), SEASON);
+    assert_eq!(ice_cells(&world), 0, "the pond did not open again");
+    assert_eq!(worst_up.get(), 0, "a cell thickened in a thaw");
+    assert!(worst_down.get() <= 2, "a cell lost {} layers between two passes", worst_down.get());
+}
+
+/// Ice the generator froze for good is the generator's: a lake it laid ice on
+/// because nothing there thaws is not thinned by the frost in July.
+#[test]
+fn permafrost_the_generator_laid_is_not_thinned_in_summer() {
+    let world = a_pool();
+    for x in -4..=4 {
+        for z in -4..=4 {
+            world.put(x, 1, z, BLOCK_ICE);
+        }
+    }
+    let mut frost = Frost::seeded(59);
+    // Far under the line even at the height of summer.
+    let deep_freeze = primitive_shared::worldgen::CLIMATE_FREEZING - 0.15;
+    for _ in 0..SEASON {
+        frost.pass(&world, &[(0, 1, 0)], midsummer(), |_, _, _| deep_freeze, |_| Some(45.0));
+    }
+    assert_eq!(blocks_of_ice(&world), 81, "the frost thinned ice that never thaws");
 }

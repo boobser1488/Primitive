@@ -4412,6 +4412,49 @@ pub const BLOCKS: &[BlockDef] = &[
         turns: false,
         propped: false,
     },
+    // ---- a sheet of ice ----
+    //
+    // The ice of a pond that has not finished freezing: one to seven eighths
+    // of a cell, hung from the top of it, the thickness in the variant. See
+    // `ice` for the rest. The row is the whole block's with three changes:
+    // it gives nothing back, it is not placed, and a pick takes it in a
+    // moment -- a skin a hand breaks is a skin, and one that dropped a
+    // block of ice would have made every sheet a free block.
+    BlockDef {
+        id: BLOCK_ICE_SHEET,
+        name: "ice_sheet",
+        shape: Shape::Cube,
+        // The whole cell: the shape is `ice::sheet_box`, through
+        // `dig::part_box`, and a row that said less would put the floor the
+        // ground probe stands a body on under the top of the sheet. See
+        // `types::collision_height`.
+        thickness: LAYERS_PER_BLOCK,
+        matter: Matter::Solid,
+        // Light passes, sight does not, as through the block: two levels.
+        opacity: 2,
+        emission: 0,
+        hardness: Some(0.3),
+        felled: None,
+        needs: Tier::Hand,
+        work: Work::Stone,
+        tool: None,
+        drop: None,
+        leaves_behind: None,
+        weight: 0.5,
+        stack: crate::inventory::MAX_STACK,
+        durability: None,
+        drag: 1.0,
+        // As slippery as the block: a sheet is ice to a boot.
+        grip: 0.12,
+        placeable: false,
+        foliage: false,
+        orientable: false,
+        faces: false,
+        falls: false,
+        container: false,
+        turns: false,
+        propped: false,
+    },
     // ---- hides, and what a hide becomes ----
     // Lighter than the hide it came from, because most of what a
     // skin weighs is water and the rack is where that goes.

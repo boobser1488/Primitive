@@ -287,6 +287,19 @@ pub fn water_freezes_with_swing(climate_temperature: f32, world_time: f32, swing
     falls_as_snow_with_swing(climate_temperature, world_time, swing)
 }
 
+/// **How far under the freezing line a place is, in degrees** -- positive
+/// where [`water_freezes_with_swing`] says yes and by how much, negative where
+/// it says no -- so that ice can be as thick as the cold is deep (`ice`).
+///
+/// The same line and the same swing, differently asked: the boolean is
+/// `margin > 0`, and a test holds the two to it. Degrees because
+/// [`CLIMATE_SPAN_C`] is the scale the climate is kept in, and everything that
+/// moves the line for one cell (`ice::cold_field` and the rest) is a few of
+/// them.
+pub fn water_freeze_margin_c(climate_temperature: f32, world_time: f32, swing: f32) -> f32 {
+    (crate::weather::SNOW_TEMPERATURE + snow_line_shift(world_time) * swing - climate_temperature) * CLIMATE_SPAN_C
+}
+
 /// The world time at the height of summer -- the warmest moment of any
 /// year, and the one [`water_never_thaws`] asks about.
 ///

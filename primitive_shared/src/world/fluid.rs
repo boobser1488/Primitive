@@ -301,7 +301,12 @@ pub fn drawn_top(block: BlockId, above: BlockId, below: BlockId) -> f32 {
 /// top cell turned over, flush with every open cell beside it.
 #[inline]
 pub fn is_lid(above: BlockId) -> bool {
-    crate::types::block_kind(above) == crate::types::BLOCK_ICE
+    // A sheet is the lid too, one cell's worth of it hung from the top: the
+    // water under a pond that has begun to freeze is as full as the water
+    // under a block of ice, and a sheet over a surface of water that dropped
+    // by the twelfth the open water round it does would be a roof with a gap
+    // under it (`ice`).
+    matches!(crate::types::block_kind(above), crate::types::BLOCK_ICE | crate::types::BLOCK_ICE_SHEET)
 }
 
 /// Is this cell water in the air -- nothing under it but air?

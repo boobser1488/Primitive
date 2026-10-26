@@ -1229,6 +1229,20 @@ impl Server {
             .collect()
     }
 
+    /// How many of `block` lie on the ground in all, stacks counted by what
+    /// is in them: two combs that fell together and lie as one stack of two
+    /// are two (`items_of` is one place per stack).
+    pub fn count_on_the_ground(&self, block: primitive_shared::types::BlockId) -> u32 {
+        self.ctx
+            .items
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .iter()
+            .filter(|item| primitive_shared::types::block_kind(item.block) == primitive_shared::types::block_kind(block))
+            .map(|item| item.count)
+            .sum()
+    }
+
     /// An animal of `species` at `at`, for a scenario: the spawner's own
     /// `Animals::spawn`, so it is capped and announced like any other.
     pub fn spawn_animal(&self, species: primitive_shared::animals::Species, at: (f32, f32, f32)) -> Option<primitive_shared::protocol::EntityId> {
@@ -3099,7 +3113,12 @@ async fn tick_loop(ctx: Arc<Context>) {
     // the autumn and opens in the spring. A local for the rain's reason --
     // it is a clock and a random number generator, and it belongs to the
     // tick. See `logic::water::Frost`.
-    let mut frost = water::Frost::new();
+    let mut frost = water::Frost::for_world(u64::from(ctx.world.seed()));
+    // ...and when the bodies standing on its ice were last weighed, once a
+    // second (`logic::thin_ice`): a transform is not sent by a player who is
+    // standing still, and a sheet that the cold has thinned under one is a
+    // sheet they should fall through all the same.
+    let mut since_weighed = 0.0f32;
     frost.reach_view(ctx.settings.view_distance_chunks);
     let mut snowfall = crate::logic::snowfall::Snowfall::new();
     snowfall.reach_view(ctx.settings.view_distance_chunks);
@@ -3509,6 +3528,27 @@ async fn tick_loop(ctx: Arc<Context>) {
                 notify_mechanics(&ctx, change.global_x, change.global_y, change.global_z);
             }
             broadcast_changes(&ctx, changes);
+        }
+
+        // --- the bodies on the ice, once a second ---
+        //
+        // A player at rest sends no transform, so the weighing that
+        // `net::connection` does for one that moves never reaches them; this
+        // is the standing still of it. Everything it reads is the server's
+        // own: where the body is, whether it is on the ground, what it carries.
+        since_weighed += tick_duration.as_secs_f32();
+        if since_weighed >= 1.0 {
+            since_weighed = 0.0;
+            for handle in &handles {
+                let (feet, mass, standing) = {
+                    let state = handle.state.lock().unwrap_or_else(|e| e.into_inner());
+                    let carried = state.inventory.total_weight() + state.equipment.weight();
+                    (state.position, primitive_shared::ice::BODY_KG + carried, state.on_ground && !state.flying)
+                };
+                if standing {
+                    logic::thin_ice::weigh(&ctx, feet, mass, logic::thin_ice::Press::Standing);
+                }
+            }
         }
 
         // --- the snow, onto the ground it falls on ---
@@ -9519,6 +9559,22 @@ pub(crate) fn broadcast_staked(ctx: &Arc<Context>, at: (f64, f64, f64)) {
         };
         if near {
             handle.send(ServerMessage::Staked { at });
+        }
+    }
+}
+
+/// A sheet of ice gave way at `at`: told to everybody near enough to hear it,
+/// the one who stood on it included. See `ServerMessage::IceCracked`.
+pub(crate) fn broadcast_ice_cracked(ctx: &Arc<Context>, at: (f64, f64, f64)) {
+    let radius = f64::from(ctx.settings.interest_radius_blocks);
+    for handle in ctx.registry.handles() {
+        let near = {
+            let state = handle.state.lock().unwrap_or_else(|e| e.into_inner());
+            let (dx, dy, dz) = (state.position.0 - at.0, state.position.1 - at.1, state.position.2 - at.2);
+            dx * dx + dy * dy + dz * dz <= radius * radius
+        };
+        if near {
+            handle.send(ServerMessage::IceCracked { at });
         }
     }
 }

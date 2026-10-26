@@ -1887,6 +1887,21 @@ pub const BLOCK_SEAGRASS: BlockId = 282;
 /// Id 970, clear of the ranges held for parallel work (900-919, 920-939,
 /// 940-959) and of the ores at 966-967.
 pub const BLOCK_DRIED_SEAGRASS: BlockId = 970;
+/// **A sheet of ice, one to seven eighths thick**, hung from the top of the
+/// cell the water it covers was in (`ice::sheet`, `ice::sheet_box`).
+///
+/// What a pond is on the way to a block of ice: `Frost` lays an eighth where
+/// the cold has come and thickens it as the cold stays, and it gives way under
+/// a weight (`ice::gives_way`). The thickness is the variant (`ice::eighths`),
+/// eight eighths is [`BLOCK_ICE`] and the generator's permafrost is still that.
+/// Not obtainable and not placeable: a sheet is weather's, it drops nothing
+/// (breaking one is the cold's doing or a body's), and the block a player
+/// builds with is the one that fills its cell.
+///
+/// Id 971, beside the dried seagrass and clear of the ranges held for parallel
+/// work (900-919, 920-939, 940-959). The picture is the ice's own, named twice
+/// in `blocks.toml` so the two share a layer.
+pub const BLOCK_ICE_SHEET: BlockId = 971;
 /// A sea fan: a purple lattice standing on a reef. Liquid for
 /// `BLOCK_KELP`'s reason; see `BLOCK_BRAIN_CORAL` for what a reef gives.
 pub const BLOCK_SEA_FAN: BlockId = 283;
@@ -5346,6 +5361,7 @@ pub const ALL_BLOCK_IDS: &[(BlockId, &str)] = &[
     (BLOCK_BLOOMERY_LIT, "bloomery_lit"),
     (BLOCK_IRON_BLOOM, "iron_bloom"),
     (BLOCK_ICE, "ice"),
+    (BLOCK_ICE_SHEET, "ice_sheet"),
     // Hides, and what they become. Appended in the order of the chain,
     // like the flint tools above.
     (BLOCK_LEATHER, "leather"),
@@ -7357,6 +7373,9 @@ fn may_carry_variant(kind: BlockId) -> bool {
         || crate::ferment::is_working(kind)
         || kind == BLOCK_SNARE_CAUGHT
         || kind == BLOCK_SALT_PAN_BRINE
+        // ...and a sheet of ice, whose variant is **how many eighths thick it is**
+        // (`ice::eighths`). `is_known_block` holds it to one through seven.
+        || kind == BLOCK_ICE_SHEET
 }
 
 /// How many fish are in this trap: nought for an empty one, and for
@@ -10552,6 +10571,13 @@ pub fn is_known_block(id: BlockId) -> bool {
     }
     if kind == BLOCK_SALT_PAN_BRINE {
         return (id & VARIANT_MASK) >> VARIANT_SHIFT < BlockId::from(crate::saltpan::STAGES);
+    }
+    // ...and a sheet of ice is one to seven eighths thick: nought is no sheet
+    // (it is air, the caller's to write) and eight is the block. The server
+    // writes every thickness into the world as the cold thickens it and a
+    // client is free to invent the rest.
+    if kind == BLOCK_ICE_SHEET {
+        return crate::ice::eighths(id).is_some() && id & !(VARIANT_MASK | KIND_MASK) == 0;
     }
     // ...and a tall plant's cell is its lower half, its upper half or a
     // shoot, and nothing else (`PLANT_TOP`, `PLANT_YOUNG`).

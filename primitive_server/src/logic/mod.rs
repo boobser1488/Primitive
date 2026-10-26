@@ -54,6 +54,7 @@ pub mod peat;
 pub mod walls;
 pub mod containers;
 pub mod falling;
+pub mod thin_ice;
 pub mod felling;
 pub mod fight;
 pub mod fire;
