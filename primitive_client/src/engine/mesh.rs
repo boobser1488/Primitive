@@ -3825,15 +3825,30 @@ pub fn build_mesh(
         for z in 0..CHUNK_SIZE_Z as i32 {
             // The padded index of (0, y, z), stepped by one per x rather
             // than recomputed from three coordinates per cell.
-            let mut base = padded_index(PAD as usize, y as usize, (z + PAD) as usize);
-            for x in 0..CHUNK_SIZE_X as i32 {
-                let cell = base;
-                base += STRIDE_X as usize;
+            let row = padded_index(PAD as usize, y as usize, (z + PAD) as usize);
+            // **A part block standing in water is visited twice**: once as
+            // itself, and once as the water it holds (`part_in_water`), which
+            // then goes through the cube path like any cell of water. Every
+            // model's path ends its cell with a `continue`, so a second
+            // visit is what lets the stool and the pond under its seat be
+            // drawn by the code that draws each of them, rather than by a
+            // copy of the water's thousand lines at the foot of every model.
+            let visits = (0..CHUNK_SIZE_X as i32).flat_map(|x| {
+                let cell = row + x as usize * STRIDE_X as usize;
+                let flooded = part_in_water(cache, cell, y, cache.blocks[cell]);
+                std::iter::once((x, false)).chain(flooded.then_some((x, true)))
+            });
+            for (x, as_water) in visits {
+                let cell = row + x as usize * STRIDE_X as usize;
 
-                let id = cache.blocks[cell];
+                let id = if as_water { primitive_shared::types::BLOCK_WATER } else { cache.blocks[cell] };
                 if id == BLOCK_AIR {
                     continue;
                 }
+                // The first visit of a cell that also holds water: what is
+                // drawn on top of the block (the meadow's blades) is under
+                // the water there, and is not drawn.
+                let holds_water = !as_water && part_in_water(cache, cell, y, id);
                 let cover = cover_table[id as usize];
                 let gx = origin_x + x;
                 let gz = origin_z + z;
@@ -3842,7 +3857,8 @@ pub fn build_mesh(
                 // (`drift`): round a thing standing in a field of it, and in
                 // the hollow of a lip or a slab under a layer. Drawn before
                 // whatever the cell is, which then draws as it always has.
-                if cover != FULL_COVER {
+                // Once, by the block: the water's visit is not the cell's.
+                if cover != FULL_COVER && !as_water {
                     drift_box(cache, cell, [x, y, z], id, textures, cover_table, vertices, indices);
                 }
 
@@ -3916,7 +3932,7 @@ pub fn build_mesh(
                 // A cell with something standing in it has that thing and no
                 // lawn. The cells beside a tall plant or a bush grow thinner
                 // (`Turf::shaded`), for the shade and the roots it takes.
-                if blades && crate::engine::meadow::may_grow_on(id) {
+                if blades && !holds_water && crate::engine::meadow::may_grow_on(id) {
                     let over = cache.block_near(cell, y, 0, 1, 0);
                     if over == BLOCK_AIR {
                         let shaded = [(1, 0), (-1, 0), (0, 1), (0, -1)]
@@ -5214,6 +5230,20 @@ pub fn build_mesh(
                                     chill += c;
                                     silt += t;
                                 }
+                            }
+                            // **A part block's water counts no corner of its
+                            // own** (`part_in_water`): the cells of water round
+                            // it decide its surface, so it meets each of them
+                            // in the corners they average without it -- and a
+                            // part block is never counted by them, since what
+                            // it holds depends on cells past the edge of what
+                            // the far one can read. Where no water touches the
+                            // corner at all it stands at its own height: 0/0
+                            // was NaN, and the GPU drops every triangle that
+                            // touches one (the sunk bush's hole).
+                            if count == 0.0 {
+                                let (c, t) = water_pair(x, y, z);
+                                (sum, count, chill, silt) = (primitive_shared::fluid::surface_height(id), 1.0, c, t);
                             }
                             codes[k] = crate::engine::water::WaterTint { chill: chill / count, silt: silt / count, depth: 1.0 }
                                 .code();
@@ -7044,9 +7074,13 @@ fn liquid_depth_below(cache: &Neighbourhood, x: i32, y: i32, z: i32) -> u32 {
         // again below, or the pool over a drowned hedge is drawn shallower
         // than the pool beside it.
         let here = cache.block(x, below.max(0), z);
+        // ...and a part block, for the same reason (`part_in_water`): a
+        // slab sunk on the bed is not where the water over it ends, and the
+        // water a lip holds is the one cell its surface is drawn over.
         let wet = is_liquid(here)
             || primitive_shared::types::block_kind(here) == primitive_shared::types::BLOCK_FISH_TRAP
-            || cubed_crown(here);
+            || cubed_crown(here)
+            || floods(here);
         if below < 0 || !wet {
             break;
         }
@@ -7241,9 +7275,39 @@ fn dry_beside_a_flooded_crown(cache: &Neighbourhood, cell: usize, [x, y, z]: [i3
 /// and the surface meets over it. Anything else is itself. Only a neighbour
 /// *above* has to be asked; one beside or under water is wet by being there,
 /// and the asking cell is the water that makes it so.
+///
+/// **...and so is a part block standing in it** (`part_in_water`), on the
+/// same terms: beside or under water it is wet by being there, over water it
+/// is asked. The one difference is the asker: a part block's *own* water
+/// (its second visit) is not water by its id, so a part block beside it is
+/// not wet by being there and has to be asked too -- the second slab of a
+/// jetty two wide, with no pond on any side of it, is dry, and the first
+/// one's water draws its wall into it rather than leaving a slot.
 #[inline]
 fn seen_by_water(cache: &Neighbourhood, cell: usize, [x, y, z]: [i32; 3], n: [i32; 3], neighbour: BlockId) -> BlockId {
     use primitive_shared::types::{block_kind, BLOCK_FISH_TRAP, BLOCK_WATER};
+    if floods(neighbour) {
+        let wet = if n == [0, 1, 0] {
+            part_in_water(cache, (cell as isize + STRIDE_Y) as usize, y + 1, neighbour)
+        } else if n[1] == 0 && !is_liquid(cache.blocks[cell]) {
+            // One cell of reach, and only inside the chunk, for the reason
+            // `crown_in_water` gives: a neighbour in the padding has its far
+            // side past what a chunk can read, and there the pond's answer
+            // stands.
+            let (nx, nz) = (x + n[0], z + n[2]);
+            let inside = (0..CHUNK_SIZE_X as i32).contains(&nx) && (0..CHUNK_SIZE_Z as i32).contains(&nz);
+            !inside
+                || part_in_water(
+                    cache,
+                    (cell as isize + n[0] as isize * STRIDE_X + n[2] as isize * STRIDE_Z) as usize,
+                    y,
+                    neighbour,
+                )
+        } else {
+            true
+        };
+        return if wet { BLOCK_WATER } else { neighbour };
+    }
     let wet_above = |neighbour| {
         let (cell, y) = ((cell as isize + STRIDE_Y) as usize, y + 1);
         if cubed_crown(neighbour) {
@@ -7262,8 +7326,126 @@ fn seen_by_water(cache: &Neighbourhood, cell: usize, [x, y, z]: [i32; 3], n: [i3
     }
 }
 
+/// **Is this a part block standing in water**, and so drawn holding it?
+///
+/// The trap's bargain (`trap_in_water`) for every block that stands in its
+/// cell without filling it: a slab, a step, a wall a course or two up, a
+/// wattle panel, a block lowered from the top -- the lip of every slope that
+/// comes down to a lake -- and the models: a stool, a table, a barrel, a
+/// post. The rules call each of them solid and the flow stops at its faces,
+/// so what the mesher drew was the pond's surface ending a cell short of
+/// every one, and a wall of water standing in the plane of its side: a pane
+/// of glass on every lip at the waterline, a basket of blue round every
+/// stool in the shallows, the slab's own side shimmering through a second
+/// copy of itself from under the water. "проработать полностью воду: её
+/// стыки с переходами, плитами, ступеньками и прочим". Water fills the part
+/// of a cell it can reach, so the cell draws its block and then its water,
+/// and the water round it draws no wall into it (`seen_by_water`).
+///
+/// Water on any side of it or over it -- any water, a film as well as the
+/// sea: the water it is drawn holding takes its surface from the corners of
+/// the water round it (`liquid_corners`), so beside a film it is a film,
+/// and under a slab's top that is out of sight. Walked up through a stack of
+/// part blocks, as the trap is, so a step on a step under the surface is wet
+/// to the bottom.
+///
+/// Three ways were weighed:
+///
+/// * *Crop the water's wall to what the part block leaves open*, and keep
+///   the cell dry. The coplanar pair goes and the pane stays: water held
+///   against nothing above the slab's top, at the very place a player
+///   expects it to run over.
+/// * *A waterlogged bit in the id, flowed by the server* -- the honest
+///   answer, and the one that would let a player swim in the cell and the
+///   flow pass through a doorway. The sixteen bits are spent (`dig::DUG`,
+///   the variant, the wood of the furniture, the courses of a wall), and
+///   every rule that reads one of these blocks would have to learn a second
+///   of it. Left for when water itself needs it.
+/// * **Drawn holding the water round it (chosen)**: no bit, no rule, the
+///   same answer on every client from the cells round it, and the bargain
+///   the trap and the drowned crown have already stood on.
+///
+/// What it costs is the trap's price: the cell is water to the eye and
+/// ground to the collider, so a player wading onto a flooded lip is standing
+/// on it rather than in the water over it.
+fn part_in_water(cache: &Neighbourhood, cell: usize, y: i32, id: BlockId) -> bool {
+    let (mut cell, mut y, mut id) = (cell, y, id);
+    loop {
+        if !floods(id) {
+            return false;
+        }
+        let above = cache.block_near(cell, y, 0, 1, 0);
+        if is_liquid(above) || wet_beside(cache, cell, y) {
+            return true;
+        }
+        if y + 1 >= CHUNK_SIZE_Y as i32 {
+            return false;
+        }
+        (cell, y, id) = ((cell as isize + STRIDE_Y) as usize, y + 1, above);
+    }
+}
+
+/// Could this block be drawn holding water (`part_in_water`)? A table read:
+/// asked of the four sides of every cell of water and of every cell there
+/// is, the way `cover_table` is.
+#[inline]
+fn floods(id: BlockId) -> bool {
+    #[cfg(test)]
+    if PARTS_DRY_AS_BEFORE.with(std::cell::Cell::get) {
+        return false;
+    }
+    static TABLE: std::sync::OnceLock<Box<[bool; 1 << 16]>> = std::sync::OnceLock::new();
+    TABLE.get_or_init(|| {
+        let mut table = Box::new([false; 1 << 16]);
+        for (id, slot) in table.iter_mut().enumerate() {
+            *slot = stands_in_its_cell(id as BlockId);
+        }
+        table
+    })[id as usize]
+}
+
+/// **A block that stands in its cell without filling it**, and that water
+/// beside it would run into: see `part_in_water`.
+///
+/// **A tuft, a pebble and a stake too**: the flow would write its water over
+/// them (`can_be_displaced_by_falling`), but still water never moves, and a
+/// tuft on the brink of a lake that has lain still since the world was made
+/// stood in the same glass box as the stool. Not a crown or a trap, which
+/// have their own water already (`crown_in_water`, `trap_in_water`). Not a
+/// branch, which drowns into a row of its own (`types::BLOCK_DROWNED_BOUGH`).
+/// Not anything that burns -- a campfire, a torch, a kiln -- whose flame
+/// drawn under a surface is a fire the water has not put out. Not a thing
+/// set down, which is drawn by the frame and not by the cell. And not snow,
+/// which a pond beside it does not flood but melts.
+fn stands_in_its_cell(id: BlockId) -> bool {
+    use primitive_shared::types as t;
+    if is_liquid(id) || id == BLOCK_AIR {
+        return false;
+    }
+    if primitive_shared::dig::snow_eighths(id).is_some() || t::is_snow(id) {
+        return false;
+    }
+    let part = primitive_shared::dig::is_part(id) || t::is_step(id) || primitive_shared::drift::is_slab(id);
+    let model = drawn_as_model(id)
+        && !t::is_branch(id)
+        && !cubed_crown(id)
+        && !t::is_set_down(id)
+        && !primitive_shared::campfire::has_ring(id)
+        && !primitive_shared::wildfire::is_standing_torch(id)
+        && !primitive_shared::pit::is_pit_kiln(id)
+        && !primitive_shared::bees::is_hive(id)
+        && !matches!(t::block_kind(id), t::BLOCK_WALL_TORCH | t::BLOCK_WALL_TORCH_OUT)
+        && mod_model(id).is_none();
+    (part || model) && t::block_kind(id) != t::BLOCK_FISH_TRAP
+}
+
 #[cfg(test)]
 thread_local! {
+    /// Part blocks left dry beside water, as they were before
+    /// `part_in_water`: the "before" of
+    /// `water_repro::what_water_looks_like_beside_partial_blocks`, taken with
+    /// the same binary as its "after".
+    pub(crate) static PARTS_DRY_AS_BEFORE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     /// Plants drawn from their own cell's floor, as they were before
     /// `types::stand_drop`: the "before" of a before-and-after taken with one
     /// binary (`scenario`, the tufts on a slope's lips). Per thread, because

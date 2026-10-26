@@ -292,6 +292,12 @@ fn what_the_mesher_spends_its_time_on() {
 #[ignore = "a measurement, not an assertion -- run it explicitly"]
 fn bench_meshing() {
     const ROUNDS: usize = 300;
+    // `MESH_BENCH_PARTS_DRY=1` meshes with no part block asked whether it
+    // stands in water (`PARTS_DRY_AS_BEFORE`): the price of that question, in
+    // pairs from one binary.
+    if std::env::var("MESH_BENCH_PARTS_DRY").is_ok() {
+        PARTS_DRY_AS_BEFORE.with(|dry| dry.set(true));
+    }
 
     let blocks = terrain();
     let solid = blocks.iter().filter(|b| **b != BLOCK_AIR).count();

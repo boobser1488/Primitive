@@ -2274,8 +2274,12 @@ impl Scenario {
         let mut hi = [f32::MIN; 3];
         let mut any = false;
         // Every pass: a model may land in the solid range or among the
-        // sprites, and what the eye sees is all of them.
-        for tri in mesh.indices.chunks(3) {
+        // sprites, and what the eye sees is all of them. **Not the blended
+        // one**, which is water: a part block standing in a pond holds the
+        // pond in its own cell now (`mesh::part_in_water`), and the bounds of
+        // a heap by a pond came out as the surface over it -- so a hand that
+        // aimed at its top aimed into the water, which a ray goes through.
+        for tri in mesh.indices[..mesh.sprite_end as usize].chunks(3) {
             let corners: Vec<[f32; 3]> = tri
                 .iter()
                 .map(|&i| {

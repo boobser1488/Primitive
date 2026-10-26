@@ -1679,6 +1679,13 @@ fn a_face_beside_a_partial_block_is_lit_by_the_air_over_its_top() {
                         && (2.0..=3.0).contains(&v.position[1])
                 })
                 .collect();
+            // **Water draws no face into a part block any more**: the block
+            // holds the water beside it (`mesh::part_in_water`), and the wall
+            // this looked for was the pane of glass standing in its cell.
+            if block == BLOCK_WATER {
+                assert!(face.is_empty(), "water beside {what} still draws a wall into it");
+                continue;
+            }
             assert!(!face.is_empty(), "{beside} beside {what} drew no face toward it");
             for v in face {
                 assert!(
