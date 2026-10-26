@@ -290,8 +290,8 @@ impl HazeUniform {
 /// when every other attachment is.
 ///
 /// **What a hazy frame costs**, measured on a GTX 1050 Ti at 1920x1080 with
-/// 4x MSAA, the `night` world, shadows off, `PRIMITIVE_OPT_HAZE=0` and `=1`
-/// alternated from one binary: the frame 9.40 ms against 9.75 (106 fps to
+/// 4x MSAA, the game's `night` world, shadows off, its `OPT_HAZE` switch at
+/// 0 and at 1, alternated from one binary: the frame 9.40 ms against 9.75 (106 fps to
 /// 102), the stage between the water and the interface 0.24 ms against
 /// 0.52, and the solid and cut-out passes the same to the hundredth. About
 /// a third of a millisecond: the extra resolve, the pass break and one
@@ -554,7 +554,7 @@ mod tests {
     /// standing over some other block.
     #[test]
     fn the_band_lies_on_the_horizon_and_the_fire_is_where_it_burns() {
-        let camera = crate::engine::camera::Camera::new(DVec3::new(0.5, 65.6, 0.5), 16.0 / 9.0);
+        let camera = crate::camera::Camera::new(DVec3::new(0.5, 65.6, 0.5), 16.0 / 9.0);
         let origin = Vec3::new(0.0, 64.0, 0.0);
         let view_proj = camera.view_proj_about(origin);
         let forward = camera.forward();
@@ -619,32 +619,8 @@ mod tests {
         assert_eq!(block.column, [COLUMN_FOOT, COLUMN_TOP, COLUMN_RADIUS, 0.0]);
     }
 
-    /// **No particle is drawn after the haze clears the depth buffer.** The
-    /// glass pass the haze opens starts with a cleared depth, and the
-    /// particles used to be drawn into it -- every puff of smoke and every
-    /// spark behind a wall or under a roof showed through it ("рисует
-    /// частицы, которых не видно"). The pass order is the mechanism, so the
-    /// pass order is what is held: the particles' draw comes before the
-    /// haze's pass begins, in `Renderer::render`.
-    #[test]
-    fn the_particles_are_drawn_before_the_haze_breaks_the_pass_and_clears_the_depth() {
-        let source = include_str!("renderer.rs");
-        let draws: Vec<usize> =
-            source.match_indices("pass.draw_indexed(particles_behind_water..particles.index_count").map(|(at, _)| at).collect();
-        let haze_pass = source.find("label: Some(\"heat haze and glass pass\")").expect("the haze's pass");
-        assert_eq!(draws.len(), 1, "the particles after the water are drawn in {} places", draws.len());
-        assert!(draws[0] < haze_pass, "the particles are drawn after the haze clears the depth buffer");
-    }
-
-    /// **Never more than a pixel and a half, at 1080 lines**, over the
-    /// biggest fire there is, at arm's length: four pixels was "слишком
-    /// сильное".
-    #[test]
-    fn the_hottest_fire_moves_a_picture_no_more_than_a_pixel_and_a_half() {
-        let roaring = primitive_shared::campfire::Flame::Roaring.heat();
-        let pixels = PLUME_SHIFT * roaring * plume_strength(1.0) * 1080.0;
-        assert!(pixels <= 1.6, "a roaring fire bends the picture {pixels} pixels");
-        let small = PLUME_SHIFT * primitive_shared::campfire::Flame::Kindling.heat() * 1080.0;
-        assert!(small < pixels * 0.5, "a small flame shimmers as much as a roaring one");
-    }
+    // Two tests of the haze stayed in the game that draws it, because what
+    // they hold is the game's: that its renderer draws the particles before
+    // the haze's pass clears the depth, and that its biggest fire bends the
+    // picture no more than a pixel and a half.
 }

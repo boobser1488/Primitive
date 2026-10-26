@@ -51,9 +51,10 @@
 use glam::{Mat3, Vec3};
 use std::f32::consts::TAU;
 
-/// How many cells across half a face of the sky is. **Must equal
-/// `STAR_GRID` in `sky.wgsl`**, which `the_star_grid_is_the_shader_s_grid`
-/// reads out of the shader to hold the two together.
+/// How many cells across half a face of the sky is. **Must equal the grid
+/// the sky shader reads** (`STAR_GRID` in the game's `sky.wgsl`, which is
+/// still the game's: its test `the_star_grid_is_the_shader_s_grid` reads
+/// the number out of the shader and holds it to this one).
 pub const STAR_GRID: u32 = 150;
 
 /// Cells across one face. The shader takes `floor(uv * grid + 0.5)`, half a
@@ -462,10 +463,18 @@ fn paint(stars: &[Star], band: &Band) -> Vec<u8> {
     texels
 }
 
-/// How far round the sky has turned, in turns: one a day with the sun,
-/// plus one a year on it.
-pub fn sky_turn(time_of_day: f32, world_days: f32) -> f32 {
-    time_of_day + primitive_shared::season::day_of_year(world_days) / primitive_shared::season::YEAR_DAYS
+/// How far round the sky has turned, in turns: one a day with the sun
+/// (`time_of_day`, 0..1), plus one a year on it (`year`, how much of the
+/// year has gone, 0..1).
+///
+/// **The year comes in as a share, not as a day count.** How long a year
+/// is, and which day of it a world is on, is the game's calendar; the sky
+/// only needs to know how far round it has come. When this lived in the
+/// game it read the calendar itself, and the game still does exactly
+/// that before calling here (its `stars::sky_turn`), with the same
+/// division in the same order, so a star stands on the same pixel.
+pub fn sky_turn(time_of_day: f32, year: f32) -> f32 {
+    time_of_day + year
 }
 
 /// The rotation that takes a direction in the world to the same direction
@@ -481,14 +490,14 @@ pub fn sky_turn(time_of_day: f32, world_days: f32) -> f32 {
 /// direction by the hour's rotation rather than its inverse, so the sun
 /// went down in the west while the stars went down in the east -- a sky
 /// nobody could have navigated by, which the bearing hint asks them to.
-pub fn sky_frame(time_of_day: f32, world_days: f32, latitude_degrees: f32) -> Mat3 {
-    let turn = sky_turn(time_of_day, world_days) * TAU;
+pub fn sky_frame(time_of_day: f32, year: f32, latitude_degrees: f32) -> Mat3 {
+    let turn = sky_turn(time_of_day, year) * TAU;
     Mat3::from_rotation_z(-turn) * Mat3::from_rotation_x(-latitude_degrees.clamp(-90.0, 90.0).to_radians())
 }
 
 /// Where a direction of the sky's frame is in the world: the inverse of
-/// [`sky_frame`], which is its transpose.
-#[cfg(test)]
+/// [`sky_frame`], which is its transpose. Public for a game's tests, which
+/// hold its own sun to these stars.
 pub fn to_world(frame: Mat3, sky_dir: Vec3) -> Vec3 {
     frame.transpose() * sky_dir
 }

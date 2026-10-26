@@ -39,7 +39,11 @@
 //! `camera`, `frustum`, `sections`, `arena`, `gpu_timing`, `capture` and
 //! `mod_pass` are `bad_engine_render`'s since Bad Engine step 5, and are
 //! re-exported here under the names they always had, as are the atlas's
-//! split (`texture::AtlasSplit`), [`instance_flags`] and `test_gpu`. The
+//! split (`texture::AtlasSplit`), [`instance_flags`] and `test_gpu`.
+//! `haze` and `stars` followed at step 8a: their modules here are the
+//! engine's re-exported, with the game's calendar (`stars::sky_frame` reads
+//! the season) and the tests that hold the game's renderer and fires to
+//! them. The
 //! renderer, the shaders, the pictures and every switch that names what
 //! the game draws are still here (`docs/bad_engine_plan.md`, step 5).
 //!

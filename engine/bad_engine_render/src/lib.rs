@@ -11,6 +11,8 @@
 //! | `capture`    | one frame written to a PNG, and the look and the eye a photograph is taken from |
 //! | `atlas`      | a texture atlas laid across as many arrays as the device allows |
 //! | `mod_pass`   | a full-screen pass in somebody else's WGSL over the finished frame |
+//! | `haze`       | heat shimmer: the world read back bent, over hot ground and over a fire |
+//! | `stars`      | a night sky made from a seed, and how it stands at an hour, a share of the year and a latitude |
 //! | `switch`     | switches in the environment, under the game's prefix and the engine's |
 //! | `device`     | the instance's flags, the device's limits, and one test device a binary |
 //!
@@ -21,6 +23,14 @@
 //! ([`switch::Env::with_prefix`]), and the views of whatever atlas it
 //! filled ([`atlas::AtlasBinding`]). Nothing here names a block, a season
 //! or a rule; a chunk is a position and a height (`bad_engine_core`).
+//! The passes ask for numbers: how hot the ground is and where each fire
+//! stands (`haze`), the hour and how much of the year has gone (`stars`)
+//! -- the calendar and the fire are the game's.
+//!
+//! Where a moved file's comments name something in backticks that is not
+//! in this crate (`Renderer::render`, `campfire::Flame::heat`), it is the
+//! game the code came out of, kept because it says *why* a number is what
+//! it is and which failure a player saw.
 //!
 //! ## Two lines that are not to be crossed
 //!
@@ -37,8 +47,10 @@ pub mod capture;
 pub mod device;
 pub mod frustum;
 pub mod gpu_timing;
+pub mod haze;
 pub mod mod_pass;
 pub mod sections;
+pub mod stars;
 pub mod switch;
 
 /// This crate's fingerprint, as compiled into whoever links it: a hash of
