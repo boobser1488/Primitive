@@ -167,11 +167,30 @@ fn landforms_world() -> Scenario {
 /// How many columns a rise is walked over.
 const RISE_RUN: i32 = 10;
 
+/// Waits until every chunk this client streams round the spawn is in.
+///
+/// **The searches below read eighty blocks of ground, and the world is
+/// ready when nine chunks are** (`is_area_ready`). A column in a chunk not
+/// yet streamed reads as nothing and is passed over, so on a loaded machine
+/// the search walked past the line it always took and met another --
+/// one, as it happened, a set-down short enough to race the transform in
+/// the socket (`anticheat::TELEPORT_FENCE`). The line walked is now the
+/// same line on every machine.
+fn the_ground_round_the_spawn_arrived(s: &mut Scenario) {
+    let centre = ChunkPos::from_world(s.feet().x, s.feet().z);
+    let reach = s.chunks.render_distance();
+    let all_in = |s: &Scenario| {
+        (-reach..=reach).all(|dx| (-reach..=reach).all(|dz| !s.chunks.inside(dx, dz) || s.chunks.is_loaded(ChunkPos::new(centre.x + dx, centre.z + dz))))
+    };
+    assert!(s.until(20.0, all_in), "the ground round the spawn never all arrived");
+}
+
 /// A straight line of meadow along +x round the spawn, [`RISE_RUN`] columns
 /// long, climbing two whole blocks or more with no step taller than a body
 /// takes and at least two lips on it: its first column, its z, and the
 /// surface of each column.
-fn gentle_rise(s: &Scenario) -> (i32, i32, Vec<(i32, f64, BlockId)>) {
+fn gentle_rise(s: &mut Scenario) -> (i32, i32, Vec<(i32, f64, BlockId)>) {
+    the_ground_round_the_spawn_arrived(s);
     let spawn = cell_of(s.feet());
     let step = f64::from(primitive_shared::geometry::PLAYER_STEP_HEIGHT);
     for z in spawn.2 - 40..spawn.2 + 40 {
@@ -221,7 +240,8 @@ const CROSS_RUN: i32 = 24;
 /// walked with no wall and no correction; which lines are rampable is what
 /// `a_gentle_generated_slope_has_no_whole_block_step_a_player_must_jump`
 /// counts.
-fn open_run(s: &Scenario, shape: i32) -> (i32, i32, Vec<(i32, f64, BlockId)>) {
+fn open_run(s: &mut Scenario, shape: i32) -> (i32, i32, Vec<(i32, f64, BlockId)>) {
+    the_ground_round_the_spawn_arrived(s);
     let spawn = cell_of(s.feet());
     let step = f64::from(primitive_shared::geometry::PLAYER_STEP_HEIGHT);
     for z in spawn.2 - 40..spawn.2 + 40 {
@@ -291,7 +311,7 @@ fn a_generated_hill_is_walked_up_without_a_jump() {
     // jump never pressed. Before the lips every block of that rise was a
     // step a body does not take without jumping.
     let mut s = landforms_world();
-    let (x0, z, line) = gentle_rise(&s);
+    let (x0, z, line) = gentle_rise(&mut s);
     let start = (x0 as f64 + 0.5, line[0].1, z as f64 + 0.5);
     s.stand_at(start);
     s.face(0.0);
@@ -378,7 +398,7 @@ fn the_grain_of_the_open_country_is_walked_over_and_never_walked_into() {
     // crosses them at a walk; a wall the grain built in the middle of a
     // meadow would stop the body here and this would say where.
     let mut s = landforms_world();
-    let (x0, z, line) = open_run(&s, 3);
+    let (x0, z, line) = open_run(&mut s, 3);
     s.stand_at((x0 as f64 + 0.5, line[0].1, z as f64 + 0.5));
     s.face(0.0);
     s.camera.pitch = -0.2;
@@ -446,7 +466,7 @@ fn a_winter_hillside_of_lips_is_white_all_over_is_walked_up_and_is_swept_back_to
     // field of lips); the rain keeps the thaw off it while the player works.
     let mut s = landforms_world();
     s.server().console_command("/weather rain");
-    let (x0, z, line) = gentle_rise(&s);
+    let (x0, z, line) = gentle_rise(&mut s);
     let start = (x0 as f64 + 0.5, line[0].1, z as f64 + 0.5);
 
     // The ground in sight, and the air over it.
@@ -6872,11 +6892,31 @@ fn two_friends_see_one_ostrich_on_its_nest_alike_and_it_kicks_the_one_who_came_n
     let host_name = host.name.clone();
     let host_health = host.server().health_named(&host_name).expect("the host");
     let friend_health = host.server().health_named("friend").expect("the friend");
+    // **Up to the nest and no further.** The friend used to keep walking
+    // with forward held for the whole fifteen seconds, which carried them
+    // past the scrape at a walk while the hen came at them -- and a charge
+    // is run at where its target was when it was decided (`start_charge`),
+    // so whether it met a body walking straight through it depended on how
+    // many ticks old the server's picture of that body was. On a loaded
+    // machine the transform arrives a tick or two later, the charge went
+    // by a block and a half behind the friend, and the friend walked on
+    // out of the guard: 3 runs in 50 under load. Stopping inside the
+    // guard is the "came near" this is about; the walk past it was a
+    // dodge nobody meant.
     friend.face(0.0);
     friend.hold(Action::Forward);
-    let kicked = host.until_both(&mut friend, 15.0, |h, _| h.server().health_named("friend").is_some_and(|hp| hp < friend_health - 1.0));
+    let near = (nest.0 - 4) as f64;
+    let arrived = host.until_both(&mut friend, 10.0, |_, f| f.feet().x >= near);
     friend.release(Action::Forward);
-    assert!(kicked, "the friend walked up on the nest and the hen let them");
+    assert!(arrived, "the friend never walked up to the nest: at {:?}", friend.feet());
+    let kicked = host.until_both(&mut friend, 15.0, |h, _| h.server().health_named("friend").is_some_and(|hp| hp < friend_health - 1.0));
+    assert!(
+        kicked,
+        "the friend stood at the nest and the hen let them: the friend at {:?}, the hen at {:?} {:?}",
+        friend.feet(),
+        host.server().animal_position(hen),
+        seen_animal(&friend, hen).map(|a| a.1)
+    );
     host.until_both(&mut friend, 1.0, |_, _| false);
     assert_eq!(host.server().health_named(&host_name), Some(host_health), "the hen kicked the one who stayed back");
 }
