@@ -27,10 +27,10 @@ fn usage_counts_what_was_written_and_what_the_buffers_are() {
 }
 
 
-/// The one shared device. See `engine::test_gpu` for why every test
+/// The one shared device. See `device::test_gpu` for why every test
 /// borrows the same one instead of making its own.
 fn gpu() -> Option<&'static (wgpu::Device, wgpu::Queue)> {
-    crate::engine::test_gpu()
+    crate::device::test_gpu()
 }
 
 /// Reads `count` u32s back from a buffer.

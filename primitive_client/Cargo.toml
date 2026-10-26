@@ -112,6 +112,11 @@ bad_engine_audio = { path = "../engine/bad_engine_audio" }
 # screens, the font sheet, the game's style sheet and its actions stayed
 # here.
 bad_engine_ui = { path = "../engine/bad_engine_ui" }
+# What the renderer stands on -- Bad Engine's render crate, which was the
+# camera, the frustum, the section walk, the arena, GPU timing, capture,
+# the mod pass and the atlas's split. The renderer itself, the shaders and
+# the pictures stayed here (plan step 8).
+bad_engine_render = { path = "../engine/bad_engine_render" }
 
 [target.'cfg(not(target_os = "android"))'.dependencies]
 # Native mods in a singleplayer world -- and everywhere except a phone.
@@ -178,3 +183,7 @@ naga = { version = "0.19", features = ["wgsl-in", "glsl-out"] }
 # none of it; a binary built by `cargo test` itself is a test build and
 # draws its pictures and sheet per thread.
 bad_engine_ui = { path = "../engine/bad_engine_ui", features = ["test-support", "snapshot"] }
+# ...and the renderer's: the one test device a binary shares, the mods'
+# passes over a picture and the validator they are held to -- `#[cfg(test)]`
+# while they were in this crate, for the same reason as the interface's.
+bad_engine_render = { path = "../engine/bad_engine_render", features = ["test-support"] }

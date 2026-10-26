@@ -27,9 +27,11 @@
 # hash is written into the header and a `--check` against a different file is
 # refused rather than reported as forty changed pictures.
 #
-# Every `PRIMITIVE_*`, `UI_*` and repro switch in the environment is cleared
-# for the run and put back after: a stray `PRIMITIVE_OPT_LOD` in the shell
-# would otherwise be a golden frame of a build nobody ships.
+# Every `PRIMITIVE_*`, `BAD_*` (the engine reads its own spelling of each
+# switch after the game's, `bad_engine_render::switch`), `UI_*` and repro
+# switch in the environment is cleared for the run and put back after: a
+# stray `PRIMITIVE_OPT_LOD` (or `BAD_OPT_LOD`) in the shell would otherwise
+# be a golden frame of a build nobody ships.
 
 param(
     [switch]$Check,
@@ -91,7 +93,7 @@ $gpuTests = @(
 
 $cleared = @{}
 foreach ($item in Get-ChildItem Env:) {
-    if ($item.Name -match '^(PRIMITIVE_|UI_|GPU_REPRO|BLOCK_MODEL|HAND_POSE|TERRAIN_|WATER_|EDGE_|SHADOW_|LEAFICE_|ATLAS_SPLIT|BAR_TAG|ORBIT_|TARN_)') {
+    if ($item.Name -match '^(PRIMITIVE_|BAD_|UI_|GPU_REPRO|BLOCK_MODEL|HAND_POSE|TERRAIN_|WATER_|EDGE_|SHADOW_|LEAFICE_|ATLAS_SPLIT|BAR_TAG|ORBIT_|TARN_)') {
         $cleared[$item.Name] = $item.Value
         Remove-Item "Env:$($item.Name)"
     }

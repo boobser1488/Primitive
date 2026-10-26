@@ -27,20 +27,6 @@ fn multisampled(counts: &[u32], resolve: bool) -> wgpu::TextureFormatFeatureFlag
     flags
 }
 
-/// **The buffer ceiling only ever goes up.** A card that offers
-/// gigabytes gets them, so the terrain arena can double past the
-/// 256 MB portability floor that killed a session at render
-/// distance 24; a card that offers less than the floor keeps the
-/// floor, because asking for less would make every other limit in
-/// the frame smaller than the code assumes.
-#[test]
-fn the_buffer_ceiling_is_raised_to_the_card_and_never_lowered() {
-    const DEFAULT: u64 = 256 << 20;
-    assert_eq!(buffer_ceiling(4 << 30, DEFAULT), 4 << 30);
-    assert_eq!(buffer_ceiling(128 << 20, DEFAULT), DEFAULT);
-    assert_eq!(buffer_ceiling(DEFAULT, DEFAULT), DEFAULT);
-}
-
 #[test]
 fn an_unsupported_sample_count_falls_back_to_the_largest_the_adapter_has_and_one_is_always_allowed() {
     // A card with 2 and 4 on both formats: 8 is asked for, 4 is

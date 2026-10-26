@@ -85,10 +85,10 @@
 //! draw, so there it may cost a few hundred calls a frame for what it
 //! saves in vertices. So the cull is on by default only where the terrain
 //! is one multi-draw, and off on such a device until it is measured there
-//! (`opt::section_cull`); `PRIMITIVE_OPT_SECTION_CULL=1` is the switch that
-//! asks the question on the device.
+//! (a game's frame-cost switch, `OPT_SECTION_CULL=1` under its prefix,
+//! is what asks the question on the device).
 
-use primitive_shared::packed::{SECTIONS, SECTION_HEIGHT};
+use bad_engine_core::packed::{SECTIONS, SECTION_HEIGHT};
 
 /// Which pairs of a section's six faces are joined by cells sight passes
 /// through, one bit a pair, `pair_bit` numbering them. Faces are numbered

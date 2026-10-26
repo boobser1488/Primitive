@@ -1,4 +1,29 @@
-use super::{grown_capacity, INITIAL_INDICES, INITIAL_VERTICES, MAX_ARENA_BYTES};
+//! What a real world asks of the arena, measured without a GPU.
+//!
+//! ```text
+//! cargo test --release -p primitive_client --lib what_a_world_asks_of_the_arena \
+//!     -- --ignored --nocapture
+//! ```
+//!
+//! **The arena's size is a fact about the terrain, not about the card**,
+//! so it can be measured where the terrain is: the benchmark world
+//! (`saves/night`, seed 4242) at render distance 24, streamed as the
+//! client streams it -- nearest first, lit through the same `LightMap`,
+//! levelled by the same `lod::level_at` with the stock settings, and
+//! meshed by the real `build_mesh`. The layers are `numbered_for_test`,
+//! one picture per block, which merges a little *less* than the real
+//! atlas (where some blocks share a file): an upper bound rather than a
+//! flattering one.
+//!
+//! What a card would hold is then two numbers: what the meshes use, and
+//! what the doubling in `claim_vertices` would have grown the buffers to
+//! by the time the last of them went in. The gap between those two is
+//! memory that is allocated and never drawn from.
+//!
+//! It stayed in the game when the arena became Bad Engine's (step 5): the
+//! arithmetic is the engine's, and the world is this game's.
+
+use bad_engine_render::arena::{grown_capacity, INITIAL_INDICES, INITIAL_VERTICES, MAX_ARENA_BYTES};
 use crate::engine::mesh::{build_mesh, MeshBuffers, Neighbourhood, Vertex};
 use crate::logic::chunk_manager::ChunkManager;
 use primitive_shared::lighting::{compute_isolated, BlockSource, LightMap};

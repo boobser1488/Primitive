@@ -1,17 +1,8 @@
 use super::*;
-use crate::engine::texture::AtlasSplit;
-use naga::valid::{Capabilities, ValidationFlags, Validator};
+use crate::atlas::AtlasSplit;
 
 fn pass(wgsl: &str) -> ModPass {
     ModPass { owner: "tests".to_string(), name: "test pass".to_string(), wgsl: wgsl.to_string() }
-}
-
-pub(crate) fn validates(text: &str) -> Result<(), String> {
-    let module = naga::front::wgsl::parse_str(text).map_err(|e| e.emit_to_string(text))?;
-    Validator::new(ValidationFlags::all(), Capabilities::all())
-        .validate(&module)
-        .map(|_| ())
-        .map_err(|e| format!("{e:?}"))
 }
 
 /// The prelude and a mod's function make one valid module, whole.
