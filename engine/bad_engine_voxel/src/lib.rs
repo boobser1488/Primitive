@@ -4,11 +4,14 @@
 //! | module     | what it settles                                            |
 //! |------------|------------------------------------------------------------|
 //! | `lighting` | sky and block light: lit once a chunk, then only where an edit reaches |
+//! | `collide`  | what a box moving through the blocks walks into: the walk over the cells, the sweep along an axis, the overlap tests |
 //!
 //! Every fact about a block arrives through a
-//! [`BlockTable`](bad_engine_core::BlockTable) the game fills; nothing here
+//! [`BlockTable`](bad_engine_core::BlockTable) the game fills, and every box
+//! of one through a [`collide::BoxSource`] the game implements; nothing here
 //! names a block but air.
 
+pub mod collide;
 pub mod lighting;
 
 /// **This crate's layout fingerprint**, which a game folds into its own

@@ -58,7 +58,7 @@ pub(super) fn strewn_world() -> ChunkManager {
                     let block = blocks[next % blocks.len()];
                     next += 1;
                     chunk.set(lx, top as usize + 1, lz, block);
-                    if next % 5 == 0 {
+                    if next.is_multiple_of(5) {
                         chunk.set(lx, top as usize + 2, lz, blocks[(next * 7) % blocks.len()]);
                     }
                 }

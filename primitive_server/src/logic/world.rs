@@ -1072,6 +1072,13 @@ impl World {
 
     /// Block lookup that only consults the cache; `None` means "not
     /// loaded, and I'm not going to generate it to find out".
+    /// One column of a cached chunk, for the sweep (`Cells`): the chunk is
+    /// asked for once and read down, as the client's store does.
+    pub fn cached_column(&self, gx: i32, gz: i32) -> Option<WorldColumn> {
+        let (pos, lx, lz) = ChunkPos::from_global(self.gen.wrap().wrap_block(gx), gz);
+        Some(WorldColumn { chunk: self.cached(pos)?, lx, lz })
+    }
+
     pub fn cached_block(&self, gx: i32, gy: i32, gz: i32) -> Option<BlockId> {
         if gy < 0 || gy as usize >= CHUNK_SIZE_Y {
             return None;
@@ -1387,6 +1394,40 @@ impl crate::logic::falling::BlockWorld for World {
     /// The seed's summer here, now. See `World::drought_at`.
     fn drought(&self, gx: i32, gy: i32, gz: i32) -> f32 {
         self.drought_at(gx, gy, gz)
+    }
+}
+
+/// A column of the server's cached world, as the engine's sweep reads one.
+pub struct WorldColumn {
+    chunk: Arc<PackedChunk>,
+    lx: usize,
+    lz: usize,
+}
+
+impl primitive_shared::collider::CellColumn for WorldColumn {
+    /// Outside the world is air, as the client's column answers.
+    #[inline]
+    fn block(&self, y: i32) -> BlockId {
+        if y < 0 || y as usize >= CHUNK_SIZE_Y {
+            return primitive_shared::types::BLOCK_AIR;
+        }
+        self.chunk.get(self.lx, y as usize, self.lz)
+    }
+}
+
+/// **The server's world is cells to the same sweep the client walks**
+/// (`bad_engine_voxel::collide`, over `collider::BodyBoxes`), so what a body
+/// can walk into is asked of one function on both sides; the client's
+/// `physics_anticheat_agreement_tests` hold the two to the same boxes.
+impl primitive_shared::collider::Cells for World {
+    type Column<'a> = WorldColumn;
+    #[inline]
+    fn column(&self, bx: i32, bz: i32) -> Option<WorldColumn> {
+        self.cached_column(bx, bz)
+    }
+    #[inline]
+    fn block_at(&self, x: i32, y: i32, z: i32) -> Option<BlockId> {
+        self.cached_block(x, y, z)
     }
 }
 
