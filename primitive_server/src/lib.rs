@@ -3085,6 +3085,11 @@ async fn tick_loop(ctx: Arc<Context>) {
     // would invite something to.
     let mut billed_position: std::collections::HashMap<PlayerId, (f32, f32, f32)> =
         std::collections::HashMap::new();
+    // On a server whose ticks are asked for (`TickPacer`), when each player
+    // was last heard from and the tick that noticed it: the keepalive's
+    // clock there. A local for the reason the one above is. See the
+    // keepalive below.
+    let mut heard_at_tick: std::collections::HashMap<PlayerId, (Instant, u64)> = std::collections::HashMap::new();
     // What the sky puts back into standing water. A local for the same
     // reason: it is a clock and a random number generator, it belongs to
     // the tick and nothing else in the server has any business reaching
@@ -5162,10 +5167,53 @@ async fn tick_loop(ctx: Arc<Context>) {
             // Both of these say the same thing to everyone, so both are
             // serialised once and fanned out as shared bytes rather
             // than bincoded again in every writer task.
+            //
+            // **Silence on a hand-paced server is counted in its ticks**
+            // (`heard_at_tick`). The ping goes out every `keepalive_every`
+            // ticks and the silence was measured by the wall
+            // (`PlayerHandle::idle_for`), which is one clock on a server
+            // that ticks by the wall and two on one whose ticks are asked
+            // for by a scenario's frames. A scenario's player standing still
+            // says nothing between two pings (an unchanged transform is not
+            // sent), so on a machine slow enough that a hundred ticks of
+            // frames took more than `client_timeout_secs` of wall, the next
+            // ping found them silent for thirty to fifty seconds and threw
+            // them out. Nobody was online after that, so every animal was
+            // forgotten (`Animals::forget_the_distant`), and the scenario's
+            // client, which never hears it was kicked, went on looking at
+            // where they had last been: `a_hunter_follows_a_deers_prints_...`
+            // red in one run in six with four copies of it running at once,
+            // as a deer that "stopped ten blocks off, in plain sight" -- and
+            // thrown out in three runs of four, the rest of them after the
+            // deer had already been found, which nothing noticed. In
+            // ticks, the patience is what the docs above always said it was
+            // -- the server's own running time -- and a client that stopped
+            // asking for ticks and answering pings is still timed out by
+            // the next client's frames.
+            //
+            // Rejected: the scenario sending its transform by the wall
+            // whether or not it moved. It would keep this one harness alive
+            // and leave the server measuring a hand-paced world's silence
+            // by a clock that world does not run on; and the game's client
+            // does not do it, which is what a scenario is meant to be.
+            if ctx.pacer.is_some() {
+                heard_at_tick.retain(|id, _| handles.iter().any(|h| h.id == *id));
+                for handle in &handles {
+                    let last = handle.last_heard();
+                    let heard = heard_at_tick.entry(handle.id).or_insert((last, tick));
+                    if heard.0 != last {
+                        *heard = (last, tick);
+                    }
+                }
+            }
             if tick.is_multiple_of(keepalive_every) {
                 let ping = players::frame(&ServerMessage::Ping { nonce: tick });
                 for handle in &handles {
-                    if handle.idle_for() > client_timeout {
+                    let silent = match heard_at_tick.get(&handle.id) {
+                        Some(&(_, at)) => tick_duration.saturating_mul(u32::try_from(tick - at).unwrap_or(u32::MAX)),
+                        None => handle.idle_for(),
+                    };
+                    if silent > client_timeout {
                         handle.request_kick(DisconnectReason::Timeout);
                     } else if let Some(ping) = &ping {
                         handle.send_raw(Arc::clone(ping));
