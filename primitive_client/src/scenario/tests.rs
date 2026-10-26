@@ -3860,6 +3860,36 @@ fn a_computer_that_slept_wakes_up_still_in_the_world() {
     came_back_to_the_same_world(&s, feet, &ground);
 }
 
+/// **A player standing still through slow frames is not timed out.** The
+/// same short fuse -- a ping a second, out after two seconds of silence --
+/// on the server every other scenario has, whose ticks come from the
+/// frames, and every frame fifty milliseconds of wall longer than it should
+/// be: a debug build with three more copies of itself beside it. Standing
+/// still, a player sends no transform, so all they say is the answer to each
+/// ping, a second of ticks apart -- four seconds of this wall. The server
+/// counted that silence by the wall and threw them out after the first one;
+/// see the keepalive in the server's tick loop.
+#[test]
+fn a_player_standing_still_through_slow_frames_is_not_timed_out() {
+    let mut s = Scenario::with_long_frames(
+        primitive_server::settings::ServerSettings {
+            keepalive_interval_secs: 1.0,
+            client_timeout_secs: 2.0,
+            ..super::scenario_settings()
+        },
+        1,
+    );
+    s.stand_at(feet_on(FIELD.0, FIELD.1));
+    s.seconds(1.0);
+    let feet = s.feet();
+    let ground = around(&s, feet);
+    for _ in 0..(3.0 / FRAME) as usize {
+        std::thread::sleep(Duration::from_millis(50));
+        s.frame();
+    }
+    came_back_to_the_same_world(&s, feet, &ground);
+}
+
 // ------------------------------------------------------------- the storm
 
 /// A lone tree standing on the field: four logs and a crown over them.

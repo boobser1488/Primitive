@@ -97,6 +97,11 @@
 //! family of reasons: it is a keepalive as well as a position, and the
 //! server's patience (`client_timeout_secs`) is counted in the server's
 //! seconds. See the `maybe_send_transform` call in [`Scenario::frame`].
+//! **A player standing still sends no transform at all**, though, and only
+//! answers the pings; so on a server whose ticks are asked for, the
+//! patience is counted in those ticks (the keepalive in the server's tick
+//! loop). By the wall it threw a still player out on a loaded machine,
+//! where a second of ticks took more than a second of wall.
 //!
 //! **The one clock a scenario still reads directly** is the station
 //! minigame's: `StationScreen` times its own bar with `Instant::now()`
@@ -2076,6 +2081,17 @@ impl Scenario {
                     let mods = std::sync::Arc::clone(&self.net.mods);
                     mods.deliver(&mut crate::rustmod::Heard { player: &mut self.player, net: &self.net }, channel, bytes);
                 }
+                // **Thrown out is the end of the scenario, said where it
+                // happened.** The harness used to take a kick like any other
+                // message and play on against a server that had forgotten
+                // its player, and the red came ten assertions later as
+                // something else: a player timed out for silence went red as
+                // a deer that "stopped ten blocks off, in plain sight",
+                // because a server with nobody on it forgets every animal and
+                // the client kept drawing the last place it had heard of.
+                // No scenario is meant to be thrown out; the ones about the
+                // timeout (`impatient_world`) assert that nobody was.
+                ServerMessage::Kick(reason) => panic!("the server threw the scenario's player out: {reason:?}"),
                 _ => {}
             }
             self.heard.push(message);

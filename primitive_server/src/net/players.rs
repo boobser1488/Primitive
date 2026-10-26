@@ -854,6 +854,12 @@ impl PlayerHandle {
             .last_activity = Instant::now();
     }
 
+    /// When anything was last heard from this player, or the pause forgiven
+    /// (`forgive_pause`): what a hand-paced server counts its ticks from.
+    pub fn last_heard(&self) -> Instant {
+        self.state.lock().unwrap_or_else(|e| e.into_inner()).last_activity
+    }
+
     pub fn idle_for(&self) -> std::time::Duration {
         let last = self
             .state
