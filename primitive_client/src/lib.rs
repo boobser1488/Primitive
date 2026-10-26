@@ -3365,7 +3365,7 @@ fn run(
                     // half the server's pace between syncs and had it hauled
                     // forward at each one. How far the sky may run past the
                     // server's last word is the sky's own business
-                    // (`Sky::run_the_clock`).
+                    // (`bad_engine_render::sky::SkyClock::tick`).
                     sky.tick(frame_time.as_secs_f32());
                     // What a line said now will be stamped with. Once a
                     // frame from the sky rather than read by the chat

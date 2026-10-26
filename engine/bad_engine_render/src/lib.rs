@@ -13,6 +13,8 @@
 //! | `mod_pass`   | a full-screen pass in somebody else's WGSL over the finished frame |
 //! | `haze`       | heat shimmer: the world read back bent, over hot ground and over a fire |
 //! | `stars`      | a night sky made from a seed, and how it stands at an hour, a share of the year and a latitude |
+//! | `sky`        | the hour a networked world is at and how a client keeps it, where the sun and the moon stand, how a cover of cloud eases toward its weather -- no colour in it |
+//! | `sun_fx`     | the sun in the eye: glare, ghosts and shafts, the walk that says whether the sun is covered |
 //! | `switch`     | switches in the environment, under the game's prefix and the engine's |
 //! | `device`     | the instance's flags, the device's limits, and one test device a binary |
 //!
@@ -25,7 +27,11 @@
 //! or a rule; a chunk is a position and a height (`bad_engine_core`).
 //! The passes ask for numbers: how hot the ground is and where each fire
 //! stands (`haze`), the hour and how much of the year has gone (`stars`)
-//! -- the calendar and the fire are the game's.
+//! -- the calendar and the fire are the game's. The sky's clock takes the
+//! server's sync period in seconds and the moon's phase as a share of a
+//! turn; `sun_fx` takes the share of each cell's light a block lets
+//! through, as a closure, and the sky's own WGSL as text (the glare is two
+//! entry points in it).
 //!
 //! Where a moved file's comments name something in backticks that is not
 //! in this crate (`Renderer::render`, `campfire::Flame::heat`), it is the
@@ -50,7 +56,9 @@ pub mod gpu_timing;
 pub mod haze;
 pub mod mod_pass;
 pub mod sections;
+pub mod sky;
 pub mod stars;
+pub mod sun_fx;
 pub mod switch;
 
 /// This crate's fingerprint, as compiled into whoever links it: a hash of
