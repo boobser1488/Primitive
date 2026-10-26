@@ -764,7 +764,15 @@ pub type PlayerId = u64;
 /// reads a variant it has never heard of, and a 79 client would wait in
 /// vain to walk anything up: nothing goes into a pack by walking over it
 /// any more.
-pub const PROTOCOL_VERSION: u32 = 80;
+///
+/// **81: ice in layers** -- block 971, `BLOCK_ICE_SHEET` (a sheet of ice one
+/// to seven eighths thick, the thickness in the variant: `ice::eighths`), and
+/// `ServerMessage::IceCracked` appended, the sound of a sheet giving way under
+/// a weight, which a block change cannot carry (a thaw turns the same sheet
+/// into the same water, and is silent). A 80 client reads block 971 as an id it
+/// does not know and a 80 server never sends one; the message after
+/// `PickedUp` is a variant a 80 client has never heard of.
+pub const PROTOCOL_VERSION: u32 = 81;
 
 /// How often the server tells every client what the clock reads, in the
 /// server's own seconds (its ticks, not the wall).
@@ -3797,6 +3805,18 @@ pub enum ServerMessage {
         block: BlockId,
         at: (f64, f64, f64),
     },
+    /// **A sheet of ice gave way under something** (`ice::gives_way`), where
+    /// it was: the crack, for everybody near enough to hear it.
+    ///
+    /// **Its own message because the cause never reaches the client in the
+    /// block change**: a sheet breaking is a sheet turning into water, and so
+    /// is a sheet thawing (`Frost`), which is silent -- a lake opening in the
+    /// spring is not a noise. The same two blocks, two different things that
+    /// happened, and only the server knows which. Appended on eighty-one, so
+    /// every earlier message keeps its tag.
+    IceCracked {
+        at: (f64, f64, f64),
+    },
 }
 
 impl ClientMessage {
@@ -3973,6 +3993,7 @@ impl ServerMessage {
             ServerMessage::Held { at: None, .. } => {}
             ServerMessage::Blood { at, .. }
             | ServerMessage::Staked { at, .. }
+            | ServerMessage::IceCracked { at, .. }
             | ServerMessage::Mounted { at, .. }
             | ServerMessage::PickedUp { at, .. }
             | ServerMessage::Lightning { at, .. } => near(&mut at.0),

@@ -177,7 +177,7 @@ impl Ground {
             return None;
         }
         Some(match kind {
-            BLOCK_SNOW | BLOCK_ICE => Ground::Snow,
+            BLOCK_SNOW | BLOCK_ICE | primitive_shared::types::BLOCK_ICE_SHEET => Ground::Snow,
             BLOCK_SAND | BLOCK_SANDSTONE | BLOCK_SANDY_SOIL => Ground::Sand,
             BLOCK_GRASS => Ground::Grass,
             BLOCK_DIRT | BLOCK_FARMLAND | BLOCK_PEAT | BLOCK_CLAY | BLOCK_ASH => Ground::Soil,

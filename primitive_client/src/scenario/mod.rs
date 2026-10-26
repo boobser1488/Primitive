@@ -216,6 +216,11 @@ mod tracks_tests;
 // bare ground up into deep snow. See `snow_tests`.
 #[cfg(test)]
 mod snow_tests;
+
+// Ice in layers: a lake freezing in a patch from its bank, and a player on sheets
+// of every thickness. See `ice_tests`.
+#[cfg(test)]
+mod ice_tests;
 // A grouse put up and chased, and the carcasses animals leave: walked into,
 // stood on and clicked where they are drawn. See `bird_tests`.
 #[cfg(test)]
@@ -2041,6 +2046,11 @@ impl Scenario {
                 // game's own arm (`frame::arms::picked_up`).
                 ServerMessage::PickedUp { block, at, .. } => {
                     crate::frame::arms::picked_up(&self.audio, *block, DVec3::new(at.0, at.1, at.2));
+                }
+                // A sheet of ice giving way, heard where it was, by the game's
+                // own function (`ice_cracked`).
+                ServerMessage::IceCracked { at } => {
+                    crate::ice_cracked(&self.audio, at);
                 }
                 ServerMessage::Upheaval { told } => {
                     crate::logic::ground::told(told, self.player.position, &mut self.shake, &mut self.particles, &self.audio);

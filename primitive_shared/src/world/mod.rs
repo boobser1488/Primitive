@@ -12,6 +12,7 @@
 //! | `placenames` | the names of continents, seas, ranges, rivers and countries |
 //! | `wrap`       | the world closed east to west |
 //! | `season`     | the year: which season it is, and what that does to the air |
+//! | `ice`        | ice in layers: how thick the cold makes it, and what breaks it |
 //! | `weather`    | what is falling out of the sky, and how hard |
 //! | `moon`       | where in its month the moon is, and how much of it is lit |
 //! | `lightning`  | what a bolt is drawn to, and what it does where it lands |
@@ -30,6 +31,7 @@ pub mod shore;
 pub mod placenames;
 pub mod wrap;
 pub mod season;
+pub mod ice;
 pub mod weather;
 pub mod moon;
 pub mod lightning;

@@ -352,6 +352,11 @@ pub struct Vitals {
     fall_peak_y: Option<f32>,
     /// Whether the last accepted transform said the player was airborne.
     airborne: bool,
+    /// How many blocks the last landing came down, until somebody reads it
+    /// (`take_landing`): what a sheet of ice weighs a landing by
+    /// (`ice::landing_factor`). The fall damage is charged from the same
+    /// distance, and this is the part of it that is not health.
+    landed: Option<f32>,
     last_damage: Instant,
     /// When something last *struck* this body. See [`Harm`].
     last_blow: Instant,
@@ -585,6 +590,7 @@ impl Vitals {
             dead: false,
             fall_peak_y: None,
             airborne: false,
+            landed: None,
             // Far enough in the past that an untouched player regenerates
             // immediately rather than waiting out a delay they never
             // earned.
@@ -650,6 +656,12 @@ impl Vitals {
     /// reach the damage maths.
     pub fn set_carried_weight(&mut self, kilograms: f32) {
         self.carried_kg = primitive_shared::load::sanitize(kilograms);
+    }
+
+    /// How many blocks the body came down on its last landing, once: `None`
+    /// when it has not landed since this was last asked.
+    pub fn take_landing(&mut self) -> Option<f32> {
+        self.landed.take()
     }
 
     /// Records whether the feet are on the point of a stalagmite, for the
@@ -785,6 +797,9 @@ impl Vitals {
         if !was_airborne {
             return Outcome::Unchanged;
         }
+        // Told to whoever asks, whether or not it hurt: a boot dropped onto
+        // ice is a force when it is not an injury.
+        self.landed = Some((peak - y).max(0.0));
 
         let damage = self.fall_through_mods(peak - y, 0);
         // **A drop onto a spike cuts**, from two blocks rather than the

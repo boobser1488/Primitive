@@ -144,6 +144,7 @@
 use std::collections::{HashSet, VecDeque};
 
 use primitive_shared::fluid;
+use primitive_shared::ice;
 use primitive_shared::protocol::BlockChange;
 use primitive_shared::season;
 use primitive_shared::types::{
@@ -1675,11 +1676,14 @@ impl Rainfall {
 /// **The lid on standing water and nothing else**, in both directions:
 ///
 /// * A cell of water full to the brim (`fluid::SOURCE_DEPTH`) with air over
-///   it freezes. Full, because a trickle an eighth deep is a film running
-///   over the ground rather than a surface to stand on, and a lid on one
-///   would be a sheet of ice a player falls through into nothing.
-/// * A cell of ice with air over it and something under it thaws, back into
-///   a full cell of water.
+///   it freezes, **an eighth at first** (`ice::sheet`) and then a layer at a
+///   time as the cold stays, to a block. Full, because a trickle an eighth
+///   deep is a film running over the ground rather than a surface to stand
+///   on, and a lid on one would be a sheet of ice a player falls through into
+///   nothing.
+/// * A cell of ice -- a sheet or a block -- with air over it and something
+///   under it thins a layer at a time as the cold goes, and its last eighth
+///   thaws back into a full cell of water.
 ///
 /// The two are deliberately each other's inverse, which is what makes the
 /// mechanic reversible: everything it can freeze it can thaw, and every
@@ -1698,6 +1702,51 @@ impl Rainfall {
 /// Rejected: **melting into air.** Ice would vanish rather than become
 /// water, which is a block a player could have carried turning into
 /// nothing, and it would quietly drain a lake by one layer a year.
+///
+/// ## Patches, layers, and what moves the line
+///
+/// "Make ice form in patches, whole areas, not single dots. Ice formation
+/// must depend on temperature, terrain, surrounding structures and fire
+/// nearby. Ice must form in layers that grow with time to a full block."
+///
+/// **How thick ice is is a number the cold gives** (`ice::target_eighths`),
+/// from how many degrees a cell is under the freezing line, and the frost
+/// moves each cell one eighth towards it a visit. Nothing is kept in a cell
+/// but its thickness, which is in its id; a winter that deepens thickens the
+/// ice, and a spring is the same arithmetic backwards. **How far under the
+/// line a cell is** is the season's (`season::water_freeze_margin_c`) plus
+/// what the place does to it, each a few degrees (below):
+///
+/// * **A smooth field of cold** (`ice::cold_field`), fixed by the world's
+///   seed: where it is high a bay freezes first and thickest. This is what
+///   makes ice come in patches -- cells a day apart in freezing are
+///   neighbours -- and the seed is what makes them the same patches every
+///   winter.
+/// * **Terrain**: the water's depth (shallows first, a deep lake a hard frost
+///   later), the banks round the cell (a cove has five and an open bay none:
+///   still, shallow water against something that holds the ice), and moving
+///   water (a stream carries its warmth away, "flowing rivers later").
+/// * **Structures and trees**: what fills the two layers over a cell, three
+///   cells out, shelters it from the wind -- a pond in a wood or in the lee
+///   of a house skins over on a night the open lake does not.
+/// * **Fire**: a burning thing within four cells takes off up to twelve
+///   degrees of cold, in a slope to nothing at the edge, so a campfire at the
+///   waterside keeps its own corner open and thaws ice that was there.
+///
+/// **Water starts to freeze only against something**: a bank, or ice within
+/// two cells (`NUCLEUS_REACH`). Ice therefore grows from the shore and from
+/// itself and never from nothing -- a freckle in the middle of open water is
+/// the thing the old rule made -- and every cell a visit works offers its
+/// eight neighbours the same step in the same pass (`cluster`), so a front
+/// that has a cell to cross crosses it.
+///
+/// Rejected: **a timer in each cell**, "frozen since". A second store beside
+/// the blocks, to save and to lose to an unloaded chunk, for a number the
+/// season already says; and a thaw would have to run it backwards.
+/// Rejected: **spreading by a flood fill from each frozen cell.** It is the
+/// obvious way to make a patch and it is unbounded work in one tick (a lake
+/// is thousands of cells) and a front that moves at the speed of the
+/// server's tick rather than the cold's.
 ///
 /// ## What it costs
 ///
@@ -1719,16 +1768,19 @@ impl Rainfall {
 /// made on moves with `season::ambient_offset_c`, a cosine over the whole
 /// year and nothing else -- no hour in it, no weather, no noise -- so a
 /// column crosses it twice a year rather than twice a day. What could still
-/// twitch is a column sitting exactly on it, which is why a cell has to be
-/// [`THAW_MARGIN`] clear of the line before it opens: the freeze and the
-/// thaw are a hair apart, and a column on the line stays whichever it
-/// already was.
+/// twitch is a column sitting exactly on it, which is why ice stays as thick
+/// as the cold *and half a degree more* would make it
+/// (`ice::THAW_MARGIN_C`): the freeze and the thaw are a hair apart, and a
+/// column on the line stays whichever it already was.
 pub struct Frost {
     since: f32,
     rng: Rng,
     /// How far from a player the frost reaches, in blocks: `FROST_RADIUS`
     /// until the server says how far its players see (`reach_view`).
     radius: i32,
+    /// The world's seed, which is what makes the patches of cold the same
+    /// ones in every winter (`ice::cold_field`).
+    seed: u64,
 }
 
 /// How long between frost passes, in seconds.
@@ -1744,16 +1796,20 @@ const FROST_INTERVAL: f32 = 1.0;
 ///
 /// A hundred and twenty-eight, which with [`FROST_INTERVAL`] is the whole
 /// of the pace. The square of [`FROST_RADIUS`] holds thirty-seven thousand
-/// columns, so a bay anywhere in it is 29 per cent closed after a minute,
-/// 87 per cent after five and all but shut after ten -- and a whole season
-/// is forty-five. That is an autumn: the player sees the ice come, and the
-/// bay is crossable well before the winter ends.
+/// columns, and **a column that is water offers its eight neighbours as
+/// well** (`Frost::cluster`), so a cell of a bay is looked at about nine times
+/// as often as the sampling alone would reach it: once in half a minute,
+/// which is what lets a sheet thicken by an eighth a visit and still be a
+/// block of ice within five minutes of a hard frost, and a whole season
+/// (forty-five) a winter.
 ///
 /// What it costs is the walk down each column, which stops at the first
 /// thing that blocks the sky: about thirty-four cached block reads, so a
 /// hundred and twenty-eight of them a second is four thousand reads -- a
 /// third of what the flow simulation alone is budgeted
-/// (`simulation::DEFAULT_TICK_BUDGET`, twenty times a second).
+/// (`simulation::DEFAULT_TICK_BUDGET`, twenty times a second) -- and, for a
+/// cell of water in the winter, the few hundred reads of what moves its line
+/// (`Frost::work`).
 const COLUMNS_PER_PLAYER: usize = 128;
 
 /// The most columns one player is offered a pass, whatever the reach: two
@@ -1765,13 +1821,10 @@ const MAX_COLUMNS_PER_PLAYER: usize = 2048;
 /// How far a column's own freezing line is moved, on the generator's 0..1
 /// climate scale: up to a sixtieth either way, about a degree.
 ///
-/// **So that ice comes as a front with a ragged edge, and not as the
-/// order the dice fell in.** Every column of a bay used to cross the line on
-/// the same day, and what decided which froze first was only which the
-/// random pass happened to reach -- white speckles appearing over open
-/// water. A degree of the column's own, fixed by where it is, puts the
-/// shallows and the coves a few days ahead of the open water and gives the
-/// ice an edge that holds still from one pass to the next.
+/// **A grain finer than the patches** (`ice::cold_field`) so that the edge
+/// of one is ragged by a cell or two and holds still from one pass to the
+/// next, rather than a clean contour of the noise. It used to be the whole
+/// of what made ice a front.
 const COLUMN_JITTER: f32 = 1.0 / 60.0;
 
 /// A column's fixed nudge to its freezing line, in `-COLUMN_JITTER ..
@@ -1795,13 +1848,15 @@ const FROST_RADIUS: i32 = 96;
 const FROST_ABOVE: i32 = 32;
 const FROST_BELOW: i32 = 32;
 
-/// How far the wrong side of the line a cell has to be before ice opens
-/// again, on the generator's 0..1 climate scale.
-///
-/// A hundredth, which is half a degree of the fifty-six the scale spans:
-/// far enough that a column cannot be on both sides of the line at once,
-/// small enough that the thaw is still the spring and not a week later.
-const THAW_MARGIN: f32 = 0.01;
+/// How far from a frozen cell, in blocks, a cell of open water may start to
+/// freeze: **the reach of a crystal**. Two, so that the front of a closing
+/// bay moves two cells a visit and not one, and an edge is as ragged as the
+/// cold field's and not as straight as a ruler.
+const NUCLEUS_REACH: i32 = 2;
+
+/// The eight cells round one, in a fixed order: the order a cluster is worked
+/// in, which is what lets a front run a cell or two inside one visit.
+const RING: [(i32, i32); 8] = [(-1, -1), (0, -1), (1, -1), (-1, 0), (1, 0), (-1, 1), (0, 1), (1, 1)];
 
 impl Default for Frost {
     fn default() -> Self {
@@ -1811,7 +1866,13 @@ impl Default for Frost {
 
 impl Frost {
     pub fn new() -> Self {
-        Self { since: 0.0, rng: Rng::from_clock(), radius: FROST_RADIUS }
+        Self::for_world(0)
+    }
+
+    /// The frost of the world with this seed: random columns off the clock,
+    /// and patches of cold off the seed.
+    pub fn for_world(seed: u64) -> Self {
+        Self { since: 0.0, rng: Rng::from_clock(), radius: FROST_RADIUS, seed }
     }
 
     /// Reaches as far as a player is sent chunks, `view_chunks` of them.
@@ -1839,7 +1900,7 @@ impl Frost {
 
     /// The same, repeatable, for tests.
     pub fn seeded(seed: u64) -> Self {
-        Self { since: 0.0, rng: Rng::seeded(seed), radius: FROST_RADIUS }
+        Self { since: 0.0, rng: Rng::seeded(seed), radius: FROST_RADIUS, seed }
     }
 
     /// Has enough time passed for another pass?
@@ -1858,7 +1919,7 @@ impl Frost {
         true
     }
 
-    /// One pass. Returns the cells it froze or thawed.
+    /// One pass. Returns the cells it froze, thickened, thinned or thawed.
     ///
     /// `climate` answers the generator's 0..1 warmth at a cell and
     /// `latitude` the degrees north of a row -- both handed in rather than
@@ -1885,40 +1946,227 @@ impl Frost {
                 let Some((cell, block)) = Self::surface(world, x, py, z) else {
                     continue;
                 };
+                // **The climate is asked once for a cluster**: eight cells
+                // beside one are the same place to the generator's noise, and
+                // the column's own grain is added to each (`column_jitter`).
+                let warmth = climate(cell.0, cell.1, cell.2);
                 let swing = season::seasonal_swing(latitude(z));
-                let warmth = climate(cell.0, cell.1, cell.2) + column_jitter(cell.0, cell.2);
-                let id = if block == BLOCK_ICE {
-                    // **Minus the margin, and it was plus.** A cell thaws once
-                    // it is the margin *warmer* than the line; with the plus,
-                    // a cell a hair on the cold side froze on one pass and
-                    // thawed on the next, for ever. Nothing sat in that band
-                    // while every column shared one line -- the column's own
-                    // nudge (`column_jitter`) filled it, and the shore strobed.
-                    if season::water_freezes_with_swing(warmth - THAW_MARGIN, world_time, swing) {
-                        continue; // still winter here
-                    }
-                    fluid::with_depth(fluid::SOURCE_DEPTH)
-                } else {
-                    if !season::water_freezes_with_swing(warmth, world_time, swing) {
-                        continue; // still summer here
-                    }
-                    BLOCK_ICE
-                };
-                world.set(cell.0, cell.1, cell.2, id);
-                changed.push(BlockChange {
-                    global_x: cell.0,
-                    global_y: cell.1,
-                    global_z: cell.2,
-                    block_id: id,
-                });
+                self.cluster(world, cell, block, warmth, world_time, swing, &mut changed);
             }
         }
         changed
     }
 
+    /// One cell the sampling chose and the eight beside it, **so that ice is
+    /// worked in patches and not in dots**: whatever a visit finds to do at
+    /// a cell it offers to the cells round it, in the same pass and the same
+    /// order, and a front of ice that has a cell to cross crosses it.
+    #[allow(clippy::too_many_arguments)]
+    fn cluster(
+        &self,
+        world: &dyn BlockWorld,
+        centre: Cell,
+        block: BlockId,
+        warmth: f32,
+        world_time: f32,
+        swing: f32,
+        changed: &mut Vec<BlockChange>,
+    ) {
+        self.work(world, centre, block, warmth, world_time, swing, changed);
+        for (dx, dz) in RING {
+            let cell = (centre.0 + dx, centre.1, centre.2 + dz);
+            let Some(block) = Self::at_level(world, cell) else {
+                continue;
+            };
+            self.work(world, cell, block, warmth, world_time, swing, changed);
+        }
+    }
+
+    /// What is in this cell, if it is one the frost acts on: a full cell of
+    /// water or ice with the sky over it, **on the same level as the cell a
+    /// visit began at**. Two reads, where `surface` walks a column: a
+    /// neighbour a level up or down is another surface, which is its own
+    /// column's turn.
+    fn at_level(world: &dyn BlockWorld, (x, y, z): Cell) -> Option<BlockId> {
+        let block = world.block(x, y, z)?;
+        let ours = ice::eighths(block).is_some() || (is_liquid(block) && fluid::depth(block) >= fluid::SOURCE_DEPTH);
+        if !ours {
+            return None;
+        }
+        if ice::eighths(block).is_some() && world.block(x, y - 1, z).is_none_or(|under| under == BLOCK_AIR) {
+            return None; // never a sheet hanging in the air (`surface`)
+        }
+        match world.block(x, y + 1, z) {
+            Some(above) if !blocks_the_sky(above) => Some(block),
+            _ => None,
+        }
+    }
+
+    /// What one cell becomes this pass, if anything: frozen, thickened by an
+    /// eighth, thinned by one, or thawed into water; and written, and told.
+    ///
+    /// **One step at a time**, and towards what the cold says
+    /// (`ice::target_eighths`): a sheet an eighth thinner than the cold wants
+    /// gains an eighth, one that is thicker than it wants -- by more than the
+    /// margin that keeps a cell on the line from strobing -- loses one, and
+    /// none of them is a decision about the whole winter. Water starts only
+    /// where there is something to start from: a bank to freeze to, or a
+    /// frozen cell within [`NUCLEUS_REACH`].
+    #[allow(clippy::too_many_arguments)]
+    fn work(
+        &self,
+        world: &dyn BlockWorld,
+        cell: Cell,
+        block: BlockId,
+        warmth: f32,
+        world_time: f32,
+        swing: f32,
+        changed: &mut Vec<BlockChange>,
+    ) {
+        let current = ice::eighths(block).unwrap_or(0);
+        let jitter = column_jitter(cell.0, cell.2);
+        let mean = warmth + jitter;
+        // **The generator's ice is the generator's**: a lake it froze for the
+        // whole year (`season::water_never_thaws`) is permafrost, and the
+        // frost has no business thinning it in July -- it was laid because
+        // nothing here thaws it.
+        if block == BLOCK_ICE && season::water_never_thaws(mean, swing) {
+            return;
+        }
+        let line = season::water_freeze_margin_c(warmth, world_time, swing) - jitter * season::CLIMATE_SPAN_C;
+        // **Nothing to read when nothing could happen**: water that would
+        // not freeze with every bias in its favour is left without reading
+        // a block round it, which is every cell of a lake in the summer.
+        if current == 0 && line + ice::MOST_COLD_C <= 0.0 {
+            return;
+        }
+        let shore = Self::banks(world, cell);
+        let nucleus = shore > 0 || Self::frozen_near(world, cell);
+        let mut bias = ice::PATCH_C * ice::cold_field(self.seed, cell.0, cell.2)
+            + Self::terrain_c(world, cell, shore)
+            + Self::shelter_c(world, cell);
+        // The fire is read last, and only for a cell it could change: for
+        // open water that would not freeze without it there is nothing for
+        // it to take away.
+        let before = (line + bias, current);
+        let wants_without_fire = ice::target_eighths(before.0);
+        if current == 0 && (wants_without_fire == 0 || !nucleus) {
+            return;
+        }
+        bias -= Self::fire_c(world, cell);
+        let margin = line + bias;
+        let (grow, keep) = (ice::target_eighths(margin), ice::target_eighths(margin + ice::THAW_MARGIN_C));
+        let next = if current < grow && (current > 0 || nucleus) {
+            current + 1
+        } else if current > keep {
+            current - 1
+        } else {
+            return;
+        };
+        let id = if next == 0 { fluid::with_depth(fluid::SOURCE_DEPTH) } else { ice::sheet(next) };
+        world.set(cell.0, cell.1, cell.2, id);
+        changed.push(BlockChange { global_x: cell.0, global_y: cell.1, global_z: cell.2, block_id: id });
+    }
+
+    /// How many of the eight cells round this one are a bank, a wall, a pier
+    /// or anything but water and ice at the same level: **the shore**, which
+    /// is where ice starts, and the number of banks round a cove.
+    fn banks(world: &dyn BlockWorld, (x, y, z): Cell) -> u32 {
+        RING.iter()
+            .filter(|&&(dx, dz)| {
+                world.block(x + dx, y, z + dz).is_some_and(|b| {
+                    !(is_liquid(b) || ice::eighths(b).is_some())
+                        // A tuft or a reed standing in the shallows is not a
+                        // bank: the water is in the same cell as it.
+                        && !can_be_displaced_by_falling(b)
+                })
+            })
+            .count() as u32
+    }
+
+    /// Is there ice within [`NUCLEUS_REACH`] cells, on this level?
+    fn frozen_near(world: &dyn BlockWorld, (x, y, z): Cell) -> bool {
+        for dx in -NUCLEUS_REACH..=NUCLEUS_REACH {
+            for dz in -NUCLEUS_REACH..=NUCLEUS_REACH {
+                if (dx, dz) != (0, 0) && world.block(x + dx, y, z + dz).is_some_and(|b| ice::eighths(b).is_some()) {
+                    return true;
+                }
+            }
+        }
+        false
+    }
+
+    /// What the water itself does to its line, in degrees: how deep it is,
+    /// whether it is a cove or open, and whether it is moving. See `ice`.
+    fn terrain_c(world: &dyn BlockWorld, (x, y, z): Cell, banks: u32) -> f32 {
+        // How deep, counted from this cell down: the cell itself, and the
+        // water under it.
+        let mut depth = 1;
+        while depth < ice::DEEP_CELLS && world.block(x, y - depth as i32, z).is_some_and(is_liquid) {
+            depth += 1;
+        }
+        let mut c = ice::depth_c(depth);
+        c += if banks == 0 { ice::OPEN_WATER_C } else { (banks as f32 * ice::SHORE_C).min(ice::SHORE_MAX_C) };
+        // Moving water: a side that is water and not a full cell is a film
+        // running or a pool filling.
+        let moving = SIDES.iter().any(|&(dx, dz)| {
+            world
+                .block(x + dx, y, z + dz)
+                .is_some_and(|b| is_liquid(b) && fluid::depth(b) < fluid::SOURCE_DEPTH)
+        });
+        if moving {
+            c += ice::MOVING_WATER_C;
+        }
+        c
+    }
+
+    /// Shelter from the wind, in degrees: the cells in the two layers over
+    /// this one, three cells out each way, that a tree, a wall, a hut or a
+    /// high bank fills, as a share of the forty it takes to be wholly
+    /// sheltered. **Leaves count and the sky's own blockers count**: a pond in
+    /// a wood skins over on a night the lake beside it does not.
+    fn shelter_c(world: &dyn BlockWorld, (x, y, z): Cell) -> f32 {
+        let mut filled = 0u32;
+        for dy in 1..=2 {
+            for dx in -3..=3 {
+                for dz in -3..=3 {
+                    if let Some(b) = world.block(x + dx, y + dy, z + dz) {
+                        filled += u32::from(blocks_the_sky(b) || primitive_shared::types::is_leafy(b));
+                    }
+                }
+            }
+        }
+        ice::SHELTER_MAX_C * (filled as f32 / 40.0).min(1.0)
+    }
+
+    /// What the nearest fire takes off the cold, in degrees: a burning thing
+    /// within [`ice::FIRE_REACH`] cells, a layer below to two above this one
+    /// (`ice::fire_warms_c`). The hottest of them, not the sum -- two
+    /// campfires are not twice as warm as one at the water's edge, they are
+    /// two fires.
+    fn fire_c(world: &dyn BlockWorld, (x, y, z): Cell) -> f32 {
+        let reach = ice::FIRE_REACH;
+        let mut most = 0.0f32;
+        for dy in -1..=2 {
+            for dx in -reach..=reach {
+                for dz in -reach..=reach {
+                    let Some(b) = world.block(x + dx, y + dy, z + dz) else {
+                        continue;
+                    };
+                    let heat = ice::heat_of(b);
+                    if heat > 0.0 {
+                        let distance = ((dx * dx + dz * dz + dy * dy) as f32).sqrt();
+                        most = most.max(ice::fire_warms_c(heat, distance));
+                    }
+                }
+            }
+        }
+        most
+    }
+
     /// The cell in this column the frost may act on: the first thing under
-    /// the sky that is either a full cell of water or a cell of ice with
-    /// something under it.
+    /// the sky that is either a full cell of water or a cell of ice -- a
+    /// sheet or a block -- with something under it.
     ///
     /// Walks down from the sky exactly as a raindrop does
     /// (`Rainfall::where_the_drop_lands`), and stops at the first cell that
@@ -1931,7 +2179,7 @@ impl Frost {
             // An unloaded cell is left alone: guessing here would be ice
             // forming on terrain nobody has generated.
             let block = world.block(x, y, z)?;
-            if block == BLOCK_ICE {
+            if ice::eighths(block).is_some() {
                 // Never a sheet hanging in the air: something has to hold
                 // it, or a thaw drops a hole into whatever is below.
                 return world

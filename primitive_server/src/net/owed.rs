@@ -184,6 +184,7 @@ fn kind_of(message: &ServerMessage) -> Kind {
         | M::Error(_)
         | M::Blood { .. }
         | M::Staked { .. }
+        | M::IceCracked { .. }
         | M::Caught { .. }
         | M::RackRefused { .. }
         | M::Lightning { .. }

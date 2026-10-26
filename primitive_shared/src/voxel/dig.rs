@@ -670,7 +670,8 @@ pub fn bite_box(id: BlockId) -> Option<([f32; 3], [f32; 3])> {
 }
 
 /// **The box of a cell holding part of a block**: a bite taken out of it,
-/// or a wall built part of the way up (`build::stage_box`).
+/// a wall built part of the way up (`build::stage_box`), or a sheet of ice
+/// hung from the top of its cell (`ice::sheet_box`).
 ///
 /// One question for both, because every consumer asks the same thing of
 /// them -- where is the material, so the collider can stop at it, the
@@ -680,13 +681,13 @@ pub fn bite_box(id: BlockId) -> Option<([f32; 3], [f32; 3])> {
 /// that forgot the second.
 #[inline]
 pub fn part_box(id: BlockId) -> Option<([f32; 3], [f32; 3])> {
-    bite_box(id).or_else(|| crate::build::stage_box(id))
+    bite_box(id).or_else(|| crate::build::stage_box(id)).or_else(|| crate::ice::sheet_box(id))
 }
 
 /// Does this cell hold part of a block? See [`part_box`].
 #[inline]
 pub fn is_part(id: BlockId) -> bool {
-    is_dug(id) || crate::build::stage_box(id).is_some()
+    is_dug(id) || crate::build::stage_box(id).is_some() || crate::ice::is_sheet(id)
 }
 
 /// **A quarter of `block` lying on the floor of its cell**: a handful set
