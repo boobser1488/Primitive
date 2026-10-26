@@ -198,6 +198,44 @@ fn a_frog_goes_quiet_when_somebody_walks_up_and_sings_again_when_they_have_gone(
     assert_eq!(the(&mut animals, id).attitude, Attitude::Easy, "the frog never sang again");
 }
 
+/// **Whenever its last thought fell, a frog a player walks up to goes quiet
+/// well before it bolts.** Forty frogs, forty sets of dice for when each
+/// thinks, and a walker coming straight at every one: the hush has to come
+/// further off than the frog's ears alone would have caught the walker,
+/// which is what `frog_would_hush` is for. Without it, thirty of the forty
+/// went quiet only five to seven blocks off, one at five with the walker on
+/// top of it, and one bolted for the water without going quiet at all.
+#[test]
+fn a_frog_a_player_walks_up_to_goes_quiet_well_before_it_bolts_whenever_it_last_thought() {
+    let world = meadow(30);
+    const WALK: f32 = 4.3;
+    const DT: f32 = 0.05;
+    for seed in 0..40 {
+        let mut animals = Animals::seeded(seed);
+        animals.hold_spawning();
+        let id = animals.spawn(Species::Frog, (0.5, 21.0, 0.5)).expect("frog");
+        // ...and from forty starting places a little apart, so that where
+        // the listen falls on the walk (once a half second, counted from the
+        // frog's birth) is not the same for all of them either.
+        let mut player = 20.5 + (seed as f32 * 0.37) % 2.5;
+        let mut hushed_at = None;
+        for _ in 0..120 {
+            animals.step(&world, &[(1, (player, 21.0, 0.5))], DT, 0.9);
+            let frog = animals.find(id).expect("frog");
+            if let EntityKind::Animal { attitude: Attitude::Alert, .. } = frog.state().kind {
+                hushed_at = Some((player - frog.at().0).hypot(0.5 - frog.at().2));
+                break;
+            }
+            player -= WALK * DT;
+        }
+        let distance = hushed_at.unwrap_or_else(|| panic!("seed {seed}: the frog never went quiet for a walker"));
+        assert!(
+            distance > Species::Frog.hearing(),
+            "seed {seed}: the frog only went quiet with the walker {distance:.1} blocks off, inside what its ears alone hear"
+        );
+    }
+}
+
 #[test]
 fn a_frog_goes_quiet_for_a_wolf_passing_the_marsh_that_would_never_eat_it() {
     let world = meadow_with_a_pond(30, 4);
