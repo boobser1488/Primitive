@@ -717,3 +717,30 @@ fn a_stride_backwards_is_billed_against_the_pace_for_backing_off_and_a_walk_back
         assert!(verdict.is_allowed(), "a walk backwards was corrected: {verdict:?}");
     }
 }
+
+/// **A teleport is not undone by the transform that was already on its
+/// way.** Fourteen blocks is inside the walker's burst, so the transform
+/// sent from where the player stood before `/tp` was paid for and taken --
+/// the server's player put back -- and the first honest step from the new
+/// place was then flagged as sustained speed and corrected to the old one
+/// (`TELEPORT_FENCE`). Now the late transform is sent back to the new
+/// place, unscored, and the steps from there are steps.
+#[test]
+fn a_transform_sent_before_a_teleport_is_turned_back_to_where_the_teleport_put_the_player() {
+    let world = a_floor();
+    let mut ac = AntiCheat::new(cfg(), 8, (0.5, 20.0, 8.5));
+    let there = (14.5, 20.0, 8.5);
+    ac.teleported_to(there);
+    std::thread::sleep(Duration::from_millis(50));
+    match ac.check_transform(0.6, 20.0, 8.5, true, 1, &world) {
+        Verdict::Reject { correction, .. } => assert_eq!(correction, Some(there), "the late transform was sent somewhere else"),
+        other => panic!("a transform from before the teleport was taken as a move: {other:?}"),
+    }
+    assert_eq!(ac.total_violations, 0, "an honest client racing a teleport was scored as a cheat");
+    for step in 1..=10 {
+        std::thread::sleep(Duration::from_millis(50));
+        let x = there.0 + 0.2 * f64::from(step);
+        let verdict = ac.check_transform(x, 20.0, 8.5, true, 1 + step, &world);
+        assert!(verdict.is_allowed(), "step {step} from where the teleport put the player was refused: {verdict:?}");
+    }
+}

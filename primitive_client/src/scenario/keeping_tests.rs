@@ -552,7 +552,21 @@ fn a_tame_ewe_and_a_horses_laden_bags_come_back_after_the_server_is_stopped_and_
         Some(20),
         "the bags did not come back with their load"
     );
-    // ...and the bags open on the restarted server with the ore in them.
+    // ...and the bags open on the restarted server with the ore in them,
+    // **reached from beside the horse where it is now, not where it was
+    // left.** A kept horse grazes up to `KEPT_LEASH` (five blocks) from
+    // home, and the bags reach three: the spot this player was put down on
+    // reaches them only while the horse is still at home. How long it stays
+    // there was not the test's to say -- the restarted world runs on the
+    // frame's clock while the chunks and the animals stream in on real
+    // threads, so a loaded machine spent more frames waiting for them, the
+    // horse had grazed four to eight blocks east by then (seen on the
+    // server, every time the same way), and the server answered
+    // `NoBagsInReach`, rightly. Twice in one day's full runs; never alone.
+    // With five seconds stood still before the gesture it failed 11 runs
+    // of 12. A player walks up to their horse; so does this.
+    let grazing = server_sees(&s, horse).expect("the horse is not on the server");
+    s.stand_at(feet_on(grazing.x.floor() as i32, grazing.z.floor() as i32 - 2));
     s.send(ClientMessage::OpenBags { horse });
     assert!(
         s.until(3.0, |s| s.chest_screen.is_open()),

@@ -242,6 +242,10 @@ pub struct AntiCheat {
     /// full budget is waiting when they get down.
     mount_budget: TokenBucket,
 
+    /// **Where a teleport put this player, until a transform says they are
+    /// there** (`teleported_to`). See [`TELEPORT_FENCE`].
+    fence: Option<(f64, f64, f64)>,
+
     msg_bucket: TokenBucket,
     edit_bucket: TokenBucket,
     chunk_bucket: TokenBucket,
@@ -392,6 +396,7 @@ impl AntiCheat {
             view_distance_chunks,
             wrap: primitive_shared::wrap::Wrap::PLANE,
             last_pos: Some(spawn),
+            fence: None,
             last_update: now,
             last_sequence: None,
             ascent_run: 0.0,
@@ -518,6 +523,20 @@ impl AntiCheat {
             }
         }
         self.last_sequence = Some(sequence);
+
+        // **A transform from before the teleport is not a move.** See
+        // `TELEPORT_FENCE`: answered with the place the teleport named, as
+        // a correction, and nothing added to the score -- the client was
+        // honest, only late.
+        if let Some(fence) = self.fence {
+            if (wrap.east_of(fence.0, x) as f32).hypot((z - fence.2) as f32) > TELEPORT_FENCE {
+                return Verdict::Reject {
+                    reason: "sent from before the teleport".to_string(),
+                    correction: Some(fence),
+                };
+            }
+            self.fence = None;
+        }
 
         let dt = now
             .saturating_duration_since(self.last_update)
@@ -1026,7 +1045,44 @@ impl AntiCheat {
         self.ascent_run = 0.0;
         self.airborne_since = None;
     }
+
+    /// `reset_to`, for a move the client is only *told* about -- `/tp`, a
+    /// plugin's or a scenario's teleport, sent as a `PositionCorrection` --
+    /// and so one the transforms already in the socket know nothing of.
+    /// Until a transform arrives within [`TELEPORT_FENCE`] of `pos`, any
+    /// other is from before it and is turned back there.
+    ///
+    /// Not every `reset_to` is one: a dismount, a seat or a raft's deck is
+    /// a move the client makes with the server, from the same rule, and
+    /// fencing those would correct the very step that agrees with it.
+    pub fn teleported_to(&mut self, pos: (f64, f64, f64)) {
+        self.reset_to(pos);
+        self.fence = Some(pos);
+    }
 }
+
+/// **How near the place a teleport named a transform has to be to be from
+/// after it**, in blocks across the ground.
+///
+/// A teleport is a message; the client's transforms are already on their
+/// way. The one sent from where the player *was* reached the judge after
+/// `reset_to` and was measured from the new place -- and a teleport of
+/// ten to eighteen blocks was a move the walker's budget (eighteen blocks
+/// of burst) could pay for: **accepted**, the server's player put back
+/// where they had been, and the client's first honest step from the new
+/// place then billed for the same distance again, flagged as sustained
+/// speed and corrected -- to the old place. The `/tp` was undone by the
+/// transform it raced. A scenario's set-down of fourteen blocks on a busy
+/// machine was where it was seen: the player stood back at the spawn and
+/// walked up the wrong hill. Past the budget the stale transform was
+/// refused and corrected to the new place, which was right, but scored as
+/// a cheat; past `max_teleport_distance` scored heavier still.
+///
+/// Four blocks is a sprint for the longest round trip a playable link has
+/// (half a second at eight blocks a second), and less than any teleport
+/// the race could undo: a shorter one is two short moves the budget pays
+/// for either way, and ends where it was sent.
+const TELEPORT_FENCE: f32 = 4.0;
 
 #[cfg(test)]
 #[path = "anticheat_tests.rs"]

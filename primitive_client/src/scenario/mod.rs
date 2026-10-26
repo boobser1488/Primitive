@@ -986,6 +986,21 @@ impl Scenario {
         assert!(arrived, "the teleport to {feet:?} never came back");
         self.seconds(0.3);
         self.until(2.0, |s| s.player.grounded || s.player.in_water);
+        // **Standing where it was asked, or saying so here.** The
+        // corrections above are forgotten, and one of them once put the
+        // player straight back where they came from: the transform already
+        // in the socket from the old place was taken by the server after
+        // the teleport (`anticheat::TELEPORT_FENCE`), and the scenario
+        // carried on from the spawn -- a hill walked from the wrong place,
+        // reported as a hill a body could not climb.
+        let wrap = self.net.wrap;
+        let off = (wrap.near(feet.0, self.player.position.x) - self.player.position.x).hypot(feet.2 - self.player.position.z);
+        assert!(
+            off < 1.5,
+            "set down at {feet:?}, standing at {:?}: {:?}",
+            self.player.position,
+            &self.corrections[before..]
+        );
         self.corrections.truncate(before);
     }
 

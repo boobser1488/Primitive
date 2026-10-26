@@ -17154,8 +17154,10 @@ fn teleport(handle: &Arc<players::PlayerHandle>, x: impl Into<f64>, y: impl Into
         let x = state.anticheat.wrap().wrap(x);
         state.position = (x, y, z);
         // Tell the anti-cheat too, or the jump it just authorised looks
-        // exactly like the teleport hack it exists to catch.
-        state.anticheat.reset_to((x, y, z));
+        // exactly like the teleport hack it exists to catch -- and fenced
+        // (`AntiCheat::teleported_to`), or the transform already in the
+        // socket from where the player was undoes it.
+        state.anticheat.teleported_to((x, y, z));
         // And the fall tracker, or being moved downwards -- by `/tp`, by
         // a plugin, or by a rubber-band correction -- arrives as fall
         // damage for a fall that never happened.
