@@ -6,7 +6,8 @@
 //! | `types`      | what a block is, and everything that follows from it |
 //! | `blocks`     | every block, in one table |
 //! | `packed`     | how a chunk and its light are kept in memory, a section at a time |
-//! | `lighting`   | how light travels, and the map it fills in |
+//! | `block_table`| the engine's row of facts for every id, copied from the predicates |
+//! | `lighting`   | the engine's light, lit by this game's blocks |
 //! | `geometry`   | intersection tests both sides need to agree about |
 //! | `dig`        | a rock taken apart a slice at a time: the bite, and where it is kept |
 //! | `drift`      | the snow a cell holds without its id saying so: round a thing, in a hollow |
@@ -15,6 +16,7 @@
 pub mod types;
 pub mod blocks;
 pub mod packed;
+pub mod block_table;
 pub mod lighting;
 pub mod geometry;
 pub mod dig;

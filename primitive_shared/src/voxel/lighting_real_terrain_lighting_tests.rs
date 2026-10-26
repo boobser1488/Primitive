@@ -27,50 +27,10 @@ fn checksum_real_terrain_lighting() {
     println!("isolated light checksum {total:016x} sum {lit}");
 }
 
-/// `compute_isolated` written the plain way: a column at a time, and
-/// every lit cell queued rather than only the ones with a darker
-/// neighbour.
-///
-/// Slow and obviously right, which is the entire job. The real one
-/// sweeps planes instead of columns and decides what to seed from the
-/// light array alone -- two arguments about *order* and *what can be
-/// skipped*, neither of which is visible in the answer. This is what
-/// makes "neither of which is visible" a thing the test suite checks
-/// rather than a thing the comments claim.
+/// The engine's plain, slow flood (`bad_engine_voxel::lighting::plainly`,
+/// which says why it exists) over this game's blocks.
 fn plainly(blocks: &[BlockId]) -> Vec<u8> {
-    let mut data = vec![0u8; CHUNK_VOLUME];
-    let mut sky = VecDeque::new();
-    let mut block = VecDeque::new();
-
-    for lz in 0..CHUNK_SIZE_Z {
-        for lx in 0..CHUNK_SIZE_X {
-            let mut level = MAX_LIGHT;
-            for y in (0..CHUNK_SIZE_Y).rev() {
-                let idx = Chunk::index(lx, y, lz);
-                let here = sky_below(level, blocks[idx]);
-                data[idx] = (data[idx] & 0xF0) | here;
-                level = sky_onward(here, blocks[idx]);
-                if level == 0 {
-                    break;
-                }
-            }
-        }
-    }
-    for (idx, cell) in data.iter().enumerate() {
-        if cell & 0x0F > 1 {
-            sky.push_back(idx);
-        }
-    }
-    for (idx, &id) in blocks.iter().enumerate() {
-        let emission = light_emission(id);
-        if emission > 0 {
-            data[idx] = (data[idx] & 0x0F) | (emission << 4);
-            block.push_back(idx);
-        }
-    }
-    flood_local(blocks, &mut data, sky, Channel::Sky);
-    flood_local(blocks, &mut data, block, Channel::Block);
-    data
+    bad_engine_voxel::lighting::plainly(blocks, crate::block_table::block_table())
 }
 
 #[test]

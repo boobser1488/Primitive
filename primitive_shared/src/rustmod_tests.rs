@@ -227,13 +227,35 @@ fn the_mods_range_is_past_every_block_the_game_has() {
     assert!(usize::from(MOD_KINDS.end) <= 1024);
 }
 
-/// **The engine core answers in this crate's fingerprint.** `Chunk` and
-/// `ChunkPos` live in `bad_engine_core` since Bad Engine step 4, and the
+/// **The engine core and the engine's light answer in this crate's
+/// fingerprint.** `Chunk` and `ChunkPos` live in `bad_engine_core` since Bad
+/// Engine step 4 and `LightMap` in `bad_engine_voxel` since step 6, and the
 /// build script hashes only this crate's `src/`: unfolded, a field added to
-/// a chunk would leave the number a mod is checked by where it was.
+/// a chunk or a light map would leave the number a mod is checked by where
+/// it was. The core first and the light after it, in the order they moved.
 #[test]
 fn the_shared_fingerprint_folds_in_the_engine_core() {
     assert_ne!(FINGERPRINT, hex(env!("PRIMITIVE_ABI_FINGERPRINT")), "the engine core was not folded in");
-    assert_eq!(FINGERPRINT, fold(hex(env!("PRIMITIVE_ABI_FINGERPRINT")), bad_engine_core::FINGERPRINT));
+    let with_core = fold(hex(env!("PRIMITIVE_ABI_FINGERPRINT")), bad_engine_core::FINGERPRINT);
+    assert_eq!(FINGERPRINT, fold(with_core, bad_engine_voxel::FINGERPRINT));
     assert_eq!(STAMP_LAYOUT, 1, "the stamp's own layout is frozen; folding is how it carries more");
+}
+
+/// **A block a mod adds is lit as itself, not as the unknown block it was.**
+/// The light reads a table filled the first time anything lit a chunk
+/// (`block_table`), and in a test binary or a game that table is filled
+/// long before a mod claims a kind; `block_table::refresh`, which the
+/// loader calls after a mod's content runs, is what makes the rows say
+/// what the mod's row says. A glowing, see-through block, so a stale row
+/// -- the unknown block is a dark opaque cube -- differs from it.
+#[test]
+fn a_mod_block_is_lit_by_its_own_row_once_the_loader_refreshes_the_table() {
+    use crate::block_table::{block_table, facts_of, refresh};
+    let table = block_table();
+    let glass = crate::blocks::BlockDef { emission: 9, opacity: 2, ..marble_like("test_glowing_glass") };
+    let kind = Content::new("tests").block(glass, grey()).expect("room");
+    refresh(&[kind]);
+    let row = table.get(kind);
+    assert_eq!(row, facts_of(kind));
+    assert_eq!((row.emission(), row.opacity(), row.is_opaque()), (9, 2, false));
 }

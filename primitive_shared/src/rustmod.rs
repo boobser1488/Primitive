@@ -50,8 +50,10 @@ use crate::types::BlockId;
 /// `bad_engine_core` -- a field added there would move every layout a mod
 /// shares with the game and leave this crate's own hash where it was. The
 /// stamp still carries one number for this crate (`STAMP_LAYOUT` did not
-/// move); that number now answers for the engine core too.
-pub const FINGERPRINT: u64 = fold(hex(env!("PRIMITIVE_ABI_FINGERPRINT")), bad_engine_core::FINGERPRINT);
+/// move); that number now answers for the engine core too -- and, since
+/// step 6, for the engine's light (`LightMap`), folded after the core.
+pub const FINGERPRINT: u64 =
+    fold(fold(hex(env!("PRIMITIVE_ABI_FINGERPRINT")), bad_engine_core::FINGERPRINT), bad_engine_voxel::FINGERPRINT);
 
 /// The compiler that built this copy: `release commit-hash`.
 pub const RUSTC: &str = env!("PRIMITIVE_ABI_RUSTC");

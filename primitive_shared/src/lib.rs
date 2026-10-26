@@ -73,7 +73,7 @@ pub mod wire;
 pub mod rustmod;
 
 pub use world::{worldgen, ground, lode, fluid, dripstone, shore, placenames, wrap, season, weather, moon, lightning, drought, upheaval, meadow, showcase, tracks};
-pub use voxel::{types, blocks, packed, lighting, geometry, dig, drift, weathering};
+pub use voxel::{types, blocks, packed, block_table, lighting, geometry, dig, drift, weathering};
 pub use plants::{plant_spot, plant_form, garden, wood, branch, palm, opuntia, fall};
 pub use fire::{campfire, hearth, pit, snag, wildfire};
 pub use craft::{crafting, discovery, ladder, quality, minigame, tools, clay, ferment, seal};
