@@ -43,7 +43,13 @@
 //! `haze` and `stars` followed at step 8a: their modules here are the
 //! engine's re-exported, with the game's calendar (`stars::sky_frame` reads
 //! the season) and the tests that hold the game's renderer and fires to
-//! them. The
+//! them. `sun_fx` followed at step 8b-1: the engine's module is
+//! re-exported, and what is here is the game's table of what each of its
+//! blocks lets the sun through and the constructor that hands the engine
+//! this game's `sky.wgsl`. The sky's clock (`sky::Sky` holds a
+//! `bad_engine_render::sky::SkyClock`) and the circle the sun and the moon
+//! ride moved with it; the colours, the weather and the sky's WGSL did
+//! not. The
 //! renderer, the shaders, the pictures and every switch that names what
 //! the game draws are still here (`docs/bad_engine_plan.md`, step 5).
 //!

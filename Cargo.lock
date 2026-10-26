@@ -195,6 +195,7 @@ dependencies = [
  "image",
  "naga",
  "pollster",
+ "serde",
  "wgpu",
 ]
 
