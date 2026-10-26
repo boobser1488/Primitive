@@ -90,3 +90,29 @@ pictures, 277 from the card -- and a `--check` straight after matched all
 807: the pictures are the same from run to run, which is what a gate made
 of them needs first. The two runs took 5 and 4.5 minutes on the quick
 build.
+
+## Step 6: the light through the block table
+
+A probe of its own, because `bench_lighting` times only the isolated pass
+and the step changed every way into the light:
+`lighting::bench::bench_light_region` in `primitive_shared` -- 36 chunks of
+seed 1337, each lit alone (`compute_isolated`), the region loaded into one
+map with its seams (`load_chunk`), and 492 edits (`set_block`: shafts dug
+twelve deep with a glowstone at the foot, half of them filled back in),
+best of seven batches each, and an FNV hash of every light byte after the
+load and after the edits. Committed before the step, so the base binary
+and the step's binary run the same test. Both built `--release`, the test
+executables copied out and run as eight interleaved pairs, one thread;
+another agent's `rustc` was running the whole time.
+
+| what | base (`c7b50157`) median | step 6 median |
+|---|---|---|
+| a chunk alone | 0.1643 ms | 0.1148 ms |
+| the region with its seams, a chunk | 0.2179 ms | 0.1641 ms |
+| an edit | 0.0404 ms | 0.0368 ms |
+
+What must not move: the hashes, **`7ba2a6ba131a29c9`** after the load and
+**`fe7b2a466421e909`** after the edits -- the same in all sixteen runs. They
+are the light *of this terrain*: a change to the world generator or to a
+block's row moves them honestly, so a later step compares its own binary
+against its own base, as this one did, rather than against these numbers.

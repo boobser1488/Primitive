@@ -105,6 +105,7 @@ Each step is one branch merged into `content-1.5` only when: clippy silent; `car
 | 3 | done | `bad_engine_ui`, CHANGELOG "шаг 3" |
 | 4 | done | `bad_engine_core`, CHANGELOG "шаг 4", and below |
 | 5 | done, in part (see below) | `bad_engine_render`, CHANGELOG "шаг 5", and below |
+| 6 | done, in part (see below) | `bad_engine_core::block_table`, `bad_engine_voxel`, CHANGELOG "шаг 6", and below |
 
 **Step 4, what moved into `bad_engine_core`** (`git mv` where a whole file went, re-exports at every old path):
 
@@ -145,7 +146,19 @@ Each step is one branch merged into `content-1.5` only when: clippy silent; `car
 - **The golden frames, read honestly.** The quick `--check` at the end of step 5 matched 802 of 807. Three differ by the calendar: the worlds screen (`ui/menu_worlds`, `ui/02_worlds_en`, `ui/02_worlds_ru`) prints a world's last-played date as a date, and `golden.txt` was taken a day earlier -- those three will differ every day until the snapshot stops reading the wall clock (worth fixing before step 6 leans on the gate). Two (`gpu/prints_one_array`, `gpu/prints_split_256`) were drawn at the base `69d1d933` in quick too and come out byte-identical to step 5 (`3731229b…`), while `golden.txt` holds `589b2965…`: the drift predates step 5, and step 4 checked only in dev, where these two were already known to differ. Retake `golden.txt` in quick from the merged step 5 (the frames are otherwise unchanged) and make the worlds fixture's dates fixed.
 - **The capture switches' meaning in the game's loop** (`lib.rs` passes `engine::opt::ENV` to `Pending::from_env`, `Look::from_env`, `forced_eye`, `eye_drift`, `hud_hidden_by_env`) -- the call sites changed by one argument; the behaviour did not.
 
-## 5. Risks — do not
+**Step 6, what moved** (`git mv` for the light, re-exports at every old path):
+
+- `bad_engine_core::block_table`: `BlockFacts` (one `u32`: opacity, emission, opaque, cutout, translucent, liquid, collidable, holds-light with its sealed side) and `BlockTable` (65,536 rows, `AtomicU32` so a mod's kinds can be amended after the fill; a relaxed load is the plain load it replaced). `MAX_LIGHT` is the engine's too; the game's `types::MAX_LIGHT` stays its own constant and a test holds the two equal. The three-way comparison (`B: Blocks`, `dyn Blocks`, a table) is the module's doc comment.
+- `bad_engine_voxel` (new crate, `opt-level = 2` in dev like the shared crate it came from, no wgpu): `lighting` whole -- `LightMap` (now made with `&'static BlockTable`), `BlockSource`, `chunk_blocks`, `compute_isolated(blocks, table)`, `Channel`; the plain reference flood `plainly` behind `test-support`; its own tests over a five-block stand-in table. Its `FINGERPRINT` is folded into `primitive_shared`'s after the core's; `STAMP_LAYOUT` unchanged.
+- The game: `voxel/block_table.rs` fills the table from the predicates (`facts_of`), owns `holds_light` (which blocks hold light -- moved out of the light's `holder_table`), `refresh(kinds)` (called by the server's mod loader after a mod's content runs), and the test over every id. `lighting.rs` is the wrapper: `LightMap` a newtype with `Deref` whose `new()` takes nothing (263 call sites unchanged), `compute_isolated(blocks)`, and every test of the light over the game's blocks and terrain.
+- Measured (`primitive_shared` `bench_light_region`, `--release`, eight interleaved pairs, one foreign `rustc` running throughout): light hash identical in all 16 runs; medians isolated 0.164 -> 0.115 ms/chunk, region with seams 0.218 -> 0.164 ms/chunk, an edit 0.0404 -> 0.0368 ms.
+
+**What stayed, though the step named it, and why:**
+
+- **Shape, cover mask, turns.** Only the mesher reads them, and the mesher is the game's until step 9; a column with no engine reader is a column nothing in the engine checks. `mesh::cover_table` stays the client's private table (built from the same predicates) until then; when it moves it becomes a column here, filled by the game, held by the same every-id test.
+- **Seal per face** (coupling e) is still one sealed side a block (`holds_light`), because that is what the light does today; a mask of six is a change to the light, not a move of it.
+- **The mesher, physics and anticheat still call the predicates.** The flags they would read (opaque, cutout, translucent, collidable) are in the row already and agree with the predicates for every id; switching each reader over is its own step (7 for collision, 9 for the mesh), measured there.
+
 
 - change save formats (`Chunk`, `ChunkPos`, `SaveFile` serde order; `BlockId = u16`; y-major index; `MOD_KINDS` order);
 - wrap or reorder protocol enums (a shape change = version bump with its paragraph);

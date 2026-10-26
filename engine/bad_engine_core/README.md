@@ -9,7 +9,10 @@ length-prefixed framing over an async stream (`net`); chains a native mod
 wraps a function of the game with (`hook!`), a static a loaded mod shares
 with its host (`adopt`), and the fingerprint a mod's layout is checked by
 (`fingerprint`, worked out by `abi_stamp.rs`, which every Bad Engine crate's
-build script includes).
+build script includes); and a row of facts for every id -- how much it
+dims light, what it makes, whether it fills its cell -- that the game fills
+from its own rules (`block_table`), which is the only way the engine learns
+what a block is.
 
 A game brings what is its own: every block but the empty one, its messages
 (the framing carries any `Serialize`), its chains, and the stamp a loader
