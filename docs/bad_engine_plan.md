@@ -106,6 +106,7 @@ Each step is one branch merged into `content-1.5` only when: clippy silent; `car
 | 4 | done | `bad_engine_core`, CHANGELOG "шаг 4", and below |
 | 5 | done, in part (see below) | `bad_engine_render`, CHANGELOG "шаг 5", and below |
 | 6 | done, in part (see below) | `bad_engine_core::block_table`, `bad_engine_voxel`, CHANGELOG "шаг 6", and below |
+| 7 | done | `bad_engine_voxel::collide`, `primitive_shared::collider::BodyBoxes`, CHANGELOG "шаг 7" |
 
 **Step 4, what moved into `bad_engine_core`** (`git mv` where a whole file went, re-exports at every old path):
 
