@@ -28,7 +28,7 @@
 //!
 //! | folder      | what is in it |
 //! |-------------|---------------|
-//! | `world/`    | `worldgen`, `ground`, `lode`, `fluid`, `dripstone`, `shore`, `placenames`, `wrap`, `season`, `weather`, `moon`, `lightning`, `drought`, `upheaval`, `meadow`, `showcase`, `tracks` |
+//! | `world/`    | `worldgen`, `ground`, `lode`, `fluid`, `dripstone`, `shore`, `placenames`, `wrap`, `season`, `ice`, `weather`, `moon`, `lightning`, `drought`, `upheaval`, `meadow`, `showcase`, `tracks` |
 //! | `voxel/`    | `types`, `blocks`, `packed`, `lighting`, `geometry`, `dig`, `weathering` |
 //! | `plants/`   | `plant_spot`, `plant_form`, `garden`, `wood`, `branch`, `palm`, `opuntia` |
 //! | `fire/`     | `hearth`, `pit`, `snag`, `wildfire` |
@@ -72,7 +72,7 @@ pub mod wire;
 // mod is checked against all of it. See `rustmod`'s note.
 pub mod rustmod;
 
-pub use world::{worldgen, ground, lode, fluid, dripstone, shore, placenames, wrap, season, weather, moon, lightning, drought, upheaval, meadow, showcase, tracks};
+pub use world::{worldgen, ground, lode, fluid, dripstone, shore, placenames, wrap, season, ice, weather, moon, lightning, drought, upheaval, meadow, showcase, tracks};
 pub use voxel::{types, blocks, packed, block_table, lighting, geometry, collider, dig, drift, weathering};
 pub use plants::{plant_spot, plant_form, garden, wood, branch, palm, opuntia, fall};
 pub use fire::{campfire, hearth, pit, snag, wildfire};

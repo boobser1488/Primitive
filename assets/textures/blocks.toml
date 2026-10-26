@@ -497,6 +497,10 @@ bloomery_lit = { top = "fire/bloomery_lit_top.png", side = "fire/bloomery_lit_si
 # block. Light does pass (see `blocks::BlockDef::opacity` for ice); sight
 # does not.
 ice = "terrain/ice.png"
+# A sheet of it, one to seven eighths thick (`types::BLOCK_ICE_SHEET`): the same
+# file, so the two share a layer and the atlas does not grow. The thickness is
+# the box the mesher draws (`ice::sheet_box`), not a picture.
+ice_sheet = "terrain/ice.png"
 
 # ---- 1.7: the tannery, the jug, and what a person wears ----
 

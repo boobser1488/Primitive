@@ -231,7 +231,10 @@ impl Material {
         if name == "cache_bundle" {
             return Material::Cloth;
         }
-        if name == "ice" {
+        // ...and a sheet of it: the same glass, which is what breaks when one
+        // gives way under a body (`ServerMessage::IceCracked`), so the crack
+        // is a sound the bank already has.
+        if matches!(name, "ice" | "ice_sheet") {
             return Material::Glass;
         }
         // ...and the thin layer of it lying on the ground. `snow_cover` is

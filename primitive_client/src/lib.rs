@@ -6566,6 +6566,19 @@ fn request_and_unload(
     }
 }
 
+/// **A sheet of ice gave way at `at`**: the glass breaking, in the bank's
+/// own words (`audio::Material::Glass` is what ice already was). One function
+/// for the game's `drain_network` and the scenario's mirror of it, which is
+/// how a scenario can say the crack was heard.
+pub(crate) fn ice_cracked(audio: &audio::Audio, at: &(f64, f64, f64)) {
+    audio.play_at(
+        audio::Sfx::Material(audio::Impact::Break, audio::Material::Glass),
+        glam::DVec3::new(at.0, at.1, at.2),
+        1.0,
+        1.0,
+    );
+}
+
 /// Throttled at `player_update_hz`, and skipped entirely if nothing
 /// changed -- no point spamming the server (and every nearby player's
 /// snapshot) while standing still staring at a wall.
@@ -7338,6 +7351,10 @@ fn drain_network(
                 ));
             }
 
+            // **A sheet of ice gave way**: the glass breaking, where it was.
+            // The block change that comes with it is silent on purpose
+            // (`on_block_change`), because a thaw writes the same one.
+            ServerMessage::IceCracked { at } => ice_cracked(audio, &at),
             // Somebody -- this player, another, or an animal at the
             // palisade -- run onto sharpened stakes. Placed, even for the
             // victim: at their own knee it is as good as in their head, and
@@ -7916,7 +7933,13 @@ fn sound_for(
     // was not there before -- the placement knock, so a lake icing over
     // at dusk sounded like somebody laying glass tiles across it for an
     // hour. Ice forms without a sound; it is the breaking that is heard.
-    if t::is_liquid(was) && t::block_kind(change.block_id) == t::BLOCK_ICE {
+    if t::is_liquid(was) && matches!(t::block_kind(change.block_id), t::BLOCK_ICE | t::BLOCK_ICE_SHEET) {
+        return;
+    }
+    // ...and a sheet thickening or thinning is the same silence: it is the
+    // cold's, and only the sheet giving way under a body is heard
+    // (`ServerMessage::IceCracked`).
+    if primitive_shared::ice::eighths(was).is_some() && primitive_shared::ice::eighths(change.block_id).is_some() {
         return;
     }
     // A door swung by somebody else: the lid of a chest is the same knock of

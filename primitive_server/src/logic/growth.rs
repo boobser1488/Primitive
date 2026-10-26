@@ -1831,6 +1831,7 @@ fn is_built(id: BlockId) -> bool {
             | BLOCK_SAND
             | BLOCK_SNOW
             | BLOCK_ICE
+            | primitive_shared::types::BLOCK_ICE_SHEET
             | BLOCK_GRAVEL
             | BLOCK_CLAY
             | BLOCK_MUD

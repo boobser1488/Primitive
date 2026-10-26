@@ -359,7 +359,8 @@ pub fn survey(block_at: impl Fn(i32, i32, i32) -> Option<BlockId>, at: (i32, i32
         }
         // ...and so is the ice: the lid over *this* water, not over a
         // frozen puddle beside it.
-        if block_at(x, y + 1, z).is_some_and(|above| crate::types::block_kind(above) == crate::types::BLOCK_ICE) {
+        // (A sheet is the lid as much as a block is: `fluid::is_lid`.)
+        if block_at(x, y + 1, z).is_some_and(crate::fluid::is_lid) {
             iced = iced.saturating_add(1);
         }
         if seen.len() >= SURVEY_CAP {
