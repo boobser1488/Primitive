@@ -1226,5 +1226,151 @@ mod bench {
         }
         println!("\ncompute_isolated: {:.4} ms per chunk", best / chunks.len() as f64);
     }
+
+    /// A world that hands its chunks out whole, as the client's
+    /// `ChunkManager` and the server's store do -- the per-cell
+    /// `block_at` fallback of the test fixture would put 65,536 hash
+    /// lookups a chunk into what is meant to be the light's own cost.
+    struct Region {
+        chunks: HashMap<ChunkPos, Chunk>,
+    }
+
+    impl BlockSource for Region {
+        fn block_at(&self, gx: i32, gy: i32, gz: i32) -> Option<BlockId> {
+            if gy < 0 || gy >= CHUNK_SIZE_Y as i32 {
+                return Some(BLOCK_AIR);
+            }
+            let (pos, lx, lz) = ChunkPos::from_global(gx, gz);
+            self.chunks.get(&pos).map(|c| c.get(lx, gy as usize, lz))
+        }
+        fn chunk_data(&self, pos: ChunkPos) -> Option<&[BlockId]> {
+            self.chunks.get(&pos).map(|c| c.blocks.as_slice())
+        }
+    }
+
+    impl Region {
+        fn set(&mut self, gx: i32, gy: i32, gz: i32, id: BlockId) {
+            let (pos, lx, lz) = ChunkPos::from_global(gx, gz);
+            if let Some(c) = self.chunks.get_mut(&pos) {
+                c.set(lx, gy as usize, lz, id);
+            }
+        }
+    }
+
+    /// FNV-1a over every light byte of `positions`, in the order given.
+    fn light_hash(light: &LightMap, positions: &[ChunkPos]) -> u64 {
+        let mut hash = 0xcbf2_9ce4_8422_2325u64;
+        for &pos in positions {
+            let data = light.chunk_light(pos).expect("lit");
+            for idx in 0..CHUNK_VOLUME {
+                hash ^= u64::from(data.get(idx));
+                hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+            }
+        }
+        hash
+    }
+
+    /// **The light of a whole region, as the game pays for it**: every
+    /// chunk lit alone, then joined to its neighbours at the seams, then a
+    /// run of edits -- shafts dug down from the surface, a glowstone at the
+    /// foot of each, and the shaft filled back in. The three phases are the
+    /// three ways the light engine is entered (`compute_isolated` on a
+    /// worker, `load_chunk` on the owning thread, `set_block` for a
+    /// player's click), and the hash at the end is the light itself: a
+    /// change to how the engine learns what a block is must leave it
+    /// byte for byte where it was, which a hash printed by the binary
+    /// before and the binary after says without a fixture to keep.
+    ///
+    /// A measurement, not an assertion -- run it with
+    /// `cargo test -p primitive_shared --release bench_light_region -- --ignored --nocapture`,
+    /// and compare two builds as interleaved runs of their test binaries
+    /// (`engine_gates/baseline.md`).
+    #[test]
+    #[ignore = "a measurement, not an assertion -- run it explicitly"]
+    fn bench_light_region() {
+        const SIDE: i32 = 6;
+        const BATCHES: usize = 7;
+
+        let gen = crate::worldgen::WorldGen::new(1337);
+        let positions: Vec<ChunkPos> =
+            (0..SIDE).flat_map(|cx| (0..SIDE).map(move |cz| ChunkPos::new(cx - 2, cz + 3))).collect();
+        let pristine = Region { chunks: positions.iter().map(|&p| (p, gen.generate_chunk(p))).collect() };
+
+        // Phase 1: every chunk alone.
+        let mut isolated = f64::MAX;
+        for _ in 0..BATCHES {
+            let started = Instant::now();
+            for pos in &positions {
+                std::hint::black_box(compute_isolated(std::hint::black_box(&pristine.chunks[pos].blocks)));
+            }
+            isolated = isolated.min(started.elapsed().as_secs_f64() * 1000.0);
+        }
+
+        // Phase 2: the region loaded into one map, seams and all.
+        let mut loaded = f64::MAX;
+        let mut load_hash = 0;
+        for _ in 0..BATCHES {
+            let started = Instant::now();
+            let mut light = LightMap::new();
+            for &pos in &positions {
+                std::hint::black_box(light.load_chunk(&pristine, pos));
+            }
+            loaded = loaded.min(started.elapsed().as_secs_f64() * 1000.0);
+            load_hash = light_hash(&light, &positions);
+        }
+
+        // Phase 3: edits. Columns spread over the inner chunks, so every
+        // shaft has loaded ground on all four sides of it.
+        let columns: Vec<(i32, i32)> =
+            (0..24).map(|i| (-16 + (i * 37) % 64 + 3, 3 * 16 + (i * 53) % 64 + 5)).collect();
+        let mut edited = f64::MAX;
+        let mut edit_hash = 0;
+        let mut edits = 0;
+        for _ in 0..BATCHES {
+            let mut world = Region { chunks: pristine.chunks.clone() };
+            let mut light = LightMap::new();
+            for &pos in &positions {
+                light.load_chunk(&world, pos);
+            }
+            edits = 0;
+            let started = Instant::now();
+            for &(gx, gz) in &columns {
+                let top = (0..CHUNK_SIZE_Y as i32)
+                    .rev()
+                    .find(|&y| world.block_at(gx, y, gz).is_some_and(|id| id != BLOCK_AIR))
+                    .unwrap_or(0);
+                let foot = (top - 12).max(1);
+                let mut dug = Vec::new();
+                for y in (foot..=top).rev() {
+                    dug.push((y, world.block_at(gx, y, gz).unwrap_or(BLOCK_AIR)));
+                    world.set(gx, y, gz, BLOCK_AIR);
+                    light.set_block(&world, gx, y, gz, BLOCK_AIR);
+                    edits += 1;
+                }
+                world.set(gx, foot, gz, crate::types::BLOCK_GLOWSTONE);
+                light.set_block(&world, gx, foot, gz, crate::types::BLOCK_GLOWSTONE);
+                edits += 1;
+                // Half the shafts are filled back in, the glowstone too.
+                if gx % 2 == 0 {
+                    for &(y, id) in dug.iter().rev() {
+                        world.set(gx, y, gz, id);
+                        light.set_block(&world, gx, y, gz, id);
+                        edits += 1;
+                    }
+                }
+            }
+            edited = edited.min(started.elapsed().as_secs_f64() * 1000.0);
+            edit_hash = light_hash(&light, &positions);
+        }
+
+        let n = positions.len() as f64;
+        println!(
+            "\n[light-region] isolated {:.4} ms/chunk  loaded {:.4} ms/chunk  edits {:.4} ms/edit ({edits})  \
+             hash load {load_hash:016x} edit {edit_hash:016x}",
+            isolated / n,
+            loaded / n,
+            edited / edits as f64,
+        );
+    }
 }
 
