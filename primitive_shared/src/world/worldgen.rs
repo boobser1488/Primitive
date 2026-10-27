@@ -1626,7 +1626,7 @@ pub use ruins::{ruin_chest_loot, ruins_in, Ruin, RuinKind};
 /// knapping floors and rings of mushrooms. A child for the ruins' reason,
 /// and judged the ruins' way, from the column tiles -- see its module note.
 mod features;
-pub use features::{features_in, features_of_kind_in, Feature, FeatureKind, LogWay};
+pub use features::{features_in, Feature, FeatureKind};
 
 /// The world at the scale of the Earth: oceans, climate provinces and
 /// mountain countries hundreds of kilometres across, laid over the landscape
