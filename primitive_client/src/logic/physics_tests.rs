@@ -782,7 +782,7 @@ fn walking_into_a_tree_from_any_side_never_lifts_a_player_more_than_a_step() {
 #[ignore = "a measurement: run in release"]
 fn what_the_palm_ring_costs_the_collider() {
     let chunks = floor_world();
-    let (min, max) = player_box(Vec3::new(8.5, 10.0, 8.5));
+    let (min, max) = player_box(Vec3::new(8.5, 10.0, 8.5), UPRIGHT);
     // The scan as it was: the cells the region spans and their boxes.
     let narrow = |visit: &mut dyn FnMut([f32; 3], [f32; 3])| {
         let (x0, x1) = (min.x.floor() as i32, (max.x - CONTACT_SKIN).floor() as i32);
@@ -1224,7 +1224,7 @@ fn players_cannot_stand_inside_each_other() {
         player.update(&chunks, &[other.as_dvec3()], Vec3::X, Vec3::X, false, false, false, 1.0 / 60.0);
     }
     assert!(
-        !aabb_overlaps_player(player.position.as_vec3(), other),
+        !aabb_overlaps_player(player.position.as_vec3(), UPRIGHT, other),
         "walked straight through another player"
     );
 }
@@ -1383,7 +1383,7 @@ fn somebody_walking_into_you_shoves_you_out_instead_of_welding_you() {
     let other = Vec3::new(8.5, 10.0, 8.5); // standing exactly on them
     player.update(&chunks, &[other.as_dvec3()], Vec3::ZERO, Vec3::X, false, false, false, 1.0 / 60.0);
     assert!(
-        !aabb_overlaps_player(player.position.as_vec3(), other),
+        !aabb_overlaps_player(player.position.as_vec3(), UPRIGHT, other),
         "left standing inside another player at {:?}",
         player.position
     );

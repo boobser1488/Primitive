@@ -266,6 +266,42 @@ const _: () = assert!(
     "a single cell of water is now deeper than SWIM_DEPTH: every ford has become a lake",
 );
 
+/// **A swimmer lies along the water, and so does the collider.** The
+/// figure has been drawn face down at the water line for a long while
+/// (`player_pose`, `Posture::Swimming`), and the body that hit things was
+/// still a man standing in the lake: legs a block and a half deep that
+/// caught on every shelf under the surface, so a swimmer stopped short of
+/// a shore with open water in front of the face, and a gap a block high
+/// under a raft or into a flooded cave was a wall. "Во время плавания
+/// менять коллизию игрока, чтобы он принимал горизонтальное положение".
+///
+/// **The top of the body, not a body moved.** The collider keeps its crown
+/// where it was and gives up everything under the chest: `SWIM_BODY` deep,
+/// round the eye and the back the figure draws at the surface. The feet
+/// stay where buoyancy, the drowning check, the anti-cheat and everybody
+/// else's picture of this player already read them -- a point under the
+/// swimmer that may be inside the bed of a shallow, which is where a
+/// swimmer's legs trailing behind them would be if they had any length.
+/// The other way, moving the feet up to the belly on the frame a body
+/// lies down, was weighed and is worse: the feet would jump a block and
+/// more each way (the anti-cheat bills a jump that size as speed), and
+/// every server reading of `feet + EYE_HEIGHT` -- breath, the sky, a hit
+/// -- would have to learn the posture to stay true.
+///
+/// `UPRIGHT` and `LYING_ALONG` are how far over the feet the collider
+/// starts; see [`Player::lying_along`] for when a body lies down and gets
+/// up.
+const SWIM_BODY: f32 = 0.6;
+const UPRIGHT: f32 = 0.0;
+const LYING_ALONG: f32 = PLAYER_HEIGHT - SWIM_BODY;
+
+/// How steeply down a stroke has to be aimed, as the sine of its angle
+/// under the level, for the swimmer to be diving rather than swimming at
+/// what is in front of them: about nine degrees. A look held level, or a
+/// little under it as a player's is at rest, still climbs a bank
+/// (`move_axis`); one turned down at the water is going under.
+const DIVING_SLOPE: f32 = 0.15;
+
 /// How slowly you wade when the water is as deep as it can be and still
 /// be walked through.
 const WADE_SPEED: f32 = 0.45;
@@ -761,6 +797,22 @@ pub struct Player {
     pub in_water: bool,
     /// There is more water than legs: no walking, only swimming.
     pub swimming: bool,
+    /// The body lies along the water, and only its top half-metre collides
+    /// (`LYING_ALONG`).
+    ///
+    /// **Lying down is asked of the bed under the swimmer, not of the
+    /// feet**: once a body lies along the water its feet are a point that
+    /// may be inside a shallow's sand, and asked of them the water is as
+    /// deep as the swimmer is tall to the last stroke onto the beach. So a
+    /// body lies down where the water is over a wader's waist *from the
+    /// bottom* and gets up where it is not -- the shallows of a shore, a
+    /// ford -- and only where there is room over the bed to stand: in a
+    /// flooded tunnel a block high it swims on.
+    pub lying_along: bool,
+    /// This frame's stroke is aimed down into the water (`DIVING_SLOPE`):
+    /// a diver going down a wall, who is not climbing it. See
+    /// `move_axis`'s ledge climb.
+    diving: bool,
     /// The head is under water (drives the underwater fog).
     pub submerged: bool,
     /// Multiplier on walking and sprinting speed, from carried weight.
@@ -958,6 +1010,8 @@ impl Player {
             submersion: 0.0,
             in_water: false,
             swimming: false,
+            lying_along: false,
+            diving: false,
             submerged: false,
             speed_scale: 1.0,
             snowshoes: false,
@@ -1162,7 +1216,9 @@ impl Player {
         dt: f32,
     ) {
         self.jumped = false;
+        self.diving = false;
         self.refresh_fluid_state(chunks);
+        self.lie_or_stand(chunks, other_players);
 
         // Sprinting is a land move. Swimming has its own top speed and
         // its own drag, and letting the multiplier through would make
@@ -1317,7 +1373,9 @@ impl Player {
             // The stroke, which is where the player is looking rather
             // than merely where they are facing -- the only way down
             // there is.
-            self.swim(stroke_direction(wish_dir, look), speed * WATER_MOVE_FACTOR, dt);
+            let stroke = stroke_direction(wish_dir, look);
+            self.diving = stroke.y < -DIVING_SLOPE;
+            self.swim(stroke, speed * WATER_MOVE_FACTOR, dt);
 
             // ...and the water pushes back, as the square of how fast
             // it is being pushed through. This is what sets every top
@@ -1481,7 +1539,7 @@ impl Player {
         // that grounded would hand them a second jump.
         if !self.grounded && !self.flying && self.velocity.y <= 0.0 {
             let probe = self.at - Vec3::new(0.0, 4.0 * CONTACT_SKIN, 0.0);
-            self.grounded = aabb_intersects_solid(chunks, probe);
+            self.grounded = aabb_intersects_solid(chunks, probe, self.low());
         }
 
         // **A step down is eased like a step up.** Walking off a slab is
@@ -1777,7 +1835,7 @@ impl Player {
             return;
         };
         let reached = self.at + ahead * REACH;
-        let (min, max) = player_box(reached);
+        let (min, max) = player_box(reached, UPRIGHT);
         let mut top = f32::NEG_INFINITY;
         for_each_solid_tagged(chunks, min, max, |bmin, bmax, bark| {
             let touched = min.x < bmax[0] - CONTACT_SKIN
@@ -1806,7 +1864,7 @@ impl Player {
         // was waist deep can stand, and a standing body jumps off the bottom
         // (`wade_jump`) -- once, from the ground. Offered this too, a ford
         // was a place to jump again in mid-air on the way down.
-        if aabb_intersects_solid(chunks, self.at - Vec3::new(0.0, (SWIM_DEPTH - self.submersion).max(0.0) + CONTACT_SKIN, 0.0)) {
+        if aabb_intersects_solid(chunks, self.at - Vec3::new(0.0, (SWIM_DEPTH - self.submersion).max(0.0) + CONTACT_SKIN, 0.0), UPRIGHT) {
             return;
         }
         let needed = (2.0 * -GRAVITY * (rise + CLEARANCE)).sqrt();
@@ -1814,13 +1872,100 @@ impl Player {
             return;
         }
         let lifted = Vec3::new(0.0, rise + CONTACT_SKIN, 0.0);
-        if overlaps_anything(chunks, other_players, self.at + lifted)
-            || overlaps_anything(chunks, other_players, reached + lifted)
+        if overlaps_anything(chunks, other_players, self.at + lifted, UPRIGHT)
+            || overlaps_anything(chunks, other_players, reached + lifted, UPRIGHT)
         {
             return; // no room over the lip, or none to rise into
         }
         self.velocity.y = needed;
         self.jumped = true;
+    }
+
+    /// How far over the feet the collider starts this step: see
+    /// [`Player::lying_along`].
+    fn low(&self) -> f32 {
+        if self.lying_along {
+            LYING_ALONG
+        } else {
+            UPRIGHT
+        }
+    }
+
+    /// Lays the body along the water, or stands it up on the bed, as the
+    /// depth over the bed says. See [`Player::lying_along`].
+    ///
+    /// **Getting up is a lift onto the bed, eased like a step**: the feet
+    /// of a body lying along a shallow are under its sand, and they come up
+    /// onto it in one frame -- the view follows a spring's length behind
+    /// (`StepEase`), so it reads as standing up out of the water rather
+    /// than as being thrown onto the beach. **Never into a roof**: where
+    /// the body stood up would be inside something, it does not stand, and
+    /// goes on lying along -- swimming on, or out of the water on its belly
+    /// through whatever a block high it swam into.
+    fn lie_or_stand(&mut self, chunks: &impl Solids, other_players: &[Vec3]) {
+        if self.swimming && !self.flying && self.water_over_bed_is_deep(chunks) {
+            self.lying_along = true;
+            return;
+        }
+        if !self.lying_along {
+            return;
+        }
+        let feet = self.at.y;
+        let (min, max) = player_box(self.at, UPRIGHT);
+        let mut floor = feet;
+        for_each_solid_tagged(chunks, min, max, |_, bmax, bark| {
+            if !bark && bmax[1] <= feet + LYING_ALONG {
+                floor = floor.max(bmax[1]);
+            }
+        });
+        let stood = Vec3::new(self.at.x, floor, self.at.z);
+        if overlaps_anything(chunks, other_players, stood, UPRIGHT) {
+            return;
+        }
+        let lift = floor - feet;
+        self.at = stood;
+        self.lying_along = false;
+        if lift > 0.0 {
+            self.velocity.y = self.velocity.y.max(0.0);
+            self.step_lag.feet_moved(lift);
+        }
+    }
+
+    /// Whether the water here is over a wader's waist from the *bed*, which
+    /// is what a body lies along: from the surface down `SWIM_DEPTH`, is the
+    /// slab under the body's footprint still clear of anything solid?
+    ///
+    /// The surface is the true one even for a diver, read up the column
+    /// past the crown: from inside the body's own span a diver a block off
+    /// the bottom of a lake has "the surface" at the top of their head, the
+    /// bed within a waist of it, and stood up on the bottom of the lake.
+    fn water_over_bed_is_deep(&self, chunks: &impl Solids) -> bool {
+        let surface = if self.submersion < PLAYER_HEIGHT {
+            self.at.y + self.submersion
+        } else {
+            let Some(column) = chunks.column(self.at.x.floor() as i32, self.at.z.floor() as i32) else {
+                return false;
+            };
+            let crown = (self.at.y + PLAYER_HEIGHT).floor() as i32;
+            let mut surface = crown as f32;
+            // A sea is as deep as anybody dives; past this the diver is
+            // simply deep, and the bed is nowhere near the surface.
+            for gy in (crown..).take(64) {
+                let (block, above) = (column.block(gy), column.block(gy + 1));
+                if !primitive_shared::types::is_liquid(block) {
+                    break;
+                }
+                surface = gy as f32 + primitive_shared::fluid::surface_height_with_above(block, above);
+                if !primitive_shared::types::is_liquid(above) {
+                    break;
+                }
+            }
+            surface
+        };
+        let bed = surface - SWIM_DEPTH;
+        let min = Vec3::new(self.at.x - PLAYER_HALF_WIDTH, bed, self.at.z - PLAYER_HALF_WIDTH);
+        let max = Vec3::new(self.at.x + PLAYER_HALF_WIDTH, bed + 4.0 * CONTACT_SKIN, self.at.z + PLAYER_HALF_WIDTH);
+        !collider::overlaps_any(chunks, &BodyBoxes, min.into(), max.into())
     }
 
     /// How much the water you are wading through slows you, 0..1.
@@ -2115,7 +2260,7 @@ impl Player {
         if delta == 0.0 {
             return;
         }
-        let hit = sweep_axis(chunks, other_players, self.at, delta, axis);
+        let hit = sweep_axis(chunks, other_players, self.at, self.low(), delta, axis);
         if !hit.blocked {
             self.at[axis] += hit.allowed;
             return;
@@ -2174,7 +2319,15 @@ impl Player {
             // `in_water` means -- and `was_grounded` keeps it from
             // becoming a free ride up a cliff for somebody merely
             // *standing* in a ford.
-            if self.afloat(was_grounded) {
+            //
+            // **Not for a diver.** A swimmer stroking down into the water at
+            // a wall -- the face over the mouth of a flooded tunnel -- was
+            // carried up it at the climb's pace, against the stroke, to the
+            // surface: the climb took the wall for a bank, and the tunnel a
+            // body lying along the water fits through could never be
+            // reached. A stroke aimed down (`DIVING_SLOPE`) is going down
+            // the wall, and slides down it.
+            if self.afloat(was_grounded) && !self.diving {
                 self.velocity.y = self.velocity.y.max(LEDGE_CLIMB_SPEED);
             }
             self.velocity[axis] = 0.0;
@@ -2204,10 +2357,10 @@ impl Player {
             return false;
         }
         let raised = self.at + Vec3::new(0.0, lift + CONTACT_SKIN, 0.0);
-        if overlaps_anything(chunks, other_players, raised) {
+        if overlaps_anything(chunks, other_players, raised, self.low()) {
             return false;
         }
-        let hit = sweep_axis(chunks, other_players, raised, delta, axis);
+        let hit = sweep_axis(chunks, other_players, raised, self.low(), delta, axis);
         if hit.blocked {
             return false;
         }
@@ -2253,7 +2406,7 @@ impl Player {
     /// gets neither, and has to dig -- but they are not being dragged
     /// anywhere either.
     fn escape_solids(&mut self, chunks: &impl Solids, other_players: &[Vec3]) {
-        let (min, max) = player_box(self.at);
+        let (min, max) = player_box(self.at, self.low());
         // How far to move along each direction to clear everything the
         // collider currently overlaps.
         let mut trapped = false;
@@ -2263,6 +2416,7 @@ impl Player {
             chunks,
             other_players,
             self.at,
+            self.low(),
             |bmin, bmax, bark| {
                 trapped = true;
                 // **Never up out of bark.** A player a hair inside a palm's
@@ -2282,7 +2436,7 @@ impl Player {
         }
 
         let clear = |player: &Self, offset: Vec3| {
-            !overlaps_anything(chunks, other_players, player.at + offset)
+            !overlaps_anything(chunks, other_players, player.at + offset, player.low())
         };
         let step = CONTACT_SKIN * 2.0;
         // Sideways, shallowest first, so the player leaves by the face
@@ -2377,7 +2531,7 @@ impl Player {
     /// promise that physics resolves it, and this is where the promise
     /// is kept.
     fn settle_onto_step(&mut self, chunks: &impl Solids, other_players: &[Vec3], airborne: bool) {
-        let (min, max) = player_box(self.at);
+        let (min, max) = player_box(self.at, self.low());
         let mut top = self.at.y;
         // Never onto bark: the ratchet `try_step` had on a palm (see
         // `Contact::top`) is the same ratchet here, a quarter slice at a time,
@@ -2413,7 +2567,7 @@ impl Player {
             return;
         }
         let raised = self.at + Vec3::new(0.0, lift + CONTACT_SKIN, 0.0);
-        if overlaps_anything(chunks, other_players, raised) {
+        if overlaps_anything(chunks, other_players, raised, self.low()) {
             return; // no room above: leave them where they are
         }
         self.at = raised;
@@ -2902,10 +3056,11 @@ pub fn solids_in(chunks: &impl Solids, min: Vec3, max: Vec3) -> Vec<(Vec3, Vec3)
     boxes
 }
 
-/// The player's collider as a world-space box.
-fn player_box(feet: Vec3) -> (Vec3, Vec3) {
+/// The player's collider as a world-space box, its floor `low` over the
+/// feet: [`UPRIGHT`] for a body on its feet, [`LYING_ALONG`] for a swimmer.
+fn player_box(feet: Vec3, low: f32) -> (Vec3, Vec3) {
     (
-        feet - Vec3::new(PLAYER_HALF_WIDTH, 0.0, PLAYER_HALF_WIDTH),
+        feet + Vec3::new(-PLAYER_HALF_WIDTH, low, -PLAYER_HALF_WIDTH),
         feet + Vec3::new(PLAYER_HALF_WIDTH, PLAYER_HEIGHT, PLAYER_HALF_WIDTH),
     )
 }
@@ -2967,9 +3122,14 @@ fn for_each_solid_tagged(
 }
 
 /// Other players' colliders, as the engine's sweep takes boxes.
+///
+/// Upright whatever they are doing: a swimmer stands a column under the
+/// water to everybody but themselves, because this client is told where
+/// another player's feet are and not how they lie. Two swimmers meet
+/// rarely enough that it has not been worth a field on the wire.
 fn others_boxes(other_players: &[Vec3]) -> impl Iterator<Item = ([f32; 3], [f32; 3])> + '_ {
     other_players.iter().map(|&other_feet| {
-        let (omin, omax) = player_box(other_feet);
+        let (omin, omax) = player_box(other_feet, UPRIGHT);
         (omin.into(), omax.into())
     })
 }
@@ -2986,9 +3146,10 @@ fn for_each_overlap(
     chunks: &impl Solids,
     other_players: &[Vec3],
     feet: Vec3,
+    low: f32,
     visit: impl FnMut([f32; 3], [f32; 3], bool),
 ) {
-    let (min, max) = player_box(feet);
+    let (min, max) = player_box(feet, low);
     collider::for_each_overlap(chunks, &BodyBoxes, min.into(), max.into(), others_boxes(other_players), visit);
 }
 
@@ -2999,28 +3160,31 @@ fn sweep_axis(
     chunks: &impl Solids,
     other_players: &[Vec3],
     feet: Vec3,
+    low: f32,
     delta: f32,
     axis: usize,
 ) -> Contact {
-    let (min, max) = player_box(feet);
+    let (min, max) = player_box(feet, low);
     collider::sweep_axis(chunks, &BodyBoxes, min.into(), max.into(), delta, axis, others_boxes(other_players))
 }
 
-/// Would the player standing here be inside anything at all?
+/// Would the player here, lying or standing as `low` says, be inside
+/// anything at all?
 fn overlaps_anything(
     chunks: &impl Solids,
     other_players: &[Vec3],
     feet: Vec3,
+    low: f32,
 ) -> bool {
-    aabb_intersects_solid(chunks, feet)
+    aabb_intersects_solid(chunks, feet, low)
         || other_players
             .iter()
-            .any(|&other_feet| aabb_overlaps_player(feet, other_feet))
+            .any(|&other_feet| aabb_overlaps_player(feet, low, other_feet))
 }
 
 /// True if the player's collider at `feet_pos` overlaps any solid block.
-fn aabb_intersects_solid(chunks: &impl Solids, feet_pos: Vec3) -> bool {
-    let (min, max) = player_box(feet_pos);
+fn aabb_intersects_solid(chunks: &impl Solids, feet_pos: Vec3, low: f32) -> bool {
+    let (min, max) = player_box(feet_pos, low);
     collider::overlaps_any(chunks, &BodyBoxes, min.into(), max.into())
 }
 
@@ -3028,9 +3192,9 @@ fn aabb_intersects_solid(chunks: &impl Solids, feet_pos: Vec3) -> bool {
 /// `feet_pos` and another player standing at `other_feet` -- both using
 /// the same PLAYER_HALF_WIDTH/PLAYER_HEIGHT box, so two players simply
 /// can't occupy the same space.
-fn aabb_overlaps_player(feet_pos: Vec3, other_feet: Vec3) -> bool {
-    let (min_a, max_a) = player_box(feet_pos);
-    let (min_b, max_b) = player_box(other_feet);
+fn aabb_overlaps_player(feet_pos: Vec3, low: f32, other_feet: Vec3) -> bool {
+    let (min_a, max_a) = player_box(feet_pos, low);
+    let (min_b, max_b) = player_box(other_feet, UPRIGHT);
 
     min_a.x < max_b.x
         && max_a.x > min_b.x

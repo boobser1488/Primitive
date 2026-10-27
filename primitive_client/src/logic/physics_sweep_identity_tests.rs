@@ -143,7 +143,7 @@ fn this_builds_hash() -> (u64, u64, u64) {
             let (x, z) = (gx as f32 + 0.37, gz as f32 + 0.61);
             let y = generator.height_at(gx, gz) as f32 + 0.75;
             let feet = Vec3::new(x, y, z);
-            let (min, max) = player_box(feet);
+            let (min, max) = player_box(feet, UPRIGHT);
             for_each_solid_tagged(&chunks, min - Vec3::splat(0.3), max + Vec3::splat(0.3), |lo, hi, bark| {
                 for v in lo.iter().chain(hi.iter()) {
                     boxes.f32(*v);
@@ -154,20 +154,28 @@ fn this_builds_hash() -> (u64, u64, u64) {
                 for delta in [-0.73f32, -0.05, 0.05, 0.73] {
                     let others = [Vec3::new(x + 0.7, y, z)];
                     let others: &[Vec3] = if gx % 4 == 0 { &others } else { &[] };
-                    let hit = sweep_axis(&chunks, others, feet, delta, axis);
+                    let hit = sweep_axis(&chunks, others, feet, UPRIGHT, delta, axis);
                     sweeps.f32(hit.allowed);
                     sweeps.word(u64::from(hit.blocked));
                     sweeps.f32(hit.top);
                 }
             }
-            sweeps.word(u64::from(aabb_intersects_solid(&chunks, feet)));
+            sweeps.word(u64::from(aabb_intersects_solid(&chunks, feet, UPRIGHT)));
         }
     }
     (walk.0, boxes.0, sweeps.0)
 }
 
-/// What the collider gave at `41b77ece`, before it moved into the engine.
-const BEFORE_STEP_7: (u64, u64, u64) = (0x706d_6eea_c96e_9a1e, 0xa246_170f_4ceb_d2c5, 0x73f1_79c0_febf_a29d);
+/// What the collider gave at `41b77ece`, before it moved into the engine --
+/// the boxes and the sweeps still are those numbers.
+///
+/// **The walk's is new, and only the walk's**: the swimmer lies along the
+/// water now (`Player::lying_along`, `LYING_ALONG`), and this walk swims for
+/// 55 of its 4800 frames, through a lake in the strewn ground, and lies along
+/// it for 54 of them. Counted when it was re-blessed; the boxes and the
+/// sweeps -- asked of a body on its feet, which is everything the collider
+/// moved into the engine does -- did not move by a bit.
+const BEFORE_STEP_7: (u64, u64, u64) = (0x93b1_089f_4610_ac54, 0xa246_170f_4ceb_d2c5, 0x73f1_79c0_febf_a29d);
 
 #[test]
 fn a_fixed_walk_through_terrain_strewn_with_partial_blocks_lands_where_it_did_before_the_collider_moved() {

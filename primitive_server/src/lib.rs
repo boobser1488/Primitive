@@ -4531,7 +4531,17 @@ async fn tick_loop(ctx: Arc<Context>) {
                     // ...and whether the water is past the waist, which is
                     // what everybody else draws them by. See
                     // `Posture::Swimming`.
-                    let swimming = waist_in_water(&ctx, position);
+                    //
+                    // **...or the head is under it, for a body lying along
+                    // the water whose waist is in the rock.** A swimmer lies
+                    // down into the top of their own body (`physics::
+                    // LYING_ALONG`), and through a flooded tunnel a block high
+                    // their feet -- and the waist a standing body's middle is
+                    // asked at -- are in the floor under it. Asked of the
+                    // waist alone, a swimmer going through one was drawn to
+                    // everybody else standing in the rock with their head in
+                    // the water. Not for a sleeper, whose head is the pillow's.
+                    let swimming = waist_in_water(&ctx, position) || (lying.is_none() && head_under);
                     handle.state.lock().unwrap_or_else(|e| e.into_inner()).swimming = swimming;
                     // The crossing, either way, for the mods. Recorded
                     // before anything else happens with it so that a

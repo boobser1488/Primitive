@@ -983,20 +983,59 @@ fn posture_rig(pose: &Pose, posture: Posture) -> Rig {
             }
         }
         Posture::Swimming => {
-            // Face down at the water line, a crawl from the water swum and a
-            // slow scull on top of it: a swimmer holding still is treading
-            // water, not a statue.
-            rig.incline = FRAC_PI_2;
+            // **A dolphin, not a windmill.** "Игрок слишком быстро машет
+            // руками... сделать плавание похожим на плавание дельфина". It
+            // was a crawl -- the arms turning over against each other once a
+            // stride, on the walking clock, and the legs fluttering at three
+            // times that: a body thrashing at the surface. Now the two arms
+            // work as one, the way a dolphin's flippers do: stretched out
+            // ahead through a long glide, pulled back under the chest to the
+            // hips together, and thrown forward again wide and over the
+            // water. The legs are one fluke, and the body is the wave that
+            // drives it (`swim_wave`). The clock is the stroke's own
+            // (`swim_strokes_per_second`), so a swimmer holding still sculls
+            // slowly at the same motion, smaller -- treading water, not a
+            // statue.
+            let moving = (pose.speed / SWIM_STROKE_TOP_SPEED).clamp(0.0, 1.0);
+            let size = 0.35 + 0.65 * moving;
+            let f = pose.phase.rem_euclid(1.0);
+            let ease = |t: f32| t * t * (3.0 - 2.0 * t);
+            // How far out ahead the arms are, 1 stretched to 0 at the hips;
+            // how far into the pull and the recovery.
+            let (reach, pull, recover) = if f < SWIM_GLIDE {
+                (1.0, 0.0, 0.0)
+            } else if f < SWIM_PULL_ENDS {
+                let t = (f - SWIM_GLIDE) / (SWIM_PULL_ENDS - SWIM_GLIDE);
+                (1.0 - ease(t), t, 0.0)
+            } else {
+                let t = (f - SWIM_PULL_ENDS) / (1.0 - SWIM_PULL_ENDS);
+                (ease(t), 0.0, t)
+            };
+            let ahead = PI - 0.12;
+            let swept = ahead - (ahead - 0.3) * size;
+            // **Back over the water, not back the way they came.** The pull
+            // is under the chest, a little out (the spread its own sine); the
+            // recovery swings the arms out wide to the sides and round, which
+            // is what a butterfly's arms do and what keeps a hand going
+            // forward from being the same picture as a hand going back -- the
+            // first version brought them forward under the body, and frozen
+            // mid-stroke nobody could say which way they were going.
+            //
+            // **A shoulder's width apart through the glide**, not together:
+            // stretched out ahead at a spread of 0.15 the forearms went a
+            // third of a texel into a hood or a helmet on the head between
+            // them (`a_garment_stands_off_the_body_in_every_posture`).
+            let spread = 0.3 + 0.3 * size * (pull * PI).sin() + 1.0 * size * (recover * PI).sin();
+            rig.shoulder = [[swept + (ahead - swept) * reach, spread, 0.0]; 2];
+            rig.elbow = [0.1 + 0.35 * (pull * PI).sin() + 0.3 * size * (recover * PI).sin(); 2];
+            let wave = swim_wave(f, size);
+            rig.incline = FRAC_PI_2 + wave.chest;
+            rig.hip = [[wave.hips, 0.04, 0.0]; 2];
+            rig.knee = [wave.knees; 2];
             rig.drop = LYING_MIDDLE - SWIM_LIFT;
-            let stroke = (pose.phase + pose.age * 0.35) * TAU;
-            let (right, left) = (stroke.sin(), (stroke + PI).sin());
-            rig.shoulder[0] = [FRAC_PI_2 + FRAC_PI_2 * right, 0.25, 0.0];
-            rig.shoulder[1] = [FRAC_PI_2 + FRAC_PI_2 * left, 0.25, 0.0];
-            rig.elbow = [0.4 * (1.0 + right) * 0.5 + 0.1, 0.4 * (1.0 + left) * 0.5 + 0.1];
-            rig.hip[0] = [0.3 * (stroke * 3.0).sin(), 0.08, 0.0];
-            rig.hip[1] = [-0.3 * (stroke * 3.0).sin(), 0.08, 0.0];
-            rig.knee = [0.25 + 0.2 * (stroke * 3.0).cos(), 0.25 - 0.2 * (stroke * 3.0).cos()];
-            rig.head[0] = 0.0;
+            // The head rides the wave and comes up for a breath as the pull
+            // ends, as a swimmer's does, going back down into the glide.
+            rig.head[0] = wave.head + 0.25 * size * (pull * PI).sin();
         }
         Posture::Crawling => {
             // **Down, and dragging themselves**: on the belly, the arms
@@ -1073,6 +1112,77 @@ pub const LYING_LIFT: f32 = 4.0;
 /// the water line a floating body rides at (a block and a half over the
 /// feet), less half the torso, so the back is at the surface.
 pub const SWIM_LIFT: f32 = 22.0;
+
+/// **A stroke is a stroke's length, not a stride's.** The swimmer's arms
+/// used to read the walking clock (`cycles_per_block`) plus a third of a
+/// cycle a second besides, and a body that walks at a stride a second
+/// swims at a stroke a second -- with the legs at three. A swimmer gliding
+/// between strokes goes nearer one every two seconds: half a stroke a
+/// second at the top of a swim, a quarter treading water.
+pub const SWIM_STROKES_RESTING: f32 = 0.25;
+pub const SWIM_STROKES_SWIMMING: f32 = 0.55;
+/// The speed at which the stroke is at its quickest and fullest: a swim's
+/// top speed (`physics`: walking speed times `WATER_MOVE_FACTOR`).
+pub const SWIM_STROKE_TOP_SPEED: f32 = 1.6;
+/// Where in a stroke the glide ends and the pull, and where the pull ends
+/// and the recovery: the glide is most of it, which is what makes it a
+/// dolphin's stroke and not a dog's paddle.
+pub const SWIM_GLIDE: f32 = 0.4;
+pub const SWIM_PULL_ENDS: f32 = 0.65;
+
+/// **The dolphin's wave**, what a swimmer's body does under its arms: one
+/// bend, travelling from the head to the feet, twice a stroke.
+///
+/// A dolphin does not kick its tail; it rolls a wave down its body and the
+/// tail is where the wave leaves it. On a figure of four rigid pieces that
+/// is the same swing on each, each a fixed lag behind the one in front:
+/// the head, then the chest (the whole body's incline), then the thighs from
+/// the hips, then the shins -- so the kick is seen *arriving* at the feet
+/// rather than starting there. Twice a stroke because a butterfly swimmer
+/// kicks twice to an arm cycle, once as the hands go in and once as they
+/// leave the water (`SWIM_GLIDE`, `SWIM_PULL_ENDS`), and the beats here land
+/// there: the down-beats peak at an eighth and five eighths of the stroke.
+///
+/// Weighed:
+/// * *One swing for the whole body* (a rocking plank): no wave, and the legs
+///   and the chest going up together reads as a seesaw, not a swim.
+/// * *The legs alone*, a flutter: what it was, and the windmill the owner
+///   named.
+/// * **A wave with a lag a piece** (chosen): four sines, one clock.
+///
+/// The knee bends one way only, so it is a bend that comes and goes rather
+/// than a swing: most bent as the legs come up, straightened by the beat
+/// down -- the snap a dolphin kick is.
+pub struct SwimWave {
+    pub head: f32,
+    pub chest: f32,
+    pub hips: f32,
+    pub knees: f32,
+}
+
+/// How far behind the piece in front of it each piece swings, in radians of
+/// the wave: a quarter of a beat over head-to-feet's three steps -- enough
+/// to be seen running down the body, not so much that the thighs are
+/// against the chest.
+pub const SWIM_WAVE_LAG: f32 = 0.7;
+
+pub fn swim_wave(phase: f32, size: f32) -> SwimWave {
+    // Set so the thighs' beat down (forward, for a body face down) peaks at
+    // an eighth and five eighths, the head two lags before it.
+    let beat = phase * 2.0 * TAU + 2.0 * SWIM_WAVE_LAG;
+    SwimWave {
+        head: 0.08 * size * beat.sin(),
+        chest: 0.06 * size * (beat - SWIM_WAVE_LAG).sin(),
+        hips: 0.3 * size * (beat - 2.0 * SWIM_WAVE_LAG).sin(),
+        knees: 0.12 + 0.5 * size * (0.5 - 0.5 * (beat - 3.0 * SWIM_WAVE_LAG).sin()),
+    }
+}
+
+/// Strokes a second for a swimmer going `speed` blocks a second.
+pub fn swim_strokes_per_second(speed: f32) -> f32 {
+    let moving = (speed / SWIM_STROKE_TOP_SPEED).clamp(0.0, 1.0);
+    SWIM_STROKES_RESTING + (SWIM_STROKES_SWIMMING - SWIM_STROKES_RESTING) * moving
+}
 
 /// How far a foot reaches forward and back, and how high it is lifted,
 /// stepping round on the spot, in model units: a third of a walking stride
@@ -1788,8 +1898,12 @@ impl Animator {
         if ground > STANDING {
             self.backward = drive.velocity.dot(forward) < -0.3 * ground;
         }
-        let moving_ground = if drive.on_ground || matches!(drive.posture, Posture::Swimming) { 1.0 } else { 0.0 };
-        self.phase = (self.phase + self.speed * dt * cycles_per_block(self.speed) * moving_ground).rem_euclid(1.0);
+        if matches!(drive.posture, Posture::Swimming) {
+            self.phase = (self.phase + dt * swim_strokes_per_second(self.speed)).rem_euclid(1.0);
+        } else {
+            let moving_ground = if drive.on_ground { 1.0 } else { 0.0 };
+            self.phase = (self.phase + self.speed * dt * cycles_per_block(self.speed) * moving_ground).rem_euclid(1.0);
+        }
         // **A rider goes up and down to the horse's stride**, not to one of
         // their own (`Seat::stride`): the rise out of the saddle and the sway
         // at a walk read the phase, and on a clock of the rider's own they

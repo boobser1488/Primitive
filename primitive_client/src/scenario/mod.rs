@@ -284,6 +284,10 @@ mod mods_tests;
 // `swing_tests`.
 #[cfg(test)]
 mod swing_tests;
+// A dive through a flooded tunnel a block high lying along the water, and a
+// slow dolphin's stroke as a friend on the bank sees it. See `swim_tests`.
+#[cfg(test)]
+mod swim_tests;
 // A raft rowed right round, a look turned round over the shoulder on it and
 // the sea carrying it: where the view and the body face against the deck.
 // See `raft_tests`.
