@@ -83,16 +83,31 @@ const CREEP_EFFORT: f32 = 0.25;
 const TWIG_CHANCE: f32 = 0.2;
 const TWIG_GAIN: f32 = 0.22;
 
-/// Seconds between one swimming stroke and the next, least and most.
+/// **The shortest time between one swimming stroke and the next**: the
+/// figure's fastest stroke (`player_pose::swim_strokes_per_second` at a
+/// swim's top speed), which the stroke clock below keeps to.
 ///
 /// **A stroke has to finish before the next one starts.** It was 0.55 to
 /// 0.8 s, with a splash effect under half a second long: three slaps
 /// every two seconds, which reads as a machine gun rather than as arms.
 /// The strokes are recordings of a person swimming now, up to a second
-/// each, and a breaststroke or a crawl arm is about a second and a
-/// quarter -- so the gap is that, and never shorter than the longest
-/// stroke (`recorded` holds the clips to it).
-pub(super) const SWIM_GAP: (f32, f32) = (1.05, 1.45);
+/// each, and `recorded` holds the clips to this.
+///
+/// **And on the figure's own stroke, not on a clock of the sound's.** The
+/// splash used to come every 1.05 to 1.45 seconds, at random, whatever the
+/// arms did. The arms went over to a dolphin's stroke with a long glide in
+/// it -- one every 1.8 seconds at the top of a swim, four treading water --
+/// and a random splash every 1.25 was a second pair of arms nobody could
+/// see. So the sound counts strokes at the rate the figure does
+/// (`Soundscape::swim_stroke`) and splashes once a stroke, as the hands
+/// catch the water and the pull begins (`player_pose::SWIM_GLIDE`).
+/// Rejected: reading the drawn figure's own phase -- the figure of the
+/// player's own body is only there when it is drawn
+/// (`own_body::OwnBody`), and a player with it off still swims and must
+/// still hear it.
+pub(super) fn shortest_swim_gap() -> f32 {
+    1.0 / crate::logic::player_pose::swim_strokes_per_second(f32::MAX)
+}
 
 // The rhythm of a swing that is still going is the arm's own -- see
 // `Soundscape::digging`: the knock is the blow coming down
@@ -292,7 +307,9 @@ pub struct Soundscape {
     was_submerged: bool,
     was_in_water: bool,
 
-    swim_left: f32,
+    /// How far through a stroke the swimmer is, 0..1, on the figure's
+    /// clock: see [`shortest_swim_gap`].
+    swim_stroke: f32,
     bubble_left: f32,
     fire_left: f32,
     /// Seconds until the next piece of the rain bed is laid, and until the
@@ -450,7 +467,7 @@ impl Soundscape {
             fall_speed: 0.0,
             was_submerged: false,
             was_in_water: false,
-            swim_left: 0.0,
+            swim_stroke: 0.0,
             bubble_left: 0.0,
             fire_left: 0.0,
             rain_left: 0.0,
@@ -586,13 +603,11 @@ impl Soundscape {
         }
 
         if player.swimming {
-            self.swim_left -= frame.dt;
-            if self.swim_left <= 0.0 && horizontal > 0.3 {
+            if self.swim_stroke_due(frame.dt, horizontal) {
                 // Harder strokes for a swimmer going somewhere; a paddle
                 // to stay put is barely a sound.
                 let effort = (horizontal / 3.0).clamp(0.5, 1.0);
                 audio.play_flat(Sfx::Swim, 0.5 * effort, self.jitter(0.08));
-                self.swim_left = self.rng.range(SWIM_GAP.0, SWIM_GAP.1);
             }
             // A swimmer has no feet on anything.
             self.walked = 0.0;
@@ -742,7 +757,7 @@ impl Soundscape {
         // was that long; the blows are fitted to the block now
         // (`hand::dig_blow_seconds`), and a knock counted at the natural
         // rhythm walked off them within two -- the same bug the note above
-        // `SWIM_GAP` describes from the first time it happened.
+        // `shortest_swim_gap` describes from the first time it happened.
         if (frame.digging.is_none() && !frame.swinging) || !frame.landed {
             return;
         }
@@ -1671,6 +1686,17 @@ impl Soundscape {
         if self.hurt_due(amount, std::time::Instant::now()) {
             audio.play_flat(Sfx::Hurt, 0.8, self.jitter(0.08));
         }
+    }
+
+    /// Whether a swimming stroke's splash is due this frame: once a stroke,
+    /// as the stroke clock -- the figure's, `swim_strokes_per_second` at
+    /// this pace -- reaches the catch (`SWIM_GLIDE`), and only for a swimmer
+    /// going somewhere. See [`shortest_swim_gap`].
+    pub(super) fn swim_stroke_due(&mut self, dt: f32, horizontal: f32) -> bool {
+        use crate::logic::player_pose::{swim_strokes_per_second, SWIM_GLIDE};
+        let before = self.swim_stroke;
+        self.swim_stroke = (before + dt * swim_strokes_per_second(horizontal)).rem_euclid(1.0);
+        before < SWIM_GLIDE && self.swim_stroke >= SWIM_GLIDE && horizontal > 0.3
     }
 
     /// Whether a loss of `amount` now is heard, and the owing that goes with

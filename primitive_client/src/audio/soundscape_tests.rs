@@ -44,6 +44,31 @@ fn a_stride_through_water_is_wading_and_never_a_swimming_stroke() {
     }
 }
 
+/// **One splash a stroke, at the stroke the figure swims.** A swimmer at a
+/// swim's top speed for eighteen seconds strokes ten times on the figure's
+/// clock (`player_pose::swim_strokes_per_second`), and is heard ten times,
+/// never two splashes nearer than a stroke; one barely moving is not heard
+/// at all. It was a splash every 1.05 to 1.45 seconds whatever the arms did.
+#[test]
+fn a_swimmer_is_heard_once_a_stroke_of_the_figures_and_not_at_all_treading_water() {
+    let top = crate::logic::player_pose::SWIM_STROKE_TOP_SPEED;
+    let dt = 1.0 / 60.0;
+    let mut scape = Soundscape::new();
+    let mut heard = Vec::new();
+    for frame in 0..(18.0 / dt) as u32 {
+        if scape.swim_stroke_due(dt, top) {
+            heard.push(frame as f32 * dt);
+        }
+    }
+    let strokes = 18.0 * crate::logic::player_pose::swim_strokes_per_second(top);
+    assert!((heard.len() as f32 - strokes).abs() <= 1.0, "{} splashes in 18 s of {strokes} strokes", heard.len());
+    for pair in heard.windows(2) {
+        assert!(pair[1] - pair[0] >= shortest_swim_gap() - 2.0 * dt, "two splashes {:.2} s apart", pair[1] - pair[0]);
+    }
+    let mut still = Soundscape::new();
+    assert!((0..600).all(|_| !still.swim_stroke_due(dt, 0.1)), "treading water splashes");
+}
+
 #[test]
 fn a_drain_of_crumbs_is_not_a_punch_a_tick_and_a_blow_is_heard_at_once() {
     let mut scape = Soundscape::new();

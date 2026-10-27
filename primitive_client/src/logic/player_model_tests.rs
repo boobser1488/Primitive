@@ -763,8 +763,29 @@ fn a_swimming_figure_lies_along_its_stroke_at_the_water_line() {
     assert!(front > 0.8, "a swimmer is not head first the way it faces: {back}..{front}");
     assert!(bottom > 0.3, "a swimmer lies on the bed under the water: {bottom}");
     assert!(top > 1.2 && top < 1.9, "a swimmer is not at the water line: {top}");
-    let later = swimming(0.3);
+    // Mid-pull, against the glide: the arms are swept back.
+    let later = swimming(0.55);
     assert!(figure.iter().zip(&later).any(|(a, b)| (Vec3::from(a.position) - Vec3::from(b.position)).length() > 0.2), "a swimmer's arms do not move");
+}
+
+/// **A dolphin's stroke, not a crawl.** Both arms are one stroke and both
+/// legs one fluke at every point of it, and a stroke at the top of a swim
+/// takes well over a second and a half -- "игрок слишком быстро машет
+/// руками" was a crawl on the walking clock.
+#[test]
+fn a_swimmer_strokes_with_both_arms_together_and_slowly() {
+    use crate::logic::player_pose::{rig, swim_strokes_per_second, SWIM_STROKE_TOP_SPEED};
+    for step in 0..40 {
+        let phase = step as f32 / 40.0;
+        let r = rig(&Pose { posture: Posture::Swimming, phase, speed: SWIM_STROKE_TOP_SPEED, ..Pose::default() });
+        assert_eq!(r.shoulder[0], r.shoulder[1], "the arms part company at {phase}");
+        assert_eq!(r.elbow[0], r.elbow[1], "the elbows part company at {phase}");
+        assert_eq!(r.hip[0], r.hip[1], "the legs scissor at {phase}");
+        assert_eq!(r.knee[0], r.knee[1], "the knees scissor at {phase}");
+    }
+    let seconds = 1.0 / swim_strokes_per_second(SWIM_STROKE_TOP_SPEED);
+    assert!(seconds > 1.6, "a full swim strokes every {seconds} s");
+    assert!(1.0 / swim_strokes_per_second(0.0) > seconds, "treading water strokes faster than swimming");
 }
 
 #[test]

@@ -748,3 +748,89 @@ fn the_server_and_the_client_hand_the_sweep_the_same_boxes() {
     }
     assert!(compared > 2_000, "only {compared} boxes compared: the strewn world is mostly air");
 }
+
+/// `matching_lake`, with a wall of stone across it at x 20..=22 from the bed
+/// to over the surface, and one hole through the wall's bottom row: the cell
+/// at y = 10, z = 8, a block high.
+fn matching_lake_with_a_tunnel() -> (ChunkManager, World) {
+    use primitive_shared::types::{Chunk, BLOCK_AIR, BLOCK_STONE, BLOCK_WATER, CHUNK_SIZE_Y, CHUNK_VOLUME};
+    let mut chunks = ChunkManager::new(4);
+    let world = World::new(1, 64);
+    for cx in -1..=1 {
+        for cz in -1..=1 {
+            let mut blocks = vec![BLOCK_AIR; CHUNK_VOLUME];
+            for y in 0..CHUNK_SIZE_Y {
+                for z in 0..16 {
+                    for x in 0..16 {
+                        let (wx, wz) = (cx * 16 + x as i32, cz * 16 + z as i32);
+                        let wall = (20..=22).contains(&wx) && (10..24).contains(&y) && !(y == 10 && wz == 8);
+                        blocks[Chunk::index(x, y, z)] = if y < 10 || wall {
+                            BLOCK_STONE
+                        } else if y < 20 {
+                            BLOCK_WATER
+                        } else {
+                            BLOCK_AIR
+                        };
+                    }
+                }
+            }
+            let chunk = Chunk { pos: ChunkPos::new(cx, cz), blocks };
+            chunks.insert(chunk.clone());
+            world.insert(chunk);
+        }
+    }
+    (chunks, world)
+}
+
+/// **A swimmer lying along the water through a tunnel a block high is never
+/// taken for a cheat.** The body that goes through has its feet in the floor
+/// under the hole -- a swimmer lies down into the top of their own body
+/// (`LYING_ALONG`), and the feet are where the server reads every position
+/// it is sent -- so this is the case where the two sides look at the most
+/// different places: the anticheat's water samples at the feet and the waist
+/// are in the rock, and only the one at the head is in the water.
+#[test]
+fn diving_through_a_tunnel_a_block_high_is_never_mistaken_for_cheating() {
+    let (chunks, world) = matching_lake_with_a_tunnel();
+    let start = Vec3::new(16.5, 18.2, 8.5);
+    let mut player = Player::new(start.as_dvec3(), DEFAULT_MOVE_SPEED);
+    let mut anticheat = AntiCheat::new(
+        AntiCheatSettings::default(),
+        8,
+        (f64::from(start.x), f64::from(start.y), f64::from(start.z)),
+    );
+    let mut complaints = Vec::new();
+    let mut sequence = 0u32;
+    let mut lying_in_the_tunnel = true;
+    let mut clock = WallClock::start();
+    while clock.stepped() < 900 && player.position.x < 23.5 {
+        for _ in clock.next_send(3) {
+            // The eye on the tunnel's floor a little ahead, and a stroke
+            // along it: a diver looks steeply down at the hole, or the water
+            // holds them up short of it (see the physics test of the same
+            // dive). The floor keeps the body in the hole once it is in.
+            let eye = player.eye_position().as_vec3();
+            let look = (Vec3::new(eye.x + 0.6, 10.25, 8.5) - eye).normalize();
+            player.update(&chunks, &[], Vec3::X, look, false, false, false, 1.0 / 60.0);
+            if (20.5..22.5).contains(&player.position.x) {
+                lying_in_the_tunnel &= player.lying_along;
+            }
+        }
+        sequence += 1;
+        match anticheat.check_transform(
+            player.position.x,
+            player.position.y,
+            player.position.z,
+            player.grounded,
+            sequence,
+            &world,
+        ) {
+            Verdict::Allow => {}
+            Verdict::Reject { reason, .. } => complaints.push(format!("at {:?}: {reason}", player.position)),
+            Verdict::Kick(reason) => complaints.push(format!("kick at {:?}: {reason}", player.position)),
+        }
+    }
+    assert!(player.position.x >= 23.5, "the swimmer never got through the tunnel: at {:?}", player.position);
+    assert!(lying_in_the_tunnel, "the swimmer stood up in a tunnel a block high");
+    assert!(complaints.is_empty(), "the dive through the tunnel got the swimmer corrected: {complaints:?}");
+}

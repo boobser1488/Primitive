@@ -787,3 +787,150 @@ fn submerged_only_counts_when_the_head_is_under() {
     deep.refresh_fluid_state_here(&chunks);
     assert!(deep.submerged, "head should be under water");
 }
+
+/// A lake with a shelf standing in it at x >= 10: `block` laid over stone,
+/// its top in the cell `cell`.
+fn lake_with_a_shelf(cell: usize, block: primitive_shared::types::BlockId) -> ChunkManager {
+    use primitive_shared::types::{ChunkPos, BLOCK_STONE};
+    let mut chunks = lake_world();
+    let mut chunk = chunks.get(ChunkPos::new(0, 0)).unwrap().clone();
+    for x in 10..16 {
+        for z in 0..16 {
+            for y in 0..cell {
+                chunk.set(x, y, z, BLOCK_STONE);
+            }
+            chunk.set(x, cell, z, block);
+        }
+    }
+    chunks.insert(chunk);
+    chunks
+}
+
+/// **A swimmer goes over a shelf the water is still deep over.** The lake's
+/// surface is at 19.88 and a floating body's feet ride at about 18.4; a
+/// slab's top at 18.5 is a metre and more under the water, which a swimmer
+/// lying along the surface glides over -- and which the old collider, a man
+/// standing in the lake, met with its shins and stopped at.
+#[test]
+fn a_swimmer_glides_over_a_shelf_the_water_is_deep_over() {
+    let chunks = lake_with_a_shelf(18, primitive_shared::types::BLOCK_TILE_SLAB);
+    let mut player = Player::new((Vec3::new(8.0, 18.4, 8.0)).as_dvec3(), DEFAULT_MOVE_SPEED);
+    run(&chunks, &mut player, Vec3::ZERO, Vec3::X, false, 2.0);
+    assert!(player.lying_along, "a body floating in a lake is not lying along it");
+    run(&chunks, &mut player, Vec3::X, Vec3::X, false, 4.0);
+    assert!(player.position.x > 13.0, "the swimmer stopped at the shelf, at x={}", player.position.x);
+    assert!(player.lying_along, "a swimmer stood up in water a metre and more deep");
+}
+
+/// **...and stands up where it is not.** Over a shelf with a ford's depth on
+/// it, a swimmer's body comes up onto its feet on the shelf, out of the
+/// lying collider, without being thrown anywhere.
+#[test]
+fn a_swimmer_who_reaches_the_shallows_stands_up_on_the_bed() {
+    let chunks = lake_with_a_shelf(18, primitive_shared::types::BLOCK_STONE);
+    let mut player = Player::new((Vec3::new(8.0, 18.4, 8.0)).as_dvec3(), DEFAULT_MOVE_SPEED);
+    run(&chunks, &mut player, Vec3::ZERO, Vec3::X, false, 2.0);
+    run(&chunks, &mut player, Vec3::X, Vec3::X, false, 4.0);
+    assert!(!player.lying_along, "a swimmer lay on in a ford, at x={}", player.position.x);
+    assert!(player.position.x > 10.5, "the swimmer never reached the shallows: x={}", player.position.x);
+    assert!(
+        (player.position.y - 19.0).abs() < 0.05,
+        "a swimmer stood up somewhere other than on the shelf: feet at {}",
+        player.position.y
+    );
+}
+
+/// **Under a roof a block over the water, a swimmer swims on**: there is no
+/// room to stand, so the body goes on lying along the water rather than
+/// being stood up into the roof or stopped at its edge.
+#[test]
+fn a_swimmer_swims_under_a_low_roof_and_does_not_stand_into_it() {
+    use primitive_shared::types::{ChunkPos, BLOCK_STONE};
+    let mut chunks = lake_world();
+    let mut chunk = chunks.get(ChunkPos::new(0, 0)).unwrap().clone();
+    // A roof from the top of the water cell up, across x 10..13: the
+    // surface is at 19.88, so the roof is an eighth of a block over it.
+    for x in 10..13 {
+        for z in 0..16 {
+            for y in 20..24 {
+                chunk.set(x, y, z, BLOCK_STONE);
+            }
+        }
+    }
+    chunks.insert(chunk);
+    let mut player = Player::new((Vec3::new(8.0, 18.4, 8.0)).as_dvec3(), DEFAULT_MOVE_SPEED);
+    run(&chunks, &mut player, Vec3::ZERO, Vec3::X, false, 2.0);
+    // Looking a little down, so the stroke takes the head under the roof.
+    let look = Vec3::new(1.0, -0.25, 0.0).normalize();
+    run(&chunks, &mut player, Vec3::X, look, false, 5.0);
+    assert!(player.position.x > 13.0, "a swimmer could not get under a roof a block over a lake: x={}", player.position.x);
+}
+
+/// The lake with a wall of stone across it at x 10..=12, from the bed to
+/// over the surface, and one hole through its bottom row: the cell at
+/// y = 10, z = 8, a block high.
+fn lake_with_a_tunnel() -> ChunkManager {
+    use primitive_shared::types::{ChunkPos, BLOCK_STONE};
+    let mut chunks = lake_world();
+    let mut chunk = chunks.get(ChunkPos::new(0, 0)).unwrap().clone();
+    for x in 10..=12 {
+        for z in 0..16 {
+            for y in 10..24 {
+                if !(y == 10 && z == 8) {
+                    chunk.set(x, y, z, BLOCK_STONE);
+                }
+            }
+        }
+    }
+    chunks.insert(chunk);
+    chunks
+}
+
+/// **The box a swimmer lies in is the top of the body: 0.6 of it, under the
+/// crown.** In the hole a block high a body on its feet is inside the roof
+/// wherever its feet are put, and a body lying along the water fits with its
+/// feet in the floor -- which is where they are while it is lying
+/// (`LYING_ALONG`).
+#[test]
+fn a_body_on_its_feet_never_fits_a_tunnel_a_block_high_and_one_lying_along_the_water_does() {
+    let chunks = lake_with_a_tunnel();
+    for tenth in 0..=20 {
+        let feet = Vec3::new(11.5, 9.0 + tenth as f32 * 0.1, 8.5);
+        assert!(aabb_intersects_solid(&chunks, feet, UPRIGHT), "a standing body fits the tunnel with its feet at {}", feet.y);
+    }
+    let lying = Vec3::new(11.5, 10.0 - LYING_ALONG + 0.2, 8.5);
+    assert!(!aabb_intersects_solid(&chunks, lying, LYING_ALONG), "a lying body does not fit the tunnel with its feet at {}", lying.y);
+    assert!((PLAYER_HEIGHT - LYING_ALONG - 0.6).abs() < 1e-6, "the lying body is {} tall", PLAYER_HEIGHT - LYING_ALONG);
+    // The eye stays inside what is left of the body: breath, the sky and the
+    // underwater view are all read at `EYE_HEIGHT` over the feet.
+    assert!(EYE_HEIGHT > LYING_ALONG && EYE_HEIGHT < PLAYER_HEIGHT, "the eye is outside the lying body");
+}
+
+/// **...and swims through it**, the eye kept on the hole, lying along the
+/// water all the way and stood up by nothing.
+///
+/// **Looking steeply down at it, a diver's look.** With the eye on a point
+/// a block and a half ahead the stroke's downward share met the water's lift
+/// with the body's top still a sixth of a block over the hole, and the diver
+/// hung at the face of the wall: a body under water is pushed up
+/// (`BUOYANCY`), and getting down to a hole is a stroke aimed at it.
+#[test]
+fn a_swimmer_dives_through_a_tunnel_a_block_high_lying_along_the_water() {
+    let chunks = lake_with_a_tunnel();
+    let mut player = Player::new((Vec3::new(6.5, 18.4, 8.5)).as_dvec3(), DEFAULT_MOVE_SPEED);
+    run(&chunks, &mut player, Vec3::ZERO, Vec3::X, false, 1.0);
+    let mut lying = true;
+    for _ in 0..(15.0 * 60.0) as usize {
+        let eye = player.eye_position().as_vec3();
+        let look = (Vec3::new(eye.x + 0.6, 10.25, 8.5) - eye).normalize();
+        player.update(&chunks, &[], Vec3::X, look, false, false, false, 1.0 / 60.0);
+        if (10.5..12.5).contains(&player.position.x) {
+            lying &= player.lying_along;
+        }
+        if player.position.x > 13.5 {
+            break;
+        }
+    }
+    assert!(player.position.x > 13.5, "the swimmer never got through: at {:?}", player.position);
+    assert!(lying, "the swimmer stood up inside the tunnel");
+}

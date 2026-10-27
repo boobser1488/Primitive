@@ -71,7 +71,7 @@ fn course_chunk(pos: ChunkPos) -> primitive_shared::types::Chunk {
 /// How far into a solid the collider reaches, in blocks. Zero is the
 /// only acceptable answer.
 fn penetration(chunks: &ChunkManager, feet: Vec3) -> f32 {
-    let (min, max) = player_box(feet);
+    let (min, max) = player_box(feet, UPRIGHT);
     let mut worst = 0.0f32;
     for_each_solid(chunks, min, max, |bmin, bmax| {
         // How deep the two boxes overlap on each axis; the shallowest
@@ -559,7 +559,7 @@ fn a_step_too_short_to_be_blocked_is_still_blocked() {
     // tolerance `for_each_solid` spends on "touching", so the
     // column is genuinely in range.
     let feet = Vec3::new(9.0002 - PLAYER_HALF_WIDTH, 10.0, 8.5);
-    let hit = sweep_axis(&chunks, &[], feet, CONTACT_SKIN / 4.0, X);
+    let hit = sweep_axis(&chunks, &[], feet, UPRIGHT, CONTACT_SKIN / 4.0, X);
     assert!(hit.blocked, "a very short step into a wall was not blocked");
     assert_eq!(hit.allowed, 0.0, "allowed {} further in", hit.allowed);
 }
@@ -697,12 +697,12 @@ fn turning_a_drying_rack_turns_the_side_a_player_is_stopped_on() {
         let mut feet = Vec3::new(8.5, 10.0, 8.5);
         feet[thin] = bmin[thin] - PLAYER_HALF_WIDTH - 1e-3;
         assert!(
-            sweep_axis(&chunks, &[], feet, 0.2, thin).blocked,
+            sweep_axis(&chunks, &[], feet, UPRIGHT, 0.2, thin).blocked,
             "{facing:?}: walking into the poles was not stopped",
         );
         // ...and the same hair off the frame, walking along it.
         assert!(
-            !sweep_axis(&chunks, &[], feet, 0.2, wide).blocked,
+            !sweep_axis(&chunks, &[], feet, UPRIGHT, 0.2, wide).blocked,
             "{facing:?}: walking along the poles was stopped",
         );
     }

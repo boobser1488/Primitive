@@ -411,3 +411,35 @@ fn a_body_breaking_a_block_never_leans_back_past_upright() {
         }
     }
 }
+
+/// **The swimmer's wave runs from the head to the feet**, twice a stroke:
+/// over each half of a stroke the head's swing peaks first, then the
+/// chest's, then the thighs', then the knees' straightening -- a dolphin's
+/// body, not a plank rocking or a pair of legs fluttering on their own
+/// (`swim_wave`). The thighs beat down as the hands go in and as they come
+/// out (`SWIM_GLIDE`, `SWIM_PULL_ENDS`).
+#[test]
+fn a_swimmers_wave_runs_from_the_head_to_the_feet_twice_a_stroke() {
+    let peak = |pick: &dyn Fn(&SwimWave) -> f32, from: f32| {
+        (0..500)
+            .map(|i| from + i as f32 / 1000.0)
+            .max_by(|a, b| pick(&swim_wave(*a, 1.0)).total_cmp(&pick(&swim_wave(*b, 1.0))))
+            .unwrap()
+    };
+    for half in [0.0, 0.5] {
+        // Searched from a little before the head's peak, so a lag is a later
+        // number and never a wrap.
+        let from = half + 0.125 - 0.2;
+        let head = peak(&|w| w.head, from);
+        let chest = peak(&|w| w.chest, from);
+        let hips = peak(&|w| w.hips, from);
+        let knees = peak(&|w| -w.knees, from);
+        assert!(
+            head < chest && chest < hips && hips < knees,
+            "the wave at {half}: head {head:.3}, chest {chest:.3}, hips {hips:.3}, knees straightest {knees:.3}"
+        );
+    }
+    let beats = [peak(&|w| w.hips, -0.125), peak(&|w| w.hips, 0.375)];
+    assert!((beats[0] - 0.125).abs() < 0.01 && (beats[1] - 0.625).abs() < 0.01, "the legs beat at {beats:?}");
+    assert!((beats[1] - SWIM_PULL_ENDS).abs() < 0.05, "the second beat is not as the hands leave the water");
+}

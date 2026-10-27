@@ -135,15 +135,15 @@ fn every_recording_says_where_it_came_from() {
 #[test]
 fn a_swimming_stroke_has_finished_before_the_next_one_starts() {
     // Strokes overlapping is the machine gun the old splash effects
-    // were: see `soundscape::SWIM_GAP`.
+    // were: see `soundscape::shortest_swim_gap`.
     for file in PLAYER_SWIM {
         let on_disk = std::fs::read(assets().join(DIR).join(file)).unwrap();
         let clip = decode(&on_disk, 1.0, 44_100).unwrap();
         assert!(
-            clip.seconds() <= super::super::soundscape::SWIM_GAP.0,
+            clip.seconds() <= super::super::soundscape::shortest_swim_gap(),
             "{file} lasts {:.2} s and the next stroke can come {:.2} s after it starts",
             clip.seconds(),
-            super::super::soundscape::SWIM_GAP.0
+            super::super::soundscape::shortest_swim_gap()
         );
     }
 }

@@ -143,7 +143,7 @@ fn this_builds_hash() -> (u64, u64, u64) {
             let (x, z) = (gx as f32 + 0.37, gz as f32 + 0.61);
             let y = generator.height_at(gx, gz) as f32 + 0.75;
             let feet = Vec3::new(x, y, z);
-            let (min, max) = player_box(feet);
+            let (min, max) = player_box(feet, UPRIGHT);
             for_each_solid_tagged(&chunks, min - Vec3::splat(0.3), max + Vec3::splat(0.3), |lo, hi, bark| {
                 for v in lo.iter().chain(hi.iter()) {
                     boxes.f32(*v);
@@ -154,13 +154,13 @@ fn this_builds_hash() -> (u64, u64, u64) {
                 for delta in [-0.73f32, -0.05, 0.05, 0.73] {
                     let others = [Vec3::new(x + 0.7, y, z)];
                     let others: &[Vec3] = if gx % 4 == 0 { &others } else { &[] };
-                    let hit = sweep_axis(&chunks, others, feet, delta, axis);
+                    let hit = sweep_axis(&chunks, others, feet, UPRIGHT, delta, axis);
                     sweeps.f32(hit.allowed);
                     sweeps.word(u64::from(hit.blocked));
                     sweeps.f32(hit.top);
                 }
             }
-            sweeps.word(u64::from(aabb_intersects_solid(&chunks, feet)));
+            sweeps.word(u64::from(aabb_intersects_solid(&chunks, feet, UPRIGHT)));
         }
     }
     (walk.0, boxes.0, sweeps.0)
