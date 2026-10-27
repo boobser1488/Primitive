@@ -43,14 +43,16 @@ fn chunks_round(gen: &WorldGen) -> i32 {
 /// belt's third chunk -- the cacti are all that moved. **And again for the
 /// prickly pear tree** (`opuntias`), which roots on the savanna's sandy soil
 /// as well as in the desert: the dry belt's two and the tropics' second, a
-/// savanna chunk, moved, and nothing else did.
+/// savanna chunk, moved, and nothing else did. **And the north's third for
+/// the hollow log** (`hollow`): a root of its own in a wood's deadfall, and
+/// that chunk is a fir wood with one lying in it; nothing else moved.
 #[test]
 fn the_planet_moves_no_older_worlds_ground_in_any_zone() {
     let chunks = [(0, 0), (7, -11), (-300, 41)];
     let held: [(Scale, Zone, [u64; 3]); 9] = [
         (Scale::Regional, Zone::Tropics, [0xf8a4df6958c42ada, 0xf7f9ceb84e7e09d1, 0xc9b8683a8d45b653]),
         (Scale::Regional, Zone::DryBelt, [0x6b6a367cc251f4a4, 0x4fef343518dfc7f8, 0x4161ccd3bfdd0c2c]),
-        (Scale::Regional, Zone::North, [0x621a01cf5545fbb6, 0x09a4220881aa25cf, 0xee27ede8d6395d36]),
+        (Scale::Regional, Zone::North, [0x621a01cf5545fbb6, 0x09a4220881aa25cf, 0x99e4d96fc8de0041]),
         (Scale::Earth, Zone::Tropics, [0xd4477c8368bdc438, 0xf855776ce6d63860, 0xd893f4a3f239c3c2]),
         (Scale::Earth, Zone::DryBelt, [0xbdc893572bdc5d75, 0x867bb88394c571f5, 0x4899b650b6bea702]),
         (Scale::Earth, Zone::North, [0x0cfae14d90b3c74e, 0x0b68361f60349d98, 0x1ee51442aa16989c]),

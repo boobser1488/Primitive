@@ -3366,90 +3366,171 @@ fn permafrost_the_generator_laid_is_not_thinned_in_summer() {
     assert_eq!(blocks_of_ice(&world), 81, "the frost thinned ice that never thaws");
 }
 
-/// **A log lying in a pool, as the generator wrote it, is water at rest**,
-/// and a hole knocked in its shell is water that settles.
-///
-/// The two halves of "work it through with water" that the generator's
-/// own tests cannot say, because they never run this file: that waking
-/// every cell of the hollow and the pool round it moves not one eighth
-/// (the plan wrote the pool's own water into the hollow, so there is
-/// nothing for the rules to level), and that when the shell is broken at
-/// the height of the hollow the water on either side fills the hole and
-/// the queue empties. A pair of cells trading an eighth for ever is the
-/// failure this file's header calls nearly invisible; `pending` is how it
-/// is seen.
+// ---- water held beside a block: the hollow log ----
+//
+// The rules are `primitive_shared::held`'s: a hollow log keeps water in its
+// core, lets it through its two ends and through nothing else, and the flow
+// moves it by the same arithmetic as any water.
+
+/// An oak hollow log lying along x.
+fn hollow_along_x() -> BlockId {
+    primitive_shared::hollow::hollow_log(primitive_shared::types::BLOCK_LOG, primitive_shared::types::Axis::X)
+        .expect("an oak hollow log")
+}
+
+/// Every eighth of water, plain and held.
+fn all_water(world: &TestWorld) -> u32 {
+    let mut total = 0;
+    for x in -REACH..=REACH {
+        for z in -REACH..=REACH {
+            for y in 0..12 {
+                total += u32::from(primitive_shared::held::water_in(world.get(x, y, z), world.held_at(x, y, z)));
+            }
+        }
+    }
+    total
+}
+
+/// Wakes every cell of the fixtures, as a chunk full of edits would.
+fn wake_everything(sim: &mut Water) {
+    for x in -REACH..=REACH {
+        for z in -REACH..=REACH {
+            for y in 1..6 {
+                sim.on_block_changed(x, y, z);
+            }
+        }
+    }
+}
+
+/// A channel a cell wide along x at y = 1, walled in stone, from x = -6 to
+/// x = 1: water in `wet` of it, the log at `log`, stone shutting both ends.
+fn a_channel(wet: std::ops::RangeInclusive<i32>, log: i32) -> TestWorld {
+    let world = floored();
+    for x in -7..=2 {
+        for z in [-1, 1] {
+            world.put(x, 1, z, BLOCK_STONE);
+            world.put(x, 2, z, BLOCK_STONE);
+        }
+    }
+    world.put(-7, 1, 0, BLOCK_STONE);
+    world.put(2, 1, 0, BLOCK_STONE);
+    for x in wet {
+        world.put(x, 1, 0, BLOCK_WATER);
+    }
+    world.put(log, 1, 0, hollow_along_x());
+    world
+}
+
 #[test]
-fn a_sunken_log_in_a_generated_pool_is_water_at_rest_and_a_hole_in_its_shell_settles() {
-    use primitive_shared::types::ChunkPos;
-    use primitive_shared::worldgen::{features_of_kind_in, FeatureKind, WorldGen};
-    let (gen, site, way) = [1337u32, 42, 7, 2024, 99, 31337]
-        .into_iter()
-        .find_map(|seed| {
-            let gen = WorldGen::new(seed);
-            features_of_kind_in(&gen, FeatureKind::SunkenLog, (-800, -800), (800, 800))
-                .into_iter()
-                .find_map(|site| site.log_way(&gen).filter(|way| way.top >= way.water).map(|way| (site, way)))
-                .map(|(site, way)| (gen, site, way))
-        })
-        .expect("no sunken log on six seeds");
-    // The chunks round the log, copied in from the floor of the log to
-    // above its top: a box twelve either way, and nothing beyond it, so
-    // only the cells inside it are woken and nothing leans on an edge.
-    let world = TestWorld::default();
-    let ground = way.mouth.1 - 1;
-    let (lowest, highest) = (ground - 6, way.top + 4);
-    let box_of = |reach: i32| {
-        (site.x - reach..=site.x + reach).flat_map(move |x| (site.z - reach..=site.z + reach).map(move |z| (x, z)))
-    };
-    let mut chunks = std::collections::HashMap::new();
-    for (x, z) in box_of(12) {
-        let (pos, lx, lz) = ChunkPos::from_global(x, z);
-        let chunk = chunks.entry((pos.x, pos.z)).or_insert_with(|| gen.generate_chunk(pos));
-        for y in lowest..=highest {
-            world.put(x, y, z, chunk.get(lx, y as usize, lz));
-        }
-    }
-    let snapshot = |world: &TestWorld| {
-        box_of(12).flat_map(|(x, z)| (lowest..=highest).map(move |y| (x, y, z))).map(|c| world.get(c.0, c.1, c.2)).collect::<Vec<_>>()
-    };
-    let wet = |world: &TestWorld| {
-        box_of(12)
-            .flat_map(|(x, z)| (lowest..=highest).map(move |y| (x, y, z)))
-            .filter(|&(x, y, z)| primitive_shared::types::is_liquid(world.get(x, y, z)))
-            .count()
-    };
+fn a_pool_fills_a_hollow_log_through_its_open_end_to_its_own_level_and_then_rests() {
+    let world = a_channel(-6..=-1, 0);
+    let before = all_water(&world);
     let mut sim = Water::new();
-    for (x, z) in box_of(5) {
-        for y in ground..=way.top + 1 {
-            sim.on_block_changed(x, y, z);
+    wake_everything(&mut sim);
+    settle(&mut sim, &world, 4000);
+    assert_eq!(sim.pending(), 0, "the water round a hollow log never came to rest");
+    assert_eq!(all_water(&world), before, "water was made or lost filling a hollow log");
+    let held = world.held_at(0, 1, 0);
+    let beside = fluid::depth(world.get(-1, 1, 0));
+    assert!(held > 0, "the pool never came into the log through its open end");
+    assert!(held.abs_diff(beside) <= 1, "the log holds {held} eighths beside a pool of {beside}");
+    // The log is still a log: the flow wrote its level, never water over it.
+    assert!(primitive_shared::hollow::is_hollow_log(world.get(0, 1, 0)));
+    // ...and at rest it stays at rest: woken again, nothing moves.
+    wake_everything(&mut sim);
+    let moved = settle(&mut sim, &world, 400);
+    assert!(moved.is_empty(), "a settled log and its pool moved again when woken: {moved:?}");
+    assert_eq!(world.held_at(0, 1, 0), held, "the log's level changed at rest");
+}
+
+#[test]
+fn water_along_a_hollow_logs_flank_never_gets_into_it_and_its_own_never_gets_out() {
+    // A log lying across a channel along z: water at both its flanks.
+    let world = floored();
+    for z in -6..=6 {
+        for x in [-1, 1] {
+            world.put(x, 1, z, BLOCK_STONE);
         }
+        world.put(0, 1, z, BLOCK_WATER);
     }
-    let at_rest = snapshot(&world);
-    let changes = settle(&mut sim, &world, 4000);
-    assert_eq!(sim.pending(), 0, "waking the water in a sunken log left work for ever");
-    assert!(changes.is_empty(), "the water in a sunken log at ({}, {}) was not at rest: {} cells moved", site.x, site.z, changes.len());
-    assert!(at_rest == snapshot(&world), "waking the water in a sunken log changed the world");
-    // ...then the shell is broken at the height of the hollow, on the
-    // side of the trunk, and the water round it is woken as a dug block
-    // wakes it.
-    let (dx, dz) = ((way.far.0 - way.mouth.0).signum(), (way.far.2 - way.mouth.2).signum());
-    let (px, pz) = (-dz, dx);
-    let wall = (1..=3)
-        .map(|k| (site.x + px * k, way.mouth.1, site.z + pz * k))
-        .find(|&(x, y, z)| primitive_shared::wood::is_log(world.get(x, y, z)))
-        .expect("no wood beside the middle of the sunken log at the height of its hollow");
-    let water_before = wet(&world);
-    world.put(wall.0, wall.1, wall.2, BLOCK_AIR);
-    sim.on_block_changed(wall.0, wall.1, wall.2);
-    settle(&mut sim, &world, 6000);
-    assert_eq!(sim.pending(), 0, "the water round a hole in the shell of a sunken log never came to rest");
-    assert!(primitive_shared::types::is_liquid(world.get(wall.0, wall.1, wall.2)), "the hole in the shell was not filled by the water beside it");
-    // Nothing spilled: no water stands over the pool's own level, and the
-    // pool lost no more than the hole's own cell.
-    for (x, z) in box_of(12) {
-        for y in way.water + 1..=highest {
-            assert!(!primitive_shared::types::is_liquid(world.get(x, y, z)), "water over the waterline at {:?} after the shell was broken", (x, y, z));
-        }
+    world.put(0, 1, -7, BLOCK_STONE);
+    world.put(0, 1, 7, BLOCK_STONE);
+    world.put(0, 1, 0, hollow_along_x());
+    // Its ends against the channel's stone walls: shut both ways.
+    let mut sim = Water::new();
+    wake_everything(&mut sim);
+    settle(&mut sim, &world, 2000);
+    assert_eq!(world.held_at(0, 1, 0), 0, "water came into a hollow log through its flank");
+    // The same log full, with air at its flanks: nothing leaves.
+    let world = floored();
+    world.put(0, 1, 0, hollow_along_x());
+    world.put(1, 1, 0, BLOCK_STONE);
+    world.put(-1, 1, 0, BLOCK_STONE);
+    world.set_held(0, 1, 0, fluid::SOURCE_DEPTH);
+    let mut sim = Water::new();
+    wake_everything(&mut sim);
+    settle(&mut sim, &world, 2000);
+    assert_eq!(world.held_at(0, 1, 0), fluid::SOURCE_DEPTH, "a hollow log's water ran out through its flank");
+    for z in [-1, 1] {
+        assert_eq!(world.get(0, 1, z), BLOCK_AIR, "water stood at the log's flank");
     }
-    assert!(wet(&world) <= water_before + 1, "a hole in the shell made water out of nothing");
+}
+
+#[test]
+fn a_hollow_logs_floor_and_roof_hold_water_in_and_out() {
+    // Up on stone at both ends, air under it and a column of water over it.
+    let world = floored();
+    world.put(-1, 2, 0, BLOCK_STONE);
+    world.put(1, 2, 0, BLOCK_STONE);
+    world.put(0, 2, 0, hollow_along_x());
+    world.set_held(0, 2, 0, 5);
+    world.put(0, 3, 0, BLOCK_WATER);
+    for (x, z) in [(1, 0), (-1, 0), (0, 1), (0, -1)] {
+        world.put(x, 3, z, BLOCK_STONE);
+    }
+    let mut sim = Water::new();
+    wake_everything(&mut sim);
+    settle(&mut sim, &world, 2000);
+    assert_eq!(world.held_at(0, 2, 0), 5, "water fell out of a hollow log's floor or into its roof");
+    assert_eq!(world.get(0, 1, 0), BLOCK_AIR, "water fell through a hollow log's floor");
+    assert_eq!(world.get(0, 3, 0), BLOCK_WATER, "the water on a hollow log's roof went into it");
+}
+
+#[test]
+fn a_full_hollow_log_in_a_full_pool_is_water_at_rest_and_never_writes_a_cell() {
+    // A pool of full water, the log in its middle full of it, as the
+    // generator lays one (`held::generated`).
+    let world = a_pool();
+    world.put(0, 1, 0, hollow_along_x());
+    world.set_held(0, 1, 0, fluid::SOURCE_DEPTH);
+    let before = all_water(&world);
+    let mut sim = Water::new();
+    wake_everything(&mut sim);
+    let moved = settle(&mut sim, &world, 400);
+    assert!(moved.is_empty(), "a full log in a full pool moved water: {moved:?}");
+    assert_eq!(world.held_at(0, 1, 0), fluid::SOURCE_DEPTH);
+    assert_eq!(all_water(&world), before);
+}
+
+#[test]
+fn a_full_hollow_log_drains_through_its_open_end_and_loses_nothing() {
+    // A log full of water with an open floor of a channel past one end, and
+    // no pool behind it.
+    let world = a_channel(-6..=-6, 0);
+    world.put(-6, 1, 0, BLOCK_STONE);
+    world.put(2, 1, 0, BLOCK_AIR);
+    for x in 1..=6 {
+        world.put(x, 1, -1, BLOCK_STONE);
+        world.put(x, 1, 1, BLOCK_STONE);
+    }
+    world.put(7, 1, 0, BLOCK_STONE);
+    world.set_held(0, 1, 0, fluid::SOURCE_DEPTH);
+    let before = all_water(&world);
+    let mut sim = Water::new();
+    wake_everything(&mut sim);
+    settle(&mut sim, &world, 4000);
+    assert_eq!(sim.pending(), 0, "the water out of a log never came to rest");
+    assert_eq!(all_water(&world), before, "water was made or lost draining a hollow log");
+    assert!(world.held_at(0, 1, 0) < fluid::SOURCE_DEPTH, "no water left the log through its open end");
+    assert!(fluid::depth(world.get(1, 1, 0)) > 0, "nothing ran out of the log's end");
 }

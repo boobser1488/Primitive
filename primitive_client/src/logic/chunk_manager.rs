@@ -197,6 +197,12 @@ pub struct ChunkManager {
     /// reason -- the message and the chunk arrive in either order. Read by
     /// the mesher through `pit_pottery_in`.
     pit_pottery: HashMap<(i32, i32, i32), Vec<BlockId>>,
+    /// **The water each chunk's cells hold beside their blocks**
+    /// (`primitive_shared::held`), as the server last said
+    /// (`ServerMessage::HeldWater`), by chunk. Forgotten when the chunk is
+    /// sent again (`note_arrival`), since its own comes right behind it, and
+    /// when it is let go. Read by the mesher through `held_in`.
+    held: HashMap<ChunkPos, primitive_shared::held::HeldCells>,
     /// What lies in each cell a hand set something down in, as the server
     /// last said (`ServerMessage::SetDownItem`): `pit_pottery`'s arrangement,
     /// for its reason. Read by the frame, which draws each lying down
@@ -343,6 +349,7 @@ impl ChunkManager {
             body_worn: HashMap::new(),
             body_figures: HashMap::new(),
             pit_pottery: HashMap::new(),
+            held: HashMap::new(),
             set_down: HashMap::new(),
             lids: HashMap::new(),
             lid_handover: false,
@@ -533,6 +540,39 @@ impl ChunkManager {
             let rest = primitive_shared::geometry::set_down_rest(near(0, 0, 0), near).unwrap_or([0.0; 3]);
             (cell, block, item, rest)
         })
+    }
+
+    /// What the server says the cells of a chunk hold beside their blocks:
+    /// every one of them (`whole`), or the ones that changed, a level of
+    /// nought taking a cell out.
+    pub fn apply_held(&mut self, chunk: ChunkPos, cells: &[(u32, u8)], whole: bool) {
+        let held = self.held.entry(chunk).or_default();
+        if whole {
+            held.clear();
+        }
+        for &(index, depth) in cells {
+            primitive_shared::held::set_level(held, index, depth);
+        }
+        if held.is_empty() {
+            self.held.remove(&chunk);
+        }
+    }
+
+    /// The cells of a chunk that hold water beside their blocks, for the
+    /// mesher (`Neighbourhood::set_held`). Nearly always empty.
+    pub fn held_in(&self, pos: ChunkPos) -> primitive_shared::held::HeldCells {
+        self.held.get(&pos).cloned().unwrap_or_default()
+    }
+
+    /// How much water a cell holds beside its block, as the server last said.
+    pub fn held_water(&self, gx: i32, gy: i32, gz: i32) -> u8 {
+        if gy < 0 || gy as usize >= CHUNK_SIZE_Y {
+            return 0;
+        }
+        let (pos, lx, lz) = ChunkPos::from_global(gx, gz);
+        self.held
+            .get(&pos)
+            .map_or(0, |cells| primitive_shared::held::level_at(cells, primitive_shared::types::Chunk::index(lx, gy as usize, lz) as u32))
     }
 
     /// What the server says is in the pit kiln at this cell.
@@ -955,6 +995,9 @@ impl ChunkManager {
     pub fn note_arrival(&mut self, pos: ChunkPos) {
         self.pending.remove(&pos);
         self.arrived.insert(pos);
+        // The water its holders held is the old copy's: this one's comes
+        // right behind it (`ServerMessage::HeldWater`), and none is none.
+        self.held.remove(&pos);
     }
 
     /// Takes a chunk in, and hands back the shared copy.
@@ -1008,6 +1051,7 @@ impl ChunkManager {
         self.forget_bodies(pos, true);
         self.loaded.remove(&pos);
         self.trunks.remove(&pos);
+        self.held.remove(&pos);
         self.pending.remove(&pos);
         self.arrived.remove(&pos);
     }

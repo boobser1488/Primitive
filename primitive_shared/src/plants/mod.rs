@@ -11,6 +11,7 @@
 //! | `palm`       | where a palm's trunk is |
 //! | `opuntia`    | the prickly pear: grown, picked and planted |
 //! | `fall`       | a felled tree coming down, as both sides draw it |
+//! | `hollow`     | a lying log rotted out to a tube: its walls, its wood, how it lies |
 
 pub mod plant_spot;
 pub mod plant_form;
@@ -20,3 +21,4 @@ pub mod branch;
 pub mod palm;
 pub mod opuntia;
 pub mod fall;
+pub mod hollow;

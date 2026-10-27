@@ -173,6 +173,18 @@ pub fn for_each_block_box(
         return;
     }
 
+    // **A hollow log is its four walls** (`hollow::walls`): what a hare
+    // runs through and a dropped stone rolls into is the core the eye sees
+    // through. Its row's cube would have been a log a player saw daylight
+    // through and could not put a stick into.
+    if crate::hollow::is_hollow_log(block) {
+        let (x, y, z) = (bx as f32, by as f32, bz as f32);
+        for (min, max) in crate::hollow::walls(crate::hollow::axis(block)) {
+            visit([x + min[0], y + min[1], z + min[2]], [x + max[0], y + max[1], z + max[2]]);
+        }
+        return;
+    }
+
     // **A wild hive is a comb against a trunk**, not a cube of its cell: the
     // box is the half of the cell next to the tree (`types::hive_side`), so
     // a player climbing brushes the comb where the comb is drawn.

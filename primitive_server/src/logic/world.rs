@@ -71,6 +71,9 @@ struct CachedChunk {
     /// same process as the client and its own copy of the same world. See
     /// `tests/chunk_cache_memory.rs`.
     chunk: Arc<PackedChunk>,
+    /// The water its cells hold beside their blocks (`primitive_shared::held`):
+    /// what generation gave, with the overlay (`World::held`) over it.
+    held: primitive_shared::held::HeldCells,
     /// When this chunk was last read, as milliseconds since the world
     /// was created.
     ///
@@ -192,6 +195,32 @@ pub struct World {
     /// a held drought is `/drought`'s, and NaN is "not held".
     drought_day: AtomicU32,
     drought_held: AtomicU32,
+    /// **The water cells hold beside their blocks** (`primitive_shared::held`),
+    /// every level ever written, by chunk and flat index -- noughts too, which
+    /// say "dry now" over a holder the generator laid full. The overlay the
+    /// block edits are (`edits`), for the same reason: generation gives the
+    /// rest (`held::generated`), so an evicted chunk comes back the same.
+    held: RwLock<HashMap<ChunkPos, HashMap<u32, u8>>>,
+    /// Held levels written since the tick last sent them
+    /// ([`World::take_held_changes`]): the block under them did not change,
+    /// so no block change carries them to the clients.
+    held_changes: std::sync::Mutex<Vec<HeldChange>>,
+}
+
+/// A held level written: the cell, and the eighths now in it.
+pub type HeldChange = ((i32, i32, i32), u8);
+
+/// The file the held water's overlay is saved in, beside `edits.bin`: a file
+/// of its own, so a save written before it reads as one with none, and the
+/// edits' format is the one it always was.
+const HELD_FILE: &str = "held.bin";
+const HELD_FORMAT_VERSION: u32 = 1;
+
+#[derive(Serialize, Deserialize)]
+struct HeldFile {
+    version: u32,
+    /// (chunk, [(flat index, eighths)]), noughts included.
+    held: Vec<(ChunkPos, Vec<(u32, u8)>)>,
 }
 
 /// The most chunk arrivals kept between two ticks. A tick drains them all;
@@ -343,6 +372,8 @@ impl World {
             arrivals: std::sync::Mutex::new(Vec::new()),
             drought_day: AtomicU32::new(0.0f32.to_bits()),
             drought_held: AtomicU32::new(f32::NAN.to_bits()),
+            held: RwLock::new(HashMap::new()),
+            held_changes: std::sync::Mutex::new(Vec::new()),
         }
     }
 
@@ -925,11 +956,28 @@ impl World {
                 }
             }
         }
+        // **The water its holders hold**: what generation gives them, read off
+        // the blocks as they now stand (`held::generated`), and every level
+        // written since over it. A palette check per section finds the
+        // holders, so a chunk with none costs a few dozen lookups.
+        let mut held = primitive_shared::held::HeldCells::new();
+        packed.cells_where(primitive_shared::held::holds, |x, y, z| {
+            if primitive_shared::held::generated_at(x, y, z, |x, y, z| packed.get(x, y, z)) {
+                held.push((Chunk::index(x, y, z) as u32, primitive_shared::fluid::SOURCE_DEPTH));
+            }
+        });
+        held.sort_unstable();
+        if let Some(written) = self.held.read().unwrap_or_else(|e| e.into_inner()).get(&pos) {
+            for (&index, &depth) in written {
+                primitive_shared::held::set_level(&mut held, index, depth);
+            }
+        }
         let arc = Arc::new(packed);
         guard.chunks.insert(
             pos,
             CachedChunk {
                 chunk: Arc::clone(&arc),
+                held,
                 last_access: AtomicU64::new(self.stamp()),
             },
         );
@@ -1001,11 +1049,86 @@ impl World {
         // mutate underneath it.
         let shard = &self.shards[Self::shard_index(pos)];
         let mut guard = shard.write().unwrap_or_else(|e| e.into_inner());
+        let mut spilled = false;
         if let Some(entry) = guard.chunks.get_mut(&pos) {
             Arc::make_mut(&mut entry.chunk).set(lx, gy as usize, lz, block);
             *entry.last_access.get_mut() = self.stamp();
+            // **Held water is the holder's**: a cell whose holder is gone holds
+            // none. What the holder held is the writer's to put back as water
+            // (`held::left_behind`); this only makes sure the layer never
+            // keeps a level for a block that cannot hold it.
+            if !primitive_shared::held::holds(block) && primitive_shared::held::level_at(&entry.held, index) > 0 {
+                primitive_shared::held::set_level(&mut entry.held, index, 0);
+                spilled = true;
+            }
+        }
+        drop(guard);
+        if spilled {
+            self.write_held(pos, index, (gx, gy, gz), 0);
         }
         true
+    }
+
+    /// **How much water a cell holds beside its block** (`primitive_shared::held`),
+    /// in eighths; `None` where the chunk is not loaded. Nought for every cell
+    /// that is not a holder.
+    pub fn held_water(&self, gx: i32, gy: i32, gz: i32) -> Option<u8> {
+        if gy < 0 || gy as usize >= CHUNK_SIZE_Y {
+            return Some(0);
+        }
+        let gx = self.gen.wrap().wrap_block(gx);
+        let (pos, lx, lz) = ChunkPos::from_global(gx, gz);
+        let shard = &self.shards[Self::shard_index(pos)];
+        let guard = shard.read().unwrap_or_else(|e| e.into_inner());
+        let entry = guard.chunks.get(&pos)?;
+        Some(primitive_shared::held::level_at(&entry.held, Chunk::index(lx, gy as usize, lz) as u32))
+    }
+
+    /// Writes the water a holder holds, and tells the clients on the next tick
+    /// ([`World::take_held_changes`]). False out of the world's height or where
+    /// the cell holds no holder.
+    pub fn set_held_water(&self, gx: i32, gy: i32, gz: i32, depth: u8) -> bool {
+        if gy < 0 || gy as usize >= CHUNK_SIZE_Y {
+            return false;
+        }
+        let gx = self.gen.wrap().wrap_block(gx);
+        if !self.cached_block(gx, gy, gz).is_some_and(primitive_shared::held::holds) {
+            return false;
+        }
+        let depth = depth.min(primitive_shared::fluid::SOURCE_DEPTH);
+        let (pos, lx, lz) = ChunkPos::from_global(gx, gz);
+        let index = Chunk::index(lx, gy as usize, lz) as u32;
+        {
+            let shard = &self.shards[Self::shard_index(pos)];
+            let mut guard = shard.write().unwrap_or_else(|e| e.into_inner());
+            if let Some(entry) = guard.chunks.get_mut(&pos) {
+                primitive_shared::held::set_level(&mut entry.held, index, depth);
+            }
+        }
+        self.write_held(pos, index, (gx, gy, gz), depth);
+        true
+    }
+
+    /// Into the overlay, the journal of what to tell, and the count of what
+    /// is unsaved.
+    fn write_held(&self, pos: ChunkPos, index: u32, at: (i32, i32, i32), depth: u8) {
+        self.held.write().unwrap_or_else(|e| e.into_inner()).entry(pos).or_default().insert(index, depth);
+        self.held_changes.lock().unwrap_or_else(|e| e.into_inner()).push((at, depth));
+        self.dirty.fetch_add(1, Ordering::Relaxed);
+    }
+
+    /// Every cell of a cached chunk that holds water, for the message that
+    /// follows the chunk to a client (`ServerMessage::HeldWater`). Empty for a
+    /// chunk that is not cached or holds none.
+    pub fn held_in(&self, pos: ChunkPos) -> primitive_shared::held::HeldCells {
+        let shard = &self.shards[Self::shard_index(pos)];
+        let guard = shard.read().unwrap_or_else(|e| e.into_inner());
+        guard.chunks.get(&pos).map(|entry| entry.held.clone()).unwrap_or_default()
+    }
+
+    /// The held levels written since the last call, for the tick to send.
+    pub fn take_held_changes(&self) -> Vec<HeldChange> {
+        std::mem::take(&mut *self.held_changes.lock().unwrap_or_else(|e| e.into_inner()))
     }
 
     /// **What `set_block` writes for `block` here**: `block` -- except air
@@ -1143,8 +1266,52 @@ impl World {
         std::fs::write(&tmp_path, &bytes)?;
         std::fs::rename(&tmp_path, &final_path)?;
 
+        // **The held water beside it**, the same way: written whole, then
+        // renamed over the old one.
+        let held = {
+            let held = self.held.read().unwrap_or_else(|e| e.into_inner());
+            HeldFile {
+                version: HELD_FORMAT_VERSION,
+                held: held
+                    .iter()
+                    .map(|(&pos, cells)| {
+                        let mut v: Vec<(u32, u8)> = cells.iter().map(|(&i, &d)| (i, d)).collect();
+                        v.sort_unstable();
+                        (pos, v)
+                    })
+                    .collect(),
+            }
+        };
+        let bytes = bincode::serialize(&held).map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))?;
+        let held_path = dir.join(HELD_FILE);
+        let tmp_path = held_path.with_extension("bin.tmp");
+        std::fs::write(&tmp_path, &bytes)?;
+        std::fs::rename(&tmp_path, &held_path)?;
+
         self.dirty.store(0, Ordering::Relaxed);
         Ok(block_count)
+    }
+
+    /// Reads the held water's overlay back (`HELD_FILE`). A missing file is a
+    /// world with none, which every world saved before it is.
+    fn load_held(&self, dir: &Path) -> std::io::Result<()> {
+        let bytes = match std::fs::read(dir.join(HELD_FILE)) {
+            Ok(b) => b,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+            Err(e) => return Err(e),
+        };
+        let file: HeldFile = bincode::deserialize(&bytes).map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))?;
+        if file.version != HELD_FORMAT_VERSION {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                format!("held water is format v{}, this server speaks v{}", file.version, HELD_FORMAT_VERSION),
+            ));
+        }
+        let mut held = self.held.write().unwrap_or_else(|e| e.into_inner());
+        for (pos, cells) in file.held {
+            held.entry(pos).or_default().extend(cells);
+        }
+        Ok(())
     }
 
     /// Loads a previously saved overlay. A missing file is not an error
@@ -1176,6 +1343,7 @@ impl World {
             );
         }
 
+        self.load_held(dir)?;
         let mut count = 0;
         {
             let mut edits = self.edits.write().unwrap_or_else(|e| e.into_inner());
@@ -1372,6 +1540,18 @@ impl crate::logic::falling::BlockWorld for World {
 
     fn set(&self, gx: i32, gy: i32, gz: i32, block: BlockId) {
         self.set_block(gx, gy, gz, block);
+    }
+
+    fn held(&self, gx: i32, gy: i32, gz: i32) -> Option<u8> {
+        self.held_water(gx, gy, gz)
+    }
+
+    fn set_held(&self, gx: i32, gy: i32, gz: i32, depth: u8) {
+        self.set_held_water(gx, gy, gz, depth);
+    }
+
+    fn keeps_held(&self) -> bool {
+        true
     }
 
     /// Straight from the generator: a pure function of the seed and the

@@ -125,21 +125,6 @@ fn a_fallen_trunk_lies_on_the_ground_rather_than_over_a_hole() {
     let gen = WorldGen::new(1337);
     let mut lying = 0;
     let mut floating = 0;
-    // **The wood of a hollow log is not deadfall.** Its roof is a course of
-    // log with the hollow under it by design, held at both sides, and at the
-    // bar this test counts from (`terrain + 2`) the roof of the thin one is
-    // inside the count: three cells on this seed. Taken from the logs' own
-    // plans, so a trunk that really floats next to one is still counted.
-    let mut roofs = std::collections::HashSet::new();
-    for kind in [features::FeatureKind::HollowLog, features::FeatureKind::SunkenLog] {
-        for site in features::features_of_kind_in(&gen, kind, (-17 * 16, -17 * 16), (17 * 16, 17 * 16)) {
-            gen.plan_feature(&site, &mut |x, y, z, id, _| {
-                if crate::wood::is_log(id) {
-                    roofs.insert((x, y, z));
-                }
-            });
-        }
-    }
     // Twenty-eight chunks a side: the dead wood that lays most of the
     // deadfall is a rare burnt patch now (`WorldGen::burnt`), and
     // twenty-four a side found ninety-two cells -- too few to trust a
@@ -176,13 +161,6 @@ fn a_fallen_trunk_lies_on_the_ground_rather_than_over_a_hole() {
                             chunk.pos.z * CHUNK_SIZE_Z as i32 + lz as i32,
                         );
                         if y as i32 > terrain + 2 {
-                            continue;
-                        }
-                        let (gx, gz) = (
-                            chunk.pos.x * CHUNK_SIZE_X as i32 + lx as i32,
-                            chunk.pos.z * CHUNK_SIZE_Z as i32 + lz as i32,
-                        );
-                        if roofs.contains(&(gx, y as i32, gz)) {
                             continue;
                         }
                         lying += 1;

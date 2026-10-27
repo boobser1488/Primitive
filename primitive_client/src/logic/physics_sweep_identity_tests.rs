@@ -33,6 +33,11 @@ fn partial_blocks() -> Vec<primitive_shared::types::BlockId> {
         // asks (did the collider move?). The sheets' own boxes are held where
         // they are made (`ice_tests`, `scenario::ice_tests`).
         .filter(|&id| !primitive_shared::ice::is_sheet(id))
+        // ...nor the hollow logs (`hollow`), for the same reason: thirty-two
+        // new ids (four woods, four ways to lie) would be a different walk.
+        // Their walls are held where they are made (`hollow`'s tests, and
+        // `scenario::hollow_tests` walking into one under the anticheat).
+        .filter(|&id| !primitive_shared::hollow::is_hollow_log(id))
         .filter(|&id| {
             let mut boxes = Vec::new();
             primitive_shared::geometry::for_each_block_box(id, 0, 0, 0, |_, _, _| BLOCK_AIR, |lo, hi| boxes.push((lo, hi)));

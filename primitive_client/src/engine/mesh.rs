@@ -2002,6 +2002,11 @@ pub struct Neighbourhood {
     /// A list for `pottery`'s reason, and usually an empty one: a chest
     /// somebody has open is one cell in a world of them.
     swung_lids: Vec<(i32, i32, i32)>,
+    /// The water the cells of this chunk hold beside their blocks
+    /// (`primitive_shared::held`), as the server last said. Set after `fill`
+    /// by the callers that have it (`set_held`), cleared by `fill`, like the
+    /// pottery: a snapshot nobody told draws every hollow log dry.
+    held: primitive_shared::held::HeldCells,
     /// How much thickness the stones and sticks of this chunk are given
     /// (`relief`). Set after `fill` by the dispatch, which knows how far the
     /// chunk is from the player (`lod::stones_at`); reset by `fill` to the
@@ -2558,6 +2563,9 @@ pub(crate) fn drawn_as_model(id: BlockId) -> bool {
         // A pit kiln is pots, fibre or logs in a hole (`pit_kiln_block`), and
         // the floor of the pit shows between the pots.
         || primitive_shared::pit::is_pit_kiln(id)
+        // ...and a hollow log is its walls (`hollow_log_block`): its floor
+        // is whole, but the faces beside it show through the core.
+        || primitive_shared::hollow::is_hollow_log(id)
         // ...and an unlit pile of logs is its logs (`log_pile_block`): one
         // log lies in the middle of its cell with the grass round it.
         || primitive_shared::pit::pile_extent(id).is_some()
@@ -2973,6 +2981,22 @@ impl Neighbourhood {
         self.swung_lids = lids;
     }
 
+    /// The water this chunk's cells hold beside their blocks
+    /// (`ChunkManager::held_in`, `primitive_shared::held`).
+    pub fn set_held(&mut self, held: primitive_shared::held::HeldCells) {
+        self.held = held;
+    }
+
+    /// How much water the cell at chunk-local `(x, y, z)` holds beside its
+    /// block. Nought for a snapshot nobody told.
+    fn held_at(&self, x: i32, y: i32, z: i32) -> u8 {
+        if self.held.is_empty() || y < 0 || y >= CHUNK_SIZE_Y as i32 {
+            return 0;
+        }
+        let index = primitive_shared::types::Chunk::index(x as usize, y as usize, z as usize) as u32;
+        primitive_shared::held::level_at(&self.held, index)
+    }
+
     /// The lids this neighbourhood's mesh leaves out, for the frame to take
     /// over when the mesh lands (`ChunkManager::note_meshed_lids`).
     pub fn swung_lids(&self) -> &[(i32, i32, i32)] {
@@ -3050,6 +3074,7 @@ impl Default for Neighbourhood {
             coarse: false,
             pottery: Vec::new(),
             swung_lids: Vec::new(),
+            held: Vec::new(),
             stone_detail: crate::engine::lod::StoneDetail::Full,
             leaves_solid: false,
             hollow_crowns: false,
@@ -3113,6 +3138,8 @@ impl Neighbourhood {
         // ...nor last chunk's open chest, which would take the lid off a
         // shut one here and leave it off until something edited the chunk.
         self.swung_lids.clear();
+        // ...nor last chunk's water in this chunk's logs.
+        self.held.clear();
         // ...and a far chunk's flat stones do not follow the snapshot to a
         // near one.
         self.stone_detail = crate::engine::lod::StoneDetail::Full;
@@ -4024,7 +4051,36 @@ pub fn build_mesh(
                 // **Drowned wood is the same bargain with a post for a
                 // sprite** (`types::BLOCK_DROWNED_BOUGH`): the snag's bark,
                 // joined to the dry piece over the surface, and the pool.
-                let id = if primitive_shared::types::stands_in_water(id) {
+                // A hollow log is its four walls -- see `hollow_log_block` --
+                // **and the water it holds** (`held`): the cell's own level,
+                // drawn by the cube path below as a cell of that much water,
+                // with the faces its walls shut left out (`held_open`). The
+                // surface is the top face, inside the core where the level is
+                // between the floor and the roof and buried in the roof where
+                // it is full. The water round a log draws no wall into it
+                // (`seen_by_water`), so a log in a pool is one body of water
+                // with the pool, with no pane at its ends and no air in its
+                // core. Dry, it is the walls and nothing else.
+                let mut held_open = primitive_shared::held::ALL_FACES;
+                let id = if primitive_shared::hollow::is_hollow_log(id) {
+                    let near = [(0, 1, 0), (0, -1, 0), (1, 0, 0), (-1, 0, 0), (0, 0, 1), (0, 0, -1)]
+                        .map(|(dx, dy, dz)| cache.block_near(cell, y, dx, dy, dz));
+                    hollow_log_block(
+                        [x as f32, y as f32, z as f32],
+                        id,
+                        near,
+                        textures,
+                        model_light(cache, cell, y, cover_table),
+                        vertices,
+                        indices,
+                    );
+                    let held = cache.held_at(x, y, z);
+                    if held == 0 {
+                        continue;
+                    }
+                    held_open = primitive_shared::held::open_faces(id);
+                    primitive_shared::fluid::with_depth(held)
+                } else if primitive_shared::types::stands_in_water(id) {
                     if primitive_shared::types::is_branch(id) {
                         branch_block(
                             [x as f32, y as f32, z as f32],
@@ -4668,6 +4724,7 @@ pub fn build_mesh(
                         }
                         continue;
                     }
+
 
                     // An unlit pile of logs is the logs, lying -- see
                     // `log_pile_block`. Alight it stays the cube of fire its
@@ -5399,6 +5456,13 @@ pub fn build_mesh(
                 #[cfg(test)]
                 let faces_started = phase_clock::started();
                 for (face_index, face) in face_defs.iter().enumerate() {
+                    // **A holder's water keeps to its open faces** (`held`):
+                    // a face of it its walls shut would be a pane of water in
+                    // the plane of the bark. Never the top, which is the
+                    // surface and lies inside the cell.
+                    if face_index != 0 && held_open & (1 << face_index) == 0 {
+                        continue;
+                    }
                     // **Moss is a picture, not a wash.** The face wears the
                     // block's own side with moss grown over it
                     // (`texture::mossy`); the tint is what it used to be and
@@ -9701,6 +9765,122 @@ pub(crate) fn log_pile_block(
     }
 }
 
+/// **A hollow log** (`primitive_shared::hollow`): its four walls, in the
+/// bark and the end grain of the log it rotted out of, with the punk wood of
+/// the row's own bottom picture lining the core.
+///
+/// **The lying log's own picture, texel for texel.** The walls are written
+/// where they lie in the cell, and every face wears the piece of its picture
+/// that the cube path would put there on a lying log of the same wood
+/// (`face_uv`, then the lying block's quarter turn, `axis_uv_turn`). So the
+/// bark runs along the trunk exactly as the sound log's beside it does, and
+/// the ends are that log's own end picture with the hole cut out of it -- a
+/// ring round a hole in the wood's own colours, with no picture of a ring
+/// drawn for it. `mesh_hollow_tests` holds the two to each other face by
+/// face. **This replaced a tube written standing and laid down by a quarter
+/// turn**, as the log pile's logs are (`log_pile_block`): the grain came out
+/// along the trunk, but turned half round on the flanks and a quarter round
+/// on the ends, and a birch's dashes read as big upright ovals beside the
+/// lying birch next to it.
+///
+/// **An outer face is left out where it is buried** (`near`, the six cells
+/// round it in the mesher's face order): against anything opaque, and
+/// against another hollow log wherever that log's face toward this one is
+/// whole, or both faces are ends -- a row of hollow logs is one tube, with
+/// no rings drawn inside it where two cells meet. A whole side against
+/// another log's end stays: the end has a hole in it.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn hollow_log_block(
+    at: [f32; 3],
+    block: BlockId,
+    near: [BlockId; 6],
+    textures: &crate::engine::texture::FaceLayers,
+    light: u8,
+    vertices: &mut Vec<Vertex>,
+    indices: &mut Vec<u32>,
+) {
+    use primitive_shared::hollow;
+    use primitive_shared::types::Axis;
+    let axis = hollow::axis(block);
+    let lying = primitive_shared::types::oriented(hollow::log_of(block), axis);
+    let inside = textures.layer_for_face(primitive_shared::types::BLOCK_HOLLOW_LOG, crate::engine::texture::FACE_BOTTOM);
+    let (sky, block_light) = (light & 0x0F, (light >> 4) & 0x0F);
+    // Which axis each world face looks along: 0 y, 1 x, 2 z, by pairs.
+    let face_axis = |face: usize| match face / 2 {
+        1 => Axis::X,
+        2 => Axis::Z,
+        _ => Axis::Y,
+    };
+    let buried = |face: usize| {
+        let next = near[face];
+        if primitive_shared::types::is_opaque(next) {
+            return true;
+        }
+        if !hollow::is_hollow_log(next) {
+            return false;
+        }
+        let looking = face_axis(face);
+        let theirs_is_an_end = hollow::axis(next) == looking;
+        !theirs_is_an_end || axis == looking
+    };
+    // The lying log's picture on each world face, and its quarter turn: the
+    // bark and the ends as the cube path draws the sound log.
+    let pictures: [u32; 6] = std::array::from_fn(|face| textures.layer_for_face(lying, face));
+    let turns: [u32; 6] = std::array::from_fn(|face| axis_uv_turn(axis, face));
+    let (core_lo, core_hi) = hollow::core(axis);
+    for (lo, hi) in hollow::walls(axis) {
+        let mut open = 0u8;
+        let mut layers = pictures;
+        for (face, layer) in layers.iter_mut().enumerate() {
+            let (normal, outward) = match face {
+                0 => (1, 1.0),
+                1 => (1, -1.0),
+                2 => (0, 1.0),
+                3 => (0, -1.0),
+                4 => (2, 1.0),
+                _ => (2, -1.0),
+            };
+            let plane = if outward > 0.0 { hi[normal] } else { lo[normal] };
+            if plane <= 0.0 || plane >= 1.0 {
+                // On the cell's own face: bark or an end, unless buried.
+                if buried(face) {
+                    open |= 1 << face;
+                }
+                continue;
+            }
+            // Inside the cell: the core's lining if the face looks into the
+            // core, and buried in the next wall if it does not.
+            let mut probe = [0.0f32; 3];
+            for k in 0..3 {
+                probe[k] = (lo[k] + hi[k]) * 0.5;
+            }
+            probe[normal] = plane + outward * 0.01;
+            let in_core = (0..3).all(|k| probe[k] > core_lo[k] && probe[k] < core_hi[k]);
+            if in_core {
+                *layer = inside;
+            } else {
+                open |= 1 << face;
+            }
+        }
+        push_box_with_turns(
+            at,
+            lo.map(|c| c * 16.0),
+            hi.map(|c| c * 16.0),
+            0,
+            None,
+            layers,
+            true,
+            sky,
+            block_light,
+            0,
+            open,
+            turns,
+            vertices,
+            indices,
+        );
+    }
+}
+
 // ---- the torch ----
 //
 // **One head, on every torch there is.** A torch is a stick with a wad bound
@@ -11878,6 +12058,30 @@ fn push_box_as_written(
     vertices: &mut Vec<Vertex>,
     indices: &mut Vec<u32>,
 ) {
+    push_box_with_turns(at, from, to, quarters, swing, layers, cropped, sky, block_light, tint, open, [0; 6], vertices, indices);
+}
+
+/// `push_box_as_written`, with each face's piece of the picture given a
+/// quarter turn of its own (`turned_uv`), on a cropped box: what a lying
+/// block's model needs to wear its picture the way the cube path lays it on
+/// the lying cube (`axis_uv_turn`). See `hollow_log_block`.
+#[allow(clippy::too_many_arguments)]
+fn push_box_with_turns(
+    at: [f32; 3],
+    from: [f32; 3],
+    to: [f32; 3],
+    quarters: u32,
+    swing: Option<Swing>,
+    layers: [u32; 6],
+    cropped: bool,
+    sky: u8,
+    block_light: u8,
+    tint: u32,
+    open: u8,
+    uv_turns: [u32; 6],
+    vertices: &mut Vec<Vertex>,
+    indices: &mut Vec<u32>,
+) {
     // About the centre of the cell, in the same direction `Facing`
     // counts: anticlockwise from north.
     let turn = |x: f32, z: f32| -> (f32, f32) {
@@ -11998,7 +12202,7 @@ fn push_box_as_written(
         let place = |corner: [f32; 3]| {
             let uv = face_uv(face, corner);
             if cropped {
-                uv
+                turned_uv(uv, uv_turns[face])
             } else {
                 // The middle, to the texel: a face an odd number of
                 // sixteenths across cannot be centred on a picture sixteen
@@ -12674,6 +12878,11 @@ mod loose_material_tests;
 #[cfg(test)]
 #[path = "mesh_plant_tests.rs"]
 mod plant_tests;
+
+/// A hollow log wears a lying log's bark and ends, texel for texel.
+#[cfg(test)]
+#[path = "mesh_hollow_tests.rs"]
+mod hollow_tests;
 
 /// Leaves and sprites are both alpha cutouts and are still kept apart.
 #[cfg(test)]

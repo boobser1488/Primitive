@@ -4660,7 +4660,10 @@ fn mushrooms_are_underground_and_bushes_are_not() {
                             (0..CHUNK_SIZE_X as i32).contains(&nx)
                                 && (0..CHUNK_SIZE_Z as i32).contains(&nz)
                                 && (y.saturating_sub(1)..=(y + 1).min(CHUNK_SIZE_Y - 1)).any(|ny| {
-                                    crate::wood::is_log(chunk.get(nx as usize, ny, nz as usize))
+                                    // ...or a hollow one, which is deadfall
+                                    // gone further (`hollow`).
+                                    let lying = chunk.get(nx as usize, ny, nz as usize);
+                                    crate::wood::is_log(lying) || crate::hollow::is_hollow_log(lying)
                                 })
                         });
                         if by_a_log {

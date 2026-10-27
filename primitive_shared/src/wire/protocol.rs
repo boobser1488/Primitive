@@ -777,7 +777,13 @@ pub type PlayerId = u64;
 /// appended: a blade dropped on a hare, a bird or a fox carried whole
 /// (`carcass::carried_whole`). An 81 server reads a variant it has never
 /// heard of.
-pub const PROTOCOL_VERSION: u32 = 82;
+///
+/// **83: water held beside a block** (`held`) -- block 1005, the hollow log,
+/// and `ServerMessage::HeldWater` appended: the cells of a chunk that hold
+/// water beside their block, sent behind the chunk and as a patch when one
+/// changes. An 82 client reads block 1005 as an id it does not know and the
+/// message as a variant it has never heard of.
+pub const PROTOCOL_VERSION: u32 = 83;
 
 /// How often the server tells every client what the clock reads, in the
 /// server's own seconds (its ticks, not the wall).
@@ -3835,6 +3841,20 @@ pub enum ServerMessage {
     IceCracked {
         at: (f64, f64, f64),
     },
+    /// **The water a chunk's cells hold beside their blocks** (`held`): a
+    /// hollow log full of its pool. `whole` is every such cell of the chunk,
+    /// sent right behind `ChunkData` (and nothing sent is none); otherwise
+    /// the cells that changed, a level of nought taking one out.
+    ///
+    /// **Its own message, not a field of the chunk or of a block change**:
+    /// `Chunk` is built by hand in two hundred places, and `BlockChange` is
+    /// a block -- the held water changes while the block does not. Appended
+    /// on eighty-three, so every earlier message keeps its tag.
+    HeldWater {
+        chunk: ChunkPos,
+        cells: Vec<(u32, u8)>,
+        whole: bool,
+    },
 }
 
 impl ClientMessage {
@@ -3982,6 +4002,8 @@ impl ServerMessage {
                     std::sync::Arc::make_mut(data).pos.x = pos;
                 }
             }
+            // ...and the water its cells hold, with it (`held`).
+            ServerMessage::HeldWater { chunk: pos, .. } => pos.x = wrap.near_chunk(pos.x, chunk),
             ServerMessage::BlockUpdate(change) => near_block(&mut change.global_x),
             ServerMessage::BlockUpdates(changes) => {
                 for change in changes {

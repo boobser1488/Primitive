@@ -114,6 +114,54 @@ fn save_and_load_roundtrip() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// **The water a hollow log holds is the world's, saved and rebuilt**
+/// (`primitive_shared::held`): kept in its own file beside the edits, put
+/// back over a chunk regenerated after eviction, taken away with the log,
+/// and journalled for the clients.
+#[test]
+fn the_water_a_hollow_log_holds_is_saved_reloaded_and_goes_with_the_log() {
+    let dir = std::env::temp_dir().join(format!("primitive_test_held_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let log = primitive_shared::hollow::hollow_log(primitive_shared::types::BLOCK_LOG, primitive_shared::types::Axis::X).unwrap();
+    let (x, y, z) = (10, 25, -30);
+
+    let a = World::new(7, 128);
+    a.insert(a.generate(ChunkPos::from_global(x, z).0));
+    a.set_block(x, y, z, log);
+    assert!(a.set_held_water(x, y, z, 5));
+    assert_eq!(a.held_water(x, y, z), Some(5));
+    assert_eq!(a.take_held_changes(), vec![((x, y, z), 5)], "the level was not journalled for the clients");
+    assert!(!a.set_held_water(x + 1, y, z, 5), "a cell with no holder in it took water");
+    a.save(&dir).unwrap();
+    assert!(dir.join(HELD_FILE).exists(), "the held water was not saved");
+
+    let b = World::new(7, 128);
+    b.load(&dir).unwrap();
+    b.insert(b.generate(ChunkPos::from_global(x, z).0));
+    assert_eq!(b.cached_block(x, y, z), Some(log));
+    assert_eq!(b.held_water(x, y, z), Some(5), "the log's water was not there after a load");
+    assert_eq!(b.held_in(ChunkPos::from_global(x, z).0).len(), 1);
+    // The log taken away takes its level with it: the layer never keeps
+    // water for a cell with no holder in it.
+    b.set_block(x, y, z, BLOCK_AIR);
+    assert_eq!(b.held_water(x, y, z), Some(0));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A save written before held water reads as one with none.
+#[test]
+fn a_save_without_held_water_loads_as_one_holding_none() {
+    let dir = std::env::temp_dir().join(format!("primitive_test_no_held_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let a = World::new(7, 128);
+    a.set_block(10, 25, -30, BLOCK_GLOWSTONE);
+    a.save(&dir).unwrap();
+    std::fs::remove_file(dir.join(HELD_FILE)).unwrap();
+    let b = World::new(7, 128);
+    assert_eq!(b.load(&dir).unwrap(), 1);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 #[test]
 fn an_old_lone_rack_loads_as_a_hide_frame_and_a_whole_rack_stays_the_larder() {
     use primitive_shared::types::{

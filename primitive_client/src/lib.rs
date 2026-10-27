@@ -7415,6 +7415,14 @@ fn drain_network(
                 chunks.note_set_down((x, y, z), item);
             }
 
+            // The water a chunk's holders hold (`primitive_shared::held`): kept
+            // beside the chunk, and the chunk meshed again for it.
+            ServerMessage::HeldWater { chunk, cells, whole } => {
+                chunks.apply_held(chunk, &cells, whole);
+                bump_version(versions, chunk);
+                mark_urgent(urgent, dirty_set, chunk);
+            }
+
             ServerMessage::PitPottery { x, y, z, pieces } => {
                 // What is in a pit kiln, for the mesher to draw each piece as
                 // itself -- see `ChunkManager::pit_pottery`. The chunk is
@@ -8541,6 +8549,9 @@ fn dispatch_meshing(
         }
         // What is in the pit kilns here, which the blocks do not say.
         cache.set_pottery(chunks.pit_pottery_in(pos));
+        // ...and the water its holders hold, which the blocks do not say
+        // either (`primitive_shared::held`).
+        cache.set_held(chunks.held_in(pos));
         // ...and which chests here have their lid in the frame's hands
         // rather than in this mesh (`ServerMessage::ChestLid`).
         cache.set_swung_lids(chunks.lids_in(pos));

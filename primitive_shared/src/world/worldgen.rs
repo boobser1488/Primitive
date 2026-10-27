@@ -1253,6 +1253,28 @@ const MAX_CANOPY_RADIUS: i32 = 3;
 /// The longest a fallen trunk can be.
 const MAX_DEADFALL: i32 = 6;
 
+/// **A hollow log is rooted half as often as a sound fallen trunk**
+/// (`deadfall_spacing`, times [`HOLLOW_RARER`]), on a roll of its own, so the
+/// sound deadfall of every world is where it was.
+///
+/// Measured, not guessed, and twice. A fifth of the sound trunks turned
+/// hollow, the first try, was two cells of hollow log in twenty-eight chunks
+/// of oak wood -- a thing nobody would ever meet, because a hollow run lies
+/// only on level ground and never within a bole of a tree. A root as often as
+/// the sound trunk's was a run in every second chunk: the floor of every wood;
+/// a third as often, two in twenty-eight. Half is about one run in four or
+/// five chunks
+/// (`generated_hollow_logs_rest_on_ground_in_the_wood_they_lie_in_and_never_in_a_tree`
+/// prints the count): one a walk through a wood comes across.
+const HOLLOW_RARER: u32 = 2;
+/// The salt of the hollow log's own roll.
+const HOLLOW_SALT: u32 = 0x4011_0C00;
+
+/// The longest run of hollow log: four. A trunk rots through where it lay
+/// longest on the ground and breaks there, so what is left hollow is a
+/// piece of it, not the whole tree.
+const MAX_HOLLOW_RUN: i32 = 4;
+
 /// The furthest an old tree reaches from the column it is rooted in --
 /// see `place_old_tree`, which is the only thing in the world wider
 /// than a canopy.
@@ -1626,7 +1648,7 @@ pub use ruins::{ruin_chest_loot, ruins_in, Ruin, RuinKind};
 /// knapping floors and rings of mushrooms. A child for the ruins' reason,
 /// and judged the ruins' way, from the column tiles -- see its module note.
 mod features;
-pub use features::{features_in, features_of_kind_in, Feature, FeatureKind, LogWay};
+pub use features::{features_in, Feature, FeatureKind};
 
 /// The world at the scale of the Earth: oceans, climate provinces and
 /// mountain countries hundreds of kilometres across, laid over the landscape
@@ -9341,15 +9363,34 @@ fn broken_course(hash: u32) -> i32 {
                 let Some(spacing) = biome.deadfall_spacing() else {
                     continue;
                 };
-                let roll = hash2(self.wrap_x(gx), gz, self.seed.wrapping_add(0xFA11));
-                if !roll.is_multiple_of(spacing.max(8)) {
+                let every = spacing.max(8);
+                let sound = hash2(self.wrap_x(gx), gz, self.seed.wrapping_add(0xFA11));
+                // **Hollow on a roll of its own** (`HOLLOW_SALT`): a root the
+                // sound trunk did not take.
+                let rotted = hash2(self.wrap_x(gx), gz, self.seed.wrapping_add(HOLLOW_SALT));
+                let hollow = !sound.is_multiple_of(every) && rotted.is_multiple_of(every * HOLLOW_RARER);
+                if !hollow && !sound.is_multiple_of(every) {
                     continue;
                 }
-                if height < water + 1 {
+                let roll = if hollow { rotted } else { sound };
+                // **A hollow log may lie in a pool**: one or two cells of
+                // standing water over a bed in a wood or a swamp, the log on
+                // the bed and the pool's water through its core
+                // (`held::generated`). A sound trunk never does -- the deadfall
+                // has always kept out of the water -- and neither does a log in
+                // the sea, a river or a lake deeper than a man's knees.
+                let in_a_pool = hollow
+                    && (1..=2).contains(&(water - height))
+                    && matches!(biome, Biome::Swamp | Biome::Bog | Biome::Forest | Biome::BirchForest | Biome::DeadForest);
+                if height < water + 1 && !in_a_pool {
                     continue;
                 }
 
-                let length = 3 + (roll >> 8) as i32 % (MAX_DEADFALL - 2);
+                let length = if hollow {
+                    1 + (roll >> 8) as i32 % MAX_HOLLOW_RUN
+                } else {
+                    3 + (roll >> 8) as i32 % (MAX_DEADFALL - 2)
+                };
                 let along_x = (roll >> 16) & 1 == 0;
                 // **The bark is the wood it fell out of.** A birch stand
                 // whose deadfall was oak would be the one place in the
@@ -9371,14 +9412,18 @@ fn broken_course(hash: u32) -> i32 {
                 // end to end -- a row of stumps rather than a trunk, and
                 // the one place in the world where the mistake was
                 // obvious from ten blocks away.
-                let trunk = crate::types::oriented(
-                    bark,
-                    if along_x {
-                        crate::types::Axis::X
-                    } else {
-                        crate::types::Axis::Z
-                    },
-                );
+                let axis = if along_x { crate::types::Axis::X } else { crate::types::Axis::Z };
+                let trunk = if hollow {
+                    // **A hollow log is the wood of the wood it lies in**, as
+                    // the sound trunk is -- and the swamp's is its own
+                    // willow, which the hollow log has a bark for
+                    // (`hollow::WOODS`) and the sound deadfall here has
+                    // never asked about.
+                    let rotted = if biome == Biome::Swamp { crate::types::BLOCK_WILLOW_LOG } else { bark };
+                    crate::hollow::hollow_log(rotted, axis).unwrap_or(crate::types::oriented(bark, axis))
+                } else {
+                    crate::types::oriented(bark, axis)
+                };
                 // The height the last cell of trunk was laid at, so the
                 // next one is judged against the log rather than against
                 // the root. See the step test below.
@@ -9399,6 +9444,29 @@ fn broken_course(hash: u32) -> i32 {
                     // two, which is what keeps it off a cliff edge and out
                     // of the air over a bench face.
                     if (column.height - behind).abs() > 1 {
+                        break;
+                    }
+                    // **A hollow run lies level, or stops.** Its cells are
+                    // one tube, and a step of one between two of them is a
+                    // tube broken in two with the end of one hanging a cell
+                    // over the ground of the next: on a slope a hollow log
+                    // is the piece that came to rest on the flat.
+                    if hollow && column.height != height {
+                        break;
+                    }
+                    // **Never through a tree**, asked of the hash that roots
+                    // one (`tree_at`) rather than of the cell: a trunk rooted
+                    // in the next chunk is not in this chunk's array, and a
+                    // run that crossed the border would lay its far end in one
+                    // chunk past a tree the other could not see. An old tree's
+                    // bole is two by two from its root, so a root a column
+                    // west or north stands on the cell too.
+                    if hollow
+                        && [(0, 0), (-1, 0), (0, -1), (-1, -1)].into_iter().any(|(ox, oz)| {
+                            let (tx, tz) = (origin_x + lx + dx + ox, origin_z + lz + dz + oz);
+                            self.tree_at(tx, tz, columns.at(lx + dx + ox, lz + dz + oz).biome)
+                        })
+                    {
                         break;
                     }
                     behind = column.height;
@@ -9424,7 +9492,22 @@ fn broken_course(hash: u32) -> i32 {
                     {
                         break;
                     }
-                    put_block(blocks, lx + dx, column.height + 1, lz + dz, trunk, false);
+                    if in_a_pool {
+                        // The whole run in the same pool, at one level, and
+                        // laid only into its water: the bed of a pool is
+                        // flat, and a log half on the bank would hold water
+                        // on one side of its end and air on the other.
+                        if column.water != water {
+                            break;
+                        }
+                        match read_block(blocks, lx + dx, column.height + 1, lz + dz) {
+                            Some(cell) if !crate::held::is_plain_water(cell) => break,
+                            Some(_) => put_block(blocks, lx + dx, column.height + 1, lz + dz, trunk, true),
+                            None => {}
+                        }
+                    } else {
+                        put_block(blocks, lx + dx, column.height + 1, lz + dz, trunk, false);
+                    }
 
                     // **A shelf of tinder fungus on the dead wood.**
                     // Rolled per cell rather than per trunk, off a
@@ -9460,6 +9543,14 @@ fn broken_course(hash: u32) -> i32 {
                     // `put_block` writes this id or nothing, so this is
                     // the one question that cannot be wrong.
                     let laid = read_block(blocks, lx + dx, column.height + 1, lz + dz) == Some(trunk);
+                    // **Never through a tree**: `put_block` leaves a cell a
+                    // trunk already stands in, and a hollow run that went on
+                    // past it would be two hollow logs with a living oak
+                    // between them. The sound deadfall has always carried on;
+                    // a short tube cannot.
+                    if hollow && !laid && read_block(blocks, lx + dx, column.height + 1, lz + dz).is_some() {
+                        break;
+                    }
                     // **The turf under a trunk is dead turf.** A log that
                     // has lain long enough to be pulled apart by hand has
                     // been lying long enough to kill the grass under it,
@@ -9468,12 +9559,16 @@ fn broken_course(hash: u32) -> i32 {
                     // the picture and the reason the mushrooms below have
                     // anywhere to grow. Only turf is taken: sand, gravel
                     // and stone are not something a log kills.
-                    if laid && block_kind(column.surface.top) == BLOCK_GRASS {
+                    if laid && !in_a_pool && block_kind(column.surface.top) == BLOCK_GRASS {
                         put_block(blocks, lx + dx, column.height, lz + dz, BLOCK_DIRT, true);
                     }
                     let damp = matches!(biome, Biome::Bog | Biome::DeadForest | Biome::Taiga);
                     let on = if damp { 4 } else { 8 };
+                    // Not on a hollow log: a bracket is held by the bark of a
+                    // log cube beside it (`support_at`), and the tube's side
+                    // is three sixteenths of punk.
                     if laid
+                        && !hollow
                         && hash2(self.wrap_x(gx + dx), gz + dz, self.seed.wrapping_add(0xF0AD))
                             .is_multiple_of(on)
                     {
@@ -13646,6 +13741,11 @@ mod flint_tests;
 #[cfg(test)]
 #[path = "worldgen_pebble_tests.rs"]
 mod pebble_tests;
+
+/// Hollow logs on the forest floor (`place_deadfall`, `hollow`).
+#[cfg(test)]
+#[path = "worldgen_hollow_tests.rs"]
+mod hollow_tests;
 
 /// **Where one biome meets another.**
 ///

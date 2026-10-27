@@ -572,6 +572,15 @@ pub const EXTRA_TEXTURES: &[&str] = &[
     // layer more. Drawn by `tools/textures/draw_bow_stave.py`, worn by the boxes
     // `tools/models/build_bow_models.py` cuts. Here for the knives' reason above.
     "arms/bow_stave.png",
+    // **A hollow log's end in the pack, in the three woods past the oak**
+    // (`primitive_shared::hollow::WOODS`; the oak's is its row's `item`): the
+    // log's own end grain, the pith and the inner rings rotted out to a dark
+    // hole. In the world the end is the log's own end picture cut by the
+    // hole (`mesh::hollow_log_block`), so these are the pack's alone. Here
+    // for the knives' reason above.
+    "terrain/hollow_log_end_birch.png",
+    "terrain/hollow_log_end_fir.png",
+    "terrain/hollow_log_end_willow.png",
     // **The prints a foot leaves** (`primitive_shared::tracks::Shape`), each
     // as its shade and then its normal map, in `Shape::ALL` order -- what
     // `FaceLayers::track` counts on. Drawn by `tools/textures/draw_tracks.py`. Here
@@ -899,6 +908,9 @@ pub const EXTRA_LODES: usize = EXTRA_SKINNED - LODES_IN_ROCK.len() - 1;
 /// them, which are counted back from the interface's run, for the reason
 /// every index past the woods is.
 pub const EXTRA_TRACKS: usize = EXTRA_LODES - TRACK_PICTURES;
+/// A hollow log's end in the birch, the fir and the willow, before the
+/// prints: what the pack shows for each (`wood_icon`).
+pub const EXTRA_HOLLOW_ENDS: usize = EXTRA_TRACKS - 3;
 
 /// Two pictures a shape: the shade and the normal map.
 pub const TRACK_PICTURES: usize = 2 * primitive_shared::tracks::Shape::ALL.len();
@@ -967,6 +979,12 @@ fn skinned_icon(block_id: BlockId) -> Option<usize> {
 /// The icon a piece of furniture wears in a wood other than oak.
 fn wood_icon(block_id: BlockId) -> Option<usize> {
     use primitive_shared::types as t;
+    // ...and a hollow log its own wood's end (`EXTRA_HOLLOW_ENDS`).
+    // The oak's is its row's `item`.
+    if primitive_shared::hollow::is_hollow_log(block_id) {
+        let log = primitive_shared::hollow::log_of(block_id);
+        return primitive_shared::hollow::WOODS[1..].iter().position(|&w| w == log).map(|i| EXTRA_HOLLOW_ENDS + i);
+    }
     let piece = match t::block_kind(block_id) {
         t::BLOCK_LEAF_LITTER => WoodPiece::LeafLitter,
         t::BLOCK_LEAF_HANDFUL => WoodPiece::LeafHandful,

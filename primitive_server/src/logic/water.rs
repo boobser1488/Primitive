@@ -144,6 +144,7 @@
 use std::collections::{HashSet, VecDeque};
 
 use primitive_shared::fluid;
+use primitive_shared::held;
 use primitive_shared::ice;
 use primitive_shared::protocol::BlockChange;
 use primitive_shared::season;
@@ -360,7 +361,7 @@ pub struct Water {
     /// few hundred times a step is a measurable cost for something that
     /// never holds more than a few dozen entries. Never read between
     /// calls; it is cleared on entry.
-    search: Vec<(Cell, i32)>,
+    search: Vec<(Cell, i32, BlockId)>,
     /// Cells the flow has written, waiting to have the sheet of water they
     /// are part of levelled. See `level_one`.
     ///
@@ -542,6 +543,29 @@ impl Water {
         can_be_displaced_by_falling(block)
     }
 
+    /// **Can water be in this cell, in this world**: anything `holds_water`
+    /// says, and a block that keeps water beside itself (`held`) -- a hollow
+    /// log -- where the world keeps that water (`BlockWorld::keeps_held`).
+    /// Where it does not, a holder is a wall, and no eighth is ever handed to
+    /// a layer that would lose it.
+    fn takes_water(world: &dyn BlockWorld, block: BlockId) -> bool {
+        Self::holds_water(block) || (held::holds(block) && world.keeps_held())
+    }
+
+    /// How much water a cell holds, in eighths: its own depth, or for a
+    /// holder the level it holds beside its block (`held::water_in`).
+    fn water_of(world: &dyn BlockWorld, (x, y, z): Cell, block: BlockId) -> u8 {
+        if held::holds(block) {
+            if world.keeps_held() {
+                world.held(x, y, z).unwrap_or(0)
+            } else {
+                0
+            }
+        } else {
+            fluid::depth(block)
+        }
+    }
+
 
     /// Writes a cell and wakes what that can affect.
     fn set(
@@ -551,8 +575,18 @@ impl Water {
         depth: u8,
         changes: &mut Vec<BlockChange>,
     ) {
-        let block = fluid::with_depth(depth);
         let before = world.block(cell.0, cell.1, cell.2);
+        // **A holder keeps its block and changes its level** (`held`): the
+        // log is not rewritten as water, and the level goes to the clients by
+        // the world's own journal, since no block changed. Woken as any cell
+        // is; not a sheet's or a film's -- those are plain water's, and a
+        // level in a log neither soaks away nor is levelled through.
+        if before.is_some_and(held::holds) {
+            world.set_held(cell.0, cell.1, cell.2, depth);
+            self.wake(cell);
+            return;
+        }
+        let block = fluid::with_depth(depth);
         world.set(cell.0, cell.1, cell.2, block);
         // **Every change of depth is told, because every depth is drawn.**
         //
@@ -976,10 +1010,10 @@ impl Water {
             self.mark_stalled(cell);
             return;
         };
-        if !Self::holds_water(block) {
+        if !Self::takes_water(world, block) {
             return; // solid ground
         }
-        let was = fluid::depth(block);
+        let was = Self::water_of(world, cell, block);
         if was == 0 {
             // Air with nothing in it. Something else will fall or flow
             // into it and wake it again; there is nothing here to move.
@@ -1008,12 +1042,16 @@ impl Water {
             // it, and a stream let down a meadow runs over the slope rather
             // than cutting a gully through the lip of every rise.
             // ...and a heap only under water that is running (`erodes`).
+            // **Only through faces that are open** (`held::passes`): a hollow
+            // log's floor holds its water up and its roof keeps the rain's
+            // out, so between it and the cell under or over it is a wall.
+            Some(under) if !held::passes(block, under, (0, -1, 0)) => {}
             Some(under) if Self::erodes(world, cell, under) => {
                 self.wash_out(world, below, cell, changes);
                 return;
             }
-            Some(under) if Self::holds_water(under) => {
-                let there = fluid::depth(under);
+            Some(under) if Self::takes_water(world, under) => {
+                let there = Self::water_of(world, below, under);
                 // **A fed cell keeps its last eighth** -- which is what
                 // makes a waterfall a column rather than drops in every
                 // other cell. The whole argument, and what was weighed
@@ -1067,17 +1105,20 @@ impl Water {
                 // The side is left out of this pass's arithmetic -- it is
                 // rock until the wash lands -- so nothing is promised to a
                 // cell that is not yet somewhere water can be.
+                // A hollow log's flank is a wall, its ends are water's way
+                // through (`held::passes`).
+                Some(there_block) if !held::passes(block, there_block, (dx, 0, dz)) => {}
                 Some(there_block) if Self::erodes(world, cell, there_block) => {
                     self.wash_out(world, side, cell, changes);
                 }
-                Some(there_block) if Self::holds_water(there_block) => {
-                    let there = fluid::depth(there_block);
+                Some(there_block) if Self::takes_water(world, there_block) => {
+                    let there = Self::water_of(world, side, there_block);
                     let moved = fluid::level_transfer(here, there);
                     if moved > 0 {
                         self.set(world, side, there + moved, changes);
                         here -= moved;
                     }
-                    sides[i] = Some(there + moved);
+                    sides[i] = Some((there + moved, there_block));
                 }
                 Some(_) => {}
             }
@@ -1148,13 +1189,22 @@ impl Water {
     /// has a neighbour about to move. An unloaded neighbour feeds nothing:
     /// the cell that could not see past it is on the slow list already.
     fn is_fed(&self, world: &dyn BlockWorld, (x, y, z): Cell) -> bool {
-        if world.block(x, y + 1, z).is_some_and(|above| fluid::depth(above) > 0) {
+        // Fed only through an open face (`held::passes`), so a log's last
+        // eighth is not kept for water standing along its flank.
+        let Some(here) = world.block(x, y, z) else {
+            return false;
+        };
+        if world
+            .block(x, y + 1, z)
+            .is_some_and(|above| held::passes(above, here, (0, -1, 0)) && Self::water_of(world, (x, y + 1, z), above) > 0)
+        {
             return true;
         }
         SIDES.into_iter().any(|(dx, dz)| {
-            world
-                .block(x + dx, y, z + dz)
-                .is_some_and(|side| fluid::level_transfer(fluid::depth(side), 1) > 0)
+            world.block(x + dx, y, z + dz).is_some_and(|side| {
+                held::passes(side, here, (-dx, 0, -dz))
+                    && fluid::level_transfer(Self::water_of(world, (x + dx, y, z + dz), side), 1) > 0
+            })
         })
     }
 
@@ -1169,7 +1219,7 @@ impl Water {
         world: &dyn BlockWorld,
         cell: Cell,
         here: u8,
-        sides: &[Option<u8>; 4],
+        sides: &[Option<(u8, BlockId)>; 4],
         changes: &mut Vec<BlockChange>,
     ) {
         // A cell within one eighth of full has no room for half of any
@@ -1215,30 +1265,34 @@ impl Water {
         world: &dyn BlockWorld,
         (x, y, z): Cell,
         here: u8,
-        sides: &[Option<u8>; 4],
+        sides: &[Option<(u8, BlockId)>; 4],
     ) -> Option<(Cell, u8)> {
         // Taken out of `self` and put back at the end, because `set`
         // wants `&mut self` and a scratch buffer borrowed across it
         // would not compile. Nothing reads it between calls.
         let mut seen = std::mem::take(&mut self.search);
         seen.clear();
-        seen.push(((x, y, z), 0));
+        // The cell's own block is never asked of: what leaves it was decided
+        // by the caller, which only seeds the sides water passed to.
+        seen.push(((x, y, z), 0, BLOCK_AIR));
         // Marked as soon as a cell is *looked at*, whatever it turned out
         // to be: a dry or solid cell answers the same way the second time
         // within one search, so a second read of it is a read for nothing.
+        // ...except a holder looked at across a face that is shut
+        // (`held::passes`), which is not marked: its open end may be met
+        // from another side.
         let mut marks = [0u64; SEARCH_WORDS];
-        let mut mark = |(cx, _, cz): Cell| -> bool {
+        let bit_of = |(cx, _, cz): Cell| -> (usize, u64) {
             let bit = ((cx - x + SEARCH_RANGE) * SEARCH_SIDE + (cz - z + SEARCH_RANGE)) as usize;
-            let (word, bit) = (bit / 64, 1u64 << (bit % 64));
-            let fresh = marks[word] & bit == 0;
-            marks[word] |= bit;
-            fresh
+            (bit / 64, 1u64 << (bit % 64))
         };
-        mark((x, y, z));
+        let (word, bit) = bit_of((x, y, z));
+        marks[word] |= bit;
         let mut found = None;
         for (i, (dx, dz)) in SIDES.into_iter().enumerate() {
-            let Some(there) = sides[i] else { continue };
-            mark((x + dx, y, z + dz));
+            let Some((there, there_block)) = sides[i] else { continue };
+            let (word, bit) = bit_of((x + dx, y, z + dz));
+            marks[word] |= bit;
             if there == 0 {
                 // A dry side is not on the path and cannot be drawn on.
                 continue;
@@ -1246,22 +1300,24 @@ impl Water {
             if found.is_none() && there >= here + 2 {
                 found = Some(((x + dx, y, z + dz), there));
             }
-            seen.push(((x + dx, y, z + dz), 1));
+            seen.push(((x + dx, y, z + dz), 1, there_block));
         }
 
         let mut head = 0;
         while head < seen.len() && found.is_none() {
-            let (at, distance) = seen[head];
+            let (at, distance, from) = seen[head];
             head += 1;
             if distance >= SEARCH_RANGE {
                 continue;
             }
             for (dx, dz) in SIDES {
                 let next = (at.0 + dx, y, at.2 + dz);
-                if !mark(next) {
+                let (word, bit) = bit_of(next);
+                if marks[word] & bit != 0 {
                     continue;
                 }
                 let Some(block) = world.block(next.0, next.1, next.2) else {
+                    marks[word] |= bit;
                     // Not loaded: impassable, and nothing more. It is
                     // deliberately *not* put on the slow list --
                     // `flow_one` lists a cell whose own neighbour it
@@ -1271,10 +1327,14 @@ impl Water {
                     // length of the shore.
                     continue;
                 };
-                if !Self::holds_water(block) {
+                if !held::passes(from, block, (dx, 0, dz)) {
                     continue;
                 }
-                let there = fluid::depth(block);
+                marks[word] |= bit;
+                if !Self::takes_water(world, block) {
+                    continue;
+                }
+                let there = Self::water_of(world, next, block);
                 if there == 0 {
                     continue;
                 }
@@ -1282,7 +1342,7 @@ impl Water {
                     found = Some((next, there));
                     break;
                 }
-                seen.push((next, distance + 1));
+                seen.push((next, distance + 1, block));
             }
         }
         self.search = seen;
@@ -1400,7 +1460,7 @@ impl Water {
             return;
         };
         self.push(cell);
-        if !is_liquid(block) && !Self::holds_water(block) {
+        if !is_liquid(block) && !Self::takes_water(world, block) {
             return; // solid ground now: nothing here can ever flow
         }
         let mut still_waiting = false;

@@ -18,6 +18,11 @@ pub struct TestWorld {
     /// ...and how hard a drought bites every cell, 0..1: none, until a
     /// test says otherwise (`BlockWorld::drought`).
     drought: std::cell::Cell<f32>,
+    /// The water cells hold beside their blocks (`primitive_shared::held`),
+    /// kept as the server's world keeps it, so the water's tests can put a
+    /// hollow log in a pool. A cell whose block is replaced loses it, as
+    /// `World::set_block` has it.
+    held: RefCell<HashMap<(i32, i32, i32), u8>>,
 }
 
 impl TestWorld {
@@ -39,6 +44,13 @@ impl TestWorld {
     }
     pub fn put(&self, gx: i32, gy: i32, gz: i32, id: BlockId) {
         self.blocks.borrow_mut().insert((gx, gy, gz), id);
+        if !primitive_shared::held::holds(id) {
+            self.held.borrow_mut().remove(&(gx, gy, gz));
+        }
+    }
+    /// How much water a cell holds beside its block.
+    pub fn held_at(&self, gx: i32, gy: i32, gz: i32) -> u8 {
+        self.held.borrow().get(&(gx, gy, gz)).copied().unwrap_or(0)
     }
     /// Makes a cell read as "not loaded", which every simulation has
     /// to leave alone rather than guess at.
@@ -78,6 +90,17 @@ impl BlockWorld for TestWorld {
     }
     fn climate(&self, _gx: i32, _gy: i32, _gz: i32) -> Option<(f32, f32)> {
         self.climate.get()
+    }
+    fn held(&self, gx: i32, gy: i32, gz: i32) -> Option<u8> {
+        self.block(gx, gy, gz).map(|_| self.held_at(gx, gy, gz))
+    }
+    fn set_held(&self, gx: i32, gy: i32, gz: i32, depth: u8) {
+        if primitive_shared::held::holds(self.get(gx, gy, gz)) {
+            self.held.borrow_mut().insert((gx, gy, gz), depth);
+        }
+    }
+    fn keeps_held(&self) -> bool {
+        true
     }
 }
 
