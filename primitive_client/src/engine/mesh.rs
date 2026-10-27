@@ -9769,18 +9769,19 @@ pub(crate) fn log_pile_block(
 /// bark and the end grain of the log it rotted out of, with the punk wood of
 /// the row's own bottom picture lining the core.
 ///
-/// **Written standing and laid down by a quarter turn**, as the pile's logs
-/// are (`log_pile_block`): the log's side picture is drawn with its grain up
-/// the trunk, and a tube written along y and turned onto x or z carries that
-/// grain along its length -- the fallen trunk's own bark, continued from the
-/// sound log beside it. Written lying, the grain would run round the log.
-///
-/// **The ends are the log's own end picture, cut by the hole.** Each wall's
-/// end wears the piece of the log's top that lies under it (`face_uv`), so
-/// the four ends together are the outer rings of the log's own end grain --
-/// a ring round a hole, in every wood's own colours -- and the hole is where
-/// the pith and the inner rings were. No picture of a ring was drawn for it,
-/// and none could disagree with the sound log lying next to it.
+/// **The lying log's own picture, texel for texel.** The walls are written
+/// where they lie in the cell, and every face wears the piece of its picture
+/// that the cube path would put there on a lying log of the same wood
+/// (`face_uv`, then the lying block's quarter turn, `axis_uv_turn`). So the
+/// bark runs along the trunk exactly as the sound log's beside it does, and
+/// the ends are that log's own end picture with the hole cut out of it -- a
+/// ring round a hole in the wood's own colours, with no picture of a ring
+/// drawn for it. `mesh_hollow_tests` holds the two to each other face by
+/// face. **This replaced a tube written standing and laid down by a quarter
+/// turn**, as the log pile's logs are (`log_pile_block`): the grain came out
+/// along the trunk, but turned half round on the flanks and a quarter round
+/// on the ends, and a birch's dashes read as big upright ovals beside the
+/// lying birch next to it.
 ///
 /// **An outer face is left out where it is buried** (`near`, the six cells
 /// round it in the mesher's face order): against anything opaque, and
@@ -9801,59 +9802,82 @@ pub(crate) fn hollow_log_block(
     use primitive_shared::hollow;
     use primitive_shared::types::Axis;
     let axis = hollow::axis(block);
-    let log = hollow::log_of(block);
-    let end = textures.layer_for_face(log, crate::engine::texture::FACE_TOP);
-    let bark = textures.layer_for_face(log, crate::engine::texture::FACE_SOUTH);
+    let lying = primitive_shared::types::oriented(hollow::log_of(block), axis);
     let inside = textures.layer_for_face(primitive_shared::types::BLOCK_HOLLOW_LOG, crate::engine::texture::FACE_BOTTOM);
     let (sky, block_light) = (light & 0x0F, (light >> 4) & 0x0F);
-    let lay = match axis {
-        Axis::Z => Swing { axis: 0, pivot: [0.0, 0.5, 0.5], angle: std::f32::consts::FRAC_PI_2 },
-        _ => Swing { axis: 2, pivot: [0.5, 0.5, 0.0], angle: std::f32::consts::FRAC_PI_2 },
-    };
     // Which axis each world face looks along: 0 y, 1 x, 2 z, by pairs.
     let face_axis = |face: usize| match face / 2 {
         1 => Axis::X,
         2 => Axis::Z,
         _ => Axis::Y,
     };
-    let buried = |world_face: usize| {
-        let next = near[world_face];
+    let buried = |face: usize| {
+        let next = near[face];
         if primitive_shared::types::is_opaque(next) {
             return true;
         }
         if !hollow::is_hollow_log(next) {
             return false;
         }
-        let looking = face_axis(world_face);
+        let looking = face_axis(face);
         let theirs_is_an_end = hollow::axis(next) == looking;
         !theirs_is_an_end || axis == looking
     };
-    let w = hollow::WALL;
-    let (lo, hi) = (w, 16.0 - w);
-    // Written standing: (from, to, the picture on each face, the faces that
-    // look into the core, the faces buried against the next wall).
-    const IN_X_PLUS: u8 = 1 << 2;
-    const IN_X_MINUS: u8 = 1 << 3;
-    const IN_Z_PLUS: u8 = 1 << 4;
-    const IN_Z_MINUS: u8 = 1 << 5;
-    type Wall = ([f32; 3], [f32; 3], [u32; 6], u8, u8);
-    let walls: [Wall; 4] = [
-        ([0.0, 0.0, 0.0], [lo, 16.0, 16.0], [end, end, inside, bark, bark, bark], IN_X_PLUS, 0),
-        ([hi, 0.0, 0.0], [16.0, 16.0, 16.0], [end, end, bark, inside, bark, bark], IN_X_MINUS, 0),
-        ([lo, 0.0, 0.0], [hi, 16.0, lo], [end, end, bark, bark, inside, bark], IN_Z_PLUS, IN_X_PLUS | IN_X_MINUS),
-        ([lo, 0.0, hi], [hi, 16.0, 16.0], [end, end, bark, bark, bark, inside], IN_Z_MINUS, IN_X_PLUS | IN_X_MINUS),
-    ];
-    for (from, to, layers, inner, under_the_next) in walls {
-        let mut open = under_the_next;
-        for face in 0..6 {
-            if (inner | under_the_next) & (1 << face) != 0 {
+    // The lying log's picture on each world face, and its quarter turn: the
+    // bark and the ends as the cube path draws the sound log.
+    let pictures: [u32; 6] = std::array::from_fn(|face| textures.layer_for_face(lying, face));
+    let turns: [u32; 6] = std::array::from_fn(|face| axis_uv_turn(axis, face));
+    let (core_lo, core_hi) = hollow::core(axis);
+    for (lo, hi) in hollow::walls(axis) {
+        let mut open = 0u8;
+        let mut layers = pictures;
+        for (face, layer) in layers.iter_mut().enumerate() {
+            let (normal, outward) = match face {
+                0 => (1, 1.0),
+                1 => (1, -1.0),
+                2 => (0, 1.0),
+                3 => (0, -1.0),
+                4 => (2, 1.0),
+                _ => (2, -1.0),
+            };
+            let plane = if outward > 0.0 { hi[normal] } else { lo[normal] };
+            if plane <= 0.0 || plane >= 1.0 {
+                // On the cell's own face: bark or an end, unless buried.
+                if buried(face) {
+                    open |= 1 << face;
+                }
                 continue;
             }
-            if buried(lay.face_after(face)) {
+            // Inside the cell: the core's lining if the face looks into the
+            // core, and buried in the next wall if it does not.
+            let mut probe = [0.0f32; 3];
+            for k in 0..3 {
+                probe[k] = (lo[k] + hi[k]) * 0.5;
+            }
+            probe[normal] = plane + outward * 0.01;
+            let in_core = (0..3).all(|k| probe[k] > core_lo[k] && probe[k] < core_hi[k]);
+            if in_core {
+                *layer = inside;
+            } else {
                 open |= 1 << face;
             }
         }
-        push_box_moved(at, from, to, 0, Some(lay), layers, true, sky, block_light, 0, open, vertices, indices);
+        push_box_with_turns(
+            at,
+            lo.map(|c| c * 16.0),
+            hi.map(|c| c * 16.0),
+            0,
+            None,
+            layers,
+            true,
+            sky,
+            block_light,
+            0,
+            open,
+            turns,
+            vertices,
+            indices,
+        );
     }
 }
 
@@ -12034,6 +12058,30 @@ fn push_box_as_written(
     vertices: &mut Vec<Vertex>,
     indices: &mut Vec<u32>,
 ) {
+    push_box_with_turns(at, from, to, quarters, swing, layers, cropped, sky, block_light, tint, open, [0; 6], vertices, indices);
+}
+
+/// `push_box_as_written`, with each face's piece of the picture given a
+/// quarter turn of its own (`turned_uv`), on a cropped box: what a lying
+/// block's model needs to wear its picture the way the cube path lays it on
+/// the lying cube (`axis_uv_turn`). See `hollow_log_block`.
+#[allow(clippy::too_many_arguments)]
+fn push_box_with_turns(
+    at: [f32; 3],
+    from: [f32; 3],
+    to: [f32; 3],
+    quarters: u32,
+    swing: Option<Swing>,
+    layers: [u32; 6],
+    cropped: bool,
+    sky: u8,
+    block_light: u8,
+    tint: u32,
+    open: u8,
+    uv_turns: [u32; 6],
+    vertices: &mut Vec<Vertex>,
+    indices: &mut Vec<u32>,
+) {
     // About the centre of the cell, in the same direction `Facing`
     // counts: anticlockwise from north.
     let turn = |x: f32, z: f32| -> (f32, f32) {
@@ -12154,7 +12202,7 @@ fn push_box_as_written(
         let place = |corner: [f32; 3]| {
             let uv = face_uv(face, corner);
             if cropped {
-                uv
+                turned_uv(uv, uv_turns[face])
             } else {
                 // The middle, to the texel: a face an odd number of
                 // sixteenths across cannot be centred on a picture sixteen
@@ -12830,6 +12878,11 @@ mod loose_material_tests;
 #[cfg(test)]
 #[path = "mesh_plant_tests.rs"]
 mod plant_tests;
+
+/// A hollow log wears a lying log's bark and ends, texel for texel.
+#[cfg(test)]
+#[path = "mesh_hollow_tests.rs"]
+mod hollow_tests;
 
 /// Leaves and sprites are both alpha cutouts and are still kept apart.
 #[cfg(test)]

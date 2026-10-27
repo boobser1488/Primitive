@@ -364,5 +364,22 @@ fn a_hollow_log_in_a_pool_holds_the_pools_water_level_and_still_and_breaking_it_
     let log = DVec3::new(f64::from(cx) + 0.5, f64::from(y) + 0.5, f64::from(cz) + 0.5);
     shot_from(&mut s, log + DVec3::new(0.0, 0.25, -1.9), log, "hollow/half_full_down_the_core");
     shot_from(&mut s, log + DVec3::new(1.6, 1.2, -1.8), log, "hollow/half_full_from_the_bank");
+
+    // **Beside a sound lying log of the same wood**, both along x, then both
+    // along z: the bark on the flank and the ring at the end are to be the
+    // sound log's own, texel for texel (`mesh_hollow_tests`).
+    let (px, pz) = (x0 + 12, z0 + 2);
+    s.stand_at(feet_on(px + 1, pz - 3));
+    let birch = |axis| hollow::hollow_log(t::BLOCK_BIRCH_LOG, axis).expect("a birch hollow log");
+    s.build(&[
+        ((px, y + 1, pz), t::oriented(t::BLOCK_BIRCH_LOG, Axis::X)),
+        ((px + 2, y + 1, pz), birch(Axis::X)),
+        ((px, y + 1, pz + 3), t::oriented(t::BLOCK_BIRCH_LOG, Axis::Z)),
+        ((px + 2, y + 1, pz + 3), birch(Axis::Z)),
+    ]);
+    let pair = DVec3::new(f64::from(px) + 1.5, f64::from(y) + 1.5, f64::from(pz) + 0.5);
+    shot_from(&mut s, pair + DVec3::new(0.0, 0.9, -3.2), pair, "hollow/beside_a_lying_birch_along_x");
+    let pair = DVec3::new(f64::from(px) + 1.5, f64::from(y) + 1.5, f64::from(pz) + 3.5);
+    shot_from(&mut s, pair + DVec3::new(0.0, 0.9, -2.6), pair, "hollow/beside_a_lying_birch_along_z");
     no_corrections(&s);
 }
