@@ -144,21 +144,13 @@ fn a_hare_cut_on_the_butchers_table_gives_more_and_bloodies_the_table_and_the_ha
     assert!(s.until(2.0, |s| s.block(table).map(blood) == Some(0)), "the jug of water did not wash the table");
     assert!(s.until(1.0, |s| slot_of(s, t::BLOCK_JUG).is_some()), "the jug did not come back empty");
 
-    // The cleaver in hand, for its picture: the butcher's own arms, and the
-    // butcher as somebody standing in front of them sees them.
+    // The cleaver lying, for its picture: the same model the hand holds.
+    // **Not a second player looking at this one**: a scenario's picture draws
+    // other players without their skins -- a magenta figure, which was taken
+    // for a broken cleaver -- so the cleaver in a hand is photographed by
+    // `model_light_repro::what_a_player_holds_and_how_a_body_lies`, through
+    // the real pipelines with the skins loaded.
     s.select(t::BLOCK_BRONZE_CLEAVER);
-    s.look_at(DVec3::new(table.0 as f64 + 0.5, table.1 as f64 + 1.2, table.2 as f64 + 0.5));
-    s.seconds(0.5);
-    let mut watcher = s.join("watcher");
-    watcher.shoot_others = true;
-    watcher.stand_at(feet_on(x0 + 1, z - 2));
-    s.until_both(&mut watcher, 2.0, |_, _| false);
-    let butcher = s.feet();
-    watcher.look_at(DVec3::new(butcher.x, butcher.y + 1.0, butcher.z));
-    watcher.until_both(&mut s, 1.0, |_, _| false);
-    watcher.shot("butcher_cleaver_in_hand");
-    // ...and lying on the stone at the butcher's feet: the same model the hand
-    // holds, from close.
     let slot = slot_of(&s, t::BLOCK_BRONZE_CLEAVER).expect("the cleaver is not in the pack");
     s.send(ClientMessage::DropSlot { slot: slot as u8, whole_stack: true });
     s.seconds(1.5);
