@@ -947,6 +947,32 @@
 //! - **saw blade**: Standing in the kerf at the near end of the board: what makes
 //!   a trestle read as a sawhorse and not a low table.
 //!
+//! ## workstations/butcher_table.bbmodel
+//!
+//! The butcher's table (`types::BLOCK_BUTCHER_TABLE`, `butchery`): a slab a
+//! hand thick on four squat legs, its top the whole cell up so a carcass laid
+//! on it lies in the cell above. Worked from -z, where the cleaver comes down.
+//!
+//! - **slab**: Six sixteenths of timber, the "massive" the owner asked for: a
+//!   table that reads as a chopping block and not as a desk.
+//!
+//! - **top back**: The end grain (`butcher_top`), the one material on it that
+//!   changes -- the mesher puts the bloodied pictures in its place
+//!   (`mesh::butcher_table_block`).
+//!
+//! - **top front middle**: One of three pieces along the near edge, not one,
+//!   so two chop notches a texel wide stand cut into it between them, their
+//!   floors the slab a sixteenth down: the grooves are in the wood, not only
+//!   painted on it. The pieces meet face to face and share no face pointing
+//!   one way (`model_overlap`).
+//!
+//! - **cleaver blade**: In `loaded`, drawn only while a cleaver stands in the
+//!   table (`butchery::CLEAVER_IN`). It sinks three sixteenths into the top,
+//!   edge down, the way one is left.
+//!
+//! - **cleaver haft**: Leans up a little off level, as a cleaver driven in by
+//!   its own weight stands.
+//!
 //! ## workstations/honing_stone.bbmodel
 //!
 //! The honing stone (`types::BLOCK_HONING_STONE`): a slab of dressed stone on

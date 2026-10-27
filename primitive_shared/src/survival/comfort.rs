@@ -148,6 +148,11 @@ pub fn furniture_worth(block: BlockId) -> f32 {
         // in the corner.
         BLOCK_WORKBENCH | BLOCK_LEATHER_BENCH | BLOCK_POTTERS_WHEEL | BLOCK_DRYING_RACK | crate::types::BLOCK_HIDE_FRAME
         | crate::types::BLOCK_ANVIL => 0.03,
+        // **A butcher's table, while it is clean** (`butchery`): a workshop
+        // like the rest -- and a table soaked through is not furniture any
+        // more but the filth below, so the blood in it is a comfort lost
+        // twice: what the table added, and what the stink takes.
+        crate::types::BLOCK_BUTCHER_TABLE if !crate::butchery::is_soaked(block) => 0.03,
         _ => 0.0,
     }
 }
@@ -165,7 +170,9 @@ pub fn filth_worth(block: BlockId) -> f32 {
     let kind = block_kind(block);
     if kind == BLOCK_DUNG {
         0.15
-    } else if is_carcass(block) {
+    } else if is_carcass(block) || crate::butchery::is_soaked(block) {
+        // ...and a butcher's table soaked through with old blood, which is
+        // the same smell as the carcass that left it (`butchery::SOAKED`).
         0.1
     } else if kind == BLOCK_BONES || kind == BLOCK_BONES_2 {
         0.05

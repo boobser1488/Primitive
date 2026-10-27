@@ -310,4 +310,20 @@ pub(super) const ROWS: &[Row] = &[
     r(261, "copper saw", &[(BLOCK_COPPER_INGOT, 2), (BLOCK_STICK, 2)], (BLOCK_COPPER_SAW, 1)),
     r(262, "bronze saw", &[(BLOCK_BRONZE_INGOT, 2), (BLOCK_STICK, 2)], (BLOCK_BRONZE_SAW, 1)),
     r(263, "iron saw", &[(BLOCK_IRON_INGOT, 2), (BLOCK_STICK, 2)], (BLOCK_IRON_SAW, 1)),
+
+    // **The cleaver: two bars of bronze forged into a broad blade** on a
+    // worked haft (`butchery`). Forged, for the knife's reason -- an edge that
+    // is beaten, not poured -- and bound with sinew, as every metal head is.
+    // **Two sinews, where the axe takes one**, because a hearth knows its
+    // recipe by its tray (`hearth::next_recipe`): two bars, a haft and a sinew
+    // is already the bronze axe, the same load, and the axe's row is first --
+    // a cleaver loaded that way would have come out of the fire an axe for
+    // ever. Two sinews is the axe's tray and more, so the cleaver is the
+    // richer of the two and a tray of one sinew still makes the axe; and a
+    // heavy blade is bound the harder for being swung at bone. Rejected: a
+    // cord, which made it the spear's richer twin and is what no metal tool
+    // here is bound with.
+    r(347, "bronze cleaver",
+        &[(BLOCK_BRONZE_INGOT, 2), (BLOCK_WORKED_STICK, 1), (BLOCK_SINEW, 2)],
+        (BLOCK_BRONZE_CLEAVER, 1)),
 ];

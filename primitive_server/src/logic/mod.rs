@@ -43,6 +43,7 @@ pub mod animals;
 pub(crate) mod api_impl;
 pub mod anticheat;
 pub mod arrows;
+pub mod butchery;
 pub mod caches;
 pub mod carrion;
 pub mod chunkgen;

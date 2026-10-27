@@ -1624,4 +1624,13 @@ pub(super) const ROWS: &[Row] = &[
     // not also its.
     r(344, "seagrass roof", &[(BLOCK_DRIED_SEAGRASS, 4), (BLOCK_STICK, 1)], (BLOCK_THATCH_SLAB, 2)),
     r(345, "seagrass bed", &[(BLOCK_DRIED_SEAGRASS, 5), (BLOCK_STICK, 2)], (BLOCK_STRAW_BED, 1)),
+
+    // ---- the butcher's table ----
+    //
+    // **Two logs and a hand's joinery** (`butchery`): a round of end grain
+    // for the top, split boards for the legs and the pegs that hold them. In
+    // the hands, as the workshops are (`workbench` above): a station is what
+    // a camp is built round, and one that needed a bench first would be a
+    // table nobody puts up at the far camp where the hares are.
+    r(346, "butcher table", &[(BLOCK_LOG, 2), (BLOCK_PLANKS, 2), (BLOCK_PEG, 6)], (BLOCK_BUTCHER_TABLE, 1)),
 ];

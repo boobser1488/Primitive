@@ -189,6 +189,16 @@ impl Carrion {
         self.age.get(&at).copied().unwrap_or(0)
     }
 
+    /// **A carcass put down already this old**: a hare carried whole and laid
+    /// on a table or a floor (`set_down_item`), whose age in the pack
+    /// (`carcass::carried_age`) goes on in the grass. Without this it would be
+    /// queued as a new kill at nought, and a hare a day dead set down and
+    /// picked up again would be a day younger.
+    pub fn lay(&mut self, at: CarcassPos, age: u8) {
+        self.age.insert(at, age);
+        self.dirty = true;
+    }
+
     /// A cell changed. Queued; the world is not ours to read here.
     pub fn on_block_changed(&mut self, gx: i32, gy: i32, gz: i32) {
         self.pending.push((gx, gy, gz));

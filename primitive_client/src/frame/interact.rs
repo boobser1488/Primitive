@@ -155,6 +155,17 @@ pub fn right_click_on_a_thing_lying(
     !ground_fire_claim(chunks, entities, aimed_block(chunks, camera), held) && pick_up_aimed(net, camera, chunks, entities, debug_stats)
 }
 
+/// **Is the modifier and the click at `block` the cleaver's gesture**
+/// (`ClientMessage::Cleaver`)? A butcher's table with a cleaver standing in
+/// it, whatever is held -- the hand takes it -- or an empty table with a
+/// cleaver in the hand. The server decides which way it goes; this has to
+/// agree with it only about when there is a way at all, so the act button
+/// on glass stands exactly when its tap would do something.
+pub fn cleaver_at_table(block: BlockId, held: Option<BlockId>) -> bool {
+    use primitive_shared::butchery::{has_cleaver, is_cleaver, is_table};
+    is_table(block) && (has_cleaver(block) || held.is_some_and(is_cleaver))
+}
+
 /// What the pick-up gesture would reach for: see `pick_up_aimed`.
 ///
 /// **A tuft of grass in front of it is not in the way.** A thing dropped in
@@ -265,6 +276,31 @@ pub fn right_click_on_the_world(
 ) {
     let aimed = aimed_block(chunks, camera);
     let mut claim = use_gesture(aimed.map(|(_, block)| block), held);
+    // **The cleaver into the butcher's table, and out of it: the modifier
+    // and the click at the table** (`butchery::CLEAVER_IN`) -- with the
+    // cleaver in hand at a table with none in it, or with anything at a
+    // table with one standing in it. Before the set-down that the modifier
+    // otherwise means, because a cleaver laid flat on the very table it is
+    // driven into is not a thing anybody means. Only at a table: everywhere
+    // else the modifier is still the sprint, the set-down and the blaze, and
+    // a cleaver held anywhere else is set down like a knife. On glass it is
+    // the act button as well (`touch::ActOnGlass::Cleaver`).
+    if let (true, Some((cell, block)), Some(net)) = (
+        thumb_quick || input.action_down(&settings.keybinds, keybinds::Action::Sprint),
+        aimed,
+        net,
+    ) {
+        if cleaver_at_table(block, held) {
+            net.send(ClientMessage::Cleaver {
+                global_x: cell.0,
+                global_y: cell.1,
+                global_z: cell.2,
+            });
+            debug_stats.network_messages_out_this_second += 1;
+            hand.strike(held);
+            return;
+        }
+    }
     // **A blaze: the modifier, a knife, a standing
     // tree** (`types::BLOCK_BLAZE`). Before the set-down
     // that the modifier otherwise means, because a knife
@@ -309,10 +345,16 @@ pub fn right_click_on_the_world(
     // click there light it, as the plain click does. A
     // torch laid on a burning campfire is a torch nobody
     // meant to put down.
+    // **A carcass carried whole is put down with the plain click**
+    // (`carcass::carried_whole`): it is a thing a body carries to lay it on
+    // a table (`butchery`) or the grass, and nothing else a right click with
+    // one in hand could mean -- it is neither placed nor eaten.
+    let carcass = held.is_some_and(primitive_shared::carcass::carried_whole);
     let setting_down = held.is_some_and(primitive_shared::types::can_be_set_down)
         && !aimed.is_some_and(|(_, block)| primitive_shared::types::is_set_down(block))
         && claim != UseGesture::Hearth
-        && (thumb_quick
+        && (carcass
+            || thumb_quick
             || input.action_down(&settings.keybinds, keybinds::Action::Sprint));
     if setting_down {
         if let Some(net) = net {

@@ -1303,6 +1303,9 @@ pub enum Msg {
     /// the ground or an arrow in a tree. See
     /// `platform::touch::ActOnGlass::PickUp`.
     ThumbPickUp,
+    /// The act button on the glass at a butcher's table the cleaver goes
+    /// into or comes out of. See `platform::touch::ActOnGlass::Cleaver`.
+    ThumbCleaver,
     /// **The line under the crosshair on a thing a hand can take**: `{key}`
     /// is the pick-up key's name as the controls screen prints it. See
     /// `hud::pick_up_hint`.
@@ -2495,6 +2498,7 @@ pub const STRINGS: &[Line] = &[
     Line { msg: Msg::ThumbRein,    en: "REIN",         simple: "SLOW/OFF",   ru: "ПОВОД", pl: "WODZE" },
     Line { msg: Msg::ThumbBags,    en: "BAGS",         simple: "BAGS",       ru: "СУМЫ",  pl: "JUKI" },
     Line { msg: Msg::ThumbPickUp,  en: "PICK UP",      simple: "TAKE",       ru: "ПОДНЯТЬ", pl: "PODNIEŚ" },
+    Line { msg: Msg::ThumbCleaver, en: "CLEAVER",      simple: "CLEAVER",    ru: "ТЕСАК",   pl: "TASAK" },
     // The owner's own words for it: «E — поднять». The key first, because
     // it is what the eye is looking for; the dash is in the font
     // (`font::ORDER`'s last row).

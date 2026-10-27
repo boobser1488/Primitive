@@ -302,6 +302,11 @@ mod stones_tests;
 // into the pack. See `litter_tests`.
 #[cfg(test)]
 mod litter_tests;
+// The butcher's table: a cleaver driven in and taken back, hares laid on it
+// and cut, the blood in the grain and on the hands, the jug that washes it.
+// See `butcher_tests`.
+#[cfg(test)]
+mod butcher_tests;
 
 /// One frame, as the game aims for it.
 pub const FRAME: f32 = 1.0 / 60.0;
@@ -1959,6 +1964,9 @@ impl Scenario {
                 }
                 ServerMessage::EquipmentState { equipment } => self.equipment = equipment.clone(),
                 ServerMessage::Injuries { injuries } => self.body.injuries = *injuries,
+                // How dirty the body is, as `run` keeps it for the health
+                // page: the butcher's hands (`butcher_tests`).
+                ServerMessage::Body { grime, .. } => self.body.grime = if grime.is_finite() { grime.clamp(0.0, 1.0) } else { 0.0 },
                 ServerMessage::Health { current, max } => {
                     let now = if *max > 0.0 { current / max } else { 0.0 };
                     // The owner's `on_damage`, in points as the game's own

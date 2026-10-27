@@ -572,6 +572,16 @@ pub const EXTRA_TEXTURES: &[&str] = &[
     // layer more. Drawn by `tools/draw_bow_stave.py`, worn by the boxes
     // `tools/build_bow_models.py` cuts. Here for the knives' reason above.
     "arms/bow_stave.png",
+    // **A butcher's table's top with blood in it** (`butchery::blood`): its
+    // own end grain and chop marks (`blocks.toml`'s row, the clean top) with
+    // the blood that settles in the cuts first and then soaks the grain, one
+    // picture a level. Worn by the top of the model in place of the clean one
+    // (`mesh::butcher_table_block`). Here for the knives' reason above: after
+    // the bow, before the prints, which are counted back from the lodes, so
+    // nothing counted from either end moves.
+    "furniture/butcher_top_blood1.png",
+    "furniture/butcher_top_blood2.png",
+    "furniture/butcher_top_blood3.png",
     // **The prints a foot leaves** (`primitive_shared::tracks::Shape`), each
     // as its shade and then its normal map, in `Shape::ALL` order -- what
     // `FaceLayers::track` counts on. Drawn by `tools/draw_tracks.py`. Here
@@ -899,6 +909,11 @@ pub const EXTRA_LODES: usize = EXTRA_SKINNED - LODES_IN_ROCK.len() - 1;
 /// them, which are counted back from the interface's run, for the reason
 /// every index past the woods is.
 pub const EXTRA_TRACKS: usize = EXTRA_LODES - TRACK_PICTURES;
+
+/// **The bloodied tops of a butcher's table**, one a level from the first
+/// (`butchery::blood`): the three entries just before the prints, counted
+/// back from them for the reason every index past the woods is.
+pub const EXTRA_BUTCHER_BLOOD: usize = EXTRA_TRACKS - primitive_shared::butchery::SOAKED as usize;
 
 /// Two pictures a shape: the shade and the normal map.
 pub const TRACK_PICTURES: usize = 2 * primitive_shared::tracks::Shape::ALL.len();

@@ -3514,6 +3514,11 @@ fn run(
                         touch.set_pick_up_here(
                             frame::interact::aimed_pickup(&camera, &chunks, &entities).is_some(),
                         );
+                        // ...and CLEAVER, at a butcher's table the cleaver
+                        // goes into or out of: the same test the click makes.
+                        touch.set_cleaver_here(aimed_block(&chunks, &camera).is_some_and(|(_, block)| {
+                            frame::interact::cleaver_at_table(block, inventory.block_in(input.hotbar_slot))
+                        }));
                         // ...and the rein or the bags, with a horse at hand.
                         touch.set_horse_here(frame::interact::horse_at_hand(
                             entities.horseback.is_some(),
@@ -9493,6 +9498,12 @@ fn tends(block: BlockId, held: BlockId) -> bool {
     }
     if block_kind(held) == primitive_shared::types::BLOCK_PEG {
         return primitive_shared::types::pegged_form(block).is_some();
+    }
+    // **A jug of water over a bloodied butcher's table washes it** (the
+    // server's `logic::butchery::wash_table`). Only a bloodied one: a jug at a
+    // clean table is still the drink a full jug always is.
+    if primitive_shared::butchery::is_table(block) {
+        return primitive_shared::types::emptied_vessel(held).is_some() && primitive_shared::butchery::blood(block) > 0;
     }
     match block_kind(held) {
         _ if is_knife(held) => standing_trunk,

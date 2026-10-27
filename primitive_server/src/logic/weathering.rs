@@ -115,6 +115,19 @@ impl Weathering {
                 let Some((at, board)) = Self::rained_on(world, x, py, z) else {
                     continue;
                 };
+                // **A butcher's table left out is washed by the rain**, a
+                // level of blood a look while it is falling
+                // (`butchery::rinsed`) -- a few showers to clean, where a jug
+                // does it at once. Only while it falls: a wet table does not
+                // scrub itself.
+                if primitive_shared::butchery::is_table(board) {
+                    if self.dry_for < INTERVAL && primitive_shared::butchery::blood(board) > 0 {
+                        let rinsed = primitive_shared::butchery::rinsed(board);
+                        world.set(at.0, at.1, at.2, rinsed);
+                        changed.push(BlockChange { global_x: at.0, global_y: at.1, global_z: at.2, block_id: rinsed });
+                    }
+                    continue;
+                }
                 if !weathers(board) {
                     continue;
                 }
@@ -145,7 +158,9 @@ impl Weathering {
         let bottom = (from_y - BELOW).max(0);
         for y in (bottom..=top).rev() {
             let block = world.block(x, y, z)?;
-            if blocks_the_sky(block) {
+            // ...or a butcher's table, which lets light by and still takes
+            // the rain on its top.
+            if blocks_the_sky(block) || primitive_shared::butchery::is_table(block) {
                 return Some(((x, y, z), block));
             }
         }

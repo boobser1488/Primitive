@@ -33,6 +33,11 @@ fn partial_blocks() -> Vec<primitive_shared::types::BlockId> {
         // asks (did the collider move?). The sheets' own boxes are held where
         // they are made (`ice_tests`, `scenario::ice_tests`).
         .filter(|&id| !primitive_shared::ice::is_sheet(id))
+        // ...nor the butcher's table and its cleaver (`butchery`), for the
+        // sheets' reason: new ids -- the table's blood and cleaver alone are
+        // thirty-two of them -- that would strew a different world. The
+        // table's box is a whole cell; the cleaver has none.
+        .filter(|&id| !primitive_shared::butchery::is_table(id) && !primitive_shared::butchery::is_cleaver(id))
         .filter(|&id| {
             let mut boxes = Vec::new();
             primitive_shared::geometry::for_each_block_box(id, 0, 0, 0, |_, _, _| BLOCK_AIR, |lo, hi| boxes.push((lo, hi)));

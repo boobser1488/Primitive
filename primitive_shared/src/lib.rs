@@ -76,7 +76,7 @@ pub use world::{worldgen, ground, lode, fluid, dripstone, shore, placenames, wra
 pub use voxel::{types, blocks, packed, block_table, lighting, geometry, collider, dig, drift, weathering};
 pub use plants::{plant_spot, plant_form, garden, wood, branch, palm, opuntia, fall};
 pub use fire::{campfire, hearth, pit, snag, wildfire};
-pub use craft::{crafting, discovery, ladder, quality, minigame, tools, clay, ferment, seal};
+pub use craft::{crafting, discovery, ladder, quality, minigame, tools, clay, ferment, seal, butchery};
 pub use creatures::{animals, youth, husbandry, horse, bees, vermin, snare, pitfall, fishing, carcass};
 pub use survival::{body, breath, food, comfort, shelter, wet, injury, downed, load, haunt, corpse};
 pub use items::{inventory, equipment, cache, trail};

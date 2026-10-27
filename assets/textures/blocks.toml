@@ -710,6 +710,13 @@ lean_to = { all = "plants/lapnik.png", item = "furniture/lean_to_item.png" }
 # texture with an index to keep in step; a block that *is* the metal needs no
 # such thing.
 anvil = { all = "furniture/bronze.png", item = "furniture/anvil_item.png" }
+# The butcher's table (`butchery`): a model (`workstations/butcher_table.bbmodel`)
+# whose top wears this row's top -- the oak's end grain scrubbed pale and
+# scored by the chopper -- and the three bloodied tops in `texture.rs` as the
+# blood soaks in. The sides are only the far, simplified table's.
+butcher_table = { top = "furniture/butcher_top.png", side = "terrain/planks.png", bottom = "terrain/planks.png", item = "furniture/butcher_table_item.png" }
+# The bronze cleaver: the bronze knife's haft and colours under a broad blade.
+bronze_cleaver = "tools/bronze_cleaver.png"
 # Three hammers and two chisels, in the ingots' own colours, so a player can
 # tell at a glance which bar a head came out of. The stone one has its lashing
 # drawn on: a stone head is tied to its haft, and the metal ones are driven

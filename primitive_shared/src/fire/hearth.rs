@@ -581,7 +581,9 @@ pub fn needs_degrees(recipe: &Recipe) -> Option<f32> {
         | crate::types::BLOCK_BRONZE_HAMMER
         | crate::types::BLOCK_BRONZE_CHISEL
         // ...and a saw, a strip of the same bar drawn thin and toothed.
-        | crate::types::BLOCK_BRONZE_SAW => BRONZE_MELTS_C * FORGING_SHARE,
+        | crate::types::BLOCK_BRONZE_SAW
+        // ...and the cleaver, a broad head beaten out of two bars (`butchery`).
+        | crate::types::BLOCK_BRONZE_CLEAVER => BRONZE_MELTS_C * FORGING_SHARE,
         BLOCK_IRON_KNIFE
         | BLOCK_IRON_AXE
         | BLOCK_IRON_PICKAXE

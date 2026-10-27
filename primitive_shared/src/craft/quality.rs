@@ -112,7 +112,9 @@ pub const WEAR_MASK: u32 = (1 << QUALITY_SHIFT) - 1;
 /// into a ruin. [`Quality::PLAIN`] is what an unmarked item reads as, and
 /// [`Quality::is_marked`] is how the interface knows not to draw a word
 /// under something nobody judged.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, serde::Serialize, serde::Deserialize)]
+///
+/// `Default` is [`Quality::PLAIN`], for the same reason: nobody judged it.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, serde::Serialize, serde::Deserialize)]
 pub struct Quality(u8);
 
 impl Quality {

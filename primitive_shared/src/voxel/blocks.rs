@@ -3454,6 +3454,43 @@ pub const BLOCKS: &[BlockDef] = &[
         turns: false,
         propped: false,
     },
+    // **The cleaver** (`butchery`): a bronze blade twice a knife's weight on
+    // a short haft. Its edge dulls and is honed as a knife's does
+    // (`tools::edge_swings`), and it lasts longer, because a cleaver's edge
+    // is thick by design -- it is driven through bone, not drawn through
+    // skin. **No tier and no work**, as a saw has none: it opens nothing and
+    // digs nothing -- every age has one tool a kind of work
+    // (`every_age_is_a_knife_an_axe_and_a_pick`), and bronze's cutting tool is
+    // its knife. It is a blade to a carcass by name (`animals::butcher`).
+    BlockDef {
+        id: BLOCK_BRONZE_CLEAVER,
+        name: "bronze_cleaver",
+        shape: Shape::Item,
+        thickness: LAYERS_PER_BLOCK,
+        matter: Matter::Solid,
+        opacity: 15,
+        emission: 0,
+        hardness: None,
+        felled: None,
+        needs: Tier::Hand,
+        work: Work::Any,
+        tool: None,
+        drop: None,
+        leaves_behind: None,
+        weight: 0.9,
+        stack: ONE,
+        durability: Some(320),
+        drag: 1.0,
+        grip: 1.0,
+        placeable: false,
+        foliage: false,
+        orientable: false,
+        faces: false,
+        falls: false,
+        container: false,
+        turns: false,
+        propped: false,
+    },
     BlockDef {
         id: BLOCK_BRONZE_AXE,
         name: "bronze_axe",
@@ -7616,6 +7653,43 @@ pub const BLOCKS: &[BlockDef] = &[
         drop: Some(BLOCK_HONING_STONE),
         leaves_behind: None,
         weight: 30.0,
+        stack: crate::inventory::MAX_STACK,
+        durability: None,
+        drag: 1.0,
+        grip: 1.0,
+        placeable: true,
+        foliage: false,
+        orientable: false,
+        faces: true,
+        falls: false,
+        container: false,
+        turns: false,
+        propped: true,
+    },
+    // **The butcher's table** (`butchery`): a whole cell of end grain on
+    // legs, so its top is a floor at the top of its cell -- what a carcass
+    // carried home is laid on, and what a knife set down rests on -- and
+    // heavy enough that it is put where it will stay. Faced, for the side the
+    // butcher stands at and the cleaver is driven in from. Not a container
+    // to the gesture: its store holds the one cleaver standing in its top,
+    // which a hand drives in and takes back (`butchery::CLEAVER_IN`) rather
+    // than a screen anybody opens.
+    BlockDef {
+        id: BLOCK_BUTCHER_TABLE,
+        name: "butcher_table",
+        shape: Shape::Cube,
+        thickness: LAYERS_PER_BLOCK,
+        matter: Matter::Solid,
+        opacity: 0,
+        emission: 0,
+        hardness: Some(2.2),
+        felled: None,
+        needs: Tier::Hand,
+        work: Work::Wood,
+        tool: None,
+        drop: Some(BLOCK_BUTCHER_TABLE),
+        leaves_behind: None,
+        weight: 40.0,
         stack: crate::inventory::MAX_STACK,
         durability: None,
         drag: 1.0,
