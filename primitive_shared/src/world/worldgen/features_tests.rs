@@ -11,7 +11,8 @@ use std::collections::HashMap;
 fn sample(kind: FeatureKind, wanted: usize) -> Vec<(u32, Feature)> {
     use std::sync::{Mutex, OnceLock};
     const KEPT: usize = 24;
-    static SCANNED: OnceLock<Mutex<HashMap<FeatureKind, Vec<(u32, Feature)>>>> = OnceLock::new();
+    type Kept = Mutex<HashMap<FeatureKind, Vec<(u32, Feature)>>>;
+    static SCANNED: OnceLock<Kept> = OnceLock::new();
     let mut scanned = SCANNED.get_or_init(Default::default).lock().unwrap_or_else(|poisoned| poisoned.into_inner());
     let found = scanned.entry(kind).or_insert_with(|| {
         let mut out = Vec::new();
@@ -579,7 +580,7 @@ fn a_log_plan_stays_inside_its_reach() {
         let reach = kind.reach();
         for (seed, site) in logs(kind, 24) {
             let gen = WorldGen::new(seed);
-            for (&(x, _, z), _) in &planned(&gen, &site) {
+            for &(x, _, z) in planned(&gen, &site).keys() {
                 assert!(
                     (x - site.x).abs() <= reach && (z - site.z).abs() <= reach,
                     "seed {seed}: the {} at ({}, {}) writes ({x}, {z}), past its reach of {reach}",

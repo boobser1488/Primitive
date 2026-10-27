@@ -303,7 +303,7 @@ impl Feature {
 
     /// Whether the butt end of a log is still wood across: one in three.
     fn log_closed(&self) -> bool {
-        self.hash_at(self.x, self.z, 0x10C3) % 3 == 0
+        self.hash_at(self.x, self.z, 0x10C3).is_multiple_of(3)
     }
 
     /// A ring's radius: three or four.
