@@ -2140,10 +2140,11 @@ pub const BLOCK_CHARRED_BOUGH: BlockId = 1004;
 
 /// **A lying log rotted out to a tube**, one cell long: see `hollow` for its
 /// walls, its wood and why it is one block. Numbered past the charred
-/// pieces, in a room of its own (1016..=1019) for the reason the other
-/// rooms were handed out (`BLOCK_CRACKED_TURF`'s note): the low gaps are
-/// what a parallel branch reaches for first.
-pub const BLOCK_HOLLOW_LOG: BlockId = 1016;
+/// pieces, the first of the three left under the mods' range
+/// (`rustmod::MOD_KINDS`, 1008 up): the rooms the parallel branches were
+/// handed (`BLOCK_CRACKED_TURF`'s note) are theirs, and past 1007 every
+/// kind is a mod's.
+pub const BLOCK_HOLLOW_LOG: BlockId = 1005;
 /// **A standing torch**: a pole as tall as a person with a wad of resin
 /// bound to the top, driven into flat ground. This is the lower cell and
 /// the item; the upper cell is `BLOCK_STANDING_TORCH_LIT` or `_OUT`

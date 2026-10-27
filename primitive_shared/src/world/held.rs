@@ -35,7 +35,9 @@
 //! * *A twin kind per block that can hold water*: `BLOCK_HOLLOW_LOG_WET`,
 //!   liquid by its row, the depth in its variant -- the drowned bough's
 //!   bargain (`types::BLOCK_DROWNED_BOUGH`). It works for one block and stops
-//!   there: kinds are ten bits, the highest is already 1016 of the 1024, and
+//!   there: kinds are ten bits, the game's own end at 1007 because 1008 to
+//!   1023 are the mods' (`rustmod::MOD_KINDS`), the hollow log took one of
+//!   the last three under them, and
 //!   the blocks the water is to meet next are a dozen (every slab, step, wall
 //!   course and model), each of whose variant is already spent on something
 //!   else, so a twin of each would still need somewhere to keep its depth.

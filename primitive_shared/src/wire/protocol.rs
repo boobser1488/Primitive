@@ -778,10 +778,10 @@ pub type PlayerId = u64;
 /// (`carcass::carried_whole`). An 81 server reads a variant it has never
 /// heard of.
 ///
-/// **83: water held beside a block** (`held`) -- block 1016, the hollow log,
+/// **83: water held beside a block** (`held`) -- block 1005, the hollow log,
 /// and `ServerMessage::HeldWater` appended: the cells of a chunk that hold
 /// water beside their block, sent behind the chunk and as a patch when one
-/// changes. An 82 client reads block 1016 as an id it does not know and the
+/// changes. An 82 client reads block 1005 as an id it does not know and the
 /// message as a variant it has never heard of.
 pub const PROTOCOL_VERSION: u32 = 83;
 
