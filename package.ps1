@@ -79,7 +79,7 @@ function Get-UnbrandedGuide([string]$text) {
 
 function Write-UnbrandedDocuments([string]$target) {
     Copy-Item (Join-Path $root "LICENSE-APACHE") $target
-    Write-Utf8 (Join-Path $target "GUIDE.md") (Get-UnbrandedGuide (Read-Utf8 (Join-Path $root "GUIDE.md")))
+    Write-Utf8 (Join-Path $target "GUIDE.md") (Get-UnbrandedGuide (Read-Utf8 (Join-Path $root "docs/player/GUIDE.md")))
 
     # Third parties only. The Rust crates' own licence texts are not in the
     # normal release either -- said here rather than pretended otherwise.
@@ -283,7 +283,8 @@ Copy-Item (Join-Path $release "flight.dll") $flightDir
 if ($Unbranded) {
     Write-UnbrandedDocuments $target
 } else {
-    foreach ($doc in @("GUIDE.md", "LICENSE", "LICENSE-APACHE", "LICENSE-ASSETS", "NOTICE")) {
+    Copy-Item (Join-Path $root "docs/player/GUIDE.md") $target
+    foreach ($doc in @("LICENSE", "LICENSE-APACHE", "LICENSE-ASSETS", "NOTICE")) {
         Copy-Item (Join-Path $root $doc) $target
     }
 }

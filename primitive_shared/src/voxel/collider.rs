@@ -42,7 +42,7 @@ use crate::types::{block_kind, BlockId, BLOCK_PALM_TRUNK};
 ///   the game would be measured against, for one trunk, and the half-block
 ///   slab a player lays against a wall is exactly as narrow at its edge.
 /// * **Bark is not a step (chosen).** Nothing in the game climbs a palm --
-///   coconuts are shaken down (`GUIDE.md`) -- so the trunk is what a wall is
+///   coconuts are shaken down (`docs/player/GUIDE.md`) -- so the trunk is what a wall is
 ///   to the step, the settle and the escape upward: something to walk into
 ///   and round. The tag rides out of the one function that already knows a
 ///   box is a palm's.

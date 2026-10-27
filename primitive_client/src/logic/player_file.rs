@@ -53,7 +53,7 @@
 //!
 //! **Every cube unturned, and every face a piece of one unfolded box**: a
 //! limb's sides are cut from the classic net of the whole limb
-//! (`player_model::limb_net`), so the skins painted for it (`tools/skins.py`,
+//! (`player_model::limb_net`), so the skins painted for it (`tools/textures/skins.py`,
 //! 64x32) are worn as painted. The `uv`s are read, not trusted: a face that
 //! is not where that net puts it is refused with the cube's name.
 //!

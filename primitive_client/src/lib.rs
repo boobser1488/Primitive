@@ -51,7 +51,7 @@
 // settings file, the crash handler, and the assets baked into the
 // binary. They belong to no layer because every layer uses them.
 //
-// **Public, all of them, since the Rust mods** (`rustmod`, `docs/modding.md`).
+// **Public, all of them, since the Rust mods** (`rustmod`, `docs/modding/rust-mods.md`).
 // A Rust mod is compiled against this crate and given the client's own
 // structures, and a structure in a private module is one it can be handed
 // and cannot name. Public is not a promise of stability here -- the stamp
@@ -116,7 +116,7 @@ mod my_client;
 #[cfg(test)]
 mod scenario;
 // Native Rust mods, the client's half: the chains, the frame, the passes.
-// Public, because a mod is compiled against it. See `docs/modding.md`.
+// Public, because a mod is compiled against it. See `docs/modding/rust-mods.md`.
 pub mod rustmod;
 
 // **This crate under the name a mod calls it by.** A mod writes

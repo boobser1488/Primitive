@@ -98,7 +98,7 @@ pub const SHEET_HEIGHT: f32 = 32.0;
 /// **Eight, and each one a whole person**: a skin colour, hair, and stone-age
 /// clothes -- a hide wrap, a woven tunic, a fur cape -- so two friends on one
 /// server are told apart across a clearing by more than a tint. Drawn by
-/// `tools/skins.py` into this sheet's layout.
+/// `tools/textures/skins.py` into this sheet's layout.
 // The number is the protocol's: the server hands the skins out.
 pub const SKINS: usize = primitive_shared::protocol::SKINS as usize;
 pub const SKIN_FILES: [&str; SKINS] = [
@@ -185,7 +185,7 @@ pub struct Part {
 /// head on shoulders twelve across -- and the owner asked for a little. An
 /// odd width centred over the neck puts its sides on half-sixteenths, a grid
 /// of its own as the legs have, and gives the face a middle column for the
-/// nose (`tools/skins.py` draws the net seven texels a side, so a texel is
+/// nose (`tools/textures/skins.py` draws the net seven texels a side, so a texel is
 /// still a sixteenth). Squeezing the eight-texel picture onto seven was
 /// weighed and refused: a head of smaller pixels than the body under it.
 ///
@@ -410,7 +410,7 @@ pub(crate) struct Trim {
     behind: bool,
 }
 
-// Where on the garment sheet the pieces read, drawn by `tools/skins.py`
+// Where on the garment sheet the pieces read, drawn by `tools/textures/skins.py`
 // (`trim_patches`): hide and cloth with a seam along a face's first row,
 // beaten metal with a bright rim and rivets, and a snowshoe's lacing.
 const SOFT: [f32; 2] = [52.0, 0.0];

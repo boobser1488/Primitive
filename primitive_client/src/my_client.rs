@@ -10,7 +10,7 @@
 //! настройки, язык. Ниже — события: удар по блоку ([`on_blow`]), сервер
 //! подтвердил слом или постановку, урон, смена предмета в руке. Писать —
 //! через `crate::game::hud` и `crate::game::sound`. Вызовы — в
-//! `primitive_client/src/game.rs`, руководство — в `docs/MECHANICS_RU.md`.
+//! `primitive_client/src/game.rs`, руководство — в `docs/player/MECHANICS_RU.md`.
 
 use primitive_shared::types::BlockId;
 

@@ -28,7 +28,7 @@
 //!   either side of it, wearing the frond picture at the width the picture's
 //!   own outline is ([`FROND_OUTLINE`]) -- the pinnae are in the picture.
 //! * A **bine** is two strips half a block across, wearing the eight columns
-//!   of a picture drawn for that width (`tools/draw_hop.py`) once down each
+//!   of a picture drawn for that width (`tools/textures/draw_hop.py`) once down each
 //!   cell. See [`vine`].
 //! * A **bracken's stalk**, carried up its top cell to where the fronds
 //!   leave it, is a box one texel across in one colour: the frond picture's
@@ -117,7 +117,7 @@ pub struct Cube {
 pub const MIDRIB: [f32; 2] = [RACHIS_U, 15.5 / 16.0];
 
 /// Where across the frond picture its rachis runs: the middle of column 7,
-/// one texel wide (`tools/draw_fern.py`). Each half of a frond's strip wears
+/// one texel wide (`tools/textures/draw_fern.py`). Each half of a frond's strip wears
 /// the seven and a half texels on its side; column 15 is left empty so the
 /// two halves are the same width and a frond is not lopsided.
 pub const RACHIS_U: f32 = 7.5 / 16.0;
@@ -128,7 +128,7 @@ pub const RACHIS_U: f32 = 7.5 / 16.0;
 /// and wears exactly that much of the picture at each knot, so a texel of a
 /// pinna is the same size all along the frond, and the strip throws no
 /// corners of empty picture past the plant's aim box. The picture's pinnae
-/// are drawn inside it (`tools/draw_fern.py`, `LENGTHS`).
+/// are drawn inside it (`tools/textures/draw_fern.py`, `LENGTHS`).
 pub const FROND_OUTLINE: [f32; 4] = [7.5, 7.5, 5.0, 0.5];
 
 /// A shape, before it is turned into vertices: what a test can read without
@@ -355,7 +355,7 @@ pub const BENDS: [f32; PIECES] = [0.0, 8.0, 40.0];
 pub const FROND_SPREAD: f32 = 0.85;
 
 /// Where across its picture a strand of bine starts and ends: the eight
-/// columns the bine is drawn in (`tools/draw_hop.py`), which across a strand
+/// columns the bine is drawn in (`tools/textures/draw_hop.py`), which across a strand
 /// half a block wide (`plant_spot::BINE_HALF`) is a texel a sixteenth.
 pub const BINE_COLUMNS: (f32, f32) = (4.0 / 16.0, 12.0 / 16.0);
 

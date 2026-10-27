@@ -36,7 +36,7 @@ use crate::ui::hotbar::{HotbarVertex, UNTEXTURED};
 /// so there is a test holding the two lists together.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Piece {
-    /// Hunger's mark: a stomach. See `tools/draw_vital_icons.py`.
+    /// Hunger's mark: a stomach. See `tools/textures/draw_vital_icons.py`.
     Stomach,
     /// Thirst's: a drop of water.
     Drop,

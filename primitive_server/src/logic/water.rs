@@ -45,7 +45,7 @@
 //! section under it claiming water is not conserved and that a channel
 //! cut from the sea does not lower it, which is the exact behaviour the
 //! rewrite existed to remove (see `CHANGELOG.md`, "Вода стала
-//! конечной", and `GUIDE.md`). Left standing it is an invitation to
+//! конечной", and `docs/player/GUIDE.md`). Left standing it is an invitation to
 //! "restore" the recompute and take draining a pond out of the game
 //! again, which is why it is written out here rather than deleted.
 //!

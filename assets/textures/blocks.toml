@@ -215,7 +215,7 @@ gravel = "terrain/gravel.png"
 # in a rusted halo -- so each reads as *its* ore at a glance and none of
 # them as a grey square. These are the plain stone's; the same lode in
 # granite, limestone, sandstone, shale and lava is drawn in that rock
-# (`lode::Host`, `texture::lode_picture`) by `tools/draw_lodes.py`.
+# (`lode::Host`, `texture::lode_picture`) by `tools/textures/draw_lodes.py`.
 coal_ore = "metal/coal_ore.png"
 copper_ore = "metal/copper_ore.png"
 tin_ore = "metal/tin_ore.png"
@@ -309,7 +309,7 @@ plantain = "plants/plantain.png"
 # A fern is drawn as its fronds (`plant_form::Form::Fern`), each one strip
 # bent along its rachis wearing the frond in `side`, cut to its outline
 # (`plant_model::FROND_OUTLINE`); the whole fern is the cross past the near
-# line and the icon. Both drawn by `tools/draw_fern.py`.
+# line and the icon. Both drawn by `tools/textures/draw_fern.py`.
 fern = { top = "plants/fern.png", side = "plants/fern_frond.png", item = "plants/fern.png" }
 sundew = "plants/sundew.png"
 # The second round (`types::BLOCK_TUMBLEWEED`). Every picture a recolour or a
@@ -1391,13 +1391,13 @@ cooked_mussels = "food/cooked_mussels.png"
 crab_meat = "food/crab_meat.png"
 cooked_crab = "food/cooked_crab.png"
 # A frog, whole, from above: bait for a pike (`types::BLOCK_FROG`). Drawn
-# by `tools/draw_fauna.py` beside the frog's own sheet.
+# by `tools/textures/draw_fauna.py` beside the frog's own sheet.
 frog = "food/frog.png"
 # A beaver's dam: sticks every way through a packing of mud, the one block
 # in the world an animal lays (`types::BLOCK_BEAVER_DAM`).
 beaver_dam = "terrain/beaver_dam.png"
 # The squirrel's, the turtle's, the snakes' and the ostrich's, drawn by
-# `tools/draw_wild_newcomers.py` beside their sheets. The skeletons past the
+# `tools/textures/draw_wild_newcomers.py` beside their sheets. The skeletons past the
 # thirty-second species share the one bone file (`types::BLOCK_BONES_5`), and
 # the three carcasses the hide's, as every carcass does: a carcass is drawn
 # from its animal's model and this picture is only its cracks.
@@ -1455,7 +1455,7 @@ club = "arms/club.png"
 # earth split by a drought. **Both recoloured, neither drawn**: the grass
 # top with a tear of the dirt's own browns through it, and the dirt lifted
 # toward dust with its plates' edges in its darkest brown -- see
-# `tools/draw_cracks.py` and `types::BLOCK_CRACKED_TURF`. The torn turf's
+# `tools/textures/draw_cracks.py` and `types::BLOCK_CRACKED_TURF`. The torn turf's
 # sides are the turf's, so a slope about to go is told from above, which is
 # where a player standing on its crown is looking.
 cracked_turf = { top = "terrain/cracked_turf_top.png", side = "terrain/grass_side.png", bottom = "terrain/dirt.png" }

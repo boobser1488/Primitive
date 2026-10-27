@@ -200,7 +200,7 @@ pub fn spot(cell: [i32; 3], block: BlockId) -> Spot {
 }
 
 /// Half the width of a strand of hop bine, in blocks: four texels, so the
-/// eight columns its picture is drawn in (`tools/draw_hop.py`) are a
+/// eight columns its picture is drawn in (`tools/textures/draw_hop.py`) are a
 /// sixteenth of a block each, as every other picture in the world is.
 pub const BINE_HALF: f32 = 0.25;
 

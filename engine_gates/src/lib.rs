@@ -1,7 +1,7 @@
 //! **What every step of taking the engine out has to leave exactly as it
 //! was.**
 //!
-//! `docs/bad_engine_plan.md` moves about sixty thousand lines out of the
+//! `docs/engine/bad_engine_plan.md` moves about sixty thousand lines out of the
 //! game into `engine/`, a step at a time, by `git mv` and re-exports. A
 //! move is supposed to change *where* code is and nothing else, and the
 //! ways it can fail to are quiet ones: a shader that draws one pixel
@@ -13,7 +13,7 @@
 //!
 //! - `golden.txt` -- SHA-256s of the offscreen frames: the interface drawn
 //!   on the CPU by `ui/snapshot.rs` and the GPU repros. Written and
-//!   checked by `tools/golden_frames.ps1`, not by `cargo test`, because a
+//!   checked by `tools/checks/golden_frames.ps1`, not by `cargo test`, because a
 //!   GPU picture is only comparable on the machine and driver that took it
 //!   and a test suite that failed on every other machine would be switched
 //!   off within a week.

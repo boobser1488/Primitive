@@ -31,7 +31,7 @@ members = [
     # репозитории и открывается на ходу, по имени файла. Иначе сборка
     # игры зависела бы от каталога, которого на чужой машине нет.
     "mods/dypt",
-    # **The Rust mods** (`docs/modding.md`): compiled against the game's own
+    # **The Rust mods** (`docs/modding/rust-mods.md`): compiled against the game's own
     # crates rather than against `primitive_modapi`, and in the workspace for
     # the greeter's reason, which bites harder here -- a Rust mod touches the
     # game's structures by name, so a renamed field breaks it, and it should
@@ -43,13 +43,13 @@ members = [
     "mods/ping_pong",
     "mods/sepia",
     # The checks every step of taking the engine out of the game must keep
-    # green (`docs/bad_engine_plan.md`, step 0): the wire's bytes, the line
+    # green (`docs/engine/bad_engine_plan.md`, step 0): the wire's bytes, the line
     # nothing under `engine/` may cross, and what the frames and the bench
     # were before anything moved. A member so that `cargo test --workspace`
     # runs them with everything else -- a gate somebody has to remember to
     # run is a gate that is not run.
     "engine_gates",
-    # Bad Engine, a crate at a time (`docs/bad_engine_plan.md`, section 3):
+    # Bad Engine, a crate at a time (`docs/engine/bad_engine_plan.md`, section 3):
     # in this workspace until step 11, so that a move that breaks the game
     # breaks the build in the same commit. Step 1: the window, the input,
     # the crash log and the Android glue -- the only crate naming winit.

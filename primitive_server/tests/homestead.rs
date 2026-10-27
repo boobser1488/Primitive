@@ -23,8 +23,8 @@
 //! writes a summer world at that path, and a winter one beside it with
 //! `-winter` on the name -- the same buildings under snow, the river
 //! frozen at the bank, the field put to bed. Both open with
-//! `PRIMITIVE_AUTOSTART`, and `tools/shoot_homestead.ps1` photographs
-//! them from `tools/homestead_shots.txt`.
+//! `PRIMITIVE_AUTOSTART`, and `tools/checks/shoot_homestead.ps1` photographs
+//! them from `tools/checks/homestead_shots.txt`.
 //!
 //! ## How it builds
 //!

@@ -12172,7 +12172,7 @@ fn planed_crown(
 ///
 /// **Corner to corner and not turned by a hash**, so that the planes of two
 /// cells along a diagonal are one plane, and a limb the picture runs off its
-/// edge carries on in the next cell's (`tools/draw_seasons.py` wraps them):
+/// edge carries on in the next cell's (`tools/textures/draw_seasons.py` wraps them):
 /// through a crown the twigs are two sheets of branches crossing, not one
 /// sprig to a cell. What a hash turns instead is the picture, mirrored in
 /// every other cell, so the sheets do not repeat one drawing down their

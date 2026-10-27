@@ -2424,7 +2424,7 @@ fn every_face_of_an_animal_wears_its_picture_one_texel_to_a_sixteenth_and_an_eye
     //
     // ...and the eye in that piece is one texel: the side of every head
     // shows at most one texel darker than half its picture's mean,
-    // which is the voxel eye `tools/voxel_eyes.py` gave every head.
+    // which is the voxel eye `tools/textures/voxel_eyes.py` gave every head.
     use crate::engine::mesh::FINE_UV_BIT;
     for &species in Species::ALL {
         let v = mesh(species, 0.0, 0.0, 0.0);

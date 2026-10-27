@@ -5,7 +5,7 @@
 //! glyph lands in the texture array are Bad Engine's (`bad_engine_ui::font`,
 //! re-exported here under the names every caller already used). What is
 //! left is what is the game's: **the picture** -- the letters are its
-//! art, drawn by `tools/draw_font.py` and under the game's asset licence --
+//! art, drawn by `tools/textures/draw_font.py` and under the game's asset licence --
 //! and the decision of which copy wins, a file in the assets folder or the
 //! one compiled into the binary.
 //!

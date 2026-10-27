@@ -1,0 +1,35 @@
+# The homestead pictures for the game's page, one a line, taken by
+# `pwsh tools/checks/shoot_homestead.ps1` (add -Build from a clean checkout).
+#
+# name                    world             eye x,y,z            yaw   pitch  hour   weather  wait
+#
+# `eye` is where the lens is, in world blocks (`PRIMITIVE_EYE`); yaw and pitch
+# are degrees (`PRIMITIVE_LOOK`: yaw 0 looks along +x, 90 along +z, pitch up
+# is positive); the hour is a fraction of the day (0.25 sunrise, 0.5 noon,
+# 0.75 sunset) written into the copied world's clock; the weather is
+# `/weather clear|rain|storm`; `wait` is seconds after the world arrives
+# before the frame is kept.
+#
+# The homestead (primitive_server/tests/homestead.rs): seed 1337, a clearing
+# on the east bank of the river at x -99, the yard round (-85, 68, -24), the
+# house x -81..-75 z -29..-19 with its door to the river, the pen x -89..-82
+# z -47..-35, the field on the terrace x -98..-94 z -21..-6, the jetty and the
+# raft off (-100, 65, -24).
+
+01_house_golden_hour      homestead         -95.5,72.6,-17.5     -20   -7     0.725  clear    14
+02_yard_racks_hides       homestead         -91.5,70.4,-14.5     -32   -4     0.68   clear    14
+03_pen_sheep_haystack     homestead         -82.5,75,-28.5       -102  -25    0.66   clear    14
+04_field_ditch_river      homestead         -96.5,72.5,1.5       -90   -22    0.66   clear    14
+05_evening_fire           homestead         -88.8,70.1,-30.8     34    -3     0.82   clear    14
+06_view_from_the_hill     homestead         -58.5,96,-44.5       150   -22    0.72   clear    16
+07_interior_hearth        homestead         -76.6,71.0,-20.6     -105  -14    0.79   clear    14
+08_dawn_raft_jetty        homestead         -101.5,66.8,-31.5    28    1      0.255  clear    14
+09_path_to_the_door       homestead         -97.5,67.3,-24.5     0     2      0.715  clear    14
+
+# Winter: the same house, a world built with the calendar in midwinter, snow
+# laid on every level top and the river frozen along its banks. Left out of
+# the set: the trees stay summer-green (the generator has no winter crowns),
+# the thatch takes no snow (a cover only lies on a level top) and the cover
+# leaves green squares round everything standing in the yard. Uncomment to
+# see it.
+# 10_winter                 homestead-winter  -95.5,72.6,-17.5     -20   -7     0.70   clear    14

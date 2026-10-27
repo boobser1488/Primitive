@@ -417,7 +417,7 @@ fn roll(row: usize, i: usize, salt: u32) -> f32 {
 
 /// **A mark's strokes**, in its own square: x east and y north, inside
 /// nine tenths of a unit either way. Drawn in the journal map's manner
-/// (`tools/draw_map_sheets.py`): a mountain a roof with its shadow flank
+/// (`tools/textures/draw_map_sheets.py`): a mountain a roof with its shadow flank
 /// hatched parallel to the lit one, a tree a crown on a stem, a tuft three
 /// strokes from one root. `pick` is a roll for which of a few.
 fn glyph(country: Country, pick: f32, out: &mut Vec<[(f32, f32); 2]>) {

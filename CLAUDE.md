@@ -38,7 +38,7 @@ disagreement is a correction the client applies. Anything that changes what is
 *true* about the world belongs in `primitive_server` or `primitive_shared`.
 
 **The platform layer.** `engine/bad_engine_platform` (the first crate of
-Bad Engine, see `docs/bad_engine_plan.md`) is the line between the game and
+Bad Engine, see `docs/engine/bad_engine_plan.md`) is the line between the game and
 whatever is holding the window; the client re-exports it as
 `crate::platform`, with only `platform/touch.rs` (the game's buttons on the
 glass) left in the client. The game speaks
@@ -524,6 +524,9 @@ primitive_client/src/
   audio/                  bank.rs music.rs      (sound is generated, not sampled)
 primitive_server/src/     lib.rs logic/ net/
 assets/textures/          blocks.toml plus the pictures
+tools/                    textures/ (draw_*.py, skins) models/ checks/ (golden
+                          frames, ui audit, homestead shots) git/ (hooks)
+docs/                     player/ (GUIDE, mechanics) modding/ engine/ release/ art/
 ```
 
 Each folder's `mod.rs` says what its modules settle. A module's tests are
@@ -532,4 +535,4 @@ test module stays inline.
 
 `CHANGELOG.md` is written by hand, in prose, and explains mechanisms rather
 than listing changes. It is the best history of *why* this code looks like
-this. `GUIDE.md` is the player-facing manual.
+this. `docs/player/GUIDE.md` is the player-facing manual.

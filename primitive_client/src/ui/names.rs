@@ -522,7 +522,7 @@ const CONDITIONS: &[Name] = &[
 /// Every block and item, in `ALL_BLOCK_IDS`'s order so a new row has an
 /// obvious place.
 ///
-/// Russian follows `GUIDE.md`, which is where a Russian player learned
+/// Russian follows `docs/player/GUIDE.md`, which is where a Russian player learned
 /// the words first: a worked stick is "обработанное древко" because the
 /// manual's crafting steps call it that, `log` is oak because the
 /// manual's table of woods says so. Simple English says what a thing

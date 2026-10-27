@@ -275,7 +275,7 @@ pub const ICON_FOOD: Icon = Icon([0b00000, 0b10001, 0b11111, 0b11111, 0b01110]);
 /// Thirst: a drop.
 pub const ICON_WATER: Icon = Icon([0b00100, 0b00100, 0b01110, 0b11111, 0b01110]);
 /// Hunger's and thirst's marks as the owner asked for them: a stomach
-/// and a drop of water, sixteen by sixteen (`tools/draw_vital_icons.py`).
+/// and a drop of water, sixteen by sixteen (`tools/textures/draw_vital_icons.py`).
 ///
 /// **Pictures where the other five are cells**, because these two are
 /// the meters a player watches every minute of a game and the ones whose

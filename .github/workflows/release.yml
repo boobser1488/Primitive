@@ -126,13 +126,13 @@ jobs:
     permissions:
       contents: write
     steps:
-      # Only for RELEASE_NOTES.md. The archives come from the package job;
+      # Only for docs/release/RELEASE_NOTES.md. The archives come from the package job;
       # the checkout is here because the notes live in the tagged tree,
       # next to the code they describe, rather than in a form on GitHub
       # that nobody reviews with the diff.
       - uses: actions/checkout@v4
         with:
-          sparse-checkout: RELEASE_NOTES.md
+          sparse-checkout: docs/release/RELEASE_NOTES.md
           sparse-checkout-cone-mode: false
       - uses: actions/download-artifact@v4
         with:
@@ -146,7 +146,7 @@ jobs:
           # Not the CHANGELOG itself either: its release section is
           # thousands of lines of mechanism for whoever works on the game,
           # and the release page is read by whoever is about to play it.
-          body_path: RELEASE_NOTES.md
+          body_path: docs/release/RELEASE_NOTES.md
           # Published at once: a tag is pushed only when the release is
           # meant, and a draft was one more click for a person to make
           # after every build that had already passed its own tests.

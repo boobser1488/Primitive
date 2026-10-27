@@ -331,7 +331,7 @@ fn decode(bytes: &[u8]) -> image::RgbaImage {
     image::load_from_memory(bytes).expect("a map sheet compiled into the game").to_rgba8()
 }
 
-/// The paper, as the game ships it: `tools/draw_map_sheets.py`.
+/// The paper, as the game ships it: `tools/textures/draw_map_sheets.py`.
 pub fn paper() -> image::RgbaImage {
     decode(crate::embedded::MAP_PAPER)
 }

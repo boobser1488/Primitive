@@ -1,7 +1,7 @@
 //! **Native Rust mods, the client's half**: the chains a mod wraps the
 //! client with, the frame and the messages it hears, and the passes it draws.
 //!
-//! See `docs/modding.md` for the design, `primitive_shared::rustmod` for the
+//! See `docs/modding/rust-mods.md` for the design, `primitive_shared::rustmod` for the
 //! stamp and the blocks, and `primitive_server::rustmod` for the loader and
 //! the door. What is here:
 //!

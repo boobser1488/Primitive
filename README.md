@@ -238,7 +238,7 @@ powershell -File package.ps1 -Zip -Unbranded   # dist\VoxelGame-<версия>, 
 - собирает с `--features unbranded` в **свою** папку `target-unbranded`,
   так что обычная сборка после неё не пересобирается с нуля (и наоборот);
 - Windows: файлы называются `voxel_game.exe` и `voxel_game_server.exe`;
-  рядом `GUIDE.md` с заменённым названием и без
+  рядом `docs/player/GUIDE.md` с заменённым названием и без
   раздела о сборке из исходников, `LICENSE-APACHE` и короткий нейтральный
   `NOTICE` — только чужие компоненты. `LICENSE`, `NOTICE` и `LICENSE-ASSETS`
   этой игры **не кладутся**: они называют автора. В плагинах убраны строки

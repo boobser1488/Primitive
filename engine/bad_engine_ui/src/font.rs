@@ -25,7 +25,7 @@
 //! five-pixel capital: a foot on an edge stem lands in the counter, which
 //! is how that face's `Н` once read as `И`. Nine columns of ink carry a
 //! three-pixel foot on both stems of an `H` with five pixels of counter
-//! between them. `tools/draw_font.py` draws it, and says why each rule is
+//! between them. `tools/textures/draw_font.py` draws it, and says why each rule is
 //! the rule.
 //!
 //! **The text is the size it was.** The letters have five thirds as many

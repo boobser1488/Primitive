@@ -3321,7 +3321,7 @@ fn orbit_styles_snapshot() {
 /// One tool rather than a walk through the five above, because the
 /// question it answers is not "does this screen lay out" but "do these
 /// screens agree with each other", and that is only answerable with all
-/// of them in one folder under one name scheme. `tools/ui_audit.sh` runs
+/// of them in one folder under one name scheme. `tools/checks/ui_audit.sh` runs
 /// it at the three window shapes the owner plays on.
 /// The HUD's thermometer at six temperatures, one under another, three
 /// times its size: what a glance at the corner of the screen gets across
@@ -3728,7 +3728,7 @@ fn a_throw_wound_back_frame_by_frame() {
 /// arrow in a tree looked at with the bow up -- over the belt, with a
 /// stand-in for the crosshair the overlay's shader draws.
 ///
-/// Not among the golden frames (`tools/golden_frames.ps1`): when the line
+/// Not among the golden frames (`tools/checks/golden_frames.ps1`): when the line
 /// is up is held by a scenario
 /// (`looking_at_a_thing_lying_says_which_key_takes_it_...`), and this is a
 /// tool to look at how it reads.

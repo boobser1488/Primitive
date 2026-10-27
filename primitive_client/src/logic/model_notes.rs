@@ -33,7 +33,7 @@
 //!   of a body; voxel animals carry theirs a little larger and a little
 //!   forward, on a neck narrower than the head.
 //! * **One texel of eye**, dark, and nothing else in the face but a nose.
-//!   An eye two texels across is a hole (`tools/voxel_eyes.py`).
+//!   An eye two texels across is a hole (`tools/textures/voxel_eyes.py`).
 //! * **Colour in patches, not noise**: the hide's own grain, a pale belly or
 //!   tail, dark legs -- contrast the eye picks out at a distance.
 //! * **Every limb its own box** set a texel inside the body's side, so it
@@ -184,7 +184,7 @@
 //! The horse: a dark bay with a blaze, the animal a person rides.
 //!
 //! **Rebuilt in October 2026** ("модель лошади переделай, её седло и прочее
-//! выглядит странно"), from `tools/horse_model.py`'s numbers -- which is
+//! выглядит странно"), from `tools/models/horse_model.py`'s numbers -- which is
 //! where to change it from, since it writes this file, the stallion and the
 //! tack together and keeps the three agreeing. What was wrong with the old
 //! one was its outline: a barrel on four posts, a short neck, a head that
@@ -273,7 +273,7 @@
 //! Everything a horse wears, in its own frame: the saddle on the barrel's top
 //! with its centre over the middle of the horse, because the middle is where
 //! the server puts the rider (`horse::RIDER_LIFT`). Written with the horse
-//! by `tools/horse_model.py`, and `the_tack_lies_on_the_horse_it_was_laid_on`
+//! by `tools/models/horse_model.py`, and `the_tack_lies_on_the_horse_it_was_laid_on`
 //! says when a horse reshaped in Blockbench has left its saddle behind.
 //!
 //! **Every strap a whole number of texels, a texel proud of what it lies
@@ -573,7 +573,7 @@
 //! as it goes is the animation's. Every snake's lengths wear the hide's
 //! middle columns on top and its middle rows down the sides, cut at the place
 //! along the body each length is, so the pattern runs on with no seam
-//! (`tools/draw_wild_newcomers.py`).
+//! (`tools/textures/draw_wild_newcomers.py`).
 //!
 //! - **collar**: The two yellow patches behind the head, as a collar the
 //!   head's width: the grass snake's whole mark, and what says "no venom".

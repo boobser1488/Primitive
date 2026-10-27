@@ -1380,7 +1380,7 @@ fn a_tuft_of_tall_grass_is_the_same_green_as_the_turf_it_grows_out_of() {
 /// grass -- a green top over an earth side with a green fringe dripping
 /// down it. The side picture of each turf is now its cut: the mat's
 /// thatch along the top row, humus and roots, then the soil
-/// (`tools/draw_turf_edge.py`), and the blades are left to the short
+/// (`tools/textures/draw_turf_edge.py`), and the blades are left to the short
 /// risers of a hillside (`ground::turf_riser`).
 ///
 /// Read the way the shader reads it: a texel is tinted by the climate
@@ -1416,7 +1416,7 @@ fn the_cut_of_the_turf_has_no_grass_down_its_side() {
 /// a copy of the picture, every dash of it turned magenta -- it was the
 /// picture. A riser wears the top rows of its edge picture, as many as it is
 /// tall (a quarter step rows 0..3, a half 0..7, three quarters 0..11), and
-/// `tools/draw_turf_edge.py` ended most blades at rows 6 to 9 and laid the
+/// `tools/textures/draw_turf_edge.py` ended most blades at rows 6 to 9 and laid the
 /// thatch under them in the darkest colours the soil has -- `(37, 31, 26)`,
 /// nearly black -- on purpose, as "the contact shadow a step casts at its own
 /// foot". The renderer already darkens that foot (occlusion, and the sun's

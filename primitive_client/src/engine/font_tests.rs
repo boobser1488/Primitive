@@ -12,7 +12,7 @@ const X_TOP: usize = 5;
 /// Written out rather than derived, because the point of the list is
 /// that it is a decision: `р` and `у` belong here and did not use to
 /// be, and nothing but a person can say that `ф` does and `Ф` does
-/// not. `tools/draw_font.py` holds the same list.
+/// not. `tools/textures/draw_font.py` holds the same list.
 const DESCENDING: &[char] = &[
     ',', ';', '_', 'g', 'j', 'p', 'q', 'y', 'Д', 'Ц', 'Щ', 'д', 'р', 'у', 'ф', 'ц', 'щ', 'Ą',
     'ą', 'Ę', 'ę',

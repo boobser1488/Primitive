@@ -324,7 +324,7 @@ pub const ANIMAL_SHEETS: &[&str] = &[
     "animals/duck.png",
     "animals/frog.png",
     // **The squirrel, the turtle, the six snakes and the ostrich, each a
-    // recolour of a cousin's sheet** (`tools/draw_wild_newcomers.py`), for the
+    // recolour of a cousin's sheet** (`tools/textures/draw_wild_newcomers.py`), for the
     // house rule above. The squirrel is the fox's coat gone to red squirrel
     // with a cream belly and tufted ears; the turtle the frog's skin, olive,
     // under a shell drawn in plates. A snake is the hide and the head and the
@@ -555,7 +555,7 @@ pub const EXTRA_TEXTURES: &[&str] = &[
     // face was a slab of one colour from both sides, with no edge to catch
     // the light and no spine to fall into shadow, and it is the edge that
     // says "knife" when the thing is held. One layer for the four, not four.
-    // Drawn with the icons by `tools/draw_knives.py`.
+    // Drawn with the icons by `tools/textures/draw_knives.py`.
     // After the woods' runs, whose indices are arithmetic from the
     // furniture's, and before the lodes, whose indices are counted back
     // from the interface's run, so nothing counted from either end moves.
@@ -569,12 +569,12 @@ pub const EXTRA_TEXTURES: &[&str] = &[
     // were "лук ощущается как пластик". The last three columns are cord and
     // sinew, dark horn and pale horn and bone: the nocks, the whippings and
     // the composite bow's belly, back and bridges, so neither bow costs a
-    // layer more. Drawn by `tools/draw_bow_stave.py`, worn by the boxes
-    // `tools/build_bow_models.py` cuts. Here for the knives' reason above.
+    // layer more. Drawn by `tools/textures/draw_bow_stave.py`, worn by the boxes
+    // `tools/models/build_bow_models.py` cuts. Here for the knives' reason above.
     "arms/bow_stave.png",
     // **The prints a foot leaves** (`primitive_shared::tracks::Shape`), each
     // as its shade and then its normal map, in `Shape::ALL` order -- what
-    // `FaceLayers::track` counts on. Drawn by `tools/draw_tracks.py`. Here
+    // `FaceLayers::track` counts on. Drawn by `tools/textures/draw_tracks.py`. Here
     // for the knives' reason above: after the bow, before the lodes, so
     // nothing counted from either end moves.
     "tracks/bare.png",
@@ -624,7 +624,7 @@ pub const EXTRA_TEXTURES: &[&str] = &[
     // **The cut edge of turf** (`ground::turf_wraps_the_side`): what the
     // riser of a turf step wears -- blades hanging over the thatch and the
     // soil -- for the meadow's grass and the savanna's dry turf, in that
-    // order (`FaceLayers::turf_edge`). Drawn by `tools/draw_turf_edge.py`
+    // order (`FaceLayers::turf_edge`). Drawn by `tools/textures/draw_turf_edge.py`
     // out of each turf's own top and side. After the woods' runs, whose
     // indices are arithmetic from the furniture's, and before the cured
     // skin, whose index is arithmetic from the end.
@@ -674,7 +674,7 @@ pub const EXTRA_TEXTURES: &[&str] = &[
     "ui/heart.png",
     // ...and the pack's four tabs (`Piece::TabBody` and on): marks drawn
     // by the same tool in the same hand, so the rail is one set with the
-    // meters' marks rather than four block icons. See `tools/draw_vital_icons.py`.
+    // meters' marks rather than four block icons. See `tools/textures/draw_vital_icons.py`.
     "ui/tab_body.png",
     "ui/tab_bundle.png",
     "ui/tab_rucksack.png",
@@ -1474,7 +1474,7 @@ impl FaceLayers {
     }
 
     /// **The layer one turn of the year makes of a picture**, if it has that
-    /// turn (`engine::year`, `tools/draw_seasons.py`).
+    /// turn (`engine::year`, `tools/textures/draw_seasons.py`).
     #[inline]
     pub fn turned(&self, layer: u32, turn: crate::engine::year::Turn) -> Option<u32> {
         let at = layer as usize * crate::engine::year::TURNS + turn.index();

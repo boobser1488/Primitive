@@ -9,7 +9,7 @@
 //! });
 //! ```
 //!
-//! The rules themselves live in `crate::my_rules`, and `docs/MECHANICS_RU.md`
+//! The rules themselves live in `crate::my_rules`, and `docs/player/MECHANICS_RU.md`
 //! is the guide to both. This module is the vocabulary they are written in.
 //!
 //! ## Why this exists beside the mod API and the plugins
@@ -58,7 +58,7 @@
 //! Every call can wait for the length of somebody else's hold on the lock
 //! it takes -- the tick's on the animals, the fires' on themselves -- which
 //! is a fraction of a millisecond. What costs real time is a short list,
-//! and it is the list `docs/MECHANICS_RU.md` gives the owner: `World::light`
+//! and it is the list `docs/player/MECHANICS_RU.md` gives the owner: `World::light`
 //! (one chunk's flood fill), `G::run` (a whole command), `Animals::all` and
 //! `Animals::near` (every animal, copied), and the calls that change the
 //! world and announce it (`Plants::harvest`, `Fire::light`, `set_block`).

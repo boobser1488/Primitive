@@ -6,7 +6,7 @@ license = "Apache-2.0 AND LicenseRef-Primitive-Assets"
 publish = false
 
 # A **Rust** mod: a `cdylib` like the C ones, but built against the game's
-# own crates rather than against `primitive_modapi`. See `docs/modding.md`.
+# own crates rather than against `primitive_modapi`. See `docs/modding/rust-mods.md`.
 [lib]
 name = "low_gravity"
 crate-type = ["cdylib"]
@@ -16,7 +16,7 @@ path = "src/lib.rs"
 # **The dedicated server's build of this mod.** `primitive_server.exe` is
 # built with its `plugins` feature and the client's server without it, so
 # their `Context`s differ and one library cannot be both: the stamp would
-# refuse it in one of the two (`docs/modding.md`). `cargo build -p <mod>`
+# refuse it in one of the two (`docs/modding/rust-mods.md`). `cargo build -p <mod>`
 # is the build for the game; `--features dedicated` the one for the
 # server's own `mods/` folder.
 dedicated = ["primitive_server/plugins"]

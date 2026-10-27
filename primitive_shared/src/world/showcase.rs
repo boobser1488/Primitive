@@ -2071,7 +2071,7 @@ fn ice_rink(c: &mut Canvas, (x, z): (i32, i32)) {
 /// is the number to change if the run is too short to watch or long
 /// enough to be boring. The channel is short and the pool is at the end
 /// of it, so what leaves the tank arrives somewhere a player standing at
-/// the plug can see it arrive. `GUIDE.md` promises exactly this: "вода
+/// the plug can see it arrive. `docs/player/GUIDE.md` promises exactly this: "вода
 /// пойдёт по жёлобу в пруд и будет идти, пока бак не опустеет".
 fn water(c: &mut Canvas, (x, z): (i32, i32)) {
     // The basin, cut into the field and floored with clay so nothing

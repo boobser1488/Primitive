@@ -117,7 +117,7 @@ fn a_wrap_that_does_not_call_next_replaces_everything_under_it() {
 }
 
 /// **What a chain costs**, against calling the function directly: the
-/// number for `docs/modding.md`. Ignored, because it is a measurement and
+/// number for `docs/modding/rust-mods.md`. Ignored, because it is a measurement and
 /// not a property -- run it with
 /// `cargo test -p primitive_shared --lib rustmod::tests::what_a_call_through_a_chain_costs -- --ignored --nocapture`.
 /// This crate is built at opt-level 2 even in a test build

@@ -2,7 +2,7 @@
 
 Measured 2026-10-25 on `content-1.5` at `47b6627b` (the plan's commit; no
 engine code moved yet), headless -- no window, no game launched. Every step
-of `docs/bad_engine_plan.md` that touches the mesher, the light or the block
+of `docs/engine/bad_engine_plan.md` that touches the mesher, the light or the block
 table (6 and 9 above all) measures again **the same way, on the same
 machine**, and puts its before-and-after beside these. A number here is not
 a threshold for a test: it only means something next to a number taken the
@@ -85,7 +85,7 @@ the ostrich scenario among them, with clippy silent.
 
 ## The frames
 
-`tools/golden_frames.ps1` wrote 807 hashes to `golden.txt` -- 530 interface
+`tools/checks/golden_frames.ps1` wrote 807 hashes to `golden.txt` -- 530 interface
 pictures, 277 from the card -- and a `--check` straight after matched all
 807: the pictures are the same from run to run, which is what a gate made
 of them needs first. The two runs took 5 and 4.5 minutes on the quick

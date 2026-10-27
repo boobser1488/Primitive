@@ -65,7 +65,7 @@
 //! ## What the atlas pays
 //!
 //! A picture's turns are files beside it (`assets/textures/seasons/`, drawn
-//! by `tools/draw_seasons.py`), loaded as layers of their own and reached
+//! by `tools/textures/draw_seasons.py`), loaded as layers of their own and reached
 //! from the summer layer through one table (`FaceLayers::in_year`): about a
 //! hundred and ten layers, which leaves the atlas well inside the 2048 a
 //! vertex can name and inside the eight GLES arrays (`AtlasSplit`).

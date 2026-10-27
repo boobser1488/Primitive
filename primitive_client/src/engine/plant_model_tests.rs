@@ -193,7 +193,7 @@ fn a_frond_picture_keeps_its_pinnae_inside_the_outline_its_strip_is_cut_to() {
     // The strip wears `FROND_OUTLINE` of the picture at each knot and
     // nothing past it: a pinna drawn wider than the outline is a pinna
     // cut off square in the middle of a frond. Read from the picture the
-    // game ships, so redrawing it without `tools/draw_fern.py` is caught.
+    // game ships, so redrawing it without `tools/textures/draw_fern.py` is caught.
     let png = crate::embedded::texture("plants/fern_frond.png").expect("the frond picture is embedded");
     let picture = image::load_from_memory(png).expect("the frond picture decodes").to_rgba8();
     assert_eq!(picture.dimensions(), (16, 16));

@@ -51,7 +51,7 @@
 //! ride moved with it; the colours, the weather and the sky's WGSL did
 //! not. The
 //! renderer, the shaders, the pictures and every switch that names what
-//! the game draws are still here (`docs/bad_engine_plan.md`, step 5).
+//! the game draws are still here (`docs/engine/bad_engine_plan.md`, step 5).
 //!
 //! ## The three seams that go the other way
 //!

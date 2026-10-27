@@ -6,7 +6,7 @@
 //! What is not exercised here is the `dlopen` itself: a library built for
 //! this test binary would have to be built with the test's own features and
 //! `cfg(test)`, which no mod is. The loader is exercised by the game, with
-//! the libraries `cargo build -p <mod>` makes (`docs/modding.md`), and its
+//! the libraries `cargo build -p <mod>` makes (`docs/modding/rust-mods.md`), and its
 //! refusals by `primitive_shared::rustmod`'s and `primitive_server::rustmod`'s
 //! tests. Everything after the `dlopen` -- the registrars, the chains, the
 //! door, the wire, the passes -- is the game's own code, and is what these

@@ -6686,7 +6686,7 @@ fn generate_birch_leaves() -> RgbaImage {
 // ---- the player ----
 //
 // The skins are not here any more: eight people are drawn by
-// `tools/skins.py` into the layout `player_model::PARTS` cuts, one texel to
+// `tools/textures/skins.py` into the layout `player_model::PARTS` cuts, one texel to
 // a sixteenth, and `every_face_of_the_model_lands_on_a_painted_part_of_its_picture`
 // holds the two together.
 //

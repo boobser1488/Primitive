@@ -27,7 +27,7 @@
 //! on the frame (`world_view` in `GraphicsState::render`: the haze texture,
 //! the rays texture, or the window, each with or without MSAA), and a pass
 //! threaded through all of them is a change to the busiest function in the
-//! renderer for a first version. Written down in `docs/modding.md` as the
+//! renderer for a first version. Written down in `docs/modding/rust-mods.md` as the
 //! next step; the copy here is two lines and touches nothing else.
 //!
 //! **A frame with no mod passes takes none of this**: `apply` is not called

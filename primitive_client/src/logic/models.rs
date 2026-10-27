@@ -89,7 +89,7 @@
 //!   matching the picture on it; what changed is that the mismatch is
 //!   caught -- `voxel_grid` fails any box that wears more or fewer texels
 //!   than it has sixteenths -- so the file can say what the code said, and
-//!   a head is changed with `tools/skins.py` beside it rather than with a
+//!   a head is changed with `tools/textures/skins.py` beside it rather than with a
 //!   rebuild. A dead player's limbs are cut from the same rows.
 //! * **Variants that are arithmetic on an animal's file**: a young animal
 //!   laid out again at its size (`animal_model::young`), a shorn sheep's

@@ -1,4 +1,4 @@
-# Golden frames: SHA-256 of every picture tools/golden_frames.ps1 draws.
+# Golden frames: SHA-256 of every picture tools/checks/golden_frames.ps1 draws.
 # Written 2026-10-27 from e51ee851, --profile quick.
 #
 # ui/  is drawn on the CPU (ui/snapshot.rs): comparable on any machine.

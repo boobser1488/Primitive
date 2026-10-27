@@ -1,6 +1,6 @@
 //! The game's answers to the engine's questions about a block, asked once
 //! per id: the [`BlockTable`] the light reads instead of calling `types`'
-//! predicates for every cell (`docs/bad_engine_plan.md`, coupling a).
+//! predicates for every cell (`docs/engine/bad_engine_plan.md`, coupling a).
 //!
 //! **The predicates stay the authority.** `is_opaque`, `light_opacity` and
 //! the rest are where every exception is written down and argued -- the

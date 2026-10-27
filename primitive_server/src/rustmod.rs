@@ -1,7 +1,7 @@
 //! **Native Rust mods, the server's half**: the loader, the door, and the
 //! chains a mod wraps the server with.
 //!
-//! The design and the argument for it are in `docs/modding.md`; the short
+//! The design and the argument for it are in `docs/modding/rust-mods.md`; the short
 //! version is that a Rust mod is compiled against this crate and is handed
 //! the server itself -- `&Arc<Context>`, `&mut AntiCheat`, `&WorldGen` --
 //! rather than a C table of operations on it. What it costs is in the same

@@ -300,7 +300,7 @@ fn wood_layers() -> FaceLayers {
 }
 
 /// `wood_layers` with the crown's planes (1905..1907) and the turf's snowed
-/// side (1914): what `tools/draw_seasons.py` gives the real atlas.
+/// side (1914): what `tools/textures/draw_seasons.py` gives the real atlas.
 fn wood_layers_with_planes() -> FaceLayers {
     let base = FaceLayers::by_kind_for_test();
     let leaves = base.layer_for_face(BLOCK_LEAVES, 0);

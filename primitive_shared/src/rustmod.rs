@@ -1,6 +1,6 @@
 //! **Native Rust mods: the part both sides need.**
 //!
-//! A Rust mod (`docs/modding.md`) is a `cdylib` compiled against the game's
+//! A Rust mod (`docs/modding/rust-mods.md`) is a `cdylib` compiled against the game's
 //! own crates and handed `&mut` to the game's own structures, with no C
 //! table in between. This module is what the three crates share about it:
 //!
@@ -271,7 +271,7 @@ impl std::fmt::Display for ModTag {
 /// collision is two mods' blocks swapping places in every save. A range
 /// handed out in order collides never, and the order is the mod list the
 /// two ends have already agreed on at the door. What it costs is written
-/// in `docs/modding.md`: taking a mod out of a world leaves its blocks as
+/// in `docs/modding/rust-mods.md`: taking a mod out of a world leaves its blocks as
 /// unknown cells, and adding one *before* it renumbers.
 pub const MOD_KINDS: std::ops::Range<BlockId> = 1008..1024;
 
@@ -360,7 +360,7 @@ impl Globals {
 ///
 /// # Safety
 /// `globals` must come from [`Globals::here`] in the host, which outlives
-/// every mod (a Rust mod is never unloaded -- see `docs/modding.md`).
+/// every mod (a Rust mod is never unloaded -- see `docs/modding/rust-mods.md`).
 pub unsafe fn adopt(globals: &Globals) {
     // SAFETY: the caller's promise, passed on.
     unsafe { TABLE.adopt(globals.blocks) };

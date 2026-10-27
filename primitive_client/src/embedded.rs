@@ -46,7 +46,7 @@ pub const FONT_SHEET: &[u8] = include_bytes!(concat!(
 ));
 
 /// The paper the map is drawn on and the sheet of marks it is drawn with
-/// (`ui::map_sketch`, drawn by `tools/draw_map_sheets.py`).
+/// (`ui::map_sketch`, drawn by `tools/textures/draw_map_sheets.py`).
 ///
 /// Their own constants for the font sheet's reason: neither is a block
 /// texture, and both are 256 texels square where every layer of the atlas
@@ -328,7 +328,7 @@ pub const TEXTURES: &[(&str, &[u8])] = &[
     // The players' skins and the garments worn over them. Not block faces
     // and not animal sheets: they are sampled by the actor pass out of an
     // array of their own, which is why they cost none of the block array's
-    // layers. See `renderer::player_skin`; drawn by `tools/skins.py`.
+    // layers. See `renderer::player_skin`; drawn by `tools/textures/skins.py`.
     ("players/skin_0.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/players/skin_0.png"))),
     ("players/skin_1.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/players/skin_1.png"))),
     ("players/skin_2.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/players/skin_2.png"))),
@@ -861,7 +861,7 @@ pub const TEXTURES: &[(&str, &[u8])] = &[
     ("terrain/cracked_turf_top.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/terrain/cracked_turf_top.png"))),
     ("terrain/cracked_earth.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/terrain/cracked_earth.png"))),
     // **The year's pictures** (`engine::year`), each beside the summer
-    // picture it turns from; drawn by `tools/draw_seasons.py`.
+    // picture it turns from; drawn by `tools/textures/draw_seasons.py`.
     ("seasons/terrain/grass_top.autumn.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/seasons/terrain/grass_top.autumn.png"))),
     ("seasons/terrain/grass_top.winter.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/seasons/terrain/grass_top.winter.png"))),
     ("seasons/terrain/grass_side.autumn.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/seasons/terrain/grass_side.autumn.png"))),

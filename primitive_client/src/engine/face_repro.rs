@@ -7,7 +7,7 @@
 //! ```
 //!
 //! Written for "перерисуй лицо игрока": the face is seven texels by seven
-//! (`tools/skins.py`), and whether two eyes, a brow and a mouth read in that
+//! (`tools/textures/skins.py`), and whether two eyes, a brow and a mouth read in that
 //! is a question the net at 8x cannot answer -- the side shade, the light
 //! from above and the grade all sit between the picture and the screen. So
 //! the head is photographed the way another player sees it, a pace off, in

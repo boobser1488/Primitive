@@ -2216,7 +2216,7 @@ fn ground_tone(look: vec4<f32>) -> vec4<f32> {
 // the sod mat: a dark band 3-4 px tall of root-bound soil, and from its lower
 // edge ragged strands hang down 1-7 px" -- and **not one repeated pattern**.
 // The side picture carries the mat's thatch and three rows of humus
-// (`tools/draw_turf_edge.py`), the same on every block; this repaints the
+// (`tools/textures/draw_turf_edge.py`), the same on every block; this repaints the
 // rows under it per texel column of the *world*, so the band's lower edge
 // and every strand are a hash of where they hang: two cuts side by side, or
 // one bank a hundred blocks long, never show the same strand twice in a
@@ -2984,7 +2984,7 @@ struct TrackOutput {
 };
 
 // What a byte of 188 decodes to through the atlas's sRGB curve: the grey
-// `tools/draw_tracks.py` writes for "no change", in the shade and in both
+// `tools/textures/draw_tracks.py` writes for "no change", in the shade and in both
 // halves of the normal map. Must match `NEUTRAL_BYTE` there.
 const TRACK_NEUTRAL: f32 = 0.50289;
 
