@@ -1941,3 +1941,26 @@ fn whatever_changes_the_drawn_controls_changes_the_key_they_are_rebuilt_on() {
     touch.handle(5, TouchPhase::Moved, stick.0 + 40.0, stick.1 - 30.0, moment(7_050));
     check(&touch, "the stick pushed");
 }
+
+/// **A butcher's table the cleaver goes into or out of: CLEAVER**, after the
+/// bow and the horse and before the thing lying, the plant and the throw
+/// (`act_for_at` says why), and gone from the glass when the crosshair leaves
+/// the table.
+#[test]
+fn a_table_the_cleaver_goes_into_puts_cleaver_on_the_act_button_after_the_bow_and_the_horse() {
+    assert_eq!(act_for_at(false, HorseAtHand::None, true, true, true, true), ActOnGlass::Cleaver);
+    assert_eq!(act_for_at(true, HorseAtHand::None, true, false, false, false), ActOnGlass::Bow);
+    assert_eq!(act_for_at(false, HorseAtHand::Riding, true, false, false, false), ActOnGlass::Rein);
+    assert_eq!(act_for_at(false, HorseAtHand::None, false, false, false, true), ActOnGlass::Throw, "no table took the throw away");
+    let mut touch = Touch::default();
+    touch.resize(Size::new(2400, 1080), crate::settings::TouchLayout::default(), 1.0);
+    let slot = touch.layout().buttons.iter().position(|b| b.emits == crate::settings::Emits::Act).expect("an act button");
+    touch.set_cleaver_here(true);
+    let button = touch.layout().buttons[slot];
+    assert!(button.shown, "no CLEAVER on the glass at the table");
+    for language in crate::ui::lang::Language::ALL.iter().copied() {
+        assert_eq!(button.emits.label_as(touch.layout().act(), language), language.text(crate::ui::lang::Msg::ThumbCleaver));
+    }
+    touch.set_cleaver_here(false);
+    assert!(!touch.layout().buttons[slot].shown, "CLEAVER stayed on the glass away from the table");
+}

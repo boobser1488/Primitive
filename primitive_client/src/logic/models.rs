@@ -160,13 +160,17 @@ pub(crate) enum Prop {
     Sawhorse,
     /// A slab of stone on a stump (`types::BLOCK_HONING_STONE`).
     HoningStone,
+    /// A hand-thick slab of end grain on four squat legs, with a cleaver
+    /// that stands in its top when one is driven in
+    /// (`types::BLOCK_BUTCHER_TABLE`).
+    ButcherTable,
     /// A debris hut (`types::BLOCK_LEAN_TO`): all fifteen cells of it, written
     /// round its middle cell with its mouth toward +z (`lean_to`).
     LeanTo,
 }
 
 impl Prop {
-    pub(crate) const ALL: [Prop; 21] = [
+    pub(crate) const ALL: [Prop; 22] = [
         Prop::BedHead,
         Prop::BedFoot,
         Prop::StrawBedHead,
@@ -187,6 +191,7 @@ impl Prop {
         Prop::HideFrame,
         Prop::Sawhorse,
         Prop::HoningStone,
+        Prop::ButcherTable,
         Prop::LeanTo,
     ];
 
@@ -213,6 +218,7 @@ impl Prop {
             Prop::HideFrame => "misc/hide_frame.bbmodel",
             Prop::Sawhorse => "workstations/sawhorse.bbmodel",
             Prop::HoningStone => "workstations/honing_stone.bbmodel",
+            Prop::ButcherTable => "workstations/butcher_table.bbmodel",
             Prop::LeanTo => "furniture/lean_to.bbmodel",
         }
     }

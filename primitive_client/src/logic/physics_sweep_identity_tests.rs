@@ -38,6 +38,11 @@ fn partial_blocks() -> Vec<primitive_shared::types::BlockId> {
         // Their walls are held where they are made (`hollow`'s tests, and
         // `scenario::hollow_tests` walking into one under the anticheat).
         .filter(|&id| !primitive_shared::hollow::is_hollow_log(id))
+        // ...nor the butcher's table and its cleaver (`butchery`), for the
+        // sheets' reason: new ids -- the table's blood and cleaver alone are
+        // thirty-two of them -- that would strew a different world. The
+        // table's box is a whole cell; the cleaver has none.
+        .filter(|&id| !primitive_shared::butchery::is_table(id) && !primitive_shared::butchery::is_cleaver(id))
         .filter(|&id| {
             let mut boxes = Vec::new();
             primitive_shared::geometry::for_each_block_box(id, 0, 0, 0, |_, _, _| BLOCK_AIR, |lo, hi| boxes.push((lo, hi)));

@@ -783,7 +783,12 @@ pub type PlayerId = u64;
 /// water beside their block, sent behind the chunk and as a patch when one
 /// changes. An 82 client reads block 1005 as an id it does not know and the
 /// message as a variant it has never heard of.
-pub const PROTOCOL_VERSION: u32 = 83;
+///
+/// **84: the cleaver goes into the butcher's table** -- `ClientMessage::Cleaver`
+/// appended: driven in, or taken back, at a table's cell (`butchery`); and two
+/// blocks an 83 client has never heard of, the table (956) and the bronze
+/// cleaver (957). An 83 server reads a variant it has never heard of.
+pub const PROTOCOL_VERSION: u32 = 84;
 
 /// How often the server tells every client what the clock reads, in the
 /// server's own seconds (its ticks, not the wall).
@@ -2842,6 +2847,21 @@ pub enum ClientMessage {
         carcass: u8,
         blade: u8,
     },
+    /// **"The cleaver and the butcher's table at that cell"**: the one in hand
+    /// driven into its top, or the one standing in it taken back -- the
+    /// modifier and the use gesture at a table, or the act button on glass.
+    /// Appended on eighty-three.
+    ///
+    /// One message for both ways, and no say in which: whether it goes in or
+    /// comes out is the server's, from what is really in the table and the
+    /// hand (`primitive_server::cleaver_at_table`), so a client can neither
+    /// pull a cleaver out of a table that has none nor push in one it does not
+    /// hold.
+    Cleaver {
+        global_x: i32,
+        global_y: i32,
+        global_z: i32,
+    },
 }
 
 /// Messages the server sends to the client.
@@ -3891,7 +3911,8 @@ impl ClientMessage {
             | ClientMessage::Blaze { global_x, .. }
             | ClientMessage::NameMark { global_x, .. }
             | ClientMessage::ForgetMark { global_x, .. }
-            | ClientMessage::Uproot { global_x, .. } => *global_x = wrap.wrap_block(*global_x),
+            | ClientMessage::Uproot { global_x, .. }
+            | ClientMessage::Cleaver { global_x, .. } => *global_x = wrap.wrap_block(*global_x),
             ClientMessage::Hello { .. }
             | ClientMessage::Chat(_)
             | ClientMessage::AmIAnOperator

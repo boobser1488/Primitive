@@ -153,6 +153,9 @@ pub fn edge_swings(id: BlockId) -> Option<u32> {
         BLOCK_STONE_AXE | BLOCK_STONE_PICKAXE | BLOCK_WEDGED_AXE | BLOCK_WEDGED_PICKAXE => 30,
         BLOCK_COPPER_KNIFE | BLOCK_COPPER_AXE | BLOCK_COPPER_PICKAXE | BLOCK_COPPER_SHOVEL | BLOCK_COPPER_SAW => 30,
         BLOCK_BRONZE_KNIFE | BLOCK_BRONZE_AXE | BLOCK_BRONZE_PICKAXE | BLOCK_BRONZE_SAW | BLOCK_BRONZE_CHISEL => 80,
+        // **The cleaver keeps an edge twice as long as the knife**: its bevel
+        // is thick by design, ground for bone and not for skin (`butchery`).
+        crate::types::BLOCK_BRONZE_CLEAVER => 160,
         BLOCK_IRON_KNIFE | BLOCK_IRON_AXE | BLOCK_IRON_PICKAXE | BLOCK_IRON_SAW => 70,
         _ => return None,
     };

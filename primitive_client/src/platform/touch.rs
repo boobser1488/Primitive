@@ -1531,6 +1531,10 @@ pub struct Touch {
     /// Whether the crosshair is on a thing a hand can take, as the game last
     /// said (`set_pick_up_here`), for the wheel's reason.
     pick_up_here: bool,
+    /// Whether the crosshair is on a butcher's table the cleaver can go into
+    /// or come out of, as the game last said (`set_cleaver_here`), for the
+    /// wheel's reason.
+    cleaver_here: bool,
     /// The finger on the act button and the role it pressed, held until it
     /// lifts. See [`Touch::act_now`].
     act_hold: Option<(TouchId, ActOnGlass)>,
@@ -1626,6 +1630,13 @@ pub enum ActOnGlass {
     /// -- a word where the thumb already looks, there exactly while there is
     /// something to take.
     PickUp,
+    /// **The crosshair on a butcher's table, with the cleaver in hand or one
+    /// standing in it: CLEAVER.** A tap is the modifier and the click at
+    /// once, which is what drives the cleaver in and takes it out on a
+    /// keyboard (`interact::cleaver_at_table`) -- the bags' arrangement, one
+    /// thumb for both. The SHIFT button and a tap on the table do the same,
+    /// and nothing on the glass said so.
+    Cleaver,
 }
 
 /// Which of the horse's two roles the act button has, if either: the game's
@@ -1657,6 +1668,28 @@ pub enum HorseAtHand {
 /// the player was not looking at. **After the horse**: the rein is the only
 /// way off one, and the bags are a thing the player walked up to on purpose.
 pub fn act_for(bow: bool, horse: HorseAtHand, pick_up_here: bool, uproot_here: bool, throw: bool) -> ActOnGlass {
+    act_for_at(bow, horse, false, pick_up_here, uproot_here, throw)
+}
+
+/// [`act_for`], told also whether the crosshair is on a butcher's table the
+/// cleaver goes into or out of (`ActOnGlass::Cleaver`).
+///
+/// **After the horse and before the thing lying**: a table is a thing the
+/// player walked up to with the cleaver on purpose, and nothing lies in a
+/// table's cell to be taken -- what lies *on* it is in the cell above, which
+/// the crosshair at the table is not on. **Before the throw**, because the
+/// cleaver in the hand at its table is a cleaver to put away, not to throw.
+pub fn act_for_at(
+    bow: bool,
+    horse: HorseAtHand,
+    cleaver_here: bool,
+    pick_up_here: bool,
+    uproot_here: bool,
+    throw: bool,
+) -> ActOnGlass {
+    if !bow && horse == HorseAtHand::None && cleaver_here {
+        return ActOnGlass::Cleaver;
+    }
     if bow {
         ActOnGlass::Bow
     } else if horse == HorseAtHand::Riding {
@@ -1760,7 +1793,14 @@ impl Touch {
     pub fn act_now(&self) -> ActOnGlass {
         match self.act_hold {
             Some((_, role)) => role,
-            None => act_for(self.holding.bow, self.horse_here, self.pick_up_here, self.uproot_here, self.holding.throw),
+            None => act_for_at(
+                self.holding.bow,
+                self.horse_here,
+                self.cleaver_here,
+                self.pick_up_here,
+                self.uproot_here,
+                self.holding.throw,
+            ),
         }
     }
 
@@ -1863,6 +1903,18 @@ impl Touch {
             return;
         }
         self.pick_up_here = here;
+        self.relayout();
+    }
+
+    /// Tells the glass whether the crosshair is on a butcher's table the
+    /// cleaver can go into or come out of (`interact::cleaver_at_table`), and
+    /// re-lays the controls at once if that changed, for `set_uproot_here`'s
+    /// reason.
+    pub fn set_cleaver_here(&mut self, here: bool) {
+        if self.cleaver_here == here {
+            return;
+        }
+        self.cleaver_here = here;
         self.relayout();
     }
 

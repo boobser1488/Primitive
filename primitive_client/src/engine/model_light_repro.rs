@@ -1450,6 +1450,8 @@ fn what_a_player_holds_and_how_a_body_lies() {
         ("spear", BLOCK_FLINT_SPEAR, Action::Strike, 0.42),
         ("stick", BLOCK_STICK, Action::Strike, 0.09),
         ("food", BLOCK_COOKED_MEAT, Action::Eat, 0.6),
+        // ...and the butcher's cleaver (`butchery`), held as an axe is.
+        ("cleaver", primitive_shared::types::BLOCK_BRONZE_CLEAVER, Action::Strike, 0.09),
     ];
     for (i, (name, block, action, into)) in things.into_iter().enumerate() {
         let feet = Vec3::new(5.5 + i as f32 * 4.0, GROUND, 11.5);
@@ -1537,6 +1539,11 @@ fn what_the_furniture_and_the_workshops_look_like() {
         // фото": two crossed A-frames and a pole laid across them.
         (14, 10, south(primitive_shared::types::BLOCK_DRYING_RACK)),
         (15, 10, primitive_shared::types::rack_with_hide(south(primitive_shared::types::BLOCK_DRYING_RACK), true)),
+        // The butcher's table (`butchery`): clean and bare, with the cleaver
+        // standing in it and a hare's blood, and soaked through.
+        (4, 13, south(primitive_shared::types::BLOCK_BUTCHER_TABLE)),
+        (6, 13, primitive_shared::butchery::with_cleaver(primitive_shared::butchery::with_blood(south(primitive_shared::types::BLOCK_BUTCHER_TABLE), 1), true)),
+        (8, 13, primitive_shared::butchery::with_cleaver(primitive_shared::butchery::with_blood(south(primitive_shared::types::BLOCK_BUTCHER_TABLE), 3), true)),
     ];
     let extra: Vec<(usize, usize, usize, BlockId)> = row.iter().map(|&(x, z, block)| (x, 4, z, block)).collect();
     let world = world_with(device, queue, &textures, &extra);
@@ -1556,6 +1563,9 @@ fn what_the_furniture_and_the_workshops_look_like() {
         // From above and east of the workshops, where a low western sun lays
         // their shadows: "верстак и прочие не отбрасывают тень".
         ("shadows_above", Vec3::new(13.0, 9.5, 13.5), Vec3::new(11.5, 4.0, 10.0)),
+        // The butcher's tables from where a butcher stands, and close.
+        ("butcher", Vec3::new(6.5, 6.4, 16.2), Vec3::new(6.5, 4.8, 13.5)),
+        ("butcher_cleaver", Vec3::new(7.4, 6.0, 15.4), Vec3::new(6.5, 5.1, 13.5)),
     ];
     let mut shots = Vec::new();
     for (view, eye, at) in views {

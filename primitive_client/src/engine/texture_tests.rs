@@ -628,6 +628,39 @@ fn every_picture_the_game_asks_for_is_actually_in_the_binary() {
     );
 }
 
+/// **Everything a hand can hold has a picture of its own**: a row in
+/// `blocks.toml` under its name, whose pictures are compiled in. A thing held
+/// that has no model file (`assets/models/items`) is drawn as its picture a
+/// texel thick, in the hand, on the ground and on a table; a row that was
+/// never written is drawn as the magenta placeholder, and nothing else says
+/// so -- the test above walks the rows there are, and a row missing is not
+/// one of them. Asked when the cleaver was photographed in a hand
+/// (`butchery`): its row is here, and this is the test that would have said
+/// if it were not.
+#[test]
+fn every_thing_a_hand_holds_has_a_row_and_a_picture() {
+    let config: BlocksToml = toml::from_str(crate::embedded::BLOCKS_TOML).expect("the built-in config parses");
+    let mut missing: Vec<&str> = Vec::new();
+    for &(id, name) in primitive_shared::types::ALL_BLOCK_IDS {
+        if !primitive_shared::types::is_item(id) {
+            continue;
+        }
+        let pictured = config.textures.get(name).is_some_and(|spec| {
+            (0..FACES).flat_map(|face| spec.for_face(face)).chain(spec.for_item()).all(|picture| {
+                crate::embedded::texture(picture).is_some() || crate::engine::pebble_art::is_generated(picture)
+            }) && (0..FACES).flat_map(|face| spec.for_face(face)).chain(spec.for_item()).next().is_some()
+        });
+        if !pictured {
+            missing.push(name);
+        }
+    }
+    assert!(missing.is_empty(), "held as the magenta placeholder, with no picture of their own: {missing:?}");
+    assert!(
+        !missing.contains(&"bronze_cleaver") && config.textures.contains_key("bronze_cleaver"),
+        "the cleaver has no row"
+    );
+}
+
 #[test]
 fn packing_the_font_puts_every_glyph_somewhere_of_its_own() {
     // Glyphs share a layer now, so "somewhere" is a layer *and* a

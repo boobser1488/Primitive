@@ -2811,6 +2811,12 @@ async fn read_loop(
                 crate::logic::seals::break_seal(&ctx, &handle, slot as usize);
             }
 
+            // The cleaver into the butcher's table, or out of it
+            // (`logic::butchery::cleaver_at_table`).
+            ClientMessage::Cleaver { global_x, global_y, global_z } => {
+                crate::logic::butchery::cleaver_at_table(&ctx, &handle, (global_x, global_y, global_z));
+            }
+
             // A hare carried home and cut in the pack (`butcher_in_pack`).
             ClientMessage::ButcherInPack { carcass, blade } => {
                 crate::butcher_in_pack(&ctx, &handle, carcass as usize, blade as usize);
@@ -2990,6 +2996,8 @@ fn barred_while_downed(msg: &ClientMessage) -> bool {
         // ...nor takes a hare apart in the pack: a cut is two hands' work,
         // and the bandage is what those hands are for.
         | ClientMessage::ButcherInPack { .. }
+        // ...nor drives a cleaver into a table or wrenches one out.
+        | ClientMessage::Cleaver { .. }
         | ClientMessage::Digging { .. }
         | ClientMessage::OpenStation { .. }
         | ClientMessage::StationBegin { .. }

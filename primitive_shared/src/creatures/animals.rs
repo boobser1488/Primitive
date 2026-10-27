@@ -4235,6 +4235,28 @@ pub enum Butchered {
 /// is cleared and nothing comes off, rather than indexing off the end
 /// or leaving a block in the world that no cut can remove.
 pub fn butcher(block: BlockId, held: Option<BlockId>) -> Option<Butchered> {
+    butcher_with(block, held, Cutting::default())
+}
+
+/// **Where a cut is made, and with how good a blade**: what `butcher` is told
+/// beyond the carcass and the kind of thing in hand.
+///
+/// The default is the grass and an unmarked blade -- every cut there was
+/// before the table -- so [`butcher`] is this with nothing said.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Cutting {
+    /// How well the blade in hand was made (`quality`), off its stack: a poor
+    /// one leaves a share of every cut of flesh on the bone
+    /// (`butchery::poor_blade_leaves`).
+    pub quality: crate::quality::Quality,
+    /// The butcher's table the carcass lies on, if it lies on one: its id,
+    /// whose cleaver and blood count (`butchery`).
+    pub table: Option<BlockId>,
+}
+
+/// [`butcher`], told where and with what (`Cutting`). See `butchery` for what
+/// the table and the blade's make are worth and why.
+pub fn butcher_with(block: BlockId, held: Option<BlockId>, how: Cutting) -> Option<Butchered> {
     use crate::blocks::{definition, Tier};
     use crate::types::{is_implement, is_knife, BLOCK_AIR};
 
@@ -4251,7 +4273,11 @@ pub fn butcher(block: BlockId, held: Option<BlockId>) -> Option<Butchered> {
     // is the exception the second test is for -- it has no tier at all
     // (see `is_implement`), and it is still an edge on a stick, which
     // is exactly the thing that tears a skin.
-    let bladed = definition(tool).tool.unwrap_or(Tier::Hand) != Tier::Hand || is_implement(tool);
+    // ...and the cleaver, which has no tier because it opens nothing in the
+    // ground (`butchery`), and is the heaviest edge there is to a carcass.
+    let bladed = definition(tool).tool.unwrap_or(Tier::Hand) != Tier::Hand
+        || is_implement(tool)
+        || crate::butchery::is_cleaver(tool);
     if !knife && !bladed {
         return Some(Butchered::NeedsATool);
     }
@@ -4298,6 +4324,38 @@ pub fn butcher(block: BlockId, held: Option<BlockId>) -> Option<Butchered> {
                 what,
                 BLOCK_HIDE | BLOCK_WOOL | BLOCK_PELT | BLOCK_BEAR_HIDE | BLOCK_FEATHER
             )
+    });
+    // **The table, and then the blade's make** (`butchery`). The table's
+    // pieces first, because they are what is *there* to be found -- the
+    // joint parted, the strip kept out of the dirt -- and a badly made blade
+    // after, because what it leaves on the bone is a share of whatever there
+    // was: a poor knife at a table loses the table's piece of a hare, which
+    // is the one place a hare's single cuts have anything to lose. Neither
+    // touches a skin: a poor knife's skin is the edge's business above, and a
+    // table does not grow a bigger hide. **A bone split under a cleaver is
+    // the cleaver's cut** and not the knife's, so the knife's make does not
+    // reach it.
+    let poor = how.quality.band() == Some(crate::quality::Band::Poor);
+    let cleaver = how.table.is_some_and(crate::butchery::has_cleaver) || crate::butchery::is_cleaver(tool);
+    let took = took.map(|(what, count)| {
+        if matches!(what, BLOCK_HIDE | BLOCK_WOOL | BLOCK_PELT | BLOCK_BEAR_HIDE | BLOCK_FEATHER) {
+            return (what, count);
+        }
+        let mut count = count;
+        let mut split = false;
+        if how.table.is_some() {
+            if crate::food::nutrition(what).is_some() {
+                count += crate::butchery::MEAT_AT_TABLE;
+            }
+            if cleaver && crate::butchery::cleaver_cuts(what) {
+                count += crate::butchery::BONE_UNDER_CLEAVER;
+                split = true;
+            }
+        }
+        if !split {
+            count -= crate::butchery::poor_blade_leaves(count, poor);
+        }
+        (what, count)
     });
     Some(Butchered::Cut { took, next })
 }

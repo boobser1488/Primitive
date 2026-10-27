@@ -622,6 +622,17 @@ pub fn act_on_the_glass(
         input.let_up = Some(key);
         return None;
     }
+    // **CLEAVER is the modifier and the click at once** (`ActOnGlass::Cleaver`):
+    // the sprint key down for the frame and a right click, which is what the
+    // cleaver's gesture at a table is on a keyboard
+    // (`interact::right_click_on_the_world`). Let up at the frame's end, as
+    // PICK UP's key is, so the body does not sprint off from the table.
+    if pressed && role == ActOnGlass::Cleaver {
+        let key = keybinds.key(keybinds::Action::Sprint)?;
+        input.set_key(key, true);
+        input.let_up = Some(key);
+        return Some(platform::Event::MouseButton { button: MouseButton::Right, pressed: true });
+    }
     if !pressed || !matches!(role, ActOnGlass::Rein | ActOnGlass::Bags) {
         return None;
     }

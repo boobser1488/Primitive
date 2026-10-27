@@ -3315,6 +3315,21 @@ pub const BLOCK_SAWHORSE: BlockId = 383;
 /// hand takes an edge back with almost no metal, where the whetstone in the
 /// pack grinds away the rest of the old edge every time (`tools::hone`).
 pub const BLOCK_HONING_STONE: BlockId = 384;
+/// **A butcher's table**: a slab of end grain a hand thick on four squat legs,
+/// scored by every chop it has taken -- where a carcass carried home is laid
+/// and taken apart (`butchery`). Faced like the workshops; a cleaver may be
+/// driven into its top and left there (`butchery::CLEAVER_IN`, the stack kept
+/// in the cell's store), and the blood of what was cut on it soaks into the
+/// grain (`butchery::blood`).
+///
+/// Ids 956 and 957, from the middle of the long free run under the set-down
+/// thing: clear of the bottom of the free list and of the top of it, where
+/// other changes in flight take theirs.
+pub const BLOCK_BUTCHER_TABLE: BlockId = 956;
+/// **A bronze cleaver**: a broad, heavy blade on a short haft, for parting
+/// joints and splitting bone. Not a knife (`is_knife`): it tears a skin as an
+/// axe does, and what it is for is the bone (`butchery`).
+pub const BLOCK_BRONZE_CLEAVER: BlockId = 957;
 
 /// **A lean-to**: a debris hut -- a ridge pole propped in a fork at the mouth
 /// and running down to the ground behind, ribs of sticks leaned on it from
@@ -3427,6 +3442,10 @@ pub fn is_workshop_tool(id: BlockId) -> bool {
             | BLOCK_COPPER_SAW
             | BLOCK_BRONZE_SAW
             | BLOCK_IRON_SAW
+            // ...and the cleaver, the butcher's table's own tool: no tier,
+            // nothing it opens, and what it is for is the bone of a carcass
+            // cut on the table it stands in (`butchery`).
+            | BLOCK_BRONZE_CLEAVER
     )
 }
 
@@ -4789,10 +4808,16 @@ pub fn is_set_down(id: BlockId) -> bool {
 /// The modifier is the whole difference: put down plainly it is a block of
 /// peat and stays one; set down, it lies on the grass and the sun works on it
 /// (`primitive_server`'s `peat`). The half-dried sod is an item already.
+///
+/// **And a carcass carried whole** (`carcass::carried_whole`), which is set
+/// down as itself -- the carcass block, lying, for a knife to reach -- on a
+/// butcher's table it was carried home to (`butchery`) or on any floor. It is
+/// a block that is not built with, so it was neither of the two kinds above,
+/// and a hare once lifted could never be put down again but by throwing it.
 #[inline]
 pub fn can_be_set_down(held: BlockId) -> bool {
     crate::blocks::is_defined(held)
-        && (is_item(held) || block_kind(held) == BLOCK_PEAT)
+        && (is_item(held) || block_kind(held) == BLOCK_PEAT || crate::carcass::carried_whole(held))
         && !matches!(block_kind(held), BLOCK_RAFT | BLOCK_TORCH_LIT)
 }
 
@@ -5902,6 +5927,9 @@ pub const ALL_BLOCK_IDS: &[(BlockId, &str)] = &[
     (BLOCK_IRON_SAW, "iron_saw"),
     (BLOCK_SAWHORSE, "sawhorse"),
     (BLOCK_HONING_STONE, "honing_stone"),
+    // The butcher's table and its cleaver (`butchery`).
+    (BLOCK_BUTCHER_TABLE, "butcher_table"),
+    (BLOCK_BRONZE_CLEAVER, "bronze_cleaver"),
     // The one night's shelter. See `BLOCK_LEAN_TO`.
     (BLOCK_LEAN_TO, "lean_to"),
     // What a death leaves, in its two states. The backpack above is
@@ -6331,6 +6359,9 @@ pub const PLACEABLE_BLOCKS: &[BlockId] = &[
     // (`cache`).
     BLOCK_CACHE_BUNDLE,
     BLOCK_CACHE_POT,
+    // The butcher's table (`butchery`). Last, so the gallery the list lays
+    // out keeps every other block where it stood.
+    BLOCK_BUTCHER_TABLE,
 ];
 
 // ---- what a block id carries besides its kind ----
@@ -10454,6 +10485,13 @@ pub fn is_known_block(id: BlockId) -> bool {
         if crate::bees::is_hive(kind) {
             return id & WOOD_HIGH_BIT == 0 && is_known_block(id & !WOOD_MASK);
         }
+        // ...and a butcher's table spends the two low ones on the blood
+        // soaked into its top (`butchery::blood`), all four of which are a
+        // level: no wood, because the table is one massive slab of the oak's
+        // end grain and not joinery in six woods.
+        if kind == BLOCK_BUTCHER_TABLE {
+            return id & WOOD_HIGH_BIT == 0 && is_known_block(id & !WOOD_MASK);
+        }
         // ...and a log spends the two low ones on how green it still is
         // (`wood::greenness`), all four of which are a stage.
         if crate::wood::is_log(kind) {
@@ -10508,6 +10546,9 @@ pub fn is_known_block(id: BlockId) -> bool {
             || (spare == RACK_LOADED && matches!(kind, BLOCK_DRYING_RACK | BLOCK_HIDE_FRAME))
             || (spare == BED_HEAD && is_bed(kind))
             || (spare == DOOR_OPEN && is_door(kind))
+            // ...and a butcher's table's that a cleaver stands in its top
+            // (`butchery::CLEAVER_IN`).
+            || (spare == crate::butchery::CLEAVER_IN && kind == BLOCK_BUTCHER_TABLE)
             // ...and an empty jug's that it is an eggshell (`JUG_SHELL`),
             // set down or carried: the one bit a jug has beside its facing.
             || (spare == JUG_SHELL && kind == BLOCK_JUG);

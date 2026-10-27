@@ -10768,6 +10768,13 @@ pub(crate) enum Material {
     /// simplified chest wears it -- and a layer is the one thing the atlas
     /// runs out of.
     Chest,
+    /// **A butcher's table's top**: the row's own top picture
+    /// (`furniture/butcher_top.png`), the oak's end grain scored by the
+    /// chopper, and one of the three bloodied pictures in its place as the
+    /// blood soaks in (`butcher_table_block`). Its own material and not
+    /// `Timber`, because planed boards are side grain and a chopping block is
+    /// end grain -- the rings are what say a blade comes down on it.
+    ButcherTop,
     /// A heap of fallen leaves: the leaf litter's picture with the earth
     /// between the leaves painted in (`plants/pit_cover.png`, the pit
     /// cover's row), which is what a lean-to is thatched and
@@ -10780,7 +10787,7 @@ pub(crate) enum Material {
 impl Material {
     /// Every material, in the order a model file's reader lists them when
     /// a texture names none of them.
-    pub(crate) const ALL: [Material; 17] = [
+    pub(crate) const ALL: [Material; 18] = [
         Material::Boards,
         Material::Pole,
         Material::Straw,
@@ -10798,6 +10805,7 @@ impl Material {
         Material::Chest,
         Material::Bronze,
         Material::Leaves,
+        Material::ButcherTop,
     ];
 
     /// The picture in a wood (`types::furniture_wood`): boards, poles and
@@ -10849,6 +10857,8 @@ impl Material {
             // It was the pit cover's leaf litter, which read as "осенние
             // кленовые листья" on a shelter that is laid with boughs.
             Material::Leaves => textures.layer_for_face(primitive_shared::types::BLOCK_LEAN_TO, 0),
+            // Face 0, the top: the row's sides are only the far table's.
+            Material::ButcherTop => textures.layer_for_face(primitive_shared::types::BLOCK_BUTCHER_TABLE, 0),
         }
     }
 
@@ -10892,6 +10902,7 @@ impl Material {
             Material::Chest => "chest",
             Material::Bronze => "bronze",
             Material::Leaves => "leaves",
+            Material::ButcherTop => "butcher_top",
         }
     }
 }
@@ -11139,6 +11150,8 @@ pub(crate) fn is_furniture(id: BlockId) -> bool {
         // ...and the two stations of the edge, models on legs and a stump.
         || block_kind(id) == primitive_shared::types::BLOCK_SAWHORSE
         || block_kind(id) == primitive_shared::types::BLOCK_HONING_STONE
+        // ...and the butcher's table, a slab on legs (`butchery`).
+        || block_kind(id) == primitive_shared::types::BLOCK_BUTCHER_TABLE
         // ...and the lean-to, a hut of sticks and leaves drawn by its middle.
         || block_kind(id) == primitive_shared::types::BLOCK_LEAN_TO
 }
@@ -11260,6 +11273,12 @@ pub(crate) fn furniture_block_hinged(
         // board, the grinder in front of the slab.
         primitive_shared::types::BLOCK_SAWHORSE => (Prop::Sawhorse, turned_from_north(block_facing(block))),
         primitive_shared::types::BLOCK_HONING_STONE => (Prop::HoningStone, turned_from_north(block_facing(block))),
+        // Worked from north as the bench is, the cleaver driven in from the
+        // butcher's side; its blood and its cleaver are its own drawing.
+        primitive_shared::types::BLOCK_BUTCHER_TABLE => {
+            butcher_table_block(at, block, textures, light, vertices, indices);
+            return;
+        }
         // **A lean-to is drawn whole by its middle cell** and by no other: the
         // hut is fifteen cells (`lean_to::PARTS`), written as one model three
         // cells long with its mouth toward +z where a bed's foot is, so turned
@@ -11291,6 +11310,61 @@ pub(crate) fn furniture_block_hinged(
         _ => 0,
     };
     push_prop(at, prop(model), quarters, false, hinged, open, primitive_shared::types::furniture_wood(block), textures, light, vertices, indices);
+}
+
+/// **A butcher's table** (`workstations/butcher_table.bbmodel`): written
+/// worked from north, turned as the workshops are.
+///
+/// **What is in its id is what is drawn**: the cleaver standing in its top is
+/// the file's `loaded` group, shown while `butchery::CLEAVER_IN` is set -- the
+/// rack's skin's arrangement -- and the top's boxes (`Material::ButcherTop`)
+/// wear the bloodied picture for the blood in it (`butchery::blood`,
+/// `texture::EXTRA_BUTCHER_BLOOD`) in place of the clean one. The rest is the
+/// table as the file has it.
+///
+/// Rejected: **blood as stains of their own**, thin boxes laid over the top a
+/// level at a time. Two faces a quarter sixteenth apart flicker at a distance,
+/// and blood that sits *on* the wood rather than in it is paint; a picture of
+/// the grain with the blood run into the chop marks is what a table that has
+/// been used looks like.
+pub(crate) fn butcher_table_block(
+    at: [f32; 3],
+    block: BlockId,
+    textures: &crate::engine::texture::FaceLayers,
+    light: u8,
+    vertices: &mut Vec<Vertex>,
+    indices: &mut Vec<u32>,
+) {
+    use crate::logic::models::{prop, Prop};
+    use primitive_shared::butchery::{blood, has_cleaver};
+    let quarters = turned_from_north(primitive_shared::types::block_facing(block));
+    let model = prop(Prop::ButcherTable);
+    let (tops, rest): (Vec<PropBox>, Vec<PropBox>) = model.iter().partition(|piece| piece.material == Material::ButcherTop);
+    push_prop(at, &rest, quarters, has_cleaver(block), Hinged::Whole, |_| 0, 0, textures, light, vertices, indices);
+    let level = blood(block);
+    let top = if level == 0 {
+        Material::ButcherTop.layer(textures)
+    } else {
+        textures.extra(crate::engine::texture::EXTRA_BUTCHER_BLOOD + usize::from(level) - 1)
+    };
+    let (sky, block_light) = (light & 0x0F, (light >> 4) & 0x0F);
+    for piece in tops.iter().filter(|piece| !piece.loaded && !piece.inside) {
+        push_box_moved(
+            at,
+            piece.from,
+            piece.to,
+            quarters,
+            piece.tilt.map(Tilt::swing),
+            [top; 6],
+            true,
+            sky,
+            block_light,
+            0,
+            0,
+            vertices,
+            indices,
+        );
+    }
 }
 
 /// **A lean-to, drawn whole by its middle cell** (`lean_to::is_anchor`):

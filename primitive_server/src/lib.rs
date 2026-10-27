@@ -8454,8 +8454,32 @@ pub(crate) fn use_block(
     // because a heap that ignores a click reads as a heap that cannot
     // be used. The decision -- knife, wrong tool, no tool -- is in the
     // shared crate; see `animals::butcher`.
-    if let Some(outcome) = primitive_shared::animals::butcher(block, held) {
-        butcher_carcass(ctx, handle, at, outcome);
+    //
+    // **On a butcher's table, and with how good a blade** (`butchery`): the
+    // table under the carcass and the make of the knife in hand are what the
+    // cut is told beyond the carcass and the kind of thing held
+    // (`animals::Cutting`).
+    let cutting = {
+        let state = handle.state.lock().unwrap_or_else(|e| e.into_inner());
+        let quality = state
+            .inventory
+            .slots()
+            .get(state.selected_slot)
+            .copied()
+            .flatten()
+            .map(|stack| stack.quality())
+            .unwrap_or_default();
+        let table = ctx.world.cached_block(at.0, at.1 - 1, at.2).filter(|&b| primitive_shared::butchery::is_table(b));
+        primitive_shared::animals::Cutting { quality, table }
+    };
+    if let Some(outcome) = primitive_shared::animals::butcher_with(block, held, cutting) {
+        butcher_carcass(ctx, handle, at, outcome, cutting.table.map(|table| ((at.0, at.1 - 1, at.2), table)));
+        return;
+    }
+    // **A jug of water over a bloodied butcher's table washes it**
+    // (`logic::butchery::wash_table`). A clean table and a jug is a drink,
+    // which the client never sends here.
+    if primitive_shared::butchery::is_table(block) && logic::butchery::wash_table(ctx, handle, at, block, held) {
         return;
     }
     // ...and a dead player's body, with a knife. The same doing as a
@@ -8466,7 +8490,7 @@ pub(crate) fn use_block(
         && held.is_some_and(primitive_shared::types::is_knife)
     {
         if let Some(outcome) = primitive_shared::animals::cut_body(block, held) {
-            butcher_carcass(ctx, handle, at, outcome);
+            butcher_carcass(ctx, handle, at, outcome, None);
         }
         return;
     }
@@ -9443,7 +9467,7 @@ fn warn_about_water(handle: &Arc<players::PlayerHandle>, kind: primitive_shared:
 /// jug of grain dipped in a barrel would come out a jug of water with the
 /// grain simply gone -- contents deleted by a gesture that was only ever
 /// about water.
-fn exchange_in_hand(
+pub(crate) fn exchange_in_hand(
     handle: &Arc<players::PlayerHandle>,
     gave: primitive_shared::types::BlockId,
     got: primitive_shared::types::BlockId,
@@ -11223,11 +11247,17 @@ pub(crate) fn lay_carcass(ctx: &Arc<Context>, death: animals::Death) {
 /// last one: the knife broke *on* the cut, not instead of it, and a cut
 /// that vanished with the tool would read as the game taking the meat
 /// back.
+///
+/// `table` is the butcher's table the carcass lies on, where it is and what it
+/// is (`butchery`): a carcass finished on it leaves its blood in the grain, a
+/// soaked one fouls the meat, and a cleaver standing in it splits the bone and
+/// takes that cut's wear instead of the knife.
 fn butcher_carcass(
     ctx: &Arc<Context>,
     handle: &Arc<players::PlayerHandle>,
     at: (i32, i32, i32),
     outcome: primitive_shared::animals::Butchered,
+    table: Option<((i32, i32, i32), primitive_shared::types::BlockId)>,
 ) {
     use primitive_shared::animals::Butchered;
 
@@ -11239,8 +11269,10 @@ fn butcher_carcass(
         Butchered::Cut { took, next } => (took, next),
     };
     // The cut is as old as the body (`carcass::cut_at_age`), whose age on
-    // the ground is the carrion map's -- read before the cell changes.
+    // the ground is the carrion map's -- read before the cell changes. On a
+    // table soaked through it is a step older again (`butchery::fouls`).
     let age = ctx.carrion.lock().unwrap_or_else(|e| e.into_inner()).age_at(at);
+    let age = age.saturating_add(u8::from(table.is_some_and(|(_, table)| primitive_shared::butchery::fouls(table))));
     let took = took.map(|(what, count)| (primitive_shared::carcass::cut_at_age(what, age), count));
     if !ctx.world.set_block(at.0, at.1, at.2, next) {
         return;
@@ -11248,6 +11280,43 @@ fn butcher_carcass(
     ctx.metrics.block_edits.fetch_add(1, Ordering::Relaxed);
     notify_mechanics(ctx, at.0, at.1, at.2);
     broadcast_block(ctx, at, next);
+    // **Blood on the hands**, whatever the carcass lay on (`butchery::GRIME_PER_CUT`).
+    // Told at once, as a drink is: the body's own gate waits for a change a
+    // crawl adds up to, and a cut's worth is under it.
+    handle.state.lock().unwrap_or_else(|e| e.into_inner()).vitals.soil(primitive_shared::butchery::GRIME_PER_CUT);
+    send_body(handle);
+    // **The table: its blood, and the cleaver standing in it.** The cleaver
+    // makes the bone cut when it stands there (`butchery::cleaver_cuts`) and
+    // takes that cut's wear; the knife in hand takes the rest. The blood is
+    // counted on the last cut, the one that empties the cell
+    // (`butchery::after_a_carcass`).
+    let mut cleaver_cut = false;
+    if let Some((under, before)) = table {
+        let mut after = before;
+        // A cleaver in the hand makes its own cut and wears itself below.
+        let in_hand = {
+            let state = handle.state.lock().unwrap_or_else(|e| e.into_inner());
+            state.inventory.block_in(state.selected_slot)
+        };
+        let split = primitive_shared::butchery::has_cleaver(before)
+            && took.is_some_and(|(what, _)| primitive_shared::butchery::cleaver_cuts(what))
+            && !in_hand.is_some_and(primitive_shared::butchery::is_cleaver);
+        if split {
+            cleaver_cut = true;
+            let (worn, wear) = logic::butchery::wear_standing_cleaver(ctx, under, after);
+            after = worn;
+            if matches!(wear, primitive_shared::inventory::Wear::Broke) {
+                handle.send(ServerMessage::Notice { what: primitive_shared::notice::Notice::ToolBroke });
+            }
+        }
+        if next == primitive_shared::types::BLOCK_AIR {
+            after = primitive_shared::butchery::after_a_carcass(after);
+        }
+        if after != before && ctx.world.set_block(under.0, under.1, under.2, after) {
+            notify_mechanics(ctx, under.0, under.1, under.2);
+            broadcast_block(ctx, under, after);
+        }
+    }
 
     if let Some((block, count)) = took {
         // **Out of the carcass and towards the butcher, not into the
@@ -11291,6 +11360,9 @@ fn butcher_carcass(
         items.spawn(block, count, spawn_at, direction, None, Instant::now());
     }
 
+    if cleaver_cut {
+        return;
+    }
     let wear = {
         let mut state = handle.state.lock().unwrap_or_else(|e| e.into_inner());
         let slot = state.selected_slot;
@@ -11320,7 +11392,7 @@ fn butcher_carcass(
 /// room for down at the feet -- a full pack is not a reason the cut cannot
 /// be made, as it is not in the grass.
 pub(crate) fn butcher_in_pack(ctx: &Arc<Context>, handle: &Arc<players::PlayerHandle>, carcass: usize, blade: usize) {
-    use primitive_shared::animals::{butcher, Butchered};
+    use primitive_shared::animals::{butcher_with, Butchered, Cutting};
     use primitive_shared::inventory::{Stack, Wear};
     let (wear, spilled, feet) = {
         let mut state = handle.state.lock().unwrap_or_else(|e| e.into_inner());
@@ -11336,7 +11408,9 @@ pub(crate) fn butcher_in_pack(ctx: &Arc<Context>, handle: &Arc<players::PlayerHa
         if !primitive_shared::carcass::carried_whole(body.block) {
             return;
         }
-        let Some(outcome) = butcher(body.block, Some(tool.block)) else {
+        // The blade's make counts in the pack as in the grass
+        // (`butchery::poor_blade_leaves`); a pack is no table.
+        let Some(outcome) = butcher_with(body.block, Some(tool.block), Cutting { quality: tool.quality(), table: None }) else {
             return;
         };
         let Butchered::Cut { took, next } = outcome else {
@@ -11358,6 +11432,8 @@ pub(crate) fn butcher_in_pack(ctx: &Arc<Context>, handle: &Arc<players::PlayerHa
             (left > 0).then_some((what, left))
         });
         let wear = state.inventory.wear_tool(blade);
+        // Blood on the hands, as in the grass (`butchery::GRIME_PER_CUT`).
+        state.vitals.soil(primitive_shared::butchery::GRIME_PER_CUT);
         state.inventory_dirty = true;
         (wear, spilled, state.position)
     };
@@ -11367,6 +11443,7 @@ pub(crate) fn butcher_in_pack(ctx: &Arc<Context>, handle: &Arc<players::PlayerHa
     }
     send_inventory(handle);
     refresh_carried_weight(handle);
+    send_body(handle);
     if matches!(wear, Wear::Broke) {
         handle.send(ServerMessage::Notice { what: primitive_shared::notice::Notice::ToolBroke });
     }
@@ -11506,7 +11583,7 @@ fn send_nourishment(handle: &Arc<players::PlayerHandle>) {
 /// picks up one stone too many stops dead, and without a word that reads as
 /// the game freezing rather than as a load. Said on the way over only, not
 /// every time the pack is weighed while it stays over.
-fn refresh_carried_weight(handle: &Arc<players::PlayerHandle>) {
+pub(crate) fn refresh_carried_weight(handle: &Arc<players::PlayerHandle>) {
     use primitive_shared::load::{burden, Burden};
     let mut state = handle.state.lock().unwrap_or_else(|e| e.into_inner());
     let before = burden(state.vitals.carried_weight());
@@ -11667,6 +11744,12 @@ pub(crate) fn spawn_block_drop(ctx: &Arc<Context>, broken: u16, at: (i32, i32, i
     if primitive_shared::types::is_set_down(broken) {
         spill_chest(ctx, at);
         return;
+    }
+    // ...and a butcher's table the cleaver standing in it (`butchery`): not a
+    // container to the gesture, so the player's break does not spill it, and
+    // every break comes through here.
+    if primitive_shared::butchery::is_table(broken) {
+        spill_chest(ctx, at);
     }
     // **A jug drops as the jug it was**, contents and all -- see
     // `pick_up_vessel`. Before the drop table, whose answer is a plain jug.
@@ -15809,7 +15892,22 @@ pub(crate) fn set_down_item(ctx: &Arc<Context>, handle: &Arc<players::PlayerHand
         handle.send(ServerMessage::Notice { what: primitive_shared::notice::Notice::SetDownOnSolidGround });
         return;
     }
-    let block = faced(BLOCK_SET_DOWN, Facing::toward_viewer(yaw));
+    // **A carcass carried whole is laid down as the carcass it is**
+    // (`carcass::carried_whole`): on a butcher's table, which is what it was
+    // carried home for (`butchery`), or on any floor -- drawn, cut, rotting
+    // and picked up again as the body it was in the grass, and as old
+    // (`carcass::carried_age`, handed to the carrion map below). Not a thing
+    // set down in a store: a hare in a box on the table would be a hare no
+    // knife could reach.
+    let carcass = primitive_shared::carcass::carried_whole(held.block);
+    let block = if carcass {
+        let near = |dx: i32, dy: i32, dz: i32| {
+            ctx.world.cached_block(at.0 + dx, at.1 + dy, at.2 + dz).unwrap_or(primitive_shared::types::BLOCK_AIR)
+        };
+        primitive_shared::carcass::laid_down(primitive_shared::carcass::as_carried(held.block), yaw, near)
+    } else {
+        faced(BLOCK_SET_DOWN, Facing::toward_viewer(yaw))
+    };
     let hook_args = vec![
         plugins::Value::Int(handle.id as i64),
         plugins::Value::Int(at.0 as i64),
@@ -15849,11 +15947,19 @@ pub(crate) fn set_down_item(ctx: &Arc<Context>, handle: &Arc<players::PlayerHand
     let orphan = {
         let mut chests = ctx.chests.lock().unwrap_or_else(|e| e.into_inner());
         let orphan = chests.take(at);
-        chests.edit(at, |store| {
-            store.put_in_slot(0, primitive_shared::inventory::Stack::worn(held.block, 1, held.damage))
-        });
+        if !carcass {
+            chests.edit(at, |store| {
+                store.put_in_slot(0, primitive_shared::inventory::Stack::worn(held.block, 1, held.damage))
+            });
+        }
         orphan
     };
+    if carcass {
+        ctx.carrion
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .lay(at, primitive_shared::carcass::carried_age(held.block));
+    }
     if let Some(orphan) = orphan {
         spill_inventory(ctx, &orphan, (centre.0, centre.1 + 0.5, centre.2));
     }
@@ -15869,11 +15975,39 @@ pub(crate) fn set_down_item(ctx: &Arc<Context>, handle: &Arc<players::PlayerHand
     notify_mechanics(ctx, at.0, at.1, at.2);
     broadcast_block(ctx, at, block);
     // After the block, so no client meets the knife before the cell it is in.
-    tell_set_down(ctx, at);
+    // Not for a carcass, which has no store to tell of -- and an empty store
+    // is what `tell_set_down` clears a cell for.
+    if !carcass {
+        tell_set_down(ctx, at);
+    }
     let left = handle.state.lock().unwrap_or_else(|e| e.into_inner()).inventory.block_in(slot);
     held_slot_changed(ctx, handle.id, slot, left);
     send_inventory(handle);
     refresh_carried_weight(handle);
+}
+
+/// **May this player change the cell at `at` to `block`?** What a mod's
+/// protection says of a block put down (`on_block_place`), asked for a change
+/// that puts nothing down but writes the cell all the same -- a cleaver driven
+/// into a table (`logic::butchery`). Says so to the player when it may not.
+pub(crate) fn block_change_allowed(
+    ctx: &Arc<Context>,
+    handle: &Arc<players::PlayerHandle>,
+    at: (i32, i32, i32),
+    block: primitive_shared::types::BlockId,
+) -> bool {
+    let hook_args = vec![
+        plugins::Value::Int(handle.id as i64),
+        plugins::Value::Int(at.0 as i64),
+        plugins::Value::Int(at.1 as i64),
+        plugins::Value::Int(at.2 as i64),
+        plugins::Value::Int(block as i64),
+    ];
+    if !fire_plugin_hook(ctx, "on_block_place", hook_args, Some(vec![at])) {
+        handle.send(ServerMessage::Notice { what: primitive_shared::notice::Notice::PluginRefused });
+        return false;
+    }
+    true
 }
 
 /// A hand taking back what it set down: `UseBlock` at a `BLOCK_SET_DOWN`.
@@ -16046,7 +16180,7 @@ pub(crate) fn spill_chest(ctx: &Arc<Context>, at: containers::ChestPos) {
 /// answer every other drop gets -- and the only alternative is refusing
 /// to break the block, which leaves the player with a chest they cannot
 /// get rid of.
-fn spill_inventory(
+pub(crate) fn spill_inventory(
     ctx: &Arc<Context>,
     contents: &primitive_shared::inventory::Inventory,
     at: (f32, f32, f32),

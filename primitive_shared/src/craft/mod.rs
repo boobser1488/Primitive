@@ -12,6 +12,7 @@
 //! | `clay`      | raw pottery drying before it is fired |
 //! | `ferment`   | what works in a pot by itself: cheese ripening, must turning to wine |
 //! | `seal`      | a jug stopped with wax, resin or clay, and what the seal keeps |
+//! | `butchery`  | the butcher's table and the cleaver: what a carcass is worth cut on one |
 
 pub mod crafting;
 pub mod discovery;
@@ -22,6 +23,7 @@ pub mod tools;
 pub mod clay;
 pub mod ferment;
 pub mod seal;
+pub mod butchery;
 /// The ladder from bare hands to steel, walked and totalled. Test-only: it is
 /// a measurement of the recipe table, not a part of the game.
 #[cfg(test)]
