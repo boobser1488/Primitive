@@ -1653,3 +1653,23 @@ fn a_block_turns_when_it_is_placed_exactly_when_turning_it_would_show() {
     assert!(wrong.is_empty(), "blocks whose direction disagrees with their look:\n{}", wrong.join("\n"));
 }
 
+
+/// **A hare with its skin off wears the skinned picture**, at every cut after
+/// the skin and at any age in the pack; a whole one wears its fur, and the
+/// three entries are where the index says.
+#[test]
+fn a_carried_hare_wears_its_fur_until_the_skin_is_off() {
+    use primitive_shared::animals::{carcass_at_stage, Species};
+    assert_eq!(EXTRA_TEXTURES[EXTRA_SKINNED], "food/carcass_hare_skinned.png");
+    assert_eq!(EXTRA_TEXTURES[EXTRA_SKINNED + 1], "food/carcass_fowl_plucked.png");
+    assert_eq!(EXTRA_TEXTURES[EXTRA_SKINNED + 2], "food/carcass_fox_skinned.png");
+    assert_eq!(EXTRA_TEXTURES[EXTRA_SEALED], "pottery/jug_sealed_wax.png", "the skinned run moved the sealed jugs");
+    for (species, index) in [(Species::Hare, 0), (Species::Fowl, 1), (Species::Fox, 2)] {
+        assert_eq!(skinned_icon(carcass_at_stage(species, 0)), None, "a whole {species:?} wears a skinned picture");
+        for stage in 1..species.butchering().len() {
+            let body = primitive_shared::carcass::with_carried_age(carcass_at_stage(species, stage), 3);
+            assert_eq!(skinned_icon(body), Some(EXTRA_SKINNED + index), "a {species:?} cut {stage} times wears the wrong picture");
+        }
+    }
+    assert_eq!(skinned_icon(carcass_at_stage(Species::Deer, 2)), None, "a deer is never in a pack");
+}

@@ -78,7 +78,7 @@ interface looks right and stops responding where it is drawn.
   not a reason to stop. There is a test that fails the build when the atlas is
   full, and it explains the ways out.
 - **A GLES driver only has to offer 256 layers an array, and the atlas is
-  past it** (523 now). Vulkan and D3D12 guarantee 2048, and there the atlas
+  past it** (1243 now, five arrays of 256 where it splits). Vulkan and D3D12 guarantee 2048, and there the atlas
   is one array and every shader is the text in its file. Where the device
   offers less, `texture::AtlasSplit` lays the atlas across up to eight arrays
   of what it offers, bound side by side in group 1, and

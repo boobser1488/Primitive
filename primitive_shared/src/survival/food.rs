@@ -606,6 +606,11 @@ pub const STALE_WORTH: f32 = 0.7;
 /// through a river is a sack to bake or dry today.
 #[inline]
 pub fn rot_per_step(block: BlockId) -> u8 {
+    // **A hare carried whole goes off a step a step**, on the clock and the
+    // count it kept in the grass (`carcass::carried_age`).
+    if crate::carcass::carried_whole(block) {
+        return 1;
+    }
     // Wet grain the same way, and for the same reason (`wet`): soaked seed
     // sprouts and moulds within the day.
     if matches!(block_kind(block), crate::types::BLOCK_FLOUR | crate::types::BLOCK_GRAIN) && crate::wet::is_wet(block) {
@@ -768,13 +773,32 @@ pub fn rot_stage(block: BlockId) -> u8 {
     if !is_perishable(block) {
         return 0;
     }
+    // A carcass's variant is how far it has been cut; its age is elsewhere.
+    if crate::carcass::carried_whole(block) {
+        return crate::carcass::carried_age(block);
+    }
     ((block & VARIANT_MASK) >> VARIANT_SHIFT) as u8
+}
+
+/// The last stage `block` can be and still be what it is: [`LAST_ROT_STAGE`],
+/// or for a carcass carried whole the step before it spoils.
+#[inline]
+fn last_stage(block: BlockId) -> u8 {
+    if crate::carcass::carried_whole(block) {
+        crate::carcass::STEPS_TO_SPOIL - 1
+    } else {
+        LAST_ROT_STAGE
+    }
 }
 
 /// The same food at a given age. Clamped to the last stage; anything
 /// that does not perish comes back as its plain kind.
 #[inline]
 pub fn with_rot_stage(block: BlockId, stage: u8) -> BlockId {
+    // The carcass keeps its cut: the age goes in the lie's bits.
+    if crate::carcass::carried_whole(block) {
+        return crate::carcass::with_carried_age(block, stage.min(last_stage(block)));
+    }
     // The water with it, which is asked of the whole id: a wet flour's age
     // is only an age while it is wet (`wet`, "flour comes back fresh").
     let wet = if crate::wet::is_wet(block) { crate::wet::WET } else { 0 };
@@ -809,7 +833,7 @@ pub fn aged_on(block: BlockId, step: u64) -> BlockId {
         return block;
     }
     let next = u16::from(rot_stage(block)) + u16::from(step);
-    if next > u16::from(LAST_ROT_STAGE) {
+    if next > u16::from(last_stage(block)) {
         BLOCK_ROTTEN
     } else {
         with_rot_stage(block, next as u8)

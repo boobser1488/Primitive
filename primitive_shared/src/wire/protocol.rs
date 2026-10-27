@@ -772,7 +772,12 @@ pub type PlayerId = u64;
 /// into the same water, and is silent). A 80 client reads block 971 as an id it
 /// does not know and a 80 server never sends one; the message after
 /// `PickedUp` is a variant a 80 client has never heard of.
-pub const PROTOCOL_VERSION: u32 = 81;
+///
+/// **82: a carcass is cut in the pack** -- `ClientMessage::ButcherInPack`
+/// appended: a blade dropped on a hare, a bird or a fox carried whole
+/// (`carcass::carried_whole`). An 81 server reads a variant it has never
+/// heard of.
+pub const PROTOCOL_VERSION: u32 = 82;
 
 /// How often the server tells every client what the clock reads, in the
 /// server's own seconds (its ticks, not the wall).
@@ -2818,6 +2823,19 @@ pub enum ClientMessage {
     PickUp {
         entity: EntityId,
     },
+    /// **"Make the next cut on the carcass in `carcass` with the blade in
+    /// `blade`"** -- a knife dropped on a hare in the pack. Appended on
+    /// eighty-two.
+    ///
+    /// Two slots, the seal's shape (`SealJug`): which cut comes off, what it
+    /// yields and what the tool does to it are the server's
+    /// (`animals::butcher`, the one rule a click on a carcass in the grass
+    /// goes by), read out of its own copy of the pack, so a client can
+    /// neither cut with a knife it does not have nor skin a hare twice.
+    ButcherInPack {
+        carcass: u8,
+        blade: u8,
+    },
 }
 
 /// Messages the server sends to the client.
@@ -3921,6 +3939,7 @@ impl ClientMessage {
             // Slots in the pack, not places in the world.
             | ClientMessage::SealJug { .. }
             | ClientMessage::BreakSeal { .. }
+            | ClientMessage::ButcherInPack { .. }
             // The door and the server's windows: names, keys and fields.
             | ClientMessage::Handshake(_)
             | ClientMessage::Login { .. }

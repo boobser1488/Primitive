@@ -392,7 +392,13 @@ fn what_a_split_atlas_draws() {
         }
         let lit = a.pixels().filter(|p| p.0[0] > 8 || p.0[1] > 8 || p.0[2] > 8).count();
         println!("{pass}: {differing} of {} pixels differ (worst {worst}); {lit} lit", WIDTH * HEIGHT);
-        assert!(lit > (WIDTH * HEIGHT / 4) as usize, "{pass}: the floor did not fill the picture");
+        // **A fifth through the cut-out, a quarter solid.** The floor wears
+        // pictures spread over every layer, and an icon's ground is clear,
+        // which the cut-out drops: ten icons more in the atlas (meats and
+        // carcasses) took it to 24.3% with not a pixel between the two atlases
+        // differing. What this asks is that the floor was drawn at all.
+        let floor = if cutout { WIDTH * HEIGHT / 5 } else { WIDTH * HEIGHT / 4 };
+        assert!(lit > floor as usize, "{pass}: the floor did not fill the picture");
         a.save(format!("{out}/atlas_{pass}_one_array.png")).expect("save");
         b.save(format!("{out}/atlas_{pass}_split_256.png")).expect("save");
         diff.save(format!("{out}/atlas_{pass}_difference_x16.png")).expect("save");

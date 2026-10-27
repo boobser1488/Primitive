@@ -560,6 +560,11 @@ fn every_drop_is_something_you_can_put_back_or_use() {
             );
             continue;
         }
+        // ...and a hare carried whole, which is cut up in the pack rather than
+        // made into anything (`carcass::carried_whole`, `butcher_in_pack`).
+        if crate::carcass::carried_whole(drop) {
+            continue;
+        }
         // A block that cannot be set down is held to the item's rule: a
         // recipe has to want it. A shell or a starfish is a cell of water
         // with something in it, so it is never placed (a liquid is not),

@@ -11185,6 +11185,10 @@ fn butcher_carcass(
         }
         Butchered::Cut { took, next } => (took, next),
     };
+    // The cut is as old as the body (`carcass::cut_at_age`), whose age on
+    // the ground is the carrion map's -- read before the cell changes.
+    let age = ctx.carrion.lock().unwrap_or_else(|e| e.into_inner()).age_at(at);
+    let took = took.map(|(what, count)| (primitive_shared::carcass::cut_at_age(what, age), count));
     if !ctx.world.set_block(at.0, at.1, at.2, next) {
         return;
     }
@@ -11248,6 +11252,70 @@ fn butcher_carcass(
             send_inventory(handle);
             handle.send(ServerMessage::Notice { what: primitive_shared::notice::Notice::ToolBroke });
         }
+    }
+}
+
+/// `ClientMessage::ButcherInPack`: the next cut off a carcass carried whole
+/// (`carcass::carried_whole`), with the blade in another slot of the pack.
+///
+/// **The grass's rule, in the pack.** Which cut, what it yields and what the
+/// tool does to it are `animals::butcher`'s -- the decision a click on the
+/// carcass where it fell goes by -- so a knife takes a hare apart the same
+/// way wherever it lies, an axe tears its skin in both places, and the blade
+/// wears a point a cut in both. The one difference is where the cut goes:
+/// into the pack, where the butcher's hands are, and what the pack has no
+/// room for down at the feet -- a full pack is not a reason the cut cannot
+/// be made, as it is not in the grass.
+pub(crate) fn butcher_in_pack(ctx: &Arc<Context>, handle: &Arc<players::PlayerHandle>, carcass: usize, blade: usize) {
+    use primitive_shared::animals::{butcher, Butchered};
+    use primitive_shared::inventory::{Stack, Wear};
+    let (wear, spilled, feet) = {
+        let mut state = handle.state.lock().unwrap_or_else(|e| e.into_inner());
+        if state.vitals.is_dead() || carcass == blade {
+            return;
+        }
+        let slots = state.inventory.slots();
+        let (Some(body), Some(tool)) = (slots.get(carcass).copied().flatten(), slots.get(blade).copied().flatten()) else {
+            return;
+        };
+        // Only what can be carried is cut in the pack: anything else in a
+        // carcass's place is a pack the client has made up.
+        if !primitive_shared::carcass::carried_whole(body.block) {
+            return;
+        }
+        let Some(outcome) = butcher(body.block, Some(tool.block)) else {
+            return;
+        };
+        let Butchered::Cut { took, next } = outcome else {
+            drop(state);
+            handle.send(ServerMessage::Notice { what: primitive_shared::notice::Notice::NeedsAKnife });
+            return;
+        };
+        state.inventory.take_slot(carcass);
+        // `next` lies as the body did (`carcass::lying_as`), and in a pack
+        // the lie's bits are its age: cut, it is no younger.
+        if next != primitive_shared::types::BLOCK_AIR {
+            let rejected = state.inventory.put_in_slot(carcass, Stack::new(next, 1));
+            debug_assert!(rejected.is_none(), "a carcass did not fit the slot it was cut in");
+        }
+        let age = primitive_shared::carcass::carried_age(body.block);
+        let took = took.map(|(what, count)| (primitive_shared::carcass::cut_at_age(what, age), count));
+        let spilled = took.and_then(|(what, count)| {
+            let left = state.inventory.add(what, count);
+            (left > 0).then_some((what, left))
+        });
+        let wear = state.inventory.wear_tool(blade);
+        state.inventory_dirty = true;
+        (wear, spilled, state.position)
+    };
+    if let Some((what, count)) = spilled {
+        let mut items = ctx.items.lock().unwrap_or_else(|e| e.into_inner());
+        items.spawn(what, count, (feet.0, feet.1 + 0.5, feet.2), (0.0, 0.0, 0.0), None, Instant::now());
+    }
+    send_inventory(handle);
+    refresh_carried_weight(handle);
+    if matches!(wear, Wear::Broke) {
+        handle.send(ServerMessage::Notice { what: primitive_shared::notice::Notice::ToolBroke });
     }
 }
 
@@ -11602,6 +11670,24 @@ pub(crate) fn spawn_block_drop(ctx: &Arc<Context>, broken: u16, at: (i32, i32, i
         for (block, count) in refund {
             items.spawn(block, count, primitive_shared::geometry::wide(centre), (0.0, 0.0, 0.0), None, Instant::now());
         }
+        return;
+    }
+    // **A hare lifted is as old as it lay.** On the ground its age is in the
+    // carrion map, not in the block (`logic::carrion`), and the drop table
+    // can only say a fresh one; a body a day dead picked up was a day's meat
+    // made new. Read before the map hears the cell went.
+    if primitive_shared::carcass::carried_whole(broken) {
+        let age = ctx.carrion.lock().unwrap_or_else(|e| e.into_inner()).age_at(at);
+        let carried = primitive_shared::carcass::with_carried_age(primitive_shared::carcass::as_carried(broken), age);
+        let centre = (at.0 as f32 + 0.5, at.1 as f32 + 0.3, at.2 as f32 + 0.5);
+        ctx.items.lock().unwrap_or_else(|e| e.into_inner()).spawn(
+            carried,
+            1,
+            primitive_shared::geometry::wide(centre),
+            (0.0, 0.0, 0.0),
+            None,
+            Instant::now(),
+        );
         return;
     }
     let Some(drop) = primitive_shared::types::block_drop(broken) else {

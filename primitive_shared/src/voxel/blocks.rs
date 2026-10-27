@@ -8356,21 +8356,20 @@ pub const BLOCKS: &[BlockDef] = &[
         // It does not stop light: a heap on the ground, not a wall.
         opacity: 0,
         emission: 0,
-        // **Breaking it gives nothing, and it is slow on purpose.**
-        // A carcass used to come apart under the fist for one cut of
-        // meat, which meant the fastest way to eat was to punch the
-        // animal you had just killed -- the knife, the order of the
-        // cuts and the whole of `Species::butchering` were an option
-        // for players who felt like it. Now the left hand only
-        // *destroys*: three seconds of work and the deer is gone, hide,
-        // sinew, bone and all. Everything a body is worth comes off it
-        // with the right button and a blade in the hand.
-        hardness: Some(3.0),
+        // **Picked up, not destroyed** -- the one carcass but the bird and
+        // the fox that the fist does not simply clear away. A carcass used
+        // to come apart under the fist for one cut of meat, and then the
+        // left hand on any carcass only *destroyed* it, three seconds and
+        // the deer gone; a hare is carried home whole instead
+        // (`carcass::carried_whole`, whose drop `types::block_drop` makes),
+        // so lifting it is a moment and not three seconds of work.
+        // Everything a body is worth still comes off it with a blade.
+        hardness: Some(0.5),
         felled: None,
         needs: Tier::Hand,
         work: Work::Any,
         tool: None,
-        // Nothing. See the note on its hardness above.
+        // Nothing in the row: the whole hare is `types::block_drop`'s.
         drop: None,
         leaves_behind: None,
         weight: 3.0,
@@ -8559,16 +8558,15 @@ pub const BLOCKS: &[BlockDef] = &[
         // It does not stop light: a heap on the ground, not a wall.
         opacity: 0,
         emission: 0,
-        // A bird is the one body small enough that clearing it out of
-        // the way is fair -- but it still gives nothing for it. The
-        // meat and the feathers are a knife's work like everything
-        // else's.
-        hardness: Some(1.0),
+        // A bird is a body small enough to lift in a moment, and it comes
+        // up whole (`carcass::carried_whole`). The meat and the feathers
+        // are still a knife's work, in the grass or in the pack.
+        hardness: Some(0.5),
         felled: None,
         needs: Tier::Hand,
         work: Work::Any,
         tool: None,
-        // Nothing. See the note on its hardness above.
+        // Nothing in the row: the whole bird is `types::block_drop`'s.
         drop: None,
         leaves_behind: None,
         weight: 4.0,
@@ -8791,7 +8789,8 @@ pub const BLOCKS: &[BlockDef] = &[
         matter: Matter::Solid,
         opacity: 0,
         emission: 0,
-        hardness: Some(3.0),
+        // Lifted whole, like the hare: see its row.
+        hardness: Some(0.5),
         felled: None,
         needs: Tier::Hand,
         work: Work::Any,

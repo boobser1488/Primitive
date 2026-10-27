@@ -128,3 +128,47 @@ fn the_nearest_quarter_is_the_nearest_quarter() {
     assert_eq!(nearest_quarter(-FRAC_PI_2), 3);
     assert_eq!(nearest_quarter(TAU - 0.1), 0);
 }
+
+/// **A hare carried whole goes off, and keeps its cut while it does.** Its age
+/// rides in the lie's bits, a step of the rot clock at a time, and on the step
+/// a carcass spoils on the ground it is rot in the pack too -- it used to keep
+/// in a chest for ever. Every cut it has been through stays through every step.
+#[test]
+fn a_hare_carried_whole_goes_off_on_the_carcass_clock_and_keeps_its_cut() {
+    for stage in 0..Species::Hare.butchering().len() {
+        let mut hare = as_carried(crate::animals::carcass_at_stage(Species::Hare, stage));
+        assert!(crate::food::is_perishable(hare), "a carried hare never goes off");
+        for age in 0..STEPS_TO_SPOIL {
+            assert_eq!(carried_age(hare), age, "a hare cut {stage} times is the wrong age");
+            assert_eq!(crate::food::rot_stage(hare), age);
+            assert_eq!(crate::animals::butchering_stage(hare), stage, "ageing undid a cut");
+            assert!(is_known_block(hare), "a hare {age} steps old is an id the anti-cheat calls invented");
+            hare = crate::food::aged(hare);
+        }
+        assert_eq!(hare, crate::types::BLOCK_ROTTEN, "a hare {STEPS_TO_SPOIL} steps old is not rot");
+    }
+}
+
+/// **Meat off an old carcass is old meat**, on the meat's own clock; the skin,
+/// the sinew and the bone come off as they are.
+#[test]
+fn a_cut_off_an_old_carcass_is_as_old_as_the_body() {
+    use crate::types::{BLOCK_HARE_MEAT, BLOCK_PELT};
+    assert_eq!(cut_at_age(BLOCK_HARE_MEAT, 0), BLOCK_HARE_MEAT);
+    let old = cut_at_age(BLOCK_HARE_MEAT, 2);
+    assert_eq!(block_kind(old), BLOCK_HARE_MEAT);
+    assert_eq!(crate::food::rot_stage(old), 2 * crate::food::rot_per_step(BLOCK_HARE_MEAT), "meat two steps dead is not two steps old");
+    assert_eq!(cut_at_age(BLOCK_PELT, 4), BLOCK_PELT, "a pelt went off");
+    assert_eq!(crate::food::rot_stage(cut_at_age(BLOCK_HARE_MEAT, STEPS_TO_SPOIL)), crate::food::LAST_ROT_STAGE);
+}
+
+/// **Only the small three come up whole**, and as they are carried they lie no
+/// way at all.
+#[test]
+fn a_hare_a_bird_and_a_fox_come_up_whole_and_a_deer_does_not() {
+    for (species, whole) in [(Species::Hare, true), (Species::Fowl, true), (Species::Fox, true), (Species::Deer, false), (Species::Beaver, false)] {
+        let lying = with_quarter(crate::animals::carcass_at_stage(species, 1), 3);
+        assert_eq!(carried_whole(lying), whole, "{species:?}");
+        assert_eq!(crate::types::block_drop(lying), whole.then(|| as_carried(lying)), "{species:?} came up as the wrong thing");
+    }
+}

@@ -68,15 +68,10 @@ use serde::{Deserialize, Serialize};
 pub type CarcassPos = (i32, i32, i32);
 
 /// How many steps of the rot clock a carcass keeps before it is
-/// spoiled.
-///
-/// Five, at four steps a day, is a day and a quarter. Deliberately
-/// *longer* than raw meat in a pack (which is a day, `food.rs`): a
-/// whole animal in its own skin keeps better than a cut in a bag, and
-/// the number has to leave room for a hunt that goes wrong -- you
-/// should be able to kill a deer at dusk, sleep through the night you
-/// could not survive outside, and still have breakfast.
-pub const STEPS_TO_SPOIL: u8 = 5;
+/// spoiled: the shared crate's, since a hare carried whole goes on ageing in
+/// the pack by the same count (`carcass::STEPS_TO_SPOIL`, where the reason
+/// for five is written).
+pub const STEPS_TO_SPOIL: u8 = primitive_shared::carcass::STEPS_TO_SPOIL;
 
 /// How many steps of the same clock a player's body keeps everything
 /// they owned before it becomes bones.

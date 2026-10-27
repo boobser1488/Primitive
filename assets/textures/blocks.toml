@@ -902,19 +902,22 @@ dried_peat = { all = "fire/dried_peat_side.png", item = "fire/dried_peat.png" }
 # so they cost no layer at all.
 sinew = "hide/sinew.png"
 bone = "hide/bone.png"
-carcass_hare = "food/hide.png"
+# ...but the three carried whole (`carcass::carried_whole`) are things in a
+# pack as well, and there the folded hide said "a skin" of a whole hare:
+# their icons are the animal lying on its side.
+carcass_hare = { all = "food/hide.png", item = "food/carcass_hare.png" }
 carcass_deer = "food/hide.png"
 carcass_boar = "food/hide.png"
 carcass_wolf = "food/hide.png"
 carcass_sheep = "food/hide.png"
 carcass_bear = "food/hide.png"
-carcass_fowl = "food/hide.png"
+carcass_fowl = { all = "food/hide.png", item = "food/carcass_fowl.png" }
 carcass_zebra = "food/hide.png"
 carcass_antelope = "food/hide.png"
 carcass_lion = "food/hide.png"
 carcass_horse = "food/hide.png"
 carcass_elk = "food/hide.png"
-carcass_fox = "food/hide.png"
+carcass_fox = { all = "food/hide.png", item = "food/carcass_fox.png" }
 carcass_beaver = "food/hide.png"
 
 # The floor of the world. Its own picture, because a rock a player
@@ -1039,15 +1042,19 @@ pegged_saxaul_planks = "terrain/pegged_saxaul_planks.png"
 
 # ---- what an animal gives ----
 #
-# The four meats and the two skins share the pictures they always had:
-# a hare's haunch and a bear's are the same red on a 16x16 icon, and
-# the atlas has 256 layers to spend on things the eye can actually tell
-# apart (see the note at the top of this file). What tells them apart
-# is the name in the pack and the number in `food::nutrition`.
-hare_meat = "food/raw_meat.png"
-fowl_meat = "food/raw_meat.png"
-bear_meat = "food/raw_meat.png"
-wolf_meat = "food/raw_meat.png"
+# **Each meat its own cut** ("сделать отдельную текстуру для каждого вида
+# мяса"): a hare's long hind leg, a plucked drumstick off a bird, a
+# bear's dark marbled slab with the rind down its side, and a wolf's lean
+# strip with the sinew in it. They shared the steak once, when the atlas
+# had 256 layers and a hare's haunch and a bear's were "the same red on a
+# 16x16 icon" -- four pictures out of 2048 is no longer the question, and
+# four cuts the eye could not tell apart in the pack was. The skins still
+# share theirs. Cooked, all four are `cooked_meat`, as the recipes make
+# them; on the rack they hang as `raw_meat` (`rack::hanging_index`).
+hare_meat = "food/hare_meat.png"
+fowl_meat = "food/fowl_meat.png"
+bear_meat = "food/bear_meat.png"
+wolf_meat = "food/wolf_meat.png"
 pelt = "food/hide.png"
 bear_hide = "food/hide.png"
 # ...and the four that are genuinely new objects.

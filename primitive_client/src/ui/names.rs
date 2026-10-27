@@ -704,7 +704,7 @@ pub const BLOCKS: &[Name] = &[
     Name { id: "dried_peat", en: "Dried peat", simple: "Dry peat", ru: "Сухой торф", pl: "Suchy torf" },
     Name { id: "sinew", en: "Sinew", simple: "Animal string", ru: "Жила", pl: "Ścięgno" },
     Name { id: "bone", en: "Bone", simple: "Bone", ru: "Кость", pl: "Kość" },
-    Name { id: "carcass_hare", en: "Hare carcass", simple: "Dead hare", ru: "Туша зайца", pl: "Tusza zająca" },
+    Name { id: "carcass_hare", en: "Hare carcass", simple: "Dead hare", ru: "Тушка зайца", pl: "Tuszka zająca" },
     Name { id: "carcass_deer", en: "Deer carcass", simple: "Dead deer", ru: "Туша оленя", pl: "Tusza jelenia" },
     Name { id: "carcass_boar", en: "Boar carcass", simple: "Dead boar", ru: "Туша кабана", pl: "Tusza dzika" },
     Name { id: "carcass_wolf", en: "Wolf carcass", simple: "Dead wolf", ru: "Туша волка", pl: "Tusza wilka" },

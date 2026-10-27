@@ -794,6 +794,45 @@ fn a_swimmer_climbs_out_onto_a_bank_one_block_up_without_a_correction() {
     no_corrections(&s);
 }
 
+/// **A swimmer lies along the water**: glides over a ledge a metre under the
+/// surface that the old collider -- a man standing in the pool -- met with its
+/// shins, and stands up where the water is a ford deep, onto the bed and not
+/// into it. With the real server watching, so a body whose feet were under the
+/// ledge, and which stood up in one frame, is one the anti-cheat lets be.
+#[test]
+fn a_swimmer_glides_over_a_sunk_ledge_and_stands_up_in_the_shallows() {
+    let mut s = Scenario::new();
+    let (x0, z) = FIELD;
+    let g = GROUND;
+    s.stand_at(feet_on(x0 - 2, z));
+    // A pool three cells deep, its surface at the field's level; a ledge of
+    // slabs across it whose top is half a cell under the deep water's floor
+    // line, and past it the shallows, one cell of water on stone.
+    s.fill((x0, g - 2, z - 2), (x0 + 9, g, z + 2), t::BLOCK_WATER);
+    s.fill((x0 + 4, g - 2, z - 2), (x0 + 5, g - 2, z + 2), t::BLOCK_STONE);
+    s.fill((x0 + 4, g - 1, z - 2), (x0 + 5, g - 1, z + 2), t::BLOCK_TILE_SLAB);
+    s.fill((x0 + 7, g - 2, z - 2), (x0 + 9, g - 1, z + 2), t::BLOCK_STONE);
+    s.stand_at((x0 as f64 + 1.5, (g - 1) as f64, z as f64 + 0.5));
+    s.face(0.0);
+    s.seconds(1.5);
+    assert!(s.player.lying_along, "a body afloat in a pool is not lying along it: feet at {:?}", s.feet());
+    s.hold(Action::Forward);
+    let mut stood_over_the_ledge = false;
+    let over = s.until(8.0, |s| {
+        stood_over_the_ledge |= s.feet().x > (x0 + 4) as f64 && s.feet().x < (x0 + 6) as f64 && !s.player.lying_along;
+        s.feet().x > (x0 + 6) as f64
+    });
+    assert!(over, "the swimmer stopped at the ledge: at {:?}", s.feet());
+    assert!(!stood_over_the_ledge, "a swimmer stood up in water a metre and more deep over the ledge");
+    let stood = s.until(8.0, |s| !s.player.lying_along && s.player.grounded && s.feet().x > (x0 + 7) as f64 + 0.4);
+    s.release_all();
+    s.seconds(1.0);
+    s.shot("swim_stood_up");
+    assert!(stood, "the swimmer never stood up in the shallows: at {:?}, lying {}", s.feet(), s.player.lying_along);
+    assert!((s.feet().y - g as f64).abs() < 0.05, "stood up somewhere but on the shallows' bed: feet at {:?}", s.feet());
+    no_corrections(&s);
+}
+
 #[test]
 fn stakes_are_waded_through_slowly_and_they_cut() {
     let mut s = Scenario::new();
@@ -2997,6 +3036,51 @@ fn a_snare_in_the_long_grass_takes_a_hare_only_while_nobody_is_near_and_gives_it
     let hare = primitive_shared::animals::carcass_at_stage(primitive_shared::animals::Species::Hare, 0);
     assert!(s.until(3.0, |s| s.block(cell) == Some(hare)), "the hare was not laid down: {:?}", s.block(cell).map(t::block_name));
     assert!(s.until(2.0, |s| s.inventory.count(t::BLOCK_SNARE) == 1), "the snare did not come back into the pack");
+    no_corrections(&s);
+}
+
+/// **A hare is carried home whole and taken apart in the pack**
+/// ("собирать маленьких животных в виде тушек и разделывать их прямо в
+/// инвентаре"). The fist on it lifts it where it used to destroy it, the hand
+/// picks it up, and a knife dropped on it in the pack makes the cuts a knife
+/// makes in the grass, one at a time and in their order -- the skin, the
+/// sinew, the bone, the meat -- until nothing of it is left in the slot.
+#[test]
+fn a_hare_is_lifted_whole_and_taken_apart_in_the_pack_with_a_knife() {
+    use primitive_shared::animals::{carcass_at_stage, Species};
+    let mut s = Scenario::new();
+    let (x0, z) = FIELD;
+    let cell = (x0 + 2, GROUND + 1, z);
+    s.stand_at(feet_on(x0, z));
+    s.build(&[(cell, carcass_at_stage(Species::Hare, 0))]);
+    s.look_at(DVec3::new(cell.0 as f64 + 0.5, cell.1 as f64 + 0.05, cell.2 as f64 + 0.5));
+    s.until(3.0, |s| s.aimed().is_some());
+    s.input.breaking = true;
+    let lifted = s.until(6.0, |s| s.block(cell) == Some(t::BLOCK_AIR));
+    s.input.breaking = false;
+    assert!(lifted, "the hare would not come up off the grass");
+    // Seen lying before it is reached for, as a player does: the drop comes
+    // down the wire a snapshot after the cell went.
+    let lying = |s: &Scenario| s.in_view.iter().any(|e| matches!(e.kind, primitive_shared::protocol::EntityKind::Item { block, .. } if t::block_kind(block) == t::BLOCK_CARCASS_HARE));
+    assert!(s.until(2.0, lying), "the hare came off the grass and was not seen lying");
+    s.pick_up_round(3.5);
+    assert!(s.until(2.0, |s| slot_of(s, t::BLOCK_CARCASS_HARE).is_some()), "the hare did not go into the pack");
+    s.give(t::BLOCK_FLINT_KNIFE, 1);
+    s.seconds(0.3);
+    let knife = slot_of(&s, t::BLOCK_FLINT_KNIFE).expect("the knife is not in the pack");
+    let cuts = [t::BLOCK_PELT, t::BLOCK_SINEW, t::BLOCK_BONE, t::BLOCK_HARE_MEAT];
+    let counts = |s: &Scenario| cuts.map(|cut| s.inventory.count(cut));
+    let mut came = Vec::new();
+    for cut in 0..cuts.len() {
+        let hare = slot_of(&s, t::BLOCK_CARCASS_HARE).unwrap_or_else(|| panic!("the hare was gone before cut {cut}"));
+        let before = counts(&s);
+        s.send(ClientMessage::ButcherInPack { carcass: hare as u8, blade: knife as u8 });
+        assert!(s.until(2.0, |s| counts(s) != before), "cut {cut} gave nothing");
+        let after = counts(&s);
+        came.extend(cuts.iter().zip(before.iter().zip(after.iter())).filter(|(_, (b, a))| a > b).map(|(&cut, _)| cut));
+    }
+    assert_eq!(came, cuts.to_vec(), "the hare did not come apart skin, sinew, bone, meat");
+    assert!(s.until(1.0, |s| slot_of(s, t::BLOCK_CARCASS_HARE).is_none()), "a hare cut four times is still in the pack");
     no_corrections(&s);
 }
 

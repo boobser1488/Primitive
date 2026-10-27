@@ -34,12 +34,16 @@ fn breaking_a_body_gives_nothing_and_the_knife_gives_everything() {
     // like doing it properly, and punching the deer was faster.
     //
     // Every body in the world now drops nothing when it is broken,
-    // and every body still gives its full table under a knife.
+    // and every body still gives its full table under a knife -- but a
+    // hare, a bird and a fox come up *whole* (`carcass::carried_whole`):
+    // the fist lifts them, and the knife still has every cut to make.
     for species in carcassed() {
         let body = species.carcass().expect("carcassed");
-        assert!(
-            crate::types::block_drop(body).is_none(),
-            "breaking a {} still pays",
+        let whole = crate::carcass::carried_whole(body);
+        assert_eq!(
+            crate::types::block_drop(body),
+            whole.then_some(body),
+            "breaking a {} pays something other than the body",
             species.name()
         );
         assert!(

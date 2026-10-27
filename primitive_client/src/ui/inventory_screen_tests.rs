@@ -2892,3 +2892,36 @@ fn a_jug_with_something_in_it_is_drawn_differently_from_an_empty_one() {
         "a jug of grain drew the same as an empty jug"
     );
 }
+
+/// **A knife dropped on a hare cuts it, and stays in the hand for the next
+/// cut**: four clicks on the hare are four cuts, not four picks of the knife.
+/// A stone dropped on the hare is the swap it looks like, and so is a knife
+/// dropped on anything that is not a carcass carried whole.
+#[test]
+fn a_knife_dropped_on_a_carried_hare_cuts_it_and_stays_in_the_hand() {
+    use primitive_shared::animals::{carcass_at_stage, Species};
+    use primitive_shared::inventory::Stack;
+    use primitive_shared::types::{BLOCK_FLINT_KNIFE, BLOCK_STONE};
+    let mut inventory = Inventory::new();
+    inventory.put_in_slot(9, Stack::new(BLOCK_FLINT_KNIFE, 1));
+    inventory.put_in_slot(10, Stack::new(carcass_at_stage(Species::Hare, 0), 1));
+    inventory.put_in_slot(11, Stack::new(BLOCK_STONE, 3));
+    let mut screen = InventoryScreen::new();
+    screen.open = true;
+    screen.sync(&inventory);
+
+    click_slot(&mut screen, &inventory, 9);
+    for cut in 0..4 {
+        assert_eq!(
+            click_slot(&mut screen, &inventory, 10),
+            Some(Intent::Butcher { carcass: 10, blade: 9 }),
+            "click {cut} on the hare was not a cut"
+        );
+        assert_eq!(screen.held(), Some(9), "the knife left the hand after cut {cut}");
+    }
+    // Onto a stone, the knife is only moved.
+    assert_eq!(click_slot(&mut screen, &inventory, 11), Some(Intent::Move { from: 9, to: 11 }));
+    // ...and a stone onto the hare is a swap, not a cut.
+    click_slot(&mut screen, &inventory, 11);
+    assert_eq!(click_slot(&mut screen, &inventory, 10), Some(Intent::Move { from: 11, to: 10 }));
+}

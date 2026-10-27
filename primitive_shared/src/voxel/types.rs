@@ -10937,6 +10937,11 @@ pub fn block_drop(id: BlockId) -> Option<BlockId> {
     if crate::dig::is_snow_layer(id) {
         return None;
     }
+    // **A hare comes up whole**, cut as far as it was cut, where every
+    // other carcass's row says nothing (`carcass::carried_whole`).
+    if crate::carcass::carried_whole(id) {
+        return Some(crate::carcass::as_carried(id));
+    }
     if block_kind(id) == BLOCK_JUG_WATER {
         return Some(id);
     }

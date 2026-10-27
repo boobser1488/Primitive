@@ -719,10 +719,16 @@ async fn every_block_that_drops_something_drops_something_usable() {
     // something in it, and a liquid is not placed) and is spent as lime
     // in the kiln. Without that clause this test called a shell dead
     // weight while the shared one, which owns the rule, did not.
+    //
+    // A hare, a bird or a fox carried whole is the last clause, for the
+    // same reason: it is spent by a knife in the pack
+    // (`carcass::carried_whole`), not by a recipe or a hand setting it
+    // down, and the shared rule took that clause first.
     for &(id, name) in primitive_shared::types::ALL_BLOCK_IDS {
         if let Some(drop) = block_drop(id) {
             assert!(
-                primitive_shared::types::is_placeable(drop)
+                primitive_shared::carcass::carried_whole(drop)
+                    || primitive_shared::types::is_placeable(drop)
                     || primitive_shared::types::is_item(drop)
                     || primitive_shared::crafting::RECIPES
                         .iter()

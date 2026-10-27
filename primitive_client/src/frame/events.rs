@@ -1799,6 +1799,10 @@ pub fn on_mouse_button(
                         jug: jug as u8,
                     },
                     Intent::BreakSeal(slot) => ClientMessage::BreakSeal { slot: slot as u8 },
+                    Intent::Butcher { carcass, blade } => ClientMessage::ButcherInPack {
+                        carcass: carcass as u8,
+                        blade: blade as u8,
+                    },
                     Intent::Treat { slot, part } => ClientMessage::TreatInjury {
                         slot: slot as u8,
                         part: part.index() as u8,

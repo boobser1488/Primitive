@@ -225,6 +225,24 @@ fn seals_onto(inventory: &Inventory, from: usize, jug: usize) -> bool {
         .is_some_and(|seal| primitive_shared::seal::sealed_with(&vessel, seal).is_ok())
 }
 
+/// The client's copy of the rule `butcher_in_pack` enforces: a carcass carried
+/// whole in `carcass`, and in `blade` anything `animals::butcher` will cut it
+/// with -- a knife, or a blade that tears the skin. A fist, a stone or a
+/// stick dropped on a hare is the ordinary swap it looks like.
+fn butchers(inventory: &Inventory, blade: usize, carcass: usize) -> bool {
+    let (Some(tool), Some(body)) = (
+        inventory.slots().get(blade).copied().flatten(),
+        inventory.slots().get(carcass).copied().flatten(),
+    ) else {
+        return false;
+    };
+    primitive_shared::carcass::carried_whole(body.block)
+        && matches!(
+            primitive_shared::animals::butcher(body.block, Some(tool.block)),
+            Some(primitive_shared::animals::Butchered::Cut { .. })
+        )
+}
+
 /// What a click on the screen wants the server to do.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Intent {
@@ -259,6 +277,9 @@ pub enum Intent {
     SealJug { from: usize, jug: usize },
     /// Break the seal on the jug in this slot.
     BreakSeal(usize),
+    /// The next cut off the carcass in `carcass` with the blade in `blade`:
+    /// a knife dropped on a hare carried whole (`carcass::carried_whole`).
+    Butcher { carcass: usize, blade: usize },
     /// Put what is in `slot` on a part of the body: a bandage dropped on
     /// a bleeding arm. Whether it suits the wound is the server's to say
     /// (`injury::Injuries::treat`); the screen asks only for something
@@ -894,6 +915,16 @@ impl InventoryScreen {
                 .and_then(primitive_shared::inventory::jug_contents)
                 .map(|_| Intent::EmptyJug(slot)),
             (Button::Left, Some(from)) => {
+                // **A blade on a carcass cuts it, and stays in the hand**:
+                // each drop is one cut, the next in `Species::butchering`'s
+                // order, and a hare is four of them -- skin, sinew, bone,
+                // meat. Put back after each, it was four picks of the knife
+                // for one hare; held, it is four clicks, which is what
+                // cutting is. Before the part and the swap, for the pour's
+                // reason: a knife dropped on a hare means one thing.
+                if from != slot && butchers(inventory, from, slot) {
+                    return Some(Intent::Butcher { carcass: slot, blade: from });
+                }
                 // **Part of it, when a finger's bar said so**, and the rest
                 // stays in hand for the next square -- the right button's
                 // dealing-out, at any number. A part cannot swap, so onto a

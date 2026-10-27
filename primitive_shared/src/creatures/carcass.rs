@@ -151,6 +151,82 @@ pub fn lying_as(to: BlockId, from: BlockId) -> BlockId {
     (to & !LIE_MASK) | (from & LIE_MASK)
 }
 
+/// **A small animal comes off the ground whole**: a hare, a bird and a fox
+/// are carried home by the legs, as they always have been, and taken apart
+/// in the pack with a knife ("собирать маленьких животных в виде тушек и
+/// разделывать их прямо в инвентаре"). The fist on one of these used to
+/// destroy it -- the rule that stopped a hunter punching dinner out of a
+/// deer -- and for a hare it was only a loss: there was nothing to decide
+/// but whether to kneel in the grass.
+///
+/// **Only these three.** A deer is sixty kilos and a boar more, and how a
+/// big animal gets home is a mechanic of its own still to be found, not a
+/// sack. The beaver, at twenty, is left with the big ones.
+///
+/// Rejected: **butchering in the pack as a recipe** -- the carcass in, all
+/// its cuts out. A recipe makes one thing, and the cut-by-cut order is
+/// where the tool decides (`animals::butcher`: an axe tears the skin, a
+/// blunt knife gives a piece less); in the pack a knife dropped on the body
+/// makes the next cut, exactly as a click on it in the grass does.
+pub fn carried_whole(id: BlockId) -> bool {
+    matches!(Species::of_carcass(id), Some(Species::Hare | Species::Fowl | Species::Fox))
+}
+
+/// The carcass as it is carried: cut as far as it was cut, and lying no way
+/// at all -- the lie is where it lay in its cell, and a pack has no cells.
+/// Fresh: see [`with_carried_age`] for one picked up after it had lain.
+pub fn as_carried(id: BlockId) -> BlockId {
+    id & !LIE_MASK
+}
+
+/// How many steps of the rot clock a carcass keeps before it is spoiled.
+///
+/// Five, at four steps a day, is a day and a quarter. Deliberately
+/// *longer* than raw meat in a pack (which is a day, `food`): a whole
+/// animal in its own skin keeps better than a cut in a bag, and the
+/// number has to leave room for a hunt that goes wrong -- you should be
+/// able to kill a deer at dusk, sleep through the night you could not
+/// survive outside, and still have breakfast. **Here and not in the
+/// server's carrion** since a hare carried whole keeps on the same clock in
+/// the pack as it did in the grass, and the pack's ageing is shared.
+pub const STEPS_TO_SPOIL: u8 = 5;
+
+/// **How old a carcass carried whole is**, in steps of the rot clock.
+///
+/// **In the three bits that say how it lies**, because they are the only
+/// ones it has spare: its variant is the stage of butchering, which is the
+/// reason the carcasses on the ground keep their age in the server's map
+/// (`logic::carrion`) and not in the block. A carcass in a pack lies no way
+/// at all ([`as_carried`]), so there the lie's bits are free -- and three of
+/// them are eight values, more than the [`STEPS_TO_SPOIL`] a carcass has.
+///
+/// It used to have no age in the pack, and a hare in a chest kept for ever:
+/// the one meat in the game a player could stockpile, by not cutting it.
+pub fn carried_age(id: BlockId) -> u8 {
+    quarter_of(id) | if is_laid(id) { 0b100 } else { 0 }
+}
+
+/// **A cut off a carcass `age` steps old is as old as the body it came off**:
+/// meat out of a hare two steps dead is two steps of meat old, on the meat's
+/// own rate (`food::rot_per_step`). Meat used to come off any carcass fresh,
+/// in the grass and in the pack alike, and a body a day dead was the way to
+/// make fresh meat out of stale; the skin, the sinew and the bone do not go
+/// off, and come off as they are.
+pub fn cut_at_age(what: BlockId, age: u8) -> BlockId {
+    if !crate::food::is_perishable(what) || age == 0 {
+        return what;
+    }
+    let stage = u16::from(crate::food::rot_per_step(what)) * u16::from(age);
+    crate::food::with_rot_stage(what, stage.min(u16::from(crate::food::LAST_ROT_STAGE)) as u8)
+}
+
+/// `id` carried at `age` steps old. The cut, the species and the rest of the
+/// block are kept.
+pub fn with_carried_age(id: BlockId, age: u8) -> BlockId {
+    let age = age.min(0b111);
+    (id & !LIE_MASK) | (BlockId::from(age & 0b11) << WOOD_LOW_SHIFT) | if age & 0b100 != 0 { LAID } else { 0 }
+}
+
 /// The yaw a carcass lying `quarter` is drawn at, in radians.
 pub fn lie_yaw(quarter: u8) -> f32 {
     f32::from(quarter & 0b11) * std::f32::consts::FRAC_PI_2

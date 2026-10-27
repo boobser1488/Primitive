@@ -606,6 +606,12 @@ pub const EXTRA_TEXTURES: &[&str] = &[
     "metal/iron_ore_shale.png",
     "metal/iron_ore_volcanic.png",
     "rocks/gossan_green.png",
+    // The three carcasses carried whole, once their skin is off -- the hare's
+    // and the fox's skinned, the bird's plucked (`skinned_icon`). Before the
+    // sealed jugs, whose index is counted back from the turf's edge.
+    "food/carcass_hare_skinned.png",
+    "food/carcass_fowl_plucked.png",
+    "food/carcass_fox_skinned.png",
     // The sealed jugs' icons, by seal, the clay jug's three and then the
     // shell's (`sealed_icon`). Before the turf's edge, whose index is counted
     // back from the interface's run and so does not move.
@@ -884,8 +890,9 @@ pub const LODES_IN_ROCK: [(BlockId, primitive_shared::lode::Host); 12] = {
 };
 
 /// The first of the lodes' run in `EXTRA_TEXTURES`, and the green gossan
-/// straight after it. Counted back from the sealed jugs.
-pub const EXTRA_LODES: usize = EXTRA_SEALED - LODES_IN_ROCK.len() - 1;
+/// straight after it. Counted back from the skinned carcasses, which sit
+/// between the gossan and the sealed jugs.
+pub const EXTRA_LODES: usize = EXTRA_SKINNED - LODES_IN_ROCK.len() - 1;
 
 /// **The prints' pictures**: a shade and a normal map for every
 /// `tracks::Shape`, in its order, just before the lodes. Counted back from
@@ -895,7 +902,7 @@ pub const EXTRA_TRACKS: usize = EXTRA_LODES - TRACK_PICTURES;
 
 /// Two pictures a shape: the shade and the normal map.
 pub const TRACK_PICTURES: usize = 2 * primitive_shared::tracks::Shape::ALL.len();
-pub const EXTRA_GOSSAN_GREEN: usize = EXTRA_SEALED - 1;
+pub const EXTRA_GOSSAN_GREEN: usize = EXTRA_SKINNED - 1;
 
 /// **The picture a block's faces wear when its variant names it** -- a lode
 /// in its rock, a gossan with copper's green on it -- as an index into
@@ -932,6 +939,29 @@ fn sealed_icon(block_id: BlockId) -> Option<usize> {
         primitive_shared::seal::Seal::Clay => 2,
     };
     Some(EXTRA_SEALED + shell + index)
+}
+
+/// The first of the three skinned carcasses' icons in `EXTRA_TEXTURES`: the
+/// hare's, the bird's, the fox's. Counted back from the sealed jugs.
+pub const EXTRA_SKINNED: usize = EXTRA_SEALED - 3;
+
+/// **The icon a carcass carried whole wears once its skin is off.** One row in
+/// `blocks.toml` serves every stage of a carcass, the cut being its variant,
+/// and a hare in the pack still wore its fur with the pelt beside it in the
+/// next square -- a skin counted twice at a glance. The fur is the first cut
+/// (`Species::butchering`), so every stage after the first is the skinned
+/// body, and a bird's is plucked.
+fn skinned_icon(block_id: BlockId) -> Option<usize> {
+    use primitive_shared::animals::{butchering_stage, Species};
+    if !primitive_shared::carcass::carried_whole(block_id) || butchering_stage(block_id) == 0 {
+        return None;
+    }
+    match Species::of_carcass(block_id)? {
+        Species::Hare => Some(EXTRA_SKINNED),
+        Species::Fowl => Some(EXTRA_SKINNED + 1),
+        Species::Fox => Some(EXTRA_SKINNED + 2),
+        _ => None,
+    }
 }
 
 /// The icon a piece of furniture wears in a wood other than oak.
@@ -1600,6 +1630,10 @@ impl FaceLayers {
         }
         // A sealed jug by its plug: see `sealed_icon`.
         if let Some(index) = sealed_icon(block_id) {
+            return Some(self.extra(index));
+        }
+        // A hare with its skin off: see `skinned_icon`.
+        if let Some(index) = skinned_icon(block_id) {
             return Some(self.extra(index));
         }
         // **An eggshell in the pack is an egg** (`types::JUG_SHELL`): the
@@ -2591,6 +2625,10 @@ impl TextureManager {
         }
         // A sealed jug by its plug, as `FaceLayers::layer_for_item` has it.
         if let Some(index) = sealed_icon(block_id) {
+            return self.extra_layers.get(index).copied();
+        }
+        // ...and a skinned hare by its skinned body.
+        if let Some(index) = skinned_icon(block_id) {
             return self.extra_layers.get(index).copied();
         }
         // An eggshell is drawn as the egg: see `FaceLayers::layer_for_item`.

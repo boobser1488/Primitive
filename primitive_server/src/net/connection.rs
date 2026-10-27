@@ -2794,6 +2794,11 @@ async fn read_loop(
                 crate::logic::seals::break_seal(&ctx, &handle, slot as usize);
             }
 
+            // A hare carried home and cut in the pack (`butcher_in_pack`).
+            ClientMessage::ButcherInPack { carcass, blade } => {
+                crate::butcher_in_pack(&ctx, &handle, carcass as usize, blade as usize);
+            }
+
             ClientMessage::TakeFromJug { jug, to, half } => {
                 let portion = if half { Portion::Half } else { Portion::Whole };
                 crate::take_from_jug(&handle, jug as usize, to as usize, portion);
@@ -2965,6 +2970,9 @@ fn barred_while_downed(msg: &ClientMessage) -> bool {
         // ...nor throws anything: the arm that would throw is the arm the
         // body is dragging itself along with.
         | ClientMessage::Throw { .. }
+        // ...nor takes a hare apart in the pack: a cut is two hands' work,
+        // and the bandage is what those hands are for.
+        | ClientMessage::ButcherInPack { .. }
         | ClientMessage::Digging { .. }
         | ClientMessage::OpenStation { .. }
         | ClientMessage::StationBegin { .. }
