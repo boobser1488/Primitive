@@ -169,3 +169,200 @@ fn a_hollow_log_in_a_wood_is_broken_by_hand_carried_laid_again_and_walked_into_w
     assert!(to_log < 1.0, "the player stopped short of the hollow log, {to_log:.2} from its middle");
     no_corrections(&s);
 }
+
+/// Every cell of a box of the server's world, with the water each holds beside
+/// its block: what "nothing moved" is asked of.
+fn the_pool(s: &Scenario, from: (i32, i32, i32), to: (i32, i32, i32)) -> Vec<((i32, i32, i32), BlockId, u8)> {
+    let mut cells = Vec::new();
+    for x in from.0..=to.0 {
+        for y in from.1..=to.1 {
+            for z in from.2..=to.2 {
+                let block = s.server().block_at(x, y, z).expect("the pool's chunks are loaded");
+                cells.push(((x, y, z), block, s.server().held_water_at(x, y, z).unwrap_or(0)));
+            }
+        }
+    }
+    cells
+}
+
+/// Lays a hollow log on the floor of `cell` by the ordinary right click,
+/// looking along `yaw` from where the player stands.
+fn lay_a_log(s: &mut Scenario, log: BlockId, cell: (i32, i32, i32)) {
+    s.select(log);
+    s.look_at_face((cell.0, cell.1 - 1, cell.2), (0, 1, 0));
+    s.frame();
+    s.use_aimed();
+    assert!(
+        s.until(5.0, |s| s.block(cell).is_some_and(hollow::is_hollow_log)),
+        "no hollow log was laid at {cell:?}: {:?}, aimed {:?}",
+        s.block(cell).map(t::block_name),
+        s.aimed()
+    );
+}
+
+#[test]
+fn a_hollow_log_in_a_pool_holds_the_pools_water_level_and_still_and_breaking_it_leaves_the_pool() {
+    let mut s = Scenario::new();
+    s.server().console_command("/time noon");
+    let (x0, z0) = FIELD;
+    let y = GROUND;
+    let oak = hollow::hollow_log(t::BLOCK_LOG, Axis::X).expect("an oak hollow log");
+    s.give(hollow::carried(oak), 2);
+    // **A log laid dry in a hollow dug in the field**, from the east, so it
+    // lies along x -- and then a pool dug beside its west end, a cell deep,
+    // seven along x and five across. The pool comes into the log through
+    // its open end.
+    let b = (x0 + 7, y, z0 + 2);
+    s.stand_at(feet_on(x0 + 8, b.2));
+    // The field's tufts off the bank, where a hand reaching for the floor of
+    // the hollow would take one instead.
+    let mut cleared = vec![(b, t::BLOCK_AIR)];
+    for x in x0 - 1..=x0 + 9 {
+        for z in z0 - 3..=z0 + 5 {
+            cleared.push(((x, y + 1, z), t::BLOCK_AIR));
+        }
+    }
+    s.build(&cleared);
+    lay_a_log(&mut s, hollow::carried(oak), b);
+    assert_eq!(hollow::axis(s.block(b).unwrap()), Axis::X, "the log laid from the east does not lie along x");
+    assert_eq!(s.server().held_water_at(b.0, b.1, b.2), Some(0), "a log laid in a dry hollow holds water");
+    let mut dug = Vec::new();
+    for x in x0..=x0 + 6 {
+        for z in z0..=z0 + 4 {
+            dug.push(((x, y, z), t::BLOCK_WATER));
+        }
+    }
+    // Not `build`, which waits for every cell to read as what was put there:
+    // the pool starts into the log the tick it arrives, and the cell beside
+    // the log is seven eighths before the client hears it was eight.
+    for &((x, y, z), block) in &dug {
+        s.server().place_block(x, y, z, block);
+    }
+    assert!(
+        s.until(20.0, |s| dug.iter().all(|&(cell, _)| s.block(cell).is_some_and(t::is_liquid))),
+        "the client was never told about the pool"
+    );
+    let filled = s.until(20.0, |s| {
+        let held = s.server().held_water_at(b.0, b.1, b.2).unwrap_or(0);
+        let pool = primitive_shared::fluid::depth(s.server().block_at(b.0 - 1, b.1, b.2).unwrap_or(t::BLOCK_AIR));
+        held > 0 && held.abs_diff(pool) <= 1
+    });
+    assert!(
+        filled,
+        "the pool did not fill the log at its end to its own level: the log holds {:?}, the pool beside it {:?}",
+        s.server().held_water_at(b.0, b.1, b.2),
+        s.server().block_at(b.0 - 1, b.1, b.2).map(t::block_name)
+    );
+    // Let the pool settle round the water it gave the log.
+    s.seconds(10.0);
+
+    // **Laid in the pool, a log is full of the pool** (`held::kept_from`):
+    // from the bank south of it, so it lies north-south, both ends in the
+    // water.
+    let a = (x0 + 3, y, z0 + 2);
+    s.stand_at(feet_on(a.0, z0 - 2));
+    let pool_here = primitive_shared::fluid::depth(s.server().block_at(a.0, a.1, a.2).unwrap_or(t::BLOCK_AIR));
+    // **Sent as the hand at the pool's bed sends it**, not clicked from the
+    // bank: a click at a pool's surface is a drink (`UseGesture::Water`), so
+    // a log goes into a pool from a swimmer's hand at its bed. What is under
+    // test is the server's answer to the placement -- the anticheat, the
+    // pack, the water kept -- and that is this message, whoever's hand.
+    s.select(hollow::carried(oak));
+    s.send(ClientMessage::SetBlock {
+        global_x: a.0,
+        global_y: a.1,
+        global_z: a.2,
+        block_id: t::placed(hollow::carried(oak), std::f32::consts::FRAC_PI_2, (0, 1, 0)),
+    });
+    assert!(
+        s.until(5.0, |s| s.block(a).is_some_and(hollow::is_hollow_log)),
+        "no hollow log was laid in the pool at {a:?}: {:?}",
+        s.block(a).map(t::block_name)
+    );
+    assert_eq!(s.server().held_water_at(a.0, a.1, a.2), Some(pool_here), "a log laid in the pool does not hold the pool's water");
+    assert!(
+        s.until(3.0, |s| s.chunks.held_water(a.0, a.1, a.2) == pool_here),
+        "the client was never told how full the log is: {} of {pool_here}",
+        s.chunks.held_water(a.0, a.1, a.2)
+    );
+    s.seconds(5.0);
+
+    // The pictures: the pool with its two logs from the bank, and the end of
+    // the full one at the waterline.
+    let middle = DVec3::new(f64::from(a.0) + 0.5, f64::from(y) + 0.6, f64::from(a.2) + 0.5);
+    shot_from(&mut s, middle + DVec3::new(-3.0, 2.2, -3.5), middle, "hollow/in_a_pool");
+    shot_from(&mut s, middle + DVec3::new(0.3, 0.55, -2.6), middle, "hollow/in_a_pool_end");
+    let bm = DVec3::new(f64::from(b.0) + 0.5, f64::from(y) + 0.6, f64::from(b.2) + 0.5);
+    shot_from(&mut s, bm + DVec3::new(-2.2, 1.4, 1.6), bm, "hollow/filled_from_the_pool_end");
+
+    // **Thirty seconds of rest**: not a cell of the pool, the logs or the
+    // water in them moves, and nothing about them is told.
+    let (low, high) = ((x0 - 1, y - 1, z0 - 1), (x0 + 8, y + 1, z0 + 5));
+    let at_rest = the_pool(&s, low, high);
+    let heard_before = s.heard.len();
+    s.seconds(30.0);
+    let later = the_pool(&s, low, high);
+    let moved: Vec<_> = at_rest.iter().zip(&later).filter(|(a, b)| a != b).map(|(a, b)| (a.0, (t::block_name(a.1), a.2), (t::block_name(b.1), b.2))).collect();
+    assert!(moved.is_empty(), "the pool with hollow logs in it moved on its own in thirty seconds: {moved:?}");
+    let told = s.heard[heard_before..]
+        .iter()
+        .filter(|m| matches!(m, ServerMessage::HeldWater { .. } | ServerMessage::BlockUpdate(_) | ServerMessage::BlockUpdates(_)))
+        .count();
+    assert_eq!(told, 0, "the server told the client of {told} changes to water at rest");
+
+    // **Broken out of the pool below the waterline, it leaves the pool**
+    // (`held::left_behind`), and nothing churns.
+    s.stand_at(feet_on(a.0, z0 - 1));
+    let empty = (0..crate::logic::inventory::HOTBAR_SLOTS).find(|&slot| s.inventory.block_in(slot).is_none()).expect("an empty square");
+    s.input.hotbar_slot = empty;
+    s.send(ClientMessage::SelectSlot { slot: empty as u8 });
+    s.frames(3);
+    let aimed = [0.5f64, 0.85, 0.15].into_iter().any(|up| {
+        s.look_at(DVec3::new(f64::from(a.0) + 0.5, f64::from(a.1) + up, f64::from(a.2) + 0.5));
+        s.frame();
+        crate::aimed_block_to_mine(&s.chunks, &s.camera).map(|(at, _)| at) == Some(a)
+    });
+    assert!(aimed, "the log in the pool could not be aimed at: {:?}", crate::aimed_block_to_mine(&s.chunks, &s.camera));
+    s.input.breaking = true;
+    let broke = s.until(10.0, |s| s.server().block_at(a.0, a.1, a.2).is_some_and(|b| !hollow::is_hollow_log(b)));
+    s.input.breaking = false;
+    assert!(broke, "the log in the pool would not come apart");
+    let left = s.server().block_at(a.0, a.1, a.2).unwrap_or(t::BLOCK_AIR);
+    assert!(
+        t::block_kind(left) == t::BLOCK_WATER && primitive_shared::fluid::depth(left).abs_diff(pool_here) <= 1,
+        "breaking a log out of a pool of {pool_here} eighths left {:?}",
+        t::block_name(left)
+    );
+    s.seconds(10.0);
+    let one = the_pool(&s, low, high);
+    s.seconds(10.0);
+    let two = the_pool(&s, low, high);
+    assert!(one == two, "the water was still moving twenty seconds after the log was broken out of the pool");
+
+    // **Half full, seen down its core**: a channel dug three cells south of
+    // the pool, four eighths deep, a log laid in its middle along it. The
+    // surface in the core is at the channel's own height, with no pane at
+    // the log's ends and no dry hole in it.
+    let (cx, cz) = (x0 + 3, z0 + 9);
+    s.stand_at(feet_on(cx + 2, cz));
+    let channel: Vec<_> = (cz - 2..=cz + 2).map(|z| ((cx, y, z), primitive_shared::fluid::with_depth(4))).collect();
+    for &((x, y, z), block) in &channel {
+        s.server().place_block(x, y, z, block);
+    }
+    assert!(s.until(20.0, |s| channel.iter().all(|&(cell, _)| s.block(cell).is_some_and(t::is_liquid))));
+    s.give(hollow::carried(oak), 1);
+    s.select(hollow::carried(oak));
+    s.send(ClientMessage::SetBlock {
+        global_x: cx,
+        global_y: y,
+        global_z: cz,
+        block_id: t::placed(hollow::carried(oak), std::f32::consts::FRAC_PI_2, (0, 1, 0)),
+    });
+    assert!(s.until(5.0, |s| s.block((cx, y, cz)).is_some_and(hollow::is_hollow_log)), "no log in the channel");
+    assert!(s.until(5.0, |s| s.chunks.held_water(cx, y, cz) == 4), "the log in the channel is not half full: {}", s.chunks.held_water(cx, y, cz));
+    s.seconds(3.0);
+    let log = DVec3::new(f64::from(cx) + 0.5, f64::from(y) + 0.5, f64::from(cz) + 0.5);
+    shot_from(&mut s, log + DVec3::new(0.0, 0.25, -1.9), log, "hollow/half_full_down_the_core");
+    shot_from(&mut s, log + DVec3::new(1.6, 1.2, -1.8), log, "hollow/half_full_from_the_bank");
+    no_corrections(&s);
+}

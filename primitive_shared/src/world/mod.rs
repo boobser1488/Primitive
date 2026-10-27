@@ -21,6 +21,7 @@
 //! | `meadow`     | how thick a world's meadow grows, chosen when it is made |
 //! | `showcase`   | the test world: a flat field with one of everything on it |
 //! | `tracks`     | what a foot leaves in soft ground, and how long the ground keeps it |
+//! | `held`       | water held in a cell beside the block in it: a hollow log full of its pool |
 
 pub mod worldgen;
 pub mod ground;
@@ -38,5 +39,6 @@ pub mod lightning;
 pub mod drought;
 pub mod upheaval;
 pub mod meadow;
+pub mod held;
 pub mod showcase;
 pub mod tracks;

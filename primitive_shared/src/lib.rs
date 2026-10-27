@@ -72,7 +72,7 @@ pub mod wire;
 // mod is checked against all of it. See `rustmod`'s note.
 pub mod rustmod;
 
-pub use world::{worldgen, ground, lode, fluid, dripstone, shore, placenames, wrap, season, ice, weather, moon, lightning, drought, upheaval, meadow, showcase, tracks};
+pub use world::{worldgen, ground, lode, fluid, dripstone, shore, placenames, wrap, season, ice, weather, moon, lightning, drought, upheaval, meadow, showcase, tracks, held};
 pub use voxel::{types, blocks, packed, block_table, lighting, geometry, collider, dig, drift, weathering};
 pub use plants::{plant_spot, plant_form, garden, wood, branch, palm, opuntia, fall, hollow};
 pub use fire::{campfire, hearth, pit, snag, wildfire};

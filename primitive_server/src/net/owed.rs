@@ -109,6 +109,15 @@ pub enum Slot {
     SetDown(Cell),
 }
 
+/// The world cell a held-water entry names: its chunk and its flat index
+/// (`Chunk::index`) undone.
+fn held_cell(chunk: primitive_shared::types::ChunkPos, index: u32) -> Cell {
+    use primitive_shared::types::{CHUNK_SIZE_X, CHUNK_SIZE_Z};
+    let index = index as usize;
+    let (x, z, y) = (index % CHUNK_SIZE_X, index / CHUNK_SIZE_X % CHUNK_SIZE_Z, index / (CHUNK_SIZE_X * CHUNK_SIZE_Z));
+    (chunk.x * CHUNK_SIZE_X as i32 + x as i32, y as i32, chunk.z * CHUNK_SIZE_Z as i32 + z as i32)
+}
+
 impl Slot {
     /// The cell a slot is about, for the ones that are about a cell.
     pub fn cell(self) -> Option<Cell> {
@@ -139,7 +148,10 @@ enum Kind {
 fn kind_of(message: &ServerMessage) -> Kind {
     use ServerMessage as M;
     match message {
-        M::BlockUpdate(_) | M::BlockUpdates(_) => Kind::Cells,
+        // ...and the water a cell holds beside its block (`held`), which is
+        // the cell's too: owed as the cell, and sent again as the world has
+        // it (`resend_owed_cells`).
+        M::BlockUpdate(_) | M::BlockUpdates(_) | M::HeldWater { .. } => Kind::Cells,
         M::PositionCorrection { .. } => Kind::Correction,
         M::InventoryState { .. } | M::EquipmentState { .. } => Kind::Flagged,
         M::Died { .. } | M::Respawned { .. } => Kind::Kept(Slot::Life),
@@ -246,6 +258,9 @@ impl Owed {
                 ServerMessage::BlockUpdates(changes) => {
                     self.cells.extend(changes.iter().map(|c| (c.global_x, c.global_y, c.global_z)));
                 }
+                ServerMessage::HeldWater { chunk, cells, .. } => {
+                    self.cells.extend(cells.iter().map(|&(index, _)| held_cell(chunk, index)));
+                }
                 _ => {}
             },
             Kind::Correction => {
@@ -300,6 +315,8 @@ impl Owed {
                         self.cells.remove(&(c.global_x, c.global_y, c.global_z));
                     }
                 }
+                // Not paid by the held water: what is owed of a cell is its
+                // block as well, and only a block change says that.
                 _ => {}
             },
             Kind::Correction => self.correction = None,

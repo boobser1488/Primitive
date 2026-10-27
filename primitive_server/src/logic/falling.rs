@@ -408,6 +408,26 @@ pub trait BlockWorld {
     fn block(&self, gx: i32, gy: i32, gz: i32) -> Option<BlockId>;
     fn set(&self, gx: i32, gy: i32, gz: i32, block: BlockId);
 
+    /// **The water a cell holds beside its block** (`primitive_shared::held`),
+    /// in eighths, or `None` where it is not loaded -- what the water reads of
+    /// a hollow log. A world that keeps no such layer holds none, and its
+    /// holders are dry walls with ends.
+    fn held(&self, gx: i32, gy: i32, gz: i32) -> Option<u8> {
+        self.block(gx, gy, gz).map(|_| 0)
+    }
+
+    /// Writes it. A world that keeps no such layer drops the write -- so the
+    /// water's arithmetic never puts water into a holder in one (`logic::water`
+    /// asks [`BlockWorld::keeps_held`] first).
+    fn set_held(&self, _gx: i32, _gy: i32, _gz: i32, _depth: u8) {}
+
+    /// Does this world keep held water at all? Where it does not, a holder is
+    /// a wall to the water, open ends and all, so water is never written into
+    /// a layer that would lose it.
+    fn keeps_held(&self) -> bool {
+        false
+    }
+
     /// Which biome a column is, if this world can say.
     ///
     /// **Only the animals ask**, and they ask once per spawn attempt: a

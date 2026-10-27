@@ -2002,6 +2002,11 @@ pub struct Neighbourhood {
     /// A list for `pottery`'s reason, and usually an empty one: a chest
     /// somebody has open is one cell in a world of them.
     swung_lids: Vec<(i32, i32, i32)>,
+    /// The water the cells of this chunk hold beside their blocks
+    /// (`primitive_shared::held`), as the server last said. Set after `fill`
+    /// by the callers that have it (`set_held`), cleared by `fill`, like the
+    /// pottery: a snapshot nobody told draws every hollow log dry.
+    held: primitive_shared::held::HeldCells,
     /// How much thickness the stones and sticks of this chunk are given
     /// (`relief`). Set after `fill` by the dispatch, which knows how far the
     /// chunk is from the player (`lod::stones_at`); reset by `fill` to the
@@ -2976,6 +2981,22 @@ impl Neighbourhood {
         self.swung_lids = lids;
     }
 
+    /// The water this chunk's cells hold beside their blocks
+    /// (`ChunkManager::held_in`, `primitive_shared::held`).
+    pub fn set_held(&mut self, held: primitive_shared::held::HeldCells) {
+        self.held = held;
+    }
+
+    /// How much water the cell at chunk-local `(x, y, z)` holds beside its
+    /// block. Nought for a snapshot nobody told.
+    fn held_at(&self, x: i32, y: i32, z: i32) -> u8 {
+        if self.held.is_empty() || y < 0 || y >= CHUNK_SIZE_Y as i32 {
+            return 0;
+        }
+        let index = primitive_shared::types::Chunk::index(x as usize, y as usize, z as usize) as u32;
+        primitive_shared::held::level_at(&self.held, index)
+    }
+
     /// The lids this neighbourhood's mesh leaves out, for the frame to take
     /// over when the mesh lands (`ChunkManager::note_meshed_lids`).
     pub fn swung_lids(&self) -> &[(i32, i32, i32)] {
@@ -3053,6 +3074,7 @@ impl Default for Neighbourhood {
             coarse: false,
             pottery: Vec::new(),
             swung_lids: Vec::new(),
+            held: Vec::new(),
             stone_detail: crate::engine::lod::StoneDetail::Full,
             leaves_solid: false,
             hollow_crowns: false,
@@ -3116,6 +3138,8 @@ impl Neighbourhood {
         // ...nor last chunk's open chest, which would take the lid off a
         // shut one here and leave it off until something edited the chunk.
         self.swung_lids.clear();
+        // ...nor last chunk's water in this chunk's logs.
+        self.held.clear();
         // ...and a far chunk's flat stones do not follow the snapshot to a
         // near one.
         self.stone_detail = crate::engine::lod::StoneDetail::Full;
@@ -4027,7 +4051,36 @@ pub fn build_mesh(
                 // **Drowned wood is the same bargain with a post for a
                 // sprite** (`types::BLOCK_DROWNED_BOUGH`): the snag's bark,
                 // joined to the dry piece over the surface, and the pool.
-                let id = if primitive_shared::types::stands_in_water(id) {
+                // A hollow log is its four walls -- see `hollow_log_block` --
+                // **and the water it holds** (`held`): the cell's own level,
+                // drawn by the cube path below as a cell of that much water,
+                // with the faces its walls shut left out (`held_open`). The
+                // surface is the top face, inside the core where the level is
+                // between the floor and the roof and buried in the roof where
+                // it is full. The water round a log draws no wall into it
+                // (`seen_by_water`), so a log in a pool is one body of water
+                // with the pool, with no pane at its ends and no air in its
+                // core. Dry, it is the walls and nothing else.
+                let mut held_open = primitive_shared::held::ALL_FACES;
+                let id = if primitive_shared::hollow::is_hollow_log(id) {
+                    let near = [(0, 1, 0), (0, -1, 0), (1, 0, 0), (-1, 0, 0), (0, 0, 1), (0, 0, -1)]
+                        .map(|(dx, dy, dz)| cache.block_near(cell, y, dx, dy, dz));
+                    hollow_log_block(
+                        [x as f32, y as f32, z as f32],
+                        id,
+                        near,
+                        textures,
+                        model_light(cache, cell, y, cover_table),
+                        vertices,
+                        indices,
+                    );
+                    let held = cache.held_at(x, y, z);
+                    if held == 0 {
+                        continue;
+                    }
+                    held_open = primitive_shared::held::open_faces(id);
+                    primitive_shared::fluid::with_depth(held)
+                } else if primitive_shared::types::stands_in_water(id) {
                     if primitive_shared::types::is_branch(id) {
                         branch_block(
                             [x as f32, y as f32, z as f32],
@@ -4672,21 +4725,6 @@ pub fn build_mesh(
                         continue;
                     }
 
-                    // A hollow log is its four walls -- see `hollow_log_block`.
-                    if primitive_shared::hollow::is_hollow_log(id) {
-                        let near = [(0, 1, 0), (0, -1, 0), (1, 0, 0), (-1, 0, 0), (0, 0, 1), (0, 0, -1)]
-                            .map(|(dx, dy, dz)| cache.block_near(cell, y, dx, dy, dz));
-                        hollow_log_block(
-                            [x as f32, y as f32, z as f32],
-                            id,
-                            near,
-                            textures,
-                            model_light(cache, cell, y, cover_table),
-                            vertices,
-                            indices,
-                        );
-                        continue;
-                    }
 
                     // An unlit pile of logs is the logs, lying -- see
                     // `log_pile_block`. Alight it stays the cube of fire its
@@ -5418,6 +5456,13 @@ pub fn build_mesh(
                 #[cfg(test)]
                 let faces_started = phase_clock::started();
                 for (face_index, face) in face_defs.iter().enumerate() {
+                    // **A holder's water keeps to its open faces** (`held`):
+                    // a face of it its walls shut would be a pane of water in
+                    // the plane of the bark. Never the top, which is the
+                    // surface and lies inside the cell.
+                    if face_index != 0 && held_open & (1 << face_index) == 0 {
+                        continue;
+                    }
                     // **Moss is a picture, not a wash.** The face wears the
                     // block's own side with moss grown over it
                     // (`texture::mossy`); the tint is what it used to be and

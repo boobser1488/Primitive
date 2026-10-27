@@ -1005,6 +1005,12 @@ impl Server {
         self.ctx.world.cached_block(x, y, z)
     }
 
+    /// How much water a cell holds beside its block (`primitive_shared::held`),
+    /// if anybody has that chunk: `block_at`'s rule.
+    pub fn held_water_at(&self, x: i32, y: i32, z: i32) -> Option<u8> {
+        self.ctx.world.held_water(x, y, z)
+    }
+
     /// Puts blocks straight into the one connected player's pack.
     ///
     /// The same thing `/give` does, and it exists because `/give` cannot
@@ -7253,7 +7259,22 @@ fn resend_owed_cells(ctx: &Arc<Context>, handle: &Arc<players::PlayerHandle>) {
             Some(BlockChange { global_x: x, global_y: y, global_z: z, block_id })
         })
         .collect();
+    // ...and the water the holders among them hold (`held`), behind the
+    // blocks that say they are holders: a patch a chunk, every level as the
+    // world has it now.
+    let mut held: std::collections::HashMap<ChunkPos, Vec<(u32, u8)>> = std::collections::HashMap::new();
+    for change in changes.iter().filter(|c| primitive_shared::held::holds(c.block_id)) {
+        let (x, y, z) = (change.global_x, change.global_y, change.global_z);
+        let (pos, lx, lz) = ChunkPos::from_global(x, z);
+        let level = ctx.world.held_water(x, y, z).unwrap_or(0);
+        held.entry(pos).or_default().push((primitive_shared::types::Chunk::index(lx, y as usize, lz) as u32, level));
+    }
     send_owed_cells(handle, &changes);
+    for (chunk, cells) in held {
+        if !handle.send(ServerMessage::HeldWater { chunk, cells, whole: false }) {
+            break;
+        }
+    }
 }
 
 /// The owed cells in batches, stopping at the first the queue refuses.
@@ -9474,6 +9495,10 @@ fn exchange_in_hand(
 /// the bushes filling -- and four copies of this would be four places to
 /// forget the batching in.
 pub(crate) fn broadcast_changes(ctx: &Arc<Context>, mut changes: Vec<BlockChange>) {
+    // **The water the holders hold, first** (`held`): its levels change with
+    // no block changing, so they are told here, at the door every tick's
+    // changes come through, whether or not a block moved.
+    broadcast_held(ctx);
     if changes.is_empty() {
         return;
     }
@@ -9627,6 +9652,34 @@ fn lying_down(state: &players::PlayerRuntime) -> bool {
 /// "anything at all changed a cell" an event that can be honestly
 /// promised rather than one that is fired from wherever somebody
 /// remembered to.
+/// The held water written since the last call (`World::take_held_changes`),
+/// to every player who has the chunk, a patch a chunk
+/// (`ServerMessage::HeldWater`).
+pub(crate) fn broadcast_held(ctx: &Arc<Context>) {
+    let written = ctx.world.take_held_changes();
+    if written.is_empty() {
+        return;
+    }
+    let mut by_chunk: std::collections::HashMap<ChunkPos, Vec<(u32, u8)>> = std::collections::HashMap::new();
+    for ((x, y, z), depth) in written {
+        let (pos, lx, lz) = ChunkPos::from_global(x, z);
+        let index = primitive_shared::types::Chunk::index(lx, y as usize, lz) as u32;
+        let cells = by_chunk.entry(pos).or_default();
+        // The last write of a cell is the one that stands.
+        cells.retain(|&(i, _)| i != index);
+        cells.push((index, depth));
+    }
+    for (pos, cells) in by_chunk {
+        let message = ServerMessage::HeldWater { chunk: pos, cells, whole: false };
+        let Some(frame) = players::frame(&message) else {
+            continue;
+        };
+        for subscriber in ctx.registry.subscribers(pos) {
+            subscriber.send_frame(Arc::clone(&frame), &message);
+        }
+    }
+}
+
 pub(crate) fn broadcast_block(ctx: &Arc<Context>, at: (i32, i32, i32), block_id: primitive_shared::types::BlockId) {
     let block_id = as_written(ctx, at, block_id);
     block_changed(ctx, at, block_id);

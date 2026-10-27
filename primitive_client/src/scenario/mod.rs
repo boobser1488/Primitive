@@ -1880,6 +1880,9 @@ impl Scenario {
                     let near = (self.player.position.x.floor() as i32).div_euclid(primitive_shared::types::CHUNK_SIZE_X as i32);
                     chunk.pos.x = self.net.wrap.near_chunk(chunk.pos.x, near);
                     self.explored.note_chunk(chunk.pos);
+                    // What its holders held goes with the old copy: the
+                    // server sends this one's behind it (`HeldWater`).
+                    self.chunks.note_arrival(chunk.pos);
                     self.chunks.insert(*chunk);
                     continue;
                 }
@@ -1913,6 +1916,9 @@ impl Scenario {
                             self.falls.note_written(&change, 0);
                         }
                     }
+                }
+                ServerMessage::HeldWater { chunk, cells, whole } => {
+                    self.chunks.apply_held(*chunk, cells, *whole);
                 }
                 ServerMessage::PositionCorrection { x, y, z, reason } => {
                     let at = DVec3::new(*x, *y, *z);
@@ -2310,6 +2316,7 @@ impl Scenario {
         cache.fill(pos, &self.chunks, &light);
         cache.set_pottery(self.chunks.pit_pottery_in(pos));
         cache.set_swung_lids(self.chunks.lids_in(pos));
+        cache.set_held(self.chunks.held_in(pos));
         cache.grow_blades(blades);
         let layers = crate::engine::texture::FaceLayers::empty_for_test();
         let generator = primitive_shared::worldgen::WorldGen::new(self.welcome.world_seed);

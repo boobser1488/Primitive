@@ -120,3 +120,56 @@ fn a_hollow_log_is_the_same_log_in_every_world_made_from_its_seed() {
     }
     assert!(compared > 0, "no forest chunk had a hollow log to compare");
 }
+
+#[test]
+fn a_hollow_log_the_generator_lays_in_a_pool_is_full_of_the_pool_and_has_nowhere_to_run() {
+    let mut in_pools = 0;
+    let mut chunks_seen = 0;
+    for seed in [11u32, 1337, 90210, 4242] {
+        let gen = world_for(seed, Biome::Swamp);
+        for chunk in solid_chunks_in(&gen, Biome::Swamp, 10) {
+            chunks_seen += 1;
+            let held = crate::held::generated(&chunk);
+            for (lx, y, lz, id) in hollow_cells(&chunk) {
+                let level = crate::held::level_at(&held, Chunk::index(lx, y, lz) as u32);
+                let (ax, az) = if hollow::axis(id) == crate::types::Axis::X { (1, 0) } else { (0, 1) };
+                let ends: Vec<BlockId> = [-1i32, 1]
+                    .into_iter()
+                    .filter_map(|side| {
+                        let (x, z) = (lx as i32 + ax * side, lz as i32 + az * side);
+                        ((0..CHUNK_SIZE_X as i32).contains(&x) && (0..CHUNK_SIZE_Z as i32).contains(&z))
+                            .then(|| chunk.get(x as usize, y, z as usize))
+                    })
+                    .collect();
+                if level == 0 {
+                    // Dry: no water at an open end to come in.
+                    assert!(
+                        ends.iter().all(|&end| !crate::types::is_liquid(end)),
+                        "a dry hollow log at ({lx}, {y}, {lz}) of {:?} has water at an open end",
+                        chunk.pos
+                    );
+                    continue;
+                }
+                in_pools += 1;
+                assert_eq!(level, crate::fluid::SOURCE_DEPTH, "a log in a pool is not full");
+                // Level with the pool: every open end in the chunk is the
+                // pool's own full water or ground, never air for the core to
+                // run out into -- which is what makes it water at rest
+                // (`a_full_hollow_log_in_a_full_pool_is_water_at_rest_and_never_writes_a_cell`
+                // on the server).
+                for &end in &ends {
+                    assert!(
+                        (crate::held::is_plain_water(end) && crate::fluid::depth(end) == crate::fluid::SOURCE_DEPTH)
+                            || crate::types::is_collidable(end),
+                        "a full hollow log at ({lx}, {y}, {lz}) of {:?} has {} at an open end",
+                        chunk.pos,
+                        crate::types::block_name(end)
+                    );
+                }
+                assert!(crate::types::has_full_top(chunk.get(lx, y - 1, lz)), "a log in a pool is not on the bed");
+            }
+        }
+    }
+    eprintln!("{in_pools} hollow log cells in pools in {chunks_seen} chunks of swamp");
+    assert!(in_pools > 0, "not one hollow log lies in a pool in {chunks_seen} chunks of swamp");
+}

@@ -1600,7 +1600,15 @@ async fn read_loop(
                         ))
                     })
                     .flatten();
-                let written = if block_id == BLOCK_AIR {
+                // **The water a holder held** (`held`), read before the write
+                // takes it: a hollow log broken out of a pool leaves the pool.
+                let was_held = was
+                    .filter(|&b| primitive_shared::held::holds(b))
+                    .and_then(|_| ctx.world.held_water(global_x, global_y, global_z))
+                    .unwrap_or(0);
+                let written = if block_id == BLOCK_AIR && was_held > 0 {
+                    primitive_shared::held::left_behind(was_held)
+                } else if block_id == BLOCK_AIR {
                     // **A thing broken out of the snow leaves the snow it
                     // stood in** (`drift::left_behind`), level with the
                     // field round it, rather than a pit its shape.
@@ -1643,6 +1651,15 @@ async fn read_loop(
                     continue;
                 }
                 ctx.metrics.block_edits.fetch_add(1, Ordering::Relaxed);
+                // **A holder laid in water keeps the water** (`held::kept_from`):
+                // a hollow log put down in a pool is full of the pool, and one
+                // put down anywhere else is written dry, so what generation
+                // would read off the blocks (`held::generated`) never decides
+                // a log a player laid.
+                if block_id != BLOCK_AIR && primitive_shared::held::holds(written) {
+                    let kept = primitive_shared::held::kept_from(was.unwrap_or(BLOCK_AIR));
+                    ctx.world.set_held_water(global_x, global_y, global_z, kept);
+                }
                 // A jug set down takes what was poured into it along, into
                 // the container store at its cell. After the write, so a
                 // refused placement never leaves grain in a cell with no
@@ -3486,6 +3503,15 @@ async fn chunk_pump(
             }
             ctx.registry.subscribe(handle.id, pos);
 
+            // **The water its holders hold, right behind it** (`held`), as the
+            // bodies' clothes are below: the chunk's blocks say there is a log,
+            // and this says how full it is. Nothing sent is none.
+            let held = ctx.world.held_in(pos);
+            let held = if held.is_empty() {
+                None
+            } else {
+                frame(&ServerMessage::HeldWater { chunk: pos, cells: held, whole: true })
+            };
             if !handle.send_raw(bytes) {
                 // Queue full: the client is behind. Drop it and let the
                 // client's own retry timer ask again.
@@ -3497,6 +3523,9 @@ async fn chunk_pump(
                 // the batch would be dropped too.
                 sent = budget;
                 return true;
+            }
+            if let Some(held) = held {
+                handle.send_raw(held);
             }
             // What any body in it is wearing, right behind the chunk: the
             // client draws a body it has heard nothing about bare, and a

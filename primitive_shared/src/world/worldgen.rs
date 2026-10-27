@@ -9373,7 +9373,16 @@ fn broken_course(hash: u32) -> i32 {
                     continue;
                 }
                 let roll = if hollow { rotted } else { sound };
-                if height < water + 1 {
+                // **A hollow log may lie in a pool**: one or two cells of
+                // standing water over a bed in a wood or a swamp, the log on
+                // the bed and the pool's water through its core
+                // (`held::generated`). A sound trunk never does -- the deadfall
+                // has always kept out of the water -- and neither does a log in
+                // the sea, a river or a lake deeper than a man's knees.
+                let in_a_pool = hollow
+                    && (1..=2).contains(&(water - height))
+                    && matches!(biome, Biome::Swamp | Biome::Bog | Biome::Forest | Biome::BirchForest | Biome::DeadForest);
+                if height < water + 1 && !in_a_pool {
                     continue;
                 }
 
@@ -9483,7 +9492,22 @@ fn broken_course(hash: u32) -> i32 {
                     {
                         break;
                     }
-                    put_block(blocks, lx + dx, column.height + 1, lz + dz, trunk, false);
+                    if in_a_pool {
+                        // The whole run in the same pool, at one level, and
+                        // laid only into its water: the bed of a pool is
+                        // flat, and a log half on the bank would hold water
+                        // on one side of its end and air on the other.
+                        if column.water != water {
+                            break;
+                        }
+                        match read_block(blocks, lx + dx, column.height + 1, lz + dz) {
+                            Some(cell) if !crate::held::is_plain_water(cell) => break,
+                            Some(_) => put_block(blocks, lx + dx, column.height + 1, lz + dz, trunk, true),
+                            None => {}
+                        }
+                    } else {
+                        put_block(blocks, lx + dx, column.height + 1, lz + dz, trunk, false);
+                    }
 
                     // **A shelf of tinder fungus on the dead wood.**
                     // Rolled per cell rather than per trunk, off a
@@ -9535,7 +9559,7 @@ fn broken_course(hash: u32) -> i32 {
                     // the picture and the reason the mushrooms below have
                     // anywhere to grow. Only turf is taken: sand, gravel
                     // and stone are not something a log kills.
-                    if laid && block_kind(column.surface.top) == BLOCK_GRASS {
+                    if laid && !in_a_pool && block_kind(column.surface.top) == BLOCK_GRASS {
                         put_block(blocks, lx + dx, column.height, lz + dz, BLOCK_DIRT, true);
                     }
                     let damp = matches!(biome, Biome::Bog | Biome::DeadForest | Biome::Taiga);
