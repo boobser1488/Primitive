@@ -1946,11 +1946,11 @@ impl Player {
             let Some(column) = chunks.column(self.at.x.floor() as i32, self.at.z.floor() as i32) else {
                 return false;
             };
-            let mut gy = (self.at.y + PLAYER_HEIGHT).floor() as i32;
-            let mut surface = gy as f32;
+            let crown = (self.at.y + PLAYER_HEIGHT).floor() as i32;
+            let mut surface = crown as f32;
             // A sea is as deep as anybody dives; past this the diver is
             // simply deep, and the bed is nowhere near the surface.
-            for _ in 0..64 {
+            for gy in (crown..).take(64) {
                 let (block, above) = (column.block(gy), column.block(gy + 1));
                 if !primitive_shared::types::is_liquid(block) {
                     break;
@@ -1959,7 +1959,6 @@ impl Player {
                 if !primitive_shared::types::is_liquid(above) {
                     break;
                 }
-                gy += 1;
             }
             surface
         };

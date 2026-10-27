@@ -166,8 +166,16 @@ fn this_builds_hash() -> (u64, u64, u64) {
     (walk.0, boxes.0, sweeps.0)
 }
 
-/// What the collider gave at `41b77ece`, before it moved into the engine.
-const BEFORE_STEP_7: (u64, u64, u64) = (0x706d_6eea_c96e_9a1e, 0xa246_170f_4ceb_d2c5, 0x73f1_79c0_febf_a29d);
+/// What the collider gave at `41b77ece`, before it moved into the engine --
+/// the boxes and the sweeps still are those numbers.
+///
+/// **The walk's is new, and only the walk's**: the swimmer lies along the
+/// water now (`Player::lying_along`, `LYING_ALONG`), and this walk swims for
+/// 55 of its 4800 frames, through a lake in the strewn ground, and lies along
+/// it for 54 of them. Counted when it was re-blessed; the boxes and the
+/// sweeps -- asked of a body on its feet, which is everything the collider
+/// moved into the engine does -- did not move by a bit.
+const BEFORE_STEP_7: (u64, u64, u64) = (0x93b1_089f_4610_ac54, 0xa246_170f_4ceb_d2c5, 0x73f1_79c0_febf_a29d);
 
 #[test]
 fn a_fixed_walk_through_terrain_strewn_with_partial_blocks_lands_where_it_did_before_the_collider_moved() {

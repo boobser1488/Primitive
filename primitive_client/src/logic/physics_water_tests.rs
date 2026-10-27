@@ -903,7 +903,7 @@ fn a_body_on_its_feet_never_fits_a_tunnel_a_block_high_and_one_lying_along_the_w
     assert!((PLAYER_HEIGHT - LYING_ALONG - 0.6).abs() < 1e-6, "the lying body is {} tall", PLAYER_HEIGHT - LYING_ALONG);
     // The eye stays inside what is left of the body: breath, the sky and the
     // underwater view are all read at `EYE_HEIGHT` over the feet.
-    assert!(EYE_HEIGHT > LYING_ALONG && EYE_HEIGHT < PLAYER_HEIGHT, "the eye is outside the lying body");
+    const { assert!(EYE_HEIGHT > LYING_ALONG && EYE_HEIGHT < PLAYER_HEIGHT, "the eye is outside the lying body") };
 }
 
 /// **...and swims through it**, the eye kept on the hole, lying along the

@@ -1020,7 +1020,12 @@ fn posture_rig(pose: &Pose, posture: Posture) -> Rig {
             // forward from being the same picture as a hand going back -- the
             // first version brought them forward under the body, and frozen
             // mid-stroke nobody could say which way they were going.
-            let spread = 0.15 + 0.3 * size * (pull * PI).sin() + 1.1 * size * (recover * PI).sin();
+            //
+            // **A shoulder's width apart through the glide**, not together:
+            // stretched out ahead at a spread of 0.15 the forearms went a
+            // third of a texel into a hood or a helmet on the head between
+            // them (`a_garment_stands_off_the_body_in_every_posture`).
+            let spread = 0.3 + 0.3 * size * (pull * PI).sin() + 1.0 * size * (recover * PI).sin();
             rig.shoulder = [[swept + (ahead - swept) * reach, spread, 0.0]; 2];
             rig.elbow = [0.1 + 0.35 * (pull * PI).sin() + 0.3 * size * (recover * PI).sin(); 2];
             let wave = swim_wave(f, size);

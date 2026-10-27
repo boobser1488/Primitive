@@ -105,6 +105,10 @@ const TWIG_GAIN: f32 = 0.22;
 /// player's own body is only there when it is drawn
 /// (`own_body::OwnBody`), and a player with it off still swims and must
 /// still hear it.
+///
+/// Asked only by the tests that hold the clips and the clock to it: the
+/// clock itself needs no floor, since it is the figure's rate.
+#[cfg(test)]
 pub(super) fn shortest_swim_gap() -> f32 {
     1.0 / crate::logic::player_pose::swim_strokes_per_second(f32::MAX)
 }

@@ -72,10 +72,12 @@ fn a_swimmer_lies_along_the_water_through_a_tunnel_a_block_high_comes_up_and_cli
     s.fill((x0 + 5, g - 4, z - 2), (x0 + 7, g + 1, z + 2), t::BLOCK_STONE);
     s.fill((x0 + 5, g - 3, z), (x0 + 7, g - 3, z), t::BLOCK_WATER);
     let tunnel = (g - 3) as f64;
-    assert!(
-        primitive_shared::geometry::PLAYER_HEIGHT > 1.0,
-        "a body on its feet would fit the tunnel, and the scenario proves nothing"
-    );
+    const {
+        assert!(
+            primitive_shared::geometry::PLAYER_HEIGHT > 1.0,
+            "a body on its feet would fit the tunnel, and the scenario proves nothing"
+        )
+    };
 
     s.stand_at((x0 as f64 + 1.5, (g - 2) as f64, z as f64 + 0.5));
     s.face(0.0);
