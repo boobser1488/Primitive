@@ -1368,6 +1368,8 @@ pub struct LogWay {
     /// so a `high` of one is a hollow to look into.
     pub across: i32,
     pub high: i32,
+    /// How many cells wide the wood is outside: three or five.
+    pub width: i32,
     /// The y of the highest course of wood.
     pub top: i32,
     /// The y of the highest cell of water about the log, or 0 on dry ground.
@@ -1395,6 +1397,7 @@ impl Feature {
             through,
             across: 2 * profile.hole_half + 1,
             high: profile.hole_hi - profile.hole_lo + 1,
+            width: 2 * profile.half + 1,
             top: self.ground + profile.rows - 1,
             water,
         })
