@@ -36,6 +36,21 @@
 //!   dark wood, one in four of them the toadstool. The only fungus in daylight:
 //!   food without a cave, and a quarter of it poison, so a ring is the one
 //!   place the flecks on the cap (`BLOCK_TOADSTOOL`) are the whole question.
+//! * **A hollow log** -- a trunk four to nine long, rotted out along its
+//!   heart and lying in a wood: a shell of one or two courses of its own
+//!   bark and wood round a hole that opens at the tip and, two times in
+//!   three, at the butt as well. Three sizes: a hole a cell square that a
+//!   body cannot enter and an animal can; a room three across; a tunnel a
+//!   person fits. Shorter than a giant and far commoner -- the trunks that
+//!   broke into lengths, not the ones that fell whole -- and **not a giant's
+//!   variant** (`HOLLOW_SHARE`), because it is a different size of thing with
+//!   a different shape of ground. See `plan_log`.
+//! * **A sunken log** -- the same trunk lying in a pool of a swamp or the
+//!   shallow edge of a pond, half sunk, with the pool's own water through its
+//!   hollow. The water is the work: the hollow holds water at every cell the
+//!   pool filled and air at every cell it did not, so the log is one body
+//!   with the pool and not a box in it. See `plan_log` and
+//!   `a_sunken_log_holds_water_exactly_where_the_pool_round_it_does`.
 //!
 //! ## Where they stand, and why every chunk agrees
 //!
@@ -84,10 +99,10 @@ use crate::types::{
     BLOCK_ASH, BLOCK_BERRY_BUSH, BLOCK_BIRCH_LOG, BLOCK_BRACKET_FUNGUS, BLOCK_BUSH_LEAVES,
     BLOCK_COBBLESTONE, BLOCK_DIRT, BLOCK_FLINT, BLOCK_FLINT_FLAKE, BLOCK_GRANITE, BLOCK_GRASS,
     BLOCK_GRAVEL, BLOCK_LIMESTONE, BLOCK_LOG, BLOCK_MUSHROOM, BLOCK_PEBBLE, BLOCK_SANDSTONE,
-    BLOCK_STICK, BLOCK_STONE, BLOCK_TOADSTOOL, CHUNK_SIZE_X, CHUNK_SIZE_Z,
+    BLOCK_STICK, BLOCK_STONE, BLOCK_TOADSTOOL, BLOCK_WATER, CHUNK_SIZE_X, CHUNK_SIZE_Z,
 };
 
-/// The five kinds of find. See the module note for what each is for.
+/// The seven kinds of find. See the module note for what each is for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum FeatureKind {
     RockShelter,
@@ -95,15 +110,19 @@ pub enum FeatureKind {
     BerryThicket,
     KnappingFloor,
     MushroomRing,
+    HollowLog,
+    SunkenLog,
 }
 
 impl FeatureKind {
-    pub const ALL: [FeatureKind; 5] = [
+    pub const ALL: [FeatureKind; 7] = [
         FeatureKind::RockShelter,
         FeatureKind::FallenGiant,
         FeatureKind::BerryThicket,
         FeatureKind::KnappingFloor,
         FeatureKind::MushroomRing,
+        FeatureKind::HollowLog,
+        FeatureKind::SunkenLog,
     ];
 
     /// A word for a tool's log line.
@@ -114,6 +133,8 @@ impl FeatureKind {
             FeatureKind::BerryThicket => "berry thicket",
             FeatureKind::KnappingFloor => "knapping floor",
             FeatureKind::MushroomRing => "mushroom ring",
+            FeatureKind::HollowLog => "hollow log",
+            FeatureKind::SunkenLog => "sunken log",
         }
     }
 
@@ -133,6 +154,8 @@ impl FeatureKind {
             FeatureKind::BerryThicket => 224,
             FeatureKind::KnappingFloor => 128,
             FeatureKind::MushroomRing => 144,
+            FeatureKind::HollowLog => HOLLOW_LOG_CELL,
+            FeatureKind::SunkenLog => SUNKEN_LOG_CELL,
         }
     }
 
@@ -141,7 +164,14 @@ impl FeatureKind {
     /// kind, with one candidate in `planet_share` offered, so a kind is as
     /// thick on a planet's ground as on the plane's.
     fn planet_cell(self) -> i32 {
-        128
+        match self {
+            // The sunken log's lattice is dense (`SUNKEN_LOG_CELL`) and a cell
+            // of a hundred and twenty-eight would be a thirtieth of the
+            // candidates it has on the plane; thirty-two is the nearest power
+            // of two, and `planet_share` is a thousand for it.
+            FeatureKind::SunkenLog => 32,
+            _ => 128,
+        }
     }
 
     /// The share of a planet's cells that offer a candidate at all, in
@@ -169,6 +199,10 @@ impl FeatureKind {
             FeatureKind::KnappingFloor => 2,
             // A ring of radius four reaches four and a half.
             FeatureKind::MushroomRing => 5,
+            // Nine long at most: four behind the middle, four in front, and
+            // the cell in front of each mouth that is kept clear. Five
+            // across at most, which is two either side.
+            FeatureKind::HollowLog | FeatureKind::SunkenLog => 5,
         }
     }
 
@@ -179,6 +213,8 @@ impl FeatureKind {
             FeatureKind::BerryThicket => 0xBE44_71C7,
             FeatureKind::KnappingFloor => 0xF117_F100,
             FeatureKind::MushroomRing => 0xFA1E_0419,
+            FeatureKind::HollowLog => 0x4011_0C00,
+            FeatureKind::SunkenLog => 0x5A4C_E109,
         }
     }
 }
@@ -250,6 +286,26 @@ impl Feature {
         (self.roll >> 20).is_multiple_of(HOLLOW_SHARE)
     }
 
+    /// How long a hollow log is: four to nine. Short of a giant on purpose --
+    /// these are the trunks that rotted through and broke into lengths.
+    fn log_length(&self) -> i32 {
+        4 + (self.hash_at(self.x, self.z, 0x10C1) % 6) as i32
+    }
+
+    /// Which of the three cross-sections this log has. See `plan_log`.
+    fn log_profile(&self) -> LogProfile {
+        match self.hash_at(self.x, self.z, 0x10C2) % 10 {
+            0..=4 => LogProfile { half: 1, rows: 3, hole_half: 0, hole_lo: 1, hole_hi: 1 },
+            5..=7 => LogProfile { half: 2, rows: 5, hole_half: 1, hole_lo: 1, hole_hi: 3 },
+            _ => LogProfile { half: 2, rows: 5, hole_half: 0, hole_lo: 1, hole_hi: 2 },
+        }
+    }
+
+    /// Whether the butt end of a log is still wood across: one in three.
+    fn log_closed(&self) -> bool {
+        self.hash_at(self.x, self.z, 0x10C3).is_multiple_of(3)
+    }
+
     /// A ring's radius: three or four.
     fn radius(&self) -> i32 {
         3 + ((self.roll >> 16) & 1) as i32
@@ -268,6 +324,33 @@ impl Feature {
 /// kind would have been a second copy of all of it, judged separately, and
 /// free to stand beside the first.
 const HOLLOW_SHARE: u32 = 3;
+
+/// A hollow log's cross-section: `half` cells of wood either side of the
+/// middle and `rows` courses of it from the floor course up, and the hole a
+/// player or an animal goes through: `hole_half` either side, courses
+/// `hole_lo..=hole_hi` counting the floor course as 0.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct LogProfile {
+    half: i32,
+    rows: i32,
+    hole_half: i32,
+    hole_lo: i32,
+    hole_hi: i32,
+}
+
+/// The side of the region a hollow log is drawn from. A log needs a level wood
+/// floor nine long and a clear mouth, and most candidates in a wood are
+/// refused by a trunk or a bump (`why_logs_are_refused` counts), so the cell is
+/// small: a few stand in a wood a few hundred blocks across.
+const HOLLOW_LOG_CELL: i32 = 64;
+
+/// The side of the region a sunken log is drawn from -- **under half a hollow
+/// log's**, because the ground it wants is a thousandth of the country: a pool
+/// of a swamp or the shallow edge of a pond, flat enough to lie along. A
+/// candidate is first asked only whether there is shallow water under it
+/// (`WorldGen::holds_the_log_element`), which costs a height and a biome, so
+/// the lattice is dense and the verdicts are not.
+const SUNKEN_LOG_CELL: i32 = 24;
 
 /// Where a cell's candidate is, and the roll its site is judged with.
 ///
@@ -323,6 +406,16 @@ fn dry(here: &Column) -> bool {
         && here.height > here.water
 }
 
+/// Shallow standing water a log may lie in: a pool or the flooded edge of a
+/// swamp, at most three deep over its bed. Not the sea, a beach, or a river,
+/// whose water moves (`currents`) and whose bed a log would be laid across
+/// at every level.
+fn shallow(here: &Column) -> bool {
+    !matches!(here.biome, Biome::Ocean | Biome::Beach | Biome::River)
+        && here.water > here.height
+        && here.water - here.height <= 3
+}
+
 impl WorldGen {
     /// Whether a column's ground is really there: a cave that reached the
     /// surface takes the top block, or the one under it, and a thing laid
@@ -369,8 +462,17 @@ impl WorldGen {
             return None;
         }
         let (x, z, roll) = candidate(self, kind, cx, cz);
+        // **The cheap question first**, for the one kind whose lattice is
+        // dense: a height and a biome, not a tile of columns. See
+        // `SUNKEN_LOG_CELL`.
+        if !self.holds_the_log_element(kind, x, z) {
+            return None;
+        }
         let middle = column(self, x, z);
-        if !dry(&middle) || middle.height + 8 >= self.top() {
+        // **A sunken log is the one find that wants water under its middle**,
+        // a shallow pool of it; every other find wants dry land.
+        let stands = if kind == FeatureKind::SunkenLog { shallow(&middle) } else { dry(&middle) };
+        if !stands || middle.height + 8 >= self.top() {
             return None;
         }
         // **Not where a ruin is**, which clears its room and would sweep
@@ -406,6 +508,7 @@ impl WorldGen {
             FeatureKind::BerryThicket => self.judge_thicket(site),
             FeatureKind::KnappingFloor => self.judge_knapping(site, &middle),
             FeatureKind::MushroomRing => self.judge_ring(site),
+            FeatureKind::HollowLog | FeatureKind::SunkenLog => self.judge_log(site),
         }
     }
 
@@ -644,6 +747,7 @@ impl WorldGen {
             FeatureKind::BerryThicket => self.plan_thicket(site, emit),
             FeatureKind::KnappingFloor => self.plan_knapping(site, emit),
             FeatureKind::MushroomRing => self.plan_ring(site, emit),
+            FeatureKind::HollowLog | FeatureKind::SunkenLog => self.plan_log(site, emit),
         }
     }
 
@@ -937,6 +1041,257 @@ impl WorldGen {
         }
     }
 
+    /// Whether the column at `(x, z)` could be the middle of a find of `kind`,
+    /// asked of the generator's height and biome alone, without a tile. True for
+    /// every kind but the sunken log, which wants shallow water: a lake over the
+    /// bed, or a swamp, whose pools are dug in the tile (`swamp_pool`) and so
+    /// cannot be seen without it -- a swamp column is let through and the tile
+    /// says whether it is a pool.
+    fn holds_the_log_element(&self, kind: FeatureKind, x: i32, z: i32) -> bool {
+        if kind != FeatureKind::SunkenLog {
+            return true;
+        }
+        // Planet-space accessors, as every other read here: `height_at` and
+        // `biome_at` take the caller's world.
+        let height = self.height_on_planet(x, z);
+        self.water_level_at(x, z) > height || self.biome_from(x, z, height) == Biome::Swamp
+    }
+
+    /// A log wants a floor it can lie on along the whole of its length, and
+    /// a clear mouth; a sunken one wants that floor under shallow water.
+    ///
+    /// **Heights are read in a band under the highest ground the log
+    /// touches.** The floor course is laid at that height (`plan_log`), so a
+    /// column one lower is a cell of log standing on the ground under it,
+    /// and none may be higher: a hump inside the footprint would be earth in
+    /// the hollow, and a hump in front of a mouth would be a door bricked up.
+    /// The cells in front of the mouths are in the band too -- **not two
+    /// down**, which an earlier draft allowed as a step down out of the
+    /// hollow and which is also a step of two *up* into it from outside: a
+    /// wall no jump climbs, in front of a door. One is a jump. Nothing in the
+    /// band hangs: every cell of the floor course rests on a cell of ground
+    /// (`a_hollow_log_rests_on_ground_the_whole_length_of_its_floor`).
+    /// **Highest, not the middle's**: the first version laid the floor at the
+    /// middle column's height, and a log whose middle happened to be the low
+    /// point of its ground was a bump to every other column -- over three
+    /// seeds that was the commonest refusal (`why_logs_are_refused`).
+    ///
+    /// **Under water, the same level in every column** (`Column::water`) and
+    /// that level one to three over the floor course: half sunk, or a thin one
+    /// wholly under. A log across two levels of water, or across a shore,
+    /// would have the waterline cross its hollow, and the water simulation
+    /// levels a cell of water beside open air at the same height out along a
+    /// floor (`fluid::level_transfer`): the hollow would be a wet tongue
+    /// running out of the log. Rejected: *a log half on the bank, half in the
+    /// pool*, which is the better picture and is that tongue. It stays one
+    /// answer for the whole log: wet from end to end or dry from end to end.
+    ///
+    /// **Not under ice.** The generator makes the top cell of a cold lake ice
+    /// (`generate_chunk`), and a lid is not something this plan writes.
+    fn judge_log(&self, site: Feature) -> Option<Feature> {
+        // **All four turns, from the roll's own**, because the ground a log
+        // wants is long and narrow and the country is mostly neither: a
+        // candidate refused lying east-west often holds a log lying
+        // north-south, and a pool of a swamp is a blob that holds one way only.
+        let first = (site.roll >> 8) & 3;
+        (0..4).find_map(|turn| {
+            let mut turned = Feature { roll: (site.roll & !(3 << 8)) | (((first + turn) & 3) << 8), ..site };
+            turned.material = match turned.biome {
+                Biome::BirchForest => BLOCK_BIRCH_LOG,
+                Biome::Forest | Biome::DeadForest => BLOCK_LOG,
+                // The swamp's own wood: a willow's log is what lies in a swamp.
+                Biome::Swamp => crate::types::BLOCK_WILLOW_LOG,
+                _ => return None,
+            };
+            turned.ground = self.log_refusal(&turned).ok()?;
+            Some(turned)
+        })
+    }
+
+    /// The height of the floor course the ground holds, or why it refuses a
+    /// log. The judge and the diagnostic (`why_logs_are_refused`) are this one
+    /// function, so the number the diagnostic prints is the number the world is
+    /// made by.
+    fn log_refusal(&self, site: &Feature) -> Result<i32, &'static str> {
+        let wet = site.kind == FeatureKind::SunkenLog;
+        let cells = log_cells(site);
+        let columns: Vec<Column> = cells
+            .iter()
+            .map(|&(u, v)| {
+                let (gx, gz) = site.world(u, v);
+                column(self, gx, gz)
+            })
+            .collect();
+        let g = columns.iter().map(|here| here.height).max().unwrap_or(site.ground);
+        let level = column(self, site.x, site.z).water;
+        if wet && !(1..=3).contains(&(level - g)) {
+            return Err("water too deep or too shallow at the highest bed");
+        }
+        for (&(u, v), here) in cells.iter().zip(&columns) {
+            let (gx, gz) = site.world(u, v);
+            if here.height < g - 1 {
+                return Err("a dip");
+            }
+            if !self.ground_is_whole(gx, gz, here) {
+                return Err("a cave");
+            }
+            if wet {
+                if here.water != level {
+                    return Err("water at another level");
+                }
+                if matches!(here.biome, Biome::Ocean | Biome::Beach | Biome::River) || self.freezes(gx, gz) {
+                    return Err("a river, a beach or ice");
+                }
+            } else if !dry(here) {
+                return Err("a cell wet");
+            } else if !matches!(block_kind(here.surface.top), BLOCK_GRASS | BLOCK_DIRT) {
+                return Err("not turf");
+            }
+        }
+        // **Not through a giant**, which is written over whatever stands in
+        // its cells and which this would be written over in turn: a log
+        // through a log is a tangle of two plans, and `FeatureKind::ALL` puts
+        // the log after the giant.
+        if self.giant_near(site) {
+            return Err("a giant");
+        }
+        // A trunk on a cell of the log or in front of a mouth, as for the
+        // giant (`giant_stands`): an old tree's bole is two by two from its
+        // root, so a root one column west or north stands on the cell too.
+        let rooted = cells.iter().any(|&(u, v)| {
+            let (gx, gz) = site.world(u, v);
+            [(0, 0), (-1, 0), (0, -1), (-1, -1)]
+                .into_iter()
+                .any(|(dx, dz)| self.tree_at(gx + dx, gz + dz, column(self, gx + dx, gz + dz).biome))
+        });
+        if rooted {
+            Err("a trunk")
+        } else {
+            Ok(g)
+        }
+    }
+
+    /// Whether a fallen giant stands where it would meet this log: the giant
+    /// is judged only when its candidate is near enough to reach.
+    fn giant_near(&self, site: &Feature) -> bool {
+        let giant = FeatureKind::FallenGiant;
+        // Both reaches and a cell of room: the giant's root plate is past its
+        // butt by one, and `reach` already counts that.
+        let margin = giant.reach() + site.kind.reach() + 1;
+        let cell = kind_cell(self, giant);
+        for cz in (site.z - margin).div_euclid(cell)..=(site.z + margin).div_euclid(cell) {
+            for cx in (site.x - margin).div_euclid(cell)..=(site.x + margin).div_euclid(cell) {
+                let (x, z, _) = candidate(self, giant, cx, cz);
+                if (x - site.x).abs() <= margin
+                    && (z - site.z).abs() <= margin
+                    && self.feature_site(giant, cx, cz).is_some()
+                {
+                    return true;
+                }
+            }
+        }
+        false
+    }
+
+    /// ```text
+    ///   the three cross-sections, looking down the log; # wood, . hollow
+    ///       thin           thick, wide hole     thick, narrow hole
+    ///      ###             #####                #####
+    ///      #.#   ground    #...#                #####
+    ///      ###    -->      #...#                ##.##
+    ///                      #...#                ##.##
+    ///                      #####                #####   <- the floor course
+    /// ```
+    ///
+    /// The bottom row of every picture is the log's *floor course*, laid at the
+    /// ground's own height: the log came down on soft ground and pressed into
+    /// it, so what a player walking up sees is the hollow at the height of
+    /// their feet, not a hole a block up the side of a wall. A hollow whose
+    /// floor was the next row up would have been a hole nobody could get
+    /// into; and a ring laid on top of the ground has air under its bottom
+    /// wherever the ground falls away, which the judge would have had to
+    /// refuse and the band of heights it allows is there to avoid.
+    ///
+    /// **Three cross-sections, off the roll**:
+    ///
+    /// * *thin* -- three by three, one cell of shell all round, a hole one
+    ///   cell square. **A player cannot get into it**: the body is 1.8 high
+    ///   and a healthy player has no crawl (`downed::CRAWL_EYE` is the
+    ///   downed body's), so it is a hollow to look into and to see an animal
+    ///   leave, and the one answer the owner's "one or two blocks of bark and
+    ///   wood, inside emptiness" gives at its smallest. Rejected: making the
+    ///   thin one two high so it could be walked into -- that is the hollow
+    ///   giant (`plan_giant`), already a find;
+    /// * *thick, wide* -- five by five, one cell of shell, a hole three by
+    ///   three: a room, walked into upright, with the daylight coming in at
+    ///   both ends;
+    /// * *thick, narrow* -- five by five, two cells of shell at the sides and
+    ///   the top, a hole one wide and two high: the tunnel a person fits.
+    ///
+    /// **Open at both ends, or closed at the butt** (one in three): a trunk
+    /// that rotted from the tip, the way they do, and a dead end to stand
+    /// in.
+    ///
+    /// **Water is exactly what the generator would have written.** In a
+    /// sunken log a hollow cell is water where the column it stands over is
+    /// water -- `y <= water` -- and air above, and the shell is written over
+    /// whatever was there. So the hollow is the pool's own surface carried
+    /// through the wood: no air pocket under the waterline, nothing above it,
+    /// and no face of the shell between the hollow's water and the pool's,
+    /// because the water and the hollow are the same cells the pool filled.
+    /// Rejected: *a separate "water inside" level*, which has to be argued
+    /// equal to the pool's and is the way a log comes to hold a pond of its
+    /// own at another height.
+    fn plan_log(&self, site: &Feature, emit: &mut dyn FnMut(i32, i32, i32, BlockId, bool)) {
+        let wet = site.kind == FeatureKind::SunkenLog;
+        let g = site.ground;
+        let profile = site.log_profile();
+        let (butt, tip) = log_span(site);
+        let closed = site.log_closed();
+        let (fx, _) = site.step();
+        let along = if fx != 0 { Axis::X } else { Axis::Z };
+        let wood = oriented(site.material, along);
+        for u in butt..=tip {
+            for v in -profile.half..=profile.half {
+                let (gx, gz) = site.world(u, v);
+                let water = column(self, gx, gz).water;
+                for row in 0..profile.rows {
+                    let y = g + row;
+                    let hollow = v.abs() <= profile.hole_half
+                        && (profile.hole_lo..=profile.hole_hi).contains(&row)
+                        && !(closed && u == butt);
+                    if !hollow {
+                        emit(gx, y, gz, wood, true);
+                    } else if wet && y <= water {
+                        emit(gx, y, gz, BLOCK_WATER, true);
+                    } else {
+                        // Cleared, not merely left: a tuft or a scrub bush
+                        // laid by a pass before would stand in the hollow.
+                        emit(gx, y, gz, BLOCK_AIR, true);
+                    }
+                }
+            }
+        }
+        // In front of each open mouth the cells a body goes through. On a
+        // dry log they are cleared of scrub; under water they are the
+        // pool's own water and air already (the judge asked for a level
+        // bed there), and writing them would only be a second copy of what
+        // the generator did.
+        if !wet {
+            for (u, open) in [(butt - 1, !closed), (tip + 1, true)] {
+                if !open {
+                    continue;
+                }
+                for v in -profile.hole_half..=profile.hole_half {
+                    let (gx, gz) = site.world(u, v);
+                    for row in profile.hole_lo..=profile.hole_hi {
+                        emit(gx, g + row, gz, BLOCK_AIR, true);
+                    }
+                }
+            }
+        }
+    }
+
     /// Every find that reaches into this chunk, its own cells of it.
     ///
     /// Runs after the boulders and the termite mounds, which it may stand
@@ -995,6 +1350,83 @@ fn giant_cells(site: &Feature) -> Vec<(i32, i32)> {
     cells
 }
 
+/// How a body goes into a hollow log and through it: what a tool that
+/// photographs one and a scenario that walks one need, and which the plan
+/// alone knows (the profile, the turn and which end is stopped are all
+/// rolled, and private).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct LogWay {
+    /// The cell a body stands in outside the open mouth at the tip, at the
+    /// floor's height: `ground + 1`.
+    pub mouth: (i32, i32, i32),
+    /// Where a walk in ends: the cell outside the butt's mouth when the log is
+    /// open at both ends (`through`), and the last cell of the hollow when it
+    /// is closed.
+    pub far: (i32, i32, i32),
+    pub through: bool,
+    /// The hole's width and height in cells. A body is one wide and two high,
+    /// so a `high` of one is a hollow to look into.
+    pub across: i32,
+    pub high: i32,
+    /// How many cells wide the wood is outside: three or five.
+    pub width: i32,
+    /// The y of the highest course of wood.
+    pub top: i32,
+    /// The y of the highest cell of water about the log, or 0 on dry ground.
+    pub water: i32,
+}
+
+impl Feature {
+    /// The way through this log, or `None` for a find that is not one.
+    pub fn log_way(&self, gen: &WorldGen) -> Option<LogWay> {
+        if !matches!(self.kind, FeatureKind::HollowLog | FeatureKind::SunkenLog) {
+            return None;
+        }
+        let profile = self.log_profile();
+        let (butt, tip) = log_span(self);
+        let floor = self.ground + 1;
+        let cell = |u: i32| {
+            let (gx, gz) = self.world(u, 0);
+            (gx, floor, gz)
+        };
+        let through = !self.log_closed();
+        let water = if self.kind == FeatureKind::SunkenLog { column(gen, self.x, self.z).water } else { 0 };
+        Some(LogWay {
+            mouth: cell(tip + 1),
+            far: if through { cell(butt - 1) } else { cell(butt + 1) },
+            through,
+            across: 2 * profile.hole_half + 1,
+            high: profile.hole_hi - profile.hole_lo + 1,
+            width: 2 * profile.half + 1,
+            top: self.ground + profile.rows - 1,
+            water,
+        })
+    }
+}
+
+/// The first and last `u` of a log's wood.
+fn log_span(site: &Feature) -> (i32, i32) {
+    let butt = -site.log_length() / 2;
+    (butt, butt + site.log_length() - 1)
+}
+
+/// Every `(u, v)` a log asks about: the wood's footprint, and the cell in
+/// front of each open mouth. One list for the judge and the plan, so the
+/// ground that was asked about is the ground that is built on -- and the
+/// reach (`FeatureKind::reach`) is a bound on this list, which a test holds.
+fn log_cells(site: &Feature) -> Vec<(i32, i32)> {
+    let profile = site.log_profile();
+    let (butt, tip) = log_span(site);
+    let mut cells: Vec<(i32, i32)> =
+        (butt..=tip).flat_map(|u| (-profile.half..=profile.half).map(move |v| (u, v))).collect();
+    for (u, open) in [(butt - 1, !site.log_closed()), (tip + 1, true)] {
+        if open {
+            cells.extend((-profile.hole_half..=profile.hole_half).map(|v| (u, v)));
+        }
+    }
+    cells
+}
+
 /// Offsets inside a disc: every `(dx, dz)` within `reach` on both axes and
 /// no further than the square root of `radius_squared`.
 fn disc(reach: i32, radius_squared: i32) -> impl Iterator<Item = (i32, i32)> {
@@ -1033,6 +1465,12 @@ fn bracket_facing(dx: i32, dz: i32) -> Option<BlockId> {
 /// search, and so a test can ask whether a mushroom in daylight is
 /// standing in a ring.
 pub fn features_in(gen: &WorldGen, from: (i32, i32), to: (i32, i32)) -> Vec<Feature> {
+    FeatureKind::ALL.into_iter().flat_map(|kind| features_of_kind_in(gen, kind, from, to)).collect()
+}
+
+/// `features_in`, for one kind: for the caller that wants only logs and
+/// should not pay for the verdicts on every other find in the rectangle.
+pub fn features_of_kind_in(gen: &WorldGen, kind: FeatureKind, from: (i32, i32), to: (i32, i32)) -> Vec<Feature> {
     // **A boundary of the planet frame** (`WorldGen::on_planet`): the
     // rectangle asked about is the caller's world, the cells are the
     // planet's, and what comes back has to be in the caller's again --
@@ -1040,15 +1478,13 @@ pub fn features_in(gen: &WorldGen, from: (i32, i32), to: (i32, i32)) -> Vec<Feat
     // kilometres from the ground it stands on.
     let (from, to) = (gen.on_planet(from.0, from.1), gen.on_planet(to.0, to.1));
     let mut found = Vec::new();
-    for kind in FeatureKind::ALL {
-        let cell = kind_cell(gen, kind);
-        for cz in from.1.div_euclid(cell)..=to.1.div_euclid(cell) {
-            for cx in from.0.div_euclid(cell)..=to.0.div_euclid(cell) {
-                if let Some(mut site) = gen.feature_site(kind, cx, cz) {
-                    if (from.0..=to.0).contains(&site.x) && (from.1..=to.1).contains(&site.z) {
-                        (site.x, site.z) = gen.off_planet(site.x, site.z);
-                        found.push(site);
-                    }
+    let cell = kind_cell(gen, kind);
+    for cz in from.1.div_euclid(cell)..=to.1.div_euclid(cell) {
+        for cx in from.0.div_euclid(cell)..=to.0.div_euclid(cell) {
+            if let Some(mut site) = gen.feature_site(kind, cx, cz) {
+                if (from.0..=to.0).contains(&site.x) && (from.1..=to.1).contains(&site.z) {
+                    (site.x, site.z) = gen.off_planet(site.x, site.z);
+                    found.push(site);
                 }
             }
         }
