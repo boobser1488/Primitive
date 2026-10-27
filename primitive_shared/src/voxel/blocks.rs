@@ -1520,6 +1520,53 @@ pub const BLOCKS: &[BlockDef] = &[
         turns: false,
         propped: false,
     },
+    // **A hollow log** (`hollow`): a lying log whose heart has rotted, drawn
+    // and collided as its four walls. A cube to every rule that asks the row
+    // -- the aim, the outline, the floor on its top -- and a leaf's opacity,
+    // so the light goes along the core and the turf beside it keeps its
+    // faces. **Quicker than a sound log by more than half**: two against the
+    // fallen trunk's four and a half (`BLOCK_LOG`'s `felled`), four seconds
+    // and nine in the hand (`types::work_slowdown`), because punk wood comes
+    // apart in the fingers -- the reason to look for one when there is no
+    // axe. It gives itself, so it is carried home and laid again.
+    // **`faces`, not `orientable`**, though it lies on the log's own axis
+    // bits (`hollow::axis`): a quarter turn of it is a tube the other way,
+    // which is what `faces` says of a block (the client's
+    // `a_block_turns_when_it_is_placed_exactly_when_turning_it_would_show`),
+    // while `orientable` turns a cube's pictures with an axis
+    // (`texture::local_face`), and this is drawn by its own model. Facing
+    // east or west it lies along x, north or south along z.
+    BlockDef {
+        id: BLOCK_HOLLOW_LOG,
+        name: "hollow_log",
+        shape: Shape::Cube,
+        thickness: LAYERS_PER_BLOCK,
+        matter: Matter::Solid,
+        opacity: 1,
+        emission: 0,
+        hardness: Some(2.0),
+        felled: None,
+        needs: Tier::Hand,
+        work: Work::Wood,
+        tool: None,
+        drop: Some(BLOCK_HOLLOW_LOG),
+        leaves_behind: None,
+        // A log less its heart: two thirds of the sound one's weight and
+        // dry, which a rotten log is not -- but water is not carried.
+        weight: 0.6,
+        stack: crate::inventory::MAX_STACK,
+        durability: None,
+        drag: 1.0,
+        grip: 1.0,
+        placeable: true,
+        foliage: false,
+        orientable: false,
+        faces: true,
+        falls: false,
+        container: false,
+        turns: false,
+        propped: false,
+    },
     // ---- the palm ----
     //
     // A piece of trunk, the crown, the crown in fruit, and the fruit. The

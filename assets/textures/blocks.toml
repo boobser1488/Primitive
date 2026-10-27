@@ -78,6 +78,14 @@ bough = { top = "terrain/log_top.png", bottom = "terrain/log_top.png", side = "t
 # the same bark, the same files, no layer.
 drowned_twig = "terrain/log_side.png"
 drowned_bough = { top = "terrain/log_top.png", bottom = "terrain/log_top.png", side = "terrain/log_side.png" }
+# A hollow log (`primitive_shared::hollow`). The world draws it as its walls in
+# the bark and the end grain of the log it rotted from (`mesh::hollow_log_block`),
+# so the only face this row's pictures are for in the world is the **bottom**,
+# which is not a face at all: it is the punk wood lining the core, read off this
+# row the way a pit kiln reads its materials off theirs. The top is the oak
+# log's end with its heart rotted out, and is its icon; the birch's, the fir's
+# and the willow's are with the furniture's woods (`texture::EXTRA_HOLLOW_ENDS`).
+hollow_log = { top = "terrain/hollow_log_end.png", bottom = "terrain/hollow_log_inside.png", side = "terrain/log_side.png", item = "terrain/hollow_log_end.png" }
 birch_leaves = "plants/birch_leaves.png"
 # ---- savanna ----
 # The acacia's plate: the oak's picture recoloured grey-green, and left

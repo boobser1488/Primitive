@@ -160,6 +160,10 @@ mod planet_tests;
 // `cache_tests`.
 #[cfg(test)]
 mod cache_tests;
+// A hollow log in a wood: broken, carried, laid again, walked into. See
+// `hollow_tests`.
+#[cfg(test)]
+mod hollow_tests;
 // The ground moving and the dry summer, seen by two players at once. See
 // `ground_tests`.
 #[cfg(test)]

@@ -879,6 +879,7 @@ pub const BLOCKS: &[Name] = &[
     Name { id: "hanging_moss", en: "Hanging moss", simple: "Hanging moss", ru: "Свисающий мох", pl: "Zwisający mech" },
     Name { id: "drowned_twig", en: "Drowned twig", simple: "Twig under water", ru: "Затопленная ветка", pl: "Zatopiona gałązka" },
     Name { id: "drowned_bough", en: "Drowned bough", simple: "Branch under water", ru: "Затопленный сук", pl: "Zatopiony konar" },
+    Name { id: "hollow_log", en: "Hollow log", simple: "Rotten log, empty inside", ru: "Дуплистое бревно", pl: "Pusta kłoda" },
     Name { id: "bandage", en: "Bandage", simple: "Bandage", ru: "Бинт", pl: "Bandaż" },
     Name { id: "splint", en: "Splint", simple: "Splint for a bone", ru: "Шина", pl: "Szyna" },
     Name { id: "poultice", en: "Poultice", simple: "Leaf dressing", ru: "Припарка", pl: "Okład" },

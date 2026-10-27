@@ -2137,6 +2137,13 @@ pub const BLOCK_BURNING_TWIG: BlockId = 1001;
 pub const BLOCK_BURNING_BOUGH: BlockId = 1002;
 pub const BLOCK_CHARRED_TWIG: BlockId = 1003;
 pub const BLOCK_CHARRED_BOUGH: BlockId = 1004;
+
+/// **A lying log rotted out to a tube**, one cell long: see `hollow` for its
+/// walls, its wood and why it is one block. Numbered past the charred
+/// pieces, in a room of its own (1016..=1019) for the reason the other
+/// rooms were handed out (`BLOCK_CRACKED_TURF`'s note): the low gaps are
+/// what a parallel branch reaches for first.
+pub const BLOCK_HOLLOW_LOG: BlockId = 1016;
 /// **A standing torch**: a pole as tall as a person with a wad of resin
 /// bound to the top, driven into flat ground. This is the lower cell and
 /// the item; the upper cell is `BLOCK_STANDING_TORCH_LIT` or `_OUT`
@@ -5655,6 +5662,8 @@ pub const ALL_BLOCK_IDS: &[(BlockId, &str)] = &[
     // A swamp's snag standing in its pool. See `BLOCK_DROWNED_BOUGH`.
     (BLOCK_DROWNED_TWIG, "drowned_twig"),
     (BLOCK_DROWNED_BOUGH, "drowned_bough"),
+    // A lying log rotted out to a tube. See `hollow`.
+    (BLOCK_HOLLOW_LOG, "hollow_log"),
     // What a wound is dressed with. See `BLOCK_BANDAGE`.
     (BLOCK_BANDAGE, "bandage"),
     (BLOCK_SPLINT, "splint"),
@@ -6263,6 +6272,8 @@ pub const PLACEABLE_BLOCKS: &[BlockId] = &[
     // Debarked timber, which is a building material like any other --
     // and one a player has plenty of the moment they fell a tree.
     BLOCK_STRIPPED_LOG,
+    // A hollow log, carried home from the wood and laid again. See `hollow`.
+    BLOCK_HOLLOW_LOG,
     // A bale of wool. Its own row has said `placeable: true` since it
     // was added and this list did not, which is the whole reason
     // `the_list_of_what_can_be_placed_and_the_flag_that_says_so_are_one_answer`
@@ -6451,7 +6462,7 @@ pub fn carries_wood(id: BlockId) -> bool {
     is_wooden_furniture(id)
         || matches!(
             block_kind(id),
-            BLOCK_LEAF_HANDFUL | BLOCK_LEAF_LITTER | BLOCK_PROP | BLOCK_LOG_PILE
+            BLOCK_LEAF_HANDFUL | BLOCK_LEAF_LITTER | BLOCK_PROP | BLOCK_LOG_PILE | BLOCK_HOLLOW_LOG
         )
 }
 
@@ -7129,6 +7140,8 @@ pub fn spends(held: BlockId, placing: BlockId) -> bool {
         && block_kind(held) == block_kind(placing)
         && crate::wet::is_wet(held) == crate::wet::is_wet(placing)
         && (!carries_wood(placing) || furniture_wood(held) == furniture_wood(placing))
+        // ...and a hollow log in the wood it is laid in (`hollow::carried`).
+        && (!crate::hollow::is_hollow_log(placing) || crate::hollow::carried(held) == crate::hollow::carried(placing))
 }
 
 /// What a player's block becomes when it is put down: the one rule for
@@ -7173,6 +7186,12 @@ pub fn placed(held: BlockId, yaw: f32, clicked: (i32, i32, i32)) -> BlockId {
     // pack is a pad, and what grows from one starts at the beginning.
     if block_kind(held) == BLOCK_CACTUS {
         return crate::opuntia::as_planted(held);
+    }
+    // **A hollow log lies, whatever was clicked** (`hollow::placed`): along
+    // the wall's normal as a log does, and along the placer's look on a floor,
+    // where a log would have stood up.
+    if crate::hollow::is_hollow_log(held) {
+        return crate::hollow::placed(held, yaw, clicked);
     }
     let laid = match Axis::of_normal(clicked.0, clicked.1, clicked.2) {
         Some(axis) => oriented(held, axis),
@@ -10404,6 +10423,12 @@ pub fn is_known_block(id: BlockId) -> bool {
     if (is_carcass(kind) || is_bones(kind)) && id & crate::carcass::LIE_MASK != 0 {
         return is_known_block(id & !crate::carcass::LIE_MASK);
     }
+    // **A hollow log is one of four woods, lying** (`hollow::is_valid`):
+    // asked before the wood below, which would take a pine one, and before
+    // the axis, which would take one stood up.
+    if crate::hollow::is_hollow_log(kind) {
+        return crate::hollow::is_valid(id);
+    }
     // **A wood only on furniture, and only a wood there is.** Before kinds
     // were ten bits the wood bits were part of the kind and an id with them
     // set was a kind nobody defined; now they are stripped by `block_kind`,
@@ -10992,6 +11017,11 @@ pub fn block_drop(id: BlockId) -> Option<BlockId> {
     // laid whatever state its fire was in.
     if crate::campfire::has_ring(id) {
         return crate::blocks::definition(id).drop.map(|drop| crate::campfire::as_carried(crate::campfire::in_rock(drop, crate::campfire::campfire_rock(id))));
+    }
+    // **A hollow log gives itself back in its own wood**, dry and unturned
+    // (`hollow::carried`), where the row says the oak's.
+    if crate::hollow::is_hollow_log(id) {
+        return Some(crate::hollow::carried(id));
     }
     // **Furniture gives itself back in its own wood**, where the row says
     // the oak piece (`furniture_wood`).

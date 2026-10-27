@@ -2558,6 +2558,9 @@ pub(crate) fn drawn_as_model(id: BlockId) -> bool {
         // A pit kiln is pots, fibre or logs in a hole (`pit_kiln_block`), and
         // the floor of the pit shows between the pots.
         || primitive_shared::pit::is_pit_kiln(id)
+        // ...and a hollow log is its walls (`hollow_log_block`): its floor
+        // is whole, but the faces beside it show through the core.
+        || primitive_shared::hollow::is_hollow_log(id)
         // ...and an unlit pile of logs is its logs (`log_pile_block`): one
         // log lies in the middle of its cell with the grass round it.
         || primitive_shared::pit::pile_extent(id).is_some()
@@ -4666,6 +4669,22 @@ pub fn build_mesh(
                                 sprites,
                             );
                         }
+                        continue;
+                    }
+
+                    // A hollow log is its four walls -- see `hollow_log_block`.
+                    if primitive_shared::hollow::is_hollow_log(id) {
+                        let near = [(0, 1, 0), (0, -1, 0), (1, 0, 0), (-1, 0, 0), (0, 0, 1), (0, 0, -1)]
+                            .map(|(dx, dy, dz)| cache.block_near(cell, y, dx, dy, dz));
+                        hollow_log_block(
+                            [x as f32, y as f32, z as f32],
+                            id,
+                            near,
+                            textures,
+                            model_light(cache, cell, y, cover_table),
+                            vertices,
+                            indices,
+                        );
                         continue;
                     }
 
@@ -9698,6 +9717,97 @@ pub(crate) fn log_pile_block(
         for (part_from, part_to, open) in parts {
             push_box_moved(at, part_from, part_to, 0, Some(lay), layers, true, sky, block_light, 0, open, vertices, indices);
         }
+    }
+}
+
+/// **A hollow log** (`primitive_shared::hollow`): its four walls, in the
+/// bark and the end grain of the log it rotted out of, with the punk wood of
+/// the row's own bottom picture lining the core.
+///
+/// **Written standing and laid down by a quarter turn**, as the pile's logs
+/// are (`log_pile_block`): the log's side picture is drawn with its grain up
+/// the trunk, and a tube written along y and turned onto x or z carries that
+/// grain along its length -- the fallen trunk's own bark, continued from the
+/// sound log beside it. Written lying, the grain would run round the log.
+///
+/// **The ends are the log's own end picture, cut by the hole.** Each wall's
+/// end wears the piece of the log's top that lies under it (`face_uv`), so
+/// the four ends together are the outer rings of the log's own end grain --
+/// a ring round a hole, in every wood's own colours -- and the hole is where
+/// the pith and the inner rings were. No picture of a ring was drawn for it,
+/// and none could disagree with the sound log lying next to it.
+///
+/// **An outer face is left out where it is buried** (`near`, the six cells
+/// round it in the mesher's face order): against anything opaque, and
+/// against another hollow log wherever that log's face toward this one is
+/// whole, or both faces are ends -- a row of hollow logs is one tube, with
+/// no rings drawn inside it where two cells meet. A whole side against
+/// another log's end stays: the end has a hole in it.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn hollow_log_block(
+    at: [f32; 3],
+    block: BlockId,
+    near: [BlockId; 6],
+    textures: &crate::engine::texture::FaceLayers,
+    light: u8,
+    vertices: &mut Vec<Vertex>,
+    indices: &mut Vec<u32>,
+) {
+    use primitive_shared::hollow;
+    use primitive_shared::types::Axis;
+    let axis = hollow::axis(block);
+    let log = hollow::log_of(block);
+    let end = textures.layer_for_face(log, crate::engine::texture::FACE_TOP);
+    let bark = textures.layer_for_face(log, crate::engine::texture::FACE_SOUTH);
+    let inside = textures.layer_for_face(primitive_shared::types::BLOCK_HOLLOW_LOG, crate::engine::texture::FACE_BOTTOM);
+    let (sky, block_light) = (light & 0x0F, (light >> 4) & 0x0F);
+    let lay = match axis {
+        Axis::Z => Swing { axis: 0, pivot: [0.0, 0.5, 0.5], angle: std::f32::consts::FRAC_PI_2 },
+        _ => Swing { axis: 2, pivot: [0.5, 0.5, 0.0], angle: std::f32::consts::FRAC_PI_2 },
+    };
+    // Which axis each world face looks along: 0 y, 1 x, 2 z, by pairs.
+    let face_axis = |face: usize| match face / 2 {
+        1 => Axis::X,
+        2 => Axis::Z,
+        _ => Axis::Y,
+    };
+    let buried = |world_face: usize| {
+        let next = near[world_face];
+        if primitive_shared::types::is_opaque(next) {
+            return true;
+        }
+        if !hollow::is_hollow_log(next) {
+            return false;
+        }
+        let looking = face_axis(world_face);
+        let theirs_is_an_end = hollow::axis(next) == looking;
+        !theirs_is_an_end || axis == looking
+    };
+    let w = hollow::WALL;
+    let (lo, hi) = (w, 16.0 - w);
+    // Written standing: (from, to, the picture on each face, the faces that
+    // look into the core, the faces buried against the next wall).
+    const IN_X_PLUS: u8 = 1 << 2;
+    const IN_X_MINUS: u8 = 1 << 3;
+    const IN_Z_PLUS: u8 = 1 << 4;
+    const IN_Z_MINUS: u8 = 1 << 5;
+    let walls: [([f32; 3], [f32; 3], [u32; 6], u8, u8); 4] = [
+        ([0.0, 0.0, 0.0], [lo, 16.0, 16.0], [end, end, inside, bark, bark, bark], IN_X_PLUS, 0),
+        ([hi, 0.0, 0.0], [16.0, 16.0, 16.0], [end, end, bark, inside, bark, bark], IN_X_MINUS, 0),
+        ([lo, 0.0, 0.0], [hi, 16.0, lo], [end, end, bark, bark, inside, bark], IN_Z_PLUS, IN_X_PLUS | IN_X_MINUS),
+        ([lo, 0.0, hi], [hi, 16.0, 16.0], [end, end, bark, bark, bark, inside], IN_Z_MINUS, IN_X_PLUS | IN_X_MINUS),
+    ];
+    for (from, to, layers, inner, under_the_next) in walls {
+        let mut open = under_the_next;
+        for face in 0..6 {
+            if (inner | under_the_next) & (1 << face) != 0 {
+                continue;
+            }
+            if buried(lay.face_after(face)) {
+                open |= 1 << face;
+            }
+        }
+        push_box_moved(at, from, to, 0, Some(lay), layers, true, sky, block_light, 0, open, vertices, indices);
     }
 }
 
