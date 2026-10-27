@@ -600,13 +600,16 @@ fn now_block(p: &mut Painter, learning: Learning, rung: &Rung, language: Languag
     //
     // A count and not a list: the recipe book is the list, and what this
     // adds is the one number that says a world this big is still mostly
-    // unopened. Out of every kind there is, for the reason the diet row
+    // unopened. Out of every kind there is to carry, for the reason the diet row
     // on the health page is out of four -- a bare number has no scale.
     // On one line with its own heading, because it is one number: a
     // caption on a row of its own over a single `6 / 497` is two rows
     // spent saying one thing, and this pane is the shortest on the page.
+    // Out of what can be carried, not out of every row of the table: water
+    // and a lit kiln are rows, and a total nobody could reach was no scale
+    // (`discovery::can_be_held`).
     let word = language.text(Msg::LearnFound);
-    let count = format!("{} / {}", held.len(), primitive_shared::types::ALL_BLOCK_IDS.len());
+    let count = format!("{} / {}", held.held_of_what_can_be(), primitive_shared::discovery::kinds_to_hold());
     let baseline = pane.y0 + widgets::cell_height(size::body());
     p.text(word, pane.x0, baseline, size::caption(), widgets::ink::faded());
     // On the caption's baseline, not on one of its own -- see

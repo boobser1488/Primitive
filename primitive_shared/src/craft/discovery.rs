@@ -206,6 +206,60 @@ impl Discovered {
     }
 }
 
+/// Whether a kind of block can ever be in a pack, and so ever be held.
+///
+/// **The ladder's "found so far" counts out of these, not out of every
+/// row.** It was `ALL_BLOCK_IDS.len()`, and that table has rows nobody can
+/// carry: water, a picked bush, a sheet of ice, a lit kiln. Whatever a
+/// player did, the count stopped short of its total -- a number with a
+/// scale nobody could reach is no scale (the owner asked, 2026-10-27).
+///
+/// A kind is carried when the game hands it over somewhere: it is placed
+/// from the pack (so it was in it), it is an item (an id with no cell in
+/// the world exists only to be carried), a block breaks into it, a recipe
+/// makes it, it is a plant dug up with its root (`garden::transplantable`:
+/// a fern in the pack is a fern held, though no palette places one). Asked
+/// of the tables rather than written as a list, so
+/// a block added tomorrow is counted the day it can be had and not before.
+/// What is held but not here (a `/give` of a lit kiln) is not counted on
+/// top: the held side of the ladder is filtered by the same question.
+pub fn can_be_held(kind: BlockId) -> bool {
+    static CARRIED: std::sync::OnceLock<Vec<BlockId>> = std::sync::OnceLock::new();
+    let carried = CARRIED.get_or_init(|| {
+        let mut kinds: Vec<BlockId> = crate::types::ALL_BLOCK_IDS
+            .iter()
+            .map(|&(id, _)| id)
+            .filter(|&id| {
+                crate::types::is_placeable(id)
+                    || crate::types::is_item(id)
+                    || crate::garden::transplantable(id)
+            })
+            .chain(crate::types::ALL_BLOCK_IDS.iter().filter_map(|&(id, _)| crate::blocks::definition(id).drop))
+            .chain(crate::crafting::RECIPES.iter().filter(|recipe| !crate::crafting::is_retired(recipe)).map(|recipe| recipe.output.0))
+            .map(block_kind)
+            .filter(|&kind| is_known_block(kind))
+            .collect();
+        kinds.sort_unstable();
+        kinds.dedup();
+        kinds
+    });
+    carried.binary_search(&block_kind(kind)).is_ok()
+}
+
+/// How many kinds can be held at all: the ladder's total. See
+/// [`can_be_held`].
+pub fn kinds_to_hold() -> usize {
+    crate::types::ALL_BLOCK_IDS.iter().filter(|&&(id, _)| can_be_held(id)).count()
+}
+
+impl Discovered {
+    /// How many kinds held are ones that can be held: the ladder's count,
+    /// never more than [`kinds_to_hold`].
+    pub fn held_of_what_can_be(&self) -> usize {
+        self.kinds.iter().filter(|&&kind| can_be_held(kind)).count()
+    }
+}
+
 #[cfg(test)]
 #[path = "discovery_tests.rs"]
 mod tests;

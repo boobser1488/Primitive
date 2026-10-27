@@ -163,3 +163,28 @@ fn a_granite_pebble_or_a_fir_log_in_the_hand_counts_as_the_stone_or_the_log_a_ro
     let knapped = recipe_making(crate::types::BLOCK_COBBLESTONE, &[BLOCK_PEBBLE]);
     assert_eq!(hands.of(knapped), Knowledge::Hidden, "granite pebbles were read as the common ones a rubble row names exactly");
 }
+
+#[test]
+fn everything_the_ladder_counts_can_be_carried_and_water_cannot() {
+    use crate::types::{ALL_BLOCK_IDS, BLOCK_ICE_SHEET, BLOCK_WATER};
+    assert!(!can_be_held(BLOCK_WATER), "water is swum through, not carried");
+    assert!(!can_be_held(BLOCK_ICE_SHEET), "a sheet of ice gives nothing back");
+    for kind in [BLOCK_STICK, BLOCK_LOG, BLOCK_COPPER_INGOT, BLOCK_BRONZE_INGOT, BLOCK_TIN_INGOT, BLOCK_PLANKS] {
+        assert!(can_be_held(kind), "{kind} is carried on the way up the ladder");
+    }
+    let total = kinds_to_hold();
+    assert!(total < ALL_BLOCK_IDS.len() && total > ALL_BLOCK_IDS.len() / 2, "{total} of {}", ALL_BLOCK_IDS.len());
+    if std::env::var("LIST_UNCARRIED").is_ok() {
+        for &(id, name) in ALL_BLOCK_IDS.iter().filter(|&&(id, _)| !can_be_held(id)) {
+            println!("uncarried {id} {name}");
+        }
+    }
+}
+
+#[test]
+fn a_player_who_has_held_everything_has_found_all_of_it_and_no_more() {
+    let everything = Discovered::from_kinds(crate::types::ALL_BLOCK_IDS.iter().map(|&(id, _)| id));
+    assert_eq!(everything.held_of_what_can_be(), kinds_to_hold());
+    let some = Discovered::from_kinds([BLOCK_STICK, crate::types::BLOCK_WATER]);
+    assert_eq!(some.held_of_what_can_be(), 1, "water given by a command is not a find");
+}
