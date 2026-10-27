@@ -3514,8 +3514,10 @@ fn a_full_hollow_log_in_a_full_pool_is_water_at_rest_and_never_writes_a_cell() {
 
 #[test]
 fn a_full_hollow_log_drains_through_its_open_end_and_loses_nothing() {
-    // A log full of water with an open floor of a channel past one end.
-    let world = a_channel(-6..=-7, 0);
+    // A log full of water with an open floor of a channel past one end, and
+    // no pool behind it.
+    let world = a_channel(-6..=-6, 0);
+    world.put(-6, 1, 0, BLOCK_STONE);
     world.put(2, 1, 0, BLOCK_AIR);
     for x in 1..=6 {
         world.put(x, 1, -1, BLOCK_STONE);

@@ -83,7 +83,7 @@ fn a_player_does_not_fit_in_the_core_and_a_hare_does() {
     // body is narrower than the core (0.6 against 0.625) and a crawling one
     // keeps its whole collider (`downed::CRAWL_EYE`). If crawling ever
     // shrinks the collider, this is the test that has to be argued again.
-    assert!(crate::geometry::PLAYER_HEIGHT > 1.0, "a body shorter than a cell would crawl into a hollow log");
+    const { assert!(crate::geometry::PLAYER_HEIGHT > 1.0, "a body shorter than a cell would crawl into a hollow log") };
     let hare = crate::animals::Species::Hare;
     assert!(fits_in_core(hare.width(), hare.height()), "a hare does not fit in a hollow log");
     let frog = crate::animals::Species::Frog;

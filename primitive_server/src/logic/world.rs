@@ -204,8 +204,11 @@ pub struct World {
     /// Held levels written since the tick last sent them
     /// ([`World::take_held_changes`]): the block under them did not change,
     /// so no block change carries them to the clients.
-    held_changes: std::sync::Mutex<Vec<((i32, i32, i32), u8)>>,
+    held_changes: std::sync::Mutex<Vec<HeldChange>>,
 }
+
+/// A held level written: the cell, and the eighths now in it.
+pub type HeldChange = ((i32, i32, i32), u8);
 
 /// The file the held water's overlay is saved in, beside `edits.bin`: a file
 /// of its own, so a save written before it reads as one with none, and the
@@ -1124,7 +1127,7 @@ impl World {
     }
 
     /// The held levels written since the last call, for the tick to send.
-    pub fn take_held_changes(&self) -> Vec<((i32, i32, i32), u8)> {
+    pub fn take_held_changes(&self) -> Vec<HeldChange> {
         std::mem::take(&mut *self.held_changes.lock().unwrap_or_else(|e| e.into_inner()))
     }
 

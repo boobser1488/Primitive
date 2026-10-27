@@ -9836,7 +9836,8 @@ pub(crate) fn hollow_log_block(
     const IN_X_MINUS: u8 = 1 << 3;
     const IN_Z_PLUS: u8 = 1 << 4;
     const IN_Z_MINUS: u8 = 1 << 5;
-    let walls: [([f32; 3], [f32; 3], [u32; 6], u8, u8); 4] = [
+    type Wall = ([f32; 3], [f32; 3], [u32; 6], u8, u8);
+    let walls: [Wall; 4] = [
         ([0.0, 0.0, 0.0], [lo, 16.0, 16.0], [end, end, inside, bark, bark, bark], IN_X_PLUS, 0),
         ([hi, 0.0, 0.0], [16.0, 16.0, 16.0], [end, end, bark, inside, bark, bark], IN_X_MINUS, 0),
         ([lo, 0.0, 0.0], [hi, 16.0, lo], [end, end, bark, bark, inside, bark], IN_Z_PLUS, IN_X_PLUS | IN_X_MINUS),
