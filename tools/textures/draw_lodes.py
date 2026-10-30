@@ -73,28 +73,59 @@ def shade(col, k):
 
 def coal(host, rng):
     px = [row[:] for row in host]
-    # A seam: a band right across the face, at the same height on both
-    # edges, so a wall of coal blocks is one seam and not a row of tiles.
-    th = vnoise(random.Random(11), 2)
+    # **Lumps and lenses, not a ruled band.** The first picture was a seam
+    # straight across the face at the same height on both edges, so a wall
+    # of coal tiled into one seam -- and every block of it read as two
+    # pressed black stripes with a ruler ("угольную руду перерисуй она
+    # слишком ровная", 2026-10-30). Coal in a face is irregular: fat lenses
+    # that pinch out, smaller lumps beside them, the black broken along its
+    # cleat into blocky edges. A lumpy field of different-sized bodies
+    # (`blob_field`, wrapped, so a face still tiles without a seam at its
+    # edge) is cut to whole pixels and then squared off along the cleat.
+    # **Flat lenses along the bedding, not round blobs**: round bodies of
+    # three sizes read as a paw print. Each body is long and thin and lies a
+    # little off the level (cx, cy, half length, half thickness, tilt), and
+    # no two are the same length, so no shape repeats across the face.
+    # Placed off any pattern a face reads into: a pair side by side over a
+    # wide one is a smiling face ("смайлик", the rule written beside the
+    # water), so the biggest lens runs long and low across one corner, the
+    # next stands high on the far side, and the small ones sit at heights
+    # neither of those has.
+    lenses = [(10.5, 4.0, 5.4, 2.0, -0.14), (3.0, 8.5, 2.8, 1.4, 0.20), (6.5, 13.5, 3.8, 1.5, 0.05),
+              (14.0, 10.5, 2.2, 1.0, -0.30)]
+    nz = vnoise(random.Random(31), 8)
+    f = [[-9.0] * N for _ in range(N)]
     for y in range(N):
         for x in range(N):
-            c1 = 5.0 + (th[0][x] - 0.5) * 1.6
-            w1 = 1.3 + th[8][x] * 0.9
-            d1 = abs(y + 0.5 - c1)
-            # ...and a lens under it that pinches out inside the face.
-            d2 = abs(y + 0.5 - 11.5) + max(0.0, abs(x + 0.5 - 8.5) - 4.5) * 0.9
-            inside = d1 < w1 or d2 < 1.0
-            edge = (w1 <= d1 < w1 + 0.9) or (1.0 <= d2 < 1.7)
-            if inside:
-                base = [30, 29, 33]
-                k = 1.0 + (rng.random() - 0.5) * 0.25
+            best = -9.0
+            for (cx, cy, a, b, t) in lenses:
+                dx = (x + 0.5 - cx + N / 2) % N - N / 2
+                dy = (y + 0.5 - cy + N / 2) % N - N / 2
+                u, w = dx * math.cos(t) + dy * math.sin(t), -dx * math.sin(t) + dy * math.cos(t)
+                best = max(best, 1.0 - math.hypot(u / a, w / b))
+            f[y][x] = best + (nz[y][x] - 0.5) * 0.7
+    tone = vnoise(random.Random(32), 4)
+    for y in range(N):
+        for x in range(N):
+            v = f[y][x]
+            # The cleat: a body's edge snaps to the nearer of two directions,
+            # so it ends in steps and corners rather than a smooth curve.
+            if (x + 2 * y) % 5 == 0:
+                v -= 0.08
+            if v > 0.0:
+                l = lit(f, x, y)
+                base = [30, 29, 33] if tone[y][x] > 0.45 else [22, 21, 25]
+                k = 1.0 + max(-0.2, min(0.25, l * 0.9))
                 px[y][x] = shade(base, k)
-            elif edge:
-                px[y][x] = blend(px[y][x], [40, 38, 40], 0.55)
-    # Vitreous glints, in short streaks along the bedding, never lone dots.
-    for (x, y, n) in [(2, 5, 3), (10, 4, 2), (13, 6, 2), (6, 12, 2)]:
-        for i in range(n):
-            px[y][(x + i) % N] = [78, 78, 88] if i == 0 else [58, 58, 66]
+            elif v > -0.28:
+                # The rock beside the coal is stained by it, a rim of soot.
+                px[y][x] = blend(px[y][x], [44, 41, 43], 0.5)
+    # Vitreous glints on the lit faces of the larger bodies: short streaks of
+    # two along the cleat, never a lone dot.
+    for (x, y) in [(3, 3), (8, 10), (11, 12)]:
+        if f[y][x] > 0.2 and f[y][(x + 1) % N] > 0.2:
+            px[y][x] = [84, 84, 94]
+            px[y][(x + 1) % N] = [62, 62, 70]
     return px
 
 
