@@ -1211,9 +1211,8 @@ unsafe extern "C" fn player_is_operator(handle: HostHandle, player: PlayerId) ->
     if context.options.local_operator {
         return true;
     }
-    let Some(uuid) = h.uuid else { return false };
-    let profiles = context.profiles.lock().unwrap_or_else(|e| e.into_inner());
-    profiles.is_operator(uuid)
+    // ...и тот же отказ имени без пароля: см. `crate::profile_says_operator`.
+    crate::profile_says_operator(context, &h) == Some(true)
 }
 
 // ----------------------------------------------------------- inventory

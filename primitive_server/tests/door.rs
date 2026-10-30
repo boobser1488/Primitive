@@ -612,6 +612,190 @@ async fn a_window_answer_that_does_not_fit_its_window_reaches_no_plugin() {
     server.stop().await;
 }
 
+/// A shared server's edges with the embedded one's quiet: nobody is an
+/// operator for being here, the way `RunOptions::standalone` has it.
+fn shared() -> RunOptions {
+    RunOptions { local_operator: false, local_world: false, ..RunOptions::embedded() }
+}
+
+/// What the server answers `AmIAnOperator` with, from a client in the world.
+async fn asks_whether_operator(client: &mut Client) -> Option<bool> {
+    client.send(ClientMessage::AmIAnOperator).await;
+    client
+        .wait_for(5.0, |m| match m {
+            ServerMessage::Operator { yes } => Some(*yes),
+            _ => None,
+        })
+        .await
+}
+
+/// Knocks until the name is free (the last session under it may still be
+/// leaving) and returns the client with its first word.
+async fn knock_until_free(address: &str, login: impl Fn() -> Login) -> (Client, ServerMessage) {
+    loop {
+        let mut attempt = Client::knock(address, login()).await;
+        match first_word(&mut attempt).await {
+            ServerMessage::Rejected(DisconnectReason::Other(why)) if why.contains("already logged in") => {
+                tokio::time::sleep(Duration::from_millis(50)).await
+            }
+            word => return (attempt, word),
+        }
+    }
+}
+
+#[tokio::test]
+async fn an_operators_name_with_no_password_gives_whoever_types_it_no_operator_rights() {
+    let server = primitive_server::start(settings(), shared()).await.expect("start");
+    let address = server.address().to_string();
+
+    // The owner plays once, sets a password, is made an operator -- and
+    // then the password is taken away (`/resetpassword`, or a save from
+    // before passwords): an operator record behind an open door.
+    let mut owner = Client::knock(&address, Login::named("Owner")).await;
+    assert!(matches!(first_word(&mut owner).await, ServerMessage::Welcome { .. }));
+    owner.send(ClientMessage::Disconnect).await;
+    drop(owner);
+    server.credentials().set_password("owner", &test_password()).unwrap();
+    let said = server.console_command("/op Owner").join("\n");
+    assert!(said.contains("now an operator"), "{said}");
+    assert!(server.credentials().clear("owner"));
+
+    // Somebody else types the name, with nothing else.
+    let (mut impostor, word) = knock_until_free(&address, || Login::named("owner")).await;
+    assert!(matches!(word, ServerMessage::Welcome { .. }), "{word:?}");
+    assert_eq!(
+        asks_whether_operator(&mut impostor).await,
+        Some(false),
+        "a name typed at an open door came in with the operator's rights"
+    );
+    impostor.send(ClientMessage::Chat("/time 0.5".into())).await;
+    let refused = impostor
+        .wait_for(5.0, |m| match m {
+            ServerMessage::Chat { text, .. } if text.contains("operator-only") => Some(()),
+            _ => None,
+        })
+        .await;
+    assert!(refused.is_some(), "an operator command ran for a name with no password");
+    server.stop().await;
+}
+
+#[tokio::test]
+async fn an_operator_who_comes_in_without_a_password_is_told_to_set_one() {
+    let server = primitive_server::start(settings(), shared()).await.expect("start");
+    let address = server.address().to_string();
+    let mut owner = Client::knock(&address, Login::named("keeper")).await;
+    assert!(matches!(first_word(&mut owner).await, ServerMessage::Welcome { .. }));
+    owner.send(ClientMessage::Disconnect).await;
+    drop(owner);
+    server.credentials().set_password("keeper", &test_password()).unwrap();
+    server.console_command("/op keeper");
+    server.credentials().clear("keeper");
+
+    let (mut keeper, _) = knock_until_free(&address, || Login::named("keeper")).await;
+    let told = keeper
+        .wait_for(5.0, |m| match m {
+            ServerMessage::Chat { from: None, text, .. } if text.contains("password") => Some(text.clone()),
+            _ => None,
+        })
+        .await;
+    assert!(told.is_some(), "an operator let in as a plain player was not told why");
+    server.stop().await;
+}
+
+#[tokio::test]
+async fn an_operator_who_signs_in_with_a_password_or_a_device_key_keeps_the_rights() {
+    let folder = PluginFolder::with_auth();
+    let server = server_with_auth(&folder, |_| {}).await;
+    let address = server.address().to_string();
+    let password = test_password();
+
+    let mut first = Client::knock(&address, Login::named("warden")).await;
+    let (welcomed, key) = first.sign_in(&password).await;
+    assert!(welcomed);
+    let key = key.expect("no device key");
+    let said = server.console_command("/op warden").join("\n");
+    assert!(said.contains("now an operator"), "{said}");
+    assert_eq!(asks_whether_operator(&mut first).await, Some(true), "by password");
+    first.send(ClientMessage::Disconnect).await;
+    drop(first);
+
+    let (mut again, word) = knock_until_free(&address, || Login {
+        username: "warden".into(),
+        server_password: String::new(),
+        device_key: key.clone(),
+        mods: Vec::new(),
+    })
+    .await;
+    assert!(matches!(word, ServerMessage::Welcome { .. }), "{word:?}");
+    assert_eq!(asks_whether_operator(&mut again).await, Some(true), "by device key");
+    server.stop().await;
+}
+
+#[tokio::test]
+async fn an_operators_name_with_no_password_cannot_be_claimed_by_choosing_one_at_the_door() {
+    let folder = PluginFolder::with_auth();
+    let server = server_with_auth(&folder, |_| {}).await;
+    let address = server.address().to_string();
+
+    // An operator whose password was taken away (`/resetpassword`).
+    let mut owner = Client::knock(&address, Login::named("chief")).await;
+    assert!(owner.sign_in(&test_password()).await.0);
+    let said = server.console_command("/op chief").join("\n");
+    assert!(said.contains("now an operator"), "{said}");
+    owner.send(ClientMessage::Disconnect).await;
+    drop(owner);
+    assert!(server.credentials().clear("chief"));
+
+    // Whoever comes first is offered "choose a password" by the plugin --
+    // and choosing one must not make them the operator.
+    let (mut claimant, word) = knock_until_free(&address, || Login::named("chief")).await;
+    let ServerMessage::OpenForm { id, elements, .. } = word else {
+        panic!("no window: {word:?}");
+    };
+    assert_eq!(id, "auth_new");
+    let chosen = test_password();
+    claimant.submit(id, &elements, &chosen).await;
+    let heard = claimant.everything(2.0).await;
+    assert!(
+        !heard.iter().any(|m| matches!(m, ServerMessage::Welcome { .. })),
+        "a stranger chose the operator's password and walked in: {heard:?}"
+    );
+    assert!(!server.credentials().has_password("chief"), "the operator's name was given a stranger's password");
+    server.stop().await;
+}
+
+#[tokio::test]
+async fn op_refuses_a_name_with_no_password_and_says_why() {
+    let server = primitive_server::start(settings(), shared()).await.expect("start");
+    let address = server.address().to_string();
+    let mut plain = Client::knock(&address, Login::named("plain")).await;
+    assert!(matches!(first_word(&mut plain).await, ServerMessage::Welcome { .. }));
+
+    let said = server.console_command("/op plain").join("\n");
+    assert!(!said.contains("now an operator"), "{said}");
+    assert!(said.contains("password"), "the refusal does not say why: {said}");
+    assert_eq!(asks_whether_operator(&mut plain).await, Some(false));
+
+    // With a password it goes through, as it always did.
+    server.credentials().set_password("plain", &test_password()).unwrap();
+    let said = server.console_command("/op plain").join("\n");
+    assert!(said.contains("now an operator"), "{said}");
+    server.stop().await;
+}
+
+#[tokio::test]
+async fn a_server_where_everyone_is_an_operator_will_not_listen_beyond_this_machine() {
+    // `local_operator` is the singleplayer world's switch, and safe only
+    // because that world is bound to loopback. On an address the network
+    // reaches it would make every stranger an operator.
+    let open = ServerSettings { bind_addr: "0.0.0.0:0".to_string(), ..settings() };
+    let refused = primitive_server::start(open, RunOptions::embedded()).await;
+    assert!(refused.is_err(), "a world with everyone an operator listened on every address");
+    // ...and the same world on loopback starts as it always has.
+    let server = primitive_server::start(settings(), RunOptions::embedded()).await.expect("start");
+    server.stop().await;
+}
+
 /// **What the seal costs, measured.** A tool rather than a check: it
 /// prints the numbers `CHANGELOG.md` quotes.
 ///

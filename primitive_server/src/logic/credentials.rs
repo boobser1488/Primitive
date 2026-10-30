@@ -74,9 +74,80 @@ pub const MIN_PASSWORD_CHARS: usize = 4;
 /// The longest, so a client cannot hand the hash a megabyte.
 pub const MAX_PASSWORD_CHARS: usize = 128;
 
+/// How many argon2 runs the whole process does at once.
+///
+/// **Each run is 19 MiB and tens of milliseconds of one core**, which is
+/// the point of it for a stolen file and the danger of it for a server: a
+/// crowd at the door -- each knock with a guess at the server's password,
+/// or a player answering a password window as fast as the window allows
+/// -- was a crowd of runs, each on its own blocking thread, and the
+/// server's memory and cores were whatever the crowd decided. Three is
+/// enough for people logging in (one login is one run, done before the
+/// next person has finished typing) and a ceiling of under 60 MiB however
+/// many are asking. Every run, whoever asks for it, takes a turn here:
+/// `hash_password` and `verify_password` are the only two ways in.
+pub const ARGON2_AT_ONCE: usize = 3;
+
+/// The turns, counted. A plain mutex and condvar rather than tokio's
+/// semaphore because the runs themselves happen on blocking threads, the
+/// console's and tests' included, where there is nothing to `.await`.
+struct Turns {
+    running: Mutex<usize>,
+    freed: std::sync::Condvar,
+}
+
+static TURNS: Turns = Turns { running: Mutex::new(0), freed: std::sync::Condvar::new() };
+
+/// One argon2 run's turn, given back when it is dropped.
+struct Turn;
+
+impl Turn {
+    fn take() -> Self {
+        let mut running = TURNS.running.lock().unwrap_or_else(|e| e.into_inner());
+        while *running >= ARGON2_AT_ONCE {
+            running = TURNS.freed.wait(running).unwrap_or_else(|e| e.into_inner());
+        }
+        *running += 1;
+        Turn
+    }
+}
+
+impl Drop for Turn {
+    fn drop(&mut self) {
+        let mut running = TURNS.running.lock().unwrap_or_else(|e| e.into_inner());
+        *running -= 1;
+        TURNS.freed.notify_one();
+    }
+}
+
+/// How many argon2 runs are going on right now.
+#[cfg(test)]
+pub(crate) fn argon2_running() -> usize {
+    *TURNS.running.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// The queue in front of the turns, for callers on the runtime.
+///
+/// **A second count, of the same size, and it is not redundant.** The turns
+/// alone bound the runs but not the blocking threads waiting for one: every
+/// knock handed to `spawn_blocking` would park a thread of its own on the
+/// condvar, and tokio makes up to five hundred of those. Waiting here
+/// instead is a task -- a few hundred bytes -- and only a caller holding
+/// one of these permits is handed a thread at all.
+static QUEUE: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(ARGON2_AT_ONCE);
+
+/// Runs `work` (which hashes or checks a password) off the runtime's
+/// threads, waiting its turn among every other argon2 run in the process.
+/// `None` only if the work panicked.
+pub async fn off_the_runtime<T: Send + 'static>(work: impl FnOnce() -> T + Send + 'static) -> Option<T> {
+    let _permit = QUEUE.acquire().await.ok()?;
+    tokio::task::spawn_blocking(work).await.ok()
+}
+
 /// Hashes a password, argon2id, fresh salt.
 pub fn hash_password(password: &str) -> String {
     let salt = SaltString::encode_b64(&random_bytes::<16>()).expect("sixteen bytes is a valid salt");
+    let _turn = Turn::take();
     Argon2::default()
         .hash_password(password.as_bytes(), &salt)
         .expect("the default parameters hash any input")
@@ -88,8 +159,30 @@ pub fn hash_password(password: &str) -> String {
 /// one, which would otherwise be the password nobody set.
 pub fn verify_password(stored: &str, password: &str) -> bool {
     match PasswordHash::new(stored) {
-        Ok(parsed) => Argon2::default().verify_password(password.as_bytes(), &parsed).is_ok(),
+        Ok(parsed) => {
+            let _turn = Turn::take();
+            Argon2::default().verify_password(password.as_bytes(), &parsed).is_ok()
+        }
         Err(_) => false,
+    }
+}
+
+/// The places a guess at the server's password is counted against: the
+/// address itself, and for IPv6 the /64 it is in.
+///
+/// **A /64 is one subscriber**: it is what a home or a phone is handed, and
+/// every one of its eighteen billion billion addresses is theirs to knock
+/// from. Counted per address alone, a guesser on IPv6 simply never met the
+/// wait. An IPv4 address written the IPv6 way (`::ffff:a.b.c.d`, which is
+/// how a dual-stack socket reports one) is the IPv4 address, or it would
+/// be two counts for one machine.
+fn guess_counts(address: IpAddr) -> Vec<IpAddr> {
+    match address.to_canonical() {
+        IpAddr::V4(v4) => vec![IpAddr::V4(v4)],
+        IpAddr::V6(v6) => {
+            let network = u128::from(v6) & !((1u128 << 64) - 1);
+            vec![IpAddr::V6(v6), IpAddr::V6(std::net::Ipv6Addr::from(network))]
+        }
     }
 }
 
@@ -284,6 +377,38 @@ impl Credentials {
         Ok(())
     }
 
+    /// Sets a name's *first* password: refused if it has one by the time
+    /// the hash is ready.
+    ///
+    /// **Decided under the lock that stores it**, because the hash takes
+    /// tens of milliseconds and the question "has it one?" was asked before
+    /// them: two connections at the door under one name could both be told
+    /// "no", and the slower would quietly replace the faster's password
+    /// with its own.
+    pub fn set_first_password(&self, name: &str, password: &str) -> Result<(), String> {
+        let count = password.chars().count();
+        if !(MIN_PASSWORD_CHARS..=MAX_PASSWORD_CHARS).contains(&count) {
+            return Err(format!(
+                "a password needs {MIN_PASSWORD_CHARS} to {MAX_PASSWORD_CHARS} characters"
+            ));
+        }
+        if self.has_password(name) {
+            return Err("this name has a password already".to_string());
+        }
+        let hash = hash_password(password);
+        let mut store = self.lock();
+        let record = store.file.players.entry(key_of(name)).or_default();
+        if !record.password.is_empty() {
+            return Err("this name has a password already".to_string());
+        }
+        record.name = name.to_string();
+        record.password = hash;
+        record.devices.clear();
+        store.by_name.remove(&key_of(name));
+        self.save(&store);
+        Ok(())
+    }
+
     /// Takes a name's password and devices away, for an operator whose
     /// player forgot theirs. The next login under the name is a first one.
     pub fn clear(&self, name: &str) -> bool {
@@ -401,16 +526,33 @@ impl Credentials {
     }
 
     fn check_server_password_at(&self, stored: &str, address: IpAddr, password: &str, now: Instant) -> Check {
-        if let Some(wait) = self.lock().by_address.get(&address).and_then(|s| s.wait(now)) {
-            return Check::Shut(whole_seconds(wait));
+        let counts = guess_counts(address);
+        {
+            let store = self.lock();
+            let wait = counts.iter().filter_map(|a| store.by_address.get(a).and_then(|s| s.wait(now))).max();
+            if let Some(wait) = wait {
+                return Check::Shut(whole_seconds(wait));
+            }
         }
         let right = password.chars().count() <= MAX_PASSWORD_CHARS && verify_password(stored, password);
         let mut store = self.lock();
         if right {
-            store.by_address.remove(&address);
+            for a in &counts {
+                store.by_address.remove(a);
+            }
             Check::Right
         } else {
-            match store.by_address.entry(address).or_default().note_wrong(now) {
+            // A count per address is a map a guesser with many addresses
+            // grows; past a size nothing honest reaches, only the counts
+            // that are actually holding somebody out are kept.
+            if store.by_address.len() > 65_536 {
+                store.by_address.retain(|_, s| s.wait(now).is_some());
+            }
+            let mut longest = None;
+            for a in counts {
+                longest = longest.max(store.by_address.entry(a).or_default().note_wrong(now));
+            }
+            match longest {
                 Some(wait) => Check::Shut(whole_seconds(wait)),
                 None => Check::Wrong,
             }

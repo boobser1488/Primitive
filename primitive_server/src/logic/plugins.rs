@@ -40,6 +40,7 @@
 //! | `on_join_unverified(player, name)` | somebody is at the door (`net::gate`) | -- |
 //! | `on_form_submit(player, form, button, values)` | a window was sent | -- |
 //! | `on_form_closed(player, form)` | a window was closed unsent | -- |
+//! | `on_password(player, then, ok)` | a password errand is done (`PasswordJob`) | -- |
 //!
 //! A plugin that defines `on_join_unverified` shuts the door by being
 //! there: see `register_door_api` for the functions it lets players in with.
@@ -131,7 +132,7 @@ pub enum Value {
 /// Rejected: masking the log afterwards, by looking for the password in
 /// every line a plugin writes. It works until the plugin writes the
 /// password reversed, or a character at a time, or into `tell` instead.
-#[derive(Clone)]
+#[derive(Clone, PartialEq)]
 pub struct Secret(pub String);
 
 impl std::fmt::Debug for Secret {
@@ -255,7 +256,42 @@ pub enum Effect {
     /// Dress a player in one of the skins (`protocol::SKINS`). Everybody
     /// else sees it on the next snapshot.
     SetSkin { player: PlayerId, skin: u8 },
+    /// Check, set or change a player's password, and answer the plugin in
+    /// `on_password(player, then, ok)`. See [`PasswordJob`].
+    Password { player: PlayerId, job: PasswordJob, then: String },
 }
+
+/// What a script asked the core to do with a password.
+///
+/// **An errand, not a call**, and that is the whole reason this type
+/// exists. `check_player_password` and `set_player_password` used to hash
+/// right there in the script, and a script runs under the one lock all the
+/// plugins share: every argon2 run -- tens of milliseconds, two of them for
+/// a change of password -- was that long in which no block could break, no
+/// chat line be said and nobody join, for every player on the server. A
+/// player answering the change window as fast as it allows could keep the
+/// whole server waiting on their hashes. Now the script hands the password
+/// over and returns at once; the core hashes it after the lock is let go,
+/// in the process-wide queue (`credentials::ARGON2_AT_ONCE`), and calls the
+/// script back with the answer.
+///
+/// Rejected: **one lock per plugin.** It frees the other plugins but not
+/// the login plugin's own hooks, and the login plugin answers every
+/// command a player types.
+#[derive(Debug, Clone, PartialEq)]
+pub enum PasswordJob {
+    Check(Secret),
+    /// A first password at the door, or a new one for somebody in.
+    Set(Secret),
+    /// The old one checked, and only then the new one set: one errand, so
+    /// the new password never has to be kept anywhere in the script while
+    /// the old one is checked.
+    Change { old: Secret, new: Secret },
+}
+
+/// The longest `then` a script may hand a password errand: a word to tell
+/// its answers apart, not a place to keep things.
+pub const MAX_THEN_CHARS: usize = 64;
 
 /// What a script's password functions reach: the table of passwords and
 /// the door. Handed in with the snapshot rather than captured by the
@@ -1168,79 +1204,72 @@ fn register_door_api(engine: &mut Engine, state: Arc<Mutex<CallState>>) {
         lookup(&s, player).is_some_and(|(name, _, auth)| auth.credentials.has_password(&name))
     });
 
-    // **Somebody at the door may not overwrite a password that is
-    // already there.** The plugin decides when to offer "choose a
-    // password", and the one that ships offers it only when there is
-    // none -- but a plugin with that check backwards would let anybody
-    // who typed a name set a new password on it and walk in. The core
-    // refuses it whatever the plugin does; changing a password is for
-    // somebody already let in.
-    let set_password = {
+    // **The password errands** ([`PasswordJob`]): the script hands the
+    // password over and gets its answer later, in `on_password(player,
+    // then, ok)`, because hashing here would hash under the lock every
+    // plugin shares. What may be done -- nobody at the door overwrites a
+    // password, nobody claims an operator's name -- is decided by the core
+    // when it runs the errand (`password_jobs`), not here, so a script
+    // with its checks backwards still cannot get round it.
+    fn ask(state: &Arc<Mutex<CallState>>, player: i64, job: PasswordJob, then: &str) {
+        let then: String = then.chars().take(MAX_THEN_CHARS).collect();
+        state
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .effects
+            .push(Effect::Password { player: player as PlayerId, job, then });
+    }
+    let s = Arc::clone(&state);
+    engine.register_fn("check_player_password", move |player: i64, password: Secret, then: &str| {
+        ask(&s, player, PasswordJob::Check(password), then)
+    });
+    let s = Arc::clone(&state);
+    engine.register_fn("check_player_password", move |player: i64, password: &str, then: &str| {
+        ask(&s, player, PasswordJob::Check(Secret(password.to_string())), then)
+    });
+    let s = Arc::clone(&state);
+    engine.register_fn("set_player_password", move |player: i64, password: Secret, then: &str| {
+        ask(&s, player, PasswordJob::Set(password), then)
+    });
+    let s = Arc::clone(&state);
+    engine.register_fn("set_player_password", move |player: i64, password: &str, then: &str| {
+        ask(&s, player, PasswordJob::Set(Secret(password.to_string())), then)
+    });
+    let s = Arc::clone(&state);
+    engine.register_fn(
+        "change_player_password",
+        move |player: i64, old: Secret, new: Secret, then: &str| {
+            ask(&s, player, PasswordJob::Change { old, new }, then)
+        },
+    );
+    let s = Arc::clone(&state);
+    engine.register_fn(
+        "change_player_password",
+        move |player: i64, old: &str, new: &str, then: &str| {
+            let (old, new) = (Secret(old.to_string()), Secret(new.to_string()));
+            ask(&s, player, PasswordJob::Change { old, new }, then)
+        },
+    );
+    // The answers as they used to be, straight back: refused, and the
+    // refusal says where the answer went. A login plugin written for them
+    // then lets nobody in and says why, rather than letting everybody in
+    // or failing somewhere nobody looks.
+    for name in ["check_player_password", "set_player_password"] {
         let s = Arc::clone(&state);
-        move |player: i64, password: &str| -> bool {
-            let Some((name, at_door, auth)) = lookup(&s, player) else {
-                return false;
-            };
-            if at_door && auth.credentials.has_password(&name) {
-                log(&s, format!("set_player_password refused for {name}: they have one and are not let in yet"));
-                return false;
-            }
-            match auth.credentials.set_password(&name, password) {
-                Ok(()) => {
-                    // Setting it is as good as having typed it: the device
-                    // that chose a password is the device that knows it.
-                    if at_door {
-                        auth.gate.password_was_right(player as PlayerId);
-                    }
-                    true
-                }
-                Err(problem) => {
-                    log(&s, format!("set_player_password for {name}: {problem}"));
-                    false
-                }
-            }
-        }
-    };
-    let set_secret = set_password.clone();
-    engine.register_fn("set_player_password", move |player: i64, password: Secret| -> bool {
-        set_secret(player, &password.0)
-    });
-    engine.register_fn("set_player_password", move |player: i64, password: &str| -> bool {
-        set_password(player, password)
-    });
-
-    let check_password = {
-        let s = Arc::clone(&state);
-        move |player: i64, password: &str| -> bool {
-            use crate::logic::credentials::Check;
-            let Some((name, at_door, auth)) = lookup(&s, player) else {
-                return false;
-            };
-            match auth.credentials.check_password(&name, password) {
-                Check::Right => {
-                    if at_door {
-                        auth.gate.password_was_right(player as PlayerId);
-                    }
-                    true
-                }
-                Check::Wrong | Check::NoPassword => false,
-                Check::Shut(wait_secs) => {
-                    s.lock()
-                        .unwrap_or_else(|e| e.into_inner())
-                        .effects
-                        .push(Effect::ShutOut { player: player as PlayerId, wait_secs });
-                    false
-                }
-            }
-        }
-    };
-    let check_secret = check_password.clone();
-    engine.register_fn("check_player_password", move |player: i64, password: Secret| -> bool {
-        check_secret(player, &password.0)
-    });
-    engine.register_fn("check_player_password", move |player: i64, password: &str| -> bool {
-        check_password(player, password)
-    });
+        let refuse = move || -> bool {
+            log(
+                &s,
+                format!(
+                    "{name}(player, password) answers later now: call {name}(player, password, then) \
+                     and read the answer in on_password(player, then, ok)"
+                ),
+            );
+            false
+        };
+        let secret = refuse.clone();
+        engine.register_fn(name, move |_: i64, _: Secret| -> bool { secret() });
+        engine.register_fn(name, move |_: i64, _: &str| -> bool { refuse() });
+    }
 
     let s = Arc::clone(&state);
     engine.register_fn("forget_devices", move |player: i64| -> i64 {

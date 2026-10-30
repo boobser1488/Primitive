@@ -421,6 +421,17 @@ pub struct PlayerHandle {
     /// on every join and reused once it is free; this is the identity
     /// their pack and their place of exit are filed under.
     pub uuid: Option<crate::logic::profiles::Uuid>,
+    /// **Whether this session proved it is who it says**: it came in
+    /// through a password typed at the door or a device key a password
+    /// login handed out. False for anybody who walked through an open
+    /// door, which on a server without a login plugin is everybody.
+    ///
+    /// An operator's rights are filed under a *name* (`Profiles::is_operator`
+    /// by `Uuid::of_name`), and a name is only what a client typed. Without
+    /// this, an operator whose name had no password was an operator for
+    /// whoever typed it first -- the whole server handed over for a guess
+    /// at a name that `/list` printed. See `crate::profile_says_operator`.
+    pub proven: bool,
     pub addr: SocketAddr,
     pub joined_at: Instant,
 
@@ -469,6 +480,7 @@ impl PlayerHandle {
             id,
             username,
             uuid: None,
+            proven: false,
             addr,
             joined_at: Instant::now(),
             tx,

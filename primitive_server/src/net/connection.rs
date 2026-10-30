@@ -244,10 +244,14 @@ async fn run_connection(
             refuse(&mut write_half, DisconnectReason::ServerPassword { wrong: false }).await;
             return Ok(());
         }
-        // Slow on purpose (argon2), so off the runtime's own threads.
+        // Slow on purpose (argon2), so off the runtime's own threads -- and
+        // in the process-wide queue every argon2 run waits in
+        // (`credentials::ARGON2_AT_ONCE`): a knock per guess from many
+        // addresses was a blocking thread and 19 MiB per knock, with
+        // nothing counting how many at once.
         let credentials = Arc::clone(&ctx.credentials);
         let ip = addr.ip();
-        let check = tokio::task::spawn_blocking(move || {
+        let check = crate::logic::credentials::off_the_runtime(move || {
             credentials.check_server_password(&stored, ip, &server_password)
         })
         .await
@@ -286,10 +290,16 @@ async fn run_connection(
     // settings say -- a password that a server stopped asking for would be
     // a password that keeps nobody out. See `net::gate`.
     let key_ok = !device_key.is_empty() && ctx.credentials.check_device_key(&username, &device_key);
+    // Whether this session proved its name, which is what an operator
+    // record is believed on (`PlayerHandle::proven`): a device key, or a
+    // password checked by the core at the door. A plugin's bare
+    // `mark_verified` is a door opened, not a name proved.
+    let mut proven = key_ok;
     if !key_ok && (crate::door_is_shut(&ctx) || ctx.credentials.has_password(&username)) {
         match wait_at_door(&ctx, id, &username, addr, &mut incoming, &mut write_half).await? {
             Door::Out => return Ok(()),
             Door::In { by_password } => {
+                proven = by_password;
                 if by_password {
                     // The device that just typed the password is given a
                     // key, so it does not have to type it again.
@@ -341,6 +351,7 @@ async fn run_connection(
         .with_wrap(ctx.world.wrap()),
     );
     player.uuid = Some(restored.uuid);
+    player.proven = proven;
     {
         // Seeded before anyone can see the handle: the tick loop reads
         // this state, and a player who flickers through spawn with an
@@ -435,6 +446,27 @@ async fn run_connection(
         grass: ctx.settings.grass_density,
         clock_jumps: ctx.clock.jumps(),
     });
+
+    // **An operator who proved nothing is told so**, once, on arrival:
+    // their record says operator and the server will not believe it from a
+    // name alone (`crate::profile_says_operator`). Said rather than left to
+    // be found by a refusal, because the person most likely to read it is
+    // the real owner on a server whose door was never shut, and what they
+    // need to know is what to do.
+    if !ctx.options.local_operator && !proven {
+        let listed = ctx.profiles.lock().unwrap_or_else(|e| e.into_inner()).is_operator(restored.uuid);
+        if listed {
+            handle.send(ServerMessage::Chat {
+                from: None,
+                username: "server".to_string(),
+                text: "your name is an operator here but has no password, so you play as an                        ordinary player: anybody could have typed it. To have the rights back,                        /deop the name from the server console, come in and choose a password,                        and /op it again"
+                    .to_string(),
+            });
+            if ctx.options.logging {
+                println!("[auth] {username} is an operator with no password: let in as a player");
+            }
+        }
+    }
 
     // **A death the server never finished**, finished now: a body saved
     // dead with its things still on it is left where it lay, and the
@@ -879,10 +911,7 @@ fn closed_form(
 /// `commands::permission_for` -- the rule the chat path and the give
 /// menu's question both go through.
 fn permission_of(ctx: &Arc<Context>, handle: &Arc<PlayerHandle>) -> crate::logic::commands::Permission {
-    let profile_says = handle.uuid.map(|uuid| {
-        let profiles = ctx.profiles.lock().unwrap_or_else(|e| e.into_inner());
-        profiles.is_operator(uuid)
-    });
+    let profile_says = crate::profile_says_operator(ctx, handle);
     crate::logic::commands::permission_for(ctx.options.local_operator, profile_says)
 }
 

@@ -185,8 +185,9 @@ fn on_tick(tick) {
 | `close_form(player, id)` | закрыть окно |
 | `mark_verified(player)` | впустить игрока от двери в мир |
 | `kick(player, reason)` | отключить; у двери — отказ с этими словами |
-| `set_player_password(player, pw)` | задать пароль (хранится в ядре хешем argon2id); стоящему у двери нельзя перезаписать уже существующий; смена пароля забывает все устройства |
-| `check_player_password(player, pw)` | верен ли пароль; пять неверных подряд — ядро само выставит игрока с растущей паузой |
+| `set_player_password(player, pw, then)` | задать пароль (хранится в ядре хешем argon2id); ответ придёт в `on_password`. Стоящему у двери нельзя перезаписать уже существующий, а имени оператора пароль задаёт только сессия, уже доказавшая это имя; смена пароля забывает все устройства |
+| `check_player_password(player, pw, then)` | проверить пароль; ответ придёт в `on_password`. Пять неверных подряд — ядро само выставит игрока с растущей паузой |
+| `change_player_password(player, old, new, then)` | проверить старый и, если верен, задать новый — одним поручением; ответ в `on_password` |
 | `has_player_password(player)` | есть ли у имени пароль |
 | `forget_devices(player)` | забыть ключи всех устройств игрока; вернёт, сколько было |
 | `device_count(player)` | сколько устройств помнит сервер |
@@ -216,6 +217,14 @@ fn on_tick(tick) {
 Плагин **никогда не видит и не хранит хеш**: пароли, ключи устройств и счёт
 неверных попыток — дело ядра.
 
+**Пароль — поручение, а не вызов.** Функции паролей возвращаются сразу, а
+ответ приходит позже в `on_password(player, then, ok)`, где `then` — слово,
+которое плагин сам передал, чтобы отличать ответы. Хеш argon2id считается
+десятки миллисекунд, и раньше он считался прямо в скрипте — под замком,
+общим для всех плагинов, так что весь сервер ждал каждый чужой пароль.
+Старые вызовы с двумя аргументами отвечают `false` и пишут в лог, куда
+делся ответ.
+
 ### Пример: вход по паролю в двадцать строк
 
 ```rhai
@@ -229,10 +238,15 @@ fn on_join_unverified(player, username) {
 }
 
 fn on_form_submit(player, form, button, values) {
-    if form == "login" && check_player_password(player, values[0]) {
-        close_form(player, form);
-        mark_verified(player);
-    } else if form == "new" && values[0] == values[1] && set_player_password(player, values[0]) {
+    if form == "login" {
+        check_player_password(player, values[0], form);
+    } else if form == "new" && values[0] == values[1] {
+        set_player_password(player, values[0], form);
+    }
+}
+
+fn on_password(player, form, ok) {
+    if ok {
         close_form(player, form);
         mark_verified(player);
     }
