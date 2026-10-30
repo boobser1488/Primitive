@@ -131,3 +131,35 @@ fn the_overhead_is_eighteen_bytes_a_record() {
     assert_eq!(sealed_size(MAX_PLAIN), MAX_PLAIN + 18);
     assert_eq!(sealed_size(MAX_PLAIN + 1), MAX_PLAIN + 1 + 36);
 }
+
+/// **What a client says before the seal fits the server's cap for it**
+/// (`BEFORE_THE_SEAL_MAX`) many times over: the hello and the client's half
+/// of the handshake exactly as `client_handshake` writes them, and the
+/// hello an old client sends with its name in it, at the longest name in
+/// four-byte characters.
+#[tokio::test]
+async fn what_a_client_says_before_the_seal_fits_its_cap_many_times_over() {
+    let mut written: Vec<u8> = Vec::new();
+    let mut silent = std::io::Cursor::new(Vec::<u8>::new());
+    // No server answers, so it fails after writing both frames.
+    let _ = client_handshake(&mut silent, &mut written).await;
+    let mut frames = Vec::new();
+    let mut at = 0;
+    while at + 4 <= written.len() {
+        let len = u32::from_be_bytes(written[at..at + 4].try_into().unwrap()) as usize;
+        frames.push(len);
+        at += 4 + len;
+    }
+    assert_eq!(frames.len(), 2, "expected a hello and a handshake: {frames:?}");
+    let old_hello = ClientMessage::Hello {
+        protocol_version: 59,
+        username: "𝔄".repeat(crate::protocol::MAX_USERNAME_LEN),
+    };
+    frames.push(frame_message(&old_hello).unwrap().len() - 4);
+    for size in frames {
+        assert!(
+            size * 8 <= BEFORE_THE_SEAL_MAX as usize,
+            "a {size}-byte frame before the seal is too near the {BEFORE_THE_SEAL_MAX} cap"
+        );
+    }
+}

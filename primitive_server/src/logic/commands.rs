@@ -172,8 +172,9 @@ impl Command {
         match self {
             // Read-only or self-affecting: anyone.
             Command::Help
+            // Names only, for a player: where everybody stands is the
+            // operator's (`run_command`'s `__LIST__`).
             | Command::List
-            | Command::Profiles
             | Command::Stats
             // Read-only, and worth being open: "what is running on this
             // server" is a question a player is entitled to an answer
@@ -194,6 +195,11 @@ impl Command {
             // looking up; the operator keeps these as tools for running
             // a server (the host of a singleplayer world is one).
             Command::Where
+            // Everyone the server has ever seen and the place each of them
+            // logged out at -- which is where they sleep, on a server where
+            // anybody may walk up to a sleeping body and empty it. It was
+            // a player's command, and it was a map to every bed.
+            | Command::Profiles
             | Command::Spawn
             | Command::Weather(None)
             | Command::Drought(None)
@@ -250,7 +256,7 @@ impl fmt::Display for ParseError {
 pub const HELP_TEXT: &[&str] = &[
     "/help                 - this list",
     "/list                 - who is online",
-    "/players              - everyone ever seen, with UUIDs",
+    "/players              - everyone ever seen, with UUIDs (operator)",
     "/where                - your position (operator)",
     "/spawn                - teleport to spawn (operator)",
     "/stats                - server counters",

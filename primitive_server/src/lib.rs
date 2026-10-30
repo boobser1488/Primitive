@@ -415,6 +415,9 @@ pub struct Context {
     pub credentials: Arc<logic::credentials::Credentials>,
     /// Who is at the door and not yet let in. See `net::gate`.
     pub gate: Arc<net::gate::Gate>,
+    /// Plugins' password errands under way, one a player. See
+    /// `logic::password_jobs`.
+    pub password_jobs: logic::password_jobs::InFlight,
     /// What the server is known by: the permanent half of every
     /// connection's handshake. See `primitive_shared::secure`.
     pub server_key: primitive_shared::secure::ServerKey,
@@ -724,6 +727,23 @@ mod run_options_tests {
         // the exact opposite failure and a much worse one.
         assert!(RunOptions::embedded().local_operator);
         assert!(!RunOptions::standalone().local_operator);
+    }
+
+    #[test]
+    fn the_startup_warning_names_every_operator_without_a_password_and_no_one_else() {
+        // No world folder: a password set here must not land in one.
+        let settings = ServerSettings { world_dir: String::new(), ..ServerSettings::default() };
+        let ctx = test_context(settings, RunOptions::standalone());
+        {
+            let mut profiles = ctx.profiles.lock().unwrap();
+            for name in ["Boss", "Guarded", "Plain"] {
+                profiles.restore(name, (0.0, 100.0, 0.0), crate::logic::survival::MAX_HEALTH);
+            }
+            profiles.set_operator("Boss", true);
+            profiles.set_operator("Guarded", true);
+        }
+        ctx.credentials.set_password("guarded", "a-long-one").unwrap();
+        assert_eq!(operators_without_passwords(&ctx), vec!["Boss".to_string()]);
     }
 
     #[test]
@@ -1884,6 +1904,17 @@ pub async fn start(settings: ServerSettings, options: RunOptions) -> anyhow::Res
         .await
         .map_err(|e| anyhow::anyhow!("could not bind {}: {e}", settings.bind_addr))?;
     let address = listener.local_addr()?;
+    // **Everyone an operator, only where only one person can knock.**
+    // `local_operator` is safe because a world inside the game is bound
+    // to loopback; the same switch on an address the network can reach
+    // hands the whole server to every stranger who connects. Refused
+    // rather than warned about, since nothing that starts that way is
+    // ever what somebody meant.
+    if options.local_operator && !address.ip().is_loopback() {
+        anyhow::bail!(
+            "refusing to start: every player would be an operator (local_operator) on {address},              which is not a loopback address"
+        );
+    }
 
     // The Rust mods, before the context: their chains are part of it
     // (`Context::rust`), and the first chunk this world makes already goes
@@ -1943,6 +1974,18 @@ pub async fn start(settings: ServerSettings, options: RunOptions) -> anyhow::Res
                 "[auth] WARNING: nobody's identity is checked here -- whoever types a name plays as \
                  that name, its pack and its operator rights included. Enable plugins/auth (or \
                  another login plugin), or set require_verification."
+            );
+        }
+        // **Every operator whose name has no password, by name.** Such a
+        // record is not believed for a session that proved nothing
+        // (`profile_says_operator`), so these are operators nobody can be
+        // -- and on a server from before that rule, names a stranger
+        // could have walked in as. Either way the owner needs the list.
+        let unguarded = operators_without_passwords(&ctx);
+        if !unguarded.is_empty() && !options.local_operator {
+            println!(
+                "[auth] WARNING: operator(s) with no password: {}. Their rights count only for a                  session that typed a password or holds a device key; give each name a password                  (/deop, choose one at the door, /op again).",
+                unguarded.join(", ")
             );
         }
         if ctx.credentials.any_passwords() && !door_wants_a_plugin(&ctx) {
@@ -2579,16 +2622,17 @@ fn build_context_keyed(
     let ctx = Arc::new(Context {
         credentials: Arc::new(credentials),
         gate: Arc::new(net::gate::Gate::new()),
+        password_jobs: Default::default(),
         server_key,
         server_password,
         chunks: chunkgen::ChunkService::start(
             Arc::clone(&world),
             settings.generator_threads,
         ),
-        registry: Arc::new(Registry::new(
-            settings.max_players,
-            settings.max_connections_per_ip,
-        )),
+        registry: Arc::new(
+            Registry::new(settings.max_players, settings.max_connections_per_ip)
+                .with_max_pending(settings.max_pending_connections),
+        ),
         clock: Arc::new(WorldClock::new(
             // **The hour the world was left at, if it has one.** The
             // clock used to start at the setting every time, so a
@@ -6112,7 +6156,17 @@ pub fn run_command(
                     handles.len(),
                     ctx.registry.peak_players()
                 )];
+                // **Where, for an operator only.** A player's `/list` used to
+                // carry every position to a tenth of a block -- a live map of
+                // everybody, for a game whose whole design is that the world
+                // is found by walking it, and on a server where a player
+                // found is a player robbed.
+                let operator = permission == commands::Permission::Operator;
                 for handle in handles {
+                    if !operator {
+                        out.push(format!("  {}", handle.username));
+                        continue;
+                    }
                     let state = handle.player_state();
                     out.push(format!(
                         "  #{} {} at ({:.1}, {:.1}, {:.1})",
@@ -6659,6 +6713,29 @@ pub fn run_command(
             // not here is the ordinary case, and requiring them to be
             // online would mean an operator has to wait for the person
             // they are trying to give the keys to.
+            // **No operator without a password.** An operator record is
+            // believed only for a session that proved its name
+            // (`profile_says_operator`), so promoting a name nobody can prove
+            // is a promotion that does nothing -- and on a server with the
+            // login plugin, a name with no password is offered "choose one"
+            // to whoever arrives first. Said, with the way through, rather
+            // than done and left to fail later. Not in a world of one's own,
+            // where every player is an operator already and nobody has one.
+            if operator && !ctx.options.local_operator && !ctx.credentials.has_password(&username) {
+                let known = ctx
+                    .profiles
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .get(crate::logic::profiles::Uuid::of_name(&username))
+                    .is_some();
+                return vec![if known {
+                    format!(
+                        "{username} has no password, and an operator without one is an operator                          for whoever types the name: they must choose a password first (the login                          plugin asks for one at the door), then /op them"
+                    )
+                } else {
+                    format!("no player called '{username}' has ever played here")
+                }];
+            }
             let change = {
                 let mut profiles = ctx.profiles.lock().unwrap_or_else(|e| e.into_inner());
                 profiles.set_operator(&username, operator)
@@ -19926,6 +20003,38 @@ pub(crate) fn door_is_shut(ctx: &Arc<Context>) -> bool {
     ctx.settings.require_verification || door_wants_a_plugin(ctx)
 }
 
+/// What the profiles say about this session's operator rights, counted
+/// only for a session that proved its name (`PlayerHandle::proven`).
+/// `None` for a handle with no profile behind it.
+///
+/// **One answer for the chat, the give menu, the rules and the native
+/// mods**, because all four used to ask `Profiles::is_operator` on their
+/// own, and the hole was the same in each: the profile is found by the
+/// name a client typed, so an operator whose name had no password was an
+/// operator for anybody who typed it at an open door. The record is not
+/// touched -- the real owner, coming in by password or device key, has
+/// their rights back on the same line -- it is only not believed for a
+/// session that proved nothing. A world of one's own never gets here
+/// (`RunOptions::local_operator` answers first, everywhere).
+pub(crate) fn profile_says_operator(ctx: &Context, handle: &net::players::PlayerHandle) -> Option<bool> {
+    let uuid = handle.uuid?;
+    let operator = ctx.profiles.lock().unwrap_or_else(|e| e.into_inner()).is_operator(uuid);
+    Some(operator && handle.proven)
+}
+
+/// Every operator whose name has no password: what the startup warning
+/// lists. See `profile_says_operator` for why it matters.
+pub(crate) fn operators_without_passwords(ctx: &Context) -> Vec<String> {
+    ctx.profiles
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .all()
+        .into_iter()
+        .filter(|p| p.operator && !ctx.credentials.has_password(&p.username))
+        .map(|p| p.username.clone())
+        .collect()
+}
+
 /// Whether a plugin is there to ask.
 pub(crate) fn door_wants_a_plugin(ctx: &Arc<Context>) -> bool {
     ctx.plugins
@@ -20054,6 +20163,11 @@ fn fire_plugin_hook(
                         wait_secs,
                     }));
                 }
+            }
+            plugins::Effect::Password { player, job, then } => {
+                // Here, after the plugins' lock is let go, and not in the
+                // script: see `plugins::PasswordJob`.
+                logic::password_jobs::begin(ctx, player, job, then);
             }
             plugins::Effect::MarkVerified { player } => {
                 // Somebody already in the world is already let in; the word
@@ -20437,6 +20551,11 @@ mod vessel_tests;
 #[cfg(test)]
 #[path = "lib_wear_tests.rs"]
 mod wear_tests;
+
+/// A password being hashed holds up nobody else's hooks.
+#[cfg(all(test, feature = "plugins"))]
+#[path = "lib_password_lock_tests.rs"]
+mod password_lock_tests;
 
 #[cfg(test)]
 mod clock_tests {

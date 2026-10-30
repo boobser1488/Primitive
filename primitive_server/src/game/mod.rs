@@ -807,8 +807,7 @@ impl Player {
         if self.ctx.options.local_operator {
             return true;
         }
-        let Some(uuid) = self.handle.uuid else { return false };
-        self.ctx.profiles.lock().unwrap_or_else(|e| e.into_inner()).is_operator(uuid)
+        crate::profile_says_operator(&self.ctx, &self.handle) == Some(true)
     }
 }
 

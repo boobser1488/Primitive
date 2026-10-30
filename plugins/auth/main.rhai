@@ -7,8 +7,8 @@
 // phone, not for every evening.
 //
 // What this script does NOT do, on purpose: keep passwords. It never sees
-// a hash and never makes one. `set_player_password`, `check_player_password`
-// and `has_player_password` are the server's own, and so is the count of
+// a hash and never makes one. `set_player_password`, `check_player_password`,
+// `change_player_password` and `has_player_password` are the server's own, and so is the count of
 // wrong answers that makes a guesser wait. A password arrives here as a
 // `Secret`, which prints as *** -- log the answer while you are working
 // on this and you will not find anybody's password in the log.
@@ -114,17 +114,13 @@ fn on_join_unverified(player, username) {
 // The answers. The password boxes are always the last ones before the
 // button, so they are counted from the end: a problem line above them
 // moves everything else down and does not move them.
+//
+// A password is never checked here, only handed to the server, which
+// answers in `on_password` below once the slow hash is done -- hashing it
+// here would make every player on the server wait for it.
 fn on_form_submit(player, form, button, values) {
     if form == "auth_login" {
-        let typed = values[-2];
-        if check_player_password(player, typed) {
-            close_form(player, form);
-            mark_verified(player);
-        } else {
-            // A guesser who keeps going is made to wait by the server
-            // itself; this only says "no".
-            ask_password(player, say("wrong"));
-        }
+        check_player_password(player, values[-2], "login");
     } else if form == "auth_new" {
         let first = values[-3];
         let second = values[-2];
@@ -132,27 +128,47 @@ fn on_form_submit(player, form, button, values) {
             ask_new_password(player, say("short"));
         } else if first != second {
             ask_new_password(player, say("mismatch"));
-        } else if set_player_password(player, first) {
-            close_form(player, form);
-            mark_verified(player);
         } else {
-            ask_new_password(player, say("failed"));
+            set_player_password(player, first, "new");
         }
     } else if form == "auth_change" {
         let old = values[-4];
         let first = values[-3];
         let second = values[-2];
-        if !check_player_password(player, old) {
-            ask_change(player, say("wrong"));
-        } else if first.len() < shortest() {
+        if first.len() < shortest() {
             ask_change(player, say("short"));
         } else if first != second {
             ask_change(player, say("mismatch"));
-        } else if set_player_password(player, first) {
-            close_form(player, form);
+        } else {
+            change_player_password(player, old, first, "change");
+        }
+    }
+}
+
+// The server's answer to one of the three above, named by the word it was
+// handed. A guesser who keeps going is made to wait by the server itself;
+// this only says "no".
+fn on_password(player, then, ok) {
+    if then == "login" {
+        if ok {
+            close_form(player, "auth_login");
+            mark_verified(player);
+        } else {
+            ask_password(player, say("wrong"));
+        }
+    } else if then == "new" {
+        if ok {
+            close_form(player, "auth_new");
+            mark_verified(player);
+        } else {
+            ask_new_password(player, say("failed"));
+        }
+    } else if then == "change" {
+        if ok {
+            close_form(player, "auth_change");
             tell(player, say("changed"));
         } else {
-            ask_change(player, say("failed"));
+            ask_change(player, say("wrong"));
         }
     }
 }

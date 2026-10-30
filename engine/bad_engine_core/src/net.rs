@@ -14,7 +14,22 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 /// boundary. Without explicit framing, the reader can desync (read a
 /// truncated or merged message) the moment two writes land in the same
 /// TCP segment. We prefix every message with its length.
-const MAX_MESSAGE_BYTES: u32 = 16 * 1024 * 1024; // sanity cap, avoid OOM from a bad length prefix
+///
+/// The cap every frame is held to unless the reader names a smaller one
+/// (`read_message_within`). Sixteen megabytes is room for anything a server
+/// sends; it is far more than anything a *client* sends, which is why the
+/// server reads its clients with a cap of its own.
+pub const MAX_MESSAGE_BYTES: u32 = 16 * 1024 * 1024;
+
+/// How much of a frame is set aside before any of it has arrived.
+///
+/// **The length in front of a frame is a claim, and it used to be paid in
+/// full up front**: four bytes saying sixteen megabytes were sixteen
+/// megabytes allocated and zeroed before the first byte of them came -- on
+/// a server, from anybody who could open a socket, as many times over as
+/// they had sockets. Now a frame grows as its bytes arrive, so what it
+/// costs is what was actually sent.
+const FIRST_ALLOCATION: usize = 16 * 1024;
 
 #[derive(Debug)]
 pub enum NetError {
@@ -87,22 +102,51 @@ where
     write_frame(writer, &frame).await
 }
 
-/// Reads one framed message.
+/// Reads one framed message, up to [`MAX_MESSAGE_BYTES`].
 pub async fn read_message<R, T>(reader: &mut R) -> Result<T, NetError>
 where
     R: AsyncReadExt + Unpin,
     T: DeserializeOwned,
 {
+    read_message_within(reader, MAX_MESSAGE_BYTES).await
+}
+
+/// Reads one framed message no longer than `max` bytes. A longer claim is
+/// refused before any of it is read: the caller knows what it expects to
+/// hear, and a server expecting a hello has no use for sixteen megabytes.
+pub async fn read_message_within<R, T>(reader: &mut R, max: u32) -> Result<T, NetError>
+where
+    R: AsyncReadExt + Unpin,
+    T: DeserializeOwned,
+{
+    let payload = read_frame_within(reader, max).await?;
+    decode_message(&payload)
+}
+
+/// The message in a payload `read_frame_within` read.
+pub fn decode_message<T: DeserializeOwned>(payload: &[u8]) -> Result<T, NetError> {
+    Ok(bincode::deserialize(payload)?)
+}
+
+/// Reads one frame's payload, no longer than `max` bytes, without reading
+/// what is in it -- for a caller that counts the bytes before it decodes.
+/// The payload grows as it arrives (see [`FIRST_ALLOCATION`]).
+pub async fn read_frame_within<R>(reader: &mut R, max: u32) -> Result<Vec<u8>, NetError>
+where
+    R: AsyncReadExt + Unpin,
+{
     let mut len_buf = [0u8; 4];
     reader.read_exact(&mut len_buf).await?;
     let len = u32::from_be_bytes(len_buf);
-    if len > MAX_MESSAGE_BYTES {
+    if len > max.min(MAX_MESSAGE_BYTES) {
         return Err(NetError::MessageTooLarge(len));
     }
-    let mut payload = vec![0u8; len as usize];
-    reader.read_exact(&mut payload).await?;
-    let msg = bincode::deserialize(&payload)?;
-    Ok(msg)
+    let mut payload = Vec::with_capacity((len as usize).min(FIRST_ALLOCATION));
+    (&mut *reader).take(u64::from(len)).read_to_end(&mut payload).await?;
+    if payload.len() != len as usize {
+        return Err(NetError::Io(std::io::ErrorKind::UnexpectedEof.into()));
+    }
+    Ok(payload)
 }
 
 #[cfg(test)]
@@ -153,5 +197,31 @@ mod tests {
         let mut cursor = std::io::Cursor::new(bytes);
         let back: Result<Message, _> = read_message(&mut cursor).await;
         assert!(matches!(back, Err(NetError::MessageTooLarge(n)) if n == MAX_MESSAGE_BYTES + 1));
+    }
+
+    /// The same for a reader's own, smaller cap -- a server reading a
+    /// hello -- and a frame inside it still reads.
+    #[tokio::test]
+    async fn a_frame_past_the_readers_own_cap_is_refused_and_one_inside_it_reads() {
+        let frame = frame_message(&Message::Clock { tick: 1, time_of_day: 0.5, days: 1.0, jumps: 0 }).unwrap();
+        let size = frame.len() as u32 - 4;
+        let mut cursor = std::io::Cursor::new(frame.clone());
+        let back: Result<Message, _> = read_message_within(&mut cursor, size - 1).await;
+        assert!(matches!(back, Err(NetError::MessageTooLarge(n)) if n == size));
+        let mut cursor = std::io::Cursor::new(frame);
+        let back: Message = read_message_within(&mut cursor, size).await.expect("a frame at the cap");
+        assert!(matches!(back, Message::Clock { tick: 1, .. }));
+    }
+
+    /// **A frame that stops short is an error, not a short message**: the
+    /// payload grows as bytes arrive, and running out before the length
+    /// said must not hand back what came as if it were all.
+    #[tokio::test]
+    async fn a_frame_cut_short_is_an_error_and_not_a_shorter_message() {
+        let mut bytes = 1000u32.to_be_bytes().to_vec();
+        bytes.extend_from_slice(&[0; 10]);
+        let mut cursor = std::io::Cursor::new(bytes);
+        let back = read_frame_within(&mut cursor, 4096).await;
+        assert!(matches!(back, Err(NetError::Io(e)) if e.kind() == std::io::ErrorKind::UnexpectedEof));
     }
 }

@@ -26,7 +26,9 @@ use tokio::io::AsyncWriteExt;
 use tokio::net::TcpStream;
 use tokio::sync::mpsc;
 
-use primitive_shared::net::{read_message, write_frame, write_message, NetError};
+use primitive_shared::net::{
+    decode_message, read_frame_within, read_message_within, write_frame, write_message, NetError,
+};
 use primitive_shared::protocol::{
     sanitize_chat, sanitize_username, BlockChange, ClientMessage, DisconnectReason, PlayerId,
     ServerMessage, PROTOCOL_VERSION,
@@ -56,7 +58,9 @@ pub async fn handle_connection(ctx: Arc<Context>, socket: TcpStream, addr: Socke
     if let Err(e) = ctx.registry.admit(addr) {
         let reason = match e {
             AdmissionError::ServerFull => DisconnectReason::ServerFull,
-            AdmissionError::TooManyConnectionsFromIp => DisconnectReason::RateLimited,
+            AdmissionError::TooManyConnectionsFromIp | AdmissionError::TooManyAtTheDoor => {
+                DisconnectReason::RateLimited
+            }
         };
         let mut socket = socket;
         let _ = write_message(&mut socket, &ServerMessage::Rejected(reason)).await;
@@ -105,9 +109,14 @@ async fn run_connection(
     // ---- hello, in plain ----
     // Bounded in time: a connection that opens and then says nothing must
     // not hold a slot indefinitely.
+    // ...and bounded in size: a hello is tens of bytes, and a longer claim
+    // is hung up on unread (`secure::BEFORE_THE_SEAL_MAX`).
     let hello = tokio::time::timeout(
         handshake_time,
-        read_message::<_, ClientMessage>(&mut read_half),
+        read_message_within::<_, ClientMessage>(
+            &mut read_half,
+            primitive_shared::secure::BEFORE_THE_SEAL_MAX,
+        ),
     )
     .await;
 
@@ -183,9 +192,19 @@ async fn run_connection(
     let (incoming_tx, mut incoming) = mpsc::channel::<Result<ClientMessage, NetError>>(64);
     let reader = {
         let mut sealed = SecureReader::new(read_half, transport);
+        let mut bytes = ByteAllowance::new(ctx.settings.inbound_bytes_per_second);
         tokio::spawn(async move {
             loop {
-                let next = read_message::<_, ClientMessage>(&mut sealed).await;
+                // Each frame held to what a client ever sends
+                // (`protocol::MAX_CLIENT_FRAME_BYTES`), and paid for in
+                // bytes before it is passed on.
+                let next = match read_frame_within(&mut sealed, primitive_shared::protocol::MAX_CLIENT_FRAME_BYTES).await {
+                    Ok(frame) => {
+                        bytes.spend(frame.len() + 4).await;
+                        decode_message::<ClientMessage>(&frame)
+                    }
+                    Err(e) => Err(e),
+                };
                 let last = next.is_err();
                 if incoming_tx.send(next).await.is_err() || last {
                     break;
@@ -244,10 +263,14 @@ async fn run_connection(
             refuse(&mut write_half, DisconnectReason::ServerPassword { wrong: false }).await;
             return Ok(());
         }
-        // Slow on purpose (argon2), so off the runtime's own threads.
+        // Slow on purpose (argon2), so off the runtime's own threads -- and
+        // in the process-wide queue every argon2 run waits in
+        // (`credentials::ARGON2_AT_ONCE`): a knock per guess from many
+        // addresses was a blocking thread and 19 MiB per knock, with
+        // nothing counting how many at once.
         let credentials = Arc::clone(&ctx.credentials);
         let ip = addr.ip();
-        let check = tokio::task::spawn_blocking(move || {
+        let check = crate::logic::credentials::off_the_runtime(move || {
             credentials.check_server_password(&stored, ip, &server_password)
         })
         .await
@@ -266,7 +289,18 @@ async fn run_connection(
         }
     }
 
-    let username = sanitize_username(&username);
+    let mut username = sanitize_username(&username);
+    // A name with nothing left in it is refused, not given a shared
+    // stand-in: see `sanitize_username`. Except in a world of one's own,
+    // where there is nobody to share it with and a blank name in the
+    // settings should not lock its owner out of their own world.
+    if username.is_empty() && ctx.options.local_world {
+        username = "player".to_string();
+    }
+    if username.is_empty() {
+        refuse(&mut write_half, DisconnectReason::Other("that name has no letters in it".to_string())).await;
+        return Ok(());
+    }
     // A name already in the world is refused at the door rather than after
     // a login window: whoever is asking, the answer would be the same.
     if ctx.registry.name_online(&username) {
@@ -286,10 +320,16 @@ async fn run_connection(
     // settings say -- a password that a server stopped asking for would be
     // a password that keeps nobody out. See `net::gate`.
     let key_ok = !device_key.is_empty() && ctx.credentials.check_device_key(&username, &device_key);
+    // Whether this session proved its name, which is what an operator
+    // record is believed on (`PlayerHandle::proven`): a device key, or a
+    // password checked by the core at the door. A plugin's bare
+    // `mark_verified` is a door opened, not a name proved.
+    let mut proven = key_ok;
     if !key_ok && (crate::door_is_shut(&ctx) || ctx.credentials.has_password(&username)) {
         match wait_at_door(&ctx, id, &username, addr, &mut incoming, &mut write_half).await? {
             Door::Out => return Ok(()),
             Door::In { by_password } => {
+                proven = by_password;
                 if by_password {
                     // The device that just typed the password is given a
                     // key, so it does not have to type it again.
@@ -341,6 +381,7 @@ async fn run_connection(
         .with_wrap(ctx.world.wrap()),
     );
     player.uuid = Some(restored.uuid);
+    player.proven = proven;
     {
         // Seeded before anyone can see the handle: the tick loop reads
         // this state, and a player who flickers through spawn with an
@@ -435,6 +476,27 @@ async fn run_connection(
         grass: ctx.settings.grass_density,
         clock_jumps: ctx.clock.jumps(),
     });
+
+    // **An operator who proved nothing is told so**, once, on arrival:
+    // their record says operator and the server will not believe it from a
+    // name alone (`crate::profile_says_operator`). Said rather than left to
+    // be found by a refusal, because the person most likely to read it is
+    // the real owner on a server whose door was never shut, and what they
+    // need to know is what to do.
+    if !ctx.options.local_operator && !proven {
+        let listed = ctx.profiles.lock().unwrap_or_else(|e| e.into_inner()).is_operator(restored.uuid);
+        if listed {
+            handle.send(ServerMessage::Chat {
+                from: None,
+                username: "server".to_string(),
+                text: "your name is an operator here but has no password, so you play as an                        ordinary player: anybody could have typed it. To have the rights back,                        /deop the name from the server console, come in and choose a password,                        and /op it again"
+                    .to_string(),
+            });
+            if ctx.options.logging {
+                println!("[auth] {username} is an operator with no password: let in as a player");
+            }
+        }
+    }
 
     // **A death the server never finished**, finished now: a body saved
     // dead with its things still on it is left where it lay, and the
@@ -623,6 +685,12 @@ async fn run_connection(
     // keeps the ground and the clock (`profiles::Profile::downed`), and the
     // next join lays them down where they were.
     crate::store_profile(&ctx, &handle);
+    // ...and a first visit that did nothing is not kept: see
+    // `Profiles::forget_if_idle`.
+    if let Some(uuid) = handle.uuid {
+        let spawn = ctx.world.spawn_point();
+        ctx.profiles.lock().unwrap_or_else(|e| e.into_inner()).forget_if_idle(uuid, spawn);
+    }
     // ...and off the oars of any raft, which would otherwise keep a rower
     // nobody can reach: nobody else could take them until the raft broke.
     crate::rafts::forget(&ctx, id);
@@ -672,11 +740,51 @@ async fn run_connection(
     read_result
 }
 
+/// **What one client may send, in bytes**, and the wait when it has sent
+/// more.
+///
+/// The anticheat counts *messages* a second, and a message can be anything
+/// up to the frame cap: two hundred of them a second at sixty-four
+/// kilobytes is twelve megabytes a second to decrypt and decode, from one
+/// connection. Counted in bytes, a client over its share is not kicked --
+/// a burst of chunk requests or a mod's message is not misbehaviour -- it
+/// is simply read later: the reader waits, the socket fills, and TCP slows
+/// the sender down at no cost to anybody else.
+struct ByteAllowance {
+    per_second: f64,
+    left: f64,
+    last: tokio::time::Instant,
+}
+
+impl ByteAllowance {
+    fn new(per_second: u32) -> Self {
+        // Never below one largest frame a second, or a frame at the cap
+        // would wait for ever.
+        let per_second = f64::from(per_second.max(primitive_shared::protocol::MAX_CLIENT_FRAME_BYTES));
+        Self { per_second, left: per_second, last: tokio::time::Instant::now() }
+    }
+
+    async fn spend(&mut self, bytes: usize) {
+        let now = tokio::time::Instant::now();
+        let earned = now.duration_since(self.last).as_secs_f64() * self.per_second;
+        self.last = now;
+        // A second's worth may be sent at once, and no more saved up.
+        self.left = (self.left + earned).min(self.per_second) - bytes as f64;
+        if self.left < 0.0 {
+            tokio::time::sleep(Duration::from_secs_f64(-self.left / self.per_second)).await;
+        }
+    }
+}
+
 /// Says why, sealed, and lets the caller hang up. Best-effort: a client
 /// that has already gone is not owed an explanation.
 async fn refuse<W: tokio::io::AsyncWrite + Unpin>(writer: &mut W, reason: DisconnectReason) {
     let _ = write_message(writer, &ServerMessage::Rejected(reason)).await;
 }
+
+/// What somebody at the door may say: ten messages a second, forty at once.
+const DOOR_MESSAGES_PER_SECOND: f32 = 10.0;
+const DOOR_MESSAGE_BURST: f32 = 40.0;
 
 /// How a wait at the door ended.
 enum Door {
@@ -734,6 +842,14 @@ async fn wait_at_door<W: tokio::io::AsyncWrite + Unpin>(
 
     let deadline = tokio::time::Instant::now()
         + Duration::from_secs_f32(ctx.settings.verification_timeout_secs);
+    // **Counted at the door, as in the world.** In the world every message
+    // passes the anticheat's count first; at the door nothing counted them,
+    // and a client could pour keepalives and unread messages at it as fast
+    // as the socket took them. Somebody at a login window says a few
+    // things a minute; the burst covers what a client had in flight before
+    // it saw the window.
+    let mut allowance = primitive_shared::form::Allowance::new(DOOR_MESSAGES_PER_SECOND, DOOR_MESSAGE_BURST);
+    let mut last_message = tokio::time::Instant::now();
     loop {
         tokio::select! {
             word = words.recv() => match word {
@@ -761,6 +877,16 @@ async fn wait_at_door<W: tokio::io::AsyncWrite + Unpin>(
                     Some(Ok(message)) => message,
                     Some(Err(_)) | None => return Ok(Door::Out),
                 };
+                let now = tokio::time::Instant::now();
+                let dt = now.duration_since(last_message).as_secs_f32();
+                last_message = now;
+                if !allowance.take(dt) {
+                    if ctx.options.logging {
+                        println!("[auth] {username} (#{id}) flooded the door and is shown out");
+                    }
+                    refuse(writer, DisconnectReason::RateLimited).await;
+                    return Ok(Door::Out);
+                }
                 if !allowed_before_entry(&message) {
                     // Not an error and not a kick: a client may well have a
                     // message in flight from before it saw the window. It
@@ -807,12 +933,19 @@ fn answer_form(
 ) {
     use crate::logic::plugins::Value;
     use primitive_shared::form::{FormElement, FormValue, InputKind};
-    let answer = slot.lock().unwrap_or_else(|e| e.into_inner()).answer(form, button, values);
+    let (answer, refused) = {
+        let mut slot = slot.lock().unwrap_or_else(|e| e.into_inner());
+        let answer = slot.answer(form, button, values);
+        (answer, slot.refused)
+    };
     let answer = match answer {
         Ok(answer) => answer,
         Err(problem) => {
-            if ctx.options.logging {
-                println!("[forms] an answer from {username} was refused: {problem}");
+            // **The first refusal in words, then only a count**: one line
+            // per refused answer was one line per message a client chose to
+            // send, written to the operator's log as fast as it arrived.
+            if ctx.options.logging && (refused == 1 || refused.is_power_of_two()) {
+                println!("[forms] an answer from {username} was refused ({refused} so far): {problem}");
             }
             return;
         }
@@ -879,10 +1012,7 @@ fn closed_form(
 /// `commands::permission_for` -- the rule the chat path and the give
 /// menu's question both go through.
 fn permission_of(ctx: &Arc<Context>, handle: &Arc<PlayerHandle>) -> crate::logic::commands::Permission {
-    let profile_says = handle.uuid.map(|uuid| {
-        let profiles = ctx.profiles.lock().unwrap_or_else(|e| e.into_inner());
-        profiles.is_operator(uuid)
-    });
+    let profile_says = crate::profile_says_operator(ctx, handle);
     crate::logic::commands::permission_for(ctx.options.local_operator, profile_says)
 }
 

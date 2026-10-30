@@ -4,7 +4,6 @@ use crate::logic::plugins::tests::host_with;
 use crate::net::gate::Gate;
 use primitive_shared::form::{FormElement, InputKind};
 use primitive_shared::secure::{random_bytes, to_hex};
-use std::sync::atomic::Ordering;
 
 /// A password made up by this test and nowhere else.
 fn test_password() -> String {
@@ -162,75 +161,64 @@ fn a_window_past_the_limits_is_refused_and_the_plugin_is_told_why() {
 }
 
 #[test]
-fn somebody_at_the_door_cannot_overwrite_a_password_that_is_already_set() {
-    // The plugin decides when to offer "choose a password"; a plugin
-    // with that check backwards would otherwise let anybody who typed
-    // a name set a new password on it and walk in.
+fn a_password_handed_to_the_core_is_not_hashed_under_the_plugins_lock() {
+    // The script's call returns at once with an errand; nothing is hashed
+    // and nothing stored until the core runs it, after the lock is let go
+    // (`password_jobs`). See `PasswordJob` for what hashing in place cost.
     let mut door = Door::new();
-    let owner = test_password();
-    door.credentials.set_password("owner", &owner).unwrap();
-    door.arrive(5, "owner");
-    let (mut host, _dir) = host_with(r#"fn on_join_unverified(p, name) { log("" + set_player_password(p, "taken-over-1")); }"#);
+    door.arrive(5, "newcomer");
+    let (mut host, _dir) = host_with(
+        r#"fn on_form_submit(p, f, b, v) {
+                set_player_password(p, v[0], "new");
+                check_player_password(p, v[0], "login");
+                change_player_password(p, v[0], v[0], "change");
+            }"#,
+    );
+    let chosen = test_password();
     let (_, effects) = host.fire(
-        "on_join_unverified",
-        vec![Value::Int(5), Value::Text("owner".into())],
+        "on_form_submit",
+        vec![
+            Value::Int(5),
+            Value::Text("auth_new".into()),
+            Value::Int(1),
+            Value::List(vec![Value::Secret(chosen.clone())]),
+        ],
         &door.view(),
     );
-    assert!(texts(&effects).iter().any(|l| l == "false"), "{effects:?}");
-    assert_eq!(door.credentials.check_password("owner", &owner), crate::logic::credentials::Check::Right);
+    let errands: Vec<_> = effects
+        .iter()
+        .filter_map(|e| match e {
+            Effect::Password { player: 5, job, then } => Some((job.clone(), then.clone())),
+            _ => None,
+        })
+        .collect();
+    assert!(matches!(&errands[0], (PasswordJob::Set(p), t) if p.0 == chosen && t == "new"), "{errands:?}");
+    assert!(matches!(&errands[1], (PasswordJob::Check(_), t) if t == "login"), "{errands:?}");
+    assert!(matches!(&errands[2], (PasswordJob::Change { .. }, t) if t == "change"), "{errands:?}");
+    assert!(!door.credentials.has_password("newcomer"), "the script stored a password itself");
+    // ...and the errand prints as stars like any other secret.
+    assert!(!format!("{effects:?}").contains(&chosen));
 }
 
 #[test]
-fn a_right_password_at_the_door_is_remembered_for_the_device_key() {
-    let mut door = Door::new();
-    let owner = test_password();
-    door.credentials.set_password("owner", &owner).unwrap();
-    door.arrive(5, "owner");
-    let (mut host, _dir) =
-        host_with(r#"fn on_form_submit(p, f, b, v) { if check_player_password(p, v[0]) { mark_verified(p); } }"#);
-    let fire = |host: &mut PluginHost, typed: &str| {
-        host.fire(
-            "on_form_submit",
-            vec![
-                Value::Int(5),
-                Value::Text("login".into()),
-                Value::Int(1),
-                Value::List(vec![Value::Secret(typed.to_string())]),
-            ],
-            &door.view(),
-        )
-        .1
-    };
-    let effects = fire(&mut host, "not it");
-    assert!(!effects.iter().any(|e| matches!(e, Effect::MarkVerified { .. })));
-    assert!(!door.gate.get(5).unwrap().password_ok.load(Ordering::Acquire));
-    let effects = fire(&mut host, &owner);
-    assert!(effects.iter().any(|e| matches!(e, Effect::MarkVerified { player: 5 })));
-    assert!(door.gate.get(5).unwrap().password_ok.load(Ordering::Acquire));
-}
-
-#[test]
-fn a_guesser_is_shown_out_by_the_core_and_not_by_the_plugin() {
+fn a_login_plugin_written_for_answers_on_the_spot_lets_nobody_in_and_says_why() {
     let mut door = Door::new();
     door.credentials.set_password("owner", &test_password()).unwrap();
     door.arrive(5, "owner");
-    // A plugin that would let them guess for ever.
-    let (mut host, _dir) = host_with(r#"fn on_form_submit(p, f, b, v) { check_player_password(p, v[0]); }"#);
-    let mut shut = false;
-    for _ in 0..crate::logic::credentials::FREE_ATTEMPTS {
-        let (_, effects) = host.fire(
-            "on_form_submit",
-            vec![
-                Value::Int(5),
-                Value::Text("login".into()),
-                Value::Int(1),
-                Value::List(vec![Value::Secret("guess".into())]),
-            ],
-            &door.view(),
-        );
-        shut |= effects.iter().any(|e| matches!(e, Effect::ShutOut { player: 5, .. }));
-    }
-    assert!(shut, "five wrong guesses and the core said nothing");
+    let (mut host, _dir) =
+        host_with(r#"fn on_form_submit(p, f, b, v) { if check_player_password(p, v[0]) { mark_verified(p); } }"#);
+    let (_, effects) = host.fire(
+        "on_form_submit",
+        vec![
+            Value::Int(5),
+            Value::Text("login".into()),
+            Value::Int(1),
+            Value::List(vec![Value::Secret("anything".into())]),
+        ],
+        &door.view(),
+    );
+    assert!(!effects.iter().any(|e| matches!(e, Effect::MarkVerified { .. })), "{effects:?}");
+    assert!(texts(&effects).iter().any(|l| l.contains("on_password")), "{effects:?}");
 }
 
 /// The plugin that ships, run against the core's own table.
@@ -267,6 +255,24 @@ fn answer(host: &mut PluginHost, door: &Door, player: PlayerId, form: &str, type
     .1
 }
 
+/// The errand a script handed the core, if it handed one.
+fn errand(effects: &[Effect]) -> Option<(PasswordJob, String)> {
+    effects.iter().find_map(|e| match e {
+        Effect::Password { job, then, .. } => Some((job.clone(), then.clone())),
+        _ => None,
+    })
+}
+
+/// The core's answer to an errand, as `password_jobs` gives it.
+fn answered(host: &mut PluginHost, door: &Door, player: PlayerId, then: &str, ok: bool) -> Vec<Effect> {
+    host.fire(
+        "on_password",
+        vec![Value::Int(player as i64), Value::Text(then.into()), Value::Bool(ok)],
+        &door.view(),
+    )
+    .1
+}
+
 #[test]
 fn the_login_plugin_asks_a_new_name_to_choose_and_a_known_one_to_type() {
     let mut door = Door::new();
@@ -288,12 +294,21 @@ fn the_login_plugin_asks_a_new_name_to_choose_and_a_known_one_to_type() {
     let chosen = test_password();
     let effects = answer(&mut host, &door, 1, "auth_new", &[&chosen, "something-else"]);
     assert_eq!(opened(&effects).map(|(f, _)| f).as_deref(), Some("auth_new"), "a mismatch was accepted");
-    assert!(!door.credentials.has_password("newcomer"));
+    assert!(errand(&effects).is_none(), "a mismatch went to the core");
     let effects = answer(&mut host, &door, 1, "auth_new", &["abc", "abc"]);
-    assert!(opened(&effects).is_some() && !door.credentials.has_password("newcomer"), "too short was accepted");
+    assert!(opened(&effects).is_some() && errand(&effects).is_none(), "too short was accepted");
     let effects = answer(&mut host, &door, 1, "auth_new", &[&chosen, &chosen]);
+    assert!(
+        matches!(errand(&effects), Some((PasswordJob::Set(p), t)) if p.0 == chosen && t == "new"),
+        "{effects:?}"
+    );
+    // Not let in until the core says the password is kept.
+    assert!(!effects.iter().any(|e| matches!(e, Effect::MarkVerified { .. })));
+    let effects = answered(&mut host, &door, 1, "new", false);
+    assert_eq!(opened(&effects).map(|(f, _)| f).as_deref(), Some("auth_new"));
+    let effects = answered(&mut host, &door, 1, "new", true);
     assert!(effects.iter().any(|e| matches!(e, Effect::MarkVerified { player: 1 })), "{effects:?}");
-    assert!(door.credentials.has_password("newcomer"));
+    door.credentials.set_password("newcomer", &chosen).unwrap();
     door.gate.leave(1);
 
     // The next visit, from another device: type it.
@@ -302,9 +317,37 @@ fn the_login_plugin_asks_a_new_name_to_choose_and_a_known_one_to_type() {
         host.fire("on_join_unverified", vec![Value::Int(2), Value::Text("newcomer".into())], &door.view());
     assert_eq!(opened(&effects).map(|(f, _)| f).as_deref(), Some("auth_login"));
     let effects = answer(&mut host, &door, 2, "auth_login", &["wrong-one"]);
+    assert!(matches!(errand(&effects), Some((PasswordJob::Check(_), t)) if t == "login"), "{effects:?}");
+    let effects = answered(&mut host, &door, 2, "login", false);
     assert!(!effects.iter().any(|e| matches!(e, Effect::MarkVerified { .. })));
-    let effects = answer(&mut host, &door, 2, "auth_login", &[&chosen]);
+    assert_eq!(opened(&effects).map(|(f, _)| f).as_deref(), Some("auth_login"));
+    let effects = answered(&mut host, &door, 2, "login", true);
     assert!(effects.iter().any(|e| matches!(e, Effect::MarkVerified { player: 2 })), "{effects:?}");
+}
+
+#[test]
+fn the_login_plugin_changes_a_password_in_one_errand_and_says_so() {
+    let mut door = Door::new();
+    let (mut host, _dir) = shipped_auth_plugin();
+    let (old, new) = (test_password(), test_password());
+    let values = vec![
+        Value::Secret(old.clone()),
+        Value::Secret(new.clone()),
+        Value::Secret(new.clone()),
+        Value::Unit,
+    ];
+    door.arrive(9, "settled");
+    let (_, effects) = host.fire(
+        "on_form_submit",
+        vec![Value::Int(9), Value::Text("auth_change".into()), Value::Int(3), Value::List(values)],
+        &door.view(),
+    );
+    assert!(
+        matches!(errand(&effects), Some((PasswordJob::Change { old: o, new: n }, t)) if o.0 == old && n.0 == new && t == "change"),
+        "{effects:?}"
+    );
+    let effects = answered(&mut host, &door, 9, "change", true);
+    assert!(texts(&effects).iter().any(|t| t.contains("Пароль изменён")), "{effects:?}");
 }
 
 #[test]

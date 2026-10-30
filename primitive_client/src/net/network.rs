@@ -19,7 +19,7 @@ use std::time::Duration;
 use tokio::net::TcpStream;
 use tokio::sync::mpsc;
 
-use primitive_shared::net::{read_message, write_message};
+use primitive_shared::net::{frame_message, read_message, write_frame, write_message};
 use primitive_shared::protocol::{
     ClientMessage, DisconnectReason, PlayerId, ServerMessage, PROTOCOL_VERSION,
 };
@@ -108,6 +108,22 @@ pub struct NetworkHandle {
 pub enum Incoming {
     Chunk(Box<primitive_shared::packed::PackedChunk>),
     Message(ServerMessage),
+}
+
+/// Why a framed message of `frame_len` bytes may not be sent, if it may not:
+/// past the cap a server reads (`protocol::MAX_CLIENT_FRAME_BYTES`).
+pub fn too_large_to_send(msg: &ClientMessage, frame_len: usize) -> Option<String> {
+    let cap = primitive_shared::protocol::MAX_CLIENT_FRAME_BYTES as usize;
+    let payload = frame_len.saturating_sub(4);
+    if payload <= cap {
+        return None;
+    }
+    // The variant's name only: the message itself may be the megabyte.
+    let debug = format!("{msg:?}");
+    let kind: String = debug.chars().take_while(|c| c.is_alphanumeric()).take(32).collect();
+    Some(format!(
+        "not sending {kind}: {payload} bytes, and a server reads at most {cap} -- it would hang up"
+    ))
 }
 
 impl NetworkHandle {
@@ -403,7 +419,17 @@ pub async fn connect(
     tokio::spawn(async move {
         while let Some(msg) = from_game_rx.recv().await {
             let is_disconnect = matches!(msg, ClientMessage::Disconnect);
-            if write_message(&mut write_half, &msg).await.is_err() || is_disconnect {
+            let Ok(frame) = frame_message(&msg) else { continue };
+            // **Not sent, and said, rather than sent and hung up on.** A
+            // server hangs up on a frame past `MAX_CLIENT_FRAME_BYTES`, and
+            // the player would see the whole connection drop for one message
+            // nothing honest makes -- a mod's oversized one, say. The line
+            // names the message and both sizes.
+            if let Some(why) = too_large_to_send(&msg, frame.len()) {
+                eprintln!("[net] {why}");
+                continue;
+            }
+            if write_frame(&mut write_half, &frame).await.is_err() || is_disconnect {
                 break;
             }
         }
@@ -467,6 +493,17 @@ mod tests {
             pos: ChunkPos::new(3, -4),
             blocks: vec![BLOCK_STONE; blocks],
         }))
+    }
+
+    #[test]
+    fn a_message_past_what_a_server_reads_is_kept_back_and_named() {
+        let cap = primitive_shared::protocol::MAX_CLIENT_FRAME_BYTES as usize;
+        let big = ClientMessage::Mod { channel: "maps".into(), bytes: vec![1; cap + 1] };
+        let frame = frame_message(&big).unwrap();
+        let why = too_large_to_send(&big, frame.len()).expect("a message past the cap was let through");
+        assert!(why.contains("Mod") && why.contains(&cap.to_string()), "{why}");
+        let small = ClientMessage::Chat("hello".into());
+        assert_eq!(too_large_to_send(&small, frame_message(&small).unwrap().len()), None);
     }
 
     #[test]

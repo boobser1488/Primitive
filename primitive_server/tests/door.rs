@@ -612,6 +612,397 @@ async fn a_window_answer_that_does_not_fit_its_window_reaches_no_plugin() {
     server.stop().await;
 }
 
+/// A shared server's edges with the embedded one's quiet: nobody is an
+/// operator for being here, the way `RunOptions::standalone` has it.
+fn shared() -> RunOptions {
+    RunOptions { local_operator: false, local_world: false, ..RunOptions::embedded() }
+}
+
+/// What the server answers `AmIAnOperator` with, from a client in the world.
+async fn asks_whether_operator(client: &mut Client) -> Option<bool> {
+    client.send(ClientMessage::AmIAnOperator).await;
+    client
+        .wait_for(5.0, |m| match m {
+            ServerMessage::Operator { yes } => Some(*yes),
+            _ => None,
+        })
+        .await
+}
+
+/// Knocks until the name is free (the last session under it may still be
+/// leaving) and returns the client with its first word.
+async fn knock_until_free(address: &str, login: impl Fn() -> Login) -> (Client, ServerMessage) {
+    loop {
+        let mut attempt = Client::knock(address, login()).await;
+        match first_word(&mut attempt).await {
+            ServerMessage::Rejected(DisconnectReason::Other(why)) if why.contains("already logged in") => {
+                tokio::time::sleep(Duration::from_millis(50)).await
+            }
+            word => return (attempt, word),
+        }
+    }
+}
+
+#[tokio::test]
+async fn an_operators_name_with_no_password_gives_whoever_types_it_no_operator_rights() {
+    let server = primitive_server::start(settings(), shared()).await.expect("start");
+    let address = server.address().to_string();
+
+    // The owner plays once, sets a password, is made an operator -- and
+    // then the password is taken away (`/resetpassword`, or a save from
+    // before passwords): an operator record behind an open door.
+    let mut owner = Client::knock(&address, Login::named("Owner")).await;
+    assert!(matches!(first_word(&mut owner).await, ServerMessage::Welcome { .. }));
+    owner.send(ClientMessage::Disconnect).await;
+    drop(owner);
+    server.credentials().set_password("owner", &test_password()).unwrap();
+    let said = server.console_command("/op Owner").join("\n");
+    assert!(said.contains("now an operator"), "{said}");
+    assert!(server.credentials().clear("owner"));
+
+    // Somebody else types the name, with nothing else.
+    let (mut impostor, word) = knock_until_free(&address, || Login::named("owner")).await;
+    assert!(matches!(word, ServerMessage::Welcome { .. }), "{word:?}");
+    assert_eq!(
+        asks_whether_operator(&mut impostor).await,
+        Some(false),
+        "a name typed at an open door came in with the operator's rights"
+    );
+    impostor.send(ClientMessage::Chat("/time 0.5".into())).await;
+    let refused = impostor
+        .wait_for(5.0, |m| match m {
+            ServerMessage::Chat { text, .. } if text.contains("operator-only") => Some(()),
+            _ => None,
+        })
+        .await;
+    assert!(refused.is_some(), "an operator command ran for a name with no password");
+    server.stop().await;
+}
+
+#[tokio::test]
+async fn an_operator_who_comes_in_without_a_password_is_told_to_set_one() {
+    let server = primitive_server::start(settings(), shared()).await.expect("start");
+    let address = server.address().to_string();
+    let mut owner = Client::knock(&address, Login::named("keeper")).await;
+    assert!(matches!(first_word(&mut owner).await, ServerMessage::Welcome { .. }));
+    owner.send(ClientMessage::Disconnect).await;
+    drop(owner);
+    server.credentials().set_password("keeper", &test_password()).unwrap();
+    server.console_command("/op keeper");
+    server.credentials().clear("keeper");
+
+    let (mut keeper, _) = knock_until_free(&address, || Login::named("keeper")).await;
+    let told = keeper
+        .wait_for(5.0, |m| match m {
+            ServerMessage::Chat { from: None, text, .. } if text.contains("password") => Some(text.clone()),
+            _ => None,
+        })
+        .await;
+    assert!(told.is_some(), "an operator let in as a plain player was not told why");
+    server.stop().await;
+}
+
+#[tokio::test]
+async fn an_operator_who_signs_in_with_a_password_or_a_device_key_keeps_the_rights() {
+    let folder = PluginFolder::with_auth();
+    let server = server_with_auth(&folder, |_| {}).await;
+    let address = server.address().to_string();
+    let password = test_password();
+
+    let mut first = Client::knock(&address, Login::named("warden")).await;
+    let (welcomed, key) = first.sign_in(&password).await;
+    assert!(welcomed);
+    let key = key.expect("no device key");
+    let said = server.console_command("/op warden").join("\n");
+    assert!(said.contains("now an operator"), "{said}");
+    assert_eq!(asks_whether_operator(&mut first).await, Some(true), "by password");
+    first.send(ClientMessage::Disconnect).await;
+    drop(first);
+
+    let (mut again, word) = knock_until_free(&address, || Login {
+        username: "warden".into(),
+        server_password: String::new(),
+        device_key: key.clone(),
+        mods: Vec::new(),
+    })
+    .await;
+    assert!(matches!(word, ServerMessage::Welcome { .. }), "{word:?}");
+    assert_eq!(asks_whether_operator(&mut again).await, Some(true), "by device key");
+    server.stop().await;
+}
+
+#[tokio::test]
+async fn an_operators_name_with_no_password_cannot_be_claimed_by_choosing_one_at_the_door() {
+    let folder = PluginFolder::with_auth();
+    let server = server_with_auth(&folder, |_| {}).await;
+    let address = server.address().to_string();
+
+    // An operator whose password was taken away (`/resetpassword`).
+    let mut owner = Client::knock(&address, Login::named("chief")).await;
+    assert!(owner.sign_in(&test_password()).await.0);
+    let said = server.console_command("/op chief").join("\n");
+    assert!(said.contains("now an operator"), "{said}");
+    owner.send(ClientMessage::Disconnect).await;
+    drop(owner);
+    assert!(server.credentials().clear("chief"));
+
+    // Whoever comes first is offered "choose a password" by the plugin --
+    // and choosing one must not make them the operator.
+    let (mut claimant, word) = knock_until_free(&address, || Login::named("chief")).await;
+    let ServerMessage::OpenForm { id, elements, .. } = word else {
+        panic!("no window: {word:?}");
+    };
+    assert_eq!(id, "auth_new");
+    let chosen = test_password();
+    claimant.submit(id, &elements, &chosen).await;
+    let heard = claimant.everything(2.0).await;
+    assert!(
+        !heard.iter().any(|m| matches!(m, ServerMessage::Welcome { .. })),
+        "a stranger chose the operator's password and walked in: {heard:?}"
+    );
+    assert!(!server.credentials().has_password("chief"), "the operator's name was given a stranger's password");
+    server.stop().await;
+}
+
+#[tokio::test]
+async fn op_refuses_a_name_with_no_password_and_says_why() {
+    let server = primitive_server::start(settings(), shared()).await.expect("start");
+    let address = server.address().to_string();
+    let mut plain = Client::knock(&address, Login::named("plain")).await;
+    assert!(matches!(first_word(&mut plain).await, ServerMessage::Welcome { .. }));
+
+    let said = server.console_command("/op plain").join("\n");
+    assert!(!said.contains("now an operator"), "{said}");
+    assert!(said.contains("password"), "the refusal does not say why: {said}");
+    assert_eq!(asks_whether_operator(&mut plain).await, Some(false));
+
+    // With a password it goes through, as it always did.
+    server.credentials().set_password("plain", &test_password()).unwrap();
+    let said = server.console_command("/op plain").join("\n");
+    assert!(said.contains("now an operator"), "{said}");
+    server.stop().await;
+}
+
+/// Every line the server says to `client` in the next `seconds`.
+async fn server_lines(client: &mut Client, seconds: f32) -> Vec<String> {
+    client
+        .everything(seconds)
+        .await
+        .into_iter()
+        .filter_map(|m| match m {
+            ServerMessage::Chat { from: None, text, .. } => Some(text),
+            _ => None,
+        })
+        .collect()
+}
+
+#[tokio::test]
+async fn who_is_online_tells_a_player_names_and_never_where_anybody_is() {
+    let server = primitive_server::start(settings(), shared()).await.expect("start");
+    let address = server.address().to_string();
+    let mut asker = Client::knock(&address, Login::named("asker")).await;
+    assert!(matches!(first_word(&mut asker).await, ServerMessage::Welcome { .. }));
+    let mut sleeper = Client::knock(&address, Login::named("sleeper")).await;
+    assert!(matches!(first_word(&mut sleeper).await, ServerMessage::Welcome { .. }));
+    let _ = asker.everything(0.3).await;
+
+    asker.send(ClientMessage::Chat("/list".into())).await;
+    let said = server_lines(&mut asker, 1.5).await.join("\n");
+    assert!(said.contains("sleeper"), "the names are a player's to know: {said}");
+    assert!(!said.contains(" at ("), "a player was told where somebody is: {said}");
+
+    // The console -- an operator -- still sees where.
+    let console = server.console_command("/list").join("\n");
+    assert!(console.contains("sleeper") && console.contains(" at ("), "{console}");
+    server.stop().await;
+}
+
+/// Whether the server hangs up on `socket` within `seconds`, reading and
+/// throwing away whatever it says on the way.
+async fn hung_up_within(socket: &mut tokio::net::TcpStream, seconds: f32) -> bool {
+    let mut buf = [0u8; 4096];
+    tokio::time::timeout(Duration::from_secs_f32(seconds), async {
+        loop {
+            match socket.read(&mut buf).await {
+                Ok(0) | Err(_) => return,
+                Ok(_) => {}
+            }
+        }
+    })
+    .await
+    .is_ok()
+}
+
+#[tokio::test]
+async fn a_first_frame_claiming_more_than_a_hello_is_hung_up_on_at_once() {
+    // A hello is a number and a name: tens of bytes. A stranger's first
+    // four bytes claiming a megabyte used to be believed -- the megabyte
+    // set aside, and the connection held for the whole handshake time
+    // waiting for it, from as many sockets as the stranger could open.
+    let server = primitive_server::start(settings(), shared()).await.expect("start");
+    let mut socket = tokio::net::TcpStream::connect(server.address()).await.unwrap();
+    socket.write_all(&(1u32 << 20).to_be_bytes()).await.unwrap();
+    assert!(hung_up_within(&mut socket, 3.0).await, "the server waited for a megabyte of hello");
+    server.stop().await;
+}
+
+#[tokio::test]
+async fn a_sealed_frame_far_past_anything_a_client_sends_ends_the_connection() {
+    let server = primitive_server::start(settings(), shared()).await.expect("start");
+    let mut client = Client::knock(&server.address().to_string(), Login::named("bulky")).await;
+    assert!(matches!(first_word(&mut client).await, ServerMessage::Welcome { .. }));
+    let started = tokio::time::Instant::now();
+    client.to_server.write_all(&(4u32 << 20).to_be_bytes()).await.unwrap();
+    client.to_server.flush().await.unwrap();
+    // Everything until the line closes; a server still talking at the end
+    // of the wait is a server still waiting for four megabytes.
+    let _ = client.everything(4.0).await;
+    assert!(
+        started.elapsed() < Duration::from_secs_f32(3.5),
+        "the server kept the connection open for a four-megabyte frame"
+    );
+    server.stop().await;
+}
+
+#[tokio::test]
+async fn a_crowd_of_silent_connections_cannot_hold_every_place_at_the_door() {
+    let server = primitive_server::start(
+        ServerSettings { max_pending_connections: 3, ..settings() },
+        shared(),
+    )
+    .await
+    .expect("start");
+    let mut silent = Vec::new();
+    for _ in 0..3 {
+        silent.push(tokio::net::TcpStream::connect(server.address()).await.unwrap());
+    }
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    let mut one_more = tokio::net::TcpStream::connect(server.address()).await.unwrap();
+    let said = tokio::time::timeout(Duration::from_secs(2), read_message::<_, ServerMessage>(&mut one_more)).await;
+    assert!(
+        matches!(said, Ok(Ok(ServerMessage::Rejected(DisconnectReason::RateLimited)))),
+        "a fourth knock while three stood silent was {said:?}"
+    );
+    // ...and once they go, the door is open again.
+    drop(silent);
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    let mut later = Client::knock(&server.address().to_string(), Login::named("later")).await;
+    assert!(matches!(first_word(&mut later).await, ServerMessage::Welcome { .. }));
+    server.stop().await;
+}
+
+#[tokio::test]
+async fn somebody_at_the_door_who_floods_it_is_shown_out() {
+    let folder = PluginFolder::with_auth();
+    let server = server_with_auth(&folder, |_| {}).await;
+    let mut flooder = Client::knock(&server.address().to_string(), Login::named("flooder")).await;
+    assert!(matches!(first_word(&mut flooder).await, ServerMessage::OpenForm { .. }));
+    let started = tokio::time::Instant::now();
+    for nonce in 0..400 {
+        flooder.send(ClientMessage::Pong { nonce }).await;
+    }
+    // Told why, or -- when the hang-up overtakes the words, as a socket
+    // closed with the flood still unread in it may -- simply hung up on;
+    // either way well inside the two minutes the door would have waited.
+    let reason = flooder
+        .wait_for(4.0, |m| match m {
+            ServerMessage::Rejected(reason) => Some(reason.clone()),
+            _ => None,
+        })
+        .await;
+    let gone = started.elapsed() < Duration::from_secs_f32(3.5);
+    assert!(
+        reason == Some(DisconnectReason::RateLimited) || (reason.is_none() && gone),
+        "the flood went on being read: {reason:?} after {:?}",
+        started.elapsed()
+    );
+    server.stop().await;
+}
+
+#[tokio::test]
+async fn a_client_sending_more_than_its_share_of_bytes_is_read_at_its_share() {
+    let server = primitive_server::start(
+        ServerSettings { inbound_bytes_per_second: 256 * 1024, ..settings() },
+        shared(),
+    )
+    .await
+    .expect("start");
+    let mut client = Client::knock(&server.address().to_string(), Login::named("hose")).await;
+    assert!(matches!(first_word(&mut client).await, ServerMessage::Welcome { .. }));
+    let _ = client.everything(0.3).await;
+    // Nearly a megabyte, in messages each of a size a mod may send.
+    let started = tokio::time::Instant::now();
+    for _ in 0..16 {
+        client
+            .send(ClientMessage::Mod { channel: "nobody".into(), bytes: vec![7; 60 * 1024] })
+            .await;
+    }
+    assert_eq!(asks_whether_operator(&mut client).await, Some(false));
+    // A second's worth at once, the rest at a quarter of a megabyte a
+    // second: well over two seconds before the question is even read.
+    assert!(
+        started.elapsed() > Duration::from_secs(2),
+        "a megabyte was read in {:?}",
+        started.elapsed()
+    );
+    server.stop().await;
+}
+
+#[tokio::test]
+async fn a_name_that_came_and_did_nothing_leaves_no_profile_behind() {
+    // Every name ever typed used to be a record kept for good: a script
+    // knocking under a new name each second was a players file growing
+    // by a record a second, for ever.
+    let server = primitive_server::start(settings(), shared()).await.expect("start");
+    let address = server.address().to_string();
+    for name in ["drifter-1", "drifter-2"] {
+        let mut drifter = Client::knock(&address, Login::named(name)).await;
+        assert!(matches!(first_word(&mut drifter).await, ServerMessage::Welcome { .. }));
+        drifter.send(ClientMessage::Disconnect).await;
+        let _ = drifter.everything(0.5).await;
+    }
+    // Gone from the list once their sessions have ended.
+    let mut listed = String::new();
+    for _ in 0..40 {
+        listed = server.console_command("/players").join("\n");
+        if !listed.contains("drifter") {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert!(!listed.contains("drifter"), "{listed}");
+    server.stop().await;
+}
+
+#[tokio::test]
+async fn a_name_with_nothing_drawable_in_it_is_refused_rather_than_shared() {
+    // It used to become "player": one profile and one pack for everybody
+    // whose name was blank or invisible.
+    let server = primitive_server::start(settings(), shared()).await.expect("start");
+    let address = server.address().to_string();
+    for blank in ["", "   ", "\u{200B}\u{2060}"] {
+        let mut nobody = Client::knock(&address, Login::named(blank)).await;
+        assert!(
+            matches!(first_word(&mut nobody).await, ServerMessage::Rejected(_)),
+            "{blank:?} was let in"
+        );
+    }
+    server.stop().await;
+}
+
+#[tokio::test]
+async fn a_server_where_everyone_is_an_operator_will_not_listen_beyond_this_machine() {
+    // `local_operator` is the singleplayer world's switch, and safe only
+    // because that world is bound to loopback. On an address the network
+    // reaches it would make every stranger an operator.
+    let open = ServerSettings { bind_addr: "0.0.0.0:0".to_string(), ..settings() };
+    let refused = primitive_server::start(open, RunOptions::embedded()).await;
+    assert!(refused.is_err(), "a world with everyone an operator listened on every address");
+    // ...and the same world on loopback starts as it always has.
+    let server = primitive_server::start(settings(), RunOptions::embedded()).await.expect("start");
+    server.stop().await;
+}
+
 /// **What the seal costs, measured.** A tool rather than a check: it
 /// prints the numbers `CHANGELOG.md` quotes.
 ///

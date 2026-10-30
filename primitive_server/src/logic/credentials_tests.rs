@@ -177,7 +177,7 @@ fn the_file_holds_hashes_and_comes_back_whole() {
     ));
     let password = test_password();
     let key = {
-        let table = Credentials { store: Mutex::new(Store::default()), dir: Some(dir.clone()) };
+        let table = Credentials { dir: Some(dir.clone()), ..Credentials::in_memory() };
         table.set_password("keeper", &password).unwrap();
         table.issue_device_key("keeper")
     };
@@ -203,4 +203,82 @@ fn a_wrong_server_password_shuts_out_the_address_and_not_everybody() {
     }
     assert!(matches!(table.check_server_password_at(&stored, guesser, &password, now), Check::Shut(_)));
     assert_eq!(table.check_server_password_at(&stored, friend, &password, now), Check::Right);
+}
+
+#[test]
+fn guesses_at_the_server_password_from_one_ipv6_network_are_counted_together() {
+    // An IPv6 subscriber is handed a /64 -- eighteen billion billion
+    // addresses -- and a count per address is no count at all there.
+    let table = Credentials::in_memory();
+    let password = test_password();
+    let stored = hash_password(&password);
+    let now = Instant::now();
+    for i in 0..FREE_ATTEMPTS {
+        let address: IpAddr = format!("2001:db8:1:2::{:x}", i + 1).parse().unwrap();
+        table.check_server_password_at(&stored, address, "guess", now);
+    }
+    let next: IpAddr = "2001:db8:1:2:ffff::9".parse().unwrap();
+    assert!(
+        matches!(table.check_server_password_at(&stored, next, &password, now), Check::Shut(_)),
+        "a fresh address in the same /64 guessed on"
+    );
+    // ...and the next network over is somebody else.
+    let neighbour: IpAddr = "2001:db8:1:3::1".parse().unwrap();
+    assert_eq!(table.check_server_password_at(&stored, neighbour, &password, now), Check::Right);
+}
+
+#[test]
+fn an_ipv4_address_written_the_ipv6_way_is_the_same_address() {
+    let table = Credentials::in_memory();
+    let password = test_password();
+    let stored = hash_password(&password);
+    let now = Instant::now();
+    let plain: IpAddr = "192.0.2.5".parse().unwrap();
+    let mapped: IpAddr = "::ffff:192.0.2.5".parse().unwrap();
+    for i in 0..FREE_ATTEMPTS {
+        let address = if i % 2 == 0 { plain } else { mapped };
+        table.check_server_password_at(&stored, address, "guess", now);
+    }
+    assert!(matches!(table.check_server_password_at(&stored, plain, &password, now), Check::Shut(_)));
+}
+
+#[test]
+fn no_more_than_a_few_argon2_runs_are_ever_in_memory_at_once() {
+    // Each is 19 MiB. Without a cap, a crowd at the door is a crowd of
+    // them, and a server's memory is whatever the crowd decides.
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::Arc;
+    let stop = Arc::new(AtomicBool::new(false));
+    let watcher = {
+        let stop = Arc::clone(&stop);
+        std::thread::spawn(move || {
+            let mut most = 0;
+            while !stop.load(Ordering::Relaxed) {
+                most = most.max(argon2_running());
+                std::thread::yield_now();
+            }
+            most
+        })
+    };
+    let hashers: Vec<_> = (0..ARGON2_AT_ONCE * 3)
+        .map(|_| std::thread::spawn(|| hash_password("many at once")))
+        .collect();
+    for h in hashers {
+        h.join().unwrap();
+    }
+    stop.store(true, Ordering::Relaxed);
+    let most = watcher.join().unwrap();
+    assert!(most <= ARGON2_AT_ONCE, "{most} argon2 runs at once");
+    assert!(most > 0, "the watcher saw nothing run");
+}
+
+#[test]
+fn a_first_password_is_not_set_over_one_that_arrived_meanwhile() {
+    // Two connections at the door under one name, both choosing: the
+    // second must not overwrite the first after both saw "no password".
+    let table = Credentials::in_memory();
+    let first = test_password();
+    table.set_first_password("twin", &first).unwrap();
+    assert!(table.set_first_password("twin", &test_password()).is_err());
+    assert_eq!(table.check_password("twin", &first), Check::Right);
 }

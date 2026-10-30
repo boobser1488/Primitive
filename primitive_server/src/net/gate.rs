@@ -65,6 +65,8 @@ pub struct FormSlot {
     sends: Allowance,
     answers: Allowance,
     last: Instant,
+    /// Answers refused so far, for the log: see `connection::answer_form`.
+    pub refused: u32,
 }
 
 impl Default for FormSlot {
@@ -74,6 +76,7 @@ impl Default for FormSlot {
             sends: Allowance::new(form::FORMS_PER_SECOND, form::FORM_BURST),
             answers: Allowance::new(form::SUBMITS_PER_SECOND, form::SUBMIT_BURST),
             last: Instant::now(),
+            refused: 0,
         }
     }
 }
@@ -144,6 +147,14 @@ impl FormSlot {
     /// Checks an answer against the window it claims to answer. The window
     /// stays open: the plugin closes it, opens the next one or changes it.
     pub fn answer(&mut self, id: FormId, button: Option<u16>, values: Vec<FormValue>) -> Result<Answer, String> {
+        let answer = self.check_answer(id, button, values);
+        if answer.is_err() {
+            self.refused = self.refused.saturating_add(1);
+        }
+        answer
+    }
+
+    fn check_answer(&mut self, id: FormId, button: Option<u16>, values: Vec<FormValue>) -> Result<Answer, String> {
         let dt = self.elapsed();
         if !self.answers.take(dt) {
             return Err("answers are arriving faster than anybody types".into());
