@@ -201,6 +201,19 @@ impl ClientRegistrar<'_> {
 /// Sends `bytes` on `channel` to the mod's server half. `false` when the
 /// queue is full -- the same answer a transform gets.
 pub fn send(net: &NetworkHandle, channel: &str, bytes: Vec<u8>) -> bool {
+    // Refused here rather than sent: a server hangs up on a frame past
+    // `MAX_CLIENT_FRAME_BYTES`, and a mod's oversized message would take
+    // the whole connection with it. The margin is the frame's own words
+    // around the bytes -- the variant, two lengths, the channel's name.
+    let frame = bytes.len() + channel.len() + 64;
+    let cap = primitive_shared::protocol::MAX_CLIENT_FRAME_BYTES as usize;
+    if frame > cap {
+        eprintln!(
+            "[mods] not sending {} bytes on \"{channel}\": a server reads at most {cap} a message",
+            bytes.len()
+        );
+        return false;
+    }
     net.send(ClientMessage::Mod { channel: channel.to_string(), bytes })
 }
 

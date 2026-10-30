@@ -923,6 +923,20 @@ fn outfit_of(state: &PlayerRuntime) -> primitive_shared::protocol::Outfit {
 pub enum AdmissionError {
     ServerFull,
     TooManyConnectionsFromIp,
+    /// Too many connections, from everywhere together, that have knocked
+    /// and are not yet players. See `ServerSettings::max_pending_connections`.
+    TooManyAtTheDoor,
+}
+
+/// What a connection is counted against: its address, or for IPv6 the
+/// /64 it is in -- one subscriber's worth of addresses, all of them theirs
+/// to connect from, so a count per address was no count there. An IPv4
+/// address in IPv6 dress (`::ffff:a.b.c.d`) is its IPv4 self.
+pub(crate) fn admission_key(ip: IpAddr) -> IpAddr {
+    match ip.to_canonical() {
+        IpAddr::V6(v6) => IpAddr::V6(std::net::Ipv6Addr::from(u128::from(v6) & !((1u128 << 64) - 1))),
+        v4 => v4,
+    }
 }
 
 pub struct Registry {
@@ -930,9 +944,14 @@ pub struct Registry {
     /// chunk -> everyone who currently has it loaded.
     subscriptions: RwLock<HashMap<ChunkPos, HashSet<PlayerId>>>,
     ip_counts: Mutex<HashMap<IpAddr, u32>>,
+    /// Every connection admitted and not yet released. Changed only under
+    /// `ip_counts`' lock, so the two always agree.
+    admitted: std::sync::atomic::AtomicUsize,
     next_id: AtomicU64,
     max_players: usize,
     max_per_ip: u32,
+    /// The most connections admitted and not players at once.
+    max_pending: usize,
     peak_players: AtomicU64,
 }
 
@@ -942,11 +961,18 @@ impl Registry {
             players: RwLock::new(HashMap::new()),
             subscriptions: RwLock::new(HashMap::new()),
             ip_counts: Mutex::new(HashMap::new()),
+            admitted: std::sync::atomic::AtomicUsize::new(0),
             next_id: AtomicU64::new(1),
             max_players,
             max_per_ip,
+            max_pending: usize::MAX,
             peak_players: AtomicU64::new(0),
         }
+    }
+
+    /// The same, with a cap on connections waiting to become players.
+    pub fn with_max_pending(self, max_pending: usize) -> Self {
+        Self { max_pending, ..self }
     }
 
     pub fn allocate_id(&self) -> PlayerId {
@@ -960,20 +986,32 @@ impl Registry {
             return Err(AdmissionError::ServerFull);
         }
         let mut counts = self.ip_counts.lock().unwrap_or_else(|e| e.into_inner());
-        let entry = counts.entry(addr.ip()).or_insert(0);
+        // **The door as a whole, and not only each address at it.** The
+        // per-address count stopped one machine holding every handshake
+        // open; a few hundred machines, each politely inside it, still
+        // could, and every one of those is a socket, a task and a
+        // handshake timer. Players already in are not counted here.
+        let admitted = self.admitted.load(Ordering::Relaxed);
+        if admitted.saturating_sub(self.len()) >= self.max_pending {
+            return Err(AdmissionError::TooManyAtTheDoor);
+        }
+        let entry = counts.entry(admission_key(addr.ip())).or_insert(0);
         if *entry >= self.max_per_ip {
             return Err(AdmissionError::TooManyConnectionsFromIp);
         }
         *entry += 1;
+        self.admitted.fetch_add(1, Ordering::Relaxed);
         Ok(())
     }
 
     pub fn release(&self, addr: SocketAddr) {
         let mut counts = self.ip_counts.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some(entry) = counts.get_mut(&addr.ip()) {
+        let key = admission_key(addr.ip());
+        if let Some(entry) = counts.get_mut(&key) {
             *entry = entry.saturating_sub(1);
+            self.admitted.fetch_sub(1, Ordering::Relaxed);
             if *entry == 0 {
-                counts.remove(&addr.ip());
+                counts.remove(&key);
             }
         }
     }

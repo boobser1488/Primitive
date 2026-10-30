@@ -56,6 +56,22 @@ fn an_operators_name_gets_no_password_from_a_session_that_did_not_prove_it() {
 }
 
 #[test]
+fn one_address_registers_only_so_many_new_names_an_hour() {
+    // Each new name is a record in credentials.toml for good, and the
+    // login plugin offers one to anybody who types a name.
+    let ctx = context();
+    for i in 0..REGISTRATIONS_PER_HOUR {
+        let name = format!("newcomer-{i}");
+        let _door = at_door(&ctx, 100 + i as PlayerId, &name);
+        begin(&ctx, 100 + i as PlayerId, PasswordJob::Set(Secret(test_password())), "new".into());
+        assert!(ctx.credentials.has_password(&name), "{name} could not register");
+    }
+    let _door = at_door(&ctx, 99, "one-too-many");
+    begin(&ctx, 99, PasswordJob::Set(Secret(test_password())), "new".into());
+    assert!(!ctx.credentials.has_password("one-too-many"), "an address registered names without end");
+}
+
+#[test]
 fn a_right_password_at_the_door_is_remembered_for_the_device_key() {
     let ctx = context();
     let owner = test_password();

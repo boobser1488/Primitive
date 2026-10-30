@@ -177,7 +177,7 @@ fn the_file_holds_hashes_and_comes_back_whole() {
     ));
     let password = test_password();
     let key = {
-        let table = Credentials { store: Mutex::new(Store::default()), dir: Some(dir.clone()) };
+        let table = Credentials { dir: Some(dir.clone()), ..Credentials::in_memory() };
         table.set_password("keeper", &password).unwrap();
         table.issue_device_key("keeper")
     };

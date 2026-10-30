@@ -287,3 +287,66 @@ fn the_wire_carries_a_filled_jug_unchanged() {
         Some((BLOCK_GRAIN, 11))
     );
 }
+
+/// **Every message an honest client sends fits the server's cap with room
+/// to spare** (`MAX_CLIENT_FRAME_BYTES`), each built at its own worst: the
+/// longest the game lets it be, every character four bytes of UTF-8 where a
+/// character can be. A variant that grows past half the cap fails here
+/// before it fails as a server hanging up on a player.
+#[test]
+fn the_largest_honest_message_of_every_kind_fits_well_under_the_servers_cap() {
+    use crate::form::{FormValue, MAX_ELEMENTS, MAX_ID_CHARS, MAX_INPUT_CHARS};
+    use crate::rustmod::ModTag;
+    let wide = |n: usize| "𝔄".repeat(n);
+    let cap = MAX_CLIENT_FRAME_BYTES as usize;
+    let largest = [
+        // The server reads at most 2048 positions a batch; the client asks
+        // for 512.
+        (
+            "RequestChunks",
+            ClientMessage::RequestChunks(vec![crate::types::ChunkPos::new(-1_000_000, 1_000_000); 2048]),
+        ),
+        ("Chat", ClientMessage::Chat(wide(MAX_CHAT_LEN))),
+        // Named through the chat line, so at most a chat line long.
+        (
+            "NameMark",
+            ClientMessage::NameMark { global_x: 0, global_y: 0, global_z: 0, name: wide(MAX_CHAT_LEN) },
+        ),
+        // The server takes sixteen blows; four times that, for a client
+        // that kept counting.
+        ("StationRun", ClientMessage::StationRun { presses: vec![u32::MAX; 64] }),
+        (
+            "Login",
+            ClientMessage::Login {
+                username: wide(MAX_USERNAME_LEN),
+                // Twice the longest password the server keeps.
+                server_password: wide(256),
+                device_key: "f".repeat(64),
+                // Sixty-four mods, each with a long name and version.
+                mods: (0..64)
+                    .map(|i| ModTag { name: format!("{}{i}", "m".repeat(60)), version: "1".repeat(32) })
+                    .collect(),
+            },
+        ),
+        (
+            "FormSubmit",
+            ClientMessage::FormSubmit {
+                id: wide(MAX_ID_CHARS),
+                button: Some(u16::MAX),
+                values: vec![FormValue::Text(wide(MAX_INPUT_CHARS)); MAX_ELEMENTS],
+            },
+        ),
+    ];
+    for (name, message) in largest {
+        let size = crate::net::frame_message(&message).unwrap().len();
+        assert!(size * 2 <= cap, "the largest honest {name} is {size} bytes, more than half the {cap} cap");
+    }
+    // A mod's message is the one with no size of its own: the client sends
+    // one up to the line it refuses at (`rustmod::send`), and that line is
+    // inside the cap.
+    let channel = wide(16);
+    let room = cap - channel.len() - 64;
+    let at_the_line = ClientMessage::Mod { channel, bytes: vec![0; room] };
+    let size = crate::net::frame_message(&at_the_line).unwrap().len() - 4;
+    assert!(size <= cap, "a mod's message the client would send is {size} bytes, past the {cap} cap");
+}

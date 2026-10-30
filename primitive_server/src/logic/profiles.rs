@@ -1590,6 +1590,42 @@ impl Profiles {
         self.by_uuid.get(&uuid)
     }
 
+    /// Forgets a profile that came once and did nothing, and says whether
+    /// it did. Asked as a player leaves, after their state is written in.
+    ///
+    /// **A name is a record kept for good, and a name costs nothing to
+    /// type.** Every first visit made a profile and every save wrote it, so
+    /// a script knocking under a new name each second grew the players file
+    /// by a record a second, for as long as it liked. Nothing is lost by
+    /// forgetting one that carried nothing, wore nothing, found nothing,
+    /// named nothing and is not lying on the ground: the next visit under
+    /// the name is a first one again, which is what it was.
+    ///
+    /// **Nor went anywhere or was hurt**: within a few blocks of `spawn`, no
+    /// wound and no illness. Otherwise a first evening's walk would be lost,
+    /// and quitting once would be the cure for a first evening's broken leg.
+    pub fn forget_if_idle(&mut self, uuid: Uuid, spawn: (f32, f32, f32)) -> bool {
+        let idle = self.by_uuid.get(&uuid).is_some_and(|p| {
+            let (dx, dz) = (p.position.0 - f64::from(spawn.0), p.position.2 - f64::from(spawn.2));
+            p.joins <= 1
+                && dx * dx + dz * dz < 8.0 * 8.0
+                && p.injuries == Injuries::default()
+                && p.sick_for <= 0.0
+                && !p.operator
+                && p.inventory.is_empty()
+                && p.equipment.is_empty()
+                && p.discovered.is_empty()
+                && p.bags.is_empty()
+                && p.trail.marks().is_empty()
+                && p.downed.is_none()
+        });
+        if idle {
+            self.by_uuid.remove(&uuid);
+            self.dirty = true;
+        }
+        idle
+    }
+
     /// Whether this player runs commands at console permission.
     ///
     /// Asked once per command rather than latched onto the connection at

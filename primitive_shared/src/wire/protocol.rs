@@ -790,6 +790,21 @@ pub type PlayerId = u64;
 /// cleaver (957). An 83 server reads a variant it has never heard of.
 pub const PROTOCOL_VERSION: u32 = 84;
 
+/// The longest frame a server reads from a client once the line is sealed.
+///
+/// **Sixty-four kilobytes -- one sealed record -- against the sixteen
+/// megabytes every frame used to be allowed.** What a client legitimately
+/// sends is small: the largest is a batched chunk request at its own cap
+/// of 2048 positions (16 KiB), then a window's answer (sixteen fields of at
+/// most 128 characters, under 9 KiB) and `Login` (a name, two keys and the
+/// list of mods, a few hundred bytes). The one message with no size of its
+/// own is `Mod`, a native mod's bytes; it is held to this too, and the
+/// client refuses to send one past it (`rustmod::send`) rather than have the
+/// server hang up on it. Sixteen megabytes from each of a server's
+/// connections, queued sixty-four deep, was a gigabyte per connection that
+/// a client could ask for with four bytes.
+pub const MAX_CLIENT_FRAME_BYTES: u32 = 64 * 1024;
+
 /// How often the server tells every client what the clock reads, in the
 /// server's own seconds (its ticks, not the wall).
 ///

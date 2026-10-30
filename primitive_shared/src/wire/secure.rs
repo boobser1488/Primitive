@@ -491,6 +491,17 @@ where
     Ok((Arc::new(transport), server))
 }
 
+/// The longest frame a server reads before the seal: the plain `Hello` (a
+/// number and a name) and the client's half of the handshake (a key and a
+/// few bytes of Noise; the responder reads it into a kilobyte below).
+///
+/// **Anything longer is a stranger's claim, refused unread.** These frames
+/// come from anybody who can open a socket, before anything about them is
+/// known, and they were read with the sixteen-megabyte cap meant for
+/// chunks -- a few bytes of length each holding the connection open and
+/// asking for that much memory.
+pub const BEFORE_THE_SEAL_MAX: u32 = 4 * 1024;
+
 /// The server's half, after it has read `Hello` and checked its version:
 /// reads the client's fresh key and answers with its own two.
 pub async fn server_handshake<R, W>(
@@ -502,7 +513,7 @@ where
     R: AsyncReadExt + Unpin,
     W: AsyncWriteExt + Unpin,
 {
-    let first = match read_message::<_, ClientMessage>(reader).await? {
+    let first = match crate::net::read_message_within::<_, ClientMessage>(reader, BEFORE_THE_SEAL_MAX).await? {
         ClientMessage::Handshake(bytes) => bytes,
         other => return Err(HandshakeError::Unexpected(format!("{other:?}"))),
     };

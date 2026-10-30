@@ -219,6 +219,34 @@ fn scratch(tag: &str) -> PathBuf {
 }
 
 #[test]
+fn a_first_visit_that_did_nothing_is_forgotten_and_one_that_did_something_is_kept() {
+    let mut profiles = Profiles::new();
+    let near = (f64::from(SPAWN.0) + 1.0, f64::from(SPAWN.1), f64::from(SPAWN.2));
+    let idle = profiles.restore("idle", SPAWN, 20.0);
+    profiles.store(idle.uuid, Inventory::new(), near, 0.0, 0.0, 20.0, 20.0, 0, StoredBody::default());
+    assert!(profiles.forget_if_idle(idle.uuid, SPAWN));
+    assert!(profiles.get(idle.uuid).is_none());
+
+    // Carrying something.
+    let carrier = profiles.restore("carrier", SPAWN, 20.0);
+    let mut pack = Inventory::new();
+    pack.add(BLOCK_STONE, 1);
+    profiles.store(carrier.uuid, pack, near, 0.0, 0.0, 20.0, 20.0, 0, StoredBody::default());
+    // Gone a long way.
+    let walker = profiles.restore("walker", SPAWN, 20.0);
+    let far = (near.0 + 200.0, near.1, near.2);
+    profiles.store(walker.uuid, Inventory::new(), far, 0.0, 0.0, 20.0, 20.0, 0, StoredBody::default());
+    // Back a second time.
+    let regular = profiles.restore("regular", SPAWN, 20.0);
+    profiles.restore("regular", SPAWN, 20.0);
+    profiles.store(regular.uuid, Inventory::new(), near, 0.0, 0.0, 20.0, 20.0, 0, StoredBody::default());
+    for (name, uuid) in [("carrier", carrier.uuid), ("walker", walker.uuid), ("regular", regular.uuid)] {
+        assert!(!profiles.forget_if_idle(uuid, SPAWN), "{name} was forgotten");
+        assert!(profiles.get(uuid).is_some());
+    }
+}
+
+#[test]
 fn nobody_is_an_operator_until_someone_says_so() {
     let mut profiles = Profiles::new();
     let joined = profiles.restore("alice", SPAWN, 20.0);

@@ -21,14 +21,26 @@
 //!   with the operator's rights, by password, which is exactly what the
 //!   rights are believed on.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
+use std::net::IpAddr;
 use std::sync::{Arc, Mutex};
+use std::time::Instant;
 
 use primitive_shared::protocol::{DisconnectReason, PlayerId};
 
 use crate::logic::credentials::Check;
 use crate::logic::plugins::{PasswordJob, Value};
 use crate::Context;
+
+/// New names one address -- for IPv6, one /64 -- may give a password in an
+/// hour.
+///
+/// **Every registration is a record kept for good** in `credentials.toml`,
+/// and the login plugin offers one to anybody who types a name nobody has
+/// used: a script inventing a name a second was a file that grew a record
+/// a second. Five an hour is a family sharing a connection, each choosing
+/// on their first evening; it is not a script.
+pub const REGISTRATIONS_PER_HOUR: usize = 5;
 
 /// Players with an errand under way.
 ///
@@ -37,24 +49,53 @@ use crate::Context;
 /// they wait in is everybody's -- one player's backlog would be every
 /// login's wait. A second errand while the first is running is dropped.
 #[derive(Default)]
-pub struct InFlight(Mutex<HashSet<PlayerId>>);
+pub struct InFlight {
+    running: Mutex<HashSet<PlayerId>>,
+    /// When each address (`players::admission_key`) last registered names,
+    /// for [`REGISTRATIONS_PER_HOUR`].
+    registered: Mutex<HashMap<IpAddr, Vec<Instant>>>,
+}
 
 impl InFlight {
     fn claim(&self, player: PlayerId) -> bool {
-        self.0.lock().unwrap_or_else(|e| e.into_inner()).insert(player)
+        self.running.lock().unwrap_or_else(|e| e.into_inner()).insert(player)
     }
 
     fn release(&self, player: PlayerId) {
-        self.0.lock().unwrap_or_else(|e| e.into_inner()).remove(&player);
+        self.running.lock().unwrap_or_else(|e| e.into_inner()).remove(&player);
+    }
+
+    /// Whether `address` has registered its hour's worth already.
+    fn registrations_spent(&self, address: IpAddr) -> bool {
+        let now = Instant::now();
+        let mut registered = self.registered.lock().unwrap_or_else(|e| e.into_inner());
+        // Forgotten as they age out, so the map holds an hour of addresses.
+        registered.retain(|_, times| {
+            times.retain(|t| now.duration_since(*t) < HOUR);
+            !times.is_empty()
+        });
+        registered.get(&crate::net::players::admission_key(address)).is_some_and(|t| t.len() >= REGISTRATIONS_PER_HOUR)
+    }
+
+    fn note_registration(&self, address: IpAddr) {
+        self.registered
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .entry(crate::net::players::admission_key(address))
+            .or_default()
+            .push(Instant::now());
     }
 }
 
-/// Who is asking: their name, and whether they are still at the door.
-fn who(ctx: &Context, player: PlayerId) -> Option<(String, bool, bool)> {
+const HOUR: std::time::Duration = std::time::Duration::from_secs(3600);
+
+/// Who is asking: their name, whether they are still at the door, whether
+/// they proved their name, and where they are connected from.
+fn who(ctx: &Context, player: PlayerId) -> Option<(String, bool, bool, IpAddr)> {
     if let Some(pending) = ctx.gate.get(player) {
-        return Some((pending.username.clone(), true, false));
+        return Some((pending.username.clone(), true, false, pending.addr.ip()));
     }
-    ctx.registry.get(player).map(|h| (h.username.clone(), false, h.proven))
+    ctx.registry.get(player).map(|h| (h.username.clone(), false, h.proven, h.addr.ip()))
 }
 
 /// What the errand came to, before the plugin is told.
@@ -82,7 +123,8 @@ fn checked(check: Check) -> Outcome {
 
 /// Starts an errand. Returns at once; the plugin hears in `on_password`.
 pub(crate) fn begin(ctx: &Arc<Context>, player: PlayerId, job: PasswordJob, then: String) {
-    let Some((name, at_door, proven)) = who(ctx, player) else { return };
+    let Some((name, at_door, proven, address)) = who(ctx, player) else { return };
+    let registering = at_door && matches!(job, PasswordJob::Set(_));
 
     // The rules, first and cheaply: an errand refused here never costs a
     // hash, and its answer goes back on the same footing as any other.
@@ -92,6 +134,9 @@ pub(crate) fn begin(ctx: &Arc<Context>, player: PlayerId, job: PasswordJob, then
         }
         PasswordJob::Set(_) | PasswordJob::Change { .. } if !proven && is_operator(ctx, &name) => {
             Some("an operator's name gets a password only from a session that proved it")
+        }
+        _ if registering && ctx.password_jobs.registrations_spent(address) => {
+            Some("its address has registered as many names as it may this hour")
         }
         _ => None,
     };
@@ -143,12 +188,18 @@ pub(crate) fn begin(ctx: &Arc<Context>, player: PlayerId, job: PasswordJob, then
                 let outcome = crate::logic::credentials::off_the_runtime(run)
                     .await
                     .unwrap_or_else(|| Outcome::no("the password errand failed"));
+                if registering && outcome.ok {
+                    ctx.password_jobs.note_registration(address);
+                }
                 ctx.password_jobs.release(player);
                 answer(&ctx, player, &name, then, outcome);
             });
         }
         Err(_) => {
             let outcome = run();
+            if registering && outcome.ok {
+                ctx.password_jobs.note_registration(address);
+            }
             ctx.password_jobs.release(player);
             answer(ctx, player, &name, then, outcome);
         }

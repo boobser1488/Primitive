@@ -2629,10 +2629,10 @@ fn build_context_keyed(
             Arc::clone(&world),
             settings.generator_threads,
         ),
-        registry: Arc::new(Registry::new(
-            settings.max_players,
-            settings.max_connections_per_ip,
-        )),
+        registry: Arc::new(
+            Registry::new(settings.max_players, settings.max_connections_per_ip)
+                .with_max_pending(settings.max_pending_connections),
+        ),
         clock: Arc::new(WorldClock::new(
             // **The hour the world was left at, if it has one.** The
             // clock used to start at the setting every time, so a

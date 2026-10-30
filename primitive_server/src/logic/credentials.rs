@@ -278,6 +278,11 @@ struct Store {
 pub struct Credentials {
     store: Mutex<Store>,
     dir: Option<PathBuf>,
+    /// The newest table written to disk, by the number `save` gave it.
+    /// See `save` for why the writing has a lock of its own.
+    written: Mutex<u64>,
+    /// The number the next table to be written gets.
+    next: std::sync::atomic::AtomicU64,
 }
 
 fn key_of(name: &str) -> String {
@@ -291,6 +296,8 @@ impl Credentials {
         Self {
             store: Mutex::new(Store::default()),
             dir: None,
+            written: Mutex::new(0),
+            next: std::sync::atomic::AtomicU64::new(1),
         }
     }
 
@@ -306,15 +313,33 @@ impl Credentials {
         Ok(Self {
             store: Mutex::new(Store { file, ..Store::default() }),
             dir: Some(dir.to_path_buf()),
+            written: Mutex::new(0),
+            next: std::sync::atomic::AtomicU64::new(1),
         })
     }
 
-    fn save(&self, store: &Store) {
+    /// Writes the table, **letting go of it first.**
+    ///
+    /// The text is made under the table's lock and the file written after
+    /// it is released. Written under it, every registration and every new
+    /// device key held every other question about passwords -- "has this
+    /// name one?" at the door, a device key being checked -- for as long as
+    /// a disk took to write and rename a file. The writes are numbered
+    /// under the table's lock, so they are numbered in the order the table
+    /// changed, and one that finds a newer table already on disk is
+    /// skipped: two saves racing to the disk never leave the older behind.
+    fn save(&self, store: std::sync::MutexGuard<'_, Store>) {
         let Some(dir) = &self.dir else { return };
+        let text = toml::to_string_pretty(&store.file);
+        let number = self.next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        drop(store);
+        let mut written = self.written.lock().unwrap_or_else(|e| e.into_inner());
+        if *written > number {
+            return;
+        }
         let result = (|| -> std::io::Result<()> {
             std::fs::create_dir_all(dir)?;
-            let text = toml::to_string_pretty(&store.file)
-                .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))?;
+            let text = text.map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))?;
             let path = dir.join(FILE_NAME);
             let tmp = path.with_extension("toml.tmp");
             std::fs::write(&tmp, text)?;
@@ -327,8 +352,9 @@ impl Credentials {
             }
             std::fs::rename(&tmp, &path)
         })();
-        if let Err(e) = result {
-            eprintln!("[auth] could not write {FILE_NAME}: {e}");
+        match result {
+            Ok(()) => *written = number,
+            Err(e) => eprintln!("[auth] could not write {FILE_NAME}: {e}"),
         }
     }
 
@@ -373,7 +399,7 @@ impl Credentials {
         record.password = hash;
         record.devices.clear();
         store.by_name.remove(&key_of(name));
-        self.save(&store);
+        self.save(store);
         Ok(())
     }
 
@@ -405,7 +431,7 @@ impl Credentials {
         record.password = hash;
         record.devices.clear();
         store.by_name.remove(&key_of(name));
-        self.save(&store);
+        self.save(store);
         Ok(())
     }
 
@@ -416,7 +442,7 @@ impl Credentials {
         let removed = store.file.players.remove(&key_of(name)).is_some();
         store.by_name.remove(&key_of(name));
         if removed {
-            self.save(&store);
+            self.save(store);
         }
         removed
     }
@@ -474,7 +500,7 @@ impl Credentials {
             let excess = record.devices.len() - MAX_DEVICES;
             record.devices.drain(..excess);
         }
-        self.save(&store);
+        self.save(store);
         key
     }
 
@@ -505,7 +531,7 @@ impl Credentials {
             .map(|r| std::mem::take(&mut r.devices).len())
             .unwrap_or(0);
         if count > 0 {
-            self.save(&store);
+            self.save(store);
         }
         count
     }

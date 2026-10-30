@@ -161,8 +161,21 @@ pub struct ServerSettings {
     pub client_timeout_secs: f32,
     /// Time a connection gets to complete its handshake before it's cut.
     pub handshake_timeout_secs: f32,
-    /// Crude anti-DoS: simultaneous connections allowed from one IP.
+    /// Crude anti-DoS: simultaneous connections allowed from one IP (for
+    /// IPv6, from one /64 -- see `Registry::admit`).
     pub max_connections_per_ip: u32,
+    /// Connections that have knocked and are not yet players -- saying
+    /// hello, sealing, typing a password -- allowed at once, from
+    /// everywhere together. Without it a crowd of addresses, each inside
+    /// its own `max_connections_per_ip`, could hold every socket and
+    /// handshake the server has while never becoming anybody.
+    pub max_pending_connections: usize,
+    /// How many bytes a second one client may send, on average; a client
+    /// over it is read more slowly rather than all at once. Ordinary play
+    /// is a few kilobytes a second (movement twenty to forty times a
+    /// second, a chunk request now and then); the allowance is that many
+    /// times over, and a burst of one second's worth is always allowed.
+    pub inbound_bytes_per_second: u32,
 
     // ---- who may come in ----
     /// The server's own password, **as the operator types it**: written
@@ -341,6 +354,8 @@ impl Default for ServerSettings {
             client_timeout_secs: 30.0,
             handshake_timeout_secs: 10.0,
             max_connections_per_ip: 8,
+            max_pending_connections: 64,
+            inbound_bytes_per_second: 128 * 1024,
 
             server_password: String::new(),
             server_password_hash: String::new(),
@@ -458,7 +473,9 @@ const KEY_NOTES: &[(&str, &str)] = &[
     ("keepalive_interval_secs", "Как часто проверять, что соединение живо, в секундах."),
     ("client_timeout_secs", "Тишина от игрока дольше этого -- отключение."),
     ("handshake_timeout_secs", "Сколько секунд даётся на вход, прежде чем соединение закрыть."),
-    ("max_connections_per_ip", "Сколько соединений одновременно с одного адреса."),
+    ("max_connections_per_ip", "Сколько соединений одновременно с одного адреса (для IPv6 -- с одной сети /64)."),
+    ("max_pending_connections", "Сколько соединений сразу может стоять у входа, ещё не став игроками, со всех адресов вместе."),
+    ("inbound_bytes_per_second", "Сколько байт в секунду в среднем может прислать один клиент; сверх этого его читают медленнее."),
     ("server_password", "Пароль сервера. Впишите сюда: при запуске он будет заменён хешем ниже и из файла исчезнет."),
     ("server_password_hash", "Хеш пароля. Пишется сервером; пустая строка -- сервер без пароля."),
     ("require_verification", "Пускать только игроков, подтвердивших свой ключ."),
