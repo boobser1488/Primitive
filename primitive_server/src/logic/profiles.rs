@@ -1700,9 +1700,7 @@ impl Profiles {
         let bytes = bincode::serialize(&payload)
             .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))?;
         let final_path = Self::path(dir);
-        let tmp = final_path.with_extension("bin.tmp");
-        std::fs::write(&tmp, &bytes)?;
-        std::fs::rename(&tmp, &final_path)?;
+        crate::stores::put(&final_path, &bytes)?;
         self.dirty = false;
         Ok(Some(payload.profiles.len()))
     }

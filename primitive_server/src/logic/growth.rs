@@ -841,16 +841,12 @@ impl Growth {
         rows.sort_by_key(|(c, _)| *c);
         let path = dir.join("parched.txt");
         if rows.is_empty() {
-            match std::fs::remove_file(&path) {
-                Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e),
-                _ => return Ok(0),
-            }
+            crate::stores::unput(&path)?;
+            return Ok(0);
         }
         std::fs::create_dir_all(dir)?;
         let text: String = rows.iter().map(|((x, y, z), p)| format!("{x} {y} {z} {p}\n")).collect();
-        let tmp = path.with_extension("txt.tmp");
-        std::fs::write(&tmp, text)?;
-        std::fs::rename(&tmp, &path)?;
+        crate::stores::put(&path, text)?;
         Ok(rows.len())
     }
 
@@ -889,17 +885,13 @@ impl Growth {
         rows.sort_by_key(|(c, _)| *c);
         let path = dir.join("ripening.txt");
         if rows.is_empty() {
-            match std::fs::remove_file(&path) {
-                Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e),
-                _ => return Ok(0),
-            }
+            crate::stores::unput(&path)?;
+            return Ok(0);
         }
         std::fs::create_dir_all(dir)?;
         let text: String = rows.iter().map(|((x, y, z), l)| format!("{x} {y} {z} {l}
 ")).collect();
-        let tmp = path.with_extension("txt.tmp");
-        std::fs::write(&tmp, text)?;
-        std::fs::rename(&tmp, &path)?;
+        crate::stores::put(&path, text)?;
         Ok(rows.len())
     }
 

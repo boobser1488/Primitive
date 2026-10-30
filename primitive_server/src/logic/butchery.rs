@@ -85,7 +85,9 @@ pub(crate) fn cleaver_at_table(ctx: &Arc<Context>, handle: &Arc<players::PlayerH
     if !spent {
         return;
     }
-    if !ctx.world.set_block(at.0, at.1, at.2, driven) {
+    // **Over the table that was read, or not at all** (`World::replace_block`),
+    // for `take_cleaver`'s reason.
+    if !ctx.world.replace_block(at.0, at.1, at.2, table, driven) {
         let mut state = handle.state.lock().unwrap_or_else(|e| e.into_inner());
         state.inventory.add_worn(held.block, 1, held.damage);
         state.inventory_dirty = true;
@@ -121,7 +123,11 @@ fn take_cleaver(
     slot: usize,
 ) {
     let pulled = with_cleaver(table, false);
-    if !ctx.world.set_block(at.0, at.1, at.2, pulled) {
+    // **Over the table that was read, or not at all** (`World::replace_block`).
+    // An unconditional write here, racing a break of the same table, wrote a
+    // table back into the cell the break had just emptied and dropped: one
+    // table in the grass and one still standing.
+    if !ctx.world.replace_block(at.0, at.1, at.2, table, pulled) {
         return;
     }
     let stored = ctx.chests.lock().unwrap_or_else(|e| e.into_inner()).take(at);
@@ -189,12 +195,15 @@ pub(crate) fn wash_table(
         return false;
     }
     let clean = washed(table);
-    if !ctx.world.set_block(at.0, at.1, at.2, clean) {
+    // Over the table that was read (`World::replace_block`): a wash that
+    // landed on a table broken a moment before wrote the table back.
+    if !ctx.world.replace_block(at.0, at.1, at.2, table, clean) {
         return true;
     }
     if !crate::exchange_in_hand(handle, held, empty) {
-        let restored = ctx.world.set_block(at.0, at.1, at.2, table);
-        debug_assert!(restored, "a table written a moment ago could not be written back");
+        // Only over the clean table this wrote: anything since is somebody
+        // else's, and writing the old table over it would be a table made.
+        ctx.world.replace_block(at.0, at.1, at.2, clean, table);
         return true;
     }
     ctx.metrics.block_edits.fetch_add(1, std::sync::atomic::Ordering::Relaxed);

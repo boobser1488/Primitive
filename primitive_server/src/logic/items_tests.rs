@@ -227,24 +227,28 @@ fn nothing_on_the_ground_goes_anywhere_however_long_a_player_stands_on_it() {
 }
 
 #[test]
-fn a_harvest_is_taken_from_what_fell_since_the_mark_and_nothing_older() {
+fn a_harvest_is_taken_from_what_its_drop_spawned_and_nothing_else() {
     let mut items = Items::new();
     items.spawn(BLOCK_STONE, 1, (0.0, 1.0, 0.0), (0.0, 0.0, 0.0), None, settled());
-    let mark = items.mark();
-    items.spawn(primitive_shared::types::BLOCK_WHEAT_RIPE, 2, (0.0, 1.0, 0.0), (0.0, 0.0, 0.0), None, now());
-    items.spawn(primitive_shared::types::BLOCK_SEEDS, 1, (0.0, 1.0, 0.0), (0.0, 0.0, 0.0), None, now());
-    let taken = items.take_spawned_since(mark, |_, count, _| count);
+    let ((), dropped) = spawned_by_this_thread(|| {
+        items.spawn(primitive_shared::types::BLOCK_WHEAT_RIPE, 2, (0.0, 1.0, 0.0), (0.0, 0.0, 0.0), None, now());
+        items.spawn(primitive_shared::types::BLOCK_SEEDS, 1, (0.0, 1.0, 0.0), (0.0, 0.0, 0.0), None, now());
+    });
+    // ...and one spawned after the drop, the way another player's throw is.
+    items.spawn(BLOCK_STONE, 1, (9.0, 1.0, 9.0), (0.0, 0.0, 0.0), None, now());
+    let taken = items.take_these(&dropped, |_, count, _| count);
     assert_eq!(taken.len(), 2, "the reaper's hand missed part of the harvest: {taken:?}");
-    assert_eq!(items.len(), 1, "the stone lying there before was gathered with the wheat");
-    assert_eq!(items.iter().next().unwrap().block, BLOCK_STONE);
+    assert_eq!(items.len(), 2, "a stone that was not the harvest was gathered with the wheat");
+    assert!(items.iter().all(|item| item.block == BLOCK_STONE));
 }
 
 #[test]
 fn a_harvest_the_pack_has_no_room_for_falls_where_it_was_cut() {
     let mut items = Items::new();
-    let mark = items.mark();
-    items.spawn(primitive_shared::types::BLOCK_WHEAT_RIPE, 3, (0.0, 1.0, 0.0), (0.0, 0.0, 0.0), None, now());
-    let taken = items.take_spawned_since(mark, |_, _, _| 0);
+    let (_, dropped) = spawned_by_this_thread(|| {
+        items.spawn(primitive_shared::types::BLOCK_WHEAT_RIPE, 3, (0.0, 1.0, 0.0), (0.0, 0.0, 0.0), None, now())
+    });
+    let taken = items.take_these(&dropped, |_, _, _| 0);
     assert!(taken.is_empty());
     assert_eq!(items.iter().next().map(|item| item.count), Some(3), "a full pack ate the harvest");
 }

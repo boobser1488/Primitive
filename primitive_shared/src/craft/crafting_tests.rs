@@ -2855,6 +2855,30 @@ fn a_log_is_felled_and_never_made() {
 }
 
 #[test]
+fn a_piece_begun_at_the_sawhorse_never_takes_a_finer_one_already_in_the_pack() {
+    // Red before the fix: the piece was lifted back out of the pack by its
+    // block, and a chair of the finest work already carried was the one
+    // taken -- the plain one just made left in its place.
+    use crate::quality::Quality;
+    use crate::types::BLOCK_PINE_PLANKS;
+    let bench = Heat::NONE.with_workshop(Station::Bench);
+    let inputs = |pack: &mut Inventory| {
+        pack.add(BLOCK_PINE_PLANKS, 2);
+        pack.add(crate::types::BLOCK_FRAME, 1);
+        pack.add(BLOCK_STICK, 2);
+    };
+    let mut first = Inventory::new();
+    inputs(&mut first);
+    let (chair, _, _) = begin_piece(&mut first, named("chair"), bench).expect("no chair");
+    let fine = crate::inventory::Stack::new(chair, 1).with_quality(Quality::FINEST);
+    let mut pack = Inventory::new();
+    assert!(pack.put_in_slot(0, fine).is_none());
+    inputs(&mut pack);
+    begin_piece(&mut pack, named("chair"), bench).expect("no second chair");
+    assert_eq!(pack.slots()[0], Some(fine), "the finest chair in the pack was taken for the plain one being made");
+}
+
+#[test]
 fn a_piece_begun_at_the_sawhorse_is_of_the_wood_its_boards_were() {
     use crate::types::{furniture_wood, BLOCK_PINE_PLANKS};
     let pine = crate::wood::WOODS.iter().position(|wood| wood.planks == BLOCK_PINE_PLANKS).unwrap();

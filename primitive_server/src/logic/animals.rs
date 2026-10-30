@@ -6623,9 +6623,7 @@ impl Animals {
             .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))?;
         std::fs::create_dir_all(dir)?;
         let final_path = dir.join("herd.bin");
-        let tmp_path = final_path.with_extension("bin.tmp");
-        std::fs::write(&tmp_path, &bytes)?;
-        std::fs::rename(&tmp_path, &final_path)?;
+        crate::stores::put(&final_path, &bytes)?;
         Ok(count)
     }
 

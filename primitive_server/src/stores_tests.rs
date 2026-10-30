@@ -203,6 +203,7 @@ fn every_field_of_the_server_is_in_the_list_of_stores_or_says_why_it_is_not() {
         shutdown,
         started,
         paused,
+        still,
         stall,
         late_wake_us,
         pacer,
@@ -260,6 +261,7 @@ fn every_field_of_the_server_is_in_the_list_of_stores_or_says_why_it_is_not() {
         not_saved(shutdown, "a signal"),
         not_saved(started, "when this process began"),
         not_saved(paused, "this process's pause"),
+        not_saved(still, "the pause a save takes its picture in"),
         not_saved(stall, "a test's door"),
         not_saved(late_wake_us, "a test's door"),
         not_saved(pacer, "the tick's clock"),
@@ -271,4 +273,172 @@ fn every_field_of_the_server_is_in_the_list_of_stores_or_says_why_it_is_not() {
     for file in every_file() {
         assert!(claimed.contains(&file), "`STORES` writes {file} and no field of the server says it is its store");
     }
+}
+
+/// A connected player in `ctx`, with a profile, as `store_profile` finds one
+/// when a save copies every pack into `players.bin`.
+fn a_connected_player(ctx: &Arc<Context>, name: &str) -> Arc<crate::net::players::PlayerHandle> {
+    let spawn = (0.5, 61.0, 0.5);
+    let uuid = ctx.profiles.lock().unwrap().join(name, (0.5, 61.0, 0.5), 20.0).uuid;
+    let (tx, rx) = tokio::sync::mpsc::channel(1024);
+    std::mem::forget(rx);
+    let (chunk_tx, chunk_rx) = tokio::sync::mpsc::channel(8);
+    std::mem::forget(chunk_rx);
+    let mut handle = crate::net::players::PlayerHandle::new(
+        ctx.registry.allocate_id(),
+        name.to_string(),
+        "127.0.0.1:1".parse().unwrap(),
+        tx,
+        chunk_tx,
+        10_000,
+        spawn,
+        crate::logic::anticheat::AntiCheat::new(crate::settings::AntiCheatSettings::default(), 8, spawn),
+    );
+    handle.uuid = Some(uuid);
+    let handle = Arc::new(handle);
+    assert!(ctx.registry.insert_unique(Arc::clone(&handle)));
+    handle
+}
+
+/// Every regular file in `from`, copied into `to`: what is on the disk at
+/// one instant, as a crash would leave it.
+fn photograph(from: &Path, to: &Path) {
+    std::fs::create_dir_all(to).expect("snapshot dir");
+    for entry in std::fs::read_dir(from).expect("world dir").flatten() {
+        if entry.file_type().is_ok_and(|kind| kind.is_file()) {
+            let _ = std::fs::copy(entry.path(), to.join(entry.file_name()));
+        }
+    }
+}
+
+/// **A crash at any instant of an autosave brings back no more than there
+/// was.** The autosave wrote `players.bin` first and the chests later, while
+/// the game went on: a stack moved from a pack into a chest between the two
+/// files was in both of them, and a process that died before the next save
+/// came back with it twice -- on a server where anybody can make the process
+/// die, a way to copy anything.
+///
+/// Played as it happens: one thread moves a stack between a connected
+/// player's pack and a chest as fast as it can, the way `chest_move` does,
+/// while saves run beside it; at every step of every save the world's folder
+/// is photographed as a crash would leave it; and every photograph is opened
+/// the way a server opens a world and counted.
+#[test]
+fn a_crash_at_any_instant_of_an_autosave_never_brings_back_more_than_there_was() {
+    use primitive_shared::types::BLOCK_FLINT;
+    const STACK: u32 = 40;
+    let dir = TempDir::new("cut");
+    let ctx = server_on(&dir.0);
+    let at = (3, 60, 3);
+    let player = a_connected_player(&ctx, "mover");
+    player.state.lock().unwrap().inventory.add(BLOCK_FLINT, STACK);
+    save_stores(&ctx, &dir.0, Occasion::Command);
+
+    let photographs = TempDir::new("cut_photographs");
+    let taken = Arc::new(std::sync::Mutex::new(Vec::new()));
+    {
+        let (taken, into) = (Arc::clone(&taken), photographs.0.clone());
+        crash_points::watch(&dir.0, move |world: &Path| {
+            let mut taken = taken.lock().unwrap();
+            let to = into.join(format!("{}", taken.len()));
+            photograph(world, &to);
+            taken.push(to);
+        });
+    }
+    let done = std::sync::atomic::AtomicBool::new(false);
+    std::thread::scope(|scope| {
+        scope.spawn(|| {
+            let mut into_the_chest = true;
+            while !done.load(std::sync::atomic::Ordering::Acquire) {
+                // One message's worth, as `read_loop` runs one.
+                let _one_message = ctx.still.enter();
+                let mut state = player.state.lock().unwrap();
+                let mut chests = ctx.chests.lock().unwrap();
+                chests.edit(at, |chest| {
+                    let (from, to) = if into_the_chest { (&mut state.inventory, chest) } else { (chest, &mut state.inventory) };
+                    let moved = from.count(BLOCK_FLINT);
+                    assert!(from.take_exact(BLOCK_FLINT, moved));
+                    assert_eq!(to.add(BLOCK_FLINT, moved), 0);
+                });
+                into_the_chest = !into_the_chest;
+            }
+        });
+        for _ in 0..6 {
+            save_stores(&ctx, &dir.0, Occasion::Autosave);
+        }
+        done.store(true, std::sync::atomic::Ordering::Release);
+    });
+    crash_points::forget(&dir.0);
+
+    let taken = taken.lock().unwrap().clone();
+    assert!(taken.len() >= 6 * 3, "only {} instants were photographed", taken.len());
+    let mut more = Vec::new();
+    for (n, world) in taken.iter().enumerate() {
+        recover(world);
+        let mut profiles = crate::logic::profiles::Profiles::new();
+        profiles.load(world).expect("players.bin");
+        let mut chests = crate::logic::containers::Chests::new();
+        chests.load(world).expect("chests.bin");
+        let in_packs: u32 = profiles.all().iter().map(|p| p.inventory.count(BLOCK_FLINT)).sum();
+        let in_chest = chests.contents(at).count(BLOCK_FLINT);
+        if in_packs + in_chest > STACK {
+            more.push((n, in_packs, in_chest));
+        }
+    }
+    assert!(
+        more.is_empty(),
+        "{} of {} crashes came back with more flint than there was (instant, pack, chest): {more:?}",
+        more.len(),
+        taken.len()
+    );
+}
+
+/// **How long a save holds the game still on a crowded world**, printed:
+/// sixty players with full packs, two thousand filled chests, two thousand
+/// things on the ground and two hundred thousand block edits. Not a pass or
+/// a fail -- a machine's speed is not a property of the code -- but the
+/// number the still moment (`Still`) costs, to be read before and after a
+/// change to what a save pictures. `cargo test -p primitive_server --lib
+/// the_pause_a_save -- --ignored --nocapture`.
+#[test]
+#[ignore = "a measurement, printed"]
+fn the_pause_a_save_takes_on_a_crowded_world_is_printed() {
+    use primitive_shared::types::{BLOCK_FLINT, BLOCK_PLANKS, BLOCK_STONE};
+    let dir = TempDir::new("pause");
+    let ctx = server_on(&dir.0);
+    for n in 0..60 {
+        let player = a_connected_player(&ctx, &format!("crowd{n}"));
+        let mut state = player.state.lock().unwrap();
+        for block in 1..=36u16 {
+            state.inventory.add(block, 1);
+        }
+    }
+    {
+        let mut chests = ctx.chests.lock().unwrap();
+        for n in 0..2000 {
+            chests.edit((n % 100, 60, n / 100), |chest| {
+                chest.add(BLOCK_FLINT, 64);
+                chest.add(BLOCK_PLANKS, 64);
+            });
+        }
+    }
+    {
+        let mut items = ctx.items.lock().unwrap();
+        for n in 0..2000 {
+            items.spawn(BLOCK_STONE, 1, (f64::from(n % 50), 70.0, f64::from(n / 50)), (0.0, 0.0, 0.0), None, std::time::Instant::now());
+        }
+    }
+    for x in 0..500 {
+        for z in 0..400 {
+            ctx.world.set_block(x, 30, z, BLOCK_PLANKS);
+        }
+    }
+    let mut pauses = Vec::new();
+    for _ in 0..5 {
+        let whole = std::time::Instant::now();
+        save_stores(&ctx, &dir.0, Occasion::Command);
+        let pause = ctx.metrics.save_pause_us.load(std::sync::atomic::Ordering::Relaxed);
+        pauses.push((pause, whole.elapsed().as_micros()));
+    }
+    println!("[save pause] (held still us, whole save us) x5: {pauses:?}");
 }

@@ -121,9 +121,223 @@ impl Saved {
 /// test's affair, and making one of them wait a save's length costs nothing.
 static WALKING: Mutex<()> = Mutex::new(());
 
+/// **The still moment a save is taken in**: every message a player sends is
+/// handled inside [`Still::enter`], and so is every tick, and a save takes
+/// its picture of every store under [`Still::freeze`], when none of them is
+/// half done.
+///
+/// Why: the stores used to be written one after the other while the game
+/// went on, `players.bin` first and the chests a moment later. A stack moved
+/// out of a pack into a chest between the two was in both files -- and a
+/// server that died before the next save came back with it twice. On a
+/// server anybody can join, a crash is something a player can cause, so that
+/// was a way to copy anything.
+///
+/// A read-write lock: the game's many readers go side by side as they always
+/// did, and only a save waits for them to be between messages.
+#[derive(Default)]
+pub struct Still {
+    gate: std::sync::RwLock<()>,
+}
+
+thread_local! {
+    /// How deep this thread is inside [`Still::enter`]. A handler that runs a
+    /// command that saves -- a plugin's `/save` on the tick -- is on a thread
+    /// already inside: it must neither take the read side twice (a writer
+    /// waiting between the two would hang it) nor wait for the write side it
+    /// is itself holding up.
+    static INSIDE: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+}
+
+/// One message's or one tick's hold on [`Still`]. Not `Send`: it is let go on
+/// the thread that took it, before anything is awaited.
+pub struct Inside<'a> {
+    _read: Option<std::sync::RwLockReadGuard<'a, ()>>,
+}
+
+impl Drop for Inside<'_> {
+    fn drop(&mut self) {
+        INSIDE.with(|depth| depth.set(depth.get().saturating_sub(1)));
+    }
+}
+
+impl Still {
+    /// Inside the game: a save's picture waits until this is let go.
+    pub fn enter(&self) -> Inside<'_> {
+        let depth = INSIDE.with(|depth| {
+            let was = depth.get();
+            depth.set(was + 1);
+            was
+        });
+        let read = (depth == 0).then(|| self.gate.read().unwrap_or_else(|e| e.into_inner()));
+        Inside { _read: read }
+    }
+
+    /// Everything between messages, until the answer is let go -- or `None`
+    /// on a thread that is itself inside (see `INSIDE`), which takes its
+    /// picture as the game stands: rare, and a hang would be worse.
+    fn freeze(&self) -> Option<std::sync::RwLockWriteGuard<'_, ()>> {
+        if INSIDE.with(|depth| depth.get()) > 0 {
+            return None;
+        }
+        Some(self.gate.write().unwrap_or_else(|e| e.into_inner()))
+    }
+}
+
+/// One file of a save's picture.
+enum Picture {
+    Bytes(Vec<u8>),
+    /// Copied while the game was held still, made into bytes after: see
+    /// [`put_later`].
+    Later(Box<dyn FnOnce() -> std::io::Result<Vec<u8>> + Send>),
+    /// The file is to go.
+    Gone,
+}
+
+thread_local! {
+    /// The files a save is taking its picture of, by path. Set only on the
+    /// thread walking `STORES` under [`Still::freeze`], so every store's own
+    /// `save` goes on writing through [`put`] as it always did, and the bytes
+    /// come here instead of the disk.
+    static PICTURE: std::cell::RefCell<Option<Vec<(std::path::PathBuf, Picture)>>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+/// Into the picture, if one is being taken on this thread; handed back if not.
+fn into_picture(path: &Path, picture: Picture) -> Option<Picture> {
+    PICTURE.with(|files| match files.borrow_mut().as_mut() {
+        Some(files) => {
+            files.push((path.to_path_buf(), picture));
+            None
+        }
+        None => Some(picture),
+    })
+}
+
+/// **Every store's file is written through here**: into the picture when a
+/// save is taking one, or straight to the disk (by a `.tmp` and a rename,
+/// so a file is never half written) when not -- a store saved on its own by
+/// a test, or by a mod.
+pub(crate) fn put(path: &Path, bytes: impl AsRef<[u8]>) -> std::io::Result<()> {
+    if PICTURE.with(|files| files.borrow().is_none()) {
+        return put_now(path, bytes.as_ref());
+    }
+    into_picture(path, Picture::Bytes(bytes.as_ref().to_vec()));
+    Ok(())
+}
+
+/// [`put`], for a store big enough that making its bytes is most of what a
+/// save would hold the game still for -- the block overlay. The store copies
+/// what it holds before calling this, which is the picture; `make` sorts and
+/// serialises the copy once the game is moving again.
+pub(crate) fn put_later(
+    path: &Path,
+    make: impl FnOnce() -> std::io::Result<Vec<u8>> + Send + 'static,
+) -> std::io::Result<()> {
+    match into_picture(path, Picture::Later(Box::new(make))) {
+        Some(Picture::Later(make)) => put_now(path, &make()?),
+        _ => Ok(()),
+    }
+}
+
+fn put_now(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    let mut tmp = path.as_os_str().to_owned();
+    tmp.push(".tmp");
+    let tmp = std::path::PathBuf::from(tmp);
+    std::fs::write(&tmp, bytes)?;
+    std::fs::rename(&tmp, path)
+}
+
+/// A store's file taken away, through the picture as [`put`] writes one.
+/// Not there already is not an error.
+pub(crate) fn unput(path: &Path) -> std::io::Result<()> {
+    if into_picture(path, Picture::Gone).is_none() {
+        return Ok(());
+    }
+    match std::fs::remove_file(path) {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e),
+        _ => Ok(()),
+    }
+}
+
+/// The file that says a save's picture is wholly on the disk and is to be
+/// put in place: written last, by a rename, which is the one step of a save
+/// that cannot be half done.
+const COMMIT: &str = "save.commit";
+
+/// What a file of the picture is called while it waits for [`COMMIT`].
+fn waiting(path: &Path) -> std::path::PathBuf {
+    let mut name = path.as_os_str().to_owned();
+    name.push(".next");
+    std::path::PathBuf::from(name)
+}
+
+/// **A save that a crash cut short is finished or forgotten, before
+/// anything reads the world.** Called by the server before any store is
+/// loaded.
+///
+/// With [`COMMIT`] on the disk every file of that picture was written
+/// whole, so the save is finished: each waiting file is put in place, as
+/// the save would have. Without it, the picture never got that far, and the
+/// waiting files are thrown away -- the files in place are all of the save
+/// before, which was itself one moment. Either way the world opens on one
+/// moment, never on two.
+pub(crate) fn recover(dir: &Path) {
+    let commit = dir.join(COMMIT);
+    if let Ok(text) = std::fs::read_to_string(&commit) {
+        for line in text.lines() {
+            if let Some(gone) = line.strip_prefix("- ") {
+                let _ = std::fs::remove_file(dir.join(gone));
+            } else if !line.is_empty() {
+                let path = dir.join(line);
+                let next = waiting(&path);
+                if next.exists() {
+                    if let Err(e) = std::fs::rename(&next, &path) {
+                        eprintln!("[world] could not finish the last save's {line}: {e}");
+                    }
+                }
+            }
+        }
+        let _ = std::fs::remove_file(&commit);
+    }
+    let _ = std::fs::remove_file(dir.join(format!("{COMMIT}.tmp")));
+    if let Ok(entries) = std::fs::read_dir(dir) {
+        for entry in entries.flatten() {
+            if entry.file_name().to_string_lossy().ends_with(".next") {
+                let _ = std::fs::remove_file(entry.path());
+            }
+        }
+    }
+}
+
 /// **Writes every store**, each on its own: one that fails is said on
 /// stderr and the rest are written all the same -- half a save is bad, and a
 /// save abandoned at the first error is worse.
+///
+/// **One moment, written whole.** Two things a save has to be, and the
+/// stores written one by one while the game ran were neither:
+///
+/// * *One moment*: every store's picture is taken under [`Still::freeze`],
+///   when no message and no tick is half done -- a stack is in the pack or in
+///   the chest, never in both pictures and never in neither. Only the
+///   pictures are taken there; serialising is all the game waits for, and
+///   the disk is written after it has been let go.
+/// * *Written whole*: each file goes down beside its old one as `.next`;
+///   then [`COMMIT`] names them, by a rename; then each is put in place. A
+///   crash before the rename opens on the last save, a crash after it on
+///   this one ([`recover`]) -- never on the new players and the old chests.
+///
+/// Rejected: **a generation of files, each save in a folder of its own and a
+/// marker naming the newest whole one.** It makes a save atomic and not
+/// consistent: the files of one generation would still be written one after
+/// the other while the game went on, and a crash after a whole, valid
+/// generation would still open on the pack from one instant and the chest
+/// from the next. A save has to be one moment before it is worth making
+/// atomic, and once it is, the marker over a folder is this marker over
+/// `.next` files with every loader taught a new path. Rejected too: **taking
+/// each store's lock in turn and holding them all.** Twenty locks taken in
+/// one order by the save and in other orders by the handlers is a deadlock
+/// waiting for the day somebody adds the twenty-first.
 pub(crate) fn save_stores(ctx: &Arc<Context>, dir: &Path, occasion: Occasion) -> Saved {
     // **One walk at a time.** The autosave walks on a blocking worker and is
     // not waited for: a stop that came while it was writing, or a `/save`
@@ -137,7 +351,11 @@ pub(crate) fn save_stores(ctx: &Arc<Context>, dir: &Path, occasion: Occasion) ->
     // A world nobody has edited yet may have no directory: the overlay's own
     // write used to be what made it, and it is skipped while clean.
     let _ = std::fs::create_dir_all(dir);
-    Saved(
+
+    let frozen = ctx.still.freeze();
+    let paused = std::time::Instant::now();
+    PICTURE.with(|picture| *picture.borrow_mut() = Some(Vec::new()));
+    let saved = Saved(
         STORES
             .iter()
             .map(|store| {
@@ -150,7 +368,100 @@ pub(crate) fn save_stores(ctx: &Arc<Context>, dir: &Path, occasion: Occasion) ->
                 (store, written)
             })
             .collect(),
-    )
+    );
+    let files = PICTURE.with(|picture| picture.borrow_mut().take()).unwrap_or_default();
+    drop(frozen);
+    ctx.metrics.save_pause_us.store(paused.elapsed().as_micros() as u64, std::sync::atomic::Ordering::Relaxed);
+
+    if let Err(e) = write_whole(dir, files) {
+        eprintln!("[world] save failed: {e}");
+    }
+    saved
+}
+
+/// The picture onto the disk: every file as `.next`, then [`COMMIT`], then
+/// every file into its place, then [`COMMIT`] gone. See `save_stores`.
+fn write_whole(dir: &Path, files: Vec<(std::path::PathBuf, Picture)>) -> std::io::Result<()> {
+    if files.is_empty() {
+        return Ok(());
+    }
+    let mut made = Vec::with_capacity(files.len());
+    for (path, picture) in files {
+        let bytes = match picture {
+            Picture::Bytes(bytes) => Some(bytes),
+            Picture::Later(make) => Some(make()?),
+            Picture::Gone => None,
+        };
+        made.push((path, bytes));
+    }
+    let files = made;
+    let mut names = String::new();
+    for (path, bytes) in &files {
+        let name = path.strip_prefix(dir).unwrap_or(path).to_string_lossy().into_owned();
+        match bytes {
+            Some(bytes) => {
+                std::fs::write(waiting(path), bytes)?;
+                names.push_str(&name);
+            }
+            None => {
+                names.push_str("- ");
+                names.push_str(&name);
+            }
+        }
+        names.push('\n');
+        #[cfg(test)]
+        crash_points::reached(dir);
+    }
+    let commit = dir.join(COMMIT);
+    let tmp = dir.join(format!("{COMMIT}.tmp"));
+    std::fs::write(&tmp, names)?;
+    std::fs::rename(&tmp, &commit)?;
+    #[cfg(test)]
+    crash_points::reached(dir);
+    for (path, bytes) in &files {
+        match bytes {
+            Some(_) => std::fs::rename(waiting(path), path)?,
+            None => match std::fs::remove_file(path) {
+                Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e),
+                _ => {}
+            },
+        }
+        #[cfg(test)]
+        crash_points::reached(dir);
+    }
+    std::fs::remove_file(&commit)?;
+    #[cfg(test)]
+    crash_points::reached(dir);
+    Ok(())
+}
+
+/// **Where a test stands in for a crash**: a hook run at every step of a
+/// save's writing, by directory, so a test can photograph the folder as a
+/// process dying right there would leave it.
+#[cfg(test)]
+pub(crate) mod crash_points {
+    use std::collections::HashMap;
+    use std::path::{Path, PathBuf};
+    use std::sync::Mutex;
+
+    type Hook = Box<dyn Fn(&Path) + Send>;
+    static HOOKS: Mutex<Option<HashMap<PathBuf, Hook>>> = Mutex::new(None);
+
+    pub fn watch(dir: &Path, hook: impl Fn(&Path) + Send + 'static) {
+        HOOKS.lock().unwrap().get_or_insert_with(HashMap::new).insert(dir.to_path_buf(), Box::new(hook));
+    }
+
+    pub fn forget(dir: &Path) {
+        if let Some(hooks) = HOOKS.lock().unwrap().as_mut() {
+            hooks.remove(dir);
+        }
+    }
+
+    pub fn reached(dir: &Path) {
+        if let Some(hook) = HOOKS.lock().unwrap().as_ref().and_then(|hooks| hooks.get(dir)) {
+            hook(dir);
+        }
+    }
 }
 
 /// **Which stores each walk visited, by directory** -- for the test that
@@ -320,10 +631,7 @@ fn mods(ctx: &Arc<Context>, dir: &Path, _: Occasion) -> Written {
     let count = blobs.len();
     let payload = crate::ModSaveFile { version: crate::MOD_SAVE_VERSION, blobs };
     let bytes = bincode::serialize(&payload).map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))?;
-    let final_path = dir.join("mods.bin");
-    let tmp_path = final_path.with_extension("bin.tmp");
-    std::fs::write(&tmp_path, &bytes)?;
-    std::fs::rename(&tmp_path, &final_path)?;
+    put(&dir.join("mods.bin"), &bytes)?;
     Ok(Some(count))
 }
 
@@ -331,7 +639,7 @@ fn mods(ctx: &Arc<Context>, dir: &Path, _: Occasion) -> Written {
 /// Every save: it is one line of text, and a crash that lost it wound the
 /// season and the hour back under a world that had moved on.
 fn clock(ctx: &Arc<Context>, dir: &Path, _: Occasion) -> Written {
-    std::fs::write(crate::clock_path(dir), format!("{}\n", ctx.clock.world_days()))?;
+    put(&crate::clock_path(dir), format!("{}\n", ctx.clock.world_days()))?;
     Ok(Some(1))
 }
 

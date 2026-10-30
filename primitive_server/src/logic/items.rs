@@ -76,10 +76,28 @@ pub const SETTLE: Duration = Duration::from_millis(500);
 
 /// The most items that may exist at once.
 ///
-/// A cap rather than a queue: past this, drops are simply not spawned.
-/// Losing a block that a player already could not carry is a better
-/// failure than an unbounded entity list on a busy server.
+/// A cap rather than a queue, but **not one that decides by who came
+/// first.** It used to: past it, every drop was simply not spawned, and the
+/// ground was a shared pool anybody could fill -- a few hundred stones thrown
+/// on a public server, and the next chest broken open spilled into nothing,
+/// a body's overflow vanished, a mined block dropped nothing. Now what was
+/// thrown gives way to what the world lets go (`spawn_worn`), a player can
+/// fill no more than their share of it (`MAX_PER_PLAYER`), and what came out
+/// of a chest or a body is never refused at all (`spawn_kept`).
 pub const MAX_ITEMS: usize = 2048;
+
+/// **How many drops one player's hand may have on the ground at once.** A
+/// throw past it is refused and the stack stays in the pack, as a throw at
+/// the cap always was. A sixteenth of the cap: room for a player clearing
+/// out a pack at a time, and sixteen of them throwing together still leave
+/// the world's own drops a place -- which they take from the oldest thrown
+/// thing anyway.
+pub const MAX_PER_PLAYER: usize = MAX_ITEMS / 16;
+
+/// Past this even a chest's contents are refused: the one bound on the list
+/// that nothing can lift. Four caps -- a server broken into far enough to
+/// reach it has bigger troubles than one more spilled chest.
+const HARD_CEILING: usize = MAX_ITEMS * 4;
 
 const GRAVITY: f32 = -22.0;
 const TERMINAL_VELOCITY: f32 = -30.0;
@@ -189,6 +207,9 @@ pub struct Item {
     /// other drop, which never reads them.
     travelled: f32,
     snagged: bool,
+    /// What came out of a chest or a body (`Items::spawn_kept`): never the
+    /// one to give way to make room for another drop.
+    kept: bool,
 }
 
 impl Item {
@@ -346,6 +367,29 @@ fn own_angle(id: EntityId) -> f64 {
     ((id % 4096) as f64 * 2.399_963).rem_euclid(std::f64::consts::TAU)
 }
 
+thread_local! {
+    /// The ids spawned on this thread while [`spawned_by_this_thread`] is
+    /// listening. Per thread, because what a drop spawned is what *this*
+    /// handler spawned, and every other handler is on another thread or
+    /// after this one.
+    static RECORDING: std::cell::RefCell<Option<Vec<EntityId>>> = const { std::cell::RefCell::new(None) };
+}
+
+/// Runs `drop`, and answers it along with the id of every stack it put on
+/// the ground (`Items::take_these`).
+pub fn spawned_by_this_thread<T>(drop: impl FnOnce() -> T) -> (T, Vec<EntityId>) {
+    let outer = RECORDING.with(|recording| recording.borrow_mut().replace(Vec::new()));
+    let answer = drop();
+    let ids = RECORDING.with(|recording| std::mem::replace(&mut *recording.borrow_mut(), outer)).unwrap_or_default();
+    // Nested, the outer listener hears these too.
+    RECORDING.with(|recording| {
+        if let Some(outer) = recording.borrow_mut().as_mut() {
+            outer.extend(ids.iter().copied());
+        }
+    });
+    (answer, ids)
+}
+
 #[derive(Default)]
 pub struct Items {
     items: Vec<Item>,
@@ -437,13 +481,106 @@ impl Items {
         dropped_by: Option<u64>,
         now: Instant,
     ) -> bool {
-        if count == 0 || self.items.len() >= MAX_ITEMS {
+        if count == 0 {
             return false;
         }
+        match dropped_by {
+            // A hand's drop: refused past the player's share or the cap, and
+            // the caller gives the stack back (`throw_from_slot`).
+            Some(player) => {
+                if self.items.len() >= MAX_ITEMS || self.thrown_by(player) >= MAX_PER_PLAYER {
+                    return false;
+                }
+            }
+            // The world's drop -- a block broken, an animal killed: the
+            // oldest thrown thing makes room, then the oldest of the world's
+            // own litter. Only a ground of nothing but chests' contents
+            // refuses it.
+            None => {
+                if self.items.len() >= MAX_ITEMS && !self.make_room() {
+                    return false;
+                }
+            }
+        }
+        self.push(block, count, damage, at, direction, dropped_by, now, false);
+        true
+    }
+
+    /// **What came out of a chest, a body or a kiln**: spawned whatever the
+    /// cap says, making room the way the world's drops do and going past the
+    /// cap when there is none to make. Those are things somebody owned and
+    /// put away, and a cap that deleted them was a way to delete another
+    /// player's chest -- fill the ground, then break it. Bounded only by
+    /// `HARD_CEILING`.
+    #[allow(clippy::too_many_arguments)]
+    pub fn spawn_kept(
+        &mut self,
+        block: BlockId,
+        count: u32,
+        damage: u32,
+        at: (f64, f64, f64),
+        direction: (f32, f32, f32),
+        now: Instant,
+    ) -> bool {
+        if count == 0 {
+            return false;
+        }
+        if self.items.len() >= MAX_ITEMS && !self.make_room() && self.items.len() >= HARD_CEILING {
+            return false;
+        }
+        self.push(block, count, damage, at, direction, None, now, true);
+        true
+    }
+
+    /// How many drops `player`'s hand has on the ground.
+    fn thrown_by(&self, player: u64) -> usize {
+        self.items.iter().filter(|item| item.dropped_by == Some(player) && item.count > 0).count()
+    }
+
+    /// Takes the oldest thing a player threw off the ground, or failing that
+    /// the oldest of the world's own litter, to make room for a drop that
+    /// matters more. Never a chest's contents. False when nothing could go.
+    fn make_room(&mut self) -> bool {
+        let oldest = |items: &[Item], thrown: bool| {
+            items
+                .iter()
+                .enumerate()
+                .filter(|(_, item)| !item.kept && item.dropped_by.is_some() == thrown)
+                .min_by_key(|(_, item)| item.spawned_at)
+                .map(|(index, _)| index)
+        };
+        match oldest(&self.items, true).or_else(|| oldest(&self.items, false)) {
+            Some(index) => {
+                self.items.remove(index);
+                self.expired += 1;
+                true
+            }
+            None => false,
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn push(
+        &mut self,
+        block: BlockId,
+        count: u32,
+        damage: u32,
+        at: (f64, f64, f64),
+        direction: (f32, f32, f32),
+        dropped_by: Option<u64>,
+        now: Instant,
+        kept: bool,
+    ) {
         self.next_ordinal += 1;
         self.spawned += 1;
+        let id = entity_id(EntitySource::Item, self.next_ordinal);
+        RECORDING.with(|recording| {
+            if let Some(ids) = recording.borrow_mut().as_mut() {
+                ids.push(id);
+            }
+        });
         self.items.push(Item {
-            id: entity_id(EntitySource::Item, self.next_ordinal),
+            id,
             block,
             count,
             damage,
@@ -458,19 +595,19 @@ impl Items {
             on_item: false,
             travelled: 0.0,
             snagged: false,
+            kept,
         });
-        true
     }
 
-    /// A mark to hand back to `take_spawned_since`: everything spawned
-    /// after it was asked for is newer than it.
-    pub fn mark(&self) -> u64 {
-        self.next_ordinal
-    }
-
-    /// Offers every stack spawned since `mark` to `take` -- which is handed
-    /// the block, how many and how worn, and answers how many it took -- and
-    /// takes those off the ground. Answers what went, block by block.
+    /// Offers the stacks `ids` to `take` -- which is handed the block, how
+    /// many and how worn, and answers how many it took -- and takes those off
+    /// the ground. Answers what went, block by block. The ids are what
+    /// [`spawned_by_this_thread`] recorded around one drop.
+    ///
+    /// **By id, not by "everything since a mark".** It was a mark, and the
+    /// ground is everybody's: a stone thrown by another player, or a chest
+    /// spilled across the world, in the instant between the mark and the
+    /// gathering went into the reaper's pack with the wheat.
     ///
     /// **What a reaped field is gathered by** (`crate::harvest_into_the_pack`):
     /// the harvest is spawned exactly as any broken plant's drop is -- the
@@ -481,13 +618,10 @@ impl Items {
     /// a pack.** `spawn_block_drop` is forty rules long and every one of
     /// them was a bug once; two copies would be two answers about what a
     /// sheaf of wheat gives.
-    pub fn take_spawned_since(&mut self, mark: u64, mut take: impl FnMut(BlockId, u32, u32) -> u32) -> Vec<(BlockId, u32)> {
+    pub fn take_these(&mut self, ids: &[EntityId], mut take: impl FnMut(BlockId, u32, u32) -> u32) -> Vec<(BlockId, u32)> {
         let mut taken = Vec::new();
-        // Every id here has the one source in its top bits, so ids order as
-        // their ordinals do.
-        let since = entity_id(EntitySource::Item, mark);
         for item in self.items.iter_mut() {
-            if item.count == 0 || item.id <= since {
+            if item.count == 0 || !ids.contains(&item.id) {
                 continue;
             }
             let took = take(item.block, item.count, item.damage).min(item.count);
@@ -813,9 +947,7 @@ impl Items {
         let bytes = bincode::serialize(&ItemsFile { version: ITEMS_FILE_VERSION, items })
             .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))?;
         let final_path = Self::save_path(dir);
-        let tmp_path = final_path.with_extension("bin.tmp");
-        std::fs::write(&tmp_path, &bytes)?;
-        std::fs::rename(&tmp_path, &final_path)?;
+        crate::stores::put(&final_path, &bytes)?;
         Ok(count)
     }
 
@@ -849,9 +981,14 @@ impl Items {
             // A drop that was already as old as a drop gets is not brought
             // back to expire on the first tick.
             let Some(spawned_at) = now.checked_sub(age) else { continue };
-            if !self.spawn_worn(saved.block, saved.count, saved.damage, saved.at, (0.0, 0.0, 0.0), saved.dropped_by, spawned_at) {
+            // Pushed past the caps, not spawned through them: everything in
+            // the file was on the ground by the rules when it was written,
+            // chests' contents over the cap among it -- and a load that made
+            // room would be a restart deleting the oldest stones.
+            if self.items.len() >= HARD_CEILING {
                 break;
             }
+            self.push(saved.block, saved.count, saved.damage, saved.at, (0.0, 0.0, 0.0), saved.dropped_by, spawned_at, false);
             let item = self.items.last_mut().expect("just spawned");
             item.velocity = (0.0, 0.0, 0.0);
             item.resting = true;
