@@ -26,19 +26,17 @@ fn the_dp_report_names_a_control_that_is_under_the_floor() {
         "a button of 8 dp went unnamed: {lines:#?}",
     );
     // ...and the shipped controls do not trip it, or the line is
-    // noise nobody reads.
-    let shipped = Layout::for_size(size, crate::settings::TouchLayout::default(), 1.0, false);
-    let clean = dp_report(&shipped, 3.0);
-    let named: Vec<&String> = clean
-        .iter()
-        .filter(|line| line.contains("UNDER THE FLOOR"))
-        .collect();
-    assert_eq!(
-        named.len(),
-        1,
-        "only the menu row is known to be under the floor: {named:#?}",
-    );
-    assert!(named[0].contains("menu row"), "{named:#?}");
+    // noise nobody reads. The menu row did, for as long as it was a
+    // share of the screen; on a glass that has said what a dp is it is
+    // floored at one (`Layout::finger`), and nothing is named.
+    let named: Vec<String> = crate::ui::widgets::as_a_display(3.0, 1220, || {
+        let shipped = Layout::for_size(size, crate::settings::TouchLayout::default(), 1.0, false);
+        dp_report(&shipped, 3.0)
+    })
+    .into_iter()
+    .filter(|line| line.contains("UNDER THE FLOOR"))
+    .collect();
+    assert!(named.is_empty(), "the shipped controls and the menu row on a phone that knows its dp: {named:#?}");
 }
 
 /// The phone this was cut for, held sideways.

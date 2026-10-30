@@ -826,6 +826,11 @@ fn run(
     // the surface size, which the state only knows about itself.
     graphics.set_sky_scale(settings.sky_scale);
     graphics.set_ui_scale(settings.ui_scale);
+    // What a dp is on this glass, before anything is laid out: a phone's
+    // interface is sized in dp from here on (`widgets::Layout::physical`),
+    // and a layout made before it would be the old fraction-of-a-screen
+    // one. Again on every `Resized`, since the height is half of it.
+    ui::widgets::publish_display(window.scale_factor(), graphics.size.height);
     // Off by default, in which case this builds nothing at all.
     graphics.set_shadow_resolution(settings.shadow_resolution);
     graphics.set_shadows(settings.shadows);
@@ -2235,6 +2240,7 @@ fn run(
             platform::Event::Resized(new_size) => {
                 graphics.resize(new_size);
                 camera.aspect = graphics.aspect();
+                ui::widgets::publish_display(window.scale_factor(), graphics.size.height);
                 // **What the controls come to in millimetres, once, on
                 // the platform where a thumb is the only pointer.**
                 //
@@ -2259,6 +2265,7 @@ fn run(
                     for line in platform::touch::dp_report(&placed, window.scale_factor()) {
                         println!("{line}");
                     }
+                    println!("{}", ui::hud::phone_sizes_line(graphics.aspect(), graphics.ui_scale()));
                 }
             }
 
@@ -4634,6 +4641,10 @@ fn run(
                         journal.explored.walked_to(feet.x.floor() as i32, feet.z.floor() as i32);
                     }
                     journal.set_pixels_per_unit(graphics.size.height as f32 / 2.0);
+                    // Every frame, before the journal is laid out or a
+                    // finger reaches it: its physical size on a phone,
+                    // one on a desktop (`Journal::set_growth`).
+                    journal.set_growth(ui::journal::growth_for(ui::widgets::Layout::for_screen(graphics.aspect(), graphics.ui_scale())));
                     journal.prepare_map(player_mark(player.position.as_vec3(), camera.yaw), graphics.aspect(), MAP_TILE_BUDGET);
                     let tiles = journal.take_map_uploads();
                     if !tiles.is_empty() {

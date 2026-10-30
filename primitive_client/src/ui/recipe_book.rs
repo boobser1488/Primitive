@@ -548,22 +548,27 @@ fn read_out(
     }
     top -= 0.02;
 
-    heading(p, Msg::RecipeWhere, &mut top);
-    let station_block = match recipe.station {
-        Station::Hands => None,
-        Station::Heat => Some(BLOCK_CAMPFIRE),
-        Station::Forge => Some(BLOCK_KILN),
-        Station::Bloomery => Some(BLOCK_BLOOMERY),
-        Station::Bench | Station::Mason | Station::Wheel | Station::Leather => recipe.station.workshop_block(),
-    };
-    let mut text_left = left;
-    if let Some(block) = station_block {
-        let icon = Rect::new(left, top - line + 0.012, left + line - 0.012, top);
-        item_picture(p, icon, layers, block, tint(block, false));
-        text_left = icon.x1 + 0.025;
+    // Where it is made, while the pane has room for the heading and its
+    // row -- which a pane grown to a phone's size (`Journal::set_growth`)
+    // does not always, and wrote the row over its own floor.
+    if top - 0.055 - line > pane.y0 {
+        heading(p, Msg::RecipeWhere, &mut top);
+        let station_block = match recipe.station {
+            Station::Hands => None,
+            Station::Heat => Some(BLOCK_CAMPFIRE),
+            Station::Forge => Some(BLOCK_KILN),
+            Station::Bloomery => Some(BLOCK_BLOOMERY),
+            Station::Bench | Station::Mason | Station::Wheel | Station::Leather => recipe.station.workshop_block(),
+        };
+        let mut text_left = left;
+        if let Some(block) = station_block {
+            let icon = Rect::new(left, top - line + 0.012, left + line - 0.012, top);
+            item_picture(p, icon, layers, block, tint(block, false));
+            text_left = icon.x1 + 0.025;
+        }
+        p.text(&widgets::fit(language.text(station_msg(recipe.station)), widgets::size::body(), pane.x1 - 0.04 - text_left), text_left, top - 0.018, widgets::size::body(), widgets::ink::text());
+        top -= line + 0.02;
     }
-    p.text(&widgets::fit(language.text(station_msg(recipe.station)), widgets::size::body(), pane.x1 - 0.04 - text_left), text_left, top - 0.018, widgets::size::body(), widgets::ink::text());
-    top -= line + 0.02;
 
     // **How hot, said in the colour a smith reads.** "In a lit kiln" is
     // where to stand and not how far to push the fire, and a player whose
@@ -604,7 +609,10 @@ fn read_out(
         top -= 0.02;
     }
 
-    if !recipe.returns.is_empty() && top - line > pane.y0 {
+    // Room for the heading *and* its row: asked for the row alone, a
+    // pane grown to a phone's size (`Journal::set_growth`) wrote the
+    // heading and then the row under the pane's own floor.
+    if !recipe.returns.is_empty() && top - 0.055 - line > pane.y0 {
         heading(p, Msg::RecipeKept, &mut top);
         let mut x = left;
         for &(block, _) in recipe.returns {

@@ -4777,3 +4777,69 @@ fn every_seed_the_box_accepts_makes_its_own_world() {
     assert_ne!(seed_from_text("9000000001"), Some(past), "two numbers past the top made one world");
     assert_eq!(seed_from_text(""), None);
 }
+
+/// **Every menu screen a phone opens, held to a finger and to the floor
+/// under writing, in dp** -- on the owner's phone (2712x1220 at three
+/// pixels a dp) and a small one (1600x720 at two), at the size a phone's
+/// setting starts at. The pack and the book are held to the same two in
+/// `ui::phone_size_tests`.
+///
+/// A menu row was one `widgets::FINGER` tall, a share of the screen that
+/// came to 30 dp on the owner's phone; the floor is `MIN_TARGET_DP` now
+/// that the menu knows what a dp is (`Layout::finger`).
+#[test]
+fn every_menu_target_on_a_phone_is_at_least_a_finger_and_no_writing_is_under_the_floor() {
+    let fixture = Fixture::with_worlds(3);
+    let font = crate::engine::texture::FontAtlas::for_size(32, 1_000);
+    let mut wrong = Vec::new();
+    // As the game is on a phone: a finger is the pointer (`tappable`).
+    widgets::pretend_touch(Some(true));
+    for (width, height, density) in [(2712u32, 1220u32, 3.0f32), (1600, 720, 2.0)] {
+        widgets::pretend_display(density, height);
+        let unit = widgets::unit_dp_of(density, height).expect("a density");
+        let layout = widgets::Layout::for_phone(width as f32 / height as f32, widgets::PHONE_DEFAULT_SIZE, unit);
+        let mut pages: Vec<(String, Screen, Option<SettingsTab>)> = golden_screens()
+            .into_iter()
+            .map(|(name, screen)| (name.to_string(), screen, None))
+            .collect();
+        for tab in SettingsTab::ALL {
+            pages.push((format!("settings {tab:?}"), Screen::Settings, Some(tab)));
+        }
+        for (name, screen, tab) in pages {
+            let mut menu = Menu::new(ServerList::default());
+            menu.set_screen_size(width, height);
+            menu.screen = screen;
+            if let Some(tab) = tab {
+                menu.show_settings_tab(tab);
+            }
+            let ctx = MenuContext { layout, font, ..fixture.ctx() };
+            let mut out = Vec::new();
+            menu.build_into(&ctx, &mut out);
+            for (rect, action) in &menu.hot {
+                let side = layout.dp(rect.width().min(rect.height())).expect("dp");
+                if side + 0.5 < widgets::MIN_TARGET_DP {
+                    wrong.push(format!("{width}x{height}: {name}'s {action:?} is {side:.1} dp across"));
+                }
+            }
+            // The writing on the screens a player opens from the world and
+            // at the start: the main menu, the pause screen and every page
+            // of the settings. The forms -- a new world, a renamed one, the
+            // controls -- squeeze their notes under the floor by a few
+            // tenths of a dp still, and are not held to it yet.
+            let read = name == "main" || name == "paused" || name.starts_with("settings");
+            if let Some((smallest, at)) = crate::ui::phone_size_tests::smallest_glyph(&out, font, layout).filter(|_| read) {
+                if smallest + 0.05 < widgets::MIN_CAP_DP {
+                    wrong.push(format!("{width}x{height}: {name} writes with capitals of {smallest:.2} dp at {at:?}"));
+                }
+            }
+        }
+    }
+    // Every screen at once, so one run says everything that is wrong.
+    assert!(
+        wrong.is_empty(),
+        "under {} dp to press or {} dp of capitals:\n{}",
+        widgets::MIN_TARGET_DP,
+        widgets::MIN_CAP_DP,
+        wrong.join("\n")
+    );
+}
