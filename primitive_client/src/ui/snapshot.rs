@@ -4417,3 +4417,110 @@ fn map_zoom_clip_snapshot() {
     }
     println!("[clip] {frame} frames");
 }
+
+/// Pictures of the developer console: shut, open over a log, a command being
+/// typed with what Tab offers under it, and a script's error with its file
+/// and line. Named for the window's size, so the 1280x720 and 2560x1440 sets
+/// can sit side by side.
+///
+/// ```text
+/// UI_SNAPSHOT_SIZE=2560x1440 UI_SNAPSHOT_DIR=shots/console \
+///     cargo test -p primitive_client --lib console_snapshot -- --ignored
+/// ```
+#[test]
+#[ignore = "a tool: writes PNGs of the developer console for a person to look at"]
+fn console_snapshot() {
+    use crate::console::commands::{self, Game};
+    use crate::console::{Console, Kind};
+    use crate::platform::Key;
+
+    /// Settings and nothing else: the commands' own replies, no world.
+    struct Desk {
+        settings: crate::settings::ClientSettings,
+        cfg: std::path::PathBuf,
+    }
+    impl Game for Desk {
+        fn settings(&mut self) -> &mut crate::settings::ClientSettings {
+            &mut self.settings
+        }
+        fn settings_changed(&mut self) {}
+        fn send_command(&mut self, line: &str) -> Result<(), String> {
+            println!("[chat] <server> sent {line}");
+            Ok(())
+        }
+        fn cfg_dir(&self) -> std::path::PathBuf {
+            self.cfg.clone()
+        }
+    }
+
+    wear_the_skin();
+    let out = std::env::var("UI_SNAPSHOT_DIR").unwrap_or_else(|_| ".".to_string());
+    std::fs::create_dir_all(&out).expect("output directory");
+    let size = format!("{}x{}", width(), height());
+    let font = FontAtlas::for_size(32, 1_000);
+    let layout = snapshot_layout();
+    let now = std::time::Instant::now();
+    let cfg = std::env::temp_dir().join(format!("primitive-console-snapshot-{}", std::process::id()));
+    std::fs::create_dir_all(&cfg).expect("a cfg folder");
+    std::fs::write(cfg.join("night.cfg"), "// the night bench\nvsync 0\nveiw 12\nbench 30\n").expect("a cfg");
+    let mut desk = Desk { settings: crate::settings::ClientSettings::default(), cfg: cfg.clone() };
+
+    let paint = |console: &Console, language: Language, name: &str| {
+        let mut vertices = belt_stand_in(font, 0);
+        crate::ui::widgets::scale_about(&mut vertices, crate::ui::widgets::anchor::BOTTOM(width() as f32 / height() as f32), ui_scale());
+        crate::console::draw::build_into(console, font, layout, language, now, &mut vertices);
+        write(&format!("{out}/console_{name}_{size}.png"), &vertices, font);
+    };
+
+    // Shut: nothing of it on the screen.
+    let mut console = Console::new();
+    paint(&console, Language::English, "closed");
+
+    // Open over a log: what the process printed, and commands answering.
+    for line in [
+        "gpu: NVIDIA GeForce GTX 1050 Ti (DiscreteGpu, Vulkan) texture array layers: 2048",
+        "[opt] PRIMITIVE_OPT_LOD=4",
+        "[season] PRIMITIVE_SEASON_DAY=25: the world's clock moved 6 day(s) on, to day 25 of the year (autumn)",
+        "[F3] fps=144 frame(avg/p95/p99)=6.9/8.1/9.4ms still=0% | chunks loaded=1257 pending=0 mesh_queue=0 arrivals=0 lighting=0 | meshed/s=0 mesh_time/s=0.0ms | integrated/s=0 chunk_time/s=0.0ms upload/s=0.0ms | players=0 entities=6 prints=0 draws=212 tris=255k/170k cut=31k culled=402",
+        "[chat] <server> time of day set to 0.500",
+    ] {
+        console.state.say(Kind::Printed, line);
+    }
+    console.open(now);
+    for line in ["view 12", "get msaa", "echo $view chunks, $msaa samples"] {
+        console.state.say(Kind::Typed, format!("> {line}"));
+        console.run(line, "console");
+        commands::step(&mut console, &mut desk, 1.0 / 60.0);
+    }
+    paint(&console, Language::English, "open_log");
+    paint(&console, Language::Russian, "open_log_ru");
+
+    // Typing, with Tab's candidates hanging under the line.
+    let typing = |console: &mut Console, typed: &str, tab: bool| {
+        for c in typed.chars() {
+            let text: crate::platform::Text = std::iter::once(c).collect();
+            console.key(true, None, text, true, false, false, false, false, now);
+        }
+        if tab {
+            console.key(true, Some(Key::Tab), crate::platform::Text::default(), true, false, false, false, false, now);
+        }
+    };
+    typing(&mut console, "sha", true);
+    paint(&console, Language::English, "typing_completion");
+
+    // A script's error, named by its file and line.
+    let mut console = Console::new();
+    console.open(now);
+    console.state.say(Kind::Typed, "> exec night");
+    console.run("exec night", "console");
+    for _ in 0..3 {
+        commands::step(&mut console, &mut desk, 1.0 / 60.0);
+    }
+    typing(&mut console, "exec ../client_settings.toml", false);
+    console.submit();
+    for _ in 0..3 {
+        commands::step(&mut console, &mut desk, 1.0 / 60.0);
+    }
+    paint(&console, Language::English, "script_error");
+    let _ = std::fs::remove_dir_all(cfg);
+}

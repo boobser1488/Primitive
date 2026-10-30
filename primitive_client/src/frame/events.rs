@@ -686,6 +686,7 @@ pub fn on_key(
     input: &mut input::InputState,
     menu: &mut Menu,
     chat: &mut chat::Chat,
+    console: &mut crate::console::Console,
     journal: &mut ui::journal::Journal,
     death: &mut death::DeathScreen,
     chest_screen: &mut chest_screen::ChestScreen,
@@ -811,6 +812,53 @@ pub fn on_key(
         return None;
     }
 
+    // **The developer console, before the chat box and every screen**: its
+    // key opens it over whatever is up (it is a developer's, and a
+    // developer is looking at the screen that is up), and while it is open
+    // it has the keyboard the way the chat box has it. Its key is answered
+    // whole, so the backquote or the ё it types never reaches a line --
+    // see Console::key. Only over a world: the menu has the settings
+    // screen, and its forms read the keyboard their own way above.
+    let ime_owns = window.ime_owns_text();
+    match console.key(
+        settings.dev_console,
+        key,
+        text,
+        pressed,
+        repeat,
+        *held_shift,
+        *held_ctrl,
+        ime_owns,
+        Instant::now(),
+    ) {
+        crate::console::Keyed::Passed => {}
+        crate::console::Keyed::Taken => return None,
+        crate::console::Keyed::Opened => {
+            // One thing typed into at a time: the chat box gives way.
+            if chat.is_typing() {
+                chat.close();
+            }
+            window.set_ime_visible(true);
+            release_cursor(window, input);
+            input.release_all();
+            return None;
+        }
+        crate::console::Keyed::Closed => {
+            window.set_ime_visible(false);
+            // The cursor goes back to the world only if nothing else that
+            // holds it is up.
+            if !*paused
+                && !inventory_screen.open
+                && !chest_screen.is_open()
+                && !station_screen.is_open()
+                && !journal.is_open()
+                && !death.is_open()
+            {
+                grab_cursor(window, input);
+            }
+            return None;
+        }
+    }
     // The chat box owns the keyboard while it is open:
     // every letter is text, not a shortcut, or walking
     // keys would move the player as they type.
@@ -984,6 +1032,24 @@ pub fn on_key(
         return None;
     }
 
+    // **A key bound in the console** (ind f5 "view 8"): its press is the
+    // bind's and not also the world's, or a bound letter would walk the
+    // player as well. Its release goes on to the world either way -- a held
+    // key's -alias is the console's, and the world still has to hear a
+    // key it may have seen go down before it was bound. Not while a screen
+    // has the keyboard: a bind is for playing.
+    if let Some(code) = key {
+        if settings.dev_console
+            && !inventory_screen.open
+            && !chest_screen.is_open()
+            && !station_screen.is_open()
+            && !death.is_open()
+            && console.key_bound(code, pressed, repeat)
+            && pressed
+        {
+            return None;
+        }
+    }
     if let Some(code) = key {
         if is_pressed {
             // Escape is deliberately not rebindable: it

@@ -126,6 +126,13 @@ pub struct Played {
 }
 
 impl Audio {
+    /// What the bank holds, in bytes: a resource pack's clips and the
+    /// decoded recordings -- or `None` for a silent game, which has no bank.
+    /// For the developer console's `mem`.
+    pub fn bank_bytes(&self) -> Option<(usize, usize)> {
+        self.bank.as_ref().map(|bank| (bank.bytes(), bank.recording_bytes()))
+    }
+
     /// Opens the default output device and starts the mixer on it.
     ///
     /// Never fails: every error path ends in [`Audio::silent`] and a

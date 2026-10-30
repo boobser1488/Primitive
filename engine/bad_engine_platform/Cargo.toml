@@ -38,6 +38,12 @@ anyhow = { workspace = true }
 [target.'cfg(not(target_os = "android"))'.dependencies]
 winit = { version = "0.29", default-features = false, features = ["rwh_06", "x11"] }
 
+# A desktop Unix's copy of the game's output for the developer console:
+# `pipe`, `dup` and `dup2`, the same three calls the phone's logcat pipe
+# makes. See `console::mirror`. Windows does it with kernel32 alone.
+[target.'cfg(all(unix, not(target_os = "android")))'.dependencies]
+libc = "0.2"
+
 # Android is not a smaller desktop: winit talks to an *activity*, not a
 # compositor, and the backend that does so is a feature rather than the
 # default.

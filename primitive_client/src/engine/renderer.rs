@@ -1440,6 +1440,9 @@ pub struct GraphicsState {
     /// Where to write the next frame, if somebody has asked for one.
     /// Cleared by taking it -- see `engine::capture`.
     pending_shot: Option<std::path::PathBuf>,
+    /// The card, its driver and its backend, as the adapter said them at
+    /// startup: the developer console's `gpu`.
+    adapter_lines: Vec<String>,
     /// **The Rust mods' passes over the frame** (`engine::mod_pass`), or
     /// `None` -- every frame of a game without them, which then takes not
     /// one instruction of this.
@@ -2450,6 +2453,16 @@ impl GraphicsState {
             .ok_or_else(|| anyhow::anyhow!("no compatible wgpu adapter found"))?;
 
         let info = adapter.get_info();
+        let adapter_lines = vec![
+            format!("gpu {} ({:?})", info.name, info.device_type),
+            format!("backend {:?}   driver {} {}", info.backend, info.driver, info.driver_info),
+            format!("vendor {:#06x}   device {:#06x}", info.vendor, info.device),
+            format!(
+                "texture array layers {}   texture side {}",
+                adapter.limits().max_texture_array_layers,
+                adapter.limits().max_texture_dimension_2d
+            ),
+        ];
         // **The array depth belongs on this line, not in a guess.**
         // How many texture layers a machine allows is the ceiling the
         // atlas lives under, and on Android it is the difference between
@@ -3028,6 +3041,7 @@ impl GraphicsState {
             texture_bind_group_layout,
             anisotropy,
             pending_shot: None,
+            adapter_lines,
             mod_passes: None,
             present_modes: surface_caps.present_modes,
             gpu_timing,
@@ -4061,6 +4075,65 @@ impl GraphicsState {
     /// Next frame rather than this one, because a frame is drawn from
     /// inside `render` and the caller is nowhere near it -- and because
     /// "the next one" is what somebody asking for a screenshot means.
+    /// The card as the adapter described it, and what is in force now: the
+    /// developer console's `gpu`.
+    pub fn adapter_lines(&self) -> Vec<String> {
+        let mut lines = self.adapter_lines.clone();
+        lines.push(format!(
+            "frame {}x{} of a {}x{} window   msaa {}x   aniso {}x   present {:?}   timestamps {}",
+            self.render_size().width,
+            self.render_size().height,
+            self.size.width,
+            self.size.height,
+            self.sample_count,
+            self.anisotropy,
+            self.config.present_mode,
+            if self.gpu_timing.is_some() { "yes" } else { "no" },
+        ));
+        lines
+    }
+
+    /// **What the card holds for the game, estimated from sizes and counts**
+    /// -- the developer console's `mem`. Nothing here is asked of the
+    /// driver, which on most backends will not say and on a phone cannot be
+    /// asked at all; each row says what it multiplied, so a wrong guess is a
+    /// visible one. Four bytes a pixel is assumed for every colour target.
+    pub fn memory_estimate(&self) -> Vec<(&'static str, u64, String)> {
+        let frame = self.render_size();
+        let (w, h) = (u64::from(frame.width), u64::from(frame.height));
+        let samples = u64::from(self.sample_count.max(1));
+        let mut rows = Vec::new();
+        let swap = u64::from(self.config.width) * u64::from(self.config.height) * 4 * 3;
+        rows.push(("swapchain", swap, format!("3 images of {}x{} assumed", self.config.width, self.config.height)));
+        let mut targets = w * h * 4 * samples;
+        let mut how = format!("depth {w}x{h}x{samples}");
+        if self.msaa_view.is_some() {
+            targets += w * h * 4 * samples;
+            how.push_str(&format!(" + colour x{samples}"));
+        }
+        if self.scene.is_some() {
+            targets += w * h * 4;
+            how.push_str(" + scene");
+        }
+        if self.sky_target.is_some() {
+            let scale = u64::from(self.sky_scale.max(1));
+            targets += (w / scale) * (h / scale) * 4;
+            how.push_str(&format!(" + sky 1/{scale}"));
+        }
+        rows.push(("render targets", targets, how));
+        if let Some(shadows) = self.shadows.as_ref() {
+            let main = u64::from(shadows.resolution);
+            let near = u64::from(crate::engine::shadow::near_resolution(shadows.resolution));
+            rows.push(("shadow pictures", (main * main + near * near) * 4, format!("{main}^2 + near {near}^2, 4 bytes")));
+        }
+        let side = u64::from(self.textures.resolution);
+        let layers = u64::from(self.textures.layer_count);
+        rows.push(("block atlas", layers * side * side * 4 * 4 / 3, format!("{layers} layers of {side}^2 + mips")));
+        let (used, allocated) = self.arena_usage();
+        rows.push(("terrain meshes (card)", allocated, format!("arena: {:.1} MB used, {} chunks", used as f64 / 1_048_576.0, self.chunk_meshes.len())));
+        rows
+    }
+
     pub fn request_shot(&mut self, path: std::path::PathBuf) {
         self.pending_shot = Some(path);
     }

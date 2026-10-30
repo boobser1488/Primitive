@@ -788,6 +788,14 @@ pub enum Msg {
     /// The settings row for the text window beside the game. See
     /// `ClientSettings::console`.
     Console,
+    /// The settings row that lets the developer console open (`ClientSettings::dev_console`):
+    /// a desktop's only, see `console::available`.
+    DevConsole,
+    /// The developer console's title, over its log.
+    DevConsoleTitle,
+    /// The developer console's keys, beside its title. The commands
+    /// themselves stay English, as a console's do in every game.
+    DevConsoleKeys,
     /// What an empty chat box says, on a keyboard: the keys it answers.
     ChatKeysHint,
     // ---- what an empty field is for ----
@@ -1966,6 +1974,9 @@ pub const STRINGS: &[Line] = &[
     Line { msg: Msg::OpenChat,     en: "CHAT",         simple: "WRITE TO PLAYERS", ru: "ЧАТ",   pl: "CZAT" },
     Line { msg: Msg::OpenCommand,  en: "COMMAND",      simple: "TYPE A COMMAND", ru: "КОМАНДА", pl: "POLECENIE" },
     Line { msg: Msg::Console,      en: "CONSOLE",      simple: "TEXT WINDOW",  ru: "КОНСОЛЬ", pl: "KONSOLA" },
+    Line { msg: Msg::DevConsole,   en: "DEVELOPER CONSOLE", simple: "COMMAND WINDOW (KEY LEFT OF 1)", ru: "КОНСОЛЬ РАЗРАБОТЧИКА", pl: "KONSOLA DEWELOPERA" },
+    Line { msg: Msg::DevConsoleTitle, en: "CONSOLE", simple: "COMMANDS", ru: "КОНСОЛЬ", pl: "KONSOLA" },
+    Line { msg: Msg::DevConsoleKeys, en: "tab complete   up/down history   pgup/pgdn scroll   ` close", simple: "tab finish word   up/down last lines   pgup/pgdn scroll   ` close", ru: "tab дополнить   вверх/вниз история   pgup/pgdn листать   ё закрыть", pl: "tab dopełnij   góra/dół historia   pgup/pgdn przewiń   ` zamknij" },
     Line { msg: Msg::ChatTimestamps, en: "CHAT TIMES", simple: "SHOW TIME IN CHAT", ru: "ВРЕМЯ В ЧАТЕ", pl: "CZAS W CZACIE" },
     Line { msg: Msg::ChatKeysHint, en: "enter send   tab complete   up older   esc close", simple: "enter send   tab finish word   up last line   esc close", ru: "enter отправить   tab дополнить   вверх прошлое   esc закрыть", pl: "enter wyślij   tab dopełnij   góra poprzednie   esc zamknij" },
 

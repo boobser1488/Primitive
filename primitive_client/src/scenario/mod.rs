@@ -315,6 +315,11 @@ mod litter_tests;
 // See `butcher_tests`.
 #[cfg(test)]
 mod butcher_tests;
+// The developer console: opened on its key, a setting typed and seen, an
+// autoexec, a bind, and the server's give asked of a server that says yes and
+// of one that says no. See `console_tests`.
+#[cfg(test)]
+mod console_tests;
 
 /// One frame, as the game aims for it.
 pub const FRAME: f32 = 1.0 / 60.0;
@@ -512,6 +517,14 @@ pub struct Scenario {
     /// -- a grouse a fox has already carried off was drawn hanging in the air
     /// of the coop it was killed in.
     pub(crate) in_view: Vec<primitive_shared::protocol::EntityState>,
+    /// **The developer console, as `run` keeps it** (`crate::console`):
+    /// keys go to the same `Console::key` the frame's keyboard handler
+    /// calls, and its scripts are stepped once a frame with the same
+    /// `commands::step` -- through a game of this harness's settings, world
+    /// and socket ([`ConsoleGame`]). Off until [`Scenario::use_console`].
+    pub console: crate::console::Console,
+    /// Where its `exec` reads: a folder of the test's own.
+    console_cfg: std::path::PathBuf,
 }
 
 /// **How far the world has got, in frames, and how many ticks that has
@@ -663,10 +676,27 @@ impl Scenario {
         Self::started_with(settings, clock, crate::rustmod::RustModSet::empty())
     }
 
+    /// The same, but **the player is nobody in particular**: the server's
+    /// `local_operator` off, as on a server somebody else runs, where this
+    /// player has no operator's password behind their name. What a command
+    /// is refused for, it is refused for here (`commands::permission_for`).
+    pub fn not_an_operator(settings: primitive_server::settings::ServerSettings) -> Self {
+        Self::started_as(settings, WorldClock::new(1, false), crate::rustmod::RustModSet::empty(), false)
+    }
+
     fn started_with(
         settings: primitive_server::settings::ServerSettings,
         clock: WorldClock,
         mods: &'static crate::rustmod::RustModSet,
+    ) -> Self {
+        Self::started_as(settings, clock, mods, true)
+    }
+
+    fn started_as(
+        settings: primitive_server::settings::ServerSettings,
+        clock: WorldClock,
+        mods: &'static crate::rustmod::RustModSet,
+        local_operator: bool,
     ) -> Self {
         let by_hand = !clock.by_wall;
         let tick_hz = settings.tick_rate_hz;
@@ -675,7 +705,8 @@ impl Scenario {
             .enable_all()
             .build()
             .expect("runtime");
-        let options = primitive_server::RunOptions { rust_mods: Some(mods), ..primitive_server::RunOptions::embedded() };
+        let options =
+            primitive_server::RunOptions { rust_mods: Some(mods), local_operator, ..primitive_server::RunOptions::embedded() };
         let options = if by_hand { options.ticks_by_hand() } else { options };
         let hooks = crate::rustmod::ClientHooks::build(mods);
         let login = network::Login { mods: hooks.door.clone(), ..network::Login::named("scenario") };
@@ -892,6 +923,8 @@ impl Scenario {
             falls: Default::default(),
             entities: HashMap::new(),
             in_view: Vec::new(),
+            console: crate::console::Console::new(),
+            console_cfg: std::path::PathBuf::from(crate::console::commands::CFG_DIR),
         };
         // **A player in a world has the cursor.** The frame refuses to
         // mine without it (`can_mine`), which is right -- the click that
@@ -1320,6 +1353,65 @@ impl Scenario {
         self.net.send(message);
     }
 
+    /// The player's settings, as the frame reads them.
+    pub fn settings(&self) -> &ClientSettings {
+        &self.settings
+    }
+
+    /// Switches the developer console on, as its settings row does, with
+    /// `exec` reading `cfg_dir` -- and runs its `autoexec` there, as the
+    /// game does the first frame the console is on.
+    pub fn use_console(&mut self, cfg_dir: std::path::PathBuf) {
+        self.settings.dev_console = true;
+        crate::console::commands::autoexec(&mut self.console, &cfg_dir);
+        self.console_cfg = cfg_dir;
+    }
+
+    /// A key pressed and let go, as the frame's keyboard handler hands it
+    /// to the console -- and, for a key the console passes on, to the
+    /// console's binds, as the world's part of that handler does.
+    pub fn console_key(&mut self, key: Key, typed: &str) -> crate::console::Keyed {
+        let text: crate::platform::Text = typed.chars().collect();
+        let now = self.now();
+        let enabled = self.settings.dev_console;
+        let keyed = self.console.key(enabled, Some(key), text, true, false, false, false, false, now);
+        if keyed == crate::console::Keyed::Passed && enabled {
+            self.console.key_bound(key, true, false);
+        }
+        let up = self.console.key(enabled, Some(key), crate::platform::Text::default(), false, false, false, false, false, now);
+        if up == crate::console::Keyed::Passed && enabled {
+            self.console.key_bound(key, false, false);
+        }
+        keyed
+    }
+
+    /// Types `line` into the open console a character at a time, each a
+    /// keystroke with no key the game names, as a layout's letters arrive.
+    pub fn console_type(&mut self, line: &str) {
+        let now = self.now();
+        for c in line.chars() {
+            let text: crate::platform::Text = std::iter::once(c).collect();
+            self.console.key(self.settings.dev_console, None, text, true, false, false, false, false, now);
+        }
+    }
+
+    /// One frame of the console's scripts.
+    fn console_step(&mut self) {
+        if !self.settings.dev_console {
+            return;
+        }
+        let mut game = ConsoleGame {
+            settings: &mut self.settings,
+            camera: &mut self.camera,
+            chunks: &mut self.chunks,
+            net: &self.net,
+            debug: &mut self.debug,
+            cfg: &self.console_cfg,
+            server_view_distance: self.welcome.server_view_distance,
+        };
+        crate::console::commands::step(&mut self.console, &mut game, FRAME);
+    }
+
     /// The space bar at an open station, through the screen's own `press`.
     pub fn station_press(&mut self) {
         if let Some(intent) = self.station_screen.press() {
@@ -1425,6 +1517,9 @@ impl Scenario {
         let now = self.now();
 
         self.drain();
+        // The developer console's turn, where `run` gives it one: after the
+        // messages, before the body.
+        self.console_step();
         // The sky run on by the frame's whole length, as `run` runs it --
         // not the tenth of a second the body's step is clamped to. See the
         // `sky.tick` call there.
@@ -2457,4 +2552,43 @@ pub const FIELD: (i32, i32) = (200, 8);
 
 pub fn feet_on(x: i32, z: i32) -> (f64, f64, f64) {
     (x as f64 + 0.5, (GROUND + 1) as f64, z as f64 + 0.5)
+}
+
+/// The developer console's game in a scenario: the harness's settings,
+/// world and socket, applied and sent with the game's own statements
+/// (`apply_view`, a chat `/command`). No card, so no picture to apply a
+/// setting to and no frame to write; and no save, so a test never writes
+/// `client_settings.toml` into the repository.
+struct ConsoleGame<'a> {
+    settings: &'a mut ClientSettings,
+    camera: &'a mut Camera,
+    chunks: &'a mut ChunkManager,
+    net: &'a NetworkHandle,
+    debug: &'a mut DebugStats,
+    cfg: &'a std::path::Path,
+    server_view_distance: i32,
+}
+
+impl crate::console::commands::Game for ConsoleGame<'_> {
+    fn settings(&mut self) -> &mut ClientSettings {
+        self.settings
+    }
+
+    fn settings_changed(&mut self) {
+        let mut render_distance = self.chunks.render_distance();
+        crate::apply_view(self.settings, self.camera, self.chunks, &mut render_distance, self.server_view_distance);
+    }
+
+    fn send_command(&mut self, line: &str) -> Result<(), String> {
+        self.net.send(ClientMessage::Chat(line.to_owned()));
+        Ok(())
+    }
+
+    fn stats(&mut self) -> Option<&mut DebugStats> {
+        Some(self.debug)
+    }
+
+    fn cfg_dir(&self) -> std::path::PathBuf {
+        self.cfg.to_path_buf()
+    }
 }
