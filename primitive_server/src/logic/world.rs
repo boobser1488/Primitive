@@ -1010,7 +1010,41 @@ impl World {
     ///
     /// The edit is recorded in the overlay *first*, so it survives the
     /// chunk being evicted a moment later.
+    ///
+    /// **An overwrite, whatever the cell held.** Right for the water, the
+    /// falling sand, a fire going out -- a mechanic that means "this cell is
+    /// now that". Wrong for anything a player is paid for: a handler that read
+    /// the cell, decided, and then wrote is two handlers that both read the
+    /// same chest, both decided to break it, and both dropped it. Those ask
+    /// [`World::replace_block`].
     pub fn set_block(&self, gx: i32, gy: i32, gz: i32, block: BlockId) -> bool {
+        self.write_block(gx, gy, gz, None, block)
+    }
+
+    /// **Writes `block` only if the cell still holds `expected`**, and says
+    /// whether it did: a compare-and-swap under the shard's write lock, the
+    /// lock every write to that cell takes.
+    ///
+    /// Why it exists: every handler that pays a player for a change to a cell
+    /// -- a break that drops the block, a slice that drops a handful, a cleaver
+    /// pulled out of a table -- used to read the cell, check it, and then
+    /// `set_block` unconditionally. Two players (or one player on two
+    /// connections) acting on the same cell in the same instant both read the
+    /// chest, both passed every check, both wrote air, and both were paid: a
+    /// placed station broken twice was two stations. With this, only the one
+    /// whose write lands on the cell it read is paid; the other is told what
+    /// is really there. **Pay only when this answers true.**
+    ///
+    /// A cell in a chunk that is not cached is generated and cached first, so
+    /// the comparison is always against the block the world serves. If the
+    /// chunk is evicted in the instant between, this refuses rather than
+    /// guess -- a refused edit is a correction the client applies, a guessed
+    /// one is a block out of nothing.
+    pub fn replace_block(&self, gx: i32, gy: i32, gz: i32, expected: BlockId, block: BlockId) -> bool {
+        self.write_block(gx, gy, gz, Some(expected), block)
+    }
+
+    fn write_block(&self, gx: i32, gy: i32, gz: i32, expected: Option<BlockId>, block: BlockId) -> bool {
         if gy < 0 || gy as usize >= CHUNK_SIZE_Y {
             return false;
         }
@@ -1026,29 +1060,37 @@ impl World {
         let block = self.left_in_the_snow(gx, gy, gz, block);
         let (pos, lx, lz) = ChunkPos::from_global(gx, gz);
         let index = Chunk::index(lx, gy as usize, lz) as u32;
+        // The comparison needs the cell the world serves, which is the cached
+        // chunk's: generated here, outside every lock, as `block_or_generate`
+        // does.
+        if expected.is_some() && self.cached(pos).is_none() {
+            self.insert(self.generate(pos));
+        }
 
+        // **The overlay and the cached chunk are written under one hold of the
+        // shard's lock**, and the comparison is made under it too. They used
+        // to be written one after the other under separate locks, so two
+        // writes to one cell could land in the overlay in one order and in the
+        // cache in the other -- the cell served one block until the chunk was
+        // evicted and another after. Shard, then overlay, is the order
+        // `insert` already takes them in, so no new lock order is made.
+        //
+        // `Arc::make_mut` clones only when another task is mid-send with the
+        // old version, which is exactly the behaviour we want: no reader ever
+        // sees a chunk mutate underneath it.
+        let shard = &self.shards[Self::shard_index(pos)];
+        let mut guard = shard.write().unwrap_or_else(|e| e.into_inner());
+        if let Some(expected) = expected {
+            match guard.chunks.get(&pos) {
+                Some(entry) if entry.chunk.get(lx, gy as usize, lz) == expected => {}
+                _ => return false,
+            }
+        }
         {
             let mut edits = self.edits.write().unwrap_or_else(|e| e.into_inner());
             edits.entry(pos).or_default().insert(index, block);
         }
         self.dirty.fetch_add(1, Ordering::Relaxed);
-        {
-            // Under the journal's lock, so a serial and the entry that
-            // carries it are never seen apart.
-            let mut recent = self.recent_edits.lock().unwrap_or_else(|e| e.into_inner());
-            let serial = self.edit_serial.fetch_add(1, Ordering::AcqRel) + 1;
-            if recent.len() == RECENT_EDITS {
-                recent.pop_front();
-            }
-            recent.push_back((serial, (gx, gy, gz)));
-        }
-
-        // Update the cached copy if we have one. `Arc::make_mut` clones
-        // only when another task is mid-send with the old version, which
-        // is exactly the behaviour we want: no reader ever sees a chunk
-        // mutate underneath it.
-        let shard = &self.shards[Self::shard_index(pos)];
-        let mut guard = shard.write().unwrap_or_else(|e| e.into_inner());
         let mut spilled = false;
         if let Some(entry) = guard.chunks.get_mut(&pos) {
             Arc::make_mut(&mut entry.chunk).set(lx, gy as usize, lz, block);
@@ -1063,6 +1105,23 @@ impl World {
             }
         }
         drop(guard);
+        {
+            // **The journal after the cache, not before it.** A reader takes
+            // a serial, reads blocks, and later asks `edited_since` whether
+            // its answer still holds. Journalled before the cache was
+            // written, an edit could carry a serial the reader had already
+            // taken while the reader still read the old block -- and then
+            // nothing after that serial said the answer was stale.
+            //
+            // Under the journal's lock, so a serial and the entry that
+            // carries it are never seen apart.
+            let mut recent = self.recent_edits.lock().unwrap_or_else(|e| e.into_inner());
+            let serial = self.edit_serial.fetch_add(1, Ordering::AcqRel) + 1;
+            if recent.len() == RECENT_EDITS {
+                recent.pop_front();
+            }
+            recent.push_back((serial, (gx, gy, gz)));
+        }
         if spilled {
             self.write_held(pos, index, (gx, gy, gz), 0);
         }
@@ -1241,30 +1300,31 @@ impl World {
     pub fn save(&self, dir: &Path) -> std::io::Result<usize> {
         std::fs::create_dir_all(dir)?;
 
-        let payload = {
+        // **Copied here, sorted and serialised later** (`stores::put_later`):
+        // a save takes its picture with the whole game held still, and on a
+        // world of two hundred thousand edits the sort and the bincode were
+        // nine tenths of that pause. The copy is the picture; the rest can
+        // happen once the game is moving again.
+        let mut payload = {
             let edits = self.edits.read().unwrap_or_else(|e| e.into_inner());
             SaveFile {
                 version: SAVE_FORMAT_VERSION,
                 seed: self.gen.seed(),
                 edits: edits
                     .iter()
-                    .map(|(&pos, blocks)| {
-                        let mut v: Vec<(u32, BlockId)> =
-                            blocks.iter().map(|(&i, &b)| (i, b)).collect();
-                        v.sort_unstable(); // stable file bytes for the same world
-                        (pos, v)
-                    })
+                    .map(|(&pos, blocks)| (pos, blocks.iter().map(|(&i, &b)| (i, b)).collect::<Vec<(u32, BlockId)>>()))
                     .collect(),
             }
         };
         let block_count: usize = payload.edits.iter().map(|(_, v)| v.len()).sum();
 
-        let bytes = bincode::serialize(&payload)
-            .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))?;
         let final_path = Self::save_path(dir);
-        let tmp_path = final_path.with_extension("bin.tmp");
-        std::fs::write(&tmp_path, &bytes)?;
-        std::fs::rename(&tmp_path, &final_path)?;
+        crate::stores::put_later(&final_path, move || {
+            for (_, v) in &mut payload.edits {
+                v.sort_unstable(); // stable file bytes for the same world
+            }
+            bincode::serialize(&payload).map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))
+        })?;
 
         // **The held water beside it**, the same way: written whole, then
         // renamed over the old one.
@@ -1284,9 +1344,7 @@ impl World {
         };
         let bytes = bincode::serialize(&held).map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))?;
         let held_path = dir.join(HELD_FILE);
-        let tmp_path = held_path.with_extension("bin.tmp");
-        std::fs::write(&tmp_path, &bytes)?;
-        std::fs::rename(&tmp_path, &held_path)?;
+        crate::stores::put(&held_path, &bytes)?;
 
         self.dirty.store(0, Ordering::Relaxed);
         Ok(block_count)

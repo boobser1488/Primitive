@@ -742,9 +742,7 @@ impl Fishing {
         })
         .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))?;
         let final_path = Self::save_path(dir);
-        let tmp_path = final_path.with_extension("bin.tmp");
-        std::fs::write(&tmp_path, &bytes)?;
-        std::fs::rename(&tmp_path, &final_path)?;
+        crate::stores::put(&final_path, &bytes)?;
         self.dirty = false;
         Ok(count)
     }

@@ -307,6 +307,12 @@ pub(crate) fn rein(
 /// **The pack is tried on a copy**, and the copy kept only if every stack
 /// went in: `Inventory::add` answers what did not fit, and a load that half
 /// fitted would be half a load left in bags that are no longer anywhere.
+///
+/// **...and kept under the same hold of the pack's lock it was copied
+/// under**, inside the animals' lock, at the instant the bags come off the
+/// horse. It used to be written back after both were let go: a death in
+/// between put the pack into the body, and the copy written back brought
+/// the whole pack to life again beside it.
 pub(crate) fn unbuckle(
     ctx: &std::sync::Arc<crate::Context>,
     handle: &std::sync::Arc<crate::players::PlayerHandle>,
@@ -321,30 +327,32 @@ pub(crate) fn unbuckle(
         let feet = primitive_shared::geometry::narrow(state.position);
         (feet.0, feet.1 + primitive_shared::geometry::EYE_HEIGHT, feet.2)
     };
-    // The pack as it would be with the bags in it: worked out under the
-    // animals' lock, which is the order `with_open_bags` takes the two in.
-    let mut packed = None;
+    // The pack as it would be with the bags in it: worked out and written
+    // under the animals' lock, which is the order `with_open_bags` takes the
+    // two in, and in one hold of the pack's.
     let unbuckled = lock(&ctx.animals).unbuckle(id, eye, |bags| {
-        let mut pack = lock(&handle.state).inventory.clone();
+        let mut state = lock(&handle.state);
+        if state.vitals.is_dead() {
+            return false;
+        }
+        let mut pack = state.inventory.clone();
         let fits = pack.add(BLOCK_SADDLEBAGS, 1) == 0
             && bags.slots().iter().flatten().all(|stack| pack.add_worn(stack.block, stack.count, stack.damage) == 0);
         if fits {
-            packed = Some(pack);
+            state.inventory = pack;
+            state.inventory_dirty = true;
         }
         fits
     });
+    #[cfg(test)]
+    crate::interleave::here("unbuckle: the bags are off the horse");
     match unbuckled {
         Unbuckled::Refused(what) => {
             handle.send(ServerMessage::Notice { what });
             return;
         }
-        Unbuckled::Bags(_) => {
-            let mut state = lock(&handle.state);
-            if let Some(pack) = packed {
-                state.inventory = pack;
-            }
-            state.inventory_dirty = true;
-        }
+        // Already in the pack: see above.
+        Unbuckled::Bags(_) => {}
         Unbuckled::Saddle => {
             let mut state = lock(&handle.state);
             let left = state.inventory.add(BLOCK_SADDLE, 1);
@@ -433,13 +441,28 @@ pub(crate) fn with_open_bags(
     };
     let moved = {
         let mut animals = lock(&ctx.animals);
-        let Some(bags) = animals.bags_within(id, feet, BAGS_REACH + 1.0) else {
-            drop(animals);
+        let shut = |handle: &std::sync::Arc<crate::players::PlayerHandle>| {
             lock(&handle.state).open_bags = None;
             handle.send(ServerMessage::ChestClosed);
+        };
+        let Some(bags) = animals.bags_within(id, feet, BAGS_REACH + 1.0) else {
+            drop(animals);
+            shut(handle);
             return Some(());
         };
         let mut state = lock(&handle.state);
+        // **A dead player's hands are still.** Every chest gesture asks
+        // this (`reachable_chest`) and the bags did not: the screen left
+        // open over a death went on moving things between a horse and a
+        // pack that was already lying in the body -- the body's things
+        // taken back out of the bags, or a dead hand emptying a horse.
+        // Asked here, under the pack's lock the death takes.
+        if state.vitals.is_dead() {
+            drop(state);
+            drop(animals);
+            shut(handle);
+            return Some(());
+        }
         let moved = edit(&mut state.inventory, bags);
         if moved {
             state.inventory_dirty = true;

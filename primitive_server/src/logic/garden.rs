@@ -38,6 +38,25 @@ fn write(ctx: &Arc<Context>, at: (i32, i32, i32), id: BlockId) -> bool {
     if !ctx.world.set_block(at.0, at.1, at.2, id) {
         return false;
     }
+    told(ctx, at, id);
+    true
+}
+
+/// `write`, but only over `was` (`World::replace_block`): for a cell whose
+/// change pays somebody. An uproot read the plant and later wrote air over
+/// whatever was there; two uproots of one plant in the same instant both put
+/// it in a pack.
+fn replace(ctx: &Arc<Context>, at: (i32, i32, i32), was: BlockId, id: BlockId) -> bool {
+    if !ctx.world.replace_block(at.0, at.1, at.2, was, id) {
+        return false;
+    }
+    told(ctx, at, id);
+    true
+}
+
+/// What every write here ends with: the counters, the falling sand, the
+/// mechanics and the players who can see the cell.
+fn told(ctx: &Arc<Context>, at: (i32, i32, i32), id: BlockId) {
     ctx.metrics.block_edits.fetch_add(1, Ordering::Relaxed);
     {
         let mut sim = ctx.falling.lock().unwrap_or_else(|e| e.into_inner());
@@ -45,7 +64,6 @@ fn write(ctx: &Arc<Context>, at: (i32, i32, i32), id: BlockId) -> bool {
     }
     crate::notify_mechanics(ctx, at.0, at.1, at.2);
     crate::broadcast_block(ctx, at, id);
-    true
 }
 
 /// What a mow at `at` gives the mower holding `held`: a handful of cut grass
@@ -204,20 +222,22 @@ pub(crate) fn uproot(ctx: &Arc<Context>, handle: &Arc<PlayerHandle>, at: (i32, i
         // The plant first, so the pot going does not knock it over and drop
         // it as a harvest (`collapse`).
         let over = (at.0, at.1 + 1, at.2);
-        if !write(ctx, over, BLOCK_AIR) {
-            return put_back(target);
+        if !replace(ctx, over, above, BLOCK_AIR) {
+            return put_back(ctx.world.cached_block(at.0, at.1, at.2).unwrap_or(target));
         }
-        if !write(ctx, at, BLOCK_AIR) {
-            write(ctx, over, above);
-            return put_back(target);
+        if !replace(ctx, at, target, BLOCK_AIR) {
+            // The pot went to somebody else's hands first; the plant goes
+            // back over it if nothing has taken its cell since.
+            replace(ctx, over, BLOCK_AIR, above);
+            return put_back(ctx.world.cached_block(at.0, at.1, at.2).unwrap_or(target));
         }
         garden::potted(above, garden::fertility(target))
     } else {
         let Some(dug) = garden::rooted(target) else {
             return put_back(target);
         };
-        if !write(ctx, at, BLOCK_AIR) {
-            return put_back(target);
+        if !replace(ctx, at, target, BLOCK_AIR) {
+            return put_back(ctx.world.cached_block(at.0, at.1, at.2).unwrap_or(target));
         }
         // **The clod comes out of the turf**, and leaves it mown -- the
         // grass round the root went with it. A flower lifted out of a pot

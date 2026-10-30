@@ -791,9 +791,7 @@ impl Upheaval {
             text.push_str(&format!("strained {} {} {}\n", c.0, c.1, c.2));
         }
         let path = Self::save_path(dir);
-        let tmp = path.with_extension("txt.tmp");
-        std::fs::write(&tmp, text)?;
-        std::fs::rename(&tmp, &path)?;
+        crate::stores::put(&path, text)?;
         self.dirty = false;
         Ok(self.pending.len() + self.strained.len())
     }

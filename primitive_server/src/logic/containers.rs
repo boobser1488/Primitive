@@ -177,6 +177,27 @@ impl Chests {
         result
     }
 
+    /// [`Chests::edit`] for a player's hand at an open chest: **only while the
+    /// chest still stands**, asked under this lock. `None` when it does not.
+    ///
+    /// Why: the gestures asked whether the chest was there, let go, and then
+    /// took this lock to move -- and a break in between had spilled the store
+    /// and written air, so the move made a new store under nothing (`edit`
+    /// makes one for an empty chest, which has none). What went into it was
+    /// out of the game until somebody set a chest down on that cell and
+    /// found it full. Asked here, under the lock the break's spill takes,
+    /// the break either spills what the move put in or finds the move
+    /// refused. `edit` itself cannot refuse a missing store: an empty chest
+    /// has none, and the first thing put into one makes it.
+    pub fn edit_standing<T>(
+        &mut self,
+        at: ChestPos,
+        standing: impl FnOnce() -> bool,
+        edit: impl FnOnce(&mut Inventory) -> T,
+    ) -> Option<T> {
+        standing().then(|| self.edit(at, edit))
+    }
+
     /// Empties a chest and hands back what was in it -- what breaking
     /// the block spills into the world.
     pub fn take(&mut self, at: ChestPos) -> Option<Inventory> {
@@ -212,9 +233,7 @@ impl Chests {
         let bytes = bincode::serialize(&payload)
             .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))?;
         let final_path = Self::save_path(dir);
-        let tmp_path = final_path.with_extension("bin.tmp");
-        std::fs::write(&tmp_path, &bytes)?;
-        std::fs::rename(&tmp_path, &final_path)?;
+        crate::stores::put(&final_path, &bytes)?;
         self.dirty = false;
         Ok(count)
     }

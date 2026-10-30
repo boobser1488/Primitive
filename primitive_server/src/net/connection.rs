@@ -947,6 +947,17 @@ async fn read_loop(
             }
         }
 
+        // **One message is one step of the game, and a save is taken between
+        // steps** (`stores::Still`): a stack moved from a pack into a chest
+        // is in one store's picture or the other's, never both. Let go at the
+        // end of the iteration, before the next message is awaited.
+        //
+        // **Not for chat**, which is where `/save` is typed: a save run from
+        // inside a message would wait for a still moment its own message
+        // was holding up. A command is an operator's, and the ones that move
+        // things move them under the stores' own locks.
+        let _one_step = (!matches!(msg, ClientMessage::Chat(_))).then(|| ctx.still.enter());
+
         match msg {
             ClientMessage::Hello { .. } => {
                 // A second Hello mid-session is nonsense; treat it as a
@@ -982,995 +993,9 @@ async fn read_loop(
                 global_z,
                 block_id,
             } => {
-                // **A pad goes in as a cutting, whatever stage was named**
-                // (`opuntia::as_planted`): the stage is the one thing a
-                // placement may not choose, and a client that named a clump
-                // in fruit would be planting a harvest.
-                let block_id = primitive_shared::opuntia::as_planted(block_id);
-                let verdict = {
-                    let mut state = handle.state.lock().unwrap_or_else(|e| e.into_inner());
-                    state
-                        .anticheat
-                        .check_block_edit(global_x, global_y, global_z, block_id)
-                };
-                match verdict {
-                    Verdict::Allow => {}
-                    Verdict::Reject { reason, .. } => {
-                        ctx.metrics.anticheat_flags.fetch_add(1, Ordering::Relaxed);
-                        // The reason is for an operator and goes to the log; the
-                        // player is told the world put it back, in their words.
-                        eprintln!("[anticheat] {} edit refused: {reason}", handle.id);
-                        handle.send(ServerMessage::Notice { what: primitive_shared::notice::Notice::EditPutBack });
-                        // Tell the client what's actually there, so a
-                        // refused edit doesn't leave it desynced.
-                        if let Some(actual) = ctx.world.cached_block(global_x, global_y, global_z) {
-                            handle.send(ServerMessage::BlockUpdate(BlockChange {
-                                global_x,
-                                global_y,
-                                global_z,
-                                block_id: actual,
-                            }));
-                        }
-                        continue;
-                    }
-                    Verdict::Kick(reason) => {
-                        ctx.metrics.anticheat_flags.fetch_add(1, Ordering::Relaxed);
-                        handle.request_kick(DisconnectReason::AntiCheat(reason));
-                        return Ok(());
-                    }
+                if !set_block_from_client(&ctx, &handle, (global_x, global_y, global_z), block_id) {
+                    return Ok(());
                 }
-
-                // Plugin veto. Placement and breaking are separate
-                // hooks because protection plugins almost always want
-                // to treat them differently.
-                let hook = if block_id == BLOCK_AIR {
-                    "on_block_break"
-                } else {
-                    "on_block_place"
-                };
-                let mut hook_args = vec![
-                    crate::logic::plugins::Value::Int(handle.id as i64),
-                    crate::logic::plugins::Value::Int(global_x as i64),
-                    crate::logic::plugins::Value::Int(global_y as i64),
-                    crate::logic::plugins::Value::Int(global_z as i64),
-                ];
-                if block_id != BLOCK_AIR {
-                    hook_args.push(crate::logic::plugins::Value::Int(block_id as i64));
-                }
-                if !crate::fire_plugin_hook(
-                    &ctx,
-                    hook,
-                    hook_args,
-                    Some(vec![(global_x, global_y, global_z)]),
-                ) {
-                    handle.send(ServerMessage::Notice { what: primitive_shared::notice::Notice::PluginRefused });
-                    if let Some(actual) = ctx.world.cached_block(global_x, global_y, global_z) {
-                        handle.send(ServerMessage::BlockUpdate(BlockChange {
-                            global_x,
-                            global_y,
-                            global_z,
-                            block_id: actual,
-                        }));
-                    }
-                    continue;
-                }
-
-                // **Earth over a stack laid in a hole buries it**
-                // (`logic::caches`). Before the rest of the placement,
-                // which would refuse a cell with something already in it,
-                // and after the anticheat and the mods, which a burial
-                // answers to as any placement does. Nobody stands in a hole
-                // a hand's width of earth goes into, so the "inside people"
-                // check below has nothing to ask.
-                if block_id != BLOCK_AIR
-                    && crate::logic::caches::buries_here(&ctx, (global_x, global_y, global_z), block_id)
-                {
-                    crate::logic::caches::bury_from_hand(&ctx, &handle, (global_x, global_y, global_z), block_id);
-                    continue;
-                }
-
-                // **A bundle or a pot goes into a hole and nowhere else**
-                // (`cache`): standing on a floor it is a little chest that
-                // costs a hide, and the chest already exists. Before anything
-                // is spent, the way every refusal here is.
-                if primitive_shared::cache::is_holder(block_id)
-                    && !primitive_shared::cache::is_hole(|x, y, z| ctx.world.cached_block(x, y, z), (global_x, global_y, global_z))
-                {
-                    handle.send(ServerMessage::Notice { what: primitive_shared::notice::Notice::CacheGoesInAHole });
-                    if let Some(actual) = ctx.world.cached_block(global_x, global_y, global_z) {
-                        handle.send(ServerMessage::BlockUpdate(BlockChange { global_x, global_y, global_z, block_id: actual }));
-                    }
-                    continue;
-                }
-
-                // Authoritative "no building inside people" check. The
-                // client refuses this locally too, but a modified client
-                // could suffocate someone (or trap themselves in a way
-                // the server would then have to fix), so the rule lives
-                // here as well.
-                if block_id != BLOCK_AIR {
-                    if let Some(occupant) = ctx.registry.player_occupying_block(
-                        global_x,
-                        global_y,
-                        global_z,
-                        block_id,
-                    ) {
-                        // Not the other player's name: a refusal is about the
-                        // gesture, and a name is the one thing no row in the
-                        // client's tables could put into the player's language.
-                        handle.send(ServerMessage::Notice {
-                            what: if occupant.id == handle.id {
-                                primitive_shared::notice::Notice::NotInsideYourself
-                            } else {
-                                primitive_shared::notice::Notice::NotInsideSomebody
-                            },
-                        });
-                        if let Some(actual) = ctx.world.cached_block(global_x, global_y, global_z) {
-                            handle.send(ServerMessage::BlockUpdate(BlockChange {
-                                global_x,
-                                global_y,
-                                global_z,
-                                block_id: actual,
-                            }));
-                        }
-                        continue;
-                    }
-                }
-
-                // Rock, ore and standing timber cannot be taken apart
-                // with bare hands, and the server is where that is true.
-                //
-                // The client already refuses to start swinging at one,
-                // so an honest player never sends this; a modified one
-                // would otherwise quarry a hillside by asking politely.
-                //
-                // **What is in the selected slot is part of the
-                // question** now that there are tools. The server reads
-                // it from its own copy of the inventory rather than
-                // taking the client's word for what it is holding: a
-                // claimed iron pick would otherwise be the cheapest one
-                // in the game.
-                if block_id == BLOCK_AIR {
-                    let target = ctx
-                        .world
-                        .cached_block(global_x, global_y, global_z)
-                        .unwrap_or(BLOCK_AIR);
-                    let held = {
-                        let state = handle.state.lock().unwrap_or_else(|e| e.into_inner());
-                        let slot = state.selected_slot;
-                        state.inventory.block_in(slot)
-                    };
-                    if target != BLOCK_AIR
-                        && !primitive_shared::types::is_breakable_with(target, held)
-                    {
-                        handle.send(ServerMessage::Notice { what: primitive_shared::notice::Notice::NeedBetterTool });
-                        continue;
-                    }
-                }
-
-                // Nothing that needs the ground may be hung in the air.
-                //
-                // The generator has always refused to plant grass on
-                // rock, and mining the ground out from under a plant has
-                // taken the plant with it since collapse existed -- but
-                // *placing* one had no such rule, so a player could
-                // build a tuft of grass into the sky by hand. Three
-                // places asking the same question and one of them not
-                // asking it at all.
-                //
-                // Checked before the item is spent, so a refusal costs
-                // nothing.
-                if primitive_shared::types::needs_support(block_id) {
-                    // Not `y - 1`: a bracket fungus is held by the trunk
-                    // beside it. See `types::support_at`.
-                    let (dx, dy, dz) = primitive_shared::types::support_at(block_id);
-                    let holding = ctx
-                        .world
-                        .cached_block(global_x + dx, global_y + dy, global_z + dz)
-                        .unwrap_or(BLOCK_AIR);
-                    // ...and a pad is planted, not stacked
-                    // (`opuntia::refuses_planting_on`).
-                    if !primitive_shared::types::can_grow_on(block_id, holding)
-                        || primitive_shared::opuntia::refuses_planting_on(block_id, holding)
-                    {
-                        handle.send(ServerMessage::Notice { what: primitive_shared::notice::Notice::NeedsSolidGround });
-                        continue;
-                    }
-                }
-
-                // **A plant goes into the ground only with its root on**
-                // (`garden::plantable`). Asked of what is in the *hand*, not of
-                // the id asked for: a client holding a cut flower could name a
-                // rooted one, and the stage bits are the one thing it may not
-                // invent. Before anything is spent.
-                if block_id != BLOCK_AIR && primitive_shared::garden::transplantable(block_id) {
-                    let rooted = {
-                        let state = handle.state.lock().unwrap_or_else(|e| e.into_inner());
-                        state.inventory.block_in(state.selected_slot).is_some_and(primitive_shared::garden::is_rooted)
-                    };
-                    if !rooted {
-                        handle.send(ServerMessage::Notice { what: primitive_shared::notice::Notice::NoRootToPlant });
-                        if let Some(actual) = ctx.world.cached_block(global_x, global_y, global_z) {
-                            handle.send(ServerMessage::BlockUpdate(BlockChange {
-                                global_x,
-                                global_y,
-                                global_z,
-                                block_id: actual,
-                            }));
-                        }
-                        continue;
-                    }
-                }
-
-                // **A pot carried with its plant is put down as the pot and
-                // the plant over it** (`BLOCK_POTTED_PLANT`), so the plant
-                // needs the cell over the pot: free, and nobody's head in it.
-                // Asked of the stack in the hand, whose word says what grows
-                // in it; before anything is spent, for the bed's reason.
-                let potted = (block_id != BLOCK_AIR
-                    && primitive_shared::types::block_kind(block_id) == primitive_shared::types::BLOCK_POTTED_PLANT)
-                    .then(|| {
-                        let state = handle.state.lock().unwrap_or_else(|e| e.into_inner());
-                        state
-                            .inventory
-                            .slots()
-                            .get(state.selected_slot)
-                            .copied()
-                            .flatten()
-                            .and_then(|stack| primitive_shared::garden::potted_contents(&stack))
-                    });
-                if let Some(Some((plant, _))) = potted {
-                    let over = (global_x, global_y + 1, global_z);
-                    let free = ctx
-                        .world
-                        .cached_block(over.0, over.1, over.2)
-                        .is_some_and(|b| primitive_shared::types::layer_placement(b, plant).is_some());
-                    let occupied = ctx.registry.player_occupying_block(over.0, over.1, over.2, plant).is_some()
-                        || ctx
-                            .registry
-                            .player_occupying_block(global_x, global_y, global_z, primitive_shared::types::BLOCK_PLANTER)
-                            .is_some();
-                    if !free || occupied {
-                        handle.send(ServerMessage::Notice { what: primitive_shared::notice::Notice::PotNeedsRoom });
-                        continue;
-                    }
-                }
-
-                // **A bed takes two cells**, and the second has to pass
-                // every test the first just did: somewhere to go, ground
-                // under it, and nobody standing in it. Asked before the
-                // item is spent for the same reason as the rest, and
-                // refused with the reason -- the cell that is in the way is
-                // the one the player is not looking at. See `types::BED_HEAD`.
-                // **A lean-to takes fifteen** (`lean_to::cells_from_mouth`):
-                // the cell clicked is its mouth, and the hut runs back from it
-                // three long, three wide and two high over the front two rows.
-                // Every cell free and nobody in it, and a whole floor under
-                // every cell of the ground row -- a hut half over a ditch is a
-                // roof with a hole in it. Asked before the bed's question,
-                // which would ask the same of one cell of the fifteen, and
-                // before the item is spent.
-                if block_id != BLOCK_AIR && primitive_shared::lean_to::is_lean_to(block_id) {
-                    let mouth_floor = ctx.world.cached_block(global_x, global_y - 1, global_z).unwrap_or(BLOCK_AIR);
-                    let mut blocked = !primitive_shared::types::has_full_top(mouth_floor);
-                    for (cell, shape) in primitive_shared::lean_to::partners((global_x, global_y, global_z), block_id) {
-                        let free = ctx
-                            .world
-                            .cached_block(cell.0, cell.1, cell.2)
-                            .is_some_and(|b| primitive_shared::types::layer_placement(b, shape).is_some());
-                        let occupied = ctx.registry.player_occupying_block(cell.0, cell.1, cell.2, shape).is_some();
-                        let footed = cell.1 != global_y || {
-                            let under = ctx.world.cached_block(cell.0, cell.1 - 1, cell.2).unwrap_or(BLOCK_AIR);
-                            primitive_shared::types::has_full_top(under)
-                        };
-                        if !free || occupied || !footed {
-                            blocked = true;
-                            break;
-                        }
-                    }
-                    if blocked {
-                        handle.send(ServerMessage::Notice { what: primitive_shared::notice::Notice::LeanToNeedsRoom });
-                        continue;
-                    }
-                }
-
-                if block_id != BLOCK_AIR && !primitive_shared::lean_to::is_lean_to(block_id) {
-                    if let Some((head_at, head)) = primitive_shared::types::bed_partner(
-                        (global_x, global_y, global_z),
-                        block_id,
-                    ) {
-                        let there = ctx.world.cached_block(head_at.0, head_at.1, head_at.2);
-                        let under = ctx
-                            .world
-                            .cached_block(head_at.0, head_at.1 - 1, head_at.2)
-                            .unwrap_or(BLOCK_AIR);
-                        let free = there.is_some_and(|b| {
-                            primitive_shared::types::layer_placement(b, head).is_some()
-                        });
-                        let occupied = ctx
-                            .registry
-                            .player_occupying_block(head_at.0, head_at.1, head_at.2, head)
-                            .is_some();
-                        if !free || occupied || !primitive_shared::types::can_grow_on(head, under) {
-                            handle.send(ServerMessage::Notice { what: primitive_shared::notice::Notice::BedNeedsRoom });
-                            continue;
-                        }
-                        // ...and both halves at one height (`geometry::standing_level`):
-                        // a bed half on a lip is a bed with one end in the air.
-                        let ground = |x: i32, y: i32, z: i32| ctx.world.cached_block(x, y, z).unwrap_or(BLOCK_AIR);
-                        if !primitive_shared::geometry::standing_level([(global_x, global_y, global_z), head_at], ground) {
-                            handle.send(ServerMessage::Notice { what: primitive_shared::notice::Notice::BedUneven });
-                            continue;
-                        }
-                    }
-                }
-
-                // **A drying rack takes four**: two cells along its ridge and
-                // two high (`types::rack_cells`). Asked on the same terms as
-                // the bed's second cell, and before the rack is spent -- a
-                // frame that ate the item and then found a wall in the way
-                // would be a rack nobody got back.
-                if block_id != BLOCK_AIR && primitive_shared::rack::is_rack(block_id) {
-                    let mut blocked = false;
-                    for (cell, shape) in primitive_shared::types::rack_partners(
-                        (global_x, global_y, global_z),
-                        block_id,
-                    ) {
-                        let free = ctx
-                            .world
-                            .cached_block(cell.0, cell.1, cell.2)
-                            .is_some_and(|b| primitive_shared::types::layer_placement(b, shape).is_some());
-                        let occupied = ctx
-                            .registry
-                            .player_occupying_block(cell.0, cell.1, cell.2, shape)
-                            .is_some();
-                        // Ground under the far pair, as under the near one.
-                        let footed = primitive_shared::types::rack_is_top(shape) || {
-                            let under = ctx
-                                .world
-                                .cached_block(cell.0, cell.1 - 1, cell.2)
-                                .unwrap_or(BLOCK_AIR);
-                            primitive_shared::types::can_grow_on(shape, under)
-                        };
-                        if !free || occupied || !footed {
-                            blocked = true;
-                            break;
-                        }
-                    }
-                    if blocked {
-                        handle.send(ServerMessage::Notice { what: primitive_shared::notice::Notice::RackNeedsRoom });
-                        continue;
-                    }
-                    // ...and its two columns at one height, for the bed's reason.
-                    let ground = |x: i32, y: i32, z: i32| ctx.world.cached_block(x, y, z).unwrap_or(BLOCK_AIR);
-                    let feet = primitive_shared::types::rack_partners((global_x, global_y, global_z), block_id)
-                        .into_iter()
-                        .map(|(cell, _)| cell)
-                        .filter(|cell| cell.1 == global_y)
-                        .chain(std::iter::once((global_x, global_y, global_z)));
-                    if !primitive_shared::geometry::standing_level(feet, ground) {
-                        handle.send(ServerMessage::Notice { what: primitive_shared::notice::Notice::RackUneven });
-                        continue;
-                    }
-                }
-
-                // **A standing torch takes two cells too**, the pole and the
-                // flame a cell over it: the second has to be free and nobody's
-                // head in it. What is under the pole was asked above
-                // (`needs_support`, and `can_grow_on`'s flat-ground rule).
-                // **...and a door**, its top half a cell over the one put
-                // down, on the same terms (`types::door_partner`). The floor
-                // under the lower half was asked above.
-                if let Some((top_at, top)) =
-                    primitive_shared::wildfire::standing_torch_partner((global_x, global_y, global_z), block_id)
-                        .filter(|_| primitive_shared::types::block_kind(block_id) == primitive_shared::types::BLOCK_STANDING_TORCH)
-                        .or_else(|| {
-                            primitive_shared::types::door_partner((global_x, global_y, global_z), block_id)
-                                .filter(|_| primitive_shared::types::block_kind(block_id) == primitive_shared::types::BLOCK_DOOR)
-                        })
-                {
-                    let free = ctx
-                        .world
-                        .cached_block(top_at.0, top_at.1, top_at.2)
-                        .is_some_and(|b| primitive_shared::types::layer_placement(b, top).is_some());
-                    let occupied = ctx
-                        .registry
-                        .player_occupying_block(top_at.0, top_at.1, top_at.2, top)
-                        .is_some();
-                    if !free || occupied {
-                        let what = if primitive_shared::types::is_door(block_id) {
-                            primitive_shared::notice::Notice::DoorNeedsRoom
-                        } else {
-                            primitive_shared::notice::Notice::TorchNeedsRoom
-                        };
-                        handle.send(ServerMessage::Notice { what });
-                        continue;
-                    }
-                }
-
-                // The inventory decides what an edit costs and what it
-                // yields. This is the whole point of the inventory being
-                // server-side: a placement spends a real block, and a
-                // break produces a real one, neither on the client's word.
-                let was = ctx.world.cached_block(global_x, global_y, global_z);
-                // What a loose material is allowed to become here, and
-                // whether it costs anything. See `layer_placement`.
-                let layering = if block_id == BLOCK_AIR {
-                    Placement::Thicken // costs nothing; breaking never does
-                } else {
-                    match primitive_shared::types::layer_placement(
-                        was.unwrap_or(BLOCK_AIR),
-                        block_id,
-                    ) {
-                        Some(verdict) => verdict,
-                        None => {
-                            handle.send(ServerMessage::Notice { what: primitive_shared::notice::Notice::DoesNotGoThere });
-                            if let Some(actual) = was {
-                                handle.send(ServerMessage::BlockUpdate(BlockChange {
-                                    global_x,
-                                    global_y,
-                                    global_z,
-                                    block_id: actual,
-                                }));
-                            }
-                            continue;
-                        }
-                    }
-                };
-                // **The owner's rules are asked last, and before anything is
-                // spent** (`game::rules`' note): after every question of the
-                // game's own above -- so a rule's reason is never shown for
-                // what was really the anticheat or a bed with no room -- and
-                // before the tool's wear or the block out of the pack, so a
-                // refusal costs nothing. Told the way the refusals above are:
-                // the reason in the banner, and the cell as it really is, so
-                // the client's predicted break or placement is put back.
-                let refused = if block_id == BLOCK_AIR {
-                    match was.filter(|&b| b != BLOCK_AIR) {
-                        Some(target) => {
-                            let held = {
-                                let state = handle.state.lock().unwrap_or_else(|e| e.into_inner());
-                                state.inventory.block_in(state.selected_slot)
-                            };
-                            crate::game::rules::may_break(&ctx, &handle, (global_x, global_y, global_z), target, held)
-                        }
-                        None => None,
-                    }
-                } else {
-                    crate::game::rules::may_place(&ctx, &handle, (global_x, global_y, global_z), block_id)
-                };
-                if let Some(why) = refused {
-                    crate::game::rules::tell_refused(&handle, &why);
-                    if let Some(actual) = was {
-                        handle.send(ServerMessage::BlockUpdate(BlockChange {
-                            global_x,
-                            global_y,
-                            global_z,
-                            block_id: actual,
-                        }));
-                    }
-                    continue;
-                }
-                // The wear field of whatever a placement spends. Zero for
-                // every placeable block but one: a jug keeps what has been
-                // poured into it there (`inventory::jug_contents`), and a
-                // placement that forgot it set down an empty jug and
-                // deleted the grain.
-                let mut spent_damage = 0;
-                // ...and the thing itself, to give back whole if the write
-                // fails: a green log refunded as a seasoned one, or a wet one
-                // as dry, would be the refusal doing the drying.
-                let mut spent_block = primitive_shared::types::block_kind(block_id);
-                // What the break was made with, for the nettle's sting after
-                // the drop (`crate::sting_from_nettle`). Read before the wear,
-                // so a knife that broke on the stroke still cut the stalk.
-                let mut cut_with = None;
-                if block_id == BLOCK_AIR {
-                    // Breaking. Nothing is credited here -- the drop
-                    // goes into the world and is picked up by hand
-                    // (`crate::pick_up`), but for a crop, which the
-                    // reaper's other hand gathers (below).
-                    //
-                    // **What it costs is the tool.** One swing off
-                    // whatever is in the selected slot, and if that was
-                    // the last swing the tool is gone and the player is
-                    // told so -- a tool that vanished silently would read
-                    // as an inventory bug. Spent here, on the server,
-                    // against the server's copy of what is held: wear a
-                    // client could decline to report is wear that never
-                    // happens.
-                    let (wear, was_holding, tool_slot) = {
-                        let mut state =
-                            handle.state.lock().unwrap_or_else(|e| e.into_inner());
-                        let slot = state.selected_slot;
-                        // Read before the wear, because a tool that
-                        // broke is not in the slot any more and
-                        // `Event::ToolBroke` has to be able to say what
-                        // it was.
-                        let was_holding = state.inventory.block_in(slot).unwrap_or(0);
-                        // **Nothing there, nothing worn.** A cell another
-                        // player broke a moment before, or one this client
-                        // had not heard was gone yet, is a swing at air --
-                        // and it used to cost the pick a stroke all the same.
-                        let struck = ctx
-                            .world
-                            .cached_block(global_x, global_y, global_z)
-                            .is_some_and(|b| b != BLOCK_AIR);
-                        let wear = if struck {
-                            state.inventory.wear_tool(slot)
-                        } else {
-                            primitive_shared::inventory::Wear::None
-                        };
-                        state.inventory_dirty |=
-                            !matches!(wear, primitive_shared::inventory::Wear::None);
-                        (wear, was_holding, slot)
-                    };
-                    cut_with = (was_holding != 0).then_some(was_holding);
-                    match wear {
-                        primitive_shared::inventory::Wear::None => {}
-                        primitive_shared::inventory::Wear::Worn => {
-                            crate::send_inventory(&handle);
-                        }
-                        primitive_shared::inventory::Wear::Broke => {
-                            crate::send_inventory(&handle);
-                            handle.send(ServerMessage::Notice { what: primitive_shared::notice::Notice::ToolBroke });
-                            crate::tool_broke(&ctx, handle.id, was_holding, tool_slot);
-                        }
-                    }
-                } else if matches!(layering, Placement::Thicken) {
-                    // Thickening material the cell was already paid for
-                    // (see `types::layer_placement`), so it costs
-                    // nothing -- but you still have to be *holding* the
-                    // stuff. Free is not the same as out of nothing: a
-                    // modified client that skipped this could fill in
-                    // every drift in the world with an empty pack.
-                    let carrying = {
-                        let state = handle.state.lock().unwrap_or_else(|e| e.into_inner());
-                        let slot = state.selected_slot;
-                        state.inventory.block_in(slot)
-                            == Some(primitive_shared::types::block_kind(block_id))
-                    };
-                    if !carrying {
-                        handle.send(ServerMessage::Notice { what: primitive_shared::notice::Notice::NotCarryingThat });
-                        // The pack as it is, for the reason below.
-                        owe_the_pack(&handle);
-                        continue;
-                    }
-                } else {
-                    // What comes out of the pack is the thing the
-                    // placement was made from (`types::spends`): a log
-                    // however the player chose to lay it and however green
-                    // it was, wet or dry as it is in the hand.
-                    let spent = {
-                        let mut state =
-                            handle.state.lock().unwrap_or_else(|e| e.into_inner());
-                        let slot = state.selected_slot;
-                        let (held, damage) = state
-                            .inventory
-                            .slots()
-                            .get(slot)
-                            .copied()
-                            .flatten()
-                            .map_or((0, 0), |stack| (stack.block, stack.damage));
-                        if primitive_shared::types::spends(held, block_id) && state.inventory.take_from(slot, 1) == 1
-                        {
-                            state.inventory_dirty = true;
-                            spent_damage = damage;
-                            spent_block = held;
-                            true
-                        } else {
-                            false
-                        }
-                    };
-                    if !spent {
-                        handle.send(ServerMessage::Notice { what: primitive_shared::notice::Notice::NotCarryingThat });
-                        // **...and the pack as it really is.** A client asks
-                        // to set down only what its bar shows in the hand,
-                        // so a refusal here is a bar that is wrong -- and the
-                        // refusal alone left it wrong: the block stayed in
-                        // the square, and every click after it was told the
-                        // same thing about the same block.
-                        owe_the_pack(&handle);
-                        continue;
-                    }
-                    crate::send_inventory(&handle);
-                }
-
-                // What actually goes into the cell.
-                //
-                // The same thing the client asked for, except for the
-                // one block that is *harvested* rather than removed: a
-                // berry bush that has been picked leaves the bush behind
-                // (see `blocks::BlockDef::leaves_behind`). Worked out
-                // here rather than inside `set_block`, because every
-                // other caller of that -- the falling sand, the water,
-                // the fires going out -- means exactly what it says.
-                // ...and two more that are put down as something else: a plant
-                // dug up with its root goes into the ground as the plain plant,
-                // its wilting clock stopped (`garden::planted`), and a pot
-                // carried with its plant goes down as the pot, at the earth's
-                // own fertility, with the plant written over it below.
-                let pot_holds = potted
-                    .is_some()
-                    .then(|| {
-                        primitive_shared::garden::potted_contents(&primitive_shared::inventory::Stack::worn(
-                            primitive_shared::types::BLOCK_POTTED_PLANT,
-                            1,
-                            spent_damage,
-                        ))
-                    })
-                    .flatten();
-                // **The water a holder held** (`held`), read before the write
-                // takes it: a hollow log broken out of a pool leaves the pool.
-                let was_held = was
-                    .filter(|&b| primitive_shared::held::holds(b))
-                    .and_then(|_| ctx.world.held_water(global_x, global_y, global_z))
-                    .unwrap_or(0);
-                let written = if block_id == BLOCK_AIR && was_held > 0 {
-                    primitive_shared::held::left_behind(was_held)
-                } else if block_id == BLOCK_AIR {
-                    // **A thing broken out of the snow leaves the snow it
-                    // stood in** (`drift::left_behind`), level with the
-                    // field round it, rather than a pit its shape.
-                    match primitive_shared::types::block_residue(was.unwrap_or(BLOCK_AIR)) {
-                        BLOCK_AIR => primitive_shared::drift::left_behind(was.unwrap_or(BLOCK_AIR), |dx, dy, dz| {
-                            ctx.world.cached_block(global_x + dx, global_y + dy, global_z + dz).unwrap_or(BLOCK_AIR)
-                        }),
-                        residue => residue,
-                    }
-                } else if potted.is_some() {
-                    primitive_shared::garden::pot_at(pot_holds.map_or(0, |(_, level)| level))
-                } else {
-                    primitive_shared::garden::planted(block_id)
-                };
-                // **A ruin chest nobody has opened is filled before the
-                // cell changes**, or it would spill nothing: once the
-                // break is written the cell counts as edited, which is
-                // what says a chest's seal is already broken. See
-                // `unseal_ruin_chest`.
-                if was.is_some_and(primitive_shared::types::is_container) {
-                    crate::unseal_ruin_chest(&ctx, (global_x, global_y, global_z));
-                }
-                if !ctx.world.set_block(global_x, global_y, global_z, written) {
-                    handle.send(ServerMessage::Notice { what: primitive_shared::notice::Notice::PastTheEdge });
-                    // The block was already taken out of the pack, so it
-                    // has to go back in. Refusing after spending is how
-                    // players quietly lose things. Nothing was spent on
-                    // a layer added to material already in the cell, so
-                    // there is nothing to give back for one.
-                    if block_id != BLOCK_AIR && matches!(layering, Placement::Fresh) {
-                        let mut state =
-                            handle.state.lock().unwrap_or_else(|e| e.into_inner());
-                        // `add_worn`: what goes back is the jug of grain
-                        // that came out, not a new empty one.
-                        state.inventory.add_worn(spent_block, 1, spent_damage);
-                        state.inventory_dirty = true;
-                        drop(state);
-                        crate::send_inventory(&handle);
-                    }
-                    continue;
-                }
-                ctx.metrics.block_edits.fetch_add(1, Ordering::Relaxed);
-                // **A holder laid in water keeps the water** (`held::kept_from`):
-                // a hollow log put down in a pool is full of the pool, and one
-                // put down anywhere else is written dry, so what generation
-                // would read off the blocks (`held::generated`) never decides
-                // a log a player laid.
-                if block_id != BLOCK_AIR && primitive_shared::held::holds(written) {
-                    let kept = primitive_shared::held::kept_from(was.unwrap_or(BLOCK_AIR));
-                    ctx.world.set_held_water(global_x, global_y, global_z, kept);
-                }
-                // A jug set down takes what was poured into it along, into
-                // the container store at its cell. After the write, so a
-                // refused placement never leaves grain in a cell with no
-                // jug in it.
-                if block_id != BLOCK_AIR && primitive_shared::types::opens_as_vessel(written) {
-                    crate::set_down_vessel(&ctx, (global_x, global_y, global_z), spent_damage);
-                }
-                // The plant a carried pot held, over the pot, checked free
-                // above. After the write, for the jug's reason.
-                if let Some((plant, _)) = pot_holds {
-                    let over = (global_x, global_y + 1, global_z);
-                    if ctx.world.set_block(over.0, over.1, over.2, plant) {
-                        crate::broadcast_block(&ctx, over, plant);
-                        let mut sim = ctx.falling.lock().unwrap_or_else(|e| e.into_inner());
-                        sim.on_block_changed(over.0, over.1, over.2);
-                        drop(sim);
-                        crate::notify_mechanics(&ctx, over.0, over.1, over.2);
-                    }
-                }
-                // **A block put on a lip packs the lip whole under it**
-                // (`types::packs_a_lip`): a stone stood a quarter over the
-                // turf with daylight under it. After the write, for the jug's
-                // reason.
-                if block_id != BLOCK_AIR {
-                    let below = (global_x, global_y - 1, global_z);
-                    if let Some(packed) = ctx
-                        .world
-                        .cached_block(below.0, below.1, below.2)
-                        .and_then(|ground| primitive_shared::types::packs_a_lip(written, ground))
-                    {
-                        if ctx.world.set_block(below.0, below.1, below.2, packed) {
-                            crate::broadcast_block(&ctx, below, packed);
-                            let mut sim = ctx.falling.lock().unwrap_or_else(|e| e.into_inner());
-                            sim.on_block_changed(below.0, below.1, below.2);
-                            drop(sim);
-                            crate::notify_mechanics(&ctx, below.0, below.1, below.2);
-                        }
-                    }
-                }
-                // **A wet thing put down starts drying where it stands**, on
-                // the wet walls' clock (`logic::walls`; `wet`, "Put down wet").
-                if block_id != BLOCK_AIR && primitive_shared::wet::is_wet(written) {
-                    ctx.walls.lock().unwrap_or_else(|e| e.into_inner()).lay((global_x, global_y, global_z));
-                }
-                // Noted for hunger: an accepted edit is what the server
-                // counts as this player working. See `last_edit`.
-                {
-                    let mut state = handle.state.lock().unwrap_or_else(|e| e.into_inner());
-                    state.last_edit = Some(std::time::Instant::now());
-                    // **Digging dirties.** Loose ground broken by this
-                    // player is on their hands; mud and dung thrice over.
-                    // Here, off the server's own `was`, rather than a flag
-                    // the client sends. See `comfort::step_grime`.
-                    if block_id == BLOCK_AIR {
-                        if let Some(broken) = was {
-                            use primitive_shared::types::{block_kind, BLOCK_DUNG, BLOCK_MUD};
-                            let kind = block_kind(broken);
-                            if kind == BLOCK_MUD || kind == BLOCK_DUNG {
-                                state.vitals.soil(primitive_shared::comfort::GRIME_PER_FILTHY_BLOCK);
-                            } else if primitive_shared::blocks::definition(broken).matter
-                                == primitive_shared::blocks::Matter::Loose
-                            {
-                                state.vitals.soil(primitive_shared::comfort::GRIME_PER_LOOSE_BLOCK);
-                            }
-                        }
-                    }
-                    // A block set down is a short swing everybody near sees.
-                    // A break is not one more gesture: the swinging that led
-                    // up to it is `digging`, already on the snapshot.
-                    if block_id != BLOCK_AIR {
-                        state.gesture.made(primitive_shared::protocol::Action::Place);
-                    }
-                }
-
-                if block_id == BLOCK_AIR {
-                    if let Some(broken) = was {
-                        // Dung cleared off a furrow is dug into it. See
-                        // `manure_the_furrow_under`.
-                        if primitive_shared::types::block_kind(broken) == primitive_shared::types::BLOCK_DUNG {
-                            crate::manure_the_furrow_under(&ctx, (global_x, global_y, global_z));
-                        }
-                        // **Turf that was under a stone is crushed, not a
-                        // lawn.** Worldgen sets boulders and trunks on turf,
-                        // and the mesher grows blades on any turf with air
-                        // over it -- so the moment the rock came away a meadow
-                        // stood where it had been: "ломаю камень, а на месте
-                        // него вырастает трава". Mown is what turf without
-                        // light looks like here (`garden::MOWN`): bare, and
-                        // greening back on the turf's own clock.
-                        //
-                        // **Under anything that pressed it, not only a
-                        // block with a full top** (`garden::presses_the_turf`):
-                        // that rule caught the boulder and missed the pebble,
-                        // the flint and the stone set down -- the stones a
-                        // player breaks most -- and the grass still came up
-                        // under them. **Nor only under a stone**: a flower, a
-                        // fern, a twig or a bush taken off it left a lawn of
-                        // blades that gave nothing to a swing. The client
-                        // mows the same turf the moment it hears the break
-                        // (`turf_under_my_break`), so the lawn does not stand
-                        // for the frame between the two messages either.
-                        if primitive_shared::garden::presses_the_turf(broken) {
-                            let under = (global_x, global_y - 1, global_z);
-                            if let Some(crushed) =
-                                ctx.world.cached_block(under.0, under.1, under.2).and_then(primitive_shared::garden::mown)
-                            {
-                                if ctx.world.set_block(under.0, under.1, under.2, crushed) {
-                                    crate::broadcast_block(&ctx, under, crushed);
-                                }
-                            }
-                        }
-                        // A fire taken apart stops burning, whatever it
-                        // had left. Before the drop, so the map is
-                        // straight even if the drop path bails.
-                        if primitive_shared::types::is_hearth(broken) {
-                            ctx.fires
-                                .lock()
-                                .unwrap_or_else(|e| e.into_inner())
-                                .extinguish((global_x, global_y, global_z));
-                        }
-                        // A chest goes with what is inside it. Emptied
-                        // *after* the block is gone, so the stacks land
-                        // in a cell that is now air rather than inside
-                        // the block they came out of.
-                        // **Except a jug**, whose contents go back *into*
-                        // the jug that drops rather than onto the floor
-                        // beside it -- `spawn_block_drop` below folds them
-                        // (see `pick_up_vessel`), and spilling first would
-                        // leave it nothing to fold.
-                        // ...but a jug of water set down is knocked over
-                        // first, while its store still holds it: see
-                        // `tip_out_water`.
-                        if primitive_shared::types::is_set_down(broken) {
-                            crate::tip_out_water(&ctx, broken, (global_x, global_y, global_z));
-                        }
-                        if primitive_shared::types::is_container(broken)
-                            && !primitive_shared::types::opens_as_vessel(broken)
-                        {
-                            crate::spill_chest(&ctx, (global_x, global_y, global_z));
-                        }
-                        // ...and a rack goes with whatever was stretched
-                        // on it -- which the line above already did, a
-                        // rack being a container. What is left is how
-                        // far along it was. A half-dry skin spills as a
-                        // skin, so breaking a rack costs the time and
-                        // never the hide.
-                        if crate::drying::is_rack(broken) {
-                            crate::forget_rack(&ctx, (global_x, global_y, global_z));
-                        }
-                        // ...and a pit kiln or a log pile gives back what
-                        // went into it, which is not in its table row (see
-                        // `logic::pits::Pits::broken`).
-                        if primitive_shared::pit::is_pit_kiln(broken) || primitive_shared::pit::is_log_pile(broken) {
-                            crate::spill_pit(&ctx, (global_x, global_y, global_z), broken);
-                        }
-                        // A nettle cut with a knife gives its bast instead of
-                        // its fibre (`types::strips_bast`).
-                        // **A crop reaped goes into the reaper's pack**
-                        // (`crate::reaped_into_the_pack`): dropped exactly as
-                        // any plant's drop is, and taken up before it lands.
-                        let mark = ctx.items.lock().unwrap_or_else(|e| e.into_inner()).mark();
-                        if !crate::strip_nettle(&ctx, broken, cut_with, (global_x, global_y, global_z)) {
-                            crate::spawn_block_drop(
-                                &ctx,
-                                broken,
-                                (global_x, global_y, global_z),
-                            );
-                        }
-                        if crate::reaped_into_the_pack(broken) {
-                            crate::gather_the_harvest(&ctx, &handle, mark, (global_x, global_y, global_z));
-                        }
-                        // ...and a tuft pulled takes the grass round it: the
-                        // turf it stood in is mown (`logic::garden::mow_under`),
-                        // or the meadow's blades would fill the hole it left.
-                        if crate::logic::garden::is_a_tuft(broken) {
-                            crate::logic::garden::mow_under(&ctx, (global_x, global_y, global_z));
-                        }
-                        // ...and the other half of a bed goes with it,
-                        // giving nothing: the half broken gave the bed.
-                        // (And the other half of a tall plant, the same way.)
-                        crate::break_bed_partner(&ctx, (global_x, global_y, global_z), broken);
-                        // ...and a nettle pulled up bare-handed stings.
-                        crate::sting_from_nettle(&handle, broken, cut_with);
-                        // ...and a hand in a wild hive is stung, less if it
-                        // held a torch or the tree was smoked (`bees`).
-                        crate::sting_from_bees(&ctx, &handle, broken, (global_x, global_y, global_z), cut_with);
-                    }
-                } else if primitive_shared::lean_to::is_lean_to(written) {
-                    // The hut's other fourteen cells, checked free above.
-                    for (cell, shape) in primitive_shared::lean_to::partners((global_x, global_y, global_z), written) {
-                        if ctx.world.set_block(cell.0, cell.1, cell.2, shape) {
-                            crate::broadcast_block(&ctx, cell, shape);
-                            let mut sim = ctx.falling.lock().unwrap_or_else(|e| e.into_inner());
-                            sim.on_block_changed(cell.0, cell.1, cell.2);
-                            drop(sim);
-                            crate::notify_mechanics(&ctx, cell.0, cell.1, cell.2);
-                        }
-                    }
-                } else if primitive_shared::rack::is_rack(written) {
-                    // The rack's other three cells, checked free above.
-                    for (cell, shape) in
-                        primitive_shared::types::rack_partners((global_x, global_y, global_z), written)
-                    {
-                        if ctx.world.set_block(cell.0, cell.1, cell.2, shape) {
-                            crate::broadcast_block(&ctx, cell, shape);
-                            let mut sim = ctx.falling.lock().unwrap_or_else(|e| e.into_inner());
-                            sim.on_block_changed(cell.0, cell.1, cell.2);
-                            drop(sim);
-                            crate::notify_mechanics(&ctx, cell.0, cell.1, cell.2);
-                        }
-                    }
-                } else if let Some((head_at, head)) =
-                    primitive_shared::types::bed_partner((global_x, global_y, global_z), written).or_else(|| {
-                        // ...or the flame over a standing torch's pole, on the
-                        // bed's terms: checked free above.
-                        primitive_shared::wildfire::standing_torch_partner((global_x, global_y, global_z), written)
-                            .filter(|_| primitive_shared::types::block_kind(written) == primitive_shared::types::BLOCK_STANDING_TORCH)
-                    })
-                    .or_else(|| {
-                        // ...or a door's top half over its lower one.
-                        primitive_shared::types::door_partner((global_x, global_y, global_z), written)
-                            .filter(|_| primitive_shared::types::block_kind(written) == primitive_shared::types::BLOCK_DOOR)
-                    })
-                {
-                    // The head half, behind the foot the player put down.
-                    // Checked free above, before the bed was spent.
-                    if ctx.world.set_block(head_at.0, head_at.1, head_at.2, head) {
-                        crate::broadcast_block(&ctx, head_at, head);
-                        let mut sim = ctx.falling.lock().unwrap_or_else(|e| e.into_inner());
-                        sim.on_block_changed(head_at.0, head_at.1, head_at.2);
-                        drop(sim);
-                        crate::notify_mechanics(&ctx, head_at.0, head_at.1, head_at.2);
-                    }
-                }
-
-                // **A torch put on a wall burns on with what it had in the
-                // hand** (`types::BLOCK_WALL_TORCH`): the wear the placement
-                // spent is the fibre already gone, so the wall is not a way
-                // to a fresh wad.
-                if primitive_shared::types::block_kind(written) == primitive_shared::types::BLOCK_WALL_TORCH {
-                    let wear = primitive_shared::inventory::Stack::worn(spent_block, 1, spent_damage).wear();
-                    ctx.wildfire
-                        .lock()
-                        .unwrap_or_else(|e| e.into_inner())
-                        .light_torch((global_x, global_y, global_z), primitive_shared::wildfire::torch_seconds_from_wear(spent_block, wear));
-                }
-
-                // **A tree comes down with its own base.** Before the
-                // sand, because felling *is* a set of block changes and
-                // everything that watches cells should hear about them
-                // in the same order it hears about any other edit -- see
-                // `crate::fell_tree`.
-                crate::fell_tree(&ctx, (global_x, global_y, global_z), Some(&handle));
-                // ...and a palm's crown with its heart, or with the top of
-                // the trunk the heart sat on. See `drop_unheld_palm_crown`.
-                crate::drop_unheld_palm_crown(&ctx, (global_x, global_y, global_z));
-                // ...and any other crown the cut left joined to no wood: a
-                // bough taken off, a trunk cut down from the top. See
-                // `drop_orphaned_crown`.
-                crate::drop_orphaned_crown(&ctx, (global_x, global_y, global_z));
-
-                // Sand above or at this cell may now be unsupported.
-                // The falling blocks let go before the mechanics are told:
-                // see `Context::upheaval` for the lock order and the hang it
-                // prevents.
-                {
-                    let mut sim = ctx.falling.lock().unwrap_or_else(|e| e.into_inner());
-                    sim.on_block_changed(global_x, global_y, global_z);
-                }
-                crate::notify_mechanics(&ctx, global_x, global_y, global_z);
-
-                // Only players who actually have this chunk loaded, via
-                // the reverse index -- not a scan of every player -- and
-                // the mods, which `broadcast_block` is the choke point
-                // for. This was the subscriber loop written out inline,
-                // which is how `Event::BlockChanged` came to be declared
-                // and never fired: there were four places a cell changed
-                // and not one of them said so.
-                crate::broadcast_block(&ctx, (global_x, global_y, global_z), written);
-                let (chunk_pos, _, _) = ChunkPos::from_global(global_x, global_z);
-
-                // Whatever was growing on this cell may have just lost
-                // the ground under it -- dig out the dirt and the tuft
-                // of grass on top comes with it, rather than hanging in
-                // the air. Same chunk by construction (straight up), so
-                // it goes to the same subscribers.
-                for fallen in crate::collapse_unsupported(&ctx, global_x, global_y, global_z) {
-                    for subscriber in ctx.registry.subscribers(chunk_pos) {
-                        subscriber.send(ServerMessage::BlockUpdate(fallen));
-                    }
-                }
-
-                // **A cairn goes on the placer's own map**, if they were
-                // carrying one when they piled it. Here, at the end of the
-                // successful path, rather than where the placement is
-                // decided: everything above can still refuse, and a mark
-                // written for an edit that was put back would be a mark on
-                // a cairn that is not there. See `crate::note_mark`.
-                crate::note_mark(&handle, (global_x, global_y, global_z), written);
-
-                // **The owner's rules hear the edit last**, for the cairn's
-                // reason: everything above could still have refused, and a
-                // rule that dropped a pebble for a stone that was put back
-                // would be a pebble out of nothing.
-                crate::game::rules::edited(
-                    &ctx,
-                    &handle,
-                    (global_x, global_y, global_z),
-                    was.unwrap_or(BLOCK_AIR),
-                    written,
-                );
             }
 
             ClientMessage::UpdateTransform {
@@ -3024,6 +2049,1045 @@ fn barred_while_downed(msg: &ClientMessage) -> bool {
     }
 }
 
+/// `ClientMessage::SetBlock`: a block put down or broken, decided against the
+/// server's own copy of the cell and the pack. Answers false when the player
+/// was kicked and the connection should stop reading.
+///
+/// **Its own function rather than an arm of `read_loop`** so that a test can
+/// call it from two threads at once: the double break it guards against
+/// (`World::replace_block`) is a race, and a race is only proven by running it.
+pub(crate) fn set_block_from_client(
+    ctx: &Arc<Context>,
+    handle: &Arc<PlayerHandle>,
+    (global_x, global_y, global_z): (i32, i32, i32),
+    block_id: primitive_shared::types::BlockId,
+) -> bool {
+    // **A pad goes in as a cutting, whatever stage was named**
+    // (`opuntia::as_planted`): the stage is the one thing a
+    // placement may not choose, and a client that named a clump
+    // in fruit would be planting a harvest.
+    let block_id = primitive_shared::opuntia::as_planted(block_id);
+    let verdict = {
+        let mut state = handle.state.lock().unwrap_or_else(|e| e.into_inner());
+        state
+            .anticheat
+            .check_block_edit(global_x, global_y, global_z, block_id)
+    };
+    match verdict {
+        Verdict::Allow => {}
+        Verdict::Reject { reason, .. } => {
+            ctx.metrics.anticheat_flags.fetch_add(1, Ordering::Relaxed);
+            // The reason is for an operator and goes to the log; the
+            // player is told the world put it back, in their words.
+            eprintln!("[anticheat] {} edit refused: {reason}", handle.id);
+            handle.send(ServerMessage::Notice { what: primitive_shared::notice::Notice::EditPutBack });
+            // Tell the client what's actually there, so a
+            // refused edit doesn't leave it desynced.
+            if let Some(actual) = ctx.world.cached_block(global_x, global_y, global_z) {
+                handle.send(ServerMessage::BlockUpdate(BlockChange {
+                    global_x,
+                    global_y,
+                    global_z,
+                    block_id: actual,
+                }));
+            }
+            return true;
+        }
+        Verdict::Kick(reason) => {
+            ctx.metrics.anticheat_flags.fetch_add(1, Ordering::Relaxed);
+            handle.request_kick(DisconnectReason::AntiCheat(reason));
+            return false;
+        }
+    }
+
+    // Plugin veto. Placement and breaking are separate
+    // hooks because protection plugins almost always want
+    // to treat them differently.
+    let hook = if block_id == BLOCK_AIR {
+        "on_block_break"
+    } else {
+        "on_block_place"
+    };
+    let mut hook_args = vec![
+        crate::logic::plugins::Value::Int(handle.id as i64),
+        crate::logic::plugins::Value::Int(global_x as i64),
+        crate::logic::plugins::Value::Int(global_y as i64),
+        crate::logic::plugins::Value::Int(global_z as i64),
+    ];
+    if block_id != BLOCK_AIR {
+        hook_args.push(crate::logic::plugins::Value::Int(block_id as i64));
+    }
+    if !crate::fire_plugin_hook(
+        ctx,
+        hook,
+        hook_args,
+        Some(vec![(global_x, global_y, global_z)]),
+    ) {
+        handle.send(ServerMessage::Notice { what: primitive_shared::notice::Notice::PluginRefused });
+        if let Some(actual) = ctx.world.cached_block(global_x, global_y, global_z) {
+            handle.send(ServerMessage::BlockUpdate(BlockChange {
+                global_x,
+                global_y,
+                global_z,
+                block_id: actual,
+            }));
+        }
+        return true;
+    }
+
+    // **Earth over a stack laid in a hole buries it**
+    // (`logic::caches`). Before the rest of the placement,
+    // which would refuse a cell with something already in it,
+    // and after the anticheat and the mods, which a burial
+    // answers to as any placement does. Nobody stands in a hole
+    // a hand's width of earth goes into, so the "inside people"
+    // check below has nothing to ask.
+    if block_id != BLOCK_AIR
+        && crate::logic::caches::buries_here(ctx, (global_x, global_y, global_z), block_id)
+    {
+        crate::logic::caches::bury_from_hand(ctx, handle, (global_x, global_y, global_z), block_id);
+        return true;
+    }
+
+    // **A bundle or a pot goes into a hole and nowhere else**
+    // (`cache`): standing on a floor it is a little chest that
+    // costs a hide, and the chest already exists. Before anything
+    // is spent, the way every refusal here is.
+    if primitive_shared::cache::is_holder(block_id)
+        && !primitive_shared::cache::is_hole(|x, y, z| ctx.world.cached_block(x, y, z), (global_x, global_y, global_z))
+    {
+        handle.send(ServerMessage::Notice { what: primitive_shared::notice::Notice::CacheGoesInAHole });
+        if let Some(actual) = ctx.world.cached_block(global_x, global_y, global_z) {
+            handle.send(ServerMessage::BlockUpdate(BlockChange { global_x, global_y, global_z, block_id: actual }));
+        }
+        return true;
+    }
+
+    // Authoritative "no building inside people" check. The
+    // client refuses this locally too, but a modified client
+    // could suffocate someone (or trap themselves in a way
+    // the server would then have to fix), so the rule lives
+    // here as well.
+    if block_id != BLOCK_AIR {
+        if let Some(occupant) = ctx.registry.player_occupying_block(
+            global_x,
+            global_y,
+            global_z,
+            block_id,
+        ) {
+            // Not the other player's name: a refusal is about the
+            // gesture, and a name is the one thing no row in the
+            // client's tables could put into the player's language.
+            handle.send(ServerMessage::Notice {
+                what: if occupant.id == handle.id {
+                    primitive_shared::notice::Notice::NotInsideYourself
+                } else {
+                    primitive_shared::notice::Notice::NotInsideSomebody
+                },
+            });
+            if let Some(actual) = ctx.world.cached_block(global_x, global_y, global_z) {
+                handle.send(ServerMessage::BlockUpdate(BlockChange {
+                    global_x,
+                    global_y,
+                    global_z,
+                    block_id: actual,
+                }));
+            }
+            return true;
+        }
+    }
+
+    // Rock, ore and standing timber cannot be taken apart
+    // with bare hands, and the server is where that is true.
+    //
+    // The client already refuses to start swinging at one,
+    // so an honest player never sends this; a modified one
+    // would otherwise quarry a hillside by asking politely.
+    //
+    // **What is in the selected slot is part of the
+    // question** now that there are tools. The server reads
+    // it from its own copy of the inventory rather than
+    // taking the client's word for what it is holding: a
+    // claimed iron pick would otherwise be the cheapest one
+    // in the game.
+    if block_id == BLOCK_AIR {
+        let target = ctx
+            .world
+            .cached_block(global_x, global_y, global_z)
+            .unwrap_or(BLOCK_AIR);
+        let held = {
+            let state = handle.state.lock().unwrap_or_else(|e| e.into_inner());
+            let slot = state.selected_slot;
+            state.inventory.block_in(slot)
+        };
+        if target != BLOCK_AIR
+            && !primitive_shared::types::is_breakable_with(target, held)
+        {
+            handle.send(ServerMessage::Notice { what: primitive_shared::notice::Notice::NeedBetterTool });
+            return true;
+        }
+    }
+
+    // Nothing that needs the ground may be hung in the air.
+    //
+    // The generator has always refused to plant grass on
+    // rock, and mining the ground out from under a plant has
+    // taken the plant with it since collapse existed -- but
+    // *placing* one had no such rule, so a player could
+    // build a tuft of grass into the sky by hand. Three
+    // places asking the same question and one of them not
+    // asking it at all.
+    //
+    // Checked before the item is spent, so a refusal costs
+    // nothing.
+    if primitive_shared::types::needs_support(block_id) {
+        // Not `y - 1`: a bracket fungus is held by the trunk
+        // beside it. See `types::support_at`.
+        let (dx, dy, dz) = primitive_shared::types::support_at(block_id);
+        let holding = ctx
+            .world
+            .cached_block(global_x + dx, global_y + dy, global_z + dz)
+            .unwrap_or(BLOCK_AIR);
+        // ...and a pad is planted, not stacked
+        // (`opuntia::refuses_planting_on`).
+        if !primitive_shared::types::can_grow_on(block_id, holding)
+            || primitive_shared::opuntia::refuses_planting_on(block_id, holding)
+        {
+            handle.send(ServerMessage::Notice { what: primitive_shared::notice::Notice::NeedsSolidGround });
+            return true;
+        }
+    }
+
+    // **A plant goes into the ground only with its root on**
+    // (`garden::plantable`). Asked of what is in the *hand*, not of
+    // the id asked for: a client holding a cut flower could name a
+    // rooted one, and the stage bits are the one thing it may not
+    // invent. Before anything is spent.
+    if block_id != BLOCK_AIR && primitive_shared::garden::transplantable(block_id) {
+        let rooted = {
+            let state = handle.state.lock().unwrap_or_else(|e| e.into_inner());
+            state.inventory.block_in(state.selected_slot).is_some_and(primitive_shared::garden::is_rooted)
+        };
+        if !rooted {
+            handle.send(ServerMessage::Notice { what: primitive_shared::notice::Notice::NoRootToPlant });
+            if let Some(actual) = ctx.world.cached_block(global_x, global_y, global_z) {
+                handle.send(ServerMessage::BlockUpdate(BlockChange {
+                    global_x,
+                    global_y,
+                    global_z,
+                    block_id: actual,
+                }));
+            }
+            return true;
+        }
+    }
+
+    // **A pot carried with its plant is put down as the pot and
+    // the plant over it** (`BLOCK_POTTED_PLANT`), so the plant
+    // needs the cell over the pot: free, and nobody's head in it.
+    // Asked of the stack in the hand, whose word says what grows
+    // in it; before anything is spent, for the bed's reason.
+    let potted = (block_id != BLOCK_AIR
+        && primitive_shared::types::block_kind(block_id) == primitive_shared::types::BLOCK_POTTED_PLANT)
+        .then(|| {
+            let state = handle.state.lock().unwrap_or_else(|e| e.into_inner());
+            state
+                .inventory
+                .slots()
+                .get(state.selected_slot)
+                .copied()
+                .flatten()
+                .and_then(|stack| primitive_shared::garden::potted_contents(&stack))
+        });
+    if let Some(Some((plant, _))) = potted {
+        let over = (global_x, global_y + 1, global_z);
+        let free = ctx
+            .world
+            .cached_block(over.0, over.1, over.2)
+            .is_some_and(|b| primitive_shared::types::layer_placement(b, plant).is_some());
+        let occupied = ctx.registry.player_occupying_block(over.0, over.1, over.2, plant).is_some()
+            || ctx
+                .registry
+                .player_occupying_block(global_x, global_y, global_z, primitive_shared::types::BLOCK_PLANTER)
+                .is_some();
+        if !free || occupied {
+            handle.send(ServerMessage::Notice { what: primitive_shared::notice::Notice::PotNeedsRoom });
+            return true;
+        }
+    }
+
+    // **A bed takes two cells**, and the second has to pass
+    // every test the first just did: somewhere to go, ground
+    // under it, and nobody standing in it. Asked before the
+    // item is spent for the same reason as the rest, and
+    // refused with the reason -- the cell that is in the way is
+    // the one the player is not looking at. See `types::BED_HEAD`.
+    // **A lean-to takes fifteen** (`lean_to::cells_from_mouth`):
+    // the cell clicked is its mouth, and the hut runs back from it
+    // three long, three wide and two high over the front two rows.
+    // Every cell free and nobody in it, and a whole floor under
+    // every cell of the ground row -- a hut half over a ditch is a
+    // roof with a hole in it. Asked before the bed's question,
+    // which would ask the same of one cell of the fifteen, and
+    // before the item is spent.
+    if block_id != BLOCK_AIR && primitive_shared::lean_to::is_lean_to(block_id) {
+        let mouth_floor = ctx.world.cached_block(global_x, global_y - 1, global_z).unwrap_or(BLOCK_AIR);
+        let mut blocked = !primitive_shared::types::has_full_top(mouth_floor);
+        for (cell, shape) in primitive_shared::lean_to::partners((global_x, global_y, global_z), block_id) {
+            let free = ctx
+                .world
+                .cached_block(cell.0, cell.1, cell.2)
+                .is_some_and(|b| primitive_shared::types::layer_placement(b, shape).is_some());
+            let occupied = ctx.registry.player_occupying_block(cell.0, cell.1, cell.2, shape).is_some();
+            let footed = cell.1 != global_y || {
+                let under = ctx.world.cached_block(cell.0, cell.1 - 1, cell.2).unwrap_or(BLOCK_AIR);
+                primitive_shared::types::has_full_top(under)
+            };
+            if !free || occupied || !footed {
+                blocked = true;
+                break;
+            }
+        }
+        if blocked {
+            handle.send(ServerMessage::Notice { what: primitive_shared::notice::Notice::LeanToNeedsRoom });
+            return true;
+        }
+    }
+
+    if block_id != BLOCK_AIR && !primitive_shared::lean_to::is_lean_to(block_id) {
+        if let Some((head_at, head)) = primitive_shared::types::bed_partner(
+            (global_x, global_y, global_z),
+            block_id,
+        ) {
+            let there = ctx.world.cached_block(head_at.0, head_at.1, head_at.2);
+            let under = ctx
+                .world
+                .cached_block(head_at.0, head_at.1 - 1, head_at.2)
+                .unwrap_or(BLOCK_AIR);
+            let free = there.is_some_and(|b| {
+                primitive_shared::types::layer_placement(b, head).is_some()
+            });
+            let occupied = ctx
+                .registry
+                .player_occupying_block(head_at.0, head_at.1, head_at.2, head)
+                .is_some();
+            if !free || occupied || !primitive_shared::types::can_grow_on(head, under) {
+                handle.send(ServerMessage::Notice { what: primitive_shared::notice::Notice::BedNeedsRoom });
+                return true;
+            }
+            // ...and both halves at one height (`geometry::standing_level`):
+            // a bed half on a lip is a bed with one end in the air.
+            let ground = |x: i32, y: i32, z: i32| ctx.world.cached_block(x, y, z).unwrap_or(BLOCK_AIR);
+            if !primitive_shared::geometry::standing_level([(global_x, global_y, global_z), head_at], ground) {
+                handle.send(ServerMessage::Notice { what: primitive_shared::notice::Notice::BedUneven });
+                return true;
+            }
+        }
+    }
+
+    // **A drying rack takes four**: two cells along its ridge and
+    // two high (`types::rack_cells`). Asked on the same terms as
+    // the bed's second cell, and before the rack is spent -- a
+    // frame that ate the item and then found a wall in the way
+    // would be a rack nobody got back.
+    if block_id != BLOCK_AIR && primitive_shared::rack::is_rack(block_id) {
+        let mut blocked = false;
+        for (cell, shape) in primitive_shared::types::rack_partners(
+            (global_x, global_y, global_z),
+            block_id,
+        ) {
+            let free = ctx
+                .world
+                .cached_block(cell.0, cell.1, cell.2)
+                .is_some_and(|b| primitive_shared::types::layer_placement(b, shape).is_some());
+            let occupied = ctx
+                .registry
+                .player_occupying_block(cell.0, cell.1, cell.2, shape)
+                .is_some();
+            // Ground under the far pair, as under the near one.
+            let footed = primitive_shared::types::rack_is_top(shape) || {
+                let under = ctx
+                    .world
+                    .cached_block(cell.0, cell.1 - 1, cell.2)
+                    .unwrap_or(BLOCK_AIR);
+                primitive_shared::types::can_grow_on(shape, under)
+            };
+            if !free || occupied || !footed {
+                blocked = true;
+                break;
+            }
+        }
+        if blocked {
+            handle.send(ServerMessage::Notice { what: primitive_shared::notice::Notice::RackNeedsRoom });
+            return true;
+        }
+        // ...and its two columns at one height, for the bed's reason.
+        let ground = |x: i32, y: i32, z: i32| ctx.world.cached_block(x, y, z).unwrap_or(BLOCK_AIR);
+        let feet = primitive_shared::types::rack_partners((global_x, global_y, global_z), block_id)
+            .into_iter()
+            .map(|(cell, _)| cell)
+            .filter(|cell| cell.1 == global_y)
+            .chain(std::iter::once((global_x, global_y, global_z)));
+        if !primitive_shared::geometry::standing_level(feet, ground) {
+            handle.send(ServerMessage::Notice { what: primitive_shared::notice::Notice::RackUneven });
+            return true;
+        }
+    }
+
+    // **A standing torch takes two cells too**, the pole and the
+    // flame a cell over it: the second has to be free and nobody's
+    // head in it. What is under the pole was asked above
+    // (`needs_support`, and `can_grow_on`'s flat-ground rule).
+    // **...and a door**, its top half a cell over the one put
+    // down, on the same terms (`types::door_partner`). The floor
+    // under the lower half was asked above.
+    if let Some((top_at, top)) =
+        primitive_shared::wildfire::standing_torch_partner((global_x, global_y, global_z), block_id)
+            .filter(|_| primitive_shared::types::block_kind(block_id) == primitive_shared::types::BLOCK_STANDING_TORCH)
+            .or_else(|| {
+                primitive_shared::types::door_partner((global_x, global_y, global_z), block_id)
+                    .filter(|_| primitive_shared::types::block_kind(block_id) == primitive_shared::types::BLOCK_DOOR)
+            })
+    {
+        let free = ctx
+            .world
+            .cached_block(top_at.0, top_at.1, top_at.2)
+            .is_some_and(|b| primitive_shared::types::layer_placement(b, top).is_some());
+        let occupied = ctx
+            .registry
+            .player_occupying_block(top_at.0, top_at.1, top_at.2, top)
+            .is_some();
+        if !free || occupied {
+            let what = if primitive_shared::types::is_door(block_id) {
+                primitive_shared::notice::Notice::DoorNeedsRoom
+            } else {
+                primitive_shared::notice::Notice::TorchNeedsRoom
+            };
+            handle.send(ServerMessage::Notice { what });
+            return true;
+        }
+    }
+
+    // The inventory decides what an edit costs and what it
+    // yields. This is the whole point of the inventory being
+    // server-side: a placement spends a real block, and a
+    // break produces a real one, neither on the client's word.
+    let was = ctx.world.cached_block(global_x, global_y, global_z);
+    // What a loose material is allowed to become here, and
+    // whether it costs anything. See `layer_placement`.
+    let layering = if block_id == BLOCK_AIR {
+        Placement::Thicken // costs nothing; breaking never does
+    } else {
+        match primitive_shared::types::layer_placement(
+            was.unwrap_or(BLOCK_AIR),
+            block_id,
+        ) {
+            Some(verdict) => verdict,
+            None => {
+                handle.send(ServerMessage::Notice { what: primitive_shared::notice::Notice::DoesNotGoThere });
+                if let Some(actual) = was {
+                    handle.send(ServerMessage::BlockUpdate(BlockChange {
+                        global_x,
+                        global_y,
+                        global_z,
+                        block_id: actual,
+                    }));
+                }
+                return true;
+            }
+        }
+    };
+    // **The owner's rules are asked last, and before anything is
+    // spent** (`game::rules`' note): after every question of the
+    // game's own above -- so a rule's reason is never shown for
+    // what was really the anticheat or a bed with no room -- and
+    // before the tool's wear or the block out of the pack, so a
+    // refusal costs nothing. Told the way the refusals above are:
+    // the reason in the banner, and the cell as it really is, so
+    // the client's predicted break or placement is put back.
+    let refused = if block_id == BLOCK_AIR {
+        match was.filter(|&b| b != BLOCK_AIR) {
+            Some(target) => {
+                let held = {
+                    let state = handle.state.lock().unwrap_or_else(|e| e.into_inner());
+                    state.inventory.block_in(state.selected_slot)
+                };
+                crate::game::rules::may_break(ctx, handle, (global_x, global_y, global_z), target, held)
+            }
+            None => None,
+        }
+    } else {
+        crate::game::rules::may_place(ctx, handle, (global_x, global_y, global_z), block_id)
+    };
+    if let Some(why) = refused {
+        crate::game::rules::tell_refused(handle, &why);
+        if let Some(actual) = was {
+            handle.send(ServerMessage::BlockUpdate(BlockChange {
+                global_x,
+                global_y,
+                global_z,
+                block_id: actual,
+            }));
+        }
+        return true;
+    }
+    // The wear field of whatever a placement spends. Zero for
+    // every placeable block but one: a jug keeps what has been
+    // poured into it there (`inventory::jug_contents`), and a
+    // placement that forgot it set down an empty jug and
+    // deleted the grain.
+    let mut spent_damage = 0;
+    // ...and the thing itself, to give back whole if the write
+    // fails: a green log refunded as a seasoned one, or a wet one
+    // as dry, would be the refusal doing the drying.
+    let mut spent_block = primitive_shared::types::block_kind(block_id);
+    // What the break was made with, for the nettle's sting after
+    // the drop (`crate::sting_from_nettle`). Read before the wear,
+    // so a knife that broke on the stroke still cut the stalk.
+    let mut cut_with = None;
+    if block_id == BLOCK_AIR {
+        // Breaking. Nothing is credited here -- the drop
+        // goes into the world and is picked up by hand
+        // (`crate::pick_up`), but for a crop, which the
+        // reaper's other hand gathers (below).
+        //
+        // **What it costs is the tool.** One swing off
+        // whatever is in the selected slot, and if that was
+        // the last swing the tool is gone and the player is
+        // told so -- a tool that vanished silently would read
+        // as an inventory bug. Spent here, on the server,
+        // against the server's copy of what is held: wear a
+        // client could decline to report is wear that never
+        // happens.
+        let (wear, was_holding, tool_slot) = {
+            let mut state =
+                handle.state.lock().unwrap_or_else(|e| e.into_inner());
+            let slot = state.selected_slot;
+            // Read before the wear, because a tool that
+            // broke is not in the slot any more and
+            // `Event::ToolBroke` has to be able to say what
+            // it was.
+            let was_holding = state.inventory.block_in(slot).unwrap_or(0);
+            // **Nothing there, nothing worn.** A cell another
+            // player broke a moment before, or one this client
+            // had not heard was gone yet, is a swing at air --
+            // and it used to cost the pick a stroke all the same.
+            let struck = ctx
+                .world
+                .cached_block(global_x, global_y, global_z)
+                .is_some_and(|b| b != BLOCK_AIR);
+            let wear = if struck {
+                state.inventory.wear_tool(slot)
+            } else {
+                primitive_shared::inventory::Wear::None
+            };
+            state.inventory_dirty |=
+                !matches!(wear, primitive_shared::inventory::Wear::None);
+            (wear, was_holding, slot)
+        };
+        cut_with = (was_holding != 0).then_some(was_holding);
+        match wear {
+            primitive_shared::inventory::Wear::None => {}
+            primitive_shared::inventory::Wear::Worn => {
+                crate::send_inventory(handle);
+            }
+            primitive_shared::inventory::Wear::Broke => {
+                crate::send_inventory(handle);
+                handle.send(ServerMessage::Notice { what: primitive_shared::notice::Notice::ToolBroke });
+                crate::tool_broke(ctx, handle.id, was_holding, tool_slot);
+            }
+        }
+    } else if matches!(layering, Placement::Thicken) {
+        // Thickening material the cell was already paid for
+        // (see `types::layer_placement`), so it costs
+        // nothing -- but you still have to be *holding* the
+        // stuff. Free is not the same as out of nothing: a
+        // modified client that skipped this could fill in
+        // every drift in the world with an empty pack.
+        let carrying = {
+            let state = handle.state.lock().unwrap_or_else(|e| e.into_inner());
+            let slot = state.selected_slot;
+            state.inventory.block_in(slot)
+                == Some(primitive_shared::types::block_kind(block_id))
+        };
+        if !carrying {
+            handle.send(ServerMessage::Notice { what: primitive_shared::notice::Notice::NotCarryingThat });
+            // The pack as it is, for the reason below.
+            owe_the_pack(handle);
+            return true;
+        }
+    } else {
+        // What comes out of the pack is the thing the
+        // placement was made from (`types::spends`): a log
+        // however the player chose to lay it and however green
+        // it was, wet or dry as it is in the hand.
+        let spent = {
+            let mut state =
+                handle.state.lock().unwrap_or_else(|e| e.into_inner());
+            let slot = state.selected_slot;
+            let (held, damage) = state
+                .inventory
+                .slots()
+                .get(slot)
+                .copied()
+                .flatten()
+                .map_or((0, 0), |stack| (stack.block, stack.damage));
+            if primitive_shared::types::spends(held, block_id) && state.inventory.take_from(slot, 1) == 1
+            {
+                state.inventory_dirty = true;
+                spent_damage = damage;
+                spent_block = held;
+                true
+            } else {
+                false
+            }
+        };
+        if !spent {
+            handle.send(ServerMessage::Notice { what: primitive_shared::notice::Notice::NotCarryingThat });
+            // **...and the pack as it really is.** A client asks
+            // to set down only what its bar shows in the hand,
+            // so a refusal here is a bar that is wrong -- and the
+            // refusal alone left it wrong: the block stayed in
+            // the square, and every click after it was told the
+            // same thing about the same block.
+            owe_the_pack(handle);
+            return true;
+        }
+        crate::send_inventory(handle);
+    }
+
+    // What actually goes into the cell.
+    //
+    // The same thing the client asked for, except for the
+    // one block that is *harvested* rather than removed: a
+    // berry bush that has been picked leaves the bush behind
+    // (see `blocks::BlockDef::leaves_behind`). Worked out
+    // here rather than inside `set_block`, because every
+    // other caller of that -- the falling sand, the water,
+    // the fires going out -- means exactly what it says.
+    // ...and two more that are put down as something else: a plant
+    // dug up with its root goes into the ground as the plain plant,
+    // its wilting clock stopped (`garden::planted`), and a pot
+    // carried with its plant goes down as the pot, at the earth's
+    // own fertility, with the plant written over it below.
+    let pot_holds = potted
+        .is_some()
+        .then(|| {
+            primitive_shared::garden::potted_contents(&primitive_shared::inventory::Stack::worn(
+                primitive_shared::types::BLOCK_POTTED_PLANT,
+                1,
+                spent_damage,
+            ))
+        })
+        .flatten();
+    // **The water a holder held** (`held`), read before the write
+    // takes it: a hollow log broken out of a pool leaves the pool.
+    let was_held = was
+        .filter(|&b| primitive_shared::held::holds(b))
+        .and_then(|_| ctx.world.held_water(global_x, global_y, global_z))
+        .unwrap_or(0);
+    let written = if block_id == BLOCK_AIR && was_held > 0 {
+        primitive_shared::held::left_behind(was_held)
+    } else if block_id == BLOCK_AIR {
+        // **A thing broken out of the snow leaves the snow it
+        // stood in** (`drift::left_behind`), level with the
+        // field round it, rather than a pit its shape.
+        match primitive_shared::types::block_residue(was.unwrap_or(BLOCK_AIR)) {
+            BLOCK_AIR => primitive_shared::drift::left_behind(was.unwrap_or(BLOCK_AIR), |dx, dy, dz| {
+                ctx.world.cached_block(global_x + dx, global_y + dy, global_z + dz).unwrap_or(BLOCK_AIR)
+            }),
+            residue => residue,
+        }
+    } else if potted.is_some() {
+        primitive_shared::garden::pot_at(pot_holds.map_or(0, |(_, level)| level))
+    } else {
+        primitive_shared::garden::planted(block_id)
+    };
+    // **A ruin chest nobody has opened is filled before the
+    // cell changes**, or it would spill nothing: once the
+    // break is written the cell counts as edited, which is
+    // what says a chest's seal is already broken. See
+    // `unseal_ruin_chest`.
+    if was.is_some_and(primitive_shared::types::is_container) {
+        crate::unseal_ruin_chest(ctx, (global_x, global_y, global_z));
+    }
+    // **Written only over the block every check above was made against**
+    // (`World::replace_block`). This was an unconditional write, and two
+    // breaks of one cell from two connections in the same instant both read
+    // the chest, both passed, both wrote air -- and both went on below to
+    // drop it: one placed station, two in the grass. Whoever's write lands
+    // second finds the cell changed, is paid nothing, and is shown the cell.
+    let landed = match was {
+        Some(was) => ctx.world.replace_block(global_x, global_y, global_z, was, written),
+        // A cell in no loaded chunk was read as air by every check above;
+        // the write holds it to that.
+        None => ctx.world.replace_block(global_x, global_y, global_z, BLOCK_AIR, written),
+    };
+    if !landed {
+        if (0..primitive_shared::types::CHUNK_SIZE_Y as i32).contains(&global_y) {
+            if let Some(actual) = ctx.world.cached_block(global_x, global_y, global_z) {
+                handle.send(ServerMessage::BlockUpdate(BlockChange { global_x, global_y, global_z, block_id: actual }));
+            }
+        } else {
+            handle.send(ServerMessage::Notice { what: primitive_shared::notice::Notice::PastTheEdge });
+        }
+        // The block was already taken out of the pack, so it
+        // has to go back in. Refusing after spending is how
+        // players quietly lose things. Nothing was spent on
+        // a layer added to material already in the cell, so
+        // there is nothing to give back for one.
+        if block_id != BLOCK_AIR && matches!(layering, Placement::Fresh) {
+            let mut state =
+                handle.state.lock().unwrap_or_else(|e| e.into_inner());
+            // `add_worn`: what goes back is the jug of grain
+            // that came out, not a new empty one.
+            state.inventory.add_worn(spent_block, 1, spent_damage);
+            state.inventory_dirty = true;
+            drop(state);
+            crate::send_inventory(handle);
+        }
+        return true;
+    }
+    ctx.metrics.block_edits.fetch_add(1, Ordering::Relaxed);
+    // **A container set down starts empty**: whatever a store already held
+    // at this cell belonged to nothing standing there -- a move that raced
+    // the last chest's break, a save from a build that lost a block -- and
+    // is spilled, not inherited. Left, it was a full chest for whoever
+    // happened to set one down here next. (A jug's own placement does this
+    // for itself: `set_down_vessel`.)
+    if block_id != BLOCK_AIR
+        && primitive_shared::types::is_container(written)
+        && !primitive_shared::types::opens_as_vessel(written)
+    {
+        let orphan = ctx.chests.lock().unwrap_or_else(|e| e.into_inner()).take((global_x, global_y, global_z));
+        if let Some(orphan) = orphan {
+            let centre = (global_x as f32 + 0.5, global_y as f32 + 0.5, global_z as f32 + 0.5);
+            crate::spill_inventory(ctx, &orphan, centre);
+        }
+    }
+    // **A holder laid in water keeps the water** (`held::kept_from`):
+    // a hollow log put down in a pool is full of the pool, and one
+    // put down anywhere else is written dry, so what generation
+    // would read off the blocks (`held::generated`) never decides
+    // a log a player laid.
+    if block_id != BLOCK_AIR && primitive_shared::held::holds(written) {
+        let kept = primitive_shared::held::kept_from(was.unwrap_or(BLOCK_AIR));
+        ctx.world.set_held_water(global_x, global_y, global_z, kept);
+    }
+    // A jug set down takes what was poured into it along, into
+    // the container store at its cell. After the write, so a
+    // refused placement never leaves grain in a cell with no
+    // jug in it.
+    if block_id != BLOCK_AIR && primitive_shared::types::opens_as_vessel(written) {
+        crate::set_down_vessel(ctx, (global_x, global_y, global_z), spent_damage);
+    }
+    // The plant a carried pot held, over the pot, checked free
+    // above. After the write, for the jug's reason.
+    if let Some((plant, _)) = pot_holds {
+        let over = (global_x, global_y + 1, global_z);
+        if ctx.world.set_block(over.0, over.1, over.2, plant) {
+            crate::broadcast_block(ctx, over, plant);
+            let mut sim = ctx.falling.lock().unwrap_or_else(|e| e.into_inner());
+            sim.on_block_changed(over.0, over.1, over.2);
+            drop(sim);
+            crate::notify_mechanics(ctx, over.0, over.1, over.2);
+        }
+    }
+    // **A block put on a lip packs the lip whole under it**
+    // (`types::packs_a_lip`): a stone stood a quarter over the
+    // turf with daylight under it. After the write, for the jug's
+    // reason.
+    if block_id != BLOCK_AIR {
+        let below = (global_x, global_y - 1, global_z);
+        if let Some(packed) = ctx
+            .world
+            .cached_block(below.0, below.1, below.2)
+            .and_then(|ground| primitive_shared::types::packs_a_lip(written, ground))
+        {
+            if ctx.world.set_block(below.0, below.1, below.2, packed) {
+                crate::broadcast_block(ctx, below, packed);
+                let mut sim = ctx.falling.lock().unwrap_or_else(|e| e.into_inner());
+                sim.on_block_changed(below.0, below.1, below.2);
+                drop(sim);
+                crate::notify_mechanics(ctx, below.0, below.1, below.2);
+            }
+        }
+    }
+    // **A wet thing put down starts drying where it stands**, on
+    // the wet walls' clock (`logic::walls`; `wet`, "Put down wet").
+    if block_id != BLOCK_AIR && primitive_shared::wet::is_wet(written) {
+        ctx.walls.lock().unwrap_or_else(|e| e.into_inner()).lay((global_x, global_y, global_z));
+    }
+    // Noted for hunger: an accepted edit is what the server
+    // counts as this player working. See `last_edit`.
+    {
+        let mut state = handle.state.lock().unwrap_or_else(|e| e.into_inner());
+        state.last_edit = Some(std::time::Instant::now());
+        // **Digging dirties.** Loose ground broken by this
+        // player is on their hands; mud and dung thrice over.
+        // Here, off the server's own `was`, rather than a flag
+        // the client sends. See `comfort::step_grime`.
+        if block_id == BLOCK_AIR {
+            if let Some(broken) = was {
+                use primitive_shared::types::{block_kind, BLOCK_DUNG, BLOCK_MUD};
+                let kind = block_kind(broken);
+                if kind == BLOCK_MUD || kind == BLOCK_DUNG {
+                    state.vitals.soil(primitive_shared::comfort::GRIME_PER_FILTHY_BLOCK);
+                } else if primitive_shared::blocks::definition(broken).matter
+                    == primitive_shared::blocks::Matter::Loose
+                {
+                    state.vitals.soil(primitive_shared::comfort::GRIME_PER_LOOSE_BLOCK);
+                }
+            }
+        }
+        // A block set down is a short swing everybody near sees.
+        // A break is not one more gesture: the swinging that led
+        // up to it is `digging`, already on the snapshot.
+        if block_id != BLOCK_AIR {
+            state.gesture.made(primitive_shared::protocol::Action::Place);
+        }
+    }
+
+    if block_id == BLOCK_AIR {
+        if let Some(broken) = was {
+            // Dung cleared off a furrow is dug into it. See
+            // `manure_the_furrow_under`.
+            if primitive_shared::types::block_kind(broken) == primitive_shared::types::BLOCK_DUNG {
+                crate::manure_the_furrow_under(ctx, (global_x, global_y, global_z));
+            }
+            // **Turf that was under a stone is crushed, not a
+            // lawn.** Worldgen sets boulders and trunks on turf,
+            // and the mesher grows blades on any turf with air
+            // over it -- so the moment the rock came away a meadow
+            // stood where it had been: "ломаю камень, а на месте
+            // него вырастает трава". Mown is what turf without
+            // light looks like here (`garden::MOWN`): bare, and
+            // greening back on the turf's own clock.
+            //
+            // **Under anything that pressed it, not only a
+            // block with a full top** (`garden::presses_the_turf`):
+            // that rule caught the boulder and missed the pebble,
+            // the flint and the stone set down -- the stones a
+            // player breaks most -- and the grass still came up
+            // under them. **Nor only under a stone**: a flower, a
+            // fern, a twig or a bush taken off it left a lawn of
+            // blades that gave nothing to a swing. The client
+            // mows the same turf the moment it hears the break
+            // (`turf_under_my_break`), so the lawn does not stand
+            // for the frame between the two messages either.
+            if primitive_shared::garden::presses_the_turf(broken) {
+                let under = (global_x, global_y - 1, global_z);
+                if let Some(crushed) =
+                    ctx.world.cached_block(under.0, under.1, under.2).and_then(primitive_shared::garden::mown)
+                {
+                    if ctx.world.set_block(under.0, under.1, under.2, crushed) {
+                        crate::broadcast_block(ctx, under, crushed);
+                    }
+                }
+            }
+            // A fire taken apart stops burning, whatever it
+            // had left. Before the drop, so the map is
+            // straight even if the drop path bails.
+            if primitive_shared::types::is_hearth(broken) {
+                ctx.fires
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .extinguish((global_x, global_y, global_z));
+            }
+            // A chest goes with what is inside it. Emptied
+            // *after* the block is gone, so the stacks land
+            // in a cell that is now air rather than inside
+            // the block they came out of.
+            // **Except a jug**, whose contents go back *into*
+            // the jug that drops rather than onto the floor
+            // beside it -- `spawn_block_drop` below folds them
+            // (see `pick_up_vessel`), and spilling first would
+            // leave it nothing to fold.
+            // ...but a jug of water set down is knocked over
+            // first, while its store still holds it: see
+            // `tip_out_water`.
+            if primitive_shared::types::is_set_down(broken) {
+                crate::tip_out_water(ctx, broken, (global_x, global_y, global_z));
+            }
+            if primitive_shared::types::is_container(broken)
+                && !primitive_shared::types::opens_as_vessel(broken)
+            {
+                crate::spill_chest(ctx, (global_x, global_y, global_z));
+            }
+            // ...and a rack goes with whatever was stretched
+            // on it -- which the line above already did, a
+            // rack being a container. What is left is how
+            // far along it was. A half-dry skin spills as a
+            // skin, so breaking a rack costs the time and
+            // never the hide.
+            if crate::drying::is_rack(broken) {
+                crate::forget_rack(ctx, (global_x, global_y, global_z));
+            }
+            // ...and a pit kiln or a log pile gives back what
+            // went into it, which is not in its table row (see
+            // `logic::pits::Pits::broken`).
+            if primitive_shared::pit::is_pit_kiln(broken) || primitive_shared::pit::is_log_pile(broken) {
+                crate::spill_pit(ctx, (global_x, global_y, global_z), broken);
+            }
+            // A nettle cut with a knife gives its bast instead of
+            // its fibre (`types::strips_bast`).
+            // **A crop reaped goes into the reaper's pack**
+            // (`crate::reaped_into_the_pack`): dropped exactly as
+            // any plant's drop is, and taken up before it lands.
+            let mark = ctx.items.lock().unwrap_or_else(|e| e.into_inner()).mark();
+            if !crate::strip_nettle(ctx, broken, cut_with, (global_x, global_y, global_z)) {
+                crate::spawn_block_drop(
+                    ctx,
+                    broken,
+                    (global_x, global_y, global_z),
+                );
+            }
+            if crate::reaped_into_the_pack(broken) {
+                crate::gather_the_harvest(ctx, handle, mark, (global_x, global_y, global_z));
+            }
+            // ...and a tuft pulled takes the grass round it: the
+            // turf it stood in is mown (`logic::garden::mow_under`),
+            // or the meadow's blades would fill the hole it left.
+            if crate::logic::garden::is_a_tuft(broken) {
+                crate::logic::garden::mow_under(ctx, (global_x, global_y, global_z));
+            }
+            // ...and the other half of a bed goes with it,
+            // giving nothing: the half broken gave the bed.
+            // (And the other half of a tall plant, the same way.)
+            crate::break_bed_partner(ctx, (global_x, global_y, global_z), broken);
+            // ...and a nettle pulled up bare-handed stings.
+            crate::sting_from_nettle(handle, broken, cut_with);
+            // ...and a hand in a wild hive is stung, less if it
+            // held a torch or the tree was smoked (`bees`).
+            crate::sting_from_bees(ctx, handle, broken, (global_x, global_y, global_z), cut_with);
+        }
+    } else if primitive_shared::lean_to::is_lean_to(written) {
+        // The hut's other fourteen cells, checked free above.
+        for (cell, shape) in primitive_shared::lean_to::partners((global_x, global_y, global_z), written) {
+            if ctx.world.set_block(cell.0, cell.1, cell.2, shape) {
+                crate::broadcast_block(ctx, cell, shape);
+                let mut sim = ctx.falling.lock().unwrap_or_else(|e| e.into_inner());
+                sim.on_block_changed(cell.0, cell.1, cell.2);
+                drop(sim);
+                crate::notify_mechanics(ctx, cell.0, cell.1, cell.2);
+            }
+        }
+    } else if primitive_shared::rack::is_rack(written) {
+        // The rack's other three cells, checked free above.
+        for (cell, shape) in
+            primitive_shared::types::rack_partners((global_x, global_y, global_z), written)
+        {
+            if ctx.world.set_block(cell.0, cell.1, cell.2, shape) {
+                crate::broadcast_block(ctx, cell, shape);
+                let mut sim = ctx.falling.lock().unwrap_or_else(|e| e.into_inner());
+                sim.on_block_changed(cell.0, cell.1, cell.2);
+                drop(sim);
+                crate::notify_mechanics(ctx, cell.0, cell.1, cell.2);
+            }
+        }
+    } else if let Some((head_at, head)) =
+        primitive_shared::types::bed_partner((global_x, global_y, global_z), written).or_else(|| {
+            // ...or the flame over a standing torch's pole, on the
+            // bed's terms: checked free above.
+            primitive_shared::wildfire::standing_torch_partner((global_x, global_y, global_z), written)
+                .filter(|_| primitive_shared::types::block_kind(written) == primitive_shared::types::BLOCK_STANDING_TORCH)
+        })
+        .or_else(|| {
+            // ...or a door's top half over its lower one.
+            primitive_shared::types::door_partner((global_x, global_y, global_z), written)
+                .filter(|_| primitive_shared::types::block_kind(written) == primitive_shared::types::BLOCK_DOOR)
+        })
+    {
+        // The head half, behind the foot the player put down.
+        // Checked free above, before the bed was spent.
+        if ctx.world.set_block(head_at.0, head_at.1, head_at.2, head) {
+            crate::broadcast_block(ctx, head_at, head);
+            let mut sim = ctx.falling.lock().unwrap_or_else(|e| e.into_inner());
+            sim.on_block_changed(head_at.0, head_at.1, head_at.2);
+            drop(sim);
+            crate::notify_mechanics(ctx, head_at.0, head_at.1, head_at.2);
+        }
+    }
+
+    // **A torch put on a wall burns on with what it had in the
+    // hand** (`types::BLOCK_WALL_TORCH`): the wear the placement
+    // spent is the fibre already gone, so the wall is not a way
+    // to a fresh wad.
+    if primitive_shared::types::block_kind(written) == primitive_shared::types::BLOCK_WALL_TORCH {
+        let wear = primitive_shared::inventory::Stack::worn(spent_block, 1, spent_damage).wear();
+        ctx.wildfire
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .light_torch((global_x, global_y, global_z), primitive_shared::wildfire::torch_seconds_from_wear(spent_block, wear));
+    }
+
+    // **A tree comes down with its own base.** Before the
+    // sand, because felling *is* a set of block changes and
+    // everything that watches cells should hear about them
+    // in the same order it hears about any other edit -- see
+    // `crate::fell_tree`.
+    crate::fell_tree(ctx, (global_x, global_y, global_z), Some(handle));
+    // ...and a palm's crown with its heart, or with the top of
+    // the trunk the heart sat on. See `drop_unheld_palm_crown`.
+    crate::drop_unheld_palm_crown(ctx, (global_x, global_y, global_z));
+    // ...and any other crown the cut left joined to no wood: a
+    // bough taken off, a trunk cut down from the top. See
+    // `drop_orphaned_crown`.
+    crate::drop_orphaned_crown(ctx, (global_x, global_y, global_z));
+
+    // Sand above or at this cell may now be unsupported.
+    // The falling blocks let go before the mechanics are told:
+    // see `Context::upheaval` for the lock order and the hang it
+    // prevents.
+    {
+        let mut sim = ctx.falling.lock().unwrap_or_else(|e| e.into_inner());
+        sim.on_block_changed(global_x, global_y, global_z);
+    }
+    crate::notify_mechanics(ctx, global_x, global_y, global_z);
+
+    // Only players who actually have this chunk loaded, via
+    // the reverse index -- not a scan of every player -- and
+    // the mods, which `broadcast_block` is the choke point
+    // for. This was the subscriber loop written out inline,
+    // which is how `Event::BlockChanged` came to be declared
+    // and never fired: there were four places a cell changed
+    // and not one of them said so.
+    crate::broadcast_block(ctx, (global_x, global_y, global_z), written);
+    let (chunk_pos, _, _) = ChunkPos::from_global(global_x, global_z);
+
+    // Whatever was growing on this cell may have just lost
+    // the ground under it -- dig out the dirt and the tuft
+    // of grass on top comes with it, rather than hanging in
+    // the air. Same chunk by construction (straight up), so
+    // it goes to the same subscribers.
+    for fallen in crate::collapse_unsupported(ctx, global_x, global_y, global_z) {
+        for subscriber in ctx.registry.subscribers(chunk_pos) {
+            subscriber.send(ServerMessage::BlockUpdate(fallen));
+        }
+    }
+
+    // **A cairn goes on the placer's own map**, if they were
+    // carrying one when they piled it. Here, at the end of the
+    // successful path, rather than where the placement is
+    // decided: everything above can still refuse, and a mark
+    // written for an edit that was put back would be a mark on
+    // a cairn that is not there. See `crate::note_mark`.
+    crate::note_mark(handle, (global_x, global_y, global_z), written);
+
+    // **The owner's rules hear the edit last**, for the cairn's
+    // reason: everything above could still have refused, and a
+    // rule that dropped a pebble for a stone that was put back
+    // would be a pebble out of nothing.
+    crate::game::rules::edited(
+        ctx,
+        handle,
+        (global_x, global_y, global_z),
+        was.unwrap_or(BLOCK_AIR),
+        written,
+    );
+    true
+}
+
 /// Sends the pack as the server has it, whether or not anything in it
 /// changed: the answer to a client that asked to spend something its bar
 /// shows and the pack does not hold (`Notice::NotCarryingThat`).
@@ -3047,7 +3111,7 @@ fn owe_the_pack(handle: &Arc<PlayerHandle>) {
 ///
 /// What *is* here is the short list a slice actually needs: the anti-cheat,
 /// the tool rule, the write, and telling everyone who can see the cell.
-fn dig_one_slice(
+pub(crate) fn dig_one_slice(
     ctx: &Arc<Context>,
     handle: &Arc<PlayerHandle>,
     at: (i32, i32, i32),
@@ -3172,8 +3236,16 @@ fn dig_one_slice(
         handle.send(ServerMessage::BlockUpdate(BlockChange { global_x, global_y, global_z, block_id: target }));
         return;
     }
-    if !ctx.world.set_block(global_x, global_y, global_z, next) {
-        return; // out of bounds; nothing was spent, so nothing to give back
+    // **Over the block that was bitten, or not at all** (`World::replace_block`):
+    // two slices of one block in the same instant both read it whole, both
+    // wrote the same three quarters, and both dropped the handful below.
+    if !ctx.world.replace_block(global_x, global_y, global_z, target, next) {
+        // Out of bounds, or the cell is no longer what was bitten; nothing
+        // was spent, so nothing to give back -- only the cell to show.
+        if let Some(actual) = ctx.world.cached_block(global_x, global_y, global_z) {
+            handle.send(ServerMessage::BlockUpdate(BlockChange { global_x, global_y, global_z, block_id: actual }));
+        }
+        return;
     }
     ctx.metrics.block_edits.fetch_add(1, Ordering::Relaxed);
     {
@@ -3233,7 +3305,7 @@ fn dig_one_slice(
 /// the placement path is built on is the one thing this is not. What it
 /// shares with every edit it asks the same way: the reach and the rate, the
 /// plugin's placement hook, and nobody standing where the courses go.
-fn build_in_place(ctx: &Arc<Context>, handle: &Arc<PlayerHandle>, at: (i32, i32, i32), along_x: bool) {
+pub(crate) fn build_in_place(ctx: &Arc<Context>, handle: &Arc<PlayerHandle>, at: (i32, i32, i32), along_x: bool) {
     use primitive_shared::build;
     let (x, y, z) = at;
     let Some(target) = ctx.world.cached_block(x, y, z) else {
@@ -3323,13 +3395,22 @@ fn build_in_place(ctx: &Arc<Context>, handle: &Arc<PlayerHandle>, at: (i32, i32,
         }
         state.inventory_dirty = true;
     }
-    if !ctx.world.set_block(x, y, z, laid.result) {
+    // **Over the course it was laid on, or not at all** (`World::replace_block`):
+    // a wall broken by one player while another laid the next course on it
+    // was dropped to the first and put back, a course higher, by the second.
+    if !ctx.world.replace_block(x, y, z, target, laid.result) {
+        if let Some(actual) = ctx.world.cached_block(x, y, z) {
+            handle.send(ServerMessage::BlockUpdate(BlockChange { global_x: x, global_y: y, global_z: z, block_id: actual }));
+        }
         {
             let mut state = handle.state.lock().unwrap_or_else(|e| e.into_inner());
             state.inventory.add(held, laid.spends);
             if laid.mortar {
                 state.inventory.add(primitive_shared::types::BLOCK_MORTAR, 1);
             }
+            // Given back is a change to the pack like any other: without the
+            // flag the next save wrote the pack as it was before the refund.
+            state.inventory_dirty = true;
         }
         crate::send_inventory(handle);
         return;

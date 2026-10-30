@@ -233,6 +233,10 @@ pub struct Metrics {
     /// after it has started running slow. Divided by `ticks` in the
     /// stats line, this says which half the time went to.
     pub tick_busy_micros: AtomicU64,
+    /// How long the last save held the game still, in microseconds: the
+    /// pause `stores::save_stores` takes its picture in. Kept because a pause
+    /// nobody can see is a pause nobody notices growing.
+    pub save_pause_us: AtomicU64,
 }
 
 pub struct Context {
@@ -447,6 +451,10 @@ pub struct Context {
     /// be there -- the Android activity went into the background, or the
     /// desktop window stopped drawing. See `Server::set_paused`.
     pub paused: std::sync::atomic::AtomicBool,
+    /// **The still moment a save is taken in** (`stores::Still`): every
+    /// message and every tick is handled inside it, and a save takes its
+    /// picture of every store when nothing is half done.
+    pub still: stores::Still,
     /// A test's simulated sleep, taken by the tick loop on its next tick.
     /// See `Server::stall_tick_loop_for`.
     stall: std::sync::Mutex<Option<Duration>>,
@@ -2145,6 +2153,12 @@ fn build_context_keyed(
     } else {
         Some(PathBuf::from(&settings.world_dir))
     };
+    // **A save a crash cut short is finished or forgotten first**
+    // (`stores::recover`), before any store is read: the world opens on one
+    // moment, never on the new packs beside the old chests.
+    if let Some(dir) = &world_dir {
+        stores::recover(dir);
+    }
     // The planet's cut and the spawn, read from beside the save or found
     // once and kept there: see `world::laid_planet`. Not for a test
     // context, whose default `world_dir` is a folder in the source tree.
@@ -2678,6 +2692,7 @@ fn build_context_keyed(
         shutdown: tokio::sync::watch::channel(false).0,
         started: Instant::now(),
         paused: std::sync::atomic::AtomicBool::new(false),
+        still: stores::Still::default(),
         stall: std::sync::Mutex::new(None),
         late_wake_us: AtomicU64::new(0),
         pacer:options.ticks_by_hand.then(TickPacer::new),
@@ -3215,6 +3230,12 @@ async fn tick_loop(ctx: Arc<Context>) {
             last_tick_at = Instant::now();
             continue;
         }
+        // **The tick is one step of the game, and a save is taken between
+        // steps** (`stores::Still`): a corpse filled from a pack, a kiln
+        // emptied onto the ground, is never half in one store's picture and
+        // half in another's. Let go at the end of the iteration, before the
+        // next wait.
+        let _one_step = ctx.still.enter();
         let started = Instant::now();
         let gap = started.saturating_duration_since(last_tick_at);
         last_tick_at = started;
@@ -7393,10 +7414,14 @@ pub(crate) fn collapse_unsupported(
         // standing torch's flame -- has already gone with it
         // (`break_bed_partner`): writing air over that air paid the thing out
         // a second time, so a door whose floor was dug out dropped two doors.
+        //
+        // ...and only what is still there *at the write* (`World::replace_block`):
+        // two breaks under one plant in the same instant each read it, each
+        // found it unsupported, and each dropped it.
         if ctx.world.cached_block(x, level, z) != Some(block) {
             continue;
         }
-        if !ctx.world.set_block(x, level, z, BLOCK_AIR) {
+        if !ctx.world.replace_block(x, level, z, block, BLOCK_AIR) {
             break;
         }
         spawn_block_drop(ctx, block, (x, level, z));
@@ -7428,7 +7453,8 @@ pub(crate) fn collapse_unsupported(
     // a chest stood on a table, which has legs under it.
     if !primitive_shared::types::is_collidable(ground) {
         if let Some(block) = ctx.world.cached_block(x, y + 1, z) {
-            if primitive_shared::types::is_standing_model(block) && ctx.world.set_block(x, y + 1, z, BLOCK_AIR) {
+            // Over the model that was read, for the run's reason above.
+            if primitive_shared::types::is_standing_model(block) && ctx.world.replace_block(x, y + 1, z, block, BLOCK_AIR) {
                 // A chest's or a barrel's goods on the floor, as a player's
                 // break spills them: the drop below is only the box.
                 if primitive_shared::blocks::definition(block).container {
@@ -7467,7 +7493,7 @@ pub(crate) fn collapse_unsupported(
         if primitive_shared::types::can_grow_on(block, ground) {
             continue; // whatever is there now still holds it
         }
-        if !ctx.world.set_block(nx, y, nz, BLOCK_AIR) {
+        if !ctx.world.replace_block(nx, y, nz, block, BLOCK_AIR) {
             continue;
         }
         spawn_block_drop(ctx, block, (nx, y, nz));
@@ -7495,7 +7521,7 @@ pub(crate) fn collapse_unsupported(
         {
             break;
         }
-        if !ctx.world.set_block(x, level, z, BLOCK_AIR) {
+        if !ctx.world.replace_block(x, level, z, block, BLOCK_AIR) {
             break;
         }
         spawn_block_drop(ctx, block, (x, level, z));
@@ -7518,7 +7544,7 @@ pub(crate) fn collapse_unsupported(
         if primitive_shared::types::hive_side(block).step() != (-dx, -dz) || felling::is_wood(ground) {
             continue;
         }
-        if !ctx.world.set_block(nx, y, nz, BLOCK_AIR) {
+        if !ctx.world.replace_block(nx, y, nz, block, BLOCK_AIR) {
             continue;
         }
         spawn_block_drop(ctx, block, (nx, y, nz));
@@ -8498,7 +8524,7 @@ pub(crate) fn use_block(
         primitive_shared::animals::Cutting { quality, table }
     };
     if let Some(outcome) = primitive_shared::animals::butcher_with(block, held, cutting) {
-        butcher_carcass(ctx, handle, at, outcome, cutting.table.map(|table| ((at.0, at.1 - 1, at.2), table)));
+        butcher_carcass(ctx, handle, at, block, outcome, cutting.table.map(|table| ((at.0, at.1 - 1, at.2), table)));
         return;
     }
     // **A jug of water over a bloodied butcher's table washes it**
@@ -8515,7 +8541,7 @@ pub(crate) fn use_block(
         && held.is_some_and(primitive_shared::types::is_knife)
     {
         if let Some(outcome) = primitive_shared::animals::cut_body(block, held) {
-            butcher_carcass(ctx, handle, at, outcome, None);
+            butcher_carcass(ctx, handle, at, block, outcome, None);
         }
         return;
     }
@@ -9132,7 +9158,10 @@ fn finish_pick(
     // into the pack, below -- a full pack puts the berries back and costs the
     // pot nothing.
     let count = logic::garden::pot_yield(ctx, at, count);
-    if !ctx.world.set_block(at.0, at.1, at.2, left) {
+    // **Over the bush that was read, or not at all** (`World::replace_block`):
+    // two hands on one bush in the same instant both read it laden, both
+    // wrote it bare, and both went home with the berries.
+    if !ctx.world.replace_block(at.0, at.1, at.2, block, left) {
         return;
     }
     let picked = {
@@ -9147,8 +9176,10 @@ fn finish_pick(
         }
     };
     if !picked {
-        let restored = ctx.world.set_block(at.0, at.1, at.2, block);
-        debug_assert!(restored, "apples written off a moment ago could not be put back");
+        // Put back only over what this wrote (`World::replace_block`): a
+        // change somebody made since is theirs, and writing the old block
+        // over it would hand back what they just took.
+        ctx.world.replace_block(at.0, at.1, at.2, left, block);
         handle.send(ServerMessage::Notice { what: primitive_shared::notice::Notice::PackFull });
         return;
     }
@@ -9210,7 +9241,8 @@ fn shake_palm(ctx: &Arc<Context>, at: (i32, i32, i32)) {
         return;
     };
     let left = block_residue(block);
-    if !ctx.world.set_block(cell.0, cell.1, cell.2, left) {
+    // Over the cluster that was found, for `finish_pick`'s reason.
+    if !ctx.world.replace_block(cell.0, cell.1, cell.2, block, left) {
         return;
     }
     ctx.items.lock().unwrap_or_else(|e| e.into_inner()).spawn(
@@ -9299,12 +9331,17 @@ fn use_barrel(
         },
         _ => return,
     };
-    if !ctx.world.set_block(at.0, at.1, at.2, next) {
+    // **Over the barrel that was read** (`World::replace_block`): two jugs
+    // dipped in the same instant both read the last measure and both came
+    // out full.
+    if !ctx.world.replace_block(at.0, at.1, at.2, barrel, next) {
         return;
     }
     if !exchange_in_hand(handle, held, got) {
-        let restored = ctx.world.set_block(at.0, at.1, at.2, barrel);
-        debug_assert!(restored, "a barrel written a moment ago could not be written back");
+        // Put back only over what this wrote (`World::replace_block`): a
+        // change somebody made since is theirs, and writing the old block
+        // over it would hand back what they just took.
+        ctx.world.replace_block(at.0, at.1, at.2, next, barrel);
         return;
     }
     ctx.metrics.block_edits.fetch_add(1, Ordering::Relaxed);
@@ -9363,7 +9400,8 @@ fn pour_or_scoop_grain(
             Err(why) => return refuse_at_barrel(handle, why),
         },
     };
-    if !ctx.world.set_block(at.0, at.1, at.2, next) {
+    // Over the barrel that was read, for `use_barrel`'s reason.
+    if !ctx.world.replace_block(at.0, at.1, at.2, barrel, next) {
         return;
     }
     let swapped = {
@@ -9391,8 +9429,10 @@ fn pour_or_scoop_grain(
         }
     };
     if !swapped {
-        let restored = ctx.world.set_block(at.0, at.1, at.2, barrel);
-        debug_assert!(restored, "a barrel written a moment ago could not be written back");
+        // Put back only over what this wrote (`World::replace_block`): a
+        // change somebody made since is theirs, and writing the old block
+        // over it would hand back what they just took.
+        ctx.world.replace_block(at.0, at.1, at.2, next, barrel);
         return;
     }
     ctx.metrics.block_edits.fetch_add(1, Ordering::Relaxed);
@@ -9430,7 +9470,8 @@ fn drink_from_barrel(
         handle.send(ServerMessage::Notice { what: primitive_shared::notice::Notice::BarrelEmpty });
         return;
     };
-    if !ctx.world.set_block(at.0, at.1, at.2, next) {
+    // Over the barrel that was read, for `use_barrel`'s reason.
+    if !ctx.world.replace_block(at.0, at.1, at.2, barrel, next) {
         return;
     }
     let drank = {
@@ -9445,8 +9486,10 @@ fn drink_from_barrel(
         drank
     };
     if !drank {
-        let restored = ctx.world.set_block(at.0, at.1, at.2, barrel);
-        debug_assert!(restored, "a barrel written a moment ago could not be written back");
+        // Put back only over what this wrote (`World::replace_block`): a
+        // change somebody made since is theirs, and writing the old block
+        // over it would hand back what they just took.
+        ctx.world.replace_block(at.0, at.1, at.2, next, barrel);
         return;
     }
     ctx.metrics.block_edits.fetch_add(1, Ordering::Relaxed);
@@ -11281,6 +11324,7 @@ fn butcher_carcass(
     ctx: &Arc<Context>,
     handle: &Arc<players::PlayerHandle>,
     at: (i32, i32, i32),
+    was: primitive_shared::types::BlockId,
     outcome: primitive_shared::animals::Butchered,
     table: Option<((i32, i32, i32), primitive_shared::types::BlockId)>,
 ) {
@@ -11299,7 +11343,10 @@ fn butcher_carcass(
     let age = ctx.carrion.lock().unwrap_or_else(|e| e.into_inner()).age_at(at);
     let age = age.saturating_add(u8::from(table.is_some_and(|(_, table)| primitive_shared::butchery::fouls(table))));
     let took = took.map(|(what, count)| (primitive_shared::carcass::cut_at_age(what, age), count));
-    if !ctx.world.set_block(at.0, at.1, at.2, next) {
+    // **Over the carcass the cut was worked out from** (`World::replace_block`):
+    // two knives on one carcass in the same instant both read the same stage,
+    // both wrote the next, and both took the same cut.
+    if !ctx.world.replace_block(at.0, at.1, at.2, was, next) {
         return;
     }
     ctx.metrics.block_edits.fetch_add(1, Ordering::Relaxed);
@@ -12227,6 +12274,13 @@ fn chest_reach(ctx: &Arc<Context>) -> f32 {
 /// Both halves matter and they fail differently: out of range means the
 /// player walked off, and no chest there means it was broken (possibly
 /// by someone else) while the screen was open.
+/// Whether a container still stands at `at`: asked by the chest gestures
+/// under the chests' lock (`Chests::edit_standing`), the second time, after
+/// `chest_in_use` asked it before the lock.
+fn still_standing(ctx: &Arc<Context>, at: containers::ChestPos) -> bool {
+    ctx.world.cached_block(at.0, at.1, at.2).is_some_and(primitive_shared::types::is_container)
+}
+
 fn chest_in_use(ctx: &Arc<Context>, from: (f32, f32, f32), at: containers::ChestPos) -> bool {
     let centre = (at.0 as f32 + 0.5, at.1 as f32 + 0.5, at.2 as f32 + 0.5);
     let (dx, dy, dz) = (centre.0 - from.0, centre.1 - from.1, centre.2 - from.2);
@@ -13282,6 +13336,8 @@ pub(crate) fn chest_move(
     let Some(at) = reachable_chest(ctx, handle) else {
         return;
     };
+    #[cfg(test)]
+    interleave::here("chest_move: the chest was there");
     let (from_side, from_slot) = (from.0, from.1 as usize);
     let (to_side, to_slot) = (to.0, to.1 as usize);
     if from_side == to_side && from_slot == to_slot {
@@ -13301,16 +13357,21 @@ pub(crate) fn chest_move(
     let changed = {
         let mut state = handle.state.lock().unwrap_or_else(|e| e.into_inner());
         let mut chests = ctx.chests.lock().unwrap_or_else(|e| e.into_inner());
-        chests.edit(at, |chest| {
-            container_move(
-                &mut state.inventory,
-                chest,
-                roles,
-                (from_side, from_slot),
-                (to_side, to_slot),
-                portion,
-            )
-        })
+        // The chest asked for again under its lock (`Chests::edit_standing`):
+        // a break between `reachable_chest` and here left this move making a
+        // store under air.
+        chests
+            .edit_standing(at, || still_standing(ctx, at), |chest| {
+                container_move(
+                    &mut state.inventory,
+                    chest,
+                    roles,
+                    (from_side, from_slot),
+                    (to_side, to_slot),
+                    portion,
+                )
+            })
+            .unwrap_or(false)
     };
 
     if changed {
@@ -13443,20 +13504,23 @@ pub(crate) fn chest_quick_move(
     let changed = {
         let mut state = handle.state.lock().unwrap_or_else(|e| e.into_inner());
         let mut chests = ctx.chests.lock().unwrap_or_else(|e| e.into_inner());
-        chests.edit(at, |chest| {
-            use primitive_shared::inventory::quick_move_between;
-            match side {
-                // Out of a container: the same whatever it is. A
-                // shift-click on the output tray is how a player empties
-                // a furnace -- or takes the leather off a rack -- and it
-                // must not be refused because the slot it came from does
-                // not "accept" what is in it.
-                Side::Chest => quick_move_between(chest, slot, &mut state.inventory),
-                // ...and in, routed rather than dropped in the first
-                // slot with room. See `shift_into_roles`.
-                Side::Pack => shift_into_roles(&mut state.inventory, slot, chest, roles),
-            }
-        })
+        // Under the lock, for `chest_move`'s reason.
+        chests
+            .edit_standing(at, || still_standing(ctx, at), |chest| {
+                use primitive_shared::inventory::quick_move_between;
+                match side {
+                    // Out of a container: the same whatever it is. A
+                    // shift-click on the output tray is how a player empties
+                    // a furnace -- or takes the leather off a rack -- and it
+                    // must not be refused because the slot it came from does
+                    // not "accept" what is in it.
+                    Side::Chest => quick_move_between(chest, slot, &mut state.inventory),
+                    // ...and in, routed rather than dropped in the first
+                    // slot with room. See `shift_into_roles`.
+                    Side::Pack => shift_into_roles(&mut state.inventory, slot, chest, roles),
+                }
+            })
+            .unwrap_or(false)
     };
     if changed {
         finish_chest_gesture(ctx, handle, at);
@@ -13484,7 +13548,10 @@ pub(crate) fn chest_move_kind(ctx: &Arc<Context>, handle: &Arc<players::PlayerHa
     let changed = {
         let mut state = handle.state.lock().unwrap_or_else(|e| e.into_inner());
         let mut chests = ctx.chests.lock().unwrap_or_else(|e| e.into_inner());
-        chests.edit(at, |chest| move_kind(&mut state.inventory, chest, roles, side, slot))
+        // Under the lock, for `chest_move`'s reason.
+        chests
+            .edit_standing(at, || still_standing(ctx, at), |chest| move_kind(&mut state.inventory, chest, roles, side, slot))
+            .unwrap_or(false)
     };
     if changed {
         finish_chest_gesture(ctx, handle, at);
@@ -13612,7 +13679,10 @@ pub(crate) fn chest_bulk_move(
     let changed = {
         let mut state = handle.state.lock().unwrap_or_else(|e| e.into_inner());
         let mut chests = ctx.chests.lock().unwrap_or_else(|e| e.into_inner());
-        chests.edit(at, |chest| bulk_move(&mut state.inventory, chest, roles, to_chest))
+        // Under the lock, for `chest_move`'s reason.
+        chests
+            .edit_standing(at, || still_standing(ctx, at), |chest| bulk_move(&mut state.inventory, chest, roles, to_chest))
+            .unwrap_or(false)
     };
     if changed {
         finish_chest_gesture(ctx, handle, at);
@@ -13663,7 +13733,8 @@ pub(crate) fn chest_sort(ctx: &Arc<Context>, handle: &Arc<players::PlayerHandle>
     }
     let changed = {
         let mut chests = ctx.chests.lock().unwrap_or_else(|e| e.into_inner());
-        chests.edit(at, |chest| chest.sort_all())
+        // Under the lock, for `chest_move`'s reason.
+        chests.edit_standing(at, || still_standing(ctx, at), |chest| chest.sort_all()).unwrap_or(false)
     };
     if changed {
         broadcast_chest_state(ctx, at);
@@ -14435,7 +14506,13 @@ pub(crate) fn unseal_ruin_chest(ctx: &Arc<Context>, at: containers::ChestPos) {
     let Some(loot) = primitive_shared::worldgen::ruin_chest_loot(ctx.world.generator(), at) else {
         return;
     };
-    ctx.world.set_block(at.0, at.1, at.2, block);
+    // The same chest written over itself, which is what marks it opened --
+    // and only over the chest that was read (`World::replace_block`), so a
+    // break that landed in between is not answered with loot in a store
+    // that no chest stands over.
+    if !ctx.world.replace_block(at.0, at.1, at.2, block, block) {
+        return;
+    }
     chests.edit(at, |inventory| *inventory = loot);
 }
 
@@ -15137,7 +15214,8 @@ fn empty_trap(
         handle.send(ServerMessage::Notice { what: primitive_shared::notice::Notice::TrapEmpty });
         return;
     }
-    if !ctx.world.set_block(at.0, at.1, at.2, BLOCK_FISH_TRAP) {
+    // Over the full trap that was read, or two hands empty it twice.
+    if !ctx.world.replace_block(at.0, at.1, at.2, block, BLOCK_FISH_TRAP) {
         return;
     }
     ctx.metrics.block_edits.fetch_add(1, Ordering::Relaxed);
@@ -15199,7 +15277,8 @@ pub(crate) fn tend_snare(
             return;
         }
     };
-    if !ctx.world.set_block(at.0, at.1, at.2, now) {
+    // Over the snare that was read, or two hands take one snare twice.
+    if !ctx.world.replace_block(at.0, at.1, at.2, block, now) {
         return;
     }
     ctx.metrics.block_edits.fetch_add(1, Ordering::Relaxed);
@@ -15227,7 +15306,8 @@ pub(crate) fn tend_pan(
     };
     match block_kind(block) {
         BLOCK_SALT_PAN_SALT => {
-            if !ctx.world.set_block(at.0, at.1, at.2, BLOCK_SALT_PAN) {
+            // Over the crust that was read, or two hands scrape it twice.
+            if !ctx.world.replace_block(at.0, at.1, at.2, block, BLOCK_SALT_PAN) {
                 return;
             }
             ctx.metrics.block_edits.fetch_add(1, Ordering::Relaxed);
@@ -15249,7 +15329,7 @@ pub(crate) fn tend_pan(
                 return;
             }
             let brine = primitive_shared::saltpan::brine(0);
-            if !ctx.world.set_block(at.0, at.1, at.2, brine) {
+            if !ctx.world.replace_block(at.0, at.1, at.2, block, brine) {
                 return;
             }
             ctx.metrics.block_edits.fetch_add(1, Ordering::Relaxed);
@@ -16183,7 +16263,9 @@ pub(crate) fn spill_pit(ctx: &Arc<Context>, at: (i32, i32, i32), broken: primiti
     let centre = (at.0 as f32 + 0.5, at.1 as f32 + 0.5, at.2 as f32 + 0.5);
     let mut items = ctx.items.lock().unwrap_or_else(|e| e.into_inner());
     for (block, count) in out {
-        items.spawn(block, count, primitive_shared::geometry::wide(centre), (0.0, 0.0, 0.0), None, Instant::now());
+        // Kept, as a chest's contents are (`spill_inventory`): the pots and
+        // the logs were put away in it, not dropped.
+        items.spawn_kept(block, count, 0, primitive_shared::geometry::wide(centre), (0.0, 0.0, 0.0), Instant::now());
     }
 }
 
@@ -16210,10 +16292,11 @@ pub(crate) fn spill_chest(ctx: &Arc<Context>, at: containers::ChestPos) {
 /// popping out of a broken chest is fine, five thousand is a server
 /// falling over.
 ///
-/// If the world is at its item cap a stack is lost, which is the same
-/// answer every other drop gets -- and the only alternative is refusing
-/// to break the block, which leaves the player with a chest they cannot
-/// get rid of.
+/// **Never refused by the item cap** (`Items::spawn_kept`). It used to lose
+/// a stack at the cap, "the same answer every other drop gets" -- and on a
+/// server where anybody can fill the ground by throwing stones, that was a
+/// way to make somebody else's chest, or somebody's body, spill into
+/// nothing.
 pub(crate) fn spill_inventory(
     ctx: &Arc<Context>,
     contents: &primitive_shared::inventory::Inventory,
@@ -16222,17 +16305,9 @@ pub(crate) fn spill_inventory(
     let now = Instant::now();
     let mut items = ctx.items.lock().unwrap_or_else(|e| e.into_inner());
     for stack in contents.slots().iter().flatten() {
-        // `spawn_worn`: a chest full of half-spent tools broken open
-        // used to spill a chest full of new ones.
-        items.spawn_worn(
-            stack.block,
-            stack.count,
-            stack.damage,
-            primitive_shared::geometry::wide(at),
-            (0.0, 0.0, 0.0),
-            None,
-            now,
-        );
+        // Worn as it was: a chest full of half-spent tools broken open used
+        // to spill a chest full of new ones.
+        items.spawn_kept(stack.block, stack.count, stack.damage, primitive_shared::geometry::wide(at), (0.0, 0.0, 0.0), now);
     }
 }
 
@@ -20553,6 +20628,40 @@ mod picking_tests;
 #[cfg(test)]
 #[path = "lib_butchering_tests.rs"]
 mod butchering_tests;
+
+/// **A place in a handler where a test can stop one thread** while another
+/// does the thing a race needs it to do in between: the deterministic form
+/// of a window a few instructions wide, which a scheduler opens one run in
+/// thousands. Per thread, so a test only ever stops its own.
+#[cfg(test)]
+pub(crate) mod interleave {
+    use std::cell::RefCell;
+
+    type Hook = Box<dyn FnMut(&'static str)>;
+
+    thread_local! {
+        static AT: RefCell<Option<Hook>> = const { RefCell::new(None) };
+    }
+
+    /// Calls `hook` at every `here` this thread reaches from now on.
+    pub fn on(hook: impl FnMut(&'static str) + 'static) {
+        AT.with(|at| *at.borrow_mut() = Some(Box::new(hook)));
+    }
+
+    pub fn here(point: &'static str) {
+        AT.with(|at| {
+            if let Some(hook) = at.borrow_mut().as_mut() {
+                hook(point);
+            }
+        });
+    }
+}
+
+/// Two players acting on one cell, or on one store, in the same instant:
+/// whatever the cell or the store held is paid out once.
+#[cfg(test)]
+#[path = "lib_one_cell_two_hands_tests.rs"]
+mod one_cell_two_hands_tests;
 
 /// The honest tool chain on the server: the knapping die, the resin
 /// tap, the spear and the fibre a tuft gives -- through the calls a
