@@ -525,10 +525,19 @@ Things learned the hard way, all of them documented at their site:
 - **`hasCode="true"` and the dex are one thing.** Either without the other is
   `ClassNotFoundException` on launch — and the real cause hides in a
   *suppressed* exception under it, which is where an afternoon went.
-- The launch component changed with the activity:
-  `com.primitive.game/com.google.androidgamesdk.GameActivity`. `am start`
-  against `android.app.NativeActivity` now says the class does not exist,
-  which reads like a broken install rather than a stale command line.
+- The launch component changed with the activity, twice:
+  `com.primitive.game/com.primitive.game.PrimitiveActivity` now (the
+  manifest's own subclass). `am start` against the old
+  `com.google.androidgamesdk.GameActivity` or `android.app.NativeActivity`
+  says the class does not exist, which reads like a broken install rather
+  than a stale command line.
+- **`package-android.sh` finds the signing key beside the repo it runs in**,
+  so in a git worktree it would make a new one and `adb install -r` would
+  refuse the build. Copy `android-debug.keystore` from the main checkout in
+  first (it is git-ignored), and delete the copy after.
+- **MSAA 4x costs the Adreno 710 about ten frames a second** (45 fps against
+  57 at 1x, solid pass 17.5 ms against 13.1, measured 2026-10-30): the owner's
+  phone runs it, so a measurement against the figures above has to say which.
 - **The event loop must block when there is no surface.** Pumping with a
   zero timeout in every state burns a whole core in the player's pocket
   (measured: 99.6% of one, sustained). It needs both the pump timeout and
