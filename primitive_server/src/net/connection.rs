@@ -2934,16 +2934,16 @@ pub(crate) fn set_block_from_client(
             // **A crop reaped goes into the reaper's pack**
             // (`crate::reaped_into_the_pack`): dropped exactly as
             // any plant's drop is, and taken up before it lands.
-            let mark = ctx.items.lock().unwrap_or_else(|e| e.into_inner()).mark();
-            if !crate::strip_nettle(ctx, broken, cut_with, (global_x, global_y, global_z)) {
-                crate::spawn_block_drop(
-                    ctx,
-                    broken,
-                    (global_x, global_y, global_z),
-                );
-            }
+            // Only what this drop put down, by id: see `gather_the_harvest`.
+            let dropped = if crate::strip_nettle(ctx, broken, cut_with, (global_x, global_y, global_z)) {
+                Vec::new()
+            } else {
+                crate::spawn_block_drop(ctx, broken, (global_x, global_y, global_z))
+            };
+            #[cfg(test)]
+            crate::interleave::here("break: the drop is down");
             if crate::reaped_into_the_pack(broken) {
-                crate::gather_the_harvest(ctx, handle, mark, (global_x, global_y, global_z));
+                crate::gather_the_harvest(ctx, handle, &dropped, (global_x, global_y, global_z));
             }
             // ...and a tuft pulled takes the grass round it: the
             // turf it stood in is mown (`logic::garden::mow_under`),

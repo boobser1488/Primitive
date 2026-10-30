@@ -367,6 +367,29 @@ fn own_angle(id: EntityId) -> f64 {
     ((id % 4096) as f64 * 2.399_963).rem_euclid(std::f64::consts::TAU)
 }
 
+thread_local! {
+    /// The ids spawned on this thread while [`spawned_by_this_thread`] is
+    /// listening. Per thread, because what a drop spawned is what *this*
+    /// handler spawned, and every other handler is on another thread or
+    /// after this one.
+    static RECORDING: std::cell::RefCell<Option<Vec<EntityId>>> = const { std::cell::RefCell::new(None) };
+}
+
+/// Runs `drop`, and answers it along with the id of every stack it put on
+/// the ground (`Items::take_these`).
+pub fn spawned_by_this_thread<T>(drop: impl FnOnce() -> T) -> (T, Vec<EntityId>) {
+    let outer = RECORDING.with(|recording| recording.borrow_mut().replace(Vec::new()));
+    let answer = drop();
+    let ids = RECORDING.with(|recording| std::mem::replace(&mut *recording.borrow_mut(), outer)).unwrap_or_default();
+    // Nested, the outer listener hears these too.
+    RECORDING.with(|recording| {
+        if let Some(outer) = recording.borrow_mut().as_mut() {
+            outer.extend(ids.iter().copied());
+        }
+    });
+    (answer, ids)
+}
+
 #[derive(Default)]
 pub struct Items {
     items: Vec<Item>,
@@ -550,8 +573,14 @@ impl Items {
     ) {
         self.next_ordinal += 1;
         self.spawned += 1;
+        let id = entity_id(EntitySource::Item, self.next_ordinal);
+        RECORDING.with(|recording| {
+            if let Some(ids) = recording.borrow_mut().as_mut() {
+                ids.push(id);
+            }
+        });
         self.items.push(Item {
-            id: entity_id(EntitySource::Item, self.next_ordinal),
+            id,
             block,
             count,
             damage,
@@ -570,15 +599,15 @@ impl Items {
         });
     }
 
-    /// A mark to hand back to `take_spawned_since`: everything spawned
-    /// after it was asked for is newer than it.
-    pub fn mark(&self) -> u64 {
-        self.next_ordinal
-    }
-
-    /// Offers every stack spawned since `mark` to `take` -- which is handed
-    /// the block, how many and how worn, and answers how many it took -- and
-    /// takes those off the ground. Answers what went, block by block.
+    /// Offers the stacks `ids` to `take` -- which is handed the block, how
+    /// many and how worn, and answers how many it took -- and takes those off
+    /// the ground. Answers what went, block by block. The ids are what
+    /// [`spawned_by_this_thread`] recorded around one drop.
+    ///
+    /// **By id, not by "everything since a mark".** It was a mark, and the
+    /// ground is everybody's: a stone thrown by another player, or a chest
+    /// spilled across the world, in the instant between the mark and the
+    /// gathering went into the reaper's pack with the wheat.
     ///
     /// **What a reaped field is gathered by** (`crate::harvest_into_the_pack`):
     /// the harvest is spawned exactly as any broken plant's drop is -- the
@@ -589,13 +618,10 @@ impl Items {
     /// a pack.** `spawn_block_drop` is forty rules long and every one of
     /// them was a bug once; two copies would be two answers about what a
     /// sheaf of wheat gives.
-    pub fn take_spawned_since(&mut self, mark: u64, mut take: impl FnMut(BlockId, u32, u32) -> u32) -> Vec<(BlockId, u32)> {
+    pub fn take_these(&mut self, ids: &[EntityId], mut take: impl FnMut(BlockId, u32, u32) -> u32) -> Vec<(BlockId, u32)> {
         let mut taken = Vec::new();
-        // Every id here has the one source in its top bits, so ids order as
-        // their ordinals do.
-        let since = entity_id(EntitySource::Item, mark);
         for item in self.items.iter_mut() {
-            if item.count == 0 || item.id <= since {
+            if item.count == 0 || !ids.contains(&item.id) {
                 continue;
             }
             let took = take(item.block, item.count, item.damage).min(item.count);

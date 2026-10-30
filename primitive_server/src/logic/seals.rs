@@ -49,12 +49,33 @@ pub(crate) fn seal_jug(handle: &Arc<players::PlayerHandle>, from: usize, jug: us
         };
         match seal::sealed_with(&vessel, with) {
             Ok(sealed) => {
+                // **One lump, one jug.** A sealed jug stacks to one, and the
+                // whole stack used to be sealed and put back into its one
+                // slot: three jugs of water went in and one sealed jug came
+                // out, the slot's refusal of the other two thrown away. Now
+                // the lump seals the jug on top; the rest stay open where
+                // they were, and a pack with no room for the sealed one is
+                // told so and keeps its lump.
+                let one = Stack::worn(sealed.block, 1, sealed.damage);
+                if vessel.count > 1 {
+                    if state.inventory.take_from(jug, 1) != 1 {
+                        return;
+                    }
+                    if state.inventory.add_worn(one.block, one.count, one.damage) > 0 {
+                        let back = state.inventory.put_in_slot(jug, Stack::worn(vessel.block, 1, vessel.damage));
+                        debug_assert!(back.is_none(), "an open jug did not go back on its own stack");
+                        drop(state);
+                        handle.send(ServerMessage::Notice { what: Notice::PackFull });
+                        return;
+                    }
+                } else {
+                    // Emptied and refilled, for `pour_into_jug`'s reason: a
+                    // slot that already holds a stack keeps its own wear word.
+                    state.inventory.take_slot(jug);
+                    let rejected = state.inventory.put_in_slot(jug, one);
+                    debug_assert!(rejected.is_none(), "a sealed jug did not fit its own slot");
+                }
                 state.inventory.take_from(from, 1);
-                // Emptied and refilled, for `pour_into_jug`'s reason: a slot
-                // that already holds a stack keeps its own wear word.
-                state.inventory.take_slot(jug);
-                let rejected = state.inventory.put_in_slot(jug, sealed);
-                debug_assert!(rejected.is_none(), "a sealed jug did not fit its own slot");
                 state.inventory_dirty = true;
                 Ok(())
             }
@@ -119,9 +140,16 @@ pub(crate) fn thrown(block: primitive_shared::types::BlockId, count: u32, damage
 /// the fall. Told once, whatever the number of jugs, because what the player
 /// has to learn from it is one thing.
 pub(crate) fn tipped_by_a_fall(ctx: &Arc<Context>, handle: &Arc<players::PlayerHandle>) {
-    let (jugs, feet, selected, held) = {
+    let (jugs, feet, selected, held, spilled) = {
         let mut state = handle.state.lock().unwrap_or_else(|e| e.into_inner());
         let mut jugs = 0;
+        // **Every jug comes back, if not into its own square.** An empty jug
+        // stacks to one (`types::stack_limit`) and a full one did not: three
+        // jugs of water tipped back into their one square were one empty
+        // jug, and the square's refusal of the other two was thrown away.
+        // What the square will not take goes into the pack, and what the
+        // pack will not take is set at the player's feet, below.
+        let mut refused = Vec::new();
         for slot in 0..state.inventory.slots().len() {
             let Some(stack) = state.inventory.slots()[slot] else {
                 continue;
@@ -131,17 +159,31 @@ pub(crate) fn tipped_by_a_fall(ctx: &Arc<Context>, handle: &Arc<players::PlayerH
             }
             jugs += stack.count;
             state.inventory.take_slot(slot);
-            let rejected = state.inventory.put_in_slot(slot, seal::tipped_out(&stack));
-            debug_assert!(rejected.is_none(), "an emptied jug did not fit its own slot");
+            if let Some(rest) = state.inventory.put_in_slot(slot, seal::tipped_out(&stack)) {
+                refused.push(rest);
+            }
+        }
+        let mut spilled = Vec::new();
+        for rest in refused {
+            let left = state.inventory.add_worn(rest.block, rest.count, rest.damage);
+            if left > 0 {
+                spilled.push(Stack::worn(rest.block, left, rest.damage));
+            }
         }
         if jugs > 0 {
             state.inventory_dirty = true;
         }
         let selected = state.selected_slot;
-        (jugs, state.position, selected, state.inventory.block_in(selected))
+        (jugs, state.position, selected, state.inventory.block_in(selected), spilled)
     };
     if jugs == 0 {
         return;
+    }
+    if !spilled.is_empty() {
+        let mut items = ctx.items.lock().unwrap_or_else(|e| e.into_inner());
+        for stack in spilled {
+            items.spawn_worn(stack.block, stack.count, stack.damage, (feet.0, feet.1 + 0.5, feet.2), (0.0, 0.0, 0.0), None, std::time::Instant::now());
+        }
     }
     let cell = (feet.0.floor() as i32, feet.1.floor() as i32, feet.2.floor() as i32);
     pour_on_the_ground(ctx, cell, jugs);
@@ -265,6 +307,48 @@ mod tests {
         assert_eq!(state.inventory.block_in(0), Some(jug_of(Water::Fresh)), "the seal broke into something other than the jug");
         assert_eq!(state.inventory.count(BLOCK_BEESWAX), 1, "breaking the seal gave the wax back");
         assert_eq!(state.inventory.total_items(), 2, "breaking a seal made or lost something");
+    }
+
+    /// Every jug in the pack and on the ground, whatever is in it.
+    fn jugs_everywhere(ctx: &Arc<Context>, handle: &Arc<players::PlayerHandle>, besides: u32) -> u32 {
+        let in_pack = handle.state.lock().unwrap().inventory.total_items() - besides;
+        let on_ground: u32 = ctx.items.lock().unwrap().iter().map(|item| item.count).sum();
+        in_pack + on_ground
+    }
+
+    #[test]
+    fn a_lump_on_a_stack_of_three_jugs_seals_one_and_loses_none() {
+        // Red before the fix: the whole stack was sealed into the one square,
+        // and a sealed jug stacks to one -- two jugs went nowhere.
+        use crate::butchering_tests::a_hunter;
+        use primitive_shared::types::BLOCK_BEESWAX;
+        let (ctx, handle, _rx) = a_hunter();
+        {
+            let mut state = handle.state.lock().unwrap();
+            assert!(state.inventory.put_in_slot(0, Stack::new(jug_of(Water::Fresh), 3)).is_none(), "three jugs of water do not stack");
+            state.inventory.put_in_slot(1, Stack::new(BLOCK_BEESWAX, 2));
+        }
+        seal_jug(&handle, 1, 0);
+        let state = handle.state.lock().unwrap();
+        assert_eq!(state.inventory.count(BLOCK_BEESWAX), 1, "the seal took other than one lump");
+        let sealed: u32 = state.inventory.slots().iter().flatten().filter(|s| seal::is_sealed(s.block)).map(|s| s.count).sum();
+        assert_eq!(sealed, 1, "one lump sealed {sealed} jugs");
+        drop(state);
+        assert_eq!(jugs_everywhere(&ctx, &handle, 1), 3, "three jugs went into the seal and a different number came out");
+    }
+
+    #[test]
+    fn three_jugs_of_water_tipped_out_by_a_fall_come_back_as_three_empty_jugs() {
+        // Red before the fix: three empty jugs were put back into the one
+        // square that holds one, and the square's refusal was thrown away.
+        use crate::butchering_tests::a_hunter;
+        let (ctx, handle, _rx) = a_hunter();
+        assert!(
+            handle.state.lock().unwrap().inventory.put_in_slot(0, Stack::new(jug_of(Water::Fresh), 3)).is_none(),
+            "three jugs of water do not stack"
+        );
+        tipped_by_a_fall(&ctx, &handle);
+        assert_eq!(jugs_everywhere(&ctx, &handle, 0), 3, "three jugs fell and a different number got up");
     }
 
     #[test]

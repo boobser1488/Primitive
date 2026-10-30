@@ -522,6 +522,92 @@ fn a_dead_player_takes_nothing_out_of_saddlebags_left_open() {
     assert_eq!(carried(&rider, BLOCK_COPPER_ORE), 0, "a dead hand took ore out of the saddlebags");
 }
 
+#[test]
+fn a_reaper_gathers_only_the_harvest_and_not_a_stone_thrown_elsewhere_in_the_same_instant() {
+    // Red before the fix: the reaper's hand took everything spawned since a
+    // mark, wherever it lay -- and a stone thrown by somebody else in that
+    // instant went into the reaper's pack. The throw is made in the gap
+    // (`interleave`).
+    use primitive_shared::types::BLOCK_FLINT;
+    use std::sync::atomic::AtomicBool;
+    let crop = (1..primitive_shared::types::KIND_MASK)
+        .map(|id| id as BlockId)
+        .find(|&id| {
+            reaped_into_the_pack(id)
+                && primitive_shared::types::is_breakable_with(id, None)
+                && primitive_shared::types::block_drop(id).is_some_and(|drop| drop != BLOCK_FLINT)
+        })
+        .expect("no crop a hand can reap");
+    let (ctx, _first, _rx) = a_hunter();
+    lay(&ctx, crop);
+    let (reaper, thrower) = two_players(0);
+    {
+        let mut state = thrower.state.lock().unwrap();
+        state.selected_slot = 0;
+        state.inventory.put_in_slot(0, Stack::new(BLOCK_FLINT, 1));
+    }
+    let (reaped, thrown) = (Arc::new(AtomicBool::new(false)), Arc::new(AtomicBool::new(false)));
+    at_once(
+        || {
+            while !reaped.load(Ordering::Acquire) {
+                std::hint::spin_loop();
+            }
+            drop_from_slot(&ctx, &thrower, 0, false);
+            thrown.store(true, Ordering::Release);
+        },
+        || {
+            let (reaped, thrown) = (Arc::clone(&reaped), Arc::clone(&thrown));
+            interleave::on(move |point| {
+                if point == "break: the drop is down" {
+                    reaped.store(true, Ordering::Release);
+                    while !thrown.load(Ordering::Acquire) {
+                        std::hint::spin_loop();
+                    }
+                }
+            });
+            net::connection::set_block_from_client(&ctx, &reaper, SPOT, BLOCK_AIR);
+            interleave::on(|_| {});
+        },
+    );
+    assert!(carried(&reaper, primitive_shared::types::block_drop(crop).unwrap()) > 0, "the reaper gathered no harvest");
+    assert_eq!(carried(&reaper, BLOCK_FLINT), 0, "the reaper's pack took a stone somebody else threw");
+}
+
+#[test]
+fn a_log_moved_out_of_the_hand_as_it_is_piled_is_not_both_piled_and_kept() {
+    // Red before the fix: the pile was laid on the hand as it was read, and
+    // the square paid after with the take's answer thrown away -- a log
+    // moved to another square in between (another message) was piled and
+    // still in the pack.
+    let log = (1..primitive_shared::types::KIND_MASK)
+        .map(|id| id as BlockId)
+        .find(|&id| primitive_shared::pit::is_log(id))
+        .expect("no log");
+    let (ctx, piler, _rx) = a_hunter();
+    lay(&ctx, BLOCK_AIR);
+    {
+        let mut state = piler.state.lock().unwrap();
+        state.selected_slot = 0;
+        state.inventory.put_in_slot(0, Stack::new(log, 1));
+    }
+    let hand = Arc::clone(&piler);
+    interleave::on(move |point| {
+        if point == "pile_log: the hand was read" {
+            let mut state = hand.state.lock().unwrap();
+            let moved = state.inventory.take_slot(0).expect("the log");
+            state.inventory.put_in_slot(5, moved);
+        }
+    });
+    pile_log(&ctx, &piler, SPOT);
+    interleave::on(|_| {});
+    let piled = ctx
+        .world
+        .cached_block(SPOT.0, SPOT.1, SPOT.2)
+        .is_some_and(primitive_shared::pit::is_log_pile) as u32;
+    let kept = carried(&piler, log);
+    assert_eq!(piled + kept, 1, "one log, and {piled} piled with {kept} still in the pack");
+}
+
 // ---- the ground's cap ----
 
 /// `players` players each throwing `each` stones, one a throw, the way the

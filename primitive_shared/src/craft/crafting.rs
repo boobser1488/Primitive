@@ -1318,18 +1318,35 @@ pub fn begin_piece(
         *inventory = before;
         return None;
     }
-    let made = inventory
-        .slots()
-        .iter()
-        .flatten()
-        .map(|stack| stack.block)
-        .find(|&block| crate::types::block_kind(block) == kind && inventory.count(block) > before.count(block));
+    // **Lifted out of the very squares it went into**, as many as each one
+    // grew by. It was taken back by its block (`take_exact`), and a chair of
+    // the finest work already carried is the same block as the plain one
+    // just made: the fine one was the one taken for the run, and the plain
+    // one left in the pack in its place.
+    let mut made = None;
+    let mut count = 0;
+    for slot in 0..inventory.slots().len() {
+        let Some(now) = inventory.slots()[slot] else {
+            continue;
+        };
+        if crate::types::block_kind(now.block) != kind || made.is_some_and(|made| made != now.block) {
+            continue;
+        }
+        let had = before.slots()[slot].filter(|was| was.stacks_with(&now)).map_or(0, |was| was.count);
+        if now.count > had {
+            let grew = now.count - had;
+            if inventory.take_from(slot, grew) != grew {
+                *inventory = before;
+                return None;
+            }
+            made = Some(now.block);
+            count += grew;
+        }
+    }
     let Some(made) = made else {
         *inventory = before;
         return None;
     };
-    let count = inventory.count(made) - before.count(made);
-    inventory.take_exact(made, count);
     let boards = planks_by_wood(inventory);
     let wood = boards_before
         .iter()

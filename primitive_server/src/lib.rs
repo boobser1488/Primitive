@@ -8552,15 +8552,13 @@ pub(crate) fn use_block(
     // decided in `logic::pits`, which answers what left the hand and what
     // the player is told.
     if primitive_shared::pit::is_pit_kiln(block) || primitive_shared::pit::is_log_pile(block) {
-        let outcome = {
-            let mut pits = ctx.pits.lock().unwrap_or_else(|e| e.into_inner());
+        pit_gesture(ctx, handle, held, |pits, held| {
             if primitive_shared::pit::is_pit_kiln(block) {
                 pits.use_kiln(&*ctx.world, at, held)
             } else {
                 pits.use_pile(&*ctx.world, at, held)
             }
-        };
-        apply_pit_outcome(ctx, handle, outcome);
+        });
         return;
     }
     // ...and pottery held at the floor of an empty pit, which starts one:
@@ -8569,12 +8567,7 @@ pub(crate) fn use_block(
     if held.is_some_and(primitive_shared::pit::is_raw_pottery)
         && primitive_shared::pit::takes_pottery_above(|x, y, z| ctx.world.cached_block(x, y, z), at)
     {
-        let outcome = ctx
-            .pits
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .use_kiln(&*ctx.world, (at.0, at.1 + 1, at.2), held);
-        apply_pit_outcome(ctx, handle, outcome);
+        pit_gesture(ctx, handle, held, |pits, held| pits.use_kiln(&*ctx.world, (at.0, at.1 + 1, at.2), held));
         return;
     }
 
@@ -11775,7 +11768,13 @@ pub(crate) fn tip_out_water(ctx: &Arc<Context>, broken: primitive_shared::types:
                         // A plain jug, not the full one's wear carried over: an
                         // empty jug's wear is what is in it (`jug_contents`),
                         // and a water jug's would read back as grain.
-                        store.put_in_slot(slot, primitive_shared::inventory::Stack::new(BLOCK_JUG, full.count));
+                        //
+                        // An empty jug stacks to one and a full one did not:
+                        // what the square will not take goes elsewhere in the
+                        // store rather than nowhere (`seals::tipped_by_a_fall`).
+                        if let Some(rest) = store.put_in_slot(slot, primitive_shared::inventory::Stack::new(BLOCK_JUG, full.count)) {
+                            store.add_worn(rest.block, rest.count, rest.damage);
+                        }
                     }
                 }
             }
@@ -11802,7 +11801,16 @@ pub(crate) fn tip_out_water(ctx: &Arc<Context>, broken: primitive_shared::types:
     broadcast_changes(ctx, changes);
 }
 
-pub(crate) fn spawn_block_drop(ctx: &Arc<Context>, broken: u16, at: (i32, i32, i32)) {
+/// Everything a cell broken into items drops, and **the ids of what it put
+/// on the ground** -- which is all the reaper's hand may take
+/// (`gather_the_harvest`). Recorded per thread (`items::spawned_by_this_thread`)
+/// rather than handed back from each of the dozen spawns below, so a new rule
+/// added here cannot forget to say what it dropped.
+pub(crate) fn spawn_block_drop(ctx: &Arc<Context>, broken: u16, at: (i32, i32, i32)) -> Vec<primitive_shared::protocol::EntityId> {
+    items::spawned_by_this_thread(|| drop_block_items(ctx, broken, at)).1
+}
+
+fn drop_block_items(ctx: &Arc<Context>, broken: u16, at: (i32, i32, i32)) {
     // **What was buried under it comes up with it** (`logic::caches`), on
     // every path that breaks a cell into items -- the spade, a mod, the
     // floor collapsing -- before anything else the cell drops.
@@ -15883,19 +15891,20 @@ pub(crate) fn step_pits(ctx: &Arc<Context>, dt: f64) {
 /// told no, which the banner is for; one that did something and has
 /// something to say about it goes in the chat, where "in an hour the
 /// pottery is fired" can be read again in fifty minutes.
+///
+/// `paid`: the hand has already given what the gesture spent (`pit_gesture`),
+/// which is the only way anything is spent at a pit now.
 pub(crate) fn apply_pit_outcome(
     ctx: &Arc<Context>,
     handle: &Arc<players::PlayerHandle>,
     outcome: crate::logic::pits::Outcome,
+    paid: bool,
 ) {
-    let changed = outcome.spent.is_some() || outcome.returned.is_some() || !outcome.wrote.is_empty();
-    if outcome.spent.is_some() || outcome.returned.is_some() {
+    let changed = paid || outcome.spent.is_some() || outcome.returned.is_some() || !outcome.wrote.is_empty();
+    if paid || outcome.returned.is_some() {
         let (slot, left, spill) = {
             let mut state = handle.state.lock().unwrap_or_else(|e| e.into_inner());
             let slot = state.selected_slot;
-            if outcome.spent.is_some() {
-                state.inventory.take_from(slot, 1);
-            }
             let spill = outcome.returned.map_or(0, |piece| state.inventory.add(piece, 1));
             state.inventory_dirty = true;
             (slot, state.inventory.block_in(slot), spill)
@@ -15950,12 +15959,53 @@ pub(crate) fn pile_log(ctx: &Arc<Context>, handle: &Arc<players::PlayerHandle>, 
     ) {
         return;
     }
-    let outcome = ctx
-        .pits
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .lay_pile(&*ctx.world, at, held);
-    apply_pit_outcome(ctx, handle, outcome);
+    #[cfg(test)]
+    interleave::here("pile_log: the hand was read");
+    pit_gesture(ctx, handle, held, |pits, held| pits.lay_pile(&*ctx.world, at, held));
+}
+
+/// **A gesture at a pit, paid for before the pit hears of it.** The thing in
+/// the hand -- `held`, as the caller read it -- comes out of the selected
+/// square first, under the pack's lock and only if it is still there; the
+/// pit is asked with it; and it goes back into the square if the pit took
+/// nothing.
+///
+/// Why: the pit was asked first and the square paid after, with the take's
+/// answer thrown away. A log swapped out of the hand, or the square changed
+/// by another message, in between was a pile laid -- a log in the ground --
+/// for a log that never left the pack.
+fn pit_gesture(
+    ctx: &Arc<Context>,
+    handle: &Arc<players::PlayerHandle>,
+    held: Option<primitive_shared::types::BlockId>,
+    gesture: impl FnOnce(&mut logic::pits::Pits, Option<primitive_shared::types::BlockId>) -> logic::pits::Outcome,
+) {
+    let taken = match held {
+        None => None,
+        Some(held) => {
+            let mut state = handle.state.lock().unwrap_or_else(|e| e.into_inner());
+            let slot = state.selected_slot;
+            let stack = state.inventory.slots().get(slot).copied().flatten().filter(|stack| stack.block == held);
+            match stack {
+                Some(stack) if state.inventory.take_from(slot, 1) == 1 => {
+                    Some((slot, primitive_shared::inventory::Stack::worn(stack.block, 1, stack.damage)))
+                }
+                // Not in the hand any more: nothing to pay with, nothing done.
+                _ => return,
+            }
+        }
+    };
+    let mut outcome = gesture(&mut ctx.pits.lock().unwrap_or_else(|e| e.into_inner()), held);
+    let paid = outcome.spent.take().is_some();
+    if let (false, Some((slot, stack))) = (paid, taken) {
+        let mut state = handle.state.lock().unwrap_or_else(|e| e.into_inner());
+        let left = match state.inventory.put_in_slot(slot, stack) {
+            Some(refused) => state.inventory.add_worn(refused.block, refused.count, refused.damage),
+            None => 0,
+        };
+        debug_assert_eq!(left, 0, "a thing taken out of the hand a moment ago had no room to go back");
+    }
+    apply_pit_outcome(ctx, handle, outcome, paid);
 }
 
 /// `ClientMessage::SetDown`: lays one of what is in the hand in the empty
@@ -18056,14 +18106,20 @@ pub(crate) fn reaped_into_the_pack(broken: primitive_shared::types::BlockId) -> 
     )
 }
 
-/// Takes what a reaped plant just dropped (`Items::take_spawned_since` from
-/// `mark`) into the reaper's pack, and says it as a pick-up where the plant
-/// stood. See `reaped_into_the_pack`.
-pub(crate) fn gather_the_harvest(ctx: &Arc<Context>, handle: &Arc<players::PlayerHandle>, mark: u64, at: (i32, i32, i32)) {
+/// Takes what a reaped plant just dropped -- the stacks `dropped`, which
+/// `spawn_block_drop` answered (`Items::take_these`) -- into the reaper's
+/// pack, and says it as a pick-up where the plant stood. See
+/// `reaped_into_the_pack`.
+pub(crate) fn gather_the_harvest(
+    ctx: &Arc<Context>,
+    handle: &Arc<players::PlayerHandle>,
+    dropped: &[primitive_shared::protocol::EntityId],
+    at: (i32, i32, i32),
+) {
     let taken = {
         let mut items = ctx.items.lock().unwrap_or_else(|e| e.into_inner());
         let mut state = handle.state.lock().unwrap_or_else(|e| e.into_inner());
-        items.take_spawned_since(mark, |block, count, damage| count - state.inventory.add_worn(block, count, damage))
+        items.take_these(dropped, |block, count, damage| count - state.inventory.add_worn(block, count, damage))
     };
     let Some(&(first, _)) = taken.first() else {
         return;
