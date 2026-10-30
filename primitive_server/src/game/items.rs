@@ -213,9 +213,13 @@ impl Recipes<'_> {
         key.is_some_and(|key| off.remove(&key).is_some())
     }
 
-    /// Включён ли. / Whether it is on (false too for a name nobody knows).
+    /// Включён ли. / Whether it is on (false too for a name nobody knows,
+    /// and for a retired row, which is kept for its index and never made --
+    /// `crafting::is_retired`; "on" for it was a promise `craft_for` breaks).
     pub fn is_enabled(&self, name: &str) -> bool {
-        self.get(name).is_some_and(|info| disabled_reason(self.ctx, info.name()).is_none())
+        self.get(name).is_some_and(|info| {
+            !primitive_shared::crafting::is_retired(info.recipe) && disabled_reason(self.ctx, info.name()).is_none()
+        })
     }
 }
 

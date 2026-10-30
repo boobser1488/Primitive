@@ -703,6 +703,32 @@ fn a_frightened_sheep_runs_and_a_frightened_boar_stands() {
 }
 
 #[test]
+fn a_sheep_is_not_frightened_away_from_a_point_that_is_not_a_number() {
+    let f = fixture();
+    let ctx = Arc::clone(&f.ctx);
+    let g = G::new(&ctx);
+    let feet = f64::from(f.ground + 1);
+    let sheep = g.animals().spawn("sheep", (5.5, feet, 5.5)).expect("no room for a sheep");
+    assert!(!sheep.flee_from((f64::NAN, feet, 4.0)));
+    assert!(!f.ctx.animals.lock().unwrap().is_fleeing(sheep.id()));
+    let at = sheep.pos().expect("alive");
+    assert!(at.x.is_finite() && at.y.is_finite() && at.z.is_finite());
+}
+
+#[test]
+fn a_retired_recipe_is_not_said_to_be_on() {
+    let f = fixture();
+    let ctx = Arc::clone(&f.ctx);
+    let g = G::new(&ctx);
+    let retired = primitive_shared::crafting::RECIPES
+        .iter()
+        .find(|r| primitive_shared::crafting::is_retired(r))
+        .expect("the table keeps at least one retired row");
+    assert!(g.recipes().get(retired.name).is_some(), "a retired row is still in the table");
+    assert!(!g.recipes().is_enabled(retired.name), "{} is retired and said to be on", retired.name);
+}
+
+#[test]
 fn a_crop_is_staged_grown_set_and_harvested_through_the_world() {
     let f = fixture();
     let ctx = Arc::clone(&f.ctx);

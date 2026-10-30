@@ -208,6 +208,13 @@ impl Animal {
     /// Убежать от точки. / Makes it bolt away from a point, as from a
     /// wolf. Prey only: a boar or a wolf stands its ground. Answers whether it ran.
     pub fn flee_from(&self, from: impl Into<Pos>) -> bool {
-        self.animals().scare(self.id, from.into().narrow())
+        // Refused like `teleport`'s: a NaN point passes `scare`'s "not on top
+        // of it" check (NaN is not 0), its heading becomes NaN, and the
+        // animal runs off along it -- a position nobody can draw or save.
+        let from = from.into();
+        if !(from.x.is_finite() && from.y.is_finite() && from.z.is_finite()) {
+            return false;
+        }
+        self.animals().scare(self.id, from.narrow())
     }
 }

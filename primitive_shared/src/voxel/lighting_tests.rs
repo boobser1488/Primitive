@@ -597,3 +597,20 @@ fn a_plant_standing_in_snow_is_lit_like_the_plant_beside_it_out_of_the_snow() {
         assert_eq!(light.sky(2, 31, 4), MAX_LIGHT, "the snow's own cell beside the patch, {what}");
     }
 }
+
+/// A partial block lit by a lamp beside it goes dark with the lamp. Held
+/// against a review (2026-10-30) that read `remove`'s holder branch as
+/// leaving the holder's own level standing: it does not, because a cell
+/// is put out *when it is queued* (`neighbour_level < level`, and a holder
+/// is always lit one below its source by `into_holder`), before its branch
+/// is ever reached -- so a slab beside a torch that was taken away would
+/// otherwise have been the bug the review named.
+#[test]
+fn every_partial_block_beside_a_lamp_goes_dark_when_the_lamp_is_taken_away() {
+    for (what, id) in light_holders() {
+        let lit = lit_both_ways(&[((8, 40, 8), BLOCK_GLOWSTONE), ((9, 40, 8), id)]);
+        assert!(lit.block(9, 40, 8) > 0, "{what} beside the lamp was never lit, so this proves nothing");
+        let light = lit_both_ways(&[((8, 40, 8), BLOCK_GLOWSTONE), ((9, 40, 8), id), ((8, 40, 8), BLOCK_AIR)]);
+        assert_eq!(light.block(9, 40, 8), 0, "{what} still glows with the lamp gone");
+    }
+}
