@@ -211,3 +211,23 @@ fn a_knife_in_a_thin_trunk_is_in_the_bark_and_in_a_log_where_it_always_was() {
     let corner = (f64::from(cell.0) + f64::from(BITES_IN), 40.5, f64::from(cell.2) + 0.02);
     assert!(stuck_point(corner, (1.0, 0.0, 0.0), cell, bough, air).is_none(), "a knife stuck in the air beside a bough");
 }
+
+/// "улью насрать что я в него кидаю камни": a pebble of any rock the ground
+/// is made of, thrown as hard as a hand throws it, is a blow -- and a hive
+/// it lands on is stirred, not ignored.
+#[test]
+fn a_pebble_of_every_rock_thrown_at_a_hive_stirs_it() {
+    use crate::ground::{Form, ROCKS};
+    for rock in ROCKS {
+        let pebble = rock.form(Form::Pebble);
+        let speed = throwable(pebble).unwrap_or_else(|| panic!("{} cannot be thrown", t::block_name(pebble))).speed;
+        let damage = thrown_damage(pebble, speed);
+        assert!(
+            damage >= crate::bees::MIN_STIRRING_DAMAGE,
+            "{} hits for {damage}, softer than a hive notices",
+            t::block_name(pebble)
+        );
+        let hit = crate::bees::thrown_at(t::BLOCK_WILD_HIVE, t::block_weight(pebble), damage, false, 20.0);
+        assert!(hit.stings > 0 || hit.combs > 0, "a hive did nothing when hit by {}", t::block_name(pebble));
+    }
+}

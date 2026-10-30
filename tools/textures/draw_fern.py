@@ -58,11 +58,28 @@ ROOT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "ass
 # than the grass of the clearing, not a lit one; these sit it inside the
 # range of the plantain, the bilberry and the high grass in every light the
 # tool measures.
-LIGHT = (0x54, 0x84, 0x38, 255)
-MID = (0x42, 0x6C, 0x2E, 255)
-DARK = (0x32, 0x58, 0x24, 255)
-RACHIS = (0x64, 0x84, 0x40, 255)
-STIPE = (0x6A, 0x67, 0x39, 255)
+#
+# **And then a twelfth lighter** (2026-10-30, "папоротник чуть светлее
+# сделай"): the third palette sat the frond at 106.7 of picture luminance,
+# in the lower middle of its neighbours (81 to 118.5), and on the owner's
+# screen that read as a fern a touch too dull among the meadow's greens.
+# Every colour is multiplied by `LIFT`, so the frond's own light and dark
+# keep their ratio; `a_ferns_pictures_are_no_lighter_than_the_leaves_it_grows_among`
+# still holds it under the lightest leaf round it, which is the line the
+# second palette crossed.
+LIFT = 1.08
+
+
+def lifted(colour):
+    r, g, b, a = colour
+    return (min(255, round(r * LIFT)), min(255, round(g * LIFT)), min(255, round(b * LIFT)), a)
+
+
+LIGHT = lifted((0x54, 0x84, 0x38, 255))
+MID = lifted((0x42, 0x6C, 0x2E, 255))
+DARK = lifted((0x32, 0x58, 0x24, 255))
+RACHIS = lifted((0x64, 0x84, 0x40, 255))
+STIPE = lifted((0x6A, 0x67, 0x39, 255))
 CLEAR = (0, 0, 0, 0)
 
 RACHIS_COLUMN = 7

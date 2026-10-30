@@ -488,6 +488,15 @@ pub fn heft(held: Option<BlockId>) -> Heft {
         | t::BLOCK_BRONZE_CHISEL => return Heft::Stone,
         _ => {}
     }
+    // **Any rock's pebble is a pebble** (`ground::stands_in_for`, as the first
+    // steps and the recipes already ask it). The list above names the common
+    // one only, so the stones lying on granite, chalk or basalt -- most of
+    // the stones a player ever picks up -- fell through to `Bare`, threw as
+    // soft as a berry, and a hive pelted with them did nothing ("улью
+    // насрать что я в него кидаю камни", 2026-10-30).
+    if crate::ground::stands_in_for(t::BLOCK_PEBBLE, id) {
+        return Heft::Stone;
+    }
     // **A whole block of something that holds together**: a log, a plank, a
     // stone, a cobble -- a full cell of it, in both arms. Soil and sand are a
     // heavy armful too, and they are not a blow -- they come apart on what
