@@ -1272,9 +1272,18 @@ impl Water {
         // would not compile. Nothing reads it between calls.
         let mut seen = std::mem::take(&mut self.search);
         seen.clear();
-        // The cell's own block is never asked of: what leaves it was decided
-        // by the caller, which only seeds the sides water passed to.
-        seen.push(((x, y, z), 0, BLOCK_AIR));
+        // **The cell's own block, read, and not air.** The walk starts from
+        // this cell as much as from the sides seeded below, and every step it
+        // takes asks `held::passes` of the block it steps *from*. This said
+        // the cell's block was never asked of and stood in `BLOCK_AIR` for it
+        // -- and air is open on every face, so a hollow log emptying down its
+        // channel walked straight out through its own bark and drew the pool
+        // lying along its flank into its core: water through a wall, the one
+        // thing the log's closed sides exist to stop
+        // (`a_hollow_log_emptying_through_its_end_draws_nothing_through_its_flank`).
+        // One read, paid only by a cell that has just given water away.
+        let own = world.block(x, y, z).unwrap_or(BLOCK_AIR);
+        seen.push(((x, y, z), 0, own));
         // Marked as soon as a cell is *looked at*, whatever it turned out
         // to be: a dry or solid cell answers the same way the second time
         // within one search, so a second read of it is a read for nothing.
@@ -2620,5 +2629,9 @@ impl Spills {
 #[cfg(test)]
 #[path = "water_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "water_walls_tests.rs"]
+mod walls_tests;
 
 

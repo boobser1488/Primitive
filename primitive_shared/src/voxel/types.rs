@@ -9663,6 +9663,33 @@ fn wall_behind(id: BlockId) -> (i32, i32, i32) {
     (dx, 0, dz)
 }
 
+/// **Is this held up by the water under it**: a block that lies on a whole
+/// cell of water and on nothing else (`can_grow_on`), and so lets go -- as
+/// what it drops -- the moment that cell stops being one. A lily pad, today;
+/// the one question every rule about it asks, so that the next thing that
+/// floats is a line here and not a hunt through the generator, the support
+/// rule and the server's paths that drain water.
+///
+/// What lets go of one is the server's `collapse_unsupported`, asked of
+/// every cell the water's writers change -- the flow's step, the drought,
+/// a spill soaking away, the frost -- so a pad comes down the moment the
+/// cell under it does, and nothing scans for pads. Rejected: **letting the
+/// pad ride down with the water**, drawn at the surface of whatever depth is
+/// under it. The surface a pad would follow is a cell below its own, so its
+/// box, its aim and its light would all be in the water's cell, which holds
+/// water and cannot hold a pad as well. Rejected too: **settling it on the
+/// bed** as a block when the pool is gone. It is then under the flow when the
+/// pool comes back, which writes water over anything that stands in a cell
+/// and takes the pad with it, and a pad on mud is the dropped leaf this rule
+/// refuses everywhere else. So it comes down exactly as a hand that breaks it leaves it: a pad
+/// gives nothing (its row has no drop and it is not a thing anybody lays),
+/// and a pad the water let go of is gone, as a leaf on the mud is gone in a
+/// day. A pad to carry is a content question, and the row's to answer.
+#[inline]
+pub fn floats_on_water(id: BlockId) -> bool {
+    block_kind(id) == BLOCK_LILY_PAD
+}
+
 pub fn needs_support(id: BlockId) -> bool {
     is_cross(id)
         || is_flat(id)
@@ -9968,11 +9995,24 @@ pub fn can_grow_on(plant: BlockId, ground: BlockId) -> bool {
                 matches!(crate::blocks::definition(ground).shape, crate::blocks::Shape::Cube) && !is_liquid(ground)
             }
         }
-        // **A lily pad lies on still water and on nothing else.** `ground`
-        // is the cell under it, and that cell is water of any depth: a pad
-        // on mud is a leaf somebody dropped, and one left on the bed of a
-        // pool that drained is a pool that is not there any more.
-        BLOCK_LILY_PAD => ground == BLOCK_WATER,
+        // **A lily pad lies on still water and on nothing else**
+        // (`floats_on_water`): a pad on mud is a leaf somebody dropped, and
+        // one left on the bed of a pool that drained is a pool that is not
+        // there any more.
+        //
+        // **On a whole cell of plain water, asked of the whole id.** This
+        // said "water of any depth" and compared `ground` -- which by here is
+        // `ground::as_common`'s answer, the *kind* with the depth taken off --
+        // so an eighth of water left in a drained pond's bed held a pad up
+        // as well as the pond had. The pad lies at the floor of its own cell,
+        // so over that eighth it hung seven eighths of a block in the air,
+        // and it went on hanging there until the film soaked away, which on
+        // the bed of a pool beside deeper water is never: "кувшинки остаются
+        // в воздухе если воду слить". Whole, because over water any short of
+        // full the pad is drawn over nothing: it lets go at the first eighth
+        // the pool loses (`collapse_unsupported`, and `floats_on_water` for
+        // why it leaves nothing behind).
+        _ if floats_on_water(plant) => whole == BLOCK_WATER,
         // **Moss hangs from a crown or a bough.** `ground` is the cell
         // *above* it here (`support_at`), and a tuft of moss under a roof or
         // a cloud is the grass-in-the-sky mistake upside down.

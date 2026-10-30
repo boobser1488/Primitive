@@ -3450,7 +3450,7 @@ async fn tick_loop(ctx: Arc<Context>) {
                     BlockChange { global_x: x, global_y: y, global_z: z, block_id }
                 })
                 .collect();
-            broadcast_changes(&ctx, changes);
+            broadcast_changes(&ctx, with_what_let_go(&ctx, changes));
         }
 
         if rainfall.due(tick_duration.as_secs_f32(), raining) && !handles.is_empty() {
@@ -3533,7 +3533,9 @@ async fn tick_loop(ctx: Arc<Context>) {
             for change in &changes {
                 notify_mechanics(&ctx, change.global_x, change.global_y, change.global_z);
             }
-            broadcast_changes(&ctx, changes);
+            // A pad on water that has frozen is on ice, which holds it no more
+            // than mud does (`types::floats_on_water`).
+            broadcast_changes(&ctx, with_what_let_go(&ctx, changes));
         }
 
         // --- the bodies on the ice, once a second ---
@@ -7525,6 +7527,28 @@ pub(crate) fn collapse_unsupported(
     broken
 }
 
+/// `changes`, and whatever stood on any of them and no longer can
+/// (`collapse_unsupported`), for a pass that writes the world on its own
+/// clock rather than through an edit or the mechanics' step.
+///
+/// **Why the water's other writers need it**: a lily pad is held up by the
+/// whole cell of water under it (`types::floats_on_water`), and the flow's
+/// own step already lets go of one as it drains the pond -- its changes go
+/// through `collapse_unsupported` in the tick. The drought that takes a
+/// swamp's pool down an eighth a look, a spill soaking away and the frost
+/// that closes a pool under a lid wrote the same cell and told nobody what
+/// lay on it, so a pad stayed where the water had been: "кувшинки остаются
+/// в воздухе если воду слить". One read up from each changed cell, and only
+/// for those passes' few cells a second.
+pub(crate) fn with_what_let_go(ctx: &Arc<Context>, mut changes: Vec<BlockChange>) -> Vec<BlockChange> {
+    let mut fallen = Vec::new();
+    for change in &changes {
+        fallen.extend(collapse_unsupported(ctx, change.global_x, change.global_y, change.global_z));
+    }
+    changes.extend(fallen);
+    changes
+}
+
 /// How many of `column` -- the cells stacked directly above a support --
 /// come down when that support becomes `ground`.
 ///
@@ -7737,7 +7761,8 @@ pub(crate) fn step_drought(
     for change in &changes {
         notify_mechanics(ctx, change.global_x, change.global_y, change.global_z);
     }
-    broadcast_changes(ctx, changes);
+    // A pool going down an eighth lets go of the pads on it.
+    broadcast_changes(ctx, with_what_let_go(ctx, changes));
 
     told.retain(|id, _| handles.iter().any(|h| h.id == *id));
     for handle in handles {

@@ -164,6 +164,10 @@ mod cache_tests;
 // `hollow_tests`.
 #[cfg(test)]
 mod hollow_tests;
+// A pool against a wall laid by hand, and a pond with lily pads let out
+// through its bank. See `waterflow_tests`.
+#[cfg(test)]
+mod waterflow_tests;
 // The ground moving and the dry summer, seen by two players at once. See
 // `ground_tests`.
 #[cfg(test)]

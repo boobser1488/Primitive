@@ -5275,6 +5275,15 @@ pub fn build_mesh(
                             let mut pinned: Option<f32> = None;
                             for dx in cx - 1..=cx {
                                 for dz in cz - 1..=cz {
+                                    // **Not across a joint of two walls**
+                                    // (`walled_off_diagonally`): water the
+                                    // other side of two blocks meeting at an
+                                    // edge is another body, and averaged in
+                                    // it pulled this corner up to a pool the
+                                    // flow can never reach from here.
+                                    if walled_off_diagonally(cache, cell, y, dx, dz) {
+                                        continue;
+                                    }
                                     let Some((height, dy, pin)) = neighbour_surface(cache, cell, y, dx, dz, over_water) else {
                                         continue;
                                     };
@@ -7124,6 +7133,47 @@ fn neighbour_surface(cache: &Neighbourhood, cell: usize, y: i32, dx: i32, dz: i3
         }
     }
     None
+}
+
+/// **Is the diagonal cell `(dx, dz)` shut off from this one by the two cells
+/// beside both of them** -- two blocks that hold no water, meeting at the
+/// edge the corner of the surface stands on? Asked of the diagonal only; a
+/// cell straight beside is either water or not.
+///
+/// The corner of a surface is the average of the surfaces of the cells
+/// round it (`liquid_corners` in `build_mesh`), and that round included the
+/// cell across the joint of a wall. The flow never moves an eighth that way
+/// -- water crosses faces, not edges (`logic::water`, and the property tests
+/// beside it) -- so a full pool on one side of an L of stone and a film or a
+/// shallow swamp pool on the other were two bodies, and the film's corner
+/// at the joint was dragged up to the pool's height: a spike of water
+/// climbing into the corner against both walls, the pool seen "poured into
+/// the corner through the wall" ("наливается в углы через стены"). Two
+/// bodies that do not touch do not share a surface, and with this neither
+/// counts the other; each stands at its own height at the joint, and the
+/// walls hide the edge between them.
+///
+/// **Shut** is what holds water back and is not drawn holding any: not
+/// water, not a cell water stands in (`can_be_displaced_by_falling`), not a
+/// part block or a trap or a crown drawn full of the water round it
+/// (`floods`, `trap_in_water`, `crown_in_water`), and not a hollow log, whose
+/// ends are open. Only when *both* are shut: a gap on either side joins the
+/// two cells face to face through it, and then they are one body whose
+/// surfaces should meet, as they always did.
+fn walled_off_diagonally(cache: &Neighbourhood, cell: usize, y: i32, dx: i32, dz: i32) -> bool {
+    use primitive_shared::types::{block_kind, can_be_displaced_by_falling, BLOCK_FISH_TRAP};
+    if dx == 0 || dz == 0 {
+        return false;
+    }
+    let shut = |b: BlockId| {
+        !is_liquid(b)
+            && !can_be_displaced_by_falling(b)
+            && !floods(b)
+            && block_kind(b) != BLOCK_FISH_TRAP
+            && !cubed_crown(b)
+            && !primitive_shared::held::holds(b)
+    };
+    shut(cache.block_near(cell, y, dx, 0, 0)) && shut(cache.block_near(cell, y, 0, 0, dz))
 }
 
 fn liquid_depth_below(cache: &Neighbourhood, x: i32, y: i32, z: i32) -> u32 {
