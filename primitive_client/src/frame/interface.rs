@@ -306,6 +306,7 @@ pub fn build(
         // plate, until it has been opened once
         // (`ui::hints::first_minutes`, which says why the two
         // take turns rather than standing together).
+        let mut first_minute_from = None;
         if let Some(line) = ui::hints::first_minutes(
             journal,
             inventory,
@@ -313,6 +314,7 @@ pub fn build(
             &settings.keybinds,
             touch_controls,
         ) {
+            first_minute_from = Some(ui_vertices.len());
             // Told the window, so the line is never under a
             // pixel a font pixel on a small one -- grown by
             // the belt's growth below, so judged at that size.
@@ -353,6 +355,17 @@ pub fn build(
             widgets::anchor::BOTTOM(ui_aspect),
             belt_growth,
         );
+        // **...and the first minutes' line no wider than the thumbs leave
+        // it.** It grew with the belt, and the belt is a finger a square on
+        // a phone now (`hud::belt_scale`): on the owner's phone the line
+        // about the recipe book ran under the stick at one end and into
+        // PACK at the other. Shrunk back about the same anchor, so the two
+        // growths compose to the one that fits.
+        if let Some(from) = first_minute_from {
+            let line = &mut ui_vertices[from..];
+            let fits = hud::first_minute_growth(ui_aspect, ui_scale, touch_controls, line);
+            widgets::scale_about(line, widgets::anchor::BOTTOM(ui_aspect), fits / belt_growth);
+        }
 
         // **The line**: the rod being wound back, or the
         // strain on a fish. Pinned to the crosshair with the

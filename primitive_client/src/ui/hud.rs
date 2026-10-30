@@ -12,7 +12,7 @@
 use crate::ui::hotbar::{slot_centre, HotbarVertex, BOTTOM, SLOT};
 use crate::logic::inventory::Inventory;
 use crate::engine::texture::FontAtlas;
-use crate::ui::widgets::{self, Painter, Piece, Rect};
+use crate::ui::widgets::{self, Painter, Piece, Rect, Theme};
 
 // ---- no health bar ----
 //
@@ -111,17 +111,21 @@ fn bar_width() -> f32 {
     bar_width_for(widgets::touch_layout())
 }
 
-/// How thick a meter is on a phone, in dp: about 1.6 mm, against 4 dp
+/// How thick a meter is on a phone, in dp: about 1.2 mm, against 4 dp
 /// (0.7 mm) when the panel was grown by the interface size like the rest.
 ///
-/// **The complaint, in the owner's words: "полоски слишком маленькие и
-/// нужно вглядываться".** They were 4 dp -- a hairline -- with marks of
-/// 9 dp beside them, because the panel was grown by the setting, 1.5,
-/// from the size it was cut at on a 1080-line monitor. Ten dp makes a
-/// strip a band and its mark (twice a strip's height, `ICON_SIZE`) 21 dp,
-/// a picture rather than a speck. More was tried against the pictures
-/// and the panel took a third of a phone's height for six meters.
-const PHONE_STRIP_DP: f32 = 10.0;
+/// **Between two complaints from the owner, both looked at on his
+/// phone.** First «полоски слишком маленькие и нужно вглядываться»: they
+/// were 4 dp -- a hairline -- with marks of 9 dp beside them, because the
+/// panel was grown by the setting, 1.5, from the size it was cut at on a
+/// 1080-line monitor. Then, at 10 dp with 21 dp marks in a framed panel,
+/// «виджет с полосками слишком массивный и большой»: six meters that
+/// thick took a third of the glass's height. 7.5 dp makes a strip a band
+/// and its mark (twice a strip's height, `ICON_SIZE`) 16 dp, a picture
+/// rather than a speck, and on a phone the panel is drawn without its
+/// slab (`build_into`), so what stands on the world is the meters and
+/// their marks and no frame round empty room.
+const PHONE_STRIP_DP: f32 = 7.5;
 
 /// How big a belt square is on a phone, in dp: what a finger presses to
 /// pick what is in hand, so never under `widgets::MIN_TARGET_DP`.
@@ -1724,6 +1728,43 @@ pub fn first_minute_line(painter: &mut Painter, text: &str) {
     line_on_a_plate(painter, text, top, scale, SAIL_DIAL_BG, widgets::ink::text());
 }
 
+/// What the first minutes' line is grown by: the belt's growth
+/// ([`belt_growth`]), or less where that would carry it under a thumb
+/// control at its height. `drawn` is the line as the frame has already
+/// grown it by the belt's growth about the bottom of the glass.
+///
+/// **The belt and the line used to be one growth**, and on a phone the
+/// belt is now a finger a square (`belt_scale`) while the line about the
+/// recipe book is a long sentence: grown alike, it ran under the stick at
+/// one end and into PACK at the other on the owner's phone.
+pub fn first_minute_growth(aspect: f32, scale: f32, touch: bool, drawn: &[crate::ui::hotbar::HotbarVertex]) -> f32 {
+    let belt = belt_growth(aspect, scale, touch);
+    if !touch || drawn.is_empty() {
+        return belt;
+    }
+    let bottom = widgets::anchor::BOTTOM(aspect);
+    let half = drawn.iter().map(|v| (v.position[0] - bottom.0).abs()).fold(0.0f32, f32::max);
+    let (lo, hi) = drawn.iter().fold((f32::MAX, f32::MIN), |(lo, hi), v| (lo.min(v.position[1]), hi.max(v.position[1])));
+    let thumbs = thumbs_on_glass(aspect, scale);
+    let mut grown = belt;
+    for _ in 0..60 {
+        // Shrunk about the bottom of the glass, as the frame shrinks it.
+        let k = grown / belt;
+        let at = |y: f32| bottom.1 + (y - bottom.1) * k;
+        let (y0, y1) = (at(lo), at(hi));
+        let room = thumbs
+            .iter()
+            .filter(|t| t.y0 < y1 && t.y1 > y0)
+            .map(|t| if t.centre_x() < bottom.0 { bottom.0 - t.x1 } else { t.x0 - bottom.0 } - PANEL_GAP)
+            .fold(f32::MAX, f32::min);
+        if half * k <= room {
+            break;
+        }
+        grown *= 0.98;
+    }
+    grown
+}
+
 /// The top of the first two minutes' line, which is what `Painter::text`
 /// takes: the glyphs hang *below* it by a whole cell, descenders and all
 /// (`font::CAP_HEIGHT` against `GLYPH_HEIGHT`), which is why a whole cell
@@ -1755,21 +1796,47 @@ const EDGE_DARK: [f32; 4] = [0.03, 0.03, 0.04, 0.92];
 /// two tiers have to be far enough apart to be told apart *through* the
 /// world behind them, which is a stronger demand than looking different
 /// side by side.
-const EDGE_IDLE: [f32; 4] = [0.52, 0.52, 0.50, 0.92];
-/// ...and under a thumb: the bright tier.
-const EDGE_PRESSED: [f32; 4] = [0.97, 0.96, 0.90, 1.0];
-
-/// The face of a thumb control, and of the ring a thumb lands in.
 ///
-/// A grey rather than the stone's warm brown, because these sit on the
-/// world rather than on a panel and a brown wash over grass reads as
-/// dirt on the glass. The alpha is the point: about a third, so the
-/// picture gives the control a face and a grain while the ground stays
-/// visible through it -- see the note in `touch_controls`.
-const CONTROL_FACE: [f32; 4] = [0.30, 0.30, 0.32, 0.36];
-/// ...and while it is held: brighter, and a good deal less see-through,
-/// because a held control is one a finger is already covering.
-const CONTROL_FACE_DOWN: [f32; 4] = [0.60, 0.59, 0.55, 0.58];
+/// **The interface's own edge now** -- the warm grey a pack tab or a
+/// menu button is framed in when a pointer is over it
+/// (`Theme::CHARCOAL.edge_hover`), where it was a neutral grey of its own.
+/// The owner's words: «кнопки управления на андройд адаптируй под цвет
+/// игры». The controls were the one part of the interface in another
+/// palette, and they are the part on the glass the whole time.
+const EDGE_IDLE: [f32; 4] = with_alpha(Theme::CHARCOAL.edge_hover, 0.92);
+/// ...and under a thumb: the bright tier, the interface's own cream
+/// (`Theme::CHARCOAL.ink`). Not its amber: amber over grass differs from
+/// the resting edge by 1.4:1, which a palette shows and an eye through
+/// the world does not (`a_pressed_control_is_told_apart_from_a_resting_one`).
+const EDGE_PRESSED: [f32; 4] = Theme::CHARCOAL.ink;
+
+/// The face of a thumb control, and of the ring a thumb lands in: the
+/// interface's button (`Theme::CHARCOAL.button`), as a menu button or a
+/// pack tab is faced.
+///
+/// **Its alpha is the point**: two thirds, so the control reads as
+/// one of the game's buttons and the ground still shows through it --
+/// see the note in `touch_controls`. It was a neutral grey at a third,
+/// chosen because "a brown wash over grass reads as dirt on the glass";
+/// the button's brown is near enough black that it reads as a shade
+/// rather than as a colour, which the pictures by day and by night bear
+/// out.
+const CONTROL_FACE: [f32; 4] = with_alpha(Theme::CHARCOAL.button, 0.68);
+/// ...and while it is held: the amber's brown a chosen tab is faced in
+/// (`Theme::CHARCOAL.row_selected`), and less see-through, because a held
+/// control is one a finger is already covering.
+const CONTROL_FACE_DOWN: [f32; 4] = with_alpha(Theme::CHARCOAL.row_selected, 0.85);
+
+/// A key's name on a control at rest: the interface's own cream. Its
+/// quieter ink was tried first, and against a noon sky through the face it
+/// read as a smudge -- the pictures by day are what chose this.
+const CONTROL_INK: [f32; 4] = Theme::CHARCOAL.ink;
+/// ...and under a thumb: the accent, as the word on a chosen tab is.
+const CONTROL_INK_DOWN: [f32; 4] = Theme::CHARCOAL.accent;
+
+const fn with_alpha(colour: [f32; 4], alpha: f32) -> [f32; 4] {
+    [colour[0], colour[1], colour[2], alpha]
+}
 
 /// The walking thumb's knob, as a fraction of the stick's half-extent:
 /// big enough to show past the pad of the thumb on it, small enough to
@@ -2120,7 +2187,7 @@ pub fn touch_controls(
             label,
             scale,
             EDGE_DARK,
-            if down { EDGE_PRESSED } else { EDGE_IDLE },
+            if down { CONTROL_INK_DOWN } else { CONTROL_INK },
         );
     }
 }
@@ -2385,10 +2452,15 @@ pub fn build_into(
         let mut painter = Painter::onto(font, std::mem::take(out));
         // The belt's own face, so the two blocks read as one interface:
         // a flat fill and a hairline (`Painter::slab`).
-        // As wide as this pointer's meters are (`PHONE_BAR_WIDTH`), from the
-        // authored corner the move below is measured from.
-        let slab = if widgets::touch_layout() { Rect::new(GAUGE_PANEL.x0, GAUGE_PANEL.y0, GAUGE_PANEL.x0 + at.width(), GAUGE_PANEL.y1) } else { GAUGE_PANEL };
-        painter.slab(slab, crate::ui::hotbar::backdrop());
+        //
+        // **Not on a phone.** There the panel is in a corner of the world
+        // on its own, not beside the belt, and the slab was a frame round
+        // the meters' padding and the room kept for two wound marks --
+        // "слишком массивный", in the owner's word. Every strip has its own
+        // dark track and rim, which is what reads against a bright sky.
+        if !widgets::touch_layout() {
+            painter.slab(GAUGE_PANEL, crate::ui::hotbar::backdrop());
+        }
         stamina_bar(&mut painter, stamina, exhausted);
         nourishment_bar(&mut painter, nourishment);
         hydration_bar(&mut painter, body.hydration);

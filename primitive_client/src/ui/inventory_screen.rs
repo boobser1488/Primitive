@@ -2049,7 +2049,8 @@ fn tab_row_draw(
                 widgets::ink::faded()
             };
             let (word, scale) = widgets::fit_line(language.text(tab.label()), widgets::size::note(), rect.x1 - words_x - TAB_PAD * 0.5);
-            p.label_left(Rect::new(words_x, rect.y0, rect.x1, rect.y1), &word, 0.0, scale, ink);
+            let nudge = phone_nudge();
+            p.label_left(Rect::new(words_x, rect.y0 - nudge, rect.x1, rect.y1 - nudge), &word, 0.0, scale, ink);
         }
     }
     // On a phone, under the making page's list and on no other page -- the
@@ -2063,7 +2064,7 @@ fn tab_row_draw(
             // the four tabs beside them.
             p.tab(rect, "", false, hovered(rect), true);
             let (word, scale) = widgets::fit_line(language.text(journal_button_label(page)), widgets::size::note(), rect.width() - TAB_PAD * 2.0);
-            p.label_in(rect, &word, scale, widgets::ink::text());
+            p.label_in(Rect::new(rect.x0, rect.y0 - phone_nudge(), rect.x1, rect.y1 - phone_nudge()), &word, scale, widgets::ink::text());
         }
     }
 }
@@ -3801,7 +3802,27 @@ fn grid_size() -> (f32, f32) {
 const CAPTION_LIFT: f32 = 0.008;
 
 fn caption_top(scale: f32) -> f32 {
-    widgets::caption_top_over(grid_top(), scale) + CAPTION_LIFT
+    widgets::caption_top_over(grid_top(), scale) + CAPTION_LIFT - phone_nudge()
+}
+
+/// How far a phone sets the words of the row of tabs and the captions
+/// under it lower than a desktop: one dp, at the size a phone draws the
+/// pack (`widgets::Layout::physical`, which puts `AUTHORED_UNIT_DP` dp
+/// under a unit) -- three pixels on the owner's phone and two on a
+/// 720-line one.
+///
+/// **The owner's words, looking at the new making page on his phone:
+/// «текст "создание" или другие текста в этом месте на 3 пикселя вниз
+/// сделай».** Words only: the tabs and everything pressed keep their
+/// rectangles, so what is hit is still exactly what is drawn. On a
+/// desktop it is nothing, and the owner's earlier "a couple of pixels
+/// up" for the captions there (`CAPTION_LIFT`) stands.
+fn phone_nudge() -> f32 {
+    if phone() {
+        1.0 / widgets::AUTHORED_UNIT_DP
+    } else {
+        0.0
+    }
 }
 
 /// The top of the captions' band: under the tabs.

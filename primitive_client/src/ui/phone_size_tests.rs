@@ -275,13 +275,13 @@ fn no_writing_in_the_pack_or_the_book_on_a_phone_is_under_the_floor() {
 }
 
 /// **The meters were 4 dp hairlines with 9 dp marks** on the owner's
-/// phone. They are 10 dp bands with 21 dp marks there now; on an 800x360
-/// dp phone the panel stops where SHIFT starts, a little under that, and
-/// is held to what it reaches there so it cannot drift back.
+/// phone. They are 7.5 dp bands with 16 dp marks now -- the owner found
+/// 10 and 21 "too massive" -- and held there, so neither complaint
+/// comes back: not under 7 dp a strip and 15 a mark, on either phone.
 #[test]
 fn the_gauges_on_a_phone_are_bands_with_pictures_not_hairlines() {
     let font = FontAtlas::for_size(32, 1_000);
-    for (phone_size, (thick, picture)) in PHONES.into_iter().zip([(9.5, 20.0), (8.5, 18.0)]) {
+    for (phone_size, (thick, picture)) in PHONES.into_iter().zip([(7.0, 15.0), (7.0, 15.0)]) {
         let layout = phone(phone_size.0, phone_size.1, phone_size.2);
         let mut v = Vec::new();
         let gauges = crate::ui::hud::build_into(
@@ -301,7 +301,7 @@ fn the_gauges_on_a_phone_are_bands_with_pictures_not_hairlines() {
         let growth = gauges.growth(widgets::PHONE_DEFAULT_SIZE);
         let strip = layout.dp(crate::ui::hud::STAMINA_HEIGHT * growth).expect("dp");
         let mark = layout.dp(crate::ui::hud::ICON_SIZE * growth).expect("dp");
-        assert!(strip >= thick, "{phone_size:?}: a meter is {strip:.1} dp thick");
+        assert!((thick..=8.5).contains(&strip), "{phone_size:?}: a meter is {strip:.1} dp thick");
         assert!(mark >= picture, "{phone_size:?}: a meter's picture is {mark:.1} dp");
     }
 }
