@@ -289,7 +289,18 @@ async fn run_connection(
         }
     }
 
-    let username = sanitize_username(&username);
+    let mut username = sanitize_username(&username);
+    // A name with nothing left in it is refused, not given a shared
+    // stand-in: see `sanitize_username`. Except in a world of one's own,
+    // where there is nobody to share it with and a blank name in the
+    // settings should not lock its owner out of their own world.
+    if username.is_empty() && ctx.options.local_world {
+        username = "player".to_string();
+    }
+    if username.is_empty() {
+        refuse(&mut write_half, DisconnectReason::Other("that name has no letters in it".to_string())).await;
+        return Ok(());
+    }
     // A name already in the world is refused at the door rather than after
     // a login window: whoever is asking, the answer would be the same.
     if ctx.registry.name_online(&username) {

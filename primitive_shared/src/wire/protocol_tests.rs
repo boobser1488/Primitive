@@ -38,8 +38,10 @@ use super::*;
 #[test]
 fn username_sanitising_is_defensive() {
     assert_eq!(sanitize_username("  Shamkhan \n"), "Shamkhan");
-    assert_eq!(sanitize_username(""), "player");
-    assert_eq!(sanitize_username("\u{0}\u{1}"), "player");
+    // Nothing left is nothing, for the server to refuse -- not a name
+    // everybody with nothing left would share.
+    assert_eq!(sanitize_username(""), "");
+    assert_eq!(sanitize_username("\u{0}\u{1}"), "");
     assert_eq!(sanitize_username(&"x".repeat(200)).len(), MAX_USERNAME_LEN);
 }
 
@@ -349,4 +351,28 @@ fn the_largest_honest_message_of_every_kind_fits_well_under_the_servers_cap() {
     let at_the_line = ClientMessage::Mod { channel, bytes: vec![0; room] };
     let size = crate::net::frame_message(&at_the_line).unwrap().len() - 4;
     assert!(size <= cap, "a mod's message the client would send is {size} bytes, past the {cap} cap");
+}
+
+#[test]
+fn a_name_cannot_hide_a_difference_in_characters_that_draw_nothing() {
+    // Each of these reads as "owner" in chat and over a head.
+    for disguised in [
+        "ow\u{200B}ner",       // zero-width space
+        "\u{200E}owner",       // left-to-right mark
+        "own\u{2060}er",       // word joiner
+        "owner\u{FEFF}",       // byte-order mark
+        "o\u{00AD}wner",       // soft hyphen
+        "owne\u{034F}r",       // combining grapheme joiner
+        "owner\u{FE0F}",       // variation selector
+        "\u{E0041}owner",      // a tag character
+        "\u{202E}owner",       // right-to-left override
+    ] {
+        assert_eq!(sanitize_username(disguised), "owner", "{disguised:?}");
+    }
+    // Every kind of space is a plain one.
+    assert_eq!(sanitize_username("old\u{00A0}oak"), "old oak");
+    // ...and a name made only of the invisible is no name.
+    assert_eq!(sanitize_username("\u{200B}\u{3164}\u{2800}"), "");
+    // Letters of every alphabet the game's font draws are untouched.
+    assert_eq!(sanitize_username("Шамхан"), "Шамхан");
 }

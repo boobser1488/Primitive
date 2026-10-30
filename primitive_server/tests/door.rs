@@ -975,6 +975,22 @@ async fn a_name_that_came_and_did_nothing_leaves_no_profile_behind() {
 }
 
 #[tokio::test]
+async fn a_name_with_nothing_drawable_in_it_is_refused_rather_than_shared() {
+    // It used to become "player": one profile and one pack for everybody
+    // whose name was blank or invisible.
+    let server = primitive_server::start(settings(), shared()).await.expect("start");
+    let address = server.address().to_string();
+    for blank in ["", "   ", "\u{200B}\u{2060}"] {
+        let mut nobody = Client::knock(&address, Login::named(blank)).await;
+        assert!(
+            matches!(first_word(&mut nobody).await, ServerMessage::Rejected(_)),
+            "{blank:?} was let in"
+        );
+    }
+    server.stop().await;
+}
+
+#[tokio::test]
 async fn a_server_where_everyone_is_an_operator_will_not_listen_beyond_this_machine() {
     // `local_operator` is the singleplayer world's switch, and safe only
     // because that world is bound to loopback. On an address the network

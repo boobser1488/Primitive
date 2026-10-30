@@ -184,6 +184,13 @@ fn to_dynamic(value: Value) -> Dynamic {
 /// infinite loop gets aborted instead of freezing the server.
 #[cfg(feature = "plugins")]
 const MAX_OPERATIONS: u64 = 200_000;
+
+/// The longest string a script may make, in bytes. See `PluginHost::new`.
+#[cfg(feature = "plugins")]
+const MAX_SCRIPT_STRING_BYTES: usize = 64 * 1024;
+/// The most entries one array or map in a script may hold.
+#[cfg(feature = "plugins")]
+const MAX_SCRIPT_COLLECTION: usize = 4096;
 /// Plugins whose hooks keep failing get disabled rather than spamming
 /// the log forever.
 #[cfg(feature = "plugins")]
@@ -480,6 +487,21 @@ impl PluginHost {
         // Depth limits keep a malformed script from blowing the stack
         // while parsing.
         engine.set_max_expr_depths(64, 64);
+        // **No running text as a script.** `eval` is the one door from a
+        // string into code, and the strings a plugin handles are mostly a
+        // player's: a chat line, a window's answer, a name. One plugin that
+        // ever handed one to `eval` would run whatever a player typed, with
+        // every function the host gave it. Nothing a plugin does needs it.
+        engine.disable_symbol("eval");
+        // **Sizes, not just steps.** The operation limit counts steps, and
+        // doubling a string twenty-six times is twenty-six steps and sixty-
+        // four megabytes; an array or a map grows the same way. A window's
+        // longest text is three hundred characters and a stored value is a
+        // line of state, so these are far past anything honest and far
+        // short of anything that hurts.
+        engine.set_max_string_size(MAX_SCRIPT_STRING_BYTES);
+        engine.set_max_array_size(MAX_SCRIPT_COLLECTION);
+        engine.set_max_map_size(MAX_SCRIPT_COLLECTION);
 
         register_api(&mut engine, Arc::clone(&state));
 

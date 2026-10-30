@@ -4158,18 +4158,64 @@ impl ServerMessage {
 
 /// Trims/sanitises a username before it's shown to other players or
 /// written to a log. Runs on the *server* -- a client can send anything.
+///
+/// **Empty when nothing is left, and the server refuses an empty name.** It
+/// used to become "player", so every name made only of characters this
+/// strips was one shared name -- one profile, one pack, one set of rights,
+/// for everybody who typed one.
+///
+/// What goes, besides control characters: **characters that draw
+/// nothing** (`invisible`). A name is how players tell each other apart,
+/// and "owner" with a zero-width space in it is a different identity that
+/// reads, in chat and over a head, exactly as the owner. Every kind of
+/// space becomes a plain one, for the same reason.
 pub fn sanitize_username(raw: &str) -> String {
     let cleaned: String = raw
         .chars()
-        .filter(|c| !c.is_control())
+        .filter(|c| !c.is_control() && !invisible(*c))
+        .map(|c| if c.is_whitespace() { ' ' } else { c })
         .take(MAX_USERNAME_LEN)
         .collect();
-    let cleaned = cleaned.trim().to_string();
-    if cleaned.is_empty() {
-        "player".to_string()
-    } else {
-        cleaned
-    }
+    cleaned.trim().to_string()
+}
+
+/// Whether a character draws nothing: Unicode's format characters (Cf --
+/// the zero-width ones, the direction marks and overrides, the word
+/// joiner, the byte-order mark, the tags) and the other invisible ones a
+/// name could hide in (the combining grapheme joiner, the variation
+/// selectors, the Hangul fillers, the Mongolian ones, the Braille blank).
+/// The standard library has no category table; this is the list, from
+/// Unicode 15's Cf and its Default_Ignorable_Code_Point.
+pub fn invisible(c: char) -> bool {
+    matches!(
+        c as u32,
+        0x00AD
+            | 0x034F
+            | 0x0600..=0x0605
+            | 0x061C
+            | 0x06DD
+            | 0x070F
+            | 0x0890..=0x0891
+            | 0x08E2
+            | 0x115F..=0x1160
+            | 0x17B4..=0x17B5
+            | 0x180B..=0x180F
+            | 0x200B..=0x200F
+            | 0x202A..=0x202E
+            | 0x2060..=0x206F
+            | 0x2800
+            | 0x3164
+            | 0xFE00..=0xFE0F
+            | 0xFEFF
+            | 0xFFA0
+            | 0xFFF0..=0xFFFB
+            | 0x110BD
+            | 0x110CD
+            | 0x13430..=0x1343F
+            | 0x1BCA0..=0x1BCA3
+            | 0x1D173..=0x1D17A
+            | 0xE0000..=0xE0FFF
+    )
 }
 
 pub fn sanitize_chat(raw: &str) -> String {

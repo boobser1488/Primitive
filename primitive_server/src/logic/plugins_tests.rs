@@ -252,3 +252,42 @@ fn plugins_load_in_a_deterministic_order() {
     let names: Vec<&str> = host.plugins().iter().map(|p| p.name.as_str()).collect();
     assert_eq!(names, vec!["aaa", "bbb", "ccc"]);
 }
+
+/// Loads one script without insisting it loads, and fires `on_tick` once.
+fn tick_once(script: &str) -> Vec<Effect> {
+    let dir = tempdir::TempDir::new();
+    let folder = dir.path().join("limits");
+    std::fs::create_dir_all(&folder).unwrap();
+    std::fs::write(folder.join("plugin.toml"), "name = \"limits\"\nversion = \"1.0\"\n").unwrap();
+    std::fs::write(folder.join("main.rhai"), script).unwrap();
+    let mut host = PluginHost::new();
+    host.load_dir(dir.path());
+    host.fire("on_tick", vec![Value::Int(1)], &HostView::default()).1
+}
+
+fn logged(effects: &[Effect]) -> Vec<String> {
+    effects
+        .iter()
+        .filter_map(|e| match e {
+            Effect::Log { text, .. } => Some(text.clone()),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn a_script_cannot_run_text_as_a_script() {
+    // `eval` runs a string as code: a plugin that ever passed a player's
+    // words to it would run whatever the player typed, with every function
+    // the plugin has.
+    let effects = tick_once(r#"fn on_tick(t) { eval("log(\"ran\")"); }"#);
+    assert!(!logged(&effects).iter().any(|l| l == "ran"), "{effects:?}");
+}
+
+#[test]
+fn a_script_cannot_grow_a_string_without_end() {
+    // Doubled twenty-six times, a letter is sixty-four megabytes in a few
+    // dozen operations: the operation limit never sees it coming.
+    let effects = tick_once(r#"fn on_tick(t) { let s = "x"; for i in 0..26 { s += s; } log("grew " + s.len()); }"#);
+    assert!(!logged(&effects).iter().any(|l| l.starts_with("grew")), "{:?}", logged(&effects));
+}
