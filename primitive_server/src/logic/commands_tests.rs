@@ -253,6 +253,19 @@ fn players_can_run_the_harmless_ones() {
 }
 
 #[test]
+fn everyone_who_ever_played_and_where_they_left_is_for_operators_only() {
+    // `/profiles` is every name the server has seen and the place each
+    // logged out at -- where they sleep, on a server where anybody may
+    // walk up to a sleeping body.
+    for line in ["/profiles", "/players", "/whois"] {
+        let response = authorize(parse(line).unwrap(), Permission::Player, Some(1));
+        assert!(matches!(response, Response::Denied(_)), "{line} was open to a player: {response:?}");
+        let response = authorize(parse(line).unwrap(), Permission::Operator, Some(1));
+        assert!(!matches!(response, Response::Denied(_)), "{line} was taken from the operator");
+    }
+}
+
+#[test]
 fn the_console_is_an_operator_but_has_no_body() {
     let stop = authorize(parse("/stop").unwrap(), Permission::Operator, None);
     assert_eq!(stop, Response::Stop);

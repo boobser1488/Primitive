@@ -6156,7 +6156,17 @@ pub fn run_command(
                     handles.len(),
                     ctx.registry.peak_players()
                 )];
+                // **Where, for an operator only.** A player's `/list` used to
+                // carry every position to a tenth of a block -- a live map of
+                // everybody, for a game whose whole design is that the world
+                // is found by walking it, and on a server where a player
+                // found is a player robbed.
+                let operator = permission == commands::Permission::Operator;
                 for handle in handles {
+                    if !operator {
+                        out.push(format!("  {}", handle.username));
+                        continue;
+                    }
                     let state = handle.player_state();
                     out.push(format!(
                         "  #{} {} at ({:.1}, {:.1}, {:.1})",

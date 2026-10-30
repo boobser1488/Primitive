@@ -783,6 +783,40 @@ async fn op_refuses_a_name_with_no_password_and_says_why() {
     server.stop().await;
 }
 
+/// Every line the server says to `client` in the next `seconds`.
+async fn server_lines(client: &mut Client, seconds: f32) -> Vec<String> {
+    client
+        .everything(seconds)
+        .await
+        .into_iter()
+        .filter_map(|m| match m {
+            ServerMessage::Chat { from: None, text, .. } => Some(text),
+            _ => None,
+        })
+        .collect()
+}
+
+#[tokio::test]
+async fn who_is_online_tells_a_player_names_and_never_where_anybody_is() {
+    let server = primitive_server::start(settings(), shared()).await.expect("start");
+    let address = server.address().to_string();
+    let mut asker = Client::knock(&address, Login::named("asker")).await;
+    assert!(matches!(first_word(&mut asker).await, ServerMessage::Welcome { .. }));
+    let mut sleeper = Client::knock(&address, Login::named("sleeper")).await;
+    assert!(matches!(first_word(&mut sleeper).await, ServerMessage::Welcome { .. }));
+    let _ = asker.everything(0.3).await;
+
+    asker.send(ClientMessage::Chat("/list".into())).await;
+    let said = server_lines(&mut asker, 1.5).await.join("\n");
+    assert!(said.contains("sleeper"), "the names are a player's to know: {said}");
+    assert!(!said.contains(" at ("), "a player was told where somebody is: {said}");
+
+    // The console -- an operator -- still sees where.
+    let console = server.console_command("/list").join("\n");
+    assert!(console.contains("sleeper") && console.contains(" at ("), "{console}");
+    server.stop().await;
+}
+
 #[tokio::test]
 async fn a_server_where_everyone_is_an_operator_will_not_listen_beyond_this_machine() {
     // `local_operator` is the singleplayer world's switch, and safe only
