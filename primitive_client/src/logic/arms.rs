@@ -586,7 +586,7 @@ impl Arms {
     /// reached somebody is drawn going on until the server's says where it
     /// went, which is a frame or two.
     ///
-    /// **A thrown thing comes back off what it met** (`throwing::comes_to_rest`),
+    /// **A thrown thing comes back off what it met** (`throwing::comes_to_rest_off`),
     /// where the server will lay it down, rather than standing in the wall
     /// point first -- unless it is a blade that sticks
     /// (`throwing::sticks_into`), which does stand in it.
@@ -610,7 +610,7 @@ impl Arms {
                     {
                         at
                     } else {
-                        primitive_shared::throwing::comes_to_rest(at, predicted.flight.velocity)
+                        primitive_shared::throwing::comes_to_rest_off(at, predicted.flight.velocity, cell)
                     };
                     predicted.landed = Some(0.0);
                 }

@@ -252,9 +252,23 @@ async fn a_player_made_an_operator_has_the_rights_on_their_next_line() {
         .expect("should start");
     let address = server.address().to_string();
 
-    let (mut socket, _) = primitive_shared::secure::connect(&address, &primitive_shared::secure::Login::named("tester"))
-        .await
-        .expect("connect");
+    // **Signed in, not merely named** (`crate::profile_says_operator`): an
+    // operator's rights count only for a session that came in by a password
+    // or a device key, and `/op` refuses a name with no password -- whoever
+    // typed a name was never proof of who it is. So the player has a
+    // password, and this device the key that password earned it, which is
+    // how a returning player walks in. What this test is about -- the rights
+    // arriving on the very next line, with no reconnect -- is unchanged.
+    let credentials = server.credentials();
+    credentials.set_password("tester", "a long enough password").expect("password");
+    let key = credentials.issue_device_key("tester");
+    let login = primitive_shared::secure::Login {
+        username: "tester".into(),
+        server_password: String::new(),
+        device_key: key,
+        mods: Vec::new(),
+    };
+    let (mut socket, _) = primitive_shared::secure::connect(&address, &login).await.expect("connect");
 
     // A plain player is refused an operator command.
     write_message(&mut socket, &ClientMessage::Chat("/say hello".to_string()))

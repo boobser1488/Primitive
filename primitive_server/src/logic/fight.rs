@@ -852,8 +852,10 @@ fn hive_struck(ctx: &Arc<Context>, thrown: BlockId, damage: f32, cell: (i32, i32
         return;
     }
     if hit.combs > 0 {
-        let left = bees::hive_holding(bees::honey_in(hive) - hit.combs);
-        if ctx.world.set_block(cell.0, cell.1, cell.2, left) {
+        // The same hive, its bark kept (`bees::with_honey`), and only if it is
+        // still the hive that was struck (`World::replace_block`).
+        let left = bees::with_honey(hive, bees::honey_in(hive) - hit.combs);
+        if ctx.world.replace_block(cell.0, cell.1, cell.2, hive, left) {
             ctx.metrics.block_edits.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
             crate::broadcast_block(ctx, cell, left);
             crate::notify_mechanics(ctx, cell.0, cell.1, cell.2);

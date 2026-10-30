@@ -77,6 +77,24 @@ impl Client {
             .expect("send");
     }
 
+    /// Reports a position `dx` blocks east of the spawn at height `y` (west
+    /// for a negative one: the test walks west, inside the spawn's own
+    /// chunk, which the server has loaded for it).
+    async fn move_along(&mut self, dx: f32, y: f32, on_ground: bool) {
+        self.sequence += 1;
+        let (x, _, z) = self.spawn;
+        self.send(ClientMessage::UpdateTransform {
+            x: f64::from(x + dx),
+            y: f64::from(y),
+            z: f64::from(z),
+            yaw: 0.0,
+            pitch: 0.0,
+            on_ground,
+            sequence: self.sequence,
+        })
+        .await;
+    }
+
     /// Reports a position, which is what drives the fall tracker.
     async fn move_to(&mut self, y: f32, on_ground: bool) {
         self.sequence += 1;
@@ -637,10 +655,14 @@ async fn a_returning_player_is_put_back_where_they_left() {
     let spawn = client.spawn;
     client.wait_for_inventory().await.expect("opening inventory");
 
-    // Wander off and stop somewhere.
+    // Wander off and stop somewhere -- **out of sight of the spawn**, and not
+    // merely up over it: a first visit that ends within eight blocks of the
+    // spawn with nothing done is not kept (`Profiles::forget_if_idle`, so
+    // one address cannot fill the save with names). A player who walked a
+    // dozen blocks off is a player whose place is owed back.
     let away = spawn.1 + 6.0;
-    for _ in 0..6 {
-        client.move_to(away, true).await;
+    for step in 1..=12 {
+        client.move_along(-(step as f32), away, true).await;
         tokio::time::sleep(Duration::from_millis(30)).await;
     }
     drop(client);

@@ -10514,7 +10514,7 @@ fn apply_animal_edit(ctx: &Arc<Context>, edit: logic::animals::Edit) {
                 if honey == 0 {
                     return;
                 }
-                (at, primitive_shared::bees::hive_holding(honey - 1))
+                (at, primitive_shared::bees::with_honey(block, honey - 1))
             }
             _ => return,
         },

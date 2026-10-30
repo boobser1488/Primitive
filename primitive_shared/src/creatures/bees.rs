@@ -125,6 +125,20 @@ pub fn hive_holding(honey: u8) -> BlockId {
     BLOCK_WILD_HIVE | (BlockId::from(honey.min(HIVE_FULL)) << VARIANT_SHIFT)
 }
 
+/// **This hive with `honey` combs left, and everything else it was kept**:
+/// above all the bark it hangs on (`types::hive_side`), which lives outside the
+/// honey's bits.
+///
+/// A raided hive used to be written back as [`hive_holding`], a hive built
+/// from nothing, and that one hangs on the north: a knife or a stone that
+/// knocked a comb out of a hive on any other side of its tree moved the whole
+/// comb to the far side of its cell, out in the air ("при броске ножа в улей
+/// тот отодвигается в воздух", 2026-10-30). The bear's forage did the same.
+#[inline]
+pub fn with_honey(hive: BlockId, honey: u8) -> BlockId {
+    (hive & !VARIANT_MASK) | (hive_holding(honey) & VARIANT_MASK)
+}
+
 /// Is this a wild hive, of any fullness?
 #[inline]
 pub fn is_hive(id: BlockId) -> bool {
@@ -312,6 +326,20 @@ mod tests {
     use super::*;
 
     const SUMMER: f32 = 22.0;
+
+    /// A hive that loses a comb stays on the bark it hung on, on every side of
+    /// its tree -- the knife that knocked a comb out moved it into the air.
+    #[test]
+    fn a_hive_robbed_of_a_comb_keeps_the_side_of_the_tree_it_hangs_on() {
+        use crate::types::{hive_against, hive_side, Facing};
+        for facing in [Facing::North, Facing::East, Facing::South, Facing::West] {
+            let hive = hive_against(hive_holding(HIVE_FULL), facing);
+            let robbed = with_honey(hive, HIVE_FULL - 1);
+            assert_eq!(hive_side(robbed), facing, "a hive on the {facing:?} moved");
+            assert_eq!(honey_in(robbed), HIVE_FULL - 1);
+            assert!(is_hive(robbed));
+        }
+    }
 
     #[test]
     fn a_wood_grows_every_shape_of_hive_and_the_same_cell_always_the_same_one() {

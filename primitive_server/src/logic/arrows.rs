@@ -26,7 +26,7 @@
 //! A stone, a stick or a knife thrown by hand (`throwing`, `fight::throw`)
 //! is an `Arrow` whose `block` is not an arrow. It flies the same flight
 //! against the same bodies, and it ends differently: **it never breaks**.
-//! Into a block it comes back off the face (`throwing::comes_to_rest`) and
+//! Into a block it comes back off the face (`throwing::comes_to_rest_off`) and
 //! is a dropped stack there; into a body it lands its blow and falls at the
 //! body's feet. Either way it is what it was, wear and all, and it is picked
 //! up the way anything dropped is -- which is the whole of "and it can be
@@ -357,7 +357,7 @@ impl Arrows {
                                         Where::Stuck { at, heading: (v.0 / speed, v.1 / speed, v.2 / speed), cell };
                                     self.arrows[index].still_for = 0.0;
                                 } else {
-                                    let rest = primitive_shared::throwing::comes_to_rest(at, flight.velocity);
+                                    let rest = primitive_shared::throwing::comes_to_rest_off(at, flight.velocity, cell);
                                     events.push(thrown(Struck::World { into: heard(into), cell }, rest));
                                     gone.push(index);
                                 }

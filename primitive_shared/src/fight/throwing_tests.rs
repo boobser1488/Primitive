@@ -231,3 +231,31 @@ fn a_pebble_of_every_rock_thrown_at_a_hive_stirs_it() {
         assert!(hit.stings > 0 || hit.combs > 0, "a hive did nothing when hit by {}", t::block_name(pebble));
     }
 }
+
+/// "бросал предметы в пещере наверх ... скользили вверх и исчезали в
+/// блоках": thrown up so that it meets a side wall at a graze, a thing comes
+/// to rest in the air in front of the wall, clear of the rock -- not inside
+/// it, where the item physics pushed it up the wall into the ceiling.
+#[test]
+fn a_thing_thrown_up_a_cave_wall_at_a_graze_comes_to_rest_in_front_of_the_wall() {
+    use crate::archery::BITES_IN;
+    let cell = (10, 40, 10);
+    // Going nearly straight up and a little toward +x, into the wall's -x face.
+    let velocity = (1.5f32, 14.0, 0.0);
+    let speed = (velocity.0 * velocity.0 + velocity.1 * velocity.1).sqrt();
+    let bite = f64::from(BITES_IN / speed);
+    let entry = (f64::from(cell.0), 40.4, 10.5);
+    let at = (entry.0 + f64::from(velocity.0) * bite, entry.1 + f64::from(velocity.1) * bite, entry.2);
+
+    let old = comes_to_rest(at, velocity);
+    assert!(old.0 > f64::from(cell.0) - 0.1, "the old rest was already clear of the wall ({old:?}), so this proves nothing");
+
+    let rest = comes_to_rest_off(at, velocity, cell);
+    assert!(
+        rest.0 <= f64::from(cell.0) - BOUNCES_BACK + 1e-9,
+        "the thing came to rest at {rest:?}, inside or against the wall at x = {}",
+        cell.0
+    );
+    // ...and at the height it met the wall, not shoved up or down it.
+    assert!((rest.1 - entry.1).abs() < 0.05, "it moved along the wall to {rest:?}");
+}

@@ -389,6 +389,9 @@ fn is_soft(id: BlockId) -> bool {
 
 /// Where a thrown thing that met a block at `at`, going `velocity`, comes
 /// to rest: [`BOUNCES_BACK`] back along the way it came.
+///
+/// Kept for a hit with no cell to go by. A hit on a block goes through
+/// [`comes_to_rest_off`], which is what the server uses.
 pub fn comes_to_rest(at: (f64, f64, f64), velocity: (f32, f32, f32)) -> (f64, f64, f64) {
     let (x, y, z) = velocity;
     let speed = (x * x + y * y + z * z).sqrt();
@@ -397,6 +400,47 @@ pub fn comes_to_rest(at: (f64, f64, f64), velocity: (f32, f32, f32)) -> (f64, f6
     }
     let back = BOUNCES_BACK / f64::from(speed);
     (at.0 - f64::from(x) * back, at.1 - f64::from(y) * back, at.2 - f64::from(z) * back)
+}
+
+/// **Where a thrown thing that met the block in `cell` comes to rest: off the
+/// face it hit, not back along its flight.**
+///
+/// The flight stops [`crate::archery::BITES_IN`] inside the cell, and the old
+/// rest went [`BOUNCES_BACK`] back along the way it came. Thrown up in a cave
+/// so that it met a side wall at a graze, the way back was nearly straight
+/// down and only a few hundredths away from the wall: the drop was left
+/// inside the rock, the item physics pushed it out the only way it found --
+/// up the wall -- and it slid into the ceiling and was gone ("бросал предметы
+/// в пещере наверх ... скользили вверх и исчезали в блоках", 2026-10-30).
+///
+/// The face is the one the flight crossed into `cell`: the point where it
+/// entered, the bite taken off, lies on one of the cell's six faces, and the
+/// nearest one is it. The drop is put [`BOUNCES_BACK`] out along that face's
+/// normal, in the air in front of it, and from there it falls as any drop.
+pub fn comes_to_rest_off(at: (f64, f64, f64), velocity: (f32, f32, f32), cell: (i32, i32, i32)) -> (f64, f64, f64) {
+    let (x, y, z) = velocity;
+    let speed = (x * x + y * y + z * z).sqrt();
+    if !speed.is_finite() || speed < 1e-4 {
+        return comes_to_rest(at, velocity);
+    }
+    let bite = f64::from(crate::archery::BITES_IN) / f64::from(speed);
+    let entry = [at.0 - f64::from(x) * bite, at.1 - f64::from(y) * bite, at.2 - f64::from(z) * bite];
+    let lo = [f64::from(cell.0), f64::from(cell.1), f64::from(cell.2)];
+    // The face nearest the entry point, and which way out of the cell it faces.
+    let mut best = (f64::INFINITY, 0usize, 0.0f64);
+    for axis in 0..3 {
+        for (side, out) in [(lo[axis], -1.0), (lo[axis] + 1.0, 1.0)] {
+            let gap = (entry[axis] - side).abs();
+            if gap < best.0 {
+                best = (gap, axis, out);
+            }
+        }
+    }
+    let (_, axis, out) = best;
+    let mut rest = entry;
+    // On the face exactly, then out along its normal.
+    rest[axis] = if out < 0.0 { lo[axis] } else { lo[axis] + 1.0 } + out * BOUNCES_BACK;
+    (rest[0], rest[1], rest[2])
 }
 
 #[cfg(test)]
