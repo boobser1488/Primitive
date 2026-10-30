@@ -1399,6 +1399,57 @@ fn a_shallow_cell_beside_a_full_one_slopes_between_them() {
     }
 }
 
+/// **Water across the joint of two walls is another body**: a full pool and
+/// a film of swamp water diagonally apart, with a whole block on both cells
+/// beside them, each keep their own height at the corner they share. The
+/// film's corner there was the average of the two -- a spike of water
+/// climbing into the corner against both walls, "наливается в углы через
+/// стены" -- for water the flow can never move across an edge.
+///
+/// And with either wall gone they are joined face to face through the gap,
+/// one body again, and the corner is their average as it always was.
+#[test]
+fn a_film_across_the_joint_of_two_walls_keeps_its_own_height_at_the_corner_the_pool_shares() {
+    use primitive_shared::fluid::{surface_height, with_depth};
+    let film = with_depth(1);
+    for wall in [BLOCK_STONE, primitive_shared::types::BLOCK_PLANKS] {
+        for (fx, fz) in [(9, 9), (7, 9), (9, 7), (7, 7)] {
+            for joined in [false, true] {
+                let out = mesh_of(&cache_of(move |x, y, z| match (x, y, z) {
+                    (_, 0..=3, _) => BLOCK_STONE,
+                    (8, 4, 8) => BLOCK_WATER,
+                    (x, 4, z) if (x, z) == (fx, fz) => film,
+                    (x, 4, 8) if x == fx => wall,
+                    (8, 4, z) if z == fz && !joined => wall,
+                    _ => BLOCK_AIR,
+                }));
+                let full = 4.0 + surface_height(BLOCK_WATER);
+                let low = 4.0 + surface_height(film);
+                // The corner both cells touch, between them.
+                let (jx, jz) = ((fx + 8 + 1) as f32 / 2.0, (fz + 8 + 1) as f32 / 2.0);
+                let at_joint: Vec<f32> = surface_corners(&out)
+                    .into_iter()
+                    .filter(|&(x, z, _)| (x - jx).abs() < 1e-5 && (z - jz).abs() < 1e-5)
+                    .map(|(_, _, y)| y)
+                    .collect();
+                let name = primitive_shared::types::block_name(wall);
+                if joined {
+                    assert!(
+                        at_joint.iter().all(|&y| (y - (full + low) / 2.0).abs() < 1e-5),
+                        "{name}, film at ({fx}, {fz}), one wall: the two joined by the gap do not meet at their mean: {at_joint:?}"
+                    );
+                } else {
+                    assert_eq!(at_joint.len(), 2, "{name}, film at ({fx}, {fz}): the pool and the film each have one corner at the joint");
+                    assert!(
+                        at_joint.iter().any(|&y| (y - full).abs() < 1e-5) && at_joint.iter().any(|&y| (y - low).abs() < 1e-5),
+                        "{name}, film at ({fx}, {fz}): across the joint of two walls the pool's corner ({full}) and the film's ({low}) were drawn at {at_joint:?}"
+                    );
+                }
+            }
+        }
+    }
+}
+
 /// A sea is nothing but full cells, and it has not moved: every
 /// corner of its surface is exactly where it was before depths were
 /// drawn.
