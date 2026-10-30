@@ -133,3 +133,27 @@ fn dung_cleared_off_a_tired_furrow_is_dug_into_it() {
     manure_the_furrow_under(&ctx, FIRE);
     assert_eq!(ctx.world.cached_block(furrow.0, furrow.1, furrow.2), Some(BLOCK_STONE));
 }
+
+/// "floating patches of ash … not affected by gravity" (itch, 1.5.1): ash
+/// lying on a bush that burnt to nothing stayed in the air, because the
+/// fire was the one edit that never asked what its cells held up.
+#[test]
+fn ash_on_a_bush_that_burns_away_does_not_stay_in_the_air() {
+    use primitive_shared::types::{BLOCK_AIR, BLOCK_ASH, BLOCK_BURNING_LEAVES};
+    let (ctx, handle, _rx) = a_hunter();
+    let bush = (4, FLOOR + 3, 4);
+    // The fire burns only where somebody is to see it.
+    let near = [(handle.id, (3.5, (FLOOR + 1) as f32, 3.5))];
+    let over = (bush.0, bush.1 + 1, bush.2);
+    assert!(ctx.world.set_block(bush.0, bush.1, bush.2, BLOCK_BURNING_LEAVES));
+    assert!(ctx.world.set_block(over.0, over.1, over.2, BLOCK_ASH));
+    ctx.wildfire.lock().unwrap().on_block_changed(bush.0, bush.1, bush.2);
+    for _ in 0..20 * 120 {
+        step_wildfire(&ctx, &near, 0.05);
+        if ctx.world.cached_block(bush.0, bush.1, bush.2) == Some(BLOCK_AIR) {
+            break;
+        }
+    }
+    assert_eq!(ctx.world.cached_block(bush.0, bush.1, bush.2), Some(BLOCK_AIR), "the bush never burnt through");
+    assert_eq!(ctx.world.cached_block(over.0, over.1, over.2), Some(BLOCK_AIR), "the ash is still hanging where the bush was");
+}

@@ -338,7 +338,16 @@ impl Arrows {
                             Some(Landed::Block { cell, at }) => {
                                 let block = world.block(cell.0, cell.1, cell.2).unwrap_or(primitive_shared::types::BLOCK_AIR);
                                 let into = into_what(block);
-                                if primitive_shared::throwing::sticks_into(arrow.block, block, flight.speed()) {
+                                // In the wood the block really has, not at its
+                                // cell's wall (`throwing::stuck_point`); a throw
+                                // past a thin post's side does not stick.
+                                let wood = primitive_shared::throwing::stuck_point(at, flight.velocity, cell, block, |dx, dy, dz| {
+                                    world
+                                        .block(cell.0 + dx, cell.1 + dy, cell.2 + dz)
+                                        .unwrap_or(primitive_shared::types::BLOCK_AIR)
+                                });
+                                let sticks = primitive_shared::throwing::sticks_into(arrow.block, block, flight.speed());
+                                if let (true, Some(at)) = (sticks, wood) {
                                     // **A blade goes in**, no breaking roll: it is
                                     // pulled out as it went in, wear and all.
                                     let speed = flight.speed().max(1e-3);

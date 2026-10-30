@@ -181,3 +181,33 @@ fn a_hold_of_half_a_second_sticks_a_knife_but_an_axe_wants_more() {
     assert!(sticks(t::BLOCK_IRON_KNIFE, false, speed_at(knife, half)));
     assert!(!sticks(t::BLOCK_IRON_AXE, false, speed_at(axe, half)), "an axe at half a hold stuck: it should be a decision how hard to throw it");
 }
+
+/// "доработай втыкание ножа в стволы ... чтобы не висел в воздухе": a blade
+/// is stopped at the cell's wall, and a bough is a post narrower than its
+/// cell, so it has to be carried on to the bark. A whole log's wall *is*
+/// its bark, and the blade goes in where it always did.
+#[test]
+fn a_knife_in_a_thin_trunk_is_in_the_bark_and_in_a_log_where_it_always_was() {
+    use crate::archery::BITES_IN;
+    let cell = (10, 40, 10);
+    let wall = (f64::from(cell.0) + f64::from(BITES_IN), 40.5, 10.5);
+    let air = |_: i32, _: i32, _: i32| t::BLOCK_AIR;
+
+    let log = stuck_point(wall, (1.0, 0.0, 0.0), cell, t::BLOCK_LOG, air).expect("a log is all wood");
+    assert!((log.0 - wall.0).abs() < 1e-4, "a knife in a log moved from its wall to {log:?}");
+
+    let bough = t::BLOCK_BOUGH;
+    let (lo, _) = crate::geometry::block_box(bough, cell.0, cell.1, cell.2).expect("a bough has wood");
+    assert!(lo[0] > cell.0 as f32 + 0.05, "this bough is not narrower than its cell, so it proves nothing");
+    let at = stuck_point(wall, (1.0, 0.0, 0.0), cell, bough, air).expect("thrown at its middle, it meets the bough");
+    let bark = f64::from(lo[0]);
+    assert!(
+        (at.0 - (bark + f64::from(BITES_IN))).abs() < 1e-3,
+        "the knife is at {} and the bark at {bark}: it hangs off the trunk",
+        at.0
+    );
+
+    // Past the post's side, close by the cell's corner: nothing to go into.
+    let corner = (f64::from(cell.0) + f64::from(BITES_IN), 40.5, f64::from(cell.2) + 0.02);
+    assert!(stuck_point(corner, (1.0, 0.0, 0.0), cell, bough, air).is_none(), "a knife stuck in the air beside a bough");
+}

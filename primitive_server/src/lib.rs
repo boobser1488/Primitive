@@ -14483,12 +14483,21 @@ pub(crate) fn step_wildfire(ctx: &Arc<Context>, players: &[(PlayerId, (f32, f32,
         wildfire.set_smouldering(smouldering);
         wildfire.step(&*ctx.world, &hearths, &feet, dt, simulation::DEFAULT_TICK_BUDGET)
     };
-    for change in &stepped.changes {
+    // **What lay on a cell that burnt away comes off it** (`collapse_unsupported`,
+    // as for a player's edit and an upheaval's). The fire was the one edit
+    // that did not ask: a bush or a twig with ash, snow or litter on it
+    // burnt to nothing, and the cover stayed where it was -- the "floating
+    // patches of ash" a player on itch found in 1.5.1.
+    let mut changes = stepped.changes;
+    let mut fallen = Vec::new();
+    for change in &changes {
         ctx.metrics.block_edits.fetch_add(1, Ordering::Relaxed);
         notify_mechanics(ctx, change.global_x, change.global_y, change.global_z);
+        fallen.extend(collapse_unsupported(ctx, change.global_x, change.global_y, change.global_z));
     }
-    if !stepped.changes.is_empty() {
-        broadcast_changes(ctx, stepped.changes);
+    changes.extend(fallen);
+    if !changes.is_empty() {
+        broadcast_changes(ctx, changes);
     }
     // **What a burnt twig held comes down** -- the limbs past it, by the
     // felling's own rule that a piece of a tree with nothing under it falls

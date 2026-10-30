@@ -313,6 +313,48 @@ pub fn sticks_into(id: BlockId, hit: BlockId, speed: f32) -> bool {
     !crate::bees::is_hive(hit) && sticks(id, crate::blocks::definition(hit).work == crate::blocks::Work::Stone, speed)
 }
 
+/// **Where a blade that stuck in `cell` is**: carried on from the cell's wall,
+/// where the flight stopped it (`archery::first_block`), to the wood the
+/// block really has in it, and [`crate::archery::BITES_IN`] into that.
+///
+/// The flight stops at the cell's wall, and the wood was not there: a tree
+/// thins as it rises (`types::branch_width`, fourteen sixteenths at the foot,
+/// then twelve, then ten), so a knife thrown at a trunk above the first cell
+/// went in a bite past the wall and stood up to three sixteenths off the bark
+/// with daylight between ("доработай втыкание ножа в стволы ... чтобы не
+/// висел в воздухе", 2026-10-30). The segment is walked through the block's
+/// own boxes (`geometry::for_each_block_box_f64`, what a body collides with)
+/// from a block back along the flight, so a full log answers its wall as
+/// before. `None` when the line through the cell misses every box -- a throw
+/// past a thin post's side -- and the blade has nothing to stick in.
+pub fn stuck_point(
+    at: (f64, f64, f64),
+    heading: (f32, f32, f32),
+    cell: (i32, i32, i32),
+    block: BlockId,
+    near: impl Fn(i32, i32, i32) -> BlockId,
+) -> Option<(f64, f64, f64)> {
+    let length = (heading.0 * heading.0 + heading.1 * heading.1 + heading.2 * heading.2).sqrt();
+    if !length.is_finite() || length < 1e-6 {
+        return None;
+    }
+    let d = (f64::from(heading.0 / length), f64::from(heading.1 / length), f64::from(heading.2 / length));
+    // From a block back, past the wall, to two blocks on: the whole cell, from
+    // any angle a throw can come at it.
+    let from = (at.0 - d.0, at.1 - d.1, at.2 - d.2);
+    let to = (at.0 + 2.0 * d.0, at.1 + 2.0 * d.1, at.2 + 2.0 * d.2);
+    let mut first: Option<f32> = None;
+    crate::geometry::for_each_block_box_f64(block, cell.0, cell.1, cell.2, near, |lo, hi| {
+        let hit = crate::archery::segment_meets_box(from, to, (lo[0], lo[1], lo[2]), (hi[0], hi[1], hi[2]));
+        if let Some(t) = hit {
+            first = Some(first.map_or(t, |f| f.min(t)));
+        }
+    });
+    let t = f64::from(first?) * 3.0;
+    let bite = f64::from(crate::archery::BITES_IN);
+    Some((from.0 + d.0 * (t + bite), from.1 + d.1 * (t + bite), from.2 + d.2 * (t + bite)))
+}
+
 /// What a thrown `id` arriving at `speed` takes off a body -- a person and
 /// an animal alike, as a punch is.
 ///
