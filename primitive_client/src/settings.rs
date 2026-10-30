@@ -1565,6 +1565,18 @@ fn nearest_stop(stops: &[i32], value: i32) -> i32 {
         .unwrap_or(0)
 }
 
+/// What the presets from MEDIUM up ask for: four samples on a desktop, two
+/// on a phone.
+///
+/// **Measured on the owner's Adreno 710** (2026-10-30, the same world and
+/// seat, 60 s a run): one sample 57 fps and a 17.6 ms frame, two samples 57
+/// and 17.7 ms, four samples 45 fps and 21.9 ms -- the solid pass alone 4.4
+/// ms dearer. A tile GPU resolves two samples in its own memory for next to
+/// nothing and pays for four, so a preset that meant "a bit nicer" was
+/// costing a phone ten frames a second. The row still goes to four for a
+/// player who asks; only what a preset picks for them moved.
+const PRESET_MSAA: u32 = if cfg!(target_os = "android") { 2 } else { 4 };
+
 /// Four on a desktop, off on a phone.
 ///
 /// It is not free, which is what the old comment on the field
@@ -2278,7 +2290,7 @@ impl Preset {
             Preset::Custom | Preset::Medium => Graphics {
                 render_distance_chunks: 6,
                 resolution_scale: Some(1.0),
-                msaa: 4,
+                msaa: PRESET_MSAA,
                 anisotropy: 4,
                 shadows: Mode::Off,
                 shadow_distance: 96.0,
@@ -2393,7 +2405,7 @@ impl Preset {
             Preset::High => Graphics {
                 render_distance_chunks: 12,
                 resolution_scale: Some(1.0),
-                msaa: 4,
+                msaa: PRESET_MSAA,
                 anisotropy: 8,
                 shadows: Mode::Hard,
                 shadow_distance: 96.0,
@@ -2434,7 +2446,7 @@ impl Preset {
             Preset::Ultra => Graphics {
                 render_distance_chunks: MAX_RENDER_DISTANCE,
                 resolution_scale: Some(1.0),
-                msaa: 4,
+                msaa: PRESET_MSAA,
                 anisotropy: 16,
                 shadows: Mode::Soft,
                 shadow_distance: 192.0,
