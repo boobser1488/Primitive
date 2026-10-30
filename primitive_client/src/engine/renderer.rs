@@ -320,6 +320,11 @@ pub struct FrameParams {
     /// how much glare, flare and shafts it makes. Nothing in every tool that
     /// never heard of it, which draws nothing over the frame.
     pub sun_fx: crate::engine::sun_fx::SunFx,
+    /// The height in the world of the water the Full step mirrors in
+    /// (`reflection::plane_for`), or none to mirror. Only the frame loop has
+    /// the blocks to find it; every tool that never heard of it mirrors
+    /// nothing and the water falls back to the screen's ray.
+    pub water_plane: Option<f64>,
 }
 
 impl Default for FrameParams {
@@ -359,6 +364,7 @@ impl Default for FrameParams {
             stars: [[0.0; 4]; 4],
             heat_haze: crate::engine::haze::Haze::default(),
             sun_fx: crate::engine::sun_fx::SunFx::default(),
+            water_plane: None,
         }
     }
 }
@@ -499,18 +505,27 @@ struct LookPipelines {
     /// was written for.
     actor_pipeline: wgpu::RenderPipeline,
     hand_pipeline: wgpu::RenderPipeline,
+    /// The sky's upper half for the water to mirror (`engine::reflection`),
+    /// from the sky's module: at the Sky step and up.
+    sky_dome_pipeline: Option<wgpu::RenderPipeline>,
+    /// The world mirrored in the water, solid and cut-out, from the
+    /// terrain's module at one sample: at the Full step.
+    mirror_pipelines: Option<(wgpu::RenderPipeline, wgpu::RenderPipeline)>,
 }
 
 impl LookPipelines {
+    #[allow(clippy::too_many_arguments)]
     fn new(
         device: &wgpu::Device,
         config: &wgpu::SurfaceConfiguration,
         chunk_pipeline_layout: &wgpu::PipelineLayout,
         sky_pipeline_layout: &wgpu::PipelineLayout,
+        water_layout: &wgpu::PipelineLayout,
         multisample: wgpu::MultisampleState,
         lighting: crate::engine::lighting::Quality,
         atlas: crate::engine::texture::AtlasSplit,
     ) -> Self {
+        let reflections = crate::engine::opt::water_reflections();
         // Compiled for the step. At Simple `specialise` hands back the
         // file's own text, borrowed, so these are the modules the game
         // compiled before the setting existed.
@@ -601,42 +616,14 @@ impl LookPipelines {
         // Neither buys a third of a level of blue. If it is ever wanted,
         // sort on the *event* -- the camera crossing a chunk boundary or
         // turning past a threshold -- not on the frame.
-        let transparent_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-            label: Some("transparent chunk pipeline"),
-            layout: Some(chunk_pipeline_layout),
-            vertex: wgpu::VertexState {
-                module: &chunk_shader,
-                entry_point: "vs_main",
-                buffers: &[Vertex::layout(), Vertex::instance_layout()],
-            },
-            fragment: Some(wgpu::FragmentState {
-                module: &chunk_shader,
-                entry_point: "fs_cutout",
-                targets: &[Some(wgpu::ColorTargetState {
-                    format: config.format,
-                    blend: Some(wgpu::BlendState::ALPHA_BLENDING),
-                    write_mask: wgpu::ColorWrites::ALL,
-                })],
-            }),
-            primitive: wgpu::PrimitiveState {
-                topology: wgpu::PrimitiveTopology::TriangleList,
-                strip_index_format: None,
-                front_face: wgpu::FrontFace::Ccw,
-                cull_mode: None,
-                polygon_mode: wgpu::PolygonMode::Fill,
-                unclipped_depth: false,
-                conservative: false,
-            },
-            depth_stencil: Some(wgpu::DepthStencilState {
-                format: depth_format(),
-                depth_write_enabled: false,
-                depth_compare: wgpu::CompareFunction::Less,
-                stencil: wgpu::StencilState::default(),
-                bias: wgpu::DepthBiasState::default(),
-            }),
-            multisample,
-            multiview: None,
-        });
+        //
+        // **Through `fs_water`, over the water's own layout** -- the
+        // terrain's two groups and the reflection's (`engine::reflection`) --
+        // because what a lid mirrors is read from pictures no other terrain
+        // pipeline binds. Blended, no depth written, nothing culled, as it
+        // always was.
+        let transparent_pipeline =
+            crate::engine::reflection::water_pipeline(device, &chunk_shader, water_layout, config.format, multisample);
 
         // The cracks on the block being mined.
         //
@@ -940,6 +927,13 @@ impl LookPipelines {
             multisample,
         );
 
+        let sky_dome_pipeline = reflections
+            .takes_the_sky()
+            .then(|| crate::engine::reflection::dome_pipeline(device, &sky_shader, sky_pipeline_layout, config.format));
+        let mirror_pipelines = reflections
+            .draws_the_mirror()
+            .then(|| crate::engine::reflection::mirror_pipelines(device, &chunk_shader, chunk_pipeline_layout, config.format));
+
         Self {
             chunk_pipeline,
             transparent_pipeline,
@@ -952,6 +946,8 @@ impl LookPipelines {
             sky_offscreen_pipeline,
             actor_pipeline,
             hand_pipeline,
+            sky_dome_pipeline,
+            mirror_pipelines,
         }
     }
 }
@@ -1614,6 +1610,17 @@ pub struct GraphicsState {
     /// Kept for the shadow pipelines, which are built when the setting
     /// is switched on rather than at startup. See `set_shadows`.
     globals_bind_group_layout: wgpu::BindGroupLayout,
+    /// The water's pipeline layout -- the terrain's two groups and the
+    /// reflection's -- and the reflection's group (`engine::reflection`).
+    water_layout: wgpu::PipelineLayout,
+    reflection_layout: wgpu::BindGroupLayout,
+    /// What the water mirrors, at this step and this frame size: the
+    /// sky's picture, the screen's copy and the mirror, and the bind group
+    /// the water reads them through. Made again with the depth buffer.
+    reflection: crate::engine::reflection::Targets,
+    /// See `LookPipelines::sky_dome_pipeline` and `mirror_pipelines`.
+    sky_dome_pipeline: Option<wgpu::RenderPipeline>,
+    mirror_pipelines: Option<(wgpu::RenderPipeline, wgpu::RenderPipeline)>,
     /// The sun's shadow map and the pipelines that draw and read it, or
     /// `None` -- the default -- when the player has not asked for
     /// shadows. See `engine::shadow`.
@@ -2576,6 +2583,7 @@ impl GraphicsState {
 
         let depth_view = create_depth_view(&device, &config, sample_count);
         let msaa_view = create_msaa_view(&device, &config, sample_count);
+        let reflection_layout = crate::engine::reflection::layout(&device);
 
         let globals_buffer = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("globals uniform buffer"),
@@ -2752,6 +2760,25 @@ impl GraphicsState {
             bind_group_layouts: &[&globals_bind_group_layout, &cloud_layout],
             push_constant_ranges: &[],
         });
+        // The atlas as the split lays it out, as every pipeline over it.
+        let water_layout = crate::engine::reflection::water_pipeline_layout(
+            &device,
+            &globals_bind_group_layout,
+            &texture_bind_group_layout,
+            &reflection_layout,
+        );
+        let reflection = crate::engine::reflection::Targets::new(
+            &device,
+            crate::engine::reflection::TargetsFor {
+                level: crate::engine::opt::water_reflections(),
+                format: config.format,
+                size: (config.width, config.height),
+                samples: sample_count,
+                depth: Some(&depth_view),
+                globals_layout: &globals_bind_group_layout,
+                layout: &reflection_layout,
+            },
+        );
         // The terrain and the sky, compiled for the player's lighting
         // step. See `LookPipelines` for why they are built out of line.
         let LookPipelines {
@@ -2766,11 +2793,14 @@ impl GraphicsState {
             sky_offscreen_pipeline,
             actor_pipeline,
             hand_pipeline,
+            sky_dome_pipeline,
+            mirror_pipelines,
         } = LookPipelines::new(
             &device,
             &config,
             &chunk_pipeline_layout,
             &sky_pipeline_layout,
+            &water_layout,
             multisample,
             lighting,
             textures.split,
@@ -2972,6 +3002,11 @@ impl GraphicsState {
             globals_buffer,
             globals_bind_group,
             globals_bind_group_layout,
+            water_layout,
+            reflection_layout,
+            reflection,
+            sky_dome_pipeline,
+            mirror_pipelines,
             // Off until `set_shadows` says otherwise, which the frame
             // loop does from the settings straight after this returns.
             shadows: None,
@@ -3098,6 +3133,7 @@ impl GraphicsState {
         // exists to avoid rather than to produce.
         self.depth_view = create_depth_view(&self.device, &self.config, count);
         self.msaa_view = create_msaa_view(&self.device, &self.config, count);
+        self.rebuild_reflection();
         // And the image the pass resolves into, made again rather than
         // handed from the old count to the new -- see `ResolvedUnder`.
         // The scene target here and now; the swapchain at the top of the
@@ -3391,7 +3427,29 @@ impl GraphicsState {
     pub fn set_water_reflections(&mut self, reflections: crate::engine::water::Reflections) {
         if crate::engine::opt::set_water_reflections(reflections) {
             self.rebuild_look();
+            // The depth buffer is read by the screen's copy at two of the
+            // steps and by nothing at the others (`reflection::depth_usage`).
+            self.depth_view = create_depth_view(&self.device, &self.config, self.sample_count);
+            self.rebuild_reflection();
         }
+    }
+
+    /// The water's pictures made again, for the step, the frame's size and
+    /// sample count and the depth buffer now in force: after anything that
+    /// makes the depth buffer again.
+    fn rebuild_reflection(&mut self) {
+        self.reflection = crate::engine::reflection::Targets::new(
+            &self.device,
+            crate::engine::reflection::TargetsFor {
+                level: crate::engine::opt::water_reflections(),
+                format: self.config.format,
+                size: (self.config.width, self.config.height),
+                samples: self.sample_count,
+                depth: Some(&self.depth_view),
+                globals_layout: &self.globals_bind_group_layout,
+                layout: &self.reflection_layout,
+            },
+        );
     }
 
     /// The shaders and every pipeline made from them, built again.
@@ -3416,10 +3474,13 @@ impl GraphicsState {
             &self.config,
             &self.chunk_pipeline_layout,
             &self.sky_pipeline_layout,
+            &self.water_layout,
             multisample,
             lighting,
             self.textures.split,
         );
+        self.sky_dome_pipeline = look.sky_dome_pipeline;
+        self.mirror_pipelines = look.mirror_pipelines;
         self.chunk_pipeline = look.chunk_pipeline;
         self.transparent_pipeline = look.transparent_pipeline;
         self.crack_pipeline = look.crack_pipeline;
@@ -3939,6 +4000,7 @@ impl GraphicsState {
         // comes back the other way round.
         self.depth_view = create_depth_view(&self.device, &self.config, self.sample_count);
         self.msaa_view = create_msaa_view(&self.device, &self.config, self.sample_count);
+        self.rebuild_reflection();
         // A new swapchain and a new scene target: both fresh, so both
         // are made under the count in force.
         self.resolved_under = ResolvedUnder { scene: self.sample_count, swapchain: self.sample_count };
@@ -3974,6 +4036,7 @@ impl GraphicsState {
         );
         self.depth_view = create_depth_view(&self.device, &self.config, self.sample_count);
         self.msaa_view = create_msaa_view(&self.device, &self.config, self.sample_count);
+        self.rebuild_reflection();
         // A new swapchain and a new scene target: both fresh, so both
         // are made under the count in force.
         self.resolved_under = ResolvedUnder { scene: self.sample_count, swapchain: self.sample_count };
@@ -4666,6 +4729,37 @@ impl GraphicsState {
         };
         self.queue
             .write_buffer(&self.globals_buffer, 0, bytemuck::bytes_of(&globals));
+        // **The mirror's own globals**: the same block, seen from under the
+        // water's plane (`reflection::mirror_view_proj`). Only at the Full
+        // step, over open water, and never from under it -- a swimmer looks
+        // up at the lid's underside, which mirrors nothing in this game.
+        let mirror_plane = params
+            .water_plane
+            .filter(|_| self.mirror_pipelines.is_some() && self.reflection.has_mirror() && !params.underwater)
+            .map(|height| (height - f64::from(origin.y)) as f32);
+        let mirror_globals = mirror_plane.map(|plane| {
+            let (view_proj, eye) = crate::engine::reflection::mirror_view_proj(
+                camera.view_to_world_about(origin).inverse(),
+                camera.fov_y_radians,
+                camera.aspect,
+                camera.z_near,
+                camera.z_far,
+                camera_rel,
+                plane,
+            );
+            Globals {
+                view_proj: view_proj.to_cols_array_2d(),
+                inv_view_proj: view_proj.inverse().to_cols_array_2d(),
+                camera_pos: [eye.x, eye.y, eye.z, globals.camera_pos[3]],
+                ..globals
+            }
+        });
+        self.reflection.write(
+            &self.queue,
+            mirror_plane,
+            (self.config.width, self.config.height),
+            mirror_globals.as_ref().map(bytemuck::bytes_of),
+        );
         // The near picture's casters read the same globals through its own
         // camera: a copy, written only on a frame that takes the picture.
         self.shadow_pictures.0 += u32::from(shadow_drawn);
@@ -4880,6 +4974,17 @@ impl GraphicsState {
             pass.draw(0..3, 0..1);
             draw_calls += 1;
         }
+        // The sky's upper half, for the water to mirror (`engine::
+        // reflection`), from the globals and the clouds the sky was just
+        // drawn with. Not under water: a lid seen from below mirrors nothing.
+        if let Some(pipeline) = self.sky_dome_pipeline.as_ref().filter(|_| !params.underwater) {
+            self.reflection.take_sky(&mut encoder, pipeline, &self.globals_bind_group, &self.cloud_bind_group);
+            draw_calls += 1;
+        }
+        // **Whether the main pass breaks before the water**, so the water's
+        // ray can read the world drawn so far: at the steps that read the
+        // screen, and never under water, where nothing is mirrored.
+        let before_water = self.reflection.world_before_the_water().filter(|_| !params.underwater);
 
         {
             let clear = wgpu::LoadOp::Clear(wgpu::Color {
@@ -4904,8 +5009,22 @@ impl GraphicsState {
                 (_, Some(target)) if shafts => &target.view,
                 _ => view,
             };
-            let color_attachment = match &self.msaa_view {
-                Some(samples) => wgpu::RenderPassColorAttachment {
+            // Broken before the water, the world goes to the reflection's own
+            // picture of it first -- resolved there, the samples kept for the
+            // water's half, or drawn there on a frame of one sample and put
+            // back on `world_view` by the copy (`reflection::Targets::copy_scene`).
+            let color_attachment = match (&self.msaa_view, before_water) {
+                (Some(samples), Some(resolved)) => wgpu::RenderPassColorAttachment {
+                    view: samples,
+                    resolve_target: Some(resolved),
+                    ops: wgpu::Operations { load: clear, store: wgpu::StoreOp::Store },
+                },
+                (None, Some(resolved)) => wgpu::RenderPassColorAttachment {
+                    view: resolved,
+                    resolve_target: None,
+                    ops: wgpu::Operations { load: clear, store: wgpu::StoreOp::Store },
+                },
+                (Some(samples), None) => wgpu::RenderPassColorAttachment {
                     view: samples,
                     resolve_target: Some(world_view),
                     ops: wgpu::Operations {
@@ -4913,7 +5032,7 @@ impl GraphicsState {
                         store: wgpu::StoreOp::Discard,
                     },
                 },
-                None => wgpu::RenderPassColorAttachment {
+                (None, None) => wgpu::RenderPassColorAttachment {
                     view: world_view,
                     resolve_target: None,
                     ops: wgpu::Operations {
@@ -4962,7 +5081,11 @@ impl GraphicsState {
                         // and conditional -- the picture cannot differ
                         // either way, a store op being what happens after
                         // every test in the pass has already run.
-                        store: wgpu::StoreOp::Discard,
+                        //
+                        // **Stored when the pass breaks before the water**:
+                        // then the water's copy reads it, and the water's
+                        // half of the pass tests against it.
+                        store: if before_water.is_some() { wgpu::StoreOp::Store } else { wgpu::StoreOp::Discard },
                     }),
                     stencil_ops: None,
                 }),
@@ -5656,6 +5779,79 @@ impl GraphicsState {
 
             mark(&mut pass, 3); // entities, items, other players, cracks
 
+            // --- the break before the water (`engine::reflection`) ---
+            //
+            // At the steps that read the screen: the world drawn so far is
+            // in `before_water` and the depth buffer, both stored. The mirror
+            // is drawn now, from under the water, into its own picture; the
+            // copy writes what the water's ray marches through; and the pass
+            // goes on with the same attachments loaded, so everything after
+            // this line is drawn exactly as it was.
+            //
+            // **After everything that writes depth and before the water**,
+            // so the ray sees the world the water lies in and not the water:
+            // a lake that mirrors itself is a lake of its own colour.
+            if before_water.is_some() {
+                drop(pass);
+                if let (Some(_), Some((solid, cutout))) = (mirror_plane, &self.mirror_pipelines) {
+                    if let Some(mut mirror) = self.reflection.mirror_pass(&mut encoder) {
+                        // Every chunk the frame draws, whole: the faces the
+                        // eye's own groups left out (`solid_ranges_facing`)
+                        // face a different eye from under the water.
+                        mirror.set_bind_group(0, &self.reflection.mirror_globals_bind, &[]);
+                        mirror.set_bind_group(1, &self.texture_bind_group, &[]);
+                        mirror.set_vertex_buffer(0, self.arena.vertex_buffer.slice(..));
+                        mirror.set_vertex_buffer(1, self.chunk_offsets.slice(..));
+                        mirror.set_index_buffer(self.arena.index_buffer.slice(..), wgpu::IndexFormat::Uint32);
+                        mirror.set_pipeline(solid);
+                        for (slot, (_, _, mesh, _)) in draw_order.iter().enumerate() {
+                            let end = if mesh.leaves_solid { mesh.twig_from } else { mesh.solid_indices };
+                            if end > 0 {
+                                mirror.draw_indexed(mesh.indices(0, end), mesh.base_vertex(), instance(slot));
+                                draw_calls += 1;
+                            }
+                        }
+                        mirror.set_pipeline(cutout);
+                        for (slot, (distance, _, mesh, _)) in draw_order.iter().enumerate() {
+                            let range = cutout_range(
+                                (mesh.solid_indices, mesh.twig_from, mesh.leaf_end, mesh.sprite_end),
+                                mesh.leaves_solid,
+                                *distance <= sprite_limit,
+                            );
+                            if !range.is_empty() {
+                                mirror.draw_indexed(mesh.indices(range.start, range.end), mesh.base_vertex(), instance(slot));
+                                draw_calls += 1;
+                            }
+                        }
+                    }
+                }
+                self.reflection.copy_scene(&mut encoder, &self.globals_bind_group, world_view);
+                draw_calls += 1;
+                let water_colour = match &self.msaa_view {
+                    Some(samples) => wgpu::RenderPassColorAttachment {
+                        view: samples,
+                        resolve_target: Some(world_view),
+                        ops: wgpu::Operations { load: wgpu::LoadOp::Load, store: wgpu::StoreOp::Discard },
+                    },
+                    None => wgpu::RenderPassColorAttachment {
+                        view: world_view,
+                        resolve_target: None,
+                        ops: wgpu::Operations { load: wgpu::LoadOp::Load, store: wgpu::StoreOp::Store },
+                    },
+                };
+                pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                    label: Some("water pass"),
+                    color_attachments: &[Some(water_colour)],
+                    depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                        view: &self.depth_view,
+                        depth_ops: Some(wgpu::Operations { load: wgpu::LoadOp::Load, store: wgpu::StoreOp::Discard }),
+                        stencil_ops: None,
+                    }),
+                    timestamp_writes: None,
+                    occlusion_query_set: None,
+                });
+            }
+
             // --- transparent pass ---
             //
             // Last, so everything it blends over has already been drawn:
@@ -5672,6 +5868,7 @@ impl GraphicsState {
                 pass.set_pipeline(&self.transparent_pipeline);
                 pass.set_bind_group(0, &self.globals_bind_group, &[]);
                 pass.set_bind_group(1, &self.texture_bind_group, &[]);
+                pass.set_bind_group(2, &self.reflection.bind_group, &[]);
                 pass.set_vertex_buffer(0, self.arena.vertex_buffer.slice(..));
                 pass.set_index_buffer(self.arena.index_buffer.slice(..), wgpu::IndexFormat::Uint32);
                 pass.set_vertex_buffer(1, self.chunk_offsets.slice(..));
@@ -5686,6 +5883,7 @@ impl GraphicsState {
                     pass.set_pipeline(&self.transparent_pipeline);
                     pass.set_bind_group(0, &self.globals_bind_group, &[]);
                     pass.set_bind_group(1, &self.texture_bind_group, &[]);
+                    pass.set_bind_group(2, &self.reflection.bind_group, &[]);
                     // Entities, other players and the mining cracks each
                     // have buffers of their own and any of them may have
                     // drawn since the solid pass, so the shared terrain
@@ -6669,10 +6867,18 @@ fn create_depth_view(
         sample_count,
         dimension: wgpu::TextureDimension::D2,
         format: depth_format(),
-        usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
+        // Read by the water's copy at the steps that read the screen, and
+        // by nothing at the others: see `reflection::depth_usage`.
+        usage: crate::engine::reflection::depth_usage(crate::engine::opt::water_reflections()),
         view_formats: &[],
     });
     texture.create_view(&wgpu::TextureViewDescriptor::default())
+}
+
+/// The size of the terrain's globals block, for the mirror's own copy of it
+/// (`reflection::Targets`).
+pub(crate) fn globals_size() -> u64 {
+    std::mem::size_of::<Globals>() as u64
 }
 
 #[cfg(test)]
@@ -6950,7 +7156,7 @@ mod resolution_scale;
 
 #[cfg(test)]
 #[path = "water_repro.rs"]
-mod water_repro;
+pub(crate) mod water_repro;
 
 /// The two-by-two drying rack in each facing, bare and hung, through the
 /// chunk mesher. A child for the reason `lod_repro` is.

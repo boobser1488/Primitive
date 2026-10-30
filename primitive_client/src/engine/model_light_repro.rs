@@ -652,10 +652,13 @@ impl<'a> Rig<'a> {
         // The game's own constructors for everything that is this build:
         // a copy of their descriptors here would be a copy free to differ.
         use crate::engine::texture::AtlasSplit;
+        // The water's layout, which `LookPipelines` builds the water over;
+        // this tool draws none.
+        let (water_layout, _) = crate::engine::reflection::for_a_tool(device, &globals_layout, &texture_layout, FORMAT);
         let steps = Quality::ALL
             .iter()
             .map(|&quality| {
-                let look = LookPipelines::new(device, &config, &terrain_layout, &sky_layout, multisample, quality, AtlasSplit::ONE);
+                let look = LookPipelines::new(device, &config, &terrain_layout, &sky_layout, &water_layout, multisample, quality, AtlasSplit::ONE);
                 let map = ShadowMap::new(
                     device,
                     &globals_layout,

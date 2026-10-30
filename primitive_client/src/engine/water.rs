@@ -44,53 +44,133 @@
 
 use glam::Vec3;
 
-/// **What a water surface gives back of the sky over it**: the row ОТРАЖЕНИЯ
-/// В ВОДЕ, and the strength `WATER_REFLECT` is compiled into the terrain
-/// shader at (`engine::opt::water_reflections`).
+/// **What a water surface gives back of what is over it**: the row
+/// ОТРАЖЕНИЯ В ВОДЕ, and the step `WATER_REFLECT` is compiled into the
+/// terrain shader at (`engine::opt::water_reflections`).
 ///
-/// Three steps in one row rather than an on/off row and a quality row
+/// Four steps in one row rather than an on/off row and a quality row
 /// beside it, for the reason `lamp_shadow::FireShadows` is one row: "off"
 /// is the bottom of the same scale, and a quality row that does nothing
 /// while its switch is off is a row a player steps and sees nothing move.
 ///
-/// What each step is, and what it costs, all of it per water fragment and
-/// nothing per triangle -- there is no second pass and no reflection
-/// texture at any step, which is what keeps a phone able to afford the
-/// middle one:
+/// What each step is -- the owner's four, after "отражения должны отражать
+/// небо и мир, а не просто цвет" -- and what it adds over the one below
+/// (`engine::reflection` has the passes, and what each was measured at):
 ///
-/// * `Off` -- the lake as it was before it reflected anything: its own
-///   picture, its depth tint and its alpha.
-/// * `Sky` -- Fresnel against the horizon's colour alone: a window looked
-///   into and a mirror looked along, for one mix. No sun on it.
-/// * `Full` -- the sky with its glow round the sun (`glow_over`) mirrored,
-///   and the sun's own glitter laid on it: what the water had before this
-///   row, and therefore the desktop's default.
+/// * `Off` (ВЫКЛ) -- one colour by Fresnel: the horizon's, as the water
+///   had at its plainest. Arithmetic on the fragment, nothing read.
+/// * `Sky` (НЕБО) -- the real sky, clouds, sun and stars, in the mirrored
+///   direction: one small picture of the sky's upper half taken each frame
+///   by the sky's own shader (`reflection::DOME_SIZE`), one fetch a
+///   fragment, and the sun's glitter on it.
+/// * `Screen` (ЭКРАН) -- what is on the screen, mirrored: a ray marched
+///   through the world as it was drawn before the water, falling back to
+///   the sky where it leaves the frame. A break in the main pass and a
+///   copy of its colour and depth.
+/// * `Full` (ПОЛНОЕ) -- the world drawn again, mirrored in the water's
+///   plane, into a picture of its own at half the size; the screen's ray
+///   and then the sky wherever the water is not on that plane.
+///
+/// **A phone is offered the first two only** (`offered`): the two above
+/// them break a tile renderer's pass and store and reload every tile of
+/// colour and depth -- the cost `heat_haze` is refused there for -- and the
+/// last draws the world twice. They would fit its texture units
+/// (`a_phone_with_the_gles_minimum_can_bind_every_array` counts them): the
+/// reason is the frame, not the binding.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Reflections {
     Off,
     Sky,
+    /// **`full` in a file is this step and not the one now called that**:
+    /// a file written before there were four steps said `full` for "the
+    /// sky with the sun on it", which was the desktop's default, and the
+    /// desktop's default is now this. Read as the top step, every desktop
+    /// that never touched the row would have started drawing the world
+    /// twice on the day it updated.
     #[default]
+    #[serde(alias = "full")]
+    Screen,
+    /// Written `world`, for the reason `Screen` reads `full`.
+    #[serde(rename = "world")]
     Full,
 }
 
 impl Reflections {
     /// Every step, cheapest first, as the row walks them.
-    pub const ALL: [Reflections; 3] = [Reflections::Off, Reflections::Sky, Reflections::Full];
+    pub const ALL: [Reflections; 4] = [Reflections::Off, Reflections::Sky, Reflections::Screen, Reflections::Full];
 
     /// The number the shader's `WATER_REFLECT` is compiled at.
     pub fn level(self) -> u32 {
         match self {
             Reflections::Off => 0,
             Reflections::Sky => 1,
-            Reflections::Full => 2,
+            Reflections::Screen => 2,
+            Reflections::Full => 3,
         }
     }
 
-    /// Walked, not wrapped, for the reason `Setting::Lighting` gives.
+    /// The steps this build offers: all four on a desktop, and on a phone
+    /// the two that leave its pass alone. See the type's note.
+    pub fn offered() -> &'static [Reflections] {
+        Self::offered_on(cfg!(target_os = "android"))
+    }
+
+    /// `offered`, for either kind of device, so a desktop test can hold
+    /// the phone's answer.
+    pub fn offered_on(phone: bool) -> &'static [Reflections] {
+        if phone {
+            &Self::ALL[..2]
+        } else {
+            &Self::ALL
+        }
+    }
+
+    /// The default for either kind of device: the sky on a phone and the
+    /// screen on a desktop, the owner's two.
+    pub fn default_on(phone: bool) -> Reflections {
+        if phone {
+            Reflections::Sky
+        } else {
+            Reflections::Screen
+        }
+    }
+
+    /// The nearest step at or under this one that a device offers: a phone
+    /// handed a desktop's file draws the sky, not a pass it never offered.
+    pub fn offered_or_below(self, phone: bool) -> Reflections {
+        let offered = Self::offered_on(phone);
+        *offered.iter().rev().find(|step| step.level() <= self.level()).unwrap_or(&offered[0])
+    }
+
+    /// Walked, not wrapped, for the reason `Setting::Lighting` gives, over
+    /// what this build offers.
     pub fn step(self, delta: i32) -> Self {
-        let at = Self::ALL.iter().position(|step| *step == self).unwrap_or(2) as i32;
-        Self::ALL[(at + delta).clamp(0, Self::ALL.len() as i32 - 1) as usize]
+        self.step_on(delta, cfg!(target_os = "android"))
+    }
+
+    /// `step`, for either kind of device.
+    pub fn step_on(self, delta: i32, phone: bool) -> Self {
+        let offered = Self::offered_on(phone);
+        let here = self.offered_or_below(phone);
+        let at = offered.iter().position(|step| *step == here).unwrap_or(0) as i32;
+        offered[(at + delta).clamp(0, offered.len() as i32 - 1) as usize]
+    }
+
+    /// Whether the sky's upper half is taken into a picture each frame.
+    pub fn takes_the_sky(self) -> bool {
+        self.level() >= Reflections::Sky.level()
+    }
+
+    /// Whether the frame breaks its pass before the water and copies the
+    /// world drawn so far, which is what the screen's ray reads.
+    pub fn reads_the_screen(self) -> bool {
+        self.level() >= Reflections::Screen.level()
+    }
+
+    /// Whether the world is drawn a second time, mirrored.
+    pub fn draws_the_mirror(self) -> bool {
+        self == Reflections::Full
     }
 }
 

@@ -7129,7 +7129,7 @@ fn terrain_patch(
 /// that has not arrived by pretending it is solid (see
 /// `face_visible`), and a patch narrower than the view is a patch
 /// whose edge is in every shot.
-fn water_world(
+pub(crate) fn water_world(
     layers: crate::engine::texture::FaceLayers,
 ) -> Vec<(ChunkPos, crate::engine::mesh::MeshBuffers)> {
     use crate::engine::mesh::{build_mesh, MeshBuffers, Neighbourhood};
@@ -10794,6 +10794,22 @@ thread_local! {
     /// the draw. A scenario's picture of a trail draws them through the
     /// game's own pipeline (`tracks::pipeline`), plain, as a frame without
     /// shadows does -- this tool has no shadow map.
+    /// The height in the world of the water the Full step mirrors in, for
+    /// the next `draw_scene` on this thread -- what the frame loop finds
+    /// with `reflection::plane_for` and a tool has to say. Taken by the
+    /// draw; without it the Full step draws no mirror and its water falls
+    /// back to the screen's ray, as the frame does over no water.
+    pub(crate) static OFFSCREEN_WATER_PLANE: std::cell::Cell<Option<f32>> = const { std::cell::Cell::new(None) };
+    /// The water reflection step the next `draw_scene`s on this thread draw
+    /// at, in place of the player's (`opt::water_reflections`): its pictures
+    /// and passes. The shader handed in must be compiled for the same step
+    /// (`opt::water_step`). Not taken by the draw -- a tool sets it once for
+    /// a run of pictures.
+    pub(crate) static OFFSCREEN_REFLECTIONS: std::cell::Cell<Option<crate::engine::water::Reflections>> =
+        const { std::cell::Cell::new(None) };
+}
+
+thread_local! {
     pub(crate) static OFFSCREEN_TRACKS: std::cell::RefCell<(Vec<crate::engine::tracks::TrackVertex>, Vec<u32>)> =
         const { std::cell::RefCell::new((Vec::new(), Vec::new())) };
 }
@@ -11152,8 +11168,23 @@ pub(crate) fn draw_scene_in_water(
     );
     let cutout_pipeline =
         chunk_pipeline("fs_cutout", wgpu::BlendState::REPLACE, None, true);
-    let blended_pipeline =
-        chunk_pipeline("fs_cutout", wgpu::BlendState::ALPHA_BLENDING, None, false);
+    // **The water as the frame draws it**: `fs_water` over the water's
+    // layout, reading what the step in force mirrors (`engine::reflection`):
+    // the sky's picture, the screen's copy and the mirror, each made and
+    // taken below exactly as `render` takes them.
+    // The step a tool asked for (`OFFSCREEN_REFLECTIONS`), or the player's;
+    // the tool hands a shader compiled for it (`opt::water_step`).
+    let reflections = OFFSCREEN_REFLECTIONS.with(std::cell::Cell::get).unwrap_or_else(crate::engine::opt::water_reflections);
+    let reflection_layout = crate::engine::reflection::layout(device);
+    let water_layout =
+        crate::engine::reflection::water_pipeline_layout(device, &globals_layout, &texture_layout, &reflection_layout);
+    // A shader from before the water had an entry point of its own (a
+    // `before` read out of git) is drawn the way it was drawn then.
+    let blended_pipeline = if chunk_source.contains("fn fs_water(") {
+        crate::engine::reflection::water_pipeline(device, &chunk_shader, &water_layout, format, multisample)
+    } else {
+        chunk_pipeline("fs_cutout", wgpu::BlendState::ALPHA_BLENDING, None, false)
+    };
     // `DRAW_SCENE_CUTOUT_PREPASS=1` draws the whole cut-out the way
     // `render` draws it inside `opt::cutout_prepass`'s line: its depth,
     // then its colour over it. The picture and the timing below both.
@@ -11399,7 +11430,7 @@ pub(crate) fn draw_scene_in_water(
         sample_count: samples,
         dimension: wgpu::TextureDimension::D2,
         format: depth_format(),
-        usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
+        usage: crate::engine::reflection::depth_usage(reflections),
         view_formats: &[],
     });
     let target_view = target.create_view(&Default::default());
@@ -11444,13 +11475,65 @@ pub(crate) fn draw_scene_in_water(
         }
     };
 
+    // What the water mirrors, as `render` makes and takes it: the sky's
+    // picture before the pass, and at the steps that read the screen the
+    // pass broken before the water, the mirror drawn and the world copied.
+    let reflection = crate::engine::reflection::Targets::new(
+        device,
+        crate::engine::reflection::TargetsFor {
+            level: reflections,
+            format,
+            size: (width, height),
+            samples,
+            depth: Some(&depth_view),
+            globals_layout: &globals_layout,
+            layout: &reflection_layout,
+        },
+    );
+    let dome_pipeline = reflections
+        .takes_the_sky()
+        .then(|| crate::engine::reflection::dome_pipeline(device, &sky_shader, &sky_layout, format));
+    let mirror_pipelines = reflections
+        .draws_the_mirror()
+        .then(|| crate::engine::reflection::mirror_pipelines(device, &chunk_shader, &chunk_layout, format));
+    let mirror_plane = OFFSCREEN_WATER_PLANE.with(std::cell::Cell::take).filter(|_| !submerged).map(|height| height - origin.y);
+    let mirror_globals = mirror_plane.map(|plane| {
+        let (view_proj, eye) = crate::engine::reflection::mirror_view_proj(
+            camera.view_to_world_about(origin).inverse(),
+            camera.fov_y_radians,
+            camera.aspect,
+            camera.z_near,
+            camera.z_far,
+            camera_rel,
+            plane,
+        );
+        Globals {
+            view_proj: view_proj.to_cols_array_2d(),
+            inv_view_proj: view_proj.inverse().to_cols_array_2d(),
+            camera_pos: [eye.x, eye.y, eye.z, globals.camera_pos[3]],
+            ..globals
+        }
+    });
+    reflection.write(queue, mirror_plane, (width, height), mirror_globals.as_ref().map(bytemuck::bytes_of));
+    let before_water = reflection.world_before_the_water().filter(|_| !submerged);
     let mut encoder = device.create_command_encoder(&Default::default());
+    if let Some(pipeline) = dome_pipeline.as_ref().filter(|_| !submerged) {
+        reflection.take_sky(&mut encoder, pipeline, &globals_bind, &cloud_bind);
+    }
     {
         let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
             label: Some("menu backdrop pass"),
             color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                view: sample_target.as_ref().unwrap_or(&target_view),
-                resolve_target: sample_target.as_ref().map(|_| &target_view),
+                view: match (&sample_target, before_water) {
+                    (Some(samples), _) => samples,
+                    (None, Some(resolved)) => resolved,
+                    (None, None) => &target_view,
+                },
+                resolve_target: match (&sample_target, before_water) {
+                    (Some(_), Some(resolved)) => Some(resolved),
+                    (Some(_), None) => Some(&target_view),
+                    (None, _) => None,
+                },
                 ops: wgpu::Operations {
                     // The fog colour, which is what the frame clears
                     // to: terrain fades into exactly what is behind
@@ -11483,6 +11566,45 @@ pub(crate) fn draw_scene_in_water(
         // cut-out and blended ranges over both -- the frame's own
         // order, and it matters: water has to composite over sky.
         for stage in 0..4 {
+            // The break before the water, as `render` makes it.
+            if let (3, Some(_)) = (stage, before_water) {
+                drop(pass);
+                if let (Some(_), Some((solid, cutout))) = (mirror_plane, &mirror_pipelines) {
+                    if let Some(mut mirror) = reflection.mirror_pass(&mut encoder) {
+                        mirror.set_bind_group(0, &reflection.mirror_globals_bind, &[]);
+                        mirror.set_bind_group(1, &texture_bind, &[]);
+                        for (pipeline, stage) in [(solid, 0), (cutout, 2)] {
+                            mirror.set_pipeline(pipeline);
+                            for mesh in &uploaded {
+                                let range = stage_range(mesh, stage);
+                                if range.is_empty() {
+                                    continue;
+                                }
+                                mirror.set_vertex_buffer(0, mesh.vertices.slice(..));
+                                mirror.set_vertex_buffer(1, mesh.instance.slice(..));
+                                mirror.set_index_buffer(mesh.indices.slice(..), wgpu::IndexFormat::Uint32);
+                                mirror.draw_indexed(range, 0, 0..1);
+                            }
+                        }
+                    }
+                }
+                reflection.copy_scene(&mut encoder, &globals_bind, &target_view);
+                pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                    label: Some("menu backdrop water pass"),
+                    color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                        view: sample_target.as_ref().unwrap_or(&target_view),
+                        resolve_target: sample_target.as_ref().map(|_| &target_view),
+                        ops: wgpu::Operations { load: wgpu::LoadOp::Load, store: wgpu::StoreOp::Store },
+                    })],
+                    depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                        view: &depth_view,
+                        depth_ops: Some(wgpu::Operations { load: wgpu::LoadOp::Load, store: wgpu::StoreOp::Store }),
+                        stencil_ops: None,
+                    }),
+                    timestamp_writes: None,
+                    occlusion_query_set: None,
+                });
+            }
             if stage == 1 {
                 if backdrop.is_some() {
                     continue;
@@ -11526,6 +11648,9 @@ pub(crate) fn draw_scene_in_water(
             pass.set_pipeline(pipeline);
             pass.set_bind_group(0, &globals_bind, &[]);
             pass.set_bind_group(1, &texture_bind, &[]);
+            if stage == 3 {
+                pass.set_bind_group(2, &reflection.bind_group, &[]);
+            }
             // **Near to far for everything that writes depth, far
             // to near for the blend.** With blending the draw order
             // *is* the composite order, and `render` walks its
@@ -11558,6 +11683,141 @@ pub(crate) fn draw_scene_in_water(
             }
             }
         }
+    }
+
+    // **What the water's reflection costs, stage by stage, on this frame.**
+    //
+    // `DRAW_SCENE_REFLECTION_TIMING=<repeats>` times, each in an encoder of
+    // its own submitted and waited for, as the pass timing below does: the
+    // sky's picture, the mirrored world, the copy of the screen, the break
+    // itself (a pass that loads and stores the frame's colour and depth and
+    // draws nothing, which is what breaking the main pass adds), the water
+    // drawn over the finished world, and an empty submit -- the floor every
+    // other number stands on. Medians and bests in milliseconds, after as
+    // many rounds again unmeasured. The frame
+    // is left as drawn: the water stage draws over a copy of it.
+    if let Some(repeats) = std::env::var("DRAW_SCENE_REFLECTION_TIMING")
+        .ok()
+        .and_then(|v| v.parse::<usize>().ok())
+        .filter(|n| *n > 0)
+    {
+        queue.submit(std::iter::once(std::mem::replace(&mut encoder, device.create_command_encoder(&Default::default())).finish()));
+        device.poll(wgpu::Maintain::Wait);
+        let mut order: Vec<&Uploaded> = uploaded.iter().collect();
+        order.sort_by(|a, b| b.distance_squared.total_cmp(&a.distance_squared));
+        let scratch = device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("reflection timing scratch"),
+            size: wgpu::Extent3d { width, height, depth_or_array_layers: 1 },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
+            view_formats: &[],
+        });
+        let scratch_view = scratch.create_view(&Default::default());
+        let time = |record: &dyn Fn(&mut wgpu::CommandEncoder)| -> (f64, f64) {
+            let mut times = Vec::with_capacity(repeats);
+            // As many again unmeasured first: a card that has been idle
+            // clocks down, and the first dozen of anything are its waking.
+            for round in 0..repeats * 2 {
+                let mut encoder = device.create_command_encoder(&Default::default());
+                record(&mut encoder);
+                let started = std::time::Instant::now();
+                queue.submit(std::iter::once(encoder.finish()));
+                device.poll(wgpu::Maintain::Wait);
+                if round >= repeats {
+                    times.push(started.elapsed().as_secs_f64() * 1000.0);
+                }
+            }
+            times.sort_by(|a, b| a.total_cmp(b));
+            (times[0], times[times.len() / 2])
+        };
+        let empty = time(&|_| {});
+        let dome = dome_pipeline.as_ref().map(|pipeline| time(&|encoder| reflection.take_sky(encoder, pipeline, &globals_bind, &cloud_bind)));
+        let mirror = mirror_pipelines.as_ref().filter(|_| mirror_plane.is_some()).map(|(solid, cutout)| {
+            time(&|encoder| {
+                if let Some(mut mirror) = reflection.mirror_pass(encoder) {
+                    mirror.set_bind_group(0, &reflection.mirror_globals_bind, &[]);
+                    mirror.set_bind_group(1, &texture_bind, &[]);
+                    for (pipeline, stage) in [(solid, 0), (cutout, 2)] {
+                        mirror.set_pipeline(pipeline);
+                        for mesh in &uploaded {
+                            let range = stage_range(mesh, stage);
+                            if !range.is_empty() {
+                                mirror.set_vertex_buffer(0, mesh.vertices.slice(..));
+                                mirror.set_vertex_buffer(1, mesh.instance.slice(..));
+                                mirror.set_index_buffer(mesh.indices.slice(..), wgpu::IndexFormat::Uint32);
+                                mirror.draw_indexed(range, 0, 0..1);
+                            }
+                        }
+                    }
+                }
+            })
+        });
+        let copy = before_water.map(|_| time(&|encoder| reflection.copy_scene(encoder, &globals_bind, &scratch_view)));
+        let break_cost = before_water.map(|_| {
+            time(&|encoder| {
+                let _pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                    label: Some("reflection timing break"),
+                    color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                        view: sample_target.as_ref().unwrap_or(&target_view),
+                        resolve_target: sample_target.as_ref().map(|_| &target_view),
+                        ops: wgpu::Operations { load: wgpu::LoadOp::Load, store: wgpu::StoreOp::Store },
+                    })],
+                    depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                        view: &depth_view,
+                        depth_ops: Some(wgpu::Operations { load: wgpu::LoadOp::Load, store: wgpu::StoreOp::Store }),
+                        stencil_ops: None,
+                    }),
+                    timestamp_writes: None,
+                    occlusion_query_set: None,
+                });
+            })
+        });
+        let water = time(&|encoder| {
+            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("reflection timing water"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: sample_target.as_ref().unwrap_or(&target_view),
+                    resolve_target: sample_target.as_ref().map(|_| &target_view),
+                    ops: wgpu::Operations { load: wgpu::LoadOp::Load, store: wgpu::StoreOp::Store },
+                })],
+                depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                    view: &depth_view,
+                    depth_ops: Some(wgpu::Operations { load: wgpu::LoadOp::Load, store: wgpu::StoreOp::Store }),
+                    stencil_ops: None,
+                }),
+                timestamp_writes: None,
+                occlusion_query_set: None,
+            });
+            pass.set_pipeline(&blended_pipeline);
+            pass.set_bind_group(0, &globals_bind, &[]);
+            pass.set_bind_group(1, &texture_bind, &[]);
+            pass.set_bind_group(2, &reflection.bind_group, &[]);
+            for mesh in &order {
+                let range = stage_range(mesh, 3);
+                if !range.is_empty() {
+                    pass.set_vertex_buffer(0, mesh.vertices.slice(..));
+                    pass.set_vertex_buffer(1, mesh.instance.slice(..));
+                    pass.set_index_buffer(mesh.indices.slice(..), wgpu::IndexFormat::Uint32);
+                    pass.draw_indexed(range, 0, 0..1);
+                }
+            }
+        });
+        let show = |name: &str, at: Option<(f64, f64)>| match at {
+            Some((best, median)) => format!("{name} {median:.3} ({best:.3} best)"),
+            None => format!("{name} -"),
+        };
+        println!(
+            "[reflection timing] {reflections:?} at {width}x{height}x{samples}: {}; {}; {}; {}; {}; {} -- ms, median of {repeats}",
+            show("empty submit", Some(empty)),
+            show("sky picture", dome),
+            show("mirror", mirror),
+            show("copy", copy),
+            show("break", break_cost),
+            show("water", Some(water)),
+        );
     }
 
     // **What the opaque and the cut-out pass each cost, on this frame.**

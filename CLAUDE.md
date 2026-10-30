@@ -91,7 +91,8 @@ interface looks right and stops responding where it is drawn.
   split at 256 beside the same scene whole; they must match to the byte.
   Eight arrays plus the terrain's four other textures (the near shadow map
   made it four) is twelve of the sixteen texture units GLES promises a
-  fragment stage.
+  fragment stage. The water's three reflection pictures (`engine::reflection`)
+  are read by `fs_water` alone, which binds no shadow map: eleven there.
 - **Asset paths in an APK must be ASCII**, because `AAssetManager_open` takes
   a C string. The packaging script skips anything else, loudly.
 - **`shader.wgsl` is longer than a SPIR-V instruction**, and that once

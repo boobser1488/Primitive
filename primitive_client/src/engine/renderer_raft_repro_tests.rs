@@ -277,7 +277,10 @@ fn what_a_raft_looks_like_with_people_aboard() {
         alpha_mode: wgpu::CompositeAlphaMode::Auto,
         view_formats: vec![],
     };
-    let look = LookPipelines::new(device, &config, &terrain_layout, &sky_layout, wgpu::MultisampleState::default(), quality, crate::engine::texture::AtlasSplit::ONE);
+    // The water's own layout and pictures, at the sky's step: see
+    // `reflection::for_a_tool`.
+    let (water_layout, water) = crate::engine::reflection::for_a_tool(device, &globals_layout, &texture_layout, FORMAT);
+    let look = LookPipelines::new(device, &config, &terrain_layout, &sky_layout, &water_layout, wgpu::MultisampleState::default(), quality, crate::engine::texture::AtlasSplit::ONE);
     let zero_offset = buffer(device, "raft zero offset", bytemuck::cast_slice(&[[0.0f32; 4]]), wgpu::BufferUsages::VERTEX);
     let offsets: Vec<[f32; 4]> = meshes.iter().map(|(min, _)| [min[0] - ORIGIN.x, -ORIGIN.y, min[2] - ORIGIN.z, 0.0]).collect();
     let chunk_offsets = buffer(device, "raft chunk offsets", bytemuck::cast_slice(&offsets), wgpu::BufferUsages::VERTEX);
@@ -367,6 +370,9 @@ fn what_a_raft_looks_like_with_people_aboard() {
             queue.write_buffer(&globals_buffer, 0, bytemuck::bytes_of(&globals));
 
             let mut encoder = device.create_command_encoder(&Default::default());
+            if let Some(dome) = &look.sky_dome_pipeline {
+                water.take_sky(&mut encoder, dome, &globals_bind, &cloud_bind);
+            }
             {
                 let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                     label: Some("raft main pass"),
@@ -414,6 +420,7 @@ fn what_a_raft_looks_like_with_people_aboard() {
                 pass.set_index_buffer(actor_ib.slice(..), wgpu::IndexFormat::Uint32);
                 pass.draw_indexed(0..ai.len() as u32, 0, 0..1);
                 // And the water over all of it, last, as `render` blends it.
+                pass.set_bind_group(2, &water.bind_group, &[]);
                 chunk.draw(&mut pass, &look.transparent_pipeline, |mesh| (mesh.sprite_end, mesh.num_indices));
             }
             queue.submit(std::iter::once(encoder.finish()));
@@ -680,7 +687,10 @@ fn what_a_horse_looks_like_wild_saddled_and_ridden() {
         alpha_mode: wgpu::CompositeAlphaMode::Auto,
         view_formats: vec![],
     };
-    let look = LookPipelines::new(device, &config, &terrain_layout, &sky_layout, wgpu::MultisampleState::default(), quality, crate::engine::texture::AtlasSplit::ONE);
+    // The water's own layout and pictures, at the sky's step: see
+    // `reflection::for_a_tool`.
+    let (water_layout, water) = crate::engine::reflection::for_a_tool(device, &globals_layout, &texture_layout, FORMAT);
+    let look = LookPipelines::new(device, &config, &terrain_layout, &sky_layout, &water_layout, wgpu::MultisampleState::default(), quality, crate::engine::texture::AtlasSplit::ONE);
     let zero_offset = buffer(device, "raft zero offset", bytemuck::cast_slice(&[[0.0f32; 4]]), wgpu::BufferUsages::VERTEX);
     let offsets: Vec<[f32; 4]> = meshes.iter().map(|(min, _)| [min[0] - ORIGIN.x, -ORIGIN.y, min[2] - ORIGIN.z, 0.0]).collect();
     let chunk_offsets = buffer(device, "raft chunk offsets", bytemuck::cast_slice(&offsets), wgpu::BufferUsages::VERTEX);
@@ -770,6 +780,9 @@ fn what_a_horse_looks_like_wild_saddled_and_ridden() {
             queue.write_buffer(&globals_buffer, 0, bytemuck::bytes_of(&globals));
 
             let mut encoder = device.create_command_encoder(&Default::default());
+            if let Some(dome) = &look.sky_dome_pipeline {
+                water.take_sky(&mut encoder, dome, &globals_bind, &cloud_bind);
+            }
             {
                 let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                     label: Some("raft main pass"),
@@ -817,6 +830,7 @@ fn what_a_horse_looks_like_wild_saddled_and_ridden() {
                 pass.set_index_buffer(actor_ib.slice(..), wgpu::IndexFormat::Uint32);
                 pass.draw_indexed(0..ai.len() as u32, 0, 0..1);
                 // And the water over all of it, last, as `render` blends it.
+                pass.set_bind_group(2, &water.bind_group, &[]);
                 chunk.draw(&mut pass, &look.transparent_pipeline, |mesh| (mesh.sprite_end, mesh.num_indices));
             }
             queue.submit(std::iter::once(encoder.finish()));

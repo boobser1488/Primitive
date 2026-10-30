@@ -120,7 +120,9 @@ fn the_two_shaders_read_the_same_sun_block() {
 #[test]
 fn the_sky_and_the_glare_find_the_cloud_in_one_function() {
     let source = include_str!("sky.wgsl").replace("\r\n", "\n");
-    let fs_sky = source.split("fn fs_sky(").nth(1).expect("fs_sky").split("\n}\n").next().unwrap();
+    // The sky's body is `sky_in` now: `fs_sky` and the water's picture of
+    // the sky (`fs_sky_dome`) both draw through it.
+    let fs_sky = source.split("fn sky_in(").nth(1).expect("sky_in").split("\n}\n").next().unwrap();
     assert!(fs_sky.contains("deck_at(dir, overcast)"), "fs_sky no longer draws the deck through deck_at");
     assert!(!fs_sky.contains("let layer_height"), "fs_sky works the deck out on its own again");
     let cover = source.split("fn cloud_cover(").nth(1).expect("cloud_cover").split("\n}\n").next().unwrap();
@@ -146,6 +148,9 @@ fn the_sun_shaders_compile_for_a_phone() {
             &[
                 (naga::ShaderStage::Vertex, "vs_sky"),
                 (naga::ShaderStage::Fragment, "fs_sky"),
+                // The water's sky, which a phone takes at its Sky step.
+                (naga::ShaderStage::Vertex, "vs_sky_dome"),
+                (naga::ShaderStage::Fragment, "fs_sky_dome"),
                 (naga::ShaderStage::Vertex, "vs_sun_fx"),
                 (naga::ShaderStage::Fragment, "fs_sun_fx"),
             ],

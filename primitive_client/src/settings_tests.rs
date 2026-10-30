@@ -543,3 +543,63 @@ fn the_chart_is_the_planets_default_and_an_old_file_that_never_chose_opens_on_it
     let written = toml::to_string_pretty(&never_chose).expect("settings write");
     assert_eq!(ClientSettings::parse(&written, "test").planet_style, PlanetStyle::Chart);
 }
+
+/// **Every water reflection step comes back out of the file it was written
+/// to**, through the whole settings round trip -- and a file written before
+/// there were four steps keeps its meaning: its `full` was the desktop's
+/// default and is read as the desktop's default now (`Reflections::Screen`),
+/// not as the step that draws the world twice.
+#[test]
+fn every_water_reflection_step_survives_the_settings_file_and_an_old_full_is_the_screen() {
+    use crate::engine::water::Reflections;
+    for step in Reflections::ALL {
+        let settings = ClientSettings { water_reflections: step, ..ClientSettings::default() };
+        let written = toml::to_string(&settings).expect("settings must serialise");
+        let mut read: ClientSettings = toml::from_str(&written).expect("settings must parse");
+        read.sanitize();
+        let wanted = step.offered_or_below(cfg!(target_os = "android"));
+        assert_eq!(read.water_reflections, wanted, "{step:?} came back as {:?}:\n{written}", read.water_reflections);
+    }
+    for (old, now) in [("off", Reflections::Off), ("sky", Reflections::Sky), ("full", Reflections::Screen)] {
+        let read: ClientSettings = toml::from_str(&format!("water_reflections = \"{old}\"")).expect("an old file");
+        assert_eq!(read.water_reflections, now, "an old file's {old:?}");
+    }
+    let unset: ClientSettings = toml::from_str("username = \"Ada\"").expect("a file without the row");
+    assert_eq!(unset.water_reflections, Reflections::default_on(cfg!(target_os = "android")));
+}
+
+/// **The sky on a phone and the screen on a desktop**, the owner's two; a
+/// phone offered nothing that breaks its pass, and every walk of the row on
+/// either kind of device landing on a step that device offers -- for every
+/// step a file could hold and every push of the arrows, which is the whole
+/// of the row's domain.
+#[test]
+fn a_phone_defaults_to_the_sky_and_a_desktop_to_the_screen_and_the_row_only_walks_what_each_offers() {
+    use crate::engine::water::Reflections;
+    assert_eq!(Reflections::default_on(true), Reflections::Sky);
+    assert_eq!(Reflections::default_on(false), Reflections::Screen);
+    assert_eq!(ClientSettings::default().water_reflections, Reflections::default_on(cfg!(target_os = "android")));
+    assert_eq!(Reflections::offered_on(true), &[Reflections::Off, Reflections::Sky]);
+    assert_eq!(Reflections::offered_on(false), &Reflections::ALL);
+    for phone in [true, false] {
+        let offered = Reflections::offered_on(phone);
+        assert!(offered.contains(&Reflections::default_on(phone)), "the default is not on the row");
+        assert!(offered.iter().all(|step| !phone || !step.reads_the_screen()), "a phone is offered a broken pass");
+        for step in Reflections::ALL {
+            let held = step.offered_or_below(phone);
+            assert!(offered.contains(&held) && held.level() <= step.level(), "{step:?} on a phone={phone} held at {held:?}");
+            for delta in -5..=5 {
+                let walked = step.step_on(delta, phone);
+                assert!(offered.contains(&walked), "{step:?} {delta:+} walked off the row to {walked:?}");
+                let from = offered.iter().position(|s| *s == held).unwrap() as i32;
+                let to = offered.iter().position(|s| *s == walked).unwrap() as i32;
+                assert_eq!(to, (from + delta).clamp(0, offered.len() as i32 - 1), "the row wrapped or skipped");
+            }
+        }
+    }
+    // The presets never ask this build for a step it does not offer.
+    for preset in crate::settings::Preset::CHOOSABLE {
+        let step = preset.graphics().water_reflections;
+        assert!(Reflections::offered().contains(&step), "{preset:?} asks for {step:?}");
+    }
+}

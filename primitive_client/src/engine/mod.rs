@@ -98,6 +98,9 @@ pub mod mesher;
 pub mod opt;
 pub mod particles;
 pub mod plant_model;
+// What the water mirrors past one colour: the sky's picture, the screen's
+// copy and the mirrored world. See the module.
+pub mod reflection;
 pub mod relief;
 pub mod renderer;
 pub mod shadow;

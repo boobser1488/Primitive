@@ -581,7 +581,58 @@ fn fs_sky(in: SkyOut) -> @location(0) vec4<f32> {
     // by a fraction of a degree that changed every frame, which is the
     // sky visibly trembling.
     let dir = normalize(in.far_point.xyz / in.far_point.w - globals.camera_pos.xyz);
+    // The same grade the terrain ends on, so the horizon still meets the
+    // fog exactly. See `grade`.
+    return vec4<f32>(grade(sky_in(dir)), 1.0);
+}
 
+// **The sky's upper half, for the water to mirror** (`engine::reflection`):
+// the size of the picture `fs_sky_dome` fills, which `reflection::DOME_SIZE`
+// is held to by a test. Wide for the clouds along the horizon, where a lake
+// looked along mirrors the sky; short, because the rows are spent near the
+// horizon (`fs_sky_dome`) and the zenith is one colour.
+const DOME_SIZE: vec2<f32> = vec2<f32>(512.0, 128.0);
+
+// **The sky in every direction over the horizon**, one picture a frame, for
+// the water's Sky step and above (`water::Reflections`): the column is the
+// compass and the row is the height, with the height spent where a lake
+// mirrors it -- the sine of the elevation is the square of the distance up
+// from the bottom row, so a third of the rows lie in the first two degrees
+// over the horizon. `reflection_dome_uv` in shader.wgsl is the inverse.
+//
+// **The sky's own shader in another direction, and not a copy of it**: the
+// clouds, the sun's disc and the stars the player sees are the ones the
+// water shows. Ungraded, because the terrain shader grades the water it is
+// mixed into -- graded here as well, the reflection was the sky's grade
+// twice over and a shade darker and greyer than the sky over it.
+//
+// Rejected: the screen's own sky (`sky target`). It holds only what the
+// camera looks at, and a lake looked down into mirrors the sky behind and
+// above the camera, which no pixel of the frame has drawn.
+// The dome's own vertex stage: the target covered, and nothing handed on --
+// `fs_sky_dome` works its direction out of the pixel, and a vertex output no
+// stage reads is a pipeline wgpu refuses.
+@vertex
+fn vs_sky_dome(@builtin(vertex_index) index: u32) -> @builtin(position) vec4<f32> {
+    let x = f32((index << 1u) & 2u) * 2.0 - 1.0;
+    let y = f32(index & 2u) * 2.0 - 1.0;
+    return vec4<f32>(x, y, 0.0, 1.0);
+}
+
+@fragment
+fn fs_sky_dome(@builtin(position) at: vec4<f32>) -> @location(0) vec4<f32> {
+    let uv = at.xy / DOME_SIZE;
+    let up = 1.0 - uv.y;
+    let rise = up * up;
+    let around = (uv.x - 0.5) * 6.2831853;
+    let level = sqrt(max(1.0 - rise * rise, 0.0));
+    let dir = vec3<f32>(cos(around) * level, rise, sin(around) * level);
+    return vec4<f32>(sky_in(dir), 1.0);
+}
+
+// **The sky in one direction**, ungraded: the body of `fs_sky`, which is
+// what both the screen's sky and the water's picture of it are made of.
+fn sky_in(dir: vec3<f32>) -> vec3<f32> {
     let daylight = globals.sun.w;
     // The sun's *position*, which is the opposite of the direction its
     // light travels.
@@ -923,10 +974,7 @@ fn fs_sky(in: SkyOut) -> @location(0) vec4<f32> {
     if (globals.extra.z > 0.5) {
         colour = globals.fog_color.rgb;
     }
-
-    // The same grade the terrain ends on, so the horizon still meets the
-    // fog exactly. See `grade`.
-    return vec4<f32>(grade(colour), 1.0);
+    return colour;
 }
 
 // ---- the sun in the eye: glare and flare ----

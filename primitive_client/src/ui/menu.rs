@@ -927,8 +927,9 @@ pub enum Setting {
     /// wind, as the other row about what the air does to the picture.
     HeatHaze,
     /// What a water surface reflects (`engine::water::Reflections`): off,
-    /// the sky's colour, or the sky with the sun on it. Under the haze, as
-    /// the other row about what light does on its way to the eye.
+    /// the sky, what is on the screen, or the world mirrored -- the last two
+    /// never on a phone. Under the haze, as the other row about what light
+    /// does on its way to the eye.
     WaterReflections,
     /// How much a planet's horizon bends for the eye (`engine::curvature`).
     /// With the distance rows below it, because the curve is a thing seen
@@ -1175,6 +1176,7 @@ impl Setting {
                     .text(match settings.water_reflections {
                         Reflections::Off => Msg::Off,
                         Reflections::Sky => Msg::WaterReflectSky,
+                        Reflections::Screen => Msg::WaterReflectScreen,
                         Reflections::Full => Msg::WaterReflectFull,
                     })
                     .to_string()

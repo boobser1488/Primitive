@@ -34,7 +34,12 @@ fn the_world_s_colour_is_graded_as_it_leaves_each_shader_and_nowhere_else() {
     assert_eq!(lit.matches("grade(").count(), 1, "the terrain grades twice");
     assert!(body(&terrain, "fn outline_colour(").contains("grade(lit)"), "the outline is not graded");
     let sky = include_str!("sky.wgsl").replace("\r\n", "\n");
-    assert!(body(&sky, "fn fs_sky(").trim_end().ends_with("return vec4<f32>(grade(colour), 1.0);"));
+    assert!(body(&sky, "fn fs_sky(").trim_end().ends_with("return vec4<f32>(grade(sky_in(dir)), 1.0);"));
+    // The sky's colour itself is ungraded, and so is the water's picture of
+    // it (`fs_sky_dome`): the terrain grades the lid that mirrors it, and a
+    // picture graded twice is a reflection darker and greyer than its sky.
+    assert!(!body(&sky, "fn sky_in(").contains("grade("), "the sky is graded before it leaves");
+    assert!(!body(&sky, "fn fs_sky_dome(").contains("grade("), "the water's sky is graded before the water grades it");
     let particles = include_str!("particles.wgsl").replace("\r\n", "\n");
     assert!(body(&particles, "fn fs_main(").contains("grade(colour.rgb)"));
     // The hotbar and the overlay are the interface: never graded.

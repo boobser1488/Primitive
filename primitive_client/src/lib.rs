@@ -4352,6 +4352,14 @@ fn run(
                     // the same reason as the curve: only this caller knows
                     // the planet (`engine::stars`).
                     params.stars = sky.star_uniform(worldgen.latitude_degrees(player.position.z.floor() as i32));
+                    // The water the Full step mirrors in: the lid the player
+                    // is looking at (`engine::reflection::plane_for`). Only
+                    // looked for at that step -- a few hundred block lookups
+                    // nobody else needs.
+                    if engine::opt::water_reflections().draws_the_mirror() {
+                        params.water_plane =
+                            engine::reflection::plane_for(|x, y, z| chunks.block_at(x, y, z), camera.position, camera.forward());
+                    }
                     debug_stats.split(15);
                     // **The heat haze** (`engine::haze`): the hot ground
                     // under a high sun, and the fires the smoke rises from.
@@ -5546,6 +5554,8 @@ fn frame_params(
         // says so (`engine::haze`); the menu's backdrop never shimmers.
         heat_haze: crate::engine::haze::Haze::default(),
         sun_fx: crate::engine::sun_fx::SunFx::default(),
+        // Found by the frame loop, which has the blocks: see where it is set.
+        water_plane: None,
     }
 }
 

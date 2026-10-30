@@ -221,12 +221,14 @@ fn every_model_is_shaded_by_the_function_that_shades_the_ground() {
             return true;
         }
         depth > 0
-            && ["shade", "shade_lit", "actor_colour", "held_surface"]
+            && ["shade", "shade_lit", "actor_colour", "held_surface", "cutout_shaded"]
                 .iter()
                 .filter(|helper| **helper != from && body.contains(&format!("{helper}(")))
                 .any(|helper| reaches(source, helper, wanted, depth - 1))
     }
-    for entry in ["fs_cutout", "fs_held", "fs_actor", "fs_cutout_shadowed", "fs_held_shadowed", "fs_actor_shadowed"] {
+    // `fs_water` too: the water is drawn through its own entry point, which
+    // shares `fs_cutout`'s body (`cutout_shaded`) and is lit the same way.
+    for entry in ["fs_cutout", "fs_water", "fs_held", "fs_actor", "fs_cutout_shadowed", "fs_held_shadowed", "fs_actor_shadowed"] {
         assert!(reaches(source, entry, "shade_lit_sky", 4), "{entry} does not reach shade_lit_sky");
     }
     for entry in ["fs_cutout_shadowed", "fs_held_shadowed", "fs_actor_shadowed"] {
