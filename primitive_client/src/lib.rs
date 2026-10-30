@@ -222,6 +222,11 @@ enum MapHook {
     Open,
     Drag,
     Zoom,
+    /// `book`: the recipe book instead, opened and left still -- the
+    /// page a phone's rows and writing are measured on, which no hook
+    /// reached and no finger can be made to on a phone that refuses
+    /// synthetic input.
+    Book,
 }
 
 #[derive(PartialEq, Default)]
@@ -1490,7 +1495,7 @@ fn run(
     // much slower than it did" was a complaint about exactly the part it
     // left out.
     let mut autostart_play: Option<usize> = None;
-    // `PRIMITIVE_PACK=<body|pack|rucksack|learn>` opens the pack on
+    // `PRIMITIVE_PACK=<body|pack|rucksack|make|learn>` opens the pack on
     // that page once the world has stood two seconds -- with
     // `PRIMITIVE_SHOT`, a picture of the real renderer drawing it. **For
     // the reason every hook here has one**: the interface's layout is
@@ -1504,6 +1509,8 @@ fn run(
             "body" | "health" => Tab::Health,
             "pack" => Tab::Pack,
             "rucksack" | "backpack" => Tab::Backpack,
+            // The making page, which only a phone draws (`inventory_screen::phone`).
+            "make" | "crafting" => Tab::Make,
             "learn" | "path" => Tab::Learn,
             other => {
                 eprintln!("[pack] no page called \"{other}\"");
@@ -1530,6 +1537,7 @@ fn run(
         "open" | "1" => Some(MapHook::Open),
         "drag" => Some(MapHook::Drag),
         "zoom" => Some(MapHook::Zoom),
+        "book" | "recipes" => Some(MapHook::Book),
         other => {
             eprintln!("[map] no way of opening it called \"{other}\"");
             None
@@ -2494,7 +2502,8 @@ fn run(
                             }
                             let mark = player_mark(player.position.as_vec3(), camera.yaw);
                             let aspect = graphics.aspect();
-                            if journal.page() != Some(ui::journal::Tab::Map) {
+                            let page = if hook == MapHook::Book { ui::journal::Tab::Recipes } else { ui::journal::Tab::Map };
+                            if journal.page() != Some(page) {
                                 chat.close();
                                 journal.set_carries_map(true);
                                 // `PRIMITIVE_MAP_WALKED=1`: every surveyed
@@ -2503,7 +2512,7 @@ fn run(
                                 if std::env::var_os("PRIMITIVE_MAP_WALKED").is_some() {
                                     journal.explored.pretend_walked(Vec::new());
                                 }
-                                if journal.toggle(ui::journal::Tab::Map) {
+                                if journal.toggle(page) {
                                     release_cursor(&window, &mut input);
                                     input.release_all();
                                     println!("[map] open, {} chunks surveyed", journal.explored.surveyed());
