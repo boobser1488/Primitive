@@ -378,6 +378,12 @@ impl DebugStats {
         self.console_enabled = !self.console_enabled;
     }
 
+    /// The frame rate over the frames kept, or `None` before there are any:
+    /// what the developer console reads as `$fps`.
+    pub fn fps_now(&self) -> Option<f32> {
+        (!self.frame_times.is_empty()).then(|| self.fps())
+    }
+
     fn fps(&self) -> f32 {
         if self.frame_times.is_empty() {
             return 0.0;

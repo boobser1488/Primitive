@@ -62,6 +62,8 @@
 // and clips were written for one caller and say so in their names
 // (`next`, `len`), which clippy reads as a promise to the world.
 mod audio;
+// The developer console and its language. See `console`'s own note.
+pub mod console;
 pub mod engine;
 // ...but the frame's order, which is `run`'s and speaks in `run`'s own
 // private bookkeeping: a mod has the frame through `rustmod::Frame`.
@@ -264,6 +266,9 @@ struct UiKey {
     /// while it runs, the notice reports as animating instead.
     notice: Option<(u64, bool)>,
     chat: u64,
+    /// The developer console: shut, or a fingerprint of its page, its line
+    /// and its caret's blink (`Console::ui_key`).
+    console: u64,
     inventory_screen: u64,
     /// Fingerprint of every wound: the figure in the pack is coloured by
     /// them and the marks beside the health bar come and go with them, so
@@ -1315,6 +1320,19 @@ fn run(
     // What people have said, and the line being typed. Opened with
     // Enter; see the `chat` module.
     let mut chat = chat::Chat::new();
+    // The developer console, its scripts and its copy of what the process
+    // prints: see the `console` module. The copy is started here, after the
+    // system's text window has been decided (`platform::console::show`), so
+    // the two agree about where the output goes on.
+    let mut console = console::Console::new();
+    console::start_copy();
+    // Whether `cfg/autoexec.cfg` has run: once, the first frame the console
+    // is switched on -- at start, or the moment its row is.
+    let mut autoexec_done = false;
+    let mut console_step_at = Instant::now();
+    // `fps_cap`: the shortest a frame may be, or no floor.
+    let mut frame_floor: Option<Duration> = None;
+    let mut floor_at = Instant::now();
     // The last hotbar slot the server was told about. Resent only on a
     // change: the server needs it to know what a placement spends.
     let mut reported_slot = usize::MAX;
@@ -2316,6 +2334,7 @@ fn run(
                     &mut input,
                     &mut menu,
                     &mut chat,
+                    &mut console,
                     &mut journal,
                     &mut death,
                     &mut chest_screen,
@@ -2329,6 +2348,22 @@ fn run(
                 }
             }
 
+            // The developer console, open, has the wheel for its page and
+            // every click: a click on a candidate under its line takes it,
+            // and no click reaches the world under the panel -- the cursor
+            // is loose, and a loose cursor's click in the world is a blow
+            // nobody meant.
+            platform::Event::MouseWheel { lines } if console.is_open() => {
+                console.scroll_by((lines.signum() * 3.0) as i32);
+            }
+            platform::Event::MouseButton { button, pressed } if console.is_open() => {
+                if let (platform::MouseButton::Left, true, Some(at)) = (button, pressed, last_cursor) {
+                    let layout = widgets::Layout::for_screen(graphics.aspect(), graphics.ui_scale());
+                    if let Some(console::draw::Clicked::Candidate(index)) = console::draw::clicked(&console, layout, at) {
+                        console.pick(index);
+                    }
+                }
+            }
             platform::Event::MouseWheel { lines } => frame::events::on_wheel(
                 lines,
                 net.as_ref(),
@@ -2404,6 +2439,17 @@ fn run(
                     if !graphics.surface_ready() {
                         return;
                     }
+                    // `fps_cap` (the developer console): a floor under the
+                    // frame, slept off here at the top, before anything of
+                    // this frame is read -- the same place the wait for the
+                    // card is, and for the same reason (`GraphicsState::acquire`).
+                    if let Some(floor) = frame_floor {
+                        let since = floor_at.elapsed();
+                        if since < floor {
+                            std::thread::sleep(floor - since);
+                        }
+                    }
+                    floor_at = Instant::now();
                     // The server ended the session last frame. Close it
                     // down and put the reason on screen, rather than
                     // leaving a frozen world or closing the game.
@@ -2545,6 +2591,38 @@ fn run(
                                 return;
                             }
                         }
+                    }
+
+                    // ---- the developer console: its scripts' turn ----
+                    //
+                    // Every frame, the menu's as well as the world's, so an
+                    // `autoexec` runs before the first world and a `wait`
+                    // counts the frames a player sees. Nothing at all while
+                    // its row is off: a console that is switched off has no
+                    // binds and no scripts either.
+                    let console_dt = console_step_at.elapsed().as_secs_f32().min(0.25);
+                    console_step_at = Instant::now();
+                    if settings.dev_console && console::available() {
+                        if !autoexec_done {
+                            autoexec_done = true;
+                            console::commands::autoexec(&mut console, std::path::Path::new(console::commands::CFG_DIR));
+                        }
+                        let mut game = frame::console::InTheGame {
+                            settings: &mut settings,
+                            graphics: &mut graphics,
+                            camera: &mut camera,
+                            chunks: &mut chunks,
+                            light: &light,
+                            render_distance: &mut render_distance,
+                            server_view_distance,
+                            net: net.as_ref(),
+                            debug_stats: &mut debug_stats,
+                            audio: &audio,
+                            frame_floor: &mut frame_floor,
+                        };
+                        console::commands::step(&mut console, &mut game, console_dt);
+                    } else if console.is_open() {
+                        console.close();
                     }
 
                     // ---- a server's windows, on either side of `Welcome` ----
@@ -4692,6 +4770,7 @@ fn run(
                         &touch,
                         &journal,
                         &chat,
+                        &console,
                         &death,
                         &chest_screen,
                         &station_screen,
@@ -4741,6 +4820,7 @@ fn run(
                         &chest_screen,
                         &station_screen,
                         &journal,
+                        console.state.chunk_borders,
                         &mut chunks,
                         &mut graphics,
                         &mut urgent,
@@ -9156,7 +9236,6 @@ fn apply_settings(
     render_distance: &mut i32,
     server_cap: i32,
 ) {
-    camera.fov_y_radians = settings.fov_degrees.to_radians();
     graphics.set_vsync(settings.vsync);
     graphics.set_anisotropy(settings.anisotropy);
     // Before the sky, which is sized as a fraction of the frame: this
@@ -9193,6 +9272,21 @@ fn apply_settings(
     // matter. See `GraphicsState::set_fire_shadows`.
     graphics.set_fire_shadows(settings.fire_shadows);
 
+    apply_view(settings, camera, chunks, render_distance, server_cap);
+}
+
+/// The half of `apply_settings` that is about the world rather than the
+/// card: the field of view and how far the chunks are kept. Its own function
+/// so a scenario, which has a world and no card, applies a changed setting
+/// with the game's own statements (the developer console's `view`).
+pub(crate) fn apply_view(
+    settings: &ClientSettings,
+    camera: &mut Camera,
+    chunks: &mut ChunkManager,
+    render_distance: &mut i32,
+    server_cap: i32,
+) {
+    camera.fov_y_radians = settings.fov_degrees.to_radians();
     // Still capped by whatever the server said it would stream in
     // `Welcome`: asking for more than that gets the request ignored and
     // the client flagged, so the number the player sets is a request,

@@ -1612,6 +1612,15 @@ impl Bank {
             .sum()
     }
 
+    /// What the recordings hold once decoded, in bytes: the developer
+    /// console's `mem`. Zero until they are -- they decode on a thread of
+    /// their own after startup (`Bank::load_recordings`).
+    pub fn recording_bytes(&self) -> usize {
+        self.recordings
+            .get()
+            .map_or(0, |all| all.iter().flatten().map(|clip| clip.len() * std::mem::size_of::<i16>()).sum())
+    }
+
     pub fn clip_count(&self) -> usize {
         self.clips.iter().map(Vec::len).sum()
     }

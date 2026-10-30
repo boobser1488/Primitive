@@ -91,6 +91,7 @@ pub fn build(
     touch: &platform::touch::Touch,
     journal: &ui::journal::Journal,
     chat: &chat::Chat,
+    console: &crate::console::Console,
     death: &death::DeathScreen,
     chest_screen: &chest_screen::ChestScreen,
     station_screen: &station_screen::StationScreen,
@@ -173,6 +174,7 @@ pub fn build(
         notice: notice_drawn
             .map(|(text, fade)| (text_fingerprint(text), fade >= 1.0)),
         chat: chat.ui_key(now),
+        console: console.ui_key(now),
         inventory_screen: inventory_screen.ui_key(),
         wounds: wounds_fingerprint(&body.injuries),
         chest_screen: chest_screen.ui_key(),
@@ -760,6 +762,10 @@ pub fn build(
             ui_vertices,
         );
     }
+    // The developer console over everything in the world, the F3 panel
+    // included: it is what has the keyboard while it is open. Under the
+    // pause menu, which has the keyboard when it is up.
+    crate::console::draw::build_into(console, graphics.textures.font, layout, settings.language, now, ui_vertices);
     if paused {
         // Laid out rather than scaled -- see the menu
         // built for the title screen above.

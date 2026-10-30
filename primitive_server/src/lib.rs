@@ -5780,16 +5780,25 @@ fn on_the_season_day(world_time: f32, wanted: Option<&str>) -> f32 {
         eprintln!("[season] PRIMITIVE_SEASON_DAY={raw} is not a day of the year (0..40); ignored");
         return world_time;
     };
-    let year = primitive_shared::season::YEAR_DAYS;
-    let wanted_day = day.rem_euclid(year).floor();
-    let today = primitive_shared::season::day_of_year(world_time).floor();
-    let ahead = (wanted_day - today).rem_euclid(year);
-    let moved = world_time + ahead;
+    let (moved, ahead, wanted_day) = season_day_ahead(world_time, day);
     println!(
         "[season] PRIMITIVE_SEASON_DAY={raw}: the world's clock moved {ahead} day(s) on, to day {wanted_day} of the year ({})",
         primitive_shared::season::Season::at(moved).name()
     );
     moved
+}
+
+/// **Where the calendar lands for day `day` of the year**, forward only and
+/// the hour kept: the arithmetic behind both `PRIMITIVE_SEASON_DAY` and the
+/// operator's `/season`, one function so the two cannot disagree about what
+/// "day 25" means. Answers the new world time, how many days on that was, and
+/// the whole day of the year arrived at.
+fn season_day_ahead(world_time: f32, day: f32) -> (f32, f32, f32) {
+    let year = primitive_shared::season::YEAR_DAYS;
+    let wanted_day = day.rem_euclid(year).floor();
+    let today = primitive_shared::season::day_of_year(world_time).floor();
+    let ahead = (wanted_day - today).rem_euclid(year);
+    (world_time + ahead, ahead, wanted_day)
 }
 
 #[cfg(test)]
@@ -6454,6 +6463,21 @@ pub fn run_command(
                 text: text.clone(),
             });
             vec![format!("broadcast: {text}")]
+        }
+
+        // The `PRIMITIVE_SEASON_DAY` hook, while the world runs: the same
+        // arithmetic (`season_day_ahead`), the clock moved on as a night slept
+        // through moves it, and every client told at once. Saved with the
+        // world like any other day, by the save that writes the clock.
+        Response::SetSeasonDay(day) => {
+            let (moved, ahead, wanted_day) = season_day_ahead(ctx.clock.world_days(), day);
+            ctx.clock.set_world_days(moved);
+            time_changed(ctx, ctx.clock.time_of_day());
+            ctx.registry.broadcast(ctx.clock.sync());
+            vec![format!(
+                "the world's clock moved {ahead} day(s) on, to day {wanted_day} of the year ({})",
+                primitive_shared::season::Season::at(moved).name()
+            )]
         }
 
         Response::SetTime(t) => {

@@ -1067,6 +1067,7 @@ pub fn key_from_winit(code: winit::keyboard::KeyCode) -> Option<Key> {
         W::Slash => Key::Slash,
         W::PageUp => Key::PageUp,
         W::PageDown => Key::PageDown,
+        W::Backquote => Key::Backquote,
 
         _ => return None,
     })

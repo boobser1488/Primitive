@@ -102,6 +102,14 @@ pub struct ClientSettings {
     /// there whatever this says, which is how a measurement reads it.
     #[serde(default)]
     pub console: bool,
+    /// **The developer console** (`crate::console`): the key left of 1 opens
+    /// it over the world. Off by default -- it is a tool for whoever works on
+    /// the game, and a key that opens a black panel by surprise is a bug report
+    /// from everybody else. Never on a phone, which has no row for it
+    /// (`console::available`). Not the `console` above, which is the
+    /// *system's* text window beside the game.
+    #[serde(default)]
+    pub dev_console: bool,
     pub vsync: bool,
     pub fov_degrees: f32,
     pub render_distance_chunks: i32,
@@ -1868,6 +1876,7 @@ impl Default for ClientSettings {
             first_person_body: default_first_person_body(),
             chat_timestamps: false,
             console: false,
+            dev_console: false,
             vsync: true,
             fov_degrees: 70.0,
             render_distance_chunks: 6,

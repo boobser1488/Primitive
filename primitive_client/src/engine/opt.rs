@@ -273,6 +273,83 @@ fn var(name: &str) -> Option<String> {
     ENV.var(rest(name))
 }
 
+/// Every switch this module reads, by the name after `PRIMITIVE_OPT_`: what
+/// the developer console's `opt` knows, and what it answers "needs a
+/// restart" for by name rather than "no such switch".
+pub const NAMES: &[&str] = &[
+    "ANISO", "BLOCK_SHADE", "CHEAP_LIGHT", "CROWN_INSIDES", "CUTOUT_PREPASS", "DEPTH16", "DRIFT_LIT",
+    "ENTITY_WATCH", "GRADE", "GROUND", "HAZE", "HOLLOW_ROCK", "LOD", "MIP_BIAS", "NO_FOG", "NO_LIGHT",
+    "NO_MOTTLE", "NO_TEXTURE", "OWN_FIGURE_NEAR", "READOUT_EVERY_FRAME", "RESOLUTION", "SEASONS",
+    "SECTION_CULL", "SMOOTH_LEAF_SHADOW", "SNOWED_TURF", "SUN", "SUN_CURSOR", "SUN_FORCE", "TRILINEAR",
+    "TURF_LIPS", "TWIGS", "VIEW", "WATER", "WATER_LOOK",
+];
+
+/// **The switches that can change while the game runs**, from the
+/// developer console (`opt <name> <value>`).
+///
+/// Only those that are read where a change can still take effect: on every
+/// frame (the readout, the two shadow-picture watches, the grade and the
+/// haze), or when the settings are applied, which the console does again
+/// after a switch (the anisotropy and the resolution). Every other switch is
+/// compiled into a shader, decides how a mesh is built, or sizes a buffer at
+/// startup -- changing it under a running game would give a picture that is
+/// half one and half the other, which is the one thing a measurement must
+/// never be. Those stay read once (`OnceLock`), and `opt` says so by name.
+///
+/// `VIEW` and `LOD` are not here although they could be: they override
+/// settings, and the console has the settings themselves (`view`, `lod`).
+pub const LIVE: &[&str] = &["ANISO", "RESOLUTION", "HAZE", "READOUT_EVERY_FRAME", "ENTITY_WATCH", "OWN_FIGURE_NEAR", "GRADE"];
+
+/// What the console set, over what the environment said. Empty -- the case
+/// in every run nobody typed `opt` in -- costs a switch one atomic load.
+static LIVE_VALUES: std::sync::Mutex<Vec<(&'static str, String)>> = std::sync::Mutex::new(Vec::new());
+static ANY_LIVE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// What the console set `name` to, if it set it.
+pub fn live(name: &str) -> Option<String> {
+    if !ANY_LIVE.load(std::sync::atomic::Ordering::Relaxed) {
+        return None;
+    }
+    let values = LIVE_VALUES.lock().unwrap_or_else(|e| e.into_inner());
+    values.iter().find(|(n, _)| *n == name).map(|(_, v)| v.clone())
+}
+
+/// Every switch the console has set, for `opt` with no arguments.
+pub fn live_values() -> Vec<(&'static str, String)> {
+    LIVE_VALUES.lock().unwrap_or_else(|e| e.into_inner()).clone()
+}
+
+fn live_number<T: std::str::FromStr>(name: &str) -> Option<T> {
+    live(name)?.trim().parse().ok()
+}
+
+fn live_flag(name: &str) -> Option<bool> {
+    let value = live(name)?;
+    Some(!matches!(value.trim().to_ascii_lowercase().as_str(), "0" | "false" | "off" | "no" | ""))
+}
+
+/// Sets `name` (one of [`LIVE`]) to `value`, or back to what the run started
+/// with (`None`). A value the switch cannot read is refused, rather than
+/// stored and silently ignored.
+pub fn set_live(name: &str, value: Option<&str>) -> Result<(), String> {
+    let Some(&name) = LIVE.iter().find(|n| **n == name) else {
+        return Err(format!("PRIMITIVE_OPT_{name} cannot change while the game runs"));
+    };
+    if let Some(value) = value {
+        let number = matches!(name, "ANISO" | "RESOLUTION" | "HAZE");
+        if number && value.trim().parse::<f32>().is_err() {
+            return Err(format!("PRIMITIVE_OPT_{name} takes a number, not '{value}'"));
+        }
+    }
+    let mut values = LIVE_VALUES.lock().unwrap_or_else(|e| e.into_inner());
+    values.retain(|(n, _)| *n != name);
+    if let Some(value) = value {
+        values.push((name, value.trim().to_owned()));
+    }
+    ANY_LIVE.store(!values.is_empty(), std::sync::atomic::Ordering::Relaxed);
+    Ok(())
+}
+
 /// Whether a switch is on, given what it is when nobody sets it
 /// (`Env::flag_or`: anything but `0`, `false`, `off`, `no` and the empty
 /// string is on).
@@ -502,7 +579,7 @@ pub fn graded(source: std::borrow::Cow<'_, str>) -> std::borrow::Cow<'_, str> {
 /// one binary, on a desktop or a phone alike. **The fog goes with it**:
 /// they were asked for in one sentence and they are judged in one picture.
 pub fn grade() -> bool {
-    match *GRADE_OVERRIDE.get_or_init(|| tristate("PRIMITIVE_OPT_GRADE")) {
+    match live_flag("GRADE").or(*GRADE_OVERRIDE.get_or_init(|| tristate("PRIMITIVE_OPT_GRADE"))) {
         Some(forced) => forced,
         None => GRADE.load(std::sync::atomic::Ordering::Relaxed),
     }
@@ -564,7 +641,7 @@ fn specialise_at(bias: f32, source: std::borrow::Cow<'_, str>) -> std::borrow::C
 /// asked two different questions.
 pub fn anisotropy(setting: u16) -> u16 {
     static OVERRIDE: OnceLock<Option<u16>> = OnceLock::new();
-    match *OVERRIDE.get_or_init(|| number("PRIMITIVE_OPT_ANISO")) {
+    match live_number::<u16>("ANISO").or(*OVERRIDE.get_or_init(|| number("PRIMITIVE_OPT_ANISO"))) {
         Some(value) => value.clamp(1, 16),
         None => setting,
     }
@@ -581,7 +658,7 @@ pub fn anisotropy(setting: u16) -> u16 {
 /// for triangles barely moves.
 pub fn resolution_scale(setting: Option<f32>) -> Option<f32> {
     static OVERRIDE: OnceLock<Option<f32>> = OnceLock::new();
-    match *OVERRIDE.get_or_init(|| number::<f32>("PRIMITIVE_OPT_RESOLUTION")) {
+    match live_number::<f32>("RESOLUTION").or(*OVERRIDE.get_or_init(|| number::<f32>("PRIMITIVE_OPT_RESOLUTION"))) {
         // The same range the settings slider has. A scale of zero is a
         // surface of no pixels, which is a validation error rather than a
         // fast frame.
@@ -677,7 +754,9 @@ pub fn view_distance(setting: i32) -> i32 {
 /// pass.
 pub fn heat_haze() -> Option<f32> {
     static OVERRIDE: OnceLock<Option<f32>> = OnceLock::new();
-    *OVERRIDE.get_or_init(|| number::<f32>("PRIMITIVE_OPT_HAZE").map(|strength| strength.clamp(0.0, 1.0)))
+    live_number::<f32>("HAZE")
+        .or(*OVERRIDE.get_or_init(|| number::<f32>("PRIMITIVE_OPT_HAZE")))
+        .map(|strength| strength.clamp(0.0, 1.0))
 }
 
 /// **The sun's effects, at a step the environment names**
@@ -750,7 +829,7 @@ pub fn section_cull_given(override_: Option<bool>, multi_draw: bool) -> bool {
 /// See `frame::readout::gather`.
 pub fn readout_every_frame() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
-    *ON.get_or_init(|| flag_or("PRIMITIVE_OPT_READOUT_EVERY_FRAME", false))
+    live_flag("READOUT_EVERY_FRAME").unwrap_or_else(|| *ON.get_or_init(|| flag_or("PRIMITIVE_OPT_READOUT_EVERY_FRAME", false)))
 }
 
 /// **Whether the shadow picture is retaken for animals that moved** rather
@@ -758,7 +837,7 @@ pub fn readout_every_frame() -> bool {
 /// rule before. See the shadow plan in `renderer::render`.
 pub fn entity_watch() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
-    *ON.get_or_init(|| flag_or("PRIMITIVE_OPT_ENTITY_WATCH", true))
+    live_flag("ENTITY_WATCH").unwrap_or_else(|| *ON.get_or_init(|| flag_or("PRIMITIVE_OPT_ENTITY_WATCH", true)))
 }
 
 /// **Whether the player's own figure retakes only the near shadow picture**
@@ -766,7 +845,7 @@ pub fn entity_watch() -> bool {
 /// both pictures, as before.
 pub fn own_figure_near() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
-    *ON.get_or_init(|| flag_or("PRIMITIVE_OPT_OWN_FIGURE_NEAR", true))
+    live_flag("OWN_FIGURE_NEAR").unwrap_or_else(|| *ON.get_or_init(|| flag_or("PRIMITIVE_OPT_OWN_FIGURE_NEAR", true)))
 }
 
 /// **The near shadow picture's solid casters as they were before the rock

@@ -1395,6 +1395,57 @@ impl Bars {
     }
 }
 
+/// **The chunk borders round the eye**: the developer console's `chunks`.
+///
+/// Posts at every corner of the three-by-three chunks round the eye, and the
+/// eye's own chunk ringed every eight blocks from sixteen below it to sixteen
+/// above -- thin bars of the outline's own kind, in the same buffer the block
+/// outline rides in, so they cost no pass and no pipeline. Coloured unlike
+/// anything in the world (a cold blue), because a border that could be read
+/// as a fence is a border that misleads.
+///
+/// Rejected: a line pipeline. Lines are one pixel at any distance and need a
+/// feature the card may not have; bars are what the outline already is.
+pub fn chunk_borders_into(eye: glam::DVec3, origin: glam::Vec3, vertices: &mut Vec<ActorVertex>, indices: &mut Vec<u32>) {
+    const SIDE: f64 = 16.0;
+    const HALF: f32 = 0.03;
+    const COLOUR: [f32; 3] = [0.20, 0.55, 1.00];
+    let chunk_x = (eye.x / SIDE).floor();
+    let chunk_z = (eye.z / SIDE).floor();
+    let feet = eye.y.floor();
+    let at = |x: f64, y: f64, z: f64| {
+        glam::Vec3::new((x - f64::from(origin.x)) as f32, (y - f64::from(origin.y)) as f32, (z - f64::from(origin.z)) as f32)
+    };
+    let cuboid = |min: glam::Vec3, max: glam::Vec3| -> [glam::Vec3; 8] {
+        std::array::from_fn(|i| {
+            glam::Vec3::new(
+                if i & 1 == 0 { min.x } else { max.x },
+                if i & 4 == 0 { min.y } else { max.y },
+                if i & 2 == 0 { min.z } else { max.z },
+            )
+        })
+    };
+    let (low, high) = (feet - 16.0, feet + 16.0);
+    for dx in -1..=2 {
+        for dz in -1..=2 {
+            let corner = at((chunk_x + f64::from(dx)) * SIDE, low, (chunk_z + f64::from(dz)) * SIDE);
+            let top = corner + glam::Vec3::Y * (high - low) as f32;
+            push_cuboid(cuboid(corner - glam::Vec3::new(HALF, 0.0, HALF), top + glam::Vec3::new(HALF, 0.0, HALF)), COLOUR, vertices, indices);
+        }
+    }
+    let (x0, x1, z0, z1) = (chunk_x * SIDE, (chunk_x + 1.0) * SIDE, chunk_z * SIDE, (chunk_z + 1.0) * SIDE);
+    let mut y = low;
+    while y <= high {
+        let ring = [((x0, z0), (x1, z0)), ((x0, z1), (x1, z1)), ((x0, z0), (x0, z1)), ((x1, z0), (x1, z1))];
+        for ((ax, az), (bx, bz)) in ring {
+            let a = at(ax, y, az);
+            let b = at(bx, y, bz);
+            let pad = glam::Vec3::splat(HALF);
+            push_cuboid(cuboid(a.min(b) - pad, a.max(b) + pad), COLOUR, vertices, indices);
+        }
+        y += 8.0;
+    }
+}
 /// A box of eight corners, numbered by bits (along, across, up), each face
 /// wound counter-clockwise from outside -- found by asking, not assumed,
 /// because which way round the three axes run depends on the face being

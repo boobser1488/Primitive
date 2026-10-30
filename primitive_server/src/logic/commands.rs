@@ -59,6 +59,16 @@ pub enum Command {
     Say(String),
     /// Report or set the time of day (0.0..1.0, or a named phase).
     Time(Option<f32>),
+    /// Move the world's calendar on to a day of the year (`0..40`), the
+    /// hour kept -- the `PRIMITIVE_SEASON_DAY` hook's own arithmetic
+    /// (`season_day_ahead` in `lib.rs`), while the world runs.
+    ///
+    /// **Forward only**, for the hook's reason: a clock run backwards hands
+    /// everything that counts days -- a crop, a drying rack, a herd's
+    /// absence -- a negative age. So day 5 asked for on day 12 is day 5 of
+    /// next year, and it is saved with the world like any day lived through.
+    /// Operator-only like `/time`: it is a much bigger hand on the clock.
+    Season(f32),
     /// Report or set the weather.
     ///
     /// The same shape as `/time` and for the same reason: an operator
@@ -206,6 +216,7 @@ impl Command {
             // Anything that affects other people or the world.
             | Command::Say(_)
             | Command::Time(Some(_))
+            | Command::Season(_)
             | Command::Weather(Some(_))
             | Command::Teleport { .. }
             // It is a teleport, and it searches: a player who could run
@@ -263,6 +274,7 @@ pub const HELP_TEXT: &[&str] = &[
     "/mods                 - the plugins and mods that are loaded",
     "/time                 - show the time of day",
     "/time <0..1|day|night|noon|midnight>  - set it (operator)",
+    "/season <day 0..40>   - on to that day of the year, forward only (operator)",
     "/weather              - what the sky is doing (operator)",
     "/weather <clear|rain|storm|auto>  - set it (operator)",
     "/tp <x> <y> <z>       - teleport (operator)",
@@ -319,6 +331,16 @@ pub fn parse(line: &str) -> Result<Command, ParseError> {
         "time" => match rest.first() {
             None => Ok(Command::Time(None)),
             Some(arg) => Ok(Command::Time(Some(parse_time(arg)?))),
+        },
+
+        "season" => match rest.as_slice() {
+            [day] => match day.parse::<f32>() {
+                Ok(day) if day.is_finite() && (0.0..primitive_shared::season::YEAR_DAYS).contains(&day) => {
+                    Ok(Command::Season(day))
+                }
+                _ => Err(ParseError::Usage(SEASON_USAGE)),
+            },
+            _ => Err(ParseError::Usage(SEASON_USAGE)),
         },
 
         "weather" => match rest.first() {
@@ -545,6 +567,11 @@ pub fn nearest_biome(
     None
 }
 
+/// What `/season` says to a day it cannot take: the range, and that the
+/// calendar only goes forward -- so nobody asks for day 3 on day 7 expecting
+/// to go back four.
+const SEASON_USAGE: &str = "/season <day of the year, 0 to 40> -- the clock only goes forward, to the next time the year reaches that day";
+
 /// Accepts either a raw 0..1 fraction or a named phase. Named phases
 /// exist because "0.75" is not how anyone thinks about sunset.
 fn parse_time(arg: &str) -> Result<f32, ParseError> {
@@ -576,6 +603,8 @@ pub enum Response {
     /// Text to everyone.
     Broadcast(String),
     SetTime(f32),
+    /// Move the calendar on to this day of the year. See `Command::Season`.
+    SetSeasonDay(f32),
     /// Set the weather, or -- for `None` -- hand it back to the
     /// countdown. See `Command::Weather`.
     SetWeather(Option<primitive_shared::weather::Weather>),
@@ -694,6 +723,7 @@ pub fn authorize(command: Command, permission: Permission, caller: Option<Player
         Command::Say(text) => Response::Broadcast(text),
         Command::Time(None) => Response::Reply(vec!["__TIME__".to_string()]),
         Command::Time(Some(t)) => Response::SetTime(t),
+        Command::Season(day) => Response::SetSeasonDay(day),
         Command::Weather(None) => Response::Reply(vec!["__WEATHER__".to_string()]),
         Command::Weather(Some(weather)) => Response::SetWeather(weather),
         Command::Save => Response::Save,
@@ -722,6 +752,7 @@ fn command_name(command: &Command) -> &'static str {
         Command::Profiles => "players",
         Command::Say(_) => "say",
         Command::Time(_) => "time",
+        Command::Season(_) => "season",
         Command::Weather(_) => "weather",
         Command::Where => "where",
         Command::Teleport { .. } => "tp",

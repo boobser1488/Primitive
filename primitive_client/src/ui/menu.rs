@@ -973,6 +973,16 @@ pub enum Setting {
     /// and the row does nothing there; hiding it would make the GAME page
     /// one page on a phone and another on a desktop.
     Console,
+    /// The developer console (`ClientSettings::dev_console`): whether the
+    /// key left of 1 opens it. On CONTROLS, under the sensitivity, because it
+    /// is a key and what that key opens -- and not on GAME, which it would
+    /// have made one row longer than a desktop's panel shows
+    /// (`every_page_fits_a_desktop_without_scrolling`). Last of `ALL`, the
+    /// one place a row can be left off without moving any other. **Not on a
+    /// phone**: there is no key to open it with, and a row that does nothing
+    /// is the thing the `Console` row above had to argue for; this one is
+    /// simply not there (`SettingsTab::rows`).
+    DevConsole,
     /// How the planet is drawn from orbit (`ClientSettings::planet_style`).
     /// On the GAME page at its foot: it is about a screen of the menu, not
     /// about frames, and it is also a button on that screen itself, where
@@ -993,7 +1003,7 @@ impl Setting {
     /// which is where every placement argument on the variants above
     /// still applies: the language first, the preset first of the
     /// graphics with the render distance under it, the volumes together.
-    pub const ALL: [Setting; 40] = [
+    pub const ALL: [Setting; 41] = [
         // GAME
         Setting::Language,
         Setting::Username,
@@ -1040,6 +1050,7 @@ impl Setting {
         Setting::MusicVolume,
         // CONTROLS
         Setting::Sensitivity,
+        Setting::DevConsole,
     ];
 
     /// What this row is called, as a message the language table knows.
@@ -1064,6 +1075,7 @@ impl Setting {
             Setting::DetailedNumbers => Msg::DetailedNumbers,
             Setting::ChatTimestamps => Msg::ChatTimestamps,
             Setting::Console => Msg::Console,
+            Setting::DevConsole => Msg::DevConsole,
             Setting::FirstPersonBody => Msg::FirstPersonBody,
             Setting::Resolution => Msg::Resolution,
             Setting::AmbientOcclusion => Msg::AmbientOcclusion,
@@ -1148,6 +1160,7 @@ impl Setting {
             Setting::DetailedNumbers => on_off(settings.detailed_numbers, language),
             Setting::ChatTimestamps => on_off(settings.chat_timestamps, language),
             Setting::Console => on_off(settings.console, language),
+            Setting::DevConsole => on_off(settings.dev_console, language),
             Setting::FirstPersonBody => on_off(settings.first_person_body, language),
             // A percentage, and the word rather than a number when the
             // game is choosing: "AUTO" is the honest label for a row
@@ -1399,6 +1412,7 @@ impl Setting {
                 | Setting::DetailedNumbers
                 | Setting::ChatTimestamps
                 | Setting::Console
+                | Setting::DevConsole
                 | Setting::FirstPersonBody
                 | Setting::MenuBackground
                 | Setting::Shadows
@@ -1452,6 +1466,7 @@ impl Setting {
             Setting::DetailedNumbers => settings.detailed_numbers = !settings.detailed_numbers,
             Setting::ChatTimestamps => settings.chat_timestamps = !settings.chat_timestamps,
             Setting::Console => settings.console = !settings.console,
+            Setting::DevConsole => settings.dev_console = !settings.dev_console,
             Setting::FirstPersonBody => settings.first_person_body = !settings.first_person_body,
             // AUTO sits below the lowest share, so that stepping *left*
             // off the bottom of the row arrives at the choice the game
@@ -1712,7 +1727,9 @@ impl SettingsTab {
             SettingsTab::Light => (20, 27),
             SettingsTab::Detail => (27, 37),
             SettingsTab::Sound => (37, 39),
-            SettingsTab::Controls => (39, 40),
+            // The developer console's row is the last of `ALL`, and a
+            // phone stops one short of it: see `Setting::DevConsole`.
+            SettingsTab::Controls => (39, if crate::console::available() { 41 } else { 40 }),
         };
         &Setting::ALL[from..to]
     }

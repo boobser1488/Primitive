@@ -229,6 +229,16 @@ pub enum Key {
     /// are here because a text box wants them, not as actions.
     PageUp,
     PageDown,
+    /// The key left of 1 -- backquote and tilde on the board the labels come
+    /// from, Ё on a Russian one. Appended for the reason `Home` is.
+    ///
+    /// **The developer console's key, matched by position and never by the
+    /// character it types**: the character is a backquote, `~`, `ё` or `Ё` by
+    /// layout and Shift, and a console opened by the letter would open on one
+    /// board and type itself into the line on the next. Not offered as an
+    /// action's key (`ui::keybinds::KEYS`): it opens the console, which is
+    /// where anything else is bound.
+    Backquote,
 }
 
 /// Which mouse button, or which finger's stand-in for one.

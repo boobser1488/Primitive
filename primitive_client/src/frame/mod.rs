@@ -73,6 +73,7 @@
 
 pub mod arms;
 pub mod body;
+pub mod console;
 pub mod effects;
 pub mod events;
 pub mod hands;

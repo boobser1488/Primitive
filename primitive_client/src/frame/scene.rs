@@ -218,6 +218,9 @@ pub fn build(
     chest_screen: &chest_screen::ChestScreen,
     station_screen: &station_screen::StationScreen,
     journal: &crate::ui::journal::Journal,
+    // The developer console's `chunks`: the chunk borders drawn round the
+    // eye (`mining::chunk_borders_into`).
+    chunk_borders: bool,
     chunks: &mut ChunkManager,
     graphics: &mut GraphicsState,
     urgent: &mut VecDeque<ChunkPos>,
@@ -512,6 +515,9 @@ pub fn build(
         chunks.open_lids().find(|&(at, _, _)| at == cell).map(|(_, _, swing)| swing)
     });
     mining.build_overlay_into(render_origin, open_lid, &mut dynamic.actor_vertices, &mut dynamic.actor_indices);
+    if chunk_borders {
+        mining_mod::chunk_borders_into(camera.position, render_origin, &mut dynamic.actor_vertices, &mut dynamic.actor_indices);
+    }
     // ...and the player's own torso and legs, in the same pass as
     // everybody else's: the same skin, the same light.
     // ...and its arms, with what the right hand holds in its fist, in
