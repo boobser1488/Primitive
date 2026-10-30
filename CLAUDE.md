@@ -22,6 +22,15 @@ crossing the north is a plan rather than a stat. A boar is slower than a
 running player, so meeting one is a choice to fight or leave. If a proposed
 feature has one correct answer, it is not a feature yet.
 
+**The name is "Primitive: Stone to Iron" wherever someone outside the game
+reads it** -- the window's title bar, the site, the itch page, the
+repository -- and plain "Primitive" everywhere else (`brand::SUBTITLE`).
+"Primitive" alone is an ordinary word, and a stone-age survival game of that
+very name is announced on Steam, so a search for it finds everything but
+this game. The crates, the `PRIMITIVE_*` switches and the Android package
+`com.primitive.game` keep the old name on purpose: a new package is a new
+app on a phone, and the old one's worlds go with its uninstall.
+
 ## The crates
 
 | crate | what it is |
@@ -29,7 +38,9 @@ feature has one correct answer, it is not a feature yet.
 | `primitive_shared` | The rules. Blocks, crafting, worldgen, lighting, inventory, animals, body, equipment. No I/O, no graphics. Both the client and the server depend on it, which is what stops them disagreeing. |
 | `primitive_server` | Authority. Owns the world, validates every player action, streams chunks. Runs in-process for singleplayer and standalone for multiplayer — the *same* code, which is why singleplayer cannot drift from multiplayer. |
 | `primitive_client` | Window, renderer, interface, sound, prediction. Talks to a server even when that server is inside it. |
-| `primitive_modapi` | The native mod boundary. `mods/greeter` and `mods/flight` are in the workspace so a change that breaks a mod breaks the build. |
+| `primitive_modapi` | The native mod boundary. Eight mods under `mods/` (greeter, flight, sandbox, dypt, low_gravity, marble_block, ping_pong, sepia) are in the workspace so a change that breaks a mod breaks the build. |
+| `engine/bad_engine_*` | Bad Engine: the engine being lifted out of the game a crate at a time (platform, audio, ui, core, render, voxel). `docs/engine/bad_engine_plan.md` is the map. |
+| `engine_gates` | The gates every engine move must pass: the wire's bytes and the golden frames (see **Working on it**). |
 
 ## Architecture worth knowing before you edit
 
@@ -62,6 +73,14 @@ nearest-the-player first so the chunk someone just edited is never starved.
 and what stays put. **Anything that hit-tests must be the exact inverse of
 what draws it**, and there are tests that say so — get this wrong and the
 interface looks right and stops responding where it is drawn.
+
+**A cell can hold a block and water at once** (`world/held.rs`): a per-chunk
+side layer of water levels, saved as `held.bin` beside `edits.bin` and sent
+behind the chunk. The block decides which faces water may cross -- a hollow
+log is open at its two ends only. It is the place water beside slabs, steps,
+walls and models belongs too, and the module's doc says what each needs.
+Not a twin "wet" kind per block: the 10-bit kind space is nearly full, and
+1008 and up belong to mods.
 
 ## Hard limits that bite
 
@@ -142,10 +161,35 @@ comparison in a doc comment; that is the house style, not decoration.
 
 ```
 cargo clippy --workspace --all-targets      # must be silent
-cargo test --workspace                      # ~2700 tests
+cargo test --workspace                      # ~6100 tests, about an hour here
 cargo build --release -p primitive_client
 cargo test -p primitive_client --lib scenario::   # the game, played by a script
+pwsh tools/checks/golden_frames.ps1 --check       # 832 pictures against engine_gates/golden.txt
+.\package.ps1 -Zip                          # dist\Primitive-<version> and the zip
 ```
+
+**The two gates.** `engine_gates/wire_bytes.txt` holds one message of
+every kind as bytes: a protocol change that was meant goes with a bump of
+`PROTOCOL_VERSION` (with a doc paragraph saying what the new number adds)
+and `WIRE_BYTES_BLESS=1 cargo test -p engine_gates --test wire_bytes`. Two
+branches that each bumped the protocol meet at merge as two numbers: the
+second one in takes the next. `golden.txt` is a SHA-256 of every picture
+`golden_frames.ps1` draws; it needs `client_settings.toml` beside it, and
+`--check -Keep <dir>` leaves the pictures to look at. **A changed frame is
+looked at before its hash is rewritten** -- new blocks in a generated forest
+or a new row in a list explain a frame, an unexplained one is the bug. In a
+worktree the two `gpu/prints_*` frames always differ, because the owner's
+uncommitted `assets/textures/furniture/bronze.png` is in the main checkout
+only.
+
+**The site and the wiki.** The player wiki is written here (`wiki/`, four
+languages, links with `.html` so it opens from a folder). The site is a
+separate repository, `C:\projects\web\primal site` (branch `gh-pages`,
+https://boobser1488.github.io/Primitive-site/); `python -I
+tools/sync_wiki.py <this repo>/wiki` there copies the wiki in and takes
+`.html` out of its links (`tools/clean_urls.py`). Commit there with
+`-c user.name=Primitive -c user.email=primitive@primitive.invalid`: that
+repository has no identity of its own.
 
 **Building fast, and measuring a build.** A plain `cargo build` carries
 line tables only -- file and line in every panic, no variables
@@ -508,12 +552,12 @@ redirection an Android build says nothing at all about why it failed.
 
 ```
 primitive_shared/src/     lib.rs re-exports every module under its old name
-  world/                  worldgen.rs (+ worldgen/) fluid.rs ground.rs weather.rs season.rs ...
+  world/                  worldgen.rs (+ worldgen/) fluid.rs held.rs ground.rs weather.rs season.rs ...
   voxel/                  types.rs blocks.rs packed.rs lighting.rs geometry.rs dig.rs
-  plants/ fire/           garden.rs wood.rs opuntia.rs ... / hearth.rs pit.rs wildfire.rs
-  craft/                  crafting.rs discovery.rs quality.rs minigame.rs tools.rs ...
+  plants/ fire/           garden.rs wood.rs hollow.rs opuntia.rs ... / hearth.rs pit.rs wildfire.rs
+  craft/                  crafting.rs discovery.rs quality.rs butchery.rs minigame.rs tools.rs ...
     crafting/             the recipe rows, one file a station: hands.rs heat.rs forge.rs ...
-  creatures/ survival/    animals.rs horse.rs fishing.rs ... / body.rs food.rs injury.rs ...
+  creatures/ survival/    animals.rs carcass.rs horse.rs fishing.rs ... / body.rs food.rs injury.rs ...
   items/ fight/           inventory.rs equipment.rs ... / combat.rs archery.rs arms.rs hit.rs
   building/ wire/         build.rs raft.rs rack.rs ... / protocol.rs net.rs secure.rs ...
 primitive_client/src/

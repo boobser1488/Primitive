@@ -33,6 +33,31 @@ pub const UNBRANDED: bool = cfg!(feature = "unbranded");
 /// The game's name as a sentence says it: the window, the crash banner.
 pub const NAME: &str = if UNBRANDED { "Voxel Game" } else { "Primitive" };
 
+/// What follows the name wherever someone outside the game reads it: the
+/// window title, the site, the itch page, the repository.
+///
+/// **Why a subtitle at all.** "Primitive" is an ordinary English word, and
+/// a stone-age survival game of that very name is announced on Steam
+/// (Games Box S.A.), so a search for it finds everything but this game. The
+/// owner chose plain words, 2026-10-30: "Stone to Iron" says what the game
+/// is, and "primitive stone to iron" finds nothing else. Rejected: renaming
+/// the game outright -- the crates, the Android package (a new package is a
+/// new app, and the old one's worlds go with its uninstall), the
+/// repository, the itch page and every shared link would all move.
+///
+/// Not in `NAME`: a crash banner reads "Primitive has stopped", and a
+/// server is called Primitive, and neither is a place anyone searches from.
+pub const SUBTITLE: &str = if UNBRANDED { "" } else { "Stone to Iron" };
+
+/// The name with its subtitle, for the window's title bar.
+pub fn full_name() -> String {
+    if SUBTITLE.is_empty() {
+        NAME.to_string()
+    } else {
+        format!("{NAME}: {SUBTITLE}")
+    }
+}
+
 /// The game's name as the main menu letters it, in capitals.
 pub const TITLE: &str = if UNBRANDED { "VOXEL GAME" } else { "PRIMITIVE" };
 
@@ -101,6 +126,16 @@ mod tests {
         assert_eq!(NAME, "Primitive");
         assert_eq!(TITLE, "PRIMITIVE");
         assert!(!crate::ui::menu::CREDITS.is_empty(), "the credits name nobody");
+    }
+
+    /// The title bar is where the subtitle earns its place (see `SUBTITLE`);
+    /// the bare name stays the crash report's and the server's.
+    #[cfg(not(feature = "unbranded"))]
+    #[test]
+    fn the_window_says_stone_to_iron_and_the_name_itself_stays_primitive() {
+        assert_eq!(crate::window_title(), "Primitive: Stone to Iron");
+        assert!(crate::window_title_with_version().starts_with("Primitive: Stone to Iron "));
+        assert_eq!(NAME, "Primitive");
     }
 
     #[cfg(feature = "unbranded")]

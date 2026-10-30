@@ -416,12 +416,12 @@ const VERSION: &str = concat!("v", env!("CARGO_PKG_VERSION"));
 
 /// The window's title while it opens: the game's name (`brand`).
 fn window_title() -> String {
-    brand::NAME.to_string()
+    brand::full_name()
 }
 
 /// The window's title on the menus: the name and the version.
 fn window_title_with_version() -> String {
-    format!("{} {VERSION}", brand::NAME)
+    format!("{} {VERSION}", brand::full_name())
 }
 
 /// The counts `PRIMITIVE_MSAA_SWEEP` walks. Every step the settings row
