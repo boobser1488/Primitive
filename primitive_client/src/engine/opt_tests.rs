@@ -96,7 +96,7 @@ fn the_water_as_it_shipped_still_compiles_in_place_of_the_new() {
     let before = water_as_before(std::borrow::Cow::Borrowed(source));
     assert!(!before.contains("lid_alpha") && !before.contains("WATER_MIRROR * schlick"), "the new water survived the swap");
     assert!(before.contains("window * exp(-WATER_DEPTH_FADE * depth / steep)"), "the old window is not back");
-    for reflect in ["0u", "1u", "2u"] {
+    for reflect in ["0u", "1u", "2u", "3u"] {
         let text = before.replacen("const WATER_REFLECT: u32 = 2u;", &format!("const WATER_REFLECT: u32 = {reflect};"), 1);
         for arrays in [1u32, 4] {
             let split = crate::engine::texture::AtlasSplit { per_array: crate::engine::texture::MIN_PER_ARRAY, arrays };

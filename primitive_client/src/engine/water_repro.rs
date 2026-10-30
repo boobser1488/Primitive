@@ -1736,3 +1736,232 @@ fn what_water_looks_like_beside_partial_blocks() {
         }
     }
 }
+
+/// **What each step of ОТРАЖЕНИЯ В ВОДЕ draws** (`water::Reflections`),
+/// through the real passes: a marsh with the eye at the water's level --
+/// where "вода под определённым углом становится цвета неба" was seen --
+/// and the same marsh stood in, and a lake from a hill over it.
+///
+/// ```text
+/// GPU_REPRO_DIR=C:/abs/shots/reflect REFLECT_BEFORE_SHADER=C:/abs/shader_before.wgsl \
+///     cargo test -p primitive_client --lib what_reflections_look_like -- --ignored --nocapture
+/// ```
+///
+/// Every step in one process: the shader compiled for each
+/// (`opt::water_step`) and the passes made for it (`OFFSCREEN_REFLECTIONS`),
+/// so the pictures differ in the step and nothing else. `REFLECT_BEFORE_SHADER`
+/// names a `shader.wgsl` read out of git from before the four steps, drawn
+/// as it was drawn then -- the "before" -- at its desktop step and its
+/// phone's. `DRAW_SCENE_REFLECTION_TIMING=<repeats>` prices each step's
+/// passes on the same frame (see `draw_scene`).
+#[test]
+#[ignore = "a tool: needs a GPU; photographs every water reflection step in a marsh and on a lake"]
+fn what_reflections_look_like() {
+    use crate::engine::renderer::offscreen_repro::{OFFSCREEN_LIT, OFFSCREEN_REFLECTIONS, OFFSCREEN_WATER_PLANE};
+    use crate::engine::water::Reflections;
+    use primitive_shared::worldgen::{Preset, Zone};
+    let Some((device, queue)) = crate::engine::test_gpu() else {
+        println!("no GPU adapter on this machine; skipping");
+        return;
+    };
+    let out = std::env::var("GPU_REPRO_DIR").unwrap_or_else(|_| ".".to_string());
+    std::fs::create_dir_all(&out).expect("output directory");
+    let only = std::env::var("REFLECT_ONLY").ok();
+    let mut settings = settings();
+    settings.lighting = crate::engine::lighting::Quality::High;
+    settings.cloudiness = std::env::var("REFLECT_CLOUDS").ok().and_then(|v| v.parse().ok()).unwrap_or(0.55);
+    let assets = std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets"));
+    let textures = TextureManager::load(device, queue, assets, settings.anisotropy).expect("textures load");
+    let layers = textures.face_layers();
+    let world = WorldGen::with_zone(seed(), Preset::Normal, Zone::Temperate);
+    let lit = settings.lighting.specialise(include_str!("shader.wgsl")).into_owned();
+    let before = std::env::var("REFLECT_BEFORE_SHADER")
+        .ok()
+        .map(|path| settings.lighting.specialise(&std::fs::read_to_string(path).expect("the before shader")).into_owned());
+
+    let (mx, top, mz, cells) = find_open_marsh(&world).expect("a marsh near the origin");
+    // The lid's own height, from the block the generator put there: the
+    // plane the mirror is laid in has to be the lid's to the hundredth.
+    let lid_of = |x: i32, y: i32, z: i32| {
+        let (pos, lx, lz) = ChunkPos::from_global(x, z);
+        let chunk = world.generate_chunk(pos);
+        // The searches name a column and a level near the lid, not always the
+        // lid's own cell: the topmost water with open air over it, near there.
+        let top = (y - 3..=y + 3)
+            .rev()
+            .find(|&y| is_liquid(chunk.get(lx, y as usize, lz)) && !is_liquid(chunk.get(lx, y as usize + 1, lz)))
+            .unwrap_or(y);
+        top as f32 + primitive_shared::fluid::surface_height(chunk.get(lx, top as usize, lz))
+    };
+    let surface = lid_of(mx, top, mz);
+    // The bearing with the most open water ahead of the marsh's column.
+    let wet = |x: f32, z: f32| world.height_at(x.floor() as i32, z.floor() as i32) < top;
+    let mut best = (0, 0.0f32);
+    for step in 0..16 {
+        let a = step as f32 * std::f32::consts::TAU / 16.0;
+        let count = (2..40).filter(|r| wet(mx as f32 + 0.5 + a.cos() * *r as f32, mz as f32 + 0.5 + a.sin() * *r as f32)).count();
+        if count > best.0 {
+            best = (count, a);
+        }
+    }
+    let bearing = best.1;
+    println!("marsh at ({mx}, {top}, {mz}), {cells} cells deep, surface {surface}; looking {:.0} degrees over {} wet columns of 38", bearing.to_degrees(), best.0);
+    let (bx, bz) = (mx as f32 + 0.5, mz as f32 + 0.5);
+    let back = Vec3::new(-bearing.cos(), 0.0, -bearing.sin());
+    let radius = std::env::var("REFLECT_RADIUS").ok().and_then(|r| r.parse().ok()).unwrap_or(6);
+    let marsh_meshes = patch(&world, ChunkPos::from_global(mx, mz).0, radius, &layers);
+    // **Open water, looked over from a rise on its bank**: the shallows the
+    // generator makes round spawn (`Place::Shallows`), the bearing over the
+    // most water, and the eye six blocks over the first dry ground behind.
+    let (lx, ly, lz) = find(&world, Place::Shallows).expect("shallows round spawn");
+    let lake_surface = lid_of(lx, ly, lz);
+    let lake_wet = |x: f32, z: f32| world.height_at(x.floor() as i32, z.floor() as i32) < ly;
+    let mut lake_best = (0, 0.0f32);
+    for step in 0..16 {
+        let a = step as f32 * std::f32::consts::TAU / 16.0;
+        let count = (2..48).filter(|r| lake_wet(lx as f32 + 0.5 + a.cos() * *r as f32, lz as f32 + 0.5 + a.sin() * *r as f32)).count();
+        if count > lake_best.0 {
+            lake_best = (count, a);
+        }
+    }
+    let lake_out = Vec3::new(lake_best.1.cos(), 0.0, lake_best.1.sin());
+    let mut hill = Vec3::new(lx as f32 + 0.5, lake_surface + 12.0, lz as f32 + 0.5);
+    for r in 0..40 {
+        let at = Vec3::new(lx as f32 + 0.5, 0.0, lz as f32 + 0.5) - lake_out * r as f32;
+        let ground = world.height_at(at.x.floor() as i32, at.z.floor() as i32);
+        if ground >= ly {
+            hill = Vec3::new(at.x, (ground as f32 + 1.62).max(lake_surface + 1.62) + 6.0, at.z);
+            break;
+        }
+    }
+    println!(
+        "lake at ({lx}, {ly}, {lz}), surface {lake_surface}; {} wet columns of 46 looking {:.0} degrees; hill eye {hill:?}",
+        lake_best.0,
+        lake_best.1.to_degrees()
+    );
+    let lake_meshes = patch(&world, ChunkPos::from_global(lx, lz).0, radius, &layers);
+    let noon = Sky::new(0.46, 900.0);
+    let evening = Sky::new(0.70, 900.0);
+    let yaw = bearing.to_degrees();
+    // (seat, eye, yaw, pitch, sky, the patch, the water's lid)
+    type Seat<'a> = (&'a str, Vec3, f32, f32, &'a Sky, &'a [(ChunkPos, MeshBuffers)], f32);
+    let seats: Vec<Seat> = vec![
+        ("marsh_eye_level", Vec3::new(bx, surface + 0.35, bz) + back * 2.0, yaw, -1.0, &noon, &marsh_meshes, surface),
+        ("marsh_standing", Vec3::new(bx, surface + 1.62, bz) + back * 3.0, yaw, -6.0, &noon, &marsh_meshes, surface),
+        ("marsh_evening", Vec3::new(bx, surface + 0.35, bz) + back * 2.0, yaw, -1.0, &evening, &marsh_meshes, surface),
+        ("lake_from_a_hill", hill, lake_best.1.to_degrees(), -11.0, &noon, &lake_meshes, lake_surface),
+    ];
+    let mut steps: Vec<(String, Option<Reflections>, String)> = Vec::new();
+    if let Some(before) = &before {
+        // The shipped shader's own steps: 2 the desktop's, 1 the phone's.
+        for (name, line) in [("before_desktop", "2u"), ("before_phone", "1u")] {
+            let text = before.replacen("const WATER_REFLECT: u32 = 2u;", &format!("const WATER_REFLECT: u32 = {line};"), 1);
+            steps.push((name.to_string(), Some(Reflections::Sky), text));
+        }
+    }
+    for step in Reflections::ALL {
+        let name = format!("{}_{}", step.level(), format!("{step:?}").to_lowercase());
+        steps.push((name, Some(step), crate::engine::opt::water_step(lit.as_str().into(), step).into_owned()));
+    }
+
+    OFFSCREEN_LIT.with(|on| on.set(true));
+    for (seat, eye, yaw, pitch, sky, meshes, lid) in &seats {
+        if only.as_deref().is_some_and(|o| !o.split(',').any(|s| s == *seat)) {
+            continue;
+        }
+        let mut camera = Camera::new(eye.as_dvec3(), SIZE.0 as f32 / SIZE.1 as f32);
+        camera.yaw = yaw.to_radians();
+        camera.pitch = pitch.to_radians();
+        camera.fov_y_radians = settings.fov_degrees.to_radians();
+        for (name, step, source) in &steps {
+            OFFSCREEN_REFLECTIONS.with(|cell| cell.set(*step));
+            OFFSCREEN_WATER_PLANE.with(|cell| cell.set(Some(*lid)));
+            let mut png = draw_scene(
+                device, queue, &textures, &settings, &camera, sky, meshes, SIZE, source,
+                Some((radius * 16) as f32), None, false, settings.msaa.max(1),
+            );
+            for pixel in png.pixels_mut() {
+                pixel.0[3] = 255;
+            }
+            let path = format!("{out}/{seat}_{name}.png");
+            png.save(&path).expect("write png");
+            let (mean, spread) = luma_spread(&png, SIZE.1 * 11 / 20..SIZE.1 * 19 / 20);
+            println!("  {seat:>18} {name:>15}: lower band luma {mean:.1} +- {spread:.1} -> {path}");
+        }
+    }
+    OFFSCREEN_REFLECTIONS.with(|cell| cell.set(None));
+    OFFSCREEN_LIT.with(|on| on.set(false));
+}
+
+/// The mean and the standard deviation of the luma (0..255) of a band of
+/// rows: how far a strip of water is from one flat colour.
+pub(crate) fn luma_spread(png: &image::RgbaImage, rows: std::ops::Range<u32>) -> (f32, f32) {
+    let (mut sum, mut squares, mut n) = (0.0f64, 0.0f64, 0.0f64);
+    for y in rows {
+        for x in 0..png.width() {
+            let p = png.get_pixel(x, y).0;
+            let luma = 0.2126 * f64::from(p[0]) + 0.7152 * f64::from(p[1]) + 0.0722 * f64::from(p[2]);
+            sum += luma;
+            squares += luma * luma;
+            n += 1.0;
+        }
+    }
+    let mean = sum / n;
+    (mean as f32, (squares / n - mean * mean).max(0.0).sqrt() as f32)
+}
+
+/// **A marsh with open water in it**, as (x, the top of the water, z, cells
+/// deep): the swamp chunk of the first sixty round the origin with the most
+/// water under the open sky at one level. The first swamp column the plain search
+/// finds is as likely a puddle three blocks across, and a puddle cannot be
+/// looked along. A swamp's water stands at its own level, often over the
+/// sea's, so the chunk is generated and its lids counted.
+fn find_open_marsh(world: &WorldGen) -> Option<(i32, i32, i32, u32)> {
+    use primitive_shared::worldgen::Biome;
+    let mut tried = 0;
+    let mut best: Option<(usize, (i32, i32, i32, u32))> = None;
+    for ring in 0..64i32 {
+        for dz in -ring..=ring {
+            for dx in -ring..=ring {
+                if dx.abs() != ring && dz.abs() != ring {
+                    continue;
+                }
+                if world.biome_at(dx * 16 + 8, dz * 16 + 8) != Biome::Swamp {
+                    continue;
+                }
+                tried += 1;
+                if tried > 60 {
+                    println!("the openest marsh of sixty: {} of 256 columns water", best.as_ref().map_or(0, |(count, _)| *count));
+                    return best.map(|(_, found)| found);
+                }
+                let chunk = world.generate_chunk(ChunkPos::new(dx, dz));
+                let mut lids: std::collections::HashMap<usize, Vec<(usize, usize, u32)>> = Default::default();
+                for z in 0..CHUNK_SIZE_Z {
+                    for x in 0..CHUNK_SIZE_X {
+                        for y in (1..CHUNK_SIZE_Y - 1).rev() {
+                            let id = chunk.get(x, y, z);
+                            if id == BLOCK_AIR {
+                                continue;
+                            }
+                            if is_liquid(id) {
+                                let mut deep = 0u32;
+                                while (deep as usize) < y && is_liquid(chunk.get(x, y - deep as usize, z)) {
+                                    deep += 1;
+                                }
+                                lids.entry(y).or_default().push((x, z, deep));
+                            }
+                            break;
+                        }
+                    }
+                }
+                if let Some((y, columns)) = lids.into_iter().max_by_key(|(_, columns)| columns.len()) {
+                    if best.as_ref().is_none_or(|(count, _)| columns.len() > *count) {
+                        let (x, z, deep) = columns[columns.len() / 2];
+                        best = Some((columns.len(), (dx * 16 + x as i32, y as i32, dz * 16 + z as i32, deep)));
+                    }
+                }
+            }
+        }
+    }
+    best.map(|(_, found)| found)
+}

@@ -425,7 +425,10 @@ fn what_particles_look_like_where_they_are() {
         alpha_mode: wgpu::CompositeAlphaMode::Auto,
         view_formats: vec![],
     };
-    let look = LookPipelines::new(device, &config, &terrain_layout, &sky_layout, wgpu::MultisampleState::default(), quality, crate::engine::texture::AtlasSplit::ONE);
+    // The water's own layout and pictures, at the sky's step: see
+    // `reflection::for_a_tool`.
+    let (water_layout, water) = crate::engine::reflection::for_a_tool(device, &globals_layout, &texture_layout, FORMAT);
+    let look = LookPipelines::new(device, &config, &terrain_layout, &sky_layout, &water_layout, wgpu::MultisampleState::default(), quality, crate::engine::texture::AtlasSplit::ONE);
     // `GraphicsState::new`'s particle pipeline, down to the depth write. Its
     // layout there is the interface's, whose two groups are these two.
     let particle_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
@@ -611,6 +614,9 @@ fn what_particles_look_like_where_they_are() {
             )
         });
         let mut encoder = device.create_command_encoder(&Default::default());
+        if let Some(dome) = &look.sky_dome_pipeline {
+            water.take_sky(&mut encoder, dome, &globals_bind, &cloud_bind);
+        }
         {
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("particle repro main pass"),
@@ -646,6 +652,7 @@ fn what_particles_look_like_where_they_are() {
             // rest, as `render` draws them.
             for (stage, range) in [(0, 0..behind_water), (1, behind_water..pi.len() as u32)] {
                 if stage == 1 {
+                    pass.set_bind_group(2, &water.bind_group, &[]);
                     chunk.draw(&mut pass, &look.transparent_pipeline, |mesh| (mesh.sprite_end, mesh.num_indices));
                 }
                 if let Some((vertices, indices)) = particle_buffers.as_ref().filter(|_| !range.is_empty()) {

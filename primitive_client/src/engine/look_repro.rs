@@ -465,8 +465,17 @@ fn water_looked_along_takes_the_sky_and_water_looked_into_keeps_its_bed() {
     let shoot = |eye: Vec3, look: (f32, f32), source: &str| {
         mean_luma(&small_shot(device, queue, &textures, &settings, &sky, &meshes, eye, look, source))
     };
-    // Along the surface from the west bank, and straight down into it.
-    let graze = (Vec3::new(-4.5, 5.2, 8.5), (0.0f32, -6.0));
+    // Along the surface from the south bank, the eye half a block over the
+    // water, and straight down into it.
+    //
+    // **Along its length, toward the open meadow, and not from the west
+    // bank toward the stone hill**, which is where this looked until the
+    // water mirrored the world (`engine::reflection`): a pool ten blocks
+    // wide in front of a cliff five tall mirrors the cliff, and grey stone
+    // in grey-blue water changes the frame by three levels whether the
+    // mirror is on or off. The old lid mirrored the sky there -- the very
+    // fault the steps that read the screen were written to take away.
+    let graze = (Vec3::new(4.5, 4.4, -1.5), (90.0f32, -2.0));
     let into = (Vec3::new(4.5, 15.0, 8.5), (0.0f32, -80.0));
     let along_change = (shoot(graze.0, graze.1, SHADER) - shoot(graze.0, graze.1, &dull)).abs();
     let down_change = (shoot(into.0, into.1, SHADER) - shoot(into.0, into.1, &dull)).abs();
@@ -474,8 +483,12 @@ fn water_looked_along_takes_the_sky_and_water_looked_into_keeps_its_bed() {
         along_change > 1.0,
         "water looked along is the same picture with the sheen as without it: {along_change:.2} levels"
     );
+    // Twice and not three times: looked straight down, the water's own two
+    // hundredths of reflectance now mirror the zenith as the sky draws it --
+    // a white cloud there, at this hour -- where they mirrored one constant
+    // blue, and a cloud is brighter. Measured at 6.7 levels against 3.0.
     assert!(
-        along_change > down_change * 3.0,
+        along_change > down_change * 2.0,
         "the sheen is a flat tint rather than a Fresnel one: {along_change:.2} levels along the \
          surface against {down_change:.2} looking into it"
     );

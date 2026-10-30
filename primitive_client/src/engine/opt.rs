@@ -418,12 +418,10 @@ pub fn specialise(source: std::borrow::Cow<'_, str>) -> std::borrow::Cow<'_, str
             out = rewrite(out, line, replacement);
         }
     }
-    // ...and the third, the water's reflections, which has three values
-    // rather than two. See `water_reflections`.
-    let reflect = water_reflections();
-    if reflect != crate::engine::water::Reflections::Full {
-        out = rewrite(out, SWITCH_LINES[9], &format!("const WATER_REFLECT: u32 = {}u;", reflect.level()));
-    }
+    // ...and the third, the water's reflections, which has four values
+    // rather than two. See `water_reflections`; the file's own text is the
+    // desktop's default, the screen's.
+    out = water_step(out, water_reflections());
     // ...and the water as it shipped before it was a surface over a
     // volume, which is a piece of the shader rather than a line of it. See
     // `water_as_before`.
@@ -431,6 +429,18 @@ pub fn specialise(source: std::borrow::Cow<'_, str>) -> std::borrow::Cow<'_, str
         out = water_as_before(out);
     }
     graded(out)
+}
+
+/// **The terrain shader compiled for one reflection step**, whatever the
+/// settings say: what `specialise` does with the player's step, and what a
+/// tool photographing every step in one process does with each of them --
+/// a tool cannot move the player's step without moving it under every other
+/// test running beside it.
+pub fn water_step(source: std::borrow::Cow<'_, str>, step: crate::engine::water::Reflections) -> std::borrow::Cow<'_, str> {
+    if step == crate::engine::water::Reflections::Screen {
+        return source;
+    }
+    rewrite(source, SWITCH_LINES[9], &format!("const WATER_REFLECT: u32 = {}u;", step.level()))
 }
 
 /// The first and the last line of the water lid in `shader.wgsl`, and the
@@ -1039,15 +1049,19 @@ pub fn set_ground_variation(on: bool) -> bool {
 
 /// **What the water reflects** (`water::Reflections`) -- the third thing in
 /// this module the player owns, handed over and compiled in the way
-/// `ground_variation` is. `PRIMITIVE_OPT_WATER=off|sky|full` overrules the
-/// settings, so a phone can be priced at each step without a hand on it.
+/// `ground_variation` is. `PRIMITIVE_OPT_WATER=off|sky|screen|full`
+/// overrules the settings, so a step can be priced without a hand on the
+/// menu -- and, unlike the row, it is not held to what a phone is offered:
+/// it is an instrument, and pricing the step a phone is refused is how the
+/// refusal is checked.
 pub fn water_reflections() -> crate::engine::water::Reflections {
     use crate::engine::water::Reflections;
     let forced = WATER_OVERRIDE.get_or_init(|| {
         var("PRIMITIVE_OPT_WATER").and_then(|value| match value.trim() {
             "off" | "0" => Some(Reflections::Off),
             "sky" | "1" => Some(Reflections::Sky),
-            "full" | "2" => Some(Reflections::Full),
+            "screen" | "2" => Some(Reflections::Screen),
+            "full" | "world" | "3" => Some(Reflections::Full),
             _ => None,
         })
     });
@@ -1057,7 +1071,7 @@ pub fn water_reflections() -> crate::engine::water::Reflections {
 /// What `PRIMITIVE_OPT_WATER` says, if it says anything.
 static WATER_OVERRIDE: OnceLock<Option<crate::engine::water::Reflections>> = OnceLock::new();
 
-/// What the settings say, as a place in `Reflections::ALL`: the whole of it
+/// What the settings say, as a place in `Reflections::ALL`: the screen's
 /// until a settings file is read, which is what the shader's own text says.
 static WATER: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(2);
 
@@ -1204,9 +1218,10 @@ pub fn announce() {
         (ground_variation() && cfg!(target_os = "android"), "ground on"),
         // Named only when off: on is every stock run.
         (!grade(), "grade off"),
-        // Named only below the top step, as the grade is.
+        // Named only away from the desktop's step, as the grade is.
         (water_reflections() == crate::engine::water::Reflections::Off, "water reflections off"),
         (water_reflections() == crate::engine::water::Reflections::Sky, "water reflections sky"),
+        (water_reflections() == crate::engine::water::Reflections::Full, "water reflections full"),
     ] {
         if set {
             on.push(name.into());

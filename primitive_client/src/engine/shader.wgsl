@@ -222,6 +222,49 @@ var lamp_heights: texture_2d<f32>;
 @group(2) @binding(5)
 var near_map: texture_depth_2d;
 
+// **What the water mirrors** (`engine::reflection`), bound only to the
+// water's own pipeline: `fs_water` is the one entry point that names these,
+// as the `_shadowed` ones are the only ones that name the maps above. In
+// group 2 past the shadows' numbers, so the one group serves both and
+// neither layout carries the other's -- a water lid is never drawn with a
+// shadow, and a shadowed pipeline never draws water.
+//
+// The sky's upper half, taken by the sky's own shader each frame
+// (`fs_sky_dome` in sky.wgsl): the Sky step and everything above it.
+@group(2) @binding(6)
+var water_sky: texture_2d<f32>;
+// The world as it was drawn before the water, its distance from the eye in
+// the alpha (`reflection.wgsl`): what the screen's ray marches through.
+@group(2) @binding(7)
+var water_scene: texture_2d<f32>;
+// The world drawn mirrored in the water's plane, the alpha what of each
+// pixel it covered: the Full step.
+@group(2) @binding(8)
+var water_mirror: texture_2d<f32>;
+@group(2) @binding(9)
+var water_linear: sampler;
+// `reflection::ProbeUniform`, byte for byte.
+struct WaterProbe {
+    // x: the mirror's plane, its height from the render origin; y: one when
+    // a mirror was drawn this frame; zw: the frame's size in pixels.
+    plane: vec4<f32>,
+};
+@group(2) @binding(10)
+var<uniform> water_probe: WaterProbe;
+
+// **What `fs_water` found for the lid it is shading**, handed to the water
+// lid in `shade_lit_sky` -- private, because that function is shared by
+// every entry point and only one of them may read the pictures above.
+// Zero everywhere else, which is the Off step's mirror: the horizon's
+// colour, no world, nothing known to be open sky.
+var<private> water_probed: bool;
+// The sky in the mirrored direction.
+var<private> water_sky_seen: vec3<f32>;
+// What of the world the mirror sees there: rgb its colour, a how sure.
+var<private> water_world_seen: vec4<f32>;
+// One where something looked and the mirror's ray met open sky.
+var<private> water_open: f32;
+
 // `lamp_shadow::LampUniform`, byte for byte.
 struct Lamps {
     // xyz: the volume's lowest corner relative to the render origin,
@@ -953,13 +996,59 @@ const WATER_F0: f32 = 0.02;
 // water is exactly what it was measured to be, while the sky's wash came
 // down by nearly half. See where it is used.
 const WATER_GLITTER: f32 = 0.41;
-// **How much of that the player asked for** (`water::Reflections`): 0 none,
-// 1 the horizon's colour by Fresnel, 2 the sky with its glow and the sun's
-// glitter. A constant `engine::opt::specialise` rewrites, as `GROUND_LOOK`
-// is -- so the stock text is the stock picture, and a lower step is a shader
-// the compiler has taken the unused arithmetic out of rather than a branch
-// every water fragment pays to skip.
+// **How much of that the player asked for** (`water::Reflections`): 0 the
+// horizon's colour by Fresnel, 1 the sky itself with the sun's glitter, 2
+// the screen's ray over that, 3 the mirrored world over that. A constant
+// `engine::opt::specialise` rewrites, as `GROUND_LOOK` is -- so the stock
+// text is the desktop's picture, and a lower step is a shader the compiler
+// has taken the unused arithmetic out of rather than a branch every water
+// fragment pays to skip.
 const WATER_REFLECT: u32 = 2u;
+
+// **How high over the horizon the world is likely to stand** in a mirror
+// nothing has looked into, as the sine of the angle: the Off and Sky steps,
+// and a screen's ray that left the frame (`water_bank`). Open water's far
+// shore stands a few degrees up; shallow water is shallow because its bank
+// is near, and a marsh's trees stand all round it to a sixth of the sky.
+// Under it the mirrored ray runs into the world rather than into the sky,
+// which is the whole of "цвета неба" -- see the water lid.
+const WATER_BANK_RISE: f32 = 0.08;
+const WATER_BANK_RISE_NEAR: f32 = 0.15;
+// **How bright the bank is against the haze over it**: the reeds and trunks
+// and the dark under them, lit by the same sky, at about a fifth of the sky
+// near the horizon -- a forest edge photographs at a sixth to a quarter of
+// the sky beside it.
+const WATER_BANK_SHADE: f32 = 0.22;
+// ...and its hue: what stands round still water is mostly leaves, reeds and
+// bark, an olive at the haze's own brightness. Grey would be a bank of
+// stone; the haze's own blue was the sky again, darker.
+const WATER_BANK_HUE: vec3<f32> = vec3<f32>(0.86, 1.0, 0.78);
+// How far past the water the bank is taken to stand, in blocks, before the
+// haze takes it: what keeps a marsh's bank dark a few blocks off and lets the
+// far half of a sea mirror the haze, as the far bank does when it is there.
+const WATER_BANK_BEYOND: f32 = 16.0;
+// **The screen's ray** (`water_screen`), the Screen step and the Full step's
+// fallback: its first step in blocks, how much each step grows by, and how
+// many there are -- a quarter of a block at the water's edge, so a reed
+// standing in it is met, and a hundred and fifty blocks by the last.
+const SCREEN_FIRST: f32 = 0.25;
+const SCREEN_GROWTH: f32 = 1.3;
+const SCREEN_STEPS: i32 = 20;
+// How far behind a surface on the screen a step may land and still be taken
+// for meeting it, in blocks, at least: a ray that passes behind a trunk is
+// not a reflection of the trunk.
+const SCREEN_THICK: f32 = 0.75;
+// How far in from the screen's edge the ray's find fades in, as a share of
+// the screen: a reflection cut off at the frame's edge is a line drawn on the
+// water, and fading it hands the edge to the sky under it.
+const SCREEN_EDGE: f32 = 0.08;
+// What a pixel of the world the screen's ray reads is taken to be when it
+// is the sky: `reflection::SKY_DISTANCE`, which the copy writes there.
+const SCREEN_SKY: f32 = 30000.0;
+// How near the mirror's plane a lid must be to read the mirror, in blocks:
+// the Full step mirrors one plane a frame (`reflection::plane_for`), and a
+// pond on the hill over the lake is not on it -- it falls back to the ray.
+const MIRROR_SLACK: f32 = 0.05;
 
 // **What rain leaves on what it falls on**, as a multiplier over the albedo.
 //
@@ -2846,8 +2935,9 @@ fn water_glint(in: VertexOutput, sampled: vec4<f32>) -> vec4<f32> {
     if (globals.extra.z < 0.5 && (in.mottled & UPWARD_BIT) != 0u) {
         // `shade_cell` is half a block under the face: put back up, as
         // the alpha does.
+        // The fragment's own distance, for the lid's reason: see there.
         let rise = abs(in.shade_cell.y + 0.5 - globals.camera_pos.y);
-        let flat = 1.0 - clamp(rise / max(in.view_distance, 0.001), 0.0, 1.0);
+        let flat = 1.0 - clamp(rise / max(distance(in.shade_cell + vec3<f32>(0.0, 0.5, 0.0), globals.camera_pos.xyz), 0.001), 0.0, 1.0);
         glint = flat * flat;
     } else if (globals.extra.z < 0.5) {
         // A side, seen from the air: a fall or a step in a stream, which
@@ -2861,6 +2951,149 @@ fn water_glint(in: VertexOutput, sampled: vec4<f32>) -> vec4<f32> {
 // is now paid only by the handful of chunks that contain a tree.
 @fragment
 fn fs_cutout(in: VertexOutput) -> @location(0) vec4<f32> {
+    return cutout_shaded(in);
+}
+
+// **The water, through the one entry point bound to what it mirrors**
+// (`engine::reflection`): looks where the lid's mirrored ray goes -- the sky
+// at the Sky step, the screen's ray at Screen, the mirrored world at Full --
+// and hands what it found to the water lid (`water_sky_seen` and the rest),
+// then shades the fragment exactly as `fs_cutout` does. Everything the water
+// pass draws comes through here: the lid, its sides, and from under it, where
+// nothing is looked up.
+@fragment
+fn fs_water(in: VertexOutput) -> @location(0) vec4<f32> {
+    if (WATER_REFLECT >= 1u && in.translucent != 0u && (in.mottled & UPWARD_BIT) != 0u && globals.extra.z < 0.5) {
+        let surface = in.shade_cell + vec3<f32>(0.0, 0.5, 0.0);
+        let ray = surface - globals.camera_pos.xyz;
+        let mirrored = vec3<f32>(ray.x, -ray.y, ray.z);
+        water_probed = true;
+        // The sky, lifted as the lid lifts its own: a wavelet's slope sends
+        // the eye higher up the sky than a flat mirror would (`WATER_RIPPLE_LIFT`).
+        let level = length(mirrored.xz);
+        let lifted = vec3<f32>(mirrored.x, mirrored.y + WATER_RIPPLE_LIFT * max(level, 1e-3), mirrored.z);
+        water_sky_seen = textureSampleLevel(water_sky, water_linear, reflection_dome_uv(lifted), 0.0).rgb;
+        var found = false;
+        if (WATER_REFLECT >= 3u && water_probe.plane.y > 0.5 && abs(surface.y - water_probe.plane.x) < MIRROR_SLACK) {
+            // The mirrored frame was drawn with its picture turned left for
+            // right (`reflection::mirror_view_proj`), so it is read back so.
+            let uv = vec2<f32>(1.0 - in.clip_position.x / water_probe.plane.z, in.clip_position.y / water_probe.plane.w);
+            let mirror = textureSampleLevel(water_mirror, water_linear, uv, 0.0);
+            // Premultiplied by what it covered: the mirror's clear is
+            // nothing at all, so a filtered edge between a trunk and the sky
+            // is the trunk's colour at the share it covers. What it did not
+            // cover is open sky, known -- not a bank to be guessed at.
+            water_world_seen = vec4<f32>(mirror.rgb / max(mirror.a, 1e-3), mirror.a);
+            water_open = 1.0;
+            found = true;
+        }
+        if (WATER_REFLECT >= 2u && !found) {
+            water_world_seen = water_screen(surface, mirrored);
+        }
+    }
+    return cutout_shaded(in);
+}
+
+// **Where in the sky's picture a direction is** (`fs_sky_dome` in sky.wgsl,
+// which is the inverse): the compass across, and the square root of the
+// height's sine down from the top. Below the horizon is the horizon's row.
+fn reflection_dome_uv(dir: vec3<f32>) -> vec2<f32> {
+    let unit = dir * inverseSqrt(max(dot(dir, dir), 1e-8));
+    let around = atan2(unit.z, unit.x) * 0.15915494 + 0.5;
+    return vec2<f32>(around, 1.0 - sqrt(clamp(unit.y, 0.0, 1.0)));
+}
+
+// **What of the world a mirror nothing looked into probably sees**, at a
+// mirrored ray `steep` over the horizon off water `depth` cells deep: the
+// Off and Sky steps everywhere, and the Screen step where its ray left the
+// frame. Low rays run into whatever stands round the water, and how high
+// that stands goes with how near the bank is -- which a column's depth
+// says: shallow water is near its bank, and a marsh is ringed by its trees
+// (`WATER_BANK_RISE_NEAR`), where the open sea looked along really does
+// mirror the haze at its far edge (`WATER_BANK_RISE`, and the bank's colour
+// lost into the haze with distance in the lid). A guess, and named as one:
+// it is what is left when nothing could look, and the steps above it look.
+fn water_bank(steep: f32, depth: f32) -> f32 {
+    let near = 1.0 - smoothstep(2.0, 12.0, depth);
+    return 1.0 - smoothstep(0.0, mix(WATER_BANK_RISE, WATER_BANK_RISE_NEAR, near), steep);
+}
+
+// **The screen's ray**: from `start` on the lid along `dir`, through the
+// world as it was drawn before the water (`water_scene`, its distance from
+// the eye in the alpha). Steps that grow (`SCREEN_FIRST`, `SCREEN_GROWTH`) so
+// the reed at the water's edge and the hill across the lake are both met in
+// twenty; the first step that lands behind what the screen shows, by no
+// more than a step, is a hit, and four halvings put it on the surface.
+//
+// Returns the colour found and how sure of it, which fades to nothing at the
+// screen's edge (`SCREEN_EDGE`) and at the end of the reach. A ray that
+// leaves the frame comes back with nothing and the lid guesses the bank
+// (`water_bank`); one that stays on the frame to its end over nothing but
+// the sky sets `water_open`, and the lid mirrors the sky without a guess.
+//
+// Rejected: marching in screen space, a pixel at a time. The cheaper loop on
+// a long ray, and the wrong one here: a lake looked along mirrors along rays
+// a few pixels long on the screen and hundreds of blocks long in the world,
+// and steps sized in the world are what find a bank a hundred blocks off.
+fn water_screen(start: vec3<f32>, dir: vec3<f32>) -> vec4<f32> {
+    let size = vec2<f32>(textureDimensions(water_scene));
+    let eye = globals.camera_pos.xyz;
+    let unit = dir * inverseSqrt(max(dot(dir, dir), 1e-8));
+    var near = 0.0;
+    var step = SCREEN_FIRST;
+    var last = vec2<f32>(0.5, 0.5);
+    for (var i = 0; i < SCREEN_STEPS; i++) {
+        let far = near + step;
+        let at = water_screen_uv(start + unit * far);
+        if (at.z <= 0.0 || any(at.xy < vec2<f32>(0.0)) || any(at.xy > vec2<f32>(1.0))) {
+            // Off the frame, or behind the eye: nothing known.
+            return vec4<f32>(0.0);
+        }
+        let shown = textureLoad(water_scene, vec2<i32>(min(at.xy * size, size - 1.0)), 0).a;
+        let behind = distance(start + unit * far, eye) - shown;
+        if (behind > 0.0 && behind < max(step * 2.0, SCREEN_THICK)) {
+            var lo = near;
+            var hi = far;
+            var hit = at.xy;
+            for (var j = 0; j < 4; j++) {
+                let mid = 0.5 * (lo + hi);
+                let half_at = water_screen_uv(start + unit * mid);
+                let half_shown = textureLoad(water_scene, vec2<i32>(clamp(half_at.xy * size, vec2<f32>(0.0), size - 1.0)), 0).a;
+                if (distance(start + unit * mid, eye) > half_shown) {
+                    hi = mid;
+                    hit = half_at.xy;
+                } else {
+                    lo = mid;
+                }
+            }
+            let colour = textureSampleLevel(water_scene, water_linear, hit, 0.0).rgb;
+            let edge = min(min(hit.x, 1.0 - hit.x), min(hit.y, 1.0 - hit.y));
+            let reach = SCREEN_FIRST * (pow(SCREEN_GROWTH, f32(SCREEN_STEPS)) - 1.0) / (SCREEN_GROWTH - 1.0);
+            let sure = smoothstep(0.0, SCREEN_EDGE, edge) * (1.0 - smoothstep(0.6, 1.0, hi / reach));
+            return vec4<f32>(colour, sure);
+        }
+        near = far;
+        step = step * SCREEN_GROWTH;
+        last = at.xy;
+    }
+    // The whole reach on the frame and nothing met: open sky if the last
+    // look was at the sky, and a distance too great to tell if it was not.
+    if (textureLoad(water_scene, vec2<i32>(min(last * size, size - 1.0)), 0).a > SCREEN_SKY) {
+        water_open = 1.0;
+    }
+    return vec4<f32>(0.0);
+}
+
+// A point of the world on the screen: xy the frame's uv, z its depth ahead
+// of the eye (the clip w), which is nought or less behind it.
+fn water_screen_uv(point: vec3<f32>) -> vec3<f32> {
+    let clip = about_the_eye(point);
+    let w = max(clip.w, 1e-4);
+    return vec3<f32>(clip.x / w * 0.5 + 0.5, 0.5 - clip.y / w * 0.5, clip.w);
+}
+
+// The body of `fs_cutout`, shared with `fs_water`.
+fn cutout_shaded(in: VertexOutput) -> vec4<f32> {
     // **The speck hunt keeps the holes shut.** A leaf block is a
     // silhouette with a hundred gaps in it, every one of them showing
     // the sky, and counting those was how three earlier attempts at
@@ -3635,14 +3868,45 @@ fn shade_lit_sky(in: VertexOutput, drawn: vec4<f32>, lambert: f32, sky_for_sun: 
     //   a wavelet's slope sends the eye higher up the sky than a flat mirror
     //   would.
     //
-    // Rejected: reflecting the shore. A far bank mirrored in a still lake is
-    // the strongest cue water has, and it needs either the frame read back
-    // (screen-space reflection: a second pass of the depth and colour, and on a
-    // tile GPU a resolve this game does not otherwise pay for) or a second
-    // camera (a whole frame again). Both were judged against the Adreno 710's
-    // sixteen milliseconds and neither fits; this is arithmetic on the one
-    // fragment, no fetch and no pass, and it is the part that is wrong without
-    // the shore.
+    // **Reflecting the shore was rejected here once**, against the Adreno
+    // 710's sixteen milliseconds, and it is the Screen and Full steps now --
+    // a desktop's, never a phone's (`water::Reflections::offered`). What the
+    // mirror sees is handed in by `fs_water`, the one entry point bound to
+    // the pictures it is read from: the sky in the mirrored direction
+    // (`water_sky_seen`), and over it what of the world the screen's ray or
+    // the mirrored frame found there (`water_world_seen`). `fs_cutout`,
+    // which nothing draws a lid through, finds neither and mirrors the
+    // horizon's colour, which is the Off step.
+    //
+    // **Why swamp water looked along went one flat sky colour** -- "вода под
+    // определённым углом становится цвета неба", the eye at the water's
+    // level in a marsh. Three things at once, and the first is the one that
+    // made it *flat*:
+    //
+    // * **What the mirror saw at a grazing angle did not depend on where it
+    //   looked.** The mirrored ray of a fragment far off along the surface
+    //   points at the horizon, and the sky there was the horizon's haze for
+    //   every one of them -- the overhead blue only came in seven degrees
+    //   up, the glow only toward the sun. With the eye a block or two over
+    //   a marsh, the whole of the water in view is under five degrees, so
+    //   the whole of it mirrored the same colour.
+    // * **Fresnel had taken all of it.** Schlick under five degrees is past
+    //   seven tenths, under the waves' ceiling four fifths of the pixel; the
+    //   rest was the bed, gone under the column a grazing path crosses.
+    // * **And marsh water has almost no colour of its own to set against
+    //   that** -- peat is a twentieth of the haze's brightness
+    //   (`WATER_PEAT_WARM`) -- so the fifth that was left was dark brown
+    //   under four fifths of pale sky, and the sum was the sky.
+    //
+    // What a marsh at eye level really mirrors under five degrees is not the
+    // sky at all: it is the far bank -- reeds and trunks and the dark under
+    // them -- and the sky only over their tops. So that is what it mirrors
+    // now: the world where the screen's ray or the mirror found it, and where
+    // nothing could look (`Off`, `Sky`, or a ray that left the frame) the
+    // world's likely share of a ray that low (`water_bank`) as a dark bank
+    // fading into the haze with distance. Fresnel is untouched -- it is
+    // right, and a grazing lake *is* mostly mirror; what was wrong was what
+    // the mirror was shown.
     //
     // **The old water is not in this file.** `PRIMITIVE_OPT_WATER_LOOK=0` --
     // the before of every picture and timing of this -- is the text between
@@ -3651,32 +3915,55 @@ fn shade_lit_sky(in: VertexOutput, drawn: vec4<f32>, lambert: f32, sky_for_sun: 
     // the before is the shader that shipped, character for character, and
     // the stock module carries one water rather than two.
     //
-    // Reflections off (`WATER_REFLECT` 0) skip this and keep the old alpha
-    // below: the lake as it was before it reflected anything, as the row
-    // says.
+    // Every step draws the lid, Off included: the lake with no lid at all
+    // (the old alpha below, the step that was called Off) was a window at
+    // every angle, and from a marsh bank a window shows the mud.
     var lid_alpha = -1.0;
-    if (WATER_REFLECT > 0u && in.translucent != 0u && (in.mottled & UPWARD_BIT) != 0u && globals.extra.z < 0.5) {
+    if (in.translucent != 0u && (in.mottled & UPWARD_BIT) != 0u && globals.extra.z < 0.5) {
         // `shade_cell` sits half a block under the face, as the alpha below
         // has to put back for the same reason.
         let ray = in.shade_cell + vec3<f32>(0.0, 0.5, 0.0) - globals.camera_pos.xyz;
-        let steep = clamp(abs(ray.y) / max(in.view_distance, 0.001), 0.0, 1.0);
+        // **The fragment's own distance, not `view_distance`.** That is a
+        // length taken at the corners and interpolated straight across the
+        // face, and a marsh is a few merged lids twenty blocks across: at
+        // the eye's feet the corners' mean is a dozen blocks where the water
+        // is one, so the water under a low eye was taken to be seen edge-on,
+        // Fresnel made it a mirror, and it mirrored the sky. That is the
+        // first half of "цвета неба" -- see the water lid.
+        let reach = length(ray);
+        let steep = clamp(abs(ray.y) / max(reach, 0.001), 0.0, 1.0);
         // Schlick over water's own reflectance at normal incidence.
         let grazing = 1.0 - steep;
         let g2 = grazing * grazing;
         let mirrored = vec3<f32>(ray.x, -ray.y, ray.z);
-        // The plain step mirrors the horizon's colour and nothing round
-        // the sun: `glow_over` is the dearer half of the sky term.
+        // The Off step mirrors the horizon's colour and nothing round the
+        // sun, lifted by the ripple toward the overhead blue as `fs_sky`
+        // paints it: the haze at the horizon, the blue from seven degrees
+        // up, greyed as the deck closes -- a mirror of a blue sky under a
+        // storm is a lake that has not noticed the storm. Every step above
+        // it mirrors the sky itself (`water_sky_seen`).
         var sky_seen = globals.fog_color.rgb;
-        if (WATER_REFLECT >= 2u) {
-            sky_seen = glow_over(globals.fog_color.rgb, mirrored);
-        }
-        // ...and the sky as `fs_sky` paints it in the mirrored direction,
-        // raised by the ripple: the haze at the horizon, the overhead blue
-        // from seven degrees up, greyed as the deck closes -- a mirror of a
-        // blue sky under a storm is a lake that has not noticed the storm.
         let overhead = select(vec3<f32>(0.62, 0.74, 1.06), vec3<f32>(0.57, 0.72, 1.10), GRADE);
         let blue = mix(overhead, vec3<f32>(1.0), clamp(globals.sky_params.w, 0.0, 1.0));
         sky_seen = sky_seen * mix(vec3<f32>(1.0), blue, smoothstep(0.0, 0.12, steep + WATER_RIPPLE_LIFT));
+        if (WATER_REFLECT >= 1u && water_probed) {
+            sky_seen = water_sky_seen;
+        }
+        // Where nothing looked, the world's likely share of a ray this low,
+        // as a bank darker than the sky over it and lost into the haze as
+        // far off as the bank is likely to be; where something looked and
+        // saw open sky (`water_open`), none.
+        let bank = water_bank(steep, in.water_depth) * (1.0 - water_open);
+        // The bank is as far again as the water it is mirrored in, and the
+        // fog takes it as it takes any hill that far off: the same ramp.
+        let bank_at = 2.0 * reach + WATER_BANK_BEYOND;
+        let fogged = clamp((bank_at - globals.fog_params.x) / max(globals.fog_params.y - globals.fog_params.x, 1.0), 0.0, 1.0);
+        let haze_light = dot(globals.fog_color.rgb, vec3<f32>(0.2126, 0.7152, 0.0722));
+        let bank_colour = mix(WATER_BANK_HUE * (haze_light * WATER_BANK_SHADE), globals.fog_color.rgb, fogged * fogged);
+        var seen = mix(sky_seen, bank_colour, bank);
+        // ...and over both, the world where the screen's ray or the mirror
+        // found it, by how sure of it they are.
+        seen = mix(seen, water_world_seen.rgb, clamp(water_world_seen.a, 0.0, 1.0));
         let schlick = WATER_F0 + (1.0 - WATER_F0) * g2 * g2 * grazing;
         // The lid's two shares: `x` the sky it mirrors -- Fresnel under the
         // waves' ceiling -- and `y` the bed's light that survives the
@@ -3689,20 +3976,22 @@ fn shade_lit_sky(in: VertexOutput, drawn: vec4<f32>, lambert: f32, sky_for_sun: 
         // smallest the lid is the water's colour.
         let lid = vec2<f32>(WATER_MIRROR * schlick, exp(-WATER_EXTINCTION * max(in.water_depth, 1.0) / max(steep, WATER_GRAZE)));
         let alpha = 1.0 - (1.0 - lid.x) * lid.y;
-        color = (color * (WATER_BODY_LIGHT * (1.0 - lid.x) * (1.0 - lid.y)) + sky_seen * lid.x) / max(alpha, 1e-3);
+        color = (color * (WATER_BODY_LIGHT * (1.0 - lid.x) * (1.0 - lid.y)) + seen * lid.x) / max(alpha, 1e-3);
         lid_alpha = alpha;
         // ...and the sun itself, where the mirrored ray points at it. Two
         // squarings and a cube rather than a `pow`, the way `glow_over`
         // shapes its halo -- through the same Fresnel as the sky, because
         // the sun is part of what the surface reflects, and through its own
         // ceiling (`WATER_GLITTER`, `WATER_SUN_PATH`): a highlight is a
-        // highlight. Over the alpha as the rest is.
+        // highlight. Over the alpha as the rest is. Not where the mirror
+        // sees the world: the sun behind a reflected tree is behind the tree.
         let facing = max(dot(mirrored, -globals.sun.xyz), 0.0) * inverseSqrt(dot(mirrored, mirrored) + 1e-8);
         let f2 = facing * facing;
         let f8 = f2 * f2 * f2 * f2;
         let f24 = f8 * f8 * f8;
-        if (WATER_REFLECT >= 2u) {
-            color = color + globals.sun_color.rgb * (globals.sun.w * WATER_GLITTER * WATER_SUN_PATH * schlick * f24 * f24 / max(alpha, 1e-3));
+        if (WATER_REFLECT >= 1u) {
+            let open = (1.0 - bank) * (1.0 - clamp(water_world_seen.a, 0.0, 1.0));
+            color = color + globals.sun_color.rgb * (globals.sun.w * WATER_GLITTER * WATER_SUN_PATH * schlick * f24 * f24 * open / max(alpha, 1e-3));
         }
     }
     // ---- end of the water lid ----

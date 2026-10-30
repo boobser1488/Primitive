@@ -579,9 +579,11 @@ pub struct ClientSettings {
     #[serde(default = "default_heat_haze")]
     pub heat_haze: bool,
     /// What a water surface reflects (`engine::water::Reflections`): the
-    /// row ОТРАЖЕНИЯ В ВОДЕ. The whole of it on a desktop and the sky alone
-    /// on a phone, which is LOW's step -- the glow round the sun is the
-    /// dearer half of the term and a phone holds sixty frames on LOW.
+    /// row ОТРАЖЕНИЯ В ВОДЕ. The screen's reflection on a desktop and the
+    /// sky on a phone, the owner's two; a phone is never offered the two
+    /// steps that break its pass (`Reflections::offered`), and a file
+    /// carried over from a desktop is brought down to what it offers in
+    /// `clamp`.
     #[serde(default = "default_water_reflections")]
     pub water_reflections: crate::engine::water::Reflections,
     /// The sun in the eye (`engine::sun_fx`): the row СОЛНЦЕ -- off, the
@@ -1803,14 +1805,10 @@ fn default_ground_variation() -> bool {
     !cfg!(target_os = "android")
 }
 
-/// The whole on a desktop, the sky alone on a phone: see
+/// The screen on a desktop, the sky on a phone: see
 /// `ClientSettings::water_reflections`.
 fn default_water_reflections() -> crate::engine::water::Reflections {
-    if cfg!(target_os = "android") {
-        crate::engine::water::Reflections::Sky
-    } else {
-        crate::engine::water::Reflections::Full
-    }
+    crate::engine::water::Reflections::default_on(cfg!(target_os = "android"))
 }
 
 /// On a desktop, off on a phone: see `ClientSettings::heat_haze`.
@@ -2291,7 +2289,7 @@ impl Preset {
                 block_shade: true,
                 ground_variation: true,
                 heat_haze: true,
-                water_reflections: crate::engine::water::Reflections::Full,
+                water_reflections: crate::engine::water::Reflections::Screen.offered_or_below(cfg!(target_os = "android")),
                 // The glare and nothing dearer: the owner's line is that the
                 // ghosts and the shafts start at HIGH.
                 sun_effects: crate::engine::sun_fx::SunEffects::Glare,
@@ -2406,7 +2404,7 @@ impl Preset {
                 block_shade: true,
                 ground_variation: true,
                 heat_haze: true,
-                water_reflections: crate::engine::water::Reflections::Full,
+                water_reflections: crate::engine::water::Reflections::Screen.offered_or_below(cfg!(target_os = "android")),
                 sun_effects: crate::engine::sun_fx::SunEffects::Rays,
                 sky_scale: 2,
                 ambient_occlusion: 0.45,
@@ -2449,7 +2447,7 @@ impl Preset {
                 block_shade: true,
                 ground_variation: true,
                 heat_haze: true,
-                water_reflections: crate::engine::water::Reflections::Full,
+                water_reflections: crate::engine::water::Reflections::Full.offered_or_below(cfg!(target_os = "android")),
                 sun_effects: crate::engine::sun_fx::SunEffects::Rays,
                 sky_scale: 1,
                 ambient_occlusion: 0.6,
@@ -2794,6 +2792,10 @@ impl ClientSettings {
         // `engine::opt::view_distance`.
         self.render_distance_chunks = crate::engine::opt::view_distance(self.render_distance_chunks);
         self.render_distance_chunks = self.render_distance_chunks.clamp(1, MAX_RENDER_DISTANCE);
+        // A desktop's file on a phone: the screen's reflection and the
+        // mirror are never offered there (`Reflections::offered`), and a
+        // step the row cannot show is a row that cannot be stepped back.
+        self.water_reflections = self.water_reflections.offered_or_below(cfg!(target_os = "android"));
         // To the nearest stop the row can show, and NaN to the default: a
         // hand-edited radius of zero is a shadow picture of nothing, and
         // one of a thousand is a texel the size of a house.
