@@ -11616,8 +11616,9 @@ pub(crate) fn lay_carcass(ctx: &Arc<Context>, death: animals::Death) {
 ///
 /// The decision -- which cut, what it yields, what the cell holds
 /// afterwards -- is `primitive_shared::animals::butcher`, and is tested
-/// there; this is the doing. The yield goes on the ground at the
-/// carcass rather than into the pack, through the same item path a
+/// there; this is the doing. On a butcher's table the yield goes into
+/// the pack and only what does not fit falls; elsewhere it goes on the
+/// ground at the carcass rather than into the pack, through the same item path a
 /// broken block uses, so a full pack is not a reason the cut cannot be
 /// made and the meat is where the animal is rather than wherever the
 /// player was standing.
@@ -11702,6 +11703,30 @@ fn butcher_carcass(
         }
     }
 
+    // **On the table the cut goes into the pack.** A table is where a
+    // butcher stands to work a whole carcass, and with every cut thrown
+    // to the floor the owner spent the session bending to pick up a
+    // dozen scraps between cuts. On the ground the cut still lands at
+    // the feet (below): there the carcass is wherever the animal fell,
+    // and a pack filling itself from a kill in a field is meat the
+    // player never chose to carry. What the pack has no room for falls
+    // as before, so a full pack is still never a reason a cut is lost.
+    let took = match (took, table) {
+        (Some((block, count)), Some(_)) => {
+            let left = {
+                let mut state = handle.state.lock().unwrap_or_else(|e| e.into_inner());
+                let left = state.inventory.add(block, count);
+                state.inventory_dirty |= left < count;
+                left
+            };
+            if left < count {
+                send_inventory(handle);
+                refresh_carried_weight(handle);
+            }
+            (left > 0).then_some((block, left))
+        }
+        (took, _) => took,
+    };
     if let Some((block, count)) = took {
         // **Out of the carcass and towards the butcher, not into the
         // heap.** The cut used to appear at the middle of the cell, which

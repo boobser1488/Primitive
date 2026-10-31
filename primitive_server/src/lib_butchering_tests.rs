@@ -1167,6 +1167,36 @@ fn a_cut_lands_at_the_butchers_feet_and_not_inside_the_carcass() {
     );
 }
 
+/// On a butcher's table the cuts go into the pack: a whole carcass worked
+/// there used to leave a dozen scraps on the floor to be bent for one at a
+/// time. A pack with no room still drops the cut rather than losing it.
+#[test]
+fn a_cut_on_the_butchers_table_goes_into_the_pack_and_falls_only_when_it_is_full() {
+    use primitive_shared::types::{stack_limit, BLOCK_BUTCHER_TABLE};
+    let (ctx, handle, _rx) = a_hunter();
+    hold(&handle, Some(Stack::new(BLOCK_FLINT_KNIFE, 1)));
+    let at = (0, FLOOR + 1, 0);
+    assert!(ctx.world.set_block(at.0, FLOOR, at.2, BLOCK_BUTCHER_TABLE));
+    assert!(ctx.world.set_block(at.0, at.1, at.2, carcass_at_stage(Species::Deer, 0)));
+
+    use_block(&ctx, &handle, at);
+    let first = Species::Deer.butchering()[0];
+    assert!(on_the_ground(&ctx).is_empty(), "a cut on the table fell to the floor");
+    assert_eq!(handle.state.lock().unwrap().inventory.count(first.0), first.1, "the cut is not in the pack");
+
+    // Every slot but the knife full of stone: the next cut has nowhere to go.
+    {
+        let mut state = handle.state.lock().unwrap();
+        for slot in 1..primitive_shared::inventory::SLOTS {
+            state.inventory.take_from(slot, u32::MAX);
+            state.inventory.put_in_slot(slot, Stack::new(BLOCK_STONE, stack_limit(BLOCK_STONE)));
+        }
+    }
+    use_block(&ctx, &handle, at);
+    let second = Species::Deer.butchering()[1];
+    assert_eq!(on_the_ground(&ctx), vec![second], "a full pack lost the cut instead of dropping it");
+}
+
 #[test]
 fn an_axe_ruins_the_skin_and_gets_the_rest() {
     let (ctx, handle, _rx) = a_hunter();
