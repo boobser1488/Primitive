@@ -59,14 +59,20 @@ use crate::types::{block_kind, BlockId, BLOCK_CORPSE, WOOD_HIGH_BIT, WOOD_LOW_SH
 /// its length. **Two thirds of a block high**, the head turned on its cheek --
 /// outlined so, and stood on lower ([`lie_collider`]).
 ///
-/// The floor is the skin's lowest point -- the cheek. A snowshoe or a wool
-/// cap hangs a few hundredths lower and goes that far into the ground: lifted
-/// clear of the lowest garment, every bare body would hang over its grass.
-pub const FIGURE: ([f32; 3], [f32; 3]) = ([-0.8125, -0.0625, -0.46875], [1.09375, 0.625, 0.46875]);
+/// The floor is the skin's lowest point -- the cheek, the hand at the side
+/// and the straight leg, which all lie on it. A snowshoe or a wool cap hangs
+/// lower and goes that far into the ground: lifted clear of the lowest
+/// garment, every bare body would hang over its grass.
+///
+/// **Two blocks long since the body lies on its chest** (it was a cell and
+/// nine tenths): the head turned all the way onto its cheek and nodded to the
+/// chest reaches further past the shoulders than one on the edge of its cube.
+pub const FIGURE: ([f32; 3], [f32; 3]) = ([-0.84375, 0.0625, -0.46875], [1.15625, 0.625, 0.46875]);
 
 /// How far under the floor of its box a garment of a dead figure may hang:
-/// the snowshoe, the lowest (see [`FIGURE`]).
-pub const HEM: f32 = 0.075;
+/// the snowshoe, the lowest (see [`FIGURE`]). Two sixteenths: its frame
+/// stands that far past the sole of a straight leg lying on the ground.
+pub const HEM: f32 = 0.125;
 
 /// Where a corpse keeps how it lies: the three bits a piece of furniture
 /// spends on its wood, which a body has no use for. Ten and eleven are the

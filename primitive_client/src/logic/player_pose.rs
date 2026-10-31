@@ -971,14 +971,25 @@ fn posture_rig(pose: &Pose, posture: Posture) -> Rig {
             // tunnel one wide, or along a wall, the fingers went a tenth into
             // the stone on whichever side, and no way of laying it down along
             // its cell kept them out.
+            //
+            // **On the chest and the hips, not held off them** ("тело лицом
+            // вниз висит над землёй"): the head on its cheek is eight
+            // sixteenths across where the chest is four deep, so it is the
+            // head that the shoulders rest on, a little raised (`lean`), and
+            // the hips go down to the ground behind them. Before, the head was
+            // turned only part of the way onto the cheek and stood on the edge
+            // of its cube, the arm at the side went down hand first into the
+            // ground, and the drawn-up leg was drawn up off it -- three props
+            // that held the trunk three sixteenths over the turf it lay on.
             rig.incline = FRAC_PI_2;
             rig.drop = LYING_MIDDLE - LYING_LIFT;
+            rig.lean = FALLEN_LEAN;
             rig.shoulder[0] = [PI - 0.45, 0.15, 0.0];
             rig.elbow[0] = 0.35;
-            rig.shoulder[1] = [0.2, 0.12, 0.0];
+            rig.shoulder[1] = [0.0, 0.12, 0.0];
             rig.elbow[1] = 0.15;
             rig.hip[0] = [-0.05, 0.1, 0.0];
-            rig.hip[1] = [0.35, 0.15, 0.0];
+            rig.hip[1] = [0.1, 0.15, 0.0];
             rig.knee = [0.15, 0.7];
         }
         Posture::Sitting => {
@@ -1112,6 +1123,16 @@ fn posture_rig(pose: &Pose, posture: Posture) -> Rig {
     }
     rig
 }
+
+/// How far a dead body's shoulders are raised off the line of its hips,
+/// face down: the head on its cheek is what they rest on. See
+/// `Posture::Fallen` in `posture_rig`.
+pub const FALLEN_LEAN: f32 = -0.1;
+
+/// How far a dead body's head is nodded, on its cheek: a little toward the
+/// chest, which takes a helmet's brim out of the forearm reached out beside
+/// it -- nodded as the crawl had it, the brim went half a sixteenth into it.
+pub const FALLEN_CHIN: f32 = -0.25;
 
 /// How far a seated figure is let down, in model units: a leg's length
 /// less its depth, so the thighs rest on the seat the server put the feet on.
@@ -1499,7 +1520,7 @@ fn head(pose: &Pose, rig: &mut Rig) {
             Some((_, t)) if t < 1.0 => smoothstep(t),
             _ => 1.0,
         };
-        rig.head = [lerp(0.55, 0.05, slack), 0.9 * slack];
+        rig.head = [lerp(0.55, FALLEN_CHIN, slack), FRAC_PI_2 * slack];
         return;
     }
     rig.head[0] = if lying {

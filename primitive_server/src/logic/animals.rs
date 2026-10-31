@@ -7343,13 +7343,13 @@ fn tend_thought(
         animal.target = None;
         animal.charge_at = None;
         animal.attitude = primitive_shared::protocol::Attitude::Easy;
-        // Through `open_heading`, so a fence between them is walked along
+        // Through `open_heading_kept`, so a fence between them is walked along
         // rather than pushed at -- and the swerve it took at the last bump
         // is kept, where aiming straight at the hand again every half
         // second turned the animal back into the fence four times a second.
         let toward = (to.2 - at.2).atan2(to.0 - at.0);
         animal.mind = if distance > LURE_CLOSE { Mind::Wander } else { Mind::Idle };
-        animal.wants_yaw = if animal.mind == Mind::Wander { open_heading(world, animal, toward) } else { toward };
+        animal.wants_yaw = if animal.mind == Mind::Wander { open_heading_kept(world, animal, toward) } else { toward };
         animal.next_thought = 0.5;
         return true;
     }
@@ -9444,23 +9444,6 @@ fn open_heading(world: &dyn BlockWorld, animal: &Animal, wanted: f32) -> f32 {
     if way_is_open(world, animal, wanted) {
         return wanted;
     }
-    // **A swerve already taken is kept while it is still open and still
-    // within the fan.** Picked afresh, nearest first, at every thought,
-    // the answer flipped: a tame sheep in its pen with the grain on the
-    // far side of the fence was aimed at the grain, bumped, was swerved
-    // along the fence, thought again a twelfth of a second later
-    // (`steer_around`), was aimed at the grain again, bumped -- four
-    // turns a second, left and right, on the spot, for as long as the
-    // grain was there (236 reversals a minute, measured). The owner saw
-    // it as animals spinning when they have nowhere to go. Kept, the
-    // swerve is a walk along the fence, which is what an animal that
-    // wants to be on the other side of one does.
-    let kept = animal.wants_yaw;
-    let off = (kept - wanted).rem_euclid(std::f32::consts::TAU);
-    let off = off.min(std::f32::consts::TAU - off);
-    if off > 1e-3 && off <= SWERVES[SWERVES.len() - 1] + 1e-3 && way_is_open(world, animal, kept) {
-        return kept;
-    }
     for swerve in SWERVES {
         for side in [swerve, -swerve] {
             if way_is_open(world, animal, wanted + side) {
@@ -9469,6 +9452,40 @@ fn open_heading(world: &dyn BlockWorld, animal: &Animal, wanted: f32) -> f32 {
         }
     }
     wanted
+}
+
+/// [`open_heading`], keeping the swerve the animal is already on while it
+/// is still open: for an animal walking *to* something (a lure, a wander),
+/// never for one getting away from something.
+///
+/// **A swerve already taken is kept while it is still open and still
+/// within the fan.** Picked afresh, nearest first, at every thought,
+/// the answer flipped: a tame sheep in its pen with the grain on the
+/// far side of the fence was aimed at the grain, bumped, was swerved
+/// along the fence, thought again a twelfth of a second later
+/// (`steer_around`), was aimed at the grain again, bumped -- four
+/// turns a second, left and right, on the spot, for as long as the
+/// grain was there (236 reversals a minute, measured). The owner saw
+/// it as animals spinning when they have nowhere to go. Kept, the
+/// swerve is a walk along the fence, which is what an animal that
+/// wants to be on the other side of one does.
+///
+/// **Not in `open_heading` itself**, where it was first put: a duck put up
+/// off a pond bolts through it, and kept the heading it had been sitting on
+/// rather than the one away from the player -- it never got up off the
+/// water (`a_duck_put_up_off_a_deep_pond_goes_up_smoothly_on_the_screen_and_never_under`).
+/// A fright wants the way away from it every time it is asked.
+fn open_heading_kept(world: &dyn BlockWorld, animal: &Animal, wanted: f32) -> f32 {
+    if way_is_open(world, animal, wanted) {
+        return wanted;
+    }
+    let kept = animal.wants_yaw;
+    let off = (kept - wanted).rem_euclid(std::f32::consts::TAU);
+    let off = off.min(std::f32::consts::TAU - off);
+    if off > 1e-3 && off <= SWERVES[SWERVES.len() - 1] + 1e-3 && way_is_open(world, animal, kept) {
+        return kept;
+    }
+    open_heading(world, animal, wanted)
 }
 
 /// A heading for a wander that has nothing to walk to, or `None` when
@@ -9487,7 +9504,7 @@ fn open_heading(world: &dyn BlockWorld, animal: &Animal, wanted: f32) -> f32 {
 /// with not one block clear anywhere it does not wander.
 fn wander_room(world: &dyn BlockWorld, animal: &Animal, wanted: f32) -> Option<f32> {
     use std::f32::consts::TAU;
-    let open = open_heading(world, animal, wanted);
+    let open = open_heading_kept(world, animal, wanted);
     if way_is_open(world, animal, open) {
         return Some(open);
     }

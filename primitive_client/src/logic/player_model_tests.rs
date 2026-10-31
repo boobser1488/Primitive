@@ -884,6 +884,21 @@ fn a_body_lies_on_the_ground_as_long_as_the_player_was_tall() {
     }
 }
 
+/// **A dead body lies on its chest, not held off it** ("тело лицом вниз
+/// висит над землёй"): the trunk and the straight leg within a sixteenth of
+/// the lowest skin, where the head on the edge of its cube, a hand pushed
+/// into the ground and a leg drawn up off it held them three sixteenths up.
+#[test]
+fn a_dead_body_lies_on_its_chest_and_not_held_off_it() {
+    let dead = drawn(&crate::logic::player_pose::lying_dead(Pose::default(), 0.0));
+    let low = |part: usize| span(&dead[part * 24..part * 24 + 24], 1).0;
+    let floor = span(&dead, 1).0;
+    for (part, name) in [(TORSO, "chest"), (LEG_LEFT, "straight thigh"), (SHIN_LEFT, "straight shin"), (HEAD, "cheek")] {
+        let over = (low(part) - floor) * 16.0;
+        assert!(over < 1.0, "the {name} is {over:.2} sixteenths over the ground the body lies on");
+    }
+}
+
 /// **A dead figure lies inside the box its body is walked into, and fills
 /// it**, whichever of the eight ways it lies and whatever it has on: the box
 /// is the server's (`corpse::FIGURE`, `corpse::lie_box`) and the figure is
@@ -1688,4 +1703,3 @@ fn a_dead_players_bones_lie_on_the_ribs_and_not_on_an_arm() {
     assert!(ribs <= SIXTEENTH, "the bones hold their ribs {:.2} sixteenths over the ground", ribs / SIXTEENTH);
     assert!(limbs.iter().map(low_of).all(|low| low >= 0.0), "a bone goes under the ground");
 }
-

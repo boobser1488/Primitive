@@ -193,7 +193,13 @@ fn this_builds_hash() -> (u64, u64, u64) {
 /// came down with it -- every carcass strewn here is that much lower, and
 /// all three numbers move. With the old heights put back the old numbers
 /// come back to the bit.
-const BEFORE_STEP_7: (u64, u64, u64) = (0xe0e4_e3f6_abc6_5780, 0x03fb_2ada_7620_58f0, 0x15b1_c859_dbd1_9234);
+///
+/// **...and for a dead player's body, the boxes only**: it lies on its chest
+/// now and not held off it by its head (`player_pose::FALLEN_LEAN`), and its
+/// box (`corpse::FIGURE`) is two blocks long and starts at the skin, so the
+/// second number moves and the walk and the sweeps do not. With the old box
+/// put back the old number comes back to the bit.
+const BEFORE_STEP_7: (u64, u64, u64) = (0xe0e4_e3f6_abc6_5780, 0x5acf_86cc_d5a7_e629, 0x15b1_c859_dbd1_9234);
 
 #[test]
 fn a_fixed_walk_through_terrain_strewn_with_partial_blocks_lands_where_it_did_before_the_collider_moved() {
