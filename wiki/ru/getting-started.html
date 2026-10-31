@@ -56,12 +56,76 @@
 <figure><img src="../img/landing.jpg" width="1280" height="720" alt="Экран высадки: пиксельный глобус с подписанными морями и лесами, крестик на суше и панель с описанием места" loading="lazy"><figcaption>ГДЕ ВЫСАДИТЬСЯ: панель описывает место под крестиком.</figcaption></figure>
 <p><span class="new">в следующем обновлении</span> Кнопка в левом нижнем углу глобуса переключает четыре способа нарисовать ту же планету: пиксели, гладкий освещённый глобус, шестиугольные соты и старинную карту.</p>
 
-<h2>Первые три дела</h2>
-<p>Пока они не сделаны, строка над поясом подсказывает следующий шаг. Дел три, порядок любой, и когда сделаны все, строка исчезает насовсем:</p>
-<ol>
-<li><b>Подберите камень.</b> Камушки лежат прямо на земле. Разбейте один (левая кнопка мыши), посмотрите на выпавший камень и нажмите <kbd>E</kbd> — он окажется в инвентаре.</li>
-<li><b>Надёргайте высокой травы на волокно.</b> Щёлкните левой кнопкой по пучку высокой травы. Волокно даёт не каждый пучок; камыш у воды даёт по два, так что у реки волокно добывается быстрее.</li>
-<li><b>Найдите кремень и наколите из него отщепов.</b></li>
+<h2 id="first-hour">Первый час по шагам</h2>
+<p>Игра сама подсказывает первые три дела строкой над поясом: подобрать камушек, надёргать волокна, найти кремень. Ниже тот же путь продолжен до костра и каменной кирки, шаг за шагом и с теми картинками, которыми вещи нарисованы в игре. Число в углу значка показывает, сколько штук нужно.</p>
+<ol class="steps">
+<li>
+<div class="pics"><img src="../img/items/pebble.png" alt="" width="48" height="48"></div>
+<div class="body"><h3>Подберите камушки</h3>
+<p>Камушки лежат <b>сверху, на траве и на земле</b>, вперемешку с палками. Их <b>не копают</b>: посмотрите на камушек и нажмите <b>левую кнопку мыши</b> или <kbd>E</kbd> (на телефоне — коснитесь его). Он окажется в инвентаре. Просто пройти по камню ничего не даёт.</p>
+<div class="note warn"><p>Если вы десять минут бьёте землю, а камня всё нет: он не в земле, он лежит на ней.</p></div>
+<p>Берите с запасом: до 8 на костёр и по 3–4 на головку каждого инструмента.</p>
+</div>
+</li>
+<li>
+<div class="pics"><img src="../img/items/tall_grass.png" alt="" width="48" height="48"><img src="../img/items/fiber.png" alt="" width="48" height="48"></div>
+<div class="body"><h3>Надёргайте травы на волокно</h3>
+<p>Щёлкните левой кнопкой по пучку высокой травы. Волокно даёт не каждый пучок; камыш у воды даёт по два. Шесть волокон скручиваются в верёвку, которой обвязывается каждый каменный инструмент.</p>
+<!--card:cord--><div class="recipe"><div class="ins"><span class="it"><span class="ico"><img src="../img/items/fiber.png" alt="" width="48" height="48"><b class="n">&times;6</b></span><span class="nm">Волокно</span></span></div><span class="arrow" aria-hidden="true">&rarr;</span><span class="it res"><span class="ico"><img src="../img/items/cord.png" alt="" width="48" height="48"></span><span class="nm">Верёвка</span></span><div class="tags"><span class="where">Руками</span></div><p class="why">Пучок травы ничего не держит, пока его не скрутишь.</p></div><!--/card-->
+<!--card:reed_fibre--><div class="recipe"><div class="ins"><span class="it"><span class="ico"><img src="../img/items/reeds.png" alt="" width="48" height="48"></span><span class="nm">Камыш</span></span></div><span class="arrow" aria-hidden="true">&rarr;</span><span class="it res"><span class="ico"><img src="../img/items/fiber.png" alt="" width="48" height="48"><b class="n">&times;2</b></span><span class="nm">Волокно</span></span><div class="tags"><span class="where">Руками</span></div><p class="why">Камыш растёт у воды и даёт по два волокна.</p></div><!--/card-->
+</div>
+</li>
+<li>
+<div class="pics"><img src="../img/items/flint.png" alt="" width="48" height="48"><img src="../img/items/flint_flake.png" alt="" width="48" height="48"></div>
+<div class="body"><h3>Найдите кремень и наколите отщепов</h3>
+<p>Кремень — тёмные угловатые желваки, чаще всего у воды и на голой скале (см. «Где кремень» ниже). Один кремень руками колется на три отщепа.</p>
+<!--card:flakes--><div class="recipe"><div class="ins"><span class="it"><span class="ico"><img src="../img/items/flint.png" alt="" width="48" height="48"></span><span class="nm">Кремень</span></span></div><span class="arrow" aria-hidden="true">&rarr;</span><span class="it res"><span class="ico"><img src="../img/items/flint_flake.png" alt="" width="48" height="48"><b class="n">&times;3</b></span><span class="nm">Кремнёвый отщеп</span></span><div class="tags"><span class="where">Руками</span><span class="where odds">бывает неудача, примерно 1 из 3</span></div><p class="why">Примерно каждый третий кремень лопается и не даёт ничего.</p></div><!--/card-->
+</div>
+</li>
+<li>
+<div class="pics"><img src="../img/items/stick.png" alt="" width="48" height="48"></div>
+<div class="body"><h3>Соберите палки</h3>
+<p>Палки лежат на земле в лесу и подбираются так же, как камушки. Нужно четыре на костёр и по одной на каждую рукоять и факел.</p>
+</div>
+</li>
+<li>
+<div class="pics"><img src="../img/items/campfire.png" alt="" width="48" height="48"><img src="../img/items/firepit_top.png" alt="" width="48" height="48"></div>
+<div class="body"><h3>Сложите костёр</h3>
+<p>Путей три, подойдёт любой. Самый ранний — кострище: ничего делать не надо, нужно только бросить вещи в одно место. Костёр из булыжника придётся отложить до кирки (шаг 9), так что первый огонь обычно — кострище или костёр из камушков.</p>
+<!--card:firepit--><div class="recipe"><div class="ins"><span class="it"><span class="ico"><img src="../img/items/stick.png" alt="" width="48" height="48"><b class="n">&times;3</b></span><span class="nm">Палка</span></span><span class="op" aria-hidden="true">+</span><span class="it"><span class="ico"><img src="../img/items/log.png" alt="" width="48" height="48"></span><span class="nm">Бревно</span></span></div><span class="arrow" aria-hidden="true">&rarr;</span><span class="it res"><span class="ico"><img src="../img/items/firepit_top.png" alt="" width="48" height="48"></span><span class="nm">Кострище</span></span><div class="tags"><span class="where">На земле, поджечь кремнём</span></div><p class="why">Это не рецепт: вещи просто лежат на земле в одном месте. Если чего-то не хватает, игра скажет, сколько палок и брёвен там лежит. Кремень тратится.</p></div><!--/card-->
+<!--card:campfire_pebble--><div class="recipe"><div class="ins"><span class="it"><span class="ico"><img src="../img/items/pebble.png" alt="" width="48" height="48"><b class="n">&times;8</b></span><span class="nm">Камушек</span></span><span class="op" aria-hidden="true">+</span><span class="it"><span class="ico"><img src="../img/items/stick.png" alt="" width="48" height="48"><b class="n">&times;4</b></span><span class="nm">Палка</span></span></div><span class="arrow" aria-hidden="true">&rarr;</span><span class="it res"><span class="ico"><img src="../img/items/campfire.png" alt="" width="48" height="48"></span><span class="nm">Костёр</span></span><div class="tags"><span class="where">Руками</span><span class="new">в следующем обновлении</span></div><p class="why">Всё это собирается в первый час, без кирки и без булыжника.</p></div><!--/card-->
+<!--card:campfire--><div class="recipe"><div class="ins"><span class="it"><span class="ico"><img src="../img/items/cobblestone.png" alt="" width="48" height="48"><b class="n">&times;3</b></span><span class="nm">Булыжник</span></span><span class="op" aria-hidden="true">+</span><span class="it"><span class="ico"><img src="../img/items/stick.png" alt="" width="48" height="48"><b class="n">&times;4</b></span><span class="nm">Палка</span></span></div><span class="arrow" aria-hidden="true">&rarr;</span><span class="it res"><span class="ico"><img src="../img/items/campfire.png" alt="" width="48" height="48"></span><span class="nm">Костёр</span></span><div class="tags"><span class="where">Руками</span></div><p class="why">Булыжник из камушков не делается: его выбивают из камня расклиненной киркой (<a href="#cobblestone">откуда булыжник</a>).</p></div><!--/card-->
+</div>
+</li>
+<li>
+<div class="pics"><img src="../img/items/campfire_lit.png" alt="" width="48" height="48"></div>
+<div class="body"><h3>Зажгите его</h3>
+<p>Возьмите в руку <b>кремень</b> и щёлкните <b>правой кнопкой</b> по костру (на телефоне — коснитесь костра с кремнём в руке). Огонь занимается, и один кремень тратится. Кострище зажигается так же: правая кнопка по земле под брошенными вещами.</p>
+</div>
+</li>
+<li>
+<div class="pics"><img src="../img/items/coal.png" alt="" width="48" height="48"></div>
+<div class="body"><h3>Подкладывайте топливо</h3>
+<p>Щёлкните правой кнопкой по горящему огню чем угодно, кроме кремня, и откроется его окно; топливо кладётся в ячейку топлива. Костёр, сложенный из камней и палок, горит около четырёх минут сам; дальше нужны дрова: палка даёт 25 секунд, бревно три минуты, уголь пять. Дождь гасит огонь под открытым небом, блок прямо над ним его спасает.</p>
+</div>
+</li>
+<li>
+<div class="pics"><img src="../img/items/stone_pickaxe.png" alt="" width="48" height="48"></div>
+<div class="body"><h3>Сделайте каменную кирку</h3>
+<p>Головка — из четырёх камушков, рукоять — обработанное древко, обвязка — верёвка. Остальные каменные инструменты собираются так же, см. «Первые инструменты» ниже.</p>
+<!--card:worked_stick--><div class="recipe"><div class="ins"><span class="it"><span class="ico"><img src="../img/items/stick.png" alt="" width="48" height="48"></span><span class="nm">Палка</span></span><span class="op" aria-hidden="true">+</span><span class="it"><span class="ico"><img src="../img/items/flint_flake.png" alt="" width="48" height="48"></span><span class="nm">Кремнёвый отщеп</span></span></div><span class="arrow" aria-hidden="true">&rarr;</span><span class="it res"><span class="ico"><img src="../img/items/worked_stick.png" alt="" width="48" height="48"></span><span class="nm">Обработанное древко</span></span><div class="tags"><span class="where">Руками</span></div><p class="why">Это рукоять. Отщеп тратится.</p></div><!--/card-->
+<!--card:pick_head--><div class="recipe"><div class="ins"><span class="it"><span class="ico"><img src="../img/items/pebble.png" alt="" width="48" height="48"><b class="n">&times;4</b></span><span class="nm">Камушек</span></span></div><span class="arrow" aria-hidden="true">&rarr;</span><span class="it res"><span class="ico"><img src="../img/items/stone_pick_head.png" alt="" width="48" height="48"></span><span class="nm">Каменная головка кирки</span></span><div class="tags"><span class="where">Руками</span></div><p class="why">Не ломается никогда.</p></div><!--/card-->
+<!--card:stone_pick--><div class="recipe"><div class="ins"><span class="it"><span class="ico"><img src="../img/items/stone_pick_head.png" alt="" width="48" height="48"></span><span class="nm">Каменная головка кирки</span></span><span class="op" aria-hidden="true">+</span><span class="it"><span class="ico"><img src="../img/items/worked_stick.png" alt="" width="48" height="48"></span><span class="nm">Обработанное древко</span></span><span class="op" aria-hidden="true">+</span><span class="it"><span class="ico"><img src="../img/items/cord.png" alt="" width="48" height="48"></span><span class="nm">Верёвка</span></span></div><span class="arrow" aria-hidden="true">&rarr;</span><span class="it res"><span class="ico"><img src="../img/items/stone_pickaxe.png" alt="" width="48" height="48"></span><span class="nm">Каменная кирка</span></span><div class="tags"><span class="where">Руками</span></div><p class="why">Вместо верёвки годится одна жила с туши. Такая кирка берёт землю и гравий, но не камень: сначала расклиньте её.</p></div><!--/card-->
+</div>
+</li>
+<li id="cobblestone">
+<div class="pics"><img src="../img/items/wedged_pickaxe.png" alt="" width="48" height="48"><img src="../img/items/cobblestone.png" alt="" width="48" height="48"></div>
+<div class="body"><h3>Расклиньте кирку и выбейте булыжник</h3>
+<p>Только что привязанная кирка берёт землю и гравий, но не скалу. <b>Расклиньте</b> её двумя штифтами, и это первая кирка, которая берёт камень. <b>Булыжник не делается из камушков</b>: его выбивают из камня расклиненной киркой, и блок выпадает булыжником.</p>
+<!--card:pegs--><div class="recipe"><div class="ins"><span class="it"><span class="ico"><img src="../img/items/worked_stick.png" alt="" width="48" height="48"></span><span class="nm">Обработанное древко</span></span></div><span class="arrow" aria-hidden="true">&rarr;</span><span class="it res"><span class="ico"><img src="../img/items/peg.png" alt="" width="48" height="48"><b class="n">&times;4</b></span><span class="nm">Штифт</span></span><div class="tags"><span class="where">Руками</span></div><p class="why">Из одного обработанного древка выходит четыре штифта.</p></div><!--/card-->
+<!--card:wedged_pick--><div class="recipe"><div class="ins"><span class="it"><span class="ico"><img src="../img/items/stone_pickaxe.png" alt="" width="48" height="48"></span><span class="nm">Каменная кирка</span></span><span class="op" aria-hidden="true">+</span><span class="it"><span class="ico"><img src="../img/items/peg.png" alt="" width="48" height="48"><b class="n">&times;2</b></span><span class="nm">Штифт</span></span></div><span class="arrow" aria-hidden="true">&rarr;</span><span class="it res"><span class="ico"><img src="../img/items/wedged_pickaxe.png" alt="" width="48" height="48"></span><span class="nm">Расклиненная кирка</span></span><div class="tags"><span class="where">Руками</span></div><p class="why">Первая кирка, которая берёт камень и руду.</p></div><!--/card-->
+</div>
+</li>
 </ol>
 <figure><img src="../img/first-minutes.jpg" width="1280" height="720" alt="Вид от первого лица на солнечный луг с деревьями; строка подсказки внизу: «камни лежат прямо на земле»" loading="lazy"><figcaption>Первая подсказка, в первую же минуту.</figcaption></figure>
 <p>После этого откройте инвентарь (<kbd>I</kbd>) и загляните на вкладку <b>ПУТЬ</b>. Там семь веков от голых рук до железа: где вы сейчас, что нужно для следующего и в каких местах это искать. См. <a href="path.html">Путь</a>.</p>
@@ -73,26 +137,23 @@
 <li><b>Голую скалу и осыпи</b> под обрывами и <b>дно пещер</b>: туда много кремня выпало из породы.</li>
 <li><b>Гравий</b>: четыре гравия просеиваются руками в один кремень.</li>
 </ul>
+<p>Не нашли кремня у воды? Гравий просеивается руками:</p>
+<!--card:sifted_gravel--><div class="recipe"><div class="ins"><span class="it"><span class="ico"><img src="../img/items/gravel.png" alt="" width="48" height="48"><b class="n">&times;4</b></span><span class="nm">Гравий</span></span></div><span class="arrow" aria-hidden="true">&rarr;</span><span class="it res"><span class="ico"><img src="../img/items/flint.png" alt="" width="48" height="48"></span><span class="nm">Кремень</span></span><div class="tags"><span class="where">Руками</span></div><p class="why">Когда рядом нет берега с кремнём: гравий просеивается руками.</p></div><!--/card-->
 
 <h2 id="tools">Первые инструменты</h2>
-<p>Ни один инструмент не делается одним щелчком. Каждый собирается из головки, рукояти и обвязки:</p>
-<div class="tbl"><table>
-<tr><th>Шаг</th><th>Рецепт (руками)</th><th>Заметка</th></tr>
-<tr><td>Кремнёвые отщепы</td><td>1 кремень &rarr; 3 отщепа</td><td>Примерно каждый третий кремень раскалывается впустую и не даёт ничего.</td></tr>
-<tr><td>Обработанное древко</td><td>1 палка + 1 отщеп</td><td>Это рукоять. Отщеп тратится.</td></tr>
-<tr><td>Кремнёвая головка ножа</td><td>2 отщепа</td><td>Половина попыток ломается.</td></tr>
-<tr><td>Каменная головка топора</td><td>3 камушка</td><td>Не ломается никогда.</td></tr>
-<tr><td>Каменная головка кирки</td><td>4 камушка</td><td>Не ломается никогда.</td></tr>
-<tr><td>Верёвка</td><td>6 волокна</td><td>Пучок травы ничего не держит, пока его не скрутишь.</td></tr>
-<tr><td>Кремнёвый нож / каменный топор / каменная кирка</td><td>головка + обработанное древко + верёвка</td><td>Вместо верёвки годится одна жила с туши.</td></tr>
-</table></div>
+<p>Ни один инструмент не делается одним щелчком. Каждый собирается из головки, рукояти (обработанное древко) и обвязки (верёвка). Кирка разобрана в шагах 8 и 9, вот остальные:</p>
+<!--card:knife_head--><div class="recipe"><div class="ins"><span class="it"><span class="ico"><img src="../img/items/flint_flake.png" alt="" width="48" height="48"><b class="n">&times;2</b></span><span class="nm">Кремнёвый отщеп</span></span></div><span class="arrow" aria-hidden="true">&rarr;</span><span class="it res"><span class="ico"><img src="../img/items/flint_knife_head.png" alt="" width="48" height="48"></span><span class="nm">Кремнёвая головка ножа</span></span><div class="tags"><span class="where">Руками</span><span class="where odds">бывает неудача, 1 из 2</span></div></div><!--/card-->
+<!--card:flint_knife--><div class="recipe"><div class="ins"><span class="it"><span class="ico"><img src="../img/items/flint_knife_head.png" alt="" width="48" height="48"></span><span class="nm">Кремнёвая головка ножа</span></span><span class="op" aria-hidden="true">+</span><span class="it"><span class="ico"><img src="../img/items/worked_stick.png" alt="" width="48" height="48"></span><span class="nm">Обработанное древко</span></span><span class="op" aria-hidden="true">+</span><span class="it"><span class="ico"><img src="../img/items/cord.png" alt="" width="48" height="48"></span><span class="nm">Верёвка</span></span></div><span class="arrow" aria-hidden="true">&rarr;</span><span class="it res"><span class="ico"><img src="../img/items/flint_knife.png" alt="" width="48" height="48"></span><span class="nm">Кремнёвый нож</span></span><div class="tags"><span class="where">Руками</span></div></div><!--/card-->
+<!--card:axe_head--><div class="recipe"><div class="ins"><span class="it"><span class="ico"><img src="../img/items/pebble.png" alt="" width="48" height="48"><b class="n">&times;3</b></span><span class="nm">Камушек</span></span></div><span class="arrow" aria-hidden="true">&rarr;</span><span class="it res"><span class="ico"><img src="../img/items/stone_axe_head.png" alt="" width="48" height="48"></span><span class="nm">Каменная головка топора</span></span><div class="tags"><span class="where">Руками</span></div><p class="why">Не ломается никогда.</p></div><!--/card-->
+<!--card:stone_axe--><div class="recipe"><div class="ins"><span class="it"><span class="ico"><img src="../img/items/stone_axe_head.png" alt="" width="48" height="48"></span><span class="nm">Каменная головка топора</span></span><span class="op" aria-hidden="true">+</span><span class="it"><span class="ico"><img src="../img/items/worked_stick.png" alt="" width="48" height="48"></span><span class="nm">Обработанное древко</span></span><span class="op" aria-hidden="true">+</span><span class="it"><span class="ico"><img src="../img/items/cord.png" alt="" width="48" height="48"></span><span class="nm">Верёвка</span></span></div><span class="arrow" aria-hidden="true">&rarr;</span><span class="it res"><span class="ico"><img src="../img/items/stone_axe.png" alt="" width="48" height="48"></span><span class="nm">Каменный топор</span></span><div class="tags"><span class="where">Руками</span></div><p class="why">Валит валежник и доски, но не стоячее дерево: сначала расклиньте.</p></div><!--/card-->
+<!--card:wedged_axe--><div class="recipe"><div class="ins"><span class="it"><span class="ico"><img src="../img/items/stone_axe.png" alt="" width="48" height="48"></span><span class="nm">Каменный топор</span></span><span class="op" aria-hidden="true">+</span><span class="it"><span class="ico"><img src="../img/items/peg.png" alt="" width="48" height="48"><b class="n">&times;2</b></span><span class="nm">Штифт</span></span></div><span class="arrow" aria-hidden="true">&rarr;</span><span class="it res"><span class="ico"><img src="../img/items/wedged_axe.png" alt="" width="48" height="48"></span><span class="nm">Расклиненный топор</span></span><div class="tags"><span class="where">Руками</span></div><p class="why">Первый топор, который валит стоящее дерево.</p></div><!--/card-->
 <p>Каждый инструмент делает своё и ничего больше: <b>кирка</b> ломает камень и руду, <b>топор</b> валит растущие деревья, <b>нож</b> режет траву, листву и туши. Любой из них помогает в мягкой работе вроде копания земли.</p>
 <div class="note warn"><p><b>Только что привязанный топор деревьев не валит.</b> Головка болтается в обвязке: каменный топор справляется с валежником и досками, каменная кирка — с землёй и гравием, но ни растущий ствол, ни камень им не даются. Сначала <b>расклиньте</b> инструмент: инструмент + 2 штифта, руками. Штифты делаются из обработанного древка (1 &rarr; 4).</p></div>
 <p>Пока нет расклиненного топора, дерево берут с упавших стволов и палок, что лежат на земле.</p>
 
 <h2 id="fire">Огонь</h2>
 <p>Первому огню не нужны ни камни, ни рецепт. <b>Бросьте три палки и одно бревно в одно место</b> (<kbd>Q</kbd> бросает то, что в руке), а потом <b>щёлкните правой кнопкой по земле под ними, держа в руке кремень</b>. Это кострище. Если чего-то не хватает, игра скажет, сколько палок и брёвен там лежит.</p>
-<p>Позже можно сложить настоящий <b>костёр</b>: 3 булыжника + 4 палки. Его можно поднять и унести, а кострище остаётся там, где его зажгли. Для булыжника нужна (расклиненная) кирка.</p>
+<p>Три способа сложить костёр показаны в шаге 5 выше. Костёр можно поднять и унести, а кострище остаётся там, где его зажгли.</p>
 <figure><img src="../img/campfire.jpg" width="1280" height="720" alt="Вечер во дворе усадьбы: костёр в каменном кольце, табурет и отдыхающая лошадь, за ними дом под соломенной крышей" loading="lazy"><figcaption>Костёр во дворе в сумерках. Дождь гасит огонь под открытым небом меньше чем за минуту; один блок прямо над ним спасает его.</figcaption></figure>
 <ul>
 <li><b>Каждый раз, когда огонь занимается, тратится один кремень.</b></li>
@@ -124,6 +185,8 @@
 
 <h2>Первая ночь</h2>
 <p>Ночи тёмные и холодные, холоднее всего перед рассветом. <b>Факел</b> — это палка и волокно; он получается незажжённым, а зажигают его, щёлкнув правой кнопкой по горящему огню с факелом в руке. Травяной факел горит две с половиной минуты. Любой непрозрачный блок над головой вдвое снижает ночной холод; крыша и стены с трёх сторон убирают четыре пятых, а огонь внутри стен — остальное.</p>
+<p>Факел делается из палки и волокна:</p>
+<!--card:torch--><div class="recipe"><div class="ins"><span class="it"><span class="ico"><img src="../img/items/stick.png" alt="" width="48" height="48"></span><span class="nm">Палка</span></span><span class="op" aria-hidden="true">+</span><span class="it"><span class="ico"><img src="../img/items/fiber.png" alt="" width="48" height="48"></span><span class="nm">Волокно</span></span></div><span class="arrow" aria-hidden="true">&rarr;</span><span class="it res"><span class="ico"><img src="../img/items/torch.png" alt="" width="48" height="48"></span><span class="nm">Факел</span></span><div class="tags"><span class="where">Руками</span></div><p class="why">Получается незажжённым: зажгите его о горящий огонь.</p></div><!--/card-->
 <div class="pager"><a href="index.html">&larr; Оглавление</a><a href="path.html">Путь &rarr;</a></div>
 </main>
 <footer><div class="wrap">Руководство игрока по Primitive, сверенное с кодом игры, с кадрами из самой игры. Неофициальные заметки: игра меняется быстрее, чем они.</div></footer>
