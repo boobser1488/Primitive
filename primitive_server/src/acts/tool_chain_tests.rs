@@ -1,4 +1,4 @@
-use super::butchering_tests::{a_hunter, errors, hold, on_the_ground, FLOOR};
+use crate::acts::creatures::butchering_tests::{a_hunter, errors, hold, on_the_ground, FLOOR};
 use super::*;
 use primitive_shared::animals::Species;
 use primitive_shared::crafting::RECIPES;

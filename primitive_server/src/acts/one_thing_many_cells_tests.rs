@@ -2,7 +2,7 @@
 //! two cells, a door two, a drying rack four; each cell is the whole thing to
 //! a break, which drops the thing and takes the other cells with it
 //! (`break_bed_partner`). `World::replace_block` made one *cell* pay once
-//! (`lib_one_cell_two_hands_tests.rs`), and left these: two players at two
+//! (`one_cell_two_hands_tests.rs`), and left these: two players at two
 //! different cells of one bed each claimed their own cell, each won, and each
 //! dropped a bed. `World::replace_blocks` claims every cell at once.
 //!
@@ -10,7 +10,7 @@
 //! a few hundred times -- and each was red without the fix, at the rate its
 //! comment gives.
 
-use super::butchering_tests::{a_hunter, FLOOR};
+use crate::acts::creatures::butchering_tests::{a_hunter, FLOOR};
 use super::one_cell_two_hands_tests::{at_once, lying, two_players, RACES, SPOT};
 use super::*;
 use primitive_shared::types::{block_kind, BlockId, Facing, BLOCK_AIR, BLOCK_STONE};

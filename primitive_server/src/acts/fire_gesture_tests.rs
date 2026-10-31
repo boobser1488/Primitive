@@ -1,4 +1,4 @@
-use super::butchering_tests::{a_hunter, hold, FLOOR};
+use crate::acts::creatures::butchering_tests::{a_hunter, hold, FLOOR};
 use super::*;
 use primitive_shared::inventory::Stack;
 use primitive_shared::types::{
