@@ -532,6 +532,23 @@ impl Arrows {
             .map(|a| (a.block, a.position()))
     }
 
+    /// **The middle of what stands out of the wood**, for a stuck spear: half
+    /// its length (`throwing::SPEAR_LENGTH`) back from the point along the way
+    /// it went in. The point is where `stuck` says the thing is, and a spear
+    /// thrown into the ground stands a block up out of it -- a player reaching
+    /// for the haft at the edge of a hand's reach was a block and more short
+    /// of the point under the turf, and the server refused what the crosshair
+    /// was on. The point itself for anything else, whose length is a hand's.
+    pub fn stands_out_at(&self, id: EntityId) -> Option<(f64, f64, f64)> {
+        let arrow = self.arrows.iter().find(|a| a.id == id)?;
+        let Where::Stuck { at, heading, .. } = arrow.place else { return None };
+        if !primitive_shared::types::is_weapon(arrow.block) {
+            return Some(at);
+        }
+        let back = f64::from(primitive_shared::throwing::SPEAR_LENGTH) * 0.5;
+        Some((at.0 - f64::from(heading.0) * back, at.1 - f64::from(heading.1) * back, at.2 - f64::from(heading.2) * back))
+    }
+
     /// **Pulls the stuck arrow `id` out**, whole -- the breaking was rolled
     /// when it went in -- and answers what it was. See `stuck`.
     ///

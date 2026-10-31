@@ -239,6 +239,12 @@ pub enum Arm {
     Loose(f32),
     /// A blade swept low across the body: grass mown.
     Mow(f32),
+    /// A spear drawn back over the shoulder to be thrown, how far (0..1):
+    /// the wind-up `Gesture::digging` carries while the thrower holds it.
+    Poise(f32),
+    /// Something thrown (`Action::Throw`): the arm whipped over from behind
+    /// the shoulder, down through the release and across.
+    Hurl(f32),
 }
 
 /// Which side of the body a limb is on.
@@ -782,6 +788,14 @@ fn swung(up: f32, heft: f32, aim: f32) -> Upper {
     }
 }
 
+/// **The arm of a spear drawn back to be thrown**: how far the upper arm is
+/// swung up (radians from hanging), how far out from the side, and how far
+/// the elbow folds the fist back behind it. Swung up to a little short of
+/// straight up and folded back, the fist is behind the top of the head; out a
+/// fifth of a right angle, the spear laid along the look from it passes
+/// beside the head and not through it.
+const SPEAR_POISE: (f32, f32, f32) = (3.0, 0.9, 1.25);
+
 /// A spear's thrust, 0..1: drawn back with the elbow folded, driven out
 /// straight, brought home. With an elbow the hand moves *along* the line of
 /// the spear, which a one-box arm could only fake by turning at the shoulder.
@@ -849,6 +863,43 @@ fn one_off(arm: Arm, pose: &Pose) -> Option<Upper> {
                 (1.15, 1.0 - smoothstep((t - out) / (1.0 - out)))
             };
             Upper { shoulder: [shoulder, 0.1, 0.1], elbow: lerp(0.7, 0.1, (t / out).min(1.0)), ..reach(0.0, 0.0, weight) }
+        }
+        // **A javelin's wind-up**: the upper arm raised up beside the head and
+        // a little out, the elbow folded so the fist is behind it at the top
+        // of the head, the trunk turned away -- the spear is laid along the
+        // look over the shoulder by the hold (`SPEAR_AIMED` in
+        // `player_model`).
+        Arm::Poise(raised) => Upper {
+            shoulder: [SPEAR_POISE.0, SPEAR_POISE.1, 0.0],
+            elbow: SPEAR_POISE.2,
+            wrist: 0.0,
+            lean: -0.02,
+            twist: -0.15,
+            weight: raised.clamp(0.0, 1.0),
+            both: 0.0,
+        },
+        // ...and let go: whipped over and down, quick out of the wind-up and
+        // gathering to the release (`hand::HURL_RELEASE`), on across in front
+        // of the body, and home -- the trunk turning into the throw.
+        Arm::Hurl(t) => {
+            let t = t.clamp(0.0, 1.0);
+            let release = crate::logic::hand::HURL_RELEASE;
+            let (k, weight) = if t < release {
+                let u = t / release;
+                (0.6 * u * u, 1.0)
+            } else {
+                let u = ((t - release) / (1.0 - release)).clamp(0.0, 1.0);
+                (0.6 + 0.4 * smoothstep(u / 0.5), 1.0 - smoothstep((u - 0.4) / 0.6))
+            };
+            Upper {
+                shoulder: [lerp(SPEAR_POISE.0, 0.9, k), lerp(SPEAR_POISE.1, 0.1, k), lerp(0.0, 0.35, k)],
+                elbow: lerp(SPEAR_POISE.2, 0.15, k),
+                wrist: 0.0,
+                lean: lerp(-0.02, 0.2, k),
+                twist: lerp(-0.15, 0.3, k),
+                weight,
+                both: 0.0,
+            }
         }
         Arm::Loose(t) => {
             let back = 1.0 - smoothstep(t.clamp(0.0, 1.0));
@@ -1780,6 +1831,7 @@ pub fn gesture_seconds(action: Action, held: Option<BlockId>) -> f32 {
         Action::Cast => crate::logic::hand::ROD_WHIP_SECONDS,
         Action::Loose => LOOSE_SECONDS,
         Action::Mow => MOW_SECONDS,
+        Action::Throw => crate::logic::hand::HURL_SECONDS,
         Action::Nothing => 0.0,
     }
 }
@@ -2008,9 +2060,14 @@ impl Animator {
                     Action::Cast => Some(Arm::Cast(t)),
                     Action::Loose => Some(Arm::Loose(t)),
                     Action::Mow => Some(Arm::Mow(t)),
+                    Action::Throw => Some(Arm::Hurl(t)),
                     Action::Nothing => None,
                 }
             }
+            // **Working a spear is drawing it back to throw** (the client
+            // says so while the throw is held, `frame::hands`): chopping with
+            // one was what a watcher saw of a throw being wound up.
+            None if self.work > 0.0 && held.is_some_and(primitive_shared::types::is_weapon) => Some(Arm::Poise(self.work)),
             // **Working a rod is drawing it back**, not chopping with it.
             None if self.work > 0.0 && rod => Some(Arm::Wind(self.work)),
             None if self.work > 0.0 => Some(Arm::Chop { phase: self.work_phase, raised: self.work }),

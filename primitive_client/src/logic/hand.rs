@@ -224,7 +224,13 @@ const ITEM_ROLL: f32 = 0.55;
 /// out, it is still below the bottom edge at full extension, which is
 /// what `the_cut_end_of_the_haft_never_comes_into_the_frame` measures
 /// at every phase of the blow.
-const SPEAR_BUTT: Vec3 = Vec3::new(1.02, -0.78, -0.50);
+///
+/// **And the two ends are a whole spear apart** (`throwing::SPEAR_LENGTH`):
+/// the butt is where it was, 1.5 behind the point, carried on back along the
+/// same line to two -- further off the corner and still in front of the eye
+/// (a tenth of a block), so the point, the line and everything on screen are
+/// where they were, and the spear is as long here as in every other hand.
+const SPEAR_BUTT: Vec3 = Vec3::new(1.173, -1.077, -0.123);
 const SPEAR_POINT: Vec3 = Vec3::new(0.565, 0.102, -1.62);
 
 /// **Where a held rod's butt and tip are**, in view space, the spear's way
@@ -759,6 +765,10 @@ pub struct Hand {
     /// What the line is telling the hand: the float's phase and the fish on
     /// it, and the strike under way. See [`Hand::feel_line`].
     line: Line,
+    /// A spear drawn back for a throw (eased 0..1), and the throw under way:
+    /// seconds into it. See [`Hand::wind_throw`].
+    spear_wound: f32,
+    hurl: Option<(f32, f32)>,
     /// The heft of a blow whose head arrived this frame, waiting to be
     /// taken -- see [`Hand::take_landed`].
     landed: Option<f32>,
@@ -902,7 +912,38 @@ pub struct BodyMotion {
     /// The blow under way, its own clock, for a haft swung by the arm
     /// (`own_body`).
     pub stroke: Option<Stroke>,
+    /// A spear drawn back for a throw, 0..1, eased (`Hand::wind_throw`);
+    /// through a throw, how far back it was let go from.
+    pub wound: f32,
+    /// A throw under way, 0..1 through it (`Hand::hurl`): the spear has left
+    /// the hand, and the arm whips through after it ([`HURL_RELEASE`]).
+    pub hurl: Option<f32>,
 }
+
+/// **How long a throw's whip and follow-through are**, in seconds: the arm
+/// from behind the shoulder to out in front and back to rest. A third of a
+/// second -- the rod's whip (`ROD_WHIP_SECONDS`) is a wrist and this is the
+/// whole arm -- and a little over half of `throwing::THROW_SECONDS`, so the
+/// arm is home before the next throw may start.
+pub const HURL_SECONDS: f32 = 0.4;
+
+/// **Where in the throw the fist passes the shoulder**, going forward at its
+/// fastest, a share of [`HURL_SECONDS`]: the whip is eased into it and the
+/// follow-through out of it.
+///
+/// The spear itself is gone from the hand from the first frame of the throw,
+/// not from here: its flight starts on the frame the key is let go
+/// (`Arms::thrown`, the server's moment too), drawn from where the held
+/// spear's point was (`spear_let_go_from`). Held until the fist passed the
+/// shoulder, there were two spears on the screen for five frames -- the one
+/// in the hand and the one already in the air in front of it.
+pub const HURL_RELEASE: f32 = 0.22;
+
+/// How quickly the arm follows the hold of a throw back, a second: slower
+/// than the rod's wrist (`ROD_FOLLOW_PER_SEC`, fourteen), because it is the
+/// whole arm going back, and quick enough that a whole hold (a second,
+/// `throwing::FULL_CHARGE_SECONDS`) is a whole wind-up.
+const THROW_FOLLOW_PER_SEC: f32 = 8.0;
 
 /// **A blow, as its own clock**: how far through it, 0..1; where in it the
 /// head arrives; how heavy the head is, 0..1; and what it is meeting, or
@@ -1217,6 +1258,29 @@ impl Hand {
         self.rod.wound += (wanted - self.rod.wound) * k;
     }
 
+    /// **A spear drawn back while the throw is held** (`Arms::throw_charge`),
+    /// eased as the rod's wind-up is: the arm goes back and up and the spear
+    /// comes level along the look, point forward, over the hold of a whole
+    /// throw. `None` lets it come home.
+    ///
+    /// It used to be nothing: the drop key held for a second with a spear in
+    /// the hand left the spear carried as it was, and the release drew the
+    /// melee thrust -- a spear driven out a step, and another flying thirty
+    /// blocks away from the same hand.
+    pub fn wind_throw(&mut self, charge: Option<f32>, dt: f32) {
+        let wanted = charge.unwrap_or(0.0).clamp(0.0, 1.0);
+        let k = 1.0 - (-THROW_FOLLOW_PER_SEC * dt.clamp(0.0, 0.1)).exp();
+        self.spear_wound += (wanted - self.spear_wound) * k;
+    }
+
+    /// **The spear let go**: out of the hand at once, and the arm whips
+    /// forward from wherever it was drawn back to and follows through
+    /// (`BodyMotion::hurl`, `HURL_RELEASE`).
+    pub fn hurl(&mut self) {
+        self.hurl = Some((smooth(self.spear_wound), 0.0));
+        self.spear_wound = 0.0;
+    }
+
     /// The line has been let go: the rod whips forward from wherever it was
     /// drawn back to.
     pub fn cast_rod(&mut self) {
@@ -1432,6 +1496,10 @@ impl Hand {
         self.rod.whip = self.rod.whip.and_then(|(from, elapsed)| {
             let elapsed = elapsed + dt;
             (elapsed < ROD_WHIP_SECONDS).then_some((from, elapsed))
+        });
+        self.hurl = self.hurl.and_then(|(from, elapsed)| {
+            let elapsed = elapsed + dt;
+            (elapsed < HURL_SECONDS).then_some((from, elapsed))
         });
         self.line.jerk = self.line.jerk.and_then(|elapsed| {
             let elapsed = elapsed + dt;
@@ -1952,7 +2020,14 @@ impl Hand {
                 kick: self.bow_kick(),
             });
         BodyMotion {
-            thrust: if weapon { self.lunge() } else { 0.0 },
+            thrust: if weapon && self.hurl.is_none() { self.lunge() } else { 0.0 },
+            // Through a throw, how far back it started from.
+            wound: match self.hurl {
+                Some((from, _)) => from,
+                None if weapon => smooth(self.spear_wound),
+                None => 0.0,
+            },
+            hurl: self.hurl.map(|(_, elapsed)| (elapsed / HURL_SECONDS).clamp(0.0, 1.0)),
             act: self.act.map(|(action, elapsed)| (action, (elapsed / act_seconds(action).max(1e-3)).clamp(0.0, 1.0))),
             bow,
             shield: self.shield.is_some() && self.guard > 0.01,
@@ -2728,6 +2803,23 @@ pub(crate) fn arrow_on_string(parts: &crate::engine::item_model::BowParts) -> f3
 /// `SHIPPED_BELLY` is the shipped bows' stave depth (`BowParts::belly`),
 /// which a constant cannot ask a picture for; a few hundredths either way
 /// is a few pixels at the start of a flight a tenth of a second long.
+/// **Where a thrown spear is drawn from, as it leaves the eye's hand**, less
+/// where its flight starts (`Arms::thrown`'s `from_hand`), in view space:
+/// where the point of the spear in the eye's fist is at a whole wind-up
+/// (`own_body::SPEAR_WOUND`, measured through the view model: right of the
+/// crosshair and a little under it, two blocks out), so the spear in the air
+/// starts where the one in the hand was and the haft never comes back
+/// through the eye.
+///
+/// A flight starts at the eye (`archery::NOCK_AHEAD`) and a spear's point is
+/// where the flight is, so drawn there the haft ran back two blocks through
+/// the thrower's own head: for the first frames after a throw the screen was
+/// a brown slab of the haft seen from inside. Drawn from here it closes onto
+/// its flight as an arrow does onto its own (`Predicted::drawn_at`).
+pub fn spear_let_go_from() -> Vec3 {
+    Vec3::new(0.70, -0.13, -(2.10 - primitive_shared::archery::NOCK_AHEAD))
+}
+
 pub fn loosed_from() -> Vec3 {
     let nock = BOW_GRIP + Vec3::Z * (BOW_PULL + crate::logic::player_model::SHIPPED_BELLY) * BOW_SCALE;
     nock - Vec3::new(0.0, 0.0, crate::logic::entities::ARROW_LENGTH - primitive_shared::archery::NOCK_AHEAD)

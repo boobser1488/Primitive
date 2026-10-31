@@ -1611,3 +1611,62 @@ fn a_plant_dug_up_whole_is_held_by_its_clod_and_does_not_point_at_the_holder_s_e
         );
     }
 }
+
+/// Whether `p` (in the space `figure` was posed in) is inside `part`'s box,
+/// shrunk by `inset` blocks a side: a haft through the fist touches the
+/// hand, and only what goes *into* the head or the chest is a clip.
+fn inside_part(figure: &Figure, part: usize, p: Vec3, inset: f32) -> bool {
+    let local = (figure.root * figure.bones[part]).inverse().transform_point3(p);
+    let at = Vec3::from(PARTS[part].at);
+    let half = Vec3::from(PARTS[part].size) * 0.5 - Vec3::splat(inset / SCALE);
+    (local - at).abs().cmplt(half).all()
+}
+
+/// **"Ничто не должно проходить сквозь своё же тело или голову"**: a spear
+/// two blocks long in somebody's fist -- carried standing and walking, at a
+/// thrust, wound back to be thrown and through the throw, looking up, level
+/// and down -- has no corner inside its holder's head or chest. A spear a
+/// block long could lean in front of the face; at two (`SPEAR_CARRIED`'s
+/// note) the head crossed it.
+#[test]
+fn a_held_spear_never_goes_through_its_holder_s_head_or_chest() {
+    use crate::logic::player_pose::Arm;
+    let model = crate::logic::models::item("flint_spear").and_then(|item| item.build(|_| Some(0), |_| true).ok()).expect("a spear model");
+    let arms = [
+        None,
+        Some(Arm::Thrust(0.1)),
+        Some(Arm::Thrust(0.35)),
+        Some(Arm::Thrust(0.6)),
+        Some(Arm::Poise(0.5)),
+        Some(Arm::Poise(1.0)),
+        Some(Arm::Hurl(0.1)),
+        Some(Arm::Hurl(0.22)),
+    ];
+    let mut wrong = Vec::new();
+    for arm in arms {
+        for pitch in [-0.9f32, 0.0, 0.7] {
+            for (speed, phase) in [(0.0f32, 0.0f32), (4.3, 0.25), (4.3, 0.75)] {
+                let mut pose = holding(primitive_shared::types::BLOCK_FLINT_SPEAR);
+                pose.arm = arm;
+                pose.pitch = pitch;
+                pose.speed = speed;
+                pose.phase = phase;
+                let rig = rig(&pose);
+                let figure = Figure::new(&pose, &rig, Vec3::ZERO);
+                let transform = held_sprite_transform(&pose, &rig, Vec3::ZERO, Vec3::ZERO, Grip::Spear, &model);
+                for quad in &model.quads {
+                    for c in quad.corners {
+                        let p = transform.transform_point3(Vec3::from(c));
+                        for (part, what) in [(HEAD, "head"), (TORSO, "chest")] {
+                            if inside_part(&figure, part, p, 0.01) {
+                                wrong.push(format!("{arm:?} pitch {pitch} speed {speed} phase {phase}: a corner in the {what} at {p}"));
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    wrong.dedup_by(|a, b| a.split(':').next() == b.split(':').next());
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}

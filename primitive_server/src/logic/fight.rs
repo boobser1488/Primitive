@@ -601,8 +601,9 @@ pub(crate) fn throw(ctx: &Arc<Context>, handle: &Arc<players::PlayerHandle>, aim
         }
         state.inventory_dirty = true;
         state.fight.spend_breath(now, recovery, cost);
-        // Seen by everybody near: the arm goes over as a blow's does.
-        state.gesture.made(primitive_shared::protocol::Action::Strike);
+        // Seen by everybody near: the arm whipped over (`Action::Throw`). It
+        // was a `Strike`, which a spear in the hand turns into a thrust.
+        state.gesture.made(primitive_shared::protocol::Action::Throw);
         (flight, wear, cost)
     };
     let (flight, wear, cost) = thrown;
@@ -754,7 +755,8 @@ fn arrow_in_person(
 /// **What it is worth is its weight and its speed** (`throwing::thrown_damage`)
 /// -- the speed it *arrived* at, so a stone at the end of a long lob lands
 /// softer than one thrown flat across a few blocks -- and the same on a
-/// person and an animal, as a punch is.
+/// person and an animal, as a punch is, but for a spear, which an animal
+/// takes by its point (`throwing::thrown_at_animal`).
 #[allow(clippy::too_many_arguments)]
 fn thrown_lands(
     ctx: &Arc<Context>,
@@ -814,7 +816,10 @@ fn thrown_lands(
                     animal,
                     primitive_shared::geometry::narrow(behind(at, velocity)),
                     2.5,
-                    damage,
+                    // A spear by its point and its thrust, where everything
+                    // else is the blow it was on a person
+                    // (`throwing::thrown_at_animal`).
+                    primitive_shared::throwing::thrown_at_animal(block, speed_of(velocity)),
                     0.0,
                     part,
                 );

@@ -403,3 +403,121 @@ fn out_of_breath_a_throw_carries_half_as_far_and_a_blow_lands_half_as_hard() {
     no_corrections(&thrower);
     no_corrections(&friend);
 }
+
+/// **"Пусть метается далеко"**, played: a flint spear wound back for a whole
+/// second and let go at forty degrees across the open field, under the
+/// anticheat, with a friend watching from the side. It stands in the turf
+/// thirty to forty blocks out in still air (`throwing::SPEAR_SPEED`; the
+/// day's wind carries it on or holds it back), point down along the way it
+/// came; where this client drew it coming down is where the server
+/// stood it, to within the stray the server rolls and the client never knows
+/// (`throwing::SCATTER_DEGREES`: three degrees, two blocks at that range);
+/// and walked out to, it is pulled up by the haft and is in the
+/// pack again -- with nothing corrected on the way there and back.
+///
+/// `PRIMITIVE_SCENARIO_SHOTS` keeps the thrower's eye through the wind-up and
+/// the throw (`spear_throw/eye_NN`) and the watcher's view of the flight
+/// (`spear_throw/side_NN`).
+#[test]
+fn a_spear_thrown_at_forty_degrees_stands_thirty_to_forty_blocks_out_and_comes_back_up() {
+    let mut thrower = Scenario::new();
+    let mut watcher = thrower.join("watcher");
+    let (x0, z) = FIELD;
+    thrower.stand_at(feet_on(x0, z));
+    watcher.stand_at(feet_on(x0 + 17, z + 16));
+    thrower.give(t::BLOCK_FLINT_SPEAR, 1);
+    thrower.select(t::BLOCK_FLINT_SPEAR);
+    thrower.face(0.0);
+    thrower.camera.pitch = 40f32.to_radians();
+    watcher.look_at(thrower.feet() + DVec3::new(17.0, 4.0, 0.0));
+    thrower.until_both(&mut watcher, 0.8, |_, _| false);
+    let feet = thrower.feet();
+    let flags = thrower.server().anticheat_flags();
+
+    // A whole second's hold, and let go.
+    thrower.hold(Action::Drop);
+    for i in 0..(1.05 / FRAME) as usize {
+        thrower.until_both(&mut watcher, FRAME, |_, _| false);
+        if i % 12 == 0 {
+            thrower.shot(&format!("spear_throw/eye_{:02}", i / 12));
+        }
+    }
+    thrower.release(Action::Drop);
+
+    // Flown, and where each side has it come down.
+    let mut predicted = None;
+    let mut stood = None;
+    let mut shots = 0;
+    for frame in 0..(5.0 / FRAME) as usize {
+        thrower.until_both(&mut watcher, FRAME, |_, _| false);
+        if frame < 6 {
+            thrower.shot(&format!("spear_throw/eye_after_{frame:02}"));
+        }
+        if frame % 6 == 0 && frame < 150 {
+            shots += 1;
+            watcher.shot(&format!("spear_throw/side_{shots:02}"));
+        }
+        if predicted.is_none() {
+            predicted = thrower.arms.flights.iter().find(|f| f.block == t::BLOCK_FLINT_SPEAR && f.landed.is_some()).map(|f| f.flight.at);
+        }
+        stood = thrower.server().arrows().into_iter().find(|(_, _, stuck)| *stuck).map(|(at, _, _)| at);
+        if predicted.is_some() && stood.is_some() {
+            break;
+        }
+    }
+    let predicted = predicted.expect("this client never drew the spear come down");
+    let stood = stood.expect("the spear is not standing anywhere on the server");
+    let far = across(feet, stood);
+    // **The band is for still air**: the field has the day's wind in it
+    // (`raft::wind`), which the spear feels as an arrow does
+    // (`archery::WIND_PUSH`) -- two seconds in the air is up to several
+    // blocks of push in a storm. So the throw this player made is flown
+    // again by the shared arithmetic with the wind taken out, and that carry
+    // is held to the band; the one the server flew is held to the one this
+    // client drew, wind and all.
+    let still_air = {
+        let (s, c) = 40f32.to_radians().sin_cos();
+        let eye = (feet.x, feet.y + f64::from(primitive_shared::geometry::EYE_HEIGHT), feet.z);
+        let mut flight = primitive_shared::archery::Flight::loose(eye, (c, s, 0.0), primitive_shared::throwing::SPEAR_SPEED).expect("a throw");
+        let ground = |_: i32, y: i32, _: i32| Some(if y <= GROUND { t::BLOCK_DIRT } else { t::BLOCK_AIR });
+        match flight.fly(10.0, (0.0, 0.0), ground, |_, _| None::<((), f32)>) {
+            Some(primitive_shared::archery::Landed::Block { at, .. }) => across(feet, at),
+            other => panic!("a still-air throw came down as {other:?}"),
+        }
+    };
+    assert!((30.0..=40.0).contains(&still_air), "a whole throw at forty degrees in still air carries {still_air:.1} blocks");
+    let wind = primitive_shared::raft::wind(thrower.server().world_days(), thrower.server().weather());
+    let off = ((predicted.0 - stood.0).powi(2) + (predicted.1 - stood.1).powi(2) + (predicted.2 - stood.2).powi(2)).sqrt();
+    // The stray the server rolls, at the range the spear went, and half a
+    // block for the bite into the turf and the ground's slope under it: twenty
+    // runs came between half a block and 1.85, and the edge of the cone at
+    // forty blocks is 2.1.
+    let stray = far * f64::from(primitive_shared::throwing::SCATTER_DEGREES.to_radians().tan()) + 0.5;
+    assert!(off < stray, "drawn coming down {off:.2} blocks from where the server stood it, more than the stray's {stray:.2} ({predicted:?} against {stood:?})");
+    println!(
+        "a whole spear throw at forty degrees stood {far:.1} blocks out ({still_air:.1} in still air, wind {:?}), {off:.2} from where this client drew it coming down",
+        wind.vector()
+    );
+    assert!(far > 20.0, "a whole throw stood {far:.1} blocks out");
+    // In the turf, not lying on it: its point under the grass's top.
+    assert!(stood.1 < f64::from(GROUND + 1), "the spear's point is at {:.2}, above the turf", stood.1);
+    assert_eq!(thrower.inventory.count(t::BLOCK_FLINT_SPEAR), 0, "the spear is still in the pack");
+    // The watcher sees it standing there too, as a spear and not a drop.
+    watcher.until_both(&mut thrower, 0.5, |_, _| false);
+    let seen = watcher.sim.arrows_seen().into_iter().any(|a| a.stuck && a.block == t::BLOCK_FLINT_SPEAR);
+    assert!(seen, "the watcher does not see the spear standing in the turf");
+    watcher.shot("spear_throw/side_standing");
+
+    // Walked out to -- stood beside, the way `stand_at` does -- and pulled up
+    // by the haft that stands out of the turf.
+    let beside = feet_on((stood.0 - 1.5).floor() as i32, (stood.2 + 0.0).floor() as i32);
+    thrower.stand_at(beside);
+    thrower.until_both(&mut watcher, 1.2, |_, _| false);
+    let haft = DVec3::new(stood.0, stood.1, stood.2) + DVec3::new(-0.45, 0.6, 0.0);
+    thrower.pick_up_at(haft);
+    let back = thrower.until(3.0, |s| s.inventory.count(t::BLOCK_FLINT_SPEAR) == 1);
+    assert!(back, "the spear standing in the turf was not pulled up; under the crosshair: {:?}", thrower.pick_up_hint());
+    assert!(thrower.server().arrows().is_empty(), "the spear is still standing on the server after it was pulled up");
+    no_corrections(&thrower);
+    assert_eq!(thrower.server().anticheat_flags(), flags, "the anticheat flagged the throw");
+}

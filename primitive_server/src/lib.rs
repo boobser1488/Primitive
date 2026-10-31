@@ -11622,25 +11622,10 @@ fn hunting_damage(held: Option<primitive_shared::types::BlockId>) -> f32 {
     // knapped head that shatters half the time, a cord, and seventy
     // thrusts before the point is gone (`durability`, in `blocks`).
     if primitive_shared::types::is_weapon(held) {
-        // **Four spears now, and the head is what differs.** The
-        // paragraph above is still the argument for the *shape*: what a
-        // spear does is a point with two metres of haft and the
-        // hunter's weight behind it, and that part is the same whatever
-        // the point is made of. What a better point adds is depth --
-        // it goes in further before it stops -- so the material moves
-        // the number by a quarter at a time rather than doubling it.
-        //
-        // Bone is *below* flint on purpose. It is the spear you have on
-        // the first evening, before anything has been knapped, and a
-        // player who finds it as good as flint has no reason to knap.
-        let head = match primitive_shared::types::block_kind(held) {
-            primitive_shared::types::BLOCK_BONE_SPEAR => 0.8,
-            primitive_shared::types::BLOCK_COPPER_SPEAR => 1.15,
-            primitive_shared::types::BLOCK_BRONZE_SPEAR => 1.3,
-            primitive_shared::types::BLOCK_IRON_SPEAR => 1.5,
-            // Flint, which is what the 2.5 was measured against.
-            _ => 1.0,
-        };
+        // **Four spears now, and the head is what differs**: the point
+        // moves the thrust a quarter at a time (`tools::spear_head`, which
+        // the thrown spear reads as well).
+        let head = primitive_shared::tools::spear_head(held);
         // **A named thrust, and it was a mining speed.** This read
         // `2.5 * Tier::Iron.speed()`: the haft and the hunter multiplied by
         // how fast an iron pick opens rock, so the day the pick was made
@@ -18134,7 +18119,10 @@ pub(crate) fn pick_up(ctx: &Arc<Context>, handle: &Arc<players::PlayerHandle>, e
         }
         Some(EntitySource::Arrow) => {
             let mut arrows = ctx.arrows.lock().unwrap_or_else(|e| e.into_inner());
-            let Some((block, at)) = arrows.stuck(entity).filter(|&(_, at)| reachable(at)) else {
+            // By its point, or -- a spear standing a block up out of the
+            // turf -- by the haft the hand closes on (`stands_out_at`).
+            let haft = arrows.stands_out_at(entity);
+            let Some((block, at)) = arrows.stuck(entity).filter(|&(_, at)| reachable(at) || haft.is_some_and(reachable)) else {
                 return;
             };
             let mut state = handle.state.lock().unwrap_or_else(|e| e.into_inner());

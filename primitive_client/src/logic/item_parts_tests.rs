@@ -142,3 +142,43 @@ fn a_tools_handle_runs_from_the_bottom_left_of_its_picture_to_the_top_right() {
         }
     }
 }
+
+/// **Two metres, a thin haft, and a head of its own**: every spear is drawn
+/// `throwing::SPEAR_LENGTH` long (`item_model::spear_scale` of its model), its
+/// haft one to two sixteenths of a block across at that size -- a haft a hand
+/// closes round, not a pole -- and no two of the five the same shape: a
+/// knapped leaf lashed on, a bone point bound with sinew, and three cast
+/// heads on sockets, told apart by their outline and not only by colour.
+#[test]
+fn every_spear_is_two_blocks_long_with_a_thin_haft_and_a_head_of_its_own() {
+    let spears = ["flint_spear", "bone_spear", "copper_spear", "bronze_spear", "iron_spear"];
+    let mut outlines = Vec::new();
+    for row in spears {
+        let parts = crate::logic::models::item(row).unwrap_or_else(|| panic!("{row} has no model"));
+        let model = shape(parts);
+        let scale = crate::engine::item_model::spear_scale(&model);
+        let length = model.diagonal_length() * scale;
+        assert!((length - primitive_shared::throwing::SPEAR_LENGTH).abs() < 1e-3, "{row} is drawn {length} blocks long");
+        // The model's own texels are a sixteenth of its frame.
+        let haft = parts.boxes.iter().find(|b| b.name == "haft").unwrap_or_else(|| panic!("{row} has no haft"));
+        for axis in [0, 2] {
+            let across = (haft.to[axis] - haft.from[axis]) / 16.0 * scale * 16.0;
+            assert!((1.0..=2.0).contains(&across), "{row}'s haft is {across} sixteenths of a block across");
+        }
+        // A spear is longer than its holder is tall, by a hand.
+        assert!(length > primitive_shared::geometry::PLAYER_HEIGHT, "{row} is shorter than a person");
+        let mut outline: Vec<(i32, i32, i32)> = parts
+            .boxes
+            .iter()
+            .filter(|b| b.name != "haft")
+            .map(|b| (((b.to[0] - b.from[0]) * 100.0) as i32, (b.from[1] * 100.0) as i32, (b.to[1] * 100.0) as i32))
+            .collect();
+        outline.sort_unstable();
+        outlines.push((row, outline));
+    }
+    for (i, (a, one)) in outlines.iter().enumerate() {
+        for (b, other) in &outlines[i + 1..] {
+            assert_ne!(one, other, "{a} and {b} have the same head");
+        }
+    }
+}

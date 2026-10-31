@@ -108,7 +108,7 @@ use primitive_shared::lighting::LightMap;
 use primitive_shared::protocol::{PlayerState, Posture};
 
 use crate::logic::keyframes::{key, sample, Ease, Key, Reach};
-use crate::logic::player_model::{EYE_BLOCK_ACROSS, EYE_BLOCK_UP, EYE_PALM_ACROSS, EYE_PALM_UP, HAFT_UP, HEAD_WAY, SPEAR_CARRIED};
+use crate::logic::player_model::{EYE_BLOCK_ACROSS, EYE_BLOCK_UP, EYE_PALM_ACROSS, EYE_PALM_UP, HAFT_UP, HEAD_WAY, SPEAR_AIMED, SPEAR_CARRIED, SPEAR_DRIVEN};
 use crate::logic::player_pose::{Animator, Drive, Pose, Rig};
 use crate::net::remote_players::ActorVertex;
 
@@ -710,6 +710,70 @@ const REACH_SPAN: (f32, f32) = (0.85, 1.2);
 /// behind it, at full reach; drawn back it comes the other way by the
 /// clock's own share (`hand::BodyMotion::thrust`, which is eased already).
 const THRUST: Reach = Reach { fist: Vec3::new(-0.05, 0.03, -0.30), shoulder: Vec3::new(-0.02, 0.0, -0.08), roll: 0.0 };
+/// **A spear drawn back for a throw**, at a whole hold: the fist back past
+/// the eye and up to the height of the cheek, the shoulder gone back behind
+/// it -- a javelin carried back along the look over the shoulder, where the
+/// eye sees the haft come in from the right edge and run out to the point
+/// right of the crosshair. Off-screen, the fist; the haft is what tells it.
+///
+/// **Out to the right and below the eye**, a hand's breadth further than
+/// the cheek: the haft laid along the look from there is half a block from
+/// the eye, and comes in from the edge of the frame a spear's width across.
+/// Back at the cheek it ran a third of a block from the eye, as wide as a
+/// plank across the right of the frame.
+const SPEAR_WOUND: Reach = Reach { fist: Vec3::new(0.18, 0.10, 0.62), shoulder: Vec3::new(0.04, 0.04, 0.12), roll: 0.0 };
+/// ...brought through past the shoulder going forward, high, at its
+/// fastest (`hand::HURL_RELEASE`)...
+const SPEAR_LET_GO: Reach = Reach { fist: Vec3::new(-0.04, 0.12, -0.14), shoulder: Vec3::new(-0.02, 0.03, -0.08), roll: 0.0 };
+/// ...and on down across in front of the body, empty, before it comes home.
+const SPEAR_FOLLOWED: Reach = Reach { fist: Vec3::new(-0.14, -0.14, -0.26), shoulder: Vec3::new(-0.04, -0.03, -0.10), roll: 0.15 };
+/// Where in a throw the arm has followed through furthest, a share of it.
+const SPEAR_FOLLOWED_AT: f32 = 0.5;
+
+/// **Where a throw has the arm**: drawn back as far as the hold has wound it,
+/// or through the whip and the follow-through (`hand::BodyMotion::hurl`) from
+/// wherever the hold had it -- quick out of the wind-up and gathering speed to
+/// the release (Better Combat's `EASEINQUAD` strike, as a blow's), eased out
+/// across the body, eased home.
+fn throw_reach(motion: &crate::logic::hand::BodyMotion) -> Reach {
+    let wound = SPEAR_WOUND.scaled(motion.wound);
+    match motion.hurl {
+        None => wound,
+        Some(t) => {
+            let keys = [
+                key(0.0, wound, Ease::Linear),
+                key(crate::logic::hand::HURL_RELEASE, SPEAR_LET_GO, Ease::InQuad),
+                key(SPEAR_FOLLOWED_AT, SPEAR_FOLLOWED, Ease::OutQuad),
+                key(1.0, Reach::REST, Ease::InOutQuad),
+            ];
+            sample(&keys, t)
+        }
+    }
+}
+
+/// **How level the eye's spear is laid**, 0 carried to 1 along the look: by
+/// the thrust as it drives the point out (`SPEAR_DRIVEN`, the figure's own),
+/// and by a throw as it is wound back (once thrown, it is not in the hand).
+///
+/// The eye's spear stayed at its carry through a thrust -- a third of a
+/// right angle up off the look, the fist moving under it -- so the point went
+/// out over whatever was aimed at, never to it. The figure's has been
+/// levelled by the thrust from the start (`held_sprite_transform_on`).
+fn spear_level(motion: &crate::logic::hand::BodyMotion) -> f32 {
+    // Drawn back and driven out alike: the thrust's clock is eased already
+    // (`Hand::lunge`), and a spear that rose as it was drawn back would dip
+    // its point the wrong way before the blow.
+    let driven = motion.thrust.abs().clamp(0.0, 1.0);
+    driven.max(motion.wound).clamp(0.0, 1.0)
+}
+
+/// Whether a thrown spear has left the eye's hand: from the first frame of
+/// the throw the flight is the spear (`Arms::thrown`, `hand::HURL_RELEASE`
+/// for why not later), and the arm that whips through is empty.
+fn spear_let_go(motion: &crate::logic::hand::BodyMotion) -> bool {
+    motion.hurl.is_some()
+}
+
 /// **A block is set down forward and down**, the shoulder dipping into it,
 /// quick out and eased home: where the movement is deepest, a share of the
 /// way through, and how deep.
@@ -1284,7 +1348,7 @@ fn right_hand(hold: EyeHold, motion: &crate::logic::hand::BodyMotion, held: Opti
             // The lunge's own clock is eased (`Hand::lunge`): straight keys
             // from drawn back through rest to the full reach.
             let keys = [key(-1.0, THRUST.scaled(-1.0), Ease::Linear), key(0.0, Reach::REST, Ease::Linear), key(1.0, THRUST, Ease::Linear)];
-            reach = reach.add(sample(&keys, motion.thrust));
+            reach = reach.add(sample(&keys, motion.thrust)).add(throw_reach(motion));
         }
         EyeHold::Haft(length) => {
             if let Some(stroke) = motion.stroke.as_ref() {
@@ -2689,10 +2753,15 @@ impl OwnBody {
                 let rest = self.right_rest(motion.ready);
                 let reach = right_hand(hold, &motion, held, rest).add(equip);
                 arms[0] = arm(0, rest, RIGHT_ARM_FROM, reach);
+                let held = held.filter(|_| !(hold == EyeHold::Spear && spear_let_go(&motion)));
                 if let (Some(block), Some(right)) = (held, arms[0].as_ref()) {
                     let fist = model::fist_of(right, sides[0]);
+                    let spear_lay = if hold == EyeHold::Spear { spear_level(&motion) } else { 0.0 };
                     let (along, across) = match hold {
-                        EyeHold::Spear => (SPEAR_CARRIED, Vec3::Y),
+                        EyeHold::Spear => {
+                            let laid = if motion.thrust != 0.0 { SPEAR_DRIVEN } else { SPEAR_AIMED };
+                            (SPEAR_CARRIED.normalize().lerp(laid.normalize(), spear_lay), Vec3::Y)
+                        }
                         EyeHold::Palm => (EYE_PALM_UP, EYE_PALM_ACROSS),
                         EyeHold::Block | EyeHold::Empty => (EYE_BLOCK_UP, EYE_BLOCK_ACROSS),
                         EyeHold::Haft(_) => (HAFT_UP, HEAD_WAY),
@@ -2706,6 +2775,11 @@ impl OwnBody {
                     // it are one body. See above `Keys` for what it was.
                     let turned = arm(0, rest, RIGHT_ARM_FROM, Reach::REST)
                         .map_or(glam::Quat::IDENTITY, |resting| right.orientation(model::ARM_RIGHT) * resting.orientation(model::ARM_RIGHT).inverse());
+                    // **A spear levelled is laid by the look, not by the
+                    // arm**: an arm drawn back past the eye turns a third of a
+                    // right angle, and a spear turned with it pointed off to
+                    // the right of whatever it was to be thrown at.
+                    let turned = turned.slerp(glam::Quat::IDENTITY, spear_lay);
                     working = turned;
                     let (along, across) = (turned * (level * along), turned * (level * across));
                     carried = model::eye_held_anchor(block, fist, along, across, models);

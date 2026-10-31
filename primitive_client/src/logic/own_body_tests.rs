@@ -1632,9 +1632,17 @@ fn nothing_the_eye_s_fist_holds_is_inside_its_arm() {
             })
             .fold(f32::MAX, f32::min);
         assert!(gap < 1e-4, "{name}: {gap} blocks off the hand -- not held any more");
-        // A spear is gripped behind its middle and its length runs along
-        // the arm, so it goes further; still not by the end of its butt.
-        let most = if grip == Grip::Spear { 0.3 } else { 0.15 };
+        // A tool goes a little way; still not by the end of its butt.
+        //
+        // **A spear goes most of its butt**, and that is the price of its
+        // length (`throwing::SPEAR_LENGTH`, two blocks): the 0.86 of haft
+        // behind its grip runs back from the fist into the forearm whichever
+        // way it is carried -- measured at sixteen carries from level to
+        // steep and from left to right, every one slid 0.79 -- so the eye's
+        // fist holds it near its butt, with the whole of it out in front
+        // where the eye can see it. What still holds is that the fist is on
+        // the haft and not off its end.
+        let most = if grip == Grip::Spear { butt_behind_grip(&model) * crate::engine::item_model::spear_scale(&model) } else { 0.15 };
         assert!(slide.length() < most, "{name}: slid {} up its haft -- held by the end of the butt", slide.length());
     }
 }
@@ -3094,4 +3102,80 @@ fn walking_up_to_a_wall_and_away_nothing_pops() {
         }
     }
     assert!(wrong.is_empty(), "{} frames of the walk differ from the field's:\n{}", wrong.len(), wrong.join("\n"));
+}
+
+/// How far the butt of a held model is behind its grip, along its diagonal,
+/// in the model's own units.
+fn butt_behind_grip(model: &crate::engine::item_model::ItemModel) -> f32 {
+    let along = |c: [f32; 3]| (c[0] + c[1]) * std::f32::consts::FRAC_1_SQRT_2;
+    let grip = along(model.grip.expect("a spear has a grip"));
+    let butt = model.quads.iter().flat_map(|q| q.corners.iter()).map(|c| along(*c)).fold(f32::MAX, f32::min);
+    grip - butt
+}
+
+/// **"Длинное древко не должно проходить сквозь камеру"**: a spear two blocks
+/// long (`throwing::SPEAR_LENGTH`) in the eye's fist, carried, drawn back
+/// and driven out by a thrust and drawn back to be thrown, slid out of the
+/// forearm as the frame slides it (`seat_out_of_the_arm`) -- no corner of it
+/// within a fifth of a block of the eye, and none inside the forearm holding
+/// it. Within a fifth of a block a haft is a brown wall across the frame.
+/// Behind the eye's plane is allowed, as it is for the arm itself
+/// (`RIGHT_ARM_FROM`): a butt half a block to the right of the cheek and
+/// behind it is not in the frame at all.
+#[test]
+fn the_eye_s_spear_never_comes_near_the_eye_carried_thrust_or_wound_back() {
+    use crate::logic::hand::BodyMotion;
+    use crate::logic::player_model::{eye_arm_box, eye_held_transform, fist_of, Grip, SPEAR_AIMED, SPEAR_CARRIED, SPEAR_DRIVEN};
+    use crate::logic::player_pose::Side;
+    let (figure, pose, level, eye) = resting_right_arm();
+    let arm = eye_arm_box(&figure, &pose, Side::Right);
+    let rest = fist_of(&figure, Side::Right);
+    for name in ["flint_spear", "bone_spear", "copper_spear", "bronze_spear", "iron_spear"] {
+        let model = crate::logic::models::item(name).and_then(|item| item.build(|_| Some(0), |_| true).ok()).unwrap_or_else(|| panic!("{name}: no model"));
+        let moments = [
+            ("carried", BodyMotion::default()),
+            ("drawn back for a thrust", BodyMotion { thrust: -1.0, ..BodyMotion::default() }),
+            ("thrust home", BodyMotion { thrust: 1.0, ..BodyMotion::default() }),
+            ("a quarter wound", BodyMotion { wound: 0.25, ..BodyMotion::default() }),
+            ("half wound", BodyMotion { wound: 0.5, ..BodyMotion::default() }),
+            ("three quarters wound", BodyMotion { wound: 0.75, ..BodyMotion::default() }),
+            ("wound back", BodyMotion { wound: 1.0, ..BodyMotion::default() }),
+        ];
+        for (moment, motion) in moments {
+            // The fist where the moment has it, the spear laid as the frame
+            // lays it (`spear_level`), in the eye's level frame.
+            let keys = [key(-1.0, THRUST.scaled(-1.0), Ease::Linear), key(0.0, Reach::REST, Ease::Linear), key(1.0, THRUST, Ease::Linear)];
+            let reach = sample(&keys, motion.thrust).add(throw_reach(&motion));
+            let fist = rest + level * reach.fist;
+            let laid = if motion.thrust != 0.0 { SPEAR_DRIVEN } else { SPEAR_AIMED };
+            let along = level * SPEAR_CARRIED.normalize().lerp(laid.normalize(), spear_level(&motion));
+            let transform = eye_held_transform(&model, Grip::Spear, fist, along, level * Vec3::Y);
+            let corners: Vec<Vec3> = model.quads.iter().flat_map(|q| q.corners.map(|c| transform.transform_point3(Vec3::from(c)))).collect();
+            let slide = along.normalize() * seat_out_of_the_arm(corners.iter().copied(), along, arm);
+            let nearest = corners.iter().map(|p| (*p + slide - eye).length()).fold(f32::MAX, f32::min);
+            assert!(nearest > 0.2, "{name} {moment}: a corner {nearest} blocks from the eye");
+            if moment == "carried" {
+                let sunk = corners.iter().filter(|p| inside_the_forearm(arm, **p + slide)).count();
+                assert_eq!(sunk, 0, "{name} {moment}: {sunk} corners inside the forearm");
+            }
+        }
+    }
+}
+
+/// **Thrown, the spear is out of the eye's hand from the first frame**, and
+/// the arm whips through empty (`spear_let_go`): the flight is drawn from where
+/// the held spear's point was (`hand::spear_let_go_from`), and a held spear
+/// kept to the fist's pass of the shoulder was two spears on the screen.
+#[test]
+fn a_thrown_spear_leaves_the_eye_s_hand_on_the_frame_it_is_let_go() {
+    use crate::logic::hand::BodyMotion;
+    assert!(!spear_let_go(&BodyMotion { wound: 1.0, ..BodyMotion::default() }), "a spear wound back is out of the hand");
+    for t in [0.0, 0.1, 0.5, 0.99] {
+        assert!(spear_let_go(&BodyMotion { wound: 1.0, hurl: Some(t), ..BodyMotion::default() }), "a spear {t} through its throw is still in the hand");
+    }
+    // ...and the arm goes forward through the throw and comes home.
+    let at = |t: f32| throw_reach(&BodyMotion { wound: 1.0, hurl: Some(t), ..BodyMotion::default() }).fist;
+    assert!(at(0.0).z > 0.5, "the throw does not start from the wind-up");
+    assert!(at(crate::logic::hand::HURL_RELEASE).z < 0.0, "the fist has not come forward past rest at the release");
+    assert!(at(1.0).length() < 1e-3, "the arm does not come home");
 }
