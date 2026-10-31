@@ -43,8 +43,11 @@
 //!   the world (`build_hands_into`, `build_arms_into`, `build_held_into`
 //!   into `FirstPersonHands`; `renderer::HAND_DEPTH_SLICE`), so no hand and
 //!   no tool is ever cut by a wall, however near; only the torso and the
-//!   legs are the world's (`build_into`). See `leave_out_the_buried` for
-//!   what that settled.
+//!   legs are the world's (`build_into`) -- with their depth laid in the
+//!   hand's slice before the arms, so an arm behind the chest stays behind
+//!   it (`renderer::own_trunk_depth_pipeline`), and what of them is in a
+//!   wall drawn over it with the arms (`build_buried_into`). See
+//!   `leave_out_the_buried` for what that settled.
 //!
 //! ## What it replaced, and why
 //!
@@ -82,9 +85,12 @@
 //!   away from under the eye ("почему камера отходит от тела рядом со
 //!   стеной? Почему нельзя сделать как в Майнкрафте?"). It stands where it
 //!   stands now, wall or not; the hands are Minecraft's, drawn over the
-//!   world; and what of the torso and legs is in a wall is left out, which
+//!   world; and what of the torso and legs is in a wall was left out, which
 //!   the eye sees only looking more than fifty-five degrees down with its
-//!   back to a wall or in a shaft (`leave_out_the_buried`).
+//!   back to a wall or in a shaft (`leave_out_the_buried`) -- and saw there
+//!   two arms with no body under them ("а возле стены части тела
+//!   исчезают"). It is drawn over the wall with the arms now
+//!   (`build_buried_into`).
 //!
 //! ## What it is not drawn for
 //!
@@ -818,10 +824,16 @@ pub struct FirstPersonHands {
     pub arms: (Vec<ActorVertex>, Vec<u32>),
     pub held: (Vec<crate::engine::mesh::Vertex>, Vec<u32>),
     pub items: (Vec<crate::engine::item_model::ItemVertex>, Vec<u32>),
+    /// The torso and legs as `OwnBody::build_into` draws them, laid into the
+    /// hand's slice as depth alone before the arms
+    /// (`renderer::own_trunk_depth_pipeline`).
+    pub trunk: (Vec<ActorVertex>, Vec<u32>),
 }
 
 impl FirstPersonHands {
     pub fn clear(&mut self) {
+        self.trunk.0.clear();
+        self.trunk.1.clear();
         self.arms.0.clear();
         self.arms.1.clear();
         self.held.0.clear();
@@ -1826,6 +1838,11 @@ impl OwnBody {
     ///   the floor and no chest, which is what Minecraft shows at every
     ///   look.
     ///
+    /// **...and then left out of the world's draw only**: "а возле стены
+    /// части тела исчезают" was that last look -- arms and no body. What
+    /// this finds is drawn over the world with the arms instead
+    /// (`build_buried_into`), whole, where it stands in a field.
+    ///
     /// Not astride: the rider's legs are round the horse, and the horse is
     /// a body of its own.
     pub fn leave_out_the_buried(&mut self, dt: f32, solid: impl Fn(&[Vec3; 8]) -> bool) {
@@ -2446,9 +2463,15 @@ impl OwnBody {
     /// * *The whole figure over the world*: the legs and the chest would be
     ///   drawn through the floor of a pit and through a block at the shins.
     /// * **The arms and what they hold over the world, the trunk in it**
-    ///   (chosen). What it costs: an arm drawn over the chest where, from
-    ///   the eye, the chest is in front of it -- which from an eye above
-    ///   the shoulders and in front of them it never is.
+    ///   (chosen). It was written here that an arm drawn over the chest
+    ///   where the chest is in front of it costs nothing, because from an
+    ///   eye above the shoulders the chest never is. It is: the tunic stands
+    ///   proud of the arms' inner faces, nearer the eye, and a look straight
+    ///   down saw both arms laid over a chest a third narrower than it is --
+    ///   "руки выпирают или тело вжато". So the trunk's depth, and none of
+    ///   its colour, is laid into the hand's slice before the arms
+    ///   (`renderer::own_trunk_depth_pipeline`), and an arm is behind the
+    ///   chest there as it is in the world.
     pub fn build_arms_into(&self, origin: Vec3, light: &LightMap, vertices: &mut Vec<ActorVertex>, indices: &mut Vec<u32>) {
         let (Some(pose), Some(feet)) = (self.pose.as_ref(), self.drawn_feet()) else {
             return;
@@ -2462,6 +2485,31 @@ impl OwnBody {
         let arm_bits = ARM_PARTS.iter().fold(0u32, |bits, &part| bits | 1 << part);
         let first = vertices.len();
         crate::logic::player_model::append_first_person(pose, &self.drawn_rig(), (feet - origin.as_dvec3()).as_vec3(), true, !arm_bits | (left_out & arm_bits), vertices, indices);
+        self.light_the_figure(light, &mut vertices[first..]);
+    }
+
+    /// **What of the torso, the legs and the pack is in a wall, drawn over
+    /// the world rather than nowhere** (`leave_out_the_buried`): into the
+    /// arms' mesh, after the world, in the hand's slice of the depth range.
+    ///
+    /// "А возле стены части тела исчезают." They were left out altogether,
+    /// and with the back to a wall a look down saw two arms and no body under
+    /// them: the boots, the legs and the chest went because their heels and
+    /// backs were in the stone. Drawn in the world they are cut off at the
+    /// wall's face, a body sunk in the wall; drawn here they are whole and
+    /// stand where they stand in a field, laid over the wall's foot at the
+    /// bottom of the frame -- the arms' answer, "как в Майнкрафте", given to
+    /// the rest of the figure only where the wall would take it.
+    pub fn build_buried_into(&self, origin: Vec3, light: &LightMap, vertices: &mut Vec<ActorVertex>, indices: &mut Vec<u32>) {
+        let (Some(pose), Some(feet)) = (self.pose.as_ref(), self.drawn_feet()) else {
+            return;
+        };
+        let buried = self.left_out();
+        if buried == 0 {
+            return;
+        }
+        let first = vertices.len();
+        crate::logic::player_model::append_first_person(pose, &self.drawn_rig(), (feet - origin.as_dvec3()).as_vec3(), false, !buried, vertices, indices);
         self.light_the_figure(light, &mut vertices[first..]);
     }
 

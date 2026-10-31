@@ -4855,6 +4855,7 @@ fn run(
                             arms_mesh: Some(&dynamic.arms_mesh),
                             own_held_mesh: Some(&dynamic.own_held_mesh),
                             own_item_mesh: Some(&dynamic.own_item_mesh),
+                            own_trunk_mesh: Some(&dynamic.own_trunk_mesh),
                             loading,
                             hotbar: &ui_vertices,
                             ui_changed: ui_rebuilt,

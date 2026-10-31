@@ -3095,3 +3095,43 @@ fn walking_up_to_a_wall_and_away_nothing_pops() {
     }
     assert!(wrong.is_empty(), "{} frames of the walk differ from the field's:\n{}", wrong.len(), wrong.join("\n"));
 }
+
+/// **With the back to a wall no box of the body goes undrawn**: what of the
+/// torso, the legs and the pack is in the wall, and so out of the world's
+/// draw (`leave_out_the_buried`), is drawn over the world with the arms
+/// (`build_buried_into`) -- every box once, in one draw or the other.
+///
+/// "А возле стены части тела исчезают": a look down with the back to a wall
+/// saw two arms and no body under them, the boots, the legs and the chest
+/// left out because their heels and backs were in the stone.
+#[test]
+fn with_the_back_to_a_wall_no_box_of_the_body_goes_undrawn() {
+    use primitive_shared::types::{BLOCK_AIR, BLOCK_STONE_AXE};
+    let fov = 100.0f32.to_radians();
+    for held in [BLOCK_AIR, BLOCK_STONE_AXE] {
+        for down in [0.0f32, 45.0, 70.0, 89.0] {
+            let pitch = -down.to_radians();
+            let own = me(Posture::Standing, dressed_with(held));
+            let mut body = OwnBody::new();
+            for _ in 0..90 {
+                body.step(FRAME, &Moment { feet: FEET, look_yaw: 0.0, pitch, on_ground: true, own: Some(&own), horse_yaw: None, oars_yaw: None, free_look: None, fov_y: fov });
+                against_the_wall(&mut body);
+            }
+            assert!(body.left_out_for_test() != 0, "{down} down holding {held}: nothing of the body in the wall, so nothing asked");
+            let drawn = |body: &OwnBody| {
+                let (mut world, mut over) = ((Vec::new(), Vec::new()), (Vec::new(), Vec::new()));
+                body.build_into(Vec3::ZERO, &LightMap::new(), &mut world.0, &mut world.1);
+                body.build_buried_into(Vec3::ZERO, &LightMap::new(), &mut over.0, &mut over.1);
+                (world.0.len(), over.0.len())
+            };
+            let (world, over) = drawn(&body);
+            // The same body with nothing left out of the world: the whole of
+            // it there, and nothing over it.
+            body.draw_the_buried = true;
+            let (whole, none) = drawn(&body);
+            assert_eq!(none, 0, "nothing is buried, and something was drawn over the world");
+            assert!(world < whole, "{down} down holding {held}: the wall took nothing out of the world's draw");
+            assert_eq!(world + over, whole, "{down} down holding {held}: a box of the body left out of both draws");
+        }
+    }
+}

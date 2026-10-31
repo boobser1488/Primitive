@@ -80,6 +80,9 @@ pub struct Dynamic {
     /// terrain's format, a tool in the dropped items'.
     pub own_held_mesh: DynamicMesh,
     pub own_item_mesh: DynamicMesh,
+    /// The body's torso and legs again, as depth alone in the hand's slice
+    /// (`renderer::Scene::own_trunk_mesh`).
+    pub own_trunk_mesh: DynamicMesh,
     /// How many of `particle_mesh`'s indices go before the water. Kept
     /// with the mesh, because the mesh is not rebuilt every frame and the
     /// two have to describe the same buffer. See
@@ -137,6 +140,7 @@ impl Dynamic {
             arms_mesh: graphics.new_dynamic_mesh(),
             own_held_mesh: graphics.new_dynamic_mesh(),
             own_item_mesh: graphics.new_dynamic_mesh(),
+            own_trunk_mesh: graphics.new_dynamic_mesh(),
             particles_behind_water: 0,
             entity_vertices: Vec::new(),
             entity_indices: Vec::new(),
@@ -527,10 +531,17 @@ pub fn build(
     // same meshes**, at every look and whether the hand is shown or not --
     // they are the figure's: whatever is in the hands is drawn over the
     // world, so no hand goes into a wall (`OwnBody::build_arms_into`).
+    // **...and the torso and legs once more, as depth alone in the hand's
+    // slice** before the arms, so an arm is behind the chest where the chest
+    // is in front of it (`renderer::own_trunk_depth_pipeline`).
     dynamic.own_hands.clear();
     if let Some(own_body) = own_body {
         own_body.build_into(render_origin, light, &mut dynamic.actor_vertices, &mut dynamic.actor_indices);
+        own_body.build_into(render_origin, light, &mut dynamic.own_hands.trunk.0, &mut dynamic.own_hands.trunk.1);
         own_body.build_arms_into(render_origin, light, &mut dynamic.own_hands.arms.0, &mut dynamic.own_hands.arms.1);
+        // ...and what of the trunk is in a wall, over it with the arms
+        // rather than not at all (`OwnBody::build_buried_into`).
+        own_body.build_buried_into(render_origin, light, &mut dynamic.own_hands.arms.0, &mut dynamic.own_hands.arms.1);
         own_body.build_held_into(
             render_origin,
             face_layers,
@@ -559,6 +570,7 @@ pub fn build(
     graphics.write_dynamic_mesh(&mut dynamic.arms_mesh, &dynamic.own_hands.arms.0, &dynamic.own_hands.arms.1);
     graphics.write_dynamic_mesh(&mut dynamic.own_held_mesh, &dynamic.own_hands.held.0, &dynamic.own_hands.held.1);
     graphics.write_dynamic_mesh(&mut dynamic.own_item_mesh, &dynamic.own_hands.items.0, &dynamic.own_hands.items.1);
+    graphics.write_dynamic_mesh(&mut dynamic.own_trunk_mesh, &dynamic.own_hands.trunk.0, &dynamic.own_hands.trunk.1);
 
     dynamic.break_vertices.clear();
     dynamic.break_indices.clear();
