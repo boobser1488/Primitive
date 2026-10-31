@@ -98,6 +98,20 @@ struct Shard {
     chunks: HashMap<ChunkPos, CachedChunk>,
 }
 
+/// One cell of a write, worked out before any lock is taken
+/// (`World::prepare_write`): where it is, already in the range, and what is
+/// really written there.
+#[derive(Clone, Copy)]
+struct CellWrite {
+    at: (i32, i32, i32),
+    pos: ChunkPos,
+    lx: usize,
+    lz: usize,
+    index: u32,
+    expected: Option<BlockId>,
+    block: BlockId,
+}
+
 #[derive(Serialize, Deserialize)]
 struct SaveFile {
     version: u32,
@@ -1044,9 +1058,119 @@ impl World {
         self.write_block(gx, gy, gz, Some(expected), block)
     }
 
-    fn write_block(&self, gx: i32, gy: i32, gz: i32, expected: Option<BlockId>, block: BlockId) -> bool {
-        if gy < 0 || gy as usize >= CHUNK_SIZE_Y {
+    /// **Writes every cell of `cells` -- `(cell, expected, block)` -- only if
+    /// every one of them still holds what it expects**, and says whether it
+    /// did: [`World::replace_block`] for a thing that stands in several cells.
+    /// All or nothing, under every shard lock the cells live in at once.
+    ///
+    /// Why it exists: a bed is two cells, a door two, a drying rack four and a
+    /// lean-to fifteen, and each of their cells is the whole thing to a break
+    /// -- broken at any one, it drops the thing and takes the rest with it. The
+    /// break used to claim only the cell it was swung at. Two players breaking
+    /// the two ends of one bed in the same instant each claimed their own end,
+    /// each won, each dropped a bed, and each then found the other half already
+    /// gone: one bed in, two out. A claim of every cell at once has one winner,
+    /// and the other finds its own end already taken by the first.
+    ///
+    /// **The shard locks are taken in the order of their index**, every time.
+    /// Two of these over cells in shards 3 and 7 would otherwise be able to take
+    /// 3 and 7 from opposite ends and each wait on the other for ever; one
+    /// order for every caller is the textbook answer, and the only other
+    /// writer of a shard (`write_block`, `insert`) holds one shard at a time
+    /// and never waits for a second, so it cannot close a cycle either. The
+    /// overlay is taken after the shards, as `write_block` takes it.
+    ///
+    /// Weighed and rejected: **claiming one cell of the thing first** -- its
+    /// anchor, with `replace_block` -- and letting only the winner take the
+    /// rest. It needs every multi-cell thing to have one cell that both
+    /// breakers agree on, and a lone half from an older save has none; and
+    /// between the claim and the rest, any other writer (a collapse, the
+    /// water, a mod) sees half a thing standing, which is the state this exists
+    /// to make unreachable. One claim of the whole has neither problem.
+    ///
+    /// **A cell whose block is its expected one is compared and not
+    /// written**: that is how a caller says "and this cell must still be what
+    /// I read", for a cell it read to decide what to take but does not take.
+    /// Written back over itself it would count as an edit (`is_edited`), which
+    /// is what breaks a ruin chest's seal.
+    ///
+    /// A cell named twice is a caller's mistake: both would be compared with
+    /// the block before either write, and the second write would win.
+    pub fn replace_blocks(&self, cells: &[((i32, i32, i32), BlockId, BlockId)]) -> bool {
+        let mut writes = Vec::with_capacity(cells.len());
+        let mut kept = Vec::with_capacity(cells.len());
+        for &((gx, gy, gz), expected, block) in cells {
+            match self.prepare_write(gx, gy, gz, Some(expected), block) {
+                Some(write) => {
+                    writes.push(write);
+                    kept.push(block == expected);
+                }
+                None => return false,
+            }
+        }
+        debug_assert!(
+            writes.iter().enumerate().all(|(i, a)| writes[..i].iter().all(|b| (a.pos, a.index) != (b.pos, b.index))),
+            "replace_blocks was given one cell twice"
+        );
+        let mut order: Vec<usize> = writes.iter().map(|write| Self::shard_index(write.pos)).collect();
+        order.sort_unstable();
+        order.dedup();
+        let mut guards: Vec<(usize, std::sync::RwLockWriteGuard<'_, Shard>)> = order
+            .into_iter()
+            .map(|shard| (shard, self.shards[shard].write().unwrap_or_else(|e| e.into_inner())))
+            .collect();
+        let guard_for = |pos: ChunkPos| {
+            let shard = Self::shard_index(pos);
+            guards.iter().position(|(held, _)| *held == shard).expect("every shard was locked above")
+        };
+        let at: Vec<usize> = writes.iter().map(|write| guard_for(write.pos)).collect();
+        if !writes.iter().zip(&at).all(|(write, &g)| Self::holds_expected(&guards[g].1, write)) {
             return false;
+        }
+        let spilled: Vec<Option<bool>> = writes
+            .iter()
+            .zip(&at)
+            .zip(&kept)
+            .map(|((write, &g), &kept)| (!kept).then(|| self.write_locked(&mut guards[g].1, write)))
+            .collect();
+        drop(guards);
+        for (write, spilled) in writes.iter().zip(spilled) {
+            if let Some(spilled) = spilled {
+                self.written(write, spilled);
+            }
+        }
+        true
+    }
+
+    fn write_block(&self, gx: i32, gy: i32, gz: i32, expected: Option<BlockId>, block: BlockId) -> bool {
+        let Some(write) = self.prepare_write(gx, gy, gz, expected, block) else {
+            return false;
+        };
+        // **The overlay and the cached chunk are written under one hold of the
+        // shard's lock**, and the comparison is made under it too. They used
+        // to be written one after the other under separate locks, so two
+        // writes to one cell could land in the overlay in one order and in the
+        // cache in the other -- the cell served one block until the chunk was
+        // evicted and another after. Shard, then overlay, is the order
+        // `insert` already takes them in, so no new lock order is made.
+        let shard = &self.shards[Self::shard_index(write.pos)];
+        let mut guard = shard.write().unwrap_or_else(|e| e.into_inner());
+        if !Self::holds_expected(&guard, &write) {
+            return false;
+        }
+        let spilled = self.write_locked(&mut guard, &write);
+        drop(guard);
+        self.written(&write, spilled);
+        true
+    }
+
+    /// Everything a write works out before it takes a lock: the cell taken
+    /// into the range, what it really writes, and -- for a comparison -- the
+    /// chunk generated, so there is a cell to compare. `None` past the
+    /// world's height.
+    fn prepare_write(&self, gx: i32, gy: i32, gz: i32, expected: Option<BlockId>, block: BlockId) -> Option<CellWrite> {
+        if gy < 0 || gy as usize >= CHUNK_SIZE_Y {
+            return None;
         }
         // **On a planet, the block taken into the range first**, here and in
         // every read beside this one (`cached_block`, `block_or_generate`,
@@ -1066,34 +1190,35 @@ impl World {
         if expected.is_some() && self.cached(pos).is_none() {
             self.insert(self.generate(pos));
         }
+        Some(CellWrite { at: (gx, gy, gz), pos, lx, lz, index, expected, block })
+    }
 
-        // **The overlay and the cached chunk are written under one hold of the
-        // shard's lock**, and the comparison is made under it too. They used
-        // to be written one after the other under separate locks, so two
-        // writes to one cell could land in the overlay in one order and in the
-        // cache in the other -- the cell served one block until the chunk was
-        // evicted and another after. Shard, then overlay, is the order
-        // `insert` already takes them in, so no new lock order is made.
-        //
-        // `Arc::make_mut` clones only when another task is mid-send with the
-        // old version, which is exactly the behaviour we want: no reader ever
-        // sees a chunk mutate underneath it.
-        let shard = &self.shards[Self::shard_index(pos)];
-        let mut guard = shard.write().unwrap_or_else(|e| e.into_inner());
-        if let Some(expected) = expected {
-            match guard.chunks.get(&pos) {
-                Some(entry) if entry.chunk.get(lx, gy as usize, lz) == expected => {}
-                _ => return false,
-            }
-        }
+    /// Under the shard's lock: whether the cell still holds what the write
+    /// expects. Always for a plain overwrite; never for a chunk evicted since
+    /// `prepare_write` cached it (see `replace_block`).
+    fn holds_expected(shard: &Shard, write: &CellWrite) -> bool {
+        let Some(expected) = write.expected else {
+            return true;
+        };
+        shard.chunks.get(&write.pos).is_some_and(|entry| entry.chunk.get(write.lx, write.at.1 as usize, write.lz) == expected)
+    }
+
+    /// Under the shard's lock: the overlay and the cached chunk written.
+    /// Answers whether the cell's held water was let go with its holder.
+    ///
+    /// `Arc::make_mut` clones only when another task is mid-send with the
+    /// old version, which is exactly the behaviour we want: no reader ever
+    /// sees a chunk mutate underneath it.
+    fn write_locked(&self, shard: &mut Shard, write: &CellWrite) -> bool {
+        let CellWrite { pos, lx, lz, index, block, at, .. } = *write;
         {
             let mut edits = self.edits.write().unwrap_or_else(|e| e.into_inner());
             edits.entry(pos).or_default().insert(index, block);
         }
         self.dirty.fetch_add(1, Ordering::Relaxed);
         let mut spilled = false;
-        if let Some(entry) = guard.chunks.get_mut(&pos) {
-            Arc::make_mut(&mut entry.chunk).set(lx, gy as usize, lz, block);
+        if let Some(entry) = shard.chunks.get_mut(&pos) {
+            Arc::make_mut(&mut entry.chunk).set(lx, at.1 as usize, lz, block);
             *entry.last_access.get_mut() = self.stamp();
             // **Held water is the holder's**: a cell whose holder is gone holds
             // none. What the holder held is the writer's to put back as water
@@ -1104,7 +1229,12 @@ impl World {
                 spilled = true;
             }
         }
-        drop(guard);
+        spilled
+    }
+
+    /// After the shard's lock is let go: the journal, and the held water a
+    /// holder took with it.
+    fn written(&self, write: &CellWrite, spilled: bool) {
         {
             // **The journal after the cache, not before it.** A reader takes
             // a serial, reads blocks, and later asks `edited_since` whether
@@ -1120,12 +1250,11 @@ impl World {
             if recent.len() == RECENT_EDITS {
                 recent.pop_front();
             }
-            recent.push_back((serial, (gx, gy, gz)));
+            recent.push_back((serial, write.at));
         }
         if spilled {
-            self.write_held(pos, index, (gx, gy, gz), 0);
+            self.write_held(write.pos, write.index, write.at, 0);
         }
-        true
     }
 
     /// **How much water a cell holds beside its block** (`primitive_shared::held`),

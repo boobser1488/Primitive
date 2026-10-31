@@ -8740,7 +8740,9 @@ pub(crate) fn use_block(
     // empty hand would be a door that wanted the pack rearranged first. See
     // `swing_door`.
     if primitive_shared::types::is_door(block) {
-        swing_door(ctx, at, block);
+        if !swing_door(ctx, at, block) {
+            unswing_door(ctx, handle, at);
+        }
         return;
     }
 
@@ -14245,6 +14247,8 @@ pub(crate) fn refresh_rack_block(ctx: &Arc<Context>, at: containers::ChestPos) {
     // the tray (`types::HIDE_CURED`), so a frame is drawn bare only when
     // there is nothing on it to take.
     let whole = primitive_shared::types::rack_whole(at, block, |cell| ctx.world.cached_block(cell.0, cell.1, cell.2));
+    #[cfg(test)]
+    crate::interleave::here("refresh_rack_block: the cells were read");
     let mut changes = Vec::new();
     if whole {
         let (near, far) = primitive_shared::rack::columns_showing(&contents);
@@ -14253,10 +14257,19 @@ pub(crate) fn refresh_rack_block(ctx: &Arc<Context>, at: containers::ChestPos) {
             let column = if primitive_shared::types::rack_is_far(shape) { far } else { near };
             let bits = if primitive_shared::types::rack_is_top(shape) { column >> 2 } else { column & 0b11 };
             let wanted = primitive_shared::types::with_rack_goods(shape, bits);
-            if ctx.world.cached_block(cell.0, cell.1, cell.2) == Some(wanted) {
+            // **Only over a cell that still is this rack's, as it was read**
+            // (`World::replace_block`). This was a plain write, and a break
+            // landing between the read above and here took the four cells
+            // and dropped the rack -- and the repaint then wrote all four
+            // back with the goods on them: a rack on the ground and the same
+            // rack standing. A cell taken since is left as it is.
+            let Some(there) = ctx.world.cached_block(cell.0, cell.1, cell.2) else {
+                continue;
+            };
+            if there == wanted || primitive_shared::types::rack_shape(there) != shape {
                 continue;
             }
-            if !ctx.world.set_block(cell.0, cell.1, cell.2, wanted) {
+            if !ctx.world.replace_block(cell.0, cell.1, cell.2, there, wanted) {
                 continue;
             }
             changes.push(BlockChange { global_x: cell.0, global_y: cell.1, global_z: cell.2, block_id: wanted });
@@ -14271,7 +14284,8 @@ pub(crate) fn refresh_rack_block(ctx: &Arc<Context>, at: containers::ChestPos) {
         if wanted == block {
             return;
         }
-        if !ctx.world.set_block(at.0, at.1, at.2, wanted) {
+        // Over the frame as it was read, for the four cells' reason above.
+        if !ctx.world.replace_block(at.0, at.1, at.2, block, wanted) {
             return;
         }
         changes.push(BlockChange { global_x: at.0, global_y: at.1, global_z: at.2, block_id: wanted });
@@ -19149,20 +19163,30 @@ fn lie_down(
 /// door along. Nobody standing in the doorway stops it: a door swung into a
 /// player is a door the player is pushed out of the way of, which the
 /// collider already does for anything that appears round a body.
-pub(crate) fn swing_door(ctx: &Arc<Context>, at: (i32, i32, i32), block: primitive_shared::types::BlockId) {
+///
+/// **Both halves are swung only over what was read, and together**
+/// (`World::replace_blocks`), and the answer says whether they were. They
+/// were two plain writes, and a break landing between the swing's read and
+/// its writes took the door, dropped it, and then had both halves written
+/// back over the air, swung: a door on the ground and the same door in the
+/// frame. A swing that finds the door changed swings nothing, and its
+/// caller puts the swinger's screen back (`unswing_door`).
+pub(crate) fn swing_door(ctx: &Arc<Context>, at: (i32, i32, i32), block: primitive_shared::types::BlockId) -> bool {
     use primitive_shared::types::{door_partner, door_swung};
-    let mut cells = vec![(at, door_swung(block))];
+    let mut cells = vec![(at, block, door_swung(block))];
     if let Some((other, expected)) = door_partner(at, block) {
         if ctx.world.cached_block(other.0, other.1, other.2) == Some(expected) {
-            cells.push((other, door_swung(expected)));
+            cells.push((other, expected, door_swung(expected)));
         }
     }
-    for (cell, swung) in cells {
-        if ctx.world.set_block(cell.0, cell.1, cell.2, swung) {
-            broadcast_block(ctx, cell, swung);
-            notify_mechanics(ctx, cell.0, cell.1, cell.2);
-        }
+    if !ctx.world.replace_blocks(&cells) {
+        return false;
     }
+    for (cell, _, swung) in cells {
+        broadcast_block(ctx, cell, swung);
+        notify_mechanics(ctx, cell.0, cell.1, cell.2);
+    }
+    true
 }
 
 /// Tells one player how a door they could not reach really hangs, both
@@ -19534,11 +19558,12 @@ fn standing_place(
 /// leave the other half standing: half a bed is a pillow on the floor that
 /// sleeps as well as a whole one.
 ///
-/// Called from every path a cell stops being a bed on: a player's break,
-/// the collapse of something whose floor went, a mod's `break_block`. It
-/// takes the partner only if it still is the matching half, so a lone half
-/// from an older save, or a cell somebody has already built over, is left
-/// alone.
+/// Called from every path a cell stops being a bed on -- the collapse of
+/// something whose floor went, a mod's `break_block` -- but the player's
+/// break, which pays and so claims the other half with its own in one write
+/// (`structure_rest`). It takes the partner only if it still is the
+/// matching half, so a lone half from an older save, or a cell somebody has
+/// already built over, is left alone.
 ///
 /// **And a door's other half** (`types::door_partner`), open or shut as the
 /// half that went was: a door broken at its top gives one door, and does not
@@ -19553,78 +19578,106 @@ pub(crate) fn break_bed_partner(
     at: (i32, i32, i32),
     removed: primitive_shared::types::BlockId,
 ) {
-    // **A rack comes down whole, all four cells** (`types::rack_partners`):
-    // any one of them broken is the frame taken apart, and a cell left
-    // standing would be a rack that is a rack to the eye and to nothing
-    // else. The goods bits are left out of the match: what hangs on a
-    // column does not decide whether a cell is part of this rack.
-    // ...and a lean-to all fifteen, on the same terms: one cell taken is the
-    // hut taken apart, and the one item it gave is the hut
-    // (`lean_to::partners`). Only the cells that still are this hut's go.
-    if primitive_shared::lean_to::is_lean_to(removed) {
-        for (cell, shape) in primitive_shared::lean_to::partners(at, removed) {
-            if ctx.world.cached_block(cell.0, cell.1, cell.2) != Some(shape) {
-                continue;
-            }
-            if !ctx.world.set_block(cell.0, cell.1, cell.2, primitive_shared::types::BLOCK_AIR) {
-                continue;
-            }
-            broadcast_block(ctx, cell, primitive_shared::types::BLOCK_AIR);
-            {
-                let mut sim = ctx.falling.lock().unwrap_or_else(|e| e.into_inner());
-                sim.on_block_changed(cell.0, cell.1, cell.2);
-            }
-            notify_mechanics(ctx, cell.0, cell.1, cell.2);
+    // Cell by cell, each only over what it was read as: nobody is paid for
+    // these, so a cell somebody else took in between is simply theirs. The
+    // player's break does not come here -- it claims the rest with its own
+    // cell in one write (`structure_rest`).
+    for (cell, there, ours) in structure_rest(ctx, at, removed) {
+        if ours && ctx.world.replace_block(cell.0, cell.1, cell.2, there, primitive_shared::types::BLOCK_AIR) {
+            rest_taken(ctx, &[(cell, there, ours)]);
         }
-        return;
     }
-    if primitive_shared::rack::is_rack(removed) {
-        for (cell, shape) in primitive_shared::types::rack_partners(at, removed) {
-            let there = ctx.world.cached_block(cell.0, cell.1, cell.2);
-            if there.map(primitive_shared::types::rack_shape) != Some(shape) {
-                continue;
-            }
-            if !ctx.world.set_block(cell.0, cell.1, cell.2, primitive_shared::types::BLOCK_AIR) {
-                continue;
-            }
-            broadcast_block(ctx, cell, primitive_shared::types::BLOCK_AIR);
-            {
-                let mut sim = ctx.falling.lock().unwrap_or_else(|e| e.into_inner());
-                sim.on_block_changed(cell.0, cell.1, cell.2);
-            }
-            notify_mechanics(ctx, cell.0, cell.1, cell.2);
-        }
-        return;
+}
+
+/// Every other cell of the thing `removed` was a cell of, with exactly what
+/// stands in it and whether that still is the thing's -- for a claim that
+/// takes the thing's cells and holds the rest to what was read
+/// (`World::replace_blocks`). Empty for a thing of one cell; a cell in no
+/// loaded chunk is left out.
+///
+/// **The cells that are not the thing's are in it too**, compared and not
+/// taken, and that is the half of this that is not obvious. A door swung
+/// open and shut again between the break's read of its own half (shut) and
+/// its read of the other (open) found the other no match and claimed its
+/// own half alone, and the door's top stood on over its own drop -- for a
+/// second breaker to claim alone and drop again. Held to "open" in the
+/// claim, the top that is shut again fails it, and the break reads the door
+/// afresh.
+///
+/// **A rack comes down whole, all four cells** (`types::rack_partners`):
+/// any one of them broken is the frame taken apart, and a cell left
+/// standing would be a rack that is a rack to the eye and to nothing
+/// else. The goods bits are left out of the match: what hangs on a
+/// column does not decide whether a cell is part of this rack.
+/// ...and a lean-to all fifteen, on the same terms: one cell taken is the
+/// hut taken apart, and the one item it gave is the hut
+/// (`lean_to::partners`). Only the cells that still are this hut's go.
+///
+/// Split from [`break_bed_partner`] so the player's break can claim these
+/// with the cell it was swung at, in one write: two players at the two ends
+/// of one bed each claimed only their own end, each won, and each dropped a
+/// bed.
+pub(crate) fn structure_rest(
+    ctx: &Arc<Context>,
+    at: (i32, i32, i32),
+    removed: primitive_shared::types::BlockId,
+) -> Vec<((i32, i32, i32), primitive_shared::types::BlockId, bool)> {
+    use primitive_shared::types::BlockId;
+    /// What a partner cell has to hold to be the thing's.
+    #[derive(Clone, Copy)]
+    enum Wants {
+        Exactly(BlockId),
+        /// A rack cell of this shape, whatever hangs on it.
+        RackShape(BlockId),
     }
-    let Some((partner, expected)) = primitive_shared::types::bed_partner(at, removed)
-        .or_else(|| primitive_shared::types::plant_partner(at, removed))
-        .or_else(|| primitive_shared::wildfire::standing_torch_partner(at, removed))
-        .or_else(|| primitive_shared::types::door_partner(at, removed))
-    else {
-        return;
+    let partners: Vec<((i32, i32, i32), Wants)> = if primitive_shared::lean_to::is_lean_to(removed) {
+        primitive_shared::lean_to::partners(at, removed).into_iter().map(|(cell, shape)| (cell, Wants::Exactly(shape))).collect()
+    } else if primitive_shared::rack::is_rack(removed) {
+        primitive_shared::types::rack_partners(at, removed).into_iter().map(|(cell, shape)| (cell, Wants::RackShape(shape))).collect()
+    } else {
+        primitive_shared::types::bed_partner(at, removed)
+            .or_else(|| primitive_shared::types::plant_partner(at, removed))
+            .or_else(|| primitive_shared::wildfire::standing_torch_partner(at, removed))
+            .or_else(|| primitive_shared::types::door_partner(at, removed))
+            .map(|(cell, expected)| (cell, Wants::Exactly(expected)))
+            .into_iter()
+            .collect()
     };
-    let there = ctx.world.cached_block(partner.0, partner.1, partner.2);
-    // A standing torch's top is its pole's whether it is burning or burnt
-    // out, so the match there is by what the top is, not by the one id
-    // `standing_torch_partner` writes on placement.
-    let matches = there == Some(expected)
-        || (primitive_shared::wildfire::is_standing_torch_top(expected)
-            && there.is_some_and(primitive_shared::wildfire::is_standing_torch_top));
-    if !matches {
-        return;
+    let ours = |wants: Wants, there: BlockId| match wants {
+        Wants::RackShape(shape) => primitive_shared::types::rack_shape(there) == shape,
+        // A standing torch's top is its pole's whether it is burning or
+        // burnt out, so the match there is by what the top is, not by the
+        // one id `standing_torch_partner` writes on placement.
+        Wants::Exactly(expected) => {
+            there == expected
+                || (primitive_shared::wildfire::is_standing_torch_top(expected)
+                    && primitive_shared::wildfire::is_standing_torch_top(there))
+        }
+    };
+    partners
+        .into_iter()
+        .filter_map(|(cell, wants)| {
+            let there = ctx.world.cached_block(cell.0, cell.1, cell.2)?;
+            Some((cell, there, ours(wants, there)))
+        })
+        .collect()
+}
+
+/// What follows a thing's other cells being taken (`structure_rest`): every
+/// client told, the falling blocks and the mechanics woken at each of the
+/// thing's own. The cells that were only compared are not told anything.
+pub(crate) fn rest_taken(ctx: &Arc<Context>, cells: &[((i32, i32, i32), primitive_shared::types::BlockId, bool)]) {
+    for &(cell, _, ours) in cells {
+        if !ours {
+            continue;
+        }
+        broadcast_block(ctx, cell, primitive_shared::types::BLOCK_AIR);
+        {
+            let mut sim = ctx.falling.lock().unwrap_or_else(|e| e.into_inner());
+            sim.on_block_changed(cell.0, cell.1, cell.2);
+        }
+        notify_mechanics(ctx, cell.0, cell.1, cell.2);
     }
-    if !ctx
-        .world
-        .set_block(partner.0, partner.1, partner.2, primitive_shared::types::BLOCK_AIR)
-    {
-        return;
-    }
-    broadcast_block(ctx, partner, primitive_shared::types::BLOCK_AIR);
-    {
-        let mut sim = ctx.falling.lock().unwrap_or_else(|e| e.into_inner());
-        sim.on_block_changed(partner.0, partner.1, partner.2);
-    }
-    notify_mechanics(ctx, partner.0, partner.1, partner.2);
 }
 
 /// How much health a nettle takes from the hand that pulls it up, out of
@@ -21192,6 +21245,12 @@ pub(crate) mod interleave {
 #[cfg(test)]
 #[path = "lib_one_cell_two_hands_tests.rs"]
 mod one_cell_two_hands_tests;
+
+/// **Two hands on one thing of several cells**: a bed, a door, a rack, each
+/// paid out once whichever of its cells the two players were at.
+#[cfg(test)]
+#[path = "lib_one_thing_many_cells_tests.rs"]
+mod one_thing_many_cells_tests;
 
 /// The honest tool chain on the server: the knapping die, the resin
 /// tap, the spear and the fibre a tuft gives -- through the calls a
