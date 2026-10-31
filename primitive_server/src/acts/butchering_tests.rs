@@ -8,12 +8,12 @@ use primitive_shared::types::{
 };
 
 /// The column the tests happen in: stone at 19, air above.
-pub(super) const FLOOR: i32 = 19;
+pub(crate) const FLOOR: i32 = 19;
 
 /// A world with the origin chunk loaded and a player standing two
 /// blocks from the column, with their pack and their outgoing queue
 /// in the test's hands.
-pub(super) fn a_hunter() -> (
+pub(crate) fn a_hunter() -> (
     Arc<Context>,
     Arc<players::PlayerHandle>,
     tokio::sync::mpsc::Receiver<players::Outgoing>,
@@ -50,7 +50,7 @@ pub(super) fn a_hunter() -> (
     (ctx, handle, rx)
 }
 
-pub(super) fn hold(handle: &Arc<players::PlayerHandle>, stack: Option<Stack>) {
+pub(crate) fn hold(handle: &Arc<players::PlayerHandle>, stack: Option<Stack>) {
     let mut state = handle.state.lock().unwrap();
     state.selected_slot = 0;
     match stack {
@@ -64,7 +64,7 @@ pub(super) fn hold(handle: &Arc<players::PlayerHandle>, stack: Option<Stack>) {
 }
 
 /// Everything lying on the ground, as (block, count), in spawn order.
-pub(super) fn on_the_ground(ctx: &Arc<Context>) -> Vec<(BlockId, u32)> {
+pub(crate) fn on_the_ground(ctx: &Arc<Context>) -> Vec<(BlockId, u32)> {
     let items = ctx.items.lock().unwrap();
     items.iter().map(|item| (item.block, item.count)).collect()
 }
@@ -92,7 +92,7 @@ fn strike_down(ctx: &Arc<Context>, handle: &Arc<players::PlayerHandle>, id: prim
 
 /// The tick loop's part of a death, for as long as a fall takes: the
 /// bodies go down, and each that lands is laid as the loop lays it.
-pub(super) fn let_it_fall(ctx: &Arc<Context>) {
+pub(crate) fn let_it_fall(ctx: &Arc<Context>) {
     let mut elapsed = 0.0;
     while elapsed < animals::FALL_SECONDS + 0.2 {
         let fallen = {
@@ -110,7 +110,7 @@ pub(super) fn let_it_fall(ctx: &Arc<Context>) {
 /// Everything the player was told: an `Error`'s English, and a
 /// `Notice` by its code's name (`notice`), which is what a test can
 /// hold now that the words are the client's.
-pub(super) fn errors(rx: &mut tokio::sync::mpsc::Receiver<players::Outgoing>) -> Vec<String> {
+pub(crate) fn errors(rx: &mut tokio::sync::mpsc::Receiver<players::Outgoing>) -> Vec<String> {
     let mut out = Vec::new();
     while let Ok(msg) = rx.try_recv() {
         match msg {

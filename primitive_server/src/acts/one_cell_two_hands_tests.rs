@@ -9,7 +9,7 @@
 //! A race test that is green proves nothing unless the same test was red
 //! without the fix; each of these was, at the rate its comment gives.
 
-use super::butchering_tests::{a_hunter, FLOOR};
+use crate::acts::creatures::butchering_tests::{a_hunter, FLOOR};
 use super::*;
 use primitive_shared::inventory::Stack;
 use primitive_shared::types::{BlockId, BLOCK_AIR, BLOCK_STONE};
