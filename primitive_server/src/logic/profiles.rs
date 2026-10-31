@@ -194,23 +194,51 @@ pub struct Uuid(pub u128);
 impl Uuid {
     /// The UUID for a name.
     ///
-    /// Two rounds of a 64-bit mixer over the lower-cased name, with
-    /// different salts, glued into 128 bits. Lower-cased because
-    /// "Shamkhan" and "shamkhan" are one person as far as anyone typing
-    /// them is concerned, and a server where case decides whose pack you
-    /// get would be a cruel joke.
+    /// BLAKE2s over the lower-cased name, the first 128 bits. Lower-cased
+    /// because "Shamkhan" and "shamkhan" are one person as far as anyone
+    /// typing them is concerned, and a server where case decides whose pack
+    /// you get would be a cruel joke.
+    ///
+    /// **A hash nobody can steer** (the audit's A1 note). It was two salted
+    /// rounds of FNV-1a glued together ([`Uuid::legacy_of_name`]): fast,
+    /// even, and not made to resist anybody -- FNV collisions are solved,
+    /// not searched for, and a second name with the same UUID *is* the
+    /// first player here: their pack, their place, their operator flag if
+    /// the name has no password. BLAKE2s is already the device keys' hash
+    /// (`credentials`), so it costs no new dependency. Rejected: **a random
+    /// UUID kept per name**, which would be unguessable too, but would make
+    /// the identity a thing the server must never lose rather than a thing
+    /// it can always work out from the name -- and `players.bin` and
+    /// `credentials.toml` would then each need the other to be found.
     ///
     /// The version and variant nibbles are then forced to those of a
     /// name-based UUID, so what comes out is a well-formed UUID rather
-    /// than sixteen bytes wearing the notation.
+    /// than sixteen bytes wearing the notation. Worlds saved with the old
+    /// hash are moved over as they load (`Profiles::load`,
+    /// `Credentials::load`), by the name each record keeps beside it.
     pub fn of_name(name: &str) -> Self {
+        use blake2::{Blake2s256, Digest};
+        let digest = Blake2s256::digest(name.to_lowercase().as_bytes());
+        let mut bytes = [0u8; 16];
+        bytes.copy_from_slice(&digest[..16]);
+        Self::name_based(u128::from_be_bytes(bytes), 5)
+    }
+
+    /// The UUID a name had before [`Uuid::of_name`] was a real hash: what
+    /// worlds saved until then are keyed by, and nothing else.
+    pub fn legacy_of_name(name: &str) -> Self {
         let lowered = name.to_lowercase();
         let high = mix(lowered.as_bytes(), 0x9E37_79B9_7F4A_7C15);
         let low = mix(lowered.as_bytes(), 0xC2B2_AE3D_27D4_EB4F);
-        let mut value = ((high as u128) << 64) | low as u128;
-        // Version 3 (name-based) and the RFC 4122 variant.
+        Self::name_based(((high as u128) << 64) | low as u128, 3)
+    }
+
+    /// `value` with the version nibble (3 for the old hash, 5 for a name
+    /// hashed by something stronger, as RFC 4122 numbers them) and the RFC
+    /// 4122 variant.
+    fn name_based(mut value: u128, version: u128) -> Self {
         value &= !(0xF000u128 << 64);
-        value |= 0x3000u128 << 64;
+        value |= (version << 12) << 64;
         value &= !(0xC000u128 << 48);
         value |= 0x8000u128 << 48;
         Uuid(value)
@@ -1858,12 +1886,19 @@ impl Profiles {
             }
         };
         let count = profiles.len();
+        let mut moved = false;
         for mut profile in profiles {
             // Everything here came off a disk that a user can edit.
             profile.inventory.sanitize();
+            // Filed under the old hash: moved to the new one, by the name
+            // kept beside it (`Uuid::of_name`), and the file is rewritten.
+            if !profile.username.is_empty() && profile.uuid == Uuid::legacy_of_name(&profile.username) {
+                profile.uuid = Uuid::of_name(&profile.username);
+                moved = true;
+            }
             self.by_uuid.insert(profile.uuid, profile);
         }
-        self.dirty = false;
+        self.dirty = moved;
         Ok(count)
     }
 }

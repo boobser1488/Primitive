@@ -153,7 +153,7 @@ pub(crate) fn begin(ctx: &Arc<Context>, player: PlayerId, job: PasswordJob, then
     let run = move || -> Outcome {
         let name = who_for;
         match job {
-            PasswordJob::Check(password) => checked(credentials.check_password(&name, &password.0)),
+            PasswordJob::Check(password) => checked(credentials.check_password(&name, address, &password.0)),
             // At the door it is a *first* password, decided under the
             // table's own lock (`set_first_password`).
             PasswordJob::Set(password) if at_door => match credentials.set_first_password(&name, &password.0) {
@@ -165,7 +165,7 @@ pub(crate) fn begin(ctx: &Arc<Context>, player: PlayerId, job: PasswordJob, then
                 Err(problem) => Outcome::no(format!("set_player_password for {name}: {problem}")),
             },
             PasswordJob::Change { old, new } => {
-                let old = checked(credentials.check_password(&name, &old.0));
+                let old = checked(credentials.check_password(&name, address, &old.0));
                 if !old.ok {
                     return old;
                 }

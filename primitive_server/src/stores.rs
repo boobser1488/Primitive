@@ -241,11 +241,52 @@ pub(crate) fn put_later(
 }
 
 fn put_now(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    replace_synced(path, bytes)
+}
+
+/// **Bytes on the disk, not in the system's cache of it.** A write returns
+/// when the bytes are in memory; the disk gets them when the system gets
+/// round to it, and a rename is often on the disk before the data it names.
+/// So a save cut off by the power -- not by a crash of the server, which the
+/// system outlives -- could come back as files of the right names and no
+/// contents: every `.tmp` renamed into place, empty (the audit's note on
+/// `fsync`). Everything a save writes goes through here or
+/// [`replace_synced`], and nothing is renamed over a file before the bytes
+/// under the new name are known to be down.
+///
+/// Rejected: **syncing once at the end of a save.** One `sync_all` is per
+/// file; there is no "the whole folder" call that is not the whole disk,
+/// and a whole-disk flush on a shared machine waits for everybody's writes.
+pub(crate) fn write_synced(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    use std::io::Write;
+    let mut file = std::fs::File::create(path)?;
+    file.write_all(bytes)?;
+    file.sync_all()
+}
+
+/// A folder's own list of names on the disk: what a rename or a removal
+/// changed. **Unix only**: there a folder is opened and synced like a file,
+/// and without it a renamed file can reappear under its old name after a
+/// power cut. NTFS journals its own names and Windows will not open a folder
+/// as a file at all.
+pub(crate) fn sync_dir(dir: &Path) -> std::io::Result<()> {
+    #[cfg(unix)]
+    std::fs::File::open(dir)?.sync_all()?;
+    #[cfg(not(unix))]
+    let _ = dir;
+    Ok(())
+}
+
+/// `path` replaced by `bytes` in one step that is on the disk when it
+/// returns: written beside it as `.tmp` and synced, renamed over it, and
+/// the folder synced.
+pub(crate) fn replace_synced(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     let mut tmp = path.as_os_str().to_owned();
     tmp.push(".tmp");
     let tmp = std::path::PathBuf::from(tmp);
-    std::fs::write(&tmp, bytes)?;
-    std::fs::rename(&tmp, path)
+    write_synced(&tmp, bytes)?;
+    std::fs::rename(&tmp, path)?;
+    sync_dir(path.parent().unwrap_or(Path::new(".")))
 }
 
 /// A store's file taken away, through the picture as [`put`] writes one.
@@ -440,7 +481,7 @@ fn write_whole(dir: &Path, files: Vec<(std::path::PathBuf, Picture)>) -> std::io
         let name = path.strip_prefix(dir).unwrap_or(path).to_string_lossy().into_owned();
         match bytes {
             Some(bytes) => {
-                std::fs::write(waiting(path), bytes)?;
+                write_synced(&waiting(path), bytes)?;
                 names.push_str(&name);
             }
             None => {
@@ -452,10 +493,20 @@ fn write_whole(dir: &Path, files: Vec<(std::path::PathBuf, Picture)>) -> std::io
         #[cfg(test)]
         crash_points::reached(dir);
     }
+    // The folders the picture's files are in, for syncing their names:
+    // the waiting files' before the commit names them, the commit's before
+    // anything is moved on its say-so, the moves' before it is taken away.
+    let mut folders: Vec<&Path> = files.iter().filter_map(|(path, _)| path.parent()).collect();
+    folders.push(dir);
+    folders.sort();
+    folders.dedup();
+    let sync_folders = || folders.iter().try_for_each(|folder| sync_dir(folder));
+    sync_folders()?;
     let commit = dir.join(COMMIT);
     let tmp = dir.join(format!("{COMMIT}.tmp"));
-    std::fs::write(&tmp, names)?;
+    write_synced(&tmp, names.as_bytes())?;
     std::fs::rename(&tmp, &commit)?;
+    sync_dir(dir)?;
     #[cfg(test)]
     crash_points::reached(dir);
     for (path, bytes) in &files {
@@ -469,6 +520,7 @@ fn write_whole(dir: &Path, files: Vec<(std::path::PathBuf, Picture)>) -> std::io
         #[cfg(test)]
         crash_points::reached(dir);
     }
+    sync_folders()?;
     std::fs::remove_file(&commit)?;
     #[cfg(test)]
     crash_points::reached(dir);

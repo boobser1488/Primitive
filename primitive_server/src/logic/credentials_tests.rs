@@ -1,5 +1,8 @@
 use super::*;
 
+/// Where a test's player types from.
+const HOME: IpAddr = IpAddr::V4(std::net::Ipv4Addr::new(192, 0, 2, 10));
+
 #[test]
 fn a_server_keeps_its_key_from_one_start_to_the_next() {
     let dir = std::env::temp_dir().join(format!(
@@ -51,7 +54,7 @@ fn a_name_is_checked_without_regard_to_its_capitals() {
     let password = test_password();
     table.set_password("Shamkhan", &password).unwrap();
     assert!(table.has_password("shamkhan"));
-    assert_eq!(table.check_password("SHAMKHAN", &password), Check::Right);
+    assert_eq!(table.check_password("SHAMKHAN", HOME, &password), Check::Right);
 }
 
 #[test]
@@ -61,26 +64,108 @@ fn five_wrong_in_a_row_shut_the_door_and_the_wait_grows() {
     table.set_password("owner", &password).unwrap();
     let start = Instant::now();
     for attempt in 1..FREE_ATTEMPTS {
-        assert_eq!(table.check_password_at("owner", "guess", start), Check::Wrong, "{attempt}");
+        assert_eq!(table.check_password_at("owner", HOME, "guess", start), Check::Wrong, "{attempt}");
     }
     assert_eq!(
-        table.check_password_at("owner", "guess", start),
+        table.check_password_at("owner", HOME, "guess", start),
         Check::Shut(FIRST_WAIT.as_secs() as u32),
         "the fifth wrong answer shuts the door"
     );
     // While it is shut, even the right password is not looked at --
     // otherwise the wait would only slow down the wrong guesses.
-    assert!(matches!(table.check_password_at("owner", &password, start), Check::Shut(_)));
+    assert!(matches!(table.check_password_at("owner", HOME, &password, start), Check::Shut(_)));
     // After the wait, one more wrong answer shuts it for twice as long.
     let later = start + FIRST_WAIT + Duration::from_secs(1);
     assert_eq!(
-        table.check_password_at("owner", "guess", later),
+        table.check_password_at("owner", HOME, "guess", later),
         Check::Shut(FIRST_WAIT.as_secs() as u32 * 2)
     );
     // ...and the right one, once let through, clears the count.
     let much_later = later + LONGEST_WAIT;
-    assert_eq!(table.check_password_at("owner", &password, much_later), Check::Right);
-    assert_eq!(table.check_password_at("owner", "guess", much_later), Check::Wrong);
+    assert_eq!(table.check_password_at("owner", HOME, &password, much_later), Check::Right);
+    assert_eq!(table.check_password_at("owner", HOME, "guess", much_later), Check::Wrong);
+}
+
+/// **A stranger shuts only their own door** (the audit's A5): five wrong
+/// guesses at a name from one network and that network waits; the owner,
+/// typing from home, is let straight in.
+#[test]
+fn a_stranger_guessing_a_name_does_not_shut_its_owner_out() {
+    let table = Credentials::in_memory();
+    let password = test_password();
+    table.set_password("owner", &password).unwrap();
+    let stranger = IpAddr::V4(std::net::Ipv4Addr::new(198, 51, 100, 7));
+    let start = Instant::now();
+    for _ in 0..FREE_ATTEMPTS {
+        table.check_password_at("owner", stranger, "guess", start);
+    }
+    assert!(matches!(table.check_password_at("owner", stranger, &password, start), Check::Shut(_)), "the guesser's own door stayed open");
+    assert_eq!(table.check_password_at("owner", HOME, &password, start), Check::Right, "the owner was shut out by a stranger");
+}
+
+/// **...and a guesser with a thousand addresses meets the name-wide count**,
+/// which shuts every network the name was never let in from -- and not the
+/// one the owner has been let in from.
+#[test]
+fn guesses_from_many_addresses_shut_strangers_out_of_a_name_but_not_its_owners_home() {
+    let table = Credentials::in_memory();
+    let password = test_password();
+    table.set_password("owner", &password).unwrap();
+    let start = Instant::now();
+    assert_eq!(table.check_password_at("owner", HOME, &password, start), Check::Right);
+    let mut shut = false;
+    for n in 0..NAME_WIDE_FREE * 2 {
+        let guesser = IpAddr::V4(std::net::Ipv4Addr::new(203, 0, (n / 250) as u8, (n % 250) as u8 + 1));
+        shut |= matches!(table.check_password_at("owner", guesser, "guess", start), Check::Shut(_));
+    }
+    assert!(shut, "{} guesses from as many addresses were never slowed", NAME_WIDE_FREE * 2);
+    let fresh = IpAddr::V4(std::net::Ipv4Addr::new(203, 0, 113, 200));
+    assert!(matches!(table.check_password_at("owner", fresh, &password, start), Check::Shut(_)), "a new network walked past the name-wide count");
+    assert_eq!(table.check_password_at("owner", HOME, &password, start), Check::Right, "the owner's home was shut by the guessing");
+}
+
+/// A count nobody adds to is forgotten once there are more than an honest
+/// server keeps -- a guesser naming a new name every knock does not grow
+/// the table for ever.
+#[test]
+fn counts_nobody_adds_to_are_forgotten_past_a_size() {
+    let table = Credentials::in_memory();
+    let start = Instant::now();
+    {
+        let mut store = table.lock();
+        for n in 0..COUNTS_KEPT + 10 {
+            let mut strikes = Strikes::default();
+            strikes.note_wrong(start);
+            store.by_name.insert((format!("name{n}"), HOME), strikes);
+        }
+        store.prune(start + LONGEST_WAIT + Duration::from_secs(1));
+        assert!(store.by_name.is_empty(), "{} stale counts were kept", store.by_name.len());
+    }
+}
+
+/// **A password filed under a name's old UUID is still that name's password**
+/// after the hash changed, and the file is rewritten under the new one: left
+/// under the old key it would be a name with no password, free to anybody
+/// at the door.
+#[test]
+fn a_password_filed_under_the_old_hash_still_guards_its_name() {
+    let dir = std::env::temp_dir().join(format!("primitive-legacy-cred-{}-{}", std::process::id(), to_hex(&random_bytes::<6>())));
+    std::fs::create_dir_all(&dir).unwrap();
+    let password = test_password();
+    let mut file = SaveFile::default();
+    file.players.insert(
+        Uuid::legacy_of_name("Elder").to_string(),
+        Record { name: "Elder".into(), password: hash_password(&password), devices: Vec::new() },
+    );
+    std::fs::write(dir.join(FILE_NAME), toml::to_string(&file).unwrap()).unwrap();
+
+    let table = Credentials::load(&dir).unwrap();
+    assert!(table.has_password("elder"), "the old password was lost in the move");
+    assert_eq!(table.check_password("elder", HOME, &password), Check::Right);
+    let written = std::fs::read_to_string(dir.join(FILE_NAME)).unwrap();
+    assert!(written.contains(&Uuid::of_name("elder").to_string()), "the move was not written back");
+    assert!(!written.contains(&Uuid::legacy_of_name("elder").to_string()), "the old key is still in the file");
+    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[test]
@@ -101,10 +186,10 @@ fn one_name_shut_out_does_not_shut_out_another() {
     let other = test_password();
     table.set_password("b", &other).unwrap();
     for _ in 0..FREE_ATTEMPTS {
-        table.check_password("a", "guess");
+        table.check_password("a", HOME, "guess");
     }
-    assert!(table.shut_for("a").is_some());
-    assert_eq!(table.check_password("b", &other), Check::Right);
+    assert!(table.shut_for("a", HOME).is_some());
+    assert_eq!(table.check_password("b", HOME, &other), Check::Right);
 }
 
 #[test]
@@ -185,7 +270,7 @@ fn the_file_holds_hashes_and_comes_back_whole() {
     assert!(!text.contains(&password), "the password itself was written down");
     assert!(!text.contains(&key), "the device key itself was written down");
     let back = Credentials::load(&dir).unwrap();
-    assert_eq!(back.check_password("keeper", &password), Check::Right);
+    assert_eq!(back.check_password("keeper", HOME, &password), Check::Right);
     assert!(back.check_device_key("keeper", &key));
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -280,5 +365,5 @@ fn a_first_password_is_not_set_over_one_that_arrived_meanwhile() {
     let first = test_password();
     table.set_first_password("twin", &first).unwrap();
     assert!(table.set_first_password("twin", &test_password()).is_err());
-    assert_eq!(table.check_password("twin", &first), Check::Right);
+    assert_eq!(table.check_password("twin", HOME, &first), Check::Right);
 }

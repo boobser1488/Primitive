@@ -1759,7 +1759,7 @@ fn write_text(path: &std::path::Path, text: String) -> std::io::Result<()> {
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent)?;
     }
-    std::fs::write(path, text)
+    crate::stores::replace_synced(path, text.as_bytes())
 }
 
 /// `x z degrees` and, for a world landed from orbit, `latitude longitude`

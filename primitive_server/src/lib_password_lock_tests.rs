@@ -129,7 +129,7 @@ async fn a_player_changing_a_password_over_and_over_does_not_hold_up_anybody_els
     }
     assert!(changed > 0, "no password was ever changed");
     assert_eq!(
-        ctx.credentials.check_password("changer", password),
+        ctx.credentials.check_password("changer", std::net::IpAddr::from([127, 0, 0, 1]), password),
         crate::logic::credentials::Check::Right
     );
 }

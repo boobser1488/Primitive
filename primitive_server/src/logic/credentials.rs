@@ -35,13 +35,23 @@
 //!
 //! ## Wrong in a row
 //!
-//! Five wrong passwords for one name, and the sixth waits thirty seconds;
-//! every further wrong one doubles the wait, up to an hour. A right one
-//! clears it. Per *name* rather than per address, because the thing being
-//! protected is the name and an attacker has as many addresses as they
-//! like. The price is that a stranger can make an owner wait -- and the
-//! owner's own devices do not, because a device key is not a password and
-//! never goes through this count.
+//! Five wrong passwords for one name *from one network* (an IPv4 address,
+//! an IPv6 /64), and the sixth from there waits thirty seconds; every
+//! further wrong one doubles the wait, up to an hour. A right one clears it.
+//!
+//! **Behind that, a count for the name across every network**
+//! ([`NAME_WIDE_FREE`] wrong before it starts to shut), which is what holds
+//! a guesser with a thousand addresses -- and which does not hold the
+//! networks the name has already been let in from right ([`KNOWN_NETWORKS`]).
+//!
+//! It was one count per name and nothing else (the audit's A5): any stranger
+//! could type five wrong passwords at somebody's name and keep the owner out
+//! of their own server for up to an hour, from anywhere. Rejected: **a count
+//! per network alone.** It is the stranger's own door it shuts, as it
+//! should be, but a guesser with many addresses then has five free guesses
+//! at every one of them. Rejected too: **the name-wide count shutting
+//! everybody**, which is A5 again at a higher threshold. The owner's own
+//! devices never meet either count: a device key is not a password.
 
 use std::collections::{BTreeMap, HashMap};
 use std::net::IpAddr;
@@ -63,6 +73,16 @@ pub const FREE_ATTEMPTS: u32 = 5;
 /// The first wait, and the longest.
 pub const FIRST_WAIT: Duration = Duration::from_secs(30);
 pub const LONGEST_WAIT: Duration = Duration::from_secs(3600);
+/// Wrong answers for one name, from every network together, before the
+/// name-wide count starts to shut networks the name was never let in from.
+pub const NAME_WIDE_FREE: u32 = 20;
+/// How many networks a name remembers having been let in from by a right
+/// password -- the home, the phone, the friend's house -- the oldest going.
+pub const KNOWN_NETWORKS: usize = 8;
+/// Past this many counts kept, the ones holding nobody out and untouched
+/// for an hour are forgotten: a guesser naming a new name every knock grows
+/// the map, and honest counts are a handful.
+pub const COUNTS_KEPT: usize = 4096;
 /// How many devices one name keeps keys for. The oldest goes when a
 /// seventeenth is let in -- a phone that was replaced does not hold a key
 /// for ever.
@@ -223,20 +243,35 @@ struct SaveFile {
 struct Strikes {
     wrong: u32,
     shut_until: Option<Instant>,
+    /// The last wrong answer, for forgetting a count nobody is adding to.
+    last: Option<Instant>,
 }
 
 impl Strikes {
+    /// Whether this count can be forgotten: holding nobody out, and nothing
+    /// added to it for an hour.
+    fn stale(&self, now: Instant) -> bool {
+        self.wait(now).is_none() && self.last.is_none_or(|last| now.saturating_duration_since(last) >= LONGEST_WAIT)
+    }
+
     fn wait(&self, now: Instant) -> Option<Duration> {
         self.shut_until.and_then(|until| until.checked_duration_since(now)).filter(|d| !d.is_zero())
     }
 
     /// Counts one wrong answer and says how long the door is now shut.
     fn note_wrong(&mut self, now: Instant) -> Option<Duration> {
+        self.note_wrong_after(FREE_ATTEMPTS, now)
+    }
+
+    /// [`note_wrong`](Self::note_wrong), with `free` wrong ones before the
+    /// first wait.
+    fn note_wrong_after(&mut self, free: u32, now: Instant) -> Option<Duration> {
         self.wrong += 1;
-        if self.wrong < FREE_ATTEMPTS {
+        self.last = Some(now);
+        if self.wrong < free {
             return None;
         }
-        let doublings = (self.wrong - FREE_ATTEMPTS).min(16);
+        let doublings = (self.wrong - free).min(16);
         let wait = FIRST_WAIT.saturating_mul(1 << doublings).min(LONGEST_WAIT);
         self.shut_until = Some(now + wait);
         Some(wait)
@@ -268,8 +303,41 @@ fn now_unix() -> u64 {
 #[derive(Default)]
 struct Store {
     file: SaveFile,
-    by_name: HashMap<String, Strikes>,
+    /// Wrong passwords for a name from one network (`network_of`).
+    by_name: HashMap<(String, IpAddr), Strikes>,
+    /// Wrong passwords for a name from every network together.
+    name_wide: HashMap<String, Strikes>,
+    /// The networks each name was last let in from by a right password,
+    /// newest last. Kept in memory: after a restart the owner is a
+    /// stranger to the name-wide count until their first right password,
+    /// and their device key passes before that anyway.
+    known: HashMap<String, Vec<IpAddr>>,
     by_address: HashMap<IpAddr, Strikes>,
+}
+
+impl Store {
+    /// Forgets counts nobody is adding to, once there are more than an
+    /// honest server keeps.
+    fn prune(&mut self, now: Instant) {
+        if self.by_name.len() > COUNTS_KEPT {
+            self.by_name.retain(|_, s| !s.stale(now));
+        }
+        if self.name_wide.len() > COUNTS_KEPT {
+            self.name_wide.retain(|_, s| !s.stale(now));
+        }
+    }
+
+    fn forget_name(&mut self, key: &str) {
+        self.by_name.retain(|(name, _), _| name != key);
+        self.name_wide.remove(key);
+        self.known.remove(key);
+    }
+}
+
+/// The network a wrong password is counted against: the IPv4 address, or
+/// the IPv6 /64 -- the last of `guess_counts`, which is the widest.
+fn network_of(address: IpAddr) -> IpAddr {
+    *guess_counts(address).last().expect("every address is in a network")
 }
 
 /// The table, behind one lock. Written through to disk on every change:
@@ -289,6 +357,24 @@ fn key_of(name: &str) -> String {
     Uuid::of_name(name).to_string()
 }
 
+/// Re-files every record kept under its name's old UUID under the new one.
+/// Whether any moved. A record whose key is neither -- written by hand, or
+/// with no name -- is left where it is.
+fn migrate_keys(file: &mut SaveFile) -> bool {
+    let old: Vec<String> = file
+        .players
+        .iter()
+        .filter(|(key, record)| !record.name.is_empty() && **key == Uuid::legacy_of_name(&record.name).to_string())
+        .map(|(key, _)| key.clone())
+        .collect();
+    for key in &old {
+        if let Some(record) = file.players.remove(key) {
+            file.players.insert(key_of(&record.name), record);
+        }
+    }
+    !old.is_empty()
+}
+
 impl Credentials {
     /// An empty table that is never written -- a test's, or a world with
     /// no folder.
@@ -304,18 +390,27 @@ impl Credentials {
     /// Reads `<world>/credentials.toml`. A missing file is a server nobody
     /// has set a password on yet.
     pub fn load(dir: &Path) -> std::io::Result<Self> {
-        let file = match std::fs::read_to_string(dir.join(FILE_NAME)) {
+        let mut file = match std::fs::read_to_string(dir.join(FILE_NAME)) {
             Ok(text) => toml::from_str::<SaveFile>(&text)
                 .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))?,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => SaveFile::default(),
             Err(e) => return Err(e),
         };
-        Ok(Self {
+        // **Filed under the old hash, moved to the new one** by the name each
+        // record keeps (`Uuid::of_name`), and written back at once: a
+        // password left under the old key would be a name with no password
+        // to this build -- one anybody could take at the door.
+        let moved = migrate_keys(&mut file);
+        let credentials = Self {
             store: Mutex::new(Store { file, ..Store::default() }),
             dir: Some(dir.to_path_buf()),
             written: Mutex::new(0),
             next: std::sync::atomic::AtomicU64::new(1),
-        })
+        };
+        if moved {
+            credentials.save(credentials.lock());
+        }
+        Ok(credentials)
     }
 
     /// Writes the table, **letting go of it first.**
@@ -342,7 +437,7 @@ impl Credentials {
             let text = text.map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))?;
             let path = dir.join(FILE_NAME);
             let tmp = path.with_extension("toml.tmp");
-            std::fs::write(&tmp, text)?;
+            crate::stores::write_synced(&tmp, text.as_bytes())?;
             // Hashes, not passwords -- but a hash is still something to
             // keep to the account the server runs as.
             #[cfg(unix)]
@@ -350,7 +445,8 @@ impl Credentials {
                 use std::os::unix::fs::PermissionsExt;
                 let _ = std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o600));
             }
-            std::fs::rename(&tmp, &path)
+            std::fs::rename(&tmp, &path)?;
+            crate::stores::sync_dir(dir)
         })();
         match result {
             Ok(()) => *written = number,
@@ -398,7 +494,7 @@ impl Credentials {
         record.name = name.to_string();
         record.password = hash;
         record.devices.clear();
-        store.by_name.remove(&key_of(name));
+        store.forget_name(&key_of(name));
         self.save(store);
         Ok(())
     }
@@ -430,7 +526,7 @@ impl Credentials {
         record.name = name.to_string();
         record.password = hash;
         record.devices.clear();
-        store.by_name.remove(&key_of(name));
+        store.forget_name(&key_of(name));
         self.save(store);
         Ok(())
     }
@@ -440,23 +536,32 @@ impl Credentials {
     pub fn clear(&self, name: &str) -> bool {
         let mut store = self.lock();
         let removed = store.file.players.remove(&key_of(name)).is_some();
-        store.by_name.remove(&key_of(name));
+        store.forget_name(&key_of(name));
         if removed {
             self.save(store);
         }
         removed
     }
 
-    pub fn check_password(&self, name: &str, password: &str) -> Check {
-        self.check_password_at(name, password, Instant::now())
+    /// Checks `name`'s password, typed from `address`. See the module note
+    /// on the two counts it keeps.
+    pub fn check_password(&self, name: &str, address: IpAddr, password: &str) -> Check {
+        self.check_password_at(name, address, password, Instant::now())
     }
 
-    fn check_password_at(&self, name: &str, password: &str, now: Instant) -> Check {
+    fn check_password_at(&self, name: &str, address: IpAddr, password: &str, now: Instant) -> Check {
         let key = key_of(name);
+        let here = (key.clone(), network_of(address));
         let stored = {
             let store = self.lock();
-            if let Some(wait) = store.by_name.get(&key).and_then(|s| s.wait(now)) {
+            if let Some(wait) = store.by_name.get(&here).and_then(|s| s.wait(now)) {
                 return Check::Shut(whole_seconds(wait));
+            }
+            let known = store.known.get(&key).is_some_and(|nets| nets.contains(&here.1));
+            if !known {
+                if let Some(wait) = store.name_wide.get(&key).and_then(|s| s.wait(now)) {
+                    return Check::Shut(whole_seconds(wait));
+                }
             }
             match store.file.players.get(&key) {
                 Some(record) if !record.password.is_empty() => record.password.clone(),
@@ -467,23 +572,37 @@ impl Credentials {
         let right = password.chars().count() <= MAX_PASSWORD_CHARS && verify_password(&stored, password);
         let mut store = self.lock();
         if right {
-            store.by_name.remove(&key);
+            store.by_name.remove(&here);
+            store.name_wide.remove(&key);
+            let nets = store.known.entry(key).or_default();
+            nets.retain(|n| *n != here.1);
+            nets.push(here.1);
+            if nets.len() > KNOWN_NETWORKS {
+                nets.remove(0);
+            }
             Check::Right
         } else {
-            match store.by_name.entry(key).or_default().note_wrong(now) {
+            store.prune(now);
+            let wide = store.name_wide.entry(key).or_default().note_wrong_after(NAME_WIDE_FREE, now);
+            let own = store.by_name.entry(here.clone()).or_default().note_wrong(now);
+            let known = store.known.get(&here.0).is_some_and(|nets| nets.contains(&here.1));
+            match own.max(if known { None } else { wide }) {
                 Some(wait) => Check::Shut(whole_seconds(wait)),
                 None => Check::Wrong,
             }
         }
     }
 
-    /// How long a name is shut out for, if it is.
-    pub fn shut_for(&self, name: &str) -> Option<u32> {
-        self.lock()
-            .by_name
-            .get(&key_of(name))
-            .and_then(|s| s.wait(Instant::now()))
-            .map(whole_seconds)
+    /// How long a name is shut out for from `address`, if it is.
+    pub fn shut_for(&self, name: &str, address: IpAddr) -> Option<u32> {
+        let key = key_of(name);
+        let network = network_of(address);
+        let now = Instant::now();
+        let store = self.lock();
+        let own = store.by_name.get(&(key.clone(), network)).and_then(|s| s.wait(now));
+        let known = store.known.get(&key).is_some_and(|nets| nets.contains(&network));
+        let wide = if known { None } else { store.name_wide.get(&key).and_then(|s| s.wait(now)) };
+        own.max(wide).map(whole_seconds)
     }
 
     /// Hands out a key for one more device and remembers its hash.
@@ -640,7 +759,7 @@ pub fn load_or_create_key(dir: Option<&Path>) -> std::io::Result<primitive_share
                 })
                 .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))?
             );
-            std::fs::write(&path, text)?;
+            crate::stores::write_synced(&path, text.as_bytes())?;
             #[cfg(unix)]
             {
                 use std::os::unix::fs::PermissionsExt;

@@ -13,6 +13,34 @@ fn a_name_always_resolves_to_the_same_uuid() {
     assert_ne!(Uuid::of_name(""), Uuid::of_name("a"));
 }
 
+/// **A name's UUID is not FNV any more, and a world filed under FNV loads
+/// onto the new one** (the audit's A1 note): the old and the new differ for
+/// every name, and a profile saved under the old one is found by the new
+/// one and written back so.
+#[test]
+fn a_profile_filed_under_the_old_hash_is_found_under_the_new_and_saved_so() {
+    assert_ne!(Uuid::of_name("keeper"), Uuid::legacy_of_name("keeper"));
+    let dir = scratch("legacy-uuid");
+    let mut profiles = Profiles::new();
+    let joined = profiles.restore("keeper", SPAWN, 20.0);
+    let mut inventory = Inventory::new();
+    inventory.add(BLOCK_STONE, 5);
+    profiles.store(joined.uuid, inventory, (3.0, 30.0, 4.0), 0.0, 0.0, 20.0, 20.0, 0, StoredBody::default());
+    // Re-filed by hand under the old hash, as a world saved before it was.
+    let mut profile = profiles.by_uuid.remove(&joined.uuid).expect("stored");
+    profile.uuid = Uuid::legacy_of_name("keeper");
+    profiles.by_uuid.insert(profile.uuid, profile);
+    profiles.dirty = true;
+    profiles.save(&dir).expect("save");
+
+    let mut reloaded = Profiles::new();
+    reloaded.load(&dir).expect("load");
+    assert!(reloaded.get(Uuid::legacy_of_name("keeper")).is_none(), "still filed under the old hash");
+    assert_eq!(reloaded.restore("keeper", SPAWN, 20.0).inventory.count(BLOCK_STONE), 5, "the pack was lost in the move");
+    assert_eq!(reloaded.save(&dir).expect("save"), Some(1), "the move was not written back");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 #[test]
 fn a_uuid_is_printed_in_the_usual_shape() {
     let text = Uuid::of_name("player").to_string();
@@ -24,8 +52,8 @@ fn a_uuid_is_printed_in_the_usual_shape() {
         "{text}"
     );
     assert!(text.chars().all(|c| c.is_ascii_hexdigit() || c == '-'));
-    // Version 3, RFC 4122 variant.
-    assert!(groups[2].starts_with('3'), "{text}");
+    // Version 5 (a name, hashed by more than FNV), RFC 4122 variant.
+    assert!(groups[2].starts_with('5'), "{text}");
     assert!(
         matches!(groups[3].chars().next(), Some('8'..='9' | 'a' | 'b')),
         "{text}"
@@ -449,7 +477,10 @@ fn a_players_file_written_by_the_released_1_4_0_loads_byte_for_byte() {
     for (name, stone, position, health, operator) in
         [("builder", 17u32, (40.5f32, 23.0f32, -12.5f32), 13.5f32, true), ("second", 0, (1.0, 21.0, 2.0), 20.0, false)]
     {
-        bytes.extend(Uuid::of_name(name).0.to_le_bytes());
+        // Filed as 1.4.0 filed it, under the old hash, which is moved to
+        // the new one as it loads (`Uuid::legacy_of_name`): every lookup
+        // below is by the new one.
+        bytes.extend(Uuid::legacy_of_name(name).0.to_le_bytes());
         bytes.extend((name.len() as u64).to_le_bytes());
         bytes.extend(name.as_bytes());
         bytes.extend(40u64.to_le_bytes());

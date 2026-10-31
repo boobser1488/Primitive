@@ -604,10 +604,7 @@ impl Bans {
             let reason = ban.reason.replace(['\t', '\n', '\r'], " ");
             text.push_str(&format!("{}\t{}\n", ban.username, reason));
         }
-        let mut tmp = path.as_os_str().to_owned();
-        tmp.push(".tmp");
-        std::fs::write(&tmp, text)?;
-        std::fs::rename(&tmp, path)
+        crate::stores::replace_synced(path, text.as_bytes())
     }
 }
 

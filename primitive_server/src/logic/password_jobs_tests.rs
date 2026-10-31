@@ -31,7 +31,7 @@ fn somebody_at_the_door_cannot_overwrite_a_password_that_is_already_set() {
     ctx.credentials.set_password("owner", &owner).unwrap();
     let _door = at_door(&ctx, 5, "owner");
     begin(&ctx, 5, PasswordJob::Set(Secret("taken-over-1".into())), "new".into());
-    assert_eq!(ctx.credentials.check_password("owner", &owner), Check::Right);
+    assert_eq!(ctx.credentials.check_password("owner", std::net::IpAddr::from([127, 0, 0, 1]), &owner), Check::Right);
     assert!(!ctx.gate.get(5).unwrap().password_ok.load(Ordering::Acquire));
 }
 
