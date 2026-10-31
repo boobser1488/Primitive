@@ -77,6 +77,22 @@ use crate::engine::mesh::pack_light;
 /// swing.
 pub const THICKNESS: f32 = 1.0 / 16.0;
 
+/// **Blocks to one unit of a spear's own frame**: whatever scale lays its
+/// model `throwing::SPEAR_LENGTH` long, butt to point
+/// (`ItemModel::diagonal_length`).
+///
+/// The one size of a spear, read by every place one is drawn -- the eye's
+/// fist and a figure's (`player_model::eye_held_transform`), the corner view
+/// model (`hand::SPEAR_BUTT`), the ground, the air and a trunk
+/// (`entities::append_spear`). Everything else in the hand is sized by its
+/// picture's texels (`EYE_ITEM_SCALE`), which is right for a knife beside an
+/// axe and made a spear about one block long. Asked of the model rather than
+/// written as a number, so that a head made longer in Blockbench shortens
+/// the haft's texels and not the spear.
+pub fn spear_scale(model: &ItemModel) -> f32 {
+    primitive_shared::throwing::SPEAR_LENGTH / model.diagonal_length().max(1.0 / 16.0)
+}
+
 /// A texel counts as part of the shape at or above this alpha. The same
 /// cutoff the shader uses, so what is modelled and what is drawn agree.
 const ALPHA_CUTOFF: u8 = 128;
@@ -476,6 +492,39 @@ impl ItemModel {
             }
         }
         (min, max)
+    }
+
+    /// **How long the drawing is along its diagonal**, butt to point, in the
+    /// sprite's own units: every corner measured along the line from the
+    /// bottom left to the top right, the way every haft in the pack is drawn.
+    ///
+    /// Not the diagonal of `drawn_box`: a spear's head stands across its
+    /// haft, and the box round a head as wide as two texels is a box a texel
+    /// longer corner to corner than the spear is. Measured along the line,
+    /// the width across it does not count.
+    pub fn diagonal_length(&self) -> f32 {
+        let along = |c: &[f32; 3]| (c[0] + c[1]) * std::f32::consts::FRAC_1_SQRT_2;
+        let mut low = f32::MAX;
+        let mut high = f32::MIN;
+        for corner in self.quads.iter().flat_map(|q| q.corners.iter()) {
+            low = low.min(along(corner));
+            high = high.max(along(corner));
+        }
+        if high > low {
+            high - low
+        } else {
+            0.0
+        }
+    }
+
+    /// How far along its diagonal the drawing's top right end -- a spear's
+    /// point -- is from the middle of the frame, in the sprite's own units.
+    pub fn diagonal_tip(&self) -> f32 {
+        self.quads
+            .iter()
+            .flat_map(|q| q.corners.iter())
+            .map(|c| (c[0] + c[1]) * std::f32::consts::FRAC_1_SQRT_2)
+            .fold(0.0, f32::max)
     }
 
     /// How many triangles one of these costs to draw.

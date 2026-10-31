@@ -437,7 +437,16 @@ pub fn step(
     // flag would be a byte a player a tick and a message of
     // its own for a thing that is never true at the same
     // time as the first.
-    let working = digging_now || rod_hold.charge().is_some();
+    //
+    // **And so is a spear wound back for a throw** (`Action::Throw` is the
+    // release): with a spear in it, "working what is in the hand" is
+    // drawing it back over the shoulder (`player_pose::Arm::Poise`). The
+    // price is the rod's: a block hit with a spear in the fist -- which opens
+    // nothing (no tier, `blocks`) and is only a fist's work -- is drawn to a
+    // watcher as a throw wound up. Rejected, a flag of its own on the wire:
+    // the rod's reason above.
+    let spear_wound = arms.is_charging() && held_now.is_some_and(primitive_shared::types::is_weapon);
+    let working = digging_now || rod_hold.charge().is_some() || spear_wound;
     if let Some(digging) = dig_signal.frame(Instant::now(), working) {
         net.send(ClientMessage::Digging { digging });
         debug_stats.network_messages_out_this_second += 1;

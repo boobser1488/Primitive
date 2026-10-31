@@ -605,10 +605,18 @@ impl Arms {
                     // the one that will be in the trunk.
                     let hit = block_at(cell.0, cell.1, cell.2).unwrap_or(primitive_shared::types::BLOCK_AIR);
                     let speed = predicted.flight.speed();
-                    predicted.flight.at = if arms::is_arrow(predicted.block)
-                        || primitive_shared::throwing::sticks_into(predicted.block, hit, speed)
-                    {
+                    // ...and in the wood the block really has, where the
+                    // server stands it (`throwing::stuck_point`): a spear
+                    // thrown at a thin trunk stood at its cell's wall here and
+                    // jumped into the bark when the server's copy came.
+                    let wood = primitive_shared::throwing::stuck_point(at, predicted.flight.velocity, cell, hit, |dx, dy, dz| {
+                        block_at(cell.0 + dx, cell.1 + dy, cell.2 + dz).unwrap_or(primitive_shared::types::BLOCK_AIR)
+                    });
+                    let sticks = primitive_shared::throwing::sticks_into(predicted.block, hit, speed);
+                    predicted.flight.at = if arms::is_arrow(predicted.block) {
                         at
+                    } else if let (true, Some(wood)) = (sticks, wood) {
+                        wood
                     } else {
                         primitive_shared::throwing::comes_to_rest_off(at, predicted.flight.velocity, cell)
                     };

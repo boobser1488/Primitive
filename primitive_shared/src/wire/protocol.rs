@@ -788,7 +788,14 @@ pub type PlayerId = u64;
 /// appended: driven in, or taken back, at a table's cell (`butchery`); and two
 /// blocks an 83 client has never heard of, the table (956) and the bronze
 /// cleaver (957). An 83 server reads a variant it has never heard of.
-pub const PROTOCOL_VERSION: u32 = 84;
+///
+/// **85: a throw is drawn as a throw** -- `Action::Throw` appended (the arm
+/// whipped over off a wind-up, where a throw used to be sent as a `Strike`,
+/// which with a spear in the hand is a thrust), and a thrown spear sticks in
+/// what a knife sticks in and is stood there by the client
+/// (`throwing::is_stuck_blade`). An 84 client reads the new byte as nothing,
+/// which is a throw with no arm.
+pub const PROTOCOL_VERSION: u32 = 85;
 
 /// The longest frame a server reads from a client once the line is sealed.
 ///
@@ -1495,6 +1502,14 @@ pub enum Action {
     /// chop -- and a chop at the ground reads as somebody digging a hole, not
     /// cutting hay. Appended on sixty.
     Mow,
+    /// Something thrown: the arm whipped over from behind the shoulder and
+    /// down through the release (`fight::throw` on the server). It was sent
+    /// as a [`Action::Strike`], which with a spear in the hand is a thrust --
+    /// the watcher saw a spear driven out level a step and a spear fly off
+    /// thirty blocks. The wind-up before it rides [`Gesture::digging`], as a
+    /// rod's does, while the thing wound back is a spear. Appended on
+    /// eighty-five.
+    Throw,
 }
 
 impl From<u8> for Action {
@@ -1507,6 +1522,7 @@ impl From<u8> for Action {
             5 => Action::Cast,
             6 => Action::Loose,
             7 => Action::Mow,
+            8 => Action::Throw,
             _ => Action::Nothing,
         }
     }

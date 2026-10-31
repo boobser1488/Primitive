@@ -118,6 +118,32 @@ pub const STEEL_EDGE: u32 = 2;
 /// time (the server's `hunting_damage`).
 pub const SPEAR_THRUST: f32 = 15.0;
 
+/// **What a spear's point adds to its thrust**, by what the point is: flint,
+/// which [`SPEAR_THRUST`] was measured against, is one.
+///
+/// What a spear does is a point with two metres of haft and the hunter's
+/// weight behind it, and that part is the same whatever the point is made
+/// of; a better point goes in further before it stops, so the material moves
+/// the blow a quarter at a time rather than doubling it. **Bone is below
+/// flint on purpose**: it is the spear of the first evening, before anything
+/// has been knapped, and a player who found it as good as flint would have no
+/// reason to knap.
+///
+/// Here and not in the server's `hunting_damage`, where it was, because the
+/// thrown spear reads it too (`throwing::thrown_at_animal`): two copies of
+/// "how much better is iron" would be a spear that is iron in the hand and
+/// flint in the air.
+pub fn spear_head(id: crate::types::BlockId) -> f32 {
+    use crate::types as t;
+    match t::block_kind(id) {
+        t::BLOCK_BONE_SPEAR => 0.8,
+        t::BLOCK_COPPER_SPEAR => 1.15,
+        t::BLOCK_BRONZE_SPEAR => 1.3,
+        t::BLOCK_IRON_SPEAR => 1.5,
+        _ => 1.0,
+    }
+}
+
 /// How many swings one step of edge lasts, or `None` for a tool that takes
 /// no edge at all.
 ///

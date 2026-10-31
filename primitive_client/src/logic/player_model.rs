@@ -1592,8 +1592,19 @@ pub(crate) const HEAD_WAY: Vec3 = Vec3::new(-0.45, 0.0, -1.0);
 /// **A spear is carried pointing forward and up**, and driven level along
 /// the look (`SPEAR_DRIVEN`) as the thrust goes out -- in the holder's own
 /// frame, as `HAFT_UP`; its picture's top edge up.
-pub(crate) const SPEAR_CARRIED: Vec3 = Vec3::new(-0.22, 0.65, -1.0);
+///
+/// **Straight ahead of the right fist, not in towards the middle.** It
+/// leaned a fifth of a radian to the left, which a spear a block long could
+/// afford; at two (`throwing::SPEAR_LENGTH`) the head crossed in front of the
+/// holder's own face seen from the front, and in the eye's fist it stood
+/// over the crosshair, on whatever was being aimed at.
+pub(crate) const SPEAR_CARRIED: Vec3 = Vec3::new(0.0, 0.65, -1.0);
 pub(crate) const SPEAR_DRIVEN: Vec3 = Vec3::new(-0.24, 0.20, -1.0);
+/// **A spear drawn back to be thrown lies along the look**, its point a
+/// little up and a little in towards the line of sight from the right
+/// shoulder it is carried over: the way it will fly (`throwing::SPEAR_SPEED`
+/// sends it along the aim).
+pub(crate) const SPEAR_AIMED: Vec3 = Vec3::new(-0.03, 0.10, -1.0);
 
 /// **How much further forward the figure carries a haft than the eye's
 /// fist does**, in radians: the eye's own hold tipped forward about the
@@ -1797,7 +1808,14 @@ pub(crate) fn held_sprite_transform_on(figure: &Figure, pose: &Pose, grip: Grip,
                 Some(Arm::Thrust(t)) => held_up(t),
                 _ => 0.0,
             };
-            let along = SPEAR_CARRIED.normalize().lerp(SPEAR_DRIVEN.normalize(), driving);
+            // ...and laid along the look over the shoulder as it is drawn
+            // back to be thrown (`Arm::Poise`), and through the throw.
+            let aiming = match pose.arm {
+                Some(Arm::Poise(raised)) => raised.clamp(0.0, 1.0),
+                Some(Arm::Hurl(_)) => 1.0,
+                _ => 0.0,
+            };
+            let along = SPEAR_CARRIED.normalize().lerp(SPEAR_DRIVEN.normalize(), driving).lerp(SPEAR_AIMED.normalize(), aiming);
             let hand = figure.place(FOREARM_RIGHT, fist_local(Side::Right));
             Mat4::from_translation(hand) * Mat4::from_quat(figure.body_turn()) * eye_held_transform(model, Grip::Spear, Vec3::ZERO, along, Vec3::Y)
         }
@@ -2001,7 +2019,10 @@ pub(crate) fn eye_held_transform(model: &crate::engine::item_model::ItemModel, g
             let d = drawn.normalize_or_zero();
             let picture = Mat3::from_cols(d, Vec3::new(-d.y, d.x, 0.0), Vec3::Z);
             let turn = Mat3::from_cols(along, across, along.cross(across)) * picture.transpose();
-            Mat4::from_translation(fist) * Mat4::from_mat3(turn) * Mat4::from_scale(Vec3::splat(EYE_ITEM_SCALE)) * Mat4::from_translation(-held)
+            // **A spear is two metres whoever holds it** (`item_model::spear_scale`);
+            // at the texels' size it was a block, shorter than the arm's span.
+            let scale = if grip == Grip::Spear { crate::engine::item_model::spear_scale(model) } else { EYE_ITEM_SCALE };
+            Mat4::from_translation(fist) * Mat4::from_mat3(turn) * Mat4::from_scale(Vec3::splat(scale)) * Mat4::from_translation(-held)
         }
     }
 }

@@ -1270,6 +1270,15 @@ impl Entities {
                         let heading = Vec3::from_array(velocity).normalize_or_zero();
                         (entity.drawn(now) - (heading * ARROW_LENGTH * 0.5).as_dvec3(), Vec3::splat(ARROW_LENGTH * 0.25))
                     }
+                    // A spear standing in a trunk or the turf, by a box round
+                    // the middle of the haft that stands out of it: two
+                    // blocks of it (`throwing::SPEAR_LENGTH`), where a knife
+                    // is a drop's length.
+                    EntityKind::Arrow { stuck: true, velocity, block, .. } if primitive_shared::types::is_weapon(block) => {
+                        let heading = Vec3::from_array(velocity).normalize_or_zero();
+                        let length = primitive_shared::throwing::SPEAR_LENGTH;
+                        (entity.drawn(now) - (heading * length * 0.5).as_dvec3(), Vec3::splat(length * 0.3))
+                    }
                     // A knife or an axe in a trunk, by a box round the part
                     // of it that stands out: its drawn length is a drop's
                     // (`STUCK_BLADE_LENGTH`), and the point is inside.
@@ -2022,6 +2031,14 @@ impl Entities {
         // Every arrow, from the one list a test can count (`arrows_seen`) --
         // and every thrown thing, turning over as it goes.
         for seen in self.arrows_seen() {
+            // **A spear is laid along its way, point first**, in the air and
+            // standing where it went in alike (`append_spear`).
+            if primitive_shared::types::is_weapon(seen.block) {
+                if let Some(spear) = models.and_then(|m| m.item_model(seen.block)) {
+                    append_spear(spear, &seen, origin, layers, light, item_vertices, item_indices);
+                    continue;
+                }
+            }
             // **A blade that has stuck is in the wood point first**, not
             // turning over on the grass: laid along its flight like an
             // arrow, by its own drawn corner.
@@ -2144,7 +2161,12 @@ impl Entities {
                     // fault `item_bob` was written to prevent, wearing a
                     // different hat.
                     let bob = item_bob(phase) * (1.0 - rest);
-                    let scale = dropped_scale(model) * dropped_boost(block);
+                    let scale = if primitive_shared::types::is_weapon(block) {
+                        // Two metres of it on the grass, as in the hand.
+                        crate::engine::item_model::spear_scale(model)
+                    } else {
+                        dropped_scale(model) * dropped_boost(block)
+                    };
                     // **Standing on the box, not centred in it.** The
                     // server's position is the middle of the collision
                     // cube, and its bottom face is the surface the item
@@ -2963,6 +2985,57 @@ fn append_stuck_blade(
         * glam::Mat4::from_rotation_z(-std::f32::consts::FRAC_PI_4);
     let layer = layers.layer_for_item(seen.block).unwrap_or_else(|| layers.layer_for_face(seen.block, 0));
     model.append_transformed(item_vertices, item_indices, transform, layer, sky, block_light);
+}
+
+/// **A spear in the air or standing where it went in**: its model at its
+/// whole length (`item_model::spear_scale`), laid along `seen.velocity` with
+/// its point at `seen.at` -- the flight's point (`archery::Flight::at`), and
+/// for a stuck one the point in the wood -- and the haft trailing back the way
+/// it came.
+///
+/// **A spear does not turn over**: it is thrown along itself and flies point
+/// first, the way an arrow does, and the drawn axis *is* the velocity
+/// (`a_flying_spear_is_drawn_along_its_flight`). It was drawn as any thrown
+/// thing (`append_thrown`), tumbling end over end at the size of a knife on
+/// the ground -- and stuck, as a thing lying where it came back off the wood.
+///
+/// Rejected, **the stuck blade's pose** (`append_stuck_blade`): it puts the
+/// picture's *box* corner at the point, which for a knife is where the blade
+/// is, and for a spear whose head is narrower than the box is a texel and a
+/// half of air in front of the point -- a spear standing off the trunk. The
+/// spear is measured along its own line instead (`ItemModel::diagonal_tip`).
+fn append_spear(
+    model: &crate::engine::item_model::ItemModel,
+    seen: &SeenArrow,
+    origin: Vec3,
+    layers: &FaceLayers,
+    light: &primitive_shared::lighting::LightMap,
+    item_vertices: &mut Vec<ItemVertex>,
+    item_indices: &mut Vec<u32>,
+) {
+    let transform = spear_transform(model, seen.at - origin.as_dvec3(), seen.velocity);
+    let forward = seen.velocity.try_normalize().unwrap_or(Vec3::X);
+    // Lit at the middle of the haft, which is what is seen: the point is in
+    // the wood (`arrow_light_point`'s reason).
+    let middle = seen.at - (forward * (primitive_shared::throwing::SPEAR_LENGTH * 0.5)).as_dvec3();
+    let (sky, block_light) = sampled_light(middle, light);
+    let layer = layers.layer_for_item(seen.block).unwrap_or_else(|| layers.layer_for_face(seen.block, 0));
+    model.append_transformed(item_vertices, item_indices, transform, layer, sky, block_light);
+}
+
+/// The transform of `append_spear`: the model's frame to the world less the
+/// origin, its point at `tip` and its butt back along `velocity`. Its own
+/// function so a test can ask where the drawing's two ends went.
+fn spear_transform(model: &crate::engine::item_model::ItemModel, tip: DVec3, velocity: Vec3) -> glam::Mat4 {
+    let forward = velocity.try_normalize().unwrap_or(Vec3::X);
+    let side = forward.cross(Vec3::Y).try_normalize().unwrap_or(Vec3::Z);
+    let up = side.cross(forward);
+    let frame = glam::Mat4::from_cols(forward.extend(0.0), up.extend(0.0), side.extend(0.0), glam::Vec4::W);
+    glam::Mat4::from_translation(tip.as_vec3())
+        * frame
+        * glam::Mat4::from_scale(Vec3::splat(crate::engine::item_model::spear_scale(model)))
+        * glam::Mat4::from_translation(Vec3::new(-model.diagonal_tip(), 0.0, 0.0))
+        * glam::Mat4::from_rotation_z(-std::f32::consts::FRAC_PI_4)
 }
 
 /// A thrown thing in the air, or at rest where it came down: its picture at

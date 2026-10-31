@@ -3678,3 +3678,7 @@ fn a_hand_three_tenths_from_a_wall_is_drawn_whole_over_it() {
     }
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
+
+/// The spear held, thrown, flying, stuck and lying. See `spear_repro`.
+#[path = "spear_repro.rs"]
+mod spear_repro;

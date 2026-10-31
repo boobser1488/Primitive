@@ -132,9 +132,18 @@ pub fn step(
         // worth and where it lands are the server's (`fight::throw`).
         if let Order::Throw(power) = order {
             if let Some(thing) = wants.throwable {
-                arms.thrown(camera.position, look, thing, power, stamina.current(), hand::loosed_from());
+                let from_hand = if primitive_shared::types::is_weapon(thing) { hand::spear_let_go_from() } else { hand::loosed_from() };
+                arms.thrown(camera.position, look, thing, power, stamina.current(), from_hand);
                 heard(audio, Heard::Throw, None);
-                hand.strike(Some(thing));
+                // **A spear is thrown, not thrust** (`Hand::hurl`): the arm
+                // whips over from the wind-up and the hand opens. It was the
+                // blow every throw sends the arm through, which for a spear
+                // is the lunge.
+                if primitive_shared::types::is_weapon(thing) {
+                    hand.hurl();
+                } else {
+                    hand.strike(Some(thing));
+                }
             }
         }
         // ...and a tap of the key is what it always was: the thing let fall,
@@ -157,6 +166,9 @@ pub fn step(
     if arms.is_charging() {
         stamina.hold_breath();
     }
+    // ...and a spear wound back is drawn back (`Hand::wind_throw`).
+    let spear_wound = arms.throw_charge().filter(|_| wants.throwable.is_some_and(primitive_shared::types::is_weapon));
+    hand.wind_throw(spear_wound, dt);
     // ...and the tank, told to the server: it holds every blow to the
     // smaller of this and its own copy (`fight::Fighter::breath_said`).
     if let Some(report) = arms.report_breath(now, stamina.current()) {

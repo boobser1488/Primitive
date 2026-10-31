@@ -259,3 +259,90 @@ fn a_thing_thrown_up_a_cave_wall_at_a_graze_comes_to_rest_in_front_of_the_wall()
     // ...and at the height it met the wall, not shoved up or down it.
     assert!((rest.1 - entry.1).abs() < 0.05, "it moved along the wall to {rest:?}");
 }
+
+/// Where a whole throw from a standing eye at `degrees` over flat ground
+/// comes down, in blocks from the thrower's feet: the arrow's own flight, as
+/// the server flies it, with the eye at `geometry::EYE_HEIGHT` over a floor
+/// of stone.
+fn spear_carry(speed: f32, degrees: f32) -> f64 {
+    let ground = 10;
+    let eye = (0.0, f64::from(ground) + f64::from(crate::geometry::EYE_HEIGHT), 0.0);
+    let (s, c) = degrees.to_radians().sin_cos();
+    let mut flight = Flight::loose(eye, (c, s, 0.0), speed).expect("a throw");
+    let floor = |_: i32, y: i32, _: i32| Some(if y < ground { t::BLOCK_STONE } else { t::BLOCK_AIR });
+    match flight.fly(10.0, (0.0, 0.0), floor, |_, _| None::<((), f32)>) {
+        Some(Landed::Block { at, .. }) => at.0,
+        other => panic!("a spear came down as {other:?}"),
+    }
+}
+
+/// "пусть ... метается далеко": a hunter's spear carries thirty to fifty
+/// metres; the game's arc is steeper than the world's, and the band asked
+/// for is thirty to forty blocks at a strong throw of thirty-five to
+/// forty-five degrees. See `SPEAR_SPEED`.
+#[test]
+fn a_whole_spear_throw_at_forty_degrees_carries_thirty_to_forty_blocks() {
+    for spear in [t::BLOCK_FLINT_SPEAR, t::BLOCK_BONE_SPEAR, t::BLOCK_COPPER_SPEAR, t::BLOCK_BRONZE_SPEAR, t::BLOCK_IRON_SPEAR] {
+        let throw = throwable(spear).unwrap_or_else(|| panic!("{} cannot be thrown", t::block_name(spear)));
+        let whole = speed_at(throw.speed, charge(FULL_CHARGE_SECONDS));
+        for degrees in [35.0, 40.0, 45.0] {
+            let carry = spear_carry(whole, degrees);
+            assert!((30.0..=40.0).contains(&carry), "{} at {degrees} degrees carried {carry:.1} blocks", t::block_name(spear));
+        }
+    }
+    // ...which is the spear's own speed, and not what its weight would leave a
+    // flick of the wrist: thrown as a stick of its weight it goes a third as far.
+    let stick = ARM_SPEED / (1.0 + t::block_weight(t::BLOCK_FLINT_SPEAR) / ARM_KG).sqrt();
+    assert!(spear_carry(stick, 40.0) < 12.0, "a spear thrown as a stick of its weight is not the short throw it was");
+}
+
+#[test]
+fn a_spear_flies_point_first_and_does_not_turn_over() {
+    for spear in [t::BLOCK_FLINT_SPEAR, t::BLOCK_IRON_SPEAR, t::BLOCK_BONE_SPEAR] {
+        let throw = throwable(spear).unwrap_or_else(|| panic!("{} cannot be thrown", t::block_name(spear)));
+        assert_eq!(throw.spin, 0.0, "{} tumbles", t::block_name(spear));
+        assert_eq!(throw.speed, SPEAR_SPEED);
+    }
+    // ...and everything else flung by the hand still does.
+    assert!(throwable(t::BLOCK_FLINT_KNIFE).unwrap().spin > 0.0);
+}
+
+#[test]
+fn a_thrown_spear_stands_in_wood_and_earth_and_rings_off_stone() {
+    for spear in [t::BLOCK_FLINT_SPEAR, t::BLOCK_BONE_SPEAR, t::BLOCK_COPPER_SPEAR, t::BLOCK_BRONZE_SPEAR, t::BLOCK_IRON_SPEAR] {
+        let whole = throwable(spear).unwrap().speed;
+        // Arriving at the end of its furthest throw, slower than it left.
+        let arriving = whole * 0.85;
+        for soft in [t::BLOCK_LOG, t::BLOCK_DIRT, t::BLOCK_GRASS, t::BLOCK_SAND] {
+            assert!(sticks_into(spear, soft, arriving), "{} did not stand in {}", t::block_name(spear), t::block_name(soft));
+        }
+        assert!(!sticks_into(spear, t::BLOCK_STONE, arriving), "{} stood in stone", t::block_name(spear));
+        assert!(!sticks_into(spear, t::BLOCK_DIRT, LEAST_SPEED), "{} let fall at the feet stood up in the earth", t::block_name(spear));
+    }
+}
+
+#[test]
+fn a_thrown_spear_hits_an_animal_about_as_an_arrow_of_its_point_does_and_a_person_as_a_held_one() {
+    use crate::arms::{arrow_damage, Head};
+    for (spear, head) in [
+        (t::BLOCK_BONE_SPEAR, Head::Bone),
+        (t::BLOCK_FLINT_SPEAR, Head::Flint),
+        (t::BLOCK_COPPER_SPEAR, Head::Copper),
+        (t::BLOCK_BRONZE_SPEAR, Head::Bronze),
+        (t::BLOCK_IRON_SPEAR, Head::Iron),
+    ] {
+        let thrown = thrown_at_animal(spear, SPEAR_SPEED);
+        let arrow = arrow_damage(head, crate::arms::REFERENCE_SPEED);
+        assert!((thrown / arrow - 1.0).abs() < 0.12, "{} thrown takes {thrown} off an animal, an arrow of its point {arrow}", t::block_name(spear));
+        // Under the thrust it gives up the grip for.
+        let thrust = crate::combat::MELEE_DAMAGE * crate::tools::SPEAR_THRUST * crate::tools::spear_head(spear);
+        assert!(thrown < thrust * 0.6, "{} thrown hits as hard as it is driven", t::block_name(spear));
+        // A lob lands softer than a throw.
+        assert!(thrown_at_animal(spear, SPEAR_SPEED * 0.5) < thrown);
+        // A person takes what a held spear gives, and no more.
+        assert!(thrown_damage(spear, SPEAR_SPEED) <= crate::combat::person_damage(Some(spear)) + 1e-6);
+    }
+    assert_eq!(thrown_at_animal(t::BLOCK_FLINT_SPEAR, f32::NAN), 0.0);
+    // Anything else is the same blow on an animal as on a person.
+    assert_eq!(thrown_at_animal(t::BLOCK_PEBBLE, 20.0), thrown_damage(t::BLOCK_PEBBLE, 20.0));
+}

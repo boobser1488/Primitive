@@ -47,6 +47,16 @@
 //! thing that is not meant to be spent. A blade that sticks is not worn by it
 //! either; it is pulled out as it went in (`ClientMessage::PickUp`).
 //!
+//! ## A spear flies point first, far, and stands where it lands
+//!
+//! Everything else here is flung by a hand and tumbles. A spear is thrown by
+//! the whole body along its own length, and it is built to fly point first:
+//! it leaves at the arm's whole speed ([`SPEAR_SPEED`]) rather than at what
+//! its weight leaves a flick of the wrist, it does not turn over in the air
+//! (`Throw::spin` is nought, and the client lays it along its flight), and
+//! it is [`SPEAR_LENGTH`] long wherever it is drawn. Where it lands it goes
+//! in and stands, as a knife does, into wood and earth alike ([`sticks`]).
+//!
 //! ## What is not thrown
 //!
 //! Anything that is a whole block -- a log, a stone, a chest -- and
@@ -71,6 +81,61 @@ pub const ARM_SPEED: f32 = 24.0;
 /// thing thrown is sped up together with the hand that throws it, so a
 /// pebble does not leave at an impossible speed for weighing nothing.
 pub const ARM_KG: f32 = 0.3;
+
+/// **How long a spear is, butt to point, in blocks**: two -- a hunting spear
+/// is about two metres and a person 1.8 (`geometry::PLAYER_HEIGHT`, a block a
+/// metre), so a spear stood on its butt is a hand taller than the one who
+/// carries it. What `combat::SPEAR_REACH` already called "two metres of
+/// haft".
+///
+/// **One number for every place a spear is drawn**: in the eye's fist, in a
+/// figure's, on the ground, in the air and standing in a trunk -- each
+/// scales the model to it (the client's `item_model::spear_scale`). Every
+/// other held thing is sized by its picture's texels (`EYE_ITEM_SCALE`, a
+/// knife beside an axe), and that is what made the spear too small to be
+/// one: a picture corner to corner is under a block and a half of texels, so
+/// the spear came out about one block long in the hand and under half a
+/// block on the ground. Rejected, **a bigger picture frame for the spear**:
+/// the frame is the icon's, and every pose that reads a model's corners
+/// would have had to learn a second size.
+pub const SPEAR_LENGTH: f32 = 2.0;
+
+/// **How fast a whole throw of a spear leaves the hand**, in blocks a second:
+/// the arm's own speed ([`ARM_SPEED`]), not what [`throwable`]'s rule leaves
+/// for a thing of its weight -- eleven, which carried a spear eight blocks.
+///
+/// The rule is for a thing flung by the hand alone, where the arm is most of
+/// what is sped up ([`ARM_KG`]). A javelin is thrown by the stride, the hips
+/// and the shoulder, along its own length, and its weight is a small part of
+/// what the body moves. A hunter's spear without a thrower carries thirty to
+/// fifty metres: about twenty metres a second at release, under the real
+/// gravity. The game's arc is half as steep again (`archery::GRAVITY` is
+/// fifteen against 9.8, so that a range is drawn the eye can follow), so the
+/// same carry wants the speed by the square root of that -- twenty-four --
+/// and at twenty-four, with the arrow's drag, a whole throw from the eye at
+/// forty degrees comes down **thirty-four blocks** out on flat ground,
+/// thirty-two at thirty degrees and thirty-four at forty-five
+/// (`a_whole_spear_throw_at_forty_degrees_carries_thirty_to_forty_blocks`).
+///
+/// Against the bow: the simple bow looses at thirty-six and the composite at
+/// forty-eight (`arms::bow`), so a spear goes about half as far as an arrow,
+/// once, and has to be walked out to and pulled up before it goes again.
+pub const SPEAR_SPEED: f32 = ARM_SPEED;
+
+/// The share of a spear's thrust (`tools::SPEAR_THRUST` and its point) that
+/// it takes off an animal when it arrives at a whole throw's speed: a half.
+///
+/// **About what an arrow of the same point does**: a flint spear's thrust is
+/// twenty-two and a half, so a whole throw is eleven and a quarter where a
+/// flint arrow at full draw is twelve (`arms::Head::bite`); iron is seventeen
+/// against seventeen, bone nine against nine and a half. A spear thrown used
+/// to be a stick of its weight -- three, the cap of a blow on a person, a
+/// seventh of its thrust -- and a deer hit square by one walked off.
+/// Rejected, **the whole thrust**: then the throw would hit as hard as the
+/// haft driven by the hunter's weight, from thirty blocks, and the thrust --
+/// the spear's reason, and the fight a boar asks for -- would be the worse
+/// way to use it.
+pub const THROWN_SPEAR_SHARE: f32 = 0.5;
 
 /// Seconds between throws.
 ///
@@ -256,6 +321,11 @@ pub fn throwable(id: BlockId) -> Option<Throw> {
     if !weight.is_finite() || weight <= 0.0 || weight > MOST_THROWN_KG {
         return None;
     }
+    // **A spear is thrown along itself**: at the arm's whole speed, and not
+    // turning over (see `SPEAR_SPEED`).
+    if t::is_weapon(id) {
+        return Some(Throw { weight, speed: SPEAR_SPEED, spin: 0.0 });
+    }
     let speed = ARM_SPEED / (1.0 + weight / ARM_KG).sqrt();
     Some(Throw { weight, speed, spin: speed * TURNS_PER_BLOCK })
 }
@@ -271,15 +341,35 @@ pub fn throwable(id: BlockId) -> Option<Throw> {
 pub const STICKS_AT: f32 = 7.0;
 
 /// Whether this is a blade that can stand in what it was thrown at: the
-/// knives and the axes, of every age.
+/// knives and the axes, of every age -- and the spears.
 ///
-/// Not the spears, though they could (`types::is_weapon`): a spear is the
-/// thrown weapon already, with its own reach and its own blow, and when it
-/// sticks should be argued with its own numbers. Not the hammers, which have
-/// no point to go in with.
+/// **A spear sticks by the knife's rule**, argued with its own numbers: from
+/// a whole throw it arrives at about twenty-one blocks a second even at its
+/// furthest ([`SPEAR_SPEED`]), three times [`STICKS_AT`], so a spear thrown
+/// meaning it goes in, and one let fall at the feet or tossed off a hold of
+/// under a fifth of a second does not. Into wood, earth, sand, snow and
+/// turf, standing at the angle it came down at; off stone, ringing, to lie
+/// at its foot. A spear left standing in a meadow is a mark of where the
+/// throw came down that can be seen from where it was thrown, which is what
+/// walking out to it wants.
+///
+/// Rejected, for the spear:
+///
+/// * **Lodging in an animal and going with it**, as an arrow does
+///   (`Where::InAnimal` on the server). Two metres of haft carried by a
+///   running deer through trees and over the ground would have to be stopped
+///   by every trunk it passed, and posed and lit as a thing of its own, for
+///   a hunt that comes to the same: the deer is hurt and the spear is where
+///   the deer was struck. It falls there.
+/// * **Never sticking**, as before: a spear that came back off the turf it
+///   was thrown into and lay flat was the one thing about a thrown spear the
+///   eye knew to be wrong.
+///
+/// Not the hammers, which have no point to go in with.
 pub fn is_stuck_blade(id: BlockId) -> bool {
     use crate::types as t;
-    matches!(
+    t::is_weapon(id)
+        || matches!(
         t::block_kind(id),
         t::BLOCK_FLINT_KNIFE
             | t::BLOCK_COPPER_KNIFE
@@ -376,6 +466,26 @@ pub fn thrown_damage(id: BlockId, speed: f32) -> f32 {
     let weight = crate::types::block_weight(id).max(0.0);
     let hit = THROWN_HIT * (weight * speed).sqrt();
     hit.min(crate::combat::person_damage(Some(id)))
+}
+
+/// What a thrown `id` arriving at `speed` takes off an **animal**: a spear's
+/// thrust by [`THROWN_SPEAR_SHARE`] and by the share of a whole throw's speed
+/// it still had, and for anything else what it takes off a person
+/// ([`thrown_damage`]).
+///
+/// **A person still takes [`thrown_damage`] from a spear** -- three at most,
+/// what the spear's thrust is to a person (`combat::person_damage`) and what a
+/// flint arrow at full draw is (`arms::PERSON_SHARE`): the hunt's numbers are
+/// the hunt's.
+pub fn thrown_at_animal(id: BlockId, speed: f32) -> f32 {
+    if !crate::types::is_weapon(id) {
+        return thrown_damage(id, speed);
+    }
+    if !speed.is_finite() || speed <= 0.0 {
+        return 0.0;
+    }
+    let thrust = crate::combat::MELEE_DAMAGE * crate::tools::SPEAR_THRUST * crate::tools::spear_head(id);
+    thrust * THROWN_SPEAR_SHARE * (speed / SPEAR_SPEED).min(1.0)
 }
 
 /// Whether this is soft to a blow: nothing about it is a lump, a length, a

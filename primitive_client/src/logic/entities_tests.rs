@@ -1803,3 +1803,29 @@ fn the_last_shot_still_stands_in_the_tree_while_the_next_one_flies() {
     entities.set_own_arrows(&arms, 7);
     assert_eq!(entities.arrows_seen().len(), 3, "an arrow of ours with no shot to stand for it was hidden");
 }
+
+/// **A spear flies point first**: its drawing laid along its velocity, the
+/// point at the flight's own point and the butt two blocks back along the way
+/// it came -- going up, level, coming down and across, and the same standing
+/// in a trunk. It used to be drawn as any thrown thing, turning end over end
+/// at the size of a knife on the ground.
+#[test]
+fn a_flying_spear_is_drawn_along_its_flight_with_its_point_where_the_flight_is() {
+    let model = crate::logic::models::item("iron_spear").and_then(|item| item.build(|_| Some(0), |_| true).ok()).expect("a spear model");
+    let along = |c: [f32; 3]| (c[0] + c[1]) * std::f32::consts::FRAC_1_SQRT_2;
+    let corners: Vec<[f32; 3]> = model.quads.iter().flat_map(|q| q.corners).collect();
+    let tip = corners.iter().copied().max_by(|a, b| along(*a).total_cmp(&along(*b))).expect("corners");
+    let butt = corners.iter().copied().min_by(|a, b| along(*a).total_cmp(&along(*b))).expect("corners");
+    let at = DVec3::new(3.0, 70.0, -5.0);
+    for velocity in [Vec3::new(20.0, 12.0, 3.0), Vec3::new(24.0, 0.0, 0.0), Vec3::new(-14.0, -16.0, 6.0), Vec3::new(0.5, -21.0, 0.2)] {
+        let transform = spear_transform(&model, at, velocity);
+        let drawn_tip = transform.transform_point3(Vec3::from(tip));
+        let drawn_butt = transform.transform_point3(Vec3::from(butt));
+        let axis = (drawn_tip - drawn_butt).normalize();
+        assert!(axis.dot(velocity.normalize()) > 0.999, "a spear going {velocity} is drawn along {axis}");
+        // The point is the flight's, to within the width of the point.
+        assert!((drawn_tip - at.as_vec3()).length() < 0.06, "the point is drawn {} off the flight", (drawn_tip - at.as_vec3()).length());
+        let length = (drawn_tip - drawn_butt).length();
+        assert!((length - primitive_shared::throwing::SPEAR_LENGTH).abs() < 0.08, "a spear in the air is {length} blocks long");
+    }
+}
