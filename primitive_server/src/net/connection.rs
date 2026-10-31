@@ -2221,6 +2221,15 @@ fn barred_while_downed(msg: &ClientMessage) -> bool {
     }
 }
 
+/// How long one swing at `block` takes with what this player holds, as the
+/// client's mining bar counts it (`dig::swing_seconds_made`), or `None` for
+/// something the hand in it does not dig at all -- which the break path
+/// refuses on its own terms.
+fn swing_in_hand(state: &super::players::PlayerRuntime, block: primitive_shared::types::BlockId) -> Option<f32> {
+    let held = state.inventory.slots().get(state.selected_slot).copied().flatten();
+    primitive_shared::dig::swing_seconds_made(block, held.map(|stack| stack.block), held.map(|stack| stack.quality()).unwrap_or_default())
+}
+
 /// `ClientMessage::SetBlock`: a block put down or broken, decided against the
 /// server's own copy of the cell and the pack. Answers false when the player
 /// was kicked and the connection should stop reading.
@@ -2239,11 +2248,19 @@ pub(crate) fn set_block_from_client(
     // placement may not choose, and a client that named a clump
     // in fruit would be planting a harvest.
     let block_id = primitive_shared::opuntia::as_planted(block_id);
+    // What a break breaks, read before the player's lock, in the order the
+    // rest of the file keeps.
+    let was = (block_id == BLOCK_AIR).then(|| ctx.world.cached_block(global_x, global_y, global_z)).flatten();
     let verdict = {
         let mut state = handle.state.lock().unwrap_or_else(|e| e.into_inner());
-        state
-            .anticheat
-            .check_block_edit(global_x, global_y, global_z, block_id)
+        match state.anticheat.check_block_edit(global_x, global_y, global_z, block_id) {
+            // **...and a break is a swing, timed** (`AntiCheat::check_dig_time`).
+            Verdict::Allow => match was.and_then(|was| swing_in_hand(&state, was)) {
+                Some(seconds) => state.anticheat.check_dig_time(seconds),
+                None => Verdict::Allow,
+            },
+            other => other,
+        }
     };
     match verdict {
         Verdict::Allow => {}
@@ -3327,9 +3344,14 @@ pub(crate) fn dig_one_slice(
     // have found the one edit nobody checked.
     let verdict = {
         let mut state = handle.state.lock().unwrap_or_else(|e| e.into_inner());
-        state
-            .anticheat
-            .check_block_edit(global_x, global_y, global_z, next)
+        match state.anticheat.check_block_edit(global_x, global_y, global_z, next) {
+            // A slice is a swing too, timed like the break that ends it.
+            Verdict::Allow => match swing_in_hand(&state, target) {
+                Some(seconds) => state.anticheat.check_dig_time(seconds),
+                None => Verdict::Allow,
+            },
+            other => other,
+        }
     };
     match verdict {
         Verdict::Allow => {}

@@ -744,3 +744,92 @@ fn a_transform_sent_before_a_teleport_is_turned_back_to_where_the_teleport_put_t
         assert!(verdict.is_allowed(), "step {step} from where the teleport put the player was refused: {verdict:?}");
     }
 }
+
+/// Transforms straight up from (8.5, `from`, 8.5) by the steps given, a
+/// fortieth of a second apart, each claiming `on_ground`: the verdicts.
+fn climb(ac: &mut AntiCheat, world: &World, from: f64, steps: &[f64], on_ground: bool) -> Vec<Verdict> {
+    let mut y = from;
+    steps
+        .iter()
+        .enumerate()
+        .map(|(i, step)| {
+            std::thread::sleep(Duration::from_millis(25));
+            y += step;
+            ac.check_transform(8.5, y, 8.5, on_ground, i as u32 + 1, world)
+        })
+        .collect()
+}
+
+/// The audit's B1: a client that said "standing" while it rose a hair under
+/// the fake-ground test's twentieth a sample climbed for ever. Over air the
+/// claim no longer zeroes the climb.
+#[test]
+fn rising_a_hair_a_sample_over_air_while_claiming_ground_is_a_flight() {
+    let world = a_floor();
+    let mut ac = AntiCheat::new(cfg(), 8, (8.5, 30.0, 8.5));
+    let verdicts = climb(&mut ac, &world, 30.0, &[0.049; 100], true);
+    assert!(verdicts.iter().any(|v| !v.is_allowed()), "five blocks up over air, claiming ground, was never flagged");
+}
+
+/// ...and a body that claims ground over air honestly -- on a raft's deck,
+/// on somebody's head -- bobs up and down and nets nothing.
+#[test]
+fn bobbing_over_air_while_claiming_ground_is_not_a_flight() {
+    let world = a_floor();
+    let mut ac = AntiCheat::new(cfg(), 8, (8.5, 30.0, 8.5));
+    let bob: Vec<f64> = (0..100).map(|i| if i % 2 == 0 { 0.04 } else { -0.04 }).collect();
+    let verdicts = climb(&mut ac, &world, 30.0, &bob, true);
+    assert!(verdicts.iter().all(Verdict::is_allowed), "a bob was flagged: {:?}", ac.last_reason);
+}
+
+/// The audit's B1 again: 3.9 blocks up, a twentieth down, and up again was
+/// never four blocks without ground, because any drop zeroed the run.
+#[test]
+fn a_flight_that_dips_a_hair_every_four_blocks_is_still_a_flight() {
+    let world = a_floor();
+    let mut ac = AntiCheat::new(cfg(), 8, (8.5, 30.0, 8.5));
+    let mut steps = vec![0.15; 26];
+    steps.push(-0.06);
+    steps.extend([0.15; 26]);
+    let verdicts = climb(&mut ac, &world, 30.0, &steps, false);
+    assert!(verdicts.iter().any(|v| !v.is_allowed()), "a flight with a dip in it was never flagged");
+}
+
+/// ...but a pillar built under one's own jump is a climb with ground under
+/// every landing, however seldom the landing itself is sent: up a block and
+/// a quarter, a block laid, down a quarter onto it, ten times over.
+#[test]
+fn a_pillar_built_under_ones_own_jump_is_not_a_flight() {
+    let world = a_floor();
+    let mut ac = AntiCheat::new(cfg(), 8, (8.5, 20.0, 8.5));
+    let mut y = 20.0;
+    let mut seq = 0;
+    for laid in 0..10 {
+        for step in [0.45, 0.4, 0.3, 0.1, -0.1, -0.15] {
+            std::thread::sleep(Duration::from_millis(25));
+            y += step;
+            seq += 1;
+            let verdict = ac.check_transform(8.5, y, 8.5, false, seq, &world);
+            assert!(verdict.is_allowed(), "the pillar's block {laid} was a flight: {:?}", ac.last_reason);
+            if step == 0.1 {
+                world.set_block(8, 20 + laid, 8, BLOCK_COBBLESTONE);
+            }
+        }
+    }
+}
+
+/// The audit's B2: a break whenever the client said so. Swings sent as fast
+/// as the socket goes run out of the banked time and are refused; swings at
+/// the tool's own pace never are.
+#[test]
+fn digging_faster_than_the_tool_is_refused_and_at_its_pace_never() {
+    let mut ac = AntiCheat::new(cfg(), 8, (8.5, 20.0, 8.5));
+    let allowed = (0..10).filter(|_| ac.check_dig_time(1.0).is_allowed()).count();
+    assert!(allowed <= 4, "{allowed} one-second swings let through in an instant");
+
+    let mut ac = AntiCheat::new(cfg(), 8, (8.5, 20.0, 8.5));
+    for swing in 0..30 {
+        std::thread::sleep(Duration::from_millis(100));
+        assert!(ac.check_dig_time(0.1).is_allowed(), "swing {swing} at the tool's pace refused: {:?}", ac.last_reason);
+    }
+}

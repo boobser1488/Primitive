@@ -382,7 +382,14 @@ impl Default for AntiCheatSettings {
     fn default() -> Self {
         Self {
             enabled: true,
-            max_horizontal_speed: 12.0,
+            // **Nine, not twelve** (the audit's C8). Twelve was set over a sprint
+            // of 8.8; the sprint is 6.45 now (`physics::SPRINT_MULTIPLIER`),
+            // and twelve let a modified client run 86 per cent faster than
+            // anybody can, for ever. Nine is the sprint and two fifths again
+            // -- a lag spike's catching up, which the budget's second and a
+            // half of burst carries on top -- and a speed hack past it is
+            // put back within the second.
+            max_horizontal_speed: 9.0,
             max_vertical_speed: 60.0,
             max_teleport_distance: 24.0,
             max_airborne_ascent: 4.0,

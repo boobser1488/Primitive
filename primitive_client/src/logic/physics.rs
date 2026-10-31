@@ -489,7 +489,7 @@ const LEDGE_CLIMB_SPEED: f32 = 3.0;
 /// is the failure at the other end and the reason this is not 3.
 ///
 /// Everything downstream of it is a ratio and needed no change: the
-/// anti-cheat ceiling (12 b/s) keeps its headroom, load slows you by a
+/// anti-cheat ceiling (9 b/s) keeps its headroom, load slows you by a
 /// fraction of this, and the animals are compared against it through
 /// `animals::NOMINAL_SPRINT_SPEED` -- which is derived from this and
 /// the sprint multiplier and has to be updated with them.
@@ -505,7 +505,7 @@ pub const DEFAULT_MOVE_SPEED: f32 = 4.3;
 /// player simply travels at, which is what a 1.6 multiplier on a fast
 /// walk had made it.
 ///
-/// Bounded by the server: the anti-cheat allows 12 blocks per second
+/// Bounded by the server: the anti-cheat allows 9 blocks per second
 /// horizontally, which leaves plenty of headroom for the lag spikes the
 /// limit exists to tolerate. Raising this without raising
 /// `max_horizontal_speed` would get sprinting players rubber-banded.

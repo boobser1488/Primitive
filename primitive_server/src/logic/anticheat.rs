@@ -59,6 +59,21 @@ const W_OUT_OF_RANGE_CHUNK: f32 = 0.25;
 const W_RATE_LIMIT: f32 = 1.5;
 const W_REPLAY: f32 = 0.5;
 
+/// **The share of a swing's time the server insists on**
+/// ([`AntiCheat::check_dig_time`]): seven tenths, so a client a little ahead
+/// of the server's clock -- a frame's rounding, a tick's batching -- is never
+/// the one refused, and one digging half again as fast as the tool is.
+pub const DIG_SHARE: f32 = 0.7;
+
+/// How long a player may have been digging before the server heard a
+/// swing, in seconds: the work banked while idle, so a swing after a pause
+/// is never short of time. Two, the edit bucket's own burst.
+pub const DIG_BANK_SECONDS: f32 = 2.0;
+
+/// How far past now the digging let through may run, in seconds: the
+/// jitter of a round trip.
+pub const DIG_LAG_SECONDS: f32 = 0.3;
+
 /// **A rider's speed limit**, in blocks a second: a gallop and a third
 /// again. The third is the client's prediction, which runs a round trip ahead
 /// of the horse the server has and is corrected toward it in easings rather
@@ -90,7 +105,7 @@ pub const ROOTED_SHARE: f32 = 0.1;
 /// **The sprint is forwards, and the server says so too**
 /// (`physics::SPRINT_ARC_COS` on the client). The client already turns a
 /// sprint held while backing off into a walk; a modified client need not,
-/// and the walker's budget ([`AntiCheatSettings::max_horizontal_speed`], 12)
+/// and the walker's budget ([`AntiCheatSettings::max_horizontal_speed`], 9)
 /// has room for a run in any direction -- backing away from a boar at a full
 /// run, eyes on it, was the very thing the rule exists to take away. So a
 /// move more than sixty degrees off the facing the same transform carries is
@@ -251,6 +266,10 @@ pub struct AntiCheat {
     chunk_bucket: TokenBucket,
     transform_bucket: TokenBucket,
     chat_bucket: TokenBucket,
+    /// When the digging this player has been let do so far could have
+    /// been finished at the earliest; `None` before the first swing. See
+    /// [`AntiCheat::check_dig_time`].
+    dug_until: Option<Instant>,
 
     score: f32,
     last_decay: Instant,
@@ -392,6 +411,7 @@ impl AntiCheat {
             chunk_bucket: TokenBucket::new(cfg.max_chunk_requests_per_sec, 3.0, now),
             transform_bucket: TokenBucket::new(cfg.max_transform_updates_per_sec, 2.0, now),
             chat_bucket: TokenBucket::new(cfg.max_chat_per_sec, 3.0, now),
+            dug_until: None,
             cfg,
             view_distance_chunks,
             wrap: primitive_shared::wrap::Wrap::PLANE,
@@ -706,11 +726,44 @@ impl AntiCheat {
             if self.cfg.verify_ground && dy > 0.05 && below == Some(false) {
                 return self.flag(W_FAKE_GROUND, "claimed ground contact while ascending over air");
             }
-            self.ascent_run = 0.0;
+            // **Ground claimed over air is not ground for the climb** (the
+            // audit's B1). The flag above wants a rise of a twentieth a
+            // sample; a client that rose 0.049 a sample at forty a second
+            // said "standing" under it and climbed two blocks a second for
+            // as long as it liked, the run zeroed by every claim. Now the
+            // run is reset by ground the server can see, and over air it is
+            // carried net -- up and down together -- so a body bobbing on a
+            // raft's deck or stood on another player's head, which claims
+            // ground over air honestly, nets nothing, and a climb does.
+            if self.cfg.verify_ground && below == Some(false) {
+                self.ascent_run = (self.ascent_run + dy).max(0.0);
+                if self.ascent_run > self.cfg.max_airborne_ascent {
+                    self.ascent_run = 0.0;
+                    return self.flag(W_FLIGHT, "climbed over air while claiming to stand");
+                }
+            } else {
+                self.ascent_run = 0.0;
+            }
             self.airborne_since = None;
         } else {
             if dy < -0.05 {
-                self.ascent_run = 0.0; // any real fall resets the run
+                // **A drop takes back what it drops, and no more** (the
+                // audit's B1 again): the run was zeroed by any sample that
+                // fell a twentieth, so 3.9 blocks up, 0.06 down and 3.9 up
+                // again was a flight the four-block rule never saw. A hop
+                // still comes down as far as it went up and nets nought.
+                //
+                // **...unless it is coming down onto ground the server can
+                // see.** A player building a pillar under their own jump
+                // goes up a block and a quarter and down a quarter onto the
+                // block they laid, and the frame they land on is seldom one
+                // that is sent: netted, every hop left a block on the run
+                // and the fourth was a "flight"
+                // (`a_player_laying_blocks_under_their_own_jump_rises_no_higher_than_the_jump`).
+                // Ground a block and a half under the feet is a landing on
+                // the way; a body climbing in the open has none under it.
+                let landing = (0..=3).any(|step| ground_under(world, x, probe_y - 0.5 * f64::from(step), z, half) == Some(true));
+                self.ascent_run = if landing { 0.0 } else { (self.ascent_run + dy).max(0.0) };
                 // ...and the hover clock with it. **A player holding jump
                 // touches the ground for one frame a hop**, and the client
                 // sends a transform every few frames, so the landing is
@@ -749,6 +802,53 @@ impl AntiCheat {
         }
 
         self.last_pos = Some((x, y, z));
+        Verdict::Allow
+    }
+
+    /// **A swing at `was` with `tool` takes the time the game says it does**
+    /// (`dig::swing_seconds_made`), or near it: the slice it takes off, or the
+    /// block it breaks, is refused when it comes sooner than the digging
+    /// before it could have been done.
+    ///
+    /// The audit's B2: the server timed nothing, and a break arrived as a
+    /// `SetBlock` of air whenever the client sent one -- a modified client
+    /// quarried as fast as the edit rate let it, sixty blocks a second of
+    /// iron. The time is the client's own sum, read on the server's copy of
+    /// the cell and the hand.
+    ///
+    /// **A clock and not a per-swing stopwatch.** The digging so far is
+    /// owed until `dug_until`; each swing adds [`DIG_SHARE`] of its time, from
+    /// that point or from as long before now as the player could have been
+    /// working unseen -- [`DIG_BANK_SECONDS`], or the swing's own length --
+    /// and is let through while it would be finished within
+    /// [`DIG_LAG_SECONDS`] of now. Two swings that arrive together after a
+    /// lag spike pass, because the time before them was banked; a stream of
+    /// them faster than the tool runs out of bank in two seconds and is
+    /// refused swing by swing, and nothing it was refused is charged.
+    ///
+    /// Rejected: **a per-cell start, timed from `Digging`.** The figure's
+    /// flag names no cell -- it is a gesture for other people's screens --
+    /// and a cell named for this would be one more thing a client could lie
+    /// about. The clock needs nothing the client says but the swing itself.
+    pub fn check_dig_time(&mut self, seconds: f32) -> Verdict {
+        if !self.cfg.enabled || !seconds.is_finite() || seconds <= 0.0 {
+            return Verdict::Allow;
+        }
+        let now = Instant::now();
+        let cost = Duration::from_secs_f32(seconds * DIG_SHARE);
+        let bank = Duration::from_secs_f32(DIG_BANK_SECONDS.max(seconds * DIG_SHARE));
+        // **A player who has just come in has the whole bank**, not none
+        // of it: started at the join, the first break of anything slower
+        // than half a second was refused to anybody who swung in their
+        // first second -- which the race tests, on a fresh player every
+        // race, do every time.
+        let banked = now.checked_sub(bank).unwrap_or(now);
+        let start = self.dug_until.map_or(banked, |until| until.max(banked));
+        let finish = start + cost;
+        if finish > now + Duration::from_secs_f32(DIG_LAG_SECONDS) {
+            return self.flag(W_RATE_LIMIT, format!("dug faster than the tool can ({seconds:.2} s a swing)"));
+        }
+        self.dug_until = Some(finish);
         Verdict::Allow
     }
 
