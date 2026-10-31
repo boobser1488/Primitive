@@ -410,6 +410,11 @@ impl PluginHost {
     pub fn catalogue(&self) -> Vec<primitive_shared::protocol::ExtensionInfo> {
         Vec::new()
     }
+
+    /// Nothing to reload, here; said rather than pretended.
+    pub fn reload(&mut self, name: &str) -> Result<String, String> {
+        Err(format!("there is no plugin '{name}': plugin support is not compiled into this build"))
+    }
 }
 
 #[cfg(feature = "plugins")]
@@ -601,6 +606,48 @@ impl PluginHost {
             }
         }
         report
+    }
+
+    /// **One plugin's script, compiled again from its file**, its store
+    /// kept and its errors forgiven: what an operator who has just edited
+    /// a script wants, without a restart that would put every player out.
+    ///
+    /// `on_load` is not called again. It is the server's start, and a script
+    /// written to set itself up there has already done so -- into the store
+    /// this keeps. A script that failed to compile is left as it was,
+    /// running the old text, with the error said: a typo saved in an editor
+    /// must not switch off the plugin that keeps a server's door.
+    pub fn reload(&mut self, name: &str) -> Result<String, String> {
+        let Some(index) = self.plugins.iter().position(|p| p.name.eq_ignore_ascii_case(name)) else {
+            return Err(format!("no plugin called '{name}' is loaded"));
+        };
+        let folder = self.plugins[index].path.clone();
+        let (manifest, ast) = self.read(&folder)?;
+        let plugin = &mut self.plugins[index];
+        plugin.ast = ast;
+        plugin.version = manifest.version;
+        plugin.description = manifest.description;
+        plugin.author = manifest.author;
+        plugin.errors = 0;
+        plugin.disabled = !manifest.enabled;
+        Ok(format!("reloaded plugin '{}'{}", plugin.name, if plugin.disabled { " (disabled in its manifest)" } else { "" }))
+    }
+
+    /// A plugin folder's manifest and its script, compiled.
+    fn read(&self, folder: &Path) -> Result<(PluginManifest, AST), String> {
+        let manifest_path = folder.join("plugin.toml");
+        let text = std::fs::read_to_string(&manifest_path)
+            .map_err(|e| format!("can't read {}: {e}", manifest_path.display()))?;
+        let manifest: PluginManifest =
+            toml::from_str(&text).map_err(|e| format!("invalid plugin.toml: {e}"))?;
+        let script_path = folder.join(&manifest.script);
+        let source = std::fs::read_to_string(&script_path)
+            .map_err(|e| format!("can't read {}: {e}", script_path.display()))?;
+        let ast = self
+            .engine
+            .compile(&source)
+            .map_err(|e| format!("script error: {e}"))?;
+        Ok((manifest, ast))
     }
 
     fn load_one(&mut self, folder: &Path) -> Result<String, String> {

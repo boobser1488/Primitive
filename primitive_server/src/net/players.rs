@@ -434,6 +434,11 @@ pub struct PlayerHandle {
     pub proven: bool,
     pub addr: SocketAddr,
     pub joined_at: Instant,
+    /// The last keepalive's round trip, in milliseconds; `u32::MAX` until
+    /// one has been answered. Measured against `admin::Admin::pinged`, and
+    /// read by nothing in the game -- it is for whoever is watching the
+    /// server, through `admin::players`.
+    pub rtt_ms: std::sync::atomic::AtomicU32,
 
     tx: mpsc::Sender<Outgoing>,
     /// Chunk requests waiting to be served by this player's own chunk
@@ -483,6 +488,7 @@ impl PlayerHandle {
             proven: false,
             addr,
             joined_at: Instant::now(),
+            rtt_ms: std::sync::atomic::AtomicU32::new(u32::MAX),
             tx,
             chunk_tx,
             state: Mutex::new(PlayerRuntime {

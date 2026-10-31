@@ -15,6 +15,7 @@
 //! | [`generate_chunk`] | the terrain of one chunk, before the decorators and the player's edits |
 //! | [`fall_damage`] | what a landing costs -- the other half of a mod that changes gravity |
 //! | `ServerHooks::tick` | every tick, beside `game::rules::tick` |
+//! | `ServerHooks::stop` | once, as the server stops, after the last save |
 //! | `ServerHooks::messages` | a channel of the mod's own from its client half ([`send_to`] answers) |
 //!
 //! ## Why these are on the `Context` and not in statics
@@ -204,6 +205,12 @@ primitive_shared::hook! {
 /// What a mod does every tick: the server, and which tick this is.
 pub type TickFn = fn(ctx: &Arc<crate::Context>, tick: u64);
 
+/// What a mod does as the server stops: after the last save, before the
+/// process may end. For a mod with something of its own to wind up -- a
+/// thread, a window, a file -- which would otherwise be cut off mid-step
+/// when `main` returns.
+pub type StopFn = fn(ctx: &Arc<crate::Context>);
+
 /// What a mod does with a message on its channel from one player.
 pub type MessageFn = fn(ctx: &Arc<crate::Context>, from: PlayerId, bytes: &[u8]);
 
@@ -216,6 +223,7 @@ pub struct ServerHooks {
     pub generate_chunk: generate_chunk::Hook,
     pub fall_damage: fall_damage::Hook,
     pub tick: Vec<(String, TickFn)>,
+    pub stop: Vec<(String, StopFn)>,
     pub messages: HashMap<String, (String, MessageFn)>,
 }
 
@@ -239,6 +247,7 @@ impl ServerHooks {
             && self.generate_chunk.is_native()
             && self.fall_damage.is_native()
             && self.tick.is_empty()
+            && self.stop.is_empty()
             && self.messages.is_empty()
     }
 }
@@ -268,6 +277,13 @@ impl ServerRegistrar<'_> {
 
     pub fn on_tick(&mut self, f: TickFn) {
         self.hooks.tick.push((self.owner.clone(), f));
+    }
+
+    /// Called once as the server stops, after the world is saved -- see
+    /// [`StopFn`]. Called on the server's own shutdown path, so it may
+    /// wait for what it winds up, briefly: the process ends after it.
+    pub fn on_stop(&mut self, f: StopFn) {
+        self.hooks.stop.push((self.owner.clone(), f));
     }
 
     /// Takes `channel` for this mod. **A channel is one mod's**: a second

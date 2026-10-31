@@ -83,6 +83,27 @@ pub(crate) mod tempdir {
 }
 
 #[test]
+fn a_reloaded_plugin_runs_its_new_text_keeps_its_store_and_survives_a_typo() {
+    let (mut host, dir) = host_with(
+        r#"fn on_tick(t) { store.seen = "yes"; broadcast("old"); }"#,
+    );
+    host.fire("on_tick", vec![Value::Int(1)], &HostView::default());
+    let script = dir.path().join("test_plugin").join("main.rhai");
+    std::fs::write(&script, r#"fn on_tick(t) { broadcast("new " + store.seen); }"#).unwrap();
+    assert_eq!(host.reload("TEST"), Ok("reloaded plugin 'test'".to_string()), "found by name, without case");
+    let (_, effects) = host.fire("on_tick", vec![Value::Int(2)], &HostView::default());
+    assert_eq!(effects, vec![Effect::Broadcast("new yes".to_string())], "the store went with the old text");
+
+    // A typo saved in an editor: refused, and the plugin keeps running
+    // what it ran.
+    std::fs::write(&script, "fn on_tick(t) { broadcast(").unwrap();
+    assert!(host.reload("test").unwrap_err().contains("script error"));
+    let (_, effects) = host.fire("on_tick", vec![Value::Int(3)], &HostView::default());
+    assert_eq!(effects, vec![Effect::Broadcast("new yes".to_string())]);
+    assert!(host.reload("nobody").is_err());
+}
+
+#[test]
 fn a_plugin_can_broadcast_on_join() {
     let (mut host, _dir) = host_with(
         r#"fn on_join(player) { broadcast("welcome, player " + player); }"#,

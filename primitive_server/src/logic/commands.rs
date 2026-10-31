@@ -164,6 +164,40 @@ pub enum Command {
     ResetPassword { username: String },
     /// Save and shut down.
     Stop,
+    /// Refuse a name at the door from now on, and send it away if it is
+    /// here (`admin::Bans`).
+    Ban { username: String, reason: String },
+    /// Let a banned name in again.
+    Unban { username: String },
+    /// The names refused at the door.
+    Bans,
+    /// Move a player: to a place, or to another player.
+    ///
+    /// **The console's teleport.** `/tp x y z` moves whoever typed it, and
+    /// the console is not standing anywhere, so an operator at the server's
+    /// own terminal -- or at a panel driving it -- had no way to fetch a
+    /// player who fell into a cave or to send one home. Two forms, told
+    /// apart by their arguments: four is a name and a place, two is a name
+    /// and the name of whoever to stand them beside.
+    TeleportPlayer { username: String, to: TeleportTo },
+    /// Save, then copy the world folder into its backups
+    /// (`admin::backup_root`), as one moment: see `stores::backup`.
+    Backup { name: Option<String> },
+    /// The backups there are.
+    Backups,
+    /// Put a backup in the world's place at the next start
+    /// (`admin::schedule_restore` says why not now).
+    Restore { name: String },
+    /// Compile one plugin's script again from its file, keeping what it
+    /// stored (`plugins::PluginHost::reload`).
+    Reload { plugin: String },
+}
+
+/// Where `/tp <player> ...` sends them.
+#[derive(Debug, Clone, PartialEq)]
+pub enum TeleportTo {
+    Place { x: f32, y: f32, z: f32 },
+    Player(String),
 }
 
 impl Command {
@@ -226,7 +260,17 @@ impl Command {
             | Command::Deop { .. }
             | Command::ForgetDevices { username: Some(_) }
             | Command::ResetPassword { .. }
-            | Command::Stop => Permission::Operator,
+            | Command::Stop
+            // Who may come in, and where the world's copies are: the
+            // server's, not a player's.
+            | Command::Ban { .. }
+            | Command::Unban { .. }
+            | Command::Bans
+            | Command::TeleportPlayer { .. }
+            | Command::Backup { .. }
+            | Command::Backups
+            | Command::Restore { .. }
+            | Command::Reload { .. } => Permission::Operator,
         }
     }
 }
@@ -266,6 +310,8 @@ pub const HELP_TEXT: &[&str] = &[
     "/weather              - what the sky is doing (operator)",
     "/weather <clear|rain|storm|auto>  - set it (operator)",
     "/tp <x> <y> <z>       - teleport (operator)",
+    "/tp <player> <x> <y> <z>  - move a player to a place (operator)",
+    "/tp <player> <other>  - move a player to another player (operator)",
     "/biometp <biome>      - teleport to the nearest chunk of it (operator)",
     "/lightning [<x> <z>]  - throw a bolt, here or at a column (operator)",
     "/quake [<x> <z> [0..1]]  - shake the ground, here or at a column (operator)",
@@ -282,6 +328,13 @@ pub const HELP_TEXT: &[&str] = &[
     "/forgetdevices        - every device of yours asks for the password again",
     "/forgetdevices <player>  - the same for someone else (operator)",
     "/resetpassword <player>  - take a forgotten password away (operator)",
+    "/ban <player> [why]   - refuse a name at the door, and send it away (operator)",
+    "/unban <player>       - let a banned name in again (operator)",
+    "/bans                 - the names refused at the door (operator)",
+    "/backup [name]        - save, then copy the world into its backups (operator)",
+    "/backups              - the backups there are (operator)",
+    "/restore <name>       - put a backup in the world's place at the next start (operator)",
+    "/reload <plugin>      - compile a plugin's script again, keeping what it stored (operator)",
     "/stop                 - save and shut down (operator)",
 ];
 
@@ -335,19 +388,63 @@ pub fn parse(line: &str) -> Result<Command, ParseError> {
         },
 
         "tp" | "teleport" => {
-            if rest.len() != 3 {
-                return Err(ParseError::Usage("/tp <x> <y> <z>"));
-            }
             let coord = |s: &str| {
                 s.parse::<f32>()
                     .map_err(|_| ParseError::BadNumber(s.to_string()))
             };
-            Ok(Command::Teleport {
-                x: coord(rest[0])?,
-                y: coord(rest[1])?,
-                z: coord(rest[2])?,
+            match rest.len() {
+                3 => Ok(Command::Teleport {
+                    x: coord(rest[0])?,
+                    y: coord(rest[1])?,
+                    z: coord(rest[2])?,
+                }),
+                4 => Ok(Command::TeleportPlayer {
+                    username: rest[0].to_string(),
+                    to: TeleportTo::Place { x: coord(rest[1])?, y: coord(rest[2])?, z: coord(rest[3])? },
+                }),
+                // Two numbers are a place with a coordinate missing, not
+                // a player called "1" sent to one called "2": refused as
+                // the short teleport it is.
+                2 if rest.iter().all(|a| a.parse::<f32>().is_ok()) => {
+                    Err(ParseError::Usage("/tp <x> <y> <z> | /tp <player> <x> <y> <z> | /tp <player> <other>"))
+                }
+                2 => Ok(Command::TeleportPlayer {
+                    username: rest[0].to_string(),
+                    to: TeleportTo::Player(rest[1].to_string()),
+                }),
+                _ => Err(ParseError::Usage("/tp <x> <y> <z> | /tp <player> <x> <y> <z> | /tp <player> <other>")),
+            }
+        }
+
+        // A reason's tail is joined, as `/kick`'s is.
+        "ban" => {
+            if rest.is_empty() {
+                return Err(ParseError::Usage("/ban <player> [reason]"));
+            }
+            Ok(Command::Ban {
+                username: rest[0].to_string(),
+                reason: if rest.len() > 1 { rest[1..].join(" ") } else { "banned by an operator".to_string() },
             })
         }
+        "unban" | "pardon" => match rest.as_slice() {
+            [name] => Ok(Command::Unban { username: name.to_string() }),
+            _ => Err(ParseError::Usage("/unban <player>")),
+        },
+        "bans" | "banlist" => Ok(Command::Bans),
+        "backup" => match rest.as_slice() {
+            [] => Ok(Command::Backup { name: None }),
+            [name] => Ok(Command::Backup { name: Some(name.to_string()) }),
+            _ => Err(ParseError::Usage("/backup [name]")),
+        },
+        "backups" => Ok(Command::Backups),
+        "restore" => match rest.as_slice() {
+            [name] => Ok(Command::Restore { name: name.to_string() }),
+            _ => Err(ParseError::Usage("/restore <backup>")),
+        },
+        "reload" => match rest.as_slice() {
+            [plugin] => Ok(Command::Reload { plugin: plugin.to_string() }),
+            _ => Err(ParseError::Usage("/reload <plugin>")),
+        },
 
         // The tail is joined rather than refused, so `/biometp snowy
         // peaks` works as well as `/biometp snowy_peaks`: a biome whose
@@ -611,6 +708,12 @@ pub enum Response {
     Give { block: String, count: u32 },
     Save,
     Stop,
+    Ban { username: String, reason: String },
+    Unban { username: String },
+    TeleportPlayer { username: String, to: TeleportTo },
+    Backup { name: Option<String> },
+    Restore { name: String },
+    Reload { plugin: String },
     Denied(String),
 }
 
@@ -712,6 +815,14 @@ pub fn authorize(command: Command, permission: Permission, caller: Option<Player
         Command::ForgetDevices { username } => Response::ForgetDevices { username },
         Command::ResetPassword { username } => Response::ResetPassword { username },
         Command::Stop => Response::Stop,
+        Command::Ban { username, reason } => Response::Ban { username, reason },
+        Command::Unban { username } => Response::Unban { username },
+        Command::Bans => Response::Reply(vec!["__BANS__".to_string()]),
+        Command::TeleportPlayer { username, to } => Response::TeleportPlayer { username, to },
+        Command::Backup { name } => Response::Backup { name },
+        Command::Backups => Response::Reply(vec!["__BACKUPS__".to_string()]),
+        Command::Restore { name } => Response::Restore { name },
+        Command::Reload { plugin } => Response::Reload { plugin },
     }
 }
 
@@ -741,6 +852,14 @@ fn command_name(command: &Command) -> &'static str {
         Command::ForgetDevices { .. } => "forgetdevices",
         Command::ResetPassword { .. } => "resetpassword",
         Command::Stop => "stop",
+        Command::Ban { .. } => "ban",
+        Command::Unban { .. } => "unban",
+        Command::Bans => "bans",
+        Command::TeleportPlayer { .. } => "tp",
+        Command::Backup { .. } => "backup",
+        Command::Backups => "backups",
+        Command::Restore { .. } => "restore",
+        Command::Reload { .. } => "reload",
     }
 }
 
