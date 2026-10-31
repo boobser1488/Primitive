@@ -19,7 +19,7 @@ fn field(size: i32) -> TestWorld {
 fn run(snow: &mut Snowfall, world: &TestWorld, falling: bool, warmth: f32, passes: usize) {
     let sky = Sky { precipitating: falling, sunny: !falling };
     for _ in 0..passes {
-        snow.pass(world, &[(0, 21, 0)], sky, 0.0, |_, _, _| warmth, |_| Some(45.0));
+        snow.pass(world, &[(0, 21, 0)], sky, 0.0, |_, _, _| warmth, |_| Some(45.0), |_, _| SNOW_LAYERS);
     }
 }
 
@@ -212,7 +212,7 @@ fn a_drift_melts_faster_in_the_sun_than_in_the_dark() {
         }
         let mut snow = Snowfall::seeded(21);
         for _ in 0..300 {
-            snow.pass(&world, &[(0, 21, 0)], Sky { precipitating: false, sunny }, 0.0, |_, _, _| WARM, |_| Some(45.0));
+            snow.pass(&world, &[(0, 21, 0)], Sky { precipitating: false, sunny }, 0.0, |_, _, _| WARM, |_| Some(45.0), |_, _| SNOW_LAYERS);
         }
         let mut gone = 0u32;
         for x in -RADIUS..=RADIUS {
@@ -243,7 +243,7 @@ fn the_server_never_re_snows_more_than_its_budget_per_tick() {
     // Two whole sweeps of every player's square, at the ceiling a pass.
     let mut at_the_ceiling = 0;
     for _ in 0..400 {
-        let changed = snow.pass(&world, &players, sky, 0.0, |_, _, _| FREEZING, |_| Some(45.0));
+        let changed = snow.pass(&world, &players, sky, 0.0, |_, _, _| FREEZING, |_| Some(45.0), |_, _| SNOW_LAYERS);
         assert!(changed.len() <= CHANGES_PER_PASS, "one pass changed {} cells", changed.len());
         at_the_ceiling += usize::from(changed.len() == CHANGES_PER_PASS);
     }
@@ -255,7 +255,7 @@ fn the_server_never_re_snows_more_than_its_budget_per_tick() {
     }
     snow.hold_depth(None);
     for _ in 0..50 {
-        let changed = snow.pass(&world, &players, sky, 0.0, |_, _, _| FREEZING, |_| Some(45.0));
+        let changed = snow.pass(&world, &players, sky, 0.0, |_, _, _| FREEZING, |_| Some(45.0), |_, _| SNOW_LAYERS);
         assert!(changed.len() <= CHANGES_PER_PASS, "a snowfall pass changed {} cells", changed.len());
     }
 }
@@ -273,7 +273,7 @@ fn a_held_depth_of_nought_takes_the_fallen_snow_and_nothing_else() {
     let mut snow = Snowfall::seeded(41);
     snow.hold_depth(Some(0));
     for _ in 0..20 {
-        snow.pass(&world, &[(0, 21, 0)], Sky { precipitating: true, sunny: false }, 0.0, |_, _, _| FREEZING, |_| Some(45.0));
+        snow.pass(&world, &[(0, 21, 0)], Sky { precipitating: true, sunny: false }, 0.0, |_, _, _| FREEZING, |_| Some(45.0), |_, _| SNOW_LAYERS);
     }
     assert_eq!(world.get(1, 21, 1), BLOCK_AIR, "the cover on a lip stayed");
     assert_eq!(world.get(1, 20, 1), dig::lowered(BLOCK_GRASS, 2), "the lip went with its cover");
@@ -336,7 +336,7 @@ fn an_eight_eighths_hillside_has_no_step_between_neighbours_taller_than_the_grou
     let mut snow = Snowfall::seeded(51);
     snow.hold_depth(Some(8));
     for _ in 0..40 {
-        snow.pass(&world, &[(0, 30, 0)], Sky { precipitating: true, sunny: false }, 0.0, |_, _, _| FREEZING, |_| Some(45.0));
+        snow.pass(&world, &[(0, 30, 0)], Sky { precipitating: true, sunny: false }, 0.0, |_, _, _| FREEZING, |_| Some(45.0), |_, _| SNOW_LAYERS);
     }
     for z in -10..=10 {
         for x in -10..10 {
@@ -363,7 +363,7 @@ fn a_long_snowfall_on_a_hillside_deepens_the_lips_as_well_as_the_whole_tops() {
     let mut snow = Snowfall::seeded(52);
     let sky = Sky { precipitating: true, sunny: false };
     for _ in 0..4000 {
-        snow.pass(&world, &[(0, 30, 0)], sky, 0.0, |_, _, _| FREEZING, |_| Some(45.0));
+        snow.pass(&world, &[(0, 30, 0)], sky, 0.0, |_, _, _| FREEZING, |_| Some(45.0), |_, _| SNOW_LAYERS);
     }
     let (mut lips, mut layered) = (0, 0);
     for x in -10..=10 {
@@ -432,7 +432,7 @@ fn a_roof_over_a_fire_sheds_its_snow_and_a_cold_one_keeps_it() {
     // A cold, still night: nothing in the air thaws anything.
     let sky = Sky { precipitating: false, sunny: false };
     for _ in 0..3000 {
-        snow.pass(&world, &[(0, 21, 0)], sky, 0.0, |_, _, _| FREEZING, |_| Some(45.0));
+        snow.pass(&world, &[(0, 21, 0)], sky, 0.0, |_, _, _| FREEZING, |_| Some(45.0), |_, _| SNOW_LAYERS);
     }
     assert_eq!(world.get(0, 26, 0), BLOCK_AIR, "the roof over the fire kept its snow");
     assert!(dig::fallen_snow(world.get(-3, 26, 0)).is_some(), "the roof away from the fire lost its snow");
@@ -477,7 +477,7 @@ fn a_snowfall_grows_the_cover_over_minutes_not_in_one_tick() {
         while seconds < until {
             seconds += dt;
             if snow.due(dt) {
-                snow.pass(&world, &[(0, 21, 0)], sky, 0.0, |_, _, _| WARM, |_| Some(45.0));
+                snow.pass(&world, &[(0, 21, 0)], sky, 0.0, |_, _, _| WARM, |_| Some(45.0), |_, _| SNOW_LAYERS);
             }
         }
     };
@@ -616,7 +616,7 @@ fn a_held_depth_lies_under_crowns_at_their_share_and_meets_the_field_at_their_ed
         let mut snow = Snowfall::seeded(62);
         snow.hold_depth(Some(depth));
         for _ in 0..40 {
-            snow.pass(&world, &[(0, 21, 0)], Sky { precipitating: true, sunny: false }, 0.0, |_, _, _| FREEZING, |_| Some(45.0));
+            snow.pass(&world, &[(0, 21, 0)], Sky { precipitating: true, sunny: false }, 0.0, |_, _, _| FREEZING, |_| Some(45.0), |_, _| SNOW_LAYERS);
         }
         assert_eq!(world.get(0, 21, 6), primitive_shared::dig::snow_layer(depth), "the field never came to {depth}");
         let oak_inside = rank_at(&world, 9, -1);
@@ -627,4 +627,35 @@ fn a_held_depth_lies_under_crowns_at_their_share_and_meets_the_field_at_their_ed
         assert_no_wall(&world, &oak, "oak");
         assert_no_wall(&world, &fir, "fir");
     }
+}
+
+/// "Глубина снега по сухости места": the same long winter lays a wood a whole
+/// block deep and a steppe two eighths (`season::deepest_snow`) -- the field
+/// split down the middle, the wood west of it and the steppe east.
+#[test]
+fn a_long_winter_lays_a_block_of_snow_in_a_wood_and_two_eighths_on_a_steppe() {
+    use primitive_shared::worldgen::Biome;
+    let world = field(RADIUS);
+    let mut snow = Snowfall::seeded(9);
+    let biome = |x: i32| if x < 0 { Biome::Forest } else { Biome::Steppe };
+    let sky = Sky { precipitating: true, sunny: false };
+    for _ in 0..20_000 {
+        snow.pass(&world, &[(0, 21, 0)], sky, 0.0, |_, _, _| FREEZING, |_| Some(45.0), |x, _| {
+            season::deepest_snow(biome(x))
+        });
+    }
+    let (mut wood, mut steppe) = (0u8, 0u8);
+    for x in -10..=10 {
+        for z in -10..=10 {
+            let eighths = primitive_shared::dig::snow_eighths(world.get(x, 21, z)).unwrap_or(0);
+            if x < 0 {
+                wood = wood.max(eighths);
+            } else {
+                assert!(eighths <= 2, "{eighths} eighths of snow on the steppe at {x},{z}");
+                steppe = steppe.max(eighths);
+            }
+        }
+    }
+    assert_eq!(steppe, 2, "the steppe never got its two eighths");
+    assert!(wood > 4, "the wood stopped at {wood} eighths");
 }

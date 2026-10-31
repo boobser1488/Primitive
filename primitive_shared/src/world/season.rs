@@ -236,6 +236,34 @@ pub fn seasonal_swing(latitude_degrees: Option<f32>) -> f32 {
     }
 }
 
+/// **How deep the snow can lie in a biome**, in eighths of a block: a whole
+/// block where the air is wet enough to bring it, a dusting where it is not.
+///
+/// "Глубина снега по сухости места": a winter laid the same metre of snow on
+/// a steppe as on a wood, and a steppe is the country a dry cold wind blows
+/// bare -- what falls there is little, and it does not stay where it fell.
+/// A wood, a meadow, a bog, the hills and the peaks take what the sky gives,
+/// to a whole block; the steppe and the savanna two eighths; a desert one,
+/// the frost on the sand of a cold night (a hot one never reaches the snow
+/// line at all, which is the season's to say). Only how deep -- whether it
+/// snows is still the air's.
+///
+/// By the biome and not the humidity field, because the biome is what a
+/// player sees: a steppe in snow to the knees beside a steppe in a dusting
+/// across a line nobody can find would be the field showing through.
+/// Rejected for now: **the wind carrying the steppe's snow into its
+/// hollows**, which is the rest of the same picture and wants the snowfall
+/// to know where the low ground is -- a second walk a column for a thing a
+/// player sees only from on top of a rise.
+pub fn deepest_snow(biome: crate::worldgen::Biome) -> u8 {
+    use crate::worldgen::Biome;
+    match biome {
+        Biome::Desert | Biome::Beach => 1,
+        Biome::Steppe | Biome::Savanna => 2,
+        _ => crate::dig::SNOW_LAYERS,
+    }
+}
+
 /// [`falls_as_snow`], with the season's shift scaled to a latitude's share
 /// of the year ([`seasonal_swing`]).
 pub fn falls_as_snow_with_swing(climate_temperature: f32, world_time: f32, swing: f32) -> bool {

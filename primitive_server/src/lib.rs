@@ -3723,6 +3723,7 @@ async fn tick_loop(ctx: Arc<Context>) {
                 ctx.clock.world_days(),
                 |x, y, z| world.climate_at(x, y, z).0,
                 |z| world.latitude_degrees(z),
+                |x, z| primitive_shared::season::deepest_snow(world.biome_at(x, z)),
             );
             for change in &changes {
                 notify_mechanics(&ctx, change.global_x, change.global_y, change.global_z);

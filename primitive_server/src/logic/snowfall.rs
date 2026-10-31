@@ -427,6 +427,7 @@ impl Snowfall {
         world_time: f32,
         climate: impl Fn(i32, i32, i32) -> f32,
         latitude: impl Fn(i32) -> Option<f32>,
+        deepest: impl Fn(i32, i32) -> u8,
     ) -> Vec<BlockChange> {
         let mut changed = Vec::new();
         let radius = self.radius;
@@ -474,9 +475,18 @@ impl Snowfall {
                 }
                 let id = match top {
                     Top::Bare(..) if snowing => BLOCK_SNOW_COVER,
-                    Top::Covered(..) if snowing && !heated && self.rng.below(DEEPEN_ODDS) == 0 => snow_layer(1),
+                    // **No deeper than the country holds** (`season::deepest_snow`):
+                    // asked last, so the biome is looked up only for a cell
+                    // the fall was about to deepen.
+                    Top::Covered(..) if snowing && !heated && self.rng.below(DEEPEN_ODDS) == 0 && deepest(x, z) >= 1 => {
+                        snow_layer(1)
+                    }
                     Top::Layer(_, eighths, floor)
-                        if snowing && !heated && eighths < floor.most() && self.rng.below(DEEPEN_ODDS) == 0 =>
+                        if snowing
+                            && !heated
+                            && eighths < floor.most()
+                            && self.rng.below(DEEPEN_ODDS) == 0
+                            && eighths < deepest(x, z) =>
                     {
                         snow_layer(eighths + 1)
                     }
