@@ -7343,8 +7343,13 @@ fn tend_thought(
         animal.target = None;
         animal.charge_at = None;
         animal.attitude = primitive_shared::protocol::Attitude::Easy;
-        animal.wants_yaw = (to.2 - at.2).atan2(to.0 - at.0);
+        // Through `open_heading`, so a fence between them is walked along
+        // rather than pushed at -- and the swerve it took at the last bump
+        // is kept, where aiming straight at the hand again every half
+        // second turned the animal back into the fence four times a second.
+        let toward = (to.2 - at.2).atan2(to.0 - at.0);
         animal.mind = if distance > LURE_CLOSE { Mind::Wander } else { Mind::Idle };
+        animal.wants_yaw = if animal.mind == Mind::Wander { open_heading(world, animal, toward) } else { toward };
         animal.next_thought = 0.5;
         return true;
     }
@@ -7363,12 +7368,24 @@ fn tend_thought(
             return true;
         }
     }
+    let facing = animal.wants_yaw;
     graze(animal, seen, world, rng, time_of_day);
     // **Asked again soon**, whatever `graze` chose: a wander held for five
     // seconds carried a tame sheep that far past its leash before the leash
     // was next looked at, and a flock left in the open drifted off by
     // whole wanders at a time.
-    animal.next_thought = animal.next_thought.min(1.5);
+    let own = animal.next_thought;
+    animal.next_thought = own.min(1.5);
+    // **...without looking round four times as often.** Half of `graze`'s
+    // stands come with a glance somewhere else, and a stand cut from six
+    // seconds to one and a half made a kept sheep glance left and right
+    // every second and a half where a wild one does it every six -- a pen
+    // of animals twitching their heads round on the spot. The glance is
+    // kept at the share of the stand that was kept, so a minute in a pen
+    // has the glances a minute in the wild has.
+    if animal.mind == Mind::Idle && own > animal.next_thought && !rng.chance(animal.next_thought / own) {
+        animal.wants_yaw = facing;
+    }
     true
 }
 
@@ -9119,7 +9136,14 @@ fn graze(
         };
         animal.wants_yaw = match wanted {
             Some(yaw) => yaw,
-            None => open_heading(world, animal, rng.range(0.0, std::f32::consts::TAU)),
+            None => match wander_room(world, animal, rng.range(0.0, std::f32::consts::TAU)) {
+                Some(yaw) => yaw,
+                // Nowhere to go at all: it stands, facing as it was.
+                None => {
+                    animal.mind = Mind::Idle;
+                    animal.wants_yaw
+                }
+            },
         };
         animal.next_thought = rng.range(1.5, 5.0);
         // **In company, a short wander and not away from the one in front.**
@@ -9420,6 +9444,23 @@ fn open_heading(world: &dyn BlockWorld, animal: &Animal, wanted: f32) -> f32 {
     if way_is_open(world, animal, wanted) {
         return wanted;
     }
+    // **A swerve already taken is kept while it is still open and still
+    // within the fan.** Picked afresh, nearest first, at every thought,
+    // the answer flipped: a tame sheep in its pen with the grain on the
+    // far side of the fence was aimed at the grain, bumped, was swerved
+    // along the fence, thought again a twelfth of a second later
+    // (`steer_around`), was aimed at the grain again, bumped -- four
+    // turns a second, left and right, on the spot, for as long as the
+    // grain was there (236 reversals a minute, measured). The owner saw
+    // it as animals spinning when they have nowhere to go. Kept, the
+    // swerve is a walk along the fence, which is what an animal that
+    // wants to be on the other side of one does.
+    let kept = animal.wants_yaw;
+    let off = (kept - wanted).rem_euclid(std::f32::consts::TAU);
+    let off = off.min(std::f32::consts::TAU - off);
+    if off > 1e-3 && off <= SWERVES[SWERVES.len() - 1] + 1e-3 && way_is_open(world, animal, kept) {
+        return kept;
+    }
     for swerve in SWERVES {
         for side in [swerve, -swerve] {
             if way_is_open(world, animal, wanted + side) {
@@ -9428,6 +9469,51 @@ fn open_heading(world: &dyn BlockWorld, animal: &Animal, wanted: f32) -> f32 {
         }
     }
     wanted
+}
+
+/// A heading for a wander that has nothing to walk to, or `None` when
+/// there is no room to wander in at all.
+///
+/// **Hemmed in, the most room and the least turn.** `open_heading` asks for
+/// `LOOK_AHEAD` blocks clear, and in a pen three blocks across no heading
+/// has them: it handed back the random heading it was given, and a kept
+/// sheep spent its day turning on the spot to face a fence chosen at
+/// random, walking a step into it, and turning again at the bump's
+/// rethink -- two and a half turns a minute standing still, which is the
+/// animals the owner saw spinning when they had nowhere to go. Now, short
+/// of an open way, it takes the compass point with the longest clear run
+/// and, of those equally long, the one nearest where it already faces --
+/// so a penned animal paces its pen rather than pirouetting in it -- and
+/// with not one block clear anywhere it does not wander.
+fn wander_room(world: &dyn BlockWorld, animal: &Animal, wanted: f32) -> Option<f32> {
+    use std::f32::consts::TAU;
+    let open = open_heading(world, animal, wanted);
+    if way_is_open(world, animal, open) {
+        return Some(open);
+    }
+    const POINTS: usize = 8;
+    let mut best: Option<(f32, f32, f32)> = None;
+    for point in 0..POINTS {
+        let yaw = point as f32 / POINTS as f32 * TAU;
+        let run = clear_run(world, animal, yaw, LOOK_AHEAD);
+        if run < 1.0 {
+            continue;
+        }
+        let turn = (yaw - animal.yaw).rem_euclid(TAU);
+        let turn = turn.min(TAU - turn);
+        if best.is_none_or(|(_, most, least)| run > most || (run == most && turn < least)) {
+            best = Some((yaw, run, turn));
+        }
+    }
+    // **Standing still is only for an animal hemmed in on dry ground.** In
+    // the water every heading has no footing -- `footing` calls a lake the
+    // far side of a wall -- and so does a bird on the wing; both still go
+    // where they were going, as they did before this asked.
+    match best {
+        Some((yaw, _, _)) => Some(yaw),
+        None if animal.on_ground && !animal.wet => None,
+        None => Some(open),
+    }
 }
 
 /// The four sides of a cell, in the order `walls_beside` answers them.
@@ -10364,7 +10450,13 @@ fn walk(animal: &mut Animal, world: &dyn BlockWorld, dt: f32) -> f32 {
     // wolf's run and a deer's is a designed number, and a deer that
     // spends part of its speed on turning is a deer that is never
     // caught. A run is a straight line for a reason.
-    if animal.mind == Mind::Wander {
+    // **...and only while it is actually going.** A wander pressed against
+    // a fence is still `Mind::Wander`, and the drift went on bending its
+    // nose a few degrees one way and, re-rolled at every bump's rethink a
+    // third of a second later, the other: a sheep with its head to the
+    // rails twitching left and right for as long as it stood there.
+    let going = animal.velocity.0.hypot(animal.velocity.2) > STANDING_STILL * 0.5;
+    if animal.mind == Mind::Wander && going {
         // Wrapped for the same reason `turn_towards` wraps its own
         // result: an accumulator that only ever grows loses precision
         // once it is large enough, and this one used to grow for as

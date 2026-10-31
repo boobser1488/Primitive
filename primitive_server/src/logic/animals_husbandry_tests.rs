@@ -601,3 +601,39 @@ fn a_herd_file_from_another_version_is_a_world_with_no_kept_animals() {
     assert_eq!(Animals::new().load_herd(&dir).unwrap(), 0);
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// "Животные крутятся влево-вправо, когда некуда идти": a tame sheep in its
+/// pen with the grain held out beyond the fence was aimed at the grain,
+/// bumped, swerved along the rails, aimed again a twelfth of a second later
+/// and bumped again -- 236 changes of the way it was turning a minute,
+/// standing on one spot. It may walk the fence or stand at it; it may not
+/// twitch.
+#[test]
+fn a_penned_sheep_wanting_the_grain_over_the_fence_does_not_twitch_left_and_right() {
+    for seed in 1..4u64 {
+        let world = meadow(20);
+        pen(&world, 3, 2);
+        let mut animals = Animals::seeded(seed);
+        let sheep = animals.spawn(Species::Sheep, (0.5, 21.0, 0.5)).expect("sheep");
+        animals.keep_for_test(sheep, tame_at_home());
+        holding(&mut animals, Some(BLOCK_GRAIN));
+        let mut last = animals.find(sheep).expect("alive").yaw;
+        let (mut reversals, mut sign) = (0, 0.0f32);
+        for _ in 0..(60.0 / 0.05) as usize {
+            animals.step(&world, &at(6.5, 0.5), 0.05, NOON);
+            let yaw = animals.find(sheep).expect("alive").yaw;
+            let mut turn = (yaw - last).rem_euclid(std::f32::consts::TAU);
+            if turn > std::f32::consts::PI {
+                turn -= std::f32::consts::TAU;
+            }
+            if turn.abs() > 1e-4 {
+                if sign != 0.0 && turn.signum() != sign {
+                    reversals += 1;
+                }
+                sign = turn.signum();
+            }
+            last = yaw;
+        }
+        assert!(reversals <= 20, "seed {seed}: the sheep changed the way it was turning {reversals} times in a minute at the fence");
+    }
+}
