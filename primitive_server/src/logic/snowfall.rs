@@ -419,6 +419,10 @@ impl Snowfall {
     /// column's climate, the season and the latitude -- the questions
     /// `water::Frost::pass` asks, handed in the same way and for the same
     /// reasons.
+    // Three of them are the world's fields asked a column at a time, each a
+    // closure so the tests can hold one still; a struct of closures would be
+    // the same eight things under one name.
+    #[allow(clippy::too_many_arguments)]
     pub fn pass(
         &mut self,
         world: &dyn BlockWorld,
