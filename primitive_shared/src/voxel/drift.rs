@@ -197,6 +197,15 @@ pub fn holds_drift(id: BlockId) -> bool {
 #[inline]
 fn surface_beside(here: BlockId, under: BlockId, below: BlockId) -> Option<(f32, bool)> {
     let layers = f32::from(SNOW_LAYERS);
+    // **A whole block of snow is snow a block deep**, and said so. It is not
+    // a layer (`fallen_snow` answers `None` for it, as for any cube), so a
+    // plant in a field the snowfall had filled to eight eighths -- a layer
+    // that whole is written back as the block -- found every column round it
+    // saying nothing, took nought for its drift and stood in a pit the depth
+    // of the field: the owner's "ямы вокруг растений в снегу 8/8".
+    if here == crate::types::BLOCK_SNOW {
+        return Some((1.0, true));
+    }
     match fallen_snow(here) {
         Some(0) => snow_floor(under).map(|rest| (rest - 1.0, true)),
         Some(eighths) => Some((f32::from(eighths) / layers, true)),

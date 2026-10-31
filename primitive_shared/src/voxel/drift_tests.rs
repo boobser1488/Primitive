@@ -50,6 +50,15 @@ fn a_stool_in_eight_eighths_is_buried_and_walked_over() {
     assert_eq!(top, 2.0, "a stool in a block of snow is not under a whole block of it");
 }
 
+/// "Ямы вокруг растений в снегу 8/8": a field filled to a whole block of
+/// snow is the block, not a layer, and a tuft in it took the field's
+/// columns for saying nothing and stood in a pit a block deep.
+#[test]
+fn a_tuft_in_a_field_of_whole_snow_blocks_is_buried_level_with_the_field() {
+    let world = field(crate::types::BLOCK_SNOW, &[((0, 1, 0), BLOCK_TALL_GRASS)]);
+    assert_eq!(drift_in(BLOCK_TALL_GRASS, |dx, dy, dz| world(dx, 1 + dy, dz)), SNOW_LAYERS);
+}
+
 #[test]
 fn a_tuft_in_a_meadow_of_tufts_still_stands_in_the_snow_of_the_meadow() {
     // Every cell round it a tuft too, and the snow two cells off.
