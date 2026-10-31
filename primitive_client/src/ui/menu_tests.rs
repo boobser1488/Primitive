@@ -1879,7 +1879,9 @@ fn not_one_vertex_of_the_desktop_menu_moved() {
     // a seed and an age, the panel is as tall as the worlds in it
     // (rule 2 in `widgets`) with the title following it down, and an
     // unchosen world's name is written in the bright ink.
-    ("worlds", 756, 16565993470993221952, 11747939613809064787),
+    // ...and RENAME is SETTINGS (`Msg::Settings`), which is what the
+    // screen behind it had become: two letters more, all three numbers.
+    ("worlds", 780, 17511415223838381800, 7927511483369923235),
     // Two placeholders where there were none, and the seed row no
     // longer writing its fallback into the field as if it were a
     // value: the vertex count is the writing that is now there and
@@ -1931,7 +1933,10 @@ fn not_one_vertex_of_the_desktop_menu_moved() {
     // ...and what the row being worked on does on a card of its own
     // under the form, as tall as its words (`Menu::explain_under`), wrapped
     // at the body size where it was one line of small print.
-    ("rename_world", 990, 11452279956486814041, 37731160201629027),
+    // ...and it is the world's SETTINGS now: two rows more, the recipe
+    // book and the give page (`journal::Pages`), a SAVE where RENAME was
+    // and WORLD SETTINGS over it.
+    ("rename_world", 1140, 16129735246539507467, 1508663603138887183),
     // Shape only, as the world list.
     ("servers", 738, 5453785828851715765, 9974297361123288511),
     // Shape only: SAVE and CANCEL on the panel's two halves.
@@ -2437,6 +2442,7 @@ fn a_worlds_row_says_the_day_the_season_the_size_and_when_it_was_played() {
         ground_events: primitive_shared::upheaval::Frequency::Rare,
         grass: primitive_shared::meadow::Density::default(),
         commands: true,
+        pages: Default::default(),
         landing: None,
         world_time: Some(93.5),
         bytes: 3_300_000,
@@ -2474,6 +2480,7 @@ fn a_world_nobody_has_opened_says_so_and_stops() {
         ground_events: primitive_shared::upheaval::Frequency::Rare,
         grass: primitive_shared::meadow::Density::default(),
         commands: true,
+        pages: Default::default(),
         landing: None,
         world_time: None,
         bytes: 0,
@@ -2594,6 +2601,35 @@ fn the_name_screen_is_typed_into_on_a_phone_through_the_box_it_draws() {
         assert!(rect.height() >= layout.finger() - 1e-4, "{wanted:?} is {} tall", rect.height());
         menu.set_cursor(Some((rect.centre_x(), rect.centre_y())));
         assert_eq!(menu.hovered().cloned(), Some(wanted));
+    }
+}
+
+/// A world's SETTINGS carry the book's two switches under the commands,
+/// each answering where it is drawn on a desktop and on a phone, and the
+/// line under the panel says what the one just pressed now means.
+#[test]
+fn a_worlds_settings_switch_the_book_and_the_give_page_where_they_are_drawn() {
+    for layout in [widgets::Layout::desktop(), widgets::Layout::touch_for_screen(PHONE, 1.5)] {
+        let fixture = Fixture::new();
+        let mut menu = Menu::new(ServerList::default());
+        menu.screen = Screen::Worlds;
+        menu.apply(Action::RenameWorld(0));
+        menu.type_char('A');
+        let ctx = MenuContext { layout, ..fixture.ctx() };
+        let _ = menu.build(&ctx);
+        let commands = hot_rect(&menu, &Action::ToggleCommands).expect("no commands switch in the settings");
+        let mut above = commands;
+        for (action, row) in [(Action::ToggleRecipes, FormRow::Recipes), (Action::ToggleGive, FormRow::Give)] {
+            let rect = hot_rect(&menu, &action).unwrap_or_else(|| panic!("no {action:?} in a world's settings"));
+            assert!(rect.y1 <= above.y0 + 1e-4, "{action:?} at {rect:?} is not under the row above it at {above:?}");
+            assert!(rect.height() >= layout.finger() - 1e-4, "{action:?} is {} tall", rect.height());
+            menu.set_cursor(Some((rect.centre_x(), rect.centre_y())));
+            assert_eq!(menu.hovered().cloned(), Some(action.clone()));
+            menu.apply(action);
+            assert_eq!(menu.explaining, row, "the line under the panel is not about the switch just pressed");
+            above = rect;
+        }
+        assert_eq!(menu.world_pages, crate::ui::journal::Pages { recipes: false, give: false });
     }
 }
 

@@ -56,6 +56,7 @@ use primitive_shared::season::{self, Season};
 use primitive_shared::upheaval::Frequency;
 use primitive_shared::worldgen::{PlanetSize, Preset, Scale, Zone};
 
+use crate::ui::journal::Pages;
 use crate::ui::lang::{Language, Msg};
 
 /// What `world.toml` holds.
@@ -124,6 +125,10 @@ struct WorldMeta {
     /// yesterday would otherwise find it refused today with nothing on
     /// the screen to say why. A new world writes `false` (`create_at`).
     commands: bool,
+    /// Which pages of the book it keeps (`journal::Pages`). **Absent is
+    /// both**, which is what every world had before the switches.
+    #[serde(default)]
+    pages: Pages,
     /// Where it was landed from orbit, degrees north and east, or nothing
     /// for the zone's own landing. Written once, before the world is first
     /// played (`set_landing`), because it is where the world is cut from the
@@ -146,6 +151,7 @@ impl Default for WorldMeta {
             ground_events: Frequency::default(),
             grass: Density::default(),
             commands: true,
+            pages: Pages::default(),
             landing: None,
             last_played: 0,
         }
@@ -184,6 +190,9 @@ pub struct World {
     /// `RunOptions::local_operator` and refuses every operator command the
     /// way a shared server refuses a guest's.
     pub commands: bool,
+    /// Whether the recipe book and the give page are in its journal: the
+    /// world's settings, beside the commands. See `journal::Pages`.
+    pub pages: Pages,
     /// Where it was landed from orbit, degrees north and east, or nothing
     /// for the zone's own landing. Written once, before the world is first
     /// played (`set_landing`), because it is where the world is cut from the
@@ -368,6 +377,7 @@ impl Worlds {
                         ground_events: meta.ground_events,
                         grass: meta.grass,
                         commands: meta.commands,
+                        pages: meta.pages,
                         landing: meta.landing,
                         world_time: read_clock(&directory),
                         bytes: directory_bytes(&directory),
@@ -492,6 +502,7 @@ impl Worlds {
             ground_events: Frequency::default(),
             grass: Density::default(),
             commands: false,
+            pages: Pages::default(),
             landing: None,
             last_played: 0,
         };
@@ -509,6 +520,7 @@ impl Worlds {
                 ground_events: Frequency::default(),
                 grass: Density::default(),
                 commands: false,
+                pages: Pages::default(),
                 landing: None,
                 world_time: None,
                 bytes: directory_bytes(&directory),
@@ -545,6 +557,7 @@ impl Worlds {
             ground_events: world.ground_events,
             grass: world.grass,
             commands: world.commands,
+            pages: world.pages,
             landing: world.landing,
             last_played: world.last_played,
         };
@@ -585,6 +598,7 @@ impl Worlds {
             ground_events: source.ground_events,
             grass: source.grass,
             commands: source.commands,
+            pages: source.pages,
             landing: source.landing,
             last_played: source.last_played,
         };
@@ -600,6 +614,7 @@ impl Worlds {
             ground_events: source.ground_events,
             grass: source.grass,
             commands: source.commands,
+            pages: source.pages,
             landing: source.landing,
             world_time: read_clock(&directory),
             bytes: directory_bytes(&directory),
@@ -647,6 +662,7 @@ impl Worlds {
             ground_events: frequency,
             grass: world.grass,
             commands: world.commands,
+            pages: world.pages,
             landing: world.landing,
             last_played: world.last_played,
         };
@@ -671,6 +687,7 @@ impl Worlds {
             ground_events: world.ground_events,
             grass: density,
             commands: world.commands,
+            pages: world.pages,
             landing: world.landing,
             last_played: world.last_played,
         };
@@ -693,6 +710,29 @@ impl Worlds {
             ground_events: world.ground_events,
             grass: world.grass,
             commands: on,
+            pages: world.pages,
+            landing: world.landing,
+            last_played: world.last_played,
+        };
+        write_meta(&world.directory, &meta)
+    }
+
+    /// Keeps or takes away the recipe book and the give page, and writes
+    /// it down. See `journal::Pages`. Read when the world is next entered.
+    pub fn set_pages(&mut self, index: usize, pages: Pages) -> Result<(), String> {
+        let world = self.worlds.get_mut(index).ok_or_else(|| "no such world".to_string())?;
+        world.pages = pages;
+        let meta = WorldMeta {
+            name: world.name.clone(),
+            seed: world.seed,
+            preset: world.preset,
+            zone: world.zone,
+            scale: world.scale,
+            planet: world.planet,
+            ground_events: world.ground_events,
+            grass: world.grass,
+            commands: world.commands,
+            pages,
             landing: world.landing,
             last_played: world.last_played,
         };
@@ -713,6 +753,7 @@ impl Worlds {
             ground_events: world.ground_events,
             grass: world.grass,
             commands: world.commands,
+            pages: world.pages,
             landing: world.landing,
             last_played: world.last_played,
         };
@@ -737,6 +778,7 @@ impl Worlds {
             ground_events: world.ground_events,
             grass: world.grass,
             commands: world.commands,
+            pages: world.pages,
             landing: world.landing,
             last_played: now,
         };
@@ -885,6 +927,7 @@ fn adopt(directory: &Path) -> Option<World> {
         grass: Density::default(),
         // From before the switch, so it keeps what it had. See `WorldMeta::commands`.
         commands: true,
+        pages: Pages::default(),
         landing: None,
         world_time: read_clock(directory),
         bytes: directory_bytes(directory),

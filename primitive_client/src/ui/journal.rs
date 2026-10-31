@@ -289,6 +289,9 @@ pub struct Journal {
     /// that was always there. Of the two, only one is ever wrong in the
     /// direction of offering something that cannot work.
     operator: bool,
+    /// Which of the two pages a world may go without it keeps
+    /// ([`Pages`]): set on entering a world, everything on for a server.
+    pages: Pages,
     cursor: Option<(f32, f32)>,
     drag: Option<Drag>,
     second: Option<Second>,
@@ -408,6 +411,36 @@ const FIX_RANGE: f32 = primitive_shared::trail::SIGHT as f32;
 /// one word, and bringing back its test from before 2026-10-23,
 /// `there_is_no_you_are_here_until_the_player_has_a_mark_of_their_own_in_sight`.
 const ARROW_NEEDS_A_MARK: bool = false;
+
+/// The two pages of the book a world can be played without, chosen in its
+/// settings (`World::pages`, the world list's SETTINGS).
+///
+/// **The recipe book**, because the other way to play this game is the way
+/// it was played before the book: what can be made is found by trying, and
+/// a player who wants that wants the page gone, not merely unopened -- it
+/// sits under the making column and on a phone's glass, one thumb away.
+/// **The give page**, because commands and the page are two different
+/// things to want: an operator who keeps `/time` and `/tp` for building
+/// may not want a menu of every block in the game in the same book as
+/// the map. With it off `/give` in the chat still works; the switch takes
+/// the page away, not the right.
+///
+/// The map is not here: it is a thing carried, and the page is the hide in
+/// the pack (`Journal::carries_map`). On a server both are always kept --
+/// a server's rules are its own, and nothing yet says them to the client.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
+pub struct Pages {
+    pub recipes: bool,
+    pub give: bool,
+}
+
+/// **Both on**: every world written before the switches, and every new one.
+impl Default for Pages {
+    fn default() -> Self {
+        Self { recipes: true, give: true }
+    }
+}
 
 impl Journal {
     pub fn new() -> Self {
@@ -534,6 +567,16 @@ impl Journal {
         self.book.detailed = detailed;
     }
 
+    /// The world's own choice of pages ([`Pages`]), told on entering it.
+    /// A page taken away while it is open is shut, as the operator page is
+    /// when the server takes that away.
+    pub fn set_pages(&mut self, pages: Pages) {
+        self.pages = pages;
+        if self.open.is_some_and(|tab| !self.reachable(tab)) {
+            self.close();
+        }
+    }
+
     pub fn set_operator(&mut self, yes: bool) {
         self.operator = yes;
         if !yes && self.open == Some(Tab::Give) {
@@ -575,9 +618,9 @@ impl Journal {
     /// there is, is a hide in your bag.
     fn reachable(&self, tab: Tab) -> bool {
         match tab {
-            Tab::Give => self.operator,
+            Tab::Give => self.operator && self.pages.give,
             Tab::Map => self.carries_map,
-            Tab::Recipes => true,
+            Tab::Recipes => self.pages.recipes,
         }
     }
 
@@ -1189,6 +1232,8 @@ impl Journal {
         // ...and whether the give tab is in the row, or the header would
         // not be redrawn the moment the server answers.
         self.operator.hash(&mut h);
+        // ...and which pages the world keeps, for the same reason.
+        self.pages.hash(&mut h);
         // ...and whether the book writes its odds as numbers.
         self.book.detailed.hash(&mut h);
         // ...and where the way out goes, which the phone's hint says.

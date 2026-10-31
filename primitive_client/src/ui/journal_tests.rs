@@ -604,6 +604,34 @@ fn a_player_who_is_not_an_operator_has_no_give_page() {
     assert_eq!(journal.open, Some(Tab::Map), "Tab landed on a page that is not there");
 }
 
+/// A world set to keep no recipe book has none -- no key, no tab, no
+/// stop for the page key -- and one set to keep no give page has none even
+/// for its operator; a page taken away while it is open is shut.
+#[test]
+fn a_world_without_the_book_or_the_give_page_has_neither_even_for_its_operator() {
+    let mut journal = a_journal_with_a_map();
+    journal.set_operator(true);
+    journal.toggle(Tab::Recipes);
+    assert_eq!(journal.open, Some(Tab::Recipes));
+    journal.set_pages(Pages { recipes: false, give: true });
+    assert_eq!(journal.open, None, "the book stayed open after the world took it away");
+    journal.toggle(Tab::Recipes);
+    assert_eq!(journal.open, None, "the recipe key opened a book this world does not keep");
+    assert!(!journal.shown_tabs().contains(&Tab::Recipes), "the book's tab is still in the row");
+    journal.toggle(Tab::Map);
+    for _ in 0..HEADERS.len() {
+        journal.switch_tab();
+        assert_ne!(journal.open, Some(Tab::Recipes), "the page key stopped on the book");
+    }
+
+    journal.set_pages(Pages { recipes: true, give: false });
+    assert!(!journal.shown_tabs().contains(&Tab::Give), "an operator in a world with no give page has one");
+    journal.toggle(Tab::Give);
+    assert_ne!(journal.open, Some(Tab::Give), "the give key opened a page this world does not keep");
+    journal.set_pages(Pages::default());
+    assert!(journal.shown_tabs().contains(&Tab::Give) && journal.shown_tabs().contains(&Tab::Recipes));
+}
+
 #[test]
 fn a_player_with_no_map_has_no_map_page_and_one_who_loses_it_is_not_left_looking_at_it() {
     // "Мини-карты на экране нет и не будет -- карта открывается как

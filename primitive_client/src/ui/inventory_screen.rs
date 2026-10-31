@@ -464,6 +464,11 @@ pub struct InventoryScreen {
     /// See `set_heat`.
     heat: primitive_shared::crafting::Heat,
     pub open: bool,
+    /// The world keeps no recipe book (`journal::Pages::recipes` off): the
+    /// RECIPES button is not drawn and not clicked, and MAP keeps its own
+    /// place rather than sliding into the empty one. Negative so that the
+    /// default -- every test, every server -- is the book.
+    pub no_book: bool,
     /// The slot a click picked up from. The stack stays *in* that slot
     /// until it lands somewhere -- nothing is held in limbo, so closing
     /// the screen at any moment cannot lose it.
@@ -792,7 +797,9 @@ impl InventoryScreen {
         // On a phone they stand under the list of the making page and
         // nowhere else, where the squares of the pack page are not.
         let journal_here = !phone() || self.tab == Tab::Make;
-        if let Some(page) = journal_button_at(cursor, primitive_shared::trail::carries_map(inventory)).filter(|_| journal_here) {
+        if let Some(page) = journal_button_at(cursor, primitive_shared::trail::carries_map(inventory))
+            .filter(|&page| journal_here && !(self.no_book && page == crate::ui::journal::Tab::Recipes))
+        {
             self.release();
             return Some(Intent::Journal(page));
         }
@@ -1171,7 +1178,7 @@ impl InventoryScreen {
             p.panel_header(page_rect(), language.text(self.title()), header_height(), 0.0);
         }
         let carries_map = primitive_shared::trail::carries_map(inventory);
-        tab_row_draw(&mut p, layers, self.tab, self.cursor, inventory.backpack_open(), carries_map, language);
+        tab_row_draw(&mut p, layers, self, inventory.backpack_open(), carries_map, language);
 
         // ---- the health page, which shares nothing below this ----
         //
@@ -2021,15 +2028,8 @@ pub(crate) fn shelter_lines(body: &crate::ui::hud::BodyGauges, language: Languag
 
 /// The row of tabs: the pack's four pages, each a mark and its word, the
 /// one showing in the amber; and at the right end the book's two pages.
-fn tab_row_draw(
-    p: &mut Painter,
-    layers: &FaceLayers,
-    showing: Tab,
-    cursor: Option<(f32, f32)>,
-    backpack_on: bool,
-    carries_map: bool,
-    language: Language,
-) {
+fn tab_row_draw(p: &mut Painter, layers: &FaceLayers, screen: &InventoryScreen, backpack_on: bool, carries_map: bool, language: Language) {
+    let (showing, cursor, no_book) = (screen.tab, screen.cursor, screen.no_book);
     let hovered = |rect: Rect| cursor.is_some_and(|(x, y)| rect.contains(x, y));
     for (index, tab) in tabs().iter().copied().enumerate() {
         let rect = tab_rect(index);
@@ -2056,7 +2056,7 @@ fn tab_row_draw(
     // On a phone, under the making page's list and on no other page -- the
     // click's own rule (`InventoryScreen::click`).
     let journal_here = !phone() || showing == Tab::Make;
-    for page in JOURNAL_PAGES.into_iter().filter(|_| journal_here) {
+    for page in JOURNAL_PAGES.into_iter().filter(|&page| journal_here && !(no_book && page == crate::ui::journal::Tab::Recipes)) {
         if let Some(rect) = journal_button_rect(page, carries_map) {
             // Drawn as tabs of the same row, in the same small print:
             // as buttons they wrote their words at the button size, and on

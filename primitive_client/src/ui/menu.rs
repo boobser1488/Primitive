@@ -759,6 +759,10 @@ pub enum FormRow {
     /// «Команды и тестирование»: whether the world's player is its
     /// operator. See `World::commands`.
     Commands,
+    /// Whether the recipe book is in the world's journal (`journal::Pages`).
+    Recipes,
+    /// Whether the give page is (`journal::Pages`).
+    Give,
 }
 
 /// Which field of the current form has focus.
@@ -1883,6 +1887,11 @@ pub enum Action {
     /// Turn «команды и тестирование» on or off, on the new-world form or
     /// in a world's settings. See `World::commands`.
     ToggleCommands,
+    /// Keep or take away the recipe book, in a world's settings. See
+    /// `journal::Pages`.
+    ToggleRecipes,
+    /// Keep or take away the give page, in a world's settings.
+    ToggleGive,
     /// Roll a seed into the new-world form's seed box. See `random_seed`.
     RollSeed,
     /// Land the world in this row of the list where the orbit's mark is,
@@ -2039,6 +2048,10 @@ pub struct Menu {
     /// settings are open -- lets its player use the chat's commands. Off
     /// for a new world; see `World::commands`.
     pub world_commands: bool,
+    /// Which pages of the book the world whose settings are open keeps.
+    /// See `journal::Pages`. Filled from the world by `main.rs`, as the
+    /// name and the commands are.
+    pub world_pages: crate::ui::journal::Pages,
     /// Which row the line under the form is explaining: whichever was
     /// touched last.
     ///
@@ -2403,6 +2416,22 @@ fn grass_label(density: Density) -> Msg {
     }
 }
 
+fn recipes_help(on: bool) -> Msg {
+    if on {
+        Msg::RecipeBookOnHelp
+    } else {
+        Msg::RecipeBookOffHelp
+    }
+}
+
+fn give_help(on: bool) -> Msg {
+    if on {
+        Msg::GivePageOnHelp
+    } else {
+        Msg::GivePageOffHelp
+    }
+}
+
 fn commands_help(on: bool) -> Msg {
     if on {
         Msg::CommandsOnHelp
@@ -2565,6 +2594,7 @@ impl Menu {
             world_events: Frequency::default(),
             world_grass: Density::default(),
             world_commands: false,
+            world_pages: crate::ui::journal::Pages::default(),
             explaining: FormRow::default(),
             focus: Field::Name,
             editing_username: false,
@@ -3777,6 +3807,14 @@ impl Menu {
                 self.world_commands = !self.world_commands;
                 self.explaining = FormRow::Commands;
             }
+            Action::ToggleRecipes => {
+                self.world_pages.recipes = !self.world_pages.recipes;
+                self.explaining = FormRow::Recipes;
+            }
+            Action::ToggleGive => {
+                self.world_pages.give = !self.world_pages.give;
+                self.explaining = FormRow::Give;
+            }
             Action::RollSeed => {
                 // Into the box, not straight into a world: the number is
                 // the one thing about a world a player can write down and
@@ -4727,7 +4765,7 @@ impl Menu {
         let actions = [
             (say(ctx, Msg::Play), Action::PlayWorld(selected), any),
             (say(ctx, Msg::New), Action::NewWorld, true),
-            (say(ctx, Msg::Rename), Action::RenameWorld(selected), any),
+            (say(ctx, Msg::Settings), Action::RenameWorld(selected), any),
             (say(ctx, Msg::CopyWorld), Action::CopyWorld(selected), any),
             (say(ctx, Msg::Delete), Action::AskDeleteWorld(selected), any),
             (say(ctx, Msg::Back), Action::Back, true),
@@ -4844,17 +4882,20 @@ impl Menu {
     ) {
         let layout = ctx.layout;
         self.backdrop(p, ctx);
+        // **SAVE, not RENAME**: the screen is the world's settings now --
+        // its name and three switches -- and a button that said RENAME
+        // read as a button that would leave the switches as they were.
         let actions = [
-            (say(ctx, Msg::Rename), Action::CommitRename(index), !self.name_input.text().trim().is_empty()),
+            (say(ctx, Msg::Save), Action::CommitRename(index), !self.name_input.text().trim().is_empty()),
             (say(ctx, Msg::Cancel), Action::Cancel, true),
         ];
         let help = say(ctx, crate::ui::lang::by_input(Msg::RenameFormHelp, Msg::RenameFormHelpTouch));
         let frame = Frame::of(layout, layout.panel_half_width(0.95), &actions.iter().map(|a| a.0).collect::<Vec<_>>(), help, true);
         if frame.titled {
-            self.title(p, layout, say(ctx, Msg::RenameThisWorld));
+            self.title(p, layout, say(ctx, Msg::WorldSettings));
         }
-        let rows = FormRows::in_frame(layout, 2, &frame, (0.22, 0.08, 0.03));
-        let panel = Rect::new(frame.body.x0, rows.panel_bottom(2), frame.body.x1, rows.top);
+        let rows = FormRows::in_frame(layout, 4, &frame, (0.22, 0.08, 0.03));
+        let panel = Rect::new(frame.body.x0, rows.panel_bottom(4), frame.body.x1, rows.top);
         p.panel(panel);
         let pad = layout.at(STEP * 2.5);
         let (label_x, label_y, rect) = rows.row(panel, pad, 0);
@@ -4868,9 +4909,26 @@ impl Menu {
         p.text(&label, label_x, label_y, size, widgets::ink::faded());
         let value = say(ctx, if self.world_commands { Msg::On } else { Msg::Off });
         self.add_button(p, cursor, rect, value, Action::ToggleCommands, true);
+        // The book's two pages a world can go without (`journal::Pages`),
+        // under the commands they are most often wanted beside.
+        let pages = self.world_pages;
+        for (row, name, on, action) in
+            [(2, Msg::RecipeBook, pages.recipes, Action::ToggleRecipes), (3, Msg::GivePage, pages.give, Action::ToggleGive)]
+        {
+            let (label_x, label_y, rect) = rows.row(panel, pad, row);
+            let (label, size) = rows.label(say(ctx, name));
+            p.text(&label, label_x, label_y, size, widgets::ink::faded());
+            let value = say(ctx, if on { Msg::On } else { Msg::Off });
+            self.add_button(p, cursor, rect, value, action, true);
+        }
         // What the row being worked on does, under the panel -- or the
         // notice, which takes the help line's place on the bar.
-        let explained = if self.explaining == FormRow::Commands { commands_help(self.world_commands) } else { Msg::NameHelp };
+        let explained = match self.explaining {
+            FormRow::Commands => commands_help(self.world_commands),
+            FormRow::Recipes => recipes_help(pages.recipes),
+            FormRow::Give => give_help(pages.give),
+            _ => Msg::NameHelp,
+        };
         self.explain_under(p, layout, panel, frame.body.y0, say(ctx, explained));
         self.action_bar(p, cursor, ctx, &frame, actions.to_vec(), help, None);
     }
@@ -4998,6 +5056,8 @@ impl Menu {
             FormRow::Events => events_help(self.world_events),
             FormRow::Grass => Msg::GrassDensityHelp,
             FormRow::Commands => commands_help(self.world_commands),
+            // Not rows of the new-world form; a world is made with both.
+            FormRow::Recipes | FormRow::Give => Msg::NameHelp,
         };
         self.explain_under(p, layout, panel, frame.body.y0, say(ctx, explained));
         self.action_bar(p, cursor, ctx, &frame, actions.to_vec(), help, None);

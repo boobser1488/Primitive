@@ -1586,6 +1586,11 @@ pub struct Holding {
     /// Something in the hand a hand can throw (`throwing::throwable`): the
     /// act button is THROW when nothing else wants it (`act_for`).
     pub throw: bool,
+    /// The world keeps no recipe book (`journal::Pages`), so RECIPES is not
+    /// on the glass: the one condition the button has, and not one about
+    /// the hands -- but the same gate, because it is the same question of
+    /// what is shown. Negative so that the default is the book.
+    pub no_book: bool,
 }
 
 /// What the one act button is (`settings::Emits::Act`, which says why there
@@ -1749,6 +1754,7 @@ pub fn act_for_at(
 fn wanted_for(emits: crate::settings::Emits, holding: Holding) -> bool {
     match emits {
         crate::settings::Emits::Guard => holding.shield,
+        crate::settings::Emits::Key(crate::platform::Key::KeyB) => !holding.no_book,
         _ => true,
     }
 }

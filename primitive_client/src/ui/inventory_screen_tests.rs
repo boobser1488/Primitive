@@ -1245,6 +1245,19 @@ fn pressing_recipes_with_a_stack_in_hand_puts_the_stack_back() {
     assert_eq!(screen.held(), None, "the stack stayed in hand across the book");
 }
 
+/// In a world that keeps no recipe book the pack's RECIPES is not there to
+/// press: a click where it stands elsewhere is not a way into the book.
+#[test]
+fn recipes_is_not_pressed_in_a_world_without_the_book() {
+    let pack = stocked();
+    let mut screen = InventoryScreen::new();
+    screen.open = true;
+    screen.no_book = true;
+    let rect = journal_button_rect(crate::ui::journal::Tab::Recipes, false).expect("RECIPES");
+    screen.set_cursor(Some((rect.centre_x(), rect.centre_y())));
+    assert_ne!(screen.click(&pack, Button::Left, false), Some(Intent::Journal(crate::ui::journal::Tab::Recipes)));
+}
+
 #[test]
 fn closing_mid_move_forgets_the_pick_up() {
     let mut screen = InventoryScreen::new();

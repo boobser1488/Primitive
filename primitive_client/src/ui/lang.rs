@@ -322,10 +322,11 @@ pub enum Msg {
     SeasonSummer,
     SeasonAutumn,
     SeasonWinter,
-    /// The two things a world list has always been missing.
-    Rename,
+    /// The two things a world list has always been missing -- the second
+    /// is the world's SETTINGS now (`Msg::Settings`), which began as a
+    /// rename and grew three switches.
     CopyWorld,
-    RenameThisWorld,
+    WorldSettings,
     /// What a copy is called: the original's name and this after it.
     CopySuffix,
     WorldsHelpWithRename,
@@ -1381,6 +1382,14 @@ pub enum Msg {
     /// The line under the form, switched on and switched off.
     CommandsOnHelp,
     CommandsOffHelp,
+    /// The world's two pages it can go without (`journal::Pages`), and the
+    /// line under each, on and off.
+    RecipeBook,
+    GivePage,
+    RecipeBookOnHelp,
+    RecipeBookOffHelp,
+    GivePageOnHelp,
+    GivePageOffHelp,
     // ---- the door: the sealed connection, passwords, a server's windows ----
     /// The band under a server window's title, before the server's name:
     /// this window is the server's and not the game's. See
@@ -1608,12 +1617,11 @@ pub const STRINGS: &[Line] = &[
     Line { msg: Msg::SeasonSummer, en: "summer",        simple: "summer",    ru: "лето", pl: "lato" },
     Line { msg: Msg::SeasonAutumn, en: "autumn",        simple: "autumn",    ru: "осень", pl: "jesień" },
     Line { msg: Msg::SeasonWinter, en: "winter",        simple: "winter",    ru: "зима", pl: "zima" },
-    Line { msg: Msg::Rename,       en: "RENAME",        simple: "CHANGE NAME", ru: "ПЕРЕИМЕНОВАТЬ", pl: "ZMIEŃ NAZWĘ" },
     Line { msg: Msg::CopyWorld,    en: "COPY",          simple: "MAKE A SPARE", ru: "КОПИЯ", pl: "KOPIA" },
-    Line { msg: Msg::RenameThisWorld, en: "RENAME THIS WORLD", simple: "CHANGE THIS WORLD'S NAME", ru: "ПЕРЕИМЕНОВАТЬ МИР", pl: "ZMIEŃ NAZWĘ ŚWIATA" },
+    Line { msg: Msg::WorldSettings, en: "WORLD SETTINGS", simple: "THIS WORLD'S SETTINGS", ru: "НАСТРОЙКИ МИРА", pl: "USTAWIENIA ŚWIATA" },
     // A space in front, because it is stuck on the end of a name.
     Line { msg: Msg::CopySuffix,   en: " (copy)",       simple: " (spare)",  ru: " (копия)", pl: " (kopia)" },
-    Line { msg: Msg::WorldsHelpWithRename, en: "enter play   N new   R rename   C copy   del remove", simple: "enter play   N make one   R rename   C spare   del remove", ru: "ввод играть   N создать   R переименовать   C копия   del удалить", pl: "enter graj   N nowy   R nazwa   C kopia   del usuń" },
+    Line { msg: Msg::WorldsHelpWithRename, en: "enter play   N new   R settings   C copy   del remove", simple: "enter play   N make one   R settings   C spare   del remove", ru: "ввод играть   N создать   R настройки   C копия   del удалить", pl: "enter graj   N nowy   R ustawienia   C kopia   del usuń" },
     Line { msg: Msg::WorldScale,   en: "HOW BIG THE WORLD IS", simple: "HOW BIG THE WORLD IS", ru: "РАЗМЕР МИРА", pl: "WIELKOŚĆ ŚWIATA" },
     Line { msg: Msg::ScaleLandforms, en: "A PLANET",    simple: "A WHOLE PLANET", ru: "ПЛАНЕТА", pl: "PLANETA" },
     Line { msg: Msg::ScaleEarth,   en: "A PLANET, NO HILL COUNTRY", simple: "A PLANET, FLATTER", ru: "ПЛАНЕТА БЕЗ ХОЛМОВ", pl: "PLANETA BEZ WZGÓRZ" },
@@ -1622,8 +1630,8 @@ pub const STRINGS: &[Line] = &[
     Line { msg: Msg::ScaleEarthHelp, en: "the same planet as it was drawn before the hill country -- for a world begun then", simple: "the same big world, the way it looked before the hills were added", ru: "та же планета, как её рисовали до холмов -- для мира, начатого тогда", pl: "ta sama planeta sprzed wzgórz -- dla świata zaczętego wtedy" },
     Line { msg: Msg::ScaleRegionalHelp, en: "islands a kilometre across and weather that turns over every seven: everything is a walk away", simple: "small islands close together: everything is a short walk", ru: "острова в километр и погода, меняющаяся каждые семь: до всего рукой подать", pl: "wyspy po kilometrze, pogoda co siedem: wszędzie dojdziesz pieszo" },
     Line { msg: Msg::NameHelp,     en: "what this world will be called in the list", simple: "what to call it in the list", ru: "как этот мир будет называться в списке", pl: "jak ten świat będzie się nazywał na liście" },
-    Line { msg: Msg::RenameFormHelp, en: "enter renames   esc cancels", simple: "enter renames   esc goes back", ru: "ввод переименовывает   esc отменяет", pl: "enter zmienia nazwę   esc anuluje" },
-    Line { msg: Msg::RenameFormHelpTouch, en: "tap RENAME, or tap beside the panel to go back", simple: "tap RENAME, or tap outside to go back", ru: "коснитесь ПЕРЕИМЕНОВАТЬ или рядом с панелью, чтобы выйти", pl: "dotknij ZMIEŃ NAZWĘ lub obok panelu, by wyjść" },
+    Line { msg: Msg::RenameFormHelp, en: "enter saves   esc cancels", simple: "enter keeps it   esc goes back", ru: "ввод сохраняет   esc отменяет", pl: "enter zapisuje   esc anuluje" },
+    Line { msg: Msg::RenameFormHelpTouch, en: "tap SAVE, or tap beside the panel to go back", simple: "tap KEEP IT, or tap outside to go back", ru: "коснитесь СОХРАНИТЬ или рядом с панелью, чтобы выйти", pl: "dotknij ZAPISZ lub obok panelu, by wyjść" },
 
     Line { msg: Msg::CannotBeUndone, en: "this cannot be undone", simple: "you cannot undo this", ru: "это нельзя отменить", pl: "tego nie można cofnąć" },
     Line { msg: Msg::ConfirmHelp,  en: "Y confirms   N or esc cancels", simple: "Y means yes   N or esc means no", ru: "Y подтвердить   N или esc отменить", pl: "Y potwierdza   N lub esc anuluje" },
@@ -2557,6 +2565,12 @@ pub const STRINGS: &[Line] = &[
     Line { msg: Msg::GrassShort, en: "GRASS", simple: "GRASS", ru: "ТРАВА", pl: "TRAWA" },
     Line { msg: Msg::CommandsOnHelp, en: "chat commands work here: /time, /give, /tp, /fly", simple: "you can type /give, /time and other cheats in chat", ru: "команды чата работают: /time, /give, /tp, /fly", pl: "komendy czatu działają: /time, /give, /tp, /fly" },
     Line { msg: Msg::CommandsOffHelp, en: "a plain survival world: chat commands are refused", simple: "no cheats: commands in chat do nothing", ru: "обычное выживание: команды чата не работают", pl: "zwykłe przetrwanie: komendy czatu nie działają" },
+    Line { msg: Msg::RecipeBook, en: "RECIPE BOOK", simple: "RECIPE BOOK", ru: "КНИГА РЕЦЕПТОВ", pl: "KSIĘGA PRZEPISÓW" },
+    Line { msg: Msg::GivePage, en: "GIVE TAB", simple: "GIVE TAB", ru: "ВКЛАДКА ВЫДАЧИ", pl: "ZAKŁADKA WYDAWANIA" },
+    Line { msg: Msg::RecipeBookOnHelp, en: "the book of what can be made opens from the pack", simple: "you can look up how to make things in the book", ru: "книга того, что можно сделать, открывается из рюкзака", pl: "księga tego, co można zrobić, otwiera się z plecaka" },
+    Line { msg: Msg::RecipeBookOffHelp, en: "no recipe book: what can be made is found by trying", simple: "no recipe book: find out how to make things yourself", ru: "без книги рецептов: что можно сделать, находится пробой", pl: "bez księgi przepisów: co da się zrobić, odkrywasz próbując" },
+    Line { msg: Msg::GivePageOnHelp, en: "with commands on, the journal has a page that hands out any block", simple: "with cheats on, a page in the book gives you any block", ru: "с командами в журнале есть страница, выдающая любой блок", pl: "z komendami dziennik ma stronę, która wydaje dowolny blok" },
+    Line { msg: Msg::GivePageOffHelp, en: "no give page, even with commands on - /give in the chat still works", simple: "no give page - with cheats on, /give in chat still works", ru: "без страницы выдачи даже с командами - /give в чате работает", pl: "bez strony wydawania nawet z komendami - /give w czacie działa" },
     Line { msg: Msg::Notice(Notice::DroughtSigns), en: "hot days and no clouds coming: the bare earth is cracking. A drought is near - water the fields, fill the jugs", simple: "it is hot and dry and the ground cracks - a drought is coming, get water", ru: "жара который день, облаков нет, голая земля трескается: близится засуха - полейте поле, наберите воды", pl: "upał od dni, chmur brak, goła ziemia pęka: nadchodzi susza - podlej pole, nabierz wody" },
     Line { msg: Msg::Notice(Notice::DroughtBites), en: "drought: the grass is yellowing, a field with no water near it will die, shallow water is going down", simple: "drought - fields with no water die, grass and fire burn fast", ru: "засуха: трава желтеет, поле без воды рядом погибнет, мелкая вода уходит", pl: "susza: trawa żółknie, pole bez wody w pobliżu zginie, płytka woda opada" },
     Line { msg: Msg::Notice(Notice::DroughtBroke), en: "the drought has broken", simple: "the drought is over", ru: "засуха кончилась", pl: "susza się skończyła" },

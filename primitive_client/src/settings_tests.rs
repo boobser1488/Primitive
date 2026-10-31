@@ -336,6 +336,7 @@ fn test_world() -> crate::logic::worlds::World {
         ground_events: primitive_shared::upheaval::Frequency::Rare,
         grass: primitive_shared::meadow::Density::default(),
         commands: true,
+        pages: Default::default(),
         landing: None,
         world_time: None,
         bytes: 0,

@@ -288,6 +288,7 @@ fn delete_refuses_a_directory_that_is_not_a_world() {
         ground_events: Frequency::Rare,
         grass: primitive_shared::meadow::Density::default(),
         commands: true,
+        pages: Default::default(),
         landing: None,
         world_time: None,
         bytes: 0,
@@ -316,6 +317,7 @@ fn delete_refuses_a_path_outside_the_saves_root() {
         ground_events: Frequency::Rare,
         grass: primitive_shared::meadow::Density::default(),
         commands: true,
+        pages: Default::default(),
         landing: None,
         world_time: None,
         bytes: 0,
@@ -427,6 +429,7 @@ fn ages_read_as_something_a_person_would_say() {
         ground_events: Frequency::Rare,
         grass: primitive_shared::meadow::Density::default(),
         commands: true,
+        pages: Default::default(),
         landing: None,
         world_time: None,
         bytes: 0,
@@ -467,6 +470,7 @@ fn a_clock_that_went_backwards_does_not_produce_nonsense() {
         ground_events: Frequency::Rare,
         grass: primitive_shared::meadow::Density::default(),
         commands: true,
+        pages: Default::default(),
         landing: None,
         world_time: None,
         bytes: 0,
@@ -690,6 +694,39 @@ fn the_commands_switch_survives_a_reload_and_every_other_rewrite_of_world_toml()
     assert!(Worlds::load(dir.path()).list()[0].commands);
     worlds.set_commands(index, false).unwrap();
     assert!(!Worlds::load(dir.path()).list()[0].commands);
+}
+
+/// The recipe book and the give page are kept by every world that never
+/// said -- old ones, new ones -- and a world's choice survives a reload and
+/// every other rewrite of world.toml, the commands' test's reason.
+#[test]
+fn the_book_and_the_give_page_are_kept_unless_a_world_says_otherwise_and_its_word_survives_a_reload() {
+    use crate::ui::journal::Pages;
+    let dir = TempDir::new("pages");
+    let mut worlds = Worlds::load(dir.path());
+    let index = worlds.create("Mine", 1, Preset::Normal).unwrap();
+    assert_eq!(worlds.get(index).unwrap().pages, Pages::default());
+    let old = dir.path().join("old");
+    std::fs::create_dir_all(&old).unwrap();
+    std::fs::write(old.join(META), "name = \"Old\"
+seed = 3
+last_played = 0
+").unwrap();
+    let reloaded = Worlds::load(dir.path());
+    let old = reloaded.list().iter().find(|w| w.name == "Old").unwrap();
+    assert_eq!(old.pages, Pages { recipes: true, give: true }, "a world from before the switches lost a page");
+
+    let index = Worlds::load(dir.path()).list().iter().position(|w| w.name == "Mine").unwrap();
+    let mut worlds = Worlds::load(dir.path());
+    let without = Pages { recipes: false, give: false };
+    worlds.set_pages(index, without).unwrap();
+    worlds.mark_played(index);
+    let index = worlds.list().iter().position(|w| w.name == "Mine").unwrap();
+    worlds.rename(index, "Still mine").unwrap();
+    worlds.set_commands(index, true).unwrap();
+    worlds.set_ground_events(index, Frequency::Off).unwrap();
+    let reloaded = Worlds::load(dir.path());
+    assert_eq!(reloaded.list().iter().find(|w| w.name == "Still mine").unwrap().pages, without);
 }
 
 /// "Мир-копия не нашёлся": a world copied for a photograph keeps the

@@ -1972,8 +1972,9 @@ fn run(
                         // would be a retype.
                         if let Some(world) = worlds.get(index) {
                             menu.set_focused_text(&world.name.clone());
-                            // ...and the switch on what the world has.
+                            // ...and the switches on what the world has.
                             menu.world_commands = world.commands;
+                            menu.world_pages = world.pages;
                         }
                     }
 
@@ -1983,6 +1984,9 @@ fn run(
                         // the rename refuses must not take the switch with it.
                         if let Err(e) = worlds.set_commands(index, menu.world_commands) {
                             eprintln!("could not write the world's commands setting: {e}");
+                        }
+                        if let Err(e) = worlds.set_pages(index, menu.world_pages) {
+                            eprintln!("could not write the world's pages setting: {e}");
                         }
                         match worlds.rename(index, &name) {
                             Ok(name) => {
@@ -2983,6 +2987,17 @@ fn run(
                                         Attempt::None => None,
                                     };
                                     journal.begin_session(map_cache);
+                                    // ...and which pages of the book this
+                                    // world keeps: its own choice in
+                                    // singleplayer, all of them on a server
+                                    // (`journal::Pages`). The pack's RECIPES
+                                    // and the glass's follow the journal.
+                                    let pages = match last_attempt {
+                                        Attempt::Singleplayer(index) => worlds.get(index).map(|world| world.pages).unwrap_or_default(),
+                                        Attempt::Server(_) | Attempt::None => ui::journal::Pages::default(),
+                                    };
+                                    journal.set_pages(pages);
+                                    inventory_screen.no_book = !pages.recipes;
                                     // The map closes round the planet as the
                                     // world does: see `ExploredMap::wrap`.
                                     journal.explored.set_wrap(worldgen.wrap());
@@ -4255,6 +4270,7 @@ fn run(
                         throw: inventory
                             .block_in(input.hotbar_slot)
                             .is_some_and(|held| primitive_shared::throwing::throwable(held).is_some()),
+                        no_book: inventory_screen.no_book,
                     });
                     // This player's arrows are drawn from their own flight
                     // while they fly, and every other arrow in the air hisses
