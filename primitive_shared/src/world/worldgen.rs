@@ -9373,6 +9373,19 @@ fn broken_course(hash: u32) -> i32 {
                     continue;
                 }
                 let roll = if hollow { rotted } else { sound };
+                // **A hollow run that cannot reach the chunk is not laid.**
+                // It is at most `MAX_HOLLOW_RUN` long, so a root further out
+                // than that lays nothing here either way -- and skipping it
+                // keeps every column asked about below (`lipped`, which
+                // reads a ramp's reach round it) inside the cache, where
+                // both chunks of a seam read the same ground.
+                let outside = (-lx).max(lx - (CHUNK_SIZE_X as i32 - 1)).max(-lz).max(lz - (CHUNK_SIZE_Z as i32 - 1));
+                if hollow && outside >= MAX_HOLLOW_RUN {
+                    continue;
+                }
+                // Whether the root stands on a lip, which every cell of a
+                // hollow run must agree with (below).
+                let root_lipped = hollow && self.lipped(columns, (origin_x, origin_z), lx, lz);
                 // **A hollow log may lie in a pool**: one or two cells of
                 // standing water over a bed in a wood or a swamp, the log on
                 // the bed and the pool's water through its core
@@ -9452,6 +9465,14 @@ fn broken_course(hash: u32) -> i32 {
                     // over the ground of the next: on a slope a hollow log
                     // is the piece that came to rest on the flat.
                     if hollow && column.height != height {
+                        break;
+                    }
+                    // **...and on lips or off them, all of it.** The slope
+                    // settles a hollow log on a lip into the lip's cell
+                    // (`lips`, a hollow log), and a run half on a lip and
+                    // half on a whole block would be that same broken tube
+                    // a block apart.
+                    if hollow && self.lipped(columns, (origin_x, origin_z), lx + dx, lz + dz) != root_lipped {
                         break;
                     }
                     // **Never through a tree**, asked of the hash that roots

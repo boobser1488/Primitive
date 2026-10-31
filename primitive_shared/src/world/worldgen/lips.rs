@@ -151,6 +151,18 @@
 //!   a quarter to three quarters deep, and a body inside a bush on a slope
 //!   is a body in a bush. Rejected: *the lip under the leaf*, which is a
 //!   bush floating over its own gap, and *the whole block kept*, the plinth.
+//! * **A hollow log settles into the slope**: the lip's cell is the log
+//!   itself, lying on the whole block under it, and the cell it was laid in
+//!   is air. It used to keep its whole block like any log on the ground --
+//!   and the generator kills the turf under deadfall, so what a hillside
+//!   showed was a hollow log on a dirt plinth with the ramp going past it:
+//!   "полые брёвна под собой создают блок земли и не лежат на плавных
+//!   переходах". Settled, it is flush with the terrace above and stands out
+//!   of the low side, which is how a log lies across a bank. A hollow run is
+//!   one tube, so the generator lays a run either all on lip columns or all
+//!   on whole ones ([`WorldGen::lipped`]) and the whole run settles or none
+//!   of it does. Rejected: *the log drawn lowered onto the lip*, the cube
+//!   out of its cell the boulder's paragraph turns down.
 //! * **Anything else keeps the whole block it was put on**: a wall's
 //!   footing, a mound, a sapling's stem (a twig, too thin to flare), a bough
 //!   or a log lying on the ground, a canopy low enough to touch it. Each of
@@ -418,6 +430,22 @@ fn lip_quarters(columns: &ColumnCache, lx: i32, lz: i32, here: Column, (bend, ji
 }
 
 impl WorldGen {
+    /// Whether this column will be cut into a lip -- its own answer, before
+    /// the foot of a rise is minded. Asked by the deadfall, so a hollow run
+    /// lies on lips or on whole blocks and never across both (the module
+    /// note, a hollow log). Nothing is a lip on a scale that lays none.
+    pub(super) fn lipped(&self, columns: &ColumnCache, (origin_x, origin_z): (i32, i32), lx: i32, lz: i32) -> bool {
+        if !self.scale.landformed() {
+            return false;
+        }
+        #[cfg(test)]
+        if LIPS_OFF.with(std::cell::Cell::get) || FEATURES_KEEP_THEIR_STEP.with(std::cell::Cell::get) {
+            return false;
+        }
+        let shape = self.lip_shape(origin_x + lx, origin_z + lz);
+        lip_quarters(columns, lx, lz, columns.at(lx, lz), shape).is_some()
+    }
+
     /// Lowers the top block at the edge of every gentle rise in the chunk.
     /// See the module note.
     pub(super) fn lay_lips(&self, blocks: &mut [BlockId], columns: &ColumnCache, origin_x: i32, origin_z: i32) {
@@ -449,6 +477,12 @@ impl WorldGen {
                 }
                 let height = columns.at(lx, lz).height;
                 if height < 0 || height + 1 >= self.top() {
+                    continue;
+                }
+                // **A hollow log settles into the lip's cell**, on the column's
+                // own answer and not the foot's: the deadfall laid the run on
+                // that answer (`lipped`), so every cell of it settles together.
+                if self.settle_hollow_log(blocks, columns, (origin_x, origin_z), lx, lz, height) {
                     continue;
                 }
                 // **The foot of a rise keeps what the rise needs of it.** A
@@ -508,5 +542,38 @@ impl WorldGen {
                 blocks[ground_index] = cell;
             }
         }
+    }
+
+    /// A hollow log lying on this column's ground, moved down into it. True
+    /// if it was. See the module note, a hollow log.
+    ///
+    /// The ground is the column's own, or the dirt the deadfall left of its
+    /// turf (`place_deadfall`, the dead turf under a trunk) -- which is
+    /// exactly why the log used to stand on a plinth: dirt where the surface
+    /// said grass is "somebody's", and the lip passed it by.
+    fn settle_hollow_log(
+        &self,
+        blocks: &mut [BlockId],
+        columns: &ColumnCache,
+        origin: (i32, i32),
+        lx: i32,
+        lz: i32,
+        height: i32,
+    ) -> bool {
+        let ground_index = Chunk::index(lx as usize, height as usize, lz as usize);
+        let above_index = Chunk::index(lx as usize, height as usize + 1, lz as usize);
+        let log = blocks[above_index];
+        if !crate::hollow::is_hollow_log(log) || !self.lipped(columns, origin, lx, lz) {
+            return false;
+        }
+        let top = columns.at(lx, lz).surface.top;
+        let ground = blocks[ground_index];
+        let dead_turf = ground == BLOCK_DIRT && block_kind(top) == BLOCK_GRASS;
+        if !takes_a_lip(top) || (ground != top && !dead_turf) {
+            return false;
+        }
+        blocks[ground_index] = log;
+        blocks[above_index] = BLOCK_AIR;
+        true
     }
 }

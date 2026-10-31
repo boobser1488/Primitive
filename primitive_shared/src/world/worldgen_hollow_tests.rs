@@ -173,3 +173,39 @@ fn a_hollow_log_the_generator_lays_in_a_pool_is_full_of_the_pool_and_has_nowhere
     eprintln!("{in_pools} hollow log cells in pools in {chunks_seen} chunks of swamp");
     assert!(in_pools > 0, "not one hollow log lies in a pool in {chunks_seen} chunks of swamp");
 }
+
+/// "Полые брёвна под собой создают блок земли и не лежат на плавных
+/// переходах": a hollow log laid on a column the slope cuts a lip into used
+/// to keep the whole block under it -- dead turf, so a dirt plinth with the
+/// ramp going past. Now every one of those lies in the lip's own cell, on the
+/// whole block beneath, and each one on a column with no lip still lies on
+/// it as before.
+#[test]
+fn a_hollow_log_on_a_slope_lies_in_the_slope_and_not_on_a_plinth_of_earth() {
+    let mut settled = 0;
+    for (gen, chunks) in forest_sample() {
+        assert!(gen.scale.landformed(), "the sample is not of a scale that lays lips");
+        for chunk in &chunks {
+            let (origin_x, origin_z) = (chunk.pos.x * CHUNK_SIZE_X as i32, chunk.pos.z * CHUNK_SIZE_Z as i32);
+            let columns = ColumnCache::build(&gen, origin_x, origin_z);
+            for (lx, y, lz, _) in hollow_cells(chunk) {
+                let (x, z) = (lx as i32, lz as i32);
+                let column = columns.at(x, z);
+                if column.height < column.water + 1 {
+                    continue;
+                }
+                if gen.lipped(&columns, (origin_x, origin_z), x, z) {
+                    settled += 1;
+                    assert_eq!(
+                        y as i32, column.height,
+                        "a hollow log at ({}, {y}, {}) sits on its lip column's ground instead of in it",
+                        origin_x + x, origin_z + z
+                    );
+                } else {
+                    assert_eq!(y as i32, column.height + 1, "a hollow log off the slope moved at ({}, {}) ", origin_x + x, origin_z + z);
+                }
+            }
+        }
+    }
+    assert!(settled > 0, "no hollow log in the sample lies on a slope, so this proved nothing");
+}
