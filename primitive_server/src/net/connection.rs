@@ -2247,6 +2247,14 @@ fn swing_in_hand(state: &super::players::PlayerRuntime, block: primitive_shared:
     primitive_shared::dig::swing_seconds_made(block, held.map(|stack| stack.block), held.map(|stack| stack.quality()).unwrap_or_default())
 }
 
+/// How many times a break claims a thing of several cells whose other cells
+/// changed under it while the cell swung at did not (`set_block_from_client`).
+/// What does that is a repaint of a rack's goods (`refresh_rack_block`), a
+/// write a cell, so a second read nearly always finds the thing still; a few
+/// is a bound, not a number anybody should reach. (A door swung changes the
+/// cell swung at as well, and is refused as a rival is.)
+const CLAIM_TRIES: usize = 4;
+
 /// `ClientMessage::SetBlock`: a block put down or broken, decided against the
 /// server's own copy of the cell and the pack. Answers false when the player
 /// was kicked and the connection should stop reading.
@@ -2923,16 +2931,51 @@ pub(crate) fn set_block_from_client(
     // the chest, both passed, both wrote air -- and both went on below to
     // drop it: one placed station, two in the grass. Whoever's write lands
     // second finds the cell changed, is paid nothing, and is shown the cell.
-    let landed = match was {
-        Some(was) => ctx.world.replace_block(global_x, global_y, global_z, was, written),
-        // A cell in no loaded chunk was read as air by every check above;
-        // the write holds it to that.
-        None => ctx.world.replace_block(global_x, global_y, global_z, BLOCK_AIR, written),
-    };
+    //
+    // **...and every other cell of the thing, in the same write**
+    // (`World::replace_blocks`, `crate::structure_rest`). A bed, a door, a
+    // rack, a lean-to is one thing in several cells, and a break at any of
+    // them drops the thing and takes the rest. This claimed only the cell
+    // swung at, and two players at the two ends of one bed each claimed
+    // their own end, each won, each dropped a bed -- and each then found the
+    // other end already gone. Claimed together, the second finds its own end
+    // taken by the first and is paid nothing.
+    //
+    // A cell of the rest that changed while its own did not -- a rack's goods
+    // repainted by the drying in between -- is no rival, and the rest is
+    // read again and the claim made again, a few times; a rival takes the
+    // cell swung at too, and that ends it.
+    let here = (global_x, global_y, global_z);
+    // A cell in no loaded chunk was read as air by every check above; the
+    // write holds it to that.
+    let expected_here = was.unwrap_or(BLOCK_AIR);
+    let mut rest = Vec::new();
+    let mut landed = false;
+    for _ in 0..CLAIM_TRIES {
+        rest = match was {
+            Some(broken) if block_id == BLOCK_AIR => crate::structure_rest(ctx, here, broken),
+            _ => Vec::new(),
+        };
+        landed = if rest.is_empty() {
+            ctx.world.replace_block(global_x, global_y, global_z, expected_here, written)
+        } else {
+            let cells: Vec<_> = std::iter::once((here, expected_here, written))
+                .chain(rest.iter().map(|&(cell, there, ours)| (cell, there, if ours { BLOCK_AIR } else { there })))
+                .collect();
+            ctx.world.replace_blocks(&cells)
+        };
+        if landed || rest.is_empty() || ctx.world.cached_block(global_x, global_y, global_z) != Some(expected_here) {
+            break;
+        }
+    }
     if !landed {
         if (0..primitive_shared::types::CHUNK_SIZE_Y as i32).contains(&global_y) {
-            if let Some(actual) = ctx.world.cached_block(global_x, global_y, global_z) {
-                handle.send(ServerMessage::BlockUpdate(BlockChange { global_x, global_y, global_z, block_id: actual }));
+            // The cell, and the rest of the thing the client may have taken
+            // down with it on its own screen.
+            for (x, y, z) in std::iter::once(here).chain(rest.iter().map(|&(cell, _, _)| cell)) {
+                if let Some(actual) = ctx.world.cached_block(x, y, z) {
+                    handle.send(ServerMessage::BlockUpdate(BlockChange { global_x: x, global_y: y, global_z: z, block_id: actual }));
+                }
             }
         } else {
             handle.send(ServerMessage::Notice { what: primitive_shared::notice::Notice::PastTheEdge });
@@ -3115,10 +3158,20 @@ pub(crate) fn set_block_from_client(
             if primitive_shared::types::is_set_down(broken) {
                 crate::tip_out_water(ctx, broken, (global_x, global_y, global_z));
             }
+            // **A rack's store is at its anchor** (`types::rack_anchor`), the
+            // cell it was put down in, whichever cell it is opened at -- and
+            // was spilled from the cell swung at, so a rack broken at any of
+            // its other three cells spilled nothing and left its hide in a
+            // store under the air. Every other container is its own anchor.
+            let store_at = if primitive_shared::rack::is_rack(broken) {
+                primitive_shared::types::rack_anchor(here, broken)
+            } else {
+                here
+            };
             if primitive_shared::types::is_container(broken)
                 && !primitive_shared::types::opens_as_vessel(broken)
             {
-                crate::spill_chest(ctx, (global_x, global_y, global_z));
+                crate::spill_chest(ctx, store_at);
             }
             // ...and a rack goes with whatever was stretched
             // on it -- which the line above already did, a
@@ -3127,7 +3180,7 @@ pub(crate) fn set_block_from_client(
             // skin, so breaking a rack costs the time and
             // never the hide.
             if crate::drying::is_rack(broken) {
-                crate::forget_rack(ctx, (global_x, global_y, global_z));
+                crate::forget_rack(ctx, store_at);
             }
             // ...and a pit kiln or a log pile gives back what
             // went into it, which is not in its table row (see
@@ -3157,10 +3210,11 @@ pub(crate) fn set_block_from_client(
             if crate::logic::garden::is_a_tuft(broken) {
                 crate::logic::garden::mow_under(ctx, (global_x, global_y, global_z));
             }
-            // ...and the other half of a bed goes with it,
+            // ...and the other half of a bed went with it,
             // giving nothing: the half broken gave the bed.
             // (And the other half of a tall plant, the same way.)
-            crate::break_bed_partner(ctx, (global_x, global_y, global_z), broken);
+            // Taken in the claim above; told here.
+            crate::rest_taken(ctx, &rest);
             // ...and a nettle pulled up bare-handed stings.
             crate::sting_from_nettle(handle, broken, cut_with);
             // ...and a hand in a wild hive is stung, less if it
