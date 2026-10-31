@@ -182,6 +182,57 @@ footer { border-top: 1px solid var(--line-firm); margin-top: 72px; padding: 28px
   padding: 1px 7px; vertical-align: 0.2em; white-space: nowrap;
 }
 
+/* ---------- recipe cards and the first-hour steps ----------
+   Written by hand here, filled by tools/wiki/recipe_cards.py: the pictures
+   are the game's own 16x16 textures, scaled by whole numbers
+   (tools/wiki/item_icons.py), so they must never be smoothed. A card is a
+   row that wraps rather than scrolls: at phone width the arrow and the
+   result drop under the ingredients and nothing is cut off. */
+
+.recipe {
+  display: flex; flex-wrap: wrap; align-items: center; gap: 10px 12px;
+  background: var(--bg-panel); border: 1px solid var(--line-firm); border-radius: 8px;
+  padding: 12px 16px; margin: 0 0 18px;
+}
+.recipe .ins { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 6px; }
+.recipe .it { display: inline-flex; flex-direction: column; align-items: center; width: 84px; text-align: center; line-height: 1.2; }
+.recipe .ico { position: relative; display: block; width: 56px; height: 56px; padding: 4px; background: var(--bg-code); border: 1px solid var(--line); border-radius: 6px; }
+.recipe .ico img { display: block; width: 48px; height: 48px; image-rendering: pixelated; }
+.recipe .n {
+  position: absolute; right: 1px; bottom: 0; font-family: var(--sans); font-size: 13px; font-weight: 600;
+  color: var(--light); text-shadow: 1px 1px 0 var(--dark), -1px -1px 0 var(--dark), 1px -1px 0 var(--dark), -1px 1px 0 var(--dark);
+}
+.recipe .nm { margin-top: 4px; font-family: var(--sans); font-size: 12px; color: var(--fg); overflow-wrap: anywhere; }
+.recipe .nm i { display: block; font-style: normal; font-size: 11px; color: var(--fg-dim); }
+.recipe .op { font-family: var(--sans); font-size: 20px; color: var(--fg-dim); padding-bottom: 18px; }
+.recipe .arrow { font-family: var(--sans); font-size: 26px; color: var(--orange); padding: 0 4px 18px; }
+.recipe .res .ico { border-color: var(--orange); }
+.recipe .tags { display: flex; flex-wrap: wrap; gap: 6px; margin-left: auto; align-self: flex-start; }
+.recipe .where {
+  font-family: var(--sans); font-size: 12px; color: var(--fg-dim); border: 1px solid var(--line-firm);
+  border-radius: 999px; padding: 1px 10px; white-space: nowrap;
+}
+.recipe .odds { color: var(--orange); border-color: var(--orange); }
+.recipe .why { flex-basis: 100%; margin: 0; font-size: 14px; line-height: 1.5; color: var(--fg-dim); }
+
+/* the first hour: one picture-strip and one short text a step */
+ol.steps { counter-reset: step; list-style: none; padding: 0; margin: 0 0 24px; }
+ol.steps > li { counter-increment: step; display: grid; grid-template-columns: 64px 1fr; gap: 0 18px; margin: 0 0 30px; }
+ol.steps .pics { display: flex; flex-direction: column; gap: 6px; align-items: center; padding-top: 4px; }
+ol.steps .pics img { display: block; width: 48px; height: 48px; image-rendering: pixelated; }
+ol.steps h3 { margin: 0 0 6px; font-size: 19px; }
+ol.steps h3::before { content: counter(step) ". "; color: var(--orange); }
+ol.steps .body > :last-child { margin-bottom: 0; }
+
+@media (max-width: 600px) {
+  ol.steps > li { grid-template-columns: 1fr; }
+  ol.steps .pics { flex-direction: row; justify-content: flex-start; padding: 0 0 6px; }
+  ol.steps .pics img { width: 40px; height: 40px; }
+  .recipe { padding: 10px 12px; }
+  .recipe .it { width: 76px; }
+  .recipe .tags { margin-left: 0; }
+}
+
 @media (max-width: 600px) {
   .wrap { padding: 0 16px; }
   body { font-size: 16px; }
