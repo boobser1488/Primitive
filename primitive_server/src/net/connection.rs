@@ -72,7 +72,7 @@ pub async fn handle_connection(ctx: Arc<Context>, socket: TcpStream, addr: Socke
 
     if let Err(e) = outcome {
         if ctx.options.logging {
-            eprintln!("[net] {addr} connection error: {e}")
+            say!(err ctx.admin.log, "[net] {addr} connection error: {e}")
         }
     }
 }
@@ -170,7 +170,7 @@ async fn run_connection(
         Ok(Ok(transport)) => transport,
         Ok(Err(e)) => {
             if ctx.options.logging {
-                eprintln!("[net] {addr} failed the secure handshake: {e}");
+                say!(err ctx.admin.log, "[net] {addr} failed the secure handshake: {e}");
             }
             return Ok(());
         }
@@ -193,6 +193,7 @@ async fn run_connection(
     let reader = {
         let mut sealed = SecureReader::new(read_half, transport);
         let mut bytes = ByteAllowance::new(ctx.settings.inbound_bytes_per_second);
+        let metrics = Arc::clone(&ctx.metrics);
         tokio::spawn(async move {
             loop {
                 // Each frame held to what a client ever sends
@@ -200,6 +201,7 @@ async fn run_connection(
                 // bytes before it is passed on.
                 let next = match read_frame_within(&mut sealed, primitive_shared::protocol::MAX_CLIENT_FRAME_BYTES).await {
                     Ok(frame) => {
+                        metrics.bytes_in.fetch_add(frame.len() as u64 + 4, Ordering::Relaxed);
                         bytes.spend(frame.len() + 4).await;
                         decode_message::<ClientMessage>(&frame)
                     }
@@ -309,6 +311,16 @@ async fn run_connection(
             DisconnectReason::Other("that name is already logged in".to_string()),
         )
         .await;
+        return Ok(());
+    }
+    // **A banned name, before the door** (`/ban`, `admin::Bans`): a name
+    // refused whatever it proves, so there is nothing for a password to
+    // change and no reason to make the knock cost an argon2 run.
+    if let Some(reason) = ctx.admin.banned(&username) {
+        if ctx.options.logging {
+            say!(ctx.admin.log, "[auth] refusing {username} from {addr}: banned ({reason})");
+        }
+        refuse(&mut write_half, DisconnectReason::Banned).await;
         return Ok(());
     }
     let id = ctx.registry.allocate_id();
@@ -437,7 +449,7 @@ async fn run_connection(
     // newcomer rather than kicking the session already in.
     if !ctx.registry.insert_unique(Arc::clone(&handle)) {
         if ctx.options.logging {
-            println!("[net] refusing {username} from {addr}: already logged in");
+            say!(ctx.admin.log, "[net] refusing {username} from {addr}: already logged in");
         }
         let _ = write_message(
             &mut write_half,
@@ -493,7 +505,7 @@ async fn run_connection(
                     .to_string(),
             });
             if ctx.options.logging {
-                println!("[auth] {username} is an operator with no password: let in as a player");
+                say!(ctx.admin.log, "[auth] {username} is an operator with no password: let in as a player");
             }
         }
     }
@@ -507,7 +519,7 @@ async fn run_connection(
     if let Some(at) = restored.died_at {
         crate::leave_corpse_at(&ctx, &handle, Some(at));
         if ctx.options.logging {
-            println!("[survival] {username} was saved dead; their body is left where they lay");
+            say!(ctx.admin.log, "[survival] {username} was saved dead; their body is left where they lay");
         }
     }
 
@@ -591,7 +603,7 @@ async fn run_connection(
     crate::send_trail(&handle, true);
 
     if ctx.options.logging {
-        println!(
+        say!(ctx.admin.log, 
             "[net] {username} ({}) connected from {addr} ({} online, {})",
             restored.uuid,
             ctx.registry.len(),
@@ -629,11 +641,24 @@ async fn run_connection(
     // Two shapes in the queue, one framing between them: a per-recipient
     // message is serialised here, a broadcast arrives as bytes that were
     // serialised once for everyone. See `Outgoing`.
+    let metrics = Arc::clone(&ctx.metrics);
     let writer = tokio::spawn(async move {
         while let Some(out) = rx.recv().await {
+            // Framed here rather than by `write_message`, which is the same
+            // two steps, so the bytes going out can be counted without
+            // serialising anything twice (`Metrics::bytes_out`).
             let written = match out {
-                Outgoing::Message(msg) => write_message(&mut write_half, &msg).await,
-                Outgoing::Raw(frame) => write_frame(&mut write_half, &frame).await,
+                Outgoing::Message(msg) => match primitive_shared::net::frame_message(&msg) {
+                    Ok(frame) => {
+                        metrics.bytes_out.fetch_add(frame.len() as u64, Ordering::Relaxed);
+                        write_frame(&mut write_half, &frame).await
+                    }
+                    Err(e) => Err(e),
+                },
+                Outgoing::Raw(frame) => {
+                    metrics.bytes_out.fetch_add(frame.len() as u64, Ordering::Relaxed);
+                    write_frame(&mut write_half, &frame).await
+                }
             };
             if written.is_err() {
                 break;
@@ -655,7 +680,7 @@ async fn run_connection(
         result = read_loop(Arc::clone(&ctx), Arc::clone(&handle), &mut incoming) => result,
         reason = handle.kicked() => {
             if ctx.options.logging {
-                println!("[net] kicking {username} (#{id}): {reason}");
+                say!(ctx.admin.log, "[net] kicking {username} (#{id}): {reason}");
             }
             ctx.metrics.kicks.fetch_add(1, Ordering::Relaxed);
             // Try to tell them why before the socket closes. The queue may
@@ -718,7 +743,7 @@ async fn run_connection(
         );
         if ctx.options.logging {
             let (sent, dropped) = handle.stats();
-            println!(
+            say!(ctx.admin.log, 
                 "[net] {username} (#{id}, {addr}) disconnected after {:.0}s -- sent {sent}, dropped {dropped}",
                 handle.joined_at.elapsed().as_secs_f32()
             );
@@ -814,7 +839,7 @@ async fn wait_at_door<W: tokio::io::AsyncWrite + Unpin>(
     // plugin has been taken away. Waiting would only be a slower no.
     if !crate::door_wants_a_plugin(ctx) {
         if ctx.options.logging {
-            println!("[auth] {username} has a password and no plugin is here to ask for it");
+            say!(ctx.admin.log, "[auth] {username} has a password and no plugin is here to ask for it");
         }
         refuse(writer, DisconnectReason::NotVerified).await;
         return Ok(Door::Out);
@@ -831,7 +856,7 @@ async fn wait_at_door<W: tokio::io::AsyncWrite + Unpin>(
     let _leave = Leave(&ctx.gate, id);
 
     if ctx.options.logging {
-        println!("[auth] {username} (#{id}) is at the door, from {addr}");
+        say!(ctx.admin.log, "[auth] {username} (#{id}) is at the door, from {addr}");
     }
     crate::fire_plugin_hook(
         ctx,
@@ -856,7 +881,7 @@ async fn wait_at_door<W: tokio::io::AsyncWrite + Unpin>(
                 Some(Word::Send(message)) => write_message(writer, &message).await?,
                 Some(Word::Verified) => {
                     if ctx.options.logging {
-                        println!("[auth] {username} (#{id}) is let in");
+                        say!(ctx.admin.log, "[auth] {username} (#{id}) is let in");
                     }
                     return Ok(Door::In {
                         by_password: pending.password_ok.load(Ordering::Acquire),
@@ -864,7 +889,7 @@ async fn wait_at_door<W: tokio::io::AsyncWrite + Unpin>(
                 }
                 Some(Word::Refuse(reason)) => {
                     if ctx.options.logging {
-                        println!("[auth] {username} (#{id}) is shown out: {reason}");
+                        say!(ctx.admin.log, "[auth] {username} (#{id}) is shown out: {reason}");
                     }
                     refuse(writer, reason).await;
                     return Ok(Door::Out);
@@ -882,7 +907,7 @@ async fn wait_at_door<W: tokio::io::AsyncWrite + Unpin>(
                 last_message = now;
                 if !allowance.take(dt) {
                     if ctx.options.logging {
-                        println!("[auth] {username} (#{id}) flooded the door and is shown out");
+                        say!(ctx.admin.log, "[auth] {username} (#{id}) flooded the door and is shown out");
                     }
                     refuse(writer, DisconnectReason::RateLimited).await;
                     return Ok(Door::Out);
@@ -906,7 +931,7 @@ async fn wait_at_door<W: tokio::io::AsyncWrite + Unpin>(
             }
             _ = tokio::time::sleep_until(deadline) => {
                 if ctx.options.logging {
-                    println!("[auth] {username} (#{id}) waited too long at the door");
+                    say!(ctx.admin.log, "[auth] {username} (#{id}) waited too long at the door");
                 }
                 refuse(writer, DisconnectReason::NotVerified).await;
                 return Ok(Door::Out);
@@ -945,7 +970,7 @@ fn answer_form(
             // per refused answer was one line per message a client chose to
             // send, written to the operator's log as fast as it arrived.
             if ctx.options.logging && (refused == 1 || refused.is_power_of_two()) {
-                println!("[forms] an answer from {username} was refused ({refused} so far): {problem}");
+                say!(ctx.admin.log, "[forms] an answer from {username} was refused ({refused} so far): {problem}");
             }
             return;
         }
@@ -953,7 +978,7 @@ fn answer_form(
     if ctx.options.logging {
         // **The only way an answer is ever written down**, so that a server
         // being debugged does not write its players' passwords into its log.
-        println!(
+        say!(ctx.admin.log, 
             "[forms] {username} sent {:?}: {}",
             answer.id,
             primitive_shared::form::describe_values(&answer.elements, &answer.values)
@@ -1455,7 +1480,7 @@ async fn read_loop(
                             });
                         }
                         if ctx.options.logging {
-                            println!("[anticheat] {} (#{}) {}", handle.username, handle.id, reason);
+                            say!(ctx.admin.log, "[anticheat] {} (#{}) {}", handle.username, handle.id, reason);
                         }
                     }
                     Verdict::Kick(reason) => {
@@ -1544,7 +1569,7 @@ async fn read_loop(
                 // just at player level.
                 if text.starts_with('/') {
                     if ctx.options.logging {
-                        println!("[command] <{}> {text}", handle.username);
+                        say!(ctx.admin.log, "[command] <{}> {text}", handle.username);
                     }
                     // Looked up per command rather than remembered from
                     // the handshake, so a player who is made an operator
@@ -1563,7 +1588,7 @@ async fn read_loop(
                     continue;
                 }
                 if ctx.options.logging {
-                    println!("[chat] <{}> {text}", handle.username);
+                    say!(ctx.admin.log, "[chat] <{}> {text}", handle.username);
                 }
                 ctx.registry.broadcast(ServerMessage::Chat {
                     from: Some(handle.id),
@@ -1593,9 +1618,13 @@ async fn read_loop(
                 handle.send(ServerMessage::Extensions(crate::extension_list(&ctx)));
             }
 
-            ClientMessage::Pong { .. } => {
-                // `touch()` above already did the work; the nonce is only
-                // useful once we start measuring per-client RTT.
+            ClientMessage::Pong { nonce } => {
+                // `touch()` above already kept the connection alive; the
+                // nonce is the player's ping, for whoever watches the
+                // server (`admin::Admin::pong`).
+                if let Some(ms) = ctx.admin.pong(nonce) {
+                    handle.rtt_ms.store(ms, Ordering::Relaxed);
+                }
             }
 
             ClientMessage::SelectSlot { slot } => {
@@ -2209,7 +2238,7 @@ pub(crate) fn set_block_from_client(
             ctx.metrics.anticheat_flags.fetch_add(1, Ordering::Relaxed);
             // The reason is for an operator and goes to the log; the
             // player is told the world put it back, in their words.
-            eprintln!("[anticheat] {} edit refused: {reason}", handle.id);
+            say!(err ctx.admin.log, "[anticheat] {} edit refused: {reason}", handle.id);
             handle.send(ServerMessage::Notice { what: primitive_shared::notice::Notice::EditPutBack });
             // Tell the client what's actually there, so a
             // refused edit doesn't leave it desynced.
@@ -3295,7 +3324,7 @@ pub(crate) fn dig_one_slice(
             ctx.metrics.anticheat_flags.fetch_add(1, Ordering::Relaxed);
             // The reason is for an operator and goes to the log; the
                         // player is told the world put it back, in their words.
-                        eprintln!("[anticheat] {} edit refused: {reason}", handle.id);
+                        say!(err ctx.admin.log, "[anticheat] {} edit refused: {reason}", handle.id);
                         handle.send(ServerMessage::Notice { what: primitive_shared::notice::Notice::EditPutBack });
             handle.send(ServerMessage::BlockUpdate(BlockChange {
                 global_x,
@@ -3474,7 +3503,7 @@ pub(crate) fn build_in_place(ctx: &Arc<Context>, handle: &Arc<PlayerHandle>, at:
         Verdict::Allow => {}
         Verdict::Reject { reason, .. } => {
             ctx.metrics.anticheat_flags.fetch_add(1, Ordering::Relaxed);
-            eprintln!("[anticheat] {} edit refused: {reason}", handle.id);
+            say!(err ctx.admin.log, "[anticheat] {} edit refused: {reason}", handle.id);
             return put_straight(primitive_shared::notice::Notice::EditPutBack);
         }
         Verdict::Kick(reason) => {

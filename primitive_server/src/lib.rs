@@ -39,6 +39,14 @@
 // `settings` belongs to neither: it is read once at startup and both
 // layers consult it. This file is the third thing -- the process
 // itself: the accept loop, the tick loop, and the wiring between them.
+//
+// And `admin`, first of all and with its macros: what the console sees and
+// does, for a mod that is not the console -- the log kept, a command
+// channel, the players, the counters, the bans, the backups. First because
+// `say!`, the `println!` that also keeps the line, is used by everything
+// declared after it.
+#[macro_use]
+pub mod admin;
 pub mod logic;
 pub mod net;
 pub mod settings;
@@ -237,6 +245,11 @@ pub struct Metrics {
     /// pause `stores::save_stores` takes its picture in. Kept because a pause
     /// nobody can see is a pause nobody notices growing.
     pub save_pause_us: AtomicU64,
+    /// Bytes read from players and written to them, framing included:
+    /// what a panel draws as the network's in and out. Counted where a frame
+    /// is read or written whole, so it is one add a frame and no more.
+    pub bytes_in: AtomicU64,
+    pub bytes_out: AtomicU64,
 }
 
 pub struct Context {
@@ -436,6 +449,10 @@ pub struct Context {
     pub registry: Arc<Registry>,
     pub clock: Arc<WorldClock>,
     pub metrics: Arc<Metrics>,
+    /// **What the console sees and does, for whoever else asks**: the log
+    /// kept, the command inbox, the bans, the last keepalive's clock. See
+    /// `admin`.
+    pub admin: admin::Admin,
     /// Where the world is saved; `None` disables persistence.
     pub world_dir: Option<PathBuf>,
     /// Set by `/stop`, by Ctrl-C, and by the client leaving a
@@ -807,6 +824,13 @@ impl Server {
     /// Where clients should connect.
     pub fn address(&self) -> SocketAddr {
         self.address
+    }
+
+    /// The running server's context: what a mod is handed on its first
+    /// tick, for a test of a mod that has to look at what it saw -- the
+    /// log a panel reads (`admin`), say.
+    pub fn context(&self) -> &Arc<Context> {
+        &self.ctx
     }
 
     /// How many plugins are loaded and enabled. Always zero for an
@@ -1936,7 +1960,7 @@ pub async fn start(settings: ServerSettings, options: RunOptions) -> anyhow::Res
 
     if options.logging {
         let spawn = ctx.world.spawn_point();
-        println!(
+        say!(ctx.admin.log, 
             "[server] \"{}\" listening on {} | seed {} | tick {:.0} Hz | view {} chunks | \
              max {} players | anti-cheat {} | spawn ({:.1}, {:.1}, {:.1})",
             ctx.settings.server_name,
@@ -1957,9 +1981,9 @@ pub async fn start(settings: ServerSettings, options: RunOptions) -> anyhow::Res
         {
             let mut host = ctx.plugins.lock().unwrap_or_else(|e| e.into_inner());
             for line in host.load_dir(&PathBuf::from(&ctx.settings.plugin_dir)) {
-                println!("[plugins] {line}");
+                say!(ctx.admin.log, "[plugins] {line}");
             }
-            println!("[plugins] {} active", host.active_count());
+            say!(ctx.admin.log, "[plugins] {} active", host.active_count());
         }
         fire_plugin_hook(&ctx, "on_load", Vec::new(), None);
     }
@@ -1969,16 +1993,16 @@ pub async fn start(settings: ServerSettings, options: RunOptions) -> anyhow::Res
     // Said once, at the top of the log, where an operator reading why a
     // stranger walked off with their pack will look first.
     if options.logging {
-        println!(
+        say!(ctx.admin.log, 
             "[auth] server key {} (players see this if they are asked whether to trust it)",
             primitive_shared::secure::fingerprint(&ctx.server_key.public)
         );
         if ctx.server_password.is_some() {
-            println!("[auth] the server asks for a password");
+            say!(ctx.admin.log, "[auth] the server asks for a password");
         }
         let shut = door_is_shut(&ctx);
         if !shut && !ctx.credentials.any_passwords() {
-            println!(
+            say!(ctx.admin.log, 
                 "[auth] WARNING: nobody's identity is checked here -- whoever types a name plays as \
                  that name, its pack and its operator rights included. Enable plugins/auth (or \
                  another login plugin), or set require_verification."
@@ -1991,20 +2015,20 @@ pub async fn start(settings: ServerSettings, options: RunOptions) -> anyhow::Res
         // could have walked in as. Either way the owner needs the list.
         let unguarded = operators_without_passwords(&ctx);
         if !unguarded.is_empty() && !options.local_operator {
-            println!(
+            say!(ctx.admin.log, 
                 "[auth] WARNING: operator(s) with no password: {}. Their rights count only for a                  session that typed a password or holds a device key; give each name a password                  (/deop, choose one at the door, /op again).",
                 unguarded.join(", ")
             );
         }
         if ctx.credentials.any_passwords() && !door_wants_a_plugin(&ctx) {
-            println!(
+            say!(ctx.admin.log, 
                 "[auth] WARNING: some names here have passwords and no plugin answers \
                  on_join_unverified to ask for them: those names get in only from devices \
                  that logged in by password before. Enable plugins/auth."
             );
         }
         if ctx.settings.require_verification && !door_wants_a_plugin(&ctx) {
-            println!(
+            say!(ctx.admin.log, 
                 "[auth] WARNING: require_verification is on and no plugin answers on_join_unverified: \
                  only devices that logged in by password before can get in. Enable plugins/auth."
             );
@@ -2031,11 +2055,11 @@ pub async fn start(settings: ServerSettings, options: RunOptions) -> anyhow::Res
                         .unwrap_or_else(|e| e.into_inner())
                         .restore_blobs(blobs);
                     if options.logging {
-                        println!("[mods] restored saved state for {count} mod(s)");
+                        say!(ctx.admin.log, "[mods] restored saved state for {count} mod(s)");
                     }
                 }
                 Ok(_) => {}
-                Err(e) => eprintln!("[mods] could not read saved mod state: {e}"),
+                Err(e) => say!(err ctx.admin.log, "[mods] could not read saved mod state: {e}"),
             }
         }
         let dir = PathBuf::from(&ctx.settings.mod_dir);
@@ -2062,12 +2086,12 @@ pub async fn start(settings: ServerSettings, options: RunOptions) -> anyhow::Res
         };
         for line in lines {
             if announce {
-                println!("[mods] {line}");
+                say!(ctx.admin.log, "[mods] {line}");
             }
         }
         for line in mods::start_all(&ctx) {
             if announce {
-                println!("[mods] {line}");
+                say!(ctx.admin.log, "[mods] {line}");
             }
         }
         let active = ctx
@@ -2076,7 +2100,7 @@ pub async fn start(settings: ServerSettings, options: RunOptions) -> anyhow::Res
             .unwrap_or_else(|e| e.into_inner())
             .active_count();
         if announce {
-            println!("[mods] {active} active");
+            say!(ctx.admin.log, "[mods] {active} active");
         }
         // ...and now the terrain hook, because now there is something to
         // hook. Installed after `start_all`, which is where a mod calls
@@ -2126,12 +2150,27 @@ pub async fn start(settings: ServerSettings, options: RunOptions) -> anyhow::Res
     tokio::spawn(tick_loop(Arc::clone(&ctx)));
     if options.console {
         tokio::spawn(console_loop(Arc::clone(&ctx)));
+        // **The bans, for the server a terminal runs.** Beside its settings
+        // file, as that file is beside the binary (`admin::Bans` says why
+        // not in the world). Not for a world inside the game: there is
+        // nobody there to ban, and no folder of the server's own to keep
+        // the list in.
+        match admin::Bans::load(std::path::Path::new(admin::BANS_FILE)) {
+            Ok(bans) => *ctx.admin.bans.lock().unwrap_or_else(|e| e.into_inner()) = bans,
+            Err(e) => say!(err ctx.admin.log, "[server] could not read {}: {e}", admin::BANS_FILE),
+        }
     }
+    // **The console's other door** (`admin::Inbox`): lines handed in by a mod
+    // and run here, by the server's own code. Spawned for every server --
+    // it waits on a `Notify` and costs nothing until a line arrives.
+    tokio::spawn(admin::inbox_loop(Arc::clone(&ctx)));
     let world_dir = ctx.world_dir.clone();
     if let Some(dir) = world_dir.clone() {
         tokio::spawn(autosave_loop(Arc::clone(&ctx), dir));
     }
-    if options.logging && ctx.settings.stats_interval_secs > 0.0 {
+    // Always on a server that logs: whether the line is *printed* is the
+    // setting's (`stats_loop`).
+    if options.logging {
         tokio::spawn(stats_loop(Arc::clone(&ctx)));
     }
 
@@ -2154,7 +2193,7 @@ pub async fn run(settings: ServerSettings, options: RunOptions) -> anyhow::Resul
     let ctx = Arc::clone(&server.ctx);
     tokio::spawn(async move {
         if tokio::signal::ctrl_c().await.is_ok() {
-            println!("\n[server] shutdown requested");
+            say!(ctx.admin.log, "\n[server] shutdown requested");
             ctx.request_shutdown();
         }
     });
@@ -2196,6 +2235,17 @@ fn build_context_keyed(
     } else {
         Some(PathBuf::from(&settings.world_dir))
     };
+    // Made first, so what the start says is in the log a panel reads.
+    let admin = admin::Admin::default();
+    // **A restore asked for while the world was running, done before
+    // anything reads it** (`admin::schedule_restore` says why not then).
+    // Before `recover`, which then finishes or forgets whatever half-written
+    // save the restored copy may hold, exactly as for the world it replaced.
+    if let Some(dir) = &world_dir {
+        for line in admin::restore_pending(dir) {
+            say!(admin.log, "{line}");
+        }
+    }
     // **A save a crash cut short is finished or forgotten first**
     // (`stores::recover`), before any store is read: the world opens on one
     // moment, never on the new packs beside the old chests.
@@ -2232,13 +2282,13 @@ fn build_context_keyed(
     }
     if let Some(dir) = &world_dir {
         match world.load(dir) {
-            Ok(0) if options.logging => println!("[world] no saved edits in {}", dir.display()),
+            Ok(0) if options.logging => say!(admin.log, "[world] no saved edits in {}", dir.display()),
             Ok(0) => {}
             Ok(n) if options.logging => {
-                println!("[world] restored {n} block edit(s) from {}", dir.display())
+                say!(admin.log, "[world] restored {n} block edit(s) from {}", dir.display())
             }
             Ok(_) => {}
-            Err(e) => eprintln!("[world] could not load {}: {e}", dir.display()),
+            Err(e) => say!(err admin.log, "[world] could not load {}: {e}", dir.display()),
         }
     }
 
@@ -2249,9 +2299,9 @@ fn build_context_keyed(
     if let Some(dir) = &world_dir {
         match chests.load(dir) {
             Ok(0) => {}
-            Ok(n) if options.logging => println!("[world] restored {n} chest(s)"),
+            Ok(n) if options.logging => say!(admin.log, "[world] restored {n} chest(s)"),
             Ok(_) => {}
-            Err(e) => eprintln!("[world] could not load chests: {e}"),
+            Err(e) => say!(err admin.log, "[world] could not load chests: {e}"),
         }
     }
 
@@ -2276,7 +2326,7 @@ fn build_context_keyed(
             chests.edit(at, |store| *store = inventory);
         }
         if options.logging {
-            println!("[world] stocked {} chest(s) for the test world", chests.len());
+            say!(admin.log, "[world] stocked {} chest(s) for the test world", chests.len());
         }
     }
 
@@ -2287,9 +2337,9 @@ fn build_context_keyed(
     if let Some(dir) = &world_dir {
         match fires.load(dir) {
             Ok(0) => {}
-            Ok(n) if options.logging => println!("[world] {n} fire(s) still burning"),
+            Ok(n) if options.logging => say!(admin.log, "[world] {n} fire(s) still burning"),
             Ok(_) => {}
-            Err(e) => eprintln!("[world] could not load fires: {e}"),
+            Err(e) => say!(err admin.log, "[world] could not load fires: {e}"),
         }
     }
 
@@ -2299,9 +2349,9 @@ fn build_context_keyed(
     if let Some(dir) = &world_dir {
         match wildfire.load(dir) {
             Ok(0) => {}
-            Ok(n) if options.logging => println!("[world] {n} burning block(s) and standing torch(es)"),
+            Ok(n) if options.logging => say!(admin.log, "[world] {n} burning block(s) and standing torch(es)"),
             Ok(_) => {}
-            Err(e) => eprintln!("[world] could not load what is burning: {e}"),
+            Err(e) => say!(err admin.log, "[world] could not load what is burning: {e}"),
         }
     }
 
@@ -2311,12 +2361,12 @@ fn build_context_keyed(
     if let Some(dir) = &world_dir {
         match growth.load_parched(dir) {
             Ok(0) => {}
-            Ok(n) if options.logging => println!("[world] {n} field(s) thirsty in a drought"),
+            Ok(n) if options.logging => say!(admin.log, "[world] {n} field(s) thirsty in a drought"),
             Ok(_) => {}
-            Err(e) => eprintln!("[world] could not load the fields' thirst: {e}"),
+            Err(e) => say!(err admin.log, "[world] could not load the fields' thirst: {e}"),
         }
         if let Err(e) = growth.load_ripening(dir) {
-            eprintln!("[world] could not load what is growing: {e}");
+            say!(err admin.log, "[world] could not load what is growing: {e}");
         }
     }
 
@@ -2327,16 +2377,16 @@ fn build_context_keyed(
     if let Some(dir) = &world_dir {
         match upheaval.load(dir) {
             Ok(0) => {}
-            Ok(n) if options.logging => println!("[world] {n} warning(s) standing and hall(s) watched"),
+            Ok(n) if options.logging => say!(admin.log, "[world] {n} warning(s) standing and hall(s) watched"),
             Ok(_) => {}
-            Err(e) => eprintln!("[world] could not load the ground's warnings: {e}"),
+            Err(e) => say!(err admin.log, "[world] could not load the ground's warnings: {e}"),
         }
     }
     // Which of the two places that can say how often the ground moves won,
     // said once, so an operator wondering why a world set to "off" still
     // moves has the answer in the log (`Upheaval::load`).
     if options.logging {
-        println!("[world] the ground moves on its own: {} ({})", upheaval.frequency().name(), upheaval.frequency_source());
+        say!(admin.log, "[world] the ground moves on its own: {} ({})", upheaval.frequency().name(), upheaval.frequency_source());
     }
 
     // ...and how far gone every carcass is, from a file beside them.
@@ -2352,23 +2402,23 @@ fn build_context_keyed(
     if let Some(dir) = &world_dir {
         match litter.load(dir, Instant::now()) {
             Ok(0) => {}
-            Ok(n) if options.logging => println!("[world] {n} thing(s) lying on the ground"),
+            Ok(n) if options.logging => say!(admin.log, "[world] {n} thing(s) lying on the ground"),
             Ok(_) => {}
-            Err(e) => eprintln!("[world] could not load what was lying on the ground: {e}"),
+            Err(e) => say!(err admin.log, "[world] could not load what was lying on the ground: {e}"),
         }
         match stuck.load(dir) {
             Ok(0) => {}
-            Ok(n) if options.logging => println!("[world] {n} arrow(s) stuck where they were shot"),
+            Ok(n) if options.logging => say!(admin.log, "[world] {n} arrow(s) stuck where they were shot"),
             Ok(_) => {}
-            Err(e) => eprintln!("[world] could not load the stuck arrows: {e}"),
+            Err(e) => say!(err admin.log, "[world] could not load the stuck arrows: {e}"),
         }
     }
     if let Some(dir) = &world_dir {
         match carrion.load(dir) {
             Ok(0) => {}
-            Ok(n) if options.logging => println!("[world] {n} carcass(es) going off"),
+            Ok(n) if options.logging => say!(admin.log, "[world] {n} carcass(es) going off"),
             Ok(_) => {}
-            Err(e) => eprintln!("[world] could not load carrion: {e}"),
+            Err(e) => say!(err admin.log, "[world] could not load carrion: {e}"),
         }
     }
 
@@ -2379,9 +2429,9 @@ fn build_context_keyed(
     if let Some(dir) = &world_dir {
         match herd.load_herd(dir) {
             Ok(0) => {}
-            Ok(n) if options.logging => println!("[world] {n} kept animal(s)"),
+            Ok(n) if options.logging => say!(admin.log, "[world] {n} kept animal(s)"),
             Ok(_) => {}
-            Err(e) => eprintln!("[world] could not load the kept animals: {e}"),
+            Err(e) => say!(err admin.log, "[world] could not load the kept animals: {e}"),
         }
     }
     if settings.world_preset == primitive_shared::worldgen::Preset::Test {
@@ -2390,7 +2440,7 @@ fn build_context_keyed(
         let today = world_dir.as_ref().and_then(|dir| load_time_of_day(dir)).unwrap_or(settings.start_time_of_day);
         let stocked = stock_the_test_world_animals(&mut herd, today);
         if options.logging && stocked > 0 {
-            println!("[world] put {stocked} kept animal(s) in the test world's paddock and menagerie");
+            say!(admin.log, "[world] put {stocked} kept animal(s) in the test world's paddock and menagerie");
         }
     }
 
@@ -2401,9 +2451,9 @@ fn build_context_keyed(
     if let Some(dir) = &world_dir {
         match vermin.load(dir) {
             Ok(0) => {}
-            Ok(n) if options.logging => println!("[world] {n} lived-in place(s) remembered"),
+            Ok(n) if options.logging => say!(admin.log, "[world] {n} lived-in place(s) remembered"),
             Ok(_) => {}
-            Err(e) => eprintln!("[world] could not load where the players live: {e}"),
+            Err(e) => say!(err admin.log, "[world] could not load where the players live: {e}"),
         }
     }
 
@@ -2414,9 +2464,9 @@ fn build_context_keyed(
     if let Some(dir) = &world_dir {
         match fishing.load(dir) {
             Ok(0) => {}
-            Ok(n) if options.logging => println!("[world] {n} fish trap(s) in the water"),
+            Ok(n) if options.logging => say!(admin.log, "[world] {n} fish trap(s) in the water"),
             Ok(_) => {}
-            Err(e) => eprintln!("[world] could not load traps.bin, so no trap fills until it is touched: {e}"),
+            Err(e) => say!(err admin.log, "[world] could not load traps.bin, so no trap fills until it is touched: {e}"),
         }
     }
 
@@ -2435,9 +2485,9 @@ fn build_context_keyed(
     if let Some(dir) = &world_dir {
         match rafts.load(dir) {
             Ok(0) => {}
-            Ok(n) if options.logging => println!("[world] {n} raft(s) on the water"),
+            Ok(n) if options.logging => say!(admin.log, "[world] {n} raft(s) on the water"),
             Ok(_) => {}
-            Err(e) => eprintln!("[world] could not load rafts: {e}"),
+            Err(e) => say!(err admin.log, "[world] could not load rafts: {e}"),
         }
     }
 
@@ -2448,9 +2498,9 @@ fn build_context_keyed(
     if let Some(dir) = &world_dir {
         match pits.load(dir) {
             Ok(0) => {}
-            Ok(n) if options.logging => println!("[world] {n} pit kiln(s) and log pile(s) with something in them"),
+            Ok(n) if options.logging => say!(admin.log, "[world] {n} pit kiln(s) and log pile(s) with something in them"),
             Ok(_) => {}
-            Err(e) => eprintln!("[world] could not load pits.bin, so every pit starts empty: {e}"),
+            Err(e) => say!(err admin.log, "[world] could not load pits.bin, so every pit starts empty: {e}"),
         }
     }
     // The test world's kilns, on the chests' "first run" rule: pottery in
@@ -2503,7 +2553,7 @@ fn build_context_keyed(
             }
         }
         if options.logging && !fires.is_empty() {
-            println!("[world] lit {} hearth(s) for the test world", fires.len());
+            say!(admin.log, "[world] lit {} hearth(s) for the test world", fires.len());
         }
     }
 
@@ -2528,31 +2578,31 @@ fn build_context_keyed(
                     });
                 }
                 if options.logging && !skins.is_empty() {
-                    println!("[world] moved {} hide(s) onto the new racks", skins.len());
+                    say!(admin.log, "[world] moved {} hide(s) onto the new racks", skins.len());
                 }
                 if options.logging && !racks.is_empty() {
-                    println!("[world] {} hide(s) still drying", racks.len());
+                    say!(admin.log, "[world] {} hide(s) still drying", racks.len());
                 }
             }
-            Err(e) => eprintln!("[world] could not load racks: {e}"),
+            Err(e) => say!(err admin.log, "[world] could not load racks: {e}"),
         }
     }
     // ...and the peat lying out to dry, from its own file on the same terms.
     let mut sods = peat::Peat::new();
     if let Some(dir) = &world_dir {
         match sods.load(dir) {
-            Ok(n) if options.logging && n > 0 => println!("[world] {n} sod(s) of peat drying on the ground"),
+            Ok(n) if options.logging && n > 0 => say!(admin.log, "[world] {n} sod(s) of peat drying on the ground"),
             Ok(_) => {}
-            Err(e) => eprintln!("[world] could not load the peat: {e}"),
+            Err(e) => say!(err admin.log, "[world] could not load the peat: {e}"),
         }
     }
     // ...and what is buried, from its own file on the same terms.
     let mut buried = logic::caches::Caches::new();
     if let Some(dir) = &world_dir {
         match buried.load(dir) {
-            Ok(n) if options.logging && n > 0 => println!("[world] {n} cache(s) in the ground"),
+            Ok(n) if options.logging && n > 0 => say!(admin.log, "[world] {n} cache(s) in the ground"),
             Ok(_) => {}
-            Err(e) => eprintln!("[world] could not load the caches: {e}"),
+            Err(e) => say!(err admin.log, "[world] could not load the caches: {e}"),
         }
     }
     // The test world's two buried caches, on the chests' first-run terms:
@@ -2566,9 +2616,9 @@ fn build_context_keyed(
     let mut wet_walls = walls::Walls::new();
     if let Some(dir) = &world_dir {
         match wet_walls.load(dir) {
-            Ok(n) if options.logging && n > 0 => println!("[world] {n} wall(s) drying"),
+            Ok(n) if options.logging && n > 0 => say!(admin.log, "[world] {n} wall(s) drying"),
             Ok(_) => {}
-            Err(e) => eprintln!("[world] could not load the drying walls: {e}"),
+            Err(e) => say!(err admin.log, "[world] could not load the drying walls: {e}"),
         }
     }
 
@@ -2597,7 +2647,7 @@ fn build_context_keyed(
             racks.set_progress(at, progress);
         }
         if options.logging && !racks.is_empty() {
-            println!("[world] {} hide(s) already on the racks", racks.len());
+            say!(admin.log, "[world] {} hide(s) already on the racks", racks.len());
         }
     }
 
@@ -2605,12 +2655,12 @@ fn build_context_keyed(
     if let Some(dir) = &world_dir {
         match profiles.load(dir) {
             Ok(0) => {}
-            Ok(n) if options.logging => println!("[players] restored {n} player profile(s)"),
+            Ok(n) if options.logging => say!(admin.log, "[players] restored {n} player profile(s)"),
             Ok(_) => {}
-            Err(e) => eprintln!("[players] could not load profiles: {e}"),
+            Err(e) => say!(err admin.log, "[players] could not load profiles: {e}"),
         }
         if profiles.is_unreadable() {
-            eprintln!(
+            say!(err admin.log, 
                 "[players] the players file is not one this build can read; it is left as it is, \
                  and nobody's progress this run will be saved over it"
             );
@@ -2665,6 +2715,7 @@ fn build_context_keyed(
             settings.tick_rate_hz,
         )),
         metrics: Arc::new(Metrics::default()),
+        admin,
         world: Arc::clone(&world),
         snow_held: std::sync::atomic::AtomicU8::new(snow_layers_from(
             std::env::var("PRIMITIVE_SNOW_LAYERS").ok().as_deref(),
@@ -2785,7 +2836,7 @@ async fn accept_loop(ctx: Arc<Context>, listener: TcpListener) {
                     Err(e) => {
                         // A per-connection accept error (fd exhaustion,
                         // for instance) must not take the server down.
-                        eprintln!("[net] accept failed: {e}");
+                        say!(err ctx.admin.log, "[net] accept failed: {e}");
                         tokio::time::sleep(Duration::from_millis(50)).await;
                     }
                 }
@@ -3115,7 +3166,7 @@ pub fn ask_for_a_dedicated_servers_share() {}
 /// Everything that measures a player by the wall, told the wall jumped.
 fn forgive_the_pause(ctx: &Context, gap: Duration) {
     if ctx.options.logging {
-        println!(
+        say!(ctx.admin.log, 
             "[server] {:.1} s passed between two ticks; the process was not running, and nobody is timed out for it",
             gap.as_secs_f32()
         );
@@ -3465,7 +3516,7 @@ async fn tick_loop(ctx: Arc<Context>) {
                     }
                 }
                 if ctx.options.logging {
-                    println!("[weather] {}", weather.name());
+                    say!(ctx.admin.log, "[weather] {}", weather.name());
                 }
             }
             now.is_wet()
@@ -5331,6 +5382,9 @@ async fn tick_loop(ctx: Arc<Context>) {
             }
             if tick.is_multiple_of(keepalive_every) {
                 let ping = players::frame(&ServerMessage::Ping { nonce: tick });
+                // The clock every `Pong` is measured against: a player's
+                // ping, which a panel shows beside their name.
+                ctx.admin.pinged(tick);
                 for handle in &handles {
                     let silent = match heard_at_tick.get(&handle.id) {
                         Some(&(_, at)) => tick_duration.saturating_mul(u32::try_from(tick - at).unwrap_or(u32::MAX)),
@@ -5471,13 +5525,13 @@ async fn autosave_loop(ctx: Arc<Context>, dir: PathBuf) {
             tokio::task::spawn_blocking(move || stores::save_stores(&ctx, &dir, stores::Occasion::Autosave)).await
         };
         let Ok(saved) = saved else {
-            eprintln!("[world] autosave task failed");
+            say!(err ctx.admin.log, "[world] autosave task failed");
             continue;
         };
         for (store, written) in &saved.0 {
             match (store.file, written) {
-                ("edits.bin", Ok(Some(n))) => println!("[world] autosaved {n} block edit(s)"),
-                (_, Ok(Some(n))) if ctx.options.logging && *n > 0 => println!("[world] saved {n} {}", store.records),
+                ("edits.bin", Ok(Some(n))) => say!(ctx.admin.log, "[world] autosaved {n} block edit(s)"),
+                (_, Ok(Some(n))) if ctx.options.logging && *n > 0 => say!(ctx.admin.log, "[world] saved {n} {}", store.records),
                 _ => {}
             }
         }
@@ -5716,7 +5770,7 @@ fn hook_sky(ctx: &Arc<Context>, snowing: bool) {
             (sky.weather(), sky.weather() != before)
         }
     };
-    println!(
+    say!(ctx.admin.log, 
         "[snow] {}",
         if snowing { "a snowfall over the players while the held snow grows" } else { "the held snow has grown; the sky is the weather's again" }
     );
@@ -5886,52 +5940,78 @@ pub(crate) fn store_profile(ctx: &Arc<Context>, handle: &Arc<players::PlayerHand
     );
 }
 
+/// **The stats line**: what the server did between two snapshots of its
+/// counters, `seconds` apart. One function for the loop and for `/stats`, so
+/// the line asked for is the line that used to scroll past.
+fn stats_line(ctx: &Context, previous: &Snapshotted, current: &Snapshotted, seconds: f32) -> String {
+    let seconds = seconds.max(1e-3);
+    let world = ctx.world.stats();
+    format!(
+        "[stats] players={} (peak {}) | tps={:.1} (busy {:.1}ms/tick, overruns {}) | in={:.0}/s chunks={:.0}/s \
+         edits={:.0}/s snapshots={:.0}/s | cached_chunks={} edited_blocks={} | \
+         anticheat_flags={} kicks={}",
+        ctx.registry.len(),
+        ctx.registry.peak_players(),
+        current.ticks.saturating_sub(previous.ticks) as f32 / seconds,
+        // What a tick actually spent working, against what it was
+        // given. A number near the interval is a server doing too
+        // much; a number near zero with a low tick rate is a server
+        // that is waiting badly, and the two want opposite fixes.
+        {
+            let ticks = current.ticks.saturating_sub(previous.ticks).max(1);
+            current.tick_busy_micros.saturating_sub(previous.tick_busy_micros) as f32 / ticks as f32 / 1000.0
+        },
+        current.tick_overruns.saturating_sub(previous.tick_overruns),
+        current.messages_in.saturating_sub(previous.messages_in) as f32 / seconds,
+        current.chunks_sent.saturating_sub(previous.chunks_sent) as f32 / seconds,
+        current.block_edits.saturating_sub(previous.block_edits) as f32 / seconds,
+        current.snapshots_sent.saturating_sub(previous.snapshots_sent) as f32 / seconds,
+        world.cached_chunks,
+        world.edited_blocks,
+        current.anticheat_flags,
+        current.kicks,
+    )
+}
+
+/// How often the stats line is worked out when nobody asked for it printed:
+/// for the log a panel reads, and for `/stats` to measure from.
+const STATS_KEPT_EVERY: f32 = 30.0;
+
+/// **The stats line, every so often -- printed only when asked for.**
+///
+/// It used to be printed every thirty seconds by default, and a line printed
+/// on its own clock lands in the middle of whatever the operator is typing
+/// at the console: the owner's "it breaks input". Now `stats_interval_secs`
+/// is nought by default and the line goes only into the log
+/// (`admin::Log`), where ServerGui+ and `/stats` find it; a measuring
+/// session sets the interval and has it printed as before.
 async fn stats_loop(ctx: Arc<Context>) {
-    let interval = Duration::from_secs_f32(ctx.settings.stats_interval_secs.max(1.0));
+    let printing = ctx.settings.stats_interval_secs > 0.0;
+    let every = if printing { ctx.settings.stats_interval_secs.max(1.0) } else { STATS_KEPT_EVERY };
+    let interval = Duration::from_secs_f32(every);
     let mut ticker = tokio::time::interval(interval);
     ticker.tick().await;
 
     let mut previous = Snapshotted::capture(&ctx);
+    *ctx.admin.stats_mark.lock().unwrap_or_else(|e| e.into_inner()) = Some((Instant::now(), previous.clone()));
     loop {
         tokio::select! {
             _ = ticker.tick() => {}
             _ = ctx.shutdown_requested() => break,
         }
         let current = Snapshotted::capture(&ctx);
-        let seconds = interval.as_secs_f32();
-        let world = ctx.world.stats();
-
-        println!(
-            "[stats] players={} (peak {}) | tps={:.1} (busy {:.1}ms/tick, overruns {}) |              in={:.0}/s chunks={:.0}/s \
-             edits={:.0}/s snapshots={:.0}/s | cached_chunks={} edited_blocks={} | \
-             anticheat_flags={} kicks={}",
-            ctx.registry.len(),
-            ctx.registry.peak_players(),
-            (current.ticks - previous.ticks) as f32 / seconds,
-            // What a tick actually spent working, against what it was
-            // given. A number near the interval is a server doing too
-            // much; a number near zero with a low tick rate is a server
-            // that is waiting badly, and the two want opposite fixes.
-            {
-                let ticks = (current.ticks - previous.ticks).max(1);
-                (current.tick_busy_micros - previous.tick_busy_micros) as f32
-                    / ticks as f32
-                    / 1000.0
-            },
-            current.tick_overruns - previous.tick_overruns,
-            (current.messages_in - previous.messages_in) as f32 / seconds,
-            (current.chunks_sent - previous.chunks_sent) as f32 / seconds,
-            (current.block_edits - previous.block_edits) as f32 / seconds,
-            (current.snapshots_sent - previous.snapshots_sent) as f32 / seconds,
-            world.cached_chunks,
-            world.edited_blocks,
-            current.anticheat_flags,
-            current.kicks,
-        );
+        let line = stats_line(&ctx, &previous, &current, interval.as_secs_f32());
+        if printing {
+            say!(ctx.admin.log, "{line}");
+        } else {
+            ctx.admin.log.push(admin::Stream::Out, line);
+        }
+        *ctx.admin.stats_mark.lock().unwrap_or_else(|e| e.into_inner()) = Some((Instant::now(), current.clone()));
         previous = current;
     }
 }
 
+#[derive(Clone, Default)]
 struct Snapshotted {
     ticks: u64,
     tick_overruns: u64,
@@ -5968,7 +6048,7 @@ async fn shutdown(ctx: &Arc<Context>, world_dir: Option<PathBuf>) {
     let online = ctx.registry.len();
     if online > 0 {
         if ctx.options.logging {
-            println!("[server] disconnecting {online} player(s)");
+            say!(ctx.admin.log, "[server] disconnecting {online} player(s)");
         }
         ctx.registry
             .broadcast(ServerMessage::Kick(DisconnectReason::ServerShutdown));
@@ -5983,7 +6063,7 @@ async fn shutdown(ctx: &Arc<Context>, world_dir: Option<PathBuf>) {
     if let Some(dir) = world_dir {
         for line in save_everything(ctx, &dir, stores::Occasion::Stop) {
             if ctx.options.logging {
-                println!("[world] {line}");
+                say!(ctx.admin.log, "[world] {line}");
             }
         }
     }
@@ -6007,8 +6087,14 @@ async fn shutdown(ctx: &Arc<Context>, world_dir: Option<PathBuf>) {
     // a chunk a worker is halfway through is a chunk the save has
     // already decided it does not contain.
     ctx.chunks.stop();
+    // The Rust mods that asked to be told (`rustmod::StopFn`), last: after
+    // the save, so a mod showing the server -- ServerGui+ -- shows it to the
+    // end, and before `main` returns and takes any thread of theirs with it.
+    for (_, on_stop) in &ctx.rust.stop {
+        on_stop(ctx);
+    }
     if ctx.options.logging {
-        println!("[server] bye");
+        say!(ctx.admin.log, "[server] bye");
     }
 }
 
@@ -6047,10 +6133,7 @@ fn save_everything(ctx: &Arc<Context>, dir: &std::path::Path, occasion: stores::
     // puts every block exactly where it was going. See
     // `falling::FallingBlocks::ground_all` for the alternative that was
     // rejected (teaching the format about things in mid-air).
-    let grounded = {
-        let mut sim = ctx.falling.lock().unwrap_or_else(|e| e.into_inner());
-        sim.ground_all(&*ctx.world)
-    };
+    let grounded = ground_the_falling(ctx);
     if !grounded.is_empty() {
         // Anyone still connected -- `/save` is not only a shutdown --
         // has to see the landing, or their copy of the world keeps a
@@ -6077,6 +6160,36 @@ fn save_everything(ctx: &Arc<Context>, dir: &std::path::Path, occasion: stores::
         dir.display()
     ));
     said
+}
+
+/// **`/backup`: a save and a copy, as one moment.** The world is put down
+/// whole first, exactly as `/save` puts it (falling blocks grounded, every
+/// store from `stores::STORES`), and copied while no other save can start
+/// (`stores::backup`): what is copied is the save just made, never a world
+/// with the autosave's next picture half written into it.
+fn backup_everything(ctx: &Arc<Context>, dir: &std::path::Path, name: &str) -> Vec<String> {
+    let grounded = ground_the_falling(ctx);
+    if !grounded.is_empty() {
+        broadcast_changes(ctx, grounded);
+    }
+    let into = admin::backup_root(dir).join(name);
+    if into.exists() {
+        return vec![format!("there is a backup called '{name}' already")];
+    }
+    let (saved, copied) = stores::backup(ctx, dir, &into, stores::Occasion::Command);
+    let mut said = saved.failures();
+    said.push(match copied {
+        Ok(files) => format!("backed up {files} file(s) of {} into {}", dir.display(), into.display()),
+        Err(e) => format!("the backup failed: {e}"),
+    });
+    said
+}
+
+/// Puts down whatever is in the air, so the save that follows has it where
+/// it was going. See `save_everything`.
+fn ground_the_falling(ctx: &Arc<Context>) -> Vec<BlockChange> {
+    let mut sim = ctx.falling.lock().unwrap_or_else(|e| e.into_inner());
+    sim.ground_all(&*ctx.world)
 }
 
 /// What is extending this server, for a client that asked.
@@ -6247,7 +6360,16 @@ pub fn run_command(
                 let m = &ctx.metrics;
                 let uptime = ctx.started.elapsed().as_secs();
                 let world = ctx.world.stats();
+                // **The stats line, once, on demand** -- the one that is no
+                // longer printed on its own clock (`stats_loop`): measured
+                // from the loop's last look, or from the start.
+                let line = {
+                    let mark = ctx.admin.stats_mark.lock().unwrap_or_else(|e| e.into_inner()).clone();
+                    let (since, previous) = mark.unwrap_or((ctx.started, Snapshotted::default()));
+                    stats_line(ctx, &previous, &Snapshotted::capture(ctx), since.elapsed().as_secs_f32())
+                };
                 vec![
+                    line,
                     format!(
                         "uptime {}h{:02}m{:02}s | players {} (peak {})",
                         uptime / 3600,
@@ -6317,6 +6439,29 @@ pub fn run_command(
                         mechanics.reports().join(" | ")
                     },
                 ]
+            }
+
+            Some("__BANS__") => {
+                let bans = ctx.admin.bans.lock().unwrap_or_else(|e| e.into_inner()).list();
+                if bans.is_empty() {
+                    return vec!["nobody is banned".to_string()];
+                }
+                let mut out = vec![format!("{} name(s) refused at the door:", bans.len())];
+                out.extend(bans.into_iter().map(|b| format!("  {} -- {}", b.username, b.reason)));
+                out
+            }
+
+            Some("__BACKUPS__") => {
+                let Some(dir) = &ctx.world_dir else {
+                    return vec!["persistence is disabled (world_dir is empty)".to_string()];
+                };
+                let list = admin::backups(dir);
+                if list.is_empty() {
+                    return vec![format!("no backups in {}", admin::backup_root(dir).display())];
+                }
+                let mut out = vec![format!("{} backup(s) in {}:", list.len(), admin::backup_root(dir).display())];
+                out.extend(list.into_iter().map(|b| format!("  {} ({} KiB)", b.name, b.bytes / 1024)));
+                out
             }
 
             // What is extending this server, both kinds together. See
@@ -6455,7 +6600,7 @@ pub fn run_command(
 
         Response::Broadcast(text) => {
             if ctx.options.logging {
-                println!("[server] {text}");
+                say!(ctx.admin.log, "[server] {text}");
             }
             ctx.registry.broadcast(ServerMessage::Chat {
                 from: None,
@@ -6813,7 +6958,7 @@ pub fn run_command(
                     // until they need it.
                     if let Some(dir) = ctx.world_dir.clone() {
                         if let Err(e) = stores::profiles(ctx, &dir, stores::Occasion::Command) {
-                            eprintln!("[players] save failed: {e}");
+                            say!(err ctx.admin.log, "[players] save failed: {e}");
                         }
                     }
                     // The other party hears about it too. Being quietly
@@ -6879,6 +7024,79 @@ pub fn run_command(
             Some(dir) => save_everything(ctx, dir, stores::Occasion::Command),
             None => vec!["persistence is disabled (world_dir is empty)".to_string()],
         },
+
+        Response::Ban { username, reason } => {
+            let written = ctx.admin.bans.lock().unwrap_or_else(|e| e.into_inner()).ban(&username, &reason);
+            let mut said = vec![match written {
+                Ok(true) => format!("{username} is banned ({reason})"),
+                Ok(false) => format!("{username} was banned already; the reason is now: {reason}"),
+                // Still banned for as long as this server runs: the list in
+                // memory changed, only the file did not.
+                Err(e) => format!("{username} is banned until the server stops, but {} could not be written: {e}", admin::BANS_FILE),
+            }];
+            if let Some(handle) =
+                ctx.registry.handles().into_iter().find(|h| h.username.eq_ignore_ascii_case(&username))
+            {
+                handle.request_kick(DisconnectReason::Banned);
+                ctx.metrics.kicks.fetch_add(1, Ordering::Relaxed);
+                said.push(format!("{} was online and is sent away", handle.username));
+            }
+            said
+        }
+
+        Response::Unban { username } => {
+            match ctx.admin.bans.lock().unwrap_or_else(|e| e.into_inner()).unban(&username) {
+                Ok(true) => vec![format!("{username} may come in again")],
+                Ok(false) => vec![format!("{username} was not banned")],
+                Err(e) => vec![format!("{username} may come in again, but {} could not be written: {e}", admin::BANS_FILE)],
+            }
+        }
+
+        Response::TeleportPlayer { username, to } => {
+            let find = |name: &str| ctx.registry.handles().into_iter().find(|h| h.username.eq_ignore_ascii_case(name));
+            let Some(handle) = find(&username) else {
+                return vec![format!("no player called '{username}' is online")];
+            };
+            match to {
+                commands::TeleportTo::Place { x, y, z } => {
+                    teleport(&handle, x, y, z, "moved by an operator");
+                    vec![format!("moved {} to ({x:.1}, {y:.1}, {z:.1})", handle.username)]
+                }
+                commands::TeleportTo::Player(other) => {
+                    let Some(target) = find(&other) else {
+                        return vec![format!("no player called '{other}' is online")];
+                    };
+                    let at = target.state.lock().unwrap_or_else(|e| e.into_inner()).position;
+                    teleport(&handle, at.0, at.1, at.2, "moved by an operator");
+                    vec![format!("moved {} to {}", handle.username, target.username)]
+                }
+            }
+        }
+
+        Response::Backup { name } => match &ctx.world_dir {
+            None => vec!["persistence is disabled (world_dir is empty)".to_string()],
+            Some(dir) => {
+                let name = name.unwrap_or_else(admin::backup_name_now);
+                if !admin::valid_backup_name(&name) {
+                    return vec![format!("'{name}' cannot be a backup's name: letters, digits, '-', '_' and '.' only")];
+                }
+                backup_everything(ctx, dir, &name)
+            }
+        },
+
+        Response::Restore { name } => match &ctx.world_dir {
+            None => vec!["persistence is disabled (world_dir is empty)".to_string()],
+            Some(dir) => match admin::schedule_restore(dir, &name) {
+                Ok(line) | Err(line) => vec![line],
+            },
+        },
+
+        Response::Reload { plugin } => {
+            let said = ctx.plugins.lock().unwrap_or_else(|e| e.into_inner()).reload(&plugin);
+            vec![match said {
+                Ok(line) | Err(line) => line,
+            }]
+        }
 
         // **A world inside the game is not stopped from its chat.** It
         // used to be: the embedded server shut down, the client kept
@@ -7251,7 +7469,7 @@ pub(crate) fn report_vitals(
                 cause: cause.clone(),
             });
             if ctx.options.logging {
-                println!("[survival] {} {cause}", handle.username);
+                say!(ctx.admin.log, "[survival] {} {cause}", handle.username);
             }
             // Everyone hears about it. Deaths are the most interesting
             // thing that happens on a small server. **As a code, not as
@@ -7863,7 +8081,7 @@ pub(crate) fn announce_upheaval(
     }
     if ctx.options.logging {
         for told in outcome.told.iter().filter(|t| t.stage == primitive_shared::upheaval::Stage::Event) {
-            println!("[ground] {} at {:.0} {:.0} {:.0}", told.kind.name(), told.at.0, told.at.1, told.at.2);
+            say!(ctx.admin.log, "[ground] {} at {:.0} {:.0} {:.0}", told.kind.name(), told.at.0, told.at.1, told.at.2);
         }
     }
 }
@@ -10998,7 +11216,7 @@ pub(crate) fn help_up(ctx: &Arc<Context>, helper: &Arc<players::PlayerHandle>, t
         send_nourishment(&downed);
         send_body(&downed);
         if ctx.options.logging {
-            println!("[survival] {} helps {} up", helper.username, downed.username);
+            say!(ctx.admin.log, "[survival] {} helps {} up", helper.username, downed.username);
         }
     }
 }
@@ -15031,7 +15249,7 @@ fn strike(ctx: &Arc<Context>, at: (i32, i32, i32)) {
         handle.send(ServerMessage::Lightning { at: centre });
     }
     if ctx.options.logging {
-        println!("[lightning] {} {} {}", at.0, at.1, at.2);
+        say!(ctx.admin.log, "[lightning] {} {} {}", at.0, at.1, at.2);
     }
 }
 
@@ -17135,7 +17353,7 @@ pub(crate) fn leave_corpse_at(
     send_landmarks(ctx, handle);
 
     if ctx.options.logging {
-        println!(
+        say!(ctx.admin.log, 
             "[survival] {}'s body is at ({}, {}, {})",
             handle.username, at.0, at.1, at.2
         );
@@ -17834,7 +18052,7 @@ async fn console_loop(ctx: Arc<Context>) {
             }
         })
         .ok();
-    println!("[server] console ready -- type 'help' for commands");
+    say!(ctx.admin.log, "[server] console ready -- type 'help' for commands");
     loop {
         let line = tokio::select! {
             line = rx.recv() => line.transpose(),
@@ -17845,15 +18063,19 @@ async fn console_loop(ctx: Arc<Context>) {
                 if line.trim().is_empty() {
                     continue;
                 }
+                // Kept, not printed: the terminal already shows what was
+                // typed, and the log a panel reads would otherwise hold the
+                // answers to questions it never saw.
+                ctx.admin.log.push(admin::Stream::Out, format!("[console] > {}", line.trim()));
                 for reply in run_command(&ctx, &line, commands::Permission::Operator, None) {
-                    println!("[console] {reply}");
+                    say!(ctx.admin.log, "[console] {reply}");
                 }
             }
             // stdin closed (running detached or piped from /dev/null):
             // that's normal, just stop reading. The server keeps serving.
             Ok(None) => break,
             Err(e) => {
-                eprintln!("[console] read error: {e}");
+                say!(err ctx.admin.log, "[console] read error: {e}");
                 break;
             }
         }
@@ -20146,7 +20368,7 @@ fn send_form(
     };
     if let Err(problem) = outcome {
         if !problem.is_empty() {
-            println!("[plugins] a window for player {player} was refused: {problem}");
+            say!(ctx.admin.log, "[plugins] a window for player {player} was refused: {problem}");
         }
     }
 }
@@ -20252,7 +20474,7 @@ fn fire_plugin_hook(
         match effect {
             plugins::Effect::Broadcast(text) => {
                 if ctx.options.logging {
-                    println!("[plugins] {text}");
+                    say!(ctx.admin.log, "[plugins] {text}");
                 }
                 ctx.registry.broadcast(ServerMessage::Chat {
                     from: None,
@@ -20270,7 +20492,7 @@ fn fire_plugin_hook(
                 }
             }
             plugins::Effect::Log { plugin, text } => {
-                println!("[plugin:{plugin}] {text}");
+                say!(ctx.admin.log, "[plugin:{plugin}] {text}");
             }
             plugins::Effect::SetBlock { x, y, z, block } => {
                 if ctx.world.set_block(x, y, z, block) {

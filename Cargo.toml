@@ -42,6 +42,11 @@ members = [
     "mods/marble_block",
     "mods/ping_pong",
     "mods/sepia",
+    # ServerGui+: a window with the whole server in it, for whoever sits at
+    # the server's machine. The one member that links egui; in the workspace
+    # so that a change to the server's operator API (`primitive_server::admin`)
+    # that breaks the panel breaks the build.
+    "mods/servergui",
     # The checks every step of taking the engine out of the game must keep
     # green (`docs/engine/bad_engine_plan.md`, step 0): the wire's bytes, the line
     # nothing under `engine/` may cross, and what the frames and the bench

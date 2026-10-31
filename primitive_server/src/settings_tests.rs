@@ -79,3 +79,93 @@ fn partial_config_keeps_defaults_for_the_rest() {
     assert_eq!(parsed.bind_addr, "0.0.0.0:25565");
     assert_eq!(parsed.tick_rate_hz, ServerSettings::default().tick_rate_hz);
 }
+
+#[test]
+fn every_setting_has_a_note_and_a_box() {
+    // Every key a settings file holds, sections opened, is in the table a
+    // panel edits -- and nothing is in the table that the file does not hold.
+    let defaults = toml::Value::try_from(ServerSettings::default()).unwrap();
+    let mut keys = Vec::new();
+    for (key, value) in defaults.as_table().unwrap() {
+        match value {
+            toml::Value::Table(section) => keys.extend(section.keys().map(|k| format!("{key}.{k}"))),
+            _ => keys.push(key.clone()),
+        }
+    }
+    let fields = fields();
+    for key in &keys {
+        assert!(fields.iter().any(|f| f.key == key), "{key} has no line in the settings panel");
+    }
+    for field in &fields {
+        assert!(!field.note.is_empty(), "{} has no note", field.key);
+        // `world_landing` is unset by default and so not in the file.
+        assert!(
+            keys.contains(&field.key.to_string()) || field.key == "world_landing",
+            "{} is not a setting",
+            field.key
+        );
+    }
+}
+
+#[test]
+fn one_setting_changed_in_the_file_leaves_every_comment_and_every_other_line() {
+    let text = annotated(&toml::to_string_pretty(&ServerSettings::default()).unwrap());
+    let out = set_in_text(&text, "max_players", &toml::Value::Integer(4));
+    let out = set_in_text(&out, "anticheat.max_reach", &toml::Value::Float(6.5));
+    let parsed: ServerSettings = toml::from_str(&out).unwrap();
+    assert_eq!(parsed.max_players, 4);
+    assert!((parsed.anticheat.max_reach - 6.5).abs() < 1e-6);
+    assert_eq!(parsed.server_name, ServerSettings::default().server_name);
+    assert_eq!(
+        text.lines().filter(|l| l.starts_with('#')).collect::<Vec<_>>(),
+        out.lines().filter(|l| l.starts_with('#')).collect::<Vec<_>>(),
+        "a comment was lost or moved"
+    );
+    assert_eq!(text.lines().count(), out.lines().count(), "a line was added or lost");
+}
+
+#[test]
+fn a_setting_the_file_has_no_line_for_goes_into_its_own_section() {
+    let text = "# mine\nserver_name = \"Ours\"\n\n[anticheat]\nenabled = true\n";
+    let out = set_in_text(text, "max_players", &toml::Value::Integer(9));
+    let out = set_in_text(&out, "anticheat.max_chat_per_sec", &toml::Value::Float(1.0));
+    let parsed: ServerSettings = toml::from_str(&out).unwrap();
+    assert_eq!(parsed.max_players, 9);
+    assert!((parsed.anticheat.max_chat_per_sec - 1.0).abs() < 1e-6);
+    assert!(out.starts_with("# mine\n"), "{out}");
+}
+
+#[test]
+fn a_value_the_server_would_not_use_as_given_is_refused_and_says_what_it_would_use() {
+    let s = ServerSettings::default();
+    let too_fast = s.with_value("tick_rate_hz", toml::Value::Float(500.0)).unwrap_err();
+    assert!(too_fast.contains("120"), "{too_fast}");
+    assert!(s.with_value("max_players", toml::Value::String("lots".into())).is_err());
+    assert!(s.with_value("no_such_setting", toml::Value::Integer(1)).is_err());
+    assert!(s.with_value("world_preset", toml::Value::String("no_such_preset".into())).is_err());
+    let ok = s.with_value("anticheat.enabled", toml::Value::Boolean(false)).unwrap();
+    assert!(!ok.anticheat.enabled);
+    let ok = s.with_value("view_distance_chunks", toml::Value::Integer(12)).unwrap();
+    assert_eq!(ok.view_distance_chunks, 12);
+}
+
+#[test]
+fn what_an_editor_types_is_read_as_the_kind_of_value_the_setting_holds() {
+    assert_eq!(parse_value(FieldKind::Bool, " true "), Ok(toml::Value::Boolean(true)));
+    assert!(parse_value(FieldKind::Bool, "yes").is_err());
+    assert_eq!(parse_value(FieldKind::Integer, "12"), Ok(toml::Value::Integer(12)));
+    assert!(parse_value(FieldKind::Integer, "1.5").is_err());
+    assert!(parse_value(FieldKind::Float, "NaN").is_err());
+    assert_eq!(parse_value(FieldKind::Toml, "\"rare\""), Ok(toml::Value::String("rare".into())));
+    assert!(parse_value(FieldKind::Toml, "[52.0, 13.0]").is_ok());
+    assert!(parse_value(FieldKind::Toml, "[52.0,").is_err());
+}
+
+#[test]
+fn only_a_setting_a_command_moves_is_offered_live_and_its_command_is_one_the_console_takes() {
+    let live: Vec<_> = fields().into_iter().filter(|f| f.live.is_some()).collect();
+    assert_eq!(live.iter().map(|f| f.key).collect::<Vec<_>>(), vec!["ground_events"]);
+    let line = (live[0].live.unwrap())("\"lifelike\"");
+    assert_eq!(line, "/events lifelike");
+    assert!(crate::commands::parse(&line).is_ok(), "{line}");
+}

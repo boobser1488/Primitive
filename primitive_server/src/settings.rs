@@ -222,7 +222,8 @@ pub struct ServerSettings {
     pub autosave_interval_secs: f32,
 
     // ---- observability ----
-    /// How often to print the stats line (0 = never).
+    /// How often to print the stats line (0 = never, the default: see
+    /// `stats_loop` for why it is no longer printed unasked).
     pub stats_interval_secs: f32,
 
     pub anticheat: AntiCheatSettings,
@@ -367,7 +368,10 @@ impl Default for ServerSettings {
             mod_dir: default_mod_dir(),
             autosave_interval_secs: 120.0,
 
-            stats_interval_secs: 30.0,
+            // Nought: printed on its own clock, the line landed in the middle
+            // of whatever the operator was typing. `/stats` prints it on
+            // demand, and the log keeps it either way (`stats_loop`).
+            stats_interval_secs: 0.0,
 
             anticheat: AntiCheatSettings::default(),
         }
@@ -484,7 +488,7 @@ const KEY_NOTES: &[(&str, &str)] = &[
     ("plugin_dir", "Папка плагинов: каждая подпапка с plugin.toml -- плагин."),
     ("mod_dir", "Папка модов (библиотеки .dll / .so)."),
     ("autosave_interval_secs", "Как часто сохранять мир, в секундах."),
-    ("stats_interval_secs", "Как часто печатать строку статистики; 0 -- никогда."),
+    ("stats_interval_secs", "Как часто печатать строку статистики в терминал, в секундах; 0 -- не печатать (она рвала набираемую команду), /stats покажет её по запросу."),
     ("anticheat", "Античит: что сервер считает невозможным и что за это бывает."),
     ("anticheat.enabled", "Включён ли античит вообще."),
     ("anticheat.max_horizontal_speed", "Блоков в секунду по горизонтали, быстрее которых нельзя."),
@@ -654,6 +658,219 @@ impl ServerSettings {
     pub fn tick_duration(&self) -> std::time::Duration {
         std::time::Duration::from_secs_f32(1.0 / self.tick_rate_hz)
     }
+}
+
+// ------------------------------------------------------------ the table
+
+/// The file the server reads its settings from, relative to where it runs.
+pub fn path() -> &'static std::path::Path {
+    std::path::Path::new(SETTINGS_PATH)
+}
+
+/// What a setting holds, for an editor that has to offer the right box.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FieldKind {
+    Bool,
+    Integer,
+    Float,
+    Text,
+    /// A name from a list, a pair, an optional: edited as the TOML it is
+    /// written in (`"normal"`, `[52.0, 13.0]`).
+    Toml,
+}
+
+/// One setting, as a panel lists it.
+#[derive(Clone, Debug)]
+pub struct Field {
+    /// The key as the file writes it: `max_players`, `anticheat.max_reach`.
+    pub key: &'static str,
+    /// The line about it the file carries (`KEY_NOTES`), in Russian.
+    pub note: &'static str,
+    pub kind: FieldKind,
+    /// **Whether it can change while the server runs**, and the console
+    /// command that changes it: `/events rare` for `ground_events`. `None`
+    /// is "saved now, read at the next start".
+    ///
+    /// Few, and that is the truth of the server rather than a gap in the
+    /// panel: `Context::settings` is read without a lock by every path that
+    /// needs a number, so a setting is live only where the server already
+    /// keeps a running copy of it that a command moves. Rejected: making the
+    /// settings a lock or a swap. Every tick and every message reads them;
+    /// a setting that changed under a tick half way through it is a
+    /// half-old, half-new tick, and the price would be paid by every server
+    /// for the convenience of the one with a panel open.
+    pub live: Option<fn(&str) -> String>,
+}
+
+/// The settings that a running server takes from a command.
+fn live_command(key: &str) -> Option<fn(&str) -> String> {
+    match key {
+        "ground_events" => Some(|value| format!("/events {}", value.trim().trim_matches('"'))),
+        _ => None,
+    }
+}
+
+/// **Every setting, with its note**, in the order the file writes them.
+/// The keys are `KEY_NOTES`', so a setting with no line about it in a new
+/// file has none here either -- and `every_setting_has_a_note_and_a_box`
+/// keeps the two the same list.
+pub fn fields() -> Vec<Field> {
+    let defaults =
+        toml::Value::try_from(ServerSettings::default()).unwrap_or(toml::Value::Table(Default::default()));
+    KEY_NOTES
+        .iter()
+        .filter_map(|&(key, note)| {
+            let kind = match lookup(&defaults, key) {
+                // A section is not a setting: its keys are.
+                Some(toml::Value::Table(_)) => return None,
+                Some(toml::Value::Boolean(_)) => FieldKind::Bool,
+                Some(toml::Value::Integer(_)) => FieldKind::Integer,
+                Some(toml::Value::Float(_)) => FieldKind::Float,
+                // Strings to serde, names from a list to a person: a box
+                // that takes any text would take a preset nobody wrote.
+                Some(toml::Value::String(_))
+                    if matches!(
+                        key,
+                        "world_preset" | "world_zone" | "world_scale" | "world_planet" | "ground_events" | "grass_density"
+                    ) =>
+                {
+                    FieldKind::Toml
+                }
+                Some(toml::Value::String(_)) => FieldKind::Text,
+                // An optional unset by default (`world_landing`), or
+                // anything shaped.
+                _ => FieldKind::Toml,
+            };
+            Some(Field { key, note, kind, live: live_command(key) })
+        })
+        .collect()
+}
+
+fn lookup<'a>(value: &'a toml::Value, key: &str) -> Option<&'a toml::Value> {
+    key.split('.').try_fold(value, |v, part| v.as_table()?.get(part))
+}
+
+/// What an editor typed, read as the kind of value the setting holds.
+pub fn parse_value(kind: FieldKind, text: &str) -> Result<toml::Value, String> {
+    let text = text.trim();
+    match kind {
+        FieldKind::Bool => match text {
+            "true" => Ok(toml::Value::Boolean(true)),
+            "false" => Ok(toml::Value::Boolean(false)),
+            _ => Err(format!("'{text}' is not true or false")),
+        },
+        FieldKind::Integer => {
+            text.parse::<i64>().map(toml::Value::Integer).map_err(|_| format!("'{text}' is not a whole number"))
+        }
+        FieldKind::Float => match text.parse::<f64>() {
+            Ok(v) if v.is_finite() => Ok(toml::Value::Float(v)),
+            _ => Err(format!("'{text}' is not a number")),
+        },
+        FieldKind::Text => Ok(toml::Value::String(text.to_string())),
+        FieldKind::Toml => {
+            // Read as the right-hand side of a line, which is what it is.
+            let table: toml::Table =
+                format!("v = {text}").parse().map_err(|e: toml::de::Error| format!("'{text}' is not a value: {}", e.message()))?;
+            table.get("v").cloned().ok_or_else(|| format!("'{text}' is not a value"))
+        }
+    }
+}
+
+impl ServerSettings {
+    /// One setting's value, as the file would write it. `None` for a key
+    /// that is not a setting, or an optional that is unset.
+    pub fn value_of(&self, key: &str) -> Option<toml::Value> {
+        let all = toml::Value::try_from(self).ok()?;
+        lookup(&all, key).cloned()
+    }
+
+    /// **These settings with one changed, or why not.** Refused: a key that
+    /// is not a setting, a value of the wrong shape (a word where a number
+    /// goes, a preset nobody wrote), and a number the server would not use
+    /// as given -- `clamp` would move it, so the file would say one thing
+    /// and the server do another. The refusal names what it would be moved
+    /// to, which is usually what the person meant to ask for.
+    pub fn with_value(&self, key: &str, value: toml::Value) -> Result<ServerSettings, String> {
+        if !fields().iter().any(|f| f.key == key) {
+            return Err(format!("'{key}' is not a setting"));
+        }
+        let mut all = toml::Value::try_from(self).map_err(|e| e.to_string())?;
+        let (section, name) = match key.rsplit_once('.') {
+            Some((section, name)) => (Some(section), name),
+            None => (None, key),
+        };
+        let root = all.as_table_mut().ok_or("the settings are not a table")?;
+        let table = match section {
+            Some(section) => root
+                .get_mut(section)
+                .and_then(|v| v.as_table_mut())
+                .ok_or_else(|| format!("'{key}' is not a setting"))?,
+            None => root,
+        };
+        table.insert(name.to_string(), value);
+        let changed: ServerSettings = all.try_into().map_err(|e: toml::de::Error| e.message().to_string())?;
+        let mut clamped = changed.clone();
+        clamped.clamp();
+        let (asked, used) = (changed.value_of(key), clamped.value_of(key));
+        if asked != used {
+            let used = used.map_or_else(|| "nothing".to_string(), |v| v.to_string());
+            return Err(format!("out of range: the server would use {used}"));
+        }
+        Ok(changed)
+    }
+}
+
+/// **The settings file with one key's line replaced**, every other line --
+/// comments, order, blank lines -- as it was: `hide_plain_password`'s
+/// reason, which is the file being the operator's. A key the file has no
+/// line for is added at the end of its section, or before the first section
+/// for a key of none.
+pub fn set_in_text(text: &str, key: &str, value: &toml::Value) -> String {
+    let (section, name) = key.rsplit_once('.').unwrap_or(("", key));
+    let rendered = format!("{name} = {value}");
+    let mut out: Vec<String> = Vec::new();
+    let mut current = String::new();
+    let mut placed = false;
+    // Just past the wanted section's last line with something on it.
+    let mut end_of_section: Option<usize> = None;
+    for line in text.lines() {
+        let trimmed = line.trim();
+        if let Some(header) = trimmed.strip_prefix('[').and_then(|rest| rest.strip_suffix(']')) {
+            current = header.trim().to_string();
+            out.push(line.to_string());
+            if current == section {
+                end_of_section = Some(out.len());
+            }
+            continue;
+        }
+        let is_it = !placed
+            && current == section
+            && !trimmed.starts_with('#')
+            && trimmed.split_once('=').is_some_and(|(k, _)| k.trim() == name);
+        if is_it {
+            out.push(rendered.clone());
+            placed = true;
+            continue;
+        }
+        out.push(line.to_string());
+        if current == section && !section.is_empty() && !trimmed.is_empty() {
+            end_of_section = Some(out.len());
+        }
+    }
+    if !placed {
+        if section.is_empty() {
+            let first_section = out.iter().position(|l| l.trim_start().starts_with('['));
+            out.insert(first_section.unwrap_or(out.len()), rendered);
+        } else if let Some(at) = end_of_section {
+            out.insert(at, rendered);
+        } else {
+            out.push(format!("[{section}]"));
+            out.push(rendered);
+        }
+    }
+    let mut joined = out.join("\n");
+    joined.push('\n');
+    joined
 }
 
 #[cfg(test)]

@@ -1,0 +1,7 @@
+// See `low_gravity/rustmod.ron` for what this file is. Loaded is not on:
+// the panel opens only when `servergui.toml` beside this says
+// `enabled = true` (see README.md).
+(
+    name: "servergui",
+    enabled: true,
+)

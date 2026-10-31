@@ -289,12 +289,55 @@ fn an_operator_teleport_from_a_player_moves_that_player() {
 }
 
 #[test]
+fn the_console_moves_a_named_player_to_a_place_or_to_another_player() {
+    assert_eq!(
+        parse("/tp alice 1 2 3"),
+        Ok(Command::TeleportPlayer {
+            username: "alice".to_string(),
+            to: TeleportTo::Place { x: 1.0, y: 2.0, z: 3.0 }
+        })
+    );
+    assert_eq!(
+        parse("/tp alice bob"),
+        Ok(Command::TeleportPlayer { username: "alice".to_string(), to: TeleportTo::Player("bob".to_string()) })
+    );
+    assert!(matches!(parse("/tp alice 1 x 3"), Err(ParseError::BadNumber(_))));
+    assert!(matches!(parse("/tp alice"), Err(ParseError::Usage(_))));
+    // The console has no body, and this is the teleport it may run.
+    assert!(matches!(
+        authorize(parse("/tp alice bob").unwrap(), Permission::Operator, None),
+        Response::TeleportPlayer { .. }
+    ));
+}
+
+#[test]
+fn bans_backups_restores_and_reloads_are_an_operators_and_take_their_arguments() {
+    for line in ["/ban x", "/unban x", "/bans", "/backup", "/backups", "/restore b", "/reload p", "/tp a b"] {
+        let command = parse(line).unwrap_or_else(|e| panic!("{line}: {e}"));
+        assert!(
+            matches!(authorize(command, Permission::Player, Some(1)), Response::Denied(_)),
+            "a player ran {line}"
+        );
+    }
+    assert_eq!(
+        parse("/ban mallory spam and worse"),
+        Ok(Command::Ban { username: "mallory".to_string(), reason: "spam and worse".to_string() })
+    );
+    assert_eq!(parse("/backup"), Ok(Command::Backup { name: None }));
+    assert_eq!(parse("/backup before-the-flood"), Ok(Command::Backup { name: Some("before-the-flood".to_string()) }));
+    for bad in ["/unban", "/unban a b", "/restore", "/reload", "/backup a b"] {
+        assert!(matches!(parse(bad), Err(ParseError::Usage(_))), "{bad}");
+    }
+}
+
+#[test]
 fn help_lists_every_command() {
     // Guard against adding a command and forgetting to document it.
     let documented = HELP_TEXT.join(" ");
     for name in [
         "/help", "/list", "/where", "/spawn", "/stats", "/time", "/tp", "/biometp", "/lightning",
-        "/say", "/save", "/kick", "/op", "/deop", "/stop",
+        "/say", "/save", "/kick", "/op", "/deop", "/stop", "/ban", "/unban", "/bans", "/backup",
+        "/backups", "/restore", "/reload",
     ] {
         assert!(documented.contains(name), "{name} is missing from /help");
     }

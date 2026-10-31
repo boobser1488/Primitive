@@ -348,6 +348,46 @@ pub(crate) fn save_stores(ctx: &Arc<Context>, dir: &Path, occasion: Occasion) ->
     // an unreadable store is read as an empty one. Whoever comes second
     // waits, and then writes what is true by then.
     let _one_at_a_time = WALKING.lock().unwrap_or_else(|e| e.into_inner());
+    walk(ctx, dir, occasion)
+}
+
+/// **A save, and then a copy of the world folder, with no save between
+/// them** (`/backup`): the copy is of exactly the moment just written, and
+/// the autosave -- which waits on the same lock -- cannot put its next
+/// picture into the folder while it is being read.
+///
+/// Copied into `<into>.partial` and renamed to `into` when whole, so a
+/// backup cut short by a crash or a full disk is never listed as one
+/// (`admin::backups` passes over `.partial`).
+///
+/// The game goes on while the folder is copied: only saves wait. Rejected:
+/// copying under `Still::freeze`, with the game held -- the copy is of
+/// files the save has finished writing, so holding the game for it would
+/// buy nothing and cost a stall the length of a disk copy.
+pub(crate) fn backup(
+    ctx: &Arc<Context>,
+    dir: &Path,
+    into: &Path,
+    occasion: Occasion,
+) -> (Saved, std::io::Result<usize>) {
+    let _one_at_a_time = WALKING.lock().unwrap_or_else(|e| e.into_inner());
+    let saved = walk(ctx, dir, occasion);
+    let mut partial = into.as_os_str().to_owned();
+    partial.push(".partial");
+    let partial = std::path::PathBuf::from(partial);
+    let copied = (|| {
+        if partial.exists() {
+            std::fs::remove_dir_all(&partial)?;
+        }
+        let files = crate::admin::copy_world(dir, &partial)?;
+        std::fs::rename(&partial, into)?;
+        Ok(files)
+    })();
+    (saved, copied)
+}
+
+/// One walk over `STORES`, the caller holding `WALKING`.
+fn walk(ctx: &Arc<Context>, dir: &Path, occasion: Occasion) -> Saved {
     // A world nobody has edited yet may have no directory: the overlay's own
     // write used to be what made it, and it is skipped while clean.
     let _ = std::fs::create_dir_all(dir);
