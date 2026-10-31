@@ -556,8 +556,9 @@ fn a_skeleton_lies_on_the_side_its_carcass_lay_on() {
             let (mut v, mut i) = (Vec::new(), Vec::new());
             build_fallen(species, ground, yaw, 0, &layers, (15, 0), &mut v, &mut i);
             // A carcass is drawn with the parts an animal on the ground
-            // shows, so those are what its boxes line up with.
-            let living: Vec<Part> = parts(species).iter().copied().filter(|part| part.gait.shown(false)).collect();
+            // shows, less what is under its flank (`laid_parts`), so those
+            // are what its boxes line up with.
+            let living: Vec<Part> = laid_parts(species, 0);
             let living = living.as_slice();
             let carcass = middles(&v);
             // **A snake has no legs to lie toward**: what fixes how it
@@ -1015,14 +1016,23 @@ fn a_dying_animal_ends_on_its_side_in_the_carcass_pose() {
         );
         assert!(standing.iter().zip(&lying).any(|(a, b)| (a.position[1] - b.position[1]).abs() > 0.1));
         let ground = TEST_CENTRE[1] - species.height() * 0.5;
-        assert!((lie.0 - ground - LIFT).abs() < 0.02, "a dead {} lies at {} over ground {ground}", species.name(), lie.0);
+        // On its torso (`fallen_pose`): what reaches under the flank -- a
+        // deer's eartip -- ends in the ground, by no more than two texels.
+        assert!(
+            lie.0 <= ground + LIFT + 0.02 && lie.0 >= ground - 2.0 * SCALE - 0.02,
+            "a dead {} lies at {} over ground {ground}",
+            species.name(),
+            lie.0
+        );
         // The very pose `build_fallen` lays the carcass in, placed on the
-        // same ground under the same middle.
+        // same ground under the same middle -- less what the carcass cuts
+        // off under the flank (`laid_parts`), which is underground here.
         let (mut v, mut i) = (Vec::new(), Vec::new());
         let under = Vec3::new(TEST_CENTRE[0], ground, TEST_CENTRE[2]);
         build_fallen(species, under, 0.0, 0, &FaceLayers::empty_for_test(), (15, 0), &mut v, &mut i);
+        let above: Vec<_> = lying.iter().copied().filter(|v| v.position[1] >= ground).collect();
         for axis in 0..3 {
-            let (a, b) = (range_of(&lying, axis), range_of(&v, axis));
+            let (a, b) = (range_of(&above, axis), range_of(&v, axis));
             assert!(
                 (a.0 - b.0).abs() < 0.03 && (a.1 - b.1).abs() < 0.03,
                 "a dead {} lies {a:?} and its carcass {b:?} along axis {axis}",
@@ -2857,3 +2867,55 @@ fn the_tack_on_a_horse_not_yet_full_grown_sits_on_it_and_not_in_the_air_round_it
         }
     }
 }
+
+/// **A carcass lies on its torso, and nothing of it goes under the floor**,
+/// for every species at every cut, and a skeleton on its spine.
+///
+/// "Туши висят над землёй также как на столе мясника": a fox on the butcher's
+/// table floated with a dark gap under its flank and its white cheek on the
+/// wood. The carcass was put down by its lowest point, and on most animals
+/// that is a part a texel or two wider than the flank -- a cheek, an ear, a
+/// haunch, an antler, a ruff -- which held the whole body up off the ground
+/// (`fallen_pose`). Measured on the faces as `build_fallen` emits them, part
+/// by part, so a part cut in one place and drawn uncut in another is caught.
+#[test]
+fn every_carcass_lies_on_its_torso_and_nothing_goes_under_the_floor() {
+    const SIXTEENTH: f32 = 1.0 / 16.0;
+    for &species in Species::ALL.iter().filter(|s| s.carcass().is_some()) {
+        for stage in 0..species.butchering().len() {
+            let (mut v, mut i) = (Vec::new(), Vec::new());
+            build_fallen(species, Vec3::ZERO, 0.0, stage, &FaceLayers::empty_for_test(), (15, 0), &mut v, &mut i);
+            let drawn = laid_parts(species, stage);
+            assert_eq!(v.len(), drawn.len() * 24, "a {} carcass is not six quads a part", species.name());
+            let (floor, _) = range_of(&v, 1);
+            assert!(floor >= 0.0, "a {} carcass at cut {stage} reaches {floor:.4} under its floor", species.name());
+            let torso = drawn
+                .iter()
+                .enumerate()
+                .filter(|(_, part)| is_torso(species, part))
+                .map(|(index, _)| range_of(&v[index * 24..index * 24 + 24], 1).0)
+                .fold(f32::MAX, f32::min);
+            assert!(torso < f32::MAX, "a {} carcass has no torso to lie on", species.name());
+            assert!(
+                torso <= SIXTEENTH,
+                "a {} carcass at cut {stage} holds its torso {:.2} sixteenths over the floor",
+                species.name(),
+                torso / SIXTEENTH
+            );
+        }
+        // ...and the skeleton it rots into lies on its spine.
+        let (mut v, mut i) = (Vec::new(), Vec::new());
+        build_bones(species, Vec3::ZERO, 0.0, &FaceLayers::empty_for_test(), (15, 0), &mut v, &mut i);
+        let bones = skeleton_parts(species);
+        assert_eq!(v.len(), bones.len() * 24);
+        assert!(range_of(&v, 1).0 >= 0.0, "a {} skeleton reaches under its floor", species.name());
+        let spine = bones
+            .iter()
+            .enumerate()
+            .filter(|(_, bone)| bone.name.starts_with("vertebra"))
+            .map(|(index, _)| range_of(&v[index * 24..index * 24 + 24], 1).0)
+            .fold(f32::MAX, f32::min);
+        assert!(spine <= SIXTEENTH, "a {} skeleton holds its spine {:.2} sixteenths over the floor", species.name(), spine / SIXTEENTH);
+    }
+}
+

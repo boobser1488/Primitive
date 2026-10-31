@@ -2712,6 +2712,17 @@ fn bones() -> Vec<Limb> {
     bones
 }
 
+/// The bones of a skeleton on its side, each cut where it would go under the
+/// ribcage's underside and left out where all of it would
+/// (`animal_model::cut_under`): the down-side arm lies under the ribs, where
+/// a ribcage resting on the ground hides it.
+fn laid_on_the_ribs(bones: Vec<Limb>) -> Vec<Limb> {
+    use crate::logic::animal_model::{cut_under, rolled_low};
+    let trunk = |name: &str| ["rib", "vertebra", "breastbone", "pelvis"].contains(&name);
+    let floor = bones.iter().filter(|bone| trunk(bone.part.name)).map(|bone| rolled_low(&bone.part)).fold(f32::MAX, f32::min);
+    bones.into_iter().filter_map(|bone| cut_under(&bone.part, floor).map(|part| Limb { part, swing: bone.swing })).collect()
+}
+
 /// The pose that lays these boxes on the ground: rolled a quarter turn onto
 /// their side, the way a carcass is, and shifted so the lowest point rests on
 /// the ground. On its side and not face up: a body flat on its back is as
@@ -2723,10 +2734,17 @@ fn lying_pose(limbs: &[&Limb]) -> crate::logic::animal_model::Pose {
 
 /// The boxes of a dead player at a stage, bare, with the pose that lays them
 /// down: what the cracks are drawn on and what the tests measure.
+///
+/// **The bones lie on their ribs** (`laid_on_the_ribs`), not on the arm under
+/// them: on its side the skeleton's down-side arm is a bone's width beside
+/// the ribcage and so a bone's width under it, and the whole ribcage and
+/// spine hung two and a half texels over the ground on one upper arm -- the
+/// carcasses' fault ("туши висят над землёй"), and their answer
+/// (`animal_model::fallen_pose`).
 fn fallen(stage: Dead) -> (Vec<Limb>, crate::logic::animal_model::Pose) {
     let limbs = match stage {
         Dead::Body => body_limbs(),
-        Dead::Bones => bones(),
+        Dead::Bones => laid_on_the_ribs(bones()),
     };
     let pose = lying_pose(&limbs.iter().collect::<Vec<_>>());
     (limbs, pose)

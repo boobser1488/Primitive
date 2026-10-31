@@ -105,25 +105,25 @@ pub fn figure(species: Species, stage: usize) -> Option<[f32; 3]> {
     let longest = 0.5 + crate::geometry::BOX_OVERHANG;
     // [half the length, the height, half the width]
     let [along, high, across]: [f32; 3] = match species {
-        Species::Hare => [0.4375, 0.515625, 0.375],
-        Species::Deer => [0.9375, 0.640625, 0.875],
-        Species::Boar => [0.90625, 0.765625, 0.53125],
-        Species::Wolf => [1.0, 0.515625, 0.53125],
+        Species::Hare => [0.4375, 0.390625, 0.375],
+        Species::Deer => [0.9375, 0.578125, 0.875],
+        Species::Boar => [0.90625, 0.703125, 0.53125],
+        Species::Wolf => [1.0, 0.453125, 0.53125],
         // The fleece is the first cut, and the ewe under it is smaller.
         Species::Sheep if stage > 0 => [0.90625, 0.640625, 0.5],
         Species::Sheep => [0.90625, 0.890625, 0.5],
-        Species::Bear => [1.0625, 0.890625, 0.6875],
-        Species::Fowl => [0.4375, 0.328125, 0.28125],
+        Species::Bear => [1.0625, 0.828125, 0.6875],
+        Species::Fowl => [0.4375, 0.265625, 0.28125],
         Species::Zebra => [1.03125, 0.515625, 0.8125],
-        Species::Antelope => [0.6875, 0.515625, 0.5625],
-        Species::Lion => [0.96875, 0.640625, 0.53125],
-        Species::Horse => [1.40625, 0.640625, 0.9375],
-        Species::Elk => [1.375, 1.015625, 1.125],
-        Species::Fox => [0.84375, 0.390625, 0.40625],
+        Species::Antelope => [0.6875, 0.453125, 0.5625],
+        Species::Lion => [0.96875, 0.578125, 0.53125],
+        Species::Horse => [1.40625, 0.578125, 0.9375],
+        Species::Elk => [1.375, 0.890625, 1.125],
+        Species::Fox => [0.84375, 0.328125, 0.40625],
         Species::Beaver => [0.71875, 0.390625, 0.25],
         Species::Turtle => [0.46875, 0.453125, 0.21875],
         Species::Python => [1.65625, 0.453125, 0.09375],
-        Species::Ostrich => [0.84375, 0.765625, 1.125],
+        Species::Ostrich => [0.84375, 0.703125, 1.125],
         _ => return None,
     };
     species.carcass()?;

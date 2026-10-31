@@ -425,3 +425,71 @@ fn what_every_animal_looks_like_on_the_move_close_up() {
     }
     println!("animals on the move in {dir}");
 }
+
+/// **"Туши висят над землёй также как на столе мясника"**: a hare, a fox and
+/// a deer, whole and at their last cut, on a butcher's table and on bare
+/// earth, seen from the side -- from a standing player's eye a block and
+/// three quarters off, and from level with what they lie on, where a gap
+/// under the flank is the whole picture.
+///
+/// ```text
+/// GPU_REPRO_DIR=C:/abs/shots/carcass ANIMAL_TAG=before cargo test -p primitive_client --lib \
+///     how_a_carcass_lies_on_a_table_and_on_the_earth -- --ignored --nocapture
+/// ```
+///
+/// Every carcass is a block in a chunk, meshed by the real mesher
+/// (`mesh::build_mesh`, which calls `animal_model::build_fallen`) with the
+/// table under it, so what is placed is placed the way the game places it.
+/// `<tag>_carcass-<species>-<cut>-<table|earth>-<eye|level>.png`.
+#[test]
+#[ignore = "a tool: needs a GPU; writes carcasses on a table and on the earth to GPU_REPRO_DIR"]
+fn how_a_carcass_lies_on_a_table_and_on_the_earth() {
+    use primitive_shared::types::{BLOCK_BUTCHER_TABLE, BLOCK_DIRT};
+    let Some(((device, queue), dir, tag, textures)) = setup() else {
+        return;
+    };
+    let animals = [(Species::Hare, 4usize), (Species::Fox, 8), (Species::Deer, 12)];
+    for cut in ["whole", "last"] {
+        let pos = ChunkPos::new(0, 0);
+        let mut blocks = vec![BLOCK_AIR; CHUNK_VOLUME];
+        for z in 0..CHUNK_SIZE_Z {
+            for x in 0..CHUNK_SIZE_X {
+                blocks[Chunk::index(x, 0, z)] = BLOCK_STONE;
+                blocks[Chunk::index(x, 1, z)] = BLOCK_DIRT;
+            }
+        }
+        for (species, x) in animals {
+            let stage = if cut == "whole" { 0 } else { species.butchering().len() - 1 };
+            let carcass = primitive_shared::carcass::with_quarter(primitive_shared::animals::carcass_at_stage(species, stage), 0);
+            // On a table in the row at z = 4, and on the earth at z = 11.
+            blocks[Chunk::index(x, 2, 4)] = BLOCK_BUTCHER_TABLE;
+            blocks[Chunk::index(x, 3, 4)] = carcass;
+            blocks[Chunk::index(x, 2, 11)] = carcass;
+        }
+        let mut chunks = ChunkManager::new(4);
+        chunks.insert(Chunk { pos, blocks });
+        let mut light = LightMap::new();
+        light.load_chunk(&chunks, pos);
+        let mut cache = crate::engine::mesh::Neighbourhood::default();
+        cache.fill(pos, &chunks, &light);
+        let mut mesh = crate::engine::mesh::MeshBuffers::default();
+        crate::engine::mesh::build_mesh(pos, &cache, &textures.face_layers(), &primitive_shared::worldgen::WorldGen::new(0), &mut mesh);
+        let (vertices, indices) = (mesh.vertices.clone(), mesh.indices[..mesh.sprite_end as usize].to_vec());
+        for (species, x) in animals {
+            for (place, z, top) in [("table", 4.0f32, 3.0f32), ("earth", 11.0, 2.0)] {
+                let at = Vec3::new(x as f32 + 0.5, top + 0.12, z + 0.5);
+                // A standing player's eye over the earth's top, and level
+                // with what the carcass lies on.
+                let views = [
+                    ("eye", Vec3::new(x as f32 + 0.5, 2.0 + 1.62, z + 0.5 - 1.75)),
+                    ("level", Vec3::new(x as f32 + 0.5, top + 0.06, z + 0.5 - 1.6)),
+                ];
+                for (view, eye) in views {
+                    let picture = draw_terrain_as(device, queue, &textures, &vertices, &indices, &[], &[], eye, at, SKY, "fs_cutout", 1);
+                    let _ = picture.save(format!("{dir}/{tag}_carcass-{}-{cut}-{place}-{view}.png", species.name()));
+                }
+            }
+        }
+    }
+    println!("carcasses in {dir}");
+}
