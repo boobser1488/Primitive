@@ -877,12 +877,13 @@ wool_boots = "worn/boots.png"
 fur_hood = "worn/cap.png"
 fur_cloak = "worn/tunic.png"
 
-# A trunk with the bark off it. The pale cut end of a log on every face,
-# which is what debarked timber looks like -- and because it is the same
-# *filename* the log already uses for its ends, it shares that texture
-# and costs no layer at all. With 255 of 256 layers spent, that is not a
-# nicety.
-stripped_log = "terrain/log_top.png"
+# A trunk with the bark off it: the log's own cut ends, with their rings,
+# and along it the pale debarked wood, straight-grained, with a knot or
+# two. It wore the cut end on every face once, when 255 of 256 layers
+# were spent and one more picture was one too many -- and a stack of them
+# read as a heap of sawn rounds rather than as poles. The atlas holds
+# 2048 now; the side costs one layer.
+stripped_log = { top = "terrain/log_top.png", bottom = "terrain/log_top.png", side = "terrain/stripped_log_side.png" }
 
 # ---- the rock under the soil, in three kinds ----
 #
