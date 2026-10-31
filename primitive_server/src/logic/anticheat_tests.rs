@@ -818,6 +818,28 @@ fn a_pillar_built_under_ones_own_jump_is_not_a_flight() {
     }
 }
 
+/// The audit's B1, its second half: a drop down a cliff told as "standing"
+/// all the way. The fall tracker is handed the ground the server saw, and
+/// over air that is none, however the client put it -- and once: a move a
+/// mod judged without asking is not answered with an older move's ground.
+#[test]
+fn ground_claimed_over_air_on_the_way_down_is_seen_as_air_and_on_the_floor_as_ground() {
+    let world = a_floor();
+    let mut ac = AntiCheat::new(cfg(), 8, (8.5, 30.0, 8.5));
+    let mut y = 30.0;
+    for seq in 1..=8 {
+        std::thread::sleep(Duration::from_millis(25));
+        y -= 0.3;
+        assert!(ac.check_transform(8.5, y, 8.5, true, seq, &world).is_allowed(), "{:?}", ac.last_reason);
+        assert_eq!(ac.take_ground_seen(), Some(false), "standing over air at {y} was believed");
+        assert_eq!(ac.take_ground_seen(), None, "the ground under one move answered for the next");
+    }
+    let mut ac = AntiCheat::new(cfg(), 8, (8.5, 20.0, 8.5));
+    std::thread::sleep(Duration::from_millis(25));
+    assert!(ac.check_transform(8.6, 20.0, 8.5, true, 1, &world).is_allowed(), "{:?}", ac.last_reason);
+    assert_eq!(ac.take_ground_seen(), Some(true), "standing on the floor was not ground");
+}
+
 /// The audit's B2: a break whenever the client said so. Swings sent as fast
 /// as the socket goes run out of the banked time and are refused; swings at
 /// the tool's own pace never are.

@@ -270,6 +270,10 @@ pub struct AntiCheat {
     /// been finished at the earliest; `None` before the first swing. See
     /// [`AntiCheat::check_dig_time`].
     dug_until: Option<Instant>,
+    /// Whether the server saw ground under the last transform it judged:
+    /// `None` when it could not tell or did not look. Taken by the fall
+    /// tracker (`take_ground_seen`).
+    ground_seen: Option<bool>,
 
     score: f32,
     last_decay: Instant,
@@ -306,6 +310,12 @@ pub struct AntiCheat {
 /// with its middle -- where the rider sits -- still over the lower ground; a
 /// rider's four corners there were over air, rising, and claiming ground,
 /// and the first scenario that rode at a step was put off its horse for it.
+/// [`ground_under`] at a position: whether a body `half` wide standing at
+/// `pos` has ground under it, as the flight check reads it.
+pub fn ground_seen_at(world: &crate::logic::world::World, pos: (f64, f64, f64), half: f32) -> Option<bool> {
+    ground_under(world, pos.0, pos.1, pos.2, half)
+}
+
 fn ground_under(world: &crate::logic::world::World, x: f64, y: f64, z: f64, half: f32) -> Option<bool> {
     let foot = (y - 0.1).floor() as i32;
     let mut known = false;
@@ -412,6 +422,7 @@ impl AntiCheat {
             transform_bucket: TokenBucket::new(cfg.max_transform_updates_per_sec, 2.0, now),
             chat_bucket: TokenBucket::new(cfg.max_chat_per_sec, 3.0, now),
             dug_until: None,
+            ground_seen: None,
             cfg,
             view_distance_chunks,
             wrap: primitive_shared::wrap::Wrap::PLANE,
@@ -711,6 +722,7 @@ impl AntiCheat {
             primitive_shared::geometry::PLAYER_HALF_WIDTH
         };
         let below = ground_under(world, x, probe_y, z, half);
+        self.ground_seen = below;
 
         if in_water {
             // Buoyancy legitimately holds a player up and lets them
@@ -1138,6 +1150,21 @@ impl AntiCheat {
         self.rooted_budget.credit(distance);
         self.mount_budget.credit(distance);
         self.backing_budget.credit(distance);
+    }
+
+    /// **Whether the last transform judged had ground under it that the
+    /// server could see**, once: `Some(false)` is a claim of ground the
+    /// world does not bear out. Taken rather than read, so a move judged by
+    /// a mod that never asks `check_transform` is not answered with the
+    /// ground under an older one.
+    ///
+    /// The audit's B1, its second half: the fall tracker (`Vitals::on_transform`)
+    /// counted a fall only while the client *said* it was in the air, and a
+    /// client that said "standing" all the way down a cliff landed from no
+    /// height at all. The flight check guards a climb; this is what guards a
+    /// drop.
+    pub fn take_ground_seen(&mut self) -> Option<bool> {
+        self.ground_seen.take()
     }
 
     pub fn reset_to(&mut self, pos: (f64, f64, f64)) {

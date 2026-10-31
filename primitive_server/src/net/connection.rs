@@ -1432,7 +1432,11 @@ async fn read_loop(
                             state.vitals.clear_fall();
                             crate::logic::survival::Outcome::Unchanged
                         } else {
-                            state.vitals.on_transform(y as f32, on_ground, water_depth)
+                            // Ground the server cannot see is no landing
+                            // (`AntiCheat::take_ground_seen`): "standing"
+                            // over air keeps the fall's peak as a jump does.
+                            let landed = on_ground && state.anticheat.take_ground_seen() != Some(false);
+                            state.vitals.on_transform(y as f32, landed, water_depth)
                         }
                     };
                     // **A fall that hurt tips out every open jug of water in
@@ -1483,7 +1487,20 @@ async fn read_loop(
                             // A rubber-band can move a player several
                             // blocks downwards. Without this, being
                             // corrected would arrive as fall damage.
-                            state.vitals.clear_fall();
+                            //
+                            // **...but only when it puts them on the
+                            // ground.** Cleared whatever, any refused move
+                            // was a parachute: a client falling off a cliff
+                            // sent one bad transform a block above the
+                            // bottom, was put back where it last was -- in
+                            // the air, a block above the bottom -- and the
+                            // whole drop was forgotten (the audit's B1).
+                            // Put back in the air, the fall goes on from
+                            // its peak.
+                            let half = primitive_shared::geometry::PLAYER_HALF_WIDTH;
+                            if crate::logic::anticheat::ground_seen_at(&ctx.world, pos, half) != Some(false) {
+                                state.vitals.clear_fall();
+                            }
                             drop(state);
                             handle.send(ServerMessage::PositionCorrection {
                                 x: pos.0,
