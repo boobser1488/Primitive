@@ -1,6 +1,6 @@
 # Primitive
 
-A voxel survival game in Rust. ~280k lines, four crates, no engine underneath
+A voxel survival game in Rust. ~670k lines, four crates, no engine underneath
 it — the renderer, the mesher, the lighting, the physics, the sound and the
 world generator are all in this repository and all readable.
 
