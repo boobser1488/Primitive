@@ -1208,7 +1208,7 @@ unsafe extern "C" fn player_is_operator(handle: HostHandle, player: PlayerId) ->
     // одним ответом: мод, спросивший «оператор ли он», и сервер,
     // решающий, пускать ли его к `/time`, разошлись бы в своём мире —
     // команда прошла бы, а мод отказал. См. `RunOptions::local_operator`.
-    if context.options.local_operator {
+    if crate::host_by_switch(context, h.addr) {
         return true;
     }
     // ...и тот же отказ имени без пароля: см. `crate::profile_says_operator`.

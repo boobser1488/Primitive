@@ -2633,6 +2633,31 @@ fn a_worlds_settings_switch_the_book_and_the_give_page_where_they_are_drawn() {
     }
 }
 
+/// The pause screen offers to open the world to the network only over a
+/// world this game runs, names where it is open once it is, and the entry
+/// answers where it is drawn and to the keys.
+#[test]
+fn the_pause_screen_opens_a_world_of_ones_own_to_the_network_and_no_one_elses() {
+    for layout in [widgets::Layout::desktop(), widgets::Layout::touch_for_screen(PHONE, 1.5)] {
+        let fixture = Fixture::new();
+        let mut menu = Menu::new(ServerList::default());
+        menu.screen = Screen::Paused;
+        let ctx = MenuContext { layout, ..fixture.ctx() };
+        let _ = menu.build(&ctx);
+        assert!(hot_rect(&menu, &Action::OpenToNetwork).is_none(), "a server somebody else runs offered to be opened");
+        menu.hosting = Hosting::Closed;
+        let _ = menu.build(&ctx);
+        let rect = hot_rect(&menu, &Action::OpenToNetwork).expect("no way to open a world of one's own");
+        assert!(rect.height() >= layout.finger() - 1e-4);
+        menu.set_cursor(Some((rect.centre_x(), rect.centre_y())));
+        assert_eq!(menu.hovered().cloned(), Some(Action::OpenToNetwork));
+        assert!(menu.focus_actions().contains(&Action::OpenToNetwork), "the keys do not reach it");
+        menu.hosting = Hosting::Open("192.168.1.5:7878".to_string());
+        let _ = menu.build(&ctx);
+        assert!(hot_rect(&menu, &Action::OpenToNetwork).is_some(), "the entry went once the world was open");
+    }
+}
+
 #[test]
 fn an_empty_rename_cannot_be_pressed() {
     // The button is dark rather than the form refusing afterwards:

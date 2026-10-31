@@ -804,7 +804,7 @@ impl Player {
     /// the chat's `/time` gets (`commands::permission_for`), or a rule and
     /// the server would disagree about who is in charge.
     pub fn is_operator(&self) -> bool {
-        if self.ctx.options.local_operator {
+        if crate::host_by_switch(&self.ctx, self.handle.addr) {
             return true;
         }
         crate::profile_says_operator(&self.ctx, &self.handle) == Some(true)

@@ -736,6 +736,25 @@ impl ListRows {
     }
 }
 
+/// **Whether the world behind the pause screen is shared**: not a world
+/// this game runs (a server somebody else's, or no world), one that could
+/// be opened to the network, or one open at an address -- written as the
+/// friend types it.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub enum Hosting {
+    #[default]
+    NotHere,
+    Closed,
+    Open(String),
+}
+
+/// What a pause screen entry says: a line of the language, or where the
+/// world is open.
+enum Entry {
+    Says(Msg),
+    OpenAt(String),
+}
+
 /// Which row of the new-world form the help line under it is about.
 ///
 /// Every row on that form now has something to say -- what a seed is,
@@ -1827,6 +1846,10 @@ pub enum Action {
     /// Open the extensions screen, and ask the server for the list.
     /// The asking is `main.rs`'s -- the menu owns no socket.
     OpenExtensions,
+    /// Open the world behind the pause screen to the network
+    /// (`primitive_server::Server::open_to_network`). Carried out by
+    /// `main.rs`, which holds the server; see [`Hosting`].
+    OpenToNetwork,
     /// Highlight one row of that list, which is what decides whose
     /// description is in the other pane.
     SelectExtension(usize),
@@ -2048,6 +2071,9 @@ pub struct Menu {
     /// settings are open -- lets its player use the chat's commands. Off
     /// for a new world; see `World::commands`.
     pub world_commands: bool,
+    /// Whether the world behind the pause screen can be opened to the
+    /// network, and where it is open if it is. Set by `main.rs`.
+    pub hosting: Hosting,
     /// Which pages of the book the world whose settings are open keeps.
     /// See `journal::Pages`. Filled from the world by `main.rs`, as the
     /// name and the commands are.
@@ -2594,6 +2620,7 @@ impl Menu {
             world_events: Frequency::default(),
             world_grass: Density::default(),
             world_commands: false,
+            hosting: Hosting::default(),
             world_pages: crate::ui::journal::Pages::default(),
             explaining: FormRow::default(),
             focus: Field::Name,
@@ -2717,13 +2744,7 @@ impl Menu {
             .into_iter()
             .filter(|action| crate::brand::CREDITS || *action != Action::OpenCredits)
             .collect(),
-            Screen::Paused => vec![
-                Action::Resume,
-                Action::OpenSettings,
-                Action::OpenExtensions,
-                Action::LeaveWorld,
-                Action::Quit,
-            ],
+            Screen::Paused => self.paused_entries().into_iter().map(|(_, action)| action).collect(),
             _ => Vec::new(),
         }
     }
@@ -6759,7 +6780,8 @@ impl Menu {
         // The key first, from the floor up, because its height is what
         // the entries have to give way to -- and not the other way round:
         // the entries are a finger tall whatever is asked of them.
-        let entries = 5;
+        let shown = self.paused_entries();
+        let entries = shown.len();
         let gap = layout.at(STEP);
         let top = title_foot - layout.at(STEP * 3.0);
         let height = button_height(layout);
@@ -6776,23 +6798,39 @@ impl Menu {
         let room = top - legend_floor - layout.at(STEP * 3.0);
         let height = height.min((room - gap * (entries as f32 - 1.0)) / entries as f32).max(layout.finger());
         let mut y = top - height / 2.0;
-        for (index, (label, action)) in [
-            (say(ctx, Msg::Resume), Action::Resume),
-            (say(ctx, Msg::Settings), Action::OpenSettings),
+        for (index, (label, action)) in shown.into_iter().enumerate() {
+            let label = match label {
+                Entry::Says(msg) => say(ctx, msg).to_string(),
+                Entry::OpenAt(address) => format!("{} {address}", say(ctx, Msg::OpenAt)),
+            };
+            let rect = Rect::centred(column.centre, y, column.width, height);
+            self.add_menu_button(p, cursor, rect, &label, action, index);
+            y -= height + gap;
+        }
+    }
+
+    /// The pause screen's entries, in order: what it draws and what the
+    /// keys step through, from one list.
+    fn paused_entries(&self) -> Vec<(Entry, Action)> {
+        let mut entries = vec![(Entry::Says(Msg::Resume), Action::Resume), (Entry::Says(Msg::Settings), Action::OpenSettings)];
+        // **Under the settings, in a world inside the game only**: the
+        // world is the player's to share, and a server somebody else runs
+        // is not. Once open it names where, which is what the friend at the
+        // other screen has to type.
+        match &self.hosting {
+            Hosting::NotHere => {}
+            Hosting::Closed => entries.push((Entry::Says(Msg::OpenToNetwork), Action::OpenToNetwork)),
+            Hosting::Open(address) => entries.push((Entry::OpenAt(address.clone()), Action::OpenToNetwork)),
+        }
+        entries.extend([
             // Here and not on the main menu: the list is a fact about a
             // server, and the main menu is the screen with no server
             // behind it. See `Screen::Extensions`.
-            (say(ctx, Msg::Extensions), Action::OpenExtensions),
-            (say(ctx, Msg::LeaveWorld), Action::LeaveWorld),
-            (say(ctx, Msg::Quit), Action::Quit),
-        ]
-        .into_iter()
-        .enumerate()
-        {
-            let rect = Rect::centred(column.centre, y, column.width, height);
-            self.add_menu_button(p, cursor, rect, label, action, index);
-            y -= height + gap;
-        }
+            (Entry::Says(Msg::Extensions), Action::OpenExtensions),
+            (Entry::Says(Msg::LeaveWorld), Action::LeaveWorld),
+            (Entry::Says(Msg::Quit), Action::Quit),
+        ]);
+        entries
     }
 
     /// The key to the strips over the hotbar.

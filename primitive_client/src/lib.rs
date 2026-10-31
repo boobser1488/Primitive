@@ -2160,6 +2160,34 @@ fn run(
                             }
                         }
                     }
+                    // **The world opened to the network**, at the port a
+                    // server listens on by default, and any free one if that
+                    // is taken (a second game on the same machine). Bound
+                    // here on the runtime, which is a moment: the answer is
+                    // on the screen before the next frame.
+                    Action::OpenToNetwork => {
+                        if let Some(server) = local_server.as_mut() {
+                            let opened = runtime.block_on(async {
+                                match server.open_to_network(HOSTING_PORT).await {
+                                    Ok(address) => Ok(address),
+                                    Err(_) => server.open_to_network(0).await,
+                                }
+                            });
+                            let language = settings.language;
+                            match opened {
+                                Ok(address) => {
+                                    let at = hosting_address(address.port());
+                                    menu.notice =
+                                        Some((format!("{} {at}", language.text(ui::lang::Msg::OpenNotice)).into(), true));
+                                    menu.hosting = ui::menu::Hosting::Open(at);
+                                }
+                                Err(e) => {
+                                    menu.notice =
+                                        Some((format!("{} {e}", language.text(ui::lang::Msg::OpenFailed)).into(), false));
+                                }
+                            }
+                        }
+                    }
                     Action::Resume => {
                         paused = false;
                         // Not while the death screen is up: it has its
@@ -2997,6 +3025,14 @@ fn run(
                                         Attempt::Server(_) | Attempt::None => ui::journal::Pages::default(),
                                     };
                                     journal.set_pages(pages);
+                                    // ...and whether its pause screen offers to
+                                    // open it to the network: a world this
+                                    // game runs, and not a server somebody
+                                    // else does.
+                                    menu.hosting = match last_attempt {
+                                        Attempt::Singleplayer(_) => ui::menu::Hosting::Closed,
+                                        Attempt::Server(_) | Attempt::None => ui::menu::Hosting::NotHere,
+                                    };
                                     inventory_screen.no_book = !pages.recipes;
                                     // The map closes round the planet as the
                                     // world does: see `ExploredMap::wrap`.
@@ -9386,6 +9422,26 @@ fn spawn_connect(
         let _ = tx.send(result);
     });
     (rx, lobby_ui)
+}
+
+/// The port a world opened to the network listens on, when it is free: the
+/// one a standalone server listens on, so a friend who has joined either
+/// has typed it before.
+const HOSTING_PORT: u16 = 7878;
+
+/// **Where a friend on the same network finds this machine**, as they type
+/// it: the address of the interface the machine would send to the wider
+/// network from, and the port. Read by connecting a UDP socket to an address
+/// reserved for documentation (192.0.2.1), which picks the route and sends
+/// nothing; a machine with no route at all says its loopback, which is the
+/// truth -- nobody else can reach it.
+fn hosting_address(port: u16) -> String {
+    let ip = std::net::UdpSocket::bind((std::net::Ipv4Addr::UNSPECIFIED, 0))
+        .and_then(|socket| socket.connect(("192.0.2.1", 9)).map(|()| socket))
+        .and_then(|socket| socket.local_addr())
+        .map(|address| address.ip())
+        .unwrap_or(std::net::IpAddr::V4(std::net::Ipv4Addr::LOCALHOST));
+    format!("{ip}:{port}")
 }
 
 /// Starts a singleplayer world: a local server, then a connection to it.

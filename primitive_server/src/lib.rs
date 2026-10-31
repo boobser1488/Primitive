@@ -754,6 +754,47 @@ mod run_options_tests {
         assert!(!RunOptions::standalone().local_operator);
     }
 
+    /// A world opened to the network (`Server::open_to_network`): its own
+    /// player, over loopback, is the operator the switch makes; a guest from
+    /// the house's network is not, and is watched by the anticheat the
+    /// world's own player is spared. A shared server makes nobody an
+    /// operator by a switch.
+    #[test]
+    fn in_a_world_opened_to_the_network_only_the_host_is_an_operator_by_the_switch_and_a_guest_is_watched() {
+        let host: SocketAddr = "127.0.0.1:50000".parse().unwrap();
+        let guest: SocketAddr = "192.168.1.23:50000".parse().unwrap();
+        let ctx = test_context(ServerSettings::default(), RunOptions::embedded());
+        assert!(host_by_switch(&ctx, host));
+        assert!(!host_by_switch(&ctx, guest), "a guest on the network is an operator by the world's switch");
+        let off = ServerSettings {
+            anticheat: crate::settings::AntiCheatSettings { enabled: false, ..Default::default() },
+            ..ServerSettings::default()
+        };
+        let ctx = test_context(off.clone(), RunOptions::embedded());
+        assert!(!net::connection::guest_watched(&ctx, host).enabled, "the host's own client is watched");
+        assert!(net::connection::guest_watched(&ctx, guest).enabled, "a guest's client is not watched");
+        let ctx = test_context(off, RunOptions::standalone());
+        assert!(!net::connection::guest_watched(&ctx, guest).enabled, "a shared server's own setting was overruled");
+        assert!(!host_by_switch(&ctx, host));
+    }
+
+    /// The second door opens, answers a knock, and asked again is the same
+    /// door.
+    #[test]
+    fn a_world_opened_to_the_network_listens_there_and_opening_it_twice_is_one_door() {
+        let runtime = tokio::runtime::Builder::new_multi_thread().enable_all().build().unwrap();
+        runtime.block_on(async {
+            let settings = ServerSettings { bind_addr: "127.0.0.1:0".to_string(), world_dir: String::new(), ..ServerSettings::default() };
+            let mut server = start(settings, RunOptions::embedded()).await.expect("the world starts");
+            assert_eq!(server.network_address(), None);
+            let open = server.open_to_network(0).await.expect("the world opens");
+            assert!(open.ip().is_unspecified() && open.port() != 0, "{open}");
+            assert_eq!(server.open_to_network(0).await.unwrap(), open, "a second door was opened");
+            tokio::net::TcpStream::connect(("127.0.0.1", open.port())).await.expect("nobody answers at the open door");
+            server.stop().await;
+        });
+    }
+
     #[test]
     fn the_startup_warning_names_every_operator_without_a_password_and_no_one_else() {
         // No world folder: a password set here must not land in one.
@@ -818,12 +859,54 @@ pub struct Server {
     ctx: Arc<Context>,
     accept: tokio::task::JoinHandle<()>,
     world_dir: Option<PathBuf>,
+    /// The second door, once a world inside the game has been opened to the
+    /// network ([`Server::open_to_network`]): where it listens and the loop
+    /// answering it.
+    network: Option<(SocketAddr, tokio::task::JoinHandle<()>)>,
 }
 
 impl Server {
     /// Where clients should connect.
     pub fn address(&self) -> SocketAddr {
         self.address
+    }
+
+    /// **Opens a world inside the game to the network**: a second listener on
+    /// every interface at `port`, answered by the same accept loop as the
+    /// first. Hands back where it listens; asked again, the same answer.
+    ///
+    /// **No UPnP, and on purpose.** A router asked to forward a port is a
+    /// world on the open internet, found by every scanner in an hour, from a
+    /// button whose player thought "my friend on the sofa". The network this
+    /// reaches is the one the machine is on -- the house, the LAN party --
+    /// and a player who wants the internet forwards the port themselves,
+    /// knowing that is what they did.
+    ///
+    /// **What a guest is not, whatever the world's switches say.** The
+    /// world's own player is its operator when «команды и тестирование» is
+    /// on (`RunOptions::local_operator`) -- and that was safe only because
+    /// nobody else could knock. Now the rule is asked of the connection: an
+    /// operator by the switch is the one who came in over loopback
+    /// ([`host_by_switch`]), and a guest has to be made one by name like on
+    /// any server. A guest's client is also watched (`connection`'s
+    /// anticheat) though the host's is not: it is a stranger's program.
+    pub async fn open_to_network(&mut self, port: u16) -> anyhow::Result<SocketAddr> {
+        if let Some((address, _)) = &self.network {
+            return Ok(*address);
+        }
+        let listener = TcpListener::bind((std::net::Ipv4Addr::UNSPECIFIED, port))
+            .await
+            .map_err(|e| anyhow::anyhow!("could not open port {port}: {e}"))?;
+        let address = listener.local_addr()?;
+        let accept = tokio::spawn(accept_loop(Arc::clone(&self.ctx), listener));
+        say!(self.ctx.admin.log, "[server] open to the network on {address}");
+        self.network = Some((address, accept));
+        Ok(address)
+    }
+
+    /// Where the world is open to the network, if it is.
+    pub fn network_address(&self) -> Option<SocketAddr> {
+        self.network.as_ref().map(|(address, _)| *address)
     }
 
     /// The running server's context: what a mod is handed on its first
@@ -2181,6 +2264,7 @@ pub async fn start(settings: ServerSettings, options: RunOptions) -> anyhow::Res
         ctx,
         accept,
         world_dir,
+        network: None,
     })
 }
 
@@ -2824,6 +2908,17 @@ fn load_rust_mods(settings: &ServerSettings, options: RunOptions) -> &'static ru
 
 /// Hands new sockets to `connection::handle_connection` and nothing else.
 /// Returns when the server is asked to stop.
+/// **Whether «команды и тестирование» makes this connection an operator**:
+/// the switch is on (`RunOptions::local_operator`) and the connection came
+/// in over loopback -- the world's own player, at the keyboard the server
+/// runs under. A guest of a world opened to the network
+/// (`Server::open_to_network`) is never one by the switch. Every place that
+/// asks "is this player an operator" asks this first, or a guest would be
+/// refused `/time` in the chat and handed it by a mod.
+pub fn host_by_switch(ctx: &Context, addr: SocketAddr) -> bool {
+    ctx.options.local_operator && addr.ip().is_loopback()
+}
+
 async fn accept_loop(ctx: Arc<Context>, listener: TcpListener) {
     loop {
         tokio::select! {

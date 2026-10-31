@@ -1386,6 +1386,14 @@ pub enum Msg {
     /// line under each, on and off.
     RecipeBook,
     GivePage,
+    /// The pause screen's entry that opens a world inside the game to the
+    /// network, and what it says once it is open, before the address.
+    OpenToNetwork,
+    OpenAt,
+    /// The notice once it is open, before the address, and when it could
+    /// not be, before the reason.
+    OpenNotice,
+    OpenFailed,
     RecipeBookOnHelp,
     RecipeBookOffHelp,
     GivePageOnHelp,
@@ -2565,6 +2573,10 @@ pub const STRINGS: &[Line] = &[
     Line { msg: Msg::GrassShort, en: "GRASS", simple: "GRASS", ru: "ТРАВА", pl: "TRAWA" },
     Line { msg: Msg::CommandsOnHelp, en: "chat commands work here: /time, /give, /tp, /fly", simple: "you can type /give, /time and other cheats in chat", ru: "команды чата работают: /time, /give, /tp, /fly", pl: "komendy czatu działają: /time, /give, /tp, /fly" },
     Line { msg: Msg::CommandsOffHelp, en: "a plain survival world: chat commands are refused", simple: "no cheats: commands in chat do nothing", ru: "обычное выживание: команды чата не работают", pl: "zwykłe przetrwanie: komendy czatu nie działają" },
+    Line { msg: Msg::OpenToNetwork, en: "OPEN TO NETWORK", simple: "LET FRIENDS JOIN", ru: "ОТКРЫТЬ ДЛЯ СЕТИ", pl: "OTWÓRZ DLA SIECI" },
+    Line { msg: Msg::OpenAt, en: "OPEN:", simple: "OPEN:", ru: "ОТКРЫТ:", pl: "OTWARTY:" },
+    Line { msg: Msg::OpenNotice, en: "open to this network - friends add a server at", simple: "friends on your network add a server at", ru: "мир открыт для этой сети - друзья добавляют сервер по адресу", pl: "otwarty dla tej sieci - znajomi dodają serwer pod adresem" },
+    Line { msg: Msg::OpenFailed, en: "could not open the world:", simple: "could not open the world:", ru: "не удалось открыть мир:", pl: "nie udało się otworzyć świata:" },
     Line { msg: Msg::RecipeBook, en: "RECIPE BOOK", simple: "RECIPE BOOK", ru: "КНИГА РЕЦЕПТОВ", pl: "KSIĘGA PRZEPISÓW" },
     Line { msg: Msg::GivePage, en: "GIVE TAB", simple: "GIVE TAB", ru: "ВКЛАДКА ВЫДАЧИ", pl: "ZAKŁADKA WYDAWANIA" },
     Line { msg: Msg::RecipeBookOnHelp, en: "the book of what can be made opens from the pack", simple: "you can look up how to make things in the book", ru: "книга того, что можно сделать, открывается из рюкзака", pl: "księga tego, co można zrobić, otwiera się z plecaka" },

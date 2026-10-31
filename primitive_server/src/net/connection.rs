@@ -386,7 +386,7 @@ async fn run_connection(
         ctx.settings.slow_client_drop_threshold,
         start,
         AntiCheat::new(
-            ctx.settings.anticheat.clone(),
+            guest_watched(&ctx, addr),
             ctx.settings.view_distance_chunks,
             start,
         )
@@ -1033,12 +1033,25 @@ fn closed_form(
     }
 }
 
+/// **The anticheat a connection is watched by**: the server's, and on for a
+/// guest of a world opened to the network (`Server::open_to_network`)
+/// whatever the world says. A world inside the game turns it off because
+/// the client and the server are one program and one person
+/// (`ClientSettings::singleplayer_server`); a guest is neither.
+pub(crate) fn guest_watched(ctx: &Context, addr: std::net::SocketAddr) -> crate::settings::AntiCheatSettings {
+    let mut settings = ctx.settings.anticheat.clone();
+    if ctx.options.local_world && !addr.ip().is_loopback() {
+        settings.enabled = true;
+    }
+    settings
+}
+
 /// What authority this connection's commands carry, by
 /// `commands::permission_for` -- the rule the chat path and the give
 /// menu's question both go through.
 fn permission_of(ctx: &Arc<Context>, handle: &Arc<PlayerHandle>) -> crate::logic::commands::Permission {
     let profile_says = crate::profile_says_operator(ctx, handle);
-    crate::logic::commands::permission_for(ctx.options.local_operator, profile_says)
+    crate::logic::commands::permission_for(crate::host_by_switch(ctx, handle.addr), profile_says)
 }
 
 async fn read_loop(
