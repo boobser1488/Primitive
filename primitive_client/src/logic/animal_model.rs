@@ -1628,6 +1628,9 @@ pub(crate) fn build_parts(
     // to be placed from the same centre -- which is what makes the last frame
     // of the fall the carcass the mesher will draw in its place.
     let pose = if falling > 0.0 {
+        // Its parts are not cut here as the carcass's are (`laid_parts`):
+        // what the cut takes off is under the flank's underside, and at the
+        // end of the fall that is under the ground the animal fell on.
         let rest = fallen_pose(species, 0);
         let lying = rest.shift + Vec3::Y * (species.height() * 0.5);
         Pose {
@@ -1795,7 +1798,7 @@ pub(crate) fn build_parts(
         );
     }
 
-    if tack & (TACK_SADDLE | TACK_BAGS | TACK_HALTER) != 0 {
+    if tack &(TACK_SADDLE | TACK_BAGS | TACK_HALTER) != 0 {
         let grown_to = (youth > 0.0).then(|| primitive_shared::youth::size(1.0 - youth));
         append_tack(model, tack, grown_to, centre, yaw, nod, pose, layers, light, vertices, indices);
     }
@@ -2159,7 +2162,7 @@ pub fn build_fallen(
         _ => Dressing::Flesh,
     };
     let pose = fallen_pose(species, stage);
-    for part in fallen_parts(species, stage) {
+    for part in &laid_parts(species, stage) {
         append_part_posed(part, species, ground, yaw, 0.0, pose, dressing, layers, light, vertices, indices);
     }
 }
@@ -2322,7 +2325,7 @@ pub fn lying_yaw(id: primitive_shared::types::BlockId, wx: i32, wy: i32, wz: i32
 }
 
 /// The pose of a fallen animal with `stage` cuts made: rolled a quarter turn
-/// about its own length, and shifted so that the rolled model's lowest point
+/// about its own length, and shifted so that the rolled torso's underside
 /// sits a hair above the ground and the middle of its footprint on the point
 /// it is placed by.
 ///
@@ -2334,9 +2337,108 @@ pub fn lying_yaw(id: primitive_shared::types::BlockId, wx: i32, wy: i32, wz: i32
 /// was a wingtip that was not there and a dead grouse lay a hand above the
 /// grass; a shorn ewe lay on the wool she no longer had. "Туши висят над
 /// землёй." `every_carcass_lies_on_its_ground_at_every_cut` holds it.
+///
+/// **...and laid on its torso, not on whatever reaches lowest.** It was the
+/// lowest point of everything drawn, and on all but four animals that is
+/// not the body: a fox's white cheek is a texel wider than its flank, a
+/// hare's haunch and hind foot two, an elk's antler two, a deer's eartip, a
+/// wolf's ruff, a boar's shoulders, a horse's shoulder and hip one. Rolled
+/// onto its side the carcass stood on that one part, and the whole flank
+/// hung a sixteenth or two over the butcher's table with a dark gap under
+/// it and one white cheek touching the wood -- "туши висят над землёй также
+/// как на столе мясника" (on the grass the blades hid it). So the torso
+/// (`is_torso`) is put on the ground, and whatever of the other parts would
+/// be under it is pressed flat into the ground there (`laid_parts`): the
+/// cheek, the ear and the haunch on the underside end in the flank's own
+/// bottom plane instead of holding it up, and a part that was wholly under
+/// the flank -- the down-side ear, a folded wing, a horse's shoulder plate --
+/// is under the animal, where nobody sees it.
+/// `every_carcass_lies_on_its_torso_and_nothing_goes_under_the_floor`
+/// holds it.
+///
+/// Weighed:
+///
+/// * *Lower the whole carcass and let the wider parts sink*: the same
+///   picture from above, but the parts go through a butcher's table and
+///   out of its underside, and the mining cracks with them.
+/// * *Lift each part that reaches under the flank until it lies flush with
+///   it*: tried, and 72 pairs of faces fought over one plane
+///   (`model_overlap`) -- a hare's haunch slid into its body puts the
+///   haunch's back face in the body's back face, a folded wing's ends in the
+///   flank's ends. Where a part was beside the body it is now inside it.
+/// * **Cut at the flank's underside** (chosen): every face that is left is a
+///   piece of a face that was there, so no two faces can come to share a
+///   plane that did not before; the only new face is a part's bottom, in the
+///   floor's own plane, which `model_overlap` lets off because nothing above
+///   the floor sees it.
 fn fallen_pose(species: Species, stage: usize) -> Pose {
-    let drawn: Vec<Part> = fallen_parts(species, stage).copied().collect();
-    resting_pose(&drawn, std::f32::consts::FRAC_PI_2, |_| 0.0)
+    resting_pose(&laid_parts(species, stage), std::f32::consts::FRAC_PI_2, |_| 0.0)
+}
+
+/// **The parts a carcass with `stage` cuts made is drawn with, laid down**:
+/// `fallen_parts`, each cut where it would go under the torso's underside
+/// once it is rolled onto its side, and those wholly under it left out. See
+/// `fallen_pose`.
+///
+/// The roll is a quarter turn that takes the part's own -x to the ground
+/// (`posed_local`: rolled up is the model's x), and a carcass's parts are
+/// neither swung, turned nor tucked, so the cut is a box with less of its -x
+/// side -- exact, and the same box for the faces, the light and the cracks.
+pub(crate) fn laid_parts(species: Species, stage: usize) -> Vec<Part> {
+    let torso = torso_low(species, stage);
+    fallen_parts(species, stage).filter_map(|part| cut_under(part, torso)).collect()
+}
+
+/// **A part of a model rolled onto its side, cut where it would go under
+/// `torso_low`** (`rolled_low`'s measure): itself if nothing of it is under,
+/// nothing if all of it is. See `fallen_pose`. A swing turns a part about its
+/// across axis, which the roll stands upright, so a swung limb is cut by the
+/// same arithmetic -- what a dead player's bones lie by
+/// (`player_model::build_fallen`).
+pub(crate) fn cut_under(part: &Part, torso_low: f32) -> Option<Part> {
+    // How much of it, in sixteenths, is under the torso.
+    let under = (torso_low - rolled_low(part)) / SCALE;
+    if under <= 0.0 {
+        return Some(*part);
+    }
+    let left = part.size[0] - under;
+    // A sliver left of a part is a box a texel's fraction thick: two faces
+    // fighting at the floor. Nothing of it would show.
+    if left < 0.5 {
+        return None;
+    }
+    Some(Part { at: [part.at[0] + under * 0.5, part.at[1], part.at[2]], size: [left, part.size[1], part.size[2]], ..*part })
+}
+
+/// **The part a carcass lies on**: its body, and on a fleeced sheep the wool
+/// that is the outside of that body (`FLEECE`) -- a ewe lies on her fleece,
+/// not on the hide inside it. A snake has no one body and lies along every
+/// length of itself.
+pub(crate) fn is_torso(species: Species, part: &Part) -> bool {
+    part.name == "body" || part.name.starts_with(FLEECE) || (species.is_snake() && part.name.starts_with("length "))
+}
+
+/// The lowest point of a part rolled onto its side as a carcass lies, in
+/// blocks, before the pose's shift.
+pub(crate) fn rolled_low(part: &Part) -> f32 {
+    use crate::engine::mesh::faces;
+    faces()
+        .iter()
+        .flat_map(|face| face.corners.iter())
+        .map(|corner| posed_local(part, *corner, 0.0, std::f32::consts::FRAC_PI_2, 0.0).y)
+        .fold(f32::MAX, f32::min)
+}
+
+/// The lowest point of the torso (`is_torso`) of a carcass with `stage` cuts
+/// made, rolled, before the shift: what `fallen_pose` puts on the ground.
+fn torso_low(species: Species, stage: usize) -> f32 {
+    let low = fallen_parts(species, stage).filter(|part| is_torso(species, part)).map(rolled_low).fold(f32::MAX, f32::min);
+    if low < f32::MAX {
+        return low;
+    }
+    // A model with nothing called a body lies on its lowest part, as every
+    // carcass did before.
+    fallen_parts(species, stage).map(rolled_low).fold(f32::MAX, f32::min)
 }
 
 /// A hair above the ground, so the underside of whatever lies there
@@ -2397,9 +2499,9 @@ pub(crate) fn resting_pose(model: &[Part], roll: f32, swing_of: impl Fn(usize) -
 pub fn fallen_quads(species: Species, stage: usize, ground: Vec3, yaw: f32, out: &mut Vec<[[f32; 3]; 4]>) {
     let pose = fallen_pose(species, stage);
     // The parts `build_fallen` draws, and no others: its folded wings and
-    // not the spread ones, and no fleece once it has been cut.
-    let drawn: Vec<Part> = fallen_parts(species, stage).copied().collect();
-    posed_quads(&drawn, pose, ground, yaw, |_| 0.0, out);
+    // not the spread ones, no fleece once it has been cut, and each cut at
+    // the flank's underside as it is drawn (`laid_parts`).
+    posed_quads(&laid_parts(species, stage), pose, ground, yaw, |_| 0.0, out);
 }
 
 /// The quads of a posed model, in the face order `push_posed_box` emits

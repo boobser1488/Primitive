@@ -307,6 +307,7 @@ fn what_the_eye_sees_of_its_own_body() {
         }
         if s.body {
             body.build_into(ORIGIN, &world.light, &mut g.actor.0, &mut g.actor.1);
+            body.build_into(ORIGIN, &world.light, &mut g.trunk.0, &mut g.trunk.1);
             body.build_arms_into(ORIGIN, &world.light, &mut g.actor.0, &mut g.actor.1);
             body.build_shadow_into(ORIGIN, &mut g.figures.0, &mut g.figures.1);
             g.own_figure = true;
@@ -533,6 +534,7 @@ fn how_big_a_body_is_and_where_its_feet_stand() {
         }
         let mut g = Geometry::default();
         body.build_into(ORIGIN, &world.light, &mut g.actor.0, &mut g.actor.1);
+        body.build_into(ORIGIN, &world.light, &mut g.trunk.0, &mut g.trunk.1);
         body.build_arms_into(ORIGIN, &world.light, &mut g.actor.0, &mut g.actor.1);
         let models = models(device, &g);
         let look = Vec3::new(down.cos(), down.sin(), 0.0);
@@ -935,6 +937,7 @@ fn the_eye_s_hands_at_work() {
             }
             let mut g = Geometry::default();
             body.build_into(ORIGIN, &world.light, &mut g.actor.0, &mut g.actor.1);
+            body.build_into(ORIGIN, &world.light, &mut g.trunk.0, &mut g.trunk.1);
             body.build_arms_into(ORIGIN, &world.light, &mut g.actor.0, &mut g.actor.1);
             body.build_shadow_into(ORIGIN, &mut g.figures.0, &mut g.figures.1);
             g.own_figure = true;
@@ -1870,6 +1873,7 @@ fn draw_for_the_mod(
 ) {
     let layers = textures.face_layers();
     body.build_into(ORIGIN, &world.light, &mut g.actor.0, &mut g.actor.1);
+    body.build_into(ORIGIN, &world.light, &mut g.trunk.0, &mut g.trunk.1);
     body.build_arms_into(ORIGIN, &world.light, &mut g.actor.0, &mut g.actor.1);
     body.build_shadow_into(ORIGIN, &mut g.figures.0, &mut g.figures.1);
     g.own_figure = true;
@@ -2575,6 +2579,7 @@ fn the_axe_swung_frame_by_frame() {
             // As `draw_for_the_mod` draws it, an empty hand and all.
             let mut g = Geometry::default();
             body.build_into(ORIGIN, &world.light, &mut g.actor.0, &mut g.actor.1);
+            body.build_into(ORIGIN, &world.light, &mut g.trunk.0, &mut g.trunk.1);
             body.build_arms_into(ORIGIN, &world.light, &mut g.actor.0, &mut g.actor.1);
             body.build_shadow_into(ORIGIN, &mut g.figures.0, &mut g.figures.1);
             g.own_figure = true;
@@ -2793,6 +2798,7 @@ fn the_left_arm_through_every_change_of_slot() {
         let frames = a_change_of_slot(&textures, &world, fov, c, |i, body, hand, eye, to_world, held| {
             let mut g = Geometry::default();
             body.build_into(ORIGIN, &world.light, &mut g.actor.0, &mut g.actor.1);
+            body.build_into(ORIGIN, &world.light, &mut g.trunk.0, &mut g.trunk.1);
             body.build_arms_into(ORIGIN, &world.light, &mut g.actor.0, &mut g.actor.1);
             g.own_figure = true;
             body.build_held_into(ORIGIN, &layers, &world.light, Some(&textures), &mut g.entity.0, &mut g.entity.1, &mut g.item.0, &mut g.item.1);
@@ -2944,6 +2950,7 @@ fn the_back_to_things_and_a_dig_as_the_eye_sees_them() {
     let picture = |body: &OwnBody, hand: &crate::logic::hand::Hand, eye: Vec3, look_yaw: f32, pitch: f32| {
         let mut g = Geometry::default();
         body.build_into(ORIGIN, &world.light, &mut g.actor.0, &mut g.actor.1);
+        body.build_into(ORIGIN, &world.light, &mut g.trunk.0, &mut g.trunk.1);
         body.build_arms_into(ORIGIN, &world.light, &mut g.actor.0, &mut g.actor.1);
         body.build_shadow_into(ORIGIN, &mut g.figures.0, &mut g.figures.1);
         g.own_figure = true;
@@ -3455,6 +3462,7 @@ fn the_walls_round_the_eye() {
         rig.fov.set(fov);
         let mut g = Geometry::default();
         body.build_into(ORIGIN, &world.light, &mut g.actor.0, &mut g.actor.1);
+        body.build_into(ORIGIN, &world.light, &mut g.trunk.0, &mut g.trunk.1);
         body.build_shadow_into(ORIGIN, &mut g.figures.0, &mut g.figures.1);
         g.own_figure = true;
         hand.set_body_holds(true);
@@ -3466,6 +3474,7 @@ fn the_walls_round_the_eye() {
             body.build_hands_into(ORIGIN, &world.light, to_world, fov.to_radians(), hand.body_motion(shown), shown, &layers, Some(&textures), &mut hands);
         }
         body.build_arms_into(ORIGIN, &world.light, &mut hands.arms.0, &mut hands.arms.1);
+        body.build_buried_into(ORIGIN, &world.light, &mut hands.arms.0, &mut hands.arms.1);
         body.build_held_into(ORIGIN, &layers, &world.light, Some(&textures), &mut hands.held.0, &mut hands.held.1, &mut hands.items.0, &mut hands.items.1);
         g.arms = hands.arms;
         g.held = hands.held;
@@ -3645,10 +3654,12 @@ fn a_hand_three_tenths_from_a_wall_is_drawn_whole_over_it() {
             body.build_hands_into(ORIGIN, &walled.light, to_world, fov.to_radians(), hand.body_motion(Some(held)), Some(held), &layers, Some(&textures), &mut hands);
         }
         body.build_arms_into(ORIGIN, &walled.light, &mut hands.arms.0, &mut hands.arms.1);
+        body.build_buried_into(ORIGIN, &walled.light, &mut hands.arms.0, &mut hands.arms.1);
         body.build_held_into(ORIGIN, &layers, &walled.light, Some(&textures), &mut hands.held.0, &mut hands.held.1, &mut hands.items.0, &mut hands.items.1);
         let shot = |world: &World, with_hands: bool| {
             let mut g = Geometry::default();
             body.build_into(ORIGIN, &world.light, &mut g.actor.0, &mut g.actor.1);
+            body.build_into(ORIGIN, &world.light, &mut g.trunk.0, &mut g.trunk.1);
             if with_hands {
                 g.arms = hands.arms.clone();
                 g.held = hands.held.clone();
@@ -3682,3 +3693,169 @@ fn a_hand_three_tenths_from_a_wall_is_drawn_whole_over_it() {
 /// The spear held, thrown, flying, stuck and lying. See `spear_repro`.
 #[path = "spear_repro.rs"]
 mod spear_repro;
+
+/// **In the open, the figure's arms are behind its chest wherever the chest
+/// is in front of them** -- drawn over the world in the hand's slice
+/// (`OwnBody::build_arms_into`), they come out exactly as they would drawn in
+/// the world with the chest, because the chest's depth is laid in the slice
+/// first (`renderer::own_trunk_depth_pipeline`).
+///
+/// "Руки выпирают или тело вжато ... выпирает если смотреть вниз": without
+/// it a look straight down at the owner's field of a hundred saw the arms
+/// laid over both edges of the tunic -- two broad arms either side of a
+/// chest a third narrower than it is.
+#[test]
+fn looking_down_in_the_open_the_arms_are_behind_the_chest_where_it_is_in_front_of_them() {
+    use primitive_shared::types::BLOCK_AIR;
+    let Some((device, queue)) = crate::engine::test_gpu() else {
+        println!("no GPU adapter on this machine; skipping");
+        return;
+    };
+    let textures = TextureManager::load(device, queue, assets(), 16).expect("textures load");
+    let world = world_of(device, queue, &textures, &[], &[]);
+    let rig = Rig::new(device, queue, &textures, assets(), (480, 270), 1);
+    let (dt, fov) = (1.0 / FPS, 100.0f32);
+    rig.fov.set(fov);
+    let feet = STAND;
+    let eye = Resting::Standing.eye(feet.as_dvec3()).as_vec3();
+    let mut wrong = Vec::new();
+    for held in [BLOCK_AIR, BLOCK_STONE_AXE] {
+        let shown = (held != BLOCK_AIR).then_some(held);
+        for down in [70.0f32, 89.5] {
+            let pitch = -down.to_radians();
+            let own = me(Posture::Standing, dressed(held), feet, 0.0, false);
+            let mut body = OwnBody::new();
+            for _ in 0..60 {
+                body.step(dt, &Moment { feet: feet.as_dvec3(), look_yaw: 0.0, pitch, on_ground: true, own: Some(&own), horse_yaw: None, oars_yaw: None, free_look: None, fov_y: fov.to_radians() });
+                body.step_hands(dt, shown, Some(&textures));
+            }
+            assert!(body.figure_arms(), "{down} down: the figure's arms are not the ones drawn");
+            let look = Vec3::new(pitch.cos(), pitch.sin(), 0.0);
+            let shot = |arms_in_the_world: bool| {
+                let mut g = Geometry::default();
+                body.build_into(ORIGIN, &world.light, &mut g.actor.0, &mut g.actor.1);
+                body.build_into(ORIGIN, &world.light, &mut g.trunk.0, &mut g.trunk.1);
+                let mut arms = (Vec::new(), Vec::new());
+                body.build_arms_into(ORIGIN, &world.light, &mut arms.0, &mut arms.1);
+                if arms_in_the_world {
+                    let base = g.actor.0.len() as u32;
+                    g.actor.0.extend(arms.0);
+                    g.actor.1.extend(arms.1.iter().map(|i| i + base));
+                } else {
+                    g.arms = arms;
+                }
+                let models = models(device, &g);
+                rig.frame(Look::After, Quality::Balanced, false, &world, &models, (eye, eye + look), 0.5);
+                rig.read()
+            };
+            let (slice, in_the_world) = (shot(false), shot(true));
+            let differ = slice.pixels().zip(in_the_world.pixels()).filter(|(a, b)| a.0.iter().zip(b.0.iter()).any(|(x, y)| x.abs_diff(*y) > 12)).count();
+            let share = differ as f32 / (slice.width() * slice.height()) as f32;
+            println!("{down} down holding {held}: {:.2}% of the frame differs", share * 100.0);
+            if share > 0.002 {
+                wrong.push(format!("{down} down holding {held}: the arms drawn over the world differ from the arms in it over {:.2}% of the frame", share * 100.0));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+/// Where `the_body_looking_down_in_the_open_and_at_walls` stands, all facing
+/// +X: in the open, the eye three tenths off a wall in front, the collider a
+/// hundredth off a wall on the right and off one behind.
+const LOOKS_DOWN_AT: [(&str, Vec3); 4] = [
+    ("open", Vec3::new(18.5, GROUND, 16.5)),
+    ("front", Vec3::new(12.0 - 0.31, GROUND, 2.5)),
+    ("side", Vec3::new(9.5, GROUND, 9.0 - 0.31)),
+    ("back", Vec3::new(8.31, GROUND, 14.5)),
+];
+
+/// **"Руки выпирают или тело вжато ... выпирает если смотреть вниз"** and
+/// **"а возле стены части тела исчезают"**: the eye's own body as the frame
+/// draws it (`frame::scene`: the torso and legs in the world, the figure's
+/// arms and what they hold in the hand's slice of the depth range), looking
+/// 0, 20, 45, 70 and 90 degrees down, empty handed and with an axe, at the
+/// owner's field of a hundred -- in the open, facing a wall at three tenths,
+/// beside one and with the back to one (`LOOKS_DOWN_AT`).
+///
+/// ```text
+/// GPU_REPRO_DIR=C:/abs/dir MOD_TAG=before \
+///     cargo test -p primitive_client --lib the_body_looking_down_in_the_open_and_at_walls -- --ignored --nocapture
+/// ```
+///
+/// `{tag}-{place}-{thing}-{down}.png`. `LOOKS_FOV` another field.
+#[test]
+#[ignore = "a tool: needs a GPU; photographs the eye's body looking down, in the open and at walls, to GPU_REPRO_DIR"]
+fn the_body_looking_down_in_the_open_and_at_walls() {
+    use primitive_shared::types::BLOCK_AIR;
+    let Some((device, queue)) = crate::engine::test_gpu() else {
+        println!("no GPU adapter on this machine; skipping");
+        return;
+    };
+    let out = std::env::var("GPU_REPRO_DIR").unwrap_or_else(|_| ".".to_string());
+    let tag = std::env::var("MOD_TAG").unwrap_or_else(|_| "after".to_string());
+    std::fs::create_dir_all(&out).expect("output directory");
+    let textures = TextureManager::load(device, queue, assets(), 16).expect("textures load");
+    let world = world_of(device, queue, &textures, &walls_round_world(), &[]);
+    let rig = Rig::new(device, queue, &textures, assets(), (960, 540), 4);
+    let layers = textures.face_layers();
+    let dt = 1.0 / FPS;
+    let fov: f32 = std::env::var("LOOKS_FOV").ok().and_then(|f| f.parse().ok()).unwrap_or(100.0);
+    rig.fov.set(fov);
+    for (place, feet) in LOOKS_DOWN_AT {
+        let eye = Resting::Standing.eye(feet.as_dvec3()).as_vec3();
+        for (thing, held) in [("empty", BLOCK_AIR), ("axe", BLOCK_STONE_AXE)] {
+            let shown = (held != BLOCK_AIR).then_some(held);
+            for down in [0.0f32, 20.0, 45.0, 70.0, 89.5] {
+                let pitch = -down.to_radians();
+                let own = me(Posture::Standing, dressed(held), feet, 0.0, false);
+                let mut body = OwnBody::new();
+                let mut hand = crate::logic::hand::Hand::new();
+                // Settled, as `frame` steps it: the body, what of it is in
+                // a wall, the hand, the hand-over.
+                for _ in 0..90 {
+                    body.step(dt, &Moment { feet: feet.as_dvec3(), look_yaw: 0.0, pitch, on_ground: true, own: Some(&own), horse_yaw: None, oars_yaw: None, free_look: None, fov_y: fov.to_radians() });
+                    body.leave_out_the_buried(dt, |corners| crate::logic::physics::box_in_solid(&world.chunks, feet.as_dvec3(), f64::from(feet.y), corners));
+                    hand.update(dt, false, 0.0, true, shown);
+                    body.step_hands(dt, shown, Some(&textures));
+                    body.follow_hand(hand.body_motion(shown).stroke);
+                    let mut scratch = crate::logic::own_body::FirstPersonHands::default();
+                    body.build_held_into(ORIGIN, &layers, &world.light, Some(&textures), &mut scratch.held.0, &mut scratch.held.1, &mut scratch.items.0, &mut scratch.items.1);
+                }
+                let look = Vec3::new(pitch.cos(), pitch.sin(), 0.0);
+                let to_world = glam::Mat4::look_to_rh(eye - ORIGIN, look, Vec3::Y).inverse();
+                let mut g = Geometry::default();
+                body.build_into(ORIGIN, &world.light, &mut g.actor.0, &mut g.actor.1);
+                body.build_into(ORIGIN, &world.light, &mut g.trunk.0, &mut g.trunk.1);
+                body.build_shadow_into(ORIGIN, &mut g.figures.0, &mut g.figures.1);
+                g.own_figure = true;
+                hand.set_body_holds(true);
+                hand.build_into(!body.figure_arms(), shown, &layers, Some(&textures), crate::logic::entities::sampled_light(eye.as_dvec3(), &world.light), None, &mut g.hand.0, &mut g.hand.1);
+                let mut hands = crate::logic::own_body::FirstPersonHands::default();
+                if body.screen_hands() {
+                    body.build_hands_into(ORIGIN, &world.light, to_world, fov.to_radians(), hand.body_motion(shown), shown, &layers, Some(&textures), &mut hands);
+                }
+                body.build_arms_into(ORIGIN, &world.light, &mut hands.arms.0, &mut hands.arms.1);
+                body.build_buried_into(ORIGIN, &world.light, &mut hands.arms.0, &mut hands.arms.1);
+                body.build_held_into(ORIGIN, &layers, &world.light, Some(&textures), &mut hands.held.0, &mut hands.held.1, &mut hands.items.0, &mut hands.items.1);
+                if std::env::var_os("ARMS_IN_WORLD").is_some() {
+                    // A diagnosis, not the game: the figure's arms in the
+                    // world's depth with its torso, to see what drawing them
+                    // over everything changes.
+                    let base = g.actor.0.len() as u32;
+                    g.actor.0.extend(hands.arms.0);
+                    g.actor.1.extend(hands.arms.1.iter().map(|i| i + base));
+                } else {
+                    g.arms = hands.arms;
+                }
+                g.held = hands.held;
+                g.held_items = hands.items;
+                let models = models(device, &g);
+                rig.frame(Look::After, Quality::Balanced, true, &world, &models, (eye, eye + look), 0.5);
+                let path = format!("{out}/{tag}-{place}-{thing}-{:02.0}.png", down.floor());
+                rig.read().save(&path).expect("write png");
+                println!("{path}");
+            }
+        }
+    }
+}

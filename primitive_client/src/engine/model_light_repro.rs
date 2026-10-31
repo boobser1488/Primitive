@@ -309,6 +309,9 @@ struct Geometry {
     arms: (Vec<crate::net::remote_players::ActorVertex>, Vec<u32>),
     held: (Vec<Vertex>, Vec<u32>),
     held_items: (Vec<crate::engine::item_model::ItemVertex>, Vec<u32>),
+    /// The eye's own torso and legs as depth alone in the hand's slice
+    /// (`renderer::Scene::own_trunk_mesh`).
+    trunk: (Vec<crate::net::remote_players::ActorVertex>, Vec<u32>),
     /// Whether the player's own figure is among `figures`
     /// (`renderer::Scene::own_figure_casts`).
     own_figure: bool,
@@ -373,6 +376,7 @@ struct Models {
     arms: DynamicMesh,
     held: DynamicMesh,
     held_items: DynamicMesh,
+    trunk: DynamicMesh,
     /// The breaking cracks, through the crack pipeline, for `outline_repro`.
     cracks: Option<DynamicMesh>,
     own_figure: bool,
@@ -388,6 +392,7 @@ fn models(device: &wgpu::Device, g: &Geometry) -> Models {
         arms: upload(device, &g.arms.0, &g.arms.1),
         held: upload(device, &g.held.0, &g.held.1),
         held_items: upload(device, &g.held_items.0, &g.held_items.1),
+        trunk: upload(device, &g.trunk.0, &g.trunk.1),
         cracks: None,
         own_figure: g.own_figure,
     }
@@ -1032,6 +1037,10 @@ impl<'a> Rig<'a> {
                 Look::After => (&step.look.actor_pipeline, &step.look.item_pipeline),
             };
             let unshadowed = if look == Look::After { None } else { shadowed };
+            // The torso's depth before the arms, as `render` lays it.
+            if look == Look::After && !models.arms.is_empty() {
+                draw_mesh(&mut pass, &models.trunk, &step.look.own_trunk_depth, globals, &self.skin_bind, None, None);
+            }
             draw_mesh(&mut pass, &models.arms, plain_actor, globals, &self.skin_bind, unshadowed, None);
             draw_mesh(&mut pass, &models.held, cutout, globals, &self.texture_bind, group, Some(&self.zero_offset));
             draw_mesh(&mut pass, &models.held_items, plain_item, globals, &self.texture_bind, unshadowed, None);

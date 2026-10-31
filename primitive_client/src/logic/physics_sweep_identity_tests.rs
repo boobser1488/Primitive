@@ -185,7 +185,15 @@ fn this_builds_hash() -> (u64, u64, u64) {
 /// it for 54 of them. Counted when it was re-blessed; the boxes and the
 /// sweeps -- asked of a body on its feet, which is everything the collider
 /// moved into the engine does -- did not move by a bit.
-const BEFORE_STEP_7: (u64, u64, u64) = (0x93b1_089f_4610_ac54, 0xa246_170f_4ceb_d2c5, 0x73f1_79c0_febf_a29d);
+///
+/// **...and retaken once more, for the carcasses and nothing else**: a
+/// carcass lies on its torso now, not on the cheek or haunch a texel wider
+/// than its flank (`animal_model::fallen_pose`), so it is a sixteenth or two
+/// lower, and the box it is walked into and stood on (`carcass::figure`)
+/// came down with it -- every carcass strewn here is that much lower, and
+/// all three numbers move. With the old heights put back the old numbers
+/// come back to the bit.
+const BEFORE_STEP_7: (u64, u64, u64) = (0xe0e4_e3f6_abc6_5780, 0x03fb_2ada_7620_58f0, 0x15b1_c859_dbd1_9234);
 
 #[test]
 fn a_fixed_walk_through_terrain_strewn_with_partial_blocks_lands_where_it_did_before_the_collider_moved() {

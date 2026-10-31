@@ -1670,3 +1670,22 @@ fn a_held_spear_never_goes_through_its_holder_s_head_or_chest() {
     wrong.dedup_by(|a, b| a.split(':').next() == b.split(':').next());
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
+
+/// **A dead player's bones lie on the ribs**, not held off the ground by an
+/// arm. On its side the skeleton lay on its down-side upper arm, the ribcage
+/// and spine two and a half texels up in the air -- "туши висят над
+/// землёй" was said of the carcasses, and was as true of this.
+#[test]
+fn a_dead_players_bones_lie_on_the_ribs_and_not_on_an_arm() {
+    const SIXTEENTH: f32 = 1.0 / 16.0;
+    let (limbs, pose) = fallen(Dead::Bones);
+    let low_of = |limb: &Limb| {
+        let mut quads = Vec::new();
+        crate::logic::animal_model::posed_quads(std::slice::from_ref(&limb.part), pose, Vec3::ZERO, 0.0, |_| limb.swing, &mut quads);
+        quads.iter().flatten().map(|c| c[1]).fold(f32::MAX, f32::min)
+    };
+    let ribs = limbs.iter().filter(|limb| limb.part.name == "rib").map(low_of).fold(f32::MAX, f32::min);
+    assert!(ribs <= SIXTEENTH, "the bones hold their ribs {:.2} sixteenths over the ground", ribs / SIXTEENTH);
+    assert!(limbs.iter().map(low_of).all(|low| low >= 0.0), "a bone goes under the ground");
+}
+

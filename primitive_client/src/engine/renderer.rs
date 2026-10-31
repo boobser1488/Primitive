@@ -505,6 +505,10 @@ struct LookPipelines {
     /// was written for.
     actor_pipeline: wgpu::RenderPipeline,
     hand_pipeline: wgpu::RenderPipeline,
+    /// The eye's own torso and legs, depth and no colour, into the hand's
+    /// slice before the arms are drawn there: see the arms' draw in
+    /// `render` and `OwnBody::build_arms_into`.
+    own_trunk_depth: wgpu::RenderPipeline,
     /// The sky's upper half for the water to mirror (`engine::reflection`),
     /// from the sky's module: at the Sky step and up.
     sky_dome_pipeline: Option<wgpu::RenderPipeline>,
@@ -914,6 +918,7 @@ impl LookPipelines {
             config.format,
             multisample,
         );
+        let own_trunk_depth = own_trunk_depth_pipeline(device, chunk_pipeline_layout, &chunk_shader, config.format, multisample);
 
         let track_pipeline = crate::engine::tracks::pipeline(
             device,
@@ -946,6 +951,7 @@ impl LookPipelines {
             sky_offscreen_pipeline,
             actor_pipeline,
             hand_pipeline,
+            own_trunk_depth,
             sky_dome_pipeline,
             mirror_pipelines,
         }
@@ -1308,11 +1314,64 @@ fn model_pipeline(
     label: &str,
     layout: &wgpu::PipelineLayout,
     module: &wgpu::ShaderModule,
+    entries: (&str, &str),
+    buffer: wgpu::VertexBufferLayout<'static>,
+    cull_mode: Option<wgpu::Face>,
+    format: wgpu::TextureFormat,
+    multisample: wgpu::MultisampleState,
+) -> wgpu::RenderPipeline {
+    model_pipeline_writing(device, label, layout, module, entries, buffer, cull_mode, format, multisample, wgpu::ColorWrites::ALL)
+}
+
+/// **The eye's own torso and legs as depth alone**, drawn into the hand's
+/// slice of the depth range before the arms (`render`'s arms draw).
+///
+/// "Руки выпирают или тело вжато ... выпирает если смотреть вниз." The
+/// figure's arms are drawn in the hand's slice, over the world, so no wall
+/// cuts a hand (`OwnBody::build_arms_into`); the torso is drawn in the world,
+/// where water and a wall in front of it can hide it. So the arms were drawn
+/// over the torso as well, and from an eye above the shoulders the torso's
+/// tunic stands a little proud of the arms' inner faces and is nearer the eye
+/// there -- a look down saw two arms laid over the edges of a narrowed chest.
+/// The torso's depth, and none of its colour, laid into the slice first puts
+/// the arms behind it where it is in front of them; its colour stays the
+/// world's, shadowed, under water when it is. Weighed: *the torso drawn in
+/// the slice in colour* -- out of the sun's map, and over the water a wading
+/// player stands in; *the arms in the world* -- cut by every wall a hand
+/// reaches past.
+pub(crate) fn own_trunk_depth_pipeline(
+    device: &wgpu::Device,
+    layout: &wgpu::PipelineLayout,
+    module: &wgpu::ShaderModule,
+    format: wgpu::TextureFormat,
+    multisample: wgpu::MultisampleState,
+) -> wgpu::RenderPipeline {
+    model_pipeline_writing(
+        device,
+        "own trunk depth pipeline",
+        layout,
+        module,
+        ("vs_actor", "fs_actor"),
+        crate::net::remote_players::ActorVertex::layout(),
+        Some(wgpu::Face::Back),
+        format,
+        multisample,
+        wgpu::ColorWrites::empty(),
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn model_pipeline_writing(
+    device: &wgpu::Device,
+    label: &str,
+    layout: &wgpu::PipelineLayout,
+    module: &wgpu::ShaderModule,
     (vertex, fragment): (&str, &str),
     buffer: wgpu::VertexBufferLayout<'static>,
     cull_mode: Option<wgpu::Face>,
     format: wgpu::TextureFormat,
     multisample: wgpu::MultisampleState,
+    write_mask: wgpu::ColorWrites,
 ) -> wgpu::RenderPipeline {
     device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
         label: Some(label),
@@ -1321,11 +1380,7 @@ fn model_pipeline(
         fragment: Some(wgpu::FragmentState {
             module,
             entry_point: fragment,
-            targets: &[Some(wgpu::ColorTargetState {
-                format,
-                blend: Some(wgpu::BlendState::REPLACE),
-                write_mask: wgpu::ColorWrites::ALL,
-            })],
+            targets: &[Some(wgpu::ColorTargetState { format, blend: Some(wgpu::BlendState::REPLACE), write_mask })],
         }),
         primitive: wgpu::PrimitiveState {
             topology: wgpu::PrimitiveTopology::TriangleList,
@@ -1571,6 +1626,8 @@ pub struct GraphicsState {
     /// its vertices are in view space rather than in the world; see
     /// `vs_held` in shader.wgsl and `HAND_DEPTH_SLICE`.
     hand_pipeline: wgpu::RenderPipeline,
+    /// See `own_trunk_depth_pipeline`.
+    own_trunk_depth: wgpu::RenderPipeline,
     /// Particles: world-space quads with a real UV. See
     /// `engine::particles`.
     particle_pipeline: wgpu::RenderPipeline,
@@ -1850,6 +1907,10 @@ pub struct Scene<'a> {
     /// items'. In the hand's slice with the arms.
     pub own_held_mesh: Option<&'a DynamicMesh>,
     pub own_item_mesh: Option<&'a DynamicMesh>,
+    /// The eye's own torso and legs as `OwnBody::build_into` draws them into
+    /// the world, again, laid into the hand's slice as depth alone before the
+    /// arms (`own_trunk_depth_pipeline`).
+    pub own_trunk_mesh: Option<&'a DynamicMesh>,
     pub loading: Option<f32>,
     pub hotbar: &'a [HotbarVertex],
     /// Whether `hotbar` was rebuilt since the last upload. The
@@ -2806,6 +2867,7 @@ impl GraphicsState {
             sky_offscreen_pipeline,
             actor_pipeline,
             hand_pipeline,
+            own_trunk_depth,
             sky_dome_pipeline,
             mirror_pipelines,
         } = LookPipelines::new(
@@ -3000,6 +3062,7 @@ impl GraphicsState {
             actor_pipeline,
             player_skin_bind_group,
             hand_pipeline,
+            own_trunk_depth,
             particle_pipeline,
             overlay_pipeline,
             overlay_buffer,
@@ -3506,6 +3569,7 @@ impl GraphicsState {
         self.sky_offscreen_pipeline = look.sky_offscreen_pipeline;
         self.actor_pipeline = look.actor_pipeline;
         self.hand_pipeline = look.hand_pipeline;
+        self.own_trunk_depth = look.own_trunk_depth;
         // The shadowed receivers shade with the same function, so a map
         // that is on is made again for the new step rather than left
         // drawing the ground under a shadow in the old one's colours.
@@ -4516,6 +4580,7 @@ impl GraphicsState {
             arms_mesh,
             own_held_mesh,
             own_item_mesh,
+            own_trunk_mesh,
             loading,
             hotbar,
             ui_changed,
@@ -6140,6 +6205,18 @@ impl GraphicsState {
             if let Some(arms) = arms_mesh.filter(|mesh| !mesh.is_empty() && !params.speck_hunt) {
                 let (width, height) = (self.config.width as f32, self.config.height as f32);
                 pass.set_viewport(0.0, 0.0, width, height, 0.0, HAND_DEPTH_SLICE);
+                // **The torso's depth first, and none of its colour**
+                // (`own_trunk_depth_pipeline`): an arm the torso is in front
+                // of is behind it here as it is in the world.
+                if let Some(trunk) = own_trunk_mesh.filter(|mesh| !mesh.is_empty()) {
+                    pass.set_pipeline(&self.own_trunk_depth);
+                    pass.set_bind_group(0, &self.globals_bind_group, &[]);
+                    pass.set_bind_group(1, &self.player_skin_bind_group, &[]);
+                    pass.set_vertex_buffer(0, trunk.vertex_buffer.slice(..));
+                    pass.set_index_buffer(trunk.index_buffer.slice(..), wgpu::IndexFormat::Uint32);
+                    pass.draw_indexed(0..trunk.index_count, 0, 0..1);
+                    draw_calls += 1;
+                }
                 pass.set_pipeline(&self.actor_pipeline);
                 pass.set_bind_group(0, &self.globals_bind_group, &[]);
                 pass.set_bind_group(1, &self.player_skin_bind_group, &[]);
