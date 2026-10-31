@@ -132,3 +132,19 @@ if [ "${1:-}" = "--tar" ]; then
     tar -czf "$archive" -C "$root/dist" "$name"
     echo "wrote $archive ($(du -h "$archive" | cut -f1))"
 fi
+
+# **The server on its own** (package.ps1 says why). Without ServerGui+ here:
+# its window wants a desktop's libraries, and the Linux machine running a
+# server is most often one without a screen.
+if [ "${1:-}" = "--tar" ]; then
+    server="$root/dist/Primitive-Server-$version"
+    rm -rf "$server"
+    mkdir -p "$server"
+    cp "$root/target/release/primitive_server" "$server/"
+    cp -r "$root/plugins" "$server/plugins"
+    cp "$root/docs/player/GUIDE.md" "$root/LICENSE" "$root/LICENSE-APACHE" "$root/LICENSE-ASSETS" "$root/NOTICE" "$server/"
+    archive="$root/dist/primitive_server_linux64.tar.gz"
+    rm -f "$archive"
+    tar -czf "$archive" -C "$root/dist" "Primitive-Server-$version"
+    echo "wrote $archive ($(du -h "$archive" | cut -f1))"
+fi

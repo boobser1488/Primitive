@@ -30,10 +30,10 @@ jobs:
         include:
           - os: windows-latest
             script: pwsh -File package.ps1 -Zip
-            archive: dist/primitive_win64.zip
+            archive: dist/primitive*_win64.zip
           - os: ubuntu-latest
             script: bash package.sh --tar
-            archive: dist/primitive_linux64.tar.gz
+            archive: dist/primitive*_linux64.tar.gz
           # **One Mac archive for both chips**: built on an Apple Silicon
           # runner for both targets and joined by `lipo` (`package.sh --mac`).
           - os: macos-14

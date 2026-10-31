@@ -1,7 +1,8 @@
 # Builds a release and lays out a folder ready to zip and hand to someone.
 #
 #   .\package.ps1                 -> dist\Primitive-1.0.0
-#   .\package.ps1 -Zip            -> also dist\primitive_win64.zip
+#   .\package.ps1 -Zip            -> also dist\primitive_win64.zip and the
+#                                    server on its own, dist\primitive_server_win64.zip
 #   .\package.ps1 -Zip -Unbranded -> dist\VoxelGame-1.0.0, dist\voxel_game_win64.zip
 #
 # `-Unbranded` is the same game with no name and no authors on it: see
@@ -191,11 +192,22 @@ if (-not $SkipBuild) {
         # that one to be from the same API.
         cargo build --release -p flight
         $flightCode = $LASTEXITCODE
+        # ServerGui+ for the server's own archive, built for a dedicated
+        # server (`--features dedicated`, see `mods/servergui/README.md`): a
+        # mod the game never loads, in its own invocation for the reason the
+        # three above have theirs. Not for the unbranded box, which has no
+        # server archive.
+        $guiCode = 0
+        if (-not $Unbranded) {
+            cargo build --release -p servergui --features dedicated
+            $guiCode = $LASTEXITCODE
+        }
 
         $ErrorActionPreference = $previous
         if ($clientCode -ne 0) { throw "building the client failed (exit $clientCode)" }
         if ($serverCode -ne 0) { throw "building the server failed (exit $serverCode)" }
         if ($flightCode -ne 0) { throw "building the flight mod failed (exit $flightCode)" }
+        if ($guiCode -ne 0) { throw "building ServerGui+ failed (exit $guiCode)" }
     } finally {
         if ($Unbranded) { $env:CARGO_TARGET_DIR = $savedTargetDir }
         Pop-Location
@@ -305,4 +317,29 @@ if ($Zip) {
     Compress-Archive -Path $target -DestinationPath $archive
     $mb = "{0:N1}" -f ((Get-Item $archive).Length / 1MB)
     Write-Host "wrote $archive ($mb MB)" -ForegroundColor Green
+}
+
+# **The server on its own**, for whoever runs one and does not play on that
+# machine: the server, its plugins, ServerGui+ (off until its own file says
+# otherwise -- see its README) and the papers. A server admin downloading the
+# whole game for one executable in it was downloading a 30 MB client to run
+# a 6 MB server, and had no ServerGui+ at all.
+if ($Zip -and -not $Unbranded) {
+    $serverName = "Primitive-Server-$version"
+    $server = Join-Path (Split-Path $target) $serverName
+    if (Test-Path $server) { Remove-Item -Recurse -Force $server }
+    New-Item -ItemType Directory -Force -Path $server | Out-Null
+    Copy-Item (Join-Path $release "primitive_server.exe") $server
+    Copy-Item -Recurse (Join-Path $root "plugins") (Join-Path $server "plugins")
+    $guiDir = Join-Path $server "mods/servergui"
+    New-Item -ItemType Directory -Force -Path $guiDir | Out-Null
+    foreach ($file in @("rustmod.ron", "README.md")) { Copy-Item (Join-Path $root "mods/servergui/$file") $guiDir }
+    Copy-Item (Join-Path $release "servergui.dll") $guiDir
+    Copy-Item (Join-Path $root "docs/player/GUIDE.md") $server
+    foreach ($doc in @("LICENSE", "LICENSE-APACHE", "LICENSE-ASSETS", "NOTICE")) { Copy-Item (Join-Path $root $doc) $server }
+    $serverArchive = Join-Path (Split-Path $target) "primitive_server_win64.zip"
+    if (Test-Path $serverArchive) { Remove-Item -Force $serverArchive }
+    Compress-Archive -Path $server -DestinationPath $serverArchive
+    $mb = "{0:N1}" -f ((Get-Item $serverArchive).Length / 1MB)
+    Write-Host "wrote $serverArchive ($mb MB)" -ForegroundColor Green
 }
