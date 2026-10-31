@@ -6284,7 +6284,9 @@ impl Menu {
         // narrower than the glass the line was written for.
         let subtitle = say(ctx, Msg::Subtitle);
         let heading = crate::ui::style::size(crate::ui::style::Text::Heading);
-        let heading = widgets::fitted_scale(subtitle, heading, column.width, 0.7);
+        // ...and never under what a phone can read (`Layout::smallest_writing`),
+        // which the heading size alone, drawn unscaled, was: capitals of 6 dp.
+        let heading = widgets::fitted_scale(subtitle, heading.max(layout.smallest_writing()), column.width, 0.7);
         p.text_centred(subtitle, column.centre, 0.44 + shift, heading, widgets::ink::faded());
         let top = 0.2525 + shift;
 
@@ -6331,7 +6333,9 @@ impl Menu {
             y -= pitch;
         }
 
-        p.text_centred(ctx.version, column.centre, VERSION_TOP, 0.8, widgets::ink::faded());
+        // Never under what a phone can read (`Layout::smallest_writing`): at
+        // 0.8 it was capitals of 5 dp there, a number nobody could make out.
+        p.text_centred(ctx.version, column.centre, VERSION_TOP, 0.8f32.max(ctx.layout.smallest_writing()), widgets::ink::faded());
     }
 
     fn build_servers(&mut self, p: &mut Painter, cursor: Option<(f32, f32)>, ctx: &MenuContext) {
@@ -6785,6 +6789,14 @@ impl Menu {
             .at(widgets::size::note())
             .min(column.width / widest.max(1e-4))
             .min((ceiling - floor) / (lines * pitch_at_one));
+        // **...and on a phone, left off rather than shrunk past reading.**
+        // The squeeze took it to capitals of 5 dp under the buttons of a
+        // phone's pause screen -- a key nobody could read, standing where a
+        // thumb rests. The bolt and the thermometer it explains are on the
+        // HUD itself, at a size that can be (`hud::PHONE_STRIP_DP`).
+        if scale < layout.smallest_writing() {
+            return floor;
+        }
         let pitch = pitch_at_one * scale;
         let left = column.centre - widest * scale / 2.0;
         let cap = widgets::cap_height(scale);

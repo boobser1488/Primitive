@@ -46,6 +46,8 @@ pub mod names;
 pub mod orbit;
 #[cfg(test)]
 mod overflow_tests;
+#[cfg(test)]
+mod phone_size_tests;
 // Test-only since the interface editor left the game: `ui::snapshot` is
 // the one thing still painting screens without a graphics card.
 #[cfg(test)]

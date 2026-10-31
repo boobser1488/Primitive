@@ -125,6 +125,14 @@ fn wear_the_skin() {
     // top of `start` and a test binary never reaches: `PRIMITIVE_TOUCH_UI=1`
     // lays these pictures out for a phone, as it always did.
     crate::ui::widgets::publish_primary_hand(crate::ui::widgets::Hand::from_touch(crate::ui::lang::touch_primary()));
+    // ...and what a dp is on the glass the picture is of, which the game
+    // publishes from the platform (`widgets::publish_display`):
+    // `UI_SNAPSHOT_DENSITY=3.0` is the owner's phone, pixels a dp. Without
+    // it the picture is of a glass that never said, which is every
+    // picture this harness took before a phone was laid out in dp.
+    if let Some(density) = std::env::var("UI_SNAPSHOT_DENSITY").ok().and_then(|text| text.parse::<f32>().ok()) {
+        crate::ui::widgets::pretend_display(density, height());
+    }
     crate::ui::inventory_screen::lay_out_for(snapshot_layout());
     if std::env::var("UI_SNAPSHOT_SKIN").as_deref() == Ok("0") {
         return;
@@ -2434,8 +2442,13 @@ fn ui_audit_snapshot() {
             (crate::ui::inventory_screen::Tab::Health, "inv_health"),
             (crate::ui::inventory_screen::Tab::Pack, "inv_pack"),
             (crate::ui::inventory_screen::Tab::Backpack, "inv_rucksack"),
+            // A page of its own only on a phone (`inventory_screen::phone`).
+            (crate::ui::inventory_screen::Tab::Make, "inv_make"),
             (crate::ui::inventory_screen::Tab::Learn, "inv_path"),
-        ] {
+        ]
+        .into_iter()
+        .filter(|(tab, _)| *tab != crate::ui::inventory_screen::Tab::Make || crate::ui::inventory_screen::phone())
+        {
             let mut screen = InventoryScreen::new();
             screen.open = true;
             screen.sync(&pack);
@@ -2565,8 +2578,9 @@ fn ui_audit_snapshot() {
                 aspect,
                 &mut v,
             );
-            scale_about(&mut v[..gauges.range.start], anchor::BOTTOM(aspect), ui_scale());
-            scale_about(&mut v[gauges.range.clone()], gauges.anchor, ui_scale());
+            let belt = crate::ui::hud::belt_growth(aspect, ui_scale(), touch);
+            scale_about(&mut v[..gauges.range.start], anchor::BOTTOM(aspect), belt);
+            scale_about(&mut v[gauges.range.clone()], gauges.anchor, gauges.growth(ui_scale()));
 
             let mut line = Painter::onto(font, Vec::new());
             crate::ui::hud::line_gauge(&mut line, crate::ui::hud::LineGauge::reading(Some(0.6), None, None, Some(0.8)));
@@ -3552,6 +3566,10 @@ fn inventory_menu_snapshot() {
         // what puts the way back to the pack on the page.
         let mut screen = InventoryScreen::new();
         screen.open = true;
+        // On a phone RECIPES is on the making page (`inventory_screen::phone`).
+        if crate::ui::inventory_screen::phone() {
+            screen.set_tab(crate::ui::inventory_screen::Tab::Make);
+        }
         let rect = crate::ui::inventory_screen::journal_button_rect(crate::ui::journal::Tab::Recipes, false)
             .expect("the pack offers RECIPES");
         screen.set_cursor(Some((rect.centre_x(), rect.centre_y())));
@@ -3559,6 +3577,8 @@ fn inventory_menu_snapshot() {
             panic!("RECIPES did not ask for the book");
         };
         crate::ui::journal::open_from_the_pack(&mut journal, &mut screen, page);
+        // Grown as the frame grows it (`Journal::set_growth`).
+        journal.set_growth(crate::ui::journal::growth_for(snapshot_layout()));
         let mut v = Vec::new();
         journal.build_into(font, &layers, &pack, player, aspect, language, &mut v);
         write(&format!("{out}/{tag}book_{shape}_{lang}.png"), &v, font);

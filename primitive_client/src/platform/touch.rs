@@ -288,8 +288,7 @@ fn place_one(placement: &crate::settings::Placement, size: Size) -> Placed {
     let size = size.non_zero();
     let (w, h) = (size.width as f32, size.height as f32);
     let short = w.min(h);
-    let (half_w, half_h) = placement.half();
-    let (half_w, half_h) = (half_w * short, half_h * short);
+    let (half_w, half_h) = half_px(placement, size);
     let (in_x, in_y) = (placement.inset.0 * short, placement.inset.1 * short);
 
     // The inset counts inward from the placement's own corner, so which
@@ -304,6 +303,40 @@ fn place_one(placement: &crate::settings::Placement, size: Size) -> Placed {
         shown: placement.shown,
         emits: placement.emits,
     }
+}
+
+/// Half a control's width and height in pixels on a window of `size`:
+/// its share of the short side, and never under half of
+/// `widgets::MIN_TARGET_DP` where the glass has said what a dp is.
+///
+/// **A share of the short side alone is not a size.** The modifier key is
+/// 0.116 of it across, which on the owner's phone is 47 dp and on a
+/// 720-line phone at twice a dp a pixel is 42 -- under the floor, on the
+/// cheaper phone, with nothing to say so but the `[touch]` line at
+/// startup. Floored in dp, the arrangement a player made is kept
+/// everywhere it was big enough and grows only where it was not.
+///
+/// Worked out from the *published* glass's dp an interface unit, as a
+/// share of the short side, rather than from `size` and a density: the
+/// thumbs are also laid out on a stand-in window a thousand pixels tall
+/// (`hud::thumbs_on_glass`), whose pixels are not the glass's, and a floor
+/// in pixels would be a different control there. One function for
+/// `place_one` and `placement_for`, so the pair stays an exact inverse.
+fn half_px(placement: &crate::settings::Placement, size: Size) -> (f32, f32) {
+    let size = size.non_zero();
+    let (w, h) = (size.width as f32, size.height as f32);
+    let short = w.min(h);
+    let (half_w, half_h) = placement.half();
+    let floor = match crate::ui::widgets::display_unit_dp() {
+        // The short side in interface units is the height (two) or the
+        // width (2 * aspect), whichever is shorter.
+        Some(unit) if unit > 0.0 => {
+            let short_units = 2.0f32.min(2.0 * w / h);
+            crate::ui::widgets::MIN_TARGET_DP / 2.0 / (short_units * unit)
+        }
+        _ => 0.0,
+    };
+    (half_w.max(floor) * short, half_h.max(floor) * short)
 }
 
 /// How to write down a control that has been dragged to a point.
@@ -333,8 +366,7 @@ pub fn placement_for(
     let size = size.non_zero();
     let (w, h) = (size.width as f32, size.height as f32);
     let short = w.min(h);
-    let (half_w, half_h) = was.half();
-    let (half_w, half_h) = (half_w * short, half_h * short);
+    let (half_w, half_h) = half_px(&was, size);
     let x = keep_inside(centre.0, w, half_w);
     let y = keep_inside(centre.1, h, half_h);
     let corner = match (x * 2.0 <= w, y * 2.0 <= h) {
@@ -992,25 +1024,18 @@ pub const MIN_TARGET_DP: f32 = 44.0;
 /// What the controls on this screen come to in dp, and which of them
 /// are too small.
 ///
-/// ## Why this is a report and not a rule
+/// ## Why it is still printed, now that it is a rule
 ///
-/// **Because the layout is written in fractions of the screen and a
-/// fraction is not a size.** A thumb control is `0.09` of the shorter
-/// side, `widgets::FINGER` is `0.075` of it, and both travel unchanged
-/// from a 1220-pixel phone to a tablet -- which is exactly the property
-/// that makes them say nothing about millimetres. On the phone this
-/// game is tested on they come out at 73 dp and 30 dp; the second of
-/// those is under every platform's floor, and nobody knew, because the
-/// game had no way of saying what a dp was.
-///
-/// Turning the layout itself onto dp is a bigger change than it looks:
-/// it re-spaces every menu in the game, and on a screen where a finger
-/// is a larger share of the glass it means fewer rows rather than
-/// smaller ones. That is a decision about how the game looks, not a
-/// bug fix, so what lands here is the measurement -- printed once at
-/// startup on the platform where it matters, with anything under the
-/// floor named. A number from the device beats an argument about
-/// whether the number matters.
+/// The layout was written in fractions of the screen, and a fraction is
+/// not a size: `widgets::FINGER`, 0.075 of the shorter side, came to
+/// 30 dp on the phone this game is tested on, under every platform's
+/// floor, and nobody knew, because the game had no way of saying what a
+/// dp was. It has one now (`widgets::publish_display`) and the controls
+/// and the menus are floored in dp (`half_px`, `Layout::finger`), with
+/// tests that say so on two phones. This line is the same numbers off
+/// whatever phone the game is actually on, printed once at startup with
+/// anything under the floor named -- a number from the device beats a
+/// test's guess at one.
 pub fn dp_report(layout: &Layout, scale_factor: f32) -> Vec<String> {
     let per_dp = if scale_factor.is_finite() && scale_factor > 0.0 {
         scale_factor
@@ -1018,7 +1043,6 @@ pub fn dp_report(layout: &Layout, scale_factor: f32) -> Vec<String> {
         1.0
     };
     let size = layout.size.non_zero();
-    let short = size.shorter() as f32;
     let mut lines = vec![format!(
         "[touch] {}x{} px at {per_dp:.2} px/dp = {:.0}x{:.0} dp; smallest honest target {MIN_TARGET_DP:.0} dp",
         size.width,
@@ -1046,13 +1070,11 @@ pub fn dp_report(layout: &Layout, scale_factor: f32) -> Vec<String> {
     if layout.stick.shown {
         say("stick".to_string(), layout.stick.radius() * 2.0);
     }
-    // ...and the menus, which are laid out in their own space against
-    // the same kind of fraction and are where this is already known to
-    // bite: a settings row is one `FINGER` tall.
-    say(
-        "a menu row (widgets::FINGER)".to_string(),
-        crate::ui::widgets::FINGER * short,
-    );
+    // ...and the menus' floor: a settings row is one finger tall
+    // (`Layout::finger`), in the interface's units, two to the height.
+    let aspect = size.width as f32 / size.height as f32;
+    let finger = crate::ui::widgets::Layout::for_screen(aspect, 1.0).with_touch(true).finger();
+    say("a menu row (Layout::finger)".to_string(), finger * size.height as f32 / 2.0);
     lines
 }
 

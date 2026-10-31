@@ -12,7 +12,7 @@
 use crate::ui::hotbar::{slot_centre, HotbarVertex, BOTTOM, SLOT};
 use crate::logic::inventory::Inventory;
 use crate::engine::texture::FontAtlas;
-use crate::ui::widgets::{self, Painter, Piece, Rect};
+use crate::ui::widgets::{self, Painter, Piece, Rect, Theme};
 
 // ---- no health bar ----
 //
@@ -85,6 +85,77 @@ const PANEL_BOTTOM: f32 = crate::ui::hotbar::BOTTOM - crate::ui::hotbar::PAD;
 /// read at a glance, and no longer.
 const BAR_WIDTH: f32 = 0.56;
 
+/// ...and on a phone, half as long before growing, and grown more than
+/// twice as much: the strips come out longer than they were and thicker
+/// by more again. See [`PHONE_STRIP_DP`].
+///
+/// **The shape had to change, not only the size.** Grown whole until a
+/// strip was a thickness a thumb's owner can read, the desktop's panel
+/// came to half the width of a phone held sideways: its strips are forty
+/// times as long as they are thick, which reads well across a monitor and
+/// is a long thin line on a phone. Twenty times keeps "how much is left"
+/// a length and makes the strip a band.
+const PHONE_BAR_WIDTH: f32 = 0.28;
+
+/// How long a meter is on this pointer's screen.
+fn bar_width_for(touch: bool) -> f32 {
+    if touch {
+        PHONE_BAR_WIDTH
+    } else {
+        BAR_WIDTH
+    }
+}
+
+/// How long a meter is where the game draws it.
+fn bar_width() -> f32 {
+    bar_width_for(widgets::touch_layout())
+}
+
+/// How thick a meter is on a phone, in dp: about 1.2 mm, against 4 dp
+/// (0.7 mm) when the panel was grown by the interface size like the rest.
+///
+/// **Between two complaints from the owner, both looked at on his
+/// phone.** First «полоски слишком маленькие и нужно вглядываться»: they
+/// were 4 dp -- a hairline -- with marks of 9 dp beside them, because the
+/// panel was grown by the setting, 1.5, from the size it was cut at on a
+/// 1080-line monitor. Then, at 10 dp with 21 dp marks in a framed panel,
+/// «виджет с полосками слишком массивный и большой»: six meters that
+/// thick took a third of the glass's height. 7.5 dp makes a strip a band
+/// and its mark (twice a strip's height, `ICON_SIZE`) 16 dp, a picture
+/// rather than a speck, and on a phone the panel is drawn without its
+/// slab (`build_into`), so what stands on the world is the meters and
+/// their marks and no frame round empty room.
+const PHONE_STRIP_DP: f32 = 7.5;
+
+/// How big a belt square is on a phone, in dp: what a finger presses to
+/// pick what is in hand, so never under `widgets::MIN_TARGET_DP`.
+const PHONE_SLOT_DP: f32 = 46.0;
+
+/// The growth that puts `dp` under a length authored at `authored`, on
+/// the published glass, with the setting multiplied on top the way
+/// `widgets::Layout::with_touch` multiplies it -- or `scale` itself,
+/// where the glass has not said what a dp is or a mouse is the pointer.
+fn phone_growth(scale: f32, touch: bool, authored: f32, dp: f32) -> f32 {
+    match widgets::display_unit_dp() {
+        Some(unit) if touch && unit > 0.0 => {
+            dp / (authored * unit) * (scale / widgets::PHONE_DEFAULT_SIZE).max(1.0)
+        }
+        _ => scale,
+    }
+}
+
+/// What the gauges' panel is grown by at interface size `scale`, before
+/// it gives way to anything: on a phone, a strip [`PHONE_STRIP_DP`] thick.
+pub fn gauge_scale(scale: f32, touch: bool) -> f32 {
+    phone_growth(scale, touch, STAMINA_HEIGHT, PHONE_STRIP_DP)
+}
+
+/// What the belt is grown by at interface size `scale`, before it gives
+/// way to anything: on a phone, a square [`PHONE_SLOT_DP`] across.
+pub fn belt_scale(scale: f32, touch: bool) -> f32 {
+    phone_growth(scale, touch, crate::ui::hotbar::SLOT, PHONE_SLOT_DP)
+}
+
 /// Left edge of every gauge: inside the panel, past the column of marks
 /// that labels each meter (`band_mark`).
 const BAR_LEFT: f32 = PANEL_LEFT + PANEL_PAD + ICON_SIZE + ICON_GAP;
@@ -150,7 +221,7 @@ pub const BREATH_FILL: [f32; 4] = [0.60, 0.92, 0.98, 0.95];
 // that from a length. Making it look different from health is also the
 // point: two identical gauges side by side get confused for each other.
 
-const STAMINA_HEIGHT: f32 = 0.014;
+pub(crate) const STAMINA_HEIGHT: f32 = 0.014;
 /// Air between one strip and the next.
 ///
 /// **Wider since the health gauge left**, and spent on the marks: a mark
@@ -371,7 +442,7 @@ pub const GAUGE_LEGEND: &[Gauge] = &[
 ///
 /// Still less than the pitch of the strips, `STAMINA_HEIGHT + STAMINA_GAP`,
 /// so the mark on one strip does not touch the mark on the next.
-const ICON_SIZE: f32 = 16.0 / 540.0;
+pub(crate) const ICON_SIZE: f32 = 16.0 / 540.0;
 
 /// Air between a mark and the meter it belongs to.
 const ICON_GAP: f32 = 0.009;
@@ -512,7 +583,7 @@ const ICON_BROKEN: Icon = Icon([0b11000, 0b11100, 0b01110, 0b00111, 0b00011]);
 /// read as the label of a meter that is not there.
 pub fn wound_marks(painter: &mut Painter, injuries: &primitive_shared::injury::Injuries) {
     let y = BAR_Y - STAMINA_GAP / 2.0;
-    let mut x = BAR_LEFT + BAR_WIDTH + ICON_GAP + ICON_SIZE / 2.0;
+    let mut x = BAR_LEFT + bar_width() + ICON_GAP + ICON_SIZE / 2.0;
     if injuries.is_bleeding() {
         draw_icon_inked(painter, ICON_BLEEDING, (x, y), ICON_SIZE, BLEEDING_INK);
         x += ICON_SIZE + ICON_GAP;
@@ -572,7 +643,8 @@ const DESKTOP_CORNER: f32 = 0.04;
 /// where it is outlined.
 pub fn gauge_panel(aspect: f32, touch: bool) -> (Option<Rect>, (f32, f32)) {
     let (base, anchor) = if touch {
-        let (w, h) = (GAUGE_PANEL.width(), GAUGE_PANEL.height());
+        // Narrower by what a phone's meter is shorter (`PHONE_BAR_WIDTH`).
+        let (w, h) = (GAUGE_PANEL.width() - (BAR_WIDTH - PHONE_BAR_WIDTH), GAUGE_PANEL.height());
         let (x0, y1) = (-aspect + PHONE_CORNER, 1.0 - PHONE_CORNER);
         (Rect::new(x0, y1 - h, x0 + w, y1), (-aspect, 1.0))
     } else {
@@ -739,7 +811,7 @@ pub fn stamina_bar(painter: &mut Painter, fraction: f32, exhausted: bool) {
     };
     let fill = if exhausted { STAMINA_SPENT } else { STAMINA_FILL };
     let (y0, y1) = band_below(0);
-    let track = Rect::new(BAR_LEFT, y0, BAR_LEFT + BAR_WIDTH, y1);
+    let track = Rect::new(BAR_LEFT, y0, BAR_LEFT + bar_width(), y1);
     painter.track(track, STAMINA_TRACK);
 
     if fraction > 0.0 {
@@ -748,7 +820,7 @@ pub fn stamina_bar(painter: &mut Painter, fraction: f32, exhausted: bool) {
             Rect::new(
                 track.x0,
                 track.y0,
-                track.x0 + BAR_WIDTH * fraction,
+                track.x0 + bar_width() * fraction,
                 track.y1,
             ),
             fill,
@@ -776,12 +848,12 @@ pub fn breath_bar(painter: &mut Painter, fraction: f32) {
         return;
     }
     let (y0, y1) = band_above(1);
-    let track = Rect::new(BAR_LEFT, y0, BAR_LEFT + BAR_WIDTH, y1);
+    let track = Rect::new(BAR_LEFT, y0, BAR_LEFT + bar_width(), y1);
     painter.track(track, STAMINA_TRACK);
     if fraction > 0.0 {
         lit_fill(
             painter,
-            Rect::new(track.x0, track.y0, track.x0 + BAR_WIDTH * fraction, track.y1),
+            Rect::new(track.x0, track.y0, track.x0 + bar_width() * fraction, track.y1),
             BREATH_FILL,
         );
     }
@@ -815,13 +887,13 @@ pub fn nourishment_bar(painter: &mut Painter, fraction: f32) {
         FED_FILL
     };
     let (y0, y1) = band_below(1);
-    let track = Rect::new(BAR_LEFT, y0, BAR_LEFT + BAR_WIDTH, y1);
+    let track = Rect::new(BAR_LEFT, y0, BAR_LEFT + bar_width(), y1);
     painter.track(track, STAMINA_TRACK);
 
     if fraction > 0.0 {
         lit_fill(
             painter,
-            Rect::new(track.x0, track.y0, track.x0 + BAR_WIDTH * fraction, track.y1),
+            Rect::new(track.x0, track.y0, track.x0 + bar_width() * fraction, track.y1),
             // Two colours rather than a gradient, and the line between
             // them is exactly where wounds stop closing (see
             // `food::REGEN_THRESHOLD`). That is the one thing about
@@ -1094,12 +1166,12 @@ pub fn hydration_bar(painter: &mut Painter, fraction: f32) {
         WATER_FILL
     };
     let (y0, y1) = band_above(0);
-    let track = Rect::new(BAR_LEFT, y0, BAR_LEFT + BAR_WIDTH, y1);
+    let track = Rect::new(BAR_LEFT, y0, BAR_LEFT + bar_width(), y1);
     painter.track(track, STAMINA_TRACK);
     if fraction > 0.0 {
         lit_fill(
             painter,
-            Rect::new(track.x0, track.y0, track.x0 + BAR_WIDTH * fraction, track.y1),
+            Rect::new(track.x0, track.y0, track.x0 + bar_width() * fraction, track.y1),
             // The same two-colour trick the hunger bar uses, at the
             // threshold that actually means something: below `PARCHED`
             // the player is losing water faster than they can ignore.
@@ -1137,12 +1209,12 @@ pub fn rest_bar(painter: &mut Painter, fatigue: f32) {
         RESTED_FILL
     };
     let (y0, y1) = band_above(2);
-    let track = Rect::new(BAR_LEFT, y0, BAR_LEFT + BAR_WIDTH, y1);
+    let track = Rect::new(BAR_LEFT, y0, BAR_LEFT + bar_width(), y1);
     painter.track(track, STAMINA_TRACK);
     if left > 0.0 {
         lit_fill(
             painter,
-            Rect::new(track.x0, track.y0, track.x0 + BAR_WIDTH * left, track.y1),
+            Rect::new(track.x0, track.y0, track.x0 + bar_width() * left, track.y1),
             fill,
         );
     }
@@ -1248,7 +1320,7 @@ pub fn temperature_gauge(painter: &mut Painter, body: BodyGauges) {
         painter,
         (BAR_LEFT - ICON_GAP - ICON_SIZE / 2.0, (y0 + y1) / 2.0),
         ICON_SIZE,
-        (BAR_LEFT, BAR_LEFT + BAR_WIDTH - 2.0 * cell),
+        (BAR_LEFT, BAR_LEFT + bar_width() - 2.0 * cell),
         body.temperature_c,
         body.comfort,
     );
@@ -1656,6 +1728,43 @@ pub fn first_minute_line(painter: &mut Painter, text: &str) {
     line_on_a_plate(painter, text, top, scale, SAIL_DIAL_BG, widgets::ink::text());
 }
 
+/// What the first minutes' line is grown by: the belt's growth
+/// ([`belt_growth`]), or less where that would carry it under a thumb
+/// control at its height. `drawn` is the line as the frame has already
+/// grown it by the belt's growth about the bottom of the glass.
+///
+/// **The belt and the line used to be one growth**, and on a phone the
+/// belt is now a finger a square (`belt_scale`) while the line about the
+/// recipe book is a long sentence: grown alike, it ran under the stick at
+/// one end and into PACK at the other on the owner's phone.
+pub fn first_minute_growth(aspect: f32, scale: f32, touch: bool, drawn: &[crate::ui::hotbar::HotbarVertex]) -> f32 {
+    let belt = belt_growth(aspect, scale, touch);
+    if !touch || drawn.is_empty() {
+        return belt;
+    }
+    let bottom = widgets::anchor::BOTTOM(aspect);
+    let half = drawn.iter().map(|v| (v.position[0] - bottom.0).abs()).fold(0.0f32, f32::max);
+    let (lo, hi) = drawn.iter().fold((f32::MAX, f32::MIN), |(lo, hi), v| (lo.min(v.position[1]), hi.max(v.position[1])));
+    let thumbs = thumbs_on_glass(aspect, scale);
+    let mut grown = belt;
+    for _ in 0..60 {
+        // Shrunk about the bottom of the glass, as the frame shrinks it.
+        let k = grown / belt;
+        let at = |y: f32| bottom.1 + (y - bottom.1) * k;
+        let (y0, y1) = (at(lo), at(hi));
+        let room = thumbs
+            .iter()
+            .filter(|t| t.y0 < y1 && t.y1 > y0)
+            .map(|t| if t.centre_x() < bottom.0 { bottom.0 - t.x1 } else { t.x0 - bottom.0 } - PANEL_GAP)
+            .fold(f32::MAX, f32::min);
+        if half * k <= room {
+            break;
+        }
+        grown *= 0.98;
+    }
+    grown
+}
+
 /// The top of the first two minutes' line, which is what `Painter::text`
 /// takes: the glyphs hang *below* it by a whole cell, descenders and all
 /// (`font::CAP_HEIGHT` against `GLYPH_HEIGHT`), which is why a whole cell
@@ -1687,21 +1796,47 @@ const EDGE_DARK: [f32; 4] = [0.03, 0.03, 0.04, 0.92];
 /// two tiers have to be far enough apart to be told apart *through* the
 /// world behind them, which is a stronger demand than looking different
 /// side by side.
-const EDGE_IDLE: [f32; 4] = [0.52, 0.52, 0.50, 0.92];
-/// ...and under a thumb: the bright tier.
-const EDGE_PRESSED: [f32; 4] = [0.97, 0.96, 0.90, 1.0];
-
-/// The face of a thumb control, and of the ring a thumb lands in.
 ///
-/// A grey rather than the stone's warm brown, because these sit on the
-/// world rather than on a panel and a brown wash over grass reads as
-/// dirt on the glass. The alpha is the point: about a third, so the
-/// picture gives the control a face and a grain while the ground stays
-/// visible through it -- see the note in `touch_controls`.
-const CONTROL_FACE: [f32; 4] = [0.30, 0.30, 0.32, 0.36];
-/// ...and while it is held: brighter, and a good deal less see-through,
-/// because a held control is one a finger is already covering.
-const CONTROL_FACE_DOWN: [f32; 4] = [0.60, 0.59, 0.55, 0.58];
+/// **The interface's own edge now** -- the warm grey a pack tab or a
+/// menu button is framed in when a pointer is over it
+/// (`Theme::CHARCOAL.edge_hover`), where it was a neutral grey of its own.
+/// The owner's words: «кнопки управления на андройд адаптируй под цвет
+/// игры». The controls were the one part of the interface in another
+/// palette, and they are the part on the glass the whole time.
+const EDGE_IDLE: [f32; 4] = with_alpha(Theme::CHARCOAL.edge_hover, 0.92);
+/// ...and under a thumb: the bright tier, the interface's own cream
+/// (`Theme::CHARCOAL.ink`). Not its amber: amber over grass differs from
+/// the resting edge by 1.4:1, which a palette shows and an eye through
+/// the world does not (`a_pressed_control_is_told_apart_from_a_resting_one`).
+const EDGE_PRESSED: [f32; 4] = Theme::CHARCOAL.ink;
+
+/// The face of a thumb control, and of the ring a thumb lands in: the
+/// interface's button (`Theme::CHARCOAL.button`), as a menu button or a
+/// pack tab is faced.
+///
+/// **Its alpha is the point**: two thirds, so the control reads as
+/// one of the game's buttons and the ground still shows through it --
+/// see the note in `touch_controls`. It was a neutral grey at a third,
+/// chosen because "a brown wash over grass reads as dirt on the glass";
+/// the button's brown is near enough black that it reads as a shade
+/// rather than as a colour, which the pictures by day and by night bear
+/// out.
+const CONTROL_FACE: [f32; 4] = with_alpha(Theme::CHARCOAL.button, 0.68);
+/// ...and while it is held: the amber's brown a chosen tab is faced in
+/// (`Theme::CHARCOAL.row_selected`), and less see-through, because a held
+/// control is one a finger is already covering.
+const CONTROL_FACE_DOWN: [f32; 4] = with_alpha(Theme::CHARCOAL.row_selected, 0.85);
+
+/// A key's name on a control at rest: the interface's own cream. Its
+/// quieter ink was tried first, and against a noon sky through the face it
+/// read as a smudge -- the pictures by day are what chose this.
+const CONTROL_INK: [f32; 4] = Theme::CHARCOAL.ink;
+/// ...and under a thumb: the accent, as the word on a chosen tab is.
+const CONTROL_INK_DOWN: [f32; 4] = Theme::CHARCOAL.accent;
+
+const fn with_alpha(colour: [f32; 4], alpha: f32) -> [f32; 4] {
+    [colour[0], colour[1], colour[2], alpha]
+}
 
 /// The walking thumb's knob, as a fraction of the stick's half-extent:
 /// big enough to show past the pad of the thumb on it, small enough to
@@ -2052,7 +2187,7 @@ pub fn touch_controls(
             label,
             scale,
             EDGE_DARK,
-            if down { EDGE_PRESSED } else { EDGE_IDLE },
+            if down { CONTROL_INK_DOWN } else { CONTROL_INK },
         );
     }
 }
@@ -2317,7 +2452,15 @@ pub fn build_into(
         let mut painter = Painter::onto(font, std::mem::take(out));
         // The belt's own face, so the two blocks read as one interface:
         // a flat fill and a hairline (`Painter::slab`).
-        painter.slab(GAUGE_PANEL, crate::ui::hotbar::backdrop());
+        //
+        // **Not on a phone.** There the panel is in a corner of the world
+        // on its own, not beside the belt, and the slab was a frame round
+        // the meters' padding and the room kept for two wound marks --
+        // "слишком массивный", in the owner's word. Every strip has its own
+        // dark track and rim, which is what reads against a bright sky.
+        if !widgets::touch_layout() {
+            painter.slab(GAUGE_PANEL, crate::ui::hotbar::backdrop());
+        }
         stamina_bar(&mut painter, stamina, exhausted);
         nourishment_bar(&mut painter, nourishment);
         hydration_bar(&mut painter, body.hydration);
@@ -2398,8 +2541,10 @@ fn phone_gauges_growth(aspect: f32, scale: f32) -> f32 {
         return scale;
     };
     let thumbs = thumbs_on_glass(aspect, scale);
-    let mut grown = scale;
-    for _ in 0..30 {
+    // The thumbs where the setting puts them; the panel at its own phone
+    // size (`gauge_scale`), which is in dp rather than a share of the glass.
+    let mut grown = gauge_scale(scale, true);
+    for _ in 0..90 {
         let g = |x: f32, y: f32| (anchor.0 + (x - anchor.0) * grown, anchor.1 + (y - anchor.1) * grown);
         let ((x0, y1), (x1, y0)) = (g(at.x0, at.y1), g(at.x1, at.y0));
         let clear = thumbs
@@ -2408,7 +2553,9 @@ fn phone_gauges_growth(aspect: f32, scale: f32) -> f32 {
         if clear {
             break;
         }
-        grown *= 0.94;
+        // In steps of two percent: at six, a phone's meters came out up to
+        // half a dp thinner than the room over SHIFT allowed.
+        grown *= 0.98;
     }
     grown
 }
@@ -2443,7 +2590,7 @@ pub fn belt_growth(aspect: f32, scale: f32, touch: bool) -> f32 {
         // until it is clear of every control whose height it shares.
         use crate::ui::hotbar::{RIGHT, TOP};
         let thumbs = thumbs_on_glass(aspect, scale);
-        let mut belt = scale.min((aspect - DESKTOP_CORNER) / RIGHT);
+        let mut belt = belt_scale(scale, true).min((aspect - DESKTOP_CORNER) / RIGHT);
         for _ in 0..8 {
             let top = -1.0 + (TOP + 1.0) * belt;
             let room = thumbs
@@ -2536,7 +2683,7 @@ const ALARM_EDGE: [f32; 4] = [1.0, 0.25, 0.18, 1.0];
 /// because a warning that flashes is an alarm that has cried wolf.
 fn hurting(nourishment: f32, breath: f32, body: BodyGauges) -> Vec<Rect> {
     use primitive_shared::body::Comfort;
-    let band = |(y0, y1): (f32, f32)| Rect::new(BAR_LEFT, y0, BAR_LEFT + BAR_WIDTH, y1);
+    let band = |(y0, y1): (f32, f32)| Rect::new(BAR_LEFT, y0, BAR_LEFT + bar_width(), y1);
     let mut tracks = Vec::new();
     if nourishment.is_finite() && nourishment <= 0.0 {
         tracks.push(band(band_below(1)));
@@ -2636,6 +2783,35 @@ fn notice(painter: &mut Painter, text: &str, fade: f32) {
         NOTICE_SCALE,
         dim(widgets::ink::text()),
     );
+}
+
+/// One line for the log, on the first real window of a phone: what the
+/// things a player squints at and presses come to in dp there -- a square
+/// of the pack, a row of the recipe book, a square of the belt and the
+/// thickness of a meter.
+///
+/// **A number off the device beats a picture of one.** The pictures in
+/// `ui::snapshot` are laid out exactly as the game lays them out, but on a
+/// density the harness is told; this is the density the phone reports,
+/// printed where `adb logcat` reads it, with nobody needing to tap.
+pub fn phone_sizes_line(aspect: f32, scale: f32) -> String {
+    let layout = widgets::Layout::for_screen(aspect, scale);
+    crate::ui::inventory_screen::lay_out_for(layout);
+    let dp = |units: f32| layout.dp(units).unwrap_or(f32::NAN);
+    let square = dp(crate::ui::inventory_screen::slot_rect(0).width() * crate::ui::inventory_screen::grow_by(layout));
+    let row = dp(crate::ui::recipe_book::row_height() * crate::ui::journal::growth_for(layout));
+    let belt = dp(crate::ui::hotbar::SLOT * belt_growth(aspect, scale, layout.is_touch()));
+    let strip = match gauge_panel(aspect, layout.is_touch()) {
+        (Some(at), anchor) => {
+            let drawn = GaugesDrawn { range: 0..0, anchor, left: (!layout.is_touch()).then_some(at.x0) };
+            dp(STAMINA_HEIGHT * drawn.growth(scale))
+        }
+        (None, _) => f32::NAN,
+    };
+    format!(
+        "[touch] at {:.0} dp a unit: pack square {square:.0} dp, book row {row:.0} dp, belt square {belt:.0} dp, meter {strip:.1} dp thick",
+        layout.unit_dp().unwrap_or(f32::NAN),
+    )
 }
 
 #[cfg(test)]

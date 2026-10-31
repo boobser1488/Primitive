@@ -171,7 +171,11 @@ const TAP_SLOP: f32 = 0.04;
 /// the page's height is the map's, and the tabs and the footer live in it.
 pub fn panel_rect(aspect: f32) -> Rect {
     let edge = (aspect - widgets::tappable(MARGIN)).max(0.5);
-    Rect::new(-edge, -0.97, edge, 0.97)
+    // The glass is one unit up and down from the middle; laid out for a
+    // journal grown by `GROWTH` it is that much less (`Journal::set_growth`),
+    // and `aspect` is already the grown journal's own.
+    let half = 0.97 / GROWTH.with(std::cell::Cell::get).max(1.0);
+    Rect::new(-edge, -half, edge, half)
 }
 
 fn header_height() -> f32 {
@@ -326,6 +330,50 @@ pub struct Journal {
     /// map's tiles are drawn at the level nearest the screen's pixels, so
     /// the page has to know how many there are.
     pixels_per_unit: f32,
+    /// How much bigger than authored the journal is drawn: one on a
+    /// desktop, the physical size on a phone ([`Journal::set_growth`]).
+    /// Zero until told, which is read as one.
+    growth: f32,
+}
+
+thread_local! {
+    /// The growth of the journal being laid out on this thread, for
+    /// [`panel_rect`]: set by every public entry point of [`Journal`] for
+    /// as long as it runs, one everywhere else.
+    static GROWTH: std::cell::Cell<f32> = const { std::cell::Cell::new(1.0) };
+}
+
+/// The narrowest the journal's own window may be, in its own units, half
+/// across: what the book's six chips and their gaps take, and the finger
+/// of glass either side the page keeps (`panel_rect`).
+const MIN_GROWN_ASPECT: f32 = 1.1;
+
+/// What the journal is grown by on a window of this layout: the interface
+/// size a phone asks for, which is its physical size at the phone's
+/// default (`Layout::physical`), and one on a desktop -- where the journal
+/// was always laid out against the window, and still is.
+pub fn growth_for(layout: widgets::Layout) -> f32 {
+    if layout.is_touch() {
+        // ...held to a page at least as wide, in its own units, as the
+        // book's row of six station chips: past it a big interface size
+        // would push the last chip off the glass rather than make
+        // anything easier to read.
+        layout.at(1.0).max(layout.physical()).min((layout.aspect() / MIN_GROWN_ASPECT).max(1.0))
+    } else {
+        1.0
+    }
+}
+
+/// Lays the rest of `body` out for a journal grown by `growth`.
+fn grown<T>(growth: f32, body: impl FnOnce() -> T) -> T {
+    struct Restore(f32);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            GROWTH.with(|cell| cell.set(self.0));
+        }
+    }
+    let _restore = Restore(GROWTH.with(|cell| cell.replace(growth)));
+    body()
 }
 
 /// How near one of your own marks you have to be to know where you are
@@ -725,18 +773,92 @@ impl Journal {
         self.pixels_per_unit = pixels.max(1.0);
     }
 
+    /// Screen pixels an interface unit *of the journal*: a unit of the
+    /// window's, grown by [`Journal::set_growth`].
     fn pixels(&self) -> f32 {
         if self.pixels_per_unit > 0.0 {
-            self.pixels_per_unit
+            self.pixels_per_unit * self.growth()
         } else {
             360.0
         }
+    }
+
+    /// How much bigger than authored the journal is drawn on this window.
+    ///
+    /// **One on a desktop; on a phone, its physical size**
+    /// (`widgets::Layout::physical`, with the interface size on top). The
+    /// journal used to be laid out against the window and never grown --
+    /// "it fills the glass and has nowhere to grow to" -- and that was
+    /// right about the page and wrong about everything on it: a page that
+    /// fills a phone's glass was filled with rows 30 dp tall and writing
+    /// with capitals of 6 dp, the size they were authored at on a monitor
+    /// two and a half times as tall in dp. The recipe book was the
+    /// "same story" of the complaint.
+    ///
+    /// So the journal is laid out for a smaller window -- this much
+    /// smaller each way -- and the frame grows what it drew by this much
+    /// about the middle (`build_into`); every point handed in is divided by
+    /// the same number on the way in (`set_cursor`, `touch`). The page
+    /// still fills the glass; what is on it is as big as it was authored.
+    ///
+    /// Rejected: making every row, chip and size of writing on the three
+    /// pages ask for the growth. Forty lengths across three files would
+    /// each have had to remember, and the first one that did not would be
+    /// a button whose press landed beside it.
+    pub fn set_growth(&mut self, growth: f32) {
+        self.growth = if growth.is_finite() && growth > 0.0 { growth } else { 1.0 };
+    }
+
+    /// See [`Journal::set_growth`].
+    pub fn growth(&self) -> f32 {
+        if self.growth > 0.0 {
+            self.growth
+        } else {
+            1.0
+        }
+    }
+
+    /// Everything a finger can press on the open page, named, where it is
+    /// on the window -- grown as `build_into` grows it. For the tests that
+    /// hold a phone's targets to a finger (`ui::phone_size_tests`).
+    #[cfg(test)]
+    pub fn targets_on_glass(&self, aspect: f32) -> Vec<(String, Rect)> {
+        let g = self.growth();
+        let grow = |r: Rect| Rect::new(r.x0 * g, r.y0 * g, r.x1 * g, r.y1 * g);
+        grown(g, || {
+            let aspect = aspect / g;
+            let body = body_rect(aspect);
+            let shown = self.shown_tabs();
+            let mut targets: Vec<(String, Rect)> = HEADERS
+                .iter()
+                .filter_map(|&header| header_rect(header, &shown, aspect).map(|r| (format!("{header:?}"), grow(r))))
+                .collect();
+            if self.open == Some(Tab::Recipes) {
+                for filter in recipe_book::FILTERS {
+                    targets.push((format!("{filter:?}"), grow(recipe_book::filter_rect(filter, body))));
+                }
+                for place in 0..recipe_book::visible_rows(body) {
+                    targets.push((format!("row {place}"), grow(recipe_book::row_rect(place, body))));
+                }
+            }
+            targets
+        })
+    }
+
+    /// A point on the window, in the journal's own (ungrown) units.
+    fn unscaled(&self, at: (f32, f32)) -> (f32, f32) {
+        (at.0 / self.growth(), at.1 / self.growth())
     }
 
     /// Draws whatever tiles the open map wants and does not have, until
     /// `budget` is spent; nothing if the map is not showing. Answers
     /// whether every tile it wants is drawn. See `map_sketch::Sketchbook`.
     pub fn prepare_map(&mut self, player: PlayerMark, aspect: f32, budget: std::time::Duration) -> bool {
+        let g = self.growth();
+        grown(g, || self.prepare_map_here(player, aspect / g, budget))
+    }
+
+    fn prepare_map_here(&mut self, player: PlayerMark, aspect: f32, budget: std::time::Duration) -> bool {
         if self.open != Some(Tab::Map) || self.explored.surveyed() == 0 {
             return true;
         }
@@ -755,7 +877,13 @@ impl Journal {
     ///
     /// Takes the window's shape for the same signature as every other
     /// pointer call on the journal, though a drag needs only the distance.
-    pub fn set_cursor(&mut self, at: Option<(f32, f32)>, _aspect: f32, player: PlayerMark) {
+    pub fn set_cursor(&mut self, at: Option<(f32, f32)>, aspect: f32, player: PlayerMark) {
+        let g = self.growth();
+        let at = at.map(|at| self.unscaled(at));
+        grown(g, || self.set_cursor_here(at, aspect / g, player))
+    }
+
+    fn set_cursor_here(&mut self, at: Option<(f32, f32)>, _aspect: f32, player: PlayerMark) {
         let player = self.placed(player);
         self.cursor = at;
         let (Some(at), Some(drag)) = (at, self.drag.as_mut()) else {
@@ -773,6 +901,11 @@ impl Journal {
 
     /// The left button went down wherever the cursor is.
     pub fn press(&mut self, aspect: f32, player: PlayerMark) -> Outcome {
+        let g = self.growth();
+        grown(g, || self.press_here(aspect / g, player))
+    }
+
+    fn press_here(&mut self, aspect: f32, player: PlayerMark) -> Outcome {
         let player = self.placed(player);
         let Some(at) = self.cursor else {
             return Outcome::Nothing;
@@ -808,6 +941,11 @@ impl Journal {
 
     /// The wheel: zoom on the map, scroll in the book.
     pub fn wheel(&mut self, lines: f32, aspect: f32, player: PlayerMark) {
+        let g = self.growth();
+        grown(g, || self.wheel_here(lines, aspect / g, player))
+    }
+
+    fn wheel_here(&mut self, lines: f32, aspect: f32, player: PlayerMark) {
         let player = self.placed(player);
         let body = body_rect(aspect);
         match self.open {
@@ -831,6 +969,12 @@ impl Journal {
 
     /// One touch event, in interface units.
     pub fn touch(&mut self, id: TouchId, phase: TouchPhase, at: (f32, f32), aspect: f32, player: PlayerMark) -> Outcome {
+        let g = self.growth();
+        let at = self.unscaled(at);
+        grown(g, || self.touch_here(id, phase, at, aspect / g, player))
+    }
+
+    fn touch_here(&mut self, id: TouchId, phase: TouchPhase, at: (f32, f32), aspect: f32, player: PlayerMark) -> Outcome {
         let player = self.placed(player);
         match phase {
             TouchPhase::Started => {
@@ -1033,6 +1177,11 @@ impl Journal {
     /// only to a quarter of a block and five degrees: the arrow moving by
     /// less than that is not a picture worth rebuilding the interface for.
     pub fn ui_key(&self, player: PlayerMark, aspect: f32) -> u64 {
+        let g = self.growth();
+        grown(g, || self.ui_key_here(player, aspect / g))
+    }
+
+    fn ui_key_here(&self, player: PlayerMark, aspect: f32) -> u64 {
         use std::hash::{Hash, Hasher};
         let player = self.placed(player);
         let mut h = std::collections::hash_map::DefaultHasher::new();
@@ -1081,6 +1230,26 @@ impl Journal {
     /// Draws the journal, if it is open.
     #[allow(clippy::too_many_arguments)] // the font, the pictures, the pack, the player, the window, the language, the list
     pub fn build_into(
+        &self,
+        font: FontAtlas,
+        layers: &FaceLayers,
+        inventory: &Inventory,
+        player: PlayerMark,
+        aspect: f32,
+        language: Language,
+        out: &mut Vec<HotbarVertex>,
+    ) {
+        // Laid out for the journal's own smaller window and grown back to
+        // fill the real one about its middle -- the exact inverse of what
+        // `set_cursor` and `touch` divide by. See `set_growth`.
+        let g = self.growth();
+        let from = out.len();
+        grown(g, || self.build_here(font, layers, inventory, player, aspect / g, language, out));
+        widgets::scale_about(&mut out[from..], (0.0, 0.0), g);
+    }
+
+    #[allow(clippy::too_many_arguments)] // `build_into`'s, for the journal's own window
+    fn build_here(
         &self,
         font: FontAtlas,
         layers: &FaceLayers,

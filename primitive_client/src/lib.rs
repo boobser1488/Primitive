@@ -224,6 +224,11 @@ enum MapHook {
     Open,
     Drag,
     Zoom,
+    /// `book`: the recipe book instead, opened and left still -- the
+    /// page a phone's rows and writing are measured on, which no hook
+    /// reached and no finger can be made to on a phone that refuses
+    /// synthetic input.
+    Book,
 }
 
 #[derive(PartialEq, Default)]
@@ -831,6 +836,11 @@ fn run(
     // the surface size, which the state only knows about itself.
     graphics.set_sky_scale(settings.sky_scale);
     graphics.set_ui_scale(settings.ui_scale);
+    // What a dp is on this glass, before anything is laid out: a phone's
+    // interface is sized in dp from here on (`widgets::Layout::physical`),
+    // and a layout made before it would be the old fraction-of-a-screen
+    // one. Again on every `Resized`, since the height is half of it.
+    ui::widgets::publish_display(window.scale_factor(), graphics.size.height);
     // Off by default, in which case this builds nothing at all.
     graphics.set_shadow_resolution(settings.shadow_resolution);
     graphics.set_shadows(settings.shadows);
@@ -1503,7 +1513,7 @@ fn run(
     // much slower than it did" was a complaint about exactly the part it
     // left out.
     let mut autostart_play: Option<usize> = None;
-    // `PRIMITIVE_PACK=<body|pack|rucksack|learn>` opens the pack on
+    // `PRIMITIVE_PACK=<body|pack|rucksack|make|learn>` opens the pack on
     // that page once the world has stood two seconds -- with
     // `PRIMITIVE_SHOT`, a picture of the real renderer drawing it. **For
     // the reason every hook here has one**: the interface's layout is
@@ -1517,6 +1527,8 @@ fn run(
             "body" | "health" => Tab::Health,
             "pack" => Tab::Pack,
             "rucksack" | "backpack" => Tab::Backpack,
+            // The making page, which only a phone draws (`inventory_screen::phone`).
+            "make" | "crafting" => Tab::Make,
             "learn" | "path" => Tab::Learn,
             other => {
                 eprintln!("[pack] no page called \"{other}\"");
@@ -1543,6 +1555,7 @@ fn run(
         "open" | "1" => Some(MapHook::Open),
         "drag" => Some(MapHook::Drag),
         "zoom" => Some(MapHook::Zoom),
+        "book" | "recipes" => Some(MapHook::Book),
         other => {
             eprintln!("[map] no way of opening it called \"{other}\"");
             None
@@ -2253,6 +2266,7 @@ fn run(
             platform::Event::Resized(new_size) => {
                 graphics.resize(new_size);
                 camera.aspect = graphics.aspect();
+                ui::widgets::publish_display(window.scale_factor(), graphics.size.height);
                 // **What the controls come to in millimetres, once, on
                 // the platform where a thumb is the only pointer.**
                 //
@@ -2277,6 +2291,7 @@ fn run(
                     for line in platform::touch::dp_report(&placed, window.scale_factor()) {
                         println!("{line}");
                     }
+                    println!("{}", ui::hud::phone_sizes_line(graphics.aspect(), graphics.ui_scale()));
                 }
             }
 
@@ -2533,7 +2548,8 @@ fn run(
                             }
                             let mark = player_mark(player.position.as_vec3(), camera.yaw);
                             let aspect = graphics.aspect();
-                            if journal.page() != Some(ui::journal::Tab::Map) {
+                            let page = if hook == MapHook::Book { ui::journal::Tab::Recipes } else { ui::journal::Tab::Map };
+                            if journal.page() != Some(page) {
                                 chat.close();
                                 journal.set_carries_map(true);
                                 // `PRIMITIVE_MAP_WALKED=1`: every surveyed
@@ -2542,7 +2558,7 @@ fn run(
                                 if std::env::var_os("PRIMITIVE_MAP_WALKED").is_some() {
                                     journal.explored.pretend_walked(Vec::new());
                                 }
-                                if journal.toggle(ui::journal::Tab::Map) {
+                                if journal.toggle(page) {
                                     release_cursor(&window, &mut input);
                                     input.release_all();
                                     println!("[map] open, {} chunks surveyed", journal.explored.surveyed());
@@ -4712,6 +4728,10 @@ fn run(
                         journal.explored.walked_to(feet.x.floor() as i32, feet.z.floor() as i32);
                     }
                     journal.set_pixels_per_unit(graphics.size.height as f32 / 2.0);
+                    // Every frame, before the journal is laid out or a
+                    // finger reaches it: its physical size on a phone,
+                    // one on a desktop (`Journal::set_growth`).
+                    journal.set_growth(ui::journal::growth_for(ui::widgets::Layout::for_screen(graphics.aspect(), graphics.ui_scale())));
                     journal.prepare_map(player_mark(player.position.as_vec3(), camera.yaw), graphics.aspect(), MAP_TILE_BUDGET);
                     let tiles = journal.take_map_uploads();
                     if !tiles.is_empty() {

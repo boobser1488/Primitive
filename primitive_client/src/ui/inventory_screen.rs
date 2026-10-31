@@ -107,6 +107,12 @@ const GRID_LABEL: f32 = 0.046;
 /// nothing else. The book's two buttons that stood in it are tabs in the
 /// row under it now (`journal_button_rect`).
 fn header_height() -> f32 {
+    // No title on a phone: the row of tabs says which page is showing, and
+    // the title's band is the height that let the squares stay whole at
+    // the physical size. See `phone`.
+    if phone() {
+        return 0.0;
+    }
     widgets::title_band()
 }
 /// How far the health page's last line stands above the panel's floor.
@@ -341,6 +347,10 @@ pub enum Tab {
     /// The worn rucksack's squares, in the row the pack's own storage
     /// occupies on the page before.
     Backpack,
+    /// What the pack can make: the list and the card, on a page of their
+    /// own. **On a phone only** -- a desktop has the room to draw them
+    /// beside the squares, and does. See [`phone`].
+    Make,
     /// The seven ages, what the next one takes, the handful of controls
     /// nobody can guess, and how much of the world has turned up.
     ///
@@ -376,6 +386,7 @@ impl Tab {
             Tab::Health => Msg::TabHealth,
             Tab::Pack => Msg::TabPack,
             Tab::Backpack => Msg::TabBackpack,
+            Tab::Make => Msg::Crafting,
             Tab::Learn => Msg::LadderTab,
         }
     }
@@ -761,7 +772,7 @@ impl InventoryScreen {
         // **The card's two buttons**, on the pack page: MAKE and MAKE ALL
         // for the recipe the card shows. Dead -- a click on nothing -- when
         // it cannot be made here and now, as they are drawn.
-        if self.tab == Tab::Pack || self.tab == Tab::Backpack {
+        if makes_on(self.tab) {
             use crate::ui::split_bar::Choice;
             for (choice, times) in [(Choice::One, 1), (Choice::All, CRAFT_MANY)] {
                 if card_button_rect(choice).contains(cursor.0, cursor.1) {
@@ -777,8 +788,11 @@ impl InventoryScreen {
 
         // **RECIPES and MAP, before anything on a page**, for the tabs'
         // reason below: the title band is outside every grid. On every
-        // page, because the band is drawn over every page.
-        if let Some(page) = journal_button_at(cursor, primitive_shared::trail::carries_map(inventory)) {
+        // page, because the band is drawn over every page -- on a desktop.
+        // On a phone they stand under the list of the making page and
+        // nowhere else, where the squares of the pack page are not.
+        let journal_here = !phone() || self.tab == Tab::Make;
+        if let Some(page) = journal_button_at(cursor, primitive_shared::trail::carries_map(inventory)).filter(|_| journal_here) {
             self.release();
             return Some(Intent::Journal(page));
         }
@@ -788,7 +802,7 @@ impl InventoryScreen {
         // cancel" arm -- the rail is outside every grid -- and the tabs
         // would never answer.
         if let Some(index) = tab_at(cursor) {
-            let wanted = ALL_TABS[index];
+            let wanted = tabs()[index];
             // A rucksack page with no rucksack is refused rather than
             // shown empty: the tab is drawn greyed out (see
             // `tab_rail`), and a disabled control that still works is
@@ -825,9 +839,16 @@ impl InventoryScreen {
         // -- and the card's MAKE makes it, on a desktop and on glass alike.
         // Kept by recipe, not by row, so a list that shifts after a craft
         // cannot turn "the same place" into a different recipe.
-        if let Some(recipe) = recipe_at(cursor, self.recipe_scroll, inventory) {
+        if let Some(recipe) = recipe_at(cursor, self.recipe_scroll, inventory).filter(|_| makes_on(self.tab)) {
             self.release();
             self.chosen = Some(recipe);
+            return None;
+        }
+        // **...and nothing else on a phone's making page**, which has no
+        // squares under it: a tap that fell through would hit-test the
+        // pack page's, which are not drawn -- the health page's reason.
+        if self.tab == Tab::Make {
+            self.release();
             return None;
         }
 
@@ -1146,7 +1167,9 @@ impl InventoryScreen {
         //
         // Across the page, not the panel: the rail runs up beside the
         // title rather than under it. See `page_rect`.
-        p.panel_header(page_rect(), language.text(self.title()), header_height(), 0.0);
+        if !phone() {
+            p.panel_header(page_rect(), language.text(self.title()), header_height(), 0.0);
+        }
         let carries_map = primitive_shared::trail::carries_map(inventory);
         tab_row_draw(&mut p, layers, self.tab, self.cursor, inventory.backpack_open(), carries_map, language);
 
@@ -1179,21 +1202,32 @@ impl InventoryScreen {
         // be made" it was an empty well the height of five rows -- the
         // empty MAKING panel this column was redrawn to be rid of.
         let listed = !offered(inventory).is_empty();
-        for tray in [Some(body_tray()), Some(pack_tray()), listed.then(recipe_tray)].into_iter().flatten() {
+        let making = makes_on(self.tab);
+        let squares = squares_on(self.tab);
+        for tray in [squares.then(body_tray), squares.then(pack_tray), (listed && making).then(recipe_tray)].into_iter().flatten() {
             p.well(tray, p.theme().tray);
         }
-        let hovered_recipe = self.cursor.and_then(|c| recipe_at(c, self.recipe_scroll, inventory));
-        crafting_panel(
-            &mut p,
-            layers,
-            inventory,
-            hovered_recipe,
-            card_recipe(self.chosen, inventory),
-            self.cursor,
-            self.recipe_scroll,
-            language,
-            self.heat,
-        );
+        if making {
+            let hovered_recipe = self.cursor.and_then(|c| recipe_at(c, self.recipe_scroll, inventory));
+            crafting_panel(
+                &mut p,
+                layers,
+                inventory,
+                hovered_recipe,
+                card_recipe(self.chosen, inventory),
+                self.cursor,
+                self.recipe_scroll,
+                language,
+                self.heat,
+            );
+        }
+        // A phone's making page is the list and the card and nothing else:
+        // the squares are a page away (`phone`).
+        if !squares {
+            self.rail_note(&mut p, language);
+            *out = p.into_vertices();
+            return;
+        }
         // The band behind the belt, so the ten squares that are on screen
         // during play are visibly the same ten -- and their keys over them.
         p.well(belt_strip(), p.theme().row);
@@ -1290,7 +1324,7 @@ impl InventoryScreen {
         // Pointing at a recipe lights up the slots it would spend. The
         // two columns are otherwise unconnected: the row says "4
         // cobblestone" and the player still has to find the cobblestone.
-        let wanted = hovered_recipe.or(self.chosen).and_then(primitive_shared::crafting::recipe);
+        let wanted = self.cursor.and_then(|c| recipe_at(c, self.recipe_scroll, inventory)).filter(|_| makes_on(self.tab)).or(self.chosen).and_then(primitive_shared::crafting::recipe);
 
         // **Over grid places, not over slot numbers.** Which slot stands
         // in a place is the page's business (`slot_in_place`), and the
@@ -1325,7 +1359,11 @@ impl InventoryScreen {
         // The belt's keys in each square's top-left corner, inside the room a
         // count leaves (`widgets::cell_inner`): the number that picks it in
         // play, 1 to 9 and 0.
-        for place in 0..HOTBAR_SLOTS {
+        //
+        // **Not on a phone**, which has no keys to press them with: there the
+        // number named nothing a player could do, in writing a fifth under
+        // the smallest a phone may draw (`widgets::MIN_CAP_DP`).
+        for place in (0..HOTBAR_SLOTS).filter(|_| !phone()) {
             let inner = widgets::cell_inner(slot_rect(place));
             let key = format!("{}", (place + 1) % 10);
             p.text(&key, inner.x0, inner.y1, widgets::size::count() * 0.8, widgets::ink::faded());
@@ -1491,7 +1529,7 @@ impl InventoryScreen {
         }
         let Some(cursor) = self.cursor else { return };
         if let Some(index) = tab_at(cursor) {
-            hover_note(p, cursor, language.text(ALL_TABS[index].label()), note_bounds());
+            hover_note(p, cursor, language.text(tabs()[index].label()), note_bounds());
         }
     }
 }
@@ -1993,13 +2031,13 @@ fn tab_row_draw(
     language: Language,
 ) {
     let hovered = |rect: Rect| cursor.is_some_and(|(x, y)| rect.contains(x, y));
-    for (index, tab) in ALL_TABS.iter().copied().enumerate() {
+    for (index, tab) in tabs().iter().copied().enumerate() {
         let rect = tab_rect(index);
         let enabled = tab != Tab::Backpack || backpack_on;
         p.tab(rect, "", tab == showing, hovered(rect), enabled);
         let (icon, words_x) = tab_contents(rect);
         let tint = if enabled { [1.0; 4] } else { GHOST };
-        if !p.mark_tinted(icon, tab_mark(tab), tint) {
+        if !tab_mark(tab).is_some_and(|mark| p.mark_tinted(icon, mark, tint)) {
             textured(p, icon, icon_layer(layers, tab_icon(tab)), tint);
         }
         if rail() == Rail::Worded {
@@ -2011,10 +2049,14 @@ fn tab_row_draw(
                 widgets::ink::faded()
             };
             let (word, scale) = widgets::fit_line(language.text(tab.label()), widgets::size::note(), rect.x1 - words_x - TAB_PAD * 0.5);
-            p.label_left(Rect::new(words_x, rect.y0, rect.x1, rect.y1), &word, 0.0, scale, ink);
+            let nudge = phone_nudge();
+            p.label_left(Rect::new(words_x, rect.y0 - nudge, rect.x1, rect.y1 - nudge), &word, 0.0, scale, ink);
         }
     }
-    for page in JOURNAL_PAGES {
+    // On a phone, under the making page's list and on no other page -- the
+    // click's own rule (`InventoryScreen::click`).
+    let journal_here = !phone() || showing == Tab::Make;
+    for page in JOURNAL_PAGES.into_iter().filter(|_| journal_here) {
         if let Some(rect) = journal_button_rect(page, carries_map) {
             // Drawn as tabs of the same row, in the same small print:
             // as buttons they wrote their words at the button size, and on
@@ -2022,7 +2064,7 @@ fn tab_row_draw(
             // the four tabs beside them.
             p.tab(rect, "", false, hovered(rect), true);
             let (word, scale) = widgets::fit_line(language.text(journal_button_label(page)), widgets::size::note(), rect.width() - TAB_PAD * 2.0);
-            p.label_in(rect, &word, scale, widgets::ink::text());
+            p.label_in(Rect::new(rect.x0, rect.y0 - phone_nudge(), rect.x1, rect.y1 - phone_nudge()), &word, scale, widgets::ink::text());
         }
     }
 }
@@ -3006,6 +3048,19 @@ const PACK_SPLIT: f32 = 0.046;
 const FIGURE_WIDTH: f32 = 0.310;
 const FIGURE_GAP: f32 = 0.014;
 
+/// ...and on a phone, a fifth narrower: the six hundredths that leave a
+/// finger of glass beside the pack on a 720-line phone at its physical
+/// size, where the pack is the way out of itself (`Intent::Close`). The
+/// figure is drawn to its rectangle, so it is a slimmer figure, not a
+/// cut-off one.
+fn figure_width() -> f32 {
+    if phone() {
+        0.25
+    } else {
+        FIGURE_WIDTH
+    }
+}
+
 /// How wide the making column is.
 const RECIPE_COLUMN: f32 = 0.56;
 
@@ -3086,7 +3141,23 @@ pub fn offered(inventory: &Inventory) -> Vec<usize> {
 
 /// How many recipes are on screen at once.
 pub fn visible_recipes() -> usize {
-    RECIPE_ROWS
+    if !phone() {
+        return RECIPE_ROWS;
+    }
+    // On a phone, as many as stand between the caption and the strip of
+    // RECIPES and MAP under the list.
+    let room = grid_top() - (panel_rect().y0 + PANEL_PAD + journal_strip());
+    (((room + ROW_GAP) / (row_height() + ROW_GAP)).floor() as usize).max(1)
+}
+
+/// How wide the list of recipes is: the making column on a desktop, the
+/// left half of the making page on a phone.
+fn list_width() -> f32 {
+    if phone() {
+        (phone_band().width() - COLUMN_GAP) * 0.5
+    } else {
+        RECIPE_COLUMN
+    }
 }
 
 fn visible_scroll(scroll: usize, offered: usize) -> usize {
@@ -3103,11 +3174,17 @@ pub fn recipe_rect(place: usize, scroll: usize) -> Rect {
     let row = place.saturating_sub(scroll);
     let y1 = grid_top() - row as f32 * (row_height() + ROW_GAP);
     // A lane at the right for the scroll bar.
-    Rect::new(recipe_left(), y1 - row_height(), recipe_left() + RECIPE_COLUMN - 0.020, y1)
+    Rect::new(recipe_left(), y1 - row_height(), recipe_left() + list_width() - 0.020, y1)
 }
 
 /// The card under the list: what the chosen recipe needs, and its buttons.
+///
+/// Beside the list on a phone, as tall as the page. See [`phone`].
 pub fn card_rect() -> Rect {
+    if phone() {
+        let band = phone_band();
+        return Rect::new(recipe_left() + list_width() + COLUMN_GAP, band.y0, band.x1, band.y1);
+    }
     let list_bottom = grid_top() - list_height();
     let floor = panel_rect().y0 + PANEL_PAD + journal_strip();
     Rect::new(recipe_left(), floor, recipe_left() + RECIPE_COLUMN, list_bottom - CARD_AIR)
@@ -3126,7 +3203,8 @@ pub fn card_button_rect(choice: crate::ui::split_bar::Choice) -> Rect {
 }
 
 fn list_height() -> f32 {
-    RECIPE_ROWS as f32 * row_height() + (RECIPE_ROWS as f32 - 1.0) * ROW_GAP
+    let rows = visible_recipes() as f32;
+    rows * row_height() + (rows - 1.0) * ROW_GAP
 }
 
 /// Where the body column starts: the panel's left, inside its padding.
@@ -3136,7 +3214,7 @@ fn content_left() -> f32 {
 
 /// How wide the body column is: a square either side of the figure.
 fn body_column_width() -> f32 {
-    PACK_CELL * 2.0 + FIGURE_GAP * 2.0 + FIGURE_WIDTH
+    PACK_CELL * 2.0 + FIGURE_GAP * 2.0 + figure_width()
 }
 
 /// The left edge of the pack's squares.
@@ -3146,6 +3224,10 @@ fn grid_left() -> f32 {
 
 /// The left edge of the making column.
 fn recipe_left() -> f32 {
+    if phone() {
+        // A page of its own on a phone, from the panel's left.
+        return content_left();
+    }
     grid_left() + grid_size().0 + COLUMN_GAP
 }
 
@@ -3157,12 +3239,21 @@ fn grid_top() -> f32 {
 
 /// The width of the whole panel.
 fn panel_width() -> f32 {
+    if phone() {
+        // The body and the squares; the making is a page (`phone`).
+        return PANEL_PAD * 2.0 + body_column_width() + COLUMN_GAP + grid_size().0;
+    }
     PANEL_PAD * 2.0 + body_column_width() + COLUMN_GAP * 2.0 + grid_size().0 + RECIPE_COLUMN
 }
 
 /// How tall the three columns are, under their captions.
 fn content_height() -> f32 {
     let (_, grid) = grid_size();
+    if phone() {
+        // The making page takes what the squares leave, rather than the
+        // squares taking what the list and the card under it would want.
+        return grid + WEIGHT_BAND;
+    }
     (grid + WEIGHT_BAND).max(list_height() + CARD_AIR + card_height() + journal_strip())
 }
 
@@ -3191,7 +3282,7 @@ fn pack_tray() -> Rect {
 
 /// The floor the list stands on.
 fn recipe_tray() -> Rect {
-    Rect::new(recipe_left() - TRAY_PAD, grid_top() - list_height() - TRAY_PAD, recipe_left() + RECIPE_COLUMN + TRAY_PAD, grid_top() + TRAY_PAD)
+    Rect::new(recipe_left() - TRAY_PAD, grid_top() - list_height() - TRAY_PAD, recipe_left() + list_width() + TRAY_PAD, grid_top() + TRAY_PAD)
 }
 
 /// The band behind the belt, so the ten squares that are on screen during
@@ -3255,7 +3346,7 @@ fn tab_width() -> f32 {
     if rail() == Rail::Bare {
         return widgets::tappable(TAB_MARK + 0.04);
     }
-    let words = ALL_TABS
+    let words = tabs()
         .iter()
         .map(|tab| tab.label())
         .chain(JOURNAL_PAGES.iter().map(|&page| journal_button_label(page)));
@@ -3294,8 +3385,8 @@ fn journal_strip() -> f32 {
 /// (`content_band`), so no page draws under the two buttons.
 pub fn journal_button_rect(page: crate::ui::journal::Tab, carries_map: bool) -> Option<Rect> {
     let y0 = panel_rect().y0 + PANEL_PAD;
-    let row = Rect::new(recipe_left(), y0, recipe_left() + RECIPE_COLUMN, y0 + tab_height());
-    let width = tab_width().min((RECIPE_COLUMN - TAB_GAP) / 2.0);
+    let row = Rect::new(recipe_left(), y0, recipe_left() + list_width(), y0 + tab_height());
+    let width = tab_width().min((list_width() - TAB_GAP) / 2.0);
     let mut right = row.x1;
     for offered in JOURNAL_PAGES {
         if offered == crate::ui::journal::Tab::Map && !carries_map {
@@ -3351,8 +3442,96 @@ pub fn under<T>(rail: Rail, body: impl FnOnce() -> T) -> T {
 
 /// Sets the tabs for a window, before a rectangle of the pack is asked
 /// for -- the drawing and the hit-test both ask after this.
+///
+/// ...and the pack's shape: a phone's ([`phone`]) wherever a finger is
+/// what points, for the same reason and asked at the same moment.
 pub fn lay_out_for(layout: crate::ui::widgets::Layout) {
+    PHONE.with(|cell| cell.set(layout.is_touch()));
     RAIL.with(|cell| cell.set(rail_for(layout)));
+}
+
+thread_local! {
+    static PHONE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Whether the pack is laid out in its phone's shape.
+///
+/// ## The shape of the pack on a phone
+///
+/// **Two pages where a desktop has one.** On a desktop the pack page is
+/// three columns -- the body, the squares, the making -- side by side,
+/// 2.6 units wide. A phone draws the pack at its physical size
+/// (`widgets::Layout::physical`, 1.8 to 2.0 on the phones it was cut
+/// for), which leaves it 2.1 to 2.4 units of room: the three columns
+/// came to a third again more than the glass. Shrunk to fit, which is
+/// what was done until now, the squares were 37-42 dp and the writing on
+/// the card a cap of 7 -- the "you have to squint" of the complaint.
+///
+/// So the making column is a page of its own on a phone, `Tab::Make`,
+/// laid out for the room a page has: the list down the left, the card
+/// with its MAKE and MAKE ALL down the right, beside it rather than
+/// under it, and RECIPES and MAP under the list where the desktop has
+/// them under the making column. The pack page keeps the body and the
+/// squares, at full size, with a finger's width of glass either side to
+/// tap the pack shut. The title goes, because the row of tabs under it
+/// already says which page is showing, and its band is the height that
+/// let the squares stay whole.
+///
+/// Rejected: fewer columns of squares, scrolled. The belt has to be the
+/// ten squares of the bar at the bottom of the screen, in the same row,
+/// or moving something onto it is a different gesture from moving it
+/// anywhere else (see the note at the top of this file). Rejected too:
+/// the card replacing the list in place. It costs a press back to the
+/// list for every recipe looked at, where beside it costs nothing.
+pub fn phone() -> bool {
+    PHONE.with(std::cell::Cell::get)
+}
+
+/// Lays the rest of `body` out in the phone's shape (`true`) or the
+/// desktop's, restored afterwards.
+pub fn as_phone<T>(phone: bool, body: impl FnOnce() -> T) -> T {
+    struct Restore(bool);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            PHONE.with(|cell| cell.set(self.0));
+        }
+    }
+    let _restore = Restore(PHONE.with(|cell| cell.replace(phone)));
+    body()
+}
+
+/// The pack's tabs on this shape: the desktop's four, or the phone's
+/// five with the making page between the rucksack and the path.
+pub fn tabs() -> &'static [Tab] {
+    if phone() {
+        &PHONE_TABS
+    } else {
+        &ALL_TABS
+    }
+}
+
+/// The phone's tabs. See [`phone`].
+pub const PHONE_TABS: [Tab; 5] = [Tab::Health, Tab::Pack, Tab::Backpack, Tab::Make, Tab::Learn];
+
+/// Whether this page draws the making column and answers its presses: the
+/// pack's two squares pages on a desktop, the making page on a phone.
+fn makes_on(tab: Tab) -> bool {
+    if phone() {
+        tab == Tab::Make
+    } else {
+        tab == Tab::Pack || tab == Tab::Backpack
+    }
+}
+
+/// Whether this page draws the body's column and the squares.
+fn squares_on(tab: Tab) -> bool {
+    tab == Tab::Pack || tab == Tab::Backpack
+}
+
+/// The room the making page has on a phone: the panel under the tabs.
+fn phone_band() -> Rect {
+    let panel = panel_rect();
+    Rect::new(content_left(), panel.y0 + PANEL_PAD, panel.x1 - PANEL_PAD, grid_top())
 }
 
 /// Worded when a sixth of the row holds a mark and a short word, bare
@@ -3375,28 +3554,31 @@ pub fn tab_rect(index: usize) -> Rect {
 }
 
 pub fn tab_at(cursor: (f32, f32)) -> Option<usize> {
-    (0..ALL_TABS.len()).find(|&index| tab_rect(index).contains(cursor.0, cursor.1))
+    (0..tabs().len()).find(|&index| tab_rect(index).contains(cursor.0, cursor.1))
 }
 
 /// A tab's picture where the skin has none (a test, or a build whose
 /// marks did not load): the block that stands for the page.
 fn tab_icon(tab: Tab) -> primitive_shared::types::BlockId {
-    use primitive_shared::types::{BLOCK_BANDAGE, BLOCK_IRON_INGOT, BLOCK_RUCKSACK, BLOCK_STONE_AXE};
+    use primitive_shared::types::{BLOCK_BANDAGE, BLOCK_IRON_INGOT, BLOCK_RUCKSACK, BLOCK_STONE_AXE, BLOCK_STONE_HAMMER};
     match tab {
         Tab::Health => BLOCK_BANDAGE,
         Tab::Pack => BLOCK_STONE_AXE,
         Tab::Backpack => BLOCK_RUCKSACK,
+        Tab::Make => BLOCK_STONE_HAMMER,
         Tab::Learn => BLOCK_IRON_INGOT,
     }
 }
 
-/// A tab's mark: the body, the bundle, the rucksack, the path.
-fn tab_mark(tab: Tab) -> widgets::Piece {
+/// A tab's mark: the body, the bundle, the rucksack, the path. The making
+/// page has none of its own in the skin yet, and wears its block.
+fn tab_mark(tab: Tab) -> Option<widgets::Piece> {
     match tab {
-        Tab::Health => widgets::Piece::TabBody,
-        Tab::Pack => widgets::Piece::TabBundle,
-        Tab::Backpack => widgets::Piece::TabRucksack,
-        Tab::Learn => widgets::Piece::TabPath,
+        Tab::Health => Some(widgets::Piece::TabBody),
+        Tab::Pack => Some(widgets::Piece::TabBundle),
+        Tab::Backpack => Some(widgets::Piece::TabRucksack),
+        Tab::Make => None,
+        Tab::Learn => Some(widgets::Piece::TabPath),
     }
 }
 
@@ -3412,7 +3594,24 @@ fn tab_contents(tab: Rect) -> (Rect, f32) {
 /// How much the frame loop grows the pack. See `widgets::screen_growth`.
 pub fn grow_by(layout: crate::ui::widgets::Layout) -> f32 {
     let shared = crate::ui::widgets::screen_growth(layout);
-    layout.shrink_to_fit(shared, under(rail_for(layout), extent))
+    let own = as_phone(layout.is_touch(), || under(rail_for(layout), extent));
+    let grown = layout.shrink_to_fit(shared, own);
+    // **On a phone, its own room and never under the physical size.** The
+    // shared growth is what fits a *chest*, which is tall and narrow and on
+    // a phone runs out of height well under the physical size; held to it,
+    // the pack's squares were the chest's 37 dp on a small phone. The phone
+    // shape (`phone`) is cut so the pack fits at its physical size with a
+    // finger of glass beside it, and a test says it does on both phones.
+    //
+    // As big as the setting asks (`Layout::at`, the physical size at a
+    // phone's default), and no bigger than leaves a finger of glass beside
+    // the panel: with no `X`, that glass is the way out (`Intent::Close`).
+    if layout.is_touch() {
+        let beside = (layout.aspect() - layout.finger().max(widgets::FINGER_SIDE)) / own.0.max(0.001);
+        let below = (1.0 - 0.06) / own.1.max(0.001);
+        return layout.at(1.0).min(beside).min(below).max(layout.physical());
+    }
+    grown
 }
 
 /// Half the pack's width and half its height, about the middle it grows
@@ -3451,7 +3650,7 @@ fn crafting_panel(
     // The caption, and how far down a long list is.
     let heading = language.text(Msg::Crafting);
     let caption = widgets::size::caption();
-    let column = Rect::new(recipe_left(), grid_top(), recipe_left() + RECIPE_COLUMN, content_top());
+    let column = Rect::new(recipe_left(), grid_top(), recipe_left() + list_width(), content_top());
     let counted = recipes_overflow(offered.len()).then(|| {
         format!("{}-{} {} {}", scroll + 1, (scroll + visible_recipes()).min(offered.len()), language.text(Msg::Of), offered.len())
     });
@@ -3603,7 +3802,27 @@ fn grid_size() -> (f32, f32) {
 const CAPTION_LIFT: f32 = 0.008;
 
 fn caption_top(scale: f32) -> f32 {
-    widgets::caption_top_over(grid_top(), scale) + CAPTION_LIFT
+    widgets::caption_top_over(grid_top(), scale) + CAPTION_LIFT - phone_nudge()
+}
+
+/// How far a phone sets the words of the row of tabs and the captions
+/// under it lower than a desktop: one dp, at the size a phone draws the
+/// pack (`widgets::Layout::physical`, which puts `AUTHORED_UNIT_DP` dp
+/// under a unit) -- three pixels on the owner's phone and two on a
+/// 720-line one.
+///
+/// **The owner's words, looking at the new making page on his phone:
+/// «текст "создание" или другие текста в этом месте на 3 пикселя вниз
+/// сделай».** Words only: the tabs and everything pressed keep their
+/// rectangles, so what is hit is still exactly what is drawn. On a
+/// desktop it is nothing, and the owner's earlier "a couple of pixels
+/// up" for the captions there (`CAPTION_LIFT`) stands.
+fn phone_nudge() -> f32 {
+    if phone() {
+        1.0 / widgets::AUTHORED_UNIT_DP
+    } else {
+        0.0
+    }
 }
 
 /// The top of the captions' band: under the tabs.
@@ -3615,7 +3834,10 @@ fn content_top() -> f32 {
 /// columns' band, under the captions to the panel's floor.
 pub fn content_band() -> Rect {
     let panel = panel_rect();
-    Rect::new(content_left(), panel.y0 + PANEL_PAD + journal_strip(), panel.x1 - PANEL_PAD, content_top())
+    // On a phone RECIPES and MAP stand on the making page alone, so no
+    // other page gives up the strip for them.
+    let strip = if phone() { 0.0 } else { journal_strip() };
+    Rect::new(content_left(), panel.y0 + PANEL_PAD + strip, panel.x1 - PANEL_PAD, content_top())
 }
 
 /// Where each worn square is: round the figure, at the part it dresses.
@@ -3645,7 +3867,7 @@ pub fn equipment_rect(slot: usize) -> Rect {
 /// the belt.
 pub fn mannequin_rect() -> Rect {
     let left = content_left() + PACK_CELL + FIGURE_GAP;
-    Rect::new(left, grid_top() - grid_size().1, left + FIGURE_WIDTH, grid_top())
+    Rect::new(left, grid_top() - grid_size().1, left + figure_width(), grid_top())
 }
 
 pub fn body_part_at(cursor: (f32, f32)) -> Option<Part> {

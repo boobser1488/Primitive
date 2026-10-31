@@ -683,6 +683,105 @@ pub fn publish_primary_hand(hand: Hand) {
     FINGER_PRIMARY.store(hand.is_finger(), std::sync::atomic::Ordering::Relaxed);
 }
 
+/// The smallest thing a finger may be asked to press, in dp: the floor
+/// Android's and Apple's guidance both put under a touch target, about
+/// seven millimetres.
+pub const MIN_TARGET_DP: f32 = 44.0;
+
+/// The smallest cap height any writing on a phone may have, in dp: about
+/// 1.35 mm.
+///
+/// **The cap height of the platforms' smallest text**, which is where a
+/// floor for reading belongs: Android's 12 sp label and Apple's 11-12 pt
+/// caption both have capitals of about 8.5 dp. Lower than that is the
+/// size an operating system refuses to set its own words in. Not
+/// higher, because a floor is for the smallest thing on the glass -- a
+/// slot's count, a second line -- and the writing a player reads as
+/// language is the body size, which comes out at about 11 dp (1.7 mm,
+/// the capitals of 14-15 sp text) at the same growth.
+pub const MIN_CAP_DP: f32 = 8.5;
+
+/// How many dp one interface unit is on the window every screen was
+/// authored on: a 720-line desktop at one pixel a dp. See
+/// [`Layout::physical`].
+pub const AUTHORED_UNIT_DP: f32 = 360.0;
+
+/// Where a phone's interface-size setting starts, and therefore what it
+/// means by "the physical size". See [`Layout::with_touch`].
+pub const PHONE_DEFAULT_SIZE: f32 = 1.5;
+
+/// What a dp is on this window: dp per interface unit, as bits, or zero
+/// for "the platform has not said".
+static UNIT_DP: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+
+/// Says what a dp is on the window the interface is drawn into: how many
+/// pixels one dp is (`px_per_dp`, the platform's scale factor -- Android's
+/// density over 160) and how tall the window is in pixels.
+///
+/// Called by the game on every resize, because the second number changes
+/// with the window and the first with the display it is on. **Before
+/// this the interface could not say what a dp was at all**, so every size
+/// meant for a finger was a fraction of the screen -- see
+/// [`Layout::physical`] for what that cost.
+///
+/// One pixel a dp, which is what a platform that cannot answer reports,
+/// is published like any other: a desktop's layout does not read it
+/// unless a finger is the pointer.
+pub fn publish_display(px_per_dp: f32, height_px: u32) {
+    let unit = unit_dp_of(px_per_dp, height_px);
+    UNIT_DP.store(unit.map_or(0, f32::to_bits), std::sync::atomic::Ordering::Relaxed);
+}
+
+/// dp per interface unit for a window this tall at this density: the
+/// window is two units tall.
+pub fn unit_dp_of(px_per_dp: f32, height_px: u32) -> Option<f32> {
+    let unit = height_px as f32 / 2.0 / px_per_dp;
+    (px_per_dp.is_finite() && px_per_dp > 0.0 && height_px > 0 && unit.is_finite()).then_some(unit)
+}
+
+// Set only by the tests (`as_a_display`), for the reason `PRETEND_TOUCH`
+// is a thread-local: one test's pretend phone must not answer another's.
+thread_local! {
+    static PRETEND_UNIT_DP: std::cell::Cell<Option<f32>> = const { std::cell::Cell::new(None) };
+}
+
+fn published_unit_dp() -> Option<f32> {
+    if let Some(pretend) = PRETEND_UNIT_DP.with(std::cell::Cell::get) {
+        return Some(pretend);
+    }
+    match UNIT_DP.load(std::sync::atomic::Ordering::Relaxed) {
+        0 => None,
+        bits => Some(f32::from_bits(bits)),
+    }
+}
+
+/// Runs `body` with every layout made on this thread told it is drawn on
+/// a window of this density and height, restored afterwards.
+#[cfg(any(test, feature = "test-support"))]
+pub fn as_a_display<T>(px_per_dp: f32, height_px: u32, body: impl FnOnce() -> T) -> T {
+    struct Restore(Option<f32>);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            PRETEND_UNIT_DP.with(|cell| cell.set(self.0));
+        }
+    }
+    let _restore = Restore(PRETEND_UNIT_DP.with(std::cell::Cell::get));
+    PRETEND_UNIT_DP.with(|cell| cell.set(unit_dp_of(px_per_dp, height_px)));
+    body()
+}
+
+/// Sets this thread's pretend display for good (a harness that draws
+/// one phone a run). See [`as_a_display`].
+#[cfg(any(test, feature = "test-support"))]
+pub fn pretend_display(px_per_dp: f32, height_px: u32) {
+    PRETEND_UNIT_DP.with(|cell| cell.set(unit_dp_of(px_per_dp, height_px)));
+}
+
+/// dp per interface unit on the published (or pretended) display, if any.
+pub fn display_unit_dp() -> Option<f32> {
+    published_unit_dp()
+}
+
 fn published_hand() -> Hand {
     Hand::from_touch(FINGER_PRIMARY.load(std::sync::atomic::Ordering::Relaxed))
 }
@@ -1110,8 +1209,14 @@ pub fn ui_to_cursor(at: (f32, f32), size: (u32, u32), ui_scale: f32) -> (f32, f3
 /// of three in pixel density and by more than that in pixel count, so
 /// the only measure of "a finger" that survives the trip from one device
 /// to the next is a fraction of the side the hand is wrapped around.
-/// Three quarters of a thumb button, which on the screen this was cut
-/// for is about nine millimetres.
+/// Three quarters of a thumb button.
+///
+/// **This used to say "about nine millimetres", and it was five** -- 30 dp
+/// on the phone it was cut for, measured once the platform could say what
+/// a dp was. A share of a screen is not a size; where the glass has said
+/// (`publish_display`), [`Layout::finger`] is floored at
+/// [`MIN_TARGET_DP`], and a phone's screens are drawn at their physical
+/// size ([`Layout::physical`]). This is what is left where it has not.
 pub const FINGER: f32 = 0.075;
 
 /// One finger, in the units a centred screen is *authored* in.
@@ -1305,10 +1410,18 @@ const NATURAL_GROWTH: f32 = 1.3;
 pub struct Layout {
     /// Half the window's width in UI units: x runs -aspect..aspect.
     aspect: f32,
-    /// What the player asked for.
+    /// What the player asked for -- on a phone, already multiplied onto
+    /// the glass's physical size ([`Layout::physical`]).
     requested: f32,
+    /// The setting itself, before a phone's physical size was laid under
+    /// it: what [`with_touch`](Self::with_touch) works from, so that
+    /// asking twice cannot multiply twice.
+    asked: f32,
     /// Whether a finger, rather than a pointer, is what aims at this.
     touch: bool,
+    /// How many dp one interface unit is on this window, where the
+    /// platform said ([`publish_display`]). See [`Layout::physical`].
+    unit_dp: Option<f32>,
 }
 
 impl Layout {
@@ -1321,16 +1434,26 @@ impl Layout {
     /// The same, for a skin in hand rather than the one published: what
     /// `for_screen` asks, with the game's answer.
     pub fn for_skin(aspect: f32, requested: f32, skin: Skin) -> Self {
+        let asked = if requested.is_finite() && requested > 0.0 {
+            requested.clamp(0.5, 4.0)
+        } else {
+            1.0
+        };
         Self {
             aspect: if aspect.is_finite() && aspect > 0.0 { aspect } else { 1.0 },
-            requested: if requested.is_finite() && requested > 0.0 {
-                requested.clamp(0.5, 4.0)
-            } else {
-                1.0
-            },
+            requested: asked,
+            asked,
             touch: false,
+            unit_dp: published_unit_dp(),
         }
         .with_touch(skin.primary_hand.is_finger())
+    }
+
+    /// A phone's layout for a window of `unit_dp` dp an interface unit,
+    /// whatever was published: what a test of one particular phone asks.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn for_phone(aspect: f32, requested: f32, unit_dp: f32) -> Self {
+        Self { unit_dp: Some(unit_dp), ..Self::for_screen(aspect, requested) }.with_touch(true)
     }
 
     /// The same layout, for a finger or a pointer whatever the platform
@@ -1341,9 +1464,95 @@ impl Layout {
     /// interface size under one shrank them below it: at 0.5 a phone's
     /// world form had steppers 0.08 across against the 0.15 a finger
     /// needs. A phone answers a size under one as one.
+    ///
+    /// **...and where the glass's density is known, never smaller than its
+    /// physical size.** A phone's setting starts at [`PHONE_DEFAULT_SIZE`],
+    /// and that default now *means* the physical size ([`physical`]): the
+    /// setting multiplies on top of it, each step above the default a step
+    /// bigger, and a step below it answered as the default -- under the
+    /// physical size the writing is under its floor and the squares under
+    /// a finger, which is what "never smaller than authored" was for.
+    ///
+    /// Rejected: a phone's default going to 1.0, with the setting a plain
+    /// multiplier on the physical size. Every phone that has ever saved its
+    /// settings saved 1.5, and it would open the next build at half again
+    /// the physical size -- 2.7 on the owner's phone -- with every screen
+    /// against the glass and the menus down to three rows. A migration
+    /// could catch the saved 1.5, and could not tell it from a player who
+    /// chose 1.5 on purpose.
+    ///
+    /// [`physical`]: Self::physical
     pub fn with_touch(self, touch: bool) -> Self {
-        let requested = if touch { self.requested.max(1.0) } else { self.requested };
+        let probe = Self { touch, ..self };
+        let requested = if !touch {
+            self.asked
+        } else if probe.unit_dp.is_some() {
+            probe.physical() * (self.asked / PHONE_DEFAULT_SIZE).max(1.0)
+        } else {
+            self.asked.max(1.0)
+        };
         Self { touch, requested, ..self }
+    }
+
+    /// How many dp one interface unit is on this window, where the
+    /// platform said.
+    pub fn unit_dp(&self) -> Option<f32> {
+        self.unit_dp
+    }
+
+    /// `units` of interface space in dp on this window, where the platform
+    /// said what a dp is.
+    pub fn dp(&self, units: f32) -> Option<f32> {
+        self.unit_dp.map(|unit| units * unit)
+    }
+
+    /// The smallest size of writing (a [`size`] scale, drawn straight onto
+    /// the window, not grown afterwards) whose capitals reach
+    /// [`MIN_CAP_DP`] on this glass -- or zero where the glass has not said
+    /// what a dp is, or a mouse is the pointer.
+    ///
+    /// For the few lines a screen writes at a fixed size rather than at
+    /// [`at`](Self::at): a version number, a key squeezed into what room
+    /// is left. A line that cannot have this much is left off a phone
+    /// rather than drawn at a size it cannot be read at.
+    pub fn smallest_writing(&self) -> f32 {
+        match (self.touch, self.unit_dp) {
+            (true, Some(unit)) if unit > 0.0 => MIN_CAP_DP / (cap_height(1.0) * unit),
+            _ => 0.0,
+        }
+    }
+
+    /// How much a screen authored in interface units has to grow on this
+    /// glass to be the physical size it was authored at: one on a
+    /// desktop, and on a phone whatever puts [`AUTHORED_UNIT_DP`] dp
+    /// under every unit.
+    ///
+    /// **The size the interface was authored at, in dp, is the size a
+    /// phone draws it at.** Every screen was cut on a 720-line desktop
+    /// window with the scale left at one -- 360 pixels a unit, and a
+    /// desktop pixel is a dp -- and at that size its squares are 45 dp,
+    /// its tappable rows 54 dp and its smallest writing (a slot's count,
+    /// [`size::count`]) a cap height of 8.6 dp. Those are the numbers a
+    /// phone is held to ([`MIN_TARGET_DP`], [`MIN_CAP_DP`]), so the one
+    /// factor that keeps all of them is the one that restores the
+    /// authored dp: 360 over what a unit is here. On the owner's phone,
+    /// 1220 pixels tall at three pixels a dp, a unit is 203 dp and this
+    /// is 1.77; on a 720-pixel phone at two pixels a dp, 2.0.
+    ///
+    /// **What it replaced** was a fraction of the screen: a finger was
+    /// 0.075 of the short side and a phone's setting started at 1.5, and
+    /// neither knew what a millimetre was. The pack's squares came out
+    /// 42 dp on the phone this was cut for and 37 on a smaller one, the
+    /// gauges' strips 4 dp and the recipe book's writing a cap of six --
+    /// "you have to squint", in the owner's words.
+    ///
+    /// One where the density is unknown: a desktop, and every test that
+    /// did not ask for a phone.
+    pub fn physical(&self) -> f32 {
+        match (self.touch, self.unit_dp) {
+            (true, Some(unit)) if unit.is_finite() && unit > 0.0 => (AUTHORED_UNIT_DP / unit).max(1.0),
+            _ => 1.0,
+        }
     }
 
     /// A desktop window with the scale left alone: the layout every
@@ -1598,7 +1807,15 @@ impl Layout {
         // The shorter side, because that is the one the hand is wrapped
         // around -- see `FINGER`. In UI units the window is 2 tall and
         // 2*aspect wide.
-        FINGER * 2.0f32.min(2.0 * self.aspect)
+        let share = FINGER * 2.0f32.min(2.0 * self.aspect);
+        // ...and never under `MIN_TARGET_DP` where the glass says what a
+        // dp is. The share alone was 30 dp on the phone it was cut for: a
+        // fraction of a screen is not a size, and a menu row one finger
+        // tall by it was under every platform's floor.
+        match self.unit_dp {
+            Some(unit) if unit.is_finite() && unit > 0.0 => share.max(MIN_TARGET_DP / unit),
+            _ => share,
+        }
     }
 
     /// How far from the middle a screen may reach sideways.
