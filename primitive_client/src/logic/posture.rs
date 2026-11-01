@@ -178,6 +178,102 @@ impl Resting {
             _ => None,
         }
     }
+
+    /// **Whether the head is under water**, which is what the frame draws
+    /// the murk and the underwater fog for: `submerged`, the depth physics
+    /// measures to a standing eye -- except lying down, where the head is not
+    /// over the feet at all and a bedroom the water is standing in over the
+    /// pillow measures dry. The same rule the server bills the breath from
+    /// (`body::sleeper_head_under_water`), so the tint and the drowning
+    /// arrive together.
+    pub fn head_under_water<F>(self, feet: glam::DVec3, submerged: bool, block: F) -> bool
+    where
+        F: Fn(i32, i32, i32) -> Option<primitive_shared::types::BlockId>,
+    {
+        match self {
+            Resting::Lying { head_yaw } => {
+                primitive_shared::body::sleeper_head_under_water(feet.as_vec3().into(), head_yaw, block)
+            }
+            _ => submerged,
+        }
+    }
+}
+
+/// How much further than the near plane's reach the eye is kept off the
+/// water's lid: a hair, so the lid is never drawn in the plane itself, where
+/// the depth test decides pixel by pixel whether it is there.
+const LID_SKIN: f64 = 0.005;
+
+/// **The top of the water the eye is at**: the lid of the column of water
+/// the eye is in, however far over it, or of the one under the eye if it is
+/// no further down than `reach` -- as a height in the world, where the mesher draws it
+/// (`fluid::surface_height_with_above`, so a lid under ice is the ice's
+/// underside).
+///
+/// Water that only starts *over* the eye is not looked for: that is the
+/// underside of a body of water hanging over air, not a lid to be above or
+/// under.
+pub fn lid_near<F>(eye: glam::DVec3, reach: f64, block: F) -> Option<f64>
+where
+    F: Fn(i32, i32, i32) -> Option<primitive_shared::types::BlockId>,
+{
+    use primitive_shared::types::is_liquid;
+    let (x, z) = (eye.x.floor() as i32, eye.z.floor() as i32);
+    let wet = |y: i32| block(x, y, z).is_some_and(is_liquid);
+    let first = ((eye.y - reach).floor() as i32..=eye.y.floor() as i32).find(|&y| wet(y))?;
+    // Up the column to its top: a diver deep in a lake is in a column whose
+    // lid is far over the eye, and is answered with it.
+    let mut top = first;
+    while top < first + 256 && wet(top + 1) {
+        top += 1;
+    }
+    let here = block(x, top, z)?;
+    let above = block(x, top + 1, z).unwrap_or(primitive_shared::types::BLOCK_AIR);
+    let lid = f64::from(top) + f64::from(primitive_shared::fluid::surface_height_with_above(here, above));
+    (lid >= eye.y - reach).then_some(lid)
+}
+
+/// **The eye kept clear of the water's lid by more than the near plane
+/// reaches** (`Camera::near_reach`), on the side the frame draws it:
+/// under the lid when the head is under water (`Resting::head_under_water`,
+/// which is what turns the underwater fog on), over it when it is not.
+///
+/// "через воду видно что под землей, особенно при всплытии". A swimmer
+/// afloat rides with the eye a few hundredths over the water -- the owner's
+/// was four (66.3 + 1.62 over a lid at 67.88) -- and the near plane of the
+/// view reaches eight below it at a field of view of 100°. The lid, nearer
+/// than that under the eye, was clipped off along a straight line across
+/// the lower half of the screen, and through the cut the pool's bed and
+/// banks were drawn dry: sharp, unfogged, lit as if in the air, the earth
+/// of the bank and whatever was under it from inside the water. Coming up
+/// from a dive the eye crosses the same band from below, and the frames
+/// spent in it showed the world over the water cut off the same way.
+/// Measured on the owner's own pool by `surfacing_repro`.
+///
+/// Rejected:
+///
+/// * **A nearer near plane.** The band is narrower and still there, and the
+///   depth buffer's precision is spent on the first centimetres in front of
+///   the eye -- the far terrain fights itself for it.
+/// * **Drawing the water's underside, or a screen-wide tint under the
+///   line.** A second pass of the lid and a screen-space line to find, for a
+///   band a swimmer can simply not be drawn in: the eye is moved a few
+///   hundredths, which nobody sees, and the frame the eye crosses the
+///   surface it goes across the band in one step, as it crosses from the
+///   air's colour into the water's.
+///
+/// The view only, like `Resting::ducked`: the reach and the server's eye are
+/// `eye_position`'s.
+pub fn clear_of_the_lid<F>(eye: glam::DVec3, under: bool, reach: f64, block: F) -> glam::DVec3
+where
+    F: Fn(i32, i32, i32) -> Option<primitive_shared::types::BlockId>,
+{
+    let clear = reach + LID_SKIN;
+    let Some(lid) = lid_near(eye, clear, block) else {
+        return eye;
+    };
+    let y = if under { eye.y.min(lid - clear) } else { eye.y.max(lid + clear) };
+    glam::DVec3::new(eye.x, y, eye.z)
 }
 
 /// How long the dark is held after a sleeper is told they are awake,

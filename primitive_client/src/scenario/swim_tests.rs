@@ -256,3 +256,90 @@ fn a_friend_on_the_bank_sees_a_slow_dolphin_stroke_with_both_arms_together() {
     player.release_all();
     no_corrections(&player);
 }
+
+/// **A swimmer at the surface is over the water or under it -- never with
+/// the near plane through its lid.** "через воду видно что под землей,
+/// особенно при всплытии": afloat, the eye rode a few hundredths over the
+/// water, nearer than the view's near plane reaches (`Camera::near_reach`),
+/// and the lid under the eye was clipped off across the lower half of the
+/// screen -- the pool's bed and banks drawn dry through the cut. Coming up
+/// from a dive the eye crossed the same band from below.
+///
+/// Asked of the eye as the frame draws it, every frame of a float, a dive
+/// and a rise to the surface, at the owner's field of view: the lid in the
+/// eye's column (`posture::lid_near`) is further from the eye than the near
+/// plane reaches, and on the side the underwater fog says the eye is on
+/// (`player.submerged`). With `PRIMITIVE_SCENARIO_SHOTS` it photographs the
+/// float looking down at the water ahead, as the owner's screenshot did.
+#[test]
+fn a_swimmer_afloat_or_coming_up_never_has_the_near_plane_across_the_waters_lid() {
+    use crate::logic::posture::lid_near;
+    let mut s = Scenario::new();
+    let (x0, z) = FIELD;
+    let g = GROUND;
+    s.stand_at(feet_on(x0 - 2, z));
+    pool(&mut s, x0, z, 14);
+    s.camera.fov_y_radians = 100f32.to_radians();
+    s.stand_at((x0 as f64 + 3.5, (g - 2) as f64, z as f64 + 0.5));
+    s.face(0.0);
+
+    let mut crossed = Vec::new();
+    let mut frames_at_the_lid = 0;
+    let mut check = |s: &Scenario, when: &str| {
+        let eye = s.camera.eye();
+        let reach = f64::from(s.camera.near_reach());
+        let Some(lid) = lid_near(eye, reach, |x, y, z| s.chunks.block_at(x, y, z)) else {
+            return;
+        };
+        if (eye.y - lid).abs() < 0.5 {
+            frames_at_the_lid += 1;
+        }
+        let under = s.player.submerged;
+        let clear = if under { lid - eye.y } else { eye.y - lid };
+        if clear < reach && crossed.len() < 6 {
+            crossed.push(format!(
+                "{when}: eye {:.3} against the lid at {lid:.3}, {clear:+.3} on the {} side, the near plane reaching {reach:.3}",
+                eye.y,
+                if under { "water's" } else { "air's" }
+            ));
+        }
+    };
+
+    // Afloat, looking down at the water ahead as the owner was.
+    s.camera.pitch = -0.45;
+    for _ in 0..(3.0 / FRAME) as u32 {
+        s.frame();
+        check(&s, "afloat");
+    }
+    assert!(s.player.swimming, "the scenario did not put the player in deep water: {:?}", s.feet());
+    s.shot("surfacing_afloat_down");
+    s.camera.pitch = 0.0;
+    s.shot("surfacing_afloat_level");
+
+    // Down to the bed, and up again to the surface.
+    s.hold(Action::Forward);
+    for _ in 0..(1.2 / FRAME) as u32 {
+        swim_along(&mut s, (g - 4) as f64 + 0.3, z as f64 + 0.5);
+        s.frame();
+        check(&s, "diving");
+    }
+    let dived = s.player.submerged;
+    let mut surfaced = false;
+    for _ in 0..(4.0 / FRAME) as u32 {
+        swim_along(&mut s, (g + 2) as f64, z as f64 + 0.5);
+        s.frame();
+        check(&s, "coming up");
+        surfaced |= !s.player.submerged;
+    }
+    s.release_all();
+    s.camera.pitch = -0.45;
+    for _ in 0..(2.0 / FRAME) as u32 {
+        s.frame();
+        check(&s, "afloat again");
+    }
+    assert!(dived, "the swimmer never got under the water: at {:?}", s.feet());
+    assert!(surfaced, "the swimmer never came up: at {:?}", s.feet());
+    assert!(frames_at_the_lid > 60, "the eye was near the lid on {frames_at_the_lid} frames: the scenario looked at nothing");
+    assert!(crossed.is_empty(), "the near plane reached across the water's lid:\n{}", crossed.join("\n"));
+    no_corrections(&s);
+}

@@ -71,6 +71,27 @@ impl Camera {
         (self.position - origin.as_dvec3()).as_vec3() + self.shake
     }
 
+    /// **How far above or below the eye the near plane reaches**, at most,
+    /// whichever way the view is pitched: what clips the world off in front
+    /// of the eye, as a height.
+    ///
+    /// A surface level with the eye and nearer to it than this is cut off by
+    /// the near plane along a straight line across the screen, and what is
+    /// behind it shows -- the water's lid was that surface, and under it the
+    /// pool's bed and banks drawn dry (`logic::posture::clear_of_the_lid`).
+    ///
+    /// The near rectangle's corners are `z_near` along the view and up to
+    /// `z_near * tan(fov / 2)` up it; turned through every pitch, the
+    /// highest of them is `z_near / cos(fov / 2)` over the eye. A roll
+    /// (`shake_angles.z`) tips the rectangle's long side, which adds its
+    /// half-width times the roll's sine. Bounded over every pitch rather
+    /// than taken for this frame's: an eye kept off a surface by this frame's
+    /// pitch would rise and fall as the player looked about.
+    pub fn near_reach(&self) -> f32 {
+        let half = self.fov_y_radians * 0.5;
+        self.z_near / half.cos() + self.z_near * half.tan() * self.aspect * self.shake_angles.z.sin().abs()
+    }
+
     /// The direction the *view* faces, which is aim plus shake.
     ///
     /// `forward` stays clean: it is what the break/place ray follows, so
@@ -165,6 +186,39 @@ mod tests {
         assert!(camera.pitch < std::f32::consts::FRAC_PI_2);
         camera.apply_mouse_delta(0.0, 200_000.0, 0.01);
         assert!(camera.pitch > -std::f32::consts::FRAC_PI_2);
+    }
+
+    /// **`near_reach` bounds the near plane's corners, at every pitch and
+    /// with the shake's roll.** It is what keeps a swimmer's eye off the
+    /// water's lid (`posture::clear_of_the_lid` in the client); a bound
+    /// short of a corner leaves a strip of the lid clipped off at the edge
+    /// of the screen, the pool's bed drawn dry under it. Asked of the
+    /// projection itself: the four near corners unprojected.
+    #[test]
+    fn no_corner_of_the_near_plane_is_further_above_or_below_the_eye_than_near_reach() {
+        for fov in [70f32, 95.0, 120.0] {
+            for aspect in [1.0f32, 16.0 / 9.0, 21.0 / 9.0] {
+                for pitch in [-1.5f32, -0.8, -0.45, 0.0, 0.45, 0.8, 1.5] {
+                    for roll in [0.0f32, 0.03, -0.05] {
+                        let mut camera = Camera::new(DVec3::new(0.3, 67.92, -0.7), aspect);
+                        camera.fov_y_radians = fov.to_radians();
+                        camera.pitch = pitch;
+                        camera.yaw = 0.7;
+                        camera.shake_angles = Vec3::new(0.0, 0.0, roll);
+                        let inverse = camera.view_proj_about(Vec3::ZERO).inverse();
+                        let reach = camera.near_reach();
+                        for (x, y) in [(-1.0, -1.0), (1.0, -1.0), (-1.0, 1.0), (1.0, 1.0)] {
+                            let corner = inverse.project_point3(Vec3::new(x, y, 0.0));
+                            let rise = (f64::from(corner.y) - camera.position.y).abs() as f32;
+                            assert!(
+                                rise <= reach + 1e-4,
+                                "fov {fov} aspect {aspect:.2} pitch {pitch} roll {roll}: a corner {rise:.4} off the eye's height, past the reach {reach:.4}"
+                            );
+                        }
+                    }
+                }
+            }
+        }
     }
 
     #[test]

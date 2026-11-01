@@ -1125,6 +1125,23 @@ impl Scenario {
         self.sim.steering().copied()
     }
 
+    /// **The drawn eye off the water's lid, as `run` keeps it**
+    /// (`posture::clear_of_the_lid`), on the side the underwater fog is
+    /// drawn for: a harness that left it in the band would photograph the
+    /// pool's bed through a clipped lid that no player sees any more.
+    /// `shake` is the view's own offset this frame before it (the horse's
+    /// climb); the clearance goes on top of it, the view's and not the ray's.
+    fn keep_the_eye_off_the_lid(&mut self, shake: Vec3) {
+        self.camera.shake = shake;
+        let chunks = &self.chunks;
+        let under = self.resting.head_under_water(self.player.position, self.player.submerged, |x, y, z| chunks.block_at(x, y, z));
+        let drawn = self.camera.eye();
+        let cleared = crate::logic::posture::clear_of_the_lid(drawn, under, f64::from(self.camera.near_reach()), |x, y, z| {
+            chunks.block_at(x, y, z)
+        });
+        self.camera.shake += (cleared - drawn).as_vec3();
+    }
+
     /// Turns the head to look at a point from the eye (`placed_eye`).
     pub fn look_at(&mut self, point: DVec3) {
         let dir = (point - self.placed_eye()).as_vec3().normalize();
@@ -1763,7 +1780,7 @@ impl Scenario {
             // ...the climb eased in on the view, as `run` takes it off
             // (`Horseback::view_lag`), and the horse drawn where it is
             // ridden (`Entities::set_ridden`).
-            self.camera.shake = -Vec3::Y * horseback.view_lag();
+            self.keep_the_eye_off_the_lid(-Vec3::Y * horseback.view_lag());
             self.sim.set_ridden(Some((horseback.horse, horseback.drawn_feet(), horseback.body.yaw)));
             self.horseback = Some(horseback);
             return;
@@ -1856,6 +1873,7 @@ impl Scenario {
                 + DVec3::new(0.0, f64::from(primitive_shared::downed::CRAWL_EYE), 0.0);
             down.tick(FRAME);
         }
+        self.keep_the_eye_off_the_lid(Vec3::ZERO);
         // The red on the screen, eased as the game's own frame eases it.
         self.body.red.step(self.body.downed, self.dead.is_some(), crate::hurt_from(self.health), FRAME);
     }

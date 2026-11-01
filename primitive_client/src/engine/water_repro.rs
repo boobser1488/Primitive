@@ -41,7 +41,7 @@ fn seed() -> u32 {
 
 /// The player's settings file, sanitised as the game reads it, with the
 /// report's lens and filtering on top.
-fn settings() -> ClientSettings {
+pub(super) fn settings() -> ClientSettings {
     let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../client_settings.toml");
     let mut settings = std::fs::read_to_string(path)
         .ok()
@@ -54,7 +54,7 @@ fn settings() -> ClientSettings {
 }
 
 /// A square of chunks round `centre`, generated, lit and meshed.
-fn patch(world: &WorldGen, centre: ChunkPos, radius: i32, layers: &crate::engine::texture::FaceLayers) -> Vec<(ChunkPos, MeshBuffers)> {
+pub(super) fn patch(world: &WorldGen, centre: ChunkPos, radius: i32, layers: &crate::engine::texture::FaceLayers) -> Vec<(ChunkPos, MeshBuffers)> {
     let mut positions = Vec::new();
     for dz in -(radius + 1)..=(radius + 1) {
         for dx in -(radius + 1)..=(radius + 1) {

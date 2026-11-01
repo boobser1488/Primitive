@@ -7308,6 +7308,10 @@ mod resolution_scale;
 #[path = "water_repro.rs"]
 pub(crate) mod water_repro;
 
+#[cfg(test)]
+#[path = "surfacing_repro.rs"]
+mod surfacing_repro;
+
 /// The two-by-two drying rack in each facing, bare and hung, through the
 /// chunk mesher. A child for the reason `lod_repro` is.
 #[cfg(test)]

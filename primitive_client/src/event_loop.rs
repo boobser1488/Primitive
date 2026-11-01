@@ -3367,6 +3367,22 @@ pub(crate) fn run(
                     camera.shake = shake.offset(camera.right_horizontal(), Vec3::Y)
                         - Vec3::Y * view_lag;
                     camera.shake_angles = shake.angles();
+                    // **...and off the water's lid**, by more than the near
+                    // plane reaches, on the side the fog below is drawn for
+                    // (`posture::clear_of_the_lid`): afloat, the eye rode a
+                    // few hundredths over the water and the lid under it was
+                    // clipped off, the pool's bed drawn dry through the cut.
+                    // Last of the view's own offsets, so the bob and the
+                    // step's trail cannot carry it back into the band; in
+                    // the shake, so it moves the picture and not the ray.
+                    {
+                        let under = resting.head_under_water(player.position, player.submerged, |x, y, z| chunks.block_at(x, y, z));
+                        let drawn = camera.eye();
+                        let cleared = logic::posture::clear_of_the_lid(drawn, under, f64::from(camera.near_reach()), |x, y, z| {
+                            chunks.block_at(x, y, z)
+                        });
+                        camera.shake += (cleared - drawn).as_vec3();
+                    }
 
                     // **The placed camera, last, because it is the only
                     // thing in the frame that is not the player.**
@@ -3693,17 +3709,10 @@ pub(crate) fn run(
                     // the server bills the breath from
                     // (`body::sleeper_head_under_water`), so the tint and
                     // the drowning arrive together instead of the tint
-                    // arriving alone.
-                    let underwater = match resting {
-                        logic::posture::Resting::Lying { head_yaw } => {
-                            primitive_shared::body::sleeper_head_under_water(
-                                player.position.as_vec3().into(),
-                                head_yaw,
-                                |x, y, z| chunks.block_at(x, y, z),
-                            )
-                        }
-                        _ => player.submerged,
-                    };
+                    // arriving alone. One function with the view's
+                    // clearance off the lid above, which keeps the eye on
+                    // the side this says.
+                    let underwater = resting.head_under_water(player.position, player.submerged, |x, y, z| chunks.block_at(x, y, z));
 
                     // Asked of the eye and not of the feet, because
                     // this is a fact about what the *view* runs into: a
