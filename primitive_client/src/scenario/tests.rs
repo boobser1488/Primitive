@@ -2797,9 +2797,9 @@ fn a_flower_on_a_lip_stands_on_the_lip_and_not_over_it() {
 
 // ---------------------------------------------------------------- water
 
-/// A pond four cells long in a stone basin, full to the field, with a bank
-/// of `bank` cells at its +x end and a dry trench past the bank.
-fn a_pond_with_a_bank(s: &mut Scenario, bank: t::BlockId) -> (i32, i32) {
+/// A pond four cells long in a stone basin, `depth` eighths deep, with a
+/// bank of `bank` cells at its +x end and a dry trench past the bank.
+fn a_pond_with_a_bank(s: &mut Scenario, bank: t::BlockId, depth: u8) -> (i32, i32) {
     let (x0, z) = FIELD;
     let g = GROUND;
     s.fill((x0 - 1, g - 2, z - 2), (x0 + 8, g, z + 2), t::BLOCK_STONE);
@@ -2808,41 +2808,88 @@ fn a_pond_with_a_bank(s: &mut Scenario, bank: t::BlockId) -> (i32, i32) {
     s.fill((x0, g, z - 1), (x0 + 3, g, z + 1), t::BLOCK_AIR);
     for x in x0..=x0 + 3 {
         for dz in -1..=1 {
-            s.server().place_block(x, g, z + dz, t::BLOCK_WATER);
+            s.server().place_block(x, g, z + dz, primitive_shared::fluid::with_depth(depth));
         }
     }
     (x0, z)
 }
 
+/// How deep the pond of the two bank scenarios stands: five eighths, so a
+/// bank dug down a quarter (its top at six) stands over the water and one
+/// dug to its last quarter (its top at two) is under it.
+const BANKED_POND: u8 = 5;
+
 #[test]
 fn a_trench_dug_down_beside_a_pond_is_filled_with_handfuls_and_holds_the_pond_back() {
-    // The bank between a pond and a trench, dug down to its last quarter --
-    // what a spade leaves -- used to be washed out by the still water beside
-    // it the moment it was cut, and the pond ran into the trench. Still
-    // water leaves a heap; the player heaps it back up a handful at a time.
+    // The bank between a pond and a trench, dug down a quarter -- what a
+    // spade leaves -- used to be washed out by the still water beside it the
+    // moment it was cut, and the pond ran into the trench. Still water leaves
+    // a heap; the player heaps it back up a handful at a time.
+    //
+    // **The bank stands over the pond's surface now, and that is the
+    // decision written down, not a fixture made easier.** A cut floor holds
+    // water over its top (`held::floor`): this test used to cut the bank to
+    // its *last* quarter beside a pond full to the brim, and still expect it
+    // to hold -- a handful a quarter high holding back a whole block of
+    // water, because the cut was a wall to the flow then. Water a block deep
+    // goes over a quarter of earth, and running water carries a heap off
+    // (`a_bank_cut_below_a_ponds_surface_is_overtopped_and_the_pond_runs_into_the_trench`).
+    // The house rule picks the real answer. What this is for stays: a bank
+    // whose top is still over the water holds it, and a player can make it
+    // whole again with handfuls before the water reaches it -- the same
+    // decision as `a_heap_beside_still_water_holds_and_nothing_is_carried`
+    // on the server.
     let mut s = Scenario::new();
     let g = GROUND;
     s.stand_at(feet_on(FIELD.0 + 5, FIELD.1 + 2));
-    let (x0, z) = a_pond_with_a_bank(&mut s, primitive_shared::dig::heaped(t::BLOCK_DIRT));
+    let (x0, z) = a_pond_with_a_bank(&mut s, primitive_shared::dig::lowered(t::BLOCK_DIRT, 3), BANKED_POND);
     s.give(t::BLOCK_HANDFUL_EARTH, 3);
     s.select(t::BLOCK_HANDFUL_EARTH);
     s.seconds(3.0);
     for dz in -1..=1 {
+        let bank = (x0 + 4, g, z + dz);
         assert!(
-            s.block((x0 + 4, g, z + dz)).is_some_and(primitive_shared::dig::is_dug),
-            "still water took the heap at {dz}: {:?}",
-            s.block((x0 + 4, g, z + dz)).map(t::block_name)
+            s.block(bank).is_some_and(primitive_shared::dig::is_dug),
+            "still water took the bank at {dz}: {:?}",
+            s.block(bank).map(t::block_name)
+        );
+        assert_eq!(
+            s.server().held_water_at(bank.0, bank.1, bank.2),
+            Some(0),
+            "the pond came over a bank whose top stands over its surface at {dz}"
         );
     }
-    let bank = (x0 + 4, g, z);
-    let stages = lay_on(&mut s, (bank.0, g - 1, bank.2), bank, 3);
-    assert_eq!(stages.last().copied(), Some(t::BLOCK_DIRT), "three handfuls heaped into {stages:?}");
+    for dz in -1..=1 {
+        let bank = (x0 + 4, g, z + dz);
+        // From the stone at the end of the bank on the cell's own side,
+        // looking down on its top: from further off, the line to a cell's
+        // top three quarters up meets the top of the bank cell in front of it.
+        s.stand_at(feet_on(bank.0, if dz < 0 { z - 2 } else { z + 2 }));
+        s.frames(3);
+        let stages = lay_on(&mut s, (bank.0, g - 1, bank.2), bank, 1);
+        assert_eq!(stages.last().copied(), Some(t::BLOCK_DIRT), "a handful heaped the bank at {dz} into {stages:?}");
+    }
     s.seconds(3.0);
     for dz in -1..=1 {
         let trench = (x0 + 5, g, z + dz);
         assert_eq!(s.block(trench), Some(t::BLOCK_AIR), "the pond got past the bank into the trench at {dz}");
     }
     s.shot("a_trench_by_a_pond_holds");
+    no_corrections(&s);
+}
+
+#[test]
+fn a_bank_cut_below_a_ponds_surface_is_overtopped_and_the_pond_runs_into_the_trench() {
+    // The other half of the decision above: the bank dug to its last
+    // quarter, its top two eighths up beside a pond five deep. The pond
+    // stands over it (`held::floor`), runs off it into the dry trench, and
+    // the trench is wet -- nothing a quarter of earth could have stopped.
+    let mut s = Scenario::new();
+    let g = GROUND;
+    s.stand_at(feet_on(FIELD.0 + 5, FIELD.1 + 2));
+    let (x0, z) = a_pond_with_a_bank(&mut s, primitive_shared::dig::heaped(t::BLOCK_DIRT), BANKED_POND);
+    let wet = |s: &Scenario| (-1..=1).any(|dz| s.block((x0 + 5, g, z + dz)).is_some_and(t::is_liquid));
+    assert!(s.until(20.0, wet), "a pond five eighths deep stood behind a bank two eighths high and never came over it");
     no_corrections(&s);
 }
 
