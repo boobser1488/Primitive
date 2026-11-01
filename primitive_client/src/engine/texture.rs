@@ -572,6 +572,19 @@ pub const EXTRA_TEXTURES: &[&str] = &[
     // layer more. Drawn by `tools/textures/draw_bow_stave.py`, worn by the boxes
     // `tools/models/build_bow_models.py` cuts. Here for the knives' reason above.
     "arms/bow_stave.png",
+    // **Bronze as the bronze things wear it** -- the arrow heads, the
+    // blades and the fittings the item models cut out of it
+    // (`logic::item_parts`). It was loaded by the anvil's row, which wore it
+    // on every face; the anvil has a cast and weathered picture of its own
+    // now, and a new arrow head is not green. Found by name, so it has no
+    // index constant to keep in step.
+    "furniture/bronze.png",
+    // **Bone as a material, what every skeleton is drawn in**
+    // (`animal_model::bone_layer`): cream, yellowed where it lay, grey where
+    // the rain had it, porous in patches -- opaque to the edges, since each
+    // bone wears a piece of it cut to its face. Here for the knives' reason
+    // above, just before the hollow logs' ends (`EXTRA_BONE`).
+    "hide/bone_grain.png",
     // **A hollow log's end in the pack, in the three woods past the oak**
     // (`primitive_shared::hollow::WOODS`; the oak's is its row's `item`): the
     // log's own end grain, the pith and the inner rings rotted out to a dark
@@ -931,6 +944,10 @@ pub const EXTRA_BUTCHER_BLOOD: usize = EXTRA_TRACKS - primitive_shared::butchery
 /// bloodied butcher's table. Pinned by name beside the fire's and the
 /// hide's runs in `the_fire_is_one_drawn_sheet_of_frames_and_one_derived_from_it`.
 pub const EXTRA_HOLLOW_ENDS: usize = EXTRA_BUTCHER_BLOOD - 3;
+/// **The skeletons' bone** (`animal_model::bone_layer`), the entry just
+/// before the hollow logs' ends, counted back from them for the reason the
+/// ends are counted back from the blood.
+pub const EXTRA_BONE: usize = EXTRA_HOLLOW_ENDS - 1;
 
 /// Two pictures a shape: the shade and the normal map.
 pub const TRACK_PICTURES: usize = 2 * primitive_shared::tracks::Shape::ALL.len();

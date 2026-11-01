@@ -765,33 +765,59 @@ fn no_two_bones_of_a_skeleton_fight_over_one_plane() {
     }
 }
 
-/// **A skeleton wears solid ivory, not the bone item's icon.**
+/// **A skeleton wears the bone picture, opaque and shaded, and its bones
+/// are not all the same piece of it.**
 ///
-/// It wore `hide/bone.png`: a bone drawn on a transparent square. A
-/// material on a small face shows the top-left corner of its picture,
-/// and that corner of the icon is empty, so thin bones wore crops of
-/// transparent texels and outline and big ones wore the whole icon.
-/// Two halves: every face of every skeleton names the tusk tile, and
-/// that tile on disk has no transparent texel for a crop to land on.
+/// It wore `hide/bone.png` first: a bone drawn on a transparent square,
+/// whose empty corners thin bones wore as crops of transparent texels. Then
+/// the boar's tusk, four flat quarters of which every bone took the same
+/// corner -- a whole skeleton in one cream ("добавь оттенки"). Three
+/// halves: every face names the bone picture; that picture on disk has no
+/// transparent texel and more than a handful of tones; and the faces of
+/// one skeleton start at more than one place on it (`bone_at`).
 #[test]
-fn a_skeleton_wears_solid_ivory_rather_than_the_bone_icon() {
-    use crate::engine::texture::{SHEET_COLUMNS, SHEET_ROWS};
+fn a_skeleton_wears_shaded_bone_and_its_bones_are_not_all_one_piece_of_it() {
+    use crate::engine::texture::{EXTRA_BONE, EXTRA_TEXTURES};
     let layers = FaceLayers::empty_for_test();
-    let ivory = layers.animal(Species::Boar, Skin::Tusk.slot());
-    assert_ne!(ivory, layers.layer_for_face(primitive_shared::types::BLOCK_BONE, 0));
+    let bone = layers.extra(EXTRA_BONE);
+    assert_ne!(bone, layers.layer_for_face(primitive_shared::types::BLOCK_BONE, 0));
+    assert_ne!(bone, layers.animal(Species::Boar, Skin::Tusk.slot()));
     for species in with_bones() {
         let (mut v, mut i) = (Vec::new(), Vec::new());
         build_bones(species, Vec3::ZERO, 0.0, &layers, (15, 0), &mut v, &mut i);
-        assert!(!v.is_empty() && v.iter().all(|x| x.tex_layer() == ivory), "{} is not in ivory", species.name());
+        assert!(!v.is_empty() && v.iter().all(|x| x.tex_layer() == bone), "{} is not in bone", species.name());
+        let starts: std::collections::HashSet<[u8; 2]> = skeleton_parts(species)
+            .iter()
+            .flat_map(|part| (0..6).map(|face| bone_at(part.at, part.size, face)))
+            .collect();
+        assert!(starts.len() > 1, "every bone of the {} is the same piece of the picture", species.name());
     }
-    let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/animals/boar.png");
-    let sheet = image::open(path).expect("the boar's sheet loads").to_rgba8();
-    let (w, h) = (sheet.width() / SHEET_COLUMNS, sheet.height() / SHEET_ROWS);
-    let slot = Skin::Tusk.slot() as u32;
-    let (x0, y0) = (slot % SHEET_COLUMNS * w, slot / SHEET_COLUMNS * h);
-    for y in y0..y0 + h {
-        for x in x0..x0 + w {
-            assert_eq!(sheet.get_pixel(x, y).0[3], 255, "the ivory tile has a hole at ({x}, {y})");
+    let path = format!("{}/../assets/textures/{}", env!("CARGO_MANIFEST_DIR"), EXTRA_TEXTURES[EXTRA_BONE]);
+    let picture = image::open(&path).expect("the bone picture loads").to_rgba8();
+    assert!(picture.pixels().all(|p| p.0[3] == 255), "the bone picture has a hole for a crop to land on");
+    let tones: std::collections::HashSet<[u8; 3]> = picture.pixels().map(|p| [p.0[0], p.0[1], p.0[2]]).collect();
+    assert!(tones.len() >= 6, "the bone picture is {} flat tones", tones.len());
+}
+
+/// **No piece of the bone picture runs off its edge**, whatever the bone:
+/// a piece past the side wraps onto the far side, and a seam down a thin
+/// bone is a stripe.
+#[test]
+fn no_bone_wears_a_piece_that_runs_off_the_picture() {
+    for species in with_bones() {
+        for part in skeleton_parts(species) {
+            for face in 0..6 {
+                let [_, _, du, dv] = material_cut(part.size, face);
+                let [u, v] = bone_at(part.at, part.size, face);
+                for (start, d) in [(u, du), (v, dv)] {
+                    assert!(
+                        d >= 1.0 || f32::from(start) + d * 16.0 <= 16.0 + 1e-4,
+                        "the {}'s {} face {face} runs off the picture",
+                        species.name(),
+                        part.name
+                    );
+                }
+            }
         }
     }
 }

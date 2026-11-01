@@ -2620,16 +2620,22 @@ pub enum Dressing {
     /// parts, and in bone as a *material*, cut to each face's size the
     /// way `Flesh` wears raw meat.
     ///
-    /// **The picture is the ivory of the boar's tusks, not
+    /// **The picture is bone as a material (`hide/bone_grain.png`), not
     /// `hide/bone.png`.** That file is the bone *item*: a bone drawn on a
     /// transparent square, for an inventory slot. A material on a small
-    /// face shows a corner of its picture (`mesh::FINE_UV_BIT`), and the
+    /// face shows a piece of its picture (`mesh::FINE_UV_BIT`), and the
     /// corners of that icon are empty -- so every thin
     /// bone wore a crop of transparent texels and outline, and every big
     /// one had the whole icon stamped on it, which is half of what made
-    /// the old skeleton read as "a bone texture on each body part". The
-    /// tusk tile is solid ivory, drawn as a material already, and costs
-    /// no layer. See `a_skeleton_wears_solid_ivory_rather_than_the_bone_icon`.
+    /// the old skeleton read as "a bone texture on each body part".
+    ///
+    /// **...nor the boar's tusk, which it wore after that.** The tusk tile
+    /// is four flat quarters of ivory, and every bone took the top-left one
+    /// (`material_cut` starts at the corner): a whole skeleton in one cream,
+    /// "скелеты перерисуй, добавь оттенки". The bone picture is weathered --
+    /// cream, yellowed where it lay, grey where the rain had it, porous in
+    /// patches -- and each bone takes its own piece of it (`bone_at`), so
+    /// two ribs side by side are not the same rib. One layer.
     Bones,
 }
 
@@ -2922,15 +2928,16 @@ fn append_part_posed(
             // skin's crop, because meat and hide are plain tiles.
             // **Every face is a piece of its picture its own size**, placed
             // where the model says (`Part::cuts`) -- a feature as much as a
-            // hide. On a carcass's flesh, a shorn fleece's skin and a
-            // skeleton's ivory the piece starts at the picture's corner: those
-            // are the dressing's materials, and a place chosen on the animal's
-            // sheet means nothing on them.
+            // hide. On a carcass's flesh and a shorn fleece's skin the piece
+            // starts at the picture's corner: those are the dressing's
+            // materials, and a place chosen on the animal's sheet means
+            // nothing on them. A skeleton's bone is moved off the corner by
+            // the bone it is (`bone_at`).
             let (layer, at) = match dressing {
                 Dressing::Coat => (skin.layer(species, layers), part.cuts[face_index]),
                 Dressing::Hide => (layers.layer_for_face(primitive_shared::types::BLOCK_HIDE, 0), [0, 0]),
                 Dressing::Flesh => (layers.layer_for_face(primitive_shared::types::BLOCK_RAW_MEAT, 0), [0, 0]),
-                Dressing::Bones => (ivory(layers), [0, 0]),
+                Dressing::Bones => (bone_layer(layers), bone_at(part.at, part.size, face_index)),
             };
             // The piece is the face's own size (`material_cut`), measured
             // along the axes `face_uv` runs u and v along, so a leg does not
@@ -2956,7 +2963,7 @@ fn append_part_posed(
 /// up its length. Part sizes are sixteenths already (`SCALE`).
 ///
 /// Its own function because a skeleton that is not an animal's wants the
-/// same cut of the same ivory (`player_model::Wear::Bone`).
+/// same cut of the same bone (`player_model::Wear::Bone`).
 pub(crate) fn material_cut(size: [f32; 3], face_index: usize) -> [f32; 4] {
     let [sx, sy, sz] = size;
     let (u, v) = match face_index {
@@ -2967,14 +2974,37 @@ pub(crate) fn material_cut(size: [f32; 3], face_index: usize) -> [f32; 4] {
     [0.0, 0.0, u / 16.0, v / 16.0]
 }
 
-/// The one bone material in the game: the ivory of the boar's tusks.
+/// The one bone material in the game (`hide/bone_grain.png`).
 ///
 /// Every skeleton wears it -- an animal's (`Dressing::Bones`) and a
-/// player's (`player_model::build_fallen_bones`) -- from one tile, which
-/// is why a second bone picture has never been needed. See
-/// `Dressing::Bones` for why it is the tusk and not `hide/bone.png`.
-pub(crate) fn ivory(layers: &FaceLayers) -> u32 {
-    layers.animal(Species::Boar, Skin::Tusk.slot())
+/// player's (`player_model::build_fallen_bones`). See `Dressing::Bones`
+/// for why it is neither the bone item's icon nor the boar's tusk.
+pub(crate) fn bone_layer(layers: &FaceLayers) -> u32 {
+    layers.extra(crate::engine::texture::EXTRA_BONE)
+}
+
+/// **Where on the bone picture a face of this bone starts**, in texels:
+/// a place hashed from the bone's position in its skeleton and the face,
+/// as far in as leaves the face's whole piece (`material_cut`) on the
+/// picture.
+///
+/// Every bone started at the corner before, so the shades of the picture
+/// were the same few texels on every rib and every leg -- one cream,
+/// whatever was drawn. From the position rather than the name because a
+/// skeleton's ribs are one name many times over. Never past the edge: a
+/// piece run off the picture's side wraps onto its other side, and a seam
+/// of the far edge down a thin bone is a stripe.
+pub(crate) fn bone_at(at: [f32; 3], size: [f32; 3], face_index: usize) -> [u8; 2] {
+    let [_, _, du, dv] = material_cut(size, face_index);
+    let mut hash = 0x9E37_79B9u32 ^ face_index as u32;
+    for v in at {
+        hash = (hash ^ v.to_bits()).wrapping_mul(0x85EB_CA6B);
+        hash ^= hash >> 13;
+    }
+    let room = |d: f32| (16.0 - (d * 16.0).ceil()).max(0.0) as u32;
+    let u = hash % (room(du) + 1);
+    let v = (hash >> 8) % (room(dv) + 1);
+    [u as u8, v as u8]
 }
 
 /// One box of a model: swung about its joint, rolled and shifted by the

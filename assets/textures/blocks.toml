@@ -717,7 +717,13 @@ lean_to = { all = "plants/lapnik.png", item = "furniture/lean_to_item.png" }
 # the clay blocks. A picture nothing places would have had to be an extra
 # texture with an index to keep in step; a block that *is* the metal needs no
 # such thing.
-anvil = { all = "furniture/bronze.png", item = "furniture/anvil_item.png" }
+#
+# **Cast bronze gone old, not a bright ingot.** It wore `bronze.png`: the
+# ingot's gold with lone darker and lighter dots over it, which on a block
+# the size of an anvil read as a yellow plastic toy with "горошек". This is
+# the same gold darkened where the casting is thick, a few seams, and
+# verdigris in patches -- what bronze left out in the rain turns.
+anvil = { all = "furniture/anvil.png", item = "furniture/anvil_item.png" }
 # The butcher's table (`butchery`): a model (`workstations/butcher_table.bbmodel`)
 # whose top wears this row's top -- the oak's end grain scrubbed pale and
 # scored by the chopper -- and the three bloodied tops in `texture.rs` as the

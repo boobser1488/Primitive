@@ -2785,12 +2785,12 @@ pub fn build_fallen(
     vertices: &mut Vec<crate::engine::mesh::Vertex>,
     indices: &mut Vec<u32>,
 ) {
-    use crate::logic::animal_model::{ivory, material_cut, push_posed_box};
+    use crate::logic::animal_model::{bone_at, bone_layer, material_cut, push_posed_box};
     if stage == Dead::Body {
         return;
     }
     let (limbs, pose) = fallen(stage);
-    let bone = ivory(layers);
+    let bone = bone_layer(layers);
     for limb in &limbs {
         push_posed_box(
             &limb.part,
@@ -2798,7 +2798,11 @@ pub fn build_fallen(
             yaw,
             limb.swing,
             pose,
-            |face| (bone, Some(material_cut(limb.part.size, face))),
+            |face| {
+                let [_, _, du, dv] = material_cut(limb.part.size, face);
+                let [u, v] = bone_at(limb.part.at, limb.part.size, face);
+                (bone, Some([f32::from(u) / 16.0, f32::from(v) / 16.0, du, dv]))
+            },
             light,
             vertices,
             indices,
