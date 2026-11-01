@@ -1234,6 +1234,65 @@ fn a_newcomer_gathers_pebbles_sticks_and_flint_makes_a_campfire_feeds_it_and_str
     no_corrections(&s);
 }
 
+/// **A pebble clicked off the ground is a pebble in the pack**, with no
+/// second gesture -- the owner's friend clicked the meadow's stones for ten
+/// minutes, each one leaving the same stone lying as a drop to be bent for
+/// with a key they did not know (`picked_into_the_pack` on the server). The
+/// newcomer here only clicks: walks to the nearest pebble and a stick on
+/// generated ground, breaks each, and never presses the pick-up key.
+#[test]
+fn a_pebble_or_a_stick_clicked_off_the_ground_is_in_the_pack_with_nothing_left_lying() {
+    let mut s = new_world();
+    s.server().hold_wild_spawning();
+    s.server().console_command("/time noon");
+    let pebble = |b: BlockId| primitive_shared::ground::stands_in_for(t::BLOCK_PEBBLE, b);
+    let stick = |b: BlockId| t::block_kind(b) == t::BLOCK_STICK;
+    for (what, wanted) in [("pebble", &pebble as &dyn Fn(BlockId) -> bool), ("stick", &stick)] {
+        let mut taken = false;
+        let mut passed: Vec<(i32, i32, i32)> = Vec::new();
+        for _ in 0..12 {
+            let feet = cell_of(s.feet());
+            let found = (0..=40i32).find_map(|r| {
+                (-r..=r)
+                    .flat_map(|dx| (-r..=r).map(move |dz| (dx, dz)))
+                    .filter(|&(dx, dz): &(i32, i32)| dx.abs() == r || dz.abs() == r)
+                    .flat_map(|(dx, dz)| (-8..=8).map(move |dy| (feet.0 + dx, feet.1 + dy, feet.2 + dz)))
+                    .find(|&c| !passed.contains(&c) && s.block(c).is_some_and(wanted))
+            });
+            let Some(cell) = found else {
+                let ahead = s.feet() + DVec3::new(30.0, 0.0, 10.0);
+                walk_to(&mut s, ahead, 2.0, 25.0);
+                continue;
+            };
+            let target = DVec3::new(cell.0 as f64 + 0.5, cell.1 as f64, cell.2 as f64 + 0.5);
+            if !walk_to(&mut s, target, 1.6, 30.0) {
+                s.stand_at((target.x - 1.2, target.y, target.z));
+            }
+            let before = s.inventory.total_items();
+            if !break_it(&mut s, cell, 4.0) {
+                passed.push(cell);
+                continue;
+            }
+            assert!(
+                s.until(1.0, |s| s.inventory.total_items() > before),
+                "a {what} clicked off the ground at {cell:?} did not reach the pack"
+            );
+            s.seconds(0.5);
+            let lying: Vec<_> = s
+                .in_view
+                .iter()
+                .filter(|e| matches!(e.kind, primitive_shared::protocol::EntityKind::Item { .. }))
+                .filter(|e| across(DVec3::new(e.x, e.y, e.z), target) < 1.0)
+                .map(|e| (e.x, e.y, e.z))
+                .collect();
+            assert!(lying.is_empty(), "the {what} went into the pack and still lies where it was: {lying:?}");
+            taken = true;
+            break;
+        }
+        assert!(taken, "no {what} was found and clicked on generated ground");
+    }
+}
+
 // ---------------------------------------------------------------- the making page, by its pictures
 
 /// **The making page as the friend who could not find things would use

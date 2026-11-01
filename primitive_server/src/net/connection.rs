@@ -3215,7 +3215,9 @@ pub(crate) fn set_block_from_client(
             };
             #[cfg(test)]
             crate::interleave::here("break: the drop is down");
-            if crate::reaped_into_the_pack(broken) {
+            // So does a pebble or a stick taken off the ground
+            // (`crate::picked_into_the_pack`).
+            if crate::reaped_into_the_pack(broken) || crate::picked_into_the_pack(broken) {
                 crate::gather_the_harvest(ctx, handle, &dropped, (global_x, global_y, global_z));
             }
             // ...and a tuft pulled takes the grass round it: the

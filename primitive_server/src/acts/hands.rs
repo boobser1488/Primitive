@@ -2192,6 +2192,39 @@ pub(crate) fn reaped_into_the_pack(broken: primitive_shared::types::BlockId) -> 
     )
 }
 
+/// **Whether a small thing lying on the ground goes straight into the pack**
+/// when it is broken: a pebble of any rock, flint and its flakes, a stick, a
+/// nodule of native copper, stream tin or malachite, a shell, a starfish --
+/// the things `types::can_rest_on` lays flat on a whole floor.
+///
+/// Breaking one used to leave the same thing lying as a drop where it had
+/// lain as a block, to be bent for again with the pick-up key. A newcomer
+/// clicked a pebble, saw a pebble still there, and went on clicking: the
+/// owner's friend spent ten minutes "digging out" the stones of a meadow
+/// that way. A stone taken off the ground is a stone in the hand -- one
+/// gesture, as a harvest is (`reaped_into_the_pack`). A full pack still
+/// leaves it lying where it was.
+///
+/// Rejected: **the pick-up key on the block itself** -- a second gesture
+/// for the same act, and the click the newcomer actually makes would still
+/// have left a stone lying under the crosshair.
+pub(crate) fn picked_into_the_pack(broken: primitive_shared::types::BlockId) -> bool {
+    use primitive_shared::types as t;
+    let kind = t::block_kind(broken);
+    primitive_shared::ground::stands_in_for(t::BLOCK_PEBBLE, kind)
+        || matches!(
+            kind,
+            t::BLOCK_STICK
+                | t::BLOCK_FLINT
+                | t::BLOCK_FLINT_FLAKE
+                | t::BLOCK_NATIVE_COPPER
+                | t::BLOCK_SHELL
+                | t::BLOCK_STREAM_TIN
+                | t::BLOCK_MALACHITE
+                | t::BLOCK_STARFISH
+        )
+}
+
 /// Takes what a reaped plant just dropped -- the stacks `dropped`, which
 /// `spawn_block_drop` answered (`Items::take_these`) -- into the reaper's
 /// pack, and says it as a pick-up where the plant stood. See
