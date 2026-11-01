@@ -2302,12 +2302,59 @@ pub async fn start(settings: ServerSettings, options: RunOptions) -> anyhow::Res
 pub async fn run(settings: ServerSettings, options: RunOptions) -> anyhow::Result<()> {
     let server = start(settings, options).await?;
     let ctx = Arc::clone(&server.ctx);
-    tokio::spawn(async move {
-        if tokio::signal::ctrl_c().await.is_ok() {
-            say!(ctx.admin.log, "\n[server] shutdown requested");
-            ctx.request_shutdown();
+    {
+        let ctx = Arc::clone(&ctx);
+        tokio::spawn(async move {
+            if tokio::signal::ctrl_c().await.is_ok() {
+                say!(ctx.admin.log, "\n[server] shutdown requested");
+                ctx.request_shutdown();
+            }
+        });
+    }
+    // **The console window closed, the user logging off, Windows shutting
+    // down: each a shutdown with a save, as Ctrl-C is.** Only Ctrl-C was
+    // heard, and a server whose console was closed with its cross was
+    // killed where it stood -- "вырубил сервер, а тот не сохранился":
+    // everything since the last autosave gone. Windows waits for the
+    // handler of these three, and tokio's parks its thread until the
+    // process ends, so the save runs to the end of `wait` and the process
+    // exits on its own -- within the five seconds Windows gives a closed
+    // console, which a save of a server's world takes well inside.
+    #[cfg(windows)]
+    {
+        use tokio::signal::windows::{ctrl_close, ctrl_logoff, ctrl_shutdown};
+        let stop = |what: &'static str| {
+            let ctx = Arc::clone(&ctx);
+            move || {
+                say!(ctx.admin.log, "\n[server] {what}: saving and stopping");
+                ctx.request_shutdown();
+            }
+        };
+        if let Ok(mut close) = ctrl_close() {
+            let stop = stop("console closed");
+            tokio::spawn(async move {
+                if close.recv().await.is_some() {
+                    stop();
+                }
+            });
         }
-    });
+        if let Ok(mut logoff) = ctrl_logoff() {
+            let stop = stop("logging off");
+            tokio::spawn(async move {
+                if logoff.recv().await.is_some() {
+                    stop();
+                }
+            });
+        }
+        if let Ok(mut shutdown) = ctrl_shutdown() {
+            let stop = stop("Windows shutting down");
+            tokio::spawn(async move {
+                if shutdown.recv().await.is_some() {
+                    stop();
+                }
+            });
+        }
+    }
     server.wait().await;
     Ok(())
 }

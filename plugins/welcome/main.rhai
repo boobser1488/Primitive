@@ -7,13 +7,15 @@ fn on_load() {
     log("welcome plugin ready");
 }
 
+// No broadcast of who came and went: every client already says so in its
+// own chat when the server tells it a player arrived or left
+// (`frame/arrivals.rs`), on any server, plugins or none. This plugin said it
+// again, and every arrival and every departure was two lines.
 fn on_join(player, username) {
-    broadcast(username + " joined the server");
     tell(player, "Welcome to primitive! Type /online to see who's here.");
 }
 
 fn on_leave(player, username) {
-    broadcast(username + " left");
 }
 
 // Returning false means "handled" -- the server then stays quiet

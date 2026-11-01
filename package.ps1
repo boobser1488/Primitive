@@ -1,4 +1,4 @@
-# Builds a release and lays out a folder ready to zip and hand to someone.
+﻿# Builds a release and lays out a folder ready to zip and hand to someone.
 #
 #   .\package.ps1                 -> dist\Primitive-1.0.0
 #   .\package.ps1 -Zip            -> also dist\primitive_win64.zip and the
@@ -251,10 +251,17 @@ $release = Join-Path $targetDir "release"
 # the box. Nothing finds these by name -- the client runs its server
 # in-process, and every settings file sits beside whichever exe was started
 # -- so the rename costs nothing when the game runs.
+#
+# **The server goes in the game's folder only where it has no archive of its
+# own.** The game ran its dedicated server from the same folder before there
+# was a server archive; with one (`primitive_server_win64.zip`, below), a
+# second copy in the game's zip was six megabytes the owner found there and
+# took for a mistake -- the game never starts it, it runs its server
+# in-process. The unbranded build has no server archive, so it keeps it.
 $exes = [ordered]@{
     "primitive_client.exe"    = $(if ($Unbranded) { "voxel_game.exe" } else { "primitive_client.exe" })
-    "primitive_server.exe"    = $(if ($Unbranded) { "voxel_game_server.exe" } else { "primitive_server.exe" })
 }
+if ($Unbranded) { $exes["primitive_server.exe"] = "voxel_game_server.exe" }
 foreach ($exe in $exes.Keys) {
     Copy-Item (Join-Path $release $exe) (Join-Path $target $exes[$exe])
 }
@@ -320,8 +327,7 @@ if ($Zip) {
 }
 
 # **The server on its own**, for whoever runs one and does not play on that
-# machine: the server, its plugins, ServerGui+ (off until its own file says
-# otherwise -- see its README) and the papers. A server admin downloading the
+# machine: the server, its plugins, ServerGui+ (on: see below) and the papers. A server admin downloading the
 # whole game for one executable in it was downloading a 30 MB client to run
 # a 6 MB server, and had no ServerGui+ at all.
 if ($Zip -and -not $Unbranded) {
@@ -335,6 +341,20 @@ if ($Zip -and -not $Unbranded) {
     New-Item -ItemType Directory -Force -Path $guiDir | Out-Null
     foreach ($file in @("rustmod.ron", "README.md")) { Copy-Item (Join-Path $root "mods/servergui/$file") $guiDir }
     Copy-Item (Join-Path $release "servergui.dll") $guiDir
+    # **The window on from the first start.** The mod writes its switch off
+    # the first time and says where it is in one line of the log; the owner
+    # ran this archive, saw no window and took the mod for broken. A Windows
+    # archive is run on a machine with a screen by whoever sits at it, and
+    # the window opens no port: on is the right first state. A machine with
+    # no screen still gets one line and nothing else (`[servergui] no
+    # window`).
+    [System.IO.File]::WriteAllLines((Join-Path $guiDir "servergui.toml"), [string[]]@(
+        "# ServerGui+: a window with the whole server in it -- console, settings,",
+        "# players, graphs, plugins, backups, editors -- for whoever sits at this",
+        "# machine. It opens no network port and is reachable from nowhere else;",
+        "# it has the console's rights. Set to false and restart to run without it.",
+        "enabled = true"
+    ), (New-Object System.Text.UTF8Encoding $false))
     Copy-Item (Join-Path $root "docs/player/GUIDE.md") $server
     foreach ($doc in @("LICENSE", "LICENSE-APACHE", "LICENSE-ASSETS", "NOTICE")) { Copy-Item (Join-Path $root $doc) $server }
     $serverArchive = Join-Path (Split-Path $target) "primitive_server_win64.zip"

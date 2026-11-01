@@ -437,6 +437,15 @@ fn the_fire_is_one_drawn_sheet_of_frames_and_one_derived_from_it() {
     assert_eq!(EXTRA_TEXTURES[EXTRA_TURF_BLADES_DRY], "plants/turf_blades_dry.png");
     assert_eq!(EXTRA_TEXTURES[EXTRA_MOWN_TURF], "terrain/mown_turf_top.png");
     assert_eq!(EXTRA_TEXTURES[EXTRA_ROOT_CLOD], "plants/root_clod.png");
+    // The runs counted back from the prints, each by its own names: the
+    // hollow logs' ends were once the blood's index, and a birch log in the
+    // pack wore a bloodied butcher's table.
+    for (i, wood) in ["birch", "fir", "willow"].iter().enumerate() {
+        assert_eq!(EXTRA_TEXTURES[EXTRA_HOLLOW_ENDS + i], format!("terrain/hollow_log_end_{wood}.png"));
+    }
+    for level in 0..primitive_shared::butchery::SOAKED as usize {
+        assert_eq!(EXTRA_TEXTURES[EXTRA_BUTCHER_BLOOD + level], format!("furniture/butcher_top_blood{}.png", level + 1));
+    }
 
     // ...and the arithmetic the mesher uses agrees with all of it.
     let layers = FaceLayers::numbered_for_test();

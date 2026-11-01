@@ -478,6 +478,14 @@ pub(super) const ROWS: &[Row] = &[
     // about *where*: it is a block, it stays where you put it, and
     // everything hot you ever do happens next to it.
     r(55, "campfire", &[(BLOCK_COBBLESTONE, 3), (BLOCK_STICK, 4)], (BLOCK_CAMPFIRE, 1)),
+    // ...and a ring of the stones lying about, without knocking them into
+    // cobble first. The owner, twenty minutes into a game with a friend,
+    // went looking for cobble to make a fire and found only pebbles -- and a
+    // ring of loose stones round a fire is what a fire ring is. Eight, not
+    // the twelve pebbles the cobble row costs: nothing is knapped, the stones
+    // are only laid round, and eight close a ring round a fire a block
+    // across.
+    r(348, "pebble fire", &[(BLOCK_PEBBLE, 8), (BLOCK_STICK, 4)], (BLOCK_CAMPFIRE, 1)),
 
     // Reeds are a stand of fibre you can cut without stripping a
     // meadow of its grass one tuft at a time. Two for one, which is

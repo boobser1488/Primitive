@@ -918,14 +918,19 @@ pub const EXTRA_LODES: usize = EXTRA_SKINNED - LODES_IN_ROCK.len() - 1;
 /// them, which are counted back from the interface's run, for the reason
 /// every index past the woods is.
 pub const EXTRA_TRACKS: usize = EXTRA_LODES - TRACK_PICTURES;
-/// A hollow log's end in the birch, the fir and the willow, before the
-/// prints: what the pack shows for each (`wood_icon`).
-pub const EXTRA_HOLLOW_ENDS: usize = EXTRA_TRACKS - 3;
-
 /// **The bloodied tops of a butcher's table**, one a level from the first
 /// (`butchery::blood`): the three entries just before the prints, counted
 /// back from them for the reason every index past the woods is.
 pub const EXTRA_BUTCHER_BLOOD: usize = EXTRA_TRACKS - primitive_shared::butchery::SOAKED as usize;
+/// A hollow log's end in the birch, the fir and the willow, before the
+/// butcher's table's blood: what the pack shows for each (`wood_icon`).
+///
+/// **Counted back from the blood, not from the prints.** It was the
+/// prints' index less three while the blood went in between them, and
+/// from then on a birch, fir or willow hollow log in the pack wore a
+/// bloodied butcher's table. Pinned by name beside the fire's and the
+/// hide's runs in `the_fire_is_one_drawn_sheet_of_frames_and_one_derived_from_it`.
+pub const EXTRA_HOLLOW_ENDS: usize = EXTRA_BUTCHER_BLOOD - 3;
 
 /// Two pictures a shape: the shade and the normal map.
 pub const TRACK_PICTURES: usize = 2 * primitive_shared::tracks::Shape::ALL.len();

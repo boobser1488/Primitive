@@ -778,6 +778,31 @@ fn a_campfire_of_any_rocks_cobble_is_a_campfire_and_no_rock_is_crushed_into_comm
     assert!(crate::ground::SOILS.iter().all(|&soil| crate::ground::stand_ins(crate::types::BLOCK_DIRT).any(|b| b == soil)));
 }
 
+/// The owner, twenty minutes into a game with a friend: "a campfire takes
+/// cobble, not pebbles, and only of one kind". Each rock alone was already
+/// pinned above; a pack of three rocks' cobble, one of each, and a pack of
+/// eight pebbles picked up wherever they lay are what a player has.
+#[test]
+fn a_campfire_is_made_of_three_rocks_cobble_mixed_or_of_eight_pebbles_of_any_rocks() {
+    use crate::ground::{Form, ROCKS};
+    let mut pack = Inventory::new();
+    for rock in &ROCKS[..3] {
+        pack.add(rock.form(Form::Cobble), 1);
+    }
+    pack.add(BLOCK_STICK, 4);
+    assert!(made(&mut pack, named("campfire"), Heat::NONE), "three rocks' cobble, one of each, is not a fire ring");
+    assert_eq!(pack.count(crate::types::BLOCK_CAMPFIRE), 1);
+
+    let mut pack = Inventory::new();
+    for rock in ROCKS.iter().cycle().take(8) {
+        pack.add(rock.form(Form::Pebble), 1);
+    }
+    pack.add(BLOCK_STICK, 4);
+    assert!(made(&mut pack, named("pebble fire"), Heat::NONE), "eight pebbles of mixed rocks are not a ring");
+    assert_eq!(pack.count(crate::types::BLOCK_CAMPFIRE), 1);
+    assert!(ROCKS.iter().all(|rock| pack.count(rock.form(Form::Pebble)) == 0), "the ring left pebbles behind");
+}
+
 /// **Furniture is the wood it was made of**, one table in six woods rather
 /// than six tables (`types::furniture_wood`), and it is that wood again
 /// when it is broken.

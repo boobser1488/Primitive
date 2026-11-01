@@ -1184,6 +1184,7 @@ pub const RECIPES: &[Name] = &[
     Name { id: "bog iron bloom", en: "Bog iron bloom", simple: "Iron lump from rusty stones", ru: "Болотная крица", pl: "Łupa z rudy darniowej" },
     Name { id: "wrought iron", en: "Wrought iron", simple: "Iron bar from a lump", ru: "Кричное железо", pl: "Żelazo kute" },
     Name { id: "campfire", en: "Campfire", simple: "Campfire", ru: "Костёр", pl: "Ognisko" },
+    Name { id: "pebble fire", en: "Campfire of pebbles", simple: "Campfire from small stones", ru: "Костёр из камушков", pl: "Ognisko z kamyków" },
     Name { id: "reed fibre", en: "Reed fibre", simple: "Fibre from reeds", ru: "Волокно из камыша", pl: "Włókno z sitowia" },
     Name { id: "cooked meat", en: "Cooked meat", simple: "Cooked meat", ru: "Жареное мясо", pl: "Pieczone mięso" },
     Name { id: "cook hare", en: "Cooked hare", simple: "Cooked hare meat", ru: "Жареная зайчатина", pl: "Pieczona zajęczyna" },
