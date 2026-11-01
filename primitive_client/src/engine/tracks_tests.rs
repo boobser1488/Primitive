@@ -77,3 +77,24 @@ fn a_print_carries_its_two_layers_and_how_plain_it_still_is() {
     let wanted = (primitive_shared::tracks::strength(10.0) * 255.0).round() as u32;
     assert_eq!(plain, wanted);
 }
+
+/// **A print at the lip of a drop lies on the ground, not over the air**,
+/// and one at the edge of ground that goes on lies where it fell.
+///
+/// "След на краю блока может висеть в воздухе": a foot that came down at the
+/// edge of the sand drew half its print out over the air beside the cell.
+/// West of the sand here is air; east of it is turf, a whole top at the
+/// same height.
+#[test]
+fn a_print_at_the_lip_of_a_drop_lies_on_its_ground_and_one_beside_level_ground_where_it_fell() {
+    let edge = |x: f64| Print::at((x, 0.5), 63, (0.0, -1.0), Shape::Bare, 0.36, 0, 10.0);
+    let (over_air, _) = build(&[edge(0.02)]);
+    assert_eq!(over_air.len(), 4);
+    let west = over_air.iter().map(|v| v.position[0]).fold(f32::MAX, f32::min);
+    assert!(west >= -1e-4, "a print at the sand's west lip reaches {west} out over the air");
+    let (beside_turf, _) = build(&[edge(0.98)]);
+    let east = beside_turf.iter().map(|v| v.position[0]).fold(f32::MIN, f32::max);
+    // A print is kept to a few hundredths (`Print::at`); moved, it would
+    // stop at the cell's edge, 1.0.
+    assert!(east > 1.1, "a print by level turf was moved in: its east edge is at {east}");
+}

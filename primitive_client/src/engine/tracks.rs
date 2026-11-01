@@ -220,14 +220,7 @@ pub fn build_into(
             .round()
             .clamp(0.0, 255.0) as u32;
         let look = sky | (lamp << 4) | (((plain * 255.0).round() as u32).min(255) << 8) | (deep << 16);
-        let (cx, cz) = print.centre();
-        let cx = wrap.near(cx, f64::from(origin.x));
         let top = print_height(print.y, block);
-        let centre = [
-            (cx - f64::from(origin.x)) as f32,
-            top - origin.y,
-            (cz - f64::from(origin.z)) as f32,
-        ];
         let f = print.forward();
         let left = (f.1, -f.0);
         // The picture is a left foot, toe at the top: `u` runs from the
@@ -236,6 +229,13 @@ pub fn build_into(
         let axis_u = if print.is_left() { (-left.0, -left.1) } else { left };
         let axis_v = (-f.0, -f.1);
         let side = print.side();
+        let (cx, cz) = on_its_ground(print, top, side, axis_u, axis_v, &block_at);
+        let cx = wrap.near(cx, f64::from(origin.x));
+        let centre = [
+            (cx - f64::from(origin.x)) as f32,
+            top - origin.y,
+            (cz - f64::from(origin.z)) as f32,
+        ];
         let base = vertices.len() as u32;
         for (u, v) in [(0.0f32, 0.0f32), (1.0, 0.0), (1.0, 1.0), (0.0, 1.0)] {
             let (a, b) = ((u - 0.5) * side, (v - 0.5) * side);
@@ -249,6 +249,60 @@ pub fn build_into(
         }
         indices.extend_from_slice(&[base, base + 1, base + 2, base, base + 2, base + 3]);
     }
+}
+
+/// **Where a print is drawn so that all of it lies on ground**: its centre,
+/// moved in from any side of its cell past which the ground does not go on
+/// at the print's height.
+///
+/// "След на краю блока может висеть в воздухе." A print is a square laid
+/// round the point the foot came down on, and a foot that came down at the
+/// lip of a drop -- the edge of a dune, the top of a snowbank -- drew half
+/// its square out over the air beside the cell, a dark shape hanging in
+/// nothing. The foot stood on the ground, so its print belongs on it: drawn
+/// a few hundredths inward, which nobody following a trail can see, where
+/// the overhang was the first thing the eye found.
+///
+/// A side whose neighbour takes prints at the same height (the dune going
+/// on) or is a whole top there (sand against a stone floor) lets the print
+/// run across, so prints on open ground are where they fell.
+///
+/// Rejected: *cutting the square at the cell's edge*. A print cut straight
+/// across is a heel with a ruler line through it, and a quad cut is no
+/// longer a quad in this buffer.
+fn on_its_ground(
+    print: Print,
+    top: f32,
+    side: f32,
+    axis_u: (f32, f32),
+    axis_v: (f32, f32),
+    block_at: impl Fn(i32, i32, i32) -> Option<BlockId>,
+) -> (f64, f64) {
+    const LEVEL: f32 = 1.0 / 16.0;
+    let goes_on = |dx: i32, dz: i32| {
+        block_at(print.x + dx, print.y, print.z + dz).is_some_and(|beside| {
+            (takes_prints(beside) && (print_height(print.y, beside) - top).abs() < LEVEL)
+                || (primitive_shared::types::has_full_top(beside) && (print.y as f32 + 1.0 - top).abs() < LEVEL)
+        })
+    };
+    // How far the turned square reaches from its centre along each axis.
+    let reach_x = f64::from(side * 0.5 * (axis_u.0.abs() + axis_v.0.abs()));
+    let reach_z = f64::from(side * 0.5 * (axis_u.1.abs() + axis_v.1.abs()));
+    let (mut cx, mut cz) = print.centre();
+    let (x0, z0) = (f64::from(print.x), f64::from(print.z));
+    if !goes_on(-1, 0) {
+        cx = cx.max(x0 + reach_x);
+    }
+    if !goes_on(1, 0) {
+        cx = cx.min(x0 + 1.0 - reach_x);
+    }
+    if !goes_on(0, -1) {
+        cz = cz.max(z0 + reach_z);
+    }
+    if !goes_on(0, 1) {
+        cz = cz.min(z0 + 1.0 - reach_z);
+    }
+    (cx, cz)
 }
 
 #[cfg(test)]
