@@ -10334,10 +10334,20 @@ fn standing_torch_model(
 /// is a shelf with a fire on its end. This is the lean of a torch pushed
 /// into a ring or a crack, which is what a wall offers a stick.
 pub(crate) const WALL_TORCH_LEAN: f32 = std::f32::consts::PI / 8.0;
-/// How much stick shows under the head on a wall, in sixteenths: the end
-/// that is in the wall's crack is the rest of it. Three keeps the head and
-/// the fire in the cell whose light they are (`a_torch_on_a_wall_burns_in_its_own_cell`).
-const WALL_TORCH_STICK: f32 = 3.0;
+/// How much stick shows under the head on a wall, in sixteenths, from the
+/// wall's face to the binding.
+///
+/// **Six, and it was three.** Three kept the fire at two thirds of the cell,
+/// near the light it is drawn as the source of, and what was on the wall
+/// was a head with no torch under it -- the owner: "выглядит слишком
+/// коротким". Six is most of the hand torch's seven, which is what a torch
+/// pushed into a wall is; the fire stands in the upper half of its own cell
+/// (`a_torch_on_a_wall_burns_in_its_own_cell`), its top in the cell above as
+/// a standing torch's always was.
+const WALL_TORCH_STICK: f32 = 6.0;
+/// ...and how much of it is in the wall, behind the face. See
+/// `wall_torch_block` for why there is any.
+const WALL_TORCH_SOCKET: f32 = 3.0;
 
 /// **A torch on a wall** (`types::BLOCK_WALL_TORCH`): the hand torch's own
 /// stick and head (`torch_head`) leaning out of the wall behind the cell,
@@ -10352,9 +10362,16 @@ const WALL_TORCH_STICK: f32 = 3.0;
 /// the fire's cards keep their light as fire. The boxes go to `indices` and
 /// the fire to `flames`, the cut-out pass, as on a pole.
 ///
-/// **The foot touches the wall and does not go into it**: the stick's back
-/// lower edge is put on the wall's plane, which is `cos(lean)` of half the
-/// stick's thickness out from the axis (`a_torch_on_a_wall_touches_its_wall`).
+/// **The stick goes into the wall** (`WALL_TORCH_SOCKET`), its axis meeting
+/// the wall's face at the bottom of the cell, so the face cuts the whole
+/// stick across and it comes out of the stone (`a_torch_on_a_wall_touches_its_wall`).
+/// It used to stop at the face, its back lower edge put on the wall's plane:
+/// a leaning box meets a plane along one edge, and from anywhere but square
+/// on that is a stick standing on its corner a hair off the stone -- the
+/// owner: "уголком не касается стены". The part in the wall is behind the
+/// wall's face and never seen; the front of the stick crosses the face a
+/// little under the cell's floor, which against a floor is under the floor's
+/// top and against air is the stick going on into the wall below.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn wall_torch_block(
     at: [f32; 3],
@@ -10371,13 +10388,13 @@ pub(crate) fn wall_torch_block(
     let (sky, block_light) = (light & 0x0F, (light >> 4) & 0x0F);
     let bark = textures.layer_for_face(primitive_shared::types::BLOCK_LOG, 2);
     let (mut model, mut solid, mut fire) = (Vec::new(), Vec::new(), Vec::new());
-    push_box_open([0.0; 3], [7.0, 0.0, 7.0], [9.0, WALL_TORCH_STICK, 9.0], 0, bark, true, sky, block_light, 1, &mut model, &mut solid);
+    push_box_open([0.0; 3], [7.0, -WALL_TORCH_SOCKET, 7.0], [9.0, WALL_TORCH_STICK, 9.0], 0, bark, true, sky, block_light, 1, &mut model, &mut solid);
     torch_head([0.0, WALL_TORCH_STICK * T, 0.0], head, textures, light, &mut model, &mut solid, &mut fire);
     let quarters = primitive_shared::types::block_facing(block).quarters();
     let centre = glam::Vec3::new(0.5, 0.0, 0.5);
     let transform = glam::Mat4::from_translation(glam::Vec3::from_array(at) + centre)
         * glam::Mat4::from_rotation_y(quarters as f32 * std::f32::consts::FRAC_PI_2)
-        * glam::Mat4::from_translation(glam::Vec3::new(0.0, 0.0, WALL_TORCH_LEAN.cos() * T - 0.5))
+        * glam::Mat4::from_translation(glam::Vec3::new(0.0, 0.0, -0.5))
         * glam::Mat4::from_rotation_x(WALL_TORCH_LEAN)
         * glam::Mat4::from_translation(-centre);
     let solid_count = solid.len();

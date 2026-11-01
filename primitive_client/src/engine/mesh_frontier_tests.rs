@@ -603,10 +603,12 @@ fn a_torch_s_fire_stands_on_its_head_wherever_it_is_drawn() {
 fn a_torch_on_a_wall_touches_its_wall() {
     // **The wall torch's whole point is the wall.** Leaned out by a
     // matrix, the stick could as easily stand a hair off the stone --
-    // a torch floating in front of a wall -- or have its foot sunk into
-    // it. So, each way it can face: the wall is the cell `support_at`
-    // names, and the nearest any corner of the torch comes to that wall's
-    // face is the face itself, to the bite a box is grown by; and the
+    // a torch floating in front of a wall -- or, put on the wall's plane
+    // by one edge, touch it only at a corner, which is how it was and what
+    // the owner saw ("уголком не касается стены"). So, each way it can
+    // face: the wall is the cell `support_at` names, the stick goes into
+    // that wall -- every one of its four long edges crosses the face, so
+    // the face cuts it whole -- and no deeper than its socket; and the
     // torch leans *away* from it, its head further out than its foot.
     use primitive_shared::types as t;
     let layers = crate::engine::texture::FaceLayers::empty_for_test();
@@ -622,12 +624,31 @@ fn a_torch_on_a_wall_touches_its_wall() {
             let out_of_wall = |p: glam::Vec3| 0.5 - (p - glam::Vec3::new(0.5, 0.0, 0.5)).dot(toward);
             let boxes: Vec<glam::Vec3> =
                 v.chunks_exact(4).filter(|q| !is_fire(&layers, q)).flatten().map(|v| glam::Vec3::from_array(v.position)).collect();
-            let nearest = boxes.iter().map(|&p| out_of_wall(p)).fold(f32::MAX, f32::min);
+            let deepest = boxes.iter().map(|&p| out_of_wall(p)).fold(f32::MAX, f32::min);
             assert!(
-                nearest.abs() <= 2.0 * BITE * T + 1e-4,
-                "{} facing {facing:?}: the nearest the torch comes to its wall is {nearest:.4} out of it",
-                t::block_name(block)
+                deepest < 0.0 && deepest > -4.0 * T,
+                "{} facing {facing:?}: the torch goes {:.4} into its wall, not into it by its socket",
+                t::block_name(block),
+                -deepest
             );
+            // The stick's foot is its lowest face; its four corners are
+            // the ends of the four long edges, and each must be in the wall.
+            let foot = v
+                .chunks_exact(4)
+                .filter(|q| !is_fire(&layers, q))
+                .min_by(|a, b| {
+                    let low = |q: &[Vertex]| q.iter().map(|v| v.position[1]).sum::<f32>();
+                    low(a).total_cmp(&low(b))
+                })
+                .expect("a torch has a stick");
+            for corner in foot {
+                let out = out_of_wall(glam::Vec3::from_array(corner.position));
+                assert!(
+                    out < 0.0,
+                    "{} facing {facing:?}: a corner of the stick's foot is {out:.4} out of the wall -- it meets the wall at an edge",
+                    t::block_name(block)
+                );
+            }
             // The upper half of the torch stands further out than the
             // lower half: it leans away from the wall.
             let middle_y = boxes.iter().map(|p| p.y).sum::<f32>() / boxes.len() as f32;
@@ -647,8 +668,11 @@ fn a_torch_on_a_wall_touches_its_wall() {
 #[test]
 fn a_torch_on_a_wall_burns_in_its_own_cell() {
     // The light map lights a wall torch from its own cell; its fire has
-    // to be there, near the middle, or the light comes from somewhere
-    // the fire is not.
+    // to be there, or the light comes from somewhere the fire is not.
+    // **In its upper half, not its middle**: a fire at the middle left
+    // three sixteenths of stick on the wall under it, a head with no torch
+    // (`mesh::WALL_TORCH_STICK`), and a torch on a wall burns above where
+    // it is pushed in.
     use primitive_shared::types as t;
     let layers = crate::engine::texture::FaceLayers::empty_for_test();
     for facing in [t::Facing::North, t::Facing::East, t::Facing::South, t::Facing::West] {
@@ -657,9 +681,10 @@ fn a_torch_on_a_wall_burns_in_its_own_cell() {
         let fire: Vec<glam::Vec3> = v.chunks_exact(4).filter(|q| is_fire(&layers, q)).flatten().map(|v| glam::Vec3::from_array(v.position)).collect();
         assert_eq!(fire.len(), 8, "facing {facing:?}: the fire is not two cards");
         let middle = fire.iter().sum::<glam::Vec3>() / fire.len() as f32;
+        let across = (middle - glam::Vec3::splat(0.5)) * glam::Vec3::new(1.0, 0.0, 1.0);
         assert!(
-            (middle - glam::Vec3::splat(0.5)).abs().max_element() < 0.25,
-            "facing {facing:?}: the fire's middle {middle:?} is not in the middle of its cell"
+            across.abs().max_element() < 0.25 && middle.y > 0.5 && middle.y < 1.0,
+            "facing {facing:?}: the fire's middle {middle:?} is not in the upper half of its cell"
         );
         assert_eq!(flames.len(), 12, "facing {facing:?}: the fire is not in the cut-out pass");
     }

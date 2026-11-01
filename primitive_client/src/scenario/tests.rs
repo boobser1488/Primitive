@@ -7500,7 +7500,10 @@ fn a_torch_put_on_a_wall_burns_there_and_comes_down_with_the_wall() {
         light.block(at.0, at.1, at.2)
     };
     assert!(lit >= 11, "the torch's cell is lit to {lit}, not by a torch");
-    let (lo, hi) = s.drawn_bounds(at, at).expect("the torch on the wall is not drawn");
+    // With the cell above: the fire's top is there, as a standing torch's
+    // is (`mesh::WALL_TORCH_STICK`), and `drawn_bounds` keeps only what is
+    // wholly inside -- the stick, which goes on into its wall, never is.
+    let (lo, hi) = s.drawn_bounds(at, (at.0, at.1 + 1, at.2)).expect("the torch on the wall is not drawn");
     assert!(hi[1] - lo[1] > 0.5, "the torch on the wall is drawn {} tall", hi[1] - lo[1]);
 
     // The wall goes, and the torch with it.
