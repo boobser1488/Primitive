@@ -2592,6 +2592,8 @@ fn ui_audit_snapshot() {
                 0.15,
                 poorly.body,
                 &pack,
+                pack.total_weight(),
+                language,
                 Some((refusal, 1.0)),
                 &mut crate::ui::hud::Attention::default(),
                 std::time::Instant::now(),
@@ -2633,6 +2635,73 @@ fn ui_audit_snapshot() {
         }
     }
     println!("wrote the audit to {out}");
+}
+
+/// **The HUD's gauges in the states a player meets them**, beside the belt
+/// stand-in and grown as the frame grows them, in English and Russian: the
+/// before-and-after of the column (`hud::GaugeRow`).
+///
+/// * `calm` -- a little hungry and thirsty, nothing else: the three meters
+///   that are always up and nothing more;
+/// * `poorly` -- every meter with something to say, and a wounded body;
+/// * `statuses` -- bleeding, a broken bone and a staggering load at once,
+///   every status row there can be together;
+/// * `bruised` -- one mild wound and nothing else;
+/// * `alarm` -- out of water, so the water's row is flashing (drawn at the
+///   top of the flash).
+///
+/// ```text
+/// UI_SNAPSHOT_SIZE=1920x1080 UI_SNAPSHOT_DIR=shots cargo test -p primitive_client --lib \
+///   hud_rows_snapshot -- --ignored --nocapture
+/// ```
+#[test]
+#[ignore = "a tool: writes PNGs of the HUD's gauges in five states"]
+fn hud_rows_snapshot() {
+    wear_the_skin();
+    use crate::ui::hud::{Attention, BodyGauges};
+    use crate::ui::widgets::{anchor, scale_about};
+    use primitive_shared::injury::{Injuries, Kind, Part};
+    let out = std::env::var("UI_SNAPSHOT_DIR").unwrap_or_else(|_| ".".to_string());
+    std::fs::create_dir_all(&out).expect("output directory");
+    let font = FontAtlas::for_size(32, 1_000);
+    let aspect = width() as f32 / height() as f32;
+    let touch = crate::ui::widgets::touch_layout();
+    let pack = a_playing_pack();
+    let cold = |c: f32| BodyGauges { temperature_c: c, comfort: primitive_shared::body::Comfort::of(c), ..BodyGauges::default() };
+    let mut bleeding_and_broken = Injuries::default();
+    bleeding_and_broken.inflict(Part::LeftArm, Kind::Cut, 0.9);
+    bleeding_and_broken.inflict(Part::RightLeg, Kind::Fracture, 0.8);
+    let mut bruised = Injuries::default();
+    bruised.inflict(Part::Torso, Kind::Bruise, 0.4);
+    // (name, stamina, breath, nourishment, body, kilograms carried)
+    let states: [(&str, f32, f32, f32, BodyGauges, f32); 5] = [
+        ("calm", 1.0, 1.0, 0.62, BodyGauges { hydration: 0.48, ..BodyGauges::default() }, 18.0),
+        ("poorly", 0.2, 0.4, 0.15, BodyGauges { hydration: 0.15, fatigue: 0.8, injuries: snapshot_wounds(), ..cold(15.0) }, 30.0),
+        ("statuses", 0.7, 1.0, 0.55, BodyGauges { hydration: 0.6, injuries: bleeding_and_broken, ..BodyGauges::default() }, 85.0),
+        ("bruised", 1.0, 1.0, 0.8, BodyGauges { hydration: 0.9, injuries: bruised, ..BodyGauges::default() }, 12.0),
+        ("alarm", 0.6, 1.0, 0.4, BodyGauges { hydration: 0.0, ..BodyGauges::default() }, 12.0),
+    ];
+    for (language, lang) in [(Language::English, "en"), (Language::Russian, "ru")] {
+        for (name, stamina, breath, nourishment, body, kilograms) in states {
+            let start = std::time::Instant::now();
+            let mut v = Vec::new();
+            let mut gauges = None;
+            // Twice: the alarm's clock starts on the first frame it is
+            // drawn, and a quarter of a second on is the top of its flash.
+            for at in [start, start + std::time::Duration::from_millis(250)] {
+                v = belt_stand_in(font, 0);
+                gauges = Some(crate::ui::hud::build_into(
+                    font, stamina, false, breath, nourishment, body, &pack, kilograms, language, None, &mut Attention::default(), at, aspect, &mut v,
+                ));
+            }
+            let gauges = gauges.expect("drawn");
+            let belt = crate::ui::hud::belt_growth(aspect, ui_scale(), touch);
+            scale_about(&mut v[..gauges.range.start], anchor::BOTTOM(aspect), belt);
+            scale_about(&mut v[gauges.range.clone()], gauges.anchor, gauges.growth(ui_scale()));
+            write(&format!("{out}/hudrows_{name}_{lang}.png"), &v, font);
+        }
+    }
+    println!("wrote the HUD's rows to {out}");
 }
 
 // ---- is this harness telling the truth about colour ----
@@ -3378,7 +3447,7 @@ fn thermometer_snapshot() {
     let temperatures = [10.0, 17.0, 24.0, 30.0, 36.0, 41.0, 46.0];
     for (row, celsius) in temperatures.into_iter().enumerate() {
         let mut p = Painter::onto(font, Vec::new());
-        temperature_gauge(&mut p, BodyGauges { temperature_c: celsius, comfort: Comfort::of(celsius), ..BodyGauges::default() });
+        temperature_gauge(&mut p, crate::ui::hud::row_rect(0, crate::ui::widgets::touch_layout()), BodyGauges { temperature_c: celsius, comfort: Comfort::of(celsius), ..BodyGauges::default() });
         let mut v = p.into_vertices();
         let (x0, y1) = v.iter().fold((f32::MAX, f32::MIN), |(x, y), q| (x.min(q.position[0]), y.max(q.position[1])));
         // Left of the glass, a row a strip apart, then three times the size.

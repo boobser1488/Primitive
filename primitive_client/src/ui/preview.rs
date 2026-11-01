@@ -578,6 +578,8 @@ fn hud(font: FontAtlas, aspect: f32, scale: f32) -> Vec<HotbarVertex> {
         0.15,
         body,
         &primitive_shared::inventory::Inventory::new(),
+        0.0,
+        crate::ui::lang::Language::English,
         None,
         &mut attention,
         std::time::Instant::now(),
