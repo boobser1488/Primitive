@@ -519,11 +519,64 @@ pub(super) fn think(
                 return;
             }
             graze(animal, seen, world, rng, time_of_day);
+            hold_off(animal, rng);
             if deferred {
                 // It wanted a look the tick had no ray for: look next tick.
                 animal.next_thought = animal.next_thought.min(0.05);
             }
         }
+    }
+}
+
+/// How near the place it was frightened a wary animal will not walk back
+/// toward, as a share of its awareness. See `hold_off`.
+pub(super) const HOLD_OFF_REACH: f32 = 2.0;
+
+/// **A wary animal does not walk back toward what frightened it.**
+///
+/// `graze` decides where an animal at ease goes -- its herd, its fawn, the
+/// next tuft -- and a struck deer at the end of its run is an animal at
+/// ease to it: nobody it has noticed is there. Its herd and its fawn were
+/// back the way it came, so it turned round and walked toward the person
+/// who had just hit it, was frightened afresh, bolted, and turned round
+/// again -- the owner's doe "darting from side to side". Measured in
+/// `a_struck_deer_runs_one_way_and_does_not_dart_back_and_forth`.
+///
+/// So a wander that would take it back toward the place (`threat_at`),
+/// while it is wary and still within `HOLD_OFF_REACH` of its awareness of
+/// it, becomes a stand with its head up and turned to the place
+/// (`Mind::Watch`, whose maybe is a bolt): what a deer that has been shot
+/// at does at the edge of the wood, looking back. The herd comes to it, or
+/// the wariness wears off (`WARY_SECONDS`) and it goes to the herd -- and a
+/// wary deer whose water is past the place waits to drink, which is the
+/// same decision.
+///
+/// Rejected: **forbidding the heading and picking another**, which sends it
+/// further off on every thought until it has left its herd for good -- a
+/// struck doe that abandons her fawn because the fawn was the wrong way.
+fn hold_off(animal: &mut Animal, rng: &mut Rng) {
+    if animal.mind != Mind::Wander || animal.wary_for <= 0.0 {
+        return;
+    }
+    let Some((tx, tz)) = animal.threat_at else {
+        return;
+    };
+    let (dx, dz) = (tx - animal.at().0, tz - animal.at().2);
+    let distance = dx.hypot(dz);
+    if distance > animal.species.awareness() * HOLD_OFF_REACH || distance < 1e-3 {
+        return;
+    }
+    let toward = (animal.wants_yaw.cos() * dx + animal.wants_yaw.sin() * dz) / distance;
+    if toward > 0.0 {
+        animal.mind = Mind::Watch;
+        // The body stays as it stands, and the head goes back over the
+        // shoulder (`Animal::glance` reads `threat_at`). Turned to face the
+        // place, the whole deer pivoted round toward the person it was
+        // keeping away from, which from where they stand is the walk back
+        // again, a step short.
+        animal.wants_yaw = animal.yaw;
+        animal.attitude = primitive_shared::protocol::Attitude::Alert;
+        animal.next_thought = rng.range(1.0, 2.5);
     }
 }
 

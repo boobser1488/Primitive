@@ -620,7 +620,14 @@ fn fox(
         // fox already makes for the way *out* (`way_to_the_sky`).
         let distance = dx.hypot(dz);
         let straight = dz.atan2(dx);
-        let walled = clear_run(world, animal, straight, distance.floor()) + 1.0 < distance.floor();
+        // ...and walled too where the line is clear and the *head* is not: a
+        // fox standing in the doorway a hand off its middle, aimed at a bird
+        // in the far corner, has the line through the room and its muzzle in
+        // the jamb (`nose_in_a_wall`), and stood pushing at it for the rest
+        // of the minute. It came up the doorway on that line once the turn
+        // was eased (`motion::turn`) where it used to swing in square.
+        let walled = clear_run(world, animal, straight, distance.floor()) + 1.0 < distance.floor()
+            || nose_in_a_wall_at(world, animal, straight);
         animal.wants_yaw = if walled { way_to(world, animal, prey_at).unwrap_or(straight) } else { straight };
         animal.next_thought = if walled { rng.range(0.15, 0.3) } else { rng.range(0.25, 0.5) };
         return true;

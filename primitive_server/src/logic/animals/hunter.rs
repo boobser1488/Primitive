@@ -706,7 +706,15 @@ pub(super) fn gore(
     let (facing_x, facing_z) = animal.yaw.sin_cos();
     let flat = (dx * dx + dz * dz).sqrt().max(1e-4);
     let ahead = (dx * facing_z + dz * facing_x) / flat;
-    if ahead < GORE_ARC {
+    // **...and aimed, and settled.** In front used to be `GORE_ARC`, sixty
+    // degrees, and that is wide enough that a boar swinging round to face
+    // you landed the blow as its nose passed the edge of it: the gore came
+    // off the side of a turn, which is the owner's "it strikes while it is
+    // still turning, like a robot". Now it has to have come round to you
+    // (`STRIKE_AIM`) and stopped coming round (`STRIKE_SETTLED`) -- which
+    // also gives the person beside a turning boar the moment the turn
+    // takes, to hit it or to go.
+    if ahead < STRIKE_AIM.cos() || animal.turn_rate.abs() > STRIKE_SETTLED {
         return None;
     }
     // **Not into the face of a raised shield**, for the animals that go

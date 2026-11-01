@@ -5530,6 +5530,160 @@ fn a_hare_the_player_walks_at_bolts_and_is_not_caught() {
     no_corrections(&s);
 }
 
+/// **A boar that charges stops, turns where it stands, and comes again -- and
+/// never gores while it is still coming round.** The owner's complaint, as a
+/// player sees it: "it charges, then turns round on a perfect arc, runs
+/// back and strikes while it is still turning, like a robot". Played: a
+/// boar provoked at close range, a sidestep as it arrives, and eight seconds
+/// of what the client is sent -- where the boar is, which way it faces, and
+/// every blow that takes health off. See `animals::GROUND_TURN_ACCEL` for
+/// the body under it and `hunter::gore` for the blow.
+#[test]
+fn a_boar_charging_a_player_who_sidesteps_stops_turns_and_comes_again_and_never_gores_mid_turn() {
+    use primitive_shared::animals::Species;
+    use primitive_shared::protocol::EntityKind;
+    let mut s = Scenario::new();
+    s.server().hold_wild_spawning();
+    let (x0, z) = FIELD;
+    s.stand_at(feet_on(x0, z));
+    s.seconds(0.5);
+    s.face(0.0);
+    let feet = s.feet();
+    let boar = s
+        .server()
+        .spawn_animal(Species::Boar, (feet.x as f32 + 2.8, feet.y as f32, feet.z as f32 + 0.3))
+        .expect("no boar would come");
+    // What the player is shown, a frame at a time: the boar's middle, its
+    // facing, the player's own feet and health.
+    struct Seen {
+        boar: DVec3,
+        yaw: f32,
+        feet: DVec3,
+        health: f32,
+    }
+    let look = |s: &Scenario| {
+        let state = s.entities.get(&boar)?;
+        let EntityKind::Animal { yaw, .. } = state.kind else {
+            return None;
+        };
+        Some(Seen { boar: DVec3::new(state.x, state.y, state.z), yaw, feet: s.feet(), health: s.health })
+    };
+    // The sidestep, as soon as it is seen coming: it spawned 2.8 off, and a
+    // tenth of a block nearer is a boar that has wound up and set off. Late
+    // enough that some runs take the tusks and some see it go past -- the
+    // properties below are asked of both.
+    let coming = s.until(8.0, |s| look(s).is_some_and(|b| apart_on_the_ground(b.boar, b.feet) < 2.7));
+    assert!(coming, "a boar a few blocks off never came at the player");
+    let mut seen: Vec<Seen> = Vec::new();
+    s.hold(Action::Left);
+    for _ in 0..(0.6 / FRAME) as u32 {
+        s.frame();
+        seen.extend(look(&s));
+    }
+    s.release(Action::Left);
+    for _ in 0..(8.0 / FRAME) as u32 {
+        s.frame();
+        seen.extend(look(&s));
+    }
+    // **...and then it is gone up to.** A boar that is not angry only comes
+    // at somebody inside its provoking range (`Species::provoke_range`,
+    // three), and a sidestep that carried the player out of it leaves a
+    // boar watching, which is its design and not this scenario's question.
+    // So the player walks back up to it, and it has to come again rather
+    // than stand there -- the blows of this part are judged with the rest.
+    let back_at = |seen: &[Seen]| {
+        seen.iter().skip(60).any(|b| apart_on_the_ground(b.boar, b.feet) < 2.3)
+            || seen.windows(2).any(|w| w[1].health < w[0].health - 0.05)
+    };
+    if !back_at(&seen) {
+        if let Some(b) = look(&s) {
+            s.face(((b.boar.z - b.feet.z) as f32).atan2((b.boar.x - b.feet.x) as f32));
+        }
+        s.hold(Action::Forward);
+        for _ in 0..(6.0 / FRAME) as u32 {
+            s.frame();
+            seen.extend(look(&s));
+            if seen.last().is_some_and(|b| apart_on_the_ground(b.boar, b.feet) < 2.8) {
+                break;
+            }
+        }
+        s.release(Action::Forward);
+        for _ in 0..(4.0 / FRAME) as u32 {
+            s.frame();
+            seen.extend(look(&s));
+        }
+    }
+    let swing = |from: f32, to: f32| {
+        let d = (to - from).rem_euclid(std::f32::consts::TAU);
+        if d > std::f32::consts::PI { d - std::f32::consts::TAU } else { d }
+    };
+    // **Every blow came from a boar facing the player and settled.** Judged
+    // against where the player stood over the last few frames, the nearest
+    // of them to its nose: a client's own feet run ahead of the ones the
+    // server judged the blow by, by the round trip, and a player strafing
+    // at a block from the tusks is a tenth of a radian a frame. The
+    // allowance over `STRIKE_AIM` is for the facing, which is the last one
+    // sent.
+    let mut blows = 0;
+    for i in 1..seen.len() {
+        // A blow, not the bleeding after one: a gore is a fifth of the bar
+        // at once, and the wound it leaves takes health off a hair a frame.
+        if seen[i].health >= seen[i - 1].health - 0.05 {
+            continue;
+        }
+        blows += 1;
+        let b = &seen[i - 1];
+        let off = (1..=i.min(8))
+            .map(|k| {
+                let p = &seen[i - k];
+                let toward = ((p.feet.z - b.boar.z) as f32).atan2((p.feet.x - b.boar.x) as f32);
+                swing(b.yaw, toward).abs()
+            })
+            .fold(f32::MAX, f32::min);
+        let back = i.min(6);
+        let turned = swing(seen[i - back].yaw, b.yaw).abs() / ((back - 1).max(1) as f32 * FRAME);
+        assert!(off < 0.65, "a blow landed at frame {i} from a boar {off:.2} rad off facing the player");
+        assert!(turned < 1.8, "a blow landed at frame {i} from a boar turning at {turned:.2} rad/s");
+    }
+    // **It stopped before it came round.** Speed over six frames, because
+    // what the client holds is the last snapshot and it moves in steps of
+    // three frames. The charge's line is the facing at its fastest; from
+    // there until its nose is three quarters round, every moment it is
+    // between a quarter and three quarters off that line it is shown at no
+    // more than a walk.
+    let speed = |i: usize| apart_on_the_ground(seen[i - 6].boar, seen[i].boar) / (6.0 * f64::from(FRAME));
+    let peak = (6..seen.len()).max_by(|&a, &b| speed(a).total_cmp(&speed(b))).expect("a run");
+    let charged = seen[peak].yaw;
+    let mut fastest_round = 0.0f64;
+    for (i, b) in seen.iter().enumerate().skip(peak) {
+        let off = swing(charged, b.yaw).abs();
+        if off >= std::f32::consts::FRAC_PI_4 * 3.0 {
+            break;
+        }
+        if off > std::f32::consts::FRAC_PI_4 {
+            fastest_round = fastest_round.max(speed(i));
+        }
+    }
+    assert!(
+        speed(peak) > f64::from(Species::Boar.walk_speed()) * 1.5,
+        "the boar never ran: {:.1} blocks a second at the most",
+        speed(peak)
+    );
+    assert!(
+        fastest_round < f64::from(Species::Boar.walk_speed()),
+        "the boar came round at {fastest_round:.1} blocks a second -- an arc, not a stop and a turn"
+    );
+    // **...and came again.** It is back at the player or has struck them:
+    // a boar that ran off and stayed off would pass everything above by
+    // never fighting.
+    let came = blows > 0 || seen.iter().skip(60).any(|b| apart_on_the_ground(b.boar, b.feet) < 2.3);
+    assert!(came, "the boar that missed never came at the player again");
+    if let Some(b) = seen.last() {
+        photograph(&mut s, b.feet + DVec3::new(-3.0, 2.5, 3.0), b.boar, "animals/boar_after_the_sidestep");
+    }
+    no_corrections(&s);
+}
+
 #[test]
 fn a_bear_eating_at_a_wild_hive_in_autumn_comes_at_a_player_who_walks_up() {
     use primitive_shared::animals::Species;

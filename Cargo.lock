@@ -2309,6 +2309,7 @@ dependencies = [
  "bincode",
  "blake2",
  "getrandom 0.3.4",
+ "image",
  "libloading 0.8.9",
  "primitive_modapi",
  "primitive_shared",

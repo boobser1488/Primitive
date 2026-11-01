@@ -2753,5 +2753,7 @@ mod birds;
 mod fish;
 #[path = "animals/tests/senses.rs"]
 mod senses;
+#[path = "animals/tests/turning.rs"]
+mod turning;
 // The measurements above read the senses the way their own tests do.
 use senses::{noticed_at, NOMINAL_SPRINT_SPEED_FOR_TESTS};
