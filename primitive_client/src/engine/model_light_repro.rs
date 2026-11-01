@@ -379,6 +379,9 @@ struct Models {
     trunk: DynamicMesh,
     /// The breaking cracks, through the crack pipeline, for `outline_repro`.
     cracks: Option<DynamicMesh>,
+    /// The faces the selection outline is drawn round (`engine::outline`),
+    /// for `outline_repro`.
+    outline: Option<DynamicMesh>,
     own_figure: bool,
 }
 
@@ -394,6 +397,7 @@ fn models(device: &wgpu::Device, g: &Geometry) -> Models {
         held_items: upload(device, &g.held_items.0, &g.held_items.1),
         trunk: upload(device, &g.trunk.0, &g.trunk.1),
         cracks: None,
+        outline: None,
         own_figure: g.own_figure,
     }
 }
@@ -974,7 +978,9 @@ impl<'a> Rig<'a> {
                 depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
                     view: &self.depth_view,
                     depth_ops: Some(wgpu::Operations { load: wgpu::LoadOp::Clear(1.0), store: wgpu::StoreOp::Store }),
-                    stencil_ops: None,
+                    // The outline's mark, as `render` clears it.
+                    stencil_ops: crate::engine::outline::has_stencil()
+                        .then_some(wgpu::Operations { load: wgpu::LoadOp::Clear(0), store: wgpu::StoreOp::Discard }),
                 }),
                 timestamp_writes: None,
                 occlusion_query_set: None,
@@ -1042,6 +1048,11 @@ impl<'a> Rig<'a> {
             draw_mesh(&mut pass, &models.entity, cutout, globals, &self.texture_bind, group, Some(&self.zero_offset));
             draw_mesh(&mut pass, &models.item, item, globals, &self.texture_bind, shadowed, None);
             draw_mesh(&mut pass, &models.actor, actor, globals, &self.skin_bind, shadowed, None);
+            // The outline where `render` draws it: after the figures, before
+            // the hand's slice.
+            if let Some(outline) = &models.outline {
+                crate::engine::outline::draw(&mut pass, &step.look.outline, outline, globals, &self.texture_bind);
+            }
             pass.set_viewport(0.0, 0.0, self.width as f32, self.height as f32, 0.0, HAND_DEPTH_SLICE);
             // The arms and what they hold, out of the sun's map: see
             // `renderer`'s own arms pass.

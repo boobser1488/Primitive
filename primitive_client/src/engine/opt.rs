@@ -1205,11 +1205,39 @@ pub fn depth16() -> bool {
 /// the first frame -- loud, but loud on whichever machine ran it, and this
 /// switch exists to be flipped on a phone. There is no second copy of the
 /// answer to get wrong.
+///
+/// **`Depth24PlusStencil8`, for the selection outline's stencil**
+/// (`engine::outline`): the line round the target's silhouette is the
+/// target's visible pixels marked in the stencil and a band drawn where the
+/// mark is not. It was `Depth32Float`, and the change costs nothing a player
+/// can see or a frame can measure:
+///
+/// * **The same precision where the world is.** A standard depth range puts
+///   everything past twice the near plane (a tenth of a block) in
+///   `[0.5, 1)`, where a 32-bit float's step is 2^-24 -- the very step of
+///   24-bit fixed point. The decals' nudge and the cracks' bias are counted
+///   in that same step, so neither moved, and of the golden frames the
+///   water, the slopes, the junctions and the prints came out byte for byte.
+/// * **Less in the hand's slice, and not enough to see.** The hand and what
+///   it holds are drawn into `[0, HAND_DEPTH_SLICE]` (a twentieth of the
+///   range), where a float had far finer steps than fixed point's 840
+///   thousand. The shadow-edge frames, which have a barrel in the hand,
+///   changed in about 160 pixels each, all of them single pixels along the
+///   seams between the barrel's own boxes (the most 44 levels) -- found by
+///   the golden frames and looked at under a loupe, not visible at full size.
+/// * **The same four bytes a sample**, in the tile on a phone and in memory
+///   on a desktop; the stencil is cleared with the depth and discarded with
+///   it.
+///
+/// Rejected: `Depth32FloatStencil8`, which keeps the float, but is a feature
+/// GLES does not promise and is eight bytes a sample where it exists; and a
+/// second, stencil-only attachment, which a render pass cannot have -- the
+/// stencil is the depth attachment's aspect or nothing.
 pub fn depth_format() -> wgpu::TextureFormat {
     if depth16() {
         wgpu::TextureFormat::Depth16Unorm
     } else {
-        wgpu::TextureFormat::Depth32Float
+        wgpu::TextureFormat::Depth24PlusStencil8
     }
 }
 

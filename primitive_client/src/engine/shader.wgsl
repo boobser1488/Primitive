@@ -2777,6 +2777,155 @@ fn outline_colour(in: VertexOutput, colour: vec3<f32>) -> vec4<f32> {
     return vec4<f32>(grade(lit), 1.0);
 }
 
+// ---- the line round the silhouette of what the crosshair is on ----
+//
+// Two draws of the target's faces (`engine::outline`): the mask marks in the
+// stencil every pixel of the target that can be seen, and the band -- each
+// face widened on the screen -- is drawn black wherever the mark is not, so
+// what is left of it is a rim round the outside and nothing across the
+// target's own parts.
+
+struct OutlineInput {
+    @location(0) position: vec3<f32>,
+    @location(1) prev: vec3<f32>,
+    @location(2) next: vec3<f32>,
+    // -1 the face's surface (the mask's), 1 an end of an edge
+    // (`outline::INSIDE`, `EDGE`).
+    @location(3) role: f32,
+};
+
+// How wide the line is, in pixels of a picture 1080 tall, and so a share of
+// the screen's height rather than a count of its pixels: the same thin line
+// at any resolution and any `resolution_scale`, and the same at five blocks
+// as at arm's length. "Тонкой": two pixels is the narrowest that stays
+// unbroken along an edge that runs nearly level, where one pixel steps.
+const OUTLINE_PIXELS: f32 = 2.0;
+// What the line is drawn in. Black, as asked, and not lit: it is the one mark
+// in the world that says what a click will hit, and it has to read in the
+// dark of the cave it is most needed in as well as on snow at noon.
+const OUTLINE_INK: vec3<f32> = vec3<f32>(0.0, 0.0, 0.0);
+// How far toward the eye the mask is pulled, as a share of its distance: the
+// target's faces are the very faces the mesher drew for it, and coplanar
+// against the depth test is a coin toss. A thousandth is a hundredth of a
+// block at ten, far over the depth buffer's rounding there (a few
+// hundred-thousandths) and far under anything that could stand in front.
+//
+// Not larger: the mask is what the band is kept off, and a mask pulled out
+// of the floor a block is sunk in marks the strip of floor in front of its
+// near edge as "target" -- exactly where that edge's line has to go.
+const OUTLINE_MASK_PULL: f32 = 0.001;
+// ...and how far the band is, which is more, on purpose. Where a face meets
+// the ground -- a block's foot, a chair's leg -- the strip of floor just past
+// the edge on the screen is nearer the eye than the face's own continuation
+// under it, by about the band's width over the tangent of the angle the eye
+// looks down at. Only the strip's outer sides are pulled this far (its middle
+// sits on the face's edge with the mask's pull), so the pull grows across the
+// line as that strip of floor does. A fiftieth of the distance keeps the line
+// along a foot seen from as low as about ten degrees; what it gives away is a
+// block standing within a fiftieth of the target's distance in front of it,
+// which inside a player's reach is a tenth of a block -- nothing that can
+// stand there hides a line on the target's own edge.
+//
+// Not more: a face buried under the grass round a block sunk in the floor
+// is "in front" of the grass wherever it is less than the pull below it, and
+// at a twenty-fifth its rim came through as a tick a few pixels long at each
+// corner of the block (`outline_repro`, the floor shot).
+const OUTLINE_BAND_PULL: f32 = 0.02;
+
+// A corner to clip space, pulled toward the eye by `pull` of its distance,
+// about the eye for `about_the_eye`'s reason, on the planet's curve.
+fn outline_clip(point: vec3<f32>, pull: f32) -> vec4<f32> {
+    let eye = globals.camera_pos.xyz;
+    let bent = curved(point);
+    return globals.view_proj * vec4<f32>((bent - eye) * (1.0 - pull), 0.0) + globals.view_proj * vec4<f32>(eye, 1.0);
+}
+
+@vertex
+fn vs_outline_mask(in: OutlineInput) -> @builtin(position) vec4<f32> {
+    return outline_clip(in.position, OUTLINE_MASK_PULL);
+}
+
+// The band: every pixel within `OUTLINE_PIXELS` of an edge of the target on
+// the screen (`outline::push_face`). Each edge comes as a strip, the width
+// either side of it and past both its ends; this places the strip's corners
+// and hands the fragment the edge's two ends, and `fs_outline_band` keeps the
+// pixels within the width of the edge -- a capsule round it. The union of the
+// capsules, less the target's own pixels, is the silhouette grown by the
+// width: one round bend at every corner, nothing past it.
+struct OutlineBandOutput {
+    @builtin(position) clip_position: vec4<f32>,
+    // Where this point of the strip is on the screen, and the edge's two
+    // ends, in heights of half the screen with square pixels.
+    @location(0) @interpolate(linear) here: vec2<f32>,
+    @location(1) @interpolate(flat) end_a: vec2<f32>,
+    @location(2) @interpolate(flat) end_b: vec2<f32>,
+};
+
+fn outline_width() -> f32 {
+    return OUTLINE_PIXELS * 2.0 / 1080.0;
+}
+
+@vertex
+fn vs_outline_band(in: OutlineInput) -> OutlineBandOutput {
+    var out: OutlineBandOutput;
+    out.clip_position = vec4<f32>(0.0, 0.0, 0.0, 1.0);
+    out.here = vec2<f32>(0.0);
+    out.end_a = vec2<f32>(0.0);
+    out.end_b = vec2<f32>(1.0);
+    // The face's surface is the mask's, not the band's: folded to a point,
+    // so its triangles draw nothing.
+    if (in.role < -0.5) {
+        return out;
+    }
+    let across = in.next.y;
+    // On the edge itself pulled only as far as the mask is (twice, to win
+    // against a neighbour's coplanar face as the mask wins against its own);
+    // the strip's outer sides by the whole band's pull, so the pull grows
+    // across the line as the floor in front of a foot rises toward the eye --
+    // and an edge buried under the grass comes through as a sliver at most.
+    let pull = select(OUTLINE_BAND_PULL, OUTLINE_MASK_PULL * 2.0, abs(across) < 0.5);
+    let clip = outline_clip(in.position, pull);
+    let other = outline_clip(in.prev, pull);
+    // An end at or behind the eye has no place on the screen: an edge
+    // crossing the near plane is cut there by the screen's own edge, which
+    // needs no line. The whole strip folds away.
+    if (min(clip.w, other.w) < 0.02) {
+        return out;
+    }
+    let aspect = vec2<f32>(globals.fog_params.w, 1.0);
+    let here = clip.xy / clip.w * aspect;
+    let there = other.xy / other.w * aspect;
+    let span = here - there;
+    let length_on_screen = length(span);
+    // An edge seen end on is a point, and its capsule a disc.
+    let along = select(vec2<f32>(1.0, 0.0), span / max(length_on_screen, 1e-9), length_on_screen > 1e-7);
+    let side = vec2<f32>(-along.y, along.x);
+    // A little over the width, so the round end's last pixels are inside the
+    // strip rather than cut by its square corner.
+    let reach = outline_width() * 1.1;
+    let placed = here + (along + side * across) * reach;
+    out.clip_position = vec4<f32>(placed / aspect * clip.w, clip.zw);
+    out.here = placed;
+    out.end_a = here;
+    out.end_b = there;
+    return out;
+}
+
+@fragment
+fn fs_outline_band(in: OutlineBandOutput) -> @location(0) vec4<f32> {
+    let span = in.end_b - in.end_a;
+    let t = clamp(dot(in.here - in.end_a, span) / max(dot(span, span), 1e-12), 0.0, 1.0);
+    if (length(in.here - (in.end_a + span * t)) > outline_width()) {
+        discard;
+    }
+    return vec4<f32>(OUTLINE_INK, 1.0);
+}
+
+@fragment
+fn fs_outline() -> @location(0) vec4<f32> {
+    return vec4<f32>(OUTLINE_INK, 1.0);
+}
+
 // `shadow_coord` taken and not read, for the reason `fs_held` gives.
 @fragment
 fn fs_actor(

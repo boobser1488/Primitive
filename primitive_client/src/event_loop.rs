@@ -4206,6 +4206,7 @@ pub(crate) fn run(
                         &params,
                         &Scene {
                             actor_mesh: Some(&dynamic.actor_mesh),
+                            outline_mesh: Some(&dynamic.outline_mesh),
                             figure_shadow_mesh: Some(&dynamic.figure_shadow_mesh),
                             figures_moved: dynamic.figures_moved,
                             own_figure_moved: dynamic.own_figure_moved,
