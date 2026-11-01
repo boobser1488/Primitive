@@ -34,7 +34,11 @@ ROOT = Path(__file__).resolve().parents[2]
 TEXTURES = ROOT / "assets" / "textures"
 OUT = ROOT / "wiki" / "img" / "items"
 LIST = Path(__file__).with_name("item_icons.txt")
-SCALE = 4  # 16 -> 64
+# 16 -> 48, the size the cards and the steps draw them at. It was 64 shown
+# at 48: three quarters of a picture is no whole number, the browser's
+# nearest neighbour dropped every fourth row and column, and a full face
+# (the cobble) came out with ragged edges that read as a frame round it.
+SCALE = 3
 
 
 def resolve(entry: str, table: dict) -> Path:

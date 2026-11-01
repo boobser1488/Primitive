@@ -196,7 +196,11 @@ footer { border-top: 1px solid var(--line-firm); margin-top: 72px; padding: 28px
 }
 .recipe .ins { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 6px; }
 .recipe .it { display: inline-flex; flex-direction: column; align-items: center; width: 84px; text-align: center; line-height: 1.2; }
-.recipe .ico { position: relative; display: block; width: 56px; height: 56px; padding: 4px; background: var(--bg-code); border: 1px solid var(--line); border-radius: 6px; }
+/* The well is the picture's size plus its padding and border, the picture
+   centred in it: it was 56 across border-box, 46 inside for a 48 picture,
+   which sat in the top left corner with a strip of the well showing on two
+   sides. */
+.recipe .ico { position: relative; display: flex; align-items: center; justify-content: center; width: 58px; height: 58px; padding: 4px; background: var(--bg-code); border: 1px solid var(--line); border-radius: 6px; }
 .recipe .ico img { display: block; width: 48px; height: 48px; image-rendering: pixelated; }
 .recipe .n {
   position: absolute; right: 1px; bottom: 0; font-family: var(--sans); font-size: 13px; font-weight: 600;
