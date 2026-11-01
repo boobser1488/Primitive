@@ -11485,7 +11485,7 @@ pub(crate) fn draw_scene_in_water(
             format,
             size: (width, height),
             samples,
-            depth: Some(&depth_view),
+            depth: Some(&crate::engine::renderer::depth_read_view(&depth)),
             globals_layout: &globals_layout,
             layout: &reflection_layout,
         },

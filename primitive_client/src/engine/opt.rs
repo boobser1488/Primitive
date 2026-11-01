@@ -1205,11 +1205,32 @@ pub fn depth16() -> bool {
 /// the first frame -- loud, but loud on whichever machine ran it, and this
 /// switch exists to be flipped on a phone. There is no second copy of the
 /// answer to get wrong.
+///
+/// **`Depth24PlusStencil8`, for the selection outline's stencil**
+/// (`engine::outline`): the line round the target's silhouette is the
+/// target's visible pixels marked in the stencil and a band drawn where the
+/// mark is not. It was `Depth32Float`, and the change costs nothing a player
+/// can see or a frame can measure:
+///
+/// * **The same precision where the world is.** A standard depth range puts
+///   everything past twice the near plane (a tenth of a block) in
+///   `[0.5, 1)`, where a 32-bit float's step is 2^-24 -- the very step of
+///   24-bit fixed point. Only the first tenth of a block in front of the eye
+///   had finer steps, and nothing is drawn there. The decals' nudge and the
+///   cracks' bias are counted in that same step, so neither moved.
+/// * **The same four bytes a sample**, in the tile on a phone and in memory
+///   on a desktop; the stencil is cleared with the depth and discarded with
+///   it.
+///
+/// Rejected: `Depth32FloatStencil8`, which keeps the float, but is a feature
+/// GLES does not promise and is eight bytes a sample where it exists; and a
+/// second, stencil-only attachment, which a render pass cannot have -- the
+/// stencil is the depth attachment's aspect or nothing.
 pub fn depth_format() -> wgpu::TextureFormat {
     if depth16() {
         wgpu::TextureFormat::Depth16Unorm
     } else {
-        wgpu::TextureFormat::Depth32Float
+        wgpu::TextureFormat::Depth24PlusStencil8
     }
 }
 

@@ -52,6 +52,9 @@ pub struct Dynamic {
     pub particle_mesh: DynamicMesh,
     pub item_mesh: DynamicMesh,
     pub actor_mesh: DynamicMesh,
+    /// The faces of what the crosshair is on, for the line round its
+    /// silhouette (`engine::outline`).
+    pub outline_mesh: DynamicMesh,
     /// The players' whole figures, for the shadow map only
     /// (`renderer::Scene::figure_shadow_mesh`).
     pub figure_shadow_mesh: DynamicMesh,
@@ -99,6 +102,8 @@ pub struct Dynamic {
     particle_indices: Vec<u32>,
     actor_vertices: Vec<remote_players::ActorVertex>,
     actor_indices: Vec<u32>,
+    outline_vertices: Vec<crate::engine::outline::OutlineVertex>,
+    outline_indices: Vec<u32>,
     figure_shadow_vertices: Vec<remote_players::ActorVertex>,
     figure_shadow_indices: Vec<u32>,
     /// The cracks on the block being mined. Their own buffer because they
@@ -126,6 +131,7 @@ impl Dynamic {
             particle_mesh: graphics.new_dynamic_mesh(),
             item_mesh: graphics.new_dynamic_mesh(),
             actor_mesh: graphics.new_dynamic_mesh(),
+            outline_mesh: graphics.new_dynamic_mesh(),
             figure_shadow_mesh: graphics.new_dynamic_mesh(),
             figures_moved: false,
             figure_watch: FigureWatch::default(),
@@ -150,6 +156,8 @@ impl Dynamic {
             particle_indices: Vec::new(),
             actor_vertices: Vec::new(),
             actor_indices: Vec::new(),
+            outline_vertices: Vec::new(),
+            outline_indices: Vec::new(),
             figure_shadow_vertices: Vec::new(),
             figure_shadow_indices: Vec::new(),
             break_vertices: Vec::new(),
@@ -519,6 +527,10 @@ pub fn build(
         chunks.open_lids().find(|&(at, _, _)| at == cell).map(|(_, _, swing)| swing)
     });
     mining.build_overlay_into(render_origin, open_lid, &mut dynamic.actor_vertices, &mut dynamic.actor_indices);
+    dynamic.outline_vertices.clear();
+    dynamic.outline_indices.clear();
+    mining.build_outline_into(render_origin, open_lid, &mut dynamic.outline_vertices, &mut dynamic.outline_indices);
+    graphics.write_dynamic_mesh(&mut dynamic.outline_mesh, &dynamic.outline_vertices, &dynamic.outline_indices);
     if chunk_borders {
         mining_mod::chunk_borders_into(camera.position, render_origin, &mut dynamic.actor_vertices, &mut dynamic.actor_indices);
     }

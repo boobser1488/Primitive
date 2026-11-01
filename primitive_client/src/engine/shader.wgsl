@@ -2777,6 +2777,140 @@ fn outline_colour(in: VertexOutput, colour: vec3<f32>) -> vec4<f32> {
     return vec4<f32>(grade(lit), 1.0);
 }
 
+// ---- the line round the silhouette of what the crosshair is on ----
+//
+// Two draws of the target's faces (`engine::outline`): the mask marks in the
+// stencil every pixel of the target that can be seen, and the band -- each
+// face widened on the screen -- is drawn black wherever the mark is not, so
+// what is left of it is a rim round the outside and nothing across the
+// target's own parts.
+
+struct OutlineInput {
+    @location(0) position: vec3<f32>,
+    @location(1) prev: vec3<f32>,
+    @location(2) next: vec3<f32>,
+    // -1 the face's surface (the mask's), 0 the rim's inner corner, 1 its
+    // outer one (`outline::INSIDE`, `RIM_INNER`, `RIM_OUTER`).
+    @location(3) role: f32,
+};
+
+// How wide the line is, in pixels of a picture 1080 tall, and so a share of
+// the screen's height rather than a count of its pixels: the same thin line
+// at any resolution and any `resolution_scale`, and the same at five blocks
+// as at arm's length. "Тонкой": two pixels is the narrowest that stays
+// unbroken along an edge that runs nearly level, where one pixel steps.
+const OUTLINE_PIXELS: f32 = 2.0;
+// What the line is drawn in. Black, as asked, and not lit: it is the one mark
+// in the world that says what a click will hit, and it has to read in the
+// dark of the cave it is most needed in as well as on snow at noon.
+const OUTLINE_INK: vec3<f32> = vec3<f32>(0.0, 0.0, 0.0);
+// How far toward the eye the mask is pulled, as a share of its distance: the
+// target's faces are the very faces the mesher drew for it, and coplanar
+// against the depth test is a coin toss. A thousandth is a hundredth of a
+// block at ten, far over the depth buffer's rounding there (a few
+// hundred-thousandths) and far under anything that could stand in front.
+//
+// Not larger: the mask is what the band is kept off, and a mask pulled out
+// of the floor a block is sunk in marks the strip of floor in front of its
+// near edge as "target" -- exactly where that edge's line has to go.
+const OUTLINE_MASK_PULL: f32 = 0.001;
+// ...and how far the band is, which is more, on purpose. Where a face meets
+// the ground -- a block's foot, a chair's leg -- the strip of floor just past
+// the edge on the screen is nearer the eye than the face's own continuation
+// under it, by about the band's width over the tangent of the angle the eye
+// looks down at. Only the rim's outer edge is pulled this far (the inner one
+// sits on the face's edge with the mask's pull), so the pull grows across the
+// line as that strip of floor does. A fiftieth of the distance keeps the line
+// along a foot seen from as low as about ten degrees; what it gives away is a
+// block standing within a fiftieth of the target's distance in front of it,
+// which inside a player's reach is a tenth of a block -- nothing that can
+// stand there hides a line on the target's own edge.
+//
+// Not more: a face buried under the grass round a block sunk in the floor
+// is "in front" of the grass wherever it is less than the pull below it, and
+// at a twenty-fifth its rim came through as a tick a few pixels long at each
+// corner of the block (`outline_repro`, the floor shot).
+const OUTLINE_BAND_PULL: f32 = 0.02;
+
+// A corner to clip space, pulled toward the eye by `pull` of its distance,
+// about the eye for `about_the_eye`'s reason, on the planet's curve.
+fn outline_clip(point: vec3<f32>, pull: f32) -> vec4<f32> {
+    let eye = globals.camera_pos.xyz;
+    let bent = curved(point);
+    return globals.view_proj * vec4<f32>((bent - eye) * (1.0 - pull), 0.0) + globals.view_proj * vec4<f32>(eye, 1.0);
+}
+
+@vertex
+fn vs_outline_mask(in: OutlineInput) -> @builtin(position) vec4<f32> {
+    return outline_clip(in.position, OUTLINE_MASK_PULL);
+}
+
+// The rim round the face on the screen: its outer corner pushed out along
+// the mitre of the face's two edges there, as they are projected, far enough
+// that each edge moves out by `OUTLINE_PIXELS`. On the screen and not in the world, so the line is as
+// thin at five blocks as at arm's length -- a widening in blocks was a hair
+// far off and a rope up close.
+@vertex
+fn vs_outline_band(in: OutlineInput) -> @builtin(position) vec4<f32> {
+    // The face's surface is the mask's, not the band's: folded to a point,
+    // so its triangles draw nothing (`outline::push_face`).
+    if (in.role < -0.5) {
+        return vec4<f32>(0.0, 0.0, 0.0, 1.0);
+    }
+    // The rim's inner corner, on the face's own edge, pulled only as far as
+    // the mask is (twice, to win against a neighbour's coplanar face as the
+    // mask wins against its own); the outer one by the whole band's pull, so
+    // the pull grows across the line as the floor in front of a foot rises
+    // toward the eye -- and a hidden face's edge, buried under the grass,
+    // comes through it as a sliver at most rather than as a tick.
+    if (in.role < 0.5) {
+        return outline_clip(in.position, OUTLINE_MASK_PULL * 2.0);
+    }
+    var clip = outline_clip(in.position, OUTLINE_BAND_PULL);
+    let before = outline_clip(in.prev, OUTLINE_BAND_PULL);
+    let after = outline_clip(in.next, OUTLINE_BAND_PULL);
+    // A corner at or behind the eye has no place on the screen to push from:
+    // a face crossing the near plane is cut there and its cut is the screen's
+    // edge, which needs no line.
+    if (min(clip.w, min(before.w, after.w)) < 0.02) {
+        return clip;
+    }
+    // On the screen with square pixels: x stretched by the aspect.
+    let aspect = vec2<f32>(globals.fog_params.w, 1.0);
+    let here = clip.xy / clip.w * aspect;
+    let a = here - before.xy / before.w * aspect;
+    let b = after.xy / after.w * aspect - here;
+    let la = length(a);
+    let lb = length(b);
+    if (la < 1e-6 || lb < 1e-6) {
+        return clip;
+    }
+    let e1 = a / la;
+    let e2 = b / lb;
+    // Which way the face turns on the screen says which side of an edge is
+    // outside: the faces come wound either way and are drawn from both sides.
+    let turn = e1.x * e2.y - e1.y * e2.x;
+    let side = select(-1.0, 1.0, turn >= 0.0);
+    let n1 = side * vec2<f32>(e1.y, -e1.x);
+    let n2 = side * vec2<f32>(e2.y, -e2.x);
+    // The mitre: each edge moves out by exactly the width at a right angle and
+    // at a sharp one, the push capped where the corner is near a straight line.
+    let width = OUTLINE_PIXELS * 2.0 / 1080.0;
+    var push = (n1 + n2) * width / max(1.0 + dot(n1, n2), 0.25);
+    // A face seen edge on is a sliver whose corners turn which way the
+    // rounding says; its neighbour across the edge is seen square and carries
+    // the line there, so the sliver's own push fades out rather than throwing
+    // a spur either side.
+    push = push * smoothstep(0.02, 0.1, abs(turn));
+    clip = vec4<f32>(clip.xy + push / aspect * clip.w, clip.zw);
+    return clip;
+}
+
+@fragment
+fn fs_outline() -> @location(0) vec4<f32> {
+    return vec4<f32>(OUTLINE_INK, 1.0);
+}
+
 // `shadow_coord` taken and not read, for the reason `fs_held` gives.
 @fragment
 fn fs_actor(

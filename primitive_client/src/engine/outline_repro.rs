@@ -93,15 +93,16 @@ fn scene() -> Vec<((i32, i32, i32), BlockId)> {
 }
 
 /// A player hitting `cell`, as far into the swing as `share` of it, with the
-/// box fitted as `hands` fits it: the outline in the actor mesh and the
-/// cracks for the break mesh.
+/// box fitted as `hands` fits it: the settle (and the old per-part frames,
+/// under `PART_FRAMES`) in the actor mesh, the cracks for the break mesh, and
+/// the faces the outline is drawn round.
 fn hitting(
     world: &World,
     textures: &TextureManager,
     placed: &[((i32, i32, i32), BlockId)],
     cell: (i32, i32, i32),
     share: f32,
-) -> (Vec<crate::net::remote_players::ActorVertex>, Vec<u32>, Vec<Vertex>, Vec<u32>) {
+) -> Overlay {
     let block = placed.iter().find(|(at, _)| *at == cell).map_or(BLOCK_AIR, |&(_, b)| b);
     let near = |x: i32, y: i32, z: i32| placed.iter().find(|(at, _)| *at == (x, y, z)).map_or(BLOCK_AIR, |&(_, b)| b);
     let mut mining = Mining::new();
@@ -142,15 +143,27 @@ fn hitting(
     if let Some(stage) = mining.break_stage() {
         mining.build_break_mesh_into(ORIGIN, textures.break_layer(stage), &textures.face_layers(), None, &mut cv, &mut ci);
     }
+    let (mut ov, mut oi) = (Vec::new(), Vec::new());
+    mining.build_outline_into(ORIGIN, None, &mut ov, &mut oi);
     let _ = world;
-    (av, ai, cv, ci)
+    (av, ai, cv, ci, ov, oi)
 }
+
+/// What `hitting` builds: the actor mesh, the cracks and the outline's faces.
+type Overlay = (
+    Vec<crate::net::remote_players::ActorVertex>,
+    Vec<u32>,
+    Vec<Vertex>,
+    Vec<u32>,
+    Vec<crate::engine::outline::OutlineVertex>,
+    Vec<u32>,
+);
 
 fn shoot(
     rig: &Rig,
     device: &wgpu::Device,
     world: &World,
-    overlay: &(Vec<crate::net::remote_players::ActorVertex>, Vec<u32>, Vec<Vertex>, Vec<u32>),
+    overlay: &Overlay,
     camera: (Vec3, Vec3),
     time: f32,
     path: &str,
@@ -160,6 +173,9 @@ fn shoot(
     models.actor = upload(device, &overlay.0, &overlay.1);
     if !overlay.3.is_empty() {
         models.cracks = Some(upload(device, &overlay.2, &overlay.3));
+    }
+    if !overlay.5.is_empty() {
+        models.outline = Some(upload(device, &overlay.4, &overlay.5));
     }
     rig.frame(Look::After, Quality::High, false, world, &models, camera, time);
     let shot = rig.read();
@@ -259,7 +275,7 @@ fn what_a_lean_to_looks_like_by_day_and_by_moon() {
     rig.fov.set(FOV);
     let placed = scene();
     let world = world_of(device, queue, &textures, &placed, &[]);
-    let empty = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
+    let empty = (Vec::new(), Vec::new(), Vec::new(), Vec::new(), Vec::new(), Vec::new());
     let mouth = Vec3::new(HUT_MOUTH.0 as f32 + 0.5, GROUND, HUT_MOUTH.2 as f32 + 0.5);
     let middle = mouth + Vec3::new(0.0, 0.7, -1.0);
     let seats = [
@@ -363,4 +379,307 @@ fn where_the_cracks_come_through() {
             println!("  {name} {seat}: {differ} pixels differ by more than 6 levels");
         }
     }
+}
+
+/// **The line round the silhouette against the frames round every part**,
+/// from one binary: every shot drawn with `mining::PART_FRAMES` (the outline
+/// as it was, a bar along every edge of every part) and without (one thin
+/// black line round the outside, `engine::outline`), at 1080p and the
+/// reporting player's ninety-five degrees. Each pair is written whole as
+/// `pair_<shot>.png`, and the middle of each, at full size, stacked into
+/// `cmp.png` -- before on the left, after on the right.
+///
+/// ```text
+/// GPU_REPRO_DIR=C:/abs/shots cargo test -p primitive_client --lib \
+///     the_silhouette_against_the_frames_round_every_part -- --ignored --nocapture
+/// ```
+///
+/// Written for "сделай обводку тонкой и черной. сейчас она для всех
+/// элементов модели, сделай по контуру". With `OUTLINE_TIMING=<frames>` it
+/// also draws one shot that many times with the outline and without,
+/// interleaved, and prints the milliseconds a frame each took.
+#[test]
+#[ignore = "a tool: needs a GPU; photographs the outline as frames round every part and as one line round the silhouette"]
+fn the_silhouette_against_the_frames_round_every_part() {
+    use std::sync::atomic::Ordering;
+    let Some((device, queue)) = crate::engine::test_gpu() else {
+        println!("no GPU adapter on this machine; skipping");
+        return;
+    };
+    let out = std::env::var("GPU_REPRO_DIR").unwrap_or_else(|_| ".".to_string());
+    std::fs::create_dir_all(&out).expect("output directory");
+    let size = (1920, 1080);
+    let textures = TextureManager::load(device, queue, assets(), 16).expect("textures load");
+    let rig = Rig::new(device, queue, &textures, assets(), size, 4);
+    rig.fov.set(FOV);
+    // The scene, with one block standing in front of the barrel for the
+    // target seen past an occluder, and a cell of the floor to aim at.
+    let occluder = (14, 4, 16);
+    let floor = (STONE_AT.0 + 2, 3, STONE_AT.2 + 3);
+    let mut placed = scene();
+    placed.push((occluder, BLOCK_COBBLESTONE));
+    placed.push((floor, primitive_shared::types::BLOCK_GRASS));
+    let world = world_of(device, queue, &textures, &placed, &[]);
+
+    let centre_of = |cell: (i32, i32, i32), up: f32| Vec3::new(cell.0 as f32 + 0.5, cell.1 as f32 + up, cell.2 as f32 + 0.5);
+    let cell_of = |name: &str| furniture().into_iter().find(|(n, _, _)| *n == name).map(|(_, c, _)| c).expect("in the row");
+    // A name, the cell aimed at, the eye and where it looks.
+    type Shot = (String, (i32, i32, i32), Vec3, Vec3);
+    let mut shots: Vec<Shot> = Vec::new();
+    for name in ["chair", "table", "chest", "barrel", "bed", "stool", "workbench"] {
+        let cell = cell_of(name);
+        let centre = centre_of(cell, 0.45);
+        shots.push((name.to_string(), cell, centre + Vec3::new(0.9, 0.85, 1.15), centre));
+    }
+    // The chair from its side and from behind, where the slats are seen
+    // edge on and across.
+    let chair = cell_of("chair");
+    let chair_centre = centre_of(chair, 0.5);
+    shots.push(("chair_side".into(), chair, chair_centre + Vec3::new(1.7, 0.6, -0.2), chair_centre));
+    shots.push(("chair_behind".into(), chair, chair_centre + Vec3::new(-0.6, 0.9, -1.6), chair_centre));
+    // Far: ten blocks off. Close: under a block away, looking down on it.
+    shots.push(("chair_far".into(), chair, chair_centre + Vec3::new(5.5, 2.2, 8.0), chair_centre));
+    shots.push(("chair_close".into(), chair, chair_centre + Vec3::new(0.45, 0.55, 0.6), chair_centre));
+    let stone = centre_of(STONE_AT, 0.5);
+    shots.push(("stone".into(), STONE_AT, stone + Vec3::new(1.4, 1.1, 1.8), stone));
+    shots.push(("stone_corner".into(), STONE_AT, stone + Vec3::new(1.2, 1.1, 1.2), stone));
+    let wall = (STONE_AT.0 + 5, 5, STONE_AT.2);
+    let wall_at = Vec3::new(wall.0 as f32 + 0.5, wall.1 as f32 + 0.5, wall.2 as f32 + 1.0);
+    shots.push(("wall".into(), wall, wall_at + Vec3::new(0.9, 0.5, 1.6), wall_at));
+    let floor_at = centre_of(floor, 1.0);
+    shots.push(("floor".into(), floor, floor_at + Vec3::new(0.6, 1.62, 2.2), floor_at));
+    // The barrel half behind the block standing in front of it.
+    let barrel = cell_of("barrel");
+    let barrel_centre = centre_of(barrel, 0.45);
+    shots.push(("barrel_behind_a_block".into(), barrel, barrel_centre + Vec3::new(-0.55, 0.6, 3.6), barrel_centre));
+    shots.push(("stone_behind_bricks".into(), STONE_AT, stone + Vec3::new(-2.4, 0.4, 1.3), stone));
+
+    let crop = (960u32, 540u32);
+    let mut sheet = image::RgbaImage::new(crop.0 * 2, crop.1 * shots.len() as u32);
+    let frames = &crate::logic::mining::PART_FRAMES;
+    for (row, (name, cell, eye, at)) in shots.iter().enumerate() {
+        let mut pair = image::RgbaImage::new(size.0 * 2, size.1);
+        for (column, parts) in [true, false].into_iter().enumerate() {
+            frames.store(parts, Ordering::Relaxed);
+            let overlay = hitting(&world, &textures, &placed, *cell, 0.0);
+            let look = if parts { "before" } else { "after" };
+            let shot = shoot(&rig, device, &world, &overlay, (*eye, *at), DAY, &format!("{out}/outline_{look}_{name}.png"));
+            image::imageops::replace(&mut pair, &shot, i64::from(size.0) * column as i64, 0);
+            let middle = image::imageops::crop_imm(&shot, (size.0 - crop.0) / 2, (size.1 - crop.1) / 2, crop.0, crop.1).to_image();
+            image::imageops::replace(&mut sheet, &middle, i64::from(crop.0) * column as i64, i64::from(crop.1) * row as i64);
+        }
+        frames.store(false, Ordering::Relaxed);
+        pair.save(format!("{out}/pair_{name}.png")).expect("write png");
+    }
+    sheet.save(format!("{out}/cmp.png")).expect("write png");
+    println!("pictures in {out}");
+
+    // The price: the chair at arm's length, with the outline and without,
+    // interleaved so a machine busy with something else charges both alike.
+    if let Some(repeats) = std::env::var("OUTLINE_TIMING").ok().and_then(|v| v.parse::<u32>().ok()) {
+        let overlay = hitting(&world, &textures, &placed, chair, 0.0);
+        let empty = Geometry::default();
+        let mut with = models(device, &empty);
+        with.outline = Some(upload(device, &overlay.4, &overlay.5));
+        let without = models(device, &empty);
+        let camera = (chair_centre + Vec3::new(0.9, 0.85, 1.15), chair_centre);
+        let (mut on, mut off) = (0.0f64, 0.0f64);
+        for round in 0..6 {
+            for (models, total) in [(&with, &mut on), (&without, &mut off)] {
+                let start = std::time::Instant::now();
+                for _ in 0..repeats {
+                    rig.frame(Look::After, Quality::High, false, &world, models, camera, DAY);
+                }
+                device.poll(wgpu::Maintain::Wait);
+                if round > 0 {
+                    *total += start.elapsed().as_secs_f64() * 1000.0 / f64::from(repeats);
+                }
+            }
+        }
+        println!("  a frame with the outline {:.3} ms, without {:.3} ms ({} frames x 5 rounds, interleaved)", on / 5.0, off / 5.0, repeats);
+    }
+}
+
+/// **Nothing of the outline lies inside the target's silhouette, all of it
+/// lies along the silhouette, and the silhouette is lined all the way
+/// round** -- read off the real passes, for a chair from three sides, a
+/// table, a stone by the bricks, a cell of the floor and a barrel half behind
+/// a block.
+///
+/// "Сделай обводку тонкой и черной. Сейчас она для всех элементов модели,
+/// сделай по контуру." The outline was a bar along every edge of every part,
+/// so most of it lay *inside* the chair's silhouette, across slats and rungs.
+/// The silhouette here is what the target adds to the picture (the scene
+/// drawn with it against without it), and the line what the outline adds
+/// (with the outline against without): no line where the silhouette is
+/// solid all round, no line further than the width and a pixel from the
+/// silhouette, a line by nearly every pixel of the silhouette's edge that
+/// has open ground beside it, and every pixel of it dark.
+#[test]
+fn nothing_of_the_outline_lies_inside_the_silhouette_and_all_of_it_runs_along_it() {
+    let Some((device, queue)) = crate::engine::test_gpu() else {
+        println!("no GPU adapter on this machine; skipping");
+        return;
+    };
+    let size = (1280u32, 720u32);
+    let textures = TextureManager::load(device, queue, assets(), 16).expect("textures load");
+    // One sample: a pixel either is the target's or is not, and the band's
+    // edge is not smeared across the test's thresholds.
+    let rig = Rig::new(device, queue, &textures, assets(), size, 1);
+    rig.fov.set(FOV);
+    let occluder = (14, 4, 16);
+    let floor = (STONE_AT.0 + 2, 3, STONE_AT.2 + 3);
+    let mut placed = scene();
+    placed.push((occluder, BLOCK_COBBLESTONE));
+    placed.push((floor, primitive_shared::types::BLOCK_GRASS));
+    let centre_of = |cell: (i32, i32, i32), up: f32| Vec3::new(cell.0 as f32 + 0.5, cell.1 as f32 + up, cell.2 as f32 + 0.5);
+    let chair = (6, 4, 14);
+    let barrel = (15, 4, 14);
+    let stone = centre_of(STONE_AT, 0.5);
+    let shots = [
+        ("chair", chair, centre_of(chair, 0.45) + Vec3::new(0.9, 0.85, 1.15), centre_of(chair, 0.45)),
+        ("chair side", chair, centre_of(chair, 0.5) + Vec3::new(1.7, 0.6, -0.2), centre_of(chair, 0.5)),
+        ("chair behind", chair, centre_of(chair, 0.5) + Vec3::new(-0.6, 0.9, -1.6), centre_of(chair, 0.5)),
+        ("table", (3, 4, 14), centre_of((3, 4, 14), 0.45) + Vec3::new(0.9, 0.85, 1.15), centre_of((3, 4, 14), 0.45)),
+        ("stone", STONE_AT, stone + Vec3::new(1.2, 1.1, 1.2), stone),
+        ("floor", floor, centre_of(floor, 1.0) + Vec3::new(0.6, 1.62, 2.2), centre_of(floor, 1.0)),
+        ("barrel behind a block", barrel, centre_of(barrel, 0.45) + Vec3::new(-0.55, 0.6, 3.6), centre_of(barrel, 0.45)),
+    ];
+    // Eight levels for the line, which is black on whatever it crosses;
+    // twenty-four for the target, so the faint shade a block casts on the
+    // grass round its foot is not taken for the block.
+    let differ = |a: &image::RgbaImage, b: &image::RgbaImage, x: u32, y: u32, by: u8| {
+        let (p, q) = (a.get_pixel(x, y).0, b.get_pixel(x, y).0);
+        (0..3).any(|c| p[c].abs_diff(q[c]) > by)
+    };
+    let mut failures = Vec::new();
+    for (name, cell, eye, at) in shots {
+        // The target and what stands within two cells of it, so no other
+        // piece of furniture in the colour of this one stands behind it and
+        // reads as a hole in it. Air in the target's cell, not the target
+        // left out: a cell of the floor left out is the generated grass.
+        let close = |c: (i32, i32, i32)| (c.0 - cell.0).abs().max((c.1 - cell.1).abs()).max((c.2 - cell.2).abs()) <= 2;
+        let around: Vec<_> = placed.iter().copied().filter(|(c, _)| close(*c)).collect();
+        let without = |also: bool| -> Vec<((i32, i32, i32), BlockId)> {
+            around.iter().map(|&(c, b)| if c == cell || (also && c != cell) { (c, BLOCK_AIR) } else { (c, b) }).collect()
+        };
+        let alone: Vec<_> = around.iter().map(|&(c, b)| if c == cell { (c, b) } else { (c, BLOCK_AIR) }).collect();
+        let with_world = world_of(device, queue, &textures, &around, &[]);
+        let without_world = world_of(device, queue, &textures, &without(false), &[]);
+        let alone_world = world_of(device, queue, &textures, &alone, &[]);
+        let empty_world = world_of(device, queue, &textures, &without(true), &[]);
+        let overlay = hitting(&with_world, &textures, &placed, cell, 0.0);
+        let draw = |world: &World, outline: bool| {
+            let mut models = models(device, &Geometry::default());
+            if outline {
+                models.outline = Some(upload(device, &overlay.4, &overlay.5));
+            }
+            rig.frame(Look::After, Quality::High, false, world, &models, (eye, at), DAY);
+            rig.read()
+        };
+        let (plain, lined, bare) = (draw(&with_world, false), draw(&with_world, true), draw(&without_world, false));
+        let (single, nothing) = (draw(&alone_world, false), draw(&empty_world, false));
+        let (w, h) = size;
+        let inside_frame = |x: i32, y: i32| x >= 0 && y >= 0 && x < w as i32 && y < h as i32;
+        let target = |x: i32, y: i32| inside_frame(x, y) && differ(&plain, &bare, x as u32, y as u32, 24);
+        // The whole silhouette, with nothing in front of the target.
+        let whole = |x: i32, y: i32| inside_frame(x, y) && differ(&single, &nothing, x as u32, y as u32, 24);
+        let line = |x: i32, y: i32| inside_frame(x, y) && differ(&lined, &plain, x as u32, y as u32, 8);
+        // What is open round the target: the pixels neither the target, nor
+        // its whole silhouette, nor another block covers, reached from the
+        // frame's border. A
+        // speck of the target's own picture within the threshold of what is
+        // behind it is not open ground, and neither is a gap between slats
+        // (where the line is drawn too, but not asked for here).
+        let mut outside = vec![false; (w * h) as usize];
+        let mut queue: std::collections::VecDeque<(i32, i32)> = std::collections::VecDeque::new();
+        for x in 0..w as i32 {
+            queue.push_back((x, 0));
+            queue.push_back((x, h as i32 - 1));
+        }
+        for y in 0..h as i32 {
+            queue.push_back((0, y));
+            queue.push_back((w as i32 - 1, y));
+        }
+        while let Some((x, y)) = queue.pop_front() {
+            // ...and not another block: an edge where a block in front meets
+            // the target is the block's edge, and the line is hidden there.
+            let other = |x: i32, y: i32| differ(&plain, &single, x as u32, y as u32, 24);
+            if !inside_frame(x, y) || outside[(y as u32 * w + x as u32) as usize] || target(x, y) || whole(x, y) || other(x, y) {
+                continue;
+            }
+            outside[(y as u32 * w + x as u32) as usize] = true;
+            queue.extend([(x + 1, y), (x - 1, y), (x, y + 1), (x, y - 1)]);
+        }
+        let open_at = |x: i32, y: i32| inside_frame(x, y) && outside[(y as u32 * w + x as u32) as usize];
+        let solid = |x: i32, y: i32| inside_frame(x, y) && !open_at(x, y);
+        let near = |x: i32, y: i32, reach: i32, what: &dyn Fn(i32, i32) -> bool| {
+            (-reach..=reach).any(|dy| (-reach..=reach).any(|dx| what(x + dx, y + dy)))
+        };
+        let (mut inside, mut stray, mut pale, mut lined_px, mut edge, mut edge_lined) = (0, 0, 0, 0, 0, 0);
+        // What the test saw, for `OUTLINE_TEST_DIR`: the target grey, the
+        // line red, an edge pixel with no line by it blue.
+        let mut seen = image::RgbaImage::new(w, h);
+        for y in 0..h as i32 {
+            for x in 0..w as i32 {
+                if target(x, y) {
+                    seen.put_pixel(x as u32, y as u32, image::Rgba([90, 90, 90, 255]));
+                }
+                if line(x, y) {
+                    seen.put_pixel(x as u32, y as u32, image::Rgba([255, 0, 0, 255]));
+                    lined_px += 1;
+                    // Inside: the target on every side of it.
+                    if near(x, y, 1, &|a, b| !target(a, b)) {
+                        // On the silhouette's edge or outside it: fine.
+                    } else {
+                        inside += 1;
+                    }
+                    // Further from the target than the line's width (1.3 px
+                    // here) and a pixel.
+                    if !near(x, y, 3, &solid) {
+                        stray += 1;
+                    }
+                    let p = lined.get_pixel(x as u32, y as u32).0;
+                    if u32::from(p[0]) + u32::from(p[1]) + u32::from(p[2]) > 3 * 40 {
+                        pale += 1;
+                    }
+                }
+                // The silhouette's edge against what is behind it: a pixel of
+                // the target with three pixels in a row beside it that are not
+                // the target even with nothing in front of it. Where a block
+                // in front cuts the target off, the target goes on behind the
+                // block, and that edge is not the silhouette's.
+                if target(x, y) {
+                    let open = [(1, 0), (-1, 0), (0, 1), (0, -1)]
+                        .iter()
+                        .any(|&(dx, dy)| (1..=3).all(|k| open_at(x + dx * k, y + dy * k)));
+                    if open {
+                        edge += 1;
+                        if near(x, y, 2, &line) {
+                            edge_lined += 1;
+                        } else {
+                            seen.put_pixel(x as u32, y as u32, image::Rgba([0, 80, 255, 255]));
+                        }
+                    }
+                }
+            }
+        }
+        if let Ok(dir) = std::env::var("OUTLINE_TEST_DIR") {
+            std::fs::create_dir_all(&dir).expect("output directory");
+            seen.save(format!("{dir}/seen_{}.png", name.replace(' ', "_"))).expect("write png");
+            lined.save(format!("{dir}/lined_{}.png", name.replace(' ', "_"))).expect("write png");
+        }
+        let share = f64::from(edge_lined) / f64::from(edge.max(1));
+        println!(
+            "  {name}: {lined_px} line pixels, {inside} inside the target, {stray} astray, {pale} pale; {edge_lined} of {edge} edge pixels lined ({:.1}%)",
+            share * 100.0
+        );
+        // A handful inside, for a pixel of the silhouette the test's "target"
+        // misses where the target's colour is within eight levels of what is
+        // behind it -- a hundredth of the line.
+        if inside > lined_px / 100 + 2 || stray > lined_px / 100 + 2 || pale > lined_px / 100 + 2 || share < 0.95 || lined_px == 0 {
+            failures.push(name);
+        }
+    }
+    assert!(failures.is_empty(), "the outline is not a line round the silhouette in: {failures:?}");
 }

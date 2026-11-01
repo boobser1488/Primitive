@@ -48,6 +48,18 @@ impl DynamicMesh {
     pub fn is_empty(&self) -> bool {
         self.index_count == 0
     }
+
+    pub(crate) fn vertex_buffer(&self) -> &wgpu::Buffer {
+        &self.vertex_buffer
+    }
+
+    pub(crate) fn index_buffer(&self) -> &wgpu::Buffer {
+        &self.index_buffer
+    }
+
+    pub(crate) fn index_count(&self) -> u32 {
+        self.index_count
+    }
 }
 
 /// One chunk's geometry, as a pair of ranges inside the shared arena.
@@ -509,6 +521,9 @@ struct LookPipelines {
     /// slice before the arms are drawn there: see the arms' draw in
     /// `render` and `OwnBody::build_arms_into`.
     own_trunk_depth: wgpu::RenderPipeline,
+    /// The selection outline's mask and band (`engine::outline`), from the
+    /// terrain's module for the cracks' reason.
+    outline: crate::engine::outline::Pipelines,
     /// The sky's upper half for the water to mirror (`engine::reflection`),
     /// from the sky's module: at the Sky step and up.
     sky_dome_pipeline: Option<wgpu::RenderPipeline>,
@@ -919,6 +934,7 @@ impl LookPipelines {
             multisample,
         );
         let own_trunk_depth = own_trunk_depth_pipeline(device, chunk_pipeline_layout, &chunk_shader, config.format, multisample);
+        let outline = crate::engine::outline::pipelines(device, chunk_pipeline_layout, &chunk_shader, config.format, multisample);
 
         let track_pipeline = crate::engine::tracks::pipeline(
             device,
@@ -952,6 +968,7 @@ impl LookPipelines {
             actor_pipeline,
             hand_pipeline,
             own_trunk_depth,
+            outline,
             sky_dome_pipeline,
             mirror_pipelines,
         }
@@ -1628,6 +1645,8 @@ pub struct GraphicsState {
     hand_pipeline: wgpu::RenderPipeline,
     /// See `own_trunk_depth_pipeline`.
     own_trunk_depth: wgpu::RenderPipeline,
+    /// See `engine::outline`.
+    outline: crate::engine::outline::Pipelines,
     /// Particles: world-space quads with a real UV. See
     /// `engine::particles`.
     particle_pipeline: wgpu::RenderPipeline,
@@ -1646,7 +1665,7 @@ pub struct GraphicsState {
     /// changed, the upload is skipped, and the buffer's contents -- and
     /// this count -- are still those of the last rebuild.
     hotbar_vertex_count: u32,
-    depth_view: wgpu::TextureView,
+    depth_view: DepthViews,
     /// The multisampled colour target the main pass draws into, resolved
     /// into the swapchain image at the end of the pass. `None` at one
     /// sample, where the pass draws straight into the swapchain as it
@@ -1861,6 +1880,9 @@ pub struct GraphicsState {
 #[derive(Default, Clone, Copy)]
 pub struct Scene<'a> {
     pub actor_mesh: Option<&'a DynamicMesh>,
+    /// The faces of what the crosshair is on, for the outline round its
+    /// silhouette (`engine::outline`), in `outline::OutlineVertex`es.
+    pub outline_mesh: Option<&'a DynamicMesh>,
     /// What casts a player's shadow: everybody's whole figure, the player's
     /// own included, and nothing else of `actor_mesh`. Drawn only into the
     /// shadow map, so with the shadows off it is never read.
@@ -2848,7 +2870,7 @@ impl GraphicsState {
                 format: config.format,
                 size: (config.width, config.height),
                 samples: sample_count,
-                depth: Some(&depth_view),
+                depth: Some(&depth_view.read),
                 globals_layout: &globals_bind_group_layout,
                 layout: &reflection_layout,
             },
@@ -2868,6 +2890,7 @@ impl GraphicsState {
             actor_pipeline,
             hand_pipeline,
             own_trunk_depth,
+            outline,
             sky_dome_pipeline,
             mirror_pipelines,
         } = LookPipelines::new(
@@ -3063,6 +3086,7 @@ impl GraphicsState {
             player_skin_bind_group,
             hand_pipeline,
             own_trunk_depth,
+            outline,
             particle_pipeline,
             overlay_pipeline,
             overlay_buffer,
@@ -3522,7 +3546,7 @@ impl GraphicsState {
                 format: self.config.format,
                 size: (self.config.width, self.config.height),
                 samples: self.sample_count,
-                depth: Some(&self.depth_view),
+                depth: Some(&self.depth_view.read),
                 globals_layout: &self.globals_bind_group_layout,
                 layout: &self.reflection_layout,
             },
@@ -3570,6 +3594,7 @@ impl GraphicsState {
         self.actor_pipeline = look.actor_pipeline;
         self.hand_pipeline = look.hand_pipeline;
         self.own_trunk_depth = look.own_trunk_depth;
+        self.outline = look.outline;
         // The shadowed receivers shade with the same function, so a map
         // that is on is made again for the new step rather than left
         // drawing the ground under a shadow in the old one's colours.
@@ -4565,6 +4590,7 @@ impl GraphicsState {
     ) {
         let Scene {
             actor_mesh,
+            outline_mesh,
             figure_shadow_mesh,
             figures_moved,
             own_figure_moved,
@@ -5199,7 +5225,7 @@ impl GraphicsState {
                 label: Some("main pass"),
                 color_attachments: &[Some(color_attachment)],
                 depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
-                    view: &self.depth_view,
+                    view: &self.depth_view.attachment,
                     depth_ops: Some(wgpu::Operations {
                         load: wgpu::LoadOp::Clear(1.0),
                         // **Nothing reads this buffer after the pass.**
@@ -5225,7 +5251,10 @@ impl GraphicsState {
                         // half of the pass tests against it.
                         store: if before_water.is_some() { wgpu::StoreOp::Store } else { wgpu::StoreOp::Discard },
                     }),
-                    stencil_ops: None,
+                    // The outline's mark (`engine::outline`): cleared with the
+                    // depth, read by nothing after the pass, so never stored.
+                    stencil_ops: crate::engine::outline::has_stencil()
+                        .then_some(wgpu::Operations { load: wgpu::LoadOp::Clear(0), store: wgpu::StoreOp::Discard }),
                 }),
                 timestamp_writes,
                 occlusion_query_set: None,
@@ -5851,6 +5880,13 @@ impl GraphicsState {
                 }
             }
 
+            // The line round the silhouette of what the crosshair is on
+            // (`engine::outline`): after every opaque thing the target can
+            // stand behind, so the mask is the part of it that can be seen.
+            if let Some(outline) = outline_mesh {
+                draw_calls += crate::engine::outline::draw(&mut pass, &self.outline, outline, &self.globals_bind_group, &self.texture_bind_group);
+            }
+
             // The cracks on the block being mined: quads lying exactly
             // on the surface (a depth bias, not an offset, keeps them
             // in front of it), which *multiply* the face already drawn
@@ -5981,7 +6017,7 @@ impl GraphicsState {
                     label: Some("water pass"),
                     color_attachments: &[Some(water_colour)],
                     depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
-                        view: &self.depth_view,
+                        view: &self.depth_view.attachment,
                         depth_ops: Some(wgpu::Operations { load: wgpu::LoadOp::Load, store: wgpu::StoreOp::Discard }),
                         stencil_ops: None,
                     }),
@@ -6113,7 +6149,7 @@ impl GraphicsState {
                     label: Some("heat haze and glass pass"),
                     color_attachments: &[Some(glass)],
                     depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
-                        view: &self.depth_view,
+                        view: &self.depth_view.attachment,
                         depth_ops: Some(wgpu::Operations { load: wgpu::LoadOp::Clear(1.0), store: wgpu::StoreOp::Discard }),
                         stencil_ops: None,
                     }),
@@ -6170,7 +6206,7 @@ impl GraphicsState {
                     label: Some("sun rays and glass pass"),
                     color_attachments: &[Some(glass)],
                     depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
-                        view: &self.depth_view,
+                        view: &self.depth_view.attachment,
                         depth_ops: Some(wgpu::Operations { load: wgpu::LoadOp::Clear(1.0), store: wgpu::StoreOp::Discard }),
                         stencil_ops: None,
                     }),
@@ -7005,7 +7041,7 @@ fn create_depth_view(
     device: &wgpu::Device,
     config: &wgpu::SurfaceConfiguration,
     sample_count: u32,
-) -> wgpu::TextureView {
+) -> DepthViews {
     let texture = device.create_texture(&wgpu::TextureDescriptor {
         label: Some("depth texture"),
         size: wgpu::Extent3d {
@@ -7022,7 +7058,22 @@ fn create_depth_view(
         usage: crate::engine::reflection::depth_usage(crate::engine::opt::water_reflections()),
         view_formats: &[],
     });
-    texture.create_view(&wgpu::TextureViewDescriptor::default())
+    DepthViews { attachment: texture.create_view(&wgpu::TextureViewDescriptor::default()), read: depth_read_view(&texture) }
+}
+
+/// The main pass's depth buffer, as the pass and as the water's copy see it.
+pub(crate) struct DepthViews {
+    /// Depth and stencil, for the attachment.
+    pub attachment: wgpu::TextureView,
+    /// Depth alone, for a shader to read (`reflection::Targets`).
+    pub read: wgpu::TextureView,
+}
+
+/// A view of a depth buffer a shader can read: its depth aspect alone. A
+/// `texture_depth_2d` cannot be bound to a view of depth and stencil both,
+/// and the frame's buffer has a stencil since the outline (`opt::depth_format`).
+pub(crate) fn depth_read_view(texture: &wgpu::Texture) -> wgpu::TextureView {
+    texture.create_view(&wgpu::TextureViewDescriptor { aspect: wgpu::TextureAspect::DepthOnly, ..Default::default() })
 }
 
 /// The size of the terrain's globals block, for the mirror's own copy of it

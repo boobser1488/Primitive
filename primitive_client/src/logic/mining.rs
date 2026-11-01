@@ -13,10 +13,11 @@
 //! Two overlays, drawn by two different pipelines, because they are two
 //! different kinds of thing:
 //!
-//! * **The selection outline** is flat untextured geometry -- a thin bar
-//!   along every edge of the target's boxes, closed at the corners (see
-//!   `frame_quad`) -- and rides with the other players on the actor
-//!   pipeline.
+//! * **The selection outline** is one thin black line round the silhouette
+//!   of the target, drawn by the GPU from the target's bare faces with the
+//!   stencil (`build_outline_into`, `engine::outline`). It was a bar along
+//!   every edge of every part (`frame_quad`), which the settle of a block
+//!   just laid still is.
 //! * **The cracks** are `break.0.png` .. `break.4.png` laid over the
 //!   block's own texture: one quad per face, sampling the same texture
 //!   array the terrain does, blended by the transparent pipeline (which
@@ -34,6 +35,7 @@ use std::time::Instant;
 
 use primitive_shared::types::{break_seconds_with, BlockId};
 
+use crate::engine::outline::OutlineVertex;
 use crate::net::remote_players::ActorVertex;
 use crate::ui::lang::Msg;
 
@@ -60,6 +62,9 @@ const OUTLINE_WIDTH: f32 = 0.012;
 /// there is nothing left to see a gap in. See `crack_pipeline`.
 const SURFACE_OFFSET: f32 = 0.004;
 
+/// The colour of the old per-part frames (`PART_FRAMES`); the outline is
+/// drawn in `OUTLINE_INK` (shader.wgsl) now.
+#[cfg(test)]
 const OUTLINE_COLOR: [f32; 3] = [0.03, 0.03, 0.04];
 
 /// How long a block takes to settle after the server says it is there.
@@ -577,43 +582,107 @@ impl Mining {
         Some(elapsed.as_secs_f32() / SETTLE.as_secs_f32())
     }
 
+    /// Appends what rides the actor mesh round the target: the settle of a
+    /// block just laid (`build_settle_into`). The outline itself is not here
+    /// any more -- see `build_outline_into`.
     pub fn build_overlay_into(
+        &self,
+        origin: glam::Vec3,
+        // How far the lid of the chest under the crosshair is up: only the
+        // old per-part frames `outline_repro` photographs read it here.
+        lid: Option<f32>,
+        vertices: &mut Vec<ActorVertex>,
+        indices: &mut Vec<u32>,
+    ) {
+        self.build_settle_into(origin, Instant::now(), vertices, indices);
+        #[cfg(test)]
+        if PART_FRAMES.load(std::sync::atomic::Ordering::Relaxed) {
+            self.build_part_frames_into(origin, lid, vertices, indices);
+        }
+        #[cfg(not(test))]
+        let _ = lid;
+    }
+
+    /// Appends the faces of what the crosshair is on, for the line round its
+    /// silhouette (`engine::outline`).
+    ///
+    /// **One line round the outside, not a frame round every part.** "Сделай
+    /// обводку тонкой и черной. Сейчас она для всех элементов модели, сделай
+    /// по контуру." It was a bar along every edge of every face the mesher
+    /// draws, so a chair was outlined slat by slat, rung by rung -- the
+    /// model's construction rather than its shape. Now the faces are handed
+    /// over bare and the GPU draws the rim the target's visible pixels leave
+    /// on the screen: the faces are the mask the line is kept off, and the
+    /// same faces widened on the screen are the line.
+    ///
+    /// **A model by its faces, as before, not by its cell** ("контур мебели
+    /// должен идти по модели"): the same faces the cracks are cut from, asked
+    /// of the same emitters (`model_quads`), so the two cannot come to
+    /// disagree about where a part is. A plain block by the box the ray
+    /// stopped at -- a metre cube drawn round a blade of grass is a box round
+    /// mostly nothing, and lies about what a click will hit.
+    ///
+    /// The earlier choice, the parts' frames over a silhouette, was made
+    /// because a silhouette looked like a screen-space pass of its own on a
+    /// phone whose budget is spent. It is not one: `engine::outline` does it
+    /// with the stencil inside the main pass, and says what that costs.
+    pub fn build_outline_into(
         &self,
         origin: glam::Vec3,
         // How far the lid of the chest under the crosshair is up, as for
         // `build_break_mesh_into`: an open chest is outlined round the lid
         // where the frame draws it.
         lid: Option<f32>,
-        vertices: &mut Vec<ActorVertex>,
+        vertices: &mut Vec<OutlineVertex>,
         indices: &mut Vec<u32>,
     ) {
-        self.build_settle_into(origin, Instant::now(), vertices, indices);
+        #[cfg(test)]
+        if PART_FRAMES.load(std::sync::atomic::Ordering::Relaxed) {
+            return;
+        }
         let Some((cell, block)) = self.target else {
             return;
         };
-        // **A model is outlined round its parts, not round its cell.** A
-        // table is a board on four legs, and the box round it is a metre
-        // cube of lines standing in the air round a thing that fills a
-        // third of it: "контур мебели должен идти по модели". Every face the
-        // mesher draws gets the frame a block's face gets, so each part is
-        // outlined where it is -- the same faces the cracks are cut from,
-        // asked of the same emitters (`model_quads`), so the two cannot
-        // come to disagree about where a part is.
-        //
-        // Rejected: *the silhouette alone*, the outline of the whole shape
-        // against what is behind it. It reads more quietly on a busy model,
-        // and it is a screen-space pass of its own -- a stencil or an edge
-        // filter over a depth picture -- for one object a frame, on a phone
-        // whose budget is already spent. The parts' frames are a few
-        // thousand triangles in a buffer that is drawn anyway.
-        // Lowered as the cracks lower it (`build_break_mesh_into`): a body
-        // lies on the lip under it.
+        let at = self.outline_at(origin, cell, block);
+        if let Some(quads) = model_quads(block, cell, at, lid, self.rack_anchor(cell)) {
+            for quad in quads {
+                crate::engine::outline::push_face(quad, vertices, indices);
+            }
+            return;
+        }
+        let Some((min, max)) = self.target_box(cell, block) else {
+            return;
+        };
+        for face in 0..6 {
+            let (face_origin, u, v, _) = face_basis(face);
+            let corner = |cu: f32, cv: f32| -> [f32; 3] {
+                std::array::from_fn(|i| min[i] - origin[i] + (face_origin[i] + u[i] * cu + v[i] * cv) * (max[i] - min[i]))
+            };
+            crate::engine::outline::push_face([corner(0.0, 0.0), corner(1.0, 0.0), corner(1.0, 1.0), corner(0.0, 1.0)], vertices, indices);
+        }
+    }
+
+    /// Where a model's faces are asked for: the target's cell from the
+    /// frame's origin, lowered as the cracks lower it
+    /// (`build_break_mesh_into`) for a body, which lies on the lip under it.
+    fn outline_at(&self, origin: glam::Vec3, cell: (i32, i32, i32), block: BlockId) -> [f32; 3] {
         let drop = if primitive_shared::types::is_corpse(block) {
             self.target_box(cell, block).map_or(0.0, |(min, _)| (cell.1 as f32 - min[1]).max(0.0))
         } else {
             0.0
         };
-        let at = [cell.0 as f32 - origin.x, cell.1 as f32 - origin.y - drop, cell.2 as f32 - origin.z];
+        [cell.0 as f32 - origin.x, cell.1 as f32 - origin.y - drop, cell.2 as f32 - origin.z]
+    }
+
+    /// **The outline as it was before `build_outline_into`**: a bar along
+    /// every edge of every face, in the actor mesh -- for `outline_repro`'s
+    /// before and after from one binary (`PART_FRAMES`).
+    #[cfg(test)]
+    fn build_part_frames_into(&self, origin: glam::Vec3, lid: Option<f32>, vertices: &mut Vec<ActorVertex>, indices: &mut Vec<u32>) {
+        let Some((cell, block)) = self.target else {
+            return;
+        };
+        let at = self.outline_at(origin, cell, block);
         let mut bars = Bars::default();
         if let Some(quads) = model_quads(block, cell, at, lid, self.rack_anchor(cell)) {
             for quad in quads {
@@ -622,9 +691,6 @@ impl Mining {
             bars.emit(OUTLINE_COLOR, vertices, indices);
             return;
         }
-        // The box the ray actually stopped at, not the cell it is in.
-        // A metre cube drawn around a blade of grass is a box around
-        // mostly nothing, and it lies about what a click will hit.
         let Some((min, max)) = self.target_box(cell, block) else {
             return;
         };
@@ -944,6 +1010,12 @@ fn model_quads(
 /// binary.
 #[cfg(test)]
 pub(crate) static EVERY_FACE_CRACKS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// **The outline as a bar round every part**, as it was before
+/// `build_outline_into`: for `outline_repro`, which photographs both from one
+/// binary.
+#[cfg(test)]
+pub(crate) static PART_FRAMES: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 /// The picture table models are asked for their shape with: the empty one,
 /// for the reason `model_faces` gives.

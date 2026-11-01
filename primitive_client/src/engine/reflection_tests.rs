@@ -224,7 +224,7 @@ fn picture_at(device: &wgpu::Device, samples: u32) -> wgpu::TextureView {
             usage: depth_usage(Reflections::Screen),
             view_formats: &[],
         })
-        .create_view(&wgpu::TextureViewDescriptor::default())
+        .create_view(&wgpu::TextureViewDescriptor { aspect: wgpu::TextureAspect::DepthOnly, ..Default::default() })
 }
 
 /// What the water under the horizon measured before the fix: see below.

@@ -272,24 +272,36 @@ fn aiming_at_nothing_is_not_a_target() {
     assert_eq!(mining.target(), None);
 }
 
+/// The faces the outline is drawn round, for whatever `mining` is aimed at.
+fn outline_faces(mining: &Mining) -> (Vec<crate::engine::outline::OutlineVertex>, Vec<u32>) {
+    let (mut v, mut i) = (Vec::new(), Vec::new());
+    mining.build_outline_into(glam::Vec3::ZERO, None, &mut v, &mut i);
+    (v, i)
+}
+
 #[test]
 fn there_is_no_overlay_without_a_target() {
     let mining = Mining::new();
     let (mut v, mut i) = (Vec::new(), Vec::new());
     mining.build_overlay_into(glam::Vec3::ZERO, None, &mut v, &mut i);
     assert!(v.is_empty() && i.is_empty());
+    let (v, i) = outline_faces(&mining);
+    assert!(v.is_empty() && i.is_empty(), "an outline was built round nothing, and the frame would pay for its two draws");
 }
 
+/// A block is handed to the outline as its six faces and nothing more: each
+/// a surface for the mask (two triangles) and a rim for the band (eight), of
+/// twelve corners. It was a bar along each of the twelve edges, every bar a
+/// box -- and the GPU drew every one of them, edges seen from inside the
+/// silhouette included.
 #[test]
-fn a_fresh_target_is_outlined_but_uncracked() {
+fn a_fresh_target_is_outlined_as_its_six_faces_and_uncracked() {
     let mut mining = Mining::new();
     mining.update(Some((CELL, BLOCK_PLANKS)), true, 0.0, None, Quality::PLAIN);
-    let (mut v, mut i) = (Vec::new(), Vec::new());
-    mining.build_overlay_into(glam::Vec3::ZERO, None, &mut v, &mut i);
-    // A bar along each of the twelve edges, and every bar a box of six
-    // faces of six indices.
-    assert_eq!(i.len(), 12 * 6 * 6, "expected only the outline");
-    assert!(!v.is_empty());
+    let (v, i) = outline_faces(&mining);
+    assert_eq!(v.len(), 6 * 12, "expected six faces of twelve corners");
+    assert_eq!(i.len(), 6 * 30, "expected six faces of ten triangles");
+    assert!(mining.break_stage().is_none(), "a fresh target is already cracked");
 }
 
 #[test]
@@ -610,8 +622,7 @@ fn every_overlay_index_points_at_a_real_vertex() {
     for _ in 0..100 {
         mining.update(Some((CELL, BLOCK_PLANKS)), true, 1.0 / 60.0, None, Quality::PLAIN);
     }
-    let (mut v, mut i) = (Vec::new(), Vec::new());
-    mining.build_overlay_into(glam::Vec3::ZERO, None, &mut v, &mut i);
+    let (v, i) = outline_faces(&mining);
     assert!(!i.is_empty());
     assert!(i.iter().all(|&index| (index as usize) < v.len()));
     assert_eq!(i.len() % 3, 0, "indices must form whole triangles");
@@ -621,13 +632,14 @@ fn every_overlay_index_points_at_a_real_vertex() {
 fn the_overlay_sits_on_the_block_it_targets() {
     let mut mining = Mining::new();
     mining.update(Some((CELL, BLOCK_PLANKS)), true, 0.5, None, Quality::PLAIN);
-    let (mut v, mut i) = (Vec::new(), Vec::new());
-    mining.build_overlay_into(glam::Vec3::ZERO, None, &mut v, &mut i);
-
+    let (v, _) = outline_faces(&mining);
+    assert!(!v.is_empty());
+    // Exactly on it: the faces are the box's own, and every widening is the
+    // GPU's, on the screen (`vs_outline_band`).
     for vertex in &v {
         for axis in 0..3 {
-            let low = [CELL.0, CELL.1, CELL.2][axis] as f32 - 0.1;
-            let high = low + 1.2;
+            let low = [CELL.0, CELL.1, CELL.2][axis] as f32;
+            let high = low + 1.0;
             assert!(
                 vertex.position[axis] >= low && vertex.position[axis] <= high,
                 "overlay vertex {:?} is not on the target block",
@@ -655,42 +667,22 @@ fn every_face_of_the_basis_is_right_handed() {
     }
 }
 
-/// The outline carries no picture.
-///
-/// **Two kinds of geometry share the actor pipeline** since players
-/// started wearing a skin: a player, and this. The shader tells them
-/// apart by the texture coordinate, so an outline that arrived with
-/// a plausible-looking one would come out wearing a piece of
-/// somebody's sleeve. See `remote_players::UNTEXTURED`.
+/// **Nothing of the selection outline rides the actor mesh any more.** The
+/// outline was bars in the actor mesh, and the actor pipeline culls, lights
+/// and textures what it draws; the line round the silhouette is the
+/// stencil's (`engine::outline`), and a bar left behind in the actor mesh
+/// would be a frame round every part again, drawn over the line.
 #[test]
-fn the_block_outline_carries_no_picture() {
-    let mut mining = Mining::default();
-    mining.update(Some((CELL, BLOCK_DIRT)), true, 1.0 / 60.0, None, Quality::PLAIN);
-    let (mut vertices, mut indices) = (Vec::new(), Vec::new());
-    mining.build_overlay_into(glam::Vec3::ZERO, None, &mut vertices, &mut indices);
-    assert!(!vertices.is_empty(), "nothing was drawn round the target block");
-    for v in &vertices {
-        assert_eq!(
-            v.uv,
-            crate::net::remote_players::UNTEXTURED,
-            "an outline corner asks for a texture",
-        );
+fn nothing_of_the_selection_outline_rides_the_actor_mesh() {
+    use primitive_shared::types::{faced, Facing, BLOCK_CHAIR};
+    for block in [BLOCK_DIRT, faced(BLOCK_CHAIR, Facing::South)] {
+        let mut mining = Mining::default();
+        mining.update(Some((CELL, block)), true, 1.0 / 60.0, None, Quality::PLAIN);
+        let (mut vertices, mut indices) = (Vec::new(), Vec::new());
+        mining.build_overlay_into(glam::Vec3::ZERO, None, &mut vertices, &mut indices);
+        assert!(vertices.is_empty() && indices.is_empty(), "{block}: {} actor corners round the target", vertices.len());
+        assert!(!outline_faces(&mining).0.is_empty(), "{block}: nothing was handed to the outline");
     }
-}
-
-/// The outline round whatever `mining` is aimed at, as triangles that
-/// face the eye (`Ccw`, the actor pipeline culls the rest).
-fn outline_of(cell: (i32, i32, i32), block: BlockId) -> Vec<[glam::Vec3; 3]> {
-    let mut mining = Mining::new();
-    let tool = [None, Some(primitive_shared::types::BLOCK_IRON_AXE), Some(primitive_shared::types::BLOCK_IRON_PICKAXE)]
-        .into_iter()
-        .find(|&tool| primitive_shared::types::break_seconds_with(block, tool).is_some())
-        .flatten();
-    mining.update(Some((cell, block)), true, 0.0, tool, Quality::PLAIN);
-    assert_eq!(mining.target(), Some(cell), "{block} cannot be aimed at to be outlined");
-    let (mut v, mut i) = (Vec::new(), Vec::new());
-    mining.build_overlay_into(glam::Vec3::ZERO, None, &mut v, &mut i);
-    i.chunks_exact(3).map(|t| t.iter().map(|&k| glam::Vec3::from(v[k as usize].position)).collect::<Vec<_>>()).map(|t| [t[0], t[1], t[2]]).collect()
 }
 
 /// Where a ray from `from` along `dir` meets a triangle wound toward it.
@@ -714,97 +706,34 @@ fn hit(from: glam::Vec3, dir: glam::Vec3, tri: &[glam::Vec3; 3]) -> Option<f32> 
     Some(e2.dot(q) / det)
 }
 
-/// The six faces of a box as triangles wound outward.
-fn box_faces(lo: glam::Vec3, hi: glam::Vec3) -> Vec<[glam::Vec3; 3]> {
-    let mut out = Vec::new();
-    for face in 0..6 {
-        let (o, u, v, _) = face_basis(face);
-        let c = |cu: f32, cv: f32| glam::Vec3::from(std::array::from_fn::<f32, 3, _>(|i| lo[i] + (o[i] + u[i] * cu + v[i] * cv) * (hi[i] - lo[i])));
-        out.push([c(0.0, 0.0), c(1.0, 0.0), c(1.0, 1.0)]);
-        out.push([c(0.0, 0.0), c(1.0, 1.0), c(0.0, 1.0)]);
-    }
-    out
-}
-
-/// Whether the first thing a ray from outside meets on its way to
-/// `point` is the outline, rather than the block it is round.
-fn outline_first(outline: &[[glam::Vec3; 3]], solid: &[[glam::Vec3; 3]], point: glam::Vec3, toward_eye: glam::Vec3) -> bool {
-    let dir = -toward_eye.normalize();
-    let from = point - dir * 4.0;
-    let nearest = |tris: &[[glam::Vec3; 3]]| tris.iter().filter_map(|t| hit(from, dir, t)).fold(f32::MAX, f32::min);
-    let (line, block) = (nearest(outline), nearest(solid));
-    line < f32::MAX && line <= block + 1e-5
-}
-
-/// **Every edge of the outline is one solid line, and every corner is
-/// closed, from wherever the edge can be seen.**
+/// **The outline is drawn round the model's own faces, not round its cell
+/// and not round anything else.**
 ///
-/// "Контур выделенного блока рисуется по одной грани на сторону и не
-/// учитывает углы." The outline was four flat strips inside each face,
-/// each lifted off its face along that face's own normal; at an edge the
-/// strip over the top and the strip over the side were lifted two
-/// different ways, and the block's own edge showed between them -- two
-/// dark lines with a pale one in the middle, and a notch at every corner.
-/// So this looks at every point along the twelve edges, and at the eight
-/// corners, from every side the edge is seen from (anywhere between its
-/// two faces, and leaning along it), and asks what a ray meets first.
+/// "Контур мебели и 3D-моделей должен идти по модели": a table was outlined
+/// as the box of its row, a metre cube of lines in the air round a board on
+/// four legs. The mask the line is kept off and the rim the line is drawn
+/// from are the target's faces, so every face the mesher draws for a table,
+/// a chest, a chair, a jug and a barrel that can be seen has to be among
+/// them -- else the line would cross that face -- and nothing may stand off
+/// the model, or the line would go round something that is not there.
 #[test]
-fn every_edge_and_corner_of_the_outline_is_one_solid_line_from_every_side() {
-    use glam::Vec3;
-    let lo = Vec3::new(CELL.0 as f32, CELL.1 as f32, CELL.2 as f32);
-    let hi = lo + Vec3::ONE;
-    let outline = outline_of(CELL, BLOCK_PLANKS);
-    let solid = box_faces(lo, hi);
-    let axes = [Vec3::X, Vec3::Y, Vec3::Z];
-    let mut gaps = Vec::new();
-    for along in 0..3 {
-        let (a, b) = ((along + 1) % 3, (along + 2) % 3);
-        for (sa, sb) in [(-1.0f32, -1.0f32), (-1.0, 1.0), (1.0, -1.0), (1.0, 1.0)] {
-            let (na, nb) = (axes[a] * sa, axes[b] * sb);
-            for step in 1..20 {
-                let mut point = (lo + hi) * 0.5 + (na + nb) * 0.5;
-                point[along] = lo[along] + step as f32 / 20.0;
-                for degrees in [8.0f32, 30.0, 45.0, 60.0, 82.0] {
-                    let r = degrees.to_radians();
-                    for lean in [-0.5f32, 0.0, 0.5] {
-                        let eye = na * r.cos() + nb * r.sin() + axes[along] * lean;
-                        if !outline_first(&outline, &solid, point, eye) {
-                            gaps.push((point, eye));
-                        }
-                    }
-                }
-            }
-        }
-    }
-    for corner in 0..8 {
-        let sign = |bit: usize| if corner >> bit & 1 == 1 { 1.0f32 } else { -1.0 };
-        let normal = Vec3::new(sign(0), sign(1), sign(2));
-        let point = (lo + hi) * 0.5 + normal * 0.5;
-        for eye in [normal, normal + Vec3::new(sign(0), 0.0, 0.0) * 2.0, normal + Vec3::new(0.0, sign(1), 0.0) * 2.0, normal + Vec3::new(0.0, 0.0, sign(2)) * 2.0] {
-            if !outline_first(&outline, &solid, point, eye) {
-                gaps.push((point, eye));
-            }
-        }
-    }
-    assert!(gaps.is_empty(), "{} sights of an edge or a corner see the block through the outline, e.g. {:?}", gaps.len(), &gaps[..gaps.len().min(4)]);
-}
-
-/// **A model is outlined round its parts, not round its cell.**
-///
-/// "Контур мебели и 3D-моделей должен идти по модели." A table was
-/// outlined as the box of its row -- the whole cell, a metre cube of
-/// lines standing in the air round a board on four legs. So every corner
-/// of every face the mesher draws for a table, a chest, a chair, a jug
-/// and a barrel has to be inside a bar of the outline, and nothing of
-/// the outline may stand further from the model than a bar reaches.
-#[test]
-fn a_model_is_outlined_round_its_parts_and_not_round_its_cell() {
+fn a_model_is_outlined_round_its_own_faces_and_not_round_its_cell() {
     use glam::Vec3;
     use primitive_shared::types::{faced, Facing, BLOCK_BARREL, BLOCK_CHAIR, BLOCK_CHEST, BLOCK_JUG, BLOCK_TABLE};
     for block in [BLOCK_TABLE, faced(BLOCK_CHEST, Facing::East), faced(BLOCK_CHAIR, Facing::South), BLOCK_JUG, BLOCK_BARREL] {
         let at = [CELL.0 as f32, CELL.1 as f32, CELL.2 as f32];
         let faces = model_faces(block, CELL, at, None, None).expect("a model");
-        let outline = outline_of(CELL, block);
+        let mut mining = Mining::new();
+        let tool = [None, Some(primitive_shared::types::BLOCK_IRON_AXE), Some(primitive_shared::types::BLOCK_IRON_PICKAXE)]
+            .into_iter()
+            .find(|&tool| primitive_shared::types::break_seconds_with(block, tool).is_some())
+            .flatten();
+        mining.update(Some((CELL, block)), true, 0.0, tool, Quality::PLAIN);
+        let (v, _) = outline_faces(&mining);
+        let outlined: Vec<[Vec3; 4]> = v
+            .chunks_exact(12)
+            .map(|face| [0, 1, 2, 3].map(|n| Vec3::from(face[n].position)))
+            .collect();
         let (mut lo, mut hi) = (Vec3::splat(f32::MAX), Vec3::splat(f32::MIN));
         for face in &faces {
             for (corner, _) in face {
@@ -812,17 +741,15 @@ fn a_model_is_outlined_round_its_parts_and_not_round_its_cell() {
                 hi = hi.max(Vec3::from(*corner));
             }
         }
-        let reach = SURFACE_OFFSET * 2.0 + 1e-4;
-        for tri in &outline {
-            for p in tri {
-                assert!(
-                    (p.cmpge(lo - Vec3::splat(reach)) & p.cmple(hi + Vec3::splat(reach))).all(),
-                    "{block}: the outline stands at {p}, outside the model's {lo}..{hi}"
-                );
-            }
+        for corner in outlined.iter().flatten() {
+            assert!(
+                (corner.cmpge(lo - Vec3::splat(1e-4)) & corner.cmple(hi + Vec3::splat(1e-4))).all(),
+                "{block}: the outline stands at {corner}, outside the model's {lo}..{hi}"
+            );
         }
-        // A corner of a face is framed when a ray straight at it, from
-        // outside the face, meets the outline before it meets the face.
+        assert!(hi.y - lo.y < 1.01 && hi.x - lo.x < 1.01 && hi.z - lo.z < 1.01, "{block}: the model itself is {lo}..{hi}");
+        // A face in plain sight -- nothing of the model just in front of its
+        // middle -- is a face of the outline, or the line crosses it.
         let solid: Vec<[Vec3; 3]> = faces
             .iter()
             .flat_map(|f| {
@@ -833,20 +760,15 @@ fn a_model_is_outlined_round_its_parts_and_not_round_its_cell() {
         for face in &faces {
             let c = face.map(|(p, _)| Vec3::from(p));
             let normal = (c[1] - c[0]).cross(c[2] - c[1]).normalize();
-            for corner in c {
-                let a = (corner - (c[0] + c[1] + c[2] + c[3]) * 0.25).normalize() * 0.3;
-                // A corner another part stands in front of -- a leg's top
-                // inside the board -- is not anything's to frame.
-                let dir = -(normal + a).normalize();
-                let from = corner - dir * 4.0;
-                if solid.iter().filter_map(|t| hit(from, dir, t)).any(|d| d < 4.0 - 1e-3) {
-                    continue;
-                }
-                assert!(
-                    outline_first(&outline, &solid, corner, normal + a),
-                    "{block}: the corner {corner} of a face toward {normal} is not outlined"
-                );
+            let centre = (c[0] + c[1] + c[2] + c[3]) * 0.25;
+            let from = centre + normal * 2.0;
+            if solid.iter().filter_map(|t| hit(from, -normal, t)).any(|d| d < 2.0 - 1e-3) || normal.y < -0.5 {
+                continue;
             }
+            assert!(
+                outlined.iter().any(|o| o.iter().all(|p| c.iter().any(|q| (*p - *q).length() < 1e-4))),
+                "{block}: the face at {centre} toward {normal} is in plain sight and not among the outline's"
+            );
         }
     }
 }
@@ -991,8 +913,7 @@ fn every_cell_of_a_big_rack_is_outlined_as_the_whole_rack() {
             let mut mining = Mining::new();
             mining.update(Some((cell, block)), true, 0.0, None, Quality::PLAIN);
             mining.fit_rack(block_at);
-            let (mut v, mut i) = (Vec::new(), Vec::new());
-            mining.build_overlay_into(glam::Vec3::ZERO, None, &mut v, &mut i);
+            let (v, _) = outline_faces(&mining);
             let (lo, hi) = extent(v.iter().map(|vertex| vertex.position));
             assert!(hi[along] - lo[along] > 1.8, "{facing:?} {cell:?}: outlined {:.2} along the ridge, not the rack's two cells", hi[along] - lo[along]);
             assert!(hi[1] - lo[1] > 1.8, "{facing:?} {cell:?}: outlined {:.2} high, not the rack's two cells", hi[1] - lo[1]);
@@ -1023,8 +944,7 @@ fn every_cell_of_a_big_rack_is_outlined_as_the_whole_rack() {
     let mut mining = Mining::new();
     mining.update(Some((CELL, lone)), true, 0.0, None, Quality::PLAIN);
     mining.fit_rack(|at| (at == CELL).then_some(lone));
-    let (mut v, mut i) = (Vec::new(), Vec::new());
-    mining.build_overlay_into(glam::Vec3::ZERO, None, &mut v, &mut i);
+    let (v, _) = outline_faces(&mining);
     let (lo, hi) = extent(v.iter().map(|vertex| vertex.position));
     assert!((0..3).all(|a| hi[a] - lo[a] < 1.2), "a lone rack was outlined {lo:?}..{hi:?}");
 }

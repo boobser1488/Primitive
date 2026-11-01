@@ -96,6 +96,7 @@ pub mod mesh;
 mod model_fit_tests;
 pub mod mesher;
 pub mod opt;
+pub mod outline;
 pub mod particles;
 pub mod plant_model;
 // What the water mirrors past one colour: the sky's picture, the screen's
