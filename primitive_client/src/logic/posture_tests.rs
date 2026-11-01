@@ -171,3 +171,39 @@ fn a_sleeper_is_told_the_night_is_waiting_on_the_others_only_once_it_should_have
     sleep.set_asleep(false);
     assert!(!sleep.waiting(), "a waking sleeper is still waiting for the night");
 }
+
+/// **The height a ridden horse keeps clear over its back is the rider's
+/// head** (`horse::RIDER_HEAD`): the seated eye over the saddle, as drawn,
+/// and the crown of a head over that. Set by hand in the shared crate, which
+/// cannot read the horse's model; if the saddle moves, this says so, rather
+/// than a rider's eye going into the lintel of a door the horse passes.
+#[test]
+fn a_riders_head_is_inside_the_height_the_horse_keeps_clear_for_it() {
+    use primitive_shared::geometry::PLAYER_HEIGHT;
+    use primitive_shared::horse::{HEIGHT, RIDER_HEAD, RIDER_LIFT};
+    let horse = glam::DVec3::new(0.5, 20.0, 0.5);
+    let eye = Resting::Astride.eye(horse + glam::DVec3::Y * f64::from(RIDER_LIFT));
+    let crown = eye.y + f64::from(PLAYER_HEIGHT - EYE_HEIGHT) - horse.y;
+    assert!(eye.y - horse.y > f64::from(HEIGHT), "a rider's eye is inside the horse");
+    assert!(crown <= f64::from(RIDER_HEAD) + 0.02, "the rider's head at {crown:.2} stands over the {RIDER_HEAD} kept clear");
+    assert!(crown >= f64::from(RIDER_HEAD) - 0.25, "{RIDER_HEAD} is kept clear for a head at {crown:.2}: doors a rider fits are refused");
+}
+
+/// **A rider under a low roof ducks under it, and nobody else does.** The
+/// eye in the saddle was in the stone of a stable's roof, the walls drawn
+/// from inside; in the open it stays where it was.
+#[test]
+fn a_rider_under_a_low_roof_sees_from_under_it_and_a_stander_is_not_moved() {
+    use primitive_shared::types::{BlockId, BLOCK_AIR, BLOCK_STONE};
+    let eye = glam::DVec3::new(0.5, 22.3, 0.5);
+    let roof = |_: i32, y: i32, _: i32| -> Option<BlockId> { Some(if y == 22 { BLOCK_STONE } else { BLOCK_AIR }) };
+    let ducked = Resting::Astride.ducked(eye, roof);
+    assert!(ducked.y < 22.0 - 0.1 + 1e-9, "the rider's eye stayed in the roof at {}", ducked.y);
+    assert!(ducked.y >= eye.y - 0.9 - 1e-9, "the rider ducked further than a body bends");
+    assert_eq!(Resting::Standing.ducked(eye, roof), eye, "a standing eye was moved");
+    let open = |_: i32, _: i32, _: i32| -> Option<BlockId> { Some(BLOCK_AIR) };
+    assert_eq!(Resting::Astride.ducked(eye, open), eye, "a rider in the open ducked");
+    // An underside a hair over the eye cuts the view as well.
+    let low = glam::DVec3::new(0.5, 21.95, 0.5);
+    assert!(Resting::Astride.ducked(low, roof).y <= 22.0 - 0.12 + 1e-9);
+}

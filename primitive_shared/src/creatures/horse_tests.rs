@@ -284,6 +284,68 @@ fn a_horse_mounted_where_its_box_does_not_fit_is_put_where_it_does_and_goes() {
     assert_eq!((buried.x, buried.z), (0.5, 0.5), "a buried horse was dragged out through the stone");
 }
 
+/// The owner: "на лошади можно въехать в стену головой, если проём
+/// маленький, и видеть через стены". The horse is a block and six tenths and
+/// fitted a door two blocks high; its rider's head, at two and a half, went
+/// into the wall over it. A door three high lets a rider through, and a
+/// horse mounted under a low roof is not frozen there (`rider_clear`).
+#[test]
+fn a_ridden_horse_will_not_carry_its_rider_into_the_wall_over_a_low_door() {
+    let door = |high: i32| {
+        let mut ground = Ground::flat();
+        for z in -3..=3 {
+            for y in 20..=24 {
+                if z != 0 || y >= 20 + high {
+                    ground.0.insert((4, y, z), BLOCK_STONE);
+                }
+            }
+        }
+        ground
+    };
+    let low = door(2);
+    let mut body = Mount::standing(0.5, 20.0, 0.5, 0.0, GALLOP_SECONDS);
+    assert!(fits(4.5, 20.0, 0.5, &|x, y, z| low.at(x, y, z)), "the test's door is too narrow for the horse itself");
+    ride(&low, &mut body, on(Gait::Trot), 3.0);
+    assert!(body.x + f64::from(RIDER_HALF_WIDTH) <= 4.0 + 1e-6, "the rider's head went into the lintel: x = {}", body.x);
+
+    let high = door(3);
+    let mut body = Mount::standing(0.5, 20.0, 0.5, 0.0, GALLOP_SECONDS);
+    ride(&high, &mut body, on(Gait::Trot), 3.0);
+    assert!(body.x > 6.0, "a door three blocks high stopped a rider: x = {}", body.x);
+
+    // Mounted under a roof two blocks up, it still walks out from under it.
+    let mut stable = Ground::flat();
+    for x in -1..=1 {
+        for z in -1..=1 {
+            stable.0.insert((x, 22, z), BLOCK_STONE);
+        }
+    }
+    let mut body = Mount::standing(0.5, 20.0, 0.5, 0.0, GALLOP_SECONDS);
+    assert!(!rider_clear(body.x, body.y, body.z, &|x, y, z| stable.at(x, y, z)));
+    ride(&stable, &mut body, on(Gait::Trot), 2.0);
+    assert!(body.x > 3.0, "a horse mounted in a low stable was frozen there: x = {}", body.x);
+}
+
+/// ...and a jump under a ceiling stops where the rider's head meets it.
+#[test]
+fn a_ridden_horse_jumping_under_a_ceiling_stops_where_its_riders_head_meets_it() {
+    let mut ground = Ground::flat();
+    for x in -2..=2 {
+        for z in -2..=2 {
+            ground.0.insert((x, 23, z), BLOCK_STONE);
+        }
+    }
+    let block = |x, y, z| ground.at(x, y, z);
+    let mut body = Mount::standing(0.5, 20.0, 0.5, 0.0, GALLOP_SECONDS);
+    let jump = Reins { forward: 0.0, turn: 0.0, gait: Gait::Walk, jump: true };
+    let mut top: f64 = 0.0;
+    for _ in 0..40 {
+        step(&mut body, jump, Fettle::FRESH, &block, 0.05);
+        top = top.max(body.y);
+    }
+    assert!(top + f64::from(RIDER_HEAD) <= 23.0 + 1e-3, "the rider's head went into the ceiling at the top of the jump: {top}");
+}
+
 #[test]
 fn it_stops_at_the_edge_of_the_world_that_is_loaded() {
     let ground = Ground::flat();

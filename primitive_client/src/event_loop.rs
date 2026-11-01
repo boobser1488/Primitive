@@ -3266,7 +3266,7 @@ pub(crate) fn run(
                     // standing height: see `logic::posture`. Only the view
                     // moves -- the aim still comes from `eye_position`,
                     // the point the server measures reach from.
-                    camera.position = resting.eye(player.position);
+                    camera.position = resting.ducked(resting.eye(player.position), |x, y, z| chunks.block_at(x, y, z));
                     // **Once a ride, how to get off it**, when the banner is
                     // free -- after "the horse is yours" rather than over it.
                     if let Some(horseback) = entities.horseback.as_mut() {

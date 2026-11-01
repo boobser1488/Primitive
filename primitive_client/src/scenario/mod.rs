@@ -1757,7 +1757,9 @@ impl Scenario {
             // and not the standing eye over the saddle's feet: a scenario
             // that rode with its eye half a block over the rider's was
             // asserting about a view no player has.
-            self.camera.position = crate::logic::posture::Resting::Astride.eye(self.player.position);
+            let astride = crate::logic::posture::Resting::Astride;
+            let eye = astride.eye(self.player.position);
+            self.camera.position = astride.ducked(eye, |x, y, z| self.chunks.block_at(x, y, z));
             // ...the climb eased in on the view, as `run` takes it off
             // (`Horseback::view_lag`), and the horse drawn where it is
             // ridden (`Entities::set_ridden`).

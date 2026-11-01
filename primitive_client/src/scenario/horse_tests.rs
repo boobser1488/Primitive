@@ -666,3 +666,72 @@ fn a_horse_ridden_forward_never_moves_back_against_its_rider_on_any_ground() {
     }
     assert!(failed.is_empty(), "the horse went back against its rider's push:\n{}", failed.join("\n"));
 }
+
+/// Whether the drawn eye is inside something solid: the walls seen from
+/// inside, and through them whatever is behind.
+fn eye_in_solid(s: &Scenario) -> bool {
+    let eye = s.camera.position + s.camera.shake.as_dvec3();
+    let (x, y, z) = (eye.x.floor() as i32, eye.y.floor() as i32, eye.z.floor() as i32);
+    s.chunks
+        .block_at(x, y, z)
+        .and_then(|id| primitive_shared::geometry::block_box(id, x, y, z))
+        .is_some_and(|(lo, hi)| (0..3).all(|i| f64::from(lo[i]) <= eye[i] && eye[i] <= f64::from(hi[i])))
+}
+
+/// The owner: "на лошади можно въехать в стену головой, если проём
+/// маленький, и видеть через стены". Up to a door two blocks high at a
+/// trot: the horse stops with its rider's head short of the lintel, the
+/// eye never in the stone and the server never correcting. The same door
+/// opened to three blocks is ridden through. And a horse mounted under a
+/// roof two blocks up walks out from under it, its rider ducked, the eye
+/// never in the roof.
+#[test]
+fn a_rider_is_stopped_at_a_low_door_never_sees_through_its_lintel_and_rides_through_a_high_one() {
+    use primitive_shared::horse::RIDER_HALF_WIDTH;
+    let mut s = Scenario::new();
+    let (x0, z) = FIELD;
+    s.stand_at(feet_on(x0, z));
+    let wall = x0 + 9;
+    s.fill((wall, GROUND + 1, z - 3), (wall, GROUND + 5, z + 3), t::BLOCK_STONE);
+    s.fill((wall, GROUND + 1, z - 1), (wall, GROUND + 2, z + 1), t::BLOCK_AIR);
+    let horse = saddled_horse(&mut s, x0, z, false);
+    mount(&mut s, horse);
+    s.hold(Action::Forward);
+    let mut inside = 0;
+    for _ in 0..(5.0 / FRAME) as usize {
+        s.frame();
+        inside += usize::from(eye_in_solid(&s));
+    }
+    let feet = s.horseback.as_ref().expect("fell off").feet();
+    s.shot("horse_door/low");
+    assert_eq!(inside, 0, "the eye was in the stone for {inside} frames: {}", super::tests::horse_story(&s));
+    assert!(
+        feet.x + f64::from(RIDER_HALF_WIDTH) <= f64::from(wall) + 0.01,
+        "the horse carried its rider's head into the lintel: {}",
+        super::tests::horse_story(&s)
+    );
+    assert!(feet.x > f64::from(wall) - 2.0, "the horse stopped well short of the door: {}", super::tests::horse_story(&s));
+
+    s.fill((wall, GROUND + 3, z - 1), (wall, GROUND + 3, z + 1), t::BLOCK_AIR);
+    let through = s.until(5.0, |s| s.horseback.as_ref().is_some_and(|h| h.feet().x > f64::from(wall + 2)));
+    assert!(through, "a door three blocks high stopped the rider: {}", super::tests::horse_story(&s));
+    assert!(s.corrections.is_empty(), "the server corrected the rider: {:?}", s.corrections);
+
+    // A stable: a roof two blocks up over the horse where it stands.
+    s.release(Action::Forward);
+    s.seconds(1.0);
+    let at = s.horseback.as_ref().expect("fell off").feet();
+    let (hx, hz) = (at.x.floor() as i32, at.z.floor() as i32);
+    s.fill((hx - 1, GROUND + 3, hz - 1), (hx + 1, GROUND + 3, hz + 1), t::BLOCK_STONE);
+    s.seconds(0.5);
+    let mut under = 0;
+    s.hold(Action::Forward);
+    for _ in 0..(3.0 / FRAME) as usize {
+        s.frame();
+        under += usize::from(eye_in_solid(&s));
+    }
+    s.shot("horse_door/stable");
+    assert_eq!(under, 0, "the eye was in the stable's roof for {under} frames");
+    let out = s.horseback.as_ref().expect("fell off").feet();
+    assert!(out.x > at.x + 2.0, "the horse mounted under a low roof was frozen there: {}", super::tests::horse_story(&s));
+}

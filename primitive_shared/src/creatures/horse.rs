@@ -599,8 +599,48 @@ pub fn fits<F>(x: f64, y: f64, z: f64, block: &F) -> bool
 where
     F: Fn(i32, i32, i32) -> Option<BlockId>,
 {
-    let lo = [x - f64::from(HALF_WIDTH), y, z - f64::from(HALF_WIDTH)];
-    let hi = [x + f64::from(HALF_WIDTH), y + f64::from(HEIGHT), z + f64::from(HALF_WIDTH)];
+    box_clear(x, z, HALF_WIDTH, y, y + f64::from(HEIGHT), block)
+}
+
+/// **Where the top of a rider's head is, over the horse's hooves**: the
+/// seat (`animal_model::saddle_top`, a block and a half), a seated eye over
+/// it (`posture::SEATED_EYE`) and the crown of the head over that. Pinned
+/// against the drawn rider by the client's
+/// `a_riders_head_is_inside_the_height_the_horse_keeps_clear_for_it`.
+pub const RIDER_HEAD: f32 = 2.55;
+/// Half the width of the rider's head and shoulders, the column over the
+/// horse's back that has to be clear for them.
+pub const RIDER_HALF_WIDTH: f32 = 0.25;
+
+/// Whether a rider's head and shoulders have room over a horse standing
+/// here: the column over its back up to `RIDER_HEAD`.
+///
+/// **Separate from `fits`, and asked only of a move.** The horse's own box
+/// is the horse; a rider made part of it would make a horse mounted in a
+/// low stable a horse that does not fit where it stands, and `step` freezes
+/// one of those -- "лошадь не двигается вообще" was that once already. So a
+/// horse may not carry its rider *into* a lintel (`step`), and one mounted
+/// under a roof still walks out from under it.
+///
+/// Without it the horse fitted a door two blocks high, being a block and
+/// six tenths, and its rider's head went into the wall over it: the eye in
+/// the stone, and through the stone the caves under the world.
+pub fn rider_clear<F>(x: f64, y: f64, z: f64, block: &F) -> bool
+where
+    F: Fn(i32, i32, i32) -> Option<BlockId>,
+{
+    box_clear(x, z, RIDER_HALF_WIDTH, y + f64::from(HEIGHT), y + f64::from(RIDER_HEAD), block)
+}
+
+/// Whether a box `half` either side of (x, z), from `bottom` to `top`, has
+/// nothing solid in it. `fits` and `rider_clear` both.
+fn box_clear<F>(x: f64, z: f64, half: f32, bottom: f64, top: f64, block: &F) -> bool
+where
+    F: Fn(i32, i32, i32) -> Option<BlockId>,
+{
+    let y = bottom;
+    let lo = [x - f64::from(half), y, z - f64::from(half)];
+    let hi = [x + f64::from(half), top, z + f64::from(half)];
     for cx in lo[0].floor() as i32..=(hi[0] - 1e-6).floor() as i32 {
         for cz in lo[2].floor() as i32..=(hi[2] - 1e-6).floor() as i32 {
             for cy in (lo[1] + 1e-6).floor() as i32 - 1..=(hi[1] - 1e-6).floor() as i32 {
@@ -945,13 +985,18 @@ where
 
     // ---- the move, an axis at a time ----
     let mut balked = false;
+    let rider_clear_now = rider_clear(body.x, body.y, body.z, block);
     for axis in [0usize, 2] {
         let delta = f64::from(if axis == 0 { body.vx } else { body.vz } * dt);
         if delta == 0.0 {
             continue;
         }
         let (nx, nz) = if axis == 0 { (body.x + delta, body.z) } else { (body.x, body.z + delta) };
-        if fits(nx, body.y, nz, block) {
+        // **Not with its rider's head into the wall over a door** (`rider_clear`)
+        // -- asked only where the head is clear now, so a horse mounted under
+        // a roof is not frozen there.
+        let headroom = |x: f64, y: f64, z: f64| !rider_clear_now || rider_clear(x, y, z, block);
+        if fits(nx, body.y, nz, block) && headroom(nx, body.y, nz) {
             body.x = nx;
             body.z = nz;
             continue;
@@ -960,7 +1005,7 @@ where
         // the water onto the bank, from where it floats (`SWIM_CLIMB`).
         let reach = if swimming { SWIM_CLIMB } else { STEP_UP };
         let climbed = if body.on_ground || swimming {
-            step_up_to((body.x, body.y, body.z), (nx, nz), reach, block)
+            step_up_to((body.x, body.y, body.z), (nx, nz), reach, block).filter(|&top| headroom(nx, top, nz))
         } else {
             None
         };
@@ -977,8 +1022,11 @@ where
         balked = true;
     }
     let dy = f64::from(body.vy * dt);
+    // A jump stops where the rider's head meets the ceiling, as the horse's
+    // own back would -- for `rider_clear`'s reason, only where it is clear.
+    let rises = |up: f64| fits(body.x, body.y + up, body.z, block) && (up <= 0.0 || !rider_clear_now || rider_clear(body.x, body.y + up, body.z, block));
     if dy != 0.0 {
-        if fits(body.x, body.y + dy, body.z, block) {
+        if rises(dy) {
             body.y += dy;
             body.on_ground = false;
         } else {
@@ -987,7 +1035,7 @@ where
             let (mut ok, mut bad) = (0.0f64, dy);
             for _ in 0..12 {
                 let mid = (ok + bad) * 0.5;
-                if fits(body.x, body.y + mid, body.z, block) {
+                if rises(mid) {
                     ok = mid;
                 } else {
                     bad = mid;

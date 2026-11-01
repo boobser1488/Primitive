@@ -128,6 +128,48 @@ impl Resting {
         feet + offset.as_dvec3()
     }
 
+    /// **A rider under a lintel ducks**: an eye in the saddle that is in a
+    /// block, or nearer the underside of one than the view's near plane, is
+    /// put under it -- as far as a rider bent along the neck, `DUCK` and no
+    /// further. Every other body leaves the eye where `eye` put it.
+    ///
+    /// A ridden horse does not carry its rider into a wall
+    /// (`horse::rider_clear`), but it is not frozen under a roof it was
+    /// mounted beneath, and there the eye was in the stone: the walls drawn
+    /// from inside, and through them the caves. The view only, like the
+    /// posture's own eye -- what the server measures reach from is
+    /// `eye_position`.
+    pub fn ducked<F>(self, eye: glam::DVec3, block: F) -> glam::DVec3
+    where
+        F: Fn(i32, i32, i32) -> Option<primitive_shared::types::BlockId>,
+    {
+        /// How far a rider bends: flat along the neck.
+        const DUCK: f64 = 0.9;
+        /// Kept between the eye and the underside it ducked under: more than
+        /// the near plane, or the block is cut open from below.
+        const CLEAR: f64 = 0.12;
+        if !matches!(self, Resting::Astride) {
+            return eye;
+        }
+        // The underside of what is in a cell, if it reaches over the eye: a
+        // slab lying in the lower half of the eye's cell is under it.
+        let over = |y: f64| {
+            let (x, cy, z) = (eye.x.floor() as i32, y.floor() as i32, eye.z.floor() as i32);
+            block(x, cy, z)
+                .and_then(|id| primitive_shared::geometry::block_box(id, x, cy, z))
+                .filter(|&(_, hi)| f64::from(hi[1]) > eye.y)
+                .map(|(lo, _)| f64::from(lo[1]))
+        };
+        // The cell the eye is in, and the one over it within reach of the
+        // near plane: an underside a hair over the eye still cuts the view.
+        let underside = [over(eye.y), over(eye.y + CLEAR)].into_iter().flatten().fold(f64::MAX, f64::min);
+        if underside == f64::MAX || underside - CLEAR >= eye.y {
+            return eye;
+        }
+        let y = (underside - CLEAR).max(eye.y - DUCK);
+        glam::DVec3::new(eye.x, y, eye.z)
+    }
+
     /// The camera's yaw and pitch on lying down: from the pillow, along the
     /// bed toward its foot. `None` for anything but lying.
     pub fn look_on_lying_down(self) -> Option<(f32, f32)> {
