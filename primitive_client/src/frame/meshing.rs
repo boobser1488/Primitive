@@ -485,7 +485,7 @@ pub(crate) fn dispatch_meshing(
         cache.set_pottery(chunks.pit_pottery_in(pos));
         // ...and the water its holders hold, which the blocks do not say
         // either (`primitive_shared::held`).
-        cache.set_held(chunks.held_in(pos));
+        cache.set_held_around(pos, |p| chunks.held_in(p));
         // ...and which chests here have their lid in the frame's hands
         // rather than in this mesh (`ServerMessage::ChestLid`).
         cache.set_swung_lids(chunks.lids_in(pos));

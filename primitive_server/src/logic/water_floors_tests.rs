@@ -57,7 +57,7 @@ fn total(world: &TestWorld) -> u32 {
     let mut sum = 0;
     for x in -REACH..=REACH {
         for z in -REACH..=REACH {
-            for y in 0..=3 {
+            for y in 0..=7 {
                 sum += u32::from(water_in(world, (x, y, z)));
             }
         }
@@ -227,6 +227,36 @@ fn water_poured_over_a_lip_falls_into_it_rather_than_standing_on_its_top_a_cell_
     assert_eq!(fluid::depth(world.get(0, 2, 0)), 2, "the rest is not standing over the lip");
     // Its blades are under water now: the lip is mown, and still a lip.
     assert_eq!(primitive_shared::garden::regrown(world.get(0, 1, 0)), lip);
+}
+
+#[test]
+fn water_over_a_terrace_of_lips_and_a_stone_strip_beside_it_comes_to_one_level() {
+    // The scenario's well (`waterflow_tests`): nine quarter lips and a strip
+    // of bare stone floor along one side, four cells of water let in over
+    // the middle lip. At rest the surface over the lips and over the stone is
+    // one surface, to within an eighth.
+    let world = stone_box();
+    let mut sim = Water::new();
+    let lip = dig::lowered(BLOCK_GRASS, 1);
+    for x in 0..=3 {
+        for z in 0..=2 {
+            world.put(x, 1, z, if x < 3 { lip } else { BLOCK_AIR });
+            for y in 2..=6 {
+                world.put(x, y, z, BLOCK_AIR);
+            }
+        }
+    }
+    for y in 2..=5 {
+        world.put(1, y, 1, BLOCK_WATER);
+        sim.on_block_changed(1, y, 1);
+    }
+    let before = total(&world);
+    settle(&mut sim, &world, 20_000);
+    assert_eq!(sim.pending(), 0);
+    assert_eq!(total(&world), before);
+    let levels: Vec<u8> = (0..=3).flat_map(|x| (0..=2).map(move |z| (x, 1, z))).map(|c| surface_of(&world, c)).collect();
+    let (low, high) = (*levels.iter().min().unwrap(), *levels.iter().max().unwrap());
+    assert!(high <= low + 1, "the water over the lips and the stone rests at {levels:?}");
 }
 
 #[test]

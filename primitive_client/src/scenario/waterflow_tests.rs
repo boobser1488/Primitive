@@ -58,6 +58,16 @@ fn water_drawn_in(s: &Scenario, cell: (i32, i32, i32)) -> usize {
         .count()
 }
 
+/// The heights (world y) of every corner of the upward surface of water
+/// drawn over `cell`, highest first: where the surface the eye sees there
+/// is. Empty where none is drawn.
+fn water_tops_in(s: &Scenario, cell: (i32, i32, i32)) -> Vec<f32> {
+    let mut tops: Vec<f32> = surface_corners(s, &[cell]).into_values().flatten().collect();
+    tops.sort_by(|a, b| b.total_cmp(a));
+    tops.dedup_by(|a, b| (*a - *b).abs() < 1e-4);
+    tops
+}
+
 /// A block laid by the ordinary right click on the top of the cell under
 /// `cell`, and waited for on the server.
 fn lay_by_hand(s: &mut Scenario, block: BlockId, cell: (i32, i32, i32)) {
@@ -392,30 +402,62 @@ fn water_let_onto_a_terrace_of_quarter_lips_lies_on_the_turf_and_not_a_cell_abov
     // wall to the flow, so water that ran onto one stood in the cell over it
     // -- on that cell's floor, three quarters of a block above the turf it
     // was running over, drawn as a slab of water floating over the meadow.
-    // A bucket's worth let onto a walled terrace of quarter lips lies on the
-    // turf now, in the lips' own cells (`held::floor`).
+    // Water let into a walled well floored with quarter lips, and with a
+    // strip of bare stone floor along one side of it, lies on the turf now,
+    // in the lips' own cells (`held::floor`), level with the water over the
+    // stone beside it -- which is the same water, a quarter deeper.
     let mut s = Scenario::new();
     s.server().console_command("/time noon");
     let (x0, z0) = FIELD;
     let g = GROUND;
-    s.stand_at(feet_on(x0 + 2, z0 + 5));
-    // A well of stone three across and two deep over the terrace, so what
-    // is let in stays on it.
-    s.fill((x0 - 1, g - 2, z0 - 1), (x0 + 3, g + 3, z0 + 3), t::BLOCK_STONE);
-    s.fill((x0 - 1, g + 4, z0 - 1), (x0 + 3, g + 6, z0 + 3), t::BLOCK_AIR);
+    s.stand_at(feet_on(x0 + 2, z0 + 6));
+    // The well: four across, a course of stone round it over the terrace,
+    // so what is let in stays on it and an eye on the rim sees in.
+    s.fill((x0 - 1, g - 2, z0 - 1), (x0 + 4, g + 2, z0 + 3), t::BLOCK_STONE);
+    s.fill((x0 - 1, g + 3, z0 - 1), (x0 + 6, g + 6, z0 + 5), t::BLOCK_AIR);
     let lip = primitive_shared::dig::lowered(t::BLOCK_GRASS, 1);
     let terrace: Vec<(i32, i32, i32)> = (x0..=x0 + 2).flat_map(|x| (z0..=z0 + 2).map(move |z| (x, g + 1, z))).collect();
+    let strip: Vec<(i32, i32, i32)> = (z0..=z0 + 2).map(|z| (x0 + 3, g + 1, z)).collect();
     s.build(&terrace.iter().map(|&c| (c, lip)).collect::<Vec<_>>());
-    s.fill((x0, g + 2, z0), (x0 + 2, g + 3, z0 + 2), t::BLOCK_AIR);
+    s.fill((x0 + 3, g + 1, z0), (x0 + 3, g + 1, z0 + 2), t::BLOCK_AIR);
+    s.fill((x0, g + 2, z0), (x0 + 3, g + 2, z0 + 2), t::BLOCK_AIR);
     s.seconds(1.0);
-    // Two cells of water let onto the middle of it: sixteen eighths, which
-    // the nine lips -- six eighths of room each -- take all of.
-    s.server().place_block(x0 + 1, g + 2, z0 + 1, t::BLOCK_WATER);
-    s.server().place_block(x0 + 1, g + 3, z0 + 1, t::BLOCK_WATER);
-    s.seconds(20.0);
-    let middle = DVec3::new(f64::from(x0) + 1.5, f64::from(g) + 1.3, f64::from(z0) + 1.5);
-    shot_from(&mut s, middle + DVec3::new(2.4, 3.4, 2.9), middle, "waterflow/water_on_quarter_lips");
+    // Four cells of water let in along the middle row, a cell over the
+    // terrace and the strip: thirty-two eighths.
+    // Level over the lips' tops (two eighths up) and the stone strip, the
+    // surface stands at about four: two eighths over each lip, four over
+    // the stone.
+    const LET_IN: u32 = 32;
+    for dx in 0..=3 {
+        s.server().place_block(x0 + dx, g + 2, z0 + 1, t::BLOCK_WATER);
+    }
+    // Until it has stood still for five seconds: what is looked at is the
+    // water at rest, not a step of it on the way.
+    let reading = |s: &Scenario| -> Vec<u8> {
+        let mut cells: Vec<u8> = terrace.iter().map(|&(x, y, z)| s.server().held_water_at(x, y, z).unwrap_or(0)).collect();
+        cells.extend(strip.iter().map(|&(x, y, z)| s.server().block_at(x, y, z).map_or(0, fluid::depth)));
+        cells
+    };
+    let mut last = reading(&s);
+    let mut still = 0.0;
+    for _ in 0..90 {
+        s.seconds(1.0);
+        let now = reading(&s);
+        still = if now == last { still + 1.0 } else { 0.0 };
+        last = now;
+        if still >= 5.0 {
+            break;
+        }
+    }
+    println!("[lips] at rest after waiting: {last:?} (nine lips, then the three stone cells)");
+    assert!(still >= 5.0, "the water over the lips never came to rest: {last:?}");
+    let middle = DVec3::new(f64::from(x0) + 2.0, f64::from(g) + 1.3, f64::from(z0) + 1.5);
+    // At a standing eye's height on the rim, a step back from its edge.
+    shot_from(&mut s, DVec3::new(f64::from(x0) + 5.5, f64::from(g + 3) + 1.62, f64::from(z0) + 4.5), middle, "waterflow/water_on_quarter_lips");
     shot_from(&mut s, middle + DVec3::new(0.3, 3.6, 0.6), middle, "waterflow/water_on_quarter_lips_from_above");
+    // Low over the water, inside the well, along the lips toward the strip.
+    let low = DVec3::new(f64::from(x0) + 0.3, f64::from(g) + 1.95, f64::from(z0) + 0.3);
+    shot_from(&mut s, low, DVec3::new(f64::from(x0) + 3.0, f64::from(g) + 1.3, f64::from(z0) + 2.5), "waterflow/water_on_quarter_lips_low");
 
     let over: Vec<_> = terrace
         .iter()
@@ -423,12 +465,90 @@ fn water_let_onto_a_terrace_of_quarter_lips_lies_on_the_turf_and_not_a_cell_abov
         .filter(|&(_, d)| d > 0)
         .collect();
     assert!(over.is_empty(), "water stands a cell over the lips, on that cell's floor: {over:?}");
-    let held: u32 = terrace.iter().map(|&(x, y, z)| u32::from(s.server().held_water_at(x, y, z).unwrap_or(0))).sum();
-    assert_eq!(held, 16, "the lips do not hold the sixteen eighths let onto them");
+    let in_lips: u32 = terrace.iter().map(|&(x, y, z)| u32::from(s.server().held_water_at(x, y, z).unwrap_or(0))).sum();
+    let on_stone: u32 = strip.iter().map(|&(x, y, z)| u32::from(s.server().block_at(x, y, z).map_or(0, fluid::depth))).sum();
+    println!("[lips] {in_lips} eighths over the lips, {on_stone} over the stone, {LET_IN} let in");
+    assert_eq!(in_lips + on_stone, LET_IN, "water was made or lost: {in_lips} over the lips and {on_stone} over the stone");
+    let stone_level = strip.iter().map(|&(x, y, z)| s.server().block_at(x, y, z).map_or(0, fluid::depth)).max().unwrap_or(0);
+    let turf_top = g as f32 + 1.25;
     for &cell in &terrace {
-        assert!(water_drawn_in(&s, (cell.0, cell.1 + 1, cell.2)) == 0, "water is drawn a cell over the lip at {cell:?}");
         let held = s.server().held_water_at(cell.0, cell.1, cell.2).unwrap_or(0);
-        assert!(held == 0 || water_drawn_in(&s, cell) > 0, "the lip at {cell:?} holds {held} eighths and none is drawn in it");
+        assert_eq!(s.chunks.held_water(cell.0, cell.1, cell.2), held, "the client holds other water at {cell:?} than the server");
+        assert!(held > 0 && 2 + held + 1 >= stone_level, "the lip at {cell:?} holds {held} eighths beside water {stone_level} deep on the stone");
+        assert!(water_drawn_in(&s, (cell.0, cell.1 + 1, cell.2)) == 0, "water is drawn a cell over the lip at {cell:?}");
+        // **Drawn where it is**: a surface at the lip's top and the water
+        // over it, clear of the turf -- not at the cell's floor, not inside
+        // the turf. Its corners are averaged with the water round them, so
+        // within an eighth (0.11) of the cell's own level.
+        let level = f32::from(2 + held);
+        let expected = cell.1 as f32 + level / 8.0 * (1.0 - fluid::SURFACE_DROP);
+        let tops = water_tops_in(&s, cell);
+        println!("[lips] {cell:?} server {held} client {} surface corners {tops:?} expected {expected}", s.chunks.held_water(cell.0, cell.1, cell.2));
+        assert!(!tops.is_empty(), "the lip at {cell:?} holds {held} eighths and no surface is drawn over it");
+        for y in tops {
+            assert!(
+                (y - expected).abs() < 0.12 && y > turf_top + 0.05,
+                "the water over the lip at {cell:?} is drawn at {y}: expected {expected}, the turf's top is {turf_top}"
+            );
+        }
+    }
+    // **One surface, not a staircase of flat cells**: wherever two cells of
+    // the pool meet at a corner, they meet at one height. Drawn flat at its
+    // own level, each lip met the next in a step, and between two cells of
+    // water no wall is drawn -- the step was a slot down to the dry turf,
+    // photographed as a dry stripe across the pool.
+    let corners = surface_corners(&s, &terrace.iter().chain(&strip).copied().collect::<Vec<_>>());
+    for (at, heights) in &corners {
+        let (low, high) = heights.iter().fold((f32::MAX, f32::MIN), |(l, h), &y| (l.min(y), h.max(y)));
+        assert!(high - low < 1e-3, "the pool's surface parts at the corner {at:?}: {heights:?}");
     }
     no_corrections(&s);
+}
+
+/// Every upward-facing corner of water drawn over `cells`, by the grid point
+/// it stands on: the heights two cells meeting at a point give it.
+fn surface_corners(s: &Scenario, cells: &[(i32, i32, i32)]) -> std::collections::HashMap<(i32, i32), Vec<f32>> {
+    let mut corners: std::collections::HashMap<(i32, i32), Vec<f32>> = std::collections::HashMap::new();
+    for &cell in cells {
+        let pos = ChunkPos::from_world(cell.0, cell.2);
+        let mesh = s.mesh(pos);
+        let origin = [pos.x as f32 * 16.0, 0.0, pos.z as f32 * 16.0];
+        for tri in mesh.indices[mesh.sprite_end as usize..].chunks(3) {
+            let v: Vec<[f32; 3]> = tri
+                .iter()
+                .map(|&i| {
+                    let p = mesh.vertices[i as usize].position;
+                    [p[0] + origin[0], p[1], p[2] + origin[2]]
+                })
+                .collect();
+            if !upward(&v) || !v.iter().all(|p| in_column(p, cell)) {
+                continue;
+            }
+            for p in &v {
+                let at = (p[0].round() as i32, p[2].round() as i32);
+                if (p[0] - at.0 as f32).abs() < 1e-3 && (p[2] - at.1 as f32).abs() < 1e-3 {
+                    let list = corners.entry(at).or_default();
+                    if !list.iter().any(|&y| (y - p[1]).abs() < 1e-5) {
+                        list.push(p[1]);
+                    }
+                }
+            }
+        }
+    }
+    corners
+}
+
+/// Is this triangle a piece of a surface -- facing up, or near it -- rather
+/// than a wall?
+fn upward(v: &[[f32; 3]]) -> bool {
+    let (a, b) = ([v[1][0] - v[0][0], v[1][1] - v[0][1], v[1][2] - v[0][2]], [v[2][0] - v[0][0], v[2][1] - v[0][1], v[2][2] - v[0][2]]);
+    let n = [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
+    let len = (n[0] * n[0] + n[1] * n[1] + n[2] * n[2]).sqrt();
+    len > 1e-6 && n[1].abs() / len > 0.9
+}
+
+/// Is `p` over the column of `cell`, edges included, and within its height?
+fn in_column(p: &[f32; 3], cell: (i32, i32, i32)) -> bool {
+    const E: f32 = 1e-3;
+    p[0] > cell.0 as f32 - E && p[0] < cell.0 as f32 + 1.0 + E && p[2] > cell.2 as f32 - E && p[2] < cell.2 as f32 + 1.0 + E && p[1] > cell.1 as f32 && p[1] <= cell.1 as f32 + 1.0
 }
