@@ -358,3 +358,34 @@ fn the_arrows_walk_the_grid_the_page_keys_turn_the_section_and_enter_makes_the_c
     screen.navigate(Nav::PrevSection, &inventory);
     assert_eq!(screen.section(), Section::Materials);
 }
+
+/// **Pebbles of any rock are pebbles on the card**, for every row that takes
+/// them. A friend of the owner's with a pack of limestone pebbles read the
+/// stone axe's and the pick's heads as short of stones -- "не показывает,
+/// что у тебя хватает камушков на каменный топор и кирку (да и вообще все
+/// крафты с ними)". A row naming the common pebble takes any rock's
+/// (`ground::stands_in_for`), so the card has to count them all, and the
+/// grid has to offer the row.
+#[test]
+fn a_pack_of_limestone_pebbles_is_enough_on_the_card_for_every_row_that_takes_pebbles() {
+    use primitive_shared::types::{BLOCK_LIMESTONE_PEBBLE, BLOCK_PEBBLE};
+    let mut inventory = Inventory::new();
+    inventory.add(BLOCK_LIMESTONE_PEBBLE, 40);
+    inventory.add(BLOCK_STICK, 10);
+    inventory.add(BLOCK_FIBER, 10);
+    // The rows the grid shows that take pebbles: a retired row (`knapped
+    // stone`) and a row that makes rubble take only the stone they name, by
+    // design (`crafting::other_ground`).
+    let known = Discovered::from_kinds(inventory.slots().iter().flatten().map(|s| s.block));
+    let offered = shown(&inventory, &known, Section::All);
+    for name in ["axe head", "pick head"] {
+        assert!(offered.contains(&recipe_named(name)), "the grid does not offer \"{name}\" to a pack of limestone pebbles");
+    }
+    for recipe in offered.iter().map(|&i| &RECIPES[i]) {
+        let Some(&(_, need)) = recipe.inputs.iter().find(|&&(b, _)| b == BLOCK_PEBBLE) else { continue };
+        let lines = card_lines(&inventory, recipe, Heat::NONE, Language::English, false);
+        let pebbles = lines.iter().find(|l| l.block == Some(BLOCK_PEBBLE)).expect("a pebble line");
+        assert!(pebbles.enough, "\"{}\" reads limestone pebbles as short: {pebbles:?}", recipe.name);
+        assert!(pebbles.words.ends_with(&format!("40/{need}")), "\"{}\" counts {:?}", recipe.name, pebbles.words);
+    }
+}
