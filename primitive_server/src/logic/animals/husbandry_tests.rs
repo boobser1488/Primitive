@@ -217,7 +217,12 @@ fn a_tame_sheep_follows_grain_and_walks_home_when_the_grain_is_put_away() {
     holding(&mut animals, None);
     run(&mut animals, &world, &at(15.5, 0.5), 40.0, NOON);
     let home = animals.position(sheep).expect("alive");
-    assert!(home.0.hypot(home.2) <= KEPT_LEASH + 2.0, "it did not go home: {home:?}");
+    // Three past the leash, not two: inside it the sheep grazes where it
+    // likes and is turned back at the leash, and a turn back is now a stop
+    // and a turn on the spot (`motion::turn`) -- half a block of braking
+    // further out than the old arc, which began bending the tick it was
+    // asked. It was 7.04 at the moment this looks, from fifteen.
+    assert!(home.0.hypot(home.2) <= KEPT_LEASH + 3.0, "it did not go home: {home:?}");
 }
 
 #[test]

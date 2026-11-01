@@ -52,7 +52,13 @@ fn a_fleeing_deer_makes_for_the_trees_and_stops_once_it_is_out_of_sight() {
     }
     let deer = animals.find(id).expect("alive");
     assert!(deer.cover.is_some(), "it saw no cover in a copse five blocks off");
-    for _ in 0..20 {
+    // A second and a quarter. It was a second when a frightened deer could
+    // be facing the person and running for the trees in the same tick; now
+    // it checks and comes round before it goes (`motion::turn`,
+    // `brake_for_turn`), and at one second it was a hand short of the line
+    // on its way north-east -- the direction this asks about, a stride
+    // later.
+    for _ in 0..25 {
         animals.step(&world, &hunter, 0.05, NOON);
     }
     let deer = animals.find(id).expect("alive");

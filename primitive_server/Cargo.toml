@@ -66,3 +66,7 @@ primitive_modapi = { path = "../primitive_modapi", optional = true }
 # it is the same crate the server already links when `mods` is on.
 primitive_modapi = { path = "../primitive_modapi" }
 primitive_shared = { path = "../primitive_shared" }
+# The turning tests draw the path an animal took as a picture
+# (`animals/tests/turning.rs`): the same crate and features the client
+# already builds, so it brings no new crate into the lock file.
+image = { version = "0.24", default-features = false, features = ["png"] }

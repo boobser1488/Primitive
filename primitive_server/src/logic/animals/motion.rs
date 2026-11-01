@@ -233,14 +233,6 @@ pub(super) fn walk(animal: &mut Animal, world: &dyn BlockWorld, dt: f32) -> f32 
         animal.turn_rate = (animal.turn_rate + (desired - animal.turn_rate).clamp(-roll, roll)).clamp(-rate_cap, rate_cap);
         animal.yaw = (animal.yaw + animal.turn_rate * dt).rem_euclid(std::f32::consts::TAU);
     } else {
-        animal.turn_rate = 0.0;
-        // **A bird opening its wings to go turns to where it is going**,
-        // on the spot: a flush leaves away from the fright, not wherever the
-        // bird was facing while it pecked. Without it a grouse facing the
-        // player who flushed it went up toward them and spent its first
-        // second in the air banking round -- inside their reach.
-        let most = if winding { most.max(WINDING_TURN) } else { most };
-        animal.yaw = turn_towards(animal.yaw, animal.wants_yaw, most * dt);
         // **A body cannot be turned and driven at once.**
         //
         // Four legs push along the body's own length, so a body pointing
@@ -274,8 +266,9 @@ pub(super) fn walk(animal: &mut Animal, world: &dyn BlockWorld, dt: f32) -> f32 
         // own follow test are both about an animal getting somewhere at a
         // walk in the time a test gives it.
         let speed = animal.velocity.0.hypot(animal.velocity.2);
-        let running = matches!(animal.mind, Mind::Flee | Mind::Chase | Mind::Charge);
-        if running && speed > STANDING_STILL {
+        // Read off the nose before this tick's turn, which is made below
+        // once the speed it is asking for is settled (`turn`).
+        if running_mind(animal.mind) && speed > STANDING_STILL {
             let heading = animal.velocity.2.atan2(animal.velocity.0);
             let off = (animal.yaw - heading).rem_euclid(std::f32::consts::TAU);
             let off = off.min(std::f32::consts::TAU - off);
@@ -334,6 +327,34 @@ pub(super) fn walk(animal: &mut Animal, world: &dyn BlockWorld, dt: f32) -> f32 
         }
     }
 
+    // **And now it turns** -- after everything above has settled how fast it
+    // means to go, because how fast it can come round depends on it: see
+    // `turn`, and the comparison at `GROUND_TURN_ACCEL`.
+    let heft = if animal.species.flies() { 1.0 } else { agility };
+    if airborne_bird {
+        // Banked above.
+    } else if winding || animal.species.sidles() {
+        // **A bird opening its wings to go turns to where it is going**,
+        // on the spot: a flush leaves away from the fright, not wherever the
+        // bird was facing while it pecked. Without it a grouse facing the
+        // player who flushed it went up toward them and spent its first
+        // second in the air banking round -- inside their reach.
+        //
+        // **...and a sidler has no front to bring round** (`nimbleness` says
+        // why a crab is exempt from a body's width): it keeps the plain turn,
+        // and the turn it carries into the air or the water is none.
+        animal.turn_rate = 0.0;
+        let most = if winding { most.max(WINDING_TURN) } else { most };
+        animal.yaw = turn_towards(animal.yaw, animal.wants_yaw, most * dt);
+    } else {
+        // Not a committed charge: it does not mean to turn, and its mark is
+        // where it goes whatever the nose says (`CHARGE_TURN_RATE`).
+        if !committed {
+            wanted = brake_for_turn(animal, wanted, running_mind(animal.mind));
+        }
+        turn(animal, Turn { most, quickness: agility * urgency, grip: GROUND_GRIP * agility, wanted, heft, committed }, dt);
+    }
+
     let (sin, cos) = animal.yaw.sin_cos();
     let (want_x, want_z) = (cos * wanted, sin * wanted);
     let wanted_speed = wanted;
@@ -370,7 +391,6 @@ pub(super) fn walk(animal: &mut Animal, world: &dyn BlockWorld, dt: f32) -> f32 
     // of a take-off run, which put the bird into the air on a different arc
     // and out of the reach of everything that was measured against the old
     // one. Width is a fact about a body that walks.
-    let heft = if animal.species.flies() { 1.0 } else { agility };
     let rate = (ACCELERATION * heft * grip * dt).min(1.0);
     if airborne_bird {
         // Left for the wings: see the flight below, which knows how high it is.
@@ -935,6 +955,103 @@ pub(super) fn walk(animal: &mut Animal, world: &dyn BlockWorld, dt: f32) -> f32 
     fall_damage
 }
 
+/// Is this a mind that runs? The one list `walk`'s turn and brake read, so
+/// a state added to one cannot be missing from the other.
+fn running_mind(mind: Mind) -> bool {
+    matches!(mind, Mind::Flee | Mind::Chase | Mind::Charge)
+}
+
+/// What a body on its feet brings to this tick's turn. See `turn`.
+struct Turn {
+    /// The fastest it may come round, standing: `TURN_RATE` and the
+    /// animal's own quickness, or `CHARGE_TURN_RATE` for a committed charge.
+    most: f32,
+    /// `nimbleness` and urgency: how fast it gathers and sheds the turn.
+    quickness: f32,
+    /// `GROUND_GRIP`, for this body.
+    grip: f32,
+    /// The speed it is asking for this tick, after every brake.
+    wanted: f32,
+    /// How fast it closes on `wanted` (`ACCELERATION`'s multiplier).
+    heft: f32,
+    /// A committed charge's cap is a wall, not a slope: see `CHARGE_TURN_RATE`.
+    committed: bool,
+}
+
+/// How much of `wanted` an animal keeps while it is pointing well off
+/// where it wants to go. See `BRAKE_FROM`.
+///
+/// **On the turn it has still to make**, not on the one it is making: the
+/// brake comes first and the turn after, which is the order a body does it
+/// in -- a deer checks, then swings. Billed on the rate instead, it slowed
+/// only once the body was already coming round, and the corner was taken
+/// at speed and then crawled out of.
+fn brake_for_turn(animal: &Animal, wanted: f32, running: bool) -> f32 {
+    let off = turn_left(animal).abs();
+    let share = ((off - BRAKE_FROM) / (BRAKE_FULL - BRAKE_FROM)).clamp(0.0, 1.0);
+    let floor = if running { RUN_BRAKE_FLOOR } else { 0.0 };
+    wanted * (1.0 - (1.0 - floor) * share)
+}
+
+/// The signed turn from where it faces to where it wants to, the short way.
+pub(super) fn turn_left(animal: &Animal) -> f32 {
+    use std::f32::consts::{PI, TAU};
+    let delta = (animal.wants_yaw - animal.yaw).rem_euclid(TAU);
+    if delta > PI {
+        delta - TAU
+    } else {
+        delta
+    }
+}
+
+/// Brings a body on its feet round toward `wants_yaw`, for one tick. See
+/// `GROUND_TURN_ACCEL` for what this replaced and why.
+///
+/// **The fastest it may turn is the least of three:** `most` standing; what
+/// its grip leaves over from braking, over its speed (a friction circle --
+/// the feet push one way at a time, and a body slowing hard has nothing to
+/// turn with); and the rate from which it can still stop on the heading at
+/// `GROUND_TURN_ACCEL`, which is what makes it ease off onto the heading
+/// rather than halt there. Its actual rate follows that at no more than the
+/// same acceleration either way.
+///
+/// **Only braking is charged against the grip**, not getting going. The
+/// allowance is deliberate: a deer that bolts has to swing away and run in
+/// one movement, and it does -- a start billed like a stop held every
+/// frightened animal turning on the spot while the thing that frightened it
+/// walked up. Braking is where the arc was.
+fn turn(animal: &mut Animal, t: Turn, dt: f32) {
+    let speed = animal.velocity.0.hypot(animal.velocity.2);
+    let braking = (speed - t.wanted).max(0.0) * ACCELERATION * t.heft;
+    let left = (t.grip * t.grip - braking * braking).max(0.0).sqrt();
+    let cap = if speed > 1e-3 { t.most.min(left / speed) } else { t.most };
+    let accel = GROUND_TURN_ACCEL * t.quickness;
+    let delta = turn_left(animal);
+    // The profile that stops on the heading: the fastest rate `v` from
+    // which this tick's turn and a stop at `accel` after it still fit in
+    // what is left, `v dt + v^2 / 2a <= delta`. The continuous form,
+    // `sqrt(2 a delta)`, forgets the tick it is spent in and arrived a
+    // twentieth of a second late every time -- an overshoot and a swing
+    // back, which is a weathervane.
+    let step = accel * dt;
+    let stoppable = (step * step + 2.0 * accel * delta.abs()).sqrt() - step;
+    let desired = delta.signum() * cap.min(stoppable);
+    animal.turn_rate += (desired - animal.turn_rate).clamp(-step, step);
+    if t.committed {
+        animal.turn_rate = animal.turn_rate.clamp(-t.most, t.most);
+    }
+    animal.yaw = (animal.yaw + animal.turn_rate * dt).rem_euclid(std::f32::consts::TAU);
+    // **Arrived**: on the heading and turning slowly enough that stopping
+    // is within one tick's change. Without it the last hundredth of a
+    // radian is chased for ever at a rate too small to see and too large
+    // to call nought, and the head-lead and the strike both read a body
+    // that is still, by a hair, turning.
+    if turn_left(animal).abs() < 0.01 && animal.turn_rate.abs() <= step {
+        animal.yaw = animal.wants_yaw.rem_euclid(std::f32::consts::TAU);
+        animal.turn_rate = 0.0;
+    }
+}
+
 /// Whether the head of an animal walking on would go into a wall: a box a
 /// head's width (half the body's) and the body's height, ending at the muzzle
 /// (`half_extents`' reach along), clear neither where it is nor a step up.
@@ -952,12 +1069,18 @@ pub(super) fn walk(animal: &mut Animal, world: &dyn BlockWorld, dt: f32) -> f32 
 /// stopped short of cover it was running for -- it stood in the open and
 /// was seen.
 pub(super) fn nose_in_a_wall(world: &dyn BlockWorld, animal: &Animal) -> bool {
+    nose_in_a_wall_at(world, animal, animal.yaw)
+}
+
+/// `nose_in_a_wall`, for the head turned to `yaw` rather than where it is:
+/// the question a mind asks of a heading before it takes it.
+pub(super) fn nose_in_a_wall_at(world: &dyn BlockWorld, animal: &Animal, yaw: f32) -> bool {
     let frame = animal.frame();
     let along = animal.species.half_extents().2 * animal.size();
     if along - frame.width * 0.5 < NOSE_SHORT {
         return false;
     }
-    let (sin, cos) = animal.yaw.sin_cos();
+    let (sin, cos) = yaw.sin_cos();
     let half = f64::from(frame.width * 0.25);
     // The head's box ends at the muzzle, where the model does.
     let reach = along - frame.width * 0.25;
@@ -1053,7 +1176,21 @@ pub(super) fn steer_around(animal: &mut Animal, world: &dyn BlockWorld) {
     if open != animal.wants_yaw {
         animal.wants_yaw = open;
         // Its next step is the new way, rather than a thought away.
-        animal.next_thought = animal.next_thought.min(BLOCKED_RETHINK * 0.25);
+        //
+        // **...except in a flight, which keeps the way it was steered.** The
+        // thought brought forward re-ran the bolt, and the bolt aims at what
+        // it was running for -- often the very thing it had just been
+        // steered off, the leaves of a thicket it cannot get into -- so the
+        // two headings swapped every two ticks: a deer in the corner of a
+        // leafy pen with its heading flicking a radian left and right, which
+        // is the dart the owner saw. Under the eased turn (`turn`) a body
+        // cannot follow a heading that flips that fast at all, and it spun
+        // in the corner until it was out of sight. A flight steered along
+        // the obstacle runs the rest of its burst along it, and is steered
+        // again if that is blocked too.
+        if animal.mind != Mind::Flee {
+            animal.next_thought = animal.next_thought.min(BLOCKED_RETHINK * 0.25);
+        }
         return;
     }
     rethink(animal);

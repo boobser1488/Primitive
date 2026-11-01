@@ -365,6 +365,93 @@ fn turn_towards(from: f32, to: f32, most: f32) -> f32 {
 /// than as it being replaced by one pointing the other way.
 const TURN_RATE: f32 = 3.5;
 
+// ---- how a body on legs comes round ----
+//
+// **A turn used to be a rate switched on and off.** `TURN_RATE` was the
+// whole of it: from not turning to two hundred degrees a second between one
+// tick and the next, held at a run exactly as at a walk, and stopped dead
+// on the new heading. Constant angular speed at constant speed is a
+// perfect circle, and a body that starts and stops rotating without ever
+// gathering or shedding it is a turret -- which is the owner's "the boar
+// turns round on a perfect arc and strikes while turning like a robot,
+// and the others do the same". Three things replace it (`motion::turn`):
+//
+// * **The turn is gathered and shed** (`GROUND_TURN_ACCEL`): angular speed
+//   is something a body has, and it takes a moment to get and a moment to
+//   lose. It comes onto the new heading easing off, on the profile that
+//   stops it exactly there, rather than arriving at full rate and halting.
+// * **The feet set the radius** (`GROUND_GRIP`): the faster it goes, the
+//   wider it has to turn, and a body that is braking hard has spent its
+//   grip on the braking and has none left to turn with -- so a boar that
+//   has run past you stops first and comes round after, rather than
+//   carrying its speed round an arc.
+// * **It slows for a sharp turn** (`BRAKE_FROM`): a walker asked to go back
+//   the way it came stops and turns where it stands; a runner checks to the
+//   speed it can make the turn at.
+//
+// Rejected: **easing on the client.** The client already follows the sent
+// yaw no faster than `entities::WHIRL`, and that hides a snap, but
+// the arc is in the *path*, which the server owns -- a smoother picture of
+// a body still steered like a turret is the same turret. Rejected too:
+// **a path planner** (turn on the spot, then a straight line, always): it
+// is what the boar wants after a charge and what a deer drifting across a
+// meadow does not, and the three rules above give both from one body.
+
+/// How fast a body on its feet gathers or sheds a turn, in radians a second
+/// a second, for an animal of `nimbleness` one; scaled by it and by the
+/// urgency of what it is doing (`motion::turn`).
+///
+/// Sixteen gets a deer (nimbleness 0.8) to its full walking turn in about a
+/// fifth of a second and a hare well inside a tenth: quick enough that a
+/// turn still reads as decided, slow enough that it reads as a body coming
+/// round rather than a heading changing. A quarter turn takes a deer about
+/// seven tenths of a second where it took a little over a half.
+const GROUND_TURN_ACCEL: f32 = 16.0;
+
+/// How hard a body's feet can push it sideways, in blocks per second per
+/// second, for an animal of `nimbleness` one: the turn at speed `v` is at
+/// most this over `v`, and what braking uses comes out of it first.
+///
+/// About one g (a block is a metre). A deer at its full run turns at about
+/// a radian a second -- a circle six blocks across -- and at a walk as fast
+/// as its body comes round. The old turn had the same deer pulling two and
+/// a half times its own weight sideways at a full run, which is the arc
+/// that looked drawn with compasses.
+const GROUND_GRIP: f32 = 10.0;
+
+/// How far off where it wants to go an animal can be before it eases off to
+/// turn, in radians, and where the easing is complete (`BRAKE_FULL`).
+///
+/// About thirty-five degrees: a wander's bend, a herd's drift and a chase's
+/// re-aim are all inside it and lose nothing. Past a right angle a walker has
+/// stopped and is turning where it stands; a runner has checked to
+/// `RUN_BRAKE_FLOOR` of its pace.
+const BRAKE_FROM: f32 = 0.6;
+const BRAKE_FULL: f32 = 1.6;
+
+/// The share of its pace a running animal keeps through the sharpest turn.
+///
+/// Not nought: a deer bolting from a wolf that stopped dead to turn would be
+/// a deer the wolf eats, and the hunt's margins are designed numbers (see
+/// `TURN_COST`). A third is enough that its grip will carry the turn tight.
+const RUN_BRAKE_FLOOR: f32 = 0.35;
+
+/// How nearly a hostile animal has to be facing a person to land a blow, in
+/// radians off its nose (`hunter::gore`) -- about twenty-six degrees,
+/// against the sixty of `GORE_ARC`.
+///
+/// **A blow is aimed.** `GORE_ARC` alone let a boar that was swinging round
+/// land its tusks as soon as the person was inside sixty degrees of its
+/// nose: the gore came off the side of a turn, which is the owner's "it hits
+/// while it is still turning". `GORE_ARC` still decides what *behind* is
+/// (`Animal::exposed_back`), which is a question about the back and not
+/// about the tusks.
+const STRIKE_AIM: f32 = 0.45;
+
+/// ...and how slowly it has to be turning, in radians a second: settled on
+/// the person, not passing across them.
+const STRIKE_SETTLED: f32 = 1.0;
+
 /// How fast it climbs one, in blocks per second.
 ///
 /// **A step used to be instant** -- the whole block, in the tick the
@@ -484,6 +571,11 @@ const GORE_RANGE: f32 = 1.8;
 /// A half is sixty degrees either side: wide enough that a boar does not
 /// have to be aimed like a rifle, narrow enough that standing behind one
 /// is standing behind it.
+///
+/// **What a hunter's bite on its quarry and the backstab still read.** A
+/// blow on a person is narrower now (`STRIKE_AIM`); the bite on a running
+/// deer is not, because that is a snap at whatever flank is in reach and
+/// the hunt's margins were tuned with it.
 const GORE_ARC: f32 = 0.5;
 
 /// ...and how long between blows.
@@ -499,6 +591,13 @@ const HURT_SECONDS: f32 = 0.4;
 /// How far a head turns off the body at the most, in radians: a little over
 /// sixty degrees. See `Animal::glance`.
 const GLANCE_MOST: f32 = 1.1;
+
+/// How much of the turn still to make the head is already round by, and the
+/// most it leads by, in radians (`Animal::glance`). Two thirds, out to a
+/// little over thirty degrees: ahead of the body enough to read, and not so
+/// far that a deer pivoting looks back over its own shoulder.
+const HEAD_LEAD: f32 = 0.66;
+const HEAD_LEAD_MOST: f32 = 0.55;
 
 /// How long a killed animal takes to go down, in seconds: the time between
 /// the blow and the carcass.
@@ -2287,11 +2386,27 @@ impl Animal {
     /// `GLANCE_MOST` either way -- past that the animal turns its body, which
     /// is `think`'s business and not the neck's.
     fn glance(&self) -> i8 {
+        // **Otherwise the head goes first into a turn.** A body coming round
+        // to a new heading is led by its head, which is already looking where
+        // the body is going -- the one thing about a turn that tells a player
+        // it was meant, a beat before the body says so. Without it the head
+        // was set dead on the body's line through every turn, and the whole
+        // animal swung as one piece, which is half of what "turns like a
+        // robot" looked like. A share of the turn left, so a small bend
+        // barely moves it and a pivot has the head round well ahead; a bird
+        // in the air is left alone, since its bank is its lead.
+        let lead = || {
+            if self.species.flies() && !self.on_ground {
+                return 0;
+            }
+            let off = motion::turn_left(self) * HEAD_LEAD;
+            (off.clamp(-HEAD_LEAD_MOST, HEAD_LEAD_MOST) * 100.0).round() as i8
+        };
         if matches!(self.mind, Mind::Flee | Mind::Charge | Mind::Chase | Mind::Homing | Mind::Soar) {
-            return 0;
+            return lead();
         }
         let Some((tx, tz)) = self.threat_at else {
-            return 0;
+            return lead();
         };
         let (x, _, z) = self.at();
         let mut off = (tz - z).atan2(tx - x) - self.yaw;

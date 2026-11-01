@@ -272,10 +272,16 @@ impl Animals {
         if ax != 0.0 || az != 0.0 {
             animal.wants_yaw = az.atan2(ax);
             animal.yaw = animal.wants_yaw;
+            animal.turn_rate = 0.0;
         }
         animal.mind = Mind::Flee;
         animal.next_thought = FLEE_SECONDS;
         animal.remember_danger((from.0, from.2));
+        // Wary of the place, as a struck animal is (`strike`, and
+        // `mind::hold_off` for why): a fright with no one it noticed behind it
+        // is otherwise forgotten at the end of the run.
+        animal.threat_at = Some((from.0, from.2));
+        animal.wary_for = animal.wary_for.max(WARY_SECONDS);
         true
     }
 
@@ -1355,7 +1361,20 @@ impl Animals {
             // reads as one that did not notice.
             animal.wants_yaw = away;
             animal.yaw = away;
+            // **...and it knows where the blow came from, for a while.** A
+            // struck deer used to run its burst and then, with nobody it had
+            // *noticed* to run from (`strike` is told where, not who), go back
+            // to its day as if nothing had happened -- and its day was its
+            // herd and its fawn, which were back the way it had come. So it
+            // turned on the spot at the end of the run and walked back toward
+            // the person, was frightened afresh, bolted, and walked back: the
+            // owner's doe "darting from side to side" when hit. Wary of the
+            // place, it drifts on away from it instead (`graze`'s wary rule).
+            animal.threat_at = Some((from.0, from.2));
+            animal.wary_for = animal.wary_for.max(WARY_SECONDS);
         }
+        // A snap is a snap: whatever turn it was in the middle of is gone.
+        animal.turn_rate = 0.0;
         // **A struck turtle on land goes into its shell**, whatever the blow
         // sent it to do: that is the whole of its answer to anything.
         if animal.species == Species::Turtle && !animal.afloat && animal.health > 0.0 {
@@ -1736,6 +1755,7 @@ impl Animals {
                 if ax != 0.0 || az != 0.0 {
                     animal.wants_yaw = az.atan2(ax);
                     animal.yaw = animal.wants_yaw;
+                    animal.turn_rate = 0.0;
                 }
                 animal.mind = Mind::Flee;
                 animal.next_thought = FLEE_SECONDS;
