@@ -1062,6 +1062,34 @@ pub fn on_key(
                 .into_iter()
                 .find(|a| binds.key(*a) == Some(code));
             match (code, action) {
+                // **The making page's keys**, before
+                // anything they are also bound to: the
+                // arrows walk the grid, Page Up and Page
+                // Down turn its section, Enter makes the
+                // recipe on the card. Only on that page,
+                // where none of them meant anything (see
+                // `InventoryScreen::navigate`).
+                (code, _)
+                    if inventory_screen.open
+                        && !*paused
+                        && inventory_screen.tab() == inventory_screen::Tab::Make
+                        && making_key(code).is_some() =>
+                {
+                    let intent = making_key(code).and_then(|nav| inventory_screen.navigate(nav, inventory));
+                    match (intent, net) {
+                        (Some(inventory_screen::Intent::Craft { index, times }), Some(net)) => {
+                            audio.play(
+                                primitive_shared::crafting::RECIPES
+                                    .get(index)
+                                    .and_then(|recipe| audio::bank::workshop_of(recipe.station))
+                                    .unwrap_or(audio::Sfx::Craft),
+                            );
+                            net.send(ClientMessage::Craft { index: index as u16, times });
+                            debug_stats.network_messages_out_this_second += 1;
+                        }
+                        _ => audio.play(audio::Sfx::Click),
+                    }
+                }
                 // Enter opens the chat box. Not
                 // rebindable, for the same reason
                 // Escape is not: it is the way out of
@@ -1443,6 +1471,24 @@ pub fn on_key(
 /// scrolled with a wheel can be scrolled with a thumb and none of them
 /// had to learn anything. See `touch_to_event`.
 #[allow(clippy::too_many_arguments)]
+/// What a key means on the pack's making page, if anything
+/// (`inventory_screen::Nav`). Fixed keys rather than bindings: they are the
+/// keys every grid on every system walks with, and none of them is bound
+/// to anything a player does while the pack is open.
+fn making_key(code: KeyCode) -> Option<inventory_screen::Nav> {
+    use inventory_screen::Nav;
+    Some(match code {
+        KeyCode::ArrowLeft => Nav::Left,
+        KeyCode::ArrowRight => Nav::Right,
+        KeyCode::ArrowUp => Nav::Up,
+        KeyCode::ArrowDown => Nav::Down,
+        KeyCode::PageUp => Nav::PrevSection,
+        KeyCode::PageDown => Nav::NextSection,
+        KeyCode::Enter | KeyCode::NumpadEnter => Nav::Make,
+        _ => return None,
+    })
+}
+
 pub fn on_wheel(
     lines: f32,
     net: Option<&network::NetworkHandle>,
@@ -1487,7 +1533,7 @@ pub fn on_wheel(
         return;
     }
     // With the inventory open the wheel belongs to the
-    // recipe list, which is longer than the window on
+    // making page's grid, which is longer than the window on
     // it. It must *not* reach the hotbar there: the
     // bar's selection is not on screen, so scrolling
     // moved it invisibly and the player found out later,

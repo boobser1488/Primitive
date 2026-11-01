@@ -811,7 +811,7 @@ pub(crate) fn run(
             "body" | "health" => Tab::Health,
             "pack" => Tab::Pack,
             "rucksack" | "backpack" => Tab::Backpack,
-            // The making page, which only a phone draws (`inventory_screen::phone`).
+            // The making page (`ui::craft_menu`).
             "make" | "crafting" => Tab::Make,
             "learn" | "path" => Tab::Learn,
             other => {

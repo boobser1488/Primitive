@@ -727,7 +727,12 @@ pub fn stand_ins_for(recipe: &Recipe, block: BlockId) -> impl Iterator<Item = Bl
 }
 
 /// How many of `block` in this pack the recipe would take.
-fn count_for(inventory: &Inventory, recipe: &Recipe, block: BlockId) -> u32 {
+///
+/// `pub` for the pack's making card, which prints "have/need" beside every
+/// ingredient and has to count the way the craft does: `Inventory::count`
+/// of the named block alone printed "0/4" in red over a pack full of birch
+/// boards for a row that names oak ones, and the craft then made it.
+pub fn count_for(inventory: &Inventory, recipe: &Recipe, block: BlockId) -> u32 {
     let refused: u32 = refused_slots(inventory, recipe, block)
         .into_iter()
         .map(|slot| inventory.count_in(slot))

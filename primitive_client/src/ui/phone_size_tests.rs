@@ -92,14 +92,23 @@ fn every_target_in_the_pack_on_a_phone_is_at_least_a_finger() {
         for part in 0..primitive_shared::equipment::SLOTS {
             assert_finger(&format!("worn square {part}"), pack::equipment_rect(part), growth, layout, phone_size);
         }
-        // The making page: its rows, its two buttons, and the book's two.
-        let offered = pack::offered(&inventory).len();
-        assert!(offered > pack::visible_recipes(), "the list should scroll for this to measure every row");
-        for place in 0..pack::visible_recipes() {
-            assert_finger(&format!("recipe row {place}"), pack::recipe_rect(place, 0), growth, layout, phone_size);
+        // The making page: its sections, every cell of its grid, its two
+        // buttons, and the book's two.
+        let mut screen = InventoryScreen::new();
+        screen.set_tab(pack::Tab::Make);
+        // Everything known, so the grid is long enough to scroll.
+        screen.set_known(primitive_shared::discovery::Discovered::from_kinds((0..1024).filter(|&k| primitive_shared::types::is_known_block(k))));
+        let shown = screen.shown(&inventory).len();
+        let band = pack::make_band();
+        assert!(shown > crate::ui::craft_menu::visible(band), "the grid should scroll for this to measure every cell");
+        for index in 0..crate::ui::craft_menu::SECTIONS.len() {
+            assert_finger(&format!("section {index}"), pack::section_rect(index), growth, layout, phone_size);
+        }
+        for place in 0..crate::ui::craft_menu::visible(band) {
+            assert_finger(&format!("recipe cell {place}"), screen.cell_rect(place, &inventory), growth, layout, phone_size);
         }
         for choice in [crate::ui::split_bar::Choice::One, crate::ui::split_bar::Choice::All] {
-            assert_finger(&format!("{choice:?}"), pack::card_button_rect(choice), growth, layout, phone_size);
+            assert_finger(&format!("{choice:?}"), pack::make_button_rect(choice), growth, layout, phone_size);
         }
         for page in pack::JOURNAL_PAGES {
             let rect = pack::journal_button_rect(page, true).expect("both pages with a map in the pack");

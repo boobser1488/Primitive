@@ -513,6 +513,22 @@ pub enum Msg {
     /// The card's two buttons: make one, and make as many as the pack allows.
     Make,
     MakeAll,
+    /// The making page's sections (`craft_menu::Section`). **Seven letters
+    /// or so in every language**: nine of them share the pack's width, a
+    /// word under a picture, and a long one is written smaller than a phone
+    /// may draw (`widgets::MIN_CAP_DP`). Hence ОРУДИЯ and not ИНСТРУМЕНТЫ,
+    /// СЫРЬЁ and not МАТЕРИАЛЫ.
+    SectionAll,
+    SectionTools,
+    SectionWeapons,
+    SectionFire,
+    SectionBuilding,
+    SectionFood,
+    SectionClothing,
+    SectionHealing,
+    SectionMaterials,
+    /// The grid of a section with nothing in it the player knows.
+    NothingInSection,
     /// Heading over the four equipment squares on the pack screen.
     ///
     /// **Four letters or fewer in every language**, because the column
@@ -1769,6 +1785,19 @@ pub const STRINGS: &[Line] = &[
     Line { msg: Msg::NothingToMake, en: "nothing can be made from what you carry", simple: "you cannot make anything yet", ru: "из того, что при себе, ничего не сделать", pl: "z tego, co masz, nic nie zrobisz" },
     Line { msg: Msg::Make,         en: "MAKE",         simple: "MAKE",       ru: "СДЕЛАТЬ",   pl: "ZRÓB" },
     Line { msg: Msg::MakeAll,      en: "MAKE ALL",     simple: "MAKE ALL",   ru: "ВСЁ",       pl: "WSZYSTKO" },
+    // `ВСЕ`, all of them, and not `ВСЁ`: that is the MAKE ALL button's word,
+    // on the same page, and a tab and a button saying one word would be read
+    // as one thing.
+    Line { msg: Msg::SectionAll,       en: "ALL",      simple: "ALL",      ru: "ВСЕ",     pl: "WSZYSTKO" },
+    Line { msg: Msg::SectionTools,     en: "TOOLS",    simple: "TOOLS",    ru: "ОРУДИЯ",  pl: "SPRZĘT" },
+    Line { msg: Msg::SectionWeapons,   en: "WEAPONS",  simple: "WEAPONS",  ru: "ОРУЖИЕ",  pl: "BROŃ" },
+    Line { msg: Msg::SectionFire,      en: "FIRE",     simple: "FIRE",     ru: "ОГОНЬ",   pl: "OGIEŃ" },
+    Line { msg: Msg::SectionBuilding,  en: "BUILD",    simple: "BUILDING", ru: "СТРОЙКА", pl: "BUDOWA" },
+    Line { msg: Msg::SectionFood,      en: "FOOD",     simple: "FOOD",     ru: "ЕДА",     pl: "JEDZENIE" },
+    Line { msg: Msg::SectionClothing,  en: "CLOTHES",  simple: "CLOTHES",  ru: "ОДЕЖДА",  pl: "UBRANIA" },
+    Line { msg: Msg::SectionHealing,   en: "HEALING",  simple: "HEALING",  ru: "ЛЕЧЕНИЕ", pl: "LECZENIE" },
+    Line { msg: Msg::SectionMaterials, en: "MATERIAL", simple: "MATERIAL", ru: "СЫРЬЁ",   pl: "SUROWCE" },
+    Line { msg: Msg::NothingInSection, en: "nothing here you know how to make yet", simple: "nothing here yet", ru: "здесь пока нечего сделать", pl: "tu jeszcze nic nie zrobisz" },
     // Short in every language: the column is one slot wide. **Not `ТЕЛО`**,
     // which it was: `ТЕЛО` is what the game calls a dead player's body
     // (`Msg::Corpse`) and what the body tab is called (`Msg::TabHealth`),

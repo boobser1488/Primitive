@@ -1079,32 +1079,40 @@ fn a_picture_of_the_nearest_water_from_its_bank() {
 
 // ---------------------------------------------------------------- the first fire, from nothing
 
-/// **Makes `name` the way a player does on the pack's page**: the list
-/// wheeled down until the row is on screen, the row clicked where it is
-/// drawn, MAKE pressed -- through `InventoryScreen`'s own hit-test, which is
-/// what the owner could not find the cobblestone in -- and the intent sent
-/// as the frame sends it. Returns the row's place in the list and how many
-/// notches it took to bring it on screen.
+/// **Makes `name` the way a player does on the pack's making page**: the
+/// section the recipe is filed under pressed, the grid wheeled down until
+/// its picture is on screen, the picture clicked where it is drawn, MAKE
+/// pressed -- through `InventoryScreen`'s own hit-test, which is what the
+/// owner could not find the cobblestone in -- and the intent sent as the
+/// frame sends it. Returns the cell's place in the section's grid and how
+/// many notches it took to bring it on screen.
 fn make_from_the_list(s: &mut Scenario, name: &str) -> (usize, usize) {
-    use crate::ui::inventory_screen::{offered, recipe_rect, visible_recipes, Button, Intent, InventoryScreen};
+    use crate::ui::inventory_screen::{self as pack, Button, Intent, InventoryScreen, Tab};
     let index = primitive_shared::crafting::RECIPES.iter().position(|r| r.name == name).unwrap_or_else(|| panic!("no row called {name}"));
     let mut screen = InventoryScreen::new();
     screen.open_at(None);
-    let list = offered(&s.inventory);
+    screen.set_tab(Tab::Make);
+    let section = crate::ui::craft_menu::section_of(&primitive_shared::crafting::RECIPES[index]);
+    let at = crate::ui::craft_menu::SECTIONS.iter().position(|&x| x == section).expect("a section");
+    let tab = pack::section_rect(at);
+    screen.set_cursor(Some((tab.centre_x(), tab.centre_y())));
+    screen.click(&s.inventory, Button::Left, false);
+    let list = screen.shown(&s.inventory);
     let place = list.iter().position(|&i| i == index).unwrap_or_else(|| {
         let names: Vec<_> = list.iter().map(|&i| primitive_shared::crafting::RECIPES[i].name).collect();
-        panic!("{name} is not on the list the pack offers: {names:?}")
+        panic!("{name} is not on the grid of {section:?}: {names:?}")
     });
+    let band = pack::make_band();
     let mut notches = 0;
-    while place >= screen.recipe_scroll() + visible_recipes() {
+    while !crate::ui::craft_menu::on_screen(list.len(), screen.recipe_scroll(), band).contains(&place) {
         screen.wheel_recipes(-1.0, &s.inventory);
         notches += 1;
-        assert!(notches < 400, "the list never wheeled down to {name}");
+        assert!(notches < 400, "the grid never wheeled down to {name}");
     }
-    let row = recipe_rect(place, screen.recipe_scroll());
+    let row = screen.cell_rect(place, &s.inventory);
     screen.set_cursor(Some((row.centre_x(), row.centre_y())));
     let chose = screen.click(&s.inventory, Button::Left, false);
-    let make = crate::ui::inventory_screen::card_button_rect(crate::ui::split_bar::Choice::One);
+    let make = pack::make_button_rect(crate::ui::split_bar::Choice::One);
     screen.set_cursor(Some((make.centre_x(), make.centre_y())));
     let intent = chose.or_else(|| screen.click(&s.inventory, Button::Left, false));
     match intent {
@@ -1223,5 +1231,86 @@ fn a_newcomer_gathers_pebbles_sticks_and_flint_makes_a_campfire_feeds_it_and_str
     let lit = s.until(3.0, |s| s.block(pit).map(t::block_kind) == Some(t::BLOCK_CAMPFIRE_LIT));
     s.shot("newcomer/first_fire");
     assert!(lit, "flint struck at the fed campfire did not light it: {:?}", s.block(pit).map(t::block_name));
+    no_corrections(&s);
+}
+
+// ---------------------------------------------------------------- the making page, by its pictures
+
+/// **The making page as the friend who could not find things would use
+/// it** -- the owner's «переделай меню крафта», played. A player with
+/// pebbles and two sticks opens the pack, presses the making tab and then
+/// FIRE, finds the pebble fire by its picture in the grid, and reads on the
+/// card that the sticks are short, in red, with MAKE dead under them. They
+/// go and pick up sticks off the ground, come back to the same card -- now
+/// green -- and make the fire with the button. Every press goes through
+/// `InventoryScreen`'s own hit-test at the middle of what it draws, and
+/// what the grid knows comes off the wire (`ServerMessage::Discovered`),
+/// as the frame gets it.
+#[test]
+fn a_player_finds_the_pebble_fire_under_fire_reads_the_sticks_short_in_red_fetches_them_and_makes_it() {
+    use crate::ui::craft_menu::{card_lines, Section, SECTIONS};
+    use crate::ui::inventory_screen::{self as pack, Button, Intent, InventoryScreen, Tab};
+    use primitive_shared::crafting::{Heat, RECIPES};
+    let mut s = new_world();
+    s.server().hold_wild_spawning();
+    s.server().console_command("/time noon");
+    let pebbles = |s: &Scenario| -> u32 {
+        s.inventory.slots().iter().flatten().filter(|st| primitive_shared::ground::stands_in_for(t::BLOCK_PEBBLE, st.block)).map(|st| st.count).sum()
+    };
+    gather(&mut s, "pebbles", |b| primitive_shared::ground::stands_in_for(t::BLOCK_PEBBLE, b), pebbles, 8, 30);
+    let sticks = |s: &Scenario| s.inventory.count(t::BLOCK_STICK);
+    gather(&mut s, "sticks", |b| t::block_kind(b) == t::BLOCK_STICK, sticks, 2, 30);
+    assert!(sticks(&s) < 4, "the first gathering brought {} sticks, and the fire is not short of anything", sticks(&s));
+    let fire = RECIPES.iter().position(|r| r.name == "pebble fire").expect("the pebble fire");
+    s.until(2.0, |s| super::tests::knowledge(s).has_held(t::BLOCK_STICK));
+
+    // The pack, opened; the making tab; FIRE.
+    let mut screen = InventoryScreen::new();
+    screen.open_at(None);
+    screen.set_known(super::tests::knowledge(&s));
+    let press = |screen: &mut InventoryScreen, s: &Scenario, rect: crate::ui::widgets::Rect| {
+        screen.set_cursor(Some((rect.centre_x(), rect.centre_y())));
+        screen.click(&s.inventory, Button::Left, false)
+    };
+    let making = pack::tabs().iter().position(|&tab| tab == Tab::Make).expect("a making tab");
+    assert_eq!(press(&mut screen, &s, pack::tab_rect(making)), None);
+    assert_eq!(screen.tab(), Tab::Make, "the making tab did not open the making page");
+    let under_fire = SECTIONS.iter().position(|&x| x == Section::Fire).unwrap();
+    assert_eq!(press(&mut screen, &s, pack::section_rect(under_fire)), None);
+    assert_eq!(screen.section(), Section::Fire);
+
+    // The picture of the fire, in the grid, short of sticks.
+    let list = screen.shown(&s.inventory);
+    let place = list.iter().position(|&i| i == fire).unwrap_or_else(|| {
+        panic!("the pebble fire is not under FIRE: {:?}", list.iter().map(|&i| RECIPES[i].name).collect::<Vec<_>>())
+    });
+    println!("[making] FIRE shows {} pictures; the pebble fire is number {}", list.len(), place + 1);
+    while !crate::ui::craft_menu::on_screen(list.len(), screen.recipe_scroll(), pack::make_band()).contains(&place) {
+        screen.wheel_recipes(-1.0, &s.inventory);
+    }
+    let picture = screen.cell_rect(place, &s.inventory);
+    assert_eq!(press(&mut screen, &s, picture), None, "a picture made something");
+    assert_eq!(screen.card_recipe(&s.inventory), Some(fire), "the card does not show the fire its picture was pressed for");
+    let lines = card_lines(&s.inventory, &RECIPES[fire], Heat::NONE, crate::ui::lang::Language::Russian, false);
+    println!("[making] the card: {lines:?}");
+    let stick_line = lines.iter().find(|l| l.block == Some(t::BLOCK_STICK)).expect("a line for the sticks");
+    assert!(!stick_line.enough, "the sticks are short and their line is not red: {stick_line:?}");
+    assert!(lines.iter().find(|l| l.block == Some(t::BLOCK_PEBBLE)).is_some_and(|l| l.enough), "the pebbles are all there and their line is not green");
+    let make = pack::make_button_rect(crate::ui::split_bar::Choice::One);
+    assert_eq!(press(&mut screen, &s, make), None, "MAKE asked for a fire with two sticks");
+
+    // Off for sticks, and back to the same card.
+    gather(&mut s, "sticks", |b| t::block_kind(b) == t::BLOCK_STICK, sticks, 4, 30);
+    let lines = card_lines(&s.inventory, &RECIPES[fire], Heat::NONE, crate::ui::lang::Language::Russian, false);
+    assert!(lines.iter().all(|l| l.enough), "with the sticks fetched the card still has red on it: {lines:?}");
+    assert_eq!(screen.card_recipe(&s.inventory), Some(fire), "the card lost the fire while the player was out");
+    match press(&mut screen, &s, make) {
+        Some(Intent::Craft { index, times }) => {
+            assert_eq!(index, fire, "MAKE made {}", RECIPES[index].name);
+            s.send(ClientMessage::Craft { index: index as u16, times });
+        }
+        other => panic!("MAKE under a ready pebble fire asked for {other:?}"),
+    }
+    assert!(s.until(3.0, |s| s.inventory.count(t::BLOCK_CAMPFIRE) == 1), "eight pebbles and four sticks made no fire");
     no_corrections(&s);
 }

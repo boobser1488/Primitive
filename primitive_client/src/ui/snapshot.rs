@@ -609,14 +609,14 @@ fn ui_snapshot() {
         pack_scale,
     );
 
-    // ...and the pack with a recipe under the pointer, which is where
-    // the longest text on any of these screens ends up: a tooltip is
-    // drawn wherever the cursor is, and the cursor can be at the edge.
+    // ...and the making page with a recipe under the pointer, its card
+    // reading that recipe out.
     let mut hovered = InventoryScreen::new();
     hovered.open = true;
     hovered.sync(&pack);
-    let row = crate::ui::inventory_screen::recipe_rect(0, 0);
-    hovered.set_cursor(Some((row.centre_x(), row.centre_y())));
+    hovered.set_tab(crate::ui::inventory_screen::Tab::Make);
+    let cell = hovered.cell_rect(0, &pack);
+    hovered.set_cursor(Some((cell.centre_x(), cell.centre_y())));
     write_grown(
         &format!("{out}/inventory_tooltip.png"),
         &hovered.build(font, &layers, &pack, 0.72, Language::English),
@@ -2442,19 +2442,34 @@ fn ui_audit_snapshot() {
             (crate::ui::inventory_screen::Tab::Health, "inv_health"),
             (crate::ui::inventory_screen::Tab::Pack, "inv_pack"),
             (crate::ui::inventory_screen::Tab::Backpack, "inv_rucksack"),
-            // A page of its own only on a phone (`inventory_screen::phone`).
+            // A page of its own on both shapes now (`ui::craft_menu`).
             (crate::ui::inventory_screen::Tab::Make, "inv_make"),
             (crate::ui::inventory_screen::Tab::Learn, "inv_path"),
-        ]
-        .into_iter()
-        .filter(|(tab, _)| *tab != crate::ui::inventory_screen::Tab::Make || crate::ui::inventory_screen::phone())
-        {
+        ] {
             let mut screen = InventoryScreen::new();
             screen.open = true;
             screen.sync(&pack);
             screen.set_tab(tab);
             let hover = crate::ui::inventory_screen::slot_rect(4);
             screen.set_cursor(Some((hover.centre_x(), hover.centre_y())));
+            if tab == crate::ui::inventory_screen::Tab::Make {
+                // What a player a day in knows: the pack's kinds and the
+                // leather of a first hide, so the grid has pictures in grey
+                // after the bright ones -- and the card a tunic short of
+                // leather, written in red, under the pointer.
+                screen.set_known(primitive_shared::discovery::Discovered::from_kinds(
+                    pack.slots().iter().flatten().map(|s| s.block).chain([primitive_shared::types::BLOCK_LEATHER, primitive_shared::types::BLOCK_FIBER]),
+                ));
+                let list = screen.shown(&pack);
+                let tunic = primitive_shared::crafting::RECIPES.iter().position(|r| r.name == "hide tunic");
+                if let Some(place) = list.iter().position(|&i| Some(i) == tunic) {
+                    while !crate::ui::craft_menu::on_screen(list.len(), screen.recipe_scroll(), crate::ui::inventory_screen::make_band()).contains(&place) {
+                        screen.scroll_recipes(1, &pack);
+                    }
+                    let cell = screen.cell_rect(place, &pack);
+                    screen.set_cursor(Some((cell.centre_x(), cell.centre_y())));
+                }
+            }
             let mut v = Vec::new();
             // Part way up the ladder, so the path page has lit rungs,
             // dim ones and a rung wanting something never held.
@@ -2469,12 +2484,17 @@ fn ui_audit_snapshot() {
             screen.build_into(font, &layers, &pack, &primitive_shared::inventory::Equipment::new(), &snapshot_wounds(), &poorly, crate::ui::ladder_screen::Learning { discovered: &seen, keys: &keys }, language, &mut v);
             shot(name, &v, pack_scale);
         }
+        // The making page with the pointer on a picture the pack can make,
+        // so its card is the hovered one (the name is the old note's, kept
+        // so a golden frame names the same thing it always did: the screen
+        // with a recipe under the pointer).
         {
             let mut screen = InventoryScreen::new();
             screen.open = true;
             screen.sync(&pack);
-            let row = crate::ui::inventory_screen::recipe_rect(0, 0);
-            screen.set_cursor(Some((row.centre_x(), row.centre_y())));
+            screen.set_tab(crate::ui::inventory_screen::Tab::Make);
+            let cell = screen.cell_rect(0, &pack);
+            screen.set_cursor(Some((cell.centre_x(), cell.centre_y())));
             shot("inv_recipe_tip", &screen.build(font, &layers, &pack, 0.7, language), pack_scale);
         }
 
@@ -3566,10 +3586,8 @@ fn inventory_menu_snapshot() {
         // what puts the way back to the pack on the page.
         let mut screen = InventoryScreen::new();
         screen.open = true;
-        // On a phone RECIPES is on the making page (`inventory_screen::phone`).
-        if crate::ui::inventory_screen::phone() {
-            screen.set_tab(crate::ui::inventory_screen::Tab::Make);
-        }
+        // RECIPES is on the making page, on both shapes (`ui::craft_menu`).
+        screen.set_tab(crate::ui::inventory_screen::Tab::Make);
         let rect = crate::ui::inventory_screen::journal_button_rect(crate::ui::journal::Tab::Recipes, false)
             .expect("the pack offers RECIPES");
         screen.set_cursor(Some((rect.centre_x(), rect.centre_y())));
