@@ -501,11 +501,22 @@ fn a_heap_beside_still_water_holds_and_nothing_is_carried() {
     // A trench by a pond, filled with handfuls: the heap nearest the
     // water used to be taken the moment it was laid, and the pond ran
     // into the trench behind it.
+    //
+    // **The trench behind the heap is shut now, and that is the decision
+    // written down, not a fixture made easier.** A heap holds water over
+    // its top (`held::floor`): a handful is a quarter of a block, and a
+    // pond a whole block deep with an open floor behind it goes *over* it
+    // -- which is running water, and running water carries a heap off
+    // (`a_heap_in_running_water_is_carried_off_downstream_as_what_it_was`).
+    // This test was written while a heap was a wall to the water, when a
+    // handful a quarter high held back a full pond; the house rule picks
+    // the real answer. What it is about stays: water *standing* beside a
+    // heap -- and now over it, in its own cell -- carries nothing.
     use primitive_shared::dig;
     use primitive_shared::types::BLOCK_DIRT;
     let world = floored();
     let heap = dig::heaped(BLOCK_DIRT);
-    for (x, z) in [(-1, 0), (0, 1), (0, -1)] {
+    for (x, z) in [(-1, 0), (0, 1), (0, -1), (2, 0), (1, 1), (1, -1)] {
         world.put(x, 1, z, BLOCK_STONE);
     }
     world.put(0, 1, 0, BLOCK_WATER);
@@ -518,6 +529,7 @@ fn a_heap_beside_still_water_holds_and_nothing_is_carried() {
 
     assert_eq!(world.get(1, 1, 0), heap, "still water washed out the heap beside it");
     assert!(sim.take_carried().is_empty(), "still water carried something off");
+    assert!(world.held_at(1, 1, 0) > 0, "the pond stands level with the heap's top and none of it is over the heap");
 }
 
 #[test]
@@ -567,8 +579,11 @@ fn water_over_snow_on_a_turf_lip_leaves_the_lip_where_it_was() {
     sim.on_block_changed(0, 2, 0);
     settle(&mut sim, &world, 4_000);
 
+    // The same lip, mown (`garden::drowned`): the water runs into the lip's
+    // own cell over its top now (`held::floor`), where its blades are, as in
+    // `water_runs_over_a_turf_lip_and_leaves_it_where_it_was`.
     for x in 1..=3 {
-        assert_eq!(world.get(x, 1, 0), lip, "the water washed out the snowy lip at x {x}");
+        assert_eq!(primitive_shared::garden::regrown(world.get(x, 1, 0)), lip, "the water washed out the snowy lip at x {x}");
     }
 }
 

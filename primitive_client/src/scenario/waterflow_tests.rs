@@ -287,3 +287,148 @@ fn a_pond_let_out_through_its_bank_leaves_no_lily_pad_in_the_air() {
     let lying = s.entities.values().any(|e| matches!(e.kind, primitive_shared::protocol::EntityKind::Item { block, .. } if block == t::BLOCK_LILY_PAD));
     assert!(!lying, "a lily pad the water let go of lies on the ground as a thing to carry");    no_corrections(&s);
 }
+
+/// One quarter off the top of `cell` with an empty hand: aimed at its top,
+/// held until the server has the next bite, and let go.
+fn dig_a_quarter_by_hand(s: &mut Scenario, cell: (i32, i32, i32)) {
+    let was = s.server().block_at(cell.0, cell.1, cell.2);
+    // At the top the bite has left, not the cell's: aimed at the cell's own
+    // top, the line runs over a floor dug half way and on to the far wall.
+    let top = was.map_or(1.0, primitive_shared::dig::left);
+    s.look_at(DVec3::new(f64::from(cell.0) + 0.5, f64::from(cell.1) + f64::from(top) - 0.02, f64::from(cell.2) + 0.5));
+    s.frame();
+    assert_eq!(s.aimed().map(|(at, _)| at), Some(cell), "the top of {cell:?} cannot be aimed at from where the player stands");
+    s.input.breaking = true;
+    let took = s.until(15.0, |s| s.server().block_at(cell.0, cell.1, cell.2) != was);
+    s.input.breaking = false;
+    s.frames(3);
+    assert!(took, "a quarter never came off {cell:?}: {:?}", was.map(t::block_name));
+}
+
+#[test]
+fn a_trench_dug_from_a_pond_a_quarter_at_a_time_fills_to_its_last_half_dug_cell() {
+    // **"Вода часто застревает и не дотекает"**, as the owner met it in
+    // `world-3`: a trench of earth dug out of a pond's bank, a quarter at a
+    // time with bare hands, the last cell taken only half way down. Its floor
+    // is plainly under the pond's surface, and the water used to stop at its
+    // edge for good -- while the screen drew the cell full of pond. It holds
+    // the pond's water over its floor now (`held::floor`), the server and the
+    // screen agree on how much, and the pond stands still once it has come in.
+    let mut s = Scenario::new();
+    s.server().console_command("/time noon");
+    let (x0, z0) = FIELD;
+    let g = GROUND;
+    s.stand_at(feet_on(x0 + 4, z0 + 3));
+    // A stone shelf with a pond three by three in it, and earth east of it
+    // where the trench goes.
+    s.fill((x0 - 1, g - 2, z0 - 2), (x0 + 7, g, z0 + 3), t::BLOCK_STONE);
+    s.fill((x0 - 1, g + 1, z0 - 2), (x0 + 7, g + 3, z0 + 3), t::BLOCK_AIR);
+    s.fill((x0, g, z0 - 1), (x0 + 2, g, z0 + 1), t::BLOCK_AIR);
+    let trench: Vec<(i32, i32, i32)> = (x0 + 3..=x0 + 5).map(|x| (x, g, z0)).collect();
+    s.build(&trench.iter().map(|&c| (c, t::BLOCK_DIRT)).collect::<Vec<_>>());
+    for x in x0..=x0 + 2 {
+        for dz in -1..=1 {
+            s.server().place_block(x, g, z0 + dz, t::BLOCK_WATER);
+        }
+    }
+    // On the shelf beside the trench, an empty hand.
+    s.stand_at((f64::from(x0 + 4) + 0.5, f64::from(g + 1), f64::from(z0 + 2) + 0.5));
+    let empty = (0..crate::logic::inventory::HOTBAR_SLOTS).find(|&slot| s.inventory.block_in(slot).is_none()).expect("an empty square");
+    s.input.hotbar_slot = empty;
+    s.send(ClientMessage::SelectSlot { slot: empty as u8 });
+    s.seconds(2.0);
+
+    // Dug the way a player digs it: the two cells next to the pond right
+    // through, a quarter a swing, and the last one half way.
+    for (i, &cell) in trench.iter().enumerate() {
+        let quarters = if i + 1 == trench.len() { 2 } else { 4 };
+        // On the bank beside the cell being dug, so its floor is in sight
+        // over the rim however far down it has gone.
+        s.stand_at((f64::from(cell.0) + 0.5, f64::from(g + 1), f64::from(z0 + 1) + 0.5));
+        s.frames(5);
+        for _ in 0..quarters {
+            dig_a_quarter_by_hand(&mut s, cell);
+        }
+    }
+    let last = *trench.last().unwrap();
+    assert!(
+        s.server().block_at(last.0, last.1, last.2).is_some_and(primitive_shared::dig::is_dug),
+        "the last cell is not half dug: {:?}",
+        s.server().block_at(last.0, last.1, last.2).map(t::block_name)
+    );
+    // The water's time to come in, then the pictures -- taken before any
+    // assertion, so a build without floors that hold water shows what it
+    // drew from the same camera.
+    s.seconds(20.0);
+    let end = DVec3::new(f64::from(last.0) + 0.5, f64::from(g) + 0.6, f64::from(last.2) + 0.5);
+    shot_from(&mut s, end + DVec3::new(1.6, 1.5, 1.9), end + DVec3::new(-1.5, 0.0, 0.0), "waterflow/trench_end_half_dug");
+    shot_from(&mut s, end + DVec3::new(0.2, 2.6, 0.4), end, "waterflow/trench_end_from_above");
+
+    let held = s.server().held_water_at(last.0, last.1, last.2).unwrap_or(0);
+    // Seventy-two eighths of pond over nine cells, two trench cells and a
+    // half: the pond stands at about six, and so must the half-dug floor.
+    assert!(held > 0, "the half-dug end of the trench holds {held} eighths of the pond: the water stopped at it");
+    let pond = fluid::depth(s.server().block_at(x0 + 1, g, z0).unwrap_or(t::BLOCK_AIR));
+    assert!(4 + held + 1 >= pond, "the water over the half-dug floor stands at {} eighths beside a pond at {pond}", 4 + held);
+    // The screen holds what the server does, and draws water in the cell.
+    assert!(s.until(5.0, |s| s.chunks.held_water(last.0, last.1, last.2) == held), "the client was never told what the floor holds");
+    s.frames(10);
+    assert!(water_drawn_in(&s, last) > 0, "the half-dug floor holds water and none is drawn in its cell");
+
+    // **And it rests**: ten seconds more, and not one change told.
+    let heard_before = s.heard.len();
+    s.seconds(10.0);
+    let told = s.heard[heard_before..]
+        .iter()
+        .filter(|m| matches!(m, ServerMessage::BlockUpdate(_) | ServerMessage::BlockUpdates(_) | ServerMessage::HeldWater { .. }))
+        .count();
+    assert_eq!(told, 0, "the pond and its trench at rest were told {told} changes");
+    no_corrections(&s);
+}
+
+#[test]
+fn water_let_onto_a_terrace_of_quarter_lips_lies_on_the_turf_and_not_a_cell_above_it() {
+    // **The water over a lip hung in the air**: a lip a quarter high was a
+    // wall to the flow, so water that ran onto one stood in the cell over it
+    // -- on that cell's floor, three quarters of a block above the turf it
+    // was running over, drawn as a slab of water floating over the meadow.
+    // A bucket's worth let onto a walled terrace of quarter lips lies on the
+    // turf now, in the lips' own cells (`held::floor`).
+    let mut s = Scenario::new();
+    s.server().console_command("/time noon");
+    let (x0, z0) = FIELD;
+    let g = GROUND;
+    s.stand_at(feet_on(x0 + 2, z0 + 5));
+    // A well of stone three across and two deep over the terrace, so what
+    // is let in stays on it.
+    s.fill((x0 - 1, g - 2, z0 - 1), (x0 + 3, g + 3, z0 + 3), t::BLOCK_STONE);
+    s.fill((x0 - 1, g + 4, z0 - 1), (x0 + 3, g + 6, z0 + 3), t::BLOCK_AIR);
+    let lip = primitive_shared::dig::lowered(t::BLOCK_GRASS, 1);
+    let terrace: Vec<(i32, i32, i32)> = (x0..=x0 + 2).flat_map(|x| (z0..=z0 + 2).map(move |z| (x, g + 1, z))).collect();
+    s.build(&terrace.iter().map(|&c| (c, lip)).collect::<Vec<_>>());
+    s.fill((x0, g + 2, z0), (x0 + 2, g + 3, z0 + 2), t::BLOCK_AIR);
+    s.seconds(1.0);
+    // Two cells of water let onto the middle of it: sixteen eighths, which
+    // the nine lips -- six eighths of room each -- take all of.
+    s.server().place_block(x0 + 1, g + 2, z0 + 1, t::BLOCK_WATER);
+    s.server().place_block(x0 + 1, g + 3, z0 + 1, t::BLOCK_WATER);
+    s.seconds(20.0);
+    let middle = DVec3::new(f64::from(x0) + 1.5, f64::from(g) + 1.3, f64::from(z0) + 1.5);
+    shot_from(&mut s, middle + DVec3::new(2.4, 3.4, 2.9), middle, "waterflow/water_on_quarter_lips");
+    shot_from(&mut s, middle + DVec3::new(0.3, 3.6, 0.6), middle, "waterflow/water_on_quarter_lips_from_above");
+
+    let over: Vec<_> = terrace
+        .iter()
+        .map(|&(x, y, z)| ((x, y + 1, z), s.server().block_at(x, y + 1, z).map_or(0, fluid::depth)))
+        .filter(|&(_, d)| d > 0)
+        .collect();
+    assert!(over.is_empty(), "water stands a cell over the lips, on that cell's floor: {over:?}");
+    let held: u32 = terrace.iter().map(|&(x, y, z)| u32::from(s.server().held_water_at(x, y, z).unwrap_or(0))).sum();
+    assert_eq!(held, 16, "the lips do not hold the sixteen eighths let onto them");
+    for &cell in &terrace {
+        assert!(water_drawn_in(&s, (cell.0, cell.1 + 1, cell.2)) == 0, "water is drawn a cell over the lip at {cell:?}");
+        let held = s.server().held_water_at(cell.0, cell.1, cell.2).unwrap_or(0);
+        assert!(held == 0 || water_drawn_in(&s, cell) > 0, "the lip at {cell:?} holds {held} eighths and none is drawn in it");
+    }
+    no_corrections(&s);
+}

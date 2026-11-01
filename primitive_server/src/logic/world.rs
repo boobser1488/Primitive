@@ -977,7 +977,9 @@ impl World {
         let mut held = primitive_shared::held::HeldCells::new();
         packed.cells_where(primitive_shared::held::holds, |x, y, z| {
             if primitive_shared::held::generated_at(x, y, z, |x, y, z| packed.get(x, y, z)) {
-                held.push((Chunk::index(x, y, z) as u32, primitive_shared::fluid::SOURCE_DEPTH));
+                // Full to the holder's own capacity: a lip at a lake's brim
+                // holds the eighths over its top, not eight (`held::generated`).
+                held.push((Chunk::index(x, y, z) as u32, primitive_shared::held::capacity(packed.get(x, y, z))));
             }
         });
         held.sort_unstable();
@@ -1280,10 +1282,10 @@ impl World {
             return false;
         }
         let gx = self.gen.wrap().wrap_block(gx);
-        if !self.cached_block(gx, gy, gz).is_some_and(primitive_shared::held::holds) {
+        let Some(holder) = self.cached_block(gx, gy, gz).filter(|&b| primitive_shared::held::holds(b)) else {
             return false;
-        }
-        let depth = depth.min(primitive_shared::fluid::SOURCE_DEPTH);
+        };
+        let depth = depth.min(primitive_shared::held::capacity(holder));
         let (pos, lx, lz) = ChunkPos::from_global(gx, gz);
         let index = Chunk::index(lx, gy as usize, lz) as u32;
         {

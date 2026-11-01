@@ -2007,6 +2007,15 @@ pub struct Neighbourhood {
     /// by the callers that have it (`set_held`), cleared by `fill`, like the
     /// pottery: a snapshot nobody told draws every hollow log dry.
     held: primitive_shared::held::HeldCells,
+    /// Whether anybody told this snapshot what its cells hold (`set_held`),
+    /// even that they hold nothing. **A floor part way up its cell -- a lip,
+    /// a half-dug floor, a slab -- is drawn holding exactly the water the
+    /// layer says when it was told** (`part_in_water`), and holding the
+    /// water round it, as it always was drawn, when it was not: a picture
+    /// made from blocks alone (every offscreen repro, the golden frames) has
+    /// no simulation behind it to agree with, and drawn by the layer there
+    /// every lip at every lake's brim would go dry.
+    held_told: bool,
     /// How much thickness the stones and sticks of this chunk are given
     /// (`relief`). Set after `fill` by the dispatch, which knows how far the
     /// chunk is from the player (`lod::stones_at`); reset by `fill` to the
@@ -2985,6 +2994,21 @@ impl Neighbourhood {
     /// (`ChunkManager::held_in`, `primitive_shared::held`).
     pub fn set_held(&mut self, held: primitive_shared::held::HeldCells) {
         self.held = held;
+        self.held_told = true;
+    }
+
+    /// **The water a floor part way up its cell holds** (`held::floor`), as
+    /// the layer says, for the padded `cell` at height `y` -- or `None` where
+    /// the layer cannot say: a snapshot nobody told (`held_told`), or a cell
+    /// in the padding, whose layer is the next chunk's.
+    fn floor_water(&self, cell: usize, y: i32, id: BlockId) -> Option<u8> {
+        if !self.held_told || primitive_shared::held::floor(id) == 0 {
+            return None;
+        }
+        let plane = cell % (PADDED_X * PADDED_Z);
+        let (x, z) = ((plane % PADDED_X) as i32 - PAD, (plane / PADDED_X) as i32 - PAD);
+        let inside = (0..CHUNK_SIZE_X as i32).contains(&x) && (0..CHUNK_SIZE_Z as i32).contains(&z);
+        inside.then(|| primitive_shared::held::water_in(id, self.held_at(x, y, z)))
     }
 
     /// How much water the cell at chunk-local `(x, y, z)` holds beside its
@@ -3075,6 +3099,7 @@ impl Default for Neighbourhood {
             pottery: Vec::new(),
             swung_lids: Vec::new(),
             held: Vec::new(),
+            held_told: false,
             stone_detail: crate::engine::lod::StoneDetail::Full,
             leaves_solid: false,
             hollow_crowns: false,
@@ -3140,6 +3165,7 @@ impl Neighbourhood {
         self.swung_lids.clear();
         // ...nor last chunk's water in this chunk's logs.
         self.held.clear();
+        self.held_told = false;
         // ...and a far chunk's flat stones do not follow the snapshot to a
         // near one.
         self.stone_detail = crate::engine::lod::StoneDetail::Full;
@@ -3868,7 +3894,20 @@ pub fn build_mesh(
             for (x, as_water) in visits {
                 let cell = row + x as usize * STRIDE_X as usize;
 
-                let id = if as_water { primitive_shared::types::BLOCK_WATER } else { cache.blocks[cell] };
+                // A floor's water is drawn at the level it stands at -- its
+                // floor and the eighths over it (`held::level`) -- so the
+                // surface over a half-dug cell is where the simulation holds
+                // it. Water round any other part block is drawn full, and
+                // takes its surface from the corners round it, as it was.
+                let id = if as_water {
+                    let block = cache.blocks[cell];
+                    match cache.floor_water(cell, y, block) {
+                        Some(held) => primitive_shared::fluid::with_depth(primitive_shared::held::level(block, held)),
+                        None => primitive_shared::types::BLOCK_WATER,
+                    }
+                } else {
+                    cache.blocks[cell]
+                };
                 if id == BLOCK_AIR {
                     continue;
                 }
@@ -7400,6 +7439,18 @@ fn dry_beside_a_flooded_crown(cache: &Neighbourhood, cell: usize, [x, y, z]: [i3
 #[inline]
 fn seen_by_water(cache: &Neighbourhood, cell: usize, [x, y, z]: [i32; 3], n: [i32; 3], neighbour: BlockId) -> BlockId {
     use primitive_shared::types::{block_kind, BLOCK_FISH_TRAP, BLOCK_WATER};
+    // **A floor is the water its layer says it holds, at its level**
+    // (`Neighbourhood::floor_water`): the wall drawn into a dry one, and the
+    // corners the water beside a wet one meets at the height the simulation
+    // holds it rather than at full.
+    let neighbour_cell = (cell as isize + n[0] as isize * STRIDE_X + n[1] as isize * STRIDE_Y + n[2] as isize * STRIDE_Z) as usize;
+    if let Some(held) = cache.floor_water(neighbour_cell, y + n[1], neighbour) {
+        return if held > 0 {
+            primitive_shared::fluid::with_depth(primitive_shared::held::level(neighbour, held))
+        } else {
+            neighbour
+        };
+    }
     if floods(neighbour) {
         let wet = if n == [0, 1, 0] {
             part_in_water(cache, (cell as isize + STRIDE_Y) as usize, y + 1, neighbour)
@@ -7487,6 +7538,14 @@ fn part_in_water(cache: &Neighbourhood, cell: usize, y: i32, id: BlockId) -> boo
     loop {
         if !floods(id) {
             return false;
+        }
+        // **A floor holds what the simulation put over it, and nothing it did
+        // not** (`held::floor`, `Neighbourhood::floor_water`). Drawn on the
+        // water round it, a half-dug floor at a pond's edge was a cell of pond
+        // to the eye while the flow called it a wall -- the trench behind it
+        // stayed dry under a picture of water that had plainly reached it.
+        if let Some(held) = cache.floor_water(cell, y, id) {
+            return held > 0;
         }
         let above = cache.block_near(cell, y, 0, 1, 0);
         if is_liquid(above) || wet_beside(cache, cell, y) {

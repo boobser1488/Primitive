@@ -374,6 +374,11 @@ pub struct Water {
     sheet: Vec<Cell>,
     sheet_seen: HashSet<Cell>,
     sheet_depths: Vec<u8>,
+    /// The floor under each of those levels (`held::floor`): nought for
+    /// water, the top of a half-dug floor or a lip for the water over one.
+    /// `sheet_depths` are *levels*, and what a cell is written back with is
+    /// its level less its floor.
+    sheet_floors: Vec<u8>,
     /// What those depths were before `fluid::level_sheet` moved anything,
     /// so the writes can be narrowed to the cells that actually changed.
     ///
@@ -557,13 +562,68 @@ impl Water {
     fn water_of(world: &dyn BlockWorld, (x, y, z): Cell, block: BlockId) -> u8 {
         if held::holds(block) {
             if world.keeps_held() {
-                world.held(x, y, z).unwrap_or(0)
+                held::water_in(block, world.held(x, y, z).unwrap_or(0))
             } else {
                 0
             }
         } else {
             fluid::depth(block)
         }
+    }
+
+    /// **How much more water this cell has room for**, in eighths: what is
+    /// left of its [`held::capacity`] -- the whole cell for water and air,
+    /// what is over its top for a half-dug floor or a lip.
+    fn room_in(block: BlockId, water: u8) -> u8 {
+        held::capacity(block).saturating_sub(water)
+    }
+
+    /// **What one cell hands the cell beside it**, given the two blocks and
+    /// the water in each: half the difference of their *levels*
+    /// (`held::level`, `fluid::level_transfer`), never more than the giver
+    /// holds or the taker has room for.
+    ///
+    /// By level and not by amount because the two are different numbers the
+    /// moment a cell has a floor in it. A pond seven eighths deep beside a
+    /// floor dug half way down holds seven against the floor's four: two
+    /// eighths of it run in, and the floor's water stands at six, where the
+    /// pond's does. Levelled by amount the pond would have poured in until
+    /// the floor held three and a half -- water standing seven and a half
+    /// eighths up the cell beside a pond at seven, higher than the water it
+    /// came from. And the clamps are the floor's too: a lip holding one
+    /// eighth over a top six up has a level of seven and one eighth to give,
+    /// however low the cell beside it is.
+    ///
+    /// **And the first eighth over a sill** (`over_the_sill`): see there.
+    fn sideways(from: BlockId, here: u8, to: BlockId, there: u8) -> u8 {
+        let (high, low) = (held::level(from, here), held::level(to, there));
+        let half = fluid::level_transfer(high, low);
+        let moved = if half == 0 && Self::over_the_sill(from, here, to, there) { 1 } else { half };
+        moved.min(here).min(Self::room_in(to, there))
+    }
+
+    /// **Does a cell of water one eighth above a dry floor beside it run
+    /// over that floor anyway?** Water seven eighths deep beside a floor a
+    /// quarter dug -- six eighths up -- is an eighth above it, and real water
+    /// would be over it. [`fluid::level_transfer`] cannot split a difference
+    /// of one, so under the levelling rule alone that floor stays dry beside
+    /// the pond for ever: the very first quarter a digger takes off the cell
+    /// at the water's edge, which is the cell "вода застревает и не
+    /// дотекает" was about.
+    ///
+    /// So one eighth goes over a dry floor from water standing an eighth
+    /// above it -- and only then: **into a holder that holds nothing, from a
+    /// cell with no floor of its own.** Both halves are what keep it from
+    /// shimmering. Moving one across a difference of one is a swap, and
+    /// between two floors at one height it would be swapped straight back;
+    /// with the giver floorless, the taker -- now holding water -- is never
+    /// the empty floor the rule asks for on the way back, and the giver,
+    /// having no floor, never is either. Every use of it fills an empty floor
+    /// and a floor is emptied only by the levelling rule, which lowers the
+    /// sum of the squares of the levels each time, so it can only fire a
+    /// bounded number of times between two of those: the flow still stops.
+    fn over_the_sill(from: BlockId, here: u8, to: BlockId, there: u8) -> bool {
+        there == 0 && held::floor(from) == 0 && held::floor(to) > 0 && held::level(from, here) > held::level(to, 0)
     }
 
 
@@ -581,9 +641,24 @@ impl Water {
         // the world's own journal, since no block changed. Woken as any cell
         // is; not a sheet's or a film's -- those are plain water's, and a
         // level in a log neither soaks away nor is levelled through.
-        if before.is_some_and(held::holds) {
+        if let Some(holder) = before.filter(|&b| held::holds(b)) {
             world.set_held(cell.0, cell.1, cell.2, depth);
+            // **A lip under water is a drowned meadow too** (`garden::drowned`):
+            // its blades stand in the water over its top, in its own cell, so
+            // it is the holder that loses them and not the block under it --
+            // which is under a closed floor and never sees the water.
+            if depth > 0 && held::floor(holder) > 0 {
+                if let Some(bare) = primitive_shared::garden::drowned(holder) {
+                    world.set(cell.0, cell.1, cell.2, bare);
+                    changes.push(BlockChange { global_x: cell.0, global_y: cell.1, global_z: cell.2, block_id: bare });
+                }
+            }
             self.wake(cell);
+            // ...and a floor's water is part of the sheet beside it
+            // (`sheet_depth`), so it goes on the same list plain water does.
+            if depth > 0 && held::floor(holder) > 0 && self.unlevelled.len() < MAX_QUEUE && self.unlevelled_set.insert(cell) {
+                self.unlevelled.push_back(cell);
+            }
             return;
         }
         let block = fluid::with_depth(depth);
@@ -661,12 +736,32 @@ impl Water {
     /// nothing to hand on, but a sheet levelled through it would.
     fn sheet_depth(world: &dyn BlockWorld, (x, y, z): Cell) -> Option<u8> {
         let block = world.block(x, y, z)?;
+        // **A floor holding water over its top is part of the sheet**, by its
+        // level (`held::level`): a trench floored with heaps, or a lip at the
+        // brim of a pond, levels with the water beside it to within an eighth
+        // rather than resting a wedge of eighths below it, which is what the
+        // neighbour rules leave. Its floor is closed, so nothing under it is
+        // asked; and with water over it, it is not a surface.
+        if held::floor(block) > 0 {
+            let here = Self::water_of(world, (x, y, z), block);
+            if here == 0 || is_liquid(world.block(x, y + 1, z)?) {
+                return None;
+            }
+            return Some(held::level(block, here));
+        }
         let here = fluid::depth(block);
         if here == 0 || fluid::with_depth(here) != block {
             return None;
         }
         let below = world.block(x, y - 1, z)?;
         if Self::holds_water(below) && fluid::depth(below) < fluid::SOURCE_DEPTH {
+            return None;
+        }
+        // ...and over a floor with room in it, this water is still falling.
+        if held::floor(below) > 0
+            && Self::takes_water(world, below)
+            && Self::room_in(below, Self::water_of(world, (x, y - 1, z), below)) > 0
+        {
             return None;
         }
         if is_liquid(world.block(x, y + 1, z)?) {
@@ -721,11 +816,15 @@ impl Water {
         };
         let mut sheet = std::mem::take(&mut self.sheet);
         let mut depths = std::mem::take(&mut self.sheet_depths);
+        let mut floors = std::mem::take(&mut self.sheet_floors);
         sheet.clear();
         depths.clear();
+        floors.clear();
         self.sheet_seen.clear();
+        let floor_at = |(x, y, z): Cell| world.block(x, y, z).map_or(0, held::floor);
         sheet.push(start);
         depths.push(depth);
+        floors.push(floor_at(start));
         self.sheet_seen.insert(start);
         let mut head = 0;
         while head < sheet.len() && sheet.len() < SHEET_MAX {
@@ -739,6 +838,7 @@ impl Water {
                 if let Some(there) = Self::sheet_depth(world, next) {
                     sheet.push(next);
                     depths.push(there);
+                    floors.push(floor_at(next));
                 }
             }
         }
@@ -753,14 +853,15 @@ impl Water {
         let moved = if self.is_the_sea(start.1, sheet.len()) {
             fluid::water_table(&mut depths)
         } else {
-            fluid::level_sheet(&mut depths)
+            fluid::level_sheet_over(&mut depths, &floors)
         };
         if moved {
             for (i, &cell) in sheet.iter().enumerate() {
                 if depths[i] != before[i] {
                     // `set` puts it back on the list: the next pass looks
                     // again, which is how an eighth a pass becomes level.
-                    self.set(world, cell, depths[i], changes);
+                    // A level, written back as the water over the floor.
+                    self.set(world, cell, depths[i] - floors[i], changes);
                     // ...and the cell itself goes to the flow, which `set`
                     // leaves out because a cell the flow writes is one it
                     // has just examined. This one has not been: the edge of
@@ -773,6 +874,7 @@ impl Water {
         }
         self.sheet = sheet;
         self.sheet_depths = depths;
+        self.sheet_floors = floors;
         self.sheet_before = before;
     }
 
@@ -931,16 +1033,22 @@ impl Water {
     /// into from the side is still the cistern above, and still gives
     /// nothing.
     fn wash_out(&mut self, world: &dyn BlockWorld, cell: Cell, water: Cell, changes: &mut Vec<BlockChange>) {
-        if let Some(block) = world.block(cell.0, cell.1, cell.2).filter(|&b| Self::is_heap(b)) {
+        let washed = world.block(cell.0, cell.1, cell.2);
+        if let Some(block) = washed.filter(|&b| Self::is_heap(b)) {
             let velocity = fluid::running_velocity(Self::running_at(world, water));
             self.carried.push(Carried { at: cell, block, velocity });
         }
-        world.set(cell.0, cell.1, cell.2, BLOCK_AIR);
+        // **What the heap held stays where it was**, as plain water
+        // (`held::left_behind`): a heap carried off a trench's floor takes its
+        // earth and not the trench's water, which would be an eighth or six
+        // gone out of the world with it.
+        let left = washed.map_or(BLOCK_AIR, |b| held::left_behind(Self::water_of(world, cell, b)));
+        world.set(cell.0, cell.1, cell.2, left);
         changes.push(BlockChange {
             global_x: cell.0,
             global_y: cell.1,
             global_z: cell.2,
-            block_id: BLOCK_AIR,
+            block_id: left,
         });
         // The cell itself as well as its neighbours: it has just become
         // somewhere water can be, and nothing else is going to notice.
@@ -1051,15 +1159,20 @@ impl Water {
                 return;
             }
             Some(under) if Self::takes_water(world, under) => {
+                // **Room is what is left over the floor** (`held::capacity`): a
+                // lip under a stream fills to its cell's top and no further, and
+                // the rest stands in the cell over it. Counted as the floor's
+                // *level* so `fall_transfer`'s room is the same arithmetic.
                 let there = Self::water_of(world, below, under);
+                let there_level = held::level(under, there);
                 // **A fed cell keeps its last eighth** -- which is what
                 // makes a waterfall a column rather than drops in every
                 // other cell. The whole argument, and what was weighed
                 // against it, is on `fluid::fall_keeping`. The reads that
                 // answer "fed" are paid only when the fall would empty
                 // the cell, which is the only case the answer changes.
-                let fed = fluid::fall_transfer(here, there) == here && self.is_fed(world, cell);
-                let moved = fluid::fall_keeping(here, there, fed);
+                let fed = fluid::fall_transfer(here, there_level) == here && self.is_fed(world, cell);
+                let moved = fluid::fall_keeping(here, there_level, fed);
                 if moved > 0 {
                     self.set(world, below, there + moved, changes);
                     here -= moved;
@@ -1113,7 +1226,9 @@ impl Water {
                 }
                 Some(there_block) if Self::takes_water(world, there_block) => {
                     let there = Self::water_of(world, side, there_block);
-                    let moved = fluid::level_transfer(here, there);
+                    // By level, not by amount (`sideways`): the floor of a
+                    // half-dug cell beside this one is water's floor there.
+                    let moved = Self::sideways(block, here, there_block, there);
                     if moved > 0 {
                         self.set(world, side, there + moved, changes);
                         here -= moved;
@@ -1203,7 +1318,10 @@ impl Water {
         SIDES.into_iter().any(|(dx, dz)| {
             world.block(x + dx, y, z + dz).is_some_and(|side| {
                 held::passes(side, here, (-dx, 0, -dz))
-                    && fluid::level_transfer(Self::water_of(world, (x + dx, y, z + dz), side), 1) > 0
+                    && fluid::level_transfer(
+                        held::level(side, Self::water_of(world, (x + dx, y, z + dz), side)),
+                        held::level(here, 1),
+                    ) > 0
             })
         })
     }
@@ -1223,14 +1341,21 @@ impl Water {
         changes: &mut Vec<BlockChange>,
     ) {
         // A cell within one eighth of full has no room for half of any
-        // difference, so there is nothing to look for.
-        if here + 2 > fluid::SOURCE_DEPTH {
+        // difference, so there is nothing to look for. By level: a floor
+        // half way up with three eighths over it is a cell at seven.
+        let own = world.block(cell.0, cell.1, cell.2).unwrap_or(BLOCK_AIR);
+        let here_level = held::level(own, here);
+        if here_level + 2 > fluid::SOURCE_DEPTH {
             return;
         }
-        let Some((from, deeper)) = self.deeper_within_reach(world, cell, here, sides) else {
+        let Some((from, deeper, deeper_block)) = self.deeper_within_reach(world, cell, here_level, sides) else {
             return;
         };
-        let moved = fluid::level_transfer(deeper, here);
+        // Half the levels' difference, and never more than the far cell holds
+        // over its own floor or this one has room for (`sideways`).
+        let moved = fluid::level_transfer(held::level(deeper_block, deeper), here_level)
+            .min(deeper)
+            .min(Self::room_in(own, here));
         if moved > 0 {
             self.set(world, from, deeper - moved, changes);
             self.set(world, cell, here + moved, changes);
@@ -1266,7 +1391,7 @@ impl Water {
         (x, y, z): Cell,
         here: u8,
         sides: &[Option<(u8, BlockId)>; 4],
-    ) -> Option<(Cell, u8)> {
+    ) -> Option<(Cell, u8, BlockId)> {
         // Taken out of `self` and put back at the end, because `set`
         // wants `&mut self` and a scratch buffer borrowed across it
         // would not compile. Nothing reads it between calls.
@@ -1306,8 +1431,10 @@ impl Water {
                 // A dry side is not on the path and cannot be drawn on.
                 continue;
             }
-            if found.is_none() && there >= here + 2 {
-                found = Some(((x + dx, y, z + dz), there));
+            // `here` is a level (`held::level`), and so is what it is
+            // measured against: a floor's water stands on its floor.
+            if found.is_none() && held::level(there_block, there) >= here + 2 {
+                found = Some(((x + dx, y, z + dz), there, there_block));
             }
             seen.push(((x + dx, y, z + dz), 1, there_block));
         }
@@ -1347,8 +1474,8 @@ impl Water {
                 if there == 0 {
                     continue;
                 }
-                if there >= here + 2 {
-                    found = Some((next, there));
+                if held::level(block, there) >= here + 2 {
+                    found = Some((next, there, block));
                     break;
                 }
                 seen.push((next, distance + 1, block));
@@ -2635,3 +2762,7 @@ mod tests;
 mod walls_tests;
 
 
+
+#[cfg(test)]
+#[path = "water_floors_tests.rs"]
+mod floors_tests;

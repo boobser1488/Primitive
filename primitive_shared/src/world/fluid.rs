@@ -677,6 +677,25 @@ pub fn rain_transfer(here: u8) -> u8 {
 /// two apart moves nothing, and that is the only state it rests in.
 /// Nothing is made or lost: the pairs trade one for one.
 pub fn level_sheet(depths: &mut [u8]) -> bool {
+    level_sheet_with(depths, |_| 0)
+}
+
+/// [`level_sheet`] over a sheet some of whose cells have a floor in them:
+/// `levels` are where each cell's surface stands (`held::level`), `floors`
+/// the top of the block under the water in each, nought for plain water.
+///
+/// The same pairs and the same steps, and one more limit: **a cell gives no
+/// more than it holds over its floor.** A half-dug floor holding one eighth
+/// at a level of five has one eighth to give, whatever the level of the
+/// cell it is paired with -- levelled as plain water it would hand on two,
+/// one of them out of the earth. With every floor nought this is
+/// [`level_sheet`], to the eighth. It stops for the same reason: a move is
+/// still at most half a difference of levels, from the higher to the lower.
+pub fn level_sheet_over(levels: &mut [u8], floors: &[u8]) -> bool {
+    level_sheet_with(levels, |i| floors.get(i).copied().unwrap_or(0))
+}
+
+fn level_sheet_with(depths: &mut [u8], floor: impl Fn(usize) -> u8) -> bool {
     if depths.len() < 2 {
         return false;
     }
@@ -693,7 +712,13 @@ pub fn level_sheet(depths: &mut [u8]) -> bool {
         }
         // Two eighths where the pair is four or more apart, one otherwise:
         // never more than half the difference, so the pair never crosses.
-        let step = ((depths[from] - depths[to]) / 2).min(SHEET_STEP);
+        let step = ((depths[from] - depths[to]) / 2).min(SHEET_STEP).min(depths[from].saturating_sub(floor(from)));
+        if step == 0 {
+            // A floor with nothing over it to give: the next deepest is
+            // asked instead, and the shallow end waits for it.
+            deep += 1;
+            continue;
+        }
         depths[from] -= step;
         depths[to] += step;
         moved = true;
