@@ -323,113 +323,7 @@ pub(crate) async fn tick_loop(ctx: Arc<Context>) {
         // Every tick, with the real timestep: falling blocks are
         // entities now, so this integrates their motion rather than
         // teleporting them one cell at a time.
-        {
-            let (mut changes, entity_count) = {
-                let mut sim = ctx.falling.lock().unwrap_or_else(|e| e.into_inner());
-                let changes = sim.step(&*ctx.world, tick_duration.as_secs_f32());
-                (changes, sim.entity_count())
-            };
-            // ...and anything else registered, on the same tick and
-            // into the same batch. Water is the one that ships; the
-            // emptiness check keeps this to a lock and a length for a
-            // server that has none.
-            {
-                // **Where the players are, once a second**, so a flow with
-                // more to do than its budget spends it where somebody is
-                // looking (`water::Water::nearest_first`). A second, because
-                // a walk crosses a few blocks in it and the order only has
-                // to be roughly right. Collected before the mechanics are
-                // locked, so no player's lock is ever taken under theirs.
-                let around: Option<Vec<(i32, i32, i32)>> = tick.is_multiple_of((ctx.settings.tick_rate_hz as u64).max(1)).then(|| {
-                    ctx.registry
-                        .handles()
-                        .iter()
-                        .map(|handle| {
-                            let (x, y, z) = handle.state.lock().unwrap_or_else(|e| e.into_inner()).position;
-                            (x.floor() as i32, y.floor() as i32, z.floor() as i32)
-                        })
-                        .collect()
-                });
-                let mut mechanics = ctx.mechanics.lock().unwrap_or_else(|e| e.into_inner());
-                if !mechanics.is_empty() {
-                    if let Some(around) = around {
-                        mechanics.near(&around);
-                    }
-                    changes.extend(mechanics.step(&*ctx.world, tick_duration.as_secs_f32()));
-                }
-                // **A heap running water took goes downstream as the handfuls
-                // it was** (`water::Carried`): put in the stream where it
-                // stood, moving the way the water was, and the current does
-                // the rest (`items::step_one`). Deleted, a trench bank washed
-                // out was earth that went nowhere.
-                let carried = mechanics.take_carried();
-                drop(mechanics);
-                if !carried.is_empty() {
-                    let mut items = ctx.items.lock().unwrap_or_else(|e| e.into_inner());
-                    for heap in carried {
-                        let Some((handful, count)) = primitive_shared::build::handfuls_left(heap.block) else {
-                            continue;
-                        };
-                        let centre = (heap.at.0 as f32 + 0.5, heap.at.1 as f32 + 0.25, heap.at.2 as f32 + 0.5);
-                        // A nudge the way the water goes, not its speed: a
-                        // spawn is a lob (`Items::spawn_worn`), and a
-                        // stream's two blocks a second as a lob threw the
-                        // earth out of the channel.
-                        let (vx, vz) = heap.velocity;
-                        let speed = (vx * vx + vz * vz).sqrt();
-                        let nudge = if speed > 0.0 { (vx / speed * 0.5, vz / speed * 0.5) } else { (0.0, 0.0) };
-                        items.spawn(
-                            handful,
-                            count,
-                            primitive_shared::geometry::wide(centre),
-                            (nudge.0, 0.0, nudge.1),
-                            None,
-                            Instant::now(),
-                        );
-                    }
-                }
-            }
-            // A column of sand sliding away takes whatever was growing
-            // on top of it. Done here rather than inside the simulation
-            // because the simulation is about sand: it has no opinion on
-            // plants, and giving it one would mean teaching it about
-            // drops and inventories too.
-            if !changes.is_empty() {
-                let mut fallen = Vec::new();
-                for change in &changes {
-                    fallen.extend(collapse_unsupported(
-                        &ctx,
-                        change.global_x,
-                        change.global_y,
-                        change.global_z,
-                    ));
-                }
-                changes.extend(fallen);
-            }
-            ctx.metrics
-                .falling_entities
-                .store(entity_count as u64, Ordering::Relaxed);
-
-            // **Moving water, for the beavers** (`animals::woods`): every cell
-            // the flow just wrote that is still water. A river standing in its
-            // bed writes nothing and is heard by nobody; a pond let out through
-            // its bank writes a front of cells every step, and that front is
-            // where the beavers go.
-            let running: Vec<(i32, i32, i32)> = changes
-                .iter()
-                .filter(|c| primitive_shared::types::is_liquid(c.block_id))
-                .map(|c| (c.global_x, c.global_y, c.global_z))
-                .collect();
-            if !running.is_empty() {
-                ctx.animals.lock().unwrap_or_else(|e| e.into_inner()).hear_running_water(running);
-            }
-
-            broadcast_changes(&ctx, changes);
-            // After the blocks have moved and before anything else reads
-            // health: whoever a block fell through this tick is hurt now,
-            // through the armour path. See `logic::collapse`.
-            logic::collapse::crush_whoever_is_under(&ctx);
-        }
+        step_cells(&ctx, tick, tick_duration.as_secs_f32());
 
         // --- the sky ---
         //
@@ -2608,6 +2502,138 @@ impl logic::growth::Soil for WorldSoil<'_> {
         )
     }
 }
+
+/// The cells that move on their own, one tick of them: the falling blocks,
+/// then every registered mechanic (the water), and what both changed sent to
+/// the players. Its own function so a test can run exactly the tick's cell
+/// step against a real `Context` -- the water and the sand meet nowhere else.
+pub(crate) fn step_cells(ctx: &Arc<Context>, tick: u64, dt: f32) {
+    let (mut changes, entity_count) = {
+        let mut sim = ctx.falling.lock().unwrap_or_else(|e| e.into_inner());
+        let changes = sim.step(&*ctx.world, dt);
+        (changes, sim.entity_count())
+    };
+    // **Every cell the sand moved, told to whatever watches cells** -- the
+    // water above all, before it steps on this same tick. A cell a column of
+    // sand slides out of is a hole as much as one a player digs, and this
+    // step used to send it to the clients and to nobody else: the water
+    // never examines a cell it was not told about, so a pool or a river whose
+    // bank of sand or gravel slid down when its foot was dug stood as a wall
+    // of water beside the open cell for good -- "вода застревает и не
+    // дотекает", and nothing short of an edit right beside it woke it again
+    // (`a_pool_held_by_a_bank_of_sand_runs_into_the_cell_the_sand_slid_out_of`).
+    // Every other path that writes the world -- the player's break, a felled
+    // tree, the weather, an upheaval -- already calls `notify_mechanics`; the
+    // tick's own sand was the one that did not. After the sand's lock is let
+    // go, as everywhere (`Context::upheaval`).
+    for change in &changes {
+        notify_mechanics(ctx, change.global_x, change.global_y, change.global_z);
+    }
+    // ...and anything else registered, on the same tick and
+    // into the same batch. Water is the one that ships; the
+    // emptiness check keeps this to a lock and a length for a
+    // server that has none.
+    {
+        // **Where the players are, once a second**, so a flow with
+        // more to do than its budget spends it where somebody is
+        // looking (`water::Water::nearest_first`). A second, because
+        // a walk crosses a few blocks in it and the order only has
+        // to be roughly right. Collected before the mechanics are
+        // locked, so no player's lock is ever taken under theirs.
+        let around: Option<Vec<(i32, i32, i32)>> = tick.is_multiple_of((ctx.settings.tick_rate_hz as u64).max(1)).then(|| {
+            ctx.registry
+                .handles()
+                .iter()
+                .map(|handle| {
+                    let (x, y, z) = handle.state.lock().unwrap_or_else(|e| e.into_inner()).position;
+                    (x.floor() as i32, y.floor() as i32, z.floor() as i32)
+                })
+                .collect()
+        });
+        let mut mechanics = ctx.mechanics.lock().unwrap_or_else(|e| e.into_inner());
+        if !mechanics.is_empty() {
+            if let Some(around) = around {
+                mechanics.near(&around);
+            }
+            changes.extend(mechanics.step(&*ctx.world, dt));
+        }
+        // **A heap running water took goes downstream as the handfuls
+        // it was** (`water::Carried`): put in the stream where it
+        // stood, moving the way the water was, and the current does
+        // the rest (`items::step_one`). Deleted, a trench bank washed
+        // out was earth that went nowhere.
+        let carried = mechanics.take_carried();
+        drop(mechanics);
+        if !carried.is_empty() {
+            let mut items = ctx.items.lock().unwrap_or_else(|e| e.into_inner());
+            for heap in carried {
+                let Some((handful, count)) = primitive_shared::build::handfuls_left(heap.block) else {
+                    continue;
+                };
+                let centre = (heap.at.0 as f32 + 0.5, heap.at.1 as f32 + 0.25, heap.at.2 as f32 + 0.5);
+                // A nudge the way the water goes, not its speed: a
+                // spawn is a lob (`Items::spawn_worn`), and a
+                // stream's two blocks a second as a lob threw the
+                // earth out of the channel.
+                let (vx, vz) = heap.velocity;
+                let speed = (vx * vx + vz * vz).sqrt();
+                let nudge = if speed > 0.0 { (vx / speed * 0.5, vz / speed * 0.5) } else { (0.0, 0.0) };
+                items.spawn(
+                    handful,
+                    count,
+                    primitive_shared::geometry::wide(centre),
+                    (nudge.0, 0.0, nudge.1),
+                    None,
+                    Instant::now(),
+                );
+            }
+        }
+    }
+    // A column of sand sliding away takes whatever was growing
+    // on top of it. Done here rather than inside the simulation
+    // because the simulation is about sand: it has no opinion on
+    // plants, and giving it one would mean teaching it about
+    // drops and inventories too.
+    if !changes.is_empty() {
+        let mut fallen = Vec::new();
+        for change in &changes {
+            fallen.extend(collapse_unsupported(
+                ctx,
+                change.global_x,
+                change.global_y,
+                change.global_z,
+            ));
+        }
+        changes.extend(fallen);
+    }
+    ctx.metrics
+        .falling_entities
+        .store(entity_count as u64, Ordering::Relaxed);
+
+    // **Moving water, for the beavers** (`animals::woods`): every cell
+    // the flow just wrote that is still water. A river standing in its
+    // bed writes nothing and is heard by nobody; a pond let out through
+    // its bank writes a front of cells every step, and that front is
+    // where the beavers go.
+    let running: Vec<(i32, i32, i32)> = changes
+        .iter()
+        .filter(|c| primitive_shared::types::is_liquid(c.block_id))
+        .map(|c| (c.global_x, c.global_y, c.global_z))
+        .collect();
+    if !running.is_empty() {
+        ctx.animals.lock().unwrap_or_else(|e| e.into_inner()).hear_running_water(running);
+    }
+
+    broadcast_changes(ctx, changes);
+    // After the blocks have moved and before anything else reads
+    // health: whoever a block fell through this tick is hurt now,
+    // through the armour path. See `logic::collapse`.
+    logic::collapse::crush_whoever_is_under(ctx);
+}
+
+#[cfg(test)]
+#[path = "tick_water_tests.rs"]
+mod water_tests;
 
 #[cfg(test)]
 mod tick_schedule_tests {
