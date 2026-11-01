@@ -207,3 +207,59 @@ fn a_rider_under_a_low_roof_sees_from_under_it_and_a_stander_is_not_moved() {
     let low = glam::DVec3::new(0.5, 21.95, 0.5);
     assert!(Resting::Astride.ducked(low, roof).y <= 22.0 - 0.12 + 1e-9);
 }
+
+/// **An eye within the near plane's reach of the water's lid is put off it,
+/// on the side the fog is drawn for -- and nowhere else is moved.** Afloat,
+/// the owner's eye was four hundredths over the lid at 67.88 and the lid
+/// was clipped off across the lower screen; coming up, the eye passed the
+/// same band from under it. A diver deep down, a swimmer well clear and an
+/// eye over dry ground stay where they are, and under ice the lid is the
+/// ice's underside, a whole block up.
+#[test]
+fn an_eye_at_the_waterline_is_kept_off_the_lid_on_the_side_the_fog_says() {
+    use primitive_shared::types::{BlockId, BLOCK_AIR, BLOCK_ICE, BLOCK_STONE, BLOCK_WATER};
+    let pool = |_: i32, y: i32, _: i32| -> Option<BlockId> {
+        Some(match y {
+            ..=64 => BLOCK_STONE,
+            65..=67 => BLOCK_WATER,
+            _ => BLOCK_AIR,
+        })
+    };
+    let lid = 67.0 + f64::from(primitive_shared::fluid::surface_height(BLOCK_WATER));
+    let reach = 0.08;
+    let at = |y: f64| glam::DVec3::new(-3.2, y, 26.0);
+
+    // The owner's float: over the lid by less than the reach.
+    let afloat = clear_of_the_lid(at(lid + 0.04), false, reach, pool);
+    assert!(afloat.y > lid + reach, "afloat, the eye stayed at {:.3} over a lid at {lid:.3}", afloat.y);
+    assert!(afloat.y < lid + reach + 0.02, "afloat, the eye was lifted to {:.3}: further than the band", afloat.y);
+    assert_eq!((afloat.x, afloat.z), (-3.2, 26.0), "the eye was moved sideways");
+    // Coming up: under the lid by a few hundredths, the fog still on.
+    let rising = clear_of_the_lid(at(lid - 0.03), true, reach, pool);
+    assert!(rising.y < lid - reach, "coming up, the eye stayed at {:.3} under a lid at {lid:.3}", rising.y);
+    // The fog's side wins over the eye's: a dry eye trailing under the lid
+    // (a step's ease, standing up out of the shallows) is put over it.
+    let trailing = clear_of_the_lid(at(lid - 0.6), false, reach, pool);
+    assert!(trailing.y > lid + reach, "a dry eye was left under the water at {:.3}", trailing.y);
+
+    for (eye, under, what) in [
+        (lid - 1.5, true, "a diver deep in the pool"),
+        (lid + 0.3, false, "a swimmer's eye well over the water"),
+        (lid - 0.3, true, "a swimmer's eye well under the water"),
+    ] {
+        assert_eq!(clear_of_the_lid(at(eye), under, reach, pool), at(eye), "{what} was moved");
+    }
+    let dry = |_: i32, y: i32, _: i32| -> Option<BlockId> { Some(if y <= 66 { BLOCK_STONE } else { BLOCK_AIR }) };
+    assert_eq!(clear_of_the_lid(at(67.03), false, reach, dry), at(67.03), "an eye over dry ground was moved");
+
+    let frozen = |_: i32, y: i32, _: i32| -> Option<BlockId> {
+        Some(match y {
+            ..=64 => BLOCK_STONE,
+            65..=67 => BLOCK_WATER,
+            68 => BLOCK_ICE,
+            _ => BLOCK_AIR,
+        })
+    };
+    let under_ice = clear_of_the_lid(at(67.97), true, reach, frozen);
+    assert!(under_ice.y < 68.0 - reach, "under ice the eye stayed at {:.3}, in reach of its underside", under_ice.y);
+}
