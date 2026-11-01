@@ -51,6 +51,56 @@ fn a_pillar_between_a_fire_and_the_floor_shadows_the_floor_behind_it_and_not_in_
     assert!(!camp.ray_is_clear(Vec3::new(23.05, 12.5, 20.5), FIRE), "the pillar's back face is lit");
 }
 
+/// **A face a fire is behind is not lit by it, whatever the walk says.**
+///
+/// The report: "на снимке ошибка падения света" -- the owner's snowfield,
+/// a field of snow a block deep on the meadow, and ten blocks off a
+/// glowstone standing on the meadow, its middle half a block under the
+/// snow's top. The first row of snow came out lit in full and every row
+/// behind it at the blocked share: a warm rectangle with hard sides on a
+/// field flat to the eye (`light_rect_repro`). The walk starts a twentieth
+/// in front of the face and goes straight for the fire's middle, so it
+/// sinks back through the face's own plane -- and within a tenth of a block
+/// of the edge for every block the fire is away, it has sunk past the edge
+/// into open air and is clear. A step one high with a fire ten blocks off
+/// its edge is that field.
+#[test]
+fn a_face_with_a_fire_behind_its_plane_is_not_lit_through_the_air_past_its_own_edge() {
+    let fire = a_fire();
+    let step = volume_of(move |x, y, z| match (x, y, z) {
+        _ if y <= 10 => BLOCK_STONE,
+        (10..=18, 11, 10..=19) => BLOCK_STONE,
+        (14, 11, 30) => fire,
+        _ => BLOCK_AIR,
+    });
+    let flame = Vec3::new(14.5, 11.5, 30.5);
+    let up = Vec3::Y;
+    let top = |z: f32| Vec3::new(14.5, 12.0 + LAMP_LIFT, z);
+    // The mechanism, stated: the walk alone calls the strip by the edge
+    // clear and the rest of the top blocked.
+    assert!(step.ray_is_clear(top(19.6), flame), "the walk no longer slips past the step's edge; this test's scene no longer shows the fault");
+    assert!(!step.ray_is_clear(top(17.5), flame), "the walk sees the fire from the middle of the step's top");
+    // And the face's own side says no to both.
+    assert!(!Volume::faces(top(19.6), up, flame, flame), "the step's top, half a block over the fire's middle, sees the fire");
+    assert!(!Volume::faces(top(17.5), up, flame, flame), "the step's top sees a fire under its plane");
+    // What does look at the fire still does: the step's face toward it, the
+    // ground in front of it, and the fire's own block, whose faces all look
+    // away from its middle.
+    let front = Vec3::new(14.5, 11.5, 20.0 + LAMP_LIFT);
+    assert!(Volume::faces(front, Vec3::Z, flame, flame) && step.ray_is_clear(front, flame), "the step's face toward the fire is dark");
+    let ground = Vec3::new(14.5, 11.0 + LAMP_LIFT, 25.5);
+    assert!(Volume::faces(ground, up, flame, flame) && step.ray_is_clear(ground, flame), "the ground in front of the fire is dark");
+    for normal in [Vec3::X, -Vec3::X, Vec3::Y, Vec3::Z, -Vec3::Z] {
+        let own = flame + normal * (0.5 + LAMP_LIFT);
+        assert!(Volume::faces(own, normal, flame, flame), "the fire's own face looking along {normal} cannot see it");
+    }
+    // A plane through the aim is facing it: a drift four layers deep beside
+    // a fire is level with its middle, and the flame is above that.
+    assert!(Volume::faces(Vec3::new(12.5, 11.5 + LAMP_LIFT, 30.5), up, flame, flame), "a top level with the fire's middle is turned from it");
+    // A face with no side -- the cut-out pass's -- sees every fire.
+    assert!(Volume::faces(top(17.5), Vec3::ZERO, flame, flame), "a leaf is turned away from a fire");
+}
+
 #[test]
 fn a_soft_ray_never_aims_at_a_fire_through_the_floor_it_stands_on() {
     // **The report**: "в пещерах проблемы с тенями" -- at the Soft step the
@@ -91,7 +141,7 @@ fn a_soft_ray_never_aims_at_a_fire_through_the_floor_it_stands_on() {
     assert!(!camp.ray_is_clear(behind, FIRE) && seen <= 2, "the pillar stopped casting: {seen} of four seen behind it");
     let source = include_str!("shader.wgsl");
     assert!(source.contains("const LAMP_FLAME: f32 = 0.9;"), "shader.wgsl aims its soft rays somewhere else");
-    assert_eq!(source.matches("lamp_ray_clear(local, flame_aim(flame,").count(), 4, "a soft ray in shader.wgsl is not aimed through `flame_aim`");
+    assert_eq!(source.matches("lamp_seen(local, normal, flame, flame_aim(flame,").count(), 4, "a soft ray in shader.wgsl is not aimed through `flame_aim`");
 }
 
 #[test]
@@ -343,6 +393,24 @@ fn the_shader_walks_the_grid_this_file_fills() {
     assert!(f32::from(STOPS_SUN) / 255.0 > 0.25 && f32::from(STOPS_SUN) / 255.0 < 0.75);
     assert!(f32::from(ASKS_THE_MAP) / 255.0 > 0.1 && f32::from(ASKS_THE_MAP) / 255.0 < 0.25);
     assert!(source.contains("const MAP_STOPS: f32 = 0.1;"), "shader.wgsl no longer cuts at `MAP_STOPS`");
+    // Which side of its face a fire is on (`Volume::faces`), and that the
+    // solid pass asks it with the face's own direction and the walk is not
+    // taken without it.
+    for line in [
+        format!("const LAMP_LIFT: f32 = {LAMP_LIFT};"),
+        format!("const LAMP_FACE_SLACK: f32 = {LAMP_FACE_SLACK};"),
+        "if (all(abs(face - (floor(flame) + 0.5)) <= vec3<f32>(0.5 + LAMP_FACE_SLACK))) {".to_string(),
+        "return dot(normal, aim - face) > -LAMP_FACE_SLACK;".to_string(),
+        "clear = lamp_seen(local, normal, flame, flame);".to_string(),
+        "lamp_lit(in, lamp_point, face_normal(lamp_face))".to_string(),
+        // A fire counts two cells past its flood fill's reach, the cells
+        // smooth lighting carries its last level across (`LAMP_RIM`).
+        "const LAMP_RIM: f32 = 2.0;".to_string(),
+        "let reach = lamp.w + LAMP_RIM - (apart.x + apart.y + apart.z);".to_string(),
+    ] {
+        assert!(source.contains(&line), "shader.wgsl no longer says `{line}`");
+    }
+    assert!(!source.contains("lamp_ray_clear(local,"), "a fire is walked to without asking which side of the face it is on");
     assert_eq!(std::mem::size_of::<LampUniform>(), 4 * 4 * (MAX_LAMPS + 4));
     // The column's two bytes, read out of one `Rg8` texel: the roof in
     // red and the floor in green, and the walk starting at the floor.
