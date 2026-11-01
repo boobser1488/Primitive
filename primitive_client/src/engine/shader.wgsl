@@ -2481,6 +2481,9 @@ fn vs_item_shadowed(in: ItemVertexInput) -> ShadowedVertexOutput {
     // dropped stack would have been lit by whatever a fire could see of the
     // player's feet.
     out.lamp_point = in.position + normal * LAMP_LIFT;
+    // Handed on because `fs_cutout_shadowed` takes it, and read by nothing
+    // there (see `lamp_faces`).
+    out.lamp_face = ((in.packed & LIGHT_MASK) >> 10u) & 7u;
     return out;
 }
 
@@ -4129,6 +4132,10 @@ struct ShadowedVertexOutput {
     // Where the fires' shadows are looked up from: the fragment, just in
     // front of its face. See `LAMP_LIFT`.
     @location(11) lamp_point: vec3<f32>,
+    // Which way the face looks (the face index `face_normal` reads), so a
+    // fire behind its plane lights it no more than the flood fill's share.
+    // See `lamp_faces`. Flat: one face, one direction.
+    @location(12) @interpolate(flat) lamp_face: u32,
 };
 
 @vertex
@@ -4151,10 +4158,12 @@ fn vs_main_shadowed(in: VertexInput) -> ShadowedVertexOutput {
     // `shadow::NORMAL_OFFSET_TEXELS` for the seam along the foot of every
     // wall that this removes.
     let world = in.position + in.chunk_offset.xyz;
-    let normal = face_normal(((in.packed & LIGHT_MASK) >> 10u) & 7u);
+    let face = ((in.packed & LIGHT_MASK) >> 10u) & 7u;
+    let normal = face_normal(face);
     let lifted = world + normal * globals.shadow_bias.x;
     out.shadow_coord = (globals.shadow_view_proj * vec4<f32>(lifted, 1.0)).xyz;
     out.lamp_point = world + normal * LAMP_LIFT;
+    out.lamp_face = face;
     return out;
 }
 
@@ -4765,6 +4774,66 @@ fn flame_aim(flame: vec3<f32>, off: vec3<f32>) -> vec3<f32> {
     return aim;
 }
 
+// Whether a face can see the point `aim` of a fire at all: whether `aim` is
+// on the side of the face's own plane the face looks out on, or the face is
+// the fire's own block. `Volume::faces` in `lamp_shadow.rs`, line for line.
+//
+// **The walk alone cannot say it.** It starts `LAMP_LIFT` in front of the
+// face and goes in a straight line, so toward a fire *behind* the face's
+// plane it sinks back through that plane -- and where it does so past the
+// face's own edge it is in open air, and clear. The owner's snowfield is the
+// picture ("на снимке ошибка падения света"): a glowstone on the meadow, its
+// middle half a block under the snow's top, ten blocks off. The first row of
+// snow came out lit in full and every row behind it at the blocked share, a
+// warm rectangle with hard sides on a field that is flat to the eye, with
+// reddish specks beside it where the walk's last few hundredths decided.
+// The further the fire, the shallower the ray and the wider the strip past
+// every edge it fakes: a tenth of a block for every block away, for a fire
+// half a block under the face.
+//
+// `normal` nought is a face with no side -- the cut-out pass hands that: a
+// leaf, a blade of grass and a dropped stack are lit through from either
+// side, as the walk has always treated them.
+//
+// **Its own block is exempt**: a glowstone's faces look away from its middle
+// and must still see it (`what_stands_in_the_fires_own_cell_sees_it`); a
+// face lying on the fire's cell is either the fire's own or looks into it.
+// **A plane through the aim counts as facing it**, by a hundredth: a slab or a
+// drift four layers deep has its top level with a fire's middle, and the
+// flame of a fire is above its middle, not beside it.
+fn lamp_faces(at: vec3<f32>, normal: vec3<f32>, flame: vec3<f32>, aim: vec3<f32>) -> bool {
+    let face = at - normal * LAMP_LIFT;
+    if (all(abs(face - (floor(flame) + 0.5)) <= vec3<f32>(0.5 + LAMP_FACE_SLACK))) {
+        return true;
+    }
+    return dot(normal, aim - face) > -LAMP_FACE_SLACK;
+}
+
+// See `lamp_faces`.
+const LAMP_FACE_SLACK: f32 = 0.01;
+
+// `lamp_ray_clear` toward `aim`, a point of the fire whose middle is
+// `flame`, for a face that can see that point's side at all.
+fn lamp_seen(at: vec3<f32>, normal: vec3<f32>, flame: vec3<f32>, aim: vec3<f32>) -> f32 {
+    if (!lamp_faces(at, normal, flame, aim)) {
+        return 0.0;
+    }
+    return lamp_ray_clear(at, aim);
+}
+
+// How many cells past the flood fill's own reach a fire still counts.
+//
+// **Two, because smooth lighting carries a level that far.** A face's
+// light at a corner is the mean of the four cells round that corner, so a
+// fragment in a cell the flood fill left dark is still lit from a
+// neighbour, one cell along and one across. Counted by the flood fill's
+// rule alone, such a fragment had no fire in reach and kept all of the
+// light it was handed: along the rim of every fire's diamond the cells
+// came out brighter than the shadowed ones inside it -- the reddish
+// patches at the corners of the owner's snowfield, which a face turned
+// from the fire (`lamp_faces`) does not remove because they never asked it.
+const LAMP_RIM: f32 = 2.0;
+
 // How much of its block light a point keeps once the fires round it have
 // had their say: 1 where the brightest fire in reach is in view,
 // `LAMP_BLOCKED_SHARE` where no fire is.
@@ -4774,7 +4843,7 @@ fn flame_aim(flame: vec3<f32>, off: vec3<f32>) -> vec3<f32> {
 // wins, as it does in the flood fill: the share is the brightest fire in view
 // against the brightest in reach. A fire that could not beat one already
 // seen is not walked to at all, which is most of them in a camp of several.
-fn lamp_visibility(at: vec3<f32>) -> f32 {
+fn lamp_visibility(at: vec3<f32>, normal: vec3<f32>) -> f32 {
     let count = u32(lamps.volume.w);
     let local = at - lamps.volume.xyz;
     if (count == 0u || any(local < vec3<f32>(1.0)) || any(local >= vec3<f32>(LAMP_SIDE - 1.0))) {
@@ -4787,19 +4856,19 @@ fn lamp_visibility(at: vec3<f32>) -> f32 {
         let lamp = lamps.lamps[i];
         let flame = lamp.xyz - lamps.volume.xyz;
         let apart = abs(floor(local) - floor(flame));
-        let reach = lamp.w - (apart.x + apart.y + apart.z);
+        let reach = lamp.w + LAMP_RIM - (apart.x + apart.y + apart.z);
         reached = max(reached, reach);
         if (reach <= seen) {
             continue;
         }
         var clear: f32;
         if (soft) {
-            clear = 0.25 * (lamp_ray_clear(local, flame_aim(flame, vec3<f32>(LAMP_FLAME, LAMP_FLAME, LAMP_FLAME)))
-                + lamp_ray_clear(local, flame_aim(flame, vec3<f32>(LAMP_FLAME, -LAMP_FLAME, -LAMP_FLAME)))
-                + lamp_ray_clear(local, flame_aim(flame, vec3<f32>(-LAMP_FLAME, LAMP_FLAME, -LAMP_FLAME)))
-                + lamp_ray_clear(local, flame_aim(flame, vec3<f32>(-LAMP_FLAME, -LAMP_FLAME, LAMP_FLAME))));
+            clear = 0.25 * (lamp_seen(local, normal, flame, flame_aim(flame, vec3<f32>(LAMP_FLAME, LAMP_FLAME, LAMP_FLAME)))
+                + lamp_seen(local, normal, flame, flame_aim(flame, vec3<f32>(LAMP_FLAME, -LAMP_FLAME, -LAMP_FLAME)))
+                + lamp_seen(local, normal, flame, flame_aim(flame, vec3<f32>(-LAMP_FLAME, LAMP_FLAME, -LAMP_FLAME)))
+                + lamp_seen(local, normal, flame, flame_aim(flame, vec3<f32>(-LAMP_FLAME, -LAMP_FLAME, LAMP_FLAME))));
         } else {
-            clear = lamp_ray_clear(local, flame);
+            clear = lamp_seen(local, normal, flame, flame);
         }
         seen = max(seen, reach * clear);
     }
@@ -4853,12 +4922,12 @@ fn sun_sky(in: VertexOutput, lambert: f32) -> f32 {
 // `in` with its block light cut to what the fires round it can see, and
 // untouched where it has none -- which is all of a day's screen away from a
 // camp, and costs one comparison there.
-fn lamp_lit(in: VertexOutput, at: vec3<f32>) -> VertexOutput {
+fn lamp_lit(in: VertexOutput, at: vec3<f32>, normal: vec3<f32>) -> VertexOutput {
     if (in.light_terms.y <= 0.0) {
         return in;
     }
     var lit = in;
-    lit.light_terms.y = in.light_terms.y * lamp_visibility(at);
+    lit.light_terms.y = in.light_terms.y * lamp_visibility(at, normal);
     return lit;
 }
 
@@ -4952,13 +5021,14 @@ fn fs_solid_shadowed(
     in: VertexOutput,
     @location(10) shadow_coord: vec3<f32>,
     @location(11) lamp_point: vec3<f32>,
+    @location(12) @interpolate(flat) lamp_face: u32,
 ) -> @location(0) vec4<f32> {
     texel_lookup = select(vec4<f32>(0.0), texel_snapped(shadow_coord, in.uv), TEXEL_SHADOWS);
     let sampled = sample_block(in.uv, in.tex_layer);
     let solid_hole = step(sampled.a, ALPHA_CUTOFF);
     let filled = vec4<f32>(sampled.rgb * mix(1.0, HOLE_SHADE, solid_hole), sampled.a);
     let lambert = shadowed_lambert(in.lambert, in.light_terms.x, shadow_coord, in.view_distance, lamp_point, true);
-    return shade_lit_sky(lamp_lit(in, lamp_point), filled, lambert, sun_sky(in, lambert), cell_footprint(in.uv));
+    return shade_lit_sky(lamp_lit(in, lamp_point, face_normal(lamp_face)), filled, lambert, sun_sky(in, lambert), cell_footprint(in.uv));
 }
 
 // `fs_cutout`, shadowed: leaves, grass, and the animals.
@@ -4967,6 +5037,9 @@ fn fs_cutout_shadowed(
     in: VertexOutput,
     @location(10) shadow_coord: vec3<f32>,
     @location(11) lamp_point: vec3<f32>,
+    // Taken because the vertex stage hands it on, and not read: a leaf, a
+    // blade and a dropped stack have no side a fire is behind (`lamp_faces`).
+    @location(12) @interpolate(flat) lamp_face: u32,
 ) -> @location(0) vec4<f32> {
     texel_lookup = select(vec4<f32>(0.0), texel_snapped(shadow_coord, in.uv), TEXEL_SHADOWS);
     let sampled = water_glint(in, sample_cutout(in.uv, in.tex_layer));
@@ -4976,7 +5049,7 @@ fn fs_cutout_shadowed(
         discard;
     }
     let lambert = shadowed_lambert(in.lambert, in.light_terms.x, shadow_coord, in.view_distance, lamp_point, true);
-    return shade_lit_sky(lamp_lit(in, lamp_point), sampled, lambert, sun_sky(in, lambert), cell_px);
+    return shade_lit_sky(lamp_lit(in, lamp_point, vec3<f32>(0.0)), sampled, lambert, sun_sky(in, lambert), cell_px);
 }
 
 // The casters: the world drawn from the sun, depth only.

@@ -533,6 +533,14 @@ struct Rig<'a> {
     /// `None` is the frame with no moon at all, which every picture here but
     /// `outline_repro`'s night was taken with.
     moon_days: std::cell::Cell<Option<f32>>,
+    /// The fires' walk as the game hands it over (`scene.rs`, then
+    /// `render`'s `lamps_lit`): the volume gathered round the eye at either
+    /// step and with the sun up or down, its nearest so many fires read, and
+    /// the terrain drawn through the shadowed pipelines whenever there are
+    /// any -- by night too. `None`, which every picture here but
+    /// `light_rect_repro`'s was taken with, keeps the volume to the Hard
+    /// step by day with every fire in it.
+    fires: std::cell::Cell<Option<crate::engine::lamp_shadow::FireShadows>>,
 }
 
 /// The map's side in texels: `SHADOW_RES` or the platform's default --
@@ -747,6 +755,7 @@ impl<'a> Rig<'a> {
             depth_view,
             origin: std::cell::Cell::new(ORIGIN),
             moon_days: std::cell::Cell::new(None),
+            fires: std::cell::Cell::new(None),
         }
     }
 
@@ -807,8 +816,10 @@ impl<'a> Rig<'a> {
             .map(|strength| LightView::new(sun, eye, self.origin.get(), map_radius(), step.map.resolution, strength));
         if let Some(light) = &light {
             (globals.shadow_view_proj, globals.shadow_params, globals.shadow_bias) = light.globals(step.map.resolution);
-            globals.shadow_bias[3] = if self.hard.get() { 1.0 } else { 0.0 };
         }
+        // Written whether or not the sun casts, as `render` writes it: the
+        // fires read it at night.
+        globals.shadow_bias[3] = if self.hard.get() { 1.0 } else { 0.0 };
         self.queue.write_buffer(&self.globals_buffer, 0, bytemuck::bytes_of(&globals));
         // The Hard step's voxel walk, as `GraphicsState::set_lamp_volume`
         // hands it over: the volume round this eye from the scene's own
@@ -822,7 +833,8 @@ impl<'a> Rig<'a> {
             let near_globals = Globals { shadow_view_proj: near.view.view_proj.to_cols_array_2d(), ..globals };
             self.queue.write_buffer(&self.near_globals_buffer, 0, bytemuck::bytes_of(&near_globals));
         }
-        let mut lamps: crate::engine::lamp_shadow::LampUniform = if light.is_some() && self.hard.get() {
+        let fires = self.fires.get();
+        let mut lamps: crate::engine::lamp_shadow::LampUniform = if (light.is_some() && self.hard.get()) || (shadows && fires.is_some()) {
             use crate::engine::lamp_shadow::{corner_for, FireShadows, Volume};
             let volume = Volume::gather_for(corner_for(eye.as_dvec3()), self.plants.get(), |gx, gz, y0, column| {
                 match world.chunks.column(gx, gz) {
@@ -835,7 +847,7 @@ impl<'a> Rig<'a> {
                 }
             });
             step.map.write_lamp_cells(self.queue, &volume.cells, &volume.heights, &volume.lows);
-            volume.uniform(eye, self.origin.get(), FireShadows::All)
+            volume.uniform(eye, self.origin.get(), fires.unwrap_or(FireShadows::All))
         } else {
             bytemuck::Zeroable::zeroed()
         };
@@ -967,7 +979,8 @@ impl<'a> Rig<'a> {
                 timestamp_writes: None,
                 occlusion_query_set: None,
             });
-            let group = light.as_ref().map(|_| &step.map.bind_group);
+            // `render`'s `light.is_some() || lamps_lit`.
+            let group = (light.is_some() || lamps.volume[3] > 0.0).then_some(&step.map.bind_group);
             let (solid, cutout) = match group {
                 Some(_) => (&step.map.solid, &step.map.cutout),
                 None => (&step.look.chunk_pipeline, &step.look.cutout_pipeline),
@@ -3097,3 +3110,7 @@ mod outline_repro;
 /// A mine under the sun, soft, hard and unshadowed. See `mine_seam_repro`.
 #[path = "mine_seam_repro.rs"]
 mod mine_seam;
+
+/// The owner's snowfield at dawn, edits and all. See `light_rect_repro`.
+#[path = "light_rect_repro.rs"]
+mod light_rect;

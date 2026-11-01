@@ -694,7 +694,34 @@ impl Volume {
         }
         true
     }
+
+    /// Whether a face looking along `normal`, lit at `at` (the point
+    /// `LAMP_LIFT` in front of it, as the shader is handed it), can see the
+    /// point `aim` of the fire whose middle is `flame` at all: `aim` on the
+    /// side of the face's plane the face looks out on, or the face lying on
+    /// the fire's own cell. **`lamp_faces` in `shader.wgsl` is this, line for
+    /// line**, and says why the walk ([`ray_is_clear`](Self::ray_is_clear))
+    /// cannot answer it alone. A `normal` of nought is a face with no side.
+    #[cfg(test)]
+    pub fn faces(at: Vec3, normal: Vec3, flame: Vec3, aim: Vec3) -> bool {
+        let face = at - normal * LAMP_LIFT;
+        let cell = flame.floor() + 0.5;
+        if (face - cell).abs().cmple(Vec3::splat(0.5 + LAMP_FACE_SLACK)).all() {
+            return true;
+        }
+        normal.dot(aim - face) > -LAMP_FACE_SLACK
+    }
 }
+
+/// How far in front of its face the shader looks for fires from
+/// (`LAMP_LIFT` in `shader.wgsl`).
+#[cfg(test)]
+pub const LAMP_LIFT: f32 = 0.05;
+
+/// How far behind a face's plane a fire may be and still be faced
+/// (`LAMP_FACE_SLACK` in `shader.wgsl`, and `lamp_faces` says why).
+#[cfg(test)]
+pub const LAMP_FACE_SLACK: f32 = 0.01;
 
 #[cfg(test)]
 #[path = "lamp_shadow_tests.rs"]
