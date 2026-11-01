@@ -25,11 +25,15 @@
 07_interior_hearth        homestead         -76.6,71.0,-20.6     -105  -14    0.79   clear    14
 08_dawn_raft_jetty        homestead         -101.5,66.8,-31.5    28    1      0.255  clear    14
 09_path_to_the_door       homestead         -97.5,67.3,-24.5     0     2      0.715  clear    14
+11_night_fire             homestead         -88.8,70.1,-30.8     34    -3     0.93   clear    14
 
 # Winter: the same house, a world built with the calendar in midwinter, snow
-# laid on every level top and the river frozen along its banks. Left out of
-# the set: the trees stay summer-green (the generator has no winter crowns),
-# the thatch takes no snow (a cover only lies on a level top) and the cover
-# leaves green squares round everything standing in the yard. Uncomment to
-# see it.
-# 10_winter                 homestead-winter  -95.5,72.6,-17.5     -20   -7     0.70   clear    14
+# laid on every level top and the river frozen along its banks. It was left
+# out of the set while the trees stayed summer-green; the crowns turn with
+# the year now (`engine::year`), and it is the wiki's winter picture. Still
+# true of it: the thatch takes no snow (a cover only lies on a level top),
+# and the cells of the path round the yard show dark through the cover.
+#
+# The night seat (11) is the evening fire's, later: a fire photographed at
+# night, with the stars out.
+10_winter                   homestead-winter  -95.5,72.6,-17.5     -20   -7     0.70   clear    14

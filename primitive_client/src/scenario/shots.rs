@@ -19,6 +19,56 @@ use crate::engine::texture::TextureManager;
 
 const SIZE: (u32, u32) = (960, 540);
 
+/// **What a test that exists for its pictures asks of them**, beyond what
+/// every scenario's picture is: the hour, how far round the player the
+/// world is drawn, the season's turf and crowns, the sky's own colours,
+/// and the size of the frame. Set for the pictures that follow on this
+/// thread (`ask`), and nothing by default -- so every other scenario's
+/// picture stays exactly what it was, five chunks across at noon in
+/// summer's pictures under the Simple sky, and a test that measures pixels
+/// in one keeps measuring the same picture.
+///
+/// It exists for `homestead_photos_tests`: the wiki's and the site's
+/// pictures of the homestead were taken through a window
+/// (`shoot_homestead.ps1`), and this takes the same seats with none. A
+/// view from a hill needs more than two chunks either side of the player,
+/// a winter yard under green crowns is not winter, and a golden-hour house
+/// under a grey Simple sky is not golden. Rejected: environment variables
+/// like `PRIMITIVE_SCENARIO_HOUR` -- one hour for a whole run, where a list
+/// of seats wants one a seat, and setting the environment from inside a
+/// test races the other tests reading it.
+#[derive(Clone, Copy, Default)]
+pub(super) struct Asked {
+    /// The hour, as a fraction of the day; `PRIMITIVE_SCENARIO_HOUR` or noon
+    /// otherwise.
+    pub hour: Option<f32>,
+    /// Chunks drawn either side of the player's; two otherwise. The fog is
+    /// held to the edge of what is drawn, so the edge reads as distance.
+    pub reach: Option<i32>,
+    /// The turf, the crowns and the flowers on the server's day of the year
+    /// (`engine::year`), as the frame meshes them; summer's otherwise.
+    pub year: bool,
+    /// The sky's colours, the sunset and the fires' halo at the default
+    /// lighting step (`OFFSCREEN_LIT`); the Simple step otherwise.
+    pub lit: bool,
+    /// The frame's size; `SIZE` otherwise. Kept at sixteen by nine: the
+    /// camera is built at `SIZE`'s shape.
+    pub size: Option<(u32, u32)>,
+    /// No prints in the ground. For a picture taken by a body nobody sees:
+    /// the photographer is set down beside the subject and walks nowhere,
+    /// but its landing leaves a print in the turf of a yard nobody crossed.
+    pub no_prints: bool,
+}
+
+thread_local! {
+    static ASKED: std::cell::Cell<Asked> = std::cell::Cell::new(Asked::default());
+}
+
+/// Sets what the next pictures on this thread are taken with. See [`Asked`].
+pub(super) fn ask(asked: Asked) {
+    ASKED.with(|cell| cell.set(asked));
+}
+
 pub(super) fn write(scenario: &Scenario, dir: &Path, name: &str, specks: &[(glam::DVec3, f32, primitive_shared::types::BlockId)]) {
     write_as(scenario, dir, name, specks, false);
 }
@@ -101,15 +151,20 @@ pub(super) fn render_as(
 ) -> Option<image::RgbaImage> {
     let (device, queue, textures) = gpu()?;
     let read = |name: &str| std::env::var(name).ok().and_then(|v| v.parse::<f32>().ok());
-    let settings = settings();
+    let asked = ASKED.with(std::cell::Cell::get);
+    let mut settings = settings();
+    if asked.lit {
+        settings.lighting = crate::engine::lighting::default_quality();
+    }
+    let reach = asked.reach.unwrap_or(2);
     // The meshes, with the real face layers this time: the ones the
     // assertions read use empty layers because they ask where, not what.
     let layers = textures.face_layers();
     let centre = ChunkPos::from_world(scenario.player.position.x.floor() as i32, scenario.player.position.z.floor() as i32);
     let mut light = primitive_shared::lighting::LightMap::new();
     let mut around = Vec::new();
-    for dz in -2..=2 {
-        for dx in -2..=2 {
+    for dz in -reach..=reach {
+        for dx in -reach..=reach {
             let pos = ChunkPos::new(centre.x + dx, centre.z + dz);
             if scenario.chunks.is_loaded(pos) {
                 light.load_chunk(&scenario.chunks, pos);
@@ -117,7 +172,25 @@ pub(super) fn render_as(
             }
         }
     }
-    let generator = primitive_shared::worldgen::WorldGen::new(scenario.welcome.world_seed);
+    // The foliage's tint from the world's own generator when the picture is
+    // of a world rather than of a scenario's plot (`Asked::year`): a world
+    // made at another scale or zone than the seed's default is coloured by
+    // its own climate, as the game colours it (`WorldGen::as_welcomed`).
+    let welcome = &scenario.welcome;
+    let generator = if asked.year {
+        primitive_shared::worldgen::WorldGen::as_welcomed(
+            welcome.world_seed,
+            welcome.preset,
+            welcome.zone,
+            welcome.scale,
+            welcome.planet.unwrap_or_default(),
+            welcome.landing,
+            welcome.origin,
+        )
+    } else {
+        primitive_shared::worldgen::WorldGen::new(welcome.world_seed)
+    };
+    let days = if asked.year { scenario.server().world_days() } else { 0.0 };
     let mut cache = Box::<crate::engine::mesh::Neighbourhood>::default();
     // The item-format half of what the entity list draws -- drops, arrows,
     // a stone in the air -- about the frame's render origin, the block under
@@ -139,6 +212,11 @@ pub(super) fn render_as(
             // picture of a mow taken with the blades off was a picture of the
             // one thing the mow does not change (`Scenario::blades_over`).
             cache.grow_blades(crate::engine::meadow::Density::Thick);
+            // The day of the year, as `frame::meshing` sets it, when asked.
+            if asked.year {
+                cache.in_season(primitive_shared::season::Season::at(days));
+                cache.in_year(crate::engine::year::YearKey::at(days), &scenario.chunks.trunks_near(pos));
+            }
             let mut buffers = crate::engine::mesh::MeshBuffers::default();
             crate::engine::mesh::build_mesh(pos, &cache, &layers, &generator, &mut buffers);
             // ...and whatever the scenario asked to be seen in this chunk.
@@ -231,7 +309,7 @@ pub(super) fn render_as(
     // **The hour, when asked**: `PRIMITIVE_SCENARIO_HOUR=0` is midnight.
     // Noon otherwise, which is what every picture before this was taken at;
     // a scenario about lamps has nothing to show at noon.
-    let hour = read("PRIMITIVE_SCENARIO_HOUR").filter(|h| h.is_finite()).map_or(0.5, |h| h.rem_euclid(1.0));
+    let hour = asked.hour.or_else(|| read("PRIMITIVE_SCENARIO_HOUR")).filter(|h| h.is_finite()).map_or(0.5, |h| h.rem_euclid(1.0));
     let sky = crate::engine::sky::Sky::new(hour, 900.0);
     let camera = camera(scenario);
     crate::engine::renderer::offscreen_repro::OFFSCREEN_ITEMS.with(|cell| *cell.borrow_mut() = items);
@@ -239,17 +317,26 @@ pub(super) fn render_as(
     // the game's own builder and pipeline (`engine::tracks`), about the eye's
     // block as the items are.
     let mut tracks = (Vec::new(), Vec::new());
-    crate::engine::tracks::build_into(
-        &scenario.sim.tracks.drawn((scenario.camera.position.x, scenario.camera.position.z)),
-        eye_block.as_vec3(),
-        |x, y, z| scenario.chunks.block_at(x, y, z),
-        &light,
-        &layers,
-        scenario.sim.tracks.wrap(),
-        &mut tracks.0,
-        &mut tracks.1,
-    );
+    if !asked.no_prints {
+        crate::engine::tracks::build_into(
+            &scenario.sim.tracks.drawn((scenario.camera.position.x, scenario.camera.position.z)),
+            eye_block.as_vec3(),
+            |x, y, z| scenario.chunks.block_at(x, y, z),
+            &light,
+            &layers,
+            scenario.sim.tracks.wrap(),
+            &mut tracks.0,
+            &mut tracks.1,
+        );
+    }
     crate::engine::renderer::offscreen_repro::OFFSCREEN_TRACKS.with(|cell| *cell.borrow_mut() = tracks);
+    // The lit sky wants the terrain shader compiled for the same step, as
+    // the frame compiles it (`water_repro`'s dusk lake does the same).
+    let lit_source = asked
+        .lit
+        .then(|| crate::engine::opt::specialise(settings.lighting.specialise(include_str!("../engine/shader.wgsl"))).into_owned());
+    let source = lit_source.as_deref().unwrap_or(include_str!("../engine/shader.wgsl"));
+    crate::engine::renderer::offscreen_repro::OFFSCREEN_LIT.with(|on| on.set(asked.lit));
     let mut png = crate::engine::renderer::offscreen_repro::draw_scene(
         device,
         queue,
@@ -258,13 +345,14 @@ pub(super) fn render_as(
         &camera,
         &sky,
         &meshes,
-        SIZE,
-        include_str!("../engine/shader.wgsl"),
-        None,
+        asked.size.unwrap_or(SIZE),
+        source,
+        asked.reach.map(|reach| (reach * 16) as f32),
         None,
         scenario.player.in_water,
         settings.msaa.max(1),
     );
+    crate::engine::renderer::offscreen_repro::OFFSCREEN_LIT.with(|on| on.set(false));
     for pixel in png.pixels_mut() {
         pixel.0[3] = 255;
     }

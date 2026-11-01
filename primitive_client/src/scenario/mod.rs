@@ -200,6 +200,10 @@ mod rules_tests;
 // to, saddled and ridden. See `testworld_tests`.
 #[cfg(test)]
 mod testworld_tests;
+// The homestead's photographs for the wiki and the site, from the shot
+// list, with no window. See `homestead_photos_tests`.
+#[cfg(test)]
+mod homestead_photos_tests;
 
 #[cfg(test)]
 mod ambience_tests;
