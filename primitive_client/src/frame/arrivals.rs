@@ -400,7 +400,11 @@ pub(crate) fn drain_network(
 
             ServerMessage::Discovered { kinds } => {
                 // Repaired on the way in: a list off a socket is a claim.
-                journal.set_discovered(primitive_shared::discovery::Discovered::from_kinds(kinds));
+                let known = primitive_shared::discovery::Discovered::from_kinds(kinds);
+                // ...and the pack's making page, whose grid shows what this
+                // player knows how to make (`InventoryScreen::set_known`).
+                inventory_screen.set_known(known.clone());
+                journal.set_discovered(known);
             }
 
             ServerMessage::Landmarks { spawn, bags } => {

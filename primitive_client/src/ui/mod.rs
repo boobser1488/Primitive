@@ -21,6 +21,7 @@
 
 pub mod chat;
 pub mod chest_screen;
+pub mod craft_menu;
 pub mod death;
 pub mod downed;
 pub mod debug;

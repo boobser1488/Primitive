@@ -137,7 +137,7 @@ const COUNT_FULL: [f32; 4] = crate::ui::widgets::ACCENT;
 /// has not got. Measured against the well it sits in it comes to 3.4:1
 /// -- the quiet tier's floor, which is where a thing that is a hint
 /// rather than a fact belongs.
-const GHOST: [f32; 4] = [0.62, 0.58, 0.54, 0.45];
+pub(crate) const GHOST: [f32; 4] = [0.62, 0.58, 0.54, 0.45];
 
 /// Which picture stands for an empty body square.
 ///
@@ -321,6 +321,20 @@ pub enum Button {
     Right,
 }
 
+/// A key on the making page (`InventoryScreen::navigate`), in the screen's
+/// own words rather than the platform's key codes, on `Button`'s reason.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Nav {
+    Left,
+    Right,
+    Up,
+    Down,
+    PrevSection,
+    NextSection,
+    /// MAKE, for the recipe on the card.
+    Make,
+}
+
 /// Which of the three pages the pack screen is showing.
 ///
 /// ## Why three pages and not three screens
@@ -347,9 +361,17 @@ pub enum Tab {
     /// The worn rucksack's squares, in the row the pack's own storage
     /// occupies on the page before.
     Backpack,
-    /// What the pack can make: the list and the card, on a page of their
-    /// own. **On a phone only** -- a desktop has the room to draw them
-    /// beside the squares, and does. See [`phone`].
+    /// What the pack can make: the sections, the grid of pictures and the
+    /// card, on a page of their own (`ui::craft_menu`).
+    ///
+    /// **On a desktop too, now.** A desktop drew the making beside the
+    /// squares, as a column of four rows 0.56 across, and that column was
+    /// the "мелкое" of the owner's complaint about the crafting menu: the
+    /// grid he chose needs the panel's whole width, which only a page has.
+    /// What a desktop lost with the column is the ring the pointed-at
+    /// recipe put round the squares it would spend; the card's have/need,
+    /// in red and green, says the same thing about every ingredient at
+    /// once.
     Make,
     /// The seven ages, what the next one takes, the handful of controls
     /// nobody can guess, and how much of the world has turned up.
@@ -359,9 +381,11 @@ pub enum Tab {
     Learn,
 }
 
-/// The four, top to bottom down the rail, in the order they are drawn and
-/// indexed. (Left to right, while they were a strip; the sentence below
-/// reads the same either way.)
+/// The five, left to right along the row, in the order they are drawn and
+/// indexed. (Top to bottom, while they were a rail; the sentence below
+/// reads the same either way.) The making page stands between the rucksack
+/// and the path on both shapes of the pack -- it was the phone's fifth tab,
+/// and a desktop has it now that it has the page.
 ///
 /// A player reads them as a sentence about themselves: how am I, what
 /// have I, what else have I, where am I going. The body is first because
@@ -378,7 +402,7 @@ pub enum Tab {
 /// this order too -- "рюкзак, здоровье, гайд" is the list, not the
 /// sequence -- and moving the pack to the top of the rail would have
 /// moved every tab a returning player has learned.
-pub const ALL_TABS: [Tab; 4] = [Tab::Health, Tab::Pack, Tab::Backpack, Tab::Learn];
+pub const ALL_TABS: [Tab; 5] = [Tab::Health, Tab::Pack, Tab::Backpack, Tab::Make, Tab::Learn];
 
 impl Tab {
     fn label(self) -> Msg {
@@ -410,7 +434,7 @@ const _: () = assert!(BACKPACK_SLOTS <= SLOTS - HOTBAR_SLOTS);
 /// [`Tab::Pack`], the rucksack's ten on [`Tab::Backpack`].
 ///
 /// **This is the only difference between those two pages**, and it is
-/// deliberate: the body column, the crafting column and the trays are
+/// deliberate: the body column and the trays are
 /// all still drawn, so switching tabs is not a screen change. Rejected:
 /// a page with only the rucksack on it, which would have meant putting
 /// the rucksack *on* was impossible from the page the rucksack is on.
@@ -487,14 +511,22 @@ pub struct InventoryScreen {
     /// reset by `open_at` only when the page it is on cannot be drawn --
     /// see there.
     tab: Tab,
-    /// First recipe row on screen.
+    /// First row of the making page's grid on screen.
     ///
-    /// The list scrolls rather than the panel growing. Recipes are
+    /// The grid scrolls rather than the panel growing. Recipes are
     /// added over time -- the fourteenth is what pushed the screen off
     /// the bottom of a square window -- and a menu that gets taller
     /// with every addition eventually cannot be drawn at all, on a
     /// monitor nobody has yet.
     recipe_scroll: usize,
+    /// Which section of the making page is showing (`craft_menu::Section`).
+    /// Kept across closing, for the tab's reason: a player who was in the
+    /// clothing and pressed `I` twice means to be in the clothing.
+    section: crate::ui::craft_menu::Section,
+    /// Every kind this player has held, as the server last said
+    /// (`ServerMessage::Discovered`): what the grid reads "knows how to
+    /// make" from. See `set_known`.
+    known: primitive_shared::discovery::Discovered,
     /// The part of a line of wheel or finger not yet spent on a whole row
     /// (`wheel_recipes`): toward the end of the list positive.
     recipe_wheel: f32,
@@ -621,7 +653,7 @@ impl InventoryScreen {
         }
     }
 
-    /// Scrolls the recipe list. Positive is down the list.
+    /// Scrolls the making page's grid, in rows. Positive is down the grid.
     ///
     /// Clamped at both ends rather than wrapping: a list that jumps back
     /// to the top when you overscroll costs the player the place they
@@ -645,11 +677,130 @@ impl InventoryScreen {
     /// shrinks under a position is drawn clamped (`visible_scroll`) and the
     /// stored position is left alone until the player scrolls, so a recipe
     /// that comes back finds the list where it was.
+    ///
+    /// **In rows of the grid now**, and clamped against the grid the page
+    /// draws (`shown`): the same rule, a row being a row of pictures where it
+    /// was a row of the list.
     pub fn scroll_recipes(&mut self, rows: i32, inventory: &Inventory) {
-        let offered = offered(inventory).len();
-        let last = offered.saturating_sub(visible_recipes());
-        let from = visible_scroll(self.recipe_scroll, offered);
+        let band = make_band();
+        let count = self.shown(inventory).len();
+        let last = crate::ui::craft_menu::last_scroll(count, band);
+        let from = self.recipe_scroll.min(last);
         self.recipe_scroll = (from as i32 + rows).clamp(0, last as i32) as usize;
+    }
+
+    /// What the making page's grid shows, in the order it shows it: the
+    /// section's recipes the pack can make, then the ones this player knows
+    /// and cannot make yet (`craft_menu::shown`).
+    pub fn shown(&self, inventory: &Inventory) -> Vec<usize> {
+        crate::ui::craft_menu::shown(inventory, &self.known, self.section)
+    }
+
+    /// Which section of the making page is showing.
+    #[allow(dead_code)] // read by the tests and the scenarios: see `tab`
+    pub fn section(&self) -> crate::ui::craft_menu::Section {
+        self.section
+    }
+
+    /// Turns to a section: the grid back to its top, since a row number
+    /// means nothing in a different list. The recipe chosen is kept -- the
+    /// card shows it while it is in the new section, and falls back to the
+    /// section's first when it is not (`card_recipe`).
+    pub fn set_section(&mut self, section: crate::ui::craft_menu::Section) {
+        if self.section != section {
+            self.section = section;
+            self.recipe_scroll = 0;
+            self.recipe_wheel = 0.0;
+        }
+    }
+
+    /// What this player has held, from the server's list
+    /// (`ServerMessage::Discovered`).
+    ///
+    /// **A copy on the screen rather than an argument to `click`**, which
+    /// fifty tests and two scenarios call with a pack and a button: the
+    /// grid's hit-test has to see the same list the drawing does, and the
+    /// only other way to give it that is to thread the journal's copy
+    /// through every one of them. It arrives a few times a session.
+    pub fn set_known(&mut self, known: primitive_shared::discovery::Discovered) {
+        self.known = known;
+    }
+
+    /// The recipe the card shows when the pointer is on no cell: the one
+    /// chosen while the grid still shows it, and otherwise the grid's first.
+    pub fn card_recipe(&self, inventory: &Inventory) -> Option<usize> {
+        let shown = self.shown(inventory);
+        self.chosen.filter(|index| shown.contains(index)).or_else(|| shown.first().copied())
+    }
+
+    /// The recipe under a point of the making page's grid, if any.
+    pub fn recipe_at(&self, cursor: (f32, f32), inventory: &Inventory) -> Option<usize> {
+        if self.tab != Tab::Make {
+            return None;
+        }
+        let band = make_band();
+        let shown = self.shown(inventory);
+        let scroll = self.recipe_scroll.min(crate::ui::craft_menu::last_scroll(shown.len(), band));
+        crate::ui::craft_menu::cell_at(cursor, shown.len(), scroll, band).map(|place| shown[place])
+    }
+
+    /// Where the `place`th cell of the grid is drawn, as the grid is
+    /// scrolled now: for the scenarios and the snapshots, which press a
+    /// recipe where it is drawn.
+    #[allow(dead_code)] // the tests and the scenarios: see `tab`
+    pub fn cell_rect(&self, place: usize, inventory: &Inventory) -> Rect {
+        let band = make_band();
+        let count = self.shown(inventory).len();
+        let scroll = self.recipe_scroll.min(crate::ui::craft_menu::last_scroll(count, band));
+        crate::ui::craft_menu::cell_rect(place, scroll, band)
+    }
+
+    /// A key on the making page (`Nav`): the chosen recipe moved through the
+    /// grid, the section turned, or MAKE pressed. `None` for everything but
+    /// MAKE, which asks the server for the recipe on the card.
+    ///
+    /// **The keyboard's way through the page, so a desktop never needs the
+    /// mouse for it**: the arrows walk the cells -- a row is a row of the
+    /// grid -- and the grid scrolls to keep the chosen cell on screen;
+    /// Page Up and Page Down turn the section; Enter makes one. Not Tab,
+    /// which shuts the pack on the default keys, and not Q and E, which are
+    /// the throw and the eat a player uses on a hovered square.
+    pub fn navigate(&mut self, nav: Nav, inventory: &Inventory) -> Option<Intent> {
+        if !self.open || self.tab != Tab::Make {
+            return None;
+        }
+        let band = make_band();
+        let shown = self.shown(inventory);
+        let columns = crate::ui::craft_menu::columns(band) as i32;
+        let step = match nav {
+            Nav::PrevSection | Nav::NextSection => {
+                self.set_section(self.section.step(if nav == Nav::NextSection { 1 } else { -1 }));
+                return None;
+            }
+            Nav::Make => {
+                let index = self.card_recipe(inventory)?;
+                let recipe = primitive_shared::crafting::RECIPES.get(index)?;
+                return primitive_shared::crafting::feasibility(inventory, recipe, self.heat)
+                    .is_ready()
+                    .then_some(Intent::Craft { index, times: 1 });
+            }
+            Nav::Left => -1,
+            Nav::Right => 1,
+            Nav::Up => -columns,
+            Nav::Down => columns,
+        };
+        if shown.is_empty() {
+            return None;
+        }
+        let at = self.card_recipe(inventory).and_then(|index| shown.iter().position(|&i| i == index)).unwrap_or(0) as i32;
+        let place = (at + step).clamp(0, shown.len() as i32 - 1) as usize;
+        self.chosen = Some(shown[place]);
+        // ...and the grid follows it, by as few rows as bring it on screen.
+        let row = place / columns as usize;
+        let rows = crate::ui::craft_menu::rows(band);
+        let scroll = self.recipe_scroll.min(crate::ui::craft_menu::last_scroll(shown.len(), band));
+        self.recipe_scroll = if row < scroll { row } else if row >= scroll + rows { row + 1 - rows } else { scroll };
+        None
     }
 
     /// The wheel or a finger dragged on the list, in the lines the platform
@@ -775,10 +926,6 @@ impl InventoryScreen {
     /// undone by the next snapshot -- visibly, as a stack jumping back.
     pub fn click(&mut self, inventory: &Inventory, button: Button, quick: bool) -> Option<Intent> {
         let cursor = self.cursor?;
-        // Taken here so that a press on anything else forgets it: a player
-        // who read a recipe, went to move a stack and came back has to
-        // read it again rather than find a stale choice making something.
-        let chosen = self.chosen;
 
         // Before everything: the way out. A tap anywhere off the panel is
         // what a thumb can hit, and it is the gesture this kind of screen
@@ -808,14 +955,14 @@ impl InventoryScreen {
                 return self.on_split_bar(inventory, bar.at(cursor));
             }
         }
-        // **The card's two buttons**, on the pack page: MAKE and MAKE ALL
+        // **The card's two buttons**, on the making page: MAKE and MAKE ALL
         // for the recipe the card shows. Dead -- a click on nothing -- when
         // it cannot be made here and now, as they are drawn.
         if makes_on(self.tab) {
             use crate::ui::split_bar::Choice;
             for (choice, times) in [(Choice::One, 1), (Choice::All, CRAFT_MANY)] {
-                if card_button_rect(choice).contains(cursor.0, cursor.1) {
-                    let shown = recipe_at(cursor, self.recipe_scroll, inventory).or(card_recipe(chosen, inventory));
+                if make_button_rect(choice).contains(cursor.0, cursor.1) {
+                    let shown = self.card_recipe(inventory);
                     let ready = shown
                         .and_then(|index| primitive_shared::crafting::RECIPES.get(index))
                         .is_some_and(|r| primitive_shared::crafting::feasibility(inventory, r, self.heat).is_ready());
@@ -826,11 +973,11 @@ impl InventoryScreen {
         }
 
         // **RECIPES and MAP, before anything on a page**, for the tabs'
-        // reason below: the title band is outside every grid. On every
-        // page, because the band is drawn over every page -- on a desktop.
-        // On a phone they stand under the list of the making page and
-        // nowhere else, where the squares of the pack page are not.
-        let journal_here = !phone() || self.tab == Tab::Make;
+        // reason below: the strip they stand in is outside every grid. On
+        // the making page alone, under its grid, on both shapes of the pack
+        // -- the owner's «кнопку рецепты перенеси под раздел с крафтами»,
+        // kept now that the making is a page on a desktop too.
+        let journal_here = self.tab == Tab::Make;
         if let Some(page) = journal_button_at(cursor, primitive_shared::trail::carries_map(inventory))
             .filter(|&page| journal_here && !(self.no_book && page == crate::ui::journal::Tab::Recipes))
         {
@@ -872,24 +1019,23 @@ impl InventoryScreen {
             return None;
         }
 
-        // Recipes next. They live outside the slot grid, so testing
-        // slots first sends every click on the crafting column down the
-        // "outside the grid, cancel" path and the menu never responds.
-        // **A row chooses; the card makes.** A click on a row of the list
-        // shows that recipe on the card -- what it needs, what the pack has
-        // -- and the card's MAKE makes it, on a desktop and on glass alike.
-        // Kept by recipe, not by row, so a list that shifts after a craft
-        // cannot turn "the same place" into a different recipe.
-        if let Some(recipe) = recipe_at(cursor, self.recipe_scroll, inventory).filter(|_| makes_on(self.tab)) {
-            self.release();
-            self.chosen = Some(recipe);
-            return None;
-        }
-        // **...and nothing else on a phone's making page**, which has no
-        // squares under it: a tap that fell through would hit-test the
-        // pack page's, which are not drawn -- the health page's reason.
+        // **The making page: a section, a cell, or nothing.** A section's
+        // tab turns the grid to it. **A cell chooses; the card makes** -- a
+        // click on a picture shows that recipe on the card, what it needs
+        // and what is missing, and the card's MAKE makes it, on a desktop
+        // and on glass alike. Kept by recipe, not by place, so a grid that
+        // shifts after a craft cannot turn "the same place" into a
+        // different recipe. Anything else on the page is a click on
+        // nothing: the page has no squares under it, and a click that fell
+        // through would hit-test the pack page's -- the health page's
+        // reason.
         if self.tab == Tab::Make {
             self.release();
+            if let Some(section) = crate::ui::craft_menu::section_at(cursor, make_band()) {
+                self.set_section(section);
+            } else if let Some(recipe) = self.recipe_at(cursor, inventory) {
+                self.chosen = Some(recipe);
+            }
             return None;
         }
 
@@ -1120,6 +1266,10 @@ impl InventoryScreen {
         // and read out the one before it until the mouse moved.
         self.path.key().hash(&mut h);
         self.recipe_scroll.hash(&mut h);
+        // The section and how much is known: either changes the grid with
+        // the pointer and the pack standing still.
+        self.section.hash(&mut h);
+        self.known.len().hash(&mut h);
         self.cursor
             .map(|(x, y)| (x.to_bits(), y.to_bits()))
             .hash(&mut h);
@@ -1238,36 +1388,32 @@ impl InventoryScreen {
             return;
         }
 
-        // The three columns' floors, before anything that stands on them.
-        // The list's floor only when there is a list: under "nothing can
-        // be made" it was an empty well the height of five rows -- the
-        // empty MAKING panel this column was redrawn to be rid of.
-        let listed = !offered(inventory).is_empty();
-        let making = makes_on(self.tab);
-        let squares = squares_on(self.tab);
-        for tray in [squares.then(body_tray), squares.then(pack_tray), (listed && making).then(recipe_tray)].into_iter().flatten() {
-            p.well(tray, p.theme().tray);
-        }
-        if making {
-            let hovered_recipe = self.cursor.and_then(|c| recipe_at(c, self.recipe_scroll, inventory));
-            crafting_panel(
-                &mut p,
-                layers,
+        // ...and the making page, which shares nothing below this either:
+        // the sections, the grid and the card (`ui::craft_menu`).
+        if self.tab == Tab::Make {
+            let list = self.shown(inventory);
+            let page = crate::ui::craft_menu::Page {
+                band: make_band(),
                 inventory,
-                hovered_recipe,
-                card_recipe(self.chosen, inventory),
-                self.cursor,
-                self.recipe_scroll,
+                list: &list,
+                section: self.section,
+                scroll: self.recipe_scroll,
+                hovered: self.cursor.and_then(|c| self.recipe_at(c, inventory)),
+                chosen: self.card_recipe(inventory),
+                cursor: self.cursor,
+                heat: self.heat,
                 language,
-                self.heat,
-            );
-        }
-        // A phone's making page is the list and the card and nothing else:
-        // the squares are a page away (`phone`).
-        if !squares {
+                detailed: vitals.detailed,
+            };
+            crate::ui::craft_menu::paint(&mut p, layers, &page);
             self.rail_note(&mut p, language);
             *out = p.into_vertices();
             return;
+        }
+
+        // The two columns' floors, before anything that stands on them.
+        for tray in [body_tray(), pack_tray()] {
+            p.well(tray, p.theme().tray);
         }
         // The band behind the belt, so the ten squares that are on screen
         // during play are visibly the same ten -- and their keys over them.
@@ -1362,10 +1508,12 @@ impl InventoryScreen {
         }
 
         let hovered = self.cursor.and_then(|cursor| self.slot_at(cursor));
-        // Pointing at a recipe lights up the slots it would spend. The
-        // two columns are otherwise unconnected: the row says "4
-        // cobblestone" and the player still has to find the cobblestone.
-        let wanted = self.cursor.and_then(|c| recipe_at(c, self.recipe_scroll, inventory)).filter(|_| makes_on(self.tab)).or(self.chosen).and_then(primitive_shared::crafting::recipe);
+        // The recipe chosen on the making page rings the squares it would
+        // spend. It was the recipe *pointed at* in the column beside the
+        // squares; the column is a page of its own now (`Tab::Make`), and a
+        // player who chose something there and turned back to the pack to
+        // find its makings is the one this ring is for.
+        let wanted = self.chosen.and_then(primitive_shared::crafting::recipe);
 
         // **Over grid places, not over slot numbers.** Which slot stands
         // in a place is the page's business (`slot_in_place`), and the
@@ -1507,17 +1655,7 @@ impl InventoryScreen {
                 // Not while carrying something: the two would sit on top
                 // of each other, and the player already knows what they
                 // picked up.
-                None => tooltip(
-                    &mut p,
-                    self.tab,
-                    inventory,
-                    injuries,
-                    cursor,
-                    self.recipe_scroll,
-                    language,
-                    self.heat,
-                    vitals.detailed,
-                ),
+                None => tooltip(&mut p, self.tab, inventory, injuries, cursor, language),
             }
         }
         self.rail_note(&mut p, language);
@@ -2087,9 +2225,9 @@ fn tab_row_draw(p: &mut Painter, layers: &FaceLayers, screen: &InventoryScreen, 
             p.label_left(Rect::new(words_x, rect.y0 - nudge, rect.x1, rect.y1 - nudge), &word, 0.0, scale, ink);
         }
     }
-    // On a phone, under the making page's list and on no other page -- the
-    // click's own rule (`InventoryScreen::click`).
-    let journal_here = !phone() || showing == Tab::Make;
+    // Under the making page's grid and on no other page -- the click's own
+    // rule (`InventoryScreen::click`).
+    let journal_here = showing == Tab::Make;
     for page in JOURNAL_PAGES.into_iter().filter(|&page| journal_here && !(no_book && page == crate::ui::journal::Tab::Recipes)) {
         if let Some(rect) = journal_button_rect(page, carries_map) {
             // Drawn as tabs of the same row, in the same small print:
@@ -2143,8 +2281,8 @@ const HIGHLIGHT_BARRED: [f32; 4] = [0.30, 0.26, 0.24, 0.55];
 /// picked up from in the accent, and one holding an ingredient of the
 /// recipe under the cursor in the grey-beige of a quiet line -- one warm
 /// colour on the screen, and it means "this one".
-const HIGHLIGHT_HOVER_GLOW: [f32; 4] = [0.8469, 0.7913, 0.6724, 1.0];
-const HIGHLIGHT_SOURCE_RING: [f32; 4] = crate::ui::widgets::ACCENT;
+pub(crate) const HIGHLIGHT_HOVER_GLOW: [f32; 4] = [0.8469, 0.7913, 0.6724, 1.0];
+pub(crate) const HIGHLIGHT_SOURCE_RING: [f32; 4] = crate::ui::widgets::ACCENT;
 const HIGHLIGHT_INGREDIENT_RING: [f32; 4] = [0.5520, 0.5029, 0.4233, 1.0];
 
 /// Where the number in the corner of a slot is written from: the pen's
@@ -2163,7 +2301,7 @@ const HIGHLIGHT_INGREDIENT_RING: [f32; 4] = [0.5520, 0.5029, 0.4233, 1.0];
 /// shadow is drawn down and to the right: a number placed flush against
 /// the floor of the well puts its *shadow* through the lip, which is
 /// what the clipped-looking digits along the bottom of every slot were.
-fn count_origin(cell: Rect, label: &str) -> (f32, f32) {
+pub(crate) fn count_origin(cell: Rect, label: &str) -> (f32, f32) {
     let inner = widgets::cell_inner(cell);
     let scale = widgets::size::count();
     let pad = COUNT_SHADOW + widgets::PIXEL * scale;
@@ -2560,6 +2698,16 @@ fn draw_slot_full(
     p.text(&label, x, y, scale, colour);
 }
 
+/// A number in a cell's corner, written the way a slot's count is -- dark
+/// and offset, then bright over it -- from where [`count_origin`] puts it.
+/// For the making page's grid (`ui::craft_menu`), whose cells say how many
+/// one making gives in the hand a player already reads a stack's count in.
+pub(crate) fn count_text(p: &mut Painter, label: &str, x: f32, y: f32) {
+    let scale = widgets::size::count();
+    p.text(label, x + COUNT_SHADOW, y - COUNT_SHADOW, scale, COUNT_DARK);
+    p.text(label, x, y, scale, COUNT_TEXT);
+}
+
 /// Draws the picked-up stack under the cursor.
 pub(crate) fn held_stack(
     p: &mut Painter,
@@ -2635,18 +2783,7 @@ pub(crate) fn hover_note(p: &mut Painter, cursor: (f32, f32), text: &str, bounds
     p.note(cursor, &[(text.to_string(), tooltip_ink())], bounds);
 }
 
-#[allow(clippy::too_many_arguments)] // it is a note about everything on the screen
-fn tooltip(
-    p: &mut Painter,
-    tab: Tab,
-    inventory: &Inventory,
-    injuries: &Injuries,
-    cursor: (f32, f32),
-    scroll: usize,
-    language: Language,
-    heat: primitive_shared::crafting::Heat,
-    detailed: bool,
-) {
+fn tooltip(p: &mut Painter, tab: Tab, inventory: &Inventory, injuries: &Injuries, cursor: (f32, f32), language: Language) {
     // A part of the figure: its name, and every wound on it with what the
     // wound needs. On a phone this is what a tap on an arm with empty hands
     // shows, which is how a player with no pointer reads the figure.
@@ -2718,17 +2855,12 @@ fn tooltip(
             }
             lines
         }
-        // A recipe cell shows what it makes; the tooltip is where what
-        // it *costs* lives now. The cell used to carry the whole
-        // sentence -- name, count, and the ingredients in pictures --
-        // and paid for it in width on every recipe at once, including
-        // the seventeen nobody is pointing at.
-        None => match recipe_at(cursor, scroll, inventory)
-            .and_then(primitive_shared::crafting::recipe)
-        {
-            Some(r) => recipe_lines(inventory, r, language, heat, detailed),
-            None => return,
-        },
+        // No note for a recipe any more: the recipes are on the making page,
+        // where the card beside the grid says what the note did -- what it
+        // costs, what is short, and whether it can be made here -- for the
+        // recipe under the pointer, and for a finger, which has no pointer
+        // to rest (`ui::craft_menu`).
+        None => return,
     };
 
     p.note(cursor, &lines, note_bounds());
@@ -2775,101 +2907,6 @@ fn quality_ink(band: primitive_shared::quality::Band) -> [f32; 4] {
         Band::Fine => tooltip_good(),
         Band::Plain | Band::Good => tooltip_dim(),
     }
-}
-
-/// What a recipe says when you point at it: what it makes, what it
-/// costs, and whether you can.
-fn recipe_lines(
-    inventory: &Inventory,
-    r: &primitive_shared::crafting::Recipe,
-    language: Language,
-    heat: primitive_shared::crafting::Heat,
-    detailed: bool,
-) -> Vec<(String, [f32; 4])> {
-    use primitive_shared::crafting::{
-        feasibility, possible_crafts, Feasibility,
-    };
-    use crate::ui::names;
-
-    let mut lines = vec![(names::recipe(r.name, language).into_owned(), tooltip_ink())];
-    // The cost, spelled out rather than drawn: a line of text is read
-    // once, and the icons it replaces were being drawn for every recipe
-    // on screen whether or not anyone was looking at them.
-    let cost = r
-        .inputs
-        .iter()
-        .map(|&(block, amount)| {
-            let have = inventory.count(block);
-            format!("{amount}x {} ({have})", names::block(block, language))
-        })
-        .collect::<Vec<_>>()
-        .join("   ");
-    lines.push((cost, tooltip_dim()));
-    // The odds of the attempt eating its ingredients and making nothing
-    // -- knapping, and nothing else (see `Recipe::failure`). In the
-    // colour a refusal is drawn in, because that is what it is a
-    // warning of, and as a bare percentage because the one word that
-    // would explain it is a word in two alphabets and this tooltip is
-    // read in a fraction of a second: a red "50%" beside "knife head"
-    // is understood, and the manual says the rest.
-    //
-    // **In a word now, unless the numbers were asked for** (`ui::words`):
-    // the font has both alphabets after all, and "down to luck" is what a
-    // knapper knows about the next blow -- "50%" is what a gambler knows.
-    if r.failure > 0.0 {
-        let odds = if detailed {
-            format!("{:.0}%", r.failure * 100.0)
-        } else {
-            language.text(crate::ui::words::chance(r.failure)).to_string()
-        };
-        lines.push((odds, tooltip_bad()));
-    }
-
-    lines.push(match feasibility(inventory, r, heat) {
-        Feasibility::Ready => (
-            format!("x{}", possible_crafts(inventory, r)),
-            tooltip_good(),
-        ),
-        Feasibility::NoRoom => (language.text(Msg::NoRoom).to_string(), tooltip_bad()),
-        // A player holding everything the recipe wants and standing in
-        // a field is being told to go and light a fire, which is a
-        // completely different instruction from "find more tin" -- see
-        // `Feasibility::NeedsFire`.
-        Feasibility::NeedsFire => (language.text(Msg::NeedFire).to_string(), tooltip_bad()),
-        Feasibility::NeedsForge => (language.text(Msg::NeedKiln).to_string(), tooltip_bad()),
-        Feasibility::NeedsBloomery => {
-            (language.text(Msg::NeedBloomery).to_string(), tooltip_bad())
-        }
-        Feasibility::NeedsWorkshop(station) => {
-            use primitive_shared::crafting::Station;
-            let line = match station {
-                Station::Mason => Msg::NeedMason,
-                Station::Wheel => Msg::NeedWheel,
-                Station::Leather => Msg::NeedLeatherBench,
-                _ => Msg::NeedBench,
-            };
-            (language.text(line).to_string(), tooltip_bad())
-        }
-        // **Everything missing, and not the first thing missing.** It used
-        // to be `missing_ingredient`, which names one -- so a player short
-        // of the ore *and* the charcoal fetched the ore, came back, and was
-        // told about the charcoal. Worse, a row refused for want of a
-        // *tool* has no missing ingredient at all and fell to the `None`
-        // arm, which said "no": the menu knew exactly what was wrong and
-        // answered with a word. See `crafting::shortfall`.
-        Feasibility::MissingIngredients => {
-            let short = primitive_shared::crafting::shortfall(inventory, r, heat);
-            let said = short
-                .iter()
-                .filter(|s| !matches!(s, primitive_shared::crafting::Shortfall::Station(_)))
-                .map(|&s| crate::ui::recipe_book::shortfall_text(s, language))
-                .collect::<Vec<_>>()
-                .join("   ");
-            let text = if said.is_empty() { language.text(Msg::No).to_string() } else { said };
-            (format!("{} {text}", language.text(Msg::Need)), tooltip_dim())
-        }
-    });
-    lines
 }
 
 // ---- there is no tidy button on this screen ----
@@ -3038,13 +3075,17 @@ pub(crate) fn icon_beside(p: &mut Painter, at: (f32, f32), size: f32, layer: u32
 
 // ---- the shape of the pack ----
 //
-// **Three columns under one row of tabs**, the way Valheim lays its
-// inventory out: what is on the body at the left, the pack's squares in
-// the middle with the belt as a row of its own under them, and making
-// things at the right -- a list of what the pack can make and, under it,
-// a card for the one chosen. Over all three, the title and one row of
-// tabs: the body, the belongings, the rucksack, the path, and the book's
-// two pages.
+// **Two columns under one row of tabs**, the way Valheim lays its
+// inventory out: what is on the body at the left, the pack's squares at
+// the right with the belt as a row of its own under them. Over both, the
+// title and one row of tabs: the body, the belongings, the rucksack, the
+// making, the path.
+//
+// **It was three columns**, the making a list of four rows and a card at
+// the right of the squares; the owner found it small and the list a chore
+// to scroll, and it is a page of its own now, on a desktop as it already
+// was on a phone (`Tab::Make`, `ui::craft_menu`). The panel is the two
+// columns' width on both shapes, and the making page has the whole of it.
 //
 // What it replaced, and why each part went:
 //
@@ -3095,20 +3136,6 @@ fn figure_width() -> f32 {
     }
 }
 
-/// How wide the making column is.
-const RECIPE_COLUMN: f32 = 0.56;
-
-/// How many rows of the list are on screen at once; the rest scroll.
-const RECIPE_ROWS: usize = 4;
-
-/// Air between two rows of the list.
-const ROW_GAP: f32 = 0.008;
-
-/// How tall a row of the list is: a picture and a name, a finger on glass.
-fn row_height() -> f32 {
-    widgets::tappable(0.066)
-}
-
 /// The room under the belt for how heavy the pack is: a line and a bar.
 const WEIGHT_BAND: f32 = 0.090;
 
@@ -3123,46 +3150,14 @@ fn tab_height() -> f32 {
     widgets::tappable(0.072)
 }
 
-/// Air between the list and the card under it.
-const CARD_AIR: f32 = 0.020;
-
-/// How tall the card's two buttons are.
-fn card_button_height() -> f32 {
-    widgets::tappable(0.072)
-}
-
-/// How tall the card is at least: a picture and a name, three lines of
-/// what it needs, and its two buttons.
-///
-/// **Sized so the list and the card end where the belt's weight bar
-/// does.** At four lines and five rows the making column stood a fifth
-/// of the screen below the pack, and the panel grew to hold it: the
-/// whole lower third of the pack's side was an empty floor. A recipe
-/// with more makings than three draws its lines closer instead
-/// (`crafting_panel`), so nothing is cut off to buy the height back.
-fn card_height() -> f32 {
-    0.265 + card_button_height()
-}
-
-/// The recipe the card shows when the pointer is on no row: the one
-/// chosen, while the pack can still make it, and otherwise the first the
-/// pack can make.
-///
-/// **Never an empty card.** With nothing chosen the card used to say
-/// "choose something to make" over an empty well a third of the panel
-/// tall -- a panel that is all frame and no answer, on the screen a new
-/// player opens first. The first recipe on the list is as good a first
-/// answer as any, and a click on a row changes it.
-pub fn card_recipe(chosen: Option<usize>, inventory: &Inventory) -> Option<usize> {
-    let offered = offered(inventory);
-    chosen.filter(|index| offered.contains(index)).or_else(|| offered.first().copied())
-}
-
 /// Which recipes the pack can make, by index into `RECIPES`.
 ///
-/// What the list shows: only what the pack has the makings of, so a
-/// list of what is possible right now is short -- and scrolls, with a
-/// bar that says so, when it is not.
+/// What the list showed, when there was a list: only what the pack has the
+/// makings of. The making page's grid shows these first and what the
+/// player knows how to make after them (`craft_menu::shown`); this is kept
+/// for what still asks the narrower question -- a scenario printing what a
+/// newcomer's pack offers.
+#[allow(dead_code)] // the scenarios: see above
 pub fn offered(inventory: &Inventory) -> Vec<usize> {
     use primitive_shared::crafting::{has_ingredients, RECIPES};
     RECIPES
@@ -3171,74 +3166,6 @@ pub fn offered(inventory: &Inventory) -> Vec<usize> {
         .filter(|(_, recipe)| !recipe.station.is_hearth() && has_ingredients(inventory, recipe))
         .map(|(index, _)| index)
         .collect()
-}
-
-/// How many recipes are on screen at once.
-pub fn visible_recipes() -> usize {
-    if !phone() {
-        return RECIPE_ROWS;
-    }
-    // On a phone, as many as stand between the caption and the strip of
-    // RECIPES and MAP under the list.
-    let room = grid_top() - (panel_rect().y0 + PANEL_PAD + journal_strip());
-    (((room + ROW_GAP) / (row_height() + ROW_GAP)).floor() as usize).max(1)
-}
-
-/// How wide the list of recipes is: the making column on a desktop, the
-/// left half of the making page on a phone.
-fn list_width() -> f32 {
-    if phone() {
-        (phone_band().width() - COLUMN_GAP) * 0.5
-    } else {
-        RECIPE_COLUMN
-    }
-}
-
-fn visible_scroll(scroll: usize, offered: usize) -> usize {
-    scroll.min(offered.saturating_sub(visible_recipes()))
-}
-
-fn recipes_overflow(offered: usize) -> bool {
-    offered > visible_recipes()
-}
-
-/// Where the `place`th recipe of the list is drawn, with the list scrolled
-/// by `scroll`: a row across the making column.
-pub fn recipe_rect(place: usize, scroll: usize) -> Rect {
-    let row = place.saturating_sub(scroll);
-    let y1 = grid_top() - row as f32 * (row_height() + ROW_GAP);
-    // A lane at the right for the scroll bar.
-    Rect::new(recipe_left(), y1 - row_height(), recipe_left() + list_width() - 0.020, y1)
-}
-
-/// The card under the list: what the chosen recipe needs, and its buttons.
-///
-/// Beside the list on a phone, as tall as the page. See [`phone`].
-pub fn card_rect() -> Rect {
-    if phone() {
-        let band = phone_band();
-        return Rect::new(recipe_left() + list_width() + COLUMN_GAP, band.y0, band.x1, band.y1);
-    }
-    let list_bottom = grid_top() - list_height();
-    let floor = panel_rect().y0 + PANEL_PAD + journal_strip();
-    Rect::new(recipe_left(), floor, recipe_left() + RECIPE_COLUMN, list_bottom - CARD_AIR)
-}
-
-/// The card's two buttons: MAKE (one) and MAKE ALL, side by side at its foot.
-pub fn card_button_rect(choice: crate::ui::split_bar::Choice) -> Rect {
-    let card = card_rect();
-    let pad = 0.014;
-    let (y0, y1) = (card.y0 + pad, card.y0 + pad + card_button_height());
-    let half = (card.width() - pad * 3.0) / 2.0;
-    match choice {
-        crate::ui::split_bar::Choice::All => Rect::new(card.x1 - pad - half, y0, card.x1 - pad, y1),
-        _ => Rect::new(card.x0 + pad, y0, card.x0 + pad + half, y1),
-    }
-}
-
-fn list_height() -> f32 {
-    let rows = visible_recipes() as f32;
-    rows * row_height() + (rows - 1.0) * ROW_GAP
 }
 
 /// Where the body column starts: the panel's left, inside its padding.
@@ -3256,39 +3183,42 @@ fn grid_left() -> f32 {
     content_left() + body_column_width() + COLUMN_GAP
 }
 
-/// The left edge of the making column.
-fn recipe_left() -> f32 {
-    if phone() {
-        // A page of its own on a phone, from the panel's left.
-        return content_left();
-    }
-    grid_left() + grid_size().0 + COLUMN_GAP
-}
-
 /// The top of the first row of squares, of the figure and of the list:
 /// the line the three columns hang from.
 fn grid_top() -> f32 {
     content_top() - GRID_LABEL
 }
 
-/// The width of the whole panel.
+/// The width of the whole panel: the body and the squares, on both shapes.
+/// The making is a page (`Tab::Make`) and takes the width they leave.
 fn panel_width() -> f32 {
-    if phone() {
-        // The body and the squares; the making is a page (`phone`).
-        return PANEL_PAD * 2.0 + body_column_width() + COLUMN_GAP + grid_size().0;
-    }
-    PANEL_PAD * 2.0 + body_column_width() + COLUMN_GAP * 2.0 + grid_size().0 + RECIPE_COLUMN
+    PANEL_PAD * 2.0 + body_column_width() + COLUMN_GAP + grid_size().0
 }
 
-/// How tall the three columns are, under their captions.
+/// How tall the two columns are, under their captions. The making page
+/// takes what the squares leave, rather than the squares taking what the
+/// grid and the card would want: a panel that changed height between two
+/// of its tabs would move the tabs under the thumb that pressed one.
 fn content_height() -> f32 {
-    let (_, grid) = grid_size();
-    if phone() {
-        // The making page takes what the squares leave, rather than the
-        // squares taking what the list and the card under it would want.
-        return grid + WEIGHT_BAND;
-    }
-    (grid + WEIGHT_BAND).max(list_height() + CARD_AIR + card_height() + journal_strip())
+    grid_size().1 + WEIGHT_BAND
+}
+
+/// The making page's room: under the row of tabs to the panel's floor,
+/// inside its padding. Everything on that page is cut from it
+/// (`ui::craft_menu`), by the drawing and the hit-test alike.
+pub fn make_band() -> Rect {
+    content_band()
+}
+
+/// The making card's two buttons: MAKE and MAKE ALL.
+pub fn make_button_rect(choice: crate::ui::split_bar::Choice) -> Rect {
+    crate::ui::craft_menu::button_rect(choice, make_band())
+}
+
+/// The making page's `index`th section tab.
+#[allow(dead_code)] // the tests and the scenarios press it where it is drawn
+pub fn section_rect(index: usize) -> Rect {
+    crate::ui::craft_menu::section_rect(index, make_band())
 }
 
 fn panel_height() -> f32 {
@@ -3312,11 +3242,6 @@ fn body_tray() -> Rect {
 fn pack_tray() -> Rect {
     let (width, height) = grid_size();
     Rect::new(grid_left() - TRAY_PAD, grid_top() - height - TRAY_PAD, grid_left() + width + TRAY_PAD, grid_top() + TRAY_PAD)
-}
-
-/// The floor the list stands on.
-fn recipe_tray() -> Rect {
-    Rect::new(recipe_left() - TRAY_PAD, grid_top() - list_height() - TRAY_PAD, recipe_left() + list_width() + TRAY_PAD, grid_top() + TRAY_PAD)
 }
 
 /// The band behind the belt, so the ten squares that are on screen during
@@ -3346,7 +3271,7 @@ fn page_rect() -> Rect {
     panel_rect()
 }
 
-/// The book's two pages, under the making column (`journal_button_rect`):
+/// The book's two pages, under the making page's grid (`journal_button_rect`):
 /// RECIPES at the right end, always, and MAP before it while there is a map
 /// in the pack -- so RECIPES does not move under a thumb that learned it.
 pub const JOURNAL_PAGES: [crate::ui::journal::Tab; 2] =
@@ -3404,23 +3329,17 @@ fn tab_row() -> Rect {
     Rect::new(content_left(), y1 - tab_height(), panel.x1 - PANEL_PAD, y1)
 }
 
-/// The strip at the foot of the making column the book's buttons stand in,
-/// with the air over it.
-fn journal_strip() -> f32 {
-    tab_height() + CARD_AIR
-}
-
-/// **Under the making column, not at the end of the row of tabs.** RECIPES
-/// opens the book of what can be made, so it belongs with the making; at
-/// the right end of the tabs it read as a fifth page of the pack, and the
-/// owner asked for it under the crafting: «кнопку рецепты перенеси под
-/// раздел с крафтами». MAP keeps it company, left of it, while there is a
-/// map to open. The strip is taken off every page's band
-/// (`content_band`), so no page draws under the two buttons.
+/// **Under the making page's grid, not at the end of the row of tabs.**
+/// RECIPES opens the book of what can be made, so it belongs with the
+/// making; at the right end of the tabs it read as a fifth page of the
+/// pack, and the owner asked for it under the crafting: «кнопку рецепты
+/// перенеси под раздел с крафтами». MAP keeps it company, left of it, while
+/// there is a map to open. They stand in the strip the grid leaves at its
+/// foot (`craft_menu::foot_rect`), so nothing on the page draws under them;
+/// on the other pages they are not drawn and not pressed.
 pub fn journal_button_rect(page: crate::ui::journal::Tab, carries_map: bool) -> Option<Rect> {
-    let y0 = panel_rect().y0 + PANEL_PAD;
-    let row = Rect::new(recipe_left(), y0, recipe_left() + list_width(), y0 + tab_height());
-    let width = tab_width().min((list_width() - TAB_GAP) / 2.0);
+    let row = crate::ui::craft_menu::foot_rect(make_band());
+    let width = tab_width().min((row.width() * 0.6 - TAB_GAP) / 2.0);
     let mut right = row.x1;
     for offered in JOURNAL_PAGES {
         if offered == crate::ui::journal::Tab::Map && !carries_map {
@@ -3501,11 +3420,11 @@ thread_local! {
 /// what was done until now, the squares were 37-42 dp and the writing on
 /// the card a cap of 7 -- the "you have to squint" of the complaint.
 ///
-/// So the making column is a page of its own on a phone, `Tab::Make`,
-/// laid out for the room a page has: the list down the left, the card
-/// with its MAKE and MAKE ALL down the right, beside it rather than
-/// under it, and RECIPES and MAP under the list where the desktop has
-/// them under the making column. The pack page keeps the body and the
+/// So the making column became a page of its own on a phone, `Tab::Make`,
+/// laid out for the room a page has -- and then on a desktop as well, when
+/// the owner found the column small (`ui::craft_menu`). What differs
+/// between the shapes now is the title, the figure's width and the size of
+/// everything pressed (`widgets::tappable`). The pack page keeps the body and the
 /// squares, at full size, with a finger's width of glass either side to
 /// tap the pack shut. The title goes, because the row of tabs under it
 /// already says which page is showing, and its band is the height that
@@ -3534,38 +3453,16 @@ pub fn as_phone<T>(phone: bool, body: impl FnOnce() -> T) -> T {
     body()
 }
 
-/// The pack's tabs on this shape: the desktop's four, or the phone's
-/// five with the making page between the rucksack and the path.
+/// The pack's tabs: the same five on both shapes, the making page between
+/// the rucksack and the path. It was four on a desktop, which drew the
+/// making beside the squares (see `Tab::Make`).
 pub fn tabs() -> &'static [Tab] {
-    if phone() {
-        &PHONE_TABS
-    } else {
-        &ALL_TABS
-    }
+    &ALL_TABS
 }
 
-/// The phone's tabs. See [`phone`].
-pub const PHONE_TABS: [Tab; 5] = [Tab::Health, Tab::Pack, Tab::Backpack, Tab::Make, Tab::Learn];
-
-/// Whether this page draws the making column and answers its presses: the
-/// pack's two squares pages on a desktop, the making page on a phone.
+/// Whether this page draws the making and answers its presses.
 fn makes_on(tab: Tab) -> bool {
-    if phone() {
-        tab == Tab::Make
-    } else {
-        tab == Tab::Pack || tab == Tab::Backpack
-    }
-}
-
-/// Whether this page draws the body's column and the squares.
-fn squares_on(tab: Tab) -> bool {
-    tab == Tab::Pack || tab == Tab::Backpack
-}
-
-/// The room the making page has on a phone: the panel under the tabs.
-fn phone_band() -> Rect {
-    let panel = panel_rect();
-    Rect::new(content_left(), panel.y0 + PANEL_PAD, panel.x1 - PANEL_PAD, grid_top())
+    tab == Tab::Make
 }
 
 /// Worded when a sixth of the row holds a mark and a short word, bare
@@ -3655,171 +3552,6 @@ pub fn extent() -> (f32, f32) {
     (panel.width() / 2.0, panel.y1.abs().max(panel.y0.abs()))
 }
 
-/// Which recipe the pointer is over, by index into `RECIPES`.
-pub fn recipe_at(cursor: (f32, f32), scroll: usize, inventory: &Inventory) -> Option<usize> {
-    let offered = offered(inventory);
-    let scroll = visible_scroll(scroll, offered.len());
-    let last = (scroll + visible_recipes()).min(offered.len());
-    (scroll..last)
-        .find(|&place| recipe_rect(place, scroll).contains(cursor.0, cursor.1))
-        .map(|place| offered[place])
-}
-
-/// The making column: its caption, the list, its scroll bar and the card.
-#[allow(clippy::too_many_arguments)] // a column of the screen and everything it reads
-fn crafting_panel(
-    p: &mut Painter,
-    layers: &FaceLayers,
-    inventory: &Inventory,
-    hovered: Option<usize>,
-    chosen: Option<usize>,
-    cursor: Option<(f32, f32)>,
-    scroll: usize,
-    language: Language,
-    heat: primitive_shared::crafting::Heat,
-) {
-    use primitive_shared::crafting::{feasibility, RECIPES};
-    let offered = offered(inventory);
-    let scroll = visible_scroll(scroll, offered.len());
-    // The caption, and how far down a long list is.
-    let heading = language.text(Msg::Crafting);
-    let caption = widgets::size::caption();
-    let column = Rect::new(recipe_left(), grid_top(), recipe_left() + list_width(), content_top());
-    let counted = recipes_overflow(offered.len()).then(|| {
-        format!("{}-{} {} {}", scroll + 1, (scroll + visible_recipes()).min(offered.len()), language.text(Msg::Of), offered.len())
-    });
-    let counted_width = counted.as_ref().map_or(0.0, |c| widgets::ink_width(c, widgets::size::note()) + 0.02);
-    let (heading, heading_scale) = widgets::fit_line(heading, caption, column.width() - counted_width);
-    p.text(&heading, column.x0, caption_top(heading_scale), heading_scale, widgets::ink::faded());
-    if let Some(counted) = counted {
-        let width = widgets::ink_width(&counted, widgets::size::note());
-        let drop = widgets::cap_height(heading_scale) - widgets::cap_height(widgets::size::note());
-        p.text(&counted, column.x1 - width, caption_top(heading_scale) - drop, widgets::size::note(), widgets::ink::faded());
-    }
-
-    let last = (scroll + visible_recipes()).min(offered.len());
-    if offered.is_empty() {
-        // Nothing the pack can make: one quiet line where the list would be,
-        // not an empty column under a caption.
-        // Wrapped, not cut: «из того, что при себе, ничего не сделать» is
-        // wider than the column, and cut short it said "nothing n..".
-        let room = column.width() - 0.03;
-        let mut y = grid_top() - 0.03;
-        for line in widgets::wrap_to(language.text(Msg::NothingToMake), widgets::size::note(), room) {
-            p.text(&line, column.x0 + 0.015, y, widgets::size::note(), widgets::ink::faded());
-            y -= widgets::line_height(widgets::size::note());
-        }
-        // ...and no card: a card for nothing is the empty panel this
-        // column was redrawn to be rid of.
-        return;
-    }
-    if recipes_overflow(offered.len()) && last > scroll {
-        let top = recipe_rect(scroll, scroll).y1;
-        let bottom = recipe_rect(last - 1, scroll).y0;
-        let track = Rect::new(column.x1 - 0.012, bottom, column.x1 - 0.004, top);
-        p.track(track, p.theme().well);
-        let span = top - bottom;
-        let fraction = visible_recipes() as f32 / offered.len() as f32;
-        let travel = span * (1.0 - fraction);
-        let offset = travel * scroll as f32 / offered.len().saturating_sub(visible_recipes()).max(1) as f32;
-        p.quad(Rect::new(track.x0, top - offset - span * fraction, track.x1, top - offset), p.theme().ink_dim);
-    }
-    for (place, &index) in offered.iter().enumerate().take(last).skip(scroll) {
-        let r = &RECIPES[index];
-        let rect = recipe_rect(place, scroll);
-        let ready = feasibility(inventory, r, heat).is_ready();
-        // A row: the band, the amber's brown and an amber edge on the chosen
-        // one, a lighter edge under the pointer; the picture, the name, how
-        // many it makes.
-        let picked = chosen == Some(index);
-        p.well(rect, if picked { p.theme().row_selected } else { p.theme().row });
-        if picked {
-            p.flat_box(rect, [0.0; 4], widgets::ink::accent());
-        } else if hovered == Some(index) {
-            p.flat_box(rect, [0.0; 4], p.theme().edge_hover);
-        }
-        let side = rect.height() - 0.014;
-        let picture = Rect::new(rect.x0 + 0.007, rect.y0 + 0.007, rect.x0 + 0.007 + side, rect.y1 - 0.007);
-        item_picture(p, picture, layers, r.output.0, if ready { [1.0; 4] } else { GHOST });
-        let count = format!("x{}", r.output.1);
-        let count_width = widgets::ink_width(&count, widgets::size::note());
-        let room = rect.x1 - picture.x1 - 0.03 - count_width;
-        // No taller than the row holds, descenders and all: the word is
-        // centred on its capitals, so what hangs below the middle is the
-        // cell less half the capitals.
-        let below = widgets::cell_height(1.0) - widgets::cap_height(1.0) / 2.0;
-        let size = widgets::size::body().min((rect.height() / 2.0 - 0.006) / below);
-        let (name, scale) = widgets::fit_line(&crate::ui::names::recipe(r.name, language), size, room);
-        let ink = if ready { widgets::ink::text() } else { widgets::ink::faded() };
-        p.label_left(Rect::new(picture.x1, rect.y0, rect.x1, rect.y1), &name, 0.012, scale, ink);
-        p.label_left(Rect::new(rect.x1 - count_width - 0.012, rect.y0, rect.x1, rect.y1), &count, 0.0, widgets::size::note(), widgets::ink::faded());
-    }
-
-    // ---- the card ----
-    let shown = hovered.or(chosen);
-    let card = card_rect();
-    p.well(card, p.theme().tray);
-    // Something is always shown once anything can be made: `chosen` is
-    // `card_recipe` already, which falls back to the first on the list.
-    let Some(index) = shown else { return };
-    let Some(r) = RECIPES.get(index) else { return };
-    let pad = 0.015;
-    let big = 0.090;
-    let picture = Rect::new(card.x0 + pad, card.y1 - pad - big, card.x0 + pad + big, card.y1 - pad);
-    item_picture(p, picture, layers, r.output.0, [1.0; 4]);
-    let room = card.x1 - picture.x1 - pad * 2.0;
-    let (name, scale) = widgets::fit_line(&crate::ui::names::recipe(r.name, language), crate::ui::style::size(crate::ui::style::Text::Heading), room);
-    p.text(&name, picture.x1 + pad, picture.y1 - 0.004, scale, widgets::ink::accent());
-    let made = format!("x{}", r.output.1);
-    p.text(&made, picture.x1 + pad, picture.y1 - 0.012 - widgets::cell_height(scale), widgets::size::note(), widgets::ink::faded());
-    // What it needs, a line an ingredient: the picture, the name, and
-    // have / need in the colour of whether there is enough.
-    let mut y = picture.y0 - 0.014;
-    let buttons_top = card_button_rect(crate::ui::split_bar::Choice::One).y1 + 0.012;
-    // Closer together, never fewer: a recipe of five makings on a card
-    // sized for three draws its lines at three fifths of the pitch rather
-    // than leaving the last two off -- a card that hides what it needs is
-    // a card that lies about why MAKE is dead.
-    let line = (widgets::line_height(widgets::size::note()).max(0.040)).min((y - buttons_top) / r.inputs.len().max(1) as f32);
-    // ...and the letters with them, so two lines never print into each
-    // other.
-    let note = widgets::size::note().min(line / widgets::line_height(1.0));
-    for &(block, amount) in r.inputs.iter() {
-        let have = inventory.count(block);
-        let icon = Rect::new(card.x0 + pad, y - line + 0.004, card.x0 + pad + line - 0.008, y - 0.004);
-        item_picture(p, icon, layers, block, [1.0; 4]);
-        let tally = format!("{have}/{amount}");
-        let tally_width = widgets::ink_width(&tally, note);
-        let enough = have >= amount;
-        let row = Rect::new(icon.x1, y - line, card.x1 - pad, y);
-        let (ingredient, s) =
-            widgets::fit_line(&crate::ui::names::block(block, language), note, row.width() - tally_width - 0.03);
-        p.label_left(row, &ingredient, 0.010, s, widgets::ink::text());
-        p.label_left(
-            Rect::new(row.x1 - tally_width, row.y0, row.x1, row.y1),
-            &tally,
-            0.0,
-            note,
-            if enough { widgets::ink::good() } else { widgets::ink::danger() },
-        );
-        y -= line;
-    }
-    // MAKE in the accent and MAKE ALL beside it, live only when it can be
-    // made here and now.
-    let ready = feasibility(inventory, r, heat).is_ready();
-    for choice in [crate::ui::split_bar::Choice::One, crate::ui::split_bar::Choice::All] {
-        let rect = card_button_rect(choice);
-        let hovered = cursor.is_some_and(|(x, y)| rect.contains(x, y));
-        let press = if hovered { widgets::Press::Hovered } else { widgets::Press::Idle };
-        let label = language.text(if choice == crate::ui::split_bar::Choice::All { Msg::MakeAll } else { Msg::Make });
-        if choice == crate::ui::split_bar::Choice::One {
-            p.primary(rect, label, press, ready);
-        } else {
-            p.pressable(rect, label, press, ready);
-        }
-    }
-}
-
 /// The pack's squares and the belt, as one block: its width and height.
 fn grid_size() -> (f32, f32) {
     let width = HOTBAR_SLOTS as f32 * PACK_CELL + (HOTBAR_SLOTS as f32 - 1.0) * PACK_GAP;
@@ -3864,14 +3596,12 @@ fn content_top() -> f32 {
     tab_row().y0 - TAB_AIR
 }
 
-/// The room a page that is not the pack's squares has: the three
-/// columns' band, under the captions to the panel's floor.
+/// The room a page that is not the pack's squares has: the columns' band,
+/// under the captions to the panel's floor. RECIPES and MAP stand on the
+/// making page alone, so no other page gives up a strip for them.
 pub fn content_band() -> Rect {
     let panel = panel_rect();
-    // On a phone RECIPES and MAP stand on the making page alone, so no
-    // other page gives up the strip for them.
-    let strip = if phone() { 0.0 } else { journal_strip() };
-    Rect::new(content_left(), panel.y0 + PANEL_PAD + strip, panel.x1 - PANEL_PAD, content_top())
+    Rect::new(content_left(), panel.y0 + PANEL_PAD, panel.x1 - PANEL_PAD, content_top())
 }
 
 /// Where each worn square is: round the figure, at the part it dresses.

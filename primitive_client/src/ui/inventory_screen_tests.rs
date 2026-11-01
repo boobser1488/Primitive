@@ -384,11 +384,13 @@ fn with_something_to_make() -> Inventory {
     inventory
 }
 
-/// Where the first offered recipe is drawn, and which one it is.
-fn first_offered(inventory: &Inventory) -> (usize, Rect) {
-    let offered = offered(inventory);
-    assert!(!offered.is_empty(), "the fixture can make nothing at all");
-    (offered[0], recipe_rect(0, 0))
+/// Where the first recipe of the making page's grid is drawn, and which
+/// one it is. The screen is turned to the making page for it.
+fn first_offered(screen: &mut InventoryScreen, inventory: &Inventory) -> (usize, Rect) {
+    screen.set_tab(Tab::Make);
+    let shown = screen.shown(inventory);
+    assert!(!shown.is_empty(), "the fixture can make nothing at all");
+    (shown[0], screen.cell_rect(0, inventory))
 }
 
 fn centre_of(slot: usize) -> (f32, f32) {
@@ -439,106 +441,6 @@ fn the_hotbar_is_the_bottom_row() {
 /// How many recipes there are, for the layout tests.
 const RECIPES_LEN: usize = primitive_shared::crafting::RECIPES.len();
 
-/// A pack that offers more recipes than the list shows at once: the
-/// first minutes' makings, and a few of everything a stone age has.
-fn with_a_long_list() -> Inventory {
-    use primitive_shared::types::*;
-    let mut inventory = with_something_to_make();
-    for (block, count) in [(BLOCK_PEBBLE, 16), (BLOCK_STICK, 16), (BLOCK_LOG, 4), (BLOCK_CLAY, 8), (BLOCK_COBBLESTONE, 8)] {
-        inventory.add(block, count);
-    }
-    let offered = offered(&inventory).len();
-    assert!(offered > visible_recipes() + 4, "the long list offers only {offered} for {} rows", visible_recipes());
-    inventory
-}
-
-/// The recipe drawn in the top row of the list, found the way a pointer
-/// finds it.
-fn top_row(screen: &InventoryScreen, inventory: &Inventory) -> Option<usize> {
-    let row = recipe_rect(0, 0);
-    recipe_at((row.centre_x(), row.centre_y()), screen.recipe_scroll(), inventory)
-}
-
-#[test]
-fn the_recipe_list_scrolls_instead_of_growing_the_screen() {
-    // The fourteenth recipe is what pushed this screen off the
-    // bottom of a square window. The list has to be able to grow
-    // without the panel growing with it, or the menu eventually
-    // cannot be drawn at all.
-    let mut screen = InventoryScreen::new();
-    let inventory = with_a_long_list();
-    assert_eq!(screen.recipe_scroll(), 0);
-    screen.scroll_recipes(-5, &inventory);
-    assert_eq!(screen.recipe_scroll(), 0, "scrolled above the first row");
-
-    let last = offered(&inventory).len().saturating_sub(visible_recipes());
-    screen.scroll_recipes(1000, &inventory);
-    assert_eq!(screen.recipe_scroll(), last, "scrolled past the last row");
-
-    // ...and the row that is first on screen is drawn where the
-    // first row goes, whatever its index.
-    assert_eq!(
-        recipe_rect(last, last).y1,
-        recipe_rect(0, 0).y1,
-        "the top of the list moved when it scrolled"
-    );
-}
-
-/// **"The scroll is not bounded: the list goes off into emptiness and you
-/// have to scroll all the way back."** Wheeled far past its end, the list
-/// stops at its last row, and the first notch back moves it at once -- in
-/// the desktop's shape and the phone's, where a drag arrives as the same
-/// lines (`touch::Gesture::Scrolled`).
-#[test]
-fn a_list_wheeled_past_its_end_comes_back_on_the_first_notch_up() {
-    for phone in [false, true] {
-        as_phone(phone, || {
-            let mut screen = InventoryScreen::new();
-            screen.open = true;
-            let inventory = with_a_long_list();
-            let offered = offered(&inventory);
-            let last = offered.len() - visible_recipes();
-            let wheeled = offered.len() + 20;
-            for _ in 0..wheeled {
-                // A notch toward the end of the list is a negative line.
-                screen.wheel_recipes(-1.0, &inventory);
-            }
-            assert_eq!(top_row(&screen, &inventory), Some(offered[last]), "wheeled past the end, the last page is not drawn (phone {phone})");
-            let mut notches = 0;
-            while top_row(&screen, &inventory) == Some(offered[last]) && notches < wheeled {
-                screen.wheel_recipes(1.0, &inventory);
-                notches += 1;
-            }
-            println!("[scroll] phone {phone}: {} offered, {} rows shown, wheeled {wheeled} down, {notches} notches up before the list moved", offered.len(), visible_recipes());
-            assert_eq!(notches, 1, "a list wheeled {wheeled} rows down took {notches} notches up to move (phone {phone})");
-            assert_eq!(top_row(&screen, &inventory), Some(offered[last - 1]), "one notch up did not bring the list back a row (phone {phone})");
-            // ...and the row is clicked where it is drawn: the recipe drawn
-            // second is the one under the pointer at the second row.
-            let second = recipe_rect(1, 0);
-            assert_eq!(
-                recipe_at((second.centre_x(), second.centre_y()), screen.recipe_scroll(), &inventory),
-                Some(offered[last]),
-                "the row drawn second after the notch back is not the one under the pointer there (phone {phone})"
-            );
-        });
-    }
-}
-
-/// A touchpad's line comes as many small events; a dozen twelfths are one
-/// row, not twelve -- and a finger's whole lines are as many rows.
-#[test]
-fn a_touchpad_stroke_of_one_line_in_twelve_events_moves_the_list_one_row() {
-    let mut screen = InventoryScreen::new();
-    let inventory = with_a_long_list();
-    for _ in 0..12 {
-        screen.wheel_recipes(-1.0 / 12.0, &inventory);
-    }
-    screen.wheel_recipes(-1e-4, &inventory);
-    assert_eq!(screen.recipe_scroll(), 1, "a line of touchpad in twelve events ran the list {} rows", screen.recipe_scroll());
-    screen.wheel_recipes(-3.0, &inventory);
-    assert_eq!(screen.recipe_scroll(), 4, "three lines of a finger's drag were not three rows");
-}
-
 #[test]
 fn the_whole_screen_fits_a_square_window() {
     // The worst case the aspect divide produces that anybody plays in:
@@ -588,15 +490,21 @@ fn everything_is_inside_the_panel() {
         assert!(r.x0 >= panel.x0 && r.x1 <= panel.x1, "slot {slot} escapes the panel");
         assert!(r.y0 >= panel.y0 && r.y1 <= panel.y1, "slot {slot} escapes the panel");
     }
-    // Every row, at every scroll position it can be seen at: the
-    // list is longer than the window on it, and a row is only ever
-    // drawn inside that window.
-    for scroll in 0..=primitive_shared::crafting::RECIPES.len() {
-        for index in scroll..(scroll + visible_recipes()).min(RECIPES_LEN) {
-            let r = recipe_rect(index, scroll);
-            assert!(r.x0 >= panel.x0 && r.x1 <= panel.x1, "recipe {index} escapes the panel");
-            assert!(r.y0 >= panel.y0 && r.y1 <= panel.y1, "recipe {index} escapes the panel");
+    // Every cell of the making page's grid, at every scroll position it
+    // can be seen at: the grid is longer than the window on it, and a
+    // cell is only ever drawn inside that window.
+    let band = make_band();
+    for scroll in 0..=crate::ui::craft_menu::last_scroll(RECIPES_LEN, band) {
+        for place in crate::ui::craft_menu::on_screen(RECIPES_LEN, scroll, band) {
+            let r = crate::ui::craft_menu::cell_rect(place, scroll, band);
+            assert!(widgets::holds(panel, r, 1e-4), "recipe cell {place} escapes the panel at scroll {scroll}");
         }
+    }
+    for index in 0..crate::ui::craft_menu::SECTIONS.len() {
+        assert!(widgets::holds(panel, section_rect(index), 1e-4), "section {index} escapes the panel");
+    }
+    for choice in [crate::ui::split_bar::Choice::One, crate::ui::split_bar::Choice::All] {
+        assert!(widgets::holds(panel, make_button_rect(choice), 1e-4), "{choice:?} escapes the panel");
     }
 }
 
@@ -692,21 +600,6 @@ fn the_screen_is_centred() {
         panel.x0,
         panel.x1
     );
-}
-
-#[test]
-fn slots_and_recipes_never_share_a_pixel() {
-    // They are hit-tested in sequence, so an overlap would make one
-    // of them unreachable.
-    for slot in 0..SLOTS {
-        let a = slot_rect(slot);
-        for index in 0..visible_recipes().min(RECIPES_LEN) {
-            let b = recipe_rect(index, 0);
-            let overlaps =
-                a.x0 < b.x1 && a.x1 > b.x0 && a.y0 < b.y1 && a.y1 > b.y0;
-            assert!(!overlaps, "slot {slot} overlaps recipe {index}");
-        }
-    }
 }
 
 /// A left click at the centre of a slot, which is most of what the
@@ -1093,25 +986,25 @@ fn a_fingers_bar_stays_on_the_page_and_off_its_square_from_every_square() {
     });
 }
 
-/// **A row chooses; the card makes.** A click on a row of the list makes
-/// nothing: it shows the recipe on the card, and the card's MAKE makes
-/// one and MAKE ALL as many as the pack allows -- with a mouse and on
+/// **A cell chooses; the card makes.** A click on a picture of the grid
+/// makes nothing: it shows the recipe on the card, and the card's MAKE
+/// makes one and MAKE ALL as many as the pack allows -- with a mouse and on
 /// glass alike, as Valheim's crafting does.
 #[test]
-fn a_row_of_the_list_chooses_its_recipe_and_the_cards_make_makes_it() {
+fn a_cell_of_the_grid_chooses_its_recipe_and_the_cards_make_makes_it() {
     use crate::ui::split_bar::Choice;
     for touch in [false, true] {
         let mut screen = InventoryScreen::new();
         screen.set_touch(touch);
         let inventory = with_something_to_make();
         screen.open = true;
-        let (index, row) = first_offered(&inventory);
+        let (index, row) = first_offered(&mut screen, &inventory);
         screen.set_cursor(Some((row.centre_x(), row.centre_y())));
-        assert_eq!(screen.click(&inventory, Button::Left, false), None, "a row made something");
-        let make = card_button_rect(Choice::One);
+        assert_eq!(screen.click(&inventory, Button::Left, false), None, "a cell made something");
+        let make = make_button_rect(Choice::One);
         screen.set_cursor(Some((make.centre_x(), make.centre_y())));
         assert_eq!(screen.click(&inventory, Button::Left, false), Some(Intent::Craft { index, times: 1 }));
-        let all = card_button_rect(Choice::All);
+        let all = make_button_rect(Choice::All);
         screen.set_cursor(Some((all.centre_x(), all.centre_y())));
         assert_eq!(
             screen.click(&inventory, Button::Left, false),
@@ -1158,9 +1051,11 @@ fn nothing_in_the_header_band_asks_the_server_for_anything() {
                 let at = (x, band.centre_y());
                 assert_eq!(tab_at(at), None, "a tab has climbed into the title band");
                 assert_eq!(slot_place_at(at), None, "a slot is under the title");
-                assert_eq!(recipe_at(at, 0, &inventory), None, "a recipe is under the title");
                 let mut screen = InventoryScreen::new();
                 screen.open = true;
+                screen.set_tab(Tab::Make);
+                assert_eq!(screen.recipe_at(at, &inventory), None, "a recipe is under the title");
+                screen.set_tab(Tab::Pack);
                 screen.set_cursor(Some(at));
                 assert_eq!(
                     screen.click(&inventory, Button::Left, false),
@@ -1221,6 +1116,8 @@ fn the_book_and_the_map_are_pressed_where_they_are_drawn_on_every_window() {
             let carries = primitive_shared::trail::carries_map(&pack);
             let mut screen = InventoryScreen::new();
             screen.open = true;
+            // On the making page, the one page they stand on.
+            screen.set_tab(Tab::Make);
             let (_, placed) = crate::ui::style::while_recording_places(|| screen.build(font, &layers, &pack, 1.0, Language::English));
             for page in JOURNAL_PAGES {
                 let Some(rect) = journal_button_rect(page, carries) else { continue };
@@ -1281,44 +1178,46 @@ fn map_is_offered_only_with_a_map_and_recipes_always_in_the_same_place() {
     });
 }
 
-/// RECIPES and MAP stand under the making column, at its foot: RECIPES at
-/// its right end, MAP before it, both under the card and its buttons and
-/// inside the panel, at every window and size -- «кнопку рецепты перенеси
-/// под раздел с крафтами».
+/// RECIPES and MAP stand under the making page's grid, at its foot:
+/// RECIPES at its right end, MAP before it, both under the grid, left of
+/// the card and inside the panel, at every window and size -- «кнопку
+/// рецепты перенеси под раздел с крафтами».
 #[test]
-fn the_book_and_the_map_stand_under_the_making_column() {
+fn the_book_and_the_map_stand_under_the_making_grid() {
     for (aspect, size, _) in every_window() {
         let layout = widgets::Layout::for_screen(aspect, size);
         lay_out_for(layout);
-        let card = card_rect();
+        let band = make_band();
+        let grid = crate::ui::craft_menu::grid_rect(band);
+        let card = crate::ui::craft_menu::card_rect(band);
         let panel = panel_rect();
         let recipes = journal_button_rect(crate::ui::journal::Tab::Recipes, true).expect("RECIPES");
         let map = journal_button_rect(crate::ui::journal::Tab::Map, true).expect("MAP");
-        assert!((recipes.x1 - card.x1).abs() < 1e-5, "RECIPES is not at the right end of the column");
+        assert!((recipes.x1 - grid.x1).abs() < 1e-5, "RECIPES is not at the right end of the grid's column");
         assert!(map.x1 <= recipes.x0, "MAP is not before RECIPES");
         for r in [recipes, map] {
-            assert!(r.x0 >= card.x0 - 1e-5, "{r:?} leaves the making column");
-            assert!(r.y1 <= card.y0 + 1e-5, "{r:?} is not under the card");
+            assert!(r.x1 <= card.x0 + 1e-5, "{r:?} is under the card");
+            assert!(r.y1 <= grid.y0 + 1e-5, "{r:?} is not under the grid");
             assert!(r.y0 >= panel.y0 - 1e-5, "{r:?} hangs out of the panel");
-            assert!(r.y1 <= content_band().y0 + 1e-5, "{r:?} stands in the pages' band");
         }
     }
 }
 
-/// **A press on RECIPES with a stack in hand puts the stack back**:
-/// the pack shuts for the book, and a gesture whose source is on a
-/// screen that is not up is a gesture that finishes somewhere unseen.
+/// **RECIPES is pressed on the making page and nowhere else**: on every
+/// other page the place it stands is that page's own -- a square of the
+/// pack, a line of the body -- and a press there must not open the book.
 #[test]
-fn pressing_recipes_with_a_stack_in_hand_puts_the_stack_back() {
+fn recipes_is_pressed_on_the_making_page_and_nowhere_else() {
     let pack = stocked();
-    let mut screen = InventoryScreen::new();
-    screen.open = true;
-    click_slot(&mut screen, &pack, 0);
-    assert!(screen.held().is_some());
     let rect = journal_button_rect(crate::ui::journal::Tab::Recipes, false).expect("RECIPES");
-    screen.set_cursor(Some((rect.centre_x(), rect.centre_y())));
-    assert_eq!(screen.click(&pack, Button::Left, false), Some(Intent::Journal(crate::ui::journal::Tab::Recipes)));
-    assert_eq!(screen.held(), None, "the stack stayed in hand across the book");
+    for tab in ALL_TABS {
+        let mut screen = InventoryScreen::new();
+        screen.open = true;
+        screen.set_tab(tab);
+        screen.set_cursor(Some((rect.centre_x(), rect.centre_y())));
+        let opened = screen.click(&pack, Button::Left, false) == Some(Intent::Journal(crate::ui::journal::Tab::Recipes));
+        assert_eq!(opened, tab == Tab::Make, "RECIPES on the {tab:?} page");
+    }
 }
 
 /// In a world that keeps no recipe book the pack's RECIPES is not there to
@@ -1329,6 +1228,7 @@ fn recipes_is_not_pressed_in_a_world_without_the_book() {
     let mut screen = InventoryScreen::new();
     screen.open = true;
     screen.no_book = true;
+    screen.set_tab(Tab::Make);
     let rect = journal_button_rect(crate::ui::journal::Tab::Recipes, false).expect("RECIPES");
     screen.set_cursor(Some((rect.centre_x(), rect.centre_y())));
     assert_ne!(screen.click(&pack, Button::Left, false), Some(Intent::Journal(crate::ui::journal::Tab::Recipes)));
@@ -1391,6 +1291,7 @@ fn dump_the_screen_to_a_png() {
     screen.set_tab(match page.as_str() {
         "health" => Tab::Health,
         "rucksack" => Tab::Backpack,
+        "make" => Tab::Make,
         _ => Tab::Pack,
     });
     let mut inventory = stocked();
@@ -1405,8 +1306,9 @@ fn dump_the_screen_to_a_png() {
     let over_recipe = std::env::var("PRIMITIVE_UI_RECIPE").is_ok();
     screen.set_cursor(Some(centre_of(3)));
     if over_recipe {
-        let row = recipe_rect(4, 0); // turf: two different ingredients
-        screen.set_cursor(Some((row.centre_x(), row.centre_y())));
+        screen.set_tab(Tab::Make);
+        let cell = screen.cell_rect(4, &inventory);
+        screen.set_cursor(Some((cell.centre_x(), cell.centre_y())));
     }
     if carrying {
         screen.click(&inventory, Button::Left, false);
@@ -1779,17 +1681,19 @@ fn nothing_the_pack_writes_straddles_the_edge_of_a_slot() {
         (0..SLOTS)
             .map(slot_rect)
             .chain((0..primitive_shared::equipment::SLOTS).map(equipment_rect))
-            .chain((0..visible_recipes()).map(|place| recipe_rect(place, 0)))
             .collect()
     };
     for page in every_page_drawn() {
         if matches!(page.tab, Tab::Health | Tab::Learn) {
             continue;
         }
-        // On the page's own finger too: a recipe row is a finger tall on
-        // glass, and measured with a mouse's rows the label of one row
-        // straddled the next.
-        let squares = under(page.rail, || widgets::with_touch(page.touch, squares));
+        // On the page's own finger too: a square is a finger on glass.
+        // The making page's squares are the grid's cells, as drawn.
+        let squares = if page.tab == Tab::Make {
+            page.cells().collect()
+        } else {
+            under(page.rail, || widgets::with_touch(page.touch, squares))
+        };
         for line in &page.lines {
             for square in &squares {
                 assert!(
@@ -2016,21 +1920,20 @@ fn no_control_on_the_pack_is_drawn_over_anything_else() {
                         "{where_}: a control covers body square {part}",
                     );
                 }
-                for place in 0..visible_recipes().min(RECIPES_LEN) {
-                    assert!(
-                        !widgets::crossing(*a, recipe_rect(place, 0), 1e-4),
-                        "{where_}: a control covers recipe cell {place}",
-                    );
-                }
+                let band = make_band();
+                assert!(
+                    !widgets::crossing(*a, crate::ui::craft_menu::sections_row(band), 1e-4)
+                        && !widgets::crossing(*a, crate::ui::craft_menu::grid_rect(band), 1e-4)
+                        && !widgets::crossing(*a, crate::ui::craft_menu::card_rect(band), 1e-4),
+                    "{where_}: a control covers the making page",
+                );
                 // ...and it answers where it is drawn, which is the
                 // other half of a control being in the right place.
                 let centre = (a.centre_x(), a.centre_y());
                 assert_eq!(slot_place_at(centre), None, "{where_}: a slot is under a control");
-                assert_eq!(
-                    recipe_at(centre, 0, &pack),
-                    None,
-                    "{where_}: a recipe is under a control",
-                );
+                let mut making = InventoryScreen::new();
+                making.set_tab(Tab::Make);
+                assert_eq!(making.recipe_at(centre, &pack), None, "{where_}: a recipe is under a control");
             }
         });
     }
@@ -2674,12 +2577,10 @@ fn the_stack_in_hand_follows_the_cursor() {
     // Measured with the pointer over nothing in particular, so the
     // difference is the stack in hand rather than a tooltip. The
     // footer is the one part of the panel that answers neither
-    // `slot_at` nor `recipe_at` -- pointing at a recipe now raises a
-    // tooltip of its own, which is what this used to measure by
-    // mistake.
+    // `slot_at` nor anything else with a note of its own.
     let panel = panel_rect();
     let off_the_grid = (panel.x0 + 0.02, panel.y0 + 0.02);
-    assert!(slot_place_at(off_the_grid).is_none() && recipe_at(off_the_grid, 0, &inventory).is_none());
+    assert!(slot_place_at(off_the_grid).is_none());
     screen.set_cursor(Some(off_the_grid));
     let empty_handed = build(&screen);
 
@@ -2739,66 +2640,67 @@ fn with_nothing_chosen_the_card_shows_the_first_recipe_and_make_makes_it() {
     let mut screen = InventoryScreen::new();
     let inventory = with_something_to_make();
     screen.open = true;
+    screen.set_tab(Tab::Make);
     let first = offered(&inventory)[0];
-    assert_eq!(card_recipe(None, &inventory), Some(first));
-    let make = card_button_rect(Choice::One);
+    assert_eq!(screen.card_recipe(&inventory), Some(first));
+    let make = make_button_rect(Choice::One);
     screen.set_cursor(Some((make.centre_x(), make.centre_y())));
     assert_eq!(screen.click(&inventory, Button::Left, false), Some(Intent::Craft { index: first, times: 1 }));
-    assert_eq!(card_recipe(None, &Inventory::new()), None, "an empty pack still drew a card");
+    assert_eq!(screen.card_recipe(&Inventory::new()), None, "an empty pack still drew a card");
 }
 
-/// The card makes the recipe chosen, not whatever stands in that row now:
-/// a list that scrolls or shrinks after a craft must not turn "the same
+/// The card makes the recipe chosen, not whatever stands in that cell now:
+/// a grid that scrolls or shrinks after a craft must not turn "the same
 /// place" into another recipe.
 #[test]
-fn the_card_makes_the_recipe_chosen_not_the_row_it_was_in() {
+fn the_card_makes_the_recipe_chosen_not_the_cell_it_was_in() {
     use crate::ui::split_bar::Choice;
     let mut screen = InventoryScreen::new();
     let inventory = with_something_to_make();
     screen.open = true;
-    let (index, row) = first_offered(&inventory);
+    let (index, row) = first_offered(&mut screen, &inventory);
     screen.set_cursor(Some((row.centre_x(), row.centre_y())));
     let _ = screen.click(&inventory, Button::Left, false);
     screen.scroll_recipes(3, &inventory);
-    let make = card_button_rect(Choice::One);
+    let make = make_button_rect(Choice::One);
     screen.set_cursor(Some((make.centre_x(), make.centre_y())));
     assert_eq!(screen.click(&inventory, Button::Left, false), Some(Intent::Craft { index, times: 1 }));
 }
+
+/// Pointing at a cell shows that recipe on the card, ahead of the one
+/// chosen: a mouse reads a recipe by resting on it, as it read the note
+/// the card replaced.
 #[test]
-fn pointing_at_a_recipe_says_what_it_costs() {
-    // The cost used to be drawn into every row, all the time. Now it
-    // is a tooltip, so it has to actually appear -- otherwise the
-    // recipe is a picture of a result with no way to find out what
-    // it takes.
+fn pointing_at_a_cell_puts_its_recipe_on_the_card() {
     let mut screen = InventoryScreen::new();
     screen.open = true;
     let inventory = with_something_to_make();
-    let build = |screen: &InventoryScreen| {
-        screen.build(
-            FontAtlas::for_test(),
-            &FaceLayers::empty_for_test(),
-            &inventory,
-            1.0,
-            Language::Russian,
-        )
+    screen.set_tab(Tab::Make);
+    let shown = screen.shown(&inventory);
+    assert!(shown.len() >= 2, "the fixture makes fewer than two things");
+    let written = |screen: &InventoryScreen| {
+        let (_, lines) = widgets::while_recording_text(|| screen.build(FontAtlas::for_test(), &FaceLayers::empty_for_test(), &inventory, 1.0, Language::English));
+        lines.into_iter().map(|l| l.text).collect::<Vec<_>>()
     };
-    let panel = panel_rect();
-    screen.set_cursor(Some((panel.x0 + 0.02, panel.y0 + 0.02)));
-    let idle = build(&screen).len();
-
-    let (_, cell) = first_offered(&inventory);
+    let second = primitive_shared::crafting::RECIPES[shown[1]].name;
+    let name = crate::ui::names::recipe(second, Language::English).into_owned();
+    assert!(!written(&screen).contains(&name), "the second recipe was on the card before it was pointed at");
+    let cell = screen.cell_rect(1, &inventory);
     screen.set_cursor(Some((cell.centre_x(), cell.centre_y())));
-    assert!(build(&screen).len() > idle, "pointing at a recipe said nothing");
+    assert!(written(&screen).contains(&name), "pointing at {second} did not put it on the card");
 }
 
+/// A recipe chosen on the making page rings the squares it would spend
+/// when the player turns back to the pack to find them.
 #[test]
-fn hovering_a_recipe_points_at_the_slots_it_would_spend() {
-    // Without it the row says "4 cobblestone" and the player is left
+fn a_chosen_recipe_points_at_the_slots_it_would_spend() {
+    // Without it the card says "4 cobblestone" and the player is left
     // to find the cobblestone themselves, in forty slots of icons.
     let mut screen = InventoryScreen::new();
     screen.open = true;
     let mut inventory = Inventory::new();
     inventory.add(primitive_shared::types::BLOCK_LOG, 4);
+    inventory.add(primitive_shared::types::BLOCK_STONE_AXE, 1);
 
     let lit = |screen: &InventoryScreen| {
         screen
@@ -2817,11 +2719,15 @@ fn hovering_a_recipe_points_at_the_slots_it_would_spend() {
     };
 
     screen.set_cursor(Some(centre_of(SLOTS - 1)));
-    assert_eq!(lit(&screen), 0, "a slot was lit with no recipe hovered");
+    assert_eq!(lit(&screen), 0, "a slot was lit with no recipe chosen");
 
     // Recipe 0 turns a log into planks, and the log is in slot 0.
-    let row = recipe_rect(0, 0);
-    screen.set_cursor(Some((row.centre_x(), row.centre_y())));
+    let (index, cell) = first_offered(&mut screen, &inventory);
+    assert_eq!(index, 0, "the first recipe the grid shows is not the planks");
+    screen.set_cursor(Some((cell.centre_x(), cell.centre_y())));
+    screen.click(&inventory, Button::Left, false);
+    screen.set_tab(Tab::Pack);
+    screen.set_cursor(Some(centre_of(SLOTS - 1)));
     assert!(lit(&screen) > 0, "the ingredient slot was not pointed out");
 }
 
