@@ -1,0 +1,34 @@
+# Names of blocks.toml keys the wiki draws as icons (see item_icons.py).
+# Add a line here, run `python -I tools/wiki/item_icons.py`, use
+# img/items/<name>.png in a recipe card.
+pebble
+cobblestone
+gravel
+fiber
+tall_grass
+reeds
+flint
+flint_flake
+stick
+worked_stick
+cord
+sinew
+peg
+planks
+log
+campfire
+campfire_lit
+torch
+torch_lit
+stone_axe_head
+stone_pick_head
+flint_knife_head
+flint_knife
+stone_axe
+stone_pickaxe
+wedged_axe
+wedged_pickaxe
+workbench
+mason_block
+coal
+firepit:top
