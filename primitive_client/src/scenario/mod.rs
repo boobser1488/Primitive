@@ -2047,6 +2047,14 @@ impl Scenario {
                 }
                 ServerMessage::HeldWater { chunk, cells, whole } => {
                     self.chunks.apply_held(*chunk, cells, *whole);
+                    // ...and the chunk meshed again for it, as the game does
+                    // (`frame::arrivals`). Without this the harness drew a
+                    // floor's water only when some block in the chunk next
+                    // changed: water that ran onto a terrace of lips was
+                    // held by server and client alike and photographed as dry
+                    // turf, the mesh still the one from before it arrived.
+                    crate::bump_version(&mut self.versions, *chunk);
+                    crate::mark_urgent(&mut self.urgent, &mut self.dirty_set, *chunk);
                 }
                 ServerMessage::PositionCorrection { x, y, z, reason } => {
                     let at = DVec3::new(*x, *y, *z);
@@ -2447,7 +2455,7 @@ impl Scenario {
         cache.fill(pos, &self.chunks, &light);
         cache.set_pottery(self.chunks.pit_pottery_in(pos));
         cache.set_swung_lids(self.chunks.lids_in(pos));
-        cache.set_held(self.chunks.held_in(pos));
+        cache.set_held_around(pos, |p| self.chunks.held_in(p));
         cache.grow_blades(blades);
         let layers = crate::engine::texture::FaceLayers::empty_for_test();
         let generator = primitive_shared::worldgen::WorldGen::new(self.welcome.world_seed);

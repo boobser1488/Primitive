@@ -87,3 +87,50 @@ fn a_chunks_held_cells_stay_sorted_and_nought_is_no_entry() {
     set_level(&mut cells, 7, 5);
     assert_eq!(level_at(&cells, 7), 5);
 }
+
+#[test]
+fn a_floor_part_way_up_its_cell_holds_water_over_its_top_and_nowhere_else() {
+    use crate::dig;
+    use crate::types::BLOCK_GRASS;
+    // A quarter, a half and three quarters left: the water's floor is at six,
+    // four and two eighths, and there is room for the rest of the cell.
+    for (quarters, top) in [(3u8, 6u8), (2, 4), (1, 2)] {
+        for block in [dig::lowered(BLOCK_DIRT, quarters), dig::lowered(BLOCK_GRASS, quarters)] {
+            assert!(holds(block), "{block:#x} ({quarters} quarters left) holds no water");
+            assert_eq!(floor(block), top, "{block:#x} ({quarters} quarters left)");
+            assert_eq!(capacity(block), fluid::SOURCE_DEPTH - top);
+            assert_eq!(level(block, 1), top + 1, "an eighth over a floor at {top} stands at {}", level(block, 1));
+            // Closed under, open over and on every side above its top.
+            assert!(!passes(block, BLOCK_AIR, (0, -1, 0)), "water fell through the floor of {block:#x}");
+            assert!(passes(BLOCK_WATER, block, (0, -1, 0)), "water could not fall onto {block:#x}");
+            for step in [(1, 0, 0), (-1, 0, 0), (0, 0, 1), (0, 0, -1)] {
+                assert!(passes(block, BLOCK_WATER, step) && passes(BLOCK_WATER, block, step));
+            }
+            assert_eq!(water_in(block, 8), capacity(block), "a floor held more than its cell has room for");
+        }
+    }
+    // A heap of handfuls is the floor dug down three quarters: the same id.
+    assert_eq!(floor(dig::heaped(BLOCK_DIRT)), 2);
+    // A roof's slab is the half cell its layers say.
+    let slab = crate::types::with_layers(crate::types::BLOCK_TILE_SLAB, 4);
+    assert_eq!(floor(slab), 4, "{slab:#x}");
+    // Not snow, not a whole block, not water, not a log's core.
+    assert_eq!(floor(dig::snow_layer(3)), 0, "a layer of snow became a floor for water");
+    assert!(!holds(dig::snow_layer(3)));
+    for whole in [BLOCK_DIRT, BLOCK_STONE, BLOCK_WATER, BLOCK_AIR, log(Axis::X)] {
+        assert_eq!(floor(whole), 0, "{whole:#x}");
+    }
+    // A block cut from the side is not a floor: the cistern's bite, which the
+    // water washes out (`logic::water`), not a cup it fills.
+    let side_cut = dig::next_bite(BLOCK_STONE, dig::Side::PosX).unwrap();
+    assert!(!holds(side_cut));
+}
+
+#[test]
+fn a_handful_on_a_heap_in_water_keeps_what_still_fits() {
+    let heap = crate::dig::heaped(BLOCK_DIRT);
+    let thicker = crate::dig::one_back(heap).unwrap();
+    assert_eq!(kept_in(heap, 6, thicker), 4, "a heap thickened by a quarter kept more than its cell holds");
+    assert_eq!(kept_in(fluid::with_depth(7), 0, heap), 6, "a heap laid in a pond is not full of the pond");
+    assert_eq!(kept_in(BLOCK_AIR, 0, heap), 0);
+}

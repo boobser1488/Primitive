@@ -1,6 +1,7 @@
 //! **Water held in a cell beside the block in it**: a hollow log lying in a
-//! pool with the pool in its core, and -- next -- a slab, a step, a wall a
-//! course up or a stool standing in the shallows with the water round it in
+//! pool with the pool in its core, a floor dug part way down, a turf lip or a
+//! slab with the pool over its top ([`floor`]), and -- next -- a step, a wall
+//! a course up or a stool standing in the shallows with the water round it in
 //! its own cell.
 //!
 //! ## The cell is two things
@@ -59,22 +60,37 @@
 //! swimming (no player fits in a hollow log's core, and an animal in one is
 //! dry), the light does not dim through it, and it does not freeze.
 //!
+//! ## Floors: a block part of the way up its cell
+//!
+//! **A floor dug down from the top, a heap of handfuls, a turf lip and a
+//! roof's slab hold water over their tops** ([`floor`]): "вода часто
+//! застревает и не дотекает" -- a trench dug a quarter at a time from a pond
+//! stopped at its last cell not dug right through, whose floor was plainly
+//! under the pond's surface, while the mesher drew that cell full of pond.
+//! Closed underneath, open above and on every side ([`open_faces`]), and the
+//! part of a side under the floor's top needs no mask of its own: the flow
+//! levels by where the water's surface stands -- the floor and the eighths
+//! over it ([`level`]) -- so water beside a floor at a level under its top
+//! never reaches it. The layer keeps the *amount* over the floor, so digging
+//! the floor a quarter deeper keeps the water and lowers its surface, and
+//! digging it through leaves that water in the cell ([`left_behind`]).
+//!
+//! What was weighed: *a height per face beside the mask* -- the side of a
+//! cell open only above a height -- which this doc proposed first. Every one
+//! of these blocks has one height on all four sides, so a per-face height is
+//! four copies of one number, and the arithmetic it would gate (moving water
+//! only over the part of a face that is open) is the levelling rule's anyway
+//! once levels are compared instead of amounts.
+//!
 //! ## What the other partial blocks need, when they come
 //!
-//! Each is a line in [`open_faces`] and a case in the mesher's water, and no
-//! change to the layer:
+//! Each is a line in [`open_faces`] or [`floor`] and a case in the mesher's
+//! water, and no change to the layer:
 //!
-//! * **a slab** (`drift::is_slab`, a floor slab of plank or stone): a bottom
-//!   slab is open at its top and its four sides above its own height; the
-//!   water's surface over it is drawn from the slab's top, not the cell's
-//!   floor, and its level can never be under the slab's top. Needs the faces
-//!   to be *part*-open -- the side of a cell open only above a height -- which
-//!   is a height per face beside the mask;
 //! * **a step** (`types::is_step`): the tread's half like a slab, the riser's
 //!   half closed to its full height, so its open faces depend on its facing
-//!   and shape (`geometry::step_shape`);
-//! * **a transition** -- turf cut part way down (`dig::is_part`): a slab whose
-//!   height is the bite's;
+//!   and shape (`geometry::step_shape`) -- the one shape a single floor height
+//!   does not describe, and why it is not a floor yet;
 //! * **a wall a course or two up** (`build::is_staged`): a slab of the courses'
 //!   height, and a wattle panel closed across its run and open along it, as a
 //!   hollow log is;
@@ -113,10 +129,75 @@ pub fn face_toward((dx, dy, dz): (i32, i32, i32)) -> Option<usize> {
     }
 }
 
-/// Does this block keep water in its own cell, beside itself?
+/// Does this block keep water in its own cell, beside itself? A hollow log
+/// in its core, and a block standing on the floor of its cell part of the way
+/// up ([`floor`]) over its top.
 #[inline]
 pub fn holds(id: BlockId) -> bool {
-    crate::hollow::is_hollow_log(id)
+    crate::hollow::is_hollow_log(id) || floor(id) > 0
+}
+
+/// **How many eighths of its cell, from the floor up, a block that holds
+/// water over itself fills** -- the water's floor in that cell; nought for
+/// everything else, plain water and a hollow log among them.
+///
+/// * **A block lowered from the top** (`dig::bite` from `PosY`): a floor a
+///   digger has taken down a quarter at a time, a handful heaped on the floor
+///   (`dig::heaped`, the same id), and the generator's turf lips on every
+///   slope (`dig::lowered`, `worldgen::lips`). Two eighths a quarter left.
+/// * **A slab of a roof** (`drift::is_slab`): the height its layers say,
+///   which is a half; slabs only ever lie on the floor of their cell.
+///
+/// **Not a layer of snow**, which is lowered from the top by the same bits
+/// and is not a floor water stands on: water in snow is the thaw's business
+/// (`mesh::stands_in_its_cell` leaves it dry for the same reason). **Not a
+/// step** (`types::is_step`), whose riser is closed to the cell's full height
+/// across half its plan: a floor of one height under the whole cell would let
+/// water stand inside the riser, and a face open only above a height that
+/// differs across the face is a shape this layer has no word for. **Not a
+/// wall a course or two up** (`build::stage_box`), nor a model: each is a
+/// line here when it is wanted, and the module doc says what each needs.
+///
+/// Why the floor rather than a face open above a height: every side of these
+/// blocks is closed below its top and open above it at the same height, so
+/// one number per block says it, and the flow can level by *where the water's
+/// surface is* -- the floor plus the eighths over it ([`level`]) -- which is
+/// what makes water beside a half-dug cell at a level under its top pass it
+/// by, and water above its top run in, with no rule of its own for either.
+#[inline]
+pub fn floor(id: BlockId) -> u8 {
+    if let Some((crate::dig::Side::PosY, gone)) = crate::dig::bite(id) {
+        if crate::dig::snow_eighths(id).is_some() {
+            return 0;
+        }
+        return (crate::dig::SLICES - gone.min(crate::dig::SLICES)) * (fluid::SOURCE_DEPTH / crate::dig::SLICES);
+    }
+    if crate::drift::is_slab(id) {
+        let layers = crate::types::block_layers(id);
+        if layers > 0 && layers < fluid::SOURCE_DEPTH {
+            return layers;
+        }
+    }
+    0
+}
+
+/// The most water a holder's cell holds, in eighths: the cell over its
+/// [`floor`]. Eight for a hollow log, whose core is the whole cell.
+#[inline]
+pub fn capacity(id: BlockId) -> u8 {
+    fluid::SOURCE_DEPTH - floor(id)
+}
+
+/// **Where the surface of a cell's water stands**, in eighths of the cell
+/// from its floor: the block's [`floor`] and the `amount` of water over it.
+/// For plain water and air this is the depth; for a half-dug floor holding
+/// two eighths it is six. What the flow levels sideways by, and what the
+/// mesher draws -- an amount says how much water there is, a level says
+/// where it is, and two cells side by side are at rest when their *levels*
+/// are.
+#[inline]
+pub fn level(block: BlockId, amount: u8) -> u8 {
+    (floor(block) + amount).min(fluid::SOURCE_DEPTH)
 }
 
 /// The faces of a cell water may cross, as bits in the mesher's order. Every
@@ -129,6 +210,12 @@ pub fn open_faces(id: BlockId) -> u8 {
             Axis::Z => 0b11_0000,
             _ => 0b00_1100,
         };
+    }
+    // A block on the floor of its cell is closed underneath -- it *is* the
+    // floor -- and open everywhere else: the sides above its top are open
+    // because its [`level`] answers for the part below.
+    if floor(id) > 0 {
+        return ALL_FACES & !(1 << 1);
     }
     ALL_FACES
 }
@@ -152,7 +239,7 @@ pub fn passes(from: BlockId, to: BlockId, step: (i32, i32, i32)) -> bool {
 #[inline]
 pub fn water_in(block: BlockId, held: u8) -> u8 {
     if holds(block) {
-        held.min(fluid::SOURCE_DEPTH)
+        held.min(capacity(block))
     } else {
         fluid::depth(block)
     }
@@ -182,6 +269,21 @@ pub fn kept_from(was: BlockId) -> u8 {
     }
 }
 
+/// **What `into` keeps of a cell that was `was` holding `was_held`**: the
+/// water there, as much of it as fits over `into`'s [`floor`].
+///
+/// A handful put on a heap standing in a trench keeps the trench's water
+/// over the thicker heap -- the cell was a holder and still is -- where
+/// [`kept_from`] alone, which knows only plain water, wrote it dry. What no
+/// longer fits is pushed out by the handful and is not kept: a cell holds one
+/// level, and the eighths a heap displaces would have to be put somewhere the
+/// placing does not look.
+#[inline]
+pub fn kept_in(was: BlockId, was_held: u8, into: BlockId) -> u8 {
+    let kept = if holds(was) { was_held } else { kept_from(was) };
+    kept.min(capacity(into))
+}
+
 /// **What a holder leaves when it is taken away**: the water it held, as
 /// plain water of that depth, or air. Breaking a log out of a pool leaves the
 /// pool.
@@ -202,7 +304,9 @@ pub fn is_plain_water(id: BlockId) -> bool {
 }
 
 /// **What a generated chunk holds**: every holder the generator laid with
-/// plain water across one of its open faces inside the chunk is full.
+/// plain water across one of its open faces inside the chunk is full -- to
+/// its [`capacity`]: a lip on a lake's bed or at its brim is the lake's,
+/// level with it.
 ///
 /// The generator's water is always whole cells, so a holder laid in it --
 /// a hollow log on the bed of a swamp's pool -- is a cell of that water with
@@ -223,7 +327,7 @@ pub fn generated_from(block: impl Fn(usize, usize, usize) -> BlockId) -> HeldCel
         for z in 0..CHUNK_SIZE_Z {
             for x in 0..CHUNK_SIZE_X {
                 if generated_at(x, y, z, &block) {
-                    held.push((Chunk::index(x, y, z) as u32, fluid::SOURCE_DEPTH));
+                    held.push((Chunk::index(x, y, z) as u32, capacity(block(x, y, z))));
                 }
             }
         }

@@ -1100,6 +1100,66 @@ fn a_slab_a_step_a_stool_a_lip_and_a_wall_in_a_pool_hold_its_water_and_stand_in_
 }
 
 #[test]
+fn a_floor_part_way_up_its_cell_is_drawn_holding_the_water_the_simulation_put_over_it_and_none_it_did_not() {
+    // **"у воды проблема с рендером возле плавных переходов"**: a floor dug
+    // half way down, a lip, a slab, was drawn full of the water round it
+    // while the flow called it a wall -- so the eye saw water that had
+    // reached a cell the water never entered. Told what the layer holds
+    // (`held::floor`, `Neighbourhood::set_held`), it is drawn holding that,
+    // at the level it stands at, and holding nothing where it holds nothing.
+    use primitive_shared::dig::lowered;
+    use primitive_shared::types::Chunk;
+    let floor = lowered(BLOCK_STONE, 2); // its top four eighths up
+    let pool = |x: i32, z: i32| (3..=9).contains(&x) && (3..=9).contains(&z);
+    let in_the_pool = (5, 5); // holds three: level with the pool's seven
+    let beside_the_pool = (10, 6); // the flow has put nothing in it yet
+    let walled_in = (12, 12); // stone on every side, holding two
+    let mut cache = cache_of(|x, y, z| match y {
+        _ if y < 10 => BLOCK_STONE,
+        10 if [in_the_pool, beside_the_pool, walled_in].contains(&(x, z)) => floor,
+        10 if pool(x, z) => primitive_shared::fluid::with_depth(7),
+        10 => BLOCK_STONE,
+        _ => BLOCK_AIR,
+    });
+    let index = |(x, z): (i32, i32)| Chunk::index(x as usize, 10, z as usize) as u32;
+    let mut held = vec![(index(in_the_pool), 3), (index(walled_in), 2)];
+    held.sort_unstable();
+    cache.set_held(held);
+    let out = mesh_of(&cache);
+    let quads_of = |range: &[u32]| -> Vec<Vec<[f32; 3]>> {
+        range.chunks(6).map(|q| [q[0], q[1], q[2], q[5]].iter().map(|&i| out.vertices[i as usize].position).collect()).collect()
+    };
+    let span = |q: &Vec<[f32; 3]>, a: usize| {
+        (q.iter().map(|c| c[a]).fold(f32::MAX, f32::min), q.iter().map(|c| c[a]).fold(f32::MIN, f32::max))
+    };
+    let within = |q: &Vec<[f32; 3]>, (x, z): (i32, i32)| {
+        let ((x0, x1), (z0, z1)) = (span(q, 0), span(q, 2));
+        x0 > x as f32 - 0.01 && x1 < x as f32 + 1.01 && z0 > z as f32 - 0.01 && z1 < z as f32 + 1.01
+    };
+    let surface = |q: &Vec<[f32; 3]>| {
+        let (y0, y1) = span(q, 1);
+        ((y1 - y0).abs() < 1e-3).then_some(y0)
+    };
+    let blended = quads_of(&out.indices[out.sprite_end as usize..]);
+    let height = |eighths: f32| 10.0 + eighths / 8.0 * (1.0 - primitive_shared::fluid::SURFACE_DROP);
+    for (cell, eighths) in [(in_the_pool, 7.0), (walled_in, 6.0)] {
+        let tops: Vec<f32> = blended.iter().filter(|q| within(q, cell)).filter_map(surface).filter(|&y| y > 10.5).collect();
+        assert!(!tops.is_empty(), "the floor at {cell:?} holds water and none is drawn over it");
+        for y in tops {
+            assert!(
+                (y - height(eighths)).abs() < 0.01,
+                "the water over the floor at {cell:?} is drawn at {y}, not at its level of {eighths} eighths ({})",
+                height(eighths)
+            );
+        }
+    }
+    assert!(
+        !blended.iter().any(|q| within(q, beside_the_pool) && surface(q).is_some_and(|y| y > 10.5)),
+        "the floor beside the pool is drawn full of water the flow has not put in it"
+    );
+}
+
+#[test]
 fn a_drowned_snag_is_a_post_standing_in_its_pool_and_not_a_hole_in_it() {
     // **"болотные ветки не заполнены водой и вытесняют ее".** A snag's
     // foot is drowned wood (`types::BLOCK_DROWNED_BOUGH`): the post of

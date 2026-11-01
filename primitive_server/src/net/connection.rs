@@ -3031,8 +3031,10 @@ pub(crate) fn set_block_from_client(
     // put down anywhere else is written dry, so what generation
     // would read off the blocks (`held::generated`) never decides
     // a log a player laid.
+    // ...and a handful on a heap in a trench keeps the trench's water over
+    // the thicker heap, as much as still fits (`held::kept_in`).
     if block_id != BLOCK_AIR && primitive_shared::held::holds(written) {
-        let kept = primitive_shared::held::kept_from(was.unwrap_or(BLOCK_AIR));
+        let kept = primitive_shared::held::kept_in(was.unwrap_or(BLOCK_AIR), was_held, written);
         ctx.world.set_held_water(global_x, global_y, global_z, kept);
     }
     // A jug set down takes what was poured into it along, into

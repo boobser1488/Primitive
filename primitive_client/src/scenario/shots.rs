@@ -128,6 +128,13 @@ pub(super) fn render_as(
         .into_iter()
         .map(|pos| {
             cache.fill(pos, &scenario.chunks, &light);
+            // **...and the water the chunk's holders hold**, which the blocks
+            // do not say (`primitive_shared::held`), as the game's own meshing
+            // sets it (`frame::meshing`). Left out, every photograph drew a
+            // snapshot nobody told: hollow logs dry, and water a terrace of
+            // lips held -- server and client agreeing on every eighth -- as
+            // bare mown turf beside the stone strip whose water was plain.
+            cache.set_held_around(pos, |p| scenario.chunks.held_in(p));
             // **The meadow as a desktop draws it**, blades and all: a
             // picture of a mow taken with the blades off was a picture of the
             // one thing the mow does not change (`Scenario::blades_over`).
