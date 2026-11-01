@@ -1653,7 +1653,9 @@ impl ShadowMap {
             label: Some("chunk shader, for the shadow pipelines"),
             // Graded like the ordinary receivers, or a sunny day with shadows on
             // would be the one picture `PRIMITIVE_OPT_GRADE=0` could not reach.
-            source: wgpu::ShaderSource::Wgsl(crate::engine::opt::graded(atlas.specialise(lighting.specialise(&text)))),
+            // And the near picture's lookups, so its before reaches a block
+            // model as well as a figure (`opt::near_shadow`).
+            source: wgpu::ShaderSource::Wgsl(crate::engine::opt::graded(crate::engine::opt::near_shadow(atlas.specialise(lighting.specialise(&text))))),
         });
 
         let caster_primitive = |cull_mode: Option<wgpu::Face>| wgpu::PrimitiveState {

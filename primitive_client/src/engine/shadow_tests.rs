@@ -470,8 +470,8 @@ fn a_crown_stops_the_sun_whole_in_the_picture_wherever_it_does_in_the_volume() {
     assert!(leaf_caster_is_cut_out(Mode::Soft), "the Soft step lost the dapple under a tree");
 }
 
-/// **The Hard step takes one lookup into the picture and Soft takes
-/// eight.**
+/// **The Hard step takes one lookup into the main picture and four into
+/// the near one, and Soft takes twelve.**
 ///
 /// That, and not the edge, is what the step is: Hard is what a weak
 /// machine and a phone are given, and on a device the fragment stage
@@ -490,8 +490,14 @@ fn a_crown_stops_the_sun_whole_in_the_picture_wherever_it_does_in_the_volume() {
 /// `renderer::shadow_tools::a_hard_shadow_has_an_edge_and_not_a_step`,
 /// which measures both ends of that trade in pixels, and `HARD_EDGE`
 /// in the shader for what keeps the filtered compare crisp.
+///
+/// **Four in the near picture**, because one bilinear compare there drew
+/// every diagonal edge across a model as a row of teeth a near texel apart
+/// ("ступенчатые тени на 3д моделях",
+/// `model_shadow_steps::a_shadows_edge_across_a_model_is_a_line_and_not_the_maps_texels`).
+/// Still a third of Soft's, and still squeezed (`NEAR_HARD_EDGE`).
 #[test]
-fn the_hard_step_takes_one_lookup_into_the_picture_and_the_soft_step_takes_twelve() {
+fn the_hard_step_takes_one_lookup_into_the_main_picture_four_into_the_near_one_and_the_soft_step_takes_twelve() {
     // **Counted in one picture.** `filtered_share` is the filter, asked of
     // the near picture or the main one (`sunlit_share` picks), and
     // `sample_compare` is one lookup in whichever it is -- so a fragment
@@ -512,7 +518,8 @@ fn the_hard_step_takes_one_lookup_into_the_picture_and_the_soft_step_takes_twelv
     assert!(compare.contains("if (near) {"), "`sample_compare` no longer picks one picture or the other");
     let body = function("filtered_share");
     let hard = body.find("if (globals.shadow_bias.w > 0.5) {").expect("`filtered_share` no longer splits on the step");
-    let soft = body.find("} else {").expect("`filtered_share` no longer has a soft branch");
+    // Found by its first line: the Hard branch has an `else` of its own.
+    let soft = body.find("var spread = o;").expect("`filtered_share` no longer has a soft branch");
     assert!(hard < soft, "the two branches swapped places");
     // **The code, not the prose.** Both branches carry a comment
     // naming what they used to do, and a test that reads those as
@@ -527,6 +534,19 @@ fn the_hard_step_takes_one_lookup_into_the_picture_and_the_soft_step_takes_twelv
     let (hard_branch, soft_branch) = (code(&body[hard..soft]), code(&body[soft..]));
     let (hard_branch, soft_branch) = (hard_branch.as_str(), soft_branch.as_str());
     let lookups = |text: &str| text.matches("sample_compare(").count();
+    let near_from = hard_branch.find("if (near && NEAR_LEAST_SPREAD > 0.0) {").expect("the Hard step no longer reads the near picture its own way");
+    let near_to = hard_branch[near_from..].find("} else {").expect("the Hard step's near branch has no other side") + near_from;
+    let near_branch = &hard_branch[near_from..near_to];
+    assert_eq!(
+        lookups(near_branch),
+        4,
+        "the Hard step takes {} lookups into the near picture: one is the staircase on every model, \
+         more is Soft's price for Hard's edge",
+        lookups(near_branch)
+    );
+    assert!(near_branch.contains("NEAR_HARD_EDGE"), "the Hard step stopped squeezing the near picture's ramp");
+    let hard_branch = format!("{}{}", &hard_branch[..near_from], &hard_branch[near_to..]);
+    let hard_branch = hard_branch.as_str();
     assert_eq!(
         lookups(hard_branch),
         1,
