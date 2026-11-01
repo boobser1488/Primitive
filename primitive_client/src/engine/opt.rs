@@ -59,6 +59,7 @@
 //! | `PRIMITIVE_OPT_TURF_LIPS=1` | the mat of turf a sixteenth proud over every open cut and the strands a texel thick hanging from it, as before the owner asked for the small cubes along the edges of the blocks to go (`mesh::TurfLip`) |
 //! | `PRIMITIVE_OPT_WATER_LOOK=0` | water as it was before it was a surface over a volume: one window looked into and along, the sky at three tenths and nowhere in the alpha (the water lid in shader.wgsl, swapped for `water_before.wgsl`) |
 //! | `PRIMITIVE_OPT_SMOOTH_LEAF_SHADOW=1` | leaf shadows as they were: holes cut by a filtered fetch from the half-size picture, and far casters read where the fragment is rather than at its texel's middle -- the "before" of `shadow::leaf_shadow_level` and `texel_snapped`, the rippled smears under a palm and all |
+//! | `PRIMITIVE_OPT_NEAR_RAW_SHADOW=1` | the near shadow picture read as before: one bilinear compare at the Hard step and Soft's lookups a fifth of a texel apart (`NEAR_LEAST_SPREAD`) -- the stepped edges across the models |
 //!
 //! The last three change nothing about how the game draws -- they are the
 //! three settings the frame is most sensitive to, made reachable without a
@@ -438,7 +439,7 @@ pub fn mip_bias() -> f32 {
 /// does nothing: one list means one test
 /// (`the_shader_still_carries_every_line_a_switch_replaces`) covers all of
 /// them.
-const SWITCH_LINES: [&str; 11] = [
+const SWITCH_LINES: [&str; 12] = [
     "const MIP_BIAS: f32 = 0.0;",
     "const SKIP_TEXTURE: bool = false;",
     "const SKIP_MOTTLE: bool = false;",
@@ -450,6 +451,7 @@ const SWITCH_LINES: [&str; 11] = [
     GRADE_SWITCH,
     "const WATER_REFLECT: u32 = 2u;",
     "const TEXEL_SHADOWS: bool = true;",
+    "const NEAR_LEAST_SPREAD: f32 = 0.5;",
 ];
 
 /// The line the grade is switched off by, in each of the three shaders
@@ -498,6 +500,7 @@ pub fn specialise(source: std::borrow::Cow<'_, str>) -> std::borrow::Cow<'_, str
     // ...and the third, the water's reflections, which has four values
     // rather than two. See `water_reflections`; the file's own text is the
     // desktop's default, the screen's.
+    out = near_shadow(out);
     out = water_step(out, water_reflections());
     // ...and the water as it shipped before it was a surface over a
     // volume, which is a piece of the shader rather than a line of it. See
@@ -566,6 +569,23 @@ pub fn graded(source: std::borrow::Cow<'_, str>) -> std::borrow::Cow<'_, str> {
         return source;
     }
     rewrite(source, GRADE_SWITCH, "const GRADE: bool = false;")
+}
+
+/// The near shadow picture read with one compare at the Hard step and
+/// Soft's fifth of a texel, when `PRIMITIVE_OPT_NEAR_RAW_SHADOW` asks
+/// ([`near_raw_shadow`]): the stepped edges across the models, from the
+/// same binary.
+///
+/// **A function of its own and not only a line of [`specialise`]**,
+/// because the terrain's shadowed receivers (`ShadowMap::new`) take the
+/// grade and nothing else of it -- and a block model is terrain. Left to
+/// `specialise` alone, the switch put the deer's teeth back and left the
+/// chest's and the table's straight, which is a before of half the report.
+pub fn near_shadow(source: std::borrow::Cow<'_, str>) -> std::borrow::Cow<'_, str> {
+    if !near_raw_shadow() {
+        return source;
+    }
+    rewrite(source, SWITCH_LINES[11], "const NEAR_LEAST_SPREAD: f32 = 0.0;")
 }
 
 /// **Whether the world's colour goes through the grade** (`grade` in
@@ -870,6 +890,17 @@ pub fn hollow_rock() -> bool {
 pub fn smooth_leaf_shadow() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
     *ON.get_or_init(|| flag_or("PRIMITIVE_OPT_SMOOTH_LEAF_SHADOW", false))
+}
+
+/// **The near shadow picture read as it was before a model's shadow edge
+/// was a line**: `PRIMITIVE_OPT_NEAR_RAW_SHADOW=1` puts back the single
+/// bilinear compare at the Hard step and Soft's fifth of a texel
+/// (`NEAR_LEAST_SPREAD` in `shader.wgsl`) -- the teeth a near texel apart
+/// along every diagonal edge on a chest, a table or a deer, from the same
+/// binary, and the before of the three lookups the Hard step added.
+pub fn near_raw_shadow() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| flag_or("PRIMITIVE_OPT_NEAR_RAW_SHADOW", false))
 }
 
 /// **Whether the turf and the crowns turn with the year** (`engine::year`):
@@ -1305,6 +1336,7 @@ pub fn announce() {
         (!own_figure_near(), "no-own-figure-near"),
         (hollow_rock(), "hollow-rock"),
         (smooth_leaf_shadow(), "smooth-leaf-shadow"),
+        (near_raw_shadow(), "near-raw-shadow"),
         (!water_look(), "water as before"),
         (no_mottle(), "no-mottle"),
         (no_light(), "no-light"),

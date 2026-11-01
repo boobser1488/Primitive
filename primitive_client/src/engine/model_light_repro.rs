@@ -3125,3 +3125,8 @@ mod mine_seam;
 /// The owner's snowfield at dawn, edits and all. See `light_rect_repro`.
 #[path = "light_rect_repro.rs"]
 mod light_rect;
+
+/// Shadow edges across the block models and the animals, up close. See
+/// `model_shadow_steps_repro`.
+#[path = "model_shadow_steps_repro.rs"]
+mod model_shadow_steps;

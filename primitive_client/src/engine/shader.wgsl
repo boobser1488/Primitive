@@ -4420,8 +4420,37 @@ fn filtered_share(near: bool, uv: vec2<f32>, depth: f32, o: f32, blocks_across: 
         // squeezes the main picture's to -- and squeezed again it was a
         // quarter of that, a razor once more, with the near picture's own
         // texels along it as teeth four pixels apart at arm's length.
-        let raw = sample_compare(near, uv, depth);
-        seen = select(smoothstep(HARD_EDGE.x, HARD_EDGE.y, raw), raw, near);
+        //
+        // **And in the near picture it is four compares, not one.** One
+        // bilinear compare draws the right edge only along the picture's
+        // own axes. Across them it draws the texels: the half-way contour of
+        // four in-or-out texels blended by their distance runs straight
+        // where they are straight and bends round every texel the edge
+        // steps through, so a diagonal edge is a row of rounded teeth a near
+        // texel apart. On the ground that is hidden: the Hard step answers
+        // the blocks' shadows from the voxel walk and asks the picture only
+        // for what moves. On a model it is all there is -- a model's cell
+        // hands the ray to the picture (`MAP_STOPS`), an animal and a figure
+        // are read from it whole -- and a model is what a player looks at
+        // from a pace away, where a texel at the default 2048 is six or
+        // seven pixels: "ступенчатые тени на 3д моделях"
+        // (`model_shadow_steps::what_shadows_on_models_look_like`).
+        // Four lookups half a texel round the point are a box two texels
+        // wide, whose half-way contour follows the edge's own slope to a
+        // fraction of a texel; squeezed to its middle half it crosses over
+        // about the one texel the single compare did, so the edge is as
+        // crisp as it was and straight.
+        if (near && NEAR_LEAST_SPREAD > 0.0) {
+            let h = NEAR_LEAST_SPREAD / f32(textureDimensions(near_map).x);
+            let box = (sample_compare(true, uv + vec2<f32>(-h, -h), depth)
+                + sample_compare(true, uv + vec2<f32>(h, -h), depth)
+                + sample_compare(true, uv + vec2<f32>(-h, h), depth)
+                + sample_compare(true, uv + vec2<f32>(h, h), depth)) * 0.25;
+            seen = smoothstep(NEAR_HARD_EDGE.x, NEAR_HARD_EDGE.y, box);
+        } else {
+            let raw = sample_compare(near, uv, depth);
+            seen = select(smoothstep(HARD_EDGE.x, HARD_EDGE.y, raw), raw, near);
+        }
     } else {
         // **A shadow blurs with the distance to what casts it** (High and
         // up): a trunk's shadow is crisp at its foot and soft under the
@@ -4434,6 +4463,17 @@ fn filtered_share(near: bool, uv: vec2<f32>, depth: f32, o: f32, blocks_across: 
         // and a texel fetch from one does not compile -- the phone would
         // lose the shader for a softer edge.
         var spread = o;
+        // **Never under half a texel in the near picture**, for the reason
+        // the Hard step above gives. `SOFTNESS_TEXELS` is counted in the
+        // picture's own texels, and with the sun over thirty degrees it is a
+        // fifth of one: the four taps sat inside one texel's bilinear
+        // footprint, eight lookups drew the single compare's teeth, and Soft
+        // was as stepped on a model as Hard. The main picture keeps the fifth
+        // -- its texels are four times the size and the voxel-straight edges
+        // it was narrowed for are along its axes.
+        if (near) {
+            spread = max(spread, NEAR_LEAST_SPREAD / f32(textureDimensions(near_map).x));
+        }
         if (LIGHTING >= 2u) {
             let range = DEPTH_BIAS_BLOCKS_SHADER / max(globals.shadow_bias.y, 1e-9);
             let lifted = depth - PENUMBRA_PROBE / range;
@@ -4558,6 +4598,26 @@ fn sunlit_share(coord: vec3<f32>, view_distance: f32, open_sky: bool) -> f32 {
 // Not nought and one: that is the `textureLoad` this replaced, and the
 // razor it drew is the report this const exists for.
 const HARD_EDGE: vec2<f32> = vec2<f32>(0.38, 0.62);
+
+// How far apart the near picture's lookups are at the least, in its own
+// texels, at both steps: half a texel round the point, so that four
+// bilinear lookups are a box two texels wide and a diagonal edge comes out
+// a line rather than the texels it steps through (`filtered_share`).
+//
+// Reasoned, not measured, against the two either side: a quarter makes the
+// box a texel and a half, with the teeth lower and still there; a whole
+// texel makes it three wide, and the Hard step's squeeze would have to
+// throw two thirds of it away to stay crisp. Half is what was photographed
+// (`model_shadow_steps`). `opt::near_raw_shadow` rewrites this line to
+// nought, which is the single compare it replaced.
+const NEAR_LEAST_SPREAD: f32 = 0.5;
+
+// How much of the near picture's four-lookup ramp the Hard step keeps: the
+// middle half. The box crosses over two texels, and the middle half of it
+// is the one texel the single compare crossed over before -- the same
+// crispness, without its teeth. `HARD_EDGE`'s quarter would be half a near
+// texel, which is the razor the note at `HARD_EDGE` was written against.
+const NEAR_HARD_EDGE: vec2<f32> = vec2<f32>(0.25, 0.75);
 
 // `shadow::DEPTH_BIAS_BLOCKS`, so the depth bias in the globals gives the
 // map's depth range back in blocks without another uniform.
