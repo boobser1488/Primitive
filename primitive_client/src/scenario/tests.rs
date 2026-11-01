@@ -7622,6 +7622,14 @@ fn on_a_phone_with_no_map_the_pack_opens_the_recipe_book_and_back_leads_to_the_p
         pack.sync(&s.inventory);
         assert_eq!(pack_screen::journal_button_rect(Tab::Map, false), None, "MAP offered to a player with no map");
 
+        // The making tab, pressed at its middle: RECIPES stands under its
+        // grid and on no other page (`ui::craft_menu`).
+        let making = pack_screen::tabs().iter().position(|&tab| tab == pack_screen::Tab::Make).expect("a making tab");
+        let tab = pack_screen::tab_rect(making);
+        pack.set_cursor(Some(layout.hit((tab.centre_x() * scale, tab.centre_y() * scale), scale)));
+        assert_eq!(pack.click(&s.inventory, Button::Left, false), None);
+        assert_eq!(pack.tab(), pack_screen::Tab::Make, "the making tab did not turn to the making page");
+
         // RECIPES.
         let Some(Intent::Journal(page)) = press(&mut pack, &s.inventory, Tab::Recipes) else {
             panic!("RECIPES in the pack did not ask for the book");
@@ -7662,6 +7670,7 @@ fn on_a_phone_with_no_map_the_pack_opens_the_recipe_book_and_back_leads_to_the_p
         journal.set_carries_map(primitive_shared::trail::carries_map(&s.inventory));
         let mut pack = InventoryScreen::new();
         pack.open_at(None);
+        pack.set_tab(pack_screen::Tab::Make);
         let rect = pack_screen::journal_button_rect(Tab::Map, true).expect("a map in the pack and no MAP");
         pack.set_cursor(Some((rect.centre_x(), rect.centre_y())));
         assert_eq!(pack.click(&s.inventory, Button::Left, false), Some(Intent::Journal(Tab::Map)));
