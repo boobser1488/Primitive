@@ -41,6 +41,35 @@ LIST = Path(__file__).with_name("item_icons.txt")
 SCALE = 3
 
 
+def centred(image: Image.Image) -> Image.Image:
+    """The picture moved, by whole texels, so what is drawn sits in the
+    middle of its square.
+
+    **Why move it at all.** A texture is drawn where the game wants it on a
+    face or in a hand, not where a card wants it: the stone axe head sits in
+    the top right of its 16x16 (where the haft meets it), a stick leans
+    left. In a card's well that read as a picture slipped into a corner --
+    the owner's "the textures are not centred" -- after the well itself was
+    centred round the file. A full face (cobblestone, a log) has nothing to
+    move and is left as it is. Whole texels only, so the pixels stay on the
+    grid the 3x scale keeps sharp; an odd gap leaves the extra texel on the
+    right or the bottom. Rejected: trimming to the drawn part and scaling
+    that up -- a pebble would come out as big as a log, and the sizes of
+    things against each other are part of what a card says.
+    """
+    box = image.getchannel("A").getbbox()
+    if box is None:
+        return image
+    left, top, right, bottom = box
+    dx = (image.width - (right - left)) // 2 - left
+    dy = (image.height - (bottom - top)) // 2 - top
+    if dx == 0 and dy == 0:
+        return image
+    moved = Image.new("RGBA", image.size, (0, 0, 0, 0))
+    moved.paste(image.crop(box), (left + dx, top + dy))
+    return moved
+
+
 def resolve(entry: str, table: dict) -> Path:
     name, _, face = entry.partition(":")
     if name not in table:
@@ -76,7 +105,7 @@ def main(argv: list[str]) -> None:
     OUT.mkdir(parents=True, exist_ok=True)
     for entry in entries(argv):
         src = resolve(entry, table)
-        image = Image.open(src).convert("RGBA")
+        image = centred(Image.open(src).convert("RGBA"))
         scaled = image.resize((image.width * SCALE, image.height * SCALE), Image.NEAREST)
         # `log:top` is written as log_top so a face never overwrites the default.
         target = OUT / (entry.replace(":", "_") + ".png")

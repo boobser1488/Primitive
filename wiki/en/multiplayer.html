@@ -35,16 +35,16 @@
 <h2>Joining a server</h2>
 <ol>
 <li><b>MULTIPLAYER</b> &rarr; <b>ADD</b> (or <kbd>A</kbd>).</li>
-<li>Give it any <b>NAME</b> and an <b>ADDRESS</b> as <code>host:port</code>. If you leave out the port, <code>:7878</code> is added. The third field, <b>SERVER PASSWORD</b>, is only for servers that ask for one.</li>
+<li>Give it any <b>NAME</b> and an <b>ADDRESS</b> as <code>host:port</code>. If you leave out the port, <code>:7878</code> is added. <span class="new">next update</span> The third field, <b>SERVER PASSWORD</b>, is only for servers that ask for one.</li>
 <li><b>SAVE</b>, pick the server, <b>PLAY</b>.</li>
 </ol>
 <p><kbd>E</kbd> edits a server, <kbd>Del</kbd> removes it.</p>
 <figure><img src="../img/servers.jpg" width="1280" height="720" alt="The SERVERS screen with one entry, Local server 127.0.0.1:7878, and PLAY, ADD, EDIT, DELETE and BACK buttons"><figcaption>The server list.</figcaption></figure>
 <ul>
-<li><b>The connection is always encrypted</b>, to a shared server and to your own world alike.</li>
-<li><b>Server key.</b> The first time, the game remembers the server's key. If the same address later answers with a different key, the game refuses and shows <b>SERVER KEY CHANGED</b> with both fingerprints. Trust the new one only if the owner told you they changed it.</li>
-<li><b>Server password.</b> A closed server asks for its password when you connect; you can log in once or log in and remember it.</li>
-<li><b>Login window.</b> If the server runs the login plugin, a window in a <b>blue frame</b>, marked as the server's own window, asks you to make up a password for your name the first time, and for that password after. The blue frame means the server is writing, not the game. After one login the server gives this device a key, so you only need the password again on a new device. <code>/forgetdevices</code> makes all your devices ask again; <code>/password</code> changes it.</li>
+<li><b>The connection is always encrypted</b> <span class="new">next update</span>, to a shared server and to your own world alike.</li>
+<li><b>Server key.</b> <span class="new">next update</span> The first time, the game remembers the server's key. If the same address later answers with a different key, the game refuses and shows <b>SERVER KEY CHANGED</b> with both fingerprints. Trust the new one only if the owner told you they changed it.</li>
+<li><b>Server password.</b> <span class="new">next update</span> A closed server asks for its password when you connect; you can log in once or log in and remember it.</li>
+<li><b>Login window.</b> <span class="new">next update</span> If the server runs the login plugin, a window in a <b>blue frame</b>, marked as the server's own window, asks you to make up a password for your name the first time, and for that password after. The blue frame means the server is writing, not the game. After one login the server gives this device a key, so you only need the password again on a new device. <code>/forgetdevices</code> makes all your devices ask again; <code>/password</code> changes it.</li>
 </ul>
 
 <h2>What is different with other people</h2>
@@ -54,11 +54,11 @@
 <li>A downed player can be <b>picked up by a friend</b>: right-click them with a bandage, splint, food or a jug, whatever their countdown asks for. It uses your item.</li>
 <li>A dead player's body can be opened by anyone. On a small server the first to arrive is usually the friend who was there.</li>
 <li>Footprints <span class="new">next update</span> are seen by everyone: whoever comes later sees your trail already aged.</li>
-<li>The F3 panel shows coordinates only to operators. Nobody is told where they are; you find your way by landmarks and your own map.</li>
+<li><span class="new">next update</span> The F3 panel shows coordinates only to operators. Nobody is told where they are; you find your way by landmarks and your own map.</li>
 </ul>
 
 <h2>Running your own server</h2>
-<p>Start <code>primitive_server.exe</code> from the release archive. On first start it writes <code>server_settings.toml</code> beside itself with every value; edit it and restart. The ones usually changed:</p>
+<p>Start <code>primitive_server.exe</code> from the release archive. <span class="new">next update</span> The server has an archive of its own, <code>primitive_server_win64.zip</code>, with the <b>ServerGui+</b> window switched on (console, players, graphs, backups); the game's archive no longer carries it, because the game runs its own worlds itself. Closing the console window with its cross saves the world first. On first start it writes <code>server_settings.toml</code> beside itself with every value; edit it and restart. The ones usually changed:</p>
 <div class="tbl"><table>
 <tr><th>Setting</th><th>Meaning</th></tr>
 <tr><td><code>bind_addr</code></td><td>address and port, <code>0.0.0.0:7878</code> by default</td></tr>
@@ -87,7 +87,7 @@
 <tr><td><code>kick &lt;name&gt;</code>, <code>op &lt;name&gt;</code>, <code>deop &lt;name&gt;</code></td><td>kick, grant and remove operator rights</td></tr>
 <tr><td><code>save</code>, <code>stop</code></td><td>save the world, stop the server</td></tr>
 </table></div>
-<p>The server remembers each player by an ID made from the name, with their pack, health and where they logged out; a returning player appears where they left. In singleplayer you are the operator only if <b>COMMANDS AND TESTING</b> is on for that world.</p>
+<p>The server remembers each player by an ID made from the name, with their pack, health and where they logged out; a returning player appears where they left. <span class="new">next update</span> In singleplayer you are the operator only if <b>COMMANDS AND TESTING</b> is on for that world.</p>
 <div class="pager"><a href="controls.html">&larr; Controls</a><a href="faq.html">FAQ &rarr;</a></div>
 </main>
 <footer><div class="wrap">A player's guide to Primitive, written from the game's own code and pictures taken in the game. Unofficial notes; the game changes faster than they do.</div></footer>

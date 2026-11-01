@@ -35,16 +35,16 @@
 <h2>Dołączanie do serwera</h2>
 <ol>
 <li><b>GRA WIELOOSOBOWA</b> &rarr; <b>DODAJ</b> (albo <kbd>A</kbd>).</li>
-<li>Wpisz dowolną <b>NAZWĘ</b> i <b>ADRES</b> w postaci <code>host:port</code>. Jeśli pominiesz port, gra dopisze <code>:7878</code>. Trzecie pole, <b>HASŁO SERWERA</b>, wypełniasz tylko dla serwerów, które go wymagają.</li>
+<li>Wpisz dowolną <b>NAZWĘ</b> i <b>ADRES</b> w postaci <code>host:port</code>. Jeśli pominiesz port, gra dopisze <code>:7878</code>. <span class="new">w następnej aktualizacji</span> Trzecie pole, <b>HASŁO SERWERA</b>, wypełniasz tylko dla serwerów, które go wymagają.</li>
 <li><b>ZAPISZ</b>, wybierz serwer, <b>GRAJ</b>.</li>
 </ol>
 <p><kbd>E</kbd> edytuje serwer, <kbd>Del</kbd> go usuwa.</p>
 <figure><img src="../img/servers.jpg" width="1280" height="720" alt="Ekran SERWERY z jednym wpisem, Local server 127.0.0.1:7878, i przyciskami GRAJ, DODAJ, EDYTUJ, USUŃ i WSTECZ"><figcaption>Lista serwerów.</figcaption></figure>
 <ul>
-<li><b>Połączenie jest zawsze szyfrowane</b>, zarówno ze wspólnym serwerem, jak i z twoim własnym światem.</li>
-<li><b>Klucz serwera.</b> Za pierwszym razem gra zapamiętuje klucz serwera. Jeśli ten sam adres odpowie później innym kluczem, gra odmówi połączenia i pokaże <b>KLUCZ SERWERA SIĘ ZMIENIŁ</b> z oboma odciskami. Zaufaj nowemu kluczowi tylko wtedy, gdy właściciel powiedział ci, że go zmienił.</li>
-<li><b>Hasło serwera.</b> Zamknięty serwer pyta o hasło przy łączeniu. Możesz wejść raz albo wejść i zapamiętać hasło.</li>
-<li><b>Okno logowania.</b> Jeśli serwer ma włączoną wtyczkę logowania, okno w <b>niebieskiej ramce</b>, oznaczone jako własne okno serwera, za pierwszym razem prosi, żebyś wymyślił hasło dla swojego imienia, a potem pyta o to hasło. Niebieska ramka znaczy, że pisze serwer, a nie gra. Po jednym logowaniu serwer daje temu urządzeniu klucz, więc hasła potrzebujesz znowu dopiero na nowym urządzeniu. <code>/forgetdevices</code> sprawia, że wszystkie twoje urządzenia znowu zapytają o hasło. <code>/password</code> je zmienia.</li>
+<li><b>Połączenie jest zawsze szyfrowane</b> <span class="new">w następnej aktualizacji</span>, zarówno ze wspólnym serwerem, jak i z twoim własnym światem.</li>
+<li><b>Klucz serwera.</b> <span class="new">w następnej aktualizacji</span> Za pierwszym razem gra zapamiętuje klucz serwera. Jeśli ten sam adres odpowie później innym kluczem, gra odmówi połączenia i pokaże <b>KLUCZ SERWERA SIĘ ZMIENIŁ</b> z oboma odciskami. Zaufaj nowemu kluczowi tylko wtedy, gdy właściciel powiedział ci, że go zmienił.</li>
+<li><b>Hasło serwera.</b> <span class="new">w następnej aktualizacji</span> Zamknięty serwer pyta o hasło przy łączeniu. Możesz wejść raz albo wejść i zapamiętać hasło.</li>
+<li><b>Okno logowania.</b> <span class="new">w następnej aktualizacji</span> Jeśli serwer ma włączoną wtyczkę logowania, okno w <b>niebieskiej ramce</b>, oznaczone jako własne okno serwera, za pierwszym razem prosi, żebyś wymyślił hasło dla swojego imienia, a potem pyta o to hasło. Niebieska ramka znaczy, że pisze serwer, a nie gra. Po jednym logowaniu serwer daje temu urządzeniu klucz, więc hasła potrzebujesz znowu dopiero na nowym urządzeniu. <code>/forgetdevices</code> sprawia, że wszystkie twoje urządzenia znowu zapytają o hasło. <code>/password</code> je zmienia.</li>
 </ul>
 
 <h2>Co się zmienia, gdy grasz z innymi</h2>
@@ -54,11 +54,11 @@
 <li>Powalonego gracza <b>może podnieść przyjaciel</b>: kliknij go prawym z bandażem, szyną, jedzeniem albo dzbanem, czymkolwiek, o co prosi jego odliczanie. Zużywa to twój przedmiot.</li>
 <li>Ciało zmarłego gracza może otworzyć każdy. Na małym serwerze pierwszy na miejscu jest zwykle przyjaciel, który był obok.</li>
 <li>Ślady stóp <span class="new">w następnej aktualizacji</span> widzą wszyscy: kto przyjdzie później, zobaczy twój trop już postarzały.</li>
-<li>Panel F3 pokazuje współrzędne tylko operatorom. Nikt nie dostaje informacji, gdzie jest. Drogę odnajdujesz po punktach orientacyjnych i własnej mapie.</li>
+<li><span class="new">w następnej aktualizacji</span> Panel F3 pokazuje współrzędne tylko operatorom. Nikt nie dostaje informacji, gdzie jest. Drogę odnajdujesz po punktach orientacyjnych i własnej mapie.</li>
 </ul>
 
 <h2>Własny serwer</h2>
-<p>Uruchom <code>primitive_server.exe</code> z archiwum wydania. Przy pierwszym starcie zapisuje obok siebie <code>server_settings.toml</code> ze wszystkimi wartościami. Edytuj go i uruchom serwer ponownie. Najczęściej zmieniane ustawienia:</p>
+<p>Uruchom <code>primitive_server.exe</code> z archiwum wydania. <span class="new">w następnej aktualizacji</span> Serwer ma własne archiwum, <code>primitive_server_win64.zip</code>, z od razu włączonym oknem <b>ServerGui+</b> (konsola, gracze, wykresy, kopie zapasowe); w archiwum gry serwera już nie ma, bo gra sama uruchamia swoje światy. Okno konsoli można zamknąć krzyżykiem: świat najpierw się zapisze. Przy pierwszym starcie zapisuje obok siebie <code>server_settings.toml</code> ze wszystkimi wartościami. Edytuj go i uruchom serwer ponownie. Najczęściej zmieniane ustawienia:</p>
 <div class="tbl"><table>
 <tr><th>Ustawienie</th><th>Znaczenie</th></tr>
 <tr><td><code>bind_addr</code></td><td>adres i port, domyślnie <code>0.0.0.0:7878</code></td></tr>
@@ -87,7 +87,7 @@
 <tr><td><code>kick &lt;name&gt;</code>, <code>op &lt;name&gt;</code>, <code>deop &lt;name&gt;</code></td><td>wyrzucenie gracza, nadanie i odebranie praw operatora</td></tr>
 <tr><td><code>save</code>, <code>stop</code></td><td>zapis świata, zatrzymanie serwera</td></tr>
 </table></div>
-<p>Serwer pamięta każdego gracza po identyfikatorze utworzonym z imienia, razem z jego torbą, zdrowiem i miejscem, w którym się wylogował. Powracający gracz pojawia się tam, gdzie skończył. W grze jednoosobowej jesteś operatorem tylko wtedy, gdy w danym świecie włączone są <b>KOMENDY I TESTY</b>.</p>
+<p>Serwer pamięta każdego gracza po identyfikatorze utworzonym z imienia, razem z jego torbą, zdrowiem i miejscem, w którym się wylogował. Powracający gracz pojawia się tam, gdzie skończył. <span class="new">w następnej aktualizacji</span> W grze jednoosobowej jesteś operatorem tylko wtedy, gdy w danym świecie włączone są <b>KOMENDY I TESTY</b>.</p>
 <div class="pager"><a href="controls.html">&larr; Sterowanie</a><a href="faq.html">FAQ &rarr;</a></div>
 </main>
 <footer><div class="wrap">Poradnik gracza do Primitive, spisany z kodu gry, ze zrzutami zrobionymi w samej grze. Notatki nieoficjalne; gra zmienia się szybciej niż one.</div></footer>

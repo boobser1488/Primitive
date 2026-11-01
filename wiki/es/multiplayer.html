@@ -35,16 +35,16 @@
 <h2>Entrar en un servidor</h2>
 <ol>
 <li><b>MULTIPLAYER</b> (multijugador) &rarr; <b>ADD</b> (añadir; o la tecla <kbd>A</kbd>).</li>
-<li>Ponle cualquier <b>NAME</b> (nombre) y una <b>ADDRESS</b> (dirección) con la forma <code>host:port</code>. Si no pones el puerto, se añade <code>:7878</code>. El tercer campo, <b>SERVER PASSWORD</b> (contraseña del servidor), es solo para los servidores que la piden.</li>
+<li>Ponle cualquier <b>NAME</b> (nombre) y una <b>ADDRESS</b> (dirección) con la forma <code>host:port</code>. Si no pones el puerto, se añade <code>:7878</code>. <span class="new">próxima actualización</span> El tercer campo, <b>SERVER PASSWORD</b> (contraseña del servidor), es solo para los servidores que la piden.</li>
 <li><b>SAVE</b> (guardar), elige el servidor y pulsa <b>PLAY</b> (jugar).</li>
 </ol>
 <p><kbd>E</kbd> edita un servidor y <kbd>Del</kbd> lo borra.</p>
 <figure><img src="../img/servers.jpg" width="1280" height="720" alt="La pantalla SERVERS con una entrada, Local server 127.0.0.1:7878, y los botones PLAY, ADD, EDIT, DELETE y BACK"><figcaption>La lista de servidores.</figcaption></figure>
 <ul>
-<li><b>La conexión siempre va cifrada</b>, tanto a un servidor compartido como a tu propio mundo.</li>
-<li><b>La clave del servidor.</b> La primera vez, el juego recuerda la clave del servidor. Si más tarde la misma dirección responde con otra clave, el juego se niega a conectar y muestra <b>SERVER KEY CHANGED</b> (la clave del servidor ha cambiado) con las dos huellas digitales. Acepta la nueva solo si el dueño te ha dicho que la cambió.</li>
-<li><b>La contraseña del servidor.</b> Un servidor cerrado te pide su contraseña al conectar; puedes entrar una sola vez o entrar y que la recuerde.</li>
-<li><b>La ventana de inicio de sesión.</b> Si el servidor usa el plugin de inicio de sesión, una ventana con un <b>marco azul</b>, marcada como ventana propia del servidor, te pide la primera vez que inventes una contraseña para tu nombre, y después esa contraseña. El marco azul significa que quien escribe es el servidor, no el juego. Tras iniciar sesión una vez, el servidor le da una clave a este dispositivo, así que solo vuelves a necesitar la contraseña en un dispositivo nuevo. <code>/forgetdevices</code> hace que todos tus dispositivos vuelvan a pedirla; <code>/password</code> la cambia.</li>
+<li><b>La conexión siempre va cifrada</b> <span class="new">próxima actualización</span>, tanto a un servidor compartido como a tu propio mundo.</li>
+<li><b>La clave del servidor.</b> <span class="new">próxima actualización</span> La primera vez, el juego recuerda la clave del servidor. Si más tarde la misma dirección responde con otra clave, el juego se niega a conectar y muestra <b>SERVER KEY CHANGED</b> (la clave del servidor ha cambiado) con las dos huellas digitales. Acepta la nueva solo si el dueño te ha dicho que la cambió.</li>
+<li><b>La contraseña del servidor.</b> <span class="new">próxima actualización</span> Un servidor cerrado te pide su contraseña al conectar; puedes entrar una sola vez o entrar y que la recuerde.</li>
+<li><b>La ventana de inicio de sesión.</b> <span class="new">próxima actualización</span> Si el servidor usa el plugin de inicio de sesión, una ventana con un <b>marco azul</b>, marcada como ventana propia del servidor, te pide la primera vez que inventes una contraseña para tu nombre, y después esa contraseña. El marco azul significa que quien escribe es el servidor, no el juego. Tras iniciar sesión una vez, el servidor le da una clave a este dispositivo, así que solo vuelves a necesitar la contraseña en un dispositivo nuevo. <code>/forgetdevices</code> hace que todos tus dispositivos vuelvan a pedirla; <code>/password</code> la cambia.</li>
 </ul>
 
 <h2>Qué cambia con otra gente</h2>
@@ -54,11 +54,11 @@
 <li>A un jugador derribado <b>lo puede levantar un amigo</b>: haz clic derecho sobre él con una venda, una férula, comida o una jarra, lo que pida su cuenta atrás. Se gasta tu objeto.</li>
 <li>El cuerpo de un jugador muerto lo puede abrir cualquiera. En un servidor pequeño, el primero en llegar suele ser el amigo que estaba allí.</li>
 <li>Las huellas <span class="new">próxima actualización</span> las ve todo el mundo: quien llegue después verá tu rastro ya envejecido.</li>
-<li>El panel F3 solo muestra coordenadas a los operadores. A nadie se le dice dónde está; te orientas con referencias del paisaje y con tu propio mapa.</li>
+<li><span class="new">próxima actualización</span> El panel F3 solo muestra coordenadas a los operadores. A nadie se le dice dónde está; te orientas con referencias del paisaje y con tu propio mapa.</li>
 </ul>
 
 <h2>Montar tu propio servidor</h2>
-<p>Ejecuta <code>primitive_server.exe</code> del archivo de la versión publicada. La primera vez que arranca escribe a su lado <code>server_settings.toml</code> con todos los valores; edítalo y reinicia. Los que se suelen cambiar:</p>
+<p>Ejecuta <code>primitive_server.exe</code> del archivo de la versión publicada. <span class="new">próxima actualización</span> El servidor tiene su propio archivo, <code>primitive_server_win64.zip</code>, con la ventana <b>ServerGui+</b> ya activada (consola, jugadores, gráficas, copias de seguridad); el archivo del juego ya no lo lleva, porque el juego arranca sus propios mundos. La ventana de la consola se puede cerrar con la cruz: antes se guarda el mundo. La primera vez que arranca escribe a su lado <code>server_settings.toml</code> con todos los valores; edítalo y reinicia. Los que se suelen cambiar:</p>
 <div class="tbl"><table>
 <tr><th>Ajuste</th><th>Significado</th></tr>
 <tr><td><code>bind_addr</code></td><td>dirección y puerto, <code>0.0.0.0:7878</code> por defecto</td></tr>
@@ -87,7 +87,7 @@
 <tr><td><code>kick &lt;name&gt;</code>, <code>op &lt;name&gt;</code>, <code>deop &lt;name&gt;</code></td><td>expulsar, dar y quitar derechos de operador</td></tr>
 <tr><td><code>save</code>, <code>stop</code></td><td>guardar el mundo, parar el servidor</td></tr>
 </table></div>
-<p>El servidor recuerda a cada jugador por un identificador hecho a partir del nombre, con su fardo, su salud y el sitio donde se desconectó; un jugador que vuelve aparece donde lo dejó. En solitario solo eres operador si <b>COMMANDS AND TESTING</b> (comandos y pruebas) está activado en ese mundo.</p>
+<p>El servidor recuerda a cada jugador por un identificador hecho a partir del nombre, con su fardo, su salud y el sitio donde se desconectó; un jugador que vuelve aparece donde lo dejó. <span class="new">próxima actualización</span> En solitario solo eres operador si <b>COMMANDS AND TESTING</b> (comandos y pruebas) está activado en ese mundo.</p>
 <div class="pager"><a href="controls.html">&larr; Controles</a><a href="faq.html">Preguntas &rarr;</a></div>
 </main>
 <footer><div class="wrap">Guía de jugador de Primitive, escrita a partir del propio código del juego y con capturas tomadas dentro del juego. Notas no oficiales: el juego cambia más rápido que ellas.</div></footer>
