@@ -320,6 +320,10 @@ mod butcher_tests;
 // of one that says no. See `console_tests`.
 #[cfg(test)]
 mod console_tests;
+// Grass and the low plants walked through, a tree felled into them, and the
+// first minutes of a new world played by hand. See `grass_tests`.
+#[cfg(test)]
+mod grass_tests;
 
 /// One frame, as the game aims for it.
 pub const FRAME: f32 = 1.0 / 60.0;

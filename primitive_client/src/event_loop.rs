@@ -1707,6 +1707,7 @@ pub(crate) fn run(
                 &mut chat,
                 &mut journal,
                 &mut inventory_screen,
+                &inventory,
             ),
 
             // Who gets a click, and what it means where it lands, is all

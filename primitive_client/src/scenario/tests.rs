@@ -6581,8 +6581,8 @@ fn two_players_see_the_high_grass_the_hop_and_the_cloudberry_come_and_go_the_sam
     );
 
     // The host pulls the high grass up by its lower half: both halves go,
-    // for both, and nothing comes of it -- high grass is pasture, not one of
-    // the plants cord is twisted from (`blocks`, "Fibre is a few plants'").
+    // for both, and one strand comes of it -- the meadow grown to the chest,
+    // the first cord's fibre (`blocks`, `BLOCK_HIGH_GRASS`'s row).
     let fibre_before = host.inventory.count(t::BLOCK_FIBER);
     host.look_at(plant_point(grass, t::BLOCK_HIGH_GRASS));
     host.input.breaking = true;
@@ -6596,11 +6596,12 @@ fn two_players_see_the_high_grass_the_hop_and_the_cloudberry_come_and_go_the_sam
         host.block(top),
         friend.block(top)
     );
-    let _ = host.until_both(&mut friend, 1.0, |_, _| false); // a second for a strand to arrive, if one were coming
+    let _ = host.until_both(&mut friend, 1.0, |_, _| false); // a second for the strand to come down
+    host.pick_up_round(4.0);
     assert_eq!(
         host.inventory.count(t::BLOCK_FIBER),
-        fibre_before,
-        "high grass paid strands, and it is not a fibre plant"
+        fibre_before + 1,
+        "high grass did not pay its one strand"
     );
 
     // The host picks the cloudberry: the plant stays, bare, for both.

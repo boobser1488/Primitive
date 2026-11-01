@@ -1455,6 +1455,7 @@ pub fn on_wheel(
     chat: &mut chat::Chat,
     journal: &mut ui::journal::Journal,
     inventory_screen: &mut inventory_screen::InventoryScreen,
+    inventory: &Inventory,
 ) {
     // Wheel away from the player moves *up* the bar, so
     // "forward" through the slots is the wheel coming
@@ -1491,8 +1492,11 @@ pub fn on_wheel(
     // bar's selection is not on screen, so scrolling
     // moved it invisibly and the player found out later,
     // having placed the wrong block.
+    // By the lines it was given and against the list the pack offers
+    // (`InventoryScreen::wheel_recipes`): the sign alone, against the whole
+    // table, ran the list off its end.
     if inventory_screen.open {
-        inventory_screen.scroll_recipes(if forward { 1 } else { -1 });
+        inventory_screen.wheel_recipes(lines, inventory);
         return;
     }
     input.cycle_hotbar(forward);

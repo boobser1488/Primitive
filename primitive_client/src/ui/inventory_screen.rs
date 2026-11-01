@@ -495,6 +495,9 @@ pub struct InventoryScreen {
     /// with every addition eventually cannot be drawn at all, on a
     /// monitor nobody has yet.
     recipe_scroll: usize,
+    /// The part of a line of wheel or finger not yet spent on a whole row
+    /// (`wheel_recipes`): toward the end of the list positive.
+    recipe_wheel: f32,
     /// Which rung the path page is reading out. See
     /// `ui::ladder_screen::LadderScreen`.
     path: crate::ui::ladder_screen::LadderScreen,
@@ -623,16 +626,47 @@ impl InventoryScreen {
     /// Clamped at both ends rather than wrapping: a list that jumps back
     /// to the top when you overscroll costs the player the place they
     /// had found.
-    /// Bounded by the whole table rather than by what is on offer: the
-    /// offered list shrinks as the pack empties, and a scroll position
-    /// clamped against it would silently walk back to the top every time
-    /// a recipe stopped being possible. What is drawn is clamped instead,
-    /// at the moment of drawing -- see `visible_scroll`.
-    pub fn scroll_recipes(&mut self, rows: i32) {
-        let last = primitive_shared::crafting::RECIPES
-            .len()
-            .saturating_sub(visible_recipes());
-        self.recipe_scroll = (self.recipe_scroll as i32 + rows).clamp(0, last as i32) as usize;
+    ///
+    /// **Clamped against the list on screen, the one `inventory` offers**,
+    /// and from where the list is *drawn* (`visible_scroll`). It was bounded
+    /// by the whole table -- three hundred and forty-odd rows -- so that a
+    /// list which shrank as the pack emptied would not walk back to the top;
+    /// and a pack offering two dozen recipes could be wheeled three hundred
+    /// rows past its end. The drawing stopped at the last row, the position did not,
+    /// and every one of those rows had to be wheeled back before the list
+    /// moved again: "the scroll is not bounded, the list goes off into
+    /// emptiness and you have to scroll all the way back" (the owner, on a
+    /// mouse and on a phone, where a flick hands out a line every few
+    /// millimetres). Measured: a list of twenty-six, four rows on screen,
+    /// wheeled forty-six notches down, took twenty-five notches up before
+    /// its top row changed (`inventory_screen_tests`).
+    ///
+    /// What the old bound was for still holds without it: a list that
+    /// shrinks under a position is drawn clamped (`visible_scroll`) and the
+    /// stored position is left alone until the player scrolls, so a recipe
+    /// that comes back finds the list where it was.
+    pub fn scroll_recipes(&mut self, rows: i32, inventory: &Inventory) {
+        let offered = offered(inventory).len();
+        let last = offered.saturating_sub(visible_recipes());
+        let from = visible_scroll(self.recipe_scroll, offered);
+        self.recipe_scroll = (from as i32 + rows).clamp(0, last as i32) as usize;
+    }
+
+    /// The wheel or a finger dragged on the list, in the lines the platform
+    /// speaks (`platform::Event::MouseWheel`: toward the end of the list is
+    /// negative): whole rows, the rest kept for the next event.
+    ///
+    /// A touchpad sends a line as a dozen events of a twelfth of one each,
+    /// and the sign alone -- which is what the list was given -- moved it a
+    /// whole row on every one of them: a two-finger stroke ran the list a
+    /// dozen rows for a line's worth of travel.
+    pub fn wheel_recipes(&mut self, lines: f32, inventory: &Inventory) {
+        self.recipe_wheel -= lines;
+        let rows = self.recipe_wheel.trunc();
+        self.recipe_wheel -= rows;
+        if rows != 0.0 {
+            self.scroll_recipes(rows as i32, inventory);
+        }
     }
 
     /// How far down the list it is scrolled.
