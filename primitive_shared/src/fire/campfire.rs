@@ -49,8 +49,8 @@
 //! carries the flame and nothing else.
 
 use crate::types::{
-    block_kind, BlockId, BLOCK_CAMPFIRE, BLOCK_CAMPFIRE_LIT, BLOCK_FIREPIT_LIT, VARIANT_SHIFT, WOOD_HIGH_BIT,
-    WOOD_LOW_SHIFT,
+    block_kind, BlockId, BLOCK_CAIRN, BLOCK_CAMPFIRE, BLOCK_CAMPFIRE_LIT, BLOCK_FIREPIT_LIT, VARIANT_SHIFT,
+    WOOD_HIGH_BIT, WOOD_LOW_SHIFT,
 };
 
 /// The state field: the variant's low two bits. See the module note.
@@ -178,18 +178,30 @@ pub fn has_ring(block: BlockId) -> bool {
     matches!(block_kind(block), BLOCK_CAMPFIRE | BLOCK_CAMPFIRE_LIT)
 }
 
+/// **Does this block carry a rock in [`ROCK_MASK`]?** A campfire's ring, and
+/// a cairn (`types::BLOCK_CAIRN`), which is piled of the pebbles of one rock
+/// and wears it ("сделай из разных пород"): the same four bits, read and
+/// written by [`campfire_rock`] and [`in_rock`], so the two heaps of stones
+/// cannot come to disagree about which number is which rock. A cairn has no
+/// fire, so its state field stays nought.
+#[inline]
+pub fn carries_rock(block: BlockId) -> bool {
+    has_ring(block) || block_kind(block) == BLOCK_CAIRN
+}
+
 /// Has this cold campfire burnt out (`BURNT`)?
 #[inline]
 pub fn is_burnt(block: BlockId) -> bool {
     block_kind(block) == BLOCK_CAMPFIRE && block & STATE_MASK == BURNT
 }
 
-/// The rock a campfire's ring is built of, as an index into
-/// `ground::ROCKS`: nought, the common stone, for every ring from before
-/// rings had a rock and for anything that is not a campfire.
+/// The rock a campfire's ring is built of -- or a cairn's stones
+/// ([`carries_rock`]) -- as an index into `ground::ROCKS`: nought, the
+/// common stone, for every ring and cairn from before they had a rock and
+/// for anything that carries none.
 #[inline]
 pub fn campfire_rock(block: BlockId) -> usize {
-    if !has_ring(block) {
+    if !carries_rock(block) {
         return 0;
     }
     let low = (block >> WOOD_LOW_SHIFT) & 0b11;
@@ -199,11 +211,11 @@ pub fn campfire_rock(block: BlockId) -> usize {
 }
 
 /// The same campfire with its ring of `rock` (an index into
-/// `ground::ROCKS`). Anything that is not a campfire, or a rock past the
-/// table, comes back as it was.
+/// `ground::ROCKS`), or the same cairn of it. Anything that carries no rock
+/// ([`carries_rock`]), or a rock past the table, comes back as it was.
 #[inline]
 pub fn in_rock(block: BlockId, rock: usize) -> BlockId {
-    if !has_ring(block) || rock >= crate::ground::ROCKS.len() {
+    if !carries_rock(block) || rock >= crate::ground::ROCKS.len() {
         return block;
     }
     let rock = rock as BlockId;

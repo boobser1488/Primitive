@@ -9174,7 +9174,11 @@ pub(crate) fn cairn_block(
     indices: &mut Vec<u32>,
 ) {
     let (sky, block_light) = (light & 0x0F, (light >> 4) & 0x0F);
-    let stone = textures.layer_for_face(block, 0);
+    // In the cobble of the rock its pebbles were (`campfire::carries_rock`),
+    // as a ring of stones is: a granite cairn speckled, a chalk one white.
+    let rocks = &primitive_shared::ground::ROCKS;
+    let rock = rocks[primitive_shared::campfire::campfire_rock(block).min(rocks.len() - 1)];
+    let stone = textures.layer_for_face(rock.cobble, 0);
     // In sixteenths, square about the middle so a quarter turn changes
     // nothing (the cairn has no front). Each stone stands in from the one
     // below, so no two faces share a plane (`model_overlap`); the undersides

@@ -9858,6 +9858,14 @@ pub fn can_grow_on(plant: BlockId, ground: BlockId) -> bool {
                 || block_kind(whole) == BLOCK_CACTUS
                 || piece_log(whole) == Some(BLOCK_CACTUS_LOG)
         }
+        // **A cairn stands on ground**: a whole solid top, and never another
+        // cairn or a crown ("пусть ставить можно только на твердую
+        // поверхность а не на друг друга"). Stacked, they made a tower of
+        // dice nobody could have balanced, and a heap of stones on leaves is
+        // one the first wind would have had down. Six stones are piled on
+        // something that will still be there when the player comes back,
+        // which is the whole of what a cairn is for.
+        BLOCK_CAIRN => full_floor && is_collidable(ground) && !is_canopy(ground) && block_kind(ground) != BLOCK_CAIRN,
         // Turf and bare soil, like the tuft: a bush and a flower are
         // rooted in the same ground a meadow is.
         BLOCK_BERRY_BUSH | BLOCK_BARE_BUSH | BLOCK_FLOWER => {
@@ -10481,6 +10489,12 @@ pub fn is_known_block(id: BlockId) -> bool {
     if crate::campfire::has_ring(kind) {
         return crate::campfire::is_valid(id);
     }
+    // ...and **a cairn spends the same four on the rock it is piled of**
+    // (`campfire::carries_rock`), and nothing else: it has no fire to be in
+    // a state of.
+    if kind == BLOCK_CAIRN {
+        return id & !crate::campfire::ROCK_MASK == kind && crate::campfire::campfire_rock(id) < crate::ground::ROCKS.len();
+    }
     // ...and a body spends all three on how it lies (`corpse::LIE_MASK`),
     // every one of whose eight values is a way to lie. Without this the
     // first body the server laid along its cell would be an id the
@@ -11094,6 +11108,13 @@ pub fn block_drop(id: BlockId) -> Option<BlockId> {
     if crate::wood::is_wood_leaves(id) {
         let wood = crate::wood::WOODS.iter().position(|w| w.leaves == block_kind(id)).unwrap_or(0);
         return crate::blocks::definition(id).drop.map(|drop| in_wood(drop, wood));
+    }
+    // **A cairn comes apart into the pebbles of its own rock**
+    // (`campfire::carries_rock`): six granite stones went into a granite
+    // cairn, and six granite stones come out of it.
+    if block_kind(id) == BLOCK_CAIRN {
+        let rocks = &crate::ground::ROCKS;
+        return Some(rocks[crate::campfire::campfire_rock(id).min(rocks.len() - 1)].pebble);
     }
     // **A ring of stones comes back in its own rock** (`campfire`), cold and
     // laid whatever state its fire was in.

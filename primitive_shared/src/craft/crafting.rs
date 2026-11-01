@@ -1271,21 +1271,25 @@ fn in_wood_of(output: BlockId, before: &[u32], after: &Inventory) -> BlockId {
     crate::types::in_wood(output, wood)
 }
 
-/// Cobble of each rock in the pack, in `ground::ROCKS` order.
-fn cobble_by_rock(inventory: &Inventory) -> Vec<u32> {
-    crate::ground::ROCKS.iter().map(|rock| inventory.count(rock.cobble)).collect()
+/// The stones of each rock in the pack that `recipe` builds of, in
+/// `ground::ROCKS` order: pebbles where it takes pebbles -- a cairn, the
+/// pebble fire -- and cobble everywhere else.
+fn stones_by_rock(inventory: &Inventory, recipe: &Recipe) -> Vec<u32> {
+    let pebbles = recipe.inputs.iter().any(|&(block, _)| crate::types::block_kind(block) == crate::types::BLOCK_PEBBLE);
+    crate::ground::ROCKS.iter().map(|rock| inventory.count(if pebbles { rock.pebble } else { rock.cobble })).collect()
 }
 
-/// **A ring of stones is of the rock its cobble was** (`campfire::in_rock`):
-/// the rock the craft took the most cobble of, the common stone first on a
-/// tie -- `in_wood_of`'s rule for boards, for the same reason. A granite
-/// ring is speckled and a chalk one white, and a player who built one by a
-/// chalk cliff sees it is.
-fn in_rock_of(output: BlockId, before: &[u32], after: &Inventory) -> BlockId {
-    if !crate::campfire::has_ring(output) {
+/// **A heap of stones is of the rock its stones were** (`campfire::in_rock`):
+/// a ring of the rock the craft took the most cobble -- or pebbles -- of, and
+/// a cairn of the rock of its pebbles (`campfire::carries_rock`), the common
+/// stone first on a tie -- `in_wood_of`'s rule for boards, for the same
+/// reason. A granite ring is speckled and a chalk one white, and a player
+/// who built one by a chalk cliff sees it is.
+fn in_rock_of(output: BlockId, recipe: &Recipe, before: &[u32], after: &Inventory) -> BlockId {
+    if !crate::campfire::carries_rock(output) {
         return output;
     }
-    let taken = cobble_by_rock(after);
+    let taken = stones_by_rock(after, recipe);
     let rock = before
         .iter()
         .zip(&taken)
@@ -1471,7 +1475,7 @@ fn make(
     // How many boards of each wood the pack held, so the furniture made can be
     // of the wood that went into it (`in_wood_of`).
     let planks_before = planks_by_wood(inventory);
-    let cobble_before = cobble_by_rock(inventory);
+    let stones_before = stones_by_rock(inventory, recipe);
     // The chisel or the hammer this row is *held with*: found before anything
     // moves, because its slot is what it is handed back through. See
     // `used_tool`.
@@ -1509,7 +1513,7 @@ fn make(
                 spilled += inventory.add_worn(back.block, back.count, back.damage);
             }
             None => {
-                let made = in_rock_of(in_wood_of(recipe.output.0, &planks_before, inventory), &cobble_before, inventory);
+                let made = in_rock_of(in_wood_of(recipe.output.0, &planks_before, inventory), recipe, &stones_before, inventory);
                 // `add_worn` and not `add`, because the quality rides in
                 // the same word the wear does (`quality`): a fresh piece
                 // has no wear, so the word *is* the quality.

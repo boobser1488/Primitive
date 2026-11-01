@@ -97,3 +97,47 @@ fn a_campfire_crafted_from_granite_cobble_is_a_ring_of_granite() {
     let made: Vec<BlockId> = pack.slots().iter().flatten().map(|stack| stack.block).collect();
     assert_eq!(made, vec![in_rock(BLOCK_CAMPFIRE, granite)], "the ring came out of another rock");
 }
+
+/// **A cairn is of the rock of its pebbles, and comes apart into them.**
+/// "Сделай из разных пород": a cairn piled of granite pebbles is a granite
+/// cairn (`carries_rock`, the ring's four bits), every rock's cairn is an id
+/// the anti-cheat and a save accept, and taking one apart gives back the
+/// six pebbles of its own rock -- not six common ones, which would have
+/// turned granite into stone by way of a heap.
+#[test]
+fn a_cairn_piled_of_granite_pebbles_is_granite_and_comes_apart_into_six_granite_pebbles() {
+    use crate::crafting::{craft, Attempt, Heat, RECIPES};
+    use crate::inventory::Inventory;
+    use crate::types::{block_drop_count, BLOCK_CAIRN, BLOCK_GRANITE_PEBBLE};
+    let recipe = RECIPES.iter().find(|r| r.output.0 == BLOCK_CAIRN).expect("the cairn row");
+    let mut pack = Inventory::new();
+    pack.add(BLOCK_GRANITE_PEBBLE, 6);
+    assert!(craft(&mut pack, recipe, Heat::NONE, Attempt::Succeeds).is_made(), "no cairn of granite pebbles");
+    let granite = crate::ground::ROCKS.iter().position(|r| r.pebble == BLOCK_GRANITE_PEBBLE).unwrap();
+    let made: Vec<BlockId> = pack.slots().iter().flatten().map(|stack| stack.block).collect();
+    assert_eq!(made, vec![in_rock(BLOCK_CAIRN, granite)], "the cairn came out of another rock");
+    for (rock, stones) in crate::ground::ROCKS.iter().enumerate() {
+        let cairn = in_rock(BLOCK_CAIRN, rock);
+        assert!(is_known_block(cairn), "the cairn of rock {rock} is an id nobody accepts");
+        assert_eq!(campfire_rock(cairn), rock);
+        assert_eq!(block_drop(cairn), Some(stones.pebble), "the cairn of rock {rock} comes apart into another rock");
+        assert_eq!(block_drop_count(cairn), 6);
+    }
+    assert!(!is_known_block(BLOCK_CAIRN | STATE_MASK), "a cairn with a fire's state in it was taken");
+}
+
+/// **A cairn stands on ground, never on another cairn or on leaves.**
+/// "Пусть ставить можно только на твердую поверхность а не на друг друга":
+/// stacked cairns were a tower of dice, and a heap of stones on a crown is
+/// one the wind would have had down.
+#[test]
+fn a_cairn_stands_on_solid_ground_and_not_on_another_cairn_or_a_crown() {
+    use crate::types::{can_grow_on, needs_support, BLOCK_CAIRN, BLOCK_DIRT, BLOCK_GRASS, BLOCK_LEAVES, BLOCK_STONE, BLOCK_WATER};
+    assert!(needs_support(BLOCK_CAIRN), "a cairn stays where nothing holds it");
+    for ground in [BLOCK_GRASS, BLOCK_DIRT, BLOCK_STONE] {
+        assert!(can_grow_on(BLOCK_CAIRN, ground), "a cairn cannot be piled on {ground}");
+    }
+    for ground in [BLOCK_CAIRN, in_rock(BLOCK_CAIRN, 3), BLOCK_LEAVES, BLOCK_WATER] {
+        assert!(!can_grow_on(BLOCK_CAIRN, ground), "a cairn stands on {ground}");
+    }
+}

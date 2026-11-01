@@ -1696,6 +1696,61 @@ fn a_cairn_piled_on_the_meadow_asks_its_name_and_is_on_the_map_over_the_grass() 
     no_corrections(&s);
 }
 
+/// **A granite cairn goes up on the meadow, a second will not go up on it,
+/// and the first comes apart into granite pebbles** -- the owner's «ставить
+/// можно только на твердую поверхность а не на друг друга и сделай из
+/// разных пород», played through the frame's own gestures, the server
+/// deciding each.
+#[test]
+fn a_granite_cairn_stands_on_the_meadow_refuses_a_second_on_top_and_comes_apart_into_granite_pebbles() {
+    let mut s = Scenario::new();
+    let (x0, z) = FIELD;
+    s.stand_at(feet_on(x0, z));
+    let granite = primitive_shared::ground::ROCKS.iter().position(|r| r.pebble == t::BLOCK_GRANITE_PEBBLE).unwrap();
+    let granite_cairn = primitive_shared::campfire::in_rock(t::BLOCK_CAIRN, granite);
+    s.give(granite_cairn, 2);
+    s.select(granite_cairn);
+    let ground = (x0 + 2, GROUND, z);
+    let cairn = (x0 + 2, GROUND + 1, z);
+    s.look_at_face(ground, (0, 1, 0));
+    s.use_aimed();
+    assert!(s.until(3.0, |s| s.block(cairn) == Some(granite_cairn)), "the granite cairn never went up: {:?}", s.block(cairn));
+    let _ = s.mining.take_piled_cairn();
+    // On top of it: the top face of the cairn, aimed and used.
+    let over = (cairn.0, cairn.1 + 1, cairn.2);
+    s.look_at_face(cairn, (0, 1, 0));
+    s.use_aimed();
+    s.seconds(1.5);
+    assert!(s.block(over).is_none_or(|b| t::block_kind(b) != t::BLOCK_CAIRN), "a cairn went up on top of a cairn");
+    assert_eq!(s.inventory.count(granite_cairn), 1, "the refused cairn left the hand");
+    // Taken apart by hand: six granite pebbles in the pack, none common.
+    let pebbles = |s: &Scenario| s.inventory.count(t::BLOCK_GRANITE_PEBBLE);
+    // At the bottom stone: the heap is three quarters of a cell tall, and a
+    // look at the cell's top goes over it.
+    s.look_at(DVec3::new(cairn.0 as f64 + 0.5, cairn.1 as f64 + 0.2, cairn.2 as f64 + 0.5));
+    s.input.breaking = true;
+    let gone = s.until(5.0, |s| s.block(cairn).is_none_or(|b| t::block_kind(b) != t::BLOCK_CAIRN));
+    s.input.breaking = false;
+    assert!(gone, "the cairn would not come apart");
+    s.seconds(1.0);
+    let lying: Vec<_> = s
+        .in_view
+        .iter()
+        .filter_map(|e| match e.kind {
+            primitive_shared::protocol::EntityKind::Item { block, .. } => Some((block, DVec3::new(e.x, e.y, e.z))),
+            _ => None,
+        })
+        .collect();
+    println!("[cairn] lying where it stood: {:?}", lying.iter().map(|(b, _)| t::block_name(*b)).collect::<Vec<_>>());
+    for (_, at) in lying {
+        s.pick_up_at(at);
+        s.seconds(0.3);
+    }
+    assert!(s.until(3.0, |s| pebbles(s) == 6), "taking the granite cairn apart gave {} granite pebbles", pebbles(&s));
+    assert_eq!(s.inventory.count(t::BLOCK_PEBBLE), 0, "the granite cairn came apart into common stone");
+    no_corrections(&s);
+}
+
 
 // ----------------------------------------------------- the road, and the map
 

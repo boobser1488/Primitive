@@ -418,9 +418,9 @@ pub struct BlockDef {
     /// Its texture is turned a random quarter per cell, so a wall of it
     /// does not read as a grid.
     pub turns: bool,
-    /// A cube that still needs something under it. Only the cactus:
-    /// everything else that needs propping up is a `Cross` or a `Flat`,
-    /// and needs it by being one.
+    /// A cube that still needs something under it -- a cactus, a cairn;
+    /// `types::can_grow_on` says on what. A `Cross` or a `Flat` needs it by
+    /// being one.
     pub propped: bool,
 }
 
@@ -6489,6 +6489,8 @@ pub const BLOCKS: &[BlockDef] = &[
     // and it covers nothing (`mesh`), because it is three stones and air.
     // Broken by hand, which is the point of a cairn: a heap of stones
     // anybody can take apart, back into the six (`block_drop_count`).
+    // **Propped**: a heap of stones stands on ground and on nothing less
+    // (`types::can_grow_on`), and goes when what it stands on goes.
     BlockDef {
         id: BLOCK_CAIRN,
         name: "cairn",
@@ -6517,7 +6519,7 @@ pub const BLOCKS: &[BlockDef] = &[
         falls: false,
         container: false,
         turns: false,
-        propped: false,
+        propped: true,
     },
     // A lodestone: a lump of iron ore, and weighs as one. See `types::BLOCK_LODESTONE`.
     BlockDef {

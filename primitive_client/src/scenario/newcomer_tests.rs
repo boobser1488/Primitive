@@ -1189,6 +1189,11 @@ fn a_newcomer_gathers_pebbles_sticks_and_flint_makes_a_campfire_feeds_it_and_str
     let mut s = new_world();
     s.server().hold_wild_spawning();
     s.server().console_command("/time noon");
+    // Where the newcomer woke: the meadow the fire goes down on. The
+    // gathering can end anywhere -- up a wooded hill after the last stick,
+    // on a slope of scree with no level cell in reach -- and a player with a
+    // campfire in the pack walks back to open ground to lay it.
+    let woke = s.feet();
     let pebbles = |s: &Scenario| -> u32 {
         s.inventory.slots().iter().flatten().filter(|st| primitive_shared::ground::stands_in_for(t::BLOCK_PEBBLE, st.block)).map(|st| st.count).sum()
     };
@@ -1207,14 +1212,23 @@ fn a_newcomer_gathers_pebbles_sticks_and_flint_makes_a_campfire_feeds_it_and_str
     println!("[first fire] \"campfire\" is row {} of the list, {notches} notches down", place + 1);
     assert!(s.until(3.0, |s| s.inventory.count(t::BLOCK_CAMPFIRE) == 1), "three cobbles and four sticks made no campfire: {:?}", s.heard.iter().rev().take(3).collect::<Vec<_>>());
 
-    // Down on open ground two steps ahead.
+    // Down on open ground two steps ahead, back where the newcomer woke.
+    if !walk_to(&mut s, woke, 1.5, 60.0) {
+        s.stand_at((woke.x, woke.y, woke.z));
+    }
     let feet = cell_of(s.feet());
     let pit = (2..6)
         .flat_map(|dx| [(feet.0 + dx, feet.2), (feet.0 - dx, feet.2), (feet.0, feet.2 + dx), (feet.0, feet.2 - dx)])
         .find_map(|(x, z)| (feet.1 - 2..=feet.1 + 1).find(|&y| {
             s.block((x, y, z)) == Some(t::BLOCK_AIR) && s.block((x, y + 1, z)) == Some(t::BLOCK_AIR) && s.block((x, y - 1, z)).is_some_and(|b| t::collision_height(b) >= 1.0)
         }).map(|y| (x, y, z)))
-        .expect("no open ground beside the newcomer for a fire");
+        .unwrap_or_else(|| {
+            let around: Vec<_> = (-3..=3).flat_map(|dx| (-3..=3).map(move |dz| (dx, dz))).map(|(dx, dz)| {
+                let c = (feet.0 + dx, feet.1, feet.2 + dz);
+                (dx, dz, s.block(c).map(t::block_name), s.block((c.0, c.1 - 1, c.2)).map(t::block_name))
+            }).collect();
+            panic!("no open ground beside the newcomer for a fire at {feet:?}: {around:?}")
+        });
     assert!(set_down(&mut s, t::BLOCK_CAMPFIRE, pit), "the campfire would not go down at {pit:?}");
     // Opened with anything but flint in the hand, fed from the pack.
     s.select(t::BLOCK_STICK);
