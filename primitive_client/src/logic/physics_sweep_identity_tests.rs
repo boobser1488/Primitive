@@ -43,6 +43,13 @@ fn partial_blocks() -> Vec<primitive_shared::types::BlockId> {
         // thirty-two of them -- that would strew a different world. The
         // table's box is a whole cell; the cleaver has none.
         .filter(|&id| !primitive_shared::butchery::is_table(id) && !primitive_shared::butchery::is_cleaver(id))
+        // ...nor a cairn of any rock but the common stone
+        // (`campfire::carries_rock`), for the sheets' reason: fourteen new
+        // ids of the one box the common cairn already stands for here.
+        .filter(|&id| {
+            primitive_shared::types::block_kind(id) != primitive_shared::types::BLOCK_CAIRN
+                || primitive_shared::campfire::campfire_rock(id) == 0
+        })
         .filter(|&id| {
             let mut boxes = Vec::new();
             primitive_shared::geometry::for_each_block_box(id, 0, 0, 0, |_, _, _| BLOCK_AIR, |lo, hi| boxes.push((lo, hi)));
