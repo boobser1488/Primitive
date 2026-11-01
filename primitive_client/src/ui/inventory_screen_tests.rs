@@ -2684,10 +2684,10 @@ fn pointing_at_a_cell_puts_its_recipe_on_the_card() {
     };
     let second = primitive_shared::crafting::RECIPES[shown[1]].name;
     let name = crate::ui::names::recipe(second, Language::English).into_owned();
-    assert!(!written(&screen).iter().any(|t| *t == name), "the second recipe was on the card before it was pointed at");
+    assert!(!written(&screen).contains(&name), "the second recipe was on the card before it was pointed at");
     let cell = screen.cell_rect(1, &inventory);
     screen.set_cursor(Some((cell.centre_x(), cell.centre_y())));
-    assert!(written(&screen).iter().any(|t| *t == name), "pointing at {second} did not put it on the card");
+    assert!(written(&screen).contains(&name), "pointing at {second} did not put it on the card");
 }
 
 /// A recipe chosen on the making page rings the squares it would spend

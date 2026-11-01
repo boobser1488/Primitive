@@ -1458,19 +1458,6 @@ pub fn on_key(
     None
 }
 
-/// **Where a wheel notch goes, which depends on what is on screen.**
-///
-/// A list if there is one, the chat log if the box is up, the map or the
-/// recipe book in the journal, the recipe column in the pack -- and only
-/// what is left reaches the hotbar. The bar is last on purpose: with a
-/// screen open its selection is not on screen, so scrolling moved it
-/// invisibly and the player found out later, having placed the wrong
-/// block.
-///
-/// A thumb drag arrives here too, in lines, so every list that could be
-/// scrolled with a wheel can be scrolled with a thumb and none of them
-/// had to learn anything. See `touch_to_event`.
-#[allow(clippy::too_many_arguments)]
 /// What a key means on the pack's making page, if anything
 /// (`inventory_screen::Nav`). Fixed keys rather than bindings: they are the
 /// keys every grid on every system walks with, and none of them is bound
@@ -1489,6 +1476,19 @@ fn making_key(code: KeyCode) -> Option<inventory_screen::Nav> {
     })
 }
 
+/// **Where a wheel notch goes, which depends on what is on screen.**
+///
+/// A list if there is one, the chat log if the box is up, the map or the
+/// recipe book in the journal, the making page's grid in the pack -- and
+/// only what is left reaches the hotbar. The bar is last on purpose: with a
+/// screen open its selection is not on screen, so scrolling moved it
+/// invisibly and the player found out later, having placed the wrong
+/// block.
+///
+/// A thumb drag arrives here too, in lines, so every list that could be
+/// scrolled with a wheel can be scrolled with a thumb and none of them
+/// had to learn anything. See `touch_to_event`.
+#[allow(clippy::too_many_arguments)]
 pub fn on_wheel(
     lines: f32,
     net: Option<&network::NetworkHandle>,
