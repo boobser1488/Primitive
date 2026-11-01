@@ -439,6 +439,26 @@ fn the_hotbar_is_the_bottom_row() {
 /// How many recipes there are, for the layout tests.
 const RECIPES_LEN: usize = primitive_shared::crafting::RECIPES.len();
 
+/// A pack that offers more recipes than the list shows at once: the
+/// first minutes' makings, and a few of everything a stone age has.
+fn with_a_long_list() -> Inventory {
+    use primitive_shared::types::*;
+    let mut inventory = with_something_to_make();
+    for (block, count) in [(BLOCK_PEBBLE, 16), (BLOCK_STICK, 16), (BLOCK_LOG, 4), (BLOCK_CLAY, 8), (BLOCK_COBBLESTONE, 8)] {
+        inventory.add(block, count);
+    }
+    let offered = offered(&inventory).len();
+    assert!(offered > visible_recipes() + 4, "the long list offers only {offered} for {} rows", visible_recipes());
+    inventory
+}
+
+/// The recipe drawn in the top row of the list, found the way a pointer
+/// finds it.
+fn top_row(screen: &InventoryScreen, inventory: &Inventory) -> Option<usize> {
+    let row = recipe_rect(0, 0);
+    recipe_at((row.centre_x(), row.centre_y()), screen.recipe_scroll(), inventory)
+}
+
 #[test]
 fn the_recipe_list_scrolls_instead_of_growing_the_screen() {
     // The fourteenth recipe is what pushed this screen off the
@@ -446,12 +466,13 @@ fn the_recipe_list_scrolls_instead_of_growing_the_screen() {
     // without the panel growing with it, or the menu eventually
     // cannot be drawn at all.
     let mut screen = InventoryScreen::new();
+    let inventory = with_a_long_list();
     assert_eq!(screen.recipe_scroll(), 0);
-    screen.scroll_recipes(-5);
+    screen.scroll_recipes(-5, &inventory);
     assert_eq!(screen.recipe_scroll(), 0, "scrolled above the first row");
 
-    let last = RECIPES_LEN.saturating_sub(visible_recipes());
-    screen.scroll_recipes(1000);
+    let last = offered(&inventory).len().saturating_sub(visible_recipes());
+    screen.scroll_recipes(1000, &inventory);
     assert_eq!(screen.recipe_scroll(), last, "scrolled past the last row");
 
     // ...and the row that is first on screen is drawn where the
@@ -461,6 +482,61 @@ fn the_recipe_list_scrolls_instead_of_growing_the_screen() {
         recipe_rect(0, 0).y1,
         "the top of the list moved when it scrolled"
     );
+}
+
+/// **"The scroll is not bounded: the list goes off into emptiness and you
+/// have to scroll all the way back."** Wheeled far past its end, the list
+/// stops at its last row, and the first notch back moves it at once -- in
+/// the desktop's shape and the phone's, where a drag arrives as the same
+/// lines (`touch::Gesture::Scrolled`).
+#[test]
+fn a_list_wheeled_past_its_end_comes_back_on_the_first_notch_up() {
+    for phone in [false, true] {
+        as_phone(phone, || {
+            let mut screen = InventoryScreen::new();
+            screen.open = true;
+            let inventory = with_a_long_list();
+            let offered = offered(&inventory);
+            let last = offered.len() - visible_recipes();
+            let wheeled = offered.len() + 20;
+            for _ in 0..wheeled {
+                // A notch toward the end of the list is a negative line.
+                screen.wheel_recipes(-1.0, &inventory);
+            }
+            assert_eq!(top_row(&screen, &inventory), Some(offered[last]), "wheeled past the end, the last page is not drawn (phone {phone})");
+            let mut notches = 0;
+            while top_row(&screen, &inventory) == Some(offered[last]) && notches < wheeled {
+                screen.wheel_recipes(1.0, &inventory);
+                notches += 1;
+            }
+            println!("[scroll] phone {phone}: {} offered, {} rows shown, wheeled {wheeled} down, {notches} notches up before the list moved", offered.len(), visible_recipes());
+            assert_eq!(notches, 1, "a list wheeled {wheeled} rows down took {notches} notches up to move (phone {phone})");
+            assert_eq!(top_row(&screen, &inventory), Some(offered[last - 1]), "one notch up did not bring the list back a row (phone {phone})");
+            // ...and the row is clicked where it is drawn: the recipe drawn
+            // second is the one under the pointer at the second row.
+            let second = recipe_rect(1, 0);
+            assert_eq!(
+                recipe_at((second.centre_x(), second.centre_y()), screen.recipe_scroll(), &inventory),
+                Some(offered[last]),
+                "the row drawn second after the notch back is not the one under the pointer there (phone {phone})"
+            );
+        });
+    }
+}
+
+/// A touchpad's line comes as many small events; a dozen twelfths are one
+/// row, not twelve -- and a finger's whole lines are as many rows.
+#[test]
+fn a_touchpad_stroke_of_one_line_in_twelve_events_moves_the_list_one_row() {
+    let mut screen = InventoryScreen::new();
+    let inventory = with_a_long_list();
+    for _ in 0..12 {
+        screen.wheel_recipes(-1.0 / 12.0, &inventory);
+    }
+    screen.wheel_recipes(-1e-4, &inventory);
+    assert_eq!(screen.recipe_scroll(), 1, "a line of touchpad in twelve events ran the list {} rows", screen.recipe_scroll());
+    screen.wheel_recipes(-3.0, &inventory);
+    assert_eq!(screen.recipe_scroll(), 4, "three lines of a finger's drag were not three rows");
 }
 
 #[test]
@@ -2683,7 +2759,7 @@ fn the_card_makes_the_recipe_chosen_not_the_row_it_was_in() {
     let (index, row) = first_offered(&inventory);
     screen.set_cursor(Some((row.centre_x(), row.centre_y())));
     let _ = screen.click(&inventory, Button::Left, false);
-    screen.scroll_recipes(3);
+    screen.scroll_recipes(3, &inventory);
     let make = card_button_rect(Choice::One);
     screen.set_cursor(Some((make.centre_x(), make.centre_y())));
     assert_eq!(screen.click(&inventory, Button::Left, false), Some(Intent::Craft { index, times: 1 }));

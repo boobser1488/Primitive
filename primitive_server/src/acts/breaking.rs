@@ -1601,8 +1601,11 @@ pub(crate) fn land_trees(ctx: &Arc<Context>, tick: u64) {
         crush_anyone_under(ctx, &fall.laid);
         let mut changes: Vec<BlockChange> = Vec::new();
         let mut spare = 0u32;
+        // The tall plants a log came down on: see below.
+        let mut crushed: Vec<((i32, i32, i32), primitive_shared::types::BlockId)> = Vec::new();
         for &((x, y, z), block) in &fall.laid {
-            let free = ctx.world.cached_block(x, y, z).is_some_and(|here| {
+            let was = ctx.world.cached_block(x, y, z);
+            let free = was.is_some_and(|here| {
                 matches!(primitive_shared::types::layer_placement(here, block), Some(primitive_shared::types::Placement::Fresh))
             });
             if !free || !ctx.world.set_block(x, y, z, block) {
@@ -1610,6 +1613,21 @@ pub(crate) fn land_trees(ctx: &Arc<Context>, tick: u64) {
                 continue;
             }
             changes.push(BlockChange { global_x: x, global_y: y, global_z: z, block_id: block });
+            if let Some(plant) = was.filter(|&b| primitive_shared::types::is_tall_plant(b)) {
+                crushed.push(((x, y, z), plant));
+            }
+        }
+        // **A trunk that comes down on a tall plant flattens all of it.** The
+        // log is written over the half it lies in, as over any tuft
+        // (`types::layer_placement`), and the other half stood on: an oak
+        // felled into high grass lay under a row of seed heads standing on
+        // its bark, nine for nine logs, on the server and on every screen --
+        // the trunk drawn buried in a meadow that grew out of it. The other
+        // half goes the way a pulled plant's does (`break_bed_partner`),
+        // taken only while it is still that plant's, after every log is down
+        // so a log laid in the upper cell is not taken back out.
+        for (cell, plant) in crushed {
+            crate::break_bed_partner(ctx, cell, plant);
         }
         {
             let mut sim = ctx.falling.lock().unwrap_or_else(|e| e.into_inner());

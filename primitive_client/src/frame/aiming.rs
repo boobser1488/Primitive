@@ -56,7 +56,7 @@ pub(crate) fn animal_under_crosshair(
     // metres of haft, a knife an arm's length. See `combat::reach_with`.
     let (target, distance) =
         entities.aimed_at(camera.position, forward, combat::reach_with(held))?;
-    if physics::raycast_block(chunks, camera.position, forward, distance).is_some() {
+    if physics::raycast_blow(chunks, camera.position, forward, distance).is_some() {
         return None;
     }
     Some(target)
@@ -85,8 +85,9 @@ pub(crate) fn player_under_crosshair(
     let (target, distance) =
         players.aimed_at(camera.position, forward, combat::reach_with(held))?;
     // Whatever the ray meets first wins. A punch that lands through a
-    // wall is the sort of thing a player remembers about a game.
-    if physics::raycast_block(chunks, camera.position, forward, distance).is_some() {
+    // wall is the sort of thing a player remembers about a game -- and one
+    // that cannot land through grass is too (`physics::raycast_blow`).
+    if physics::raycast_blow(chunks, camera.position, forward, distance).is_some() {
         return None;
     }
     Some(target)

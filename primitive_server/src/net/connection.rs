@@ -2954,6 +2954,13 @@ pub(crate) fn set_block_from_client(
     for _ in 0..CLAIM_TRIES {
         rest = match was {
             Some(broken) if block_id == BLOCK_AIR => crate::structure_rest(ctx, here, broken),
+            // **A block put into one half of a tall plant takes the plant**:
+            // the half it is written over is pressed out like any tuft
+            // (`types::layer_placement`), and the other half went with it
+            // nowhere -- a stone set in high grass wore the grass's seed
+            // heads on its top. Claimed in the same write, as a break takes
+            // a bed's other end.
+            Some(broken) if primitive_shared::types::is_tall_plant(broken) => crate::structure_rest(ctx, here, broken),
             _ => Vec::new(),
         };
         landed = if rest.is_empty() {
@@ -2998,6 +3005,11 @@ pub(crate) fn set_block_from_client(
         return true;
     }
     ctx.metrics.block_edits.fetch_add(1, Ordering::Relaxed);
+    // The other half of a tall plant a block was put into, taken in the
+    // claim above; told here. (A break tells its own further down.)
+    if block_id != BLOCK_AIR {
+        crate::rest_taken(ctx, &rest);
+    }
     // **A container set down starts empty**: whatever a store already held
     // at this cell belonged to nothing standing there -- a move that raced
     // the last chest's break, a save from a build that lost a block -- and

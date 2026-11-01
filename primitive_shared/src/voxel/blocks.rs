@@ -12170,14 +12170,28 @@ pub const BLOCKS: &[BlockDef] = &[
     // (`types::nettle_stings`).
     //
     // High grass: two cells of the tuft, the tall plants' bargain for its
-    // halves (`types::plant_partner`), and two strands for the two cells of
-    // stem (`types::block_drop_count`). Takes the climate's green, as the
+    // halves (`types::plant_partner`), and one strand for the plant (below).
+    // Takes the climate's green, as the
     // tuft does, and is never set down: what a player carries off is fibre.
+    //
+    // **One strand, every plant, by either half and by any hand**, as the
+    // guide has always said. The row said nothing: when fibre was made a few
+    // plants' (the note over `BLOCK_FEATHER_GRASS`) "the meadow's tall grass,
+    // one tuft in two" was kept -- and the high grass, which is that meadow
+    // grown to the chest, was read as one of the pasture grasses and lost its
+    // strand. A player who tore a stand of it for a first cord got nothing
+    // for any of it ("рвёшь высокую траву -- волокна нет"), while the knee-high
+    // tuft beside it paid one time in two. Every time and not one in two
+    // (the server's `fibrous` asks only the tuft and the dry grass): two
+    // cells of stem are a tuft's worth twice over. One and not two, though,
+    // for the reason the type's note gives: a meadow that paid a cord a
+    // minute would make the cord's price nothing. The other half goes with
+    // the one broken and pays nothing (`structure_rest`).
     BlockDef {
         id: BLOCK_HIGH_GRASS,
         name: "high_grass",
         hardness: Some(0.3),
-        drop: None,
+        drop: Some(BLOCK_FIBER),
         weight: 0.1,
         drag: 0.9,
         placeable: false,
@@ -13379,7 +13393,8 @@ pub const BLOCKS: &[BlockDef] = &[
     // из всех растений падало волокно"). What cord was twisted from: nettle
     // and hop bast, sedge, cotton grass, marram, reed and cattail, palm
     // leaf -- and the meadow's tall grass, one tuft in two, because the
-    // first cord has to come from somewhere a new player stands. The
+    // first cord has to come from somewhere a new player stands, and the
+    // high grass that meadow grows into, a strand a plant (its row). The
     // pasture grasses, bracken, fireweed, lily pads, moss, seagrass, hay
     // and dead crops give nothing; a meadow of fescue was a rope walk.
     BlockDef { id: BLOCK_FEATHER_GRASS, name: "feather_grass", drop: None, ..GRASS_ROW },

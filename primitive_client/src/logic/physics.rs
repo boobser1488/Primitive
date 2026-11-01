@@ -2675,6 +2675,59 @@ pub fn raycast_block(
     raycast_block_for(chunks, origin, dir, max_distance, false)
 }
 
+/// **What stands between a blow and a body**: [`raycast_block`], passing
+/// through what a fist or a haft goes through -- a plant of the cross shape
+/// and a thing lying flat on the ground (`types::is_cross`, `is_flat`).
+///
+/// "проблема с коллизией травы". A tuft is something to *aim* at -- it is cut,
+/// mown and picked by looking at it, so its box stays in the ray the hands
+/// use -- but the line of sight a blow was checked against was that same
+/// ray, and high grass is two cells of box a chest high. A sheep grazing in
+/// it, or a friend standing in it, was behind a wall: every swing at them
+/// landed on nothing, and nothing was cut either, because the swing was
+/// spent on the body the crosshair was on. Measured: six blows of a stick at
+/// a sheep in high grass, none landed (`grass_tests`).
+///
+/// Rejected: *giving the high grass a smaller aim box*, which is the box a
+/// player cuts it by and outlines it with; the outline would stop at the
+/// knee of a plant drawn to the chest. And *skipping every non-collidable
+/// block*, which would let a blow through a crown of leaves -- a thicket is
+/// pushed through, but a swing into one is a swing into branches. A shot is
+/// already decided by what it collides with (the server's `arrows`), so a
+/// blow and an arrow now agree about the grass.
+pub fn raycast_blow(chunks: &ChunkManager, origin: DVec3, dir: Vec3, max_distance: f32) -> Option<BlockHit> {
+    let passes = |block: primitive_shared::types::BlockId| {
+        primitive_shared::types::is_cross(block) || primitive_shared::types::is_flat(block)
+    };
+    let mut start = 0.0f32;
+    // A meadow is a cell of grass a block, and a blow reaches a few: the
+    // bound is for a ray along a field, never for one that is met.
+    for _ in 0..32 {
+        let from = origin + dir.as_dvec3() * f64::from(start);
+        let hit = raycast_block(chunks, from, dir, max_distance - start)?;
+        let (cell, _) = hit;
+        if !chunks.block_at(cell.0, cell.1, cell.2).is_some_and(passes) {
+            return Some(hit);
+        }
+        // On from where the ray leaves that cell.
+        let mut exit = f64::INFINITY;
+        for (axis, d) in dir.to_array().into_iter().enumerate() {
+            let (low, at) = (f64::from([cell.0, cell.1, cell.2][axis]), from.to_array()[axis]);
+            let d = f64::from(d);
+            if d > 0.0 {
+                exit = exit.min((low + 1.0 - at) / d);
+            } else if d < 0.0 {
+                exit = exit.min((low - at) / d);
+            }
+        }
+        start += exit.max(0.0) as f32 + 1e-4;
+        if start >= max_distance {
+            return None;
+        }
+    }
+    None
+}
+
 /// The same ray, told whether water counts as something to stop at.
 ///
 /// **Breaking and placing say no; the right click says yes.** Water is

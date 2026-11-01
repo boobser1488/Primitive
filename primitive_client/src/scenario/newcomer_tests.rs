@@ -107,7 +107,10 @@ fn walk_to(s: &mut Scenario, to: DVec3, near: f64, seconds: f32) -> bool {
 /// player stands, at the heights a player squints at a sprite from, and the
 /// button held until it goes.
 fn break_it(s: &mut Scenario, cell: (i32, i32, i32), seconds: f32) -> bool {
-    let found = [0.12f64, 0.35, 0.6, 0.9].into_iter().any(|up| {
+    // ...and under the cell's floor, where a thing lying on a lip is drawn
+    // (`geometry::set_down_rest`): a stick on a half-block lip lies half a
+    // block down, and a look at its own cell's floor goes over it.
+    let found = [0.12f64, 0.35, 0.6, 0.9, -0.45, -0.7, -0.2].into_iter().any(|up| {
         s.look_at(DVec3::new(cell.0 as f64 + 0.5, cell.1 as f64 + up, cell.2 as f64 + 0.5));
         s.frame();
         s.aimed().map(|(at, _)| at) == Some(cell)
@@ -1073,3 +1076,146 @@ fn a_picture_of_the_nearest_water_from_its_bank() {
     s.shot("pond/bank2");
 }
 
+
+// ---------------------------------------------------------------- the first fire, from nothing
+
+/// **Makes `name` the way a player does on the pack's page**: the list
+/// wheeled down until the row is on screen, the row clicked where it is
+/// drawn, MAKE pressed -- through `InventoryScreen`'s own hit-test, which is
+/// what the owner could not find the cobblestone in -- and the intent sent
+/// as the frame sends it. Returns the row's place in the list and how many
+/// notches it took to bring it on screen.
+fn make_from_the_list(s: &mut Scenario, name: &str) -> (usize, usize) {
+    use crate::ui::inventory_screen::{offered, recipe_rect, visible_recipes, Button, Intent, InventoryScreen};
+    let index = primitive_shared::crafting::RECIPES.iter().position(|r| r.name == name).unwrap_or_else(|| panic!("no row called {name}"));
+    let mut screen = InventoryScreen::new();
+    screen.open_at(None);
+    let list = offered(&s.inventory);
+    let place = list.iter().position(|&i| i == index).unwrap_or_else(|| {
+        let names: Vec<_> = list.iter().map(|&i| primitive_shared::crafting::RECIPES[i].name).collect();
+        panic!("{name} is not on the list the pack offers: {names:?}")
+    });
+    let mut notches = 0;
+    while place >= screen.recipe_scroll() + visible_recipes() {
+        screen.wheel_recipes(-1.0, &s.inventory);
+        notches += 1;
+        assert!(notches < 400, "the list never wheeled down to {name}");
+    }
+    let row = recipe_rect(place, screen.recipe_scroll());
+    screen.set_cursor(Some((row.centre_x(), row.centre_y())));
+    let chose = screen.click(&s.inventory, Button::Left, false);
+    let make = crate::ui::inventory_screen::card_button_rect(crate::ui::split_bar::Choice::One);
+    screen.set_cursor(Some((make.centre_x(), make.centre_y())));
+    let intent = chose.or_else(|| screen.click(&s.inventory, Button::Left, false));
+    match intent {
+        Some(Intent::Craft { index: made, times }) => {
+            assert_eq!(made, index, "MAKE under {name} made {}", primitive_shared::crafting::RECIPES[made].name);
+            s.send(ClientMessage::Craft { index: made as u16, times });
+        }
+        other => panic!("clicking {name} and MAKE asked for {other:?}"),
+    }
+    (place, notches)
+}
+
+/// Walks to the nearest thing `wanted` says yes to, breaks it by hand and
+/// picks up what it gave, until the pack holds `enough` of `count`'s kind
+/// or `tries` things have been taken.
+fn gather(s: &mut Scenario, what: &str, wanted: fn(BlockId) -> bool, count: fn(&Scenario) -> u32, enough: u32, tries: usize) {
+    // Things the walk could not bring into reach -- a stick on a ledge over
+    // a drop -- are passed over for the next one, as a player would.
+    let mut passed: Vec<(i32, i32, i32)> = Vec::new();
+    for _ in 0..tries {
+        if count(s) >= enough {
+            return;
+        }
+        let feet = cell_of(s.feet());
+        let mut found = None;
+        for r in 0..=40i32 {
+            found = (-r..=r)
+                .flat_map(|dx| (-r..=r).map(move |dz| (dx, dz)))
+                .filter(|&(dx, dz): &(i32, i32)| dx.abs() == r || dz.abs() == r)
+                .flat_map(|(dx, dz)| (-8..=8).map(move |dy| (feet.0 + dx, feet.1 + dy, feet.2 + dz)))
+                .find(|&c| !passed.contains(&c) && s.block(c).is_some_and(wanted));
+            if found.is_some() {
+                break;
+            }
+        }
+        let Some(cell) = found else {
+            let ahead = s.feet() + DVec3::new(30.0, 0.0, 10.0);
+            walk_to(s, ahead, 2.0, 25.0);
+            s.seconds(1.0);
+            continue;
+        };
+        let target = DVec3::new(cell.0 as f64 + 0.5, cell.1 as f64, cell.2 as f64 + 0.5);
+        if !walk_to(s, target, 1.6, 30.0) {
+            s.stand_at((target.x - 1.2, target.y, target.z));
+        }
+        let before = s.inventory.total_items();
+        let was = s.block(cell).map(t::block_name);
+        let broke = break_it(s, cell, 8.0);
+        let took = broke && pick_up(s, before);
+        if !broke {
+            let aimed = s.aimed().map(|(c, b)| (c, t::block_name(b)));
+            println!("[gather]   passed over: feet {:?}, the look landed on {aimed:?}", s.feet());
+            passed.push(cell);
+        }
+        println!("[gather] {what} at {cell:?}: {was:?}, broke {broke}, took {took}, now {}", count(s));
+    }
+    assert!(count(s) >= enough, "a newcomer gathered only {} {what} of {enough}", count(s));
+}
+
+/// **The first fire, from nothing, as the owner played it** -- who looked
+/// for the cobblestone a campfire takes in four pebbles, because the guide
+/// said four pebbles knap into one. They do not: that row (`knapped stone`)
+/// was retired when nothing was let be made of what it could never be, and
+/// the guide kept the sentence. A newcomer's cobble is the loose stone lying
+/// in a scree or a boulder field, broken out by hand (`Tier::Hand`). So:
+/// three cobbles broken loose, sticks and a flint picked up, the campfire
+/// found on the pack's list and made, set down on the turf, sticks put in
+/// its fuel square, and struck alight with the flint -- every row found the
+/// way a player finds it, and nothing corrected.
+#[test]
+fn a_newcomer_breaks_loose_cobble_makes_a_campfire_feeds_it_and_strikes_it_alight() {
+    use primitive_shared::hearth::FUEL_SLOT;
+    let mut s = new_world();
+    s.server().hold_wild_spawning();
+    s.server().console_command("/time noon");
+    let cobbles = |s: &Scenario| -> u32 {
+        s.inventory.slots().iter().flatten().filter(|st| primitive_shared::ground::stands_in_for(t::BLOCK_COBBLESTONE, st.block)).map(|st| st.count).sum()
+    };
+    gather(&mut s, "cobbles", |b| primitive_shared::ground::stands_in_for(t::BLOCK_COBBLESTONE, b), cobbles, 3, 20);
+    let sticks = |s: &Scenario| s.inventory.count(t::BLOCK_STICK);
+    gather(&mut s, "sticks", |b| t::block_kind(b) == t::BLOCK_STICK, sticks, 8, 30);
+    let flints = |s: &Scenario| s.inventory.count(t::BLOCK_FLINT);
+    gather(&mut s, "flint", |b| t::block_kind(b) == t::BLOCK_FLINT, flints, 1, 10);
+    println!("[first fire] gathered {} cobbles, {} sticks, {} flint", cobbles(&s), sticks(&s), flints(&s));
+    let (place, notches) = make_from_the_list(&mut s, "campfire");
+    println!("[first fire] \"campfire\" is row {} of the list, {notches} notches down", place + 1);
+    assert!(s.until(3.0, |s| s.inventory.count(t::BLOCK_CAMPFIRE) == 1), "three cobbles and four sticks made no campfire: {:?}", s.heard.iter().rev().take(3).collect::<Vec<_>>());
+
+    // Down on open ground two steps ahead.
+    let feet = cell_of(s.feet());
+    let pit = (2..6)
+        .flat_map(|dx| [(feet.0 + dx, feet.2), (feet.0 - dx, feet.2), (feet.0, feet.2 + dx), (feet.0, feet.2 - dx)])
+        .find_map(|(x, z)| (feet.1 - 2..=feet.1 + 1).find(|&y| {
+            s.block((x, y, z)) == Some(t::BLOCK_AIR) && s.block((x, y + 1, z)) == Some(t::BLOCK_AIR) && s.block((x, y - 1, z)).is_some_and(|b| t::collision_height(b) >= 1.0)
+        }).map(|y| (x, y, z)))
+        .expect("no open ground beside the newcomer for a fire");
+    assert!(set_down(&mut s, t::BLOCK_CAMPFIRE, pit), "the campfire would not go down at {pit:?}");
+    // Opened with anything but flint in the hand, fed from the pack.
+    s.select(t::BLOCK_STICK);
+    s.look_at(DVec3::new(pit.0 as f64 + 0.5, pit.1 as f64 + 0.15, pit.2 as f64 + 0.5));
+    s.frames(2);
+    s.use_aimed();
+    assert!(s.until(3.0, |s| s.chest_screen.is_open()), "a right click at the campfire with a stick never opened it");
+    super::tests::load_hearth(&mut s, t::BLOCK_STICK, FUEL_SLOT);
+    s.close_screens();
+    s.select(t::BLOCK_FLINT);
+    s.look_at(DVec3::new(pit.0 as f64 + 0.5, pit.1 as f64 + 0.15, pit.2 as f64 + 0.5));
+    s.frames(2);
+    s.use_aimed();
+    let lit = s.until(3.0, |s| s.block(pit).map(t::block_kind) == Some(t::BLOCK_CAMPFIRE_LIT));
+    s.shot("newcomer/first_fire");
+    assert!(lit, "flint struck at the fed campfire did not light it: {:?}", s.block(pit).map(t::block_name));
+    no_corrections(&s);
+}
