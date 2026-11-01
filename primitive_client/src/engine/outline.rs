@@ -23,13 +23,13 @@
 //!    distance toward the eye so it wins against the very faces the mesher
 //!    drew for the same block. No colour and no depth are written; the
 //!    stencil is set to one wherever the target can be seen.
-//! 2. **The band** (`vs_outline_band`): a rim round each of the same faces,
-//!    `OUTLINE_PIXELS` wide *on the screen* -- the face's corners as they are
-//!    and pushed out along the mitre of its two edges as they are projected
-//!    (`push_face`) -- drawn black wherever the stencil is still nought.
-//!    Inside the target's visible pixels that is nowhere, so a slat over a
-//!    post, a rung across a leg, a seam between two boards draws nothing:
-//!    only the line round the outside is left.
+//! 2. **The band** (`vs_outline_band`, `fs_outline_band`): every pixel
+//!    within `OUTLINE_PIXELS` of an edge of the target *on the screen* -- a
+//!    strip along each edge, cut round to that distance (`push_face`) --
+//!    drawn black wherever the stencil is still nought. Inside the target's
+//!    visible pixels that is nowhere, so a slat over a post, a rung across a
+//!    leg, a seam between two boards draws nothing: only the silhouette grown
+//!    by the width is left, which bends round every corner in one turn.
 //!
 //! The band is depth tested too, its outer edge pulled toward the eye by a
 //! fiftieth of its distance: a block standing in front of the target hides
@@ -54,7 +54,7 @@
 //! phone, cleared with the depth and discarded with it: no new attachment,
 //! no new pass, no bandwidth. Per frame with something aimed at: two
 //! pipeline switches and two draws of the target's faces (a chair is about
-//! ninety quads, twelve corners and ten triangles each), the mask touching the target's pixels and the band those
+//! ninety quads, twenty-eight corners and eighteen triangles each), the mask touching the target's pixels and the band those
 //! and a two-pixel rim round them, with the stencil test throwing away
 //! everything inside before the fragment shader runs. With nothing aimed at:
 //! nothing.
@@ -88,29 +88,27 @@
 
 use bytemuck::{Pod, Zeroable};
 
-/// One corner of a face of the outlined thing, with the corners either side
-/// of it on the face: the band's vertex shader widens the face on the screen
-/// by pushing a corner out along the mitre of its two edges, and the two
-/// edges are only known from the neighbours.
+/// One corner of a face of the outlined thing, or one end of one of its
+/// edges.
+///
+/// For the face's own surface (`role` `INSIDE`) only `position` is read. For
+/// an edge (`EDGE`), `position` is this end, `prev` the other end, and
+/// `next` says where round the edge this corner of its strip stands:
+/// `next[1]` is -1, 0 or 1 across it (0 on the edge itself), and every
+/// corner of the strip stands the line's width past this end along it.
 #[repr(C)]
 #[derive(Copy, Clone, Debug, Pod, Zeroable)]
 pub struct OutlineVertex {
     pub position: [f32; 3],
     pub prev: [f32; 3],
     pub next: [f32; 3],
-    /// What this corner is to the band: `INSIDE` for a corner of the face's
-    /// own surface, which only the mask draws; `RIM_INNER` for the same corner
-    /// as the inner edge of the rim, left where it is; `RIM_OUTER` for it as
-    /// the outer edge, pushed out.
     pub role: f32,
 }
 
 /// A corner of the face's own surface: the mask's, folded away by the band.
 pub const INSIDE: f32 = -1.0;
-/// The rim's inner corner, on the face's edge.
-pub const RIM_INNER: f32 = 0.0;
-/// The rim's outer corner, pushed out by the line's width.
-pub const RIM_OUTER: f32 = 1.0;
+/// An end of an edge, for the band's strip along it.
+pub const EDGE: f32 = 1.0;
 
 impl OutlineVertex {
     pub const ATTRS: [wgpu::VertexAttribute; 4] = wgpu::vertex_attr_array![
@@ -130,34 +128,48 @@ impl OutlineVertex {
 }
 
 /// Appends one face, its four corners in order round it (either way round:
-/// both draws cull nothing, and the band's shader reads which way the face
-/// turns on the screen off the corners themselves).
+/// neither draw culls).
 ///
-/// **The face's surface and a rim round it, as two sets of triangles.** The
-/// mask draws the surface; the band draws the rim alone -- a ring from the
-/// face's edge out to the line's width, four quads between the corners as
-/// they are and the corners pushed out. It was the face widened whole, and
-/// then a face the eye could not see drew itself: the front of a block sunk
-/// in the floor, its top strip within the band's pull of the grass in front
-/// of it, came through as a line three times the width along the block's
-/// near edge (`outline_repro`, the floor shot). A ring has nothing inside it
-/// to come through.
+/// **The face's surface for the mask, and a strip along each of its four
+/// edges for the band**, each strip the line's width either side of the edge
+/// and that much past both its ends -- and cut round in `fs_outline_band`
+/// to the pixels within the width of the edge. So the band is every pixel
+/// within the line's width of an edge of the target, and once the mask has
+/// taken the target's own pixels out of it, what is left is the silhouette
+/// grown by the width: a round bend at every corner and nothing past it.
 ///
-/// The mask draws the rim's triangles too, and they are nothing to it: in
-/// `vs_outline_mask` a rim corner is not pushed, so each rim quad has no
-/// area. The band folds the surface's triangles away the same way.
+/// It was a rim round each face, its outer corners pushed out along the
+/// mitre of the face's own two edges. Where two faces meet at a corner of
+/// the silhouette -- a cube's top and its side, a chair's rail and its post
+/// -- each rim's mitre ran on past the corner along its own face, and the
+/// two crossed: "концы будто перекрещиваются", an X or a tick at every
+/// corner, longest on the faces seen most nearly edge on (up to three widths).
+/// A mitre is right for one polygon; the silhouette's corners are made of
+/// two, and only a distance cut can bend round a corner it does not know of.
+///
+/// The strip is in two halves, the edge's own line between them, so the
+/// band's pull toward the eye can be small on the edge and grow outward (see
+/// `vs_outline_band`). The mask draws the edge triangles too, and they are
+/// nothing to it: in `vs_outline_mask` both ends of a strip are on the edge,
+/// so it has no area. The band folds the surface's triangles away the same
+/// way.
 pub fn push_face(corners: [[f32; 3]; 4], vertices: &mut Vec<OutlineVertex>, indices: &mut Vec<u32>) {
     let base = vertices.len() as u32;
-    for role in [INSIDE, RIM_INNER, RIM_OUTER] {
-        for i in 0..4 {
-            vertices.push(OutlineVertex { position: corners[i], prev: corners[(i + 3) % 4], next: corners[(i + 1) % 4], role });
-        }
+    for &corner in &corners {
+        vertices.push(OutlineVertex { position: corner, prev: corner, next: [0.0; 3], role: INSIDE });
     }
     indices.extend_from_slice(&[base, base + 1, base + 2, base, base + 2, base + 3]);
-    let (inner, outer) = (base + 4, base + 8);
     for i in 0..4 {
-        let j = (i + 1) % 4;
-        indices.extend_from_slice(&[inner + i, inner + j, outer + j, inner + i, outer + j, outer + i]);
+        let (a, b) = (corners[i], corners[(i + 1) % 4]);
+        let at = vertices.len() as u32;
+        // a on the edge, a to one side, a to the other; then b the same.
+        for (here, there) in [(a, b), (b, a)] {
+            for across in [0.0, 1.0, -1.0] {
+                vertices.push(OutlineVertex { position: here, prev: there, next: [1.0, across, 0.0], role: EDGE });
+            }
+        }
+        let (a0, a1, a2, b0, b1, b2) = (at, at + 1, at + 2, at + 3, at + 4, at + 5);
+        indices.extend_from_slice(&[a0, b0, b1, a0, b1, a1, a0, a2, b2, a0, b2, b0]);
     }
 }
 
@@ -186,14 +198,14 @@ pub fn pipelines(
     multisample: wgpu::MultisampleState,
 ) -> Pipelines {
     let stencil = has_stencil();
-    let build = |label: &str, vertex: &str, write: wgpu::ColorWrites, face: wgpu::StencilFaceState, write_mask: u32| {
+    let build = |label: &str, (vertex, fragment): (&str, &str), write: wgpu::ColorWrites, face: wgpu::StencilFaceState, write_mask: u32| {
         device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
             label: Some(label),
             layout: Some(layout),
             vertex: wgpu::VertexState { module, entry_point: vertex, buffers: &[OutlineVertex::layout()] },
             fragment: Some(wgpu::FragmentState {
                 module,
-                entry_point: "fs_outline",
+                entry_point: fragment,
                 targets: &[Some(wgpu::ColorTargetState { format, blend: Some(wgpu::BlendState::REPLACE), write_mask: write })],
             }),
             primitive: wgpu::PrimitiveState {
@@ -239,8 +251,8 @@ pub fn pipelines(
         pass_op: wgpu::StencilOperation::Keep,
     };
     Pipelines {
-        mask: build("outline mask pipeline", "vs_outline_mask", wgpu::ColorWrites::empty(), mark, 0xff),
-        band: build("outline band pipeline", "vs_outline_band", wgpu::ColorWrites::ALL, outside, 0),
+        mask: build("outline mask pipeline", ("vs_outline_mask", "fs_outline"), wgpu::ColorWrites::empty(), mark, 0xff),
+        band: build("outline band pipeline", ("vs_outline_band", "fs_outline_band"), wgpu::ColorWrites::ALL, outside, 0),
     }
 }
 

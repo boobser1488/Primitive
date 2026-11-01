@@ -290,8 +290,8 @@ fn there_is_no_overlay_without_a_target() {
 }
 
 /// A block is handed to the outline as its six faces and nothing more: each
-/// a surface for the mask (two triangles) and a rim for the band (eight), of
-/// twelve corners. It was a bar along each of the twelve edges, every bar a
+/// a surface for the mask (two triangles) and a strip along each of its four
+/// edges for the band (four triangles each), of twenty-eight corners. It was a bar along each of the twelve edges, every bar a
 /// box -- and the GPU drew every one of them, edges seen from inside the
 /// silhouette included.
 #[test]
@@ -299,8 +299,8 @@ fn a_fresh_target_is_outlined_as_its_six_faces_and_uncracked() {
     let mut mining = Mining::new();
     mining.update(Some((CELL, BLOCK_PLANKS)), true, 0.0, None, Quality::PLAIN);
     let (v, i) = outline_faces(&mining);
-    assert_eq!(v.len(), 6 * 12, "expected six faces of twelve corners");
-    assert_eq!(i.len(), 6 * 30, "expected six faces of ten triangles");
+    assert_eq!(v.len(), 6 * 28, "expected six faces of twenty-eight corners");
+    assert_eq!(i.len(), 6 * 54, "expected six faces of eighteen triangles");
     assert!(mining.break_stage().is_none(), "a fresh target is already cracked");
 }
 
@@ -731,7 +731,7 @@ fn a_model_is_outlined_round_its_own_faces_and_not_round_its_cell() {
         mining.update(Some((CELL, block)), true, 0.0, tool, Quality::PLAIN);
         let (v, _) = outline_faces(&mining);
         let outlined: Vec<[Vec3; 4]> = v
-            .chunks_exact(12)
+            .chunks_exact(28)
             .map(|face| [0, 1, 2, 3].map(|n| Vec3::from(face[n].position)))
             .collect();
         let (mut lo, mut hi) = (Vec3::splat(f32::MAX), Vec3::splat(f32::MIN));

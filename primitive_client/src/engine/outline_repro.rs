@@ -632,6 +632,9 @@ fn nothing_of_the_outline_lies_inside_the_silhouette_and_all_of_it_runs_along_it
                 }
                 if line(x, y) {
                     seen.put_pixel(x as u32, y as u32, image::Rgba([255, 0, 0, 255]));
+                    if !near(x, y, 3, &solid) {
+                        seen.put_pixel(x as u32, y as u32, image::Rgba([255, 255, 0, 255]));
+                    }
                     lined_px += 1;
                     // Inside: the target on every side of it.
                     if near(x, y, 1, &|a, b| !target(a, b)) {
@@ -639,9 +642,19 @@ fn nothing_of_the_outline_lies_inside_the_silhouette_and_all_of_it_runs_along_it
                     } else {
                         inside += 1;
                     }
-                    // Further from the target than the line's width (1.3 px
-                    // here) and a pixel.
-                    if !near(x, y, 3, &solid) {
+                    // Further from the target than the line's width (1.33 px
+                    // here) and a pixel, measured round: "концы будто
+                    // перекрещиваются" -- where two edges of the silhouette
+                    // met, each face's mitred rim ran on past the corner, and
+                    // the tips stood three and four pixels off the target,
+                    // an X at the corner instead of one bend. Square, this
+                    // reach let a tip on the diagonal by.
+                    let reach = 2.4f32;
+                    let r = reach.ceil() as i32;
+                    let close = (-r..=r).any(|dy| {
+                        (-r..=r).any(|dx| ((dx * dx + dy * dy) as f32).sqrt() <= reach && solid(x + dx, y + dy))
+                    });
+                    if !close {
                         stray += 1;
                     }
                     let p = lined.get_pixel(x as u32, y as u32).0;
@@ -682,7 +695,7 @@ fn nothing_of_the_outline_lies_inside_the_silhouette_and_all_of_it_runs_along_it
         // A handful inside, for a pixel of the silhouette the test's "target"
         // misses where the target's colour is within eight levels of what is
         // behind it -- a hundredth of the line.
-        if inside > lined_px / 100 + 2 || stray > lined_px / 100 + 2 || pale > lined_px / 100 + 2 || share < 0.95 || lined_px == 0 {
+        if inside > lined_px / 100 + 2 || stray > 0 || pale > lined_px / 100 + 2 || share < 0.95 || lined_px == 0 {
             failures.push(name);
         }
     }
