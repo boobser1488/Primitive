@@ -1215,9 +1215,16 @@ pub fn depth16() -> bool {
 /// * **The same precision where the world is.** A standard depth range puts
 ///   everything past twice the near plane (a tenth of a block) in
 ///   `[0.5, 1)`, where a 32-bit float's step is 2^-24 -- the very step of
-///   24-bit fixed point. Only the first tenth of a block in front of the eye
-///   had finer steps, and nothing is drawn there. The decals' nudge and the
-///   cracks' bias are counted in that same step, so neither moved.
+///   24-bit fixed point. The decals' nudge and the cracks' bias are counted
+///   in that same step, so neither moved, and of the golden frames the
+///   water, the slopes, the junctions and the prints came out byte for byte.
+/// * **Less in the hand's slice, and not enough to see.** The hand and what
+///   it holds are drawn into `[0, HAND_DEPTH_SLICE]` (a twentieth of the
+///   range), where a float had far finer steps than fixed point's 840
+///   thousand. The shadow-edge frames, which have a barrel in the hand,
+///   changed in about 160 pixels each, all of them single pixels along the
+///   seams between the barrel's own boxes (the most 44 levels) -- found by
+///   the golden frames and looked at under a loupe, not visible at full size.
 /// * **The same four bytes a sample**, in the tile on a phone and in memory
 ///   on a desktop; the stencil is cleared with the depth and discarded with
 ///   it.
