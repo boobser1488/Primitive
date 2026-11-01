@@ -1164,31 +1164,37 @@ fn gather(s: &mut Scenario, what: &str, wanted: fn(BlockId) -> bool, count: fn(&
     assert!(count(s) >= enough, "a newcomer gathered only {} {what} of {enough}", count(s));
 }
 
-/// **The first fire, from nothing, as the owner played it** -- who looked
-/// for the cobblestone a campfire takes in four pebbles, because the guide
-/// said four pebbles knap into one. They do not: that row (`knapped stone`)
-/// was retired when nothing was let be made of what it could never be, and
-/// the guide kept the sentence. A newcomer's cobble is the loose stone lying
-/// in a scree or a boulder field, broken out by hand (`Tier::Hand`). So:
-/// three cobbles broken loose, sticks and a flint picked up, the campfire
-/// found on the pack's list and made, set down on the turf, sticks put in
-/// its fuel square, and struck alight with the flint -- every row found the
-/// way a player finds it, and nothing corrected.
+/// **The first fire, as the owner played it** -- who looked for the
+/// cobblestone a campfire takes in four pebbles, because the guide said four
+/// pebbles knap into one. They do not: that row (`knapped stone`) was retired
+/// when nothing was let be made of what it could never be, and the guide kept
+/// the sentence. Cobble is cut out of stone with a wedged pick, which is a
+/// chain of its own; whether a first fire should wait for it is the owner's
+/// question, so the three cobbles here are the script's, said so. Everything
+/// else is played on generated ground: pebbles, sticks and a flint picked up
+/// by hand, the list asked what twelve pebbles make (no cobble), the campfire
+/// found on the pack's list and made, set down on the turf, sticks put in its
+/// fuel square, and struck alight with the flint -- and nothing corrected.
 #[test]
-fn a_newcomer_breaks_loose_cobble_makes_a_campfire_feeds_it_and_strikes_it_alight() {
+fn a_newcomer_gathers_pebbles_sticks_and_flint_makes_a_campfire_feeds_it_and_strikes_it_alight() {
     use primitive_shared::hearth::FUEL_SLOT;
     let mut s = new_world();
     s.server().hold_wild_spawning();
     s.server().console_command("/time noon");
-    let cobbles = |s: &Scenario| -> u32 {
-        s.inventory.slots().iter().flatten().filter(|st| primitive_shared::ground::stands_in_for(t::BLOCK_COBBLESTONE, st.block)).map(|st| st.count).sum()
+    let pebbles = |s: &Scenario| -> u32 {
+        s.inventory.slots().iter().flatten().filter(|st| primitive_shared::ground::stands_in_for(t::BLOCK_PEBBLE, st.block)).map(|st| st.count).sum()
     };
-    gather(&mut s, "cobbles", |b| primitive_shared::ground::stands_in_for(t::BLOCK_COBBLESTONE, b), cobbles, 3, 20);
+    gather(&mut s, "pebbles", |b| primitive_shared::ground::stands_in_for(t::BLOCK_PEBBLE, b), pebbles, 12, 30);
     let sticks = |s: &Scenario| s.inventory.count(t::BLOCK_STICK);
     gather(&mut s, "sticks", |b| t::block_kind(b) == t::BLOCK_STICK, sticks, 8, 30);
     let flints = |s: &Scenario| s.inventory.count(t::BLOCK_FLINT);
     gather(&mut s, "flint", |b| t::block_kind(b) == t::BLOCK_FLINT, flints, 1, 10);
-    println!("[first fire] gathered {} cobbles, {} sticks, {} flint", cobbles(&s), sticks(&s), flints(&s));
+    let list: Vec<&str> =
+        crate::ui::inventory_screen::offered(&s.inventory).iter().map(|&i| primitive_shared::crafting::RECIPES[i].name).collect();
+    println!("[first fire] gathered {} pebbles, {} sticks, {} flint; the list offers {list:?}", pebbles(&s), sticks(&s), flints(&s));
+    // The script's hand: see the note.
+    s.give(t::BLOCK_COBBLESTONE, 3);
+    s.until(2.0, |s| s.inventory.count(t::BLOCK_COBBLESTONE) >= 3);
     let (place, notches) = make_from_the_list(&mut s, "campfire");
     println!("[first fire] \"campfire\" is row {} of the list, {notches} notches down", place + 1);
     assert!(s.until(3.0, |s| s.inventory.count(t::BLOCK_CAMPFIRE) == 1), "three cobbles and four sticks made no campfire: {:?}", s.heard.iter().rev().take(3).collect::<Vec<_>>());
