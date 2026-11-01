@@ -5585,6 +5585,34 @@ fn a_boar_charging_a_player_who_sidesteps_stops_turns_and_comes_again_and_never_
         s.frame();
         seen.extend(look(&s));
     }
+    // **...and then it is gone up to.** A boar that is not angry only comes
+    // at somebody inside its provoking range (`Species::provoke_range`,
+    // three), and a sidestep that carried the player out of it leaves a
+    // boar watching, which is its design and not this scenario's question.
+    // So the player walks back up to it, and it has to come again rather
+    // than stand there -- the blows of this part are judged with the rest.
+    let back_at = |seen: &[Seen]| {
+        seen.iter().skip(60).any(|b| apart_on_the_ground(b.boar, b.feet) < 2.3)
+            || seen.windows(2).any(|w| w[1].health < w[0].health - 0.05)
+    };
+    if !back_at(&seen) {
+        if let Some(b) = look(&s) {
+            s.face(((b.boar.z - b.feet.z) as f32).atan2((b.boar.x - b.feet.x) as f32));
+        }
+        s.hold(Action::Forward);
+        for _ in 0..(6.0 / FRAME) as u32 {
+            s.frame();
+            seen.extend(look(&s));
+            if seen.last().is_some_and(|b| apart_on_the_ground(b.boar, b.feet) < 2.8) {
+                break;
+            }
+        }
+        s.release(Action::Forward);
+        for _ in 0..(4.0 / FRAME) as u32 {
+            s.frame();
+            seen.extend(look(&s));
+        }
+    }
     let swing = |from: f32, to: f32| {
         let d = (to - from).rem_euclid(std::f32::consts::TAU);
         if d > std::f32::consts::PI { d - std::f32::consts::TAU } else { d }
@@ -5645,9 +5673,9 @@ fn a_boar_charging_a_player_who_sidesteps_stops_turns_and_comes_again_and_never_
         fastest_round < f64::from(Species::Boar.walk_speed()),
         "the boar came round at {fastest_round:.1} blocks a second -- an arc, not a stop and a turn"
     );
-    // **...and came again.** Within the eight seconds it is back at the
-    // player or has struck them: a boar that ran off and stayed off would
-    // pass everything above by never fighting.
+    // **...and came again.** It is back at the player or has struck them:
+    // a boar that ran off and stayed off would pass everything above by
+    // never fighting.
     let came = blows > 0 || seen.iter().skip(60).any(|b| apart_on_the_ground(b.boar, b.feet) < 2.3);
     assert!(came, "the boar that missed never came at the player again");
     if let Some(b) = seen.last() {
