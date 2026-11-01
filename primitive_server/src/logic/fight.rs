@@ -769,10 +769,14 @@ fn thrown_lands(
 ) {
     use crate::logic::arrows::{Struck, INTO_FLESH, INTO_SHIELD};
     let damage = primitive_shared::throwing::thrown_damage(block, speed_of(velocity));
+    // What it comes off with: off the world, the hop and skid of the blow
+    // (`throwing::rebound_off`); off a body, nothing -- it falls at their feet.
+    let mut off = (0.0, 0.0, 0.0);
     let lies = match struck {
-        Struck::World { into, cell } => {
+        Struck::World { into, cell, off: rebound } => {
             broadcast_near(ctx, at, ServerMessage::ArrowStruck { x: at.0 as f32, y: at.1 as f32, z: at.2 as f32, into });
             hive_struck(ctx, block, damage, cell);
+            off = rebound;
             at
         }
         // **Whatever it met, it comes down.** The two below used to `return`
@@ -832,7 +836,11 @@ fn thrown_lands(
             at
         }
     };
-    ctx.items.lock().unwrap_or_else(|e| e.into_inner()).spawn_worn(block, 1, wear, lies, (0.0, 0.0, 0.0), None, Instant::now());
+    let mut items = ctx.items.lock().unwrap_or_else(|e| e.into_inner());
+    match struck {
+        Struck::World { .. } => items.spawn_moving(block, 1, wear, lies, off, Instant::now()),
+        _ => items.spawn_worn(block, 1, wear, lies, (0.0, 0.0, 0.0), None, Instant::now()),
+    };
 }
 
 /// **A thing thrown at a wild hive** (`bees::thrown_at`): the combs it knocks

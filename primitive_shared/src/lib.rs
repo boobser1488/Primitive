@@ -79,7 +79,7 @@ pub use fire::{campfire, hearth, pit, snag, wildfire};
 pub use craft::{crafting, discovery, ladder, quality, minigame, tools, clay, ferment, seal, butchery};
 pub use creatures::{animals, youth, husbandry, horse, bees, vermin, snare, pitfall, fishing, carcass};
 pub use survival::{body, breath, food, comfort, shelter, wet, injury, downed, load, haunt, corpse};
-pub use items::{inventory, equipment, cache, trail};
+pub use items::{inventory, equipment, cache, trail, landing};
 pub use fight::{combat, hit, archery, arms, throwing};
 pub use building::{build, lean_to, rack, raft, spikes, saltpan};
 pub use wire::{protocol, net, secure, notice, form};

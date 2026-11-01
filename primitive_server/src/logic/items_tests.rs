@@ -835,7 +835,8 @@ fn a_drop_lands_on_top_of_a_block_that_does_not_fill_its_cell() {
 
 #[test]
 fn horizontal_speed_is_lost_on_the_ground_and_kept_in_the_air() {
-    // **Both halves of what `GROUND_DRAG_PER_SEC` is for, stated as
+    // **Both halves of what the ground's friction is for (`landing::Landing::grip`, a drag
+    // called `GROUND_DRAG_PER_SEC` when this was written), stated as
     // motion rather than as its value.** It ran every tick, flight
     // included, which is a ground number being applied by the air:
     // a throw arrived with eighteen per cent of the speed it left
@@ -856,8 +857,11 @@ fn horizontal_speed_is_lost_on_the_ground_and_kept_in_the_air() {
     // Dropped from high up so that it is still moving fast when it
     // arrives, and therefore bounces: a landing gentle enough to
     // settle zeroes every axis at once, which would prove nothing
-    // about friction.
-    items.spawn(BLOCK_STONE, 1, (4.5, 16.0, 4.5), (5.0, 0.0, 0.0), None, now());
+    // about friction. **And thrown hard along**: the landing takes the
+    // ground's grip times the blow off the run (`landing::landing`), and five
+    // blocks of fall is a blow that stops five blocks a second of run
+    // dead -- which is right, and is not a slide.
+    items.spawn(BLOCK_STONE, 1, (4.5, 16.0, 4.5), (14.0, 0.0, 0.0), None, now());
 
     let speed = |items: &Items| items.iter().next().expect("the drop vanished").velocity.0;
     let rising = |items: &Items| items.iter().next().unwrap().velocity.1 >= 0.0;
@@ -1000,4 +1004,47 @@ fn a_stack_thrown_far_from_zero_lands_where_it_lands_at_home() {
             );
         }
     }
+}
+
+#[test]
+fn a_drop_that_lands_running_slides_to_a_stop_rather_than_halting_in_a_tick() {
+    // **The owner's report**: "физика приземления предмета странная и не
+    // реалистичная". Down with a run along the ground left, a drop used to
+    // be parked where it touched -- every axis zeroed in one tick. It
+    // slides now, slowing evenly by the ground's grip, and then lies there.
+    let world = floor_topped_with(BLOCK_STONE);
+    let mut items = Items::new();
+    // A finger above the floor, so it comes down soft and does not bounce:
+    // from a hand up a stone strikes hard enough to hop, and the tumble of
+    // the hop takes most of its run (`landing::landing`) -- which is right,
+    // and is not a slide.
+    items.spawn_moving(BLOCK_STONE, 1, 0, (2.5, 11.2, 4.5), (5.0, 0.0, 0.0), now());
+    let item = |items: &Items| {
+        let it = items.iter().next().expect("the drop vanished");
+        (it.position, it.velocity, it.resting)
+    };
+    let mut landed_at = None;
+    let mut last_speed = f32::MAX;
+    for tick in 0..200 {
+        items.step(&world, 1.0 / 20.0, now());
+        let (position, velocity, resting) = item(&items);
+        let on_the_floor = (position.1 - (11.0 + f64::from(HALF))).abs() < 1e-6;
+        if on_the_floor && landed_at.is_none() {
+            landed_at = Some(position.0);
+        }
+        if landed_at.is_some() {
+            assert!(velocity.0 <= last_speed + 1e-6, "tick {tick}: the slide sped up, {last_speed} to {}", velocity.0);
+            assert!(velocity.0 >= 0.0, "tick {tick}: the slide turned back");
+            last_speed = velocity.0;
+        }
+        if resting {
+            let from = landed_at.expect("it rested before it touched the floor");
+            let slid = position.0 - from;
+            // Five blocks a second against six tenths of gravity is a little
+            // under a block; the touch-down's own scrub takes some.
+            assert!(slid > 0.3 && slid < 1.5, "it slid {slid} blocks after touching down");
+            return;
+        }
+    }
+    panic!("it never came to rest");
 }

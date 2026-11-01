@@ -549,6 +549,19 @@ fn a_thrown_stick_flies_an_arc_turning_over_and_lies_where_it_fell_until_it_is_p
     watcher.shot("throw/landed");
     let rest = thrower.server().items_of(t::BLOCK_STICK)[0];
     assert!(rest.1 > f64::from(GROUND) + 0.5 && rest.1 < f64::from(GROUND) + 2.0, "the stick came to rest at {rest:?}");
+    // **On past where it struck the grass, and not far** -- the owner:
+    // "физика приземления предмета странная и не реалистичная". It used to
+    // lie still the tick it met the ground, a hand back from where it hit
+    // (`throwing::rebound_off`); it hops and skids on the way it was going,
+    // a block or two, as a stick does.
+    // Not back along its flight is the property: the old rest was
+    // BOUNCES_BACK behind the strike, four tenths of a block back. How far
+    // forward rides on the throw's stray (`SCATTER_DEGREES`): this one comes
+    // down steep, and a steep blow grips most of the run away, so from a
+    // hundredth of a block to a block or two. `end` is the last frame of
+    // the flight, not the strike, so a hair either way.
+    let skid = rest.0 - end.0;
+    assert!(skid > -0.05 && skid < 3.0, "the stick went {skid:.2} blocks on from where it struck the grass");
 
     // Walked up to and bent down for, it is the thrower's again.
     thrower.stand_at((rest.0 - 1.5, f64::from(GROUND + 1), rest.2));

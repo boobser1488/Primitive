@@ -192,8 +192,9 @@ pub enum Struck {
     Animal(EntityId),
     /// A block, with `into` as `ServerMessage::ArrowStruck` counts it (for
     /// the sound): what it comes to rest against, and the cell it met -- for
-    /// a hive, which answers a hit (`bees::thrown_at`).
-    World { into: u8, cell: (i32, i32, i32) },
+    /// a hive, which answers a hit (`bees::thrown_at`) -- and `off`, the
+    /// velocity it comes off the face with (`throwing::rebound_off`).
+    World { into: u8, cell: (i32, i32, i32), off: (f32, f32, f32) },
 }
 
 /// `ServerMessage::ArrowStruck::into`.
@@ -358,7 +359,8 @@ impl Arrows {
                                     self.arrows[index].still_for = 0.0;
                                 } else {
                                     let rest = primitive_shared::throwing::comes_to_rest_off(at, flight.velocity, cell);
-                                    events.push(thrown(Struck::World { into: heard(into), cell }, rest));
+                                    let off = primitive_shared::throwing::rebound_off(arrow.block, block, at, flight.velocity, cell);
+                                    events.push(thrown(Struck::World { into: heard(into), cell, off }, rest));
                                     gone.push(index);
                                 }
                             }

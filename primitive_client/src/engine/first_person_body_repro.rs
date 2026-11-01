@@ -2272,15 +2272,18 @@ fn the_held_thing_moved_about() {
     let rig = Rig::new(device, queue, &textures, assets(), (960, 540), 4);
     let wanted = std::env::var("TILT_HELD").unwrap_or_else(|_| "pebble,stick,pick,log,bow".to_string());
     let walking = crate::logic::physics::DEFAULT_MOVE_SPEED;
+    // The settings' own 70 by `TILT_FOV=70`: at 95 the figure's fist holds
+    // more of these, and at the default the screen's does.
+    let fov: f32 = std::env::var("TILT_FOV").ok().and_then(|f| f.parse().ok()).unwrap_or(95.0);
     for name in wanted.split(',') {
         let held = TILT_THINGS.iter().find(|(n, _)| *n == name).unwrap_or_else(|| panic!("{name} is not in TILT_THINGS")).1;
         let movements = [
-            ("walk", Mod { held, fov: 95.0, speed: walking, ..modded("walk", 10.0) }, 60..84),
-            ("turn", Mod { held, fov: 95.0, turn: Some((0.5, 0.9, 4.0)), ..modded("turn", 10.0) }, 28..64),
-            ("up", Mod { held, fov: 95.0, tilt: Some(-60.0), ..modded("up", -35.0) }, 28..64),
-            ("down", Mod { held, fov: 95.0, tilt: Some(60.0), ..modded("down", 60.0) }, 28..90),
-            ("blow", Mod { held, fov: 95.0, strike_at: Some(12), ..modded("blow", 10.0) }, 10..90),
-            ("dig", Mod { held, fov: 95.0, digging: true, ..modded("dig", 25.0) }, 10..90),
+            ("walk", Mod { held, fov, speed: walking, ..modded("walk", 10.0) }, 60..84),
+            ("turn", Mod { held, fov, turn: Some((0.5, 0.9, 4.0)), ..modded("turn", 10.0) }, 28..64),
+            ("up", Mod { held, fov, tilt: Some(-60.0), ..modded("up", -35.0) }, 28..64),
+            ("down", Mod { held, fov, tilt: Some(60.0), ..modded("down", 60.0) }, 28..90),
+            ("blow", Mod { held, fov, strike_at: Some(12), ..modded("blow", 10.0) }, 10..90),
+            ("dig", Mod { held, fov, digging: true, ..modded("dig", 25.0) }, 10..90),
         ];
         let moves = std::env::var("TILT_MOVES").unwrap_or_default();
         for (movement, s, frames) in movements.into_iter().filter(|(m, _, _)| moves.is_empty() || moves.split(',').any(|w| w == *m)) {
@@ -2295,7 +2298,7 @@ fn the_held_thing_moved_about() {
 }
 
 /// What `the_look_tilting_down_frame_by_frame` can put in the fist.
-const TILT_THINGS: [(&str, BlockId); 9] = [
+const TILT_THINGS: [(&str, BlockId); 10] = [
     ("empty", primitive_shared::types::BLOCK_AIR),
     ("pebble", primitive_shared::types::BLOCK_PEBBLE),
     ("stick", primitive_shared::types::BLOCK_STICK),
@@ -2305,6 +2308,7 @@ const TILT_THINGS: [(&str, BlockId); 9] = [
     ("bow", primitive_shared::arms::BLOCK_BOW),
     ("block", primitive_shared::types::BLOCK_COBBLESTONE),
     ("flint", primitive_shared::types::BLOCK_FLINT),
+    ("torch", primitive_shared::types::BLOCK_TORCH),
 ];
 
 /// The frame times of `TILT_PACE=slow`: a debug build's, uneven, ten to
