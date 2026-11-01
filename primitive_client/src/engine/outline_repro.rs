@@ -541,6 +541,11 @@ fn nothing_of_the_outline_lies_inside_the_silhouette_and_all_of_it_runs_along_it
         ("chair side", chair, centre_of(chair, 0.5) + Vec3::new(1.7, 0.6, -0.2), centre_of(chair, 0.5)),
         ("chair behind", chair, centre_of(chair, 0.5) + Vec3::new(-0.6, 0.9, -1.6), centre_of(chair, 0.5)),
         ("table", (3, 4, 14), centre_of((3, 4, 14), 0.45) + Vec3::new(0.9, 0.85, 1.15), centre_of((3, 4, 14), 0.45)),
+        // The lid over the body: the body's top is pressed against the lid
+        // but for a strip along the front, which a mask of the seen faces
+        // left out and the line went round, inside the chest.
+        ("chest", (12, 4, 14), centre_of((12, 4, 14), 0.45) + Vec3::new(0.9, 0.85, 1.15), centre_of((12, 4, 14), 0.45)),
+        ("workbench", (27, 4, 14), centre_of((27, 4, 14), 0.45) + Vec3::new(0.9, 0.85, 1.15), centre_of((27, 4, 14), 0.45)),
         ("stone", STONE_AT, stone + Vec3::new(1.2, 1.1, 1.2), stone),
         ("floor", floor, centre_of(floor, 1.0) + Vec3::new(0.6, 1.62, 2.2), centre_of(floor, 1.0)),
         ("barrel behind a block", barrel, centre_of(barrel, 0.45) + Vec3::new(-0.55, 0.6, 3.6), centre_of(barrel, 0.45)),

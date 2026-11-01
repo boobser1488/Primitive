@@ -644,7 +644,7 @@ impl Mining {
             return;
         };
         let at = self.outline_at(origin, cell, block);
-        if let Some(quads) = model_quads(block, cell, at, lid, self.rack_anchor(cell)) {
+        if let Some(quads) = model_quads(block, cell, at, lid, self.rack_anchor(cell), Faces::Drawn) {
             for quad in quads {
                 crate::engine::outline::push_face(quad, vertices, indices);
             }
@@ -684,7 +684,7 @@ impl Mining {
         };
         let at = self.outline_at(origin, cell, block);
         let mut bars = Bars::default();
-        if let Some(quads) = model_quads(block, cell, at, lid, self.rack_anchor(cell)) {
+        if let Some(quads) = model_quads(block, cell, at, lid, self.rack_anchor(cell), Faces::Seen) {
             for quad in quads {
                 frame_quad(quad.map(glam::Vec3::from), &mut bars);
             }
@@ -956,13 +956,22 @@ impl Mining {
 /// is not cracked part by part is outlined whole: **a lean-to is one thing**,
 /// put down and fallen in as all fifteen cells together, so the outline of
 /// the cell aimed at would frame a slice of a hut that comes down whole.
+///
+/// `faces` says which of a model's faces: `Seen` was the frames' (a frame
+/// round a buried face came through the part in front of it), `Drawn` is
+/// the silhouette's.
 fn model_quads(
     block: BlockId,
     cell: (i32, i32, i32),
     at: [f32; 3],
     lid: Option<f32>,
     rack: Option<(i32, i32, i32)>,
+    faces: Faces,
 ) -> Option<Vec<[[f32; 3]; 4]>> {
+    let keep = |list: Vec<ModelFace>, floor: f32| match faces {
+        Faces::Seen => seen_faces(list, floor),
+        Faces::Drawn => drawn_faces(list, floor),
+    };
     let mut quads = Vec::new();
     if let Some(species) = primitive_shared::animals::Species::of_carcass(block) {
         crate::logic::animal_model::fallen_quads(
@@ -1000,9 +1009,43 @@ fn model_quads(
         let (mut vertices, mut indices) = (Vec::new(), Vec::new());
         crate::engine::mesh::lean_to_block(at, anchor_id, model_layers(), 0xFF, &mut vertices, &mut indices);
         let faces: Vec<ModelFace> = vertices.chunks_exact(4).map(|q| [0, 1, 2, 3].map(|n| (q[n].position, q[n].uv()))).collect();
-        return Some(seen_faces(faces, at[1]).into_iter().map(|face| face.map(|(corner, _)| corner)).collect());
+        return Some(keep(faces, at[1]).into_iter().map(|face| face.map(|(corner, _)| corner)).collect());
     }
-    model_faces(block, cell, at, lid, rack).map(|faces| seen_faces(faces, at[1]).into_iter().map(|face| face.map(|(corner, _)| corner)).collect())
+    model_faces(block, cell, at, lid, rack).map(|faces| keep(faces, at[1]).into_iter().map(|face| face.map(|(corner, _)| corner)).collect())
+}
+
+/// Which of a model's faces `model_quads` hands over.
+#[derive(Clone, Copy)]
+enum Faces {
+    /// The ones `seen_faces` keeps: for the old frames round every part.
+    #[cfg_attr(not(test), allow(dead_code))]
+    Seen,
+    /// Every one the mesher draws but those face down on the floor: for the
+    /// silhouette (`build_outline_into`).
+    Drawn,
+}
+
+/// **Every face the mesher draws, for the outline's mask**, bar those face
+/// down on the floor of the cell.
+///
+/// Not `seen_faces`: that one drops a face *whole* when most of it is pressed
+/// against another part, and the mask has to cover every pixel of the target
+/// that can be seen -- a pixel it misses is a hole the line is drawn round.
+/// The chest's body top, under the lid but for a strip along the front, was
+/// dropped, and the strip came out with a black line round it inside the
+/// chest (`outline_repro`, the chest). A buried face costs the outline
+/// nothing: its pixels are the target's either way, and its rim lies over
+/// the part it is buried in, where the mask keeps the band off.
+fn drawn_faces(faces: Vec<ModelFace>, floor: f32) -> Vec<ModelFace> {
+    let reach = 3.0 * crate::engine::mesh::BITE / 16.0;
+    faces
+        .into_iter()
+        .filter(|f| {
+            let c = f.map(|(p, _)| glam::Vec3::from(p));
+            let n = (c[1] - c[0]).cross(c[2] - c[1]).normalize_or_zero();
+            n != glam::Vec3::ZERO && !(n.y < -0.999 && c.iter().all(|p| (p.y - floor).abs() <= reach))
+        })
+        .collect()
 }
 
 /// **The cracks on every face of a model, buried or not**, as they were
