@@ -301,6 +301,8 @@ fn the_gauges_on_a_phone_are_bands_with_pictures_not_hairlines() {
             0.3,
             crate::ui::hud::BodyGauges { temperature_c: 15.0, comfort: primitive_shared::body::Comfort::of(15.0), hydration: 0.3, ..Default::default() },
             &Inventory::new(),
+            0.0,
+            crate::ui::lang::Language::English,
             None,
             &mut crate::ui::hud::Attention::default(),
             std::time::Instant::now(),
@@ -308,7 +310,7 @@ fn the_gauges_on_a_phone_are_bands_with_pictures_not_hairlines() {
             &mut v,
         );
         let growth = gauges.growth(widgets::PHONE_DEFAULT_SIZE);
-        let strip = layout.dp(crate::ui::hud::STAMINA_HEIGHT * growth).expect("dp");
+        let strip = layout.dp(crate::ui::hud::PHONE_ROW.fill * growth).expect("dp");
         let mark = layout.dp(crate::ui::hud::ICON_SIZE * growth).expect("dp");
         assert!((thick..=8.5).contains(&strip), "{phone_size:?}: a meter is {strip:.1} dp thick");
         assert!(mark >= picture, "{phone_size:?}: a meter's picture is {mark:.1} dp");

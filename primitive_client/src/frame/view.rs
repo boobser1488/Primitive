@@ -58,6 +58,13 @@ pub(crate) struct UiKey {
     /// them and the marks beside the health bar come and go with them, so
     /// a bandage that goes on or a cut that fades is a changed screen.
     pub(crate) wounds: u64,
+    /// The water, the tiredness, the warmth and the load, as the HUD's
+    /// rows write them. **They were missing**, and while the rows were
+    /// strips that cost only a length nobody measured against the last
+    /// frame; a row writes its reading as a number now, and a number
+    /// that waited for a stride of stamina to be redrawn was a reading
+    /// that said 48 while the jug went down to 30. `f32::to_bits` each.
+    pub(crate) readings: [u32; 4],
     pub(crate) chest_screen: u64,
     /// The anvil's and the wheel's screen: open or not, what is under the
     /// pointer, the blows struck and the last verdict. **It was missing**, so

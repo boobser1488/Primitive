@@ -423,6 +423,10 @@ fn hud_pieces(w: u32, h: u32, scale: f32, touch: bool, typing: bool, language: L
         0.15,
         body,
         &primitive_shared::inventory::Inventory::new(),
+        // A staggering load, so the longest of the state rows -- a word
+        // and the kilograms -- is in the sweep in every language.
+        85.0,
+        language,
         None,
         &mut attention,
         std::time::Instant::now(),

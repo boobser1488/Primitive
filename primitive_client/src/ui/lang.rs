@@ -845,6 +845,16 @@ pub enum Msg {
     GaugeHealth,
     GaugeStamina,
     GaugeFood,
+    // ---- what is wrong, as a row on the HUD ----
+    //
+    // The states the HUD's column shows above its meters, a word each on a
+    // plate of their own colour (`hud::GaugeRow`). Short, because they
+    // share the row with a mark and, for the load, the kilograms: a word a
+    // row has to hold in all four languages at once.
+    HudWounded,
+    HudBleeding,
+    HudFracture,
+    HudOverloaded,
     // ---- the heat ----
     //
     // Said once, when the warmth gauge crosses a line, and not again
@@ -2039,6 +2049,10 @@ pub const STRINGS: &[Line] = &[
     Line { msg: Msg::GaugeAir,     en: "AIR",          simple: "AIR UNDER WATER", ru: "ВОЗДУХ", pl: "POWIETRZE" },
     Line { msg: Msg::GaugeWater,   en: "WATER",        simple: "HOW THIRSTY", ru: "ВОДА", pl: "WODA" },
     Line { msg: Msg::GaugeRest,    en: "REST",         simple: "HOW TIRED",  ru: "ОТДЫХ", pl: "ODPOCZYNEK" },
+    Line { msg: Msg::HudWounded,    en: "WOUNDED",    simple: "HURT",       ru: "РАНЕН",        pl: "RANNY" },
+    Line { msg: Msg::HudBleeding,   en: "BLEEDING",   simple: "BLEEDING",   ru: "КРОВОТЕЧЕНИЕ", pl: "KRWAWIENIE" },
+    Line { msg: Msg::HudFracture,   en: "BROKEN BONE", simple: "BROKEN BONE", ru: "ПЕРЕЛОМ",     pl: "ZŁAMANIE" },
+    Line { msg: Msg::HudOverloaded, en: "OVERLOADED", simple: "TOO HEAVY",  ru: "ПЕРЕГРУЗ",     pl: "PRZECIĄŻENIE" },
     Line { msg: Msg::GaugeHealth,  en: "HEALTH",       simple: "HOW HURT",   ru: "ЗДОРОВЬЕ", pl: "ZDROWIE" },
     Line { msg: Msg::GaugeStamina, en: "STAMINA",      simple: "RUNNING",    ru: "СИЛЫ", pl: "WYTRZYMAŁOŚĆ" },
     Line { msg: Msg::GaugeFood,    en: "FOOD",         simple: "HOW HUNGRY", ru: "ЕДА", pl: "JEDZENIE" },

@@ -154,6 +154,10 @@ pub fn build(
             .filter(|float| float.phase == logic::fishing::Phase::Fighting)
             .map(|float| float.strain),
     );
+    // **The whole load, as the pace reads it** (`frame::body`): the pack
+    // and what is worn. The HUD's overloaded row is the pace's reason
+    // written down, so it is read off the same sum.
+    let carried_kg = inventory.total_weight() + equipment.weight();
     crate::ui::style::poll();
     let key = UiKey {
         style: crate::ui::style::generation(),
@@ -177,6 +181,7 @@ pub fn build(
         console: console.ui_key(now),
         inventory_screen: inventory_screen.ui_key(),
         wounds: wounds_fingerprint(&body.injuries),
+        readings: [body.hydration.to_bits(), body.fatigue.to_bits(), body.temperature_c.to_bits(), carried_kg.to_bits()],
         chest_screen: chest_screen.ui_key(),
         station_screen: station_screen.ui_key(),
         death: death.ui_key(),
@@ -289,6 +294,8 @@ pub fn build(
             nourishment,
             body,
             inventory,
+            carried_kg,
+            settings.language,
             notice_drawn,
             hud_attention,
             now,

@@ -1,7 +1,7 @@
 use super::*;
 
 /// [`super::build_into`], with the gauges put back where they are
-/// authored (`GAUGE_PANEL`).
+/// authored (`column_panel`), carrying what the pack weighs, in English.
 ///
 /// **Most of these tests are about the stack's own layout** -- strips
 /// inside the panel, marks in their column, the notice above the belt
@@ -25,11 +25,36 @@ fn build_into(
     aspect: f32,
     out: &mut Vec<HotbarVertex>,
 ) -> GaugesDrawn {
+    build_carrying(
+        font, stamina, exhausted, breath, nourishment, body, inventory, inventory.total_weight(), notice, attention, now, aspect, out,
+    )
+}
+
+/// ...and the same, carrying `carried_kg`: the load the overloaded row is
+/// read from, which a test of that row sets without filling a pack.
+#[allow(clippy::too_many_arguments)]
+fn build_carrying(
+    font: FontAtlas,
+    stamina: f32,
+    exhausted: bool,
+    breath: f32,
+    nourishment: f32,
+    body: BodyGauges,
+    inventory: &Inventory,
+    carried_kg: f32,
+    notice: Option<(&str, f32)>,
+    attention: &mut Attention,
+    now: std::time::Instant,
+    aspect: f32,
+    out: &mut Vec<HotbarVertex>,
+) -> GaugesDrawn {
+    let touch = widgets::touch_layout();
     let drawn = super::build_into(
-        font, stamina, exhausted, breath, nourishment, body, inventory, notice, attention, now, aspect, out,
+        font, stamina, exhausted, breath, nourishment, body, inventory, carried_kg, crate::ui::lang::Language::English, notice, attention, now, aspect, out,
     );
-    if let (Some(at), _) = gauge_panel(aspect, widgets::touch_layout()) {
-        let (dx, dy) = (GAUGE_PANEL.x0 - at.x0, GAUGE_PANEL.y0 - at.y0);
+    if let (Some(at), _) = gauge_panel(aspect, touch) {
+        let authored = column_panel(touch);
+        let (dx, dy) = (authored.x0 - at.x0, authored.y0 - at.y0);
         for v in &mut out[drawn.range.clone()] {
             v.position[0] += dx;
             v.position[1] += dy;
@@ -84,6 +109,11 @@ fn a_player_is_told_when_the_heat_turns_and_not_every_time_it_wavers() {
 
 fn painter() -> Painter {
     Painter::new(FontAtlas::for_test())
+}
+
+/// The row nearest the corner, where a test draws one meter on its own.
+fn first_row() -> Rect {
+    row_rect(0, widgets::touch_layout())
 }
 
 /// The yard's own vertices, as offsets from the middle of the dial.
@@ -362,7 +392,7 @@ fn a_comfortable_player_is_shown_no_temperature_gauge() {
     use primitive_shared::body::{self, Comfort};
 
     let mut comfortable = painter();
-    temperature_gauge(&mut comfortable, BodyGauges::default());
+    temperature_gauge(&mut comfortable, first_row(), BodyGauges::default());
     assert!(
         comfortable.vertices.is_empty(),
         "a comfortable player got a gauge telling them so",
@@ -371,6 +401,7 @@ fn a_comfortable_player_is_shown_no_temperature_gauge() {
     let mut drifting = painter();
     temperature_gauge(
         &mut drifting,
+        first_row(),
         BodyGauges {
             temperature_c: body::COMFORT_LOW - 1.0,
             // Still `Comfortable` at this temperature -- the server
@@ -386,27 +417,34 @@ fn a_comfortable_player_is_shown_no_temperature_gauge() {
     );
 }
 
-/// The thermometer is as long as the strips it is stacked with, and
+/// The thermometer is as long as the fills it is stacked with, and
 /// no longer.
 ///
-/// It used to stop short of the readout column, where its degrees
-/// were written; with no figure it runs the strips' full width -- and
-/// a tube past their right end would be the one meter sticking out of
-/// the panel. Drawn, not reasoned about: at `SCALDING` the mercury is
-/// as long as it gets.
+/// A tube past their right end would be the one meter running into the
+/// column of readings. Drawn, not reasoned about: at `SCALDING` the
+/// mercury is as long as it gets. The degrees written after it are text,
+/// and are left out of the measure -- they are the reading, at the end
+/// of the row where every reading is.
 #[test]
 fn the_thermometer_is_as_long_as_the_strips_under_it() {
     let mut p = painter();
     temperature_gauge(
         &mut p,
+        first_row(),
         BodyGauges {
             temperature_c: primitive_shared::body::SCALDING,
             comfort: primitive_shared::body::Comfort::of(primitive_shared::body::SCALDING),
             ..Default::default()
         },
     );
-    let right = p.vertices.iter().map(|v| v.position[0]).fold(f32::MIN, f32::max);
-    let strips_end = BAR_LEFT + BAR_WIDTH;
+    let right = p
+        .vertices
+        .chunks(6)
+        .filter(|q| q[0].tex_layer == crate::ui::hotbar::UNTEXTURED && q[0].tint != ROW_PLATE)
+        .flatten()
+        .map(|v| v.position[0])
+        .fold(f32::MIN, f32::max);
+    let strips_end = fill_track(first_row(), DESKTOP_ROW).x1;
     assert!(
         (right - strips_end).abs() < 1e-5,
         "the thermometer ends at {right}, the strips at {strips_end}",
@@ -420,7 +458,7 @@ fn the_mercury_climbs_with_the_temperature_and_says_which_way() {
     use primitive_shared::body::{self, Comfort};
     let level = |c: f32| {
         let mut p = painter();
-        temperature_gauge(&mut p, BodyGauges { temperature_c: c, comfort: Comfort::of(c), ..Default::default() });
+        temperature_gauge(&mut p, first_row(), BodyGauges { temperature_c: c, comfort: Comfort::of(c), ..Default::default() });
         let fill = mercury(c, Comfort::of(c));
         // The mercury in the tube: the quad of its colour that is
         // longer than the bulb is wide.
@@ -473,8 +511,8 @@ fn hunger_and_thirst_are_marked_with_a_stomach_and_a_drop() {
         draw(&mut p);
         p.into_vertices().iter().filter_map(|v| widgets::piece_of(skin, v.tex_layer)).collect::<Vec<_>>()
     };
-    assert!(layers(&|p| nourishment_bar(p, 0.5)).contains(&Piece::Stomach), "hunger's strip has no stomach");
-    assert!(layers(&|p| hydration_bar(p, 0.5)).contains(&Piece::Drop), "thirst's strip has no drop");
+    assert!(layers(&|p| nourishment_bar(p, first_row(), 0.5)).contains(&Piece::Stomach), "hunger's strip has no stomach");
+    assert!(layers(&|p| hydration_bar(p, first_row(), 0.5)).contains(&Piece::Drop), "thirst's strip has no drop");
     let key: Vec<_> = GAUGE_LEGEND.iter().filter_map(|g| g.picture).collect();
     assert_eq!(
         key,
@@ -482,11 +520,14 @@ fn hunger_and_thirst_are_marked_with_a_stomach_and_a_drop() {
         "the key draws other pictures than the strips"
     );
     // ...and every strip beside a meter draws its own picture.
-    assert!(layers(&|p| stamina_bar(p, 0.5, false)).contains(&Piece::Stamina), "stamina's strip has no bolt");
+    assert!(layers(&|p| stamina_bar(p, first_row(), 0.5, false)).contains(&Piece::Stamina), "stamina's strip has no bolt");
     // Without the skin, the cells: a mark is never simply missing.
     let mut bare = painter();
-    nourishment_bar(&mut bare, 0.5);
-    assert!(bare.into_vertices().iter().all(|v| v.tex_layer == crate::ui::hotbar::UNTEXTURED));
+    nourishment_bar(&mut bare, first_row(), 0.5);
+    // In the mark's own place at the left of the row: the reading at the
+    // other end is letters, and letters are textured.
+    let mark_right = mark_centre(first_row(), DESKTOP_ROW).0 + ICON_SIZE;
+    assert!(bare.into_vertices().iter().filter(|v| v.position[0] <= mark_right).all(|v| v.tex_layer == crate::ui::hotbar::UNTEXTURED));
 }
 
 /// The gauges' panel stands beside the belt, on its floor, and on the
@@ -577,35 +618,30 @@ fn the_gauge_panel_is_clear_of_every_thumb_button_on_both_phones() {
     }
 }
 
-/// The top strip stands exactly as proud as `STACK_TOP` says.
+/// **The thermometer stands inside its own row's plate**, bulb and all.
 ///
-/// The thermometer's bulb is a mark tall and its strip is thinner, so
-/// the bulb stands proud of the strip on both sides. That the proud
-/// edge fits the gap is asserted at build time, beside the
-/// constants. What cannot be asserted there is that the thing
-/// actually *drawn* stands exactly that proud -- and it is that
-/// number, through `STACK_TOP`, which everything above the gauges
-/// is placed against.
+/// The bulb is a mark tall and the tube is thinner than a fill, and the
+/// old column was placed against how far the bulb stood proud of its
+/// strip (`STACK_TOP`). A row is the mark and its plate round it, so the
+/// property now is simpler and stricter: nothing the temperature draws
+/// leaves its row, at either end of the scale, on either shape.
 #[test]
-fn the_top_strip_stands_exactly_as_proud_as_the_stack_top_says() {
-    let mut p = painter();
-    temperature_gauge(
-        &mut p,
-        BodyGauges {
-            temperature_c: primitive_shared::body::FREEZING,
-            comfort: primitive_shared::body::Comfort::of(primitive_shared::body::FREEZING),
-            ..Default::default()
-        },
-    );
-    let (low, high) = vertical_extent(&p.vertices);
-    let (strip_low, strip_high) = band_above(BANDS_ABOVE - 1);
-    assert!(
-        (high - STACK_TOP).abs() < 1e-6
-            && (high - strip_high - THERMOMETER_PROUD).abs() < 1e-6,
-        "the top strip is drawn {low}..{high} against a band \
-         {strip_low}..{strip_high} and a bulb said to stand \
-         {THERMOMETER_PROUD} proud",
-    );
+fn the_thermometer_stands_inside_its_own_row() {
+    for touch in [false, true] {
+        on_shape(touch, || {
+            for celsius in [primitive_shared::body::FREEZING, primitive_shared::body::SCALDING] {
+                let mut p = painter();
+                let row = first_row();
+                temperature_gauge(&mut p, row, BodyGauges { temperature_c: celsius, comfort: primitive_shared::body::Comfort::of(celsius), ..Default::default() });
+                let (low, high) = vertical_extent(&p.vertices);
+                let (left, right) = horizontal_extent(&p.vertices);
+                assert!(
+                    low >= row.y0 - 1e-6 && high <= row.y1 + 1e-6 && left >= row.x0 - 1e-6 && right <= row.x1 + 1e-6,
+                    "touch {touch}, {celsius} degrees: the thermometer is drawn {left}..{right} x {low}..{high}, its row is {row:?}",
+                );
+            }
+        });
+    }
 }
 
 /// A moment `ms` after an arbitrary start.
@@ -1042,7 +1078,10 @@ fn the_counts_on_the_hotbar_do_not_fade_with_the_gauges() {
     let mut vertices = Vec::new();
     for at in [moment(0), moment(20_000)] {
         vertices.clear();
-        build_into(
+        // Carried as nothing: forty-two stones are a load past running,
+        // and the overloaded row would rightly hold the gauges up -- the
+        // count is what this is about, not the weight of it.
+        build_carrying(
             FontAtlas::for_test(),
             1.0,
             false,
@@ -1050,6 +1089,7 @@ fn the_counts_on_the_hotbar_do_not_fade_with_the_gauges() {
             1.0,
             all_well(),
             &stocked,
+            0.0,
             None,
             &mut attention,
             at,
@@ -1201,98 +1241,79 @@ fn the_stack_stays_on_a_phone_screen_at_the_size_it_is_played_at() {
     assert!(top < 0.0, "at size {scale} the stack reaches {top}");
 }
 
+/// **No two rows overlap, and every row is inside the column**, on a
+/// desktop and on a phone, at every place a row can be.
+///
+/// The bug the old bands were written to stop coming back -- a strip that
+/// spelled out its own offset and landed on the hotbar -- has the same
+/// shape here: a row placed anywhere but by `row_rect` would be a row that
+/// can land on its neighbour or hang out of the column the belt, the chat
+/// and the thumbs keep clear of.
 #[test]
-fn no_meter_lands_on_the_hotbar_or_on_another_meter() {
-    // **The bug this exists to stop coming back.** Every thin strip
-    // used to spell out its own offset from the health gauge, and
-    // the fourth one added put itself straight through the top row
-    // of hotbar slots -- visible instantly in play and invisible to
-    // every test there was, because no test knew where the strips
-    // were supposed to be.
-    //
-    // Now they are placed by `band_below`/`band_above` and this
-    // checks the two things that can go wrong with a band: it can
-    // reach the hotbar, and it can land on its neighbour.
-    let mut used: Vec<(f32, f32)> = Vec::new();
-    for n in 0..BANDS_BELOW {
-        used.push(band_below(n));
-    }
-    // Water, breath, temperature.
-    for n in 0..BANDS_ABOVE {
-        used.push(band_above(n));
-    }
-    for &(y0, y1) in &used {
-        assert!(
-            y0 > HOTBAR_TOP,
-            "a meter at {y0}..{y1} is drawn over the hotbar (top {HOTBAR_TOP})"
-        );
-        assert!(y1 > y0, "a meter with no height");
-    }
-    for (i, &a) in used.iter().enumerate() {
-        for &b in used.iter().skip(i + 1) {
+fn no_two_rows_overlap_and_every_row_is_inside_the_column_on_both_shapes() {
+    for touch in [false, true] {
+        let panel = column_panel(touch);
+        let rows: Vec<Rect> = (0..MOST_ROWS).map(|i| row_rect(i, touch)).collect();
+        for (i, a) in rows.iter().enumerate() {
             assert!(
-                a.1 <= b.0 || b.1 <= a.0,
-                "two meters overlap: {a:?} and {b:?}"
+                a.x0 >= panel.x0 - 1e-6 && a.x1 <= panel.x1 + 1e-6 && a.y0 >= panel.y0 - 1e-6 && a.y1 <= panel.y1 + 1e-6,
+                "touch {touch}: row {i} at {a:?} is outside the column {panel:?}",
             );
+            assert!(a.height() > 0.0, "touch {touch}: row {i} has no height");
+            for (k, b) in rows.iter().enumerate().skip(i + 1) {
+                assert!(
+                    a.y1 < b.y0 || b.y1 < a.y0 || a.x1 < b.x0 || b.x1 < a.x0,
+                    "touch {touch}: rows {i} and {k} touch or overlap: {a:?} and {b:?}",
+                );
+            }
         }
+        // The first row is the corner's: on the floor of a desktop, under
+        // the top of a phone.
+        let corner = if touch { (rows[0].y1 - panel.y1).abs() } else { (rows[0].y0 - panel.y0).abs() };
+        assert!(corner < 1e-6, "touch {touch}: the first row is not in the column's corner");
     }
 }
 
-/// Which bands have a mark beside them, by the middle of the band.
+/// Which rows have a mark at their left, by their index out from the
+/// corner.
 ///
-/// Found by looking in the column the marks are drawn in rather
-/// than by counting quads: a mark is several quads and the count
-/// depends on the picture, which is not what any of this is about.
-fn marked_bands(vertices: &[HotbarVertex]) -> Vec<f32> {
-    let right = BAR_LEFT - ICON_GAP;
-    let left = right - ICON_SIZE - ICON_SIZE / ICON_GRID as f32;
-    // **Every vertex is snapped to the nearest band**, rather than
-    // grouped around whichever one the loop happened to see first.
-    //
-    // The first version did the latter and was quietly fragile: a
-    // mark is `ICON_SIZE` tall and the bands are only a hair
-    // further apart than that, so the top row of one mark and the
-    // bottom row of the mark above it are less than a band apart --
-    // and which of them became "the centre" decided whether the two
-    // were counted as one. It gave the right answer for six meters
-    // and the wrong one for seven, which is the worst way for a
-    // helper to be wrong: it reads as the feature being broken.
-    let bands: Vec<f32> = (0..BANDS_BELOW)
-        .map(band_below)
-        .chain((0..BANDS_ABOVE).map(band_above))
-        .map(|(y0, y1)| (y0 + y1) * 0.5)
-        .collect();
-    let mut centres: Vec<f32> = Vec::new();
+/// Found by looking in the place the marks are drawn rather than by
+/// counting quads: a mark is several quads and the count depends on the
+/// picture, which is not what any of this is about. The plate's corners
+/// are at the row's ends and the groove starts past the mark, so the only
+/// thing in that place is the mark -- or the thermometer's bulb and the
+/// root of its tube, which are the warmth's mark.
+fn marked_rows(vertices: &[HotbarVertex]) -> Vec<usize> {
+    let (x, _) = mark_centre(first_row(), DESKTOP_ROW);
+    let (left, right) = (x - ICON_SIZE / 2.0, x + ICON_SIZE / 2.0 + ICON_SIZE / ICON_GRID as f32);
+    let mut marked: Vec<usize> = Vec::new();
     for v in vertices {
         if v.position[0] < left - 1e-4 || v.position[0] > right + 1e-4 {
             continue;
         }
-        let y = v.position[1];
-        let Some(&band) = bands
-            .iter()
-            .min_by(|a, b| (*a - y).abs().partial_cmp(&(*b - y).abs()).unwrap())
-        else {
+        let Some(index) = (0..MOST_ROWS).find(|&i| {
+            let row = row_rect(i, false);
+            v.position[1] >= row.y0 - 1e-4 && v.position[1] <= row.y1 + 1e-4
+        }) else {
             continue;
         };
-        if !centres.iter().any(|c: &f32| (c - band).abs() < 1e-6) {
-            centres.push(band);
+        if !marked.contains(&index) {
+            marked.push(index);
         }
     }
-    centres.sort_by(|a, b| a.partial_cmp(b).unwrap());
-    centres
+    marked.sort();
+    marked
 }
 
 /// Every meter on screen carries its own mark, and a meter that is
-/// not on screen carries none.
+/// not on screen carries none -- **and leaves no hole**.
 ///
-/// **The second half is the one worth a test.** Breath and
-/// temperature come and go, and a mark left behind for a strip that
-/// is not drawn would be a picture of nothing, floating in the gap
-/// where a bar used to be. That cannot happen while each mark is
-/// drawn by the function that draws its meter -- which is what this
-/// is really asserting, from the outside.
+/// The marks are found in rows 0, 1, 2... with none skipped: the column
+/// shrinks to what is on screen rather than keeping a place for breath and
+/// warmth while they are not there, the comb with teeth missing the old
+/// bands drew.
 #[test]
-fn a_meter_is_marked_exactly_when_it_is_on_screen() {
+fn a_meter_is_marked_exactly_when_it_is_on_screen_and_leaves_no_hole_when_it_is_not() {
     // Cold, thirsty and *tired*: all six meters have something to
     // say, which is what the first half of this test is about.
     // Tiredness has to be past `REST_SHOWS_AT` for the same reason
@@ -1318,37 +1339,20 @@ fn a_meter_is_marked_exactly_when_it_is_on_screen() {
         downed: None,
         red: crate::ui::downed::Red::default(),
     };
-    let everything = stack_at(
-        &mut Attention::default(),
-        std::time::Instant::now(),
-        0.5,
-        0.4,
-        0.5,
-        cold,
-    );
-    let marks = marked_bands(&everything);
-    assert_eq!(
-        marks.len(),
-        BANDS_ABOVE + BANDS_BELOW,
-        "not every meter on screen has a mark: {marks:?}",
-    );
+    let everything = stack_at(&mut Attention::default(), std::time::Instant::now(), 0.5, 0.4, 0.5, cold);
+    assert_eq!(marked_rows(&everything), (0..6).collect::<Vec<_>>(), "not every meter on screen has a mark");
 
     // Air full, the body comfortable and the player rested: three
     // meters gone, and their three marks with them.
-    let quiet = stack_at(
-        &mut Attention::default(),
-        std::time::Instant::now(),
-        0.5,
-        1.0,
-        0.5,
-        all_well_but_thirsty(),
-    );
-    let quiet_marks = marked_bands(&quiet);
-    assert_eq!(
-        quiet_marks.len(),
-        BANDS_ABOVE + BANDS_BELOW - 3,
-        "a mark was drawn beside a meter that is not there: {quiet_marks:?}",
-    );
+    let quiet = stack_at(&mut Attention::default(), std::time::Instant::now(), 0.5, 1.0, 0.5, all_well_but_thirsty());
+    assert_eq!(marked_rows(&quiet), vec![0, 1, 2], "a mark was drawn beside a meter that is not there");
+
+    // Cold, and only cold: the thermometer is the fourth row, straight
+    // above the water, not the sixth with two empty places under it.
+    let only_cold = BodyGauges { fatigue: 0.0, ..cold };
+    let drawn = stack_at(&mut Attention::default(), std::time::Instant::now(), 0.5, 1.0, 0.5, only_cold);
+    assert_eq!(marked_rows(&drawn), vec![0, 1, 2, 3], "the column kept a hole where breath and rest are not");
+    assert_eq!(column(1.0, &only_cold, 0.0)[3], GaugeRow::Warmth);
 }
 
 /// Comfortable, breathing, and short of water -- so the stack is up
@@ -1360,14 +1364,13 @@ fn all_well_but_thirsty() -> BodyGauges {
     }
 }
 
-/// No two marks touch, and the lowest clears the hotbar.
+/// No two marks touch, and the lowest is on the column's floor, not
+/// under it.
 ///
-/// Asserted at build time as a relation between constants, and here
-/// against what is actually drawn -- which is the half that can go
-/// wrong on its own, because a mark is centred on its strip and the
-/// strips are placed by two different functions.
+/// Asserted at build time as a relation between constants (a mark is no
+/// taller than a plate), and here against what is actually drawn.
 #[test]
-fn the_marks_beside_the_meters_touch_neither_each_other_nor_the_hotbar() {
+fn the_marks_beside_the_meters_touch_neither_each_other_nor_the_belt() {
     let vertices = stack_at(
         &mut Attention::default(),
         std::time::Instant::now(),
@@ -1390,30 +1393,19 @@ fn the_marks_beside_the_meters_touch_neither_each_other_nor_the_hotbar() {
             red: crate::ui::downed::Red::default(),
         },
     );
-    let right = BAR_LEFT - ICON_GAP;
-    let left = right - ICON_SIZE - ICON_SIZE / ICON_GRID as f32;
-    let mut lowest = f32::MAX;
-    for v in &vertices {
-        if v.position[0] >= left - 1e-4 && v.position[0] <= right + 1e-4 {
-            lowest = lowest.min(v.position[1]);
-        }
-    }
-    assert!(
-        lowest > HOTBAR_TOP,
-        "the lowest mark reaches {lowest}, over a hotbar whose top is {HOTBAR_TOP}",
-    );
-
-    // Six marks at six band centres, each one no taller than the
-    // pitch it is stacked at -- which is what stops it touching its
-    // neighbour.
-    let centres = marked_bands(&vertices);
+    let (x, _) = mark_centre(first_row(), DESKTOP_ROW);
+    let (left, right) = (x - ICON_SIZE / 2.0, x + ICON_SIZE / 2.0);
+    let lowest = vertices
+        .iter()
+        .filter(|v| v.position[0] >= left - 1e-4 && v.position[0] <= right + 1e-4)
+        .fold(f32::MAX, |low, v| low.min(v.position[1]));
+    assert!(lowest >= GAUGE_PANEL.y0 - 1e-6, "the lowest mark reaches {lowest}, under the column's floor at {}", GAUGE_PANEL.y0);
+    // Marks at row centres, each one no taller than the pitch it is
+    // stacked at -- which is what stops it touching its neighbour.
+    let centres: Vec<f32> = marked_rows(&vertices).into_iter().map(|i| row_rect(i, false).centre_y()).collect();
+    assert_eq!(centres.len(), 5, "five meters were up and {} were marked", centres.len());
     for pair in centres.windows(2) {
-        assert!(
-            pair[1] - pair[0] >= ICON_SIZE,
-            "two marks at {} and {} are closer than a mark is tall",
-            pair[0],
-            pair[1],
-        );
+        assert!(pair[1] - pair[0] >= ICON_SIZE, "two marks at {} and {} are closer than a mark is tall", pair[0], pair[1]);
     }
 }
 
@@ -1698,9 +1690,7 @@ fn a_notice_sits_clear_of_the_hotbar_and_the_crosshair() {
 /// test that guards the wrong two things.
 ///
 /// Measured on what is drawn rather than on the offset, because the
-/// offset was the thing that was wrong. That `STACK_TOP` is where
-/// the gauges really end is `a_figure_stays_inside_the_gap_around_its_strip`'s
-/// to say.
+/// offset was the thing that was wrong.
 #[test]
 fn a_notice_is_not_printed_across_the_gauges() {
     let mut p = painter();
@@ -1736,7 +1726,16 @@ fn the_first_minutes_line_clears_the_gauges_the_notice_and_the_belt() {
         let mut p = painter();
         first_minute_line(&mut p, language.text(crate::ui::lang::Msg::StepStone));
         let (low, high) = vertical_extent(&p.vertices);
-        assert!(low > STACK_TOP, "{language:?}: the line starts at {low}, over gauges reaching {STACK_TOP}");
+        // The column stands in the corner beside the belt now, so "clear
+        // of the gauges" is a question in both directions, on the glass:
+        // the line and the column, at its tallest, may share a row or a
+        // column of the screen, never both.
+        let (left, right) = horizontal_extent(&p.vertices);
+        for aspect in [4.0f32 / 3.0, 16.0 / 9.0, 21.0 / 9.0] {
+            let column = gauges_on_glass(aspect, 1.0, false).expect("the shipped sheet shows the gauges");
+            let apart = low >= column.y1 || high <= column.y0 || left >= column.x1 || right <= column.x0;
+            assert!(apart, "{language:?} at {aspect}: the line spans {left}..{right} x {low}..{high}, over the column {column:?}");
+        }
         assert!(
             low > NOTICE_Y + NOTICE_HALF_HEIGHT,
             "{language:?}: the line starts at {low}, on the notice's plate which reaches {}",
@@ -1785,7 +1784,10 @@ fn the_first_minutes_line_on_a_small_window_is_a_whole_pixel_a_font_pixel_on_the
             assert!((left - left.round()).abs() < 1e-2, "{language:?}: a glyph starting {left}, between two pixels");
         }
         let (low, high) = vertical_extent(&p.vertices);
-        assert!(low > STACK_TOP, "{language:?}: the grown line came down onto the gauges");
+        let (left, right) = horizontal_extent(&p.vertices);
+        let column = gauges_on_glass(screen.aspect, 1.0, false).expect("the shipped sheet shows the gauges");
+        let apart = low >= column.y1 || high <= column.y0 || left >= column.x1 || right <= column.x0;
+        assert!(apart, "{language:?}: the grown line came down onto the gauges");
         assert!(low > NOTICE_Y + NOTICE_HALF_HEIGHT, "{language:?}: the grown line came down onto the notice");
         assert!(high < 0.0, "{language:?}: the grown line reaches the crosshair");
         let widest = p.vertices.iter().fold(0.0f32, |so_far, v| so_far.max(v.position[0].abs()));
@@ -1858,3 +1860,231 @@ fn the_stick_is_drawn_under_the_walking_thumb_and_at_rest_in_its_corner() {
     );
 }
 
+/// Runs `body` with the layout answering as a phone's would, or as a
+/// desktop's, and puts it back afterwards.
+fn on_shape<T>(touch: bool, body: impl FnOnce() -> T) -> T {
+    if touch {
+        widgets::as_a_phone(body)
+    } else {
+        body()
+    }
+}
+
+/// **A row on a monitor is the size the owner settled on**: bigger than
+/// the strips were -- «сделай шкалы голода воды и энергии побольше» -- and
+/// thinner than Rust's own -- «сделай в стиле раст но не такими толстыми».
+/// Sixteen to eighteen pixels a row on a 1080-line screen at INTERFACE
+/// SIZE 1, its fill thicker than the seven-and-a-half-pixel strip, and the
+/// column really drawn at that size there, not shrunk to fit by the belt.
+#[test]
+fn a_row_on_a_1080_line_monitor_is_bigger_than_a_strip_and_thinner_than_rust_s() {
+    let (at, anchor) = gauge_panel(16.0 / 9.0, false);
+    let drawn = GaugesDrawn { range: 0..0, anchor, left: at.map(|at| at.x0) };
+    let pixels = DESKTOP_ROW.height * drawn.growth(1.0) * 540.0;
+    assert!((16.0..=18.0).contains(&pixels), "a row is {pixels:.1} pixels tall at 1080 lines");
+    let fill = DESKTOP_ROW.fill * drawn.growth(1.0) * 540.0;
+    assert!(fill >= 7.5 * 1.3, "a fill is {fill:.1} pixels, hardly thicker than the strips were");
+    // ...and its words a font pixel to a screen pixel, the smallest the
+    // face is drawn clean at.
+    let font_pixel = widgets::PIXEL * DESKTOP_ROW.words * 540.0;
+    assert!((font_pixel - 1.0).abs() < 0.02, "a font pixel is {font_pixel:.2} screen pixels in a row");
+}
+
+/// **On a phone the column is no bigger on the glass than the strips'
+/// panel was**, with every meter up -- the owner's «слишком массивный»
+/// was about this very block -- and its fill and its marks are no smaller
+/// than the strips' (`PHONE_STRIP_DP`, `ICON_SIZE`), which is the other
+/// complaint, «полоски слишком маленькие».
+#[test]
+fn six_meters_on_a_phone_take_no_more_glass_than_the_six_strips_did() {
+    // The strips' panel, in dp, as the strips were cut: six bands of 0.014
+    // at a pitch of 0.032, its marks and pads -- 0.2138 by 0.428 authored,
+    // grown so that 0.014 was `PHONE_STRIP_DP`.
+    let dp = |authored: f32| authored / PHONE_ROW.fill * PHONE_STRIP_DP;
+    let (strips_tall, strips_wide) = (0.2138 / 0.014 * 7.5, 0.428 / 0.014 * 7.5);
+    let six = dp(6.0 * PHONE_ROW.pitch() - PHONE_ROW.gap);
+    let wide = dp(PHONE_ROW.width);
+    assert!(six <= strips_tall, "six rows are {six:.0} dp tall, the strips' panel was {strips_tall:.0}");
+    assert!(wide <= strips_wide, "a row is {wide:.0} dp wide, the strips' panel was {strips_wide:.0}");
+    assert!((dp(PHONE_ROW.fill) - PHONE_STRIP_DP).abs() < 1e-4, "a fill is not the strip's thickness");
+    assert!(dp(ICON_SIZE) >= 15.0, "a mark is {:.1} dp", dp(ICON_SIZE));
+}
+
+/// **A state's row is up exactly while it is true**, and says the most
+/// particular thing there is to say.
+///
+/// A whole body under a light load has no state; a bruise is «Ранен»; a cut
+/// that bleeds is «Кровотечение» and not «Ранен» as well; a broken bone is
+/// «Перелом»; and a load is a row from the line where running stops, its
+/// stage carried in the row so its plate can say yellow, orange or red.
+#[test]
+fn a_state_row_is_up_exactly_while_it_is_true() {
+    use primitive_shared::injury::{Injuries, Kind, Part};
+    use primitive_shared::load::{Burden, CARRY_CAPACITY_KG, FREE_CARRY_KG, STAGGER_KG, WALK_ONLY_KG};
+    let with = |injuries: Injuries| BodyGauges { injuries, ..all_well() };
+    assert!(states(&all_well(), 0.0).is_empty(), "a whole body with nothing on its back has a state");
+    assert!(states(&all_well(), FREE_CARRY_KG + 5.0).is_empty(), "a laden walk is called overloaded");
+
+    let mut bruised = Injuries::default();
+    bruised.inflict(Part::Torso, Kind::Bruise, 0.4);
+    assert_eq!(states(&with(bruised), 0.0), vec![GaugeRow::Wounded], "a bruise is not «Ранен»");
+
+    let mut cut = Injuries::default();
+    cut.inflict(Part::LeftArm, Kind::Cut, 0.9);
+    assert!(cut.is_bleeding(), "the fixture's cut does not bleed");
+    assert_eq!(states(&with(cut), 0.0), vec![GaugeRow::Bleeding], "a bleeding cut is not a bleeding row alone");
+
+    let mut broken = Injuries::default();
+    broken.inflict(Part::RightLeg, Kind::Fracture, 0.8);
+    assert_eq!(states(&with(broken), 0.0), vec![GaugeRow::Fracture], "a broken leg is not «Перелом» alone");
+
+    for (kg, stage) in [
+        (WALK_ONLY_KG + 1.0, Burden::Heavy),
+        (STAGGER_KG + 1.0, Burden::Staggering),
+        (CARRY_CAPACITY_KG + 1.0, Burden::Immovable),
+    ] {
+        assert_eq!(states(&all_well(), kg), vec![GaugeRow::Overloaded(stage)], "{kg} kg is not {stage:?}");
+    }
+    // ...each stage in its own colour.
+    let plates: Vec<[f32; 4]> = [Burden::Heavy, Burden::Staggering, Burden::Immovable].map(|b| state_look(GaugeRow::Overloaded(b)).1).to_vec();
+    assert_eq!(plates, vec![STATE_HEAVY, STATE_STAGGERING, STATE_IMMOVABLE]);
+}
+
+/// **The states stand on the far side of every meter**, so a meter never
+/// moves because a cut started bleeding -- and they are drawn, and gone
+/// again, with what they say.
+#[test]
+fn the_states_stand_past_the_meters_and_come_and_go_with_the_body() {
+    use primitive_shared::injury::{Injuries, Kind, Part};
+    let mut hurt = Injuries::default();
+    hurt.inflict(Part::LeftArm, Kind::Cut, 0.9);
+    hurt.inflict(Part::RightLeg, Kind::Fracture, 0.8);
+    let body = BodyGauges { injuries: hurt, hydration: 0.5, ..all_well() };
+    let rows = column(0.5, &body, 85.0);
+    let first_state = rows.iter().position(|r| r.is_state()).expect("no state row");
+    assert!(rows[first_state..].iter().all(|r| r.is_state()), "a meter stands past a state: {rows:?}");
+    assert_eq!(&rows[..4], &[GaugeRow::Food, GaugeRow::Stamina, GaugeRow::Water, GaugeRow::Air], "the meters moved for the states");
+    assert_eq!(rows.len(), 7, "three states were true and the column holds {rows:?}");
+
+    // Drawn: the words are on the glass while the states are true and not after.
+    let words = |body: BodyGauges, kg: f32| {
+        let (_, lines) = widgets::while_recording_text(|| {
+            let mut out = Vec::new();
+            build_carrying(FontAtlas::for_test(), 1.0, false, 1.0, 0.8, body, &Inventory::new(), kg, None, &mut Attention::default(), moment(0), 16.0 / 9.0, &mut out);
+        });
+        lines.into_iter().map(|l| l.text).collect::<Vec<_>>()
+    };
+    let english = |msg| crate::ui::lang::Language::English.text(msg).to_string();
+    let up = words(body, 85.0);
+    for msg in [crate::ui::lang::Msg::HudBleeding, crate::ui::lang::Msg::HudFracture, crate::ui::lang::Msg::HudOverloaded] {
+        assert!(up.contains(&english(msg)), "{msg:?} is not written while it is true: {up:?}");
+    }
+    let well = words(BodyGauges { hydration: 0.5, ..all_well() }, 10.0);
+    for msg in [crate::ui::lang::Msg::HudBleeding, crate::ui::lang::Msg::HudFracture, crate::ui::lang::Msg::HudOverloaded, crate::ui::lang::Msg::HudWounded] {
+        assert!(!well.contains(&english(msg)), "{msg:?} is written for a body it is not true of: {well:?}");
+    }
+}
+
+/// **Every reading and every state's word is inside its plate, in all four
+/// languages, on both shapes** -- the longest words there are, beside the
+/// widest numbers: «КРОВОТЕЧЕНИЕ», «PRZECIĄŻENIE» and a hundred and ten
+/// kilograms, a hundred per cent, and the degrees.
+///
+/// A reading that ran off its plate would be a number on the world, which
+/// over snow is no number at all; a word that ran into the kilograms would
+/// be one smear.
+#[test]
+fn every_reading_and_word_fits_inside_its_plate_in_all_four_languages() {
+    use crate::ui::lang::Language;
+    use primitive_shared::load::Burden;
+    for touch in [false, true] {
+        on_shape(touch, || {
+            let shape = row_shape_for(touch);
+            let row = first_row();
+            for language in Language::ALL.iter().copied() {
+                let mut drawings = Vec::new();
+                for state in [GaugeRow::Overloaded(Burden::Immovable), GaugeRow::Wounded, GaugeRow::Fracture, GaugeRow::Bleeding] {
+                    let (_, lines) = widgets::while_recording_text(|| state_row(&mut painter(), row, shape, state, 110.0, language));
+                    drawings.push((format!("{state:?}"), lines));
+                }
+                for (name, draw) in [
+                    ("a full meter", Box::new(|p: &mut Painter| nourishment_bar(p, row, 1.0)) as Box<dyn Fn(&mut Painter)>),
+                    ("the warmth", Box::new(|p: &mut Painter| temperature_gauge(p, row, BodyGauges { temperature_c: 46.0, comfort: primitive_shared::body::Comfort::of(46.0), ..Default::default() }))),
+                ] {
+                    let (_, lines) = widgets::while_recording_text(|| draw(&mut painter()));
+                    drawings.push((name.to_string(), lines));
+                }
+                // The descender rows hang below the capitals that are
+                // centred on the plate, and a reading or a capital word
+                // never puts ink in them.
+                let down = widgets::PIXEL * shape.words * (crate::engine::font::GLYPH_HEIGHT - crate::engine::font::CAP_HEIGHT) as f32;
+                for (name, lines) in drawings {
+                    assert!(!lines.is_empty(), "{language:?}, touch {touch}: {name} wrote nothing");
+                    for line in &lines {
+                        let r = line.rect;
+                        assert!(
+                            r.x0 >= row.x0 + shape.inset - 1e-5 && r.x1 <= row.x1 - shape.inset + 1e-5 && r.y1 <= row.y1 + 1e-5 && r.y0 >= row.y0 - down,
+                            "{language:?}, touch {touch}: {name}'s {:?} at {r:?} is off its plate {row:?}",
+                            line.text,
+                        );
+                    }
+                    for (i, a) in lines.iter().enumerate() {
+                        for b in lines.iter().skip(i + 1) {
+                            assert!(a.rect.x1 <= b.rect.x0 || b.rect.x1 <= a.rect.x0, "{language:?}, touch {touch}: {name}'s {:?} runs into {:?}", a.text, b.text);
+                        }
+                    }
+                }
+            }
+        });
+    }
+}
+
+/// **The alarm flashes in the row of the meter that is hurting, wherever
+/// that row has gone**: the column shrinks, so the water's row is the
+/// third out from the corner and the warmth's is the fourth when nothing
+/// stands between them -- a flash placed by the old bands would be over
+/// the wrong row or over nothing.
+#[test]
+fn the_alarm_flashes_inside_the_row_of_the_meter_that_is_hurting() {
+    use primitive_shared::body;
+    // Out of water: the third row.
+    let parched = BodyGauges { hydration: 0.0, ..all_well() };
+    // Freezing and nothing else: warmth is the fourth row, not the sixth.
+    let freezing = BodyGauges { temperature_c: body::FREEZING - 1.0, comfort: body::Comfort::Freezing, ..all_well() };
+    for (name, nourishment, gauges, index) in [("thirst", 0.5, parched, 2usize), ("the cold", 0.5, freezing, 3)] {
+        let start = moment(0);
+        let mut v = Vec::new();
+        // The flash's clock starts the first frame it is drawn; a quarter
+        // of a second on is the top of a flash.
+        for at in [start, start + std::time::Duration::from_millis(250)] {
+            v.clear();
+            build_into(FontAtlas::for_test(), 1.0, false, 1.0, nourishment, gauges, &Inventory::new(), None, &mut Attention::default(), at, 16.0 / 9.0, &mut v);
+        }
+        let flash: Vec<&HotbarVertex> = v.iter().filter(|q| q.tint[..3] == ALARM_FILL[..3] && q.tint[3] > 0.0).collect();
+        assert!(!flash.is_empty(), "{name}: nothing flashed at the top of the flash");
+        let row = row_rect(index, false);
+        assert!(
+            flash.iter().all(|q| q.position[1] >= row.y0 && q.position[1] <= row.y1 && q.position[0] >= row.x0 && q.position[0] <= row.x1),
+            "{name}: the flash is not inside row {index}, {row:?}",
+        );
+    }
+}
+
+/// **A state holds the column up for as long as it is true**: a cut that
+/// goes on bleeding, or a load past running, with every meter full, is
+/// still on the screen minutes later -- a state that faded with the full
+/// meters would only ever be seen beside some other trouble.
+#[test]
+fn a_state_holds_the_column_up_however_long_it_lasts() {
+    use primitive_shared::injury::{Injuries, Kind, Part};
+    let mut cut = Injuries::default();
+    cut.inflict(Part::LeftArm, Kind::Cut, 0.9);
+    for (name, body, kg) in [("a bleeding cut", BodyGauges { injuries: cut, ..all_well() }, 0.0), ("a staggering load", all_well(), 85.0)] {
+        let mut attention = Attention::default();
+        for minute in 0..4u64 {
+            let mut v = Vec::new();
+            build_carrying(FontAtlas::for_test(), 1.0, false, 1.0, 1.0, body, &Inventory::new(), kg, None, &mut attention, moment(minute * 60_000), 16.0 / 9.0, &mut v);
+            assert_eq!(strongest(&v), 1.0, "{name} was faded out after {minute} minutes");
+        }
+    }
+}

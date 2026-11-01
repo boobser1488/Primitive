@@ -6900,8 +6900,16 @@ impl Menu {
         let cap = widgets::cap_height(scale);
         // From the floor up: the last gauge on the floor, the caption on
         // top, so the key stands on the same line the bars of a form do.
+        //
+        // **The column's order, which is not the same way up on both
+        // shapes**: a desktop's stands on the floor in the bottom corner
+        // with the food at its foot, a phone's hangs from the top corner
+        // with the food at its head (`hud::row_rect`). A key read the
+        // other way up from the thing it explains is the legend in a
+        // different order from the stack that this list exists to avoid.
         let mut centre_y = floor + pitch / 2.0;
-        for gauge in items.iter().rev() {
+        let upward: Vec<&hud::Gauge> = if layout.is_touch() { items.iter().collect() } else { items.iter().rev().collect() };
+        for gauge in upward {
             let side = ICON * scale;
             // **Each mark in its own meter's colour**, which turns a
             // list of names into a key: the violet moon here *is* the
