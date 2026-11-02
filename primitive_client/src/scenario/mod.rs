@@ -164,6 +164,10 @@ mod cache_tests;
 // `hollow_tests`.
 #[cfg(test)]
 mod hollow_tests;
+// A kiln and a bloomery set down, loaded and struck alight, and drawn as the
+// furnaces they are. See `furnace_tests`.
+#[cfg(test)]
+mod furnace_tests;
 // A pool against a wall laid by hand, and a pond with lily pads let out
 // through its bank. See `waterflow_tests`.
 #[cfg(test)]

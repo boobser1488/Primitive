@@ -1018,6 +1018,40 @@
 //! - **hide flap**: The hide hangs over the front edge a texel in front of it,
 //!   and its top meets the hide on the table without running over it.
 //!
+//! ## workstations/kiln.bbmodel
+//!
+//! An updraft kiln of daub, a metre of it: a course of stones the whole
+//! cell under it, a belly a sixteenth in from the footing with its corners
+//! taken off, then a shoulder and a dome each a sixteenth further in, and a
+//! collar round the flue to the top of the cell. Squat because a kiln is a
+//! chamber you fire pots in, not a chimney: wide at the belly where the fire
+//! and the ware are.
+//!
+//! - **chamber**, **chamber fire**: the back of the stoke hole, x 6..10 and
+//!   y 3..8 with the arch's crown a sixteenth higher in the middle -- exactly
+//!   where `kiln_front.png` paints its hole, so the back wall shows the dark
+//!   of the chamber cold and the fire alight. `bare` and `loaded`: drawn one
+//!   or the other, never both.
+//! - **coals**: a bed of embers on the sill, alight only.
+//! - **flue**, **flue fire**: the floor seen down the collar, x and z 5..11,
+//!   where `kiln_top.png` paints the flue's dark square.
+//! - Every box but the footing wears `hearth`, the block's own row face by
+//!   face (`mesh::furnace_block`); the footing wears `stone`.
+//!
+//! ## workstations/bloomery.bbmodel
+//!
+//! A bloomery's shaft: narrower than the kiln and straight up, a foot a
+//! sixteenth in from a stone hearth the whole cell wide, the shaft a
+//! sixteenth further in, and a rim a sixteenth thick round an open top three
+//! sixteenths deep. Clay in courses (`bloomery_side.png`), on stones.
+//!
+//! - **tap**, **tap fire**: the back of the tap hole at the foot of the
+//!   front, x 6..10 and y 2..7, where `bloomery_front.png` paints it.
+//! - **slag**: what runs out of the tap while it burns, alight only.
+//! - **charge**, **charge fire**: the ore and charcoal seen down the shaft.
+//! - **tuyere**: the clay pipe the bellows blow through, let into the east
+//!   side two sixteenths above the hearth and out to the edge of the cell.
+//!
 //! ## misc/drying_rack.bbmodel
 //!
 //! Draws a drying rack: the frame always, the skin if it has one (see `mesh::rack_block`).

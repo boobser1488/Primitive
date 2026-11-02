@@ -449,6 +449,11 @@ copper_hoe = "tools/copper_hoe.png"
 # The mouth is the front and the other three walls are plain daub -- a
 # kiln with a stoke hole on every side is a box with four mouths and no
 # back. See the note on the chest above for how the front is chosen.
+# **The kiln is a model now** (`workstations/kiln.bbmodel`), and its boxes
+# wear these pictures cut to where they lie (`mesh::furnace_block`): the
+# hole painted on the front is the back wall of the modelled stoke hole,
+# x 6..10 and three to eight up, and the dark square on the top is the floor
+# of the flue, 5..11. Move a hole here and move its box there.
 kiln = { top = "fire/kiln_top.png", side = "fire/kiln_side.png", bottom = "fire/kiln_side.png", north = "fire/kiln_front.png" }
 kiln_lit = { top = "fire/kiln_lit_top.png", side = "fire/kiln_lit_side.png", bottom = "fire/kiln_side.png", north = "fire/kiln_lit_front.png" }
 brick = "pottery/brick.png"
@@ -494,7 +499,12 @@ planter = { top = "pottery/planter_top.png", bottom = "pottery/planter_side.png"
 mould_raw = "pottery/mould_raw.png"
 mould = "pottery/mould.png"
 iron_bloom = "metal/iron_bloom.png"
-bloomery = { top = "fire/bloomery_top.png", side = "fire/bloomery_side.png", bottom = "fire/bloomery_side.png", north = "fire/bloomery_front.png" }
+# The bloomery is a model too (`workstations/bloomery.bbmodel`), worn the
+# kiln's way: clay in courses on a footing of stones (the bottom two rows),
+# the tap hole painted where the model's is, at the foot of the front
+# (x 6..10, two to seven up), and the open top's charge at 5..11. Recoloured
+# from the grey stone shaft it was: a bloomery is a shaft of clay.
+bloomery ={ top = "fire/bloomery_top.png", side = "fire/bloomery_side.png", bottom = "fire/bloomery_side.png", north = "fire/bloomery_front.png" }
 bloomery_lit = { top = "fire/bloomery_lit_top.png", side = "fire/bloomery_lit_side.png", bottom = "fire/bloomery_side.png", north = "fire/bloomery_lit_front.png" }
 
 # ---- 1.8: ice ----
