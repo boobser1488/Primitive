@@ -351,8 +351,8 @@ pub struct ClientSettings {
     pub ui_scale: f32,
     /// How far out, in chunks, leaves are drawn see-through; past it a
     /// canopy is a solid shell drawn in the opaque pass.
-    /// `lod::LEAVES_SEE_THROUGH_EVERYWHERE` is no limit, zero is solid
-    /// everywhere. See `lod::leaves_see_through_at` for why the line is
+    /// Zero is solid everywhere and eight the most there is
+    /// (`TRANSPARENT_LEAVES_STOPS` says why). See `lod::leaves_see_through_at` for why the line is
     /// decided at the mesher.
     ///
     /// **This was a switch, and the switch's note is kept below**, because
@@ -1574,9 +1574,17 @@ fn default_transparent_leaves_chunks() -> i32 {
 }
 
 /// The stops the see-through leaves row walks, in chunks: solid
-/// everywhere, then out to sixteen, then no limit.
-pub const TRANSPARENT_LEAVES_STOPS: [i32; 9] =
-    [0, 2, 3, 4, 6, 8, 12, 16, crate::engine::lod::LEAVES_SEE_THROUGH_EVERYWHERE];
+/// everywhere, then out to eight and no further.
+///
+/// **Eight is the ceiling, and ULTRA's step too.** There were three more
+/// stops, twelve, sixteen and no limit, and ULTRA stood on the last: the
+/// owner's wood at ULTRA spent 4.8 ms of a 7.7 ms frame in the cut-out
+/// pass (`frame_bench`, GTX 1050 Ti, 1080p, MSAA 4), most of it far crowns
+/// whose holes are under a pixel past six chunks (`lod::CROWN_INSIDES_CHUNKS`
+/// has the arithmetic). Offered the trade, the owner chose it: "поставь
+/// лимит до 8 чанков". A saved file with twelve, sixteen or no limit is
+/// read as eight (`nearest_stop` in `sanitize`).
+pub const TRANSPARENT_LEAVES_STOPS: [i32; 6] = [0, 2, 3, 4, 6, 8];
 
 fn default_relief_chunks() -> i32 {
     // A phone opens on LOW, and LOW's line is two chunks for the plants'
@@ -2530,7 +2538,7 @@ impl Preset {
                 lod_distance_chunks: 0,
                 lod_quality: Lod::Fine,
                 cloudiness: 0.45,
-                transparent_leaves_chunks: crate::engine::lod::LEAVES_SEE_THROUGH_EVERYWHERE,
+                transparent_leaves_chunks: 8,
                 relief_chunks: 4,
                 grass_reach: Reach::Far,
                 wind_sway: Sway::Full,
