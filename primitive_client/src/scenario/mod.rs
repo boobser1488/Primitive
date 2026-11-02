@@ -263,6 +263,10 @@ mod horse_tests;
 // queue refused, sent again once there is room. See `earth_tests`.
 #[cfg(test)]
 mod earth_tests;
+// Granite cobble dug out with a pick: what it drops lies as lumps of
+// granite, drawn as stones, and every one is picked up. See `rubble_tests`.
+#[cfg(test)]
+mod rubble_tests;
 // Everything else a full queue refused -- a block, a chest, a death, a
 // correction, a horse, the coils, the anvil, the sky -- sent again once there
 // is room. See `owed_tests`.

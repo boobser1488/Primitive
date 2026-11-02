@@ -213,6 +213,44 @@ pub fn rock_of(id: BlockId) -> Option<(&'static Rock, Option<Form>)> {
     })
 }
 
+/// Is this the pebble of any rock?
+#[inline]
+pub fn is_pebble(id: BlockId) -> bool {
+    matches!(rock_of(id), Some((_, Some(Form::Pebble))))
+}
+
+/// **The stones a pebble cell lies as**, in sixteenths of its cell: where
+/// each lies (its least corner on the floor), and how wide, tall and deep it
+/// is -- a big one, a middling one and a small one, apart, and none nearer
+/// than two sixteenths to the cell's edge: the turf showing round them is a
+/// ring a player can still aim at past the stones. Drawn by the
+/// client (`mesh::pebble_block`), turned a quarter by the cell; here and not
+/// there because the box a player aims at is the rules' (`pebble_bounds`),
+/// and two copies of the stones would be a box that drifts from the drawing.
+pub const PEBBLE_STONES: [([f32; 2], [f32; 3]); 3] =
+    [([2.0, 3.0], [7.0, 3.0, 6.0]), ([9.0, 9.0], [5.0, 2.0, 4.0]), ([4.0, 11.0], [4.0, 2.0, 3.0])];
+
+/// The box round a pebble cell's stones in any of the four turns the client
+/// lays them in, in blocks of its own cell: square about the middle, as tall
+/// as the tallest stone. Grown by a tenth of a sixteenth across and up: the
+/// hair every drawn box is grown by (`mesh::BITE`) and the one the cracks
+/// stand off a face by, so the box round the drawing holds all of both.
+///
+/// **Not down.** The box's floor is where a flat thing lies, and the cracks
+/// are lowered by however far under its cell's floor it starts
+/// (`Mining::build_break_mesh_into`): grown down, it sank the cracks a hair
+/// under the stones they were for.
+pub fn pebble_bounds() -> ([f32; 3], [f32; 3]) {
+    const GROWN: f32 = 0.1;
+    let (mut margin, mut height) = (8.0f32, 0.0f32);
+    for ([x, z], [w, h, d]) in PEBBLE_STONES {
+        margin = margin.min(x).min(z).min(16.0 - x - w).min(16.0 - z - d);
+        height = height.max(h);
+    }
+    let (lo, hi) = ((margin - GROWN) / 16.0, (16.0 - margin + GROWN) / 16.0);
+    ([lo, 0.0, lo], [hi, (height + GROWN) / 16.0, hi])
+}
+
 /// The rubble of `form` that breaks off the rock `stone`: granite gravel for
 /// granite, common gravel for plain stone and for anything that is not a rock.
 #[inline]

@@ -1366,7 +1366,7 @@ fn a_head_turned_to_a_look_faces_that_look_and_not_the_other_way_round() {
     }
 }
 
-/// **A pebble in a figure's fist is in the fingers at the end of the hand**,
+/// **A flint in a figure's fist is in the fingers at the end of the hand**,
 /// not on the arm: its middle in the hand's box (the last
 /// `own_body::HAND_LENGTH` of the forearm), nothing of it up the arm past
 /// the wrist, and some of it out of the fist where it can be seen. The same
@@ -1377,17 +1377,18 @@ fn a_head_turned_to_a_look_faces_that_look_and_not_the_other_way_round() {
 /// forearm carried forward points down -- the pebble lay level from the
 /// middle of the hand back over the wrist, three sixteenths of it up the
 /// arm and its middle three quarters of a sixteenth off the knuckles
-/// (`palm_in_fist`).
+/// (`palm_in_fist`). The pebble that was reported is stones of its own now
+/// (`mesh::pebble_block`), held as a model is; the palm's things are asked.
 #[test]
-fn a_pebble_in_a_figure_s_fist_is_in_the_fingers_past_the_wrist_and_not_on_the_forearm() {
-    use primitive_shared::types::{BLOCK_COOKED_MEAT, BLOCK_FLINT, BLOCK_PEBBLE};
+fn a_flint_in_a_figure_s_fist_is_in_the_fingers_past_the_wrist_and_not_on_the_forearm() {
+    use primitive_shared::types::{BLOCK_COOKED_MEAT, BLOCK_FLINT};
     let arm = &PARTS[FOREARM_RIGHT];
     let low = Vec3::from(arm.at) - Vec3::from(arm.size) * 0.5;
     let high = Vec3::from(arm.at) + Vec3::from(arm.size) * 0.5;
     let wrist = low.y + crate::logic::own_body::HAND_LENGTH / SCALE;
     // Half a sixteenth of slack round the hand: the fingers are the box.
     let slack = 0.5;
-    for (block, path) in [(BLOCK_PEBBLE, "terrain/pebble.png"), (BLOCK_FLINT, "tools/flint.png"), (BLOCK_COOKED_MEAT, "food/cooked_meat.png")] {
+    for (block, path) in [(BLOCK_FLINT, "tools/flint.png"), (BLOCK_COOKED_MEAT, "food/cooked_meat.png")] {
         let model = sprite(path);
         assert_eq!(Grip::of(block, true), Grip::Palm, "{path} is not held in the palm");
         for pose in [holding(block), Pose { speed: WALKING, ..holding(block) }] {

@@ -610,7 +610,9 @@ fn every_picture_the_game_asks_for_is_actually_in_the_binary() {
         }
     }
     for name in EXTRA_TEXTURES {
-        if crate::embedded::texture(name).is_none() {
+        // A lump's icon in its rock is made at load (`pebble_art`) -- and
+        // must be makeable, which is what stands in for being compiled in.
+        if crate::embedded::texture(name).is_none() && crate::engine::pebble_art::generate(name, 16).is_none() {
             missing.push((*name).to_string());
         }
     }
@@ -1715,4 +1717,25 @@ fn a_carried_hare_wears_its_fur_until_the_skin_is_off() {
         }
     }
     assert_eq!(skinned_icon(carcass_at_stage(Species::Deer, 2)), None, "a deer is never in a pack");
+}
+
+/// **A lump of rubble wears its own rock's icon in the pack**, picked by
+/// the rock in its full id: the run in `EXTRA_TEXTURES` is in
+/// `ground::ROCKS` order, each entry names the rock it is for, and the
+/// common stone's is the row's own picture. A run one out of step is a
+/// granite lump in the pack drawn as limestone -- a build that compiles and a
+/// stack that lies.
+#[test]
+fn every_rocks_lump_wears_the_icon_named_for_its_rock() {
+    use primitive_shared::ground::ROCKS;
+    for (r, rock) in ROCKS.iter().enumerate() {
+        let lump = primitive_shared::build::handful_of(rock.cobble).expect("cobble comes in handfuls");
+        let Some(index) = lump_icon(lump) else {
+            assert_eq!(r, 0, "rock {r}'s lump has no icon of its own");
+            continue;
+        };
+        let name = format!("rocks/{}_lump.png", primitive_shared::types::block_name(rock.stone));
+        assert_eq!(EXTRA_TEXTURES[index], name, "rock {r}'s lump wears another rock's icon");
+    }
+    assert_eq!(lump_icon(primitive_shared::types::BLOCK_PEBBLE), None, "a pebble is not a lump");
 }
