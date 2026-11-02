@@ -2874,6 +2874,10 @@ pub struct Death {
     /// the quarter nearest it (`carcass::choose`), so the body the client
     /// rolls over is already lying where the block will draw it.
     pub yaw: f32,
+    /// Which animal it was, for the arrows still in it: they go into the
+    /// carcass where they went into the animal (`Arrows::into_carcass`).
+    /// `None` for a body nobody had an id for -- a fox's kill, dropped.
+    pub body: Option<EntityId>,
 }
 
 #[cfg(test)]

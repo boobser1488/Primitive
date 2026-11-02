@@ -938,7 +938,7 @@ fn arrow_in_animal(
     // state is never locked inside the animals' lock (`tick_arrows` reads the
     // bodies the same way round).
     let archer_at = ctx.registry.get(shooter).map(|h| h.state.lock().unwrap_or_else(|e| e.into_inner()).position);
-    let (struck, part, lodged, fell) = {
+    let (struck, part, lodged) = {
         let mut animals = ctx.animals.lock().unwrap_or_else(|e| e.into_inner());
         let Some(pose) = animals.pose(animal) else {
             // **Gone since its step**: killed by something else this same
@@ -973,32 +973,26 @@ fn arrow_in_animal(
             }
         }
         let mut arrows = ctx.arrows.lock().unwrap_or_else(|e| e.into_inner());
-        // **The arrow that kills falls out with the body**, or breaks on the
-        // roll it would have had going in. It used to be asked to lodge, in
-        // an animal `Animals::fell` had already taken out of the living --
-        // which answered "broke" for every one: the arrow that brought a
-        // deer down was the one arrow of the hunt that was never found.
-        let killed = matches!(struck, crate::logic::animals::Struck::Killed { .. });
-        let (lodged, fell) = if killed {
-            (false, arrows.fall_out_of_the_dead(arrow))
-        } else {
-            (arrows.lodge(arrow, animal, &animals), None)
-        };
+        // **The arrow that kills goes down in the body**, or breaks on the
+        // roll it would have had going in, and lies in the carcass with the
+        // rest (`Arrows::into_carcass`). It is lodged by where the animal
+        // stood when it arrived: `Animals::fell` has already taken it out of
+        // the living. It was once asked to lodge by the living, which
+        // answered "broke" for every one -- the arrow that brought a deer
+        // down was the one arrow of the hunt never found -- and then fell out
+        // onto the grass at the kill.
+        let lodged = arrows.lodge_in(arrow, animal, pose);
         // A dose is spent in the animal; the arrow that falls out of it
         // later carries what is left.
         if doses > 0 && lodged {
             arrows.retype(arrow, arms::spend_dose(block));
         }
-        let fell = fell.map(|whole| if doses > 0 { arms::spend_dose(whole) } else { whole });
-        (struck, part, lodged, fell)
+        (struck, part, lodged)
     };
-    if let Some(whole) = fell {
-        ctx.items.lock().unwrap_or_else(|e| e.into_inner()).spawn(whole, 1, at, (0.0, 0.0, 0.0), None, Instant::now());
-    }
     if matches!(struck, crate::logic::animals::Struck::Missed) {
         return;
     }
-    let into = if lodged || fell.is_some() { INTO_FLESH } else { BROKE };
+    let into = if lodged { INTO_FLESH } else { BROKE };
     broadcast_near(ctx, at, ServerMessage::ArrowStruck { x: at.0 as f32, y: at.1 as f32, z: at.2 as f32, into });
     broadcast_near(ctx, at, ServerMessage::Flinch { player: None, entity: Some(animal), part: part.index() as u8, blocked: false });
 }

@@ -405,8 +405,23 @@ fn a_thrown_stick_hurts_a_deer() {
         let s = thrower.state.lock().unwrap();
         (s.position.0, s.position.1 + f64::from(primitive_shared::geometry::EYE_HEIGHT), s.position.2)
     };
-    // Aimed a little high, for the drop over four blocks.
-    let aim = [(centre.0 - eye.0) as f32, (centre.1 + 0.3 - eye.1) as f32, (centre.2 - eye.2) as f32];
+    // **Into its body, not under its belly**: a throw meets the drawn deer
+    // (`flesh`) now, and the hit box's middle a little high -- where this
+    // aimed -- came down between its legs. The lift that puts a whole throw's
+    // flight into the body, from the middle of the lifts that do.
+    let pose = ctx.animals.lock().unwrap().pose(deer).expect("the deer");
+    let speed = primitive_shared::throwing::speed_at(primitive_shared::throwing::throwable(BLOCK_STICK).expect("a stick throws").speed, 1.0);
+    let into = |lift: f64| {
+        let aim = ((centre.0 - eye.0) as f32, (centre.1 + lift - eye.1) as f32, (centre.2 - eye.2) as f32);
+        let mut flight = primitive_shared::archery::Flight::loose(eye, aim, speed).expect("a flight");
+        let landed = flight.fly(2.0, (0.0, 0.0), |_, _, _| None, |from, to| {
+            primitive_shared::flesh::meets(pose.species, from, to, pose.centre, pose.yaw, pose.half).map(|t| ((), t))
+        });
+        matches!(landed, Some(primitive_shared::archery::Landed::Body { .. }))
+    };
+    let lifts: Vec<f64> = (0..60).map(|n| f64::from(n) * 0.025 - 0.25).filter(|&lift| into(lift)).collect();
+    let lift = lifts[lifts.len() / 2];
+    let aim = [(centre.0 - eye.0) as f32, (centre.1 + lift - eye.1) as f32, (centre.2 - eye.2) as f32];
     throw_and_fly(&ctx, &thrower, aim);
     let after = ctx.animals.lock().unwrap().health(deer).expect("one stick killed a deer");
     assert!(after < before, "a stick thrown into a deer's flank did nothing: {before} -> {after}");
@@ -647,13 +662,56 @@ fn a_blow_costs_breath_and_a_blow_with_none_for_it_lands_at_half() {
     }
 }
 
-/// **The arrow that kills a deer falls out with it**, or breaks on the roll
-/// any arrow into flesh has. It was asked to lodge in an animal already
-/// taken out of the living (`Animals::fell`), which answered "broke" for
-/// every one: the arrow that brought the deer down was the one arrow of the
-/// hunt that was never found.
+/// **The arrow that kills a deer goes down in it and lies in its carcass**,
+/// or breaks on the roll any arrow into flesh has. It was first asked to
+/// lodge in an animal already taken out of the living (`Animals::fell`),
+/// which answered "broke" for every one -- the arrow that brought the deer
+/// down was the one arrow of the hunt never found -- and then fell out onto
+/// the grass at the kill. Shot into the flank the carcass lies with up, it
+/// stands in the carcass; into the one it lies on, it is on the grass
+/// beside it (`Arrows::into_carcass`).
 #[test]
-fn the_arrow_that_kills_a_deer_falls_to_the_ground_with_it() {
+fn the_arrow_that_kills_a_deer_lies_in_its_carcass_or_beside_it() {
+    use primitive_shared::animals::Species;
+    for (facing, stands_in_it) in [(std::f32::consts::FRAC_PI_2, true), (-std::f32::consts::FRAC_PI_2, false)] {
+        let ctx = a_deer_shot_dead(facing);
+        assert!(lying(&ctx, BLOCK_FLINT_ARROW).is_empty(), "the arrow fell out onto the grass at the kill, before the deer was down");
+        // Down, and laid -- as the tick loop does it.
+        let here = [(1, (2.5f32, FLOOR as f32 + 1.0, 8.5f32))];
+        let mut laid = Vec::new();
+        for _ in 0..200 {
+            let mut animals = ctx.animals.lock().unwrap();
+            animals.step(&*ctx.world, &here, 0.05, 0.5);
+            laid.extend(animals.take_fallen());
+            if !laid.is_empty() {
+                break;
+            }
+        }
+        assert_eq!(laid.len(), 1, "the deer never came to rest");
+        for death in laid {
+            crate::lay_carcass(&ctx, death);
+        }
+        tick_arrows(&ctx, &[], 0.05);
+        let stuck: Vec<_> = ctx.arrows.lock().unwrap().iter().filter(|a| a.is_stuck()).map(|a| a.position()).collect();
+        let on_grass = lying(&ctx, BLOCK_FLINT_ARROW);
+        if stands_in_it {
+            assert_eq!((stuck.len(), on_grass.len()), (1, 0), "the arrow in the flank it lies with up is not in the carcass");
+            let at = stuck[0];
+            let cell = (at.0.floor() as i32, (at.1 - 0.01).floor() as i32, at.2.floor() as i32);
+            let carcass = (-1..=1)
+                .flat_map(|dx| (-1..=1).map(move |dz| (dx, dz)))
+                .filter_map(|(dx, dz)| ctx.world.cached_block(cell.0 + dx, cell.1, cell.2 + dz))
+                .any(|block| Species::of_carcass(block).is_some());
+            assert!(carcass, "the arrow stands at {at:?}, nowhere near the carcass");
+        } else {
+            assert_eq!((stuck.len(), on_grass.len()), (0, 1), "the arrow under the carcass is not on the grass beside it");
+        }
+    }
+}
+
+/// A deer at (9.5, 8.5), run nearly to death, turned to face `facing`, and
+/// shot dead in the flank by an archer standing at (2.5, 8.5).
+fn a_deer_shot_dead(facing: f32) -> Arc<Context> {
     use primitive_shared::animals::Species;
     let ctx = a_field();
     let (archer, archer_rx) = someone(&ctx, 1, 2.5, 8.5, 0.0);
@@ -665,7 +723,6 @@ fn the_arrow_that_kills_a_deer_falls_to_the_ground_with_it() {
     let seed = (0u64..).find(|s| (1..8).all(|n| primitive_shared::injury::roll(s + n) > 0.9)).unwrap();
     ctx.arrows.lock().unwrap().set_seed(seed);
     let deer = ctx.animals.lock().unwrap().spawn(Species::Deer, (9.5, FLOOR as f32 + 1.0, 8.5)).expect("a deer");
-    ctx.animals.lock().unwrap().turn_for_test(deer, -std::f32::consts::FRAC_PI_2);
     // Run nearly to death already: a sliver of life left for the arrow.
     {
         let mut animals = ctx.animals.lock().unwrap();
@@ -674,14 +731,18 @@ fn the_arrow_that_kills_a_deer_falls_to_the_ground_with_it() {
             assert!(matches!(struck, crate::logic::animals::Struck::Hurt), "the deer was not left a sliver: {struck:?}");
         }
     }
+    // Turned after the blows, which turn it from whoever struck them.
+    ctx.animals.lock().unwrap().turn_for_test(deer, facing);
     let flank = ctx.animals.lock().unwrap().pose(deer).expect("the deer").centre;
     let eye = {
         let s = archer.state.lock().unwrap();
         (s.position.0, s.position.1 + f64::from(primitive_shared::geometry::EYE_HEIGHT), s.position.2)
     };
-    shoot(&ctx, &archer, [(flank.0 - eye.0) as f32, (flank.1 + 0.2 - eye.1) as f32, (flank.2 - eye.2) as f32]);
+    // Over the middle of the box by the drop over seven blocks, so it comes
+    // down into the body (`flesh`) and not under the belly.
+    shoot(&ctx, &archer, [(flank.0 - eye.0) as f32, (flank.1 + 0.35 - eye.1) as f32, (flank.2 - eye.2) as f32]);
     assert!(ctx.animals.lock().unwrap().health(deer).is_none(), "the arrow did not kill the deer");
-    assert_eq!(lying(&ctx, BLOCK_FLINT_ARROW).len(), 1, "the arrow that killed the deer is nowhere: not on the ground, not in the air");
+    ctx
 }
 
 /// **A thing thrown at what is gone by the time it lands still comes down**,
