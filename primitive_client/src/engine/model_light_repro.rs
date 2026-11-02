@@ -3134,3 +3134,7 @@ mod model_shadow_steps;
 /// Lumps of rubble and pebbles lying, dropped and held. See `boulder_repro`.
 #[path = "boulder_repro.rs"]
 mod boulder;
+
+/// The kiln and the bloomery, cold and alight. See `furnace_repro`.
+#[path = "furnace_repro.rs"]
+mod furnace;

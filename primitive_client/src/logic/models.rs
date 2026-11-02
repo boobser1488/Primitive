@@ -167,10 +167,16 @@ pub(crate) enum Prop {
     /// A debris hut (`types::BLOCK_LEAN_TO`): all fifteen cells of it, written
     /// round its middle cell with its mouth toward +z (`lean_to`).
     LeanTo,
+    /// A kiln of daub, its stoke hole toward north (`types::BLOCK_KILN`,
+    /// `mesh::furnace_block`).
+    Kiln,
+    /// A bloomery's shaft of clay, its tap toward north and its tuyere to the
+    /// east (`types::BLOCK_BLOOMERY`, `mesh::furnace_block`).
+    Bloomery,
 }
 
 impl Prop {
-    pub(crate) const ALL: [Prop; 22] = [
+    pub(crate) const ALL: [Prop; 24] = [
         Prop::BedHead,
         Prop::BedFoot,
         Prop::StrawBedHead,
@@ -193,6 +199,8 @@ impl Prop {
         Prop::HoningStone,
         Prop::ButcherTable,
         Prop::LeanTo,
+        Prop::Kiln,
+        Prop::Bloomery,
     ];
 
     /// Its file under `assets/models`.
@@ -220,6 +228,8 @@ impl Prop {
             Prop::HoningStone => "workstations/honing_stone.bbmodel",
             Prop::ButcherTable => "workstations/butcher_table.bbmodel",
             Prop::LeanTo => "furniture/lean_to.bbmodel",
+            Prop::Kiln => "workstations/kiln.bbmodel",
+            Prop::Bloomery => "workstations/bloomery.bbmodel",
         }
     }
 }

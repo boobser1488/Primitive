@@ -2845,7 +2845,13 @@ fn cover_table() -> &'static [u8; 1 << 16] {
         let mut table = Box::new([0u8; 1 << 16]);
         for (id, slot) in table.iter_mut().enumerate() {
             let id = id as BlockId;
-            *slot = if is_opaque(id) || hides_its_cell_from_sight(id) {
+            // **A furnace is opaque to the light and not to the eye.** Its row
+            // is a whole cube of clay that stops all light (`types::is_opaque`,
+            // which the server and the light engine ask too, and which this
+            // leaves as it was), and it is drawn as a model that does not
+            // reach the corners above its footing: covering the faces of a
+            // wall beside it would leave holes into that wall round the dome.
+            *slot = if (is_opaque(id) && !is_furnace(id)) || hides_its_cell_from_sight(id) {
                 FULL_COVER
             } else if primitive_shared::types::is_step(id) {
                 // **A step covers what its tread covers**: the whole top of
@@ -7693,6 +7699,9 @@ fn stands_in_its_cell(id: BlockId) -> bool {
         && !primitive_shared::campfire::has_ring(id)
         && !primitive_shared::wildfire::is_standing_torch(id)
         && !primitive_shared::pit::is_pit_kiln(id)
+        // ...nor a kiln or a bloomery: a furnace was never a cell water
+        // stood in, and drawn as a model it would have become one.
+        && !is_furnace(id)
         && !primitive_shared::bees::is_hive(id)
         && !matches!(t::block_kind(id), t::BLOCK_WALL_TORCH | t::BLOCK_WALL_TORCH_OUT)
         && mod_model(id).is_none();
@@ -11218,12 +11227,32 @@ pub(crate) enum Material {
     /// traveller rakes up for a roof is last year's leaves off the floor of a
     /// wood, and the litter's row is already in the atlas.
     Leaves,
+    /// **The furnace's own clay, face by face**: a box of a kiln or a
+    /// bloomery wears the block's own row -- its top picture on its top, its
+    /// front picture on the face toward the mouth, its side picture on the
+    /// rest -- cut to where the box lies in the cell, alight or cold as the
+    /// block is (`furnace_block`). So the painted stoke hole of
+    /// `kiln_front.png` is what the back of the modelled one shows, the dark
+    /// square of `kiln_top.png` is the floor of the flue, and the glowing
+    /// joints of `kiln_lit_side.png` are on the clay of a kiln alight.
+    ///
+    /// Rejected: **a material each** (`daub`, `kiln_mouth`, `flue`, and their
+    /// lit twins). Six names for what the block's six pictures already say,
+    /// and the lit/cold pair would have had to be two boxes everywhere the
+    /// clay is, where the row does it by being two rows.
+    ///
+    /// Anywhere else (`layer`) it is the kiln's side, the daub.
+    Hearth,
+    /// **Coals alight**: the burning log's side, the campfire's glowing wood
+    /// (`campfire_block`). The bed of coals in a kiln's stoke hole and the
+    /// slag running out of a bloomery's tap.
+    Embers,
 }
 
 impl Material {
     /// Every material, in the order a model file's reader lists them when
     /// a texture names none of them.
-    pub(crate) const ALL: [Material; 18] = [
+    pub(crate) const ALL: [Material; 20] = [
         Material::Boards,
         Material::Pole,
         Material::Straw,
@@ -11242,6 +11271,8 @@ impl Material {
         Material::Bronze,
         Material::Leaves,
         Material::ButcherTop,
+        Material::Hearth,
+        Material::Embers,
     ];
 
     /// The picture in a wood (`types::furniture_wood`): boards, poles and
@@ -11295,6 +11326,8 @@ impl Material {
             Material::Leaves => textures.layer_for_face(primitive_shared::types::BLOCK_LEAN_TO, 0),
             // Face 0, the top: the row's sides are only the far table's.
             Material::ButcherTop => textures.layer_for_face(primitive_shared::types::BLOCK_BUTCHER_TABLE, 0),
+            Material::Hearth => textures.layer_for_face(primitive_shared::types::BLOCK_KILN, 2),
+            Material::Embers => textures.layer_for_face(primitive_shared::types::BLOCK_BURNING_LOG, 2),
         }
     }
 
@@ -11339,6 +11372,8 @@ impl Material {
             Material::Bronze => "bronze",
             Material::Leaves => "leaves",
             Material::ButcherTop => "butcher_top",
+            Material::Hearth => "hearth",
+            Material::Embers => "embers",
         }
     }
 }
@@ -11590,6 +11625,17 @@ pub(crate) fn is_furniture(id: BlockId) -> bool {
         || block_kind(id) == primitive_shared::types::BLOCK_BUTCHER_TABLE
         // ...and the lean-to, a hut of sticks and leaves drawn by its middle.
         || block_kind(id) == primitive_shared::types::BLOCK_LEAN_TO
+        // ...and the two furnaces, a kiln and a bloomery of clay with a
+        // mouth and an open top (`furnace_block`).
+        || is_furnace(id)
+}
+
+/// Is this a kiln or a bloomery, cold or alight -- a furnace the mesher
+/// draws as its model (`furnace_block`)?
+#[inline]
+pub(crate) fn is_furnace(id: BlockId) -> bool {
+    use primitive_shared::types::{block_kind, BLOCK_BLOOMERY, BLOCK_BLOOMERY_LIT, BLOCK_KILN, BLOCK_KILN_LIT};
+    matches!(block_kind(id), BLOCK_KILN | BLOCK_KILN_LIT | BLOCK_BLOOMERY | BLOCK_BLOOMERY_LIT)
 }
 
 /// How many of `push_box`'s quarter turns lay a bed written head-toward
@@ -11732,6 +11778,10 @@ pub(crate) fn furniture_block_hinged(
             return;
         }
         primitive_shared::types::BLOCK_LEAN_TO => return,
+        _ if is_furnace(block) => {
+            furnace_block(at, block, textures, light, vertices, indices);
+            return;
+        }
         _ => return,
     };
     // Face 4 is +z and 5 is -z, as the piece is written. Measured on the
@@ -11746,6 +11796,85 @@ pub(crate) fn furniture_block_hinged(
         _ => 0,
     };
     push_prop(at, prop(model), quarters, false, hinged, open, primitive_shared::types::furniture_wood(block), textures, light, vertices, indices);
+}
+
+/// **A kiln or a bloomery** (`workstations/kiln.bbmodel`,
+/// `workstations/bloomery.bbmodel`): clay round a fire, written with the
+/// mouth toward north and turned as the workshops are, to face whoever put
+/// it down -- the side they feed it from.
+///
+/// **They were cubes**, a picture of a stoke hole on one face and of a flue on
+/// the top ("сделай настоящие 3D модели горна и домницы"). A kiln is a squat
+/// dome of daub on a footing of stones, broad at the belly, narrowing to a
+/// collar round its flue, with an arched stoke hole low in front; a bloomery
+/// is a narrower shaft of clay in courses, open at the top, a clay tuyere let
+/// into its foot on one side for the bellows and a tap hole in front for the
+/// slag, on a stone hearth. Each stays inside its one cell and fills its box
+/// (the footing is the whole floor, the collar and the rim reach the top),
+/// so the collider, the ray and the outline -- the server's cube, the cell,
+/// the model's own faces -- all agree without either side changing a rule.
+///
+/// What is drawn differently from any other model of boxes, and why:
+///
+/// * **`Material::Hearth` wears the block's own row face by face**, cold or
+///   alight, in the pose the model is written in (the plain kind, facing
+///   north): the row's pictures are drawn for exactly this -- the painted
+///   hole is where the modelled hole's back wall is, the flue's dark square
+///   is where the flue is.
+/// * **The `bare` boxes are drawn cold and the `loaded` ones alight**, as
+///   on a rack (`RACK_LOADED`), with "alight" read off the id
+///   (`types::is_burning`) rather than a variant bit.
+/// * **A `loaded` box is lit by itself**: the fire's own light, the brightest
+///   there is, as the flame over a campfire is (`flame_block`). It is the
+///   light the cell is lit by, so lighting it by the cell would draw the
+///   coals at the level of the turf beside them -- at night, a dull ember in
+///   a hole, where the stoke hole of a working kiln is the brightest thing in
+///   the yard.
+///
+/// Rejected: **a model built by arithmetic here**, the way the pit kiln and
+/// the campfire are (`pit_kiln_block`, `campfire_block`). Those are functions
+/// of what is in them -- pots, fibre, logs, a ring's rock, a flame's size --
+/// and a file of one state would be wrong in the others. A furnace is two
+/// fixed shapes, cold and alight, which is what a file with a `bare` and a
+/// `loaded` group says; written as a file, it is a model the owner can open
+/// in Blockbench and move a box of, as the anvil and the workbench are.
+pub(crate) fn furnace_block(
+    at: [f32; 3],
+    block: BlockId,
+    textures: &crate::engine::texture::FaceLayers,
+    light: u8,
+    vertices: &mut Vec<Vertex>,
+    indices: &mut Vec<u32>,
+) {
+    use crate::logic::models::{prop, Prop};
+    use primitive_shared::types::{block_facing, block_kind, is_burning, BLOCK_BLOOMERY, BLOCK_BLOOMERY_LIT, MAX_LIGHT};
+    let model = if matches!(block_kind(block), BLOCK_BLOOMERY | BLOCK_BLOOMERY_LIT) { Prop::Bloomery } else { Prop::Kiln };
+    let quarters = turned_from_north(block_facing(block));
+    let alight = is_burning(block);
+    // The row as the model is written: the kind alone faces north, so face 5
+    // (-z, where the mouth is written) is the row's front picture.
+    let plain = block_kind(block);
+    let own: [u32; 6] = std::array::from_fn(|face| textures.layer_for_face(plain, face));
+    let (sky, block_light) = (light & 0x0F, (light >> 4) & 0x0F);
+    for piece in prop(model).iter().filter(|piece| if alight { !piece.bare } else { !piece.loaded }) {
+        let layers = if piece.material == Material::Hearth { own } else { [piece.material.layer(textures); 6] };
+        let fire = if piece.loaded { MAX_LIGHT } else { block_light };
+        push_box_moved(
+            at,
+            piece.from,
+            piece.to,
+            quarters,
+            piece.tilt.map(Tilt::swing),
+            layers,
+            piece.material.cropped(),
+            sky,
+            fire,
+            0,
+            0,
+            vertices,
+            indices,
+        );
+    }
 }
 
 /// **A butcher's table** (`workstations/butcher_table.bbmodel`): written
@@ -13202,6 +13331,10 @@ mod felled_log_tests;
 #[cfg(test)]
 #[path = "mesh_liquid_surface_tests.rs"]
 mod liquid_surface_tests;
+
+#[cfg(test)]
+#[path = "mesh_furnace_tests.rs"]
+mod furnace_tests;
 
 #[cfg(test)]
 #[path = "mesh_stone_tests.rs"]
