@@ -2387,14 +2387,15 @@ fn player_skin(
     layout: &wgpu::BindGroupLayout,
     atlas: crate::engine::texture::AtlasSplit,
 ) -> wgpu::BindGroup {
-    // **Every skin and the garments' picture, as the layers of one array**
-    // (`player_model::SKINS`, `GARMENT_LAYER`): a figure says which it wears
+    // **Every skin and the garments' pictures, as the layers of one array**
+    // (`player_model::SKINS`, `GARMENT_FILES`): a figure says which it wears
     // in its vertices (`SKIN_LAYER_SHIFT`), so eight people in eight skins
     // are one draw, as one person was.
     let files: Vec<&str> = crate::logic::player_model::SKIN_FILES
         .iter()
         .copied()
-        .chain(std::iter::once(crate::logic::player_model::GARMENT_FILE))
+        .chain(crate::logic::player_model::GARMENT_FILES.iter().copied())
+        .chain(crate::logic::player_model::BARE_FILES.iter().copied())
         .collect();
     let pictures: Vec<image::RgbaImage> = files
         .iter()
