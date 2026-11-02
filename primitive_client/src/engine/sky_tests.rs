@@ -833,3 +833,31 @@ fn a_night_cloud_is_a_little_lighter_than_the_night_sky() {
         assert!(lum >= threshold, "{name} dims its clouds: the air is {lum:.3}");
     }
 }
+
+/// A shooting star is a thing of the dark: none in daylight, none in the
+/// dusk, none through cloud -- and some at night, or the rule is a wall.
+#[test]
+fn shooting_stars_fall_only_in_a_dark_clear_sky() {
+    let day = 1200.0f32;
+    let mut sky = Sky::new(0.0, day);
+    let (mut night, mut dark_seconds) = (0u32, 0.0f32);
+    // A whole day from midnight, the server's word every second.
+    for second in 0..day as u32 {
+        let days = 3.0 + f64::from(second) / f64::from(day);
+        sky.on_time_sync(days.fract() as f32, days as f32);
+        for _ in 0..60 {
+            sky.tick(1.0 / 60.0);
+            let dark = sky.sun_elevation() <= METEOR_SUN_BELOW;
+            dark_seconds += if dark { 1.0 / 60.0 } else { 0.0 };
+            if sky.meteor().is_some() {
+                assert!(dark, "a shooting star with the sun at {:.2}", sky.sun_elevation());
+                night += 1;
+                let clear = sky.overcast;
+                sky.overcast = 0.6;
+                assert!(sky.meteor().is_none(), "a shooting star through cloud");
+                sky.overcast = clear;
+            }
+        }
+    }
+    assert!(dark_seconds > 0.0 && night > 0, "no shooting star in {dark_seconds:.0} s of dark");
+}

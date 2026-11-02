@@ -172,6 +172,19 @@ const FLASH_LIGHT: f32 = 0.9;
 /// daylight.
 const FLASH_SKY: f32 = 0.55;
 
+/// How far under the horizon the sun must be for a shooting star to be
+/// drawn, as the sine of its elevation: a fifth, about twelve degrees -- the
+/// end of the dusk, when the sky is dark enough that a star half a second
+/// long is seen at all. In the evening light before it the streak would be
+/// a grey scratch nobody could call a shooting star (`Sky::meteor`).
+const METEOR_SUN_BELOW: f32 = -0.2;
+
+/// How much weather a shooting star is still drawn through: a quarter. The
+/// shader hides the stars behind cloud by the same measure, and a streak
+/// across a sky with no stars left in it is a light in the cloud, not a
+/// star falling.
+const METEOR_OVERCAST: f32 = 0.25;
+
 pub struct Sky {
     /// The hour the sky is drawn at, and how a server's word on it is
     /// followed: the engine's [`SkyClock`](bad_engine_render::sky::SkyClock)
@@ -502,6 +515,19 @@ impl Sky {
         to_moon * elongation.cos() + toward_sun * elongation.sin().abs()
     }
 
+    /// **The shooting star in this sky now, if one can be seen**: the world
+    /// clock's (`stars::meteor_at`, the same for every player), kept only on
+    /// a dark, clear night -- the sun well under the horizon, past the dusk
+    /// in which the band is still lost (`BAND_NIGHT` in sky.wgsl), and the
+    /// weather not yet in. A roof needs no rule: the sky is not drawn where
+    /// a block is.
+    pub fn meteor(&self) -> Option<bad_engine_render::stars::Meteor> {
+        if self.sun_elevation() > METEOR_SUN_BELOW || self.overcast > METEOR_OVERCAST {
+            return None;
+        }
+        bad_engine_render::stars::meteor_at(self.clock.world_days_exact(), f64::from(self.clock.day_length_seconds()))
+    }
+
     /// The night sky as the sky shader reads it (`Globals::stars`): the
     /// three rows of `stars::sky_frame` -- the first carrying tonight's
     /// moonlight in w, which puts the faint stars and the band out -- and
@@ -514,10 +540,16 @@ impl Sky {
         let frame = crate::engine::stars::sky_frame(self.time_of_day, self.world_days(), latitude_degrees.unwrap_or(0.0));
         let (x, y, z) = (frame.row(0), frame.row(1), frame.row(2));
         let light = self.moon_light();
+        // The shooting star rides in the two spare corners: how far through
+        // its fall in `star_y.w` (nought: none) and which one in `star_z.w`.
+        // Rejected: a field of its own in the globals, which is a line in
+        // every shader that declares the block for two numbers only the sky
+        // reads (`Globals::glow_dir` says the same of the cloud's drift).
+        let (progress, id) = self.meteor().map_or((0.0, 0.0), |m| (m.progress, m.id as f32));
         [
             [x.x, x.y, x.z, self.moonlight()],
-            [y.x, y.y, y.z, 0.0],
-            [z.x, z.y, z.z, 0.0],
+            [y.x, y.y, y.z, progress],
+            [z.x, z.y, z.z, id],
             [light.x, light.y, light.z, primitive_shared::moon::illumination(self.world_days())],
         ]
     }
