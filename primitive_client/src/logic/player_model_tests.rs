@@ -1020,7 +1020,8 @@ fn the_player_file_reads_and_is_the_figure_that_is_drawn() {
         let share = part.band.1 - part.band.0;
         assert!((part.size[1] - part.limb[1] * share).abs() < 1e-6, "{} is {} tall and wears {share} of a {} limb", part.name, part.size[1], part.limb[1]);
     }
-    assert_eq!(file.covers.len(), 10);
+    // Ten, and the mittens' two over the hands.
+    assert_eq!(file.covers.len(), 12);
     assert_eq!((file.pack_min, file.pack_max, file.pack_sheet), ([-3.0, 13.0, 2.0], [3.0, 20.0, 5.0], [32.0, 0.0]));
     assert_eq!((file.fist, file.palm, file.block), (1.5, [0.0, -1.0, -2.0], [0.0, -1.0, -3.8]));
 }
@@ -1444,6 +1445,22 @@ fn the_elbow_is_one_bent_limb_at_every_fold() {
     let mut outfits = vec![Outfit::BARE];
     // Everything worn, alone: anything that cut an arm into bands is here.
     for slot in primitive_shared::equipment::ALL_SLOTS {
+        // **Not the mittens**: their band is the hand, at the far end of
+        // the forearm, and cuts it into two there -- this test's arithmetic
+        // reads each half of the arm as one box, and the mitre it is about
+        // slides only the band at the elbow (`Figure::place_corner`). What
+        // is asked of the mitten instead is that its band stays clear of
+        // the elbow's half of the forearm, so the box the mitre slides is
+        // the bare arm's.
+        if slot == Slot::Hands {
+            for &(part, s, _, high) in covers() {
+                if s == Slot::Hands {
+                    assert!(matches!(part, FOREARM_RIGHT | FOREARM_LEFT), "a mitten is over {}", PARTS[part].name);
+                    assert!(high <= PARTS[part].at[1], "a mitten reaches up to {high}, past the middle of the forearm");
+                }
+            }
+            continue;
+        }
         for block in worn(slot) {
             let mut outfit = Outfit::BARE;
             outfit.worn[slot.index()] = block;

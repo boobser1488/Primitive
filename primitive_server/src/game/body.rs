@@ -80,11 +80,22 @@ impl Inventory {
 #[derive(Debug, Clone)]
 pub struct Equipment {
     worn: Vec<Block>,
+    /// The clothing under the outer layer, by `SLOT_NAMES` (air past the
+    /// four places that have one): a rule asking `wears("wool_tunic")` of
+    /// somebody with a tunic under a cuirass has to hear yes.
+    under: Vec<Block>,
 }
 
 /// The slot names a rule asks by, in `equipment::Slot` order.
-const SLOT_NAMES: [(&str, Slot); 5] =
-    [("head", Slot::Head), ("chest", Slot::Chest), ("legs", Slot::Legs), ("feet", Slot::Feet), ("back", Slot::Back)];
+const SLOT_NAMES: [(&str, Slot); 7] = [
+    ("head", Slot::Head),
+    ("chest", Slot::Chest),
+    ("legs", Slot::Legs),
+    ("feet", Slot::Feet),
+    ("back", Slot::Back),
+    ("hands", Slot::Hands),
+    ("shoulders", Slot::Shoulders),
+];
 
 impl Equipment {
     pub(super) fn of(handle: &PlayerHandle) -> Equipment {
@@ -94,11 +105,16 @@ impl Equipment {
                 .iter()
                 .map(|&(_, slot)| Block(state.equipment.in_slot(slot).map_or(BLOCK_AIR, |s| s.block)))
                 .collect(),
+            under: SLOT_NAMES
+                .iter()
+                .map(|&(_, slot)| Block(state.equipment.under_in(slot).map_or(BLOCK_AIR, |s| s.block)))
+                .collect(),
         }
     }
 
-    /// Что надето на место: `"head"`, `"chest"`, `"legs"`, `"feet"`, `"back"`;
-    /// воздух — ничего. / What is worn in a slot; air for nothing.
+    /// Что надето на место сверху: `"head"`, `"chest"`, `"legs"`, `"feet"`,
+    /// `"back"`, `"hands"`, `"shoulders"`; воздух — ничего. / What is worn in
+    /// a slot, the outer layer; air for nothing.
     pub fn worn(&self, slot: &str) -> Block {
         let wanted = slot.trim().to_ascii_lowercase();
         match SLOT_NAMES.iter().position(|(name, _)| *name == wanted) {
@@ -106,7 +122,7 @@ impl Equipment {
             None => {
                 super::rules::complain_once(
                     &format!("slot {slot}"),
-                    &format!("there is no slot called \"{slot}\" -- the slots are head, chest, legs, feet, back"),
+                    &format!("there is no slot called \"{slot}\" -- the slots are head, chest, legs, feet, back, hands, shoulders"),
                 );
                 Block::AIR
             }
@@ -115,7 +131,15 @@ impl Equipment {
 
     /// Надето ли что-то такое. / Whether this is worn anywhere: `eq.wears("wool_tunic")`.
     pub fn wears(&self, item: impl What) -> bool {
-        item.resolve().is_some_and(|id| self.worn.iter().any(|b| b.is(id)))
+        item.resolve().is_some_and(|id| self.worn.iter().chain(&self.under).any(|b| b.is(id)))
+    }
+
+    /// Что надето под верхним слоем: рубаха под кирасой. / What is worn
+    /// under the outer layer in a slot -- a shirt under a cuirass; air for
+    /// nothing, and always for the back, the hands and the shoulders.
+    pub fn under(&self, slot: &str) -> Block {
+        let wanted = slot.trim().to_ascii_lowercase();
+        SLOT_NAMES.iter().position(|(name, _)| *name == wanted).map_or(Block::AIR, |i| self.under[i])
     }
 
     /// Всё надетое: `[("head", block), ...]`. / Every slot and what is in it.

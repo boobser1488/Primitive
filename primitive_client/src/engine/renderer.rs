@@ -2368,6 +2368,7 @@ fn player_skin(
         .iter()
         .copied()
         .chain(std::iter::once(crate::logic::player_model::GARMENT_FILE))
+        .chain(crate::logic::player_model::BARE_FILES.iter().copied())
         .collect();
     let pictures: Vec<image::RgbaImage> = files
         .iter()

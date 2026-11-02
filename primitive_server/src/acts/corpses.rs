@@ -255,8 +255,8 @@ pub(crate) fn stash_corpse(
 /// and a worn set is four block ids.
 pub(crate) fn body_worn(
     contents: &primitive_shared::inventory::Inventory,
-) -> [primitive_shared::types::BlockId; primitive_shared::equipment::SLOTS] {
-    let mut worn = [primitive_shared::types::BLOCK_AIR; primitive_shared::equipment::SLOTS];
+) -> [primitive_shared::types::BlockId; primitive_shared::equipment::POSITIONS] {
+    let mut worn = [primitive_shared::types::BLOCK_AIR; primitive_shared::equipment::POSITIONS];
     // Over what the container actually has rather than over a player's
     // own count: this is a corpse, which is `CHEST_SLOTS` long, and
     // walking a pack's worth of it would miss a helmet that happened to
@@ -265,9 +265,11 @@ pub(crate) fn body_worn(
         let Some(block) = contents.block_in(square) else {
             continue;
         };
-        if let Some(slot) = primitive_shared::equipment::slot_of(block) {
-            if worn[slot.index()] == primitive_shared::types::BLOCK_AIR {
-                worn[slot.index()] = block;
+        // By position, so a body keeps the shirt under its cuirass as well
+        // as the cuirass.
+        if let Some(at) = primitive_shared::equipment::position_of(block) {
+            if worn[at] == primitive_shared::types::BLOCK_AIR {
+                worn[at] = block;
             }
         }
     }
@@ -401,9 +403,10 @@ pub(crate) fn leave_corpse_at(
         // there is nothing about a body that has to know a cuirass was
         // worn rather than carried -- and one container is one thing to
         // walk back to.
-        let garments: Vec<primitive_shared::inventory::Stack> = primitive_shared::equipment::ALL_SLOTS
-            .into_iter()
-            .filter_map(|slot| state.equipment.take(slot))
+        // Every position, both layers: by slot alone the shirt under a
+        // cuirass would stay on the dead and be worn again by the living.
+        let garments: Vec<primitive_shared::inventory::Stack> = (0..primitive_shared::equipment::POSITIONS)
+            .filter_map(|at| state.equipment.take_at(at))
             .collect();
         let stripped = !garments.is_empty();
         state.inventory_dirty = true;
@@ -643,7 +646,7 @@ mod body_worn_tests {
         assert_eq!(worn[Slot::Feet.index()], BLOCK_LEATHER_BOOTS);
         assert_eq!(worn[Slot::Chest.index()], BLOCK_AIR);
         assert_eq!(worn[Slot::Legs.index()], BLOCK_AIR);
-        assert_eq!(super::body_worn(&Inventory::new()), [BLOCK_AIR; primitive_shared::equipment::SLOTS]);
+        assert_eq!(super::body_worn(&Inventory::new()), [BLOCK_AIR; primitive_shared::equipment::POSITIONS]);
     }
 
     /// **A rucksack is on the body too, and it is drawn on the back.**

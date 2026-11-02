@@ -908,8 +908,8 @@ fn outfit_of(state: &PlayerRuntime) -> primitive_shared::protocol::Outfit {
     let mut outfit = primitive_shared::protocol::Outfit::BARE;
     for (index, slot) in state.equipment.slots().iter().enumerate() {
         // Guarded rather than trusted: `Equipment::sanitize` keeps the
-        // set four long, and a set restored from an older profile has
-        // been through it -- but the wire's array is a fixed four and
+        // set `POSITIONS` long, and a set restored from an older profile has
+        // been through it -- but the wire's array is a fixed size and
         // writing past it would be a panic in the tick loop.
         let Some(out) = outfit.worn.get_mut(index) else {
             break;

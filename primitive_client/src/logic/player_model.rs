@@ -124,13 +124,49 @@ pub const GARMENT_LAYER: u32 = SKINS as u32;
 /// -- carry a zero there and read nothing from it.
 pub const SKIN_LAYER_SHIFT: u32 = 16;
 
+/// The same eight people with nothing on at all -- the pictures drawn while
+/// "Цензура наготы" is off (`ClientSettings::censor_nudity`). Layers after
+/// the garments' (`BARE_LAYER`), so the skins and the garments keep the
+/// numbers every vertex already carries.
+pub const BARE_FILES: [&str; SKINS] = [
+    "players/bare_0.png",
+    "players/bare_1.png",
+    "players/bare_2.png",
+    "players/bare_3.png",
+    "players/bare_4.png",
+    "players/bare_5.png",
+    "players/bare_6.png",
+    "players/bare_7.png",
+];
+pub const BARE_LAYER: u32 = GARMENT_LAYER + 1;
+
+/// **Whether bodies are drawn with the loincloth** -- the client's
+/// "Цензура наготы", on unless the player turned it off, as in Rust.
+///
+/// A switch for the whole process rather than an argument, because a
+/// figure is built from six places (other players, the player's own body,
+/// a body on the ground, the skin chooser, the tools that photograph them)
+/// and the one fact they all need is the same for every figure on this
+/// screen: what this player chose to see. Threaded through every one of
+/// them it would be an argument nobody but the last caller reads, and a
+/// path that forgot it would draw one figure differently from the rest.
+/// Nothing on the server reads it: it is not a fact about the world.
+static CENSOR_NUDITY: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
+
+/// Sets "Цензура наготы" for every figure drawn from now on.
+pub fn set_censor_nudity(on: bool) {
+    CENSOR_NUDITY.store(on, std::sync::atomic::Ordering::Relaxed);
+}
+
 /// Which skin a number names, or the first for anything out of range: an
-/// older server, a corrupt byte, a resource pack with fewer.
+/// older server, a corrupt byte, a resource pack with fewer -- the
+/// loincloth's picture or the bare one, as the setting says.
 pub fn skin_layer(skin: u8) -> u32 {
-    if usize::from(skin) < SKINS {
-        u32::from(skin)
+    let person = if usize::from(skin) < SKINS { u32::from(skin) } else { 0 };
+    if CENSOR_NUDITY.load(std::sync::atomic::Ordering::Relaxed) {
+        person
     } else {
-        0
+        BARE_LAYER + person
     }
 }
 
@@ -500,7 +536,9 @@ fn trims_of(block: BlockId) -> &'static [Trim] {
         t::BLOCK_LEATHER_TUNIC | t::BLOCK_WOOL_TUNIC | t::BLOCK_CLOTH_TUNIC | t::BLOCK_TARRED_TUNIC => {
             std::slice::from_ref(&BELT)
         }
-        t::BLOCK_FUR_CLOAK => &CLOAK,
+        t::BLOCK_FUR_CLOAK | t::BLOCK_WOOL_CLOAK | t::BLOCK_GRASS_CAPE => &CLOAK,
+        t::BLOCK_QUILTED_JACKET => std::slice::from_ref(&BELT),
+        t::BLOCK_LEATHER_SHOES => &TOE,
         t::BLOCK_BRONZE_GREAVES | t::BLOCK_IRON_GREAVES => &KNEE,
         t::BLOCK_LEATHER_BOOTS | t::BLOCK_WOOL_BOOTS => &TOE,
         t::BLOCK_BRONZE_BOOTS | t::BLOCK_IRON_BOOTS => &SABATON,
@@ -515,7 +553,11 @@ fn trims_of(block: BlockId) -> &'static [Trim] {
 /// has on their feet, and drawn as the band it was a pair of pale wooden
 /// boots.
 fn draws_band(block: BlockId) -> bool {
+    // **Nor a cloak**: it hangs from the shoulders down the back
+    // (`CLOAK`) over whatever the chest has on, and drawn as a band it was
+    // a fur tunic that hid the cuirass it was thrown over.
     primitive_shared::types::block_kind(block) != primitive_shared::types::BLOCK_SNOWSHOES
+        && primitive_shared::equipment::slot_of(block) != Some(Slot::Shoulders)
 }
 
 /// The other side's half of a paired piece.
@@ -534,11 +576,23 @@ fn mirrored(t: Trim) -> Trim {
 pub(crate) fn worn_trims(outfit: &Outfit) -> Vec<(Trim, BlockId)> {
     let mut all = Vec::new();
     for slot in primitive_shared::equipment::ALL_SLOTS {
-        let block = outfit.worn_in(slot);
+        // What stands off the clothing -- a belt, a cap's peak -- only where
+        // nothing is worn over it: a tunic's belt and a cuirass's girdle are
+        // one box in one place, and a peak under a helm is inside the helm.
+        let outer = outfit.worn_in(slot);
+        let block = if outer == BLOCK_AIR { outfit.under_in(slot) } else { outer };
         if block == BLOCK_AIR {
             continue;
         }
+        // **A cloak's shoulders are where a cuirass's pauldrons are**: the
+        // same box on the same arm. Under a cloak the pauldrons go and the
+        // girdle stays -- the fur is what is on the shoulder, and two
+        // boxes in one place fight for every pixel.
+        let cloaked = outfit.worn_in(Slot::Shoulders) != BLOCK_AIR;
         for &t in trims_of(block) {
+            if cloaked && slot == Slot::Chest && t.part == ARM_RIGHT {
+                continue;
+            }
             all.push((t, block));
             if t.paired {
                 all.push((mirrored(t), block));
@@ -896,15 +950,23 @@ fn bands(part: usize, outfit: &Outfit) -> Vec<(f32, f32, Option<BlockId>)> {
     let p = &PARTS[part];
     let (low, high) = (p.at[1] - p.size[1] * 0.5, p.at[1] + p.size[1] * 0.5);
     let mut cuts = vec![low, high];
-    let worn: Vec<(f32, f32, BlockId)> = covers()
-        .iter()
-        .filter(|(index, ..)| *index == part)
-        .filter_map(|&(_, slot, a, b)| {
-            let block = outfit.worn_in(slot);
-            (block != BLOCK_AIR && draws_band(block)).then_some((a.max(low), b.min(high), block))
-        })
-        .collect();
-    for &(a, b, _) in &worn {
+    // Both layers, the outer first: where a cuirass and the shirt under it
+    // both cover a band the cuirass is what is seen, and where the cuirass
+    // stops -- it has no sleeves -- the shirt is.
+    let layer = |pick: &dyn Fn(Slot) -> BlockId| -> Vec<(f32, f32, BlockId)> {
+        covers()
+            .iter()
+            .filter(|(index, ..)| *index == part)
+            .filter_map(|&(_, slot, a, b)| {
+                let block = pick(slot);
+                (block != BLOCK_AIR && draws_band(block) && covers_part(block, part))
+                    .then_some((a.max(low), b.min(high), block))
+            })
+            .collect()
+    };
+    let over = layer(&|slot| outfit.worn_in(slot));
+    let under = layer(&|slot| outfit.under_in(slot));
+    for &(a, b, _) in over.iter().chain(&under) {
         cuts.push(a);
         cuts.push(b);
     }
@@ -913,10 +975,27 @@ fn bands(part: usize, outfit: &Outfit) -> Vec<(f32, f32, Option<BlockId>)> {
     cuts.windows(2)
         .map(|pair| {
             let middle = (pair[0] + pair[1]) * 0.5;
-            let cover = worn.iter().find(|&&(a, b, _)| middle > a && middle < b).map(|&(_, _, block)| block);
+            let cover = over
+                .iter()
+                .chain(&under)
+                .find(|&&(a, b, _)| middle > a && middle < b)
+                .map(|&(_, _, block)| block);
             (pair[0], pair[1], cover)
         })
         .collect()
+}
+
+/// **Whether a garment covers this part of the band its slot covers.** A
+/// cuirass is a shell round the trunk with no sleeves, so a shirt under it
+/// shows on the arms; a greave is a plate on the shin, so trousers under it
+/// show on the thigh. Everything else covers its slot's whole band.
+fn covers_part(block: BlockId, part: usize) -> bool {
+    use primitive_shared::types as t;
+    match t::block_kind(block) {
+        t::BLOCK_BRONZE_CUIRASS | t::BLOCK_IRON_CUIRASS => !matches!(part, ARM_RIGHT | ARM_LEFT),
+        t::BLOCK_BRONZE_GREAVES | t::BLOCK_IRON_GREAVES => !matches!(part, LEG_RIGHT | LEG_LEFT),
+        _ => true,
+    }
 }
 
 /// The whole figure, appended to an actor mesh, at its pose's own moment.
@@ -1505,6 +1584,13 @@ fn limb_top(part: &Part) -> f32 {
 /// made**: the pack screen, the hotbar and the hand all ask it what a bronze
 /// cuirass looks like, and a model that asked separately would be a fourth
 /// answer waiting to disagree.
+/// The colour a garment's band and pieces are drawn in on a figure tinted
+/// white: what a test looks for to say the garment is drawn at all.
+#[cfg(test)]
+pub(crate) fn garment_colour_of(block: BlockId) -> [f32; 3] {
+    garment_colour(block, [1.0; 3])
+}
+
 fn garment_colour(block: BlockId, base: [f32; 3]) -> [f32; 3] {
     let material = crate::ui::hotbar::icon_tint(block, [1.0; 4]);
     [base[0] * material[0], base[1] * material[1], base[2] * material[2]]

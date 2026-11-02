@@ -544,8 +544,25 @@ impl Default for Equipment {
 impl Equipment {
     pub fn new() -> Self {
         Self {
-            worn: vec![None; crate::equipment::SLOTS],
+            worn: vec![None; crate::equipment::POSITIONS],
         }
+    }
+
+    /// What is worn under the outer layer on a body part: the clothing
+    /// (`equipment::Layer::Under`), kept after the seven places in the same
+    /// list (`equipment::position`), so a save written before there were
+    /// two layers reads as one with nothing under.
+    pub fn under_in(&self, slot: crate::equipment::Slot) -> Option<Stack> {
+        use crate::equipment::{position, Layer};
+        if slot.index() >= crate::equipment::LAYERED {
+            return None;
+        }
+        self.at(position(slot, Layer::Under))
+    }
+
+    /// What is at one position of the worn set (`equipment::position`).
+    pub fn at(&self, position: usize) -> Option<Stack> {
+        self.worn.get(position).copied().flatten()
     }
 
     /// Repairs a set that arrived over the wire or out of an old save.
@@ -553,16 +570,34 @@ impl Equipment {
     /// Three things can be wrong with one, and all three have to be
     /// survivable rather than fatal: the wrong number of slots, a
     /// garment in a slot it does not belong in, and a stack of forty
-    /// helmets. The first is a version difference; the other two are a
+    /// helmets. The first is a version difference; the third is a
     /// client saying something impossible, and the answer to that is to
-    /// put whatever it was back to nothing rather than to trust it.
+    /// put it back to one rather than to trust it.
+    ///
+    /// **The second is a save from before the two layers, moved and never
+    /// dropped.** A shirt worn then sat in the one chest slot there was,
+    /// which is the outer one now, and a fur cloak sat on the chest before
+    /// the shoulders were a place: each goes to where it belongs if that is
+    /// free. If it is not -- which no old save can be, and only a hand-made
+    /// one could -- it stays where it was: a garment in the wrong place is
+    /// drawn and counted by what it is, and a garment gone is a garment
+    /// lost. What is not a garment at all is still put back to nothing.
     pub fn sanitize(&mut self) {
-        self.worn.resize(crate::equipment::SLOTS, None);
-        for (index, slot) in self.worn.iter_mut().enumerate() {
+        use crate::equipment::{position_of, POSITIONS};
+        self.worn.resize(POSITIONS, None);
+        for index in 0..POSITIONS {
+            let Some(stack) = self.worn[index] else { continue };
+            match position_of(stack.block) {
+                None => self.worn[index] = None,
+                Some(right) if right != index && self.worn[right].is_none() => {
+                    self.worn[right] = self.worn[index].take();
+                }
+                Some(_) => {}
+            }
+        }
+        for slot in self.worn.iter_mut() {
             let Some(stack) = slot else { continue };
-            let belongs = crate::equipment::slot_of(stack.block)
-                .is_some_and(|s| s.index() == index);
-            if !belongs || stack.count == 0 {
+            if stack.count == 0 {
                 *slot = None;
                 continue;
             }
@@ -606,18 +641,26 @@ impl Equipment {
     /// straight back, so a client asking to wear a lump of dirt gets
     /// its lump of dirt.
     pub fn wear(&mut self, stack: Stack) -> Option<Stack> {
-        let Some(slot) = crate::equipment::slot_of(stack.block) else {
+        let Some(at) = crate::equipment::position_of(stack.block) else {
             return Some(stack);
         };
         let mut worn = stack;
         worn.count = 1;
-        let displaced = self.worn[slot.index()].replace(worn);
+        self.worn.resize(self.worn.len().max(crate::equipment::POSITIONS), None);
+        let displaced = self.worn[at].replace(worn);
         // Whatever was over one is not worn and has to go back to the
         // caller with the displaced piece -- but a garment stacks to one
         // (see `blocks::BlockDef::stack`), so this is belt and braces
         // rather than a case anybody reaches.
         debug_assert!(stack.count <= 1, "a garment arrived in a stack");
         displaced
+    }
+
+    /// Takes off whatever is at a position (`equipment::position`): the
+    /// outer layer of a slot at the slot's own index, the clothing under it
+    /// past `equipment::SLOTS`.
+    pub fn take_at(&mut self, position: usize) -> Option<Stack> {
+        self.worn.get_mut(position).and_then(|s| s.take())
     }
 
     /// Takes a piece off.
@@ -632,6 +675,12 @@ impl Equipment {
         self.worn.iter().flatten().map(|stack| crate::equipment::reek(stack.block)).fold(1.0, f32::max)
     }
 
+    /// Is anything on the feet, either layer? Wraps alone are a foot
+    /// that is not bare: what a thorn or a frozen ground asks.
+    pub fn shod(&self) -> bool {
+        self.in_slot(crate::equipment::Slot::Feet).is_some() || self.under_in(crate::equipment::Slot::Feet).is_some()
+    }
+
     /// Are snowshoes on the feet? What the physics asks of a drift
     /// (`types::surface_drag_shod`).
     pub fn snowshoes(&self) -> bool {
@@ -641,24 +690,20 @@ impl Equipment {
 
     /// What the whole set is worth. See [`crate::equipment::Worn`].
     pub fn worn(&self) -> crate::equipment::Worn {
-        let mut pieces = [None; crate::equipment::SLOTS];
-        for (index, slot) in self.worn.iter().enumerate() {
-            if index >= pieces.len() {
-                break;
-            }
-            pieces[index] = slot.and_then(|stack| {
-                let mut garment = crate::equipment::garment(stack.block)?;
-                // **Quality turns a blow; it does not keep you warm.** A
-                // well-cut jerkin sits where the blow lands, and that is
-                // craft. Wool is warm because it is wool, and a fine
-                // tunic that also insulated better would make the north
-                // a thing you solve at a bench instead of a thing you
-                // dress for -- which is the decision `equipment` exists
-                // to create. So only `protection` is scaled.
-                garment.protection *= crate::quality::protection_scale(stack.quality());
-                Some(garment)
-            });
-        }
+        // Every position, both layers: each piece says its own slot and
+        // layer, and `Worn::total` adds them up by place.
+        let pieces = self.worn.iter().flatten().filter_map(|stack| {
+            let mut garment = crate::equipment::garment(stack.block)?;
+            // **Quality turns a blow; it does not keep you warm.** A
+            // well-cut jerkin sits where the blow lands, and that is
+            // craft. Wool is warm because it is wool, and a fine
+            // tunic that also insulated better would make the north
+            // a thing you solve at a bench instead of a thing you
+            // dress for -- which is the decision `equipment` exists
+            // to create. So only `protection` is scaled.
+            garment.protection *= crate::quality::protection_scale(stack.quality());
+            Some(garment)
+        });
         crate::equipment::Worn::total(pieces)
     }
 
@@ -701,8 +746,12 @@ impl Equipment {
     pub fn protection_on(&self, part: crate::injury::Part) -> f32 {
         crate::equipment::covering(part)
             .iter()
-            .filter_map(|&(slot, share)| {
-                let stack = self.worn.get(slot.index()).copied().flatten()?;
+            // Both layers: a blow on the trunk meets the cuirass and then
+            // the quilted jacket under it, and is stopped by the two.
+            .flat_map(|&(slot, share)| {
+                [self.in_slot(slot), self.under_in(slot)].into_iter().flatten().map(move |stack| (stack, share))
+            })
+            .filter_map(|(stack, share)| {
                 let garment = crate::equipment::garment(stack.block)?;
                 Some(garment.protection * crate::quality::protection_scale(stack.quality()) * share)
             })
@@ -721,10 +770,17 @@ impl Equipment {
     fn wear_where(&mut self, wanted: impl Fn(crate::equipment::Slot) -> bool) -> Vec<(crate::equipment::Slot, Wear)> {
         let mut broken = Vec::new();
         for index in 0..self.worn.len() {
-            let Some(slot) = crate::equipment::Slot::from_index(index) else {
+            let Some((slot, layer)) = crate::equipment::at_position(index) else {
                 continue;
             };
             if !wanted(slot) {
+                continue;
+            }
+            // **The outer layer takes the wear**, and the clothing under it
+            // only where nothing is over it: a blow that a cuirass turned
+            // did not reach the shirt, and a shirt that wore out under
+            // bronze would be a bill for a blow it never met.
+            if layer == crate::equipment::Layer::Under && self.worn.get(slot.index()).is_some_and(Option::is_some) {
                 continue;
             }
             let Some(stack) = self.worn[index].as_mut() else {
@@ -2142,3 +2198,7 @@ mod wear_travels_with_the_item {
 #[cfg(test)]
 #[path = "inventory_armour_wear_tests.rs"]
 mod armour_wear_tests;
+
+#[cfg(test)]
+#[path = "inventory_layers_tests.rs"]
+mod layers_tests;

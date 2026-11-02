@@ -641,6 +641,13 @@ pub enum Msg {
     SlotFeet,
     /// The fifth square: what is slung over the shoulders.
     SlotBack,
+    /// Mittens' square.
+    SlotHands,
+    /// A cloak's square: over whatever the chest has on.
+    SlotShoulders,
+    /// Before the clothing under the outer layer, in a worn square's note:
+    /// "under it: linen shirt".
+    WornUnder,
     // ---- the pack screen's tabs ----
     //
     // Short on purpose. They stand in a rail down the left of the panel,
@@ -719,6 +726,9 @@ pub enum Msg {
     ChanceLuck,
     ChanceUnlikely,
     DetailedNumbers,
+    /// "Цензура наготы": bodies in a loincloth, or as they are
+    /// (`ClientSettings::censor_nudity`).
+    CensorNudity,
     /// The line under a torch in the pack: which wad it has. See
     /// `types::TARRED`.
     TorchFibre,
@@ -1897,6 +1907,9 @@ pub const STRINGS: &[Line] = &[
     Line { msg: Msg::SlotLegs,     en: "LEGS",         simple: "LEGS",       ru: "НОГИ", pl: "NOGI" },
     Line { msg: Msg::SlotFeet,     en: "FEET",         simple: "FEET",       ru: "СТУПНИ", pl: "STOPY" },
     Line { msg: Msg::SlotBack,     en: "BACK",         simple: "YOUR BACK",  ru: "СПИНА", pl: "PLECY" },
+    Line { msg: Msg::SlotHands,    en: "HANDS",        simple: "HANDS",      ru: "РУКИ", pl: "DŁONIE" },
+    Line { msg: Msg::SlotShoulders, en: "SHOULDERS",   simple: "SHOULDERS",  ru: "ПЛЕЧИ", pl: "RAMIONA" },
+    Line { msg: Msg::WornUnder,    en: "under it:",    simple: "under it:",  ru: "под ним:", pl: "pod spodem:" },
     // The three tabs across the top of the pack screen.
     Line { msg: Msg::TabHealth,    en: "BODY",         simple: "HOW YOU ARE", ru: "ТЕЛО", pl: "CIAŁO" },
     Line { msg: Msg::TabPack,      en: "PACK",         simple: "WHAT YOU CARRY", ru: "ПОЖИТКИ", pl: "TORBA" },
@@ -1956,6 +1969,7 @@ pub const STRINGS: &[Line] = &[
     Line { msg: Msg::ChanceLuck, en: "down to luck", simple: "may fail", ru: "как повезёт", pl: "jak szczęście dopisze" },
     Line { msg: Msg::ChanceUnlikely, en: "unlikely", simple: "likely fails", ru: "вряд ли", pl: "raczej nie wyjdzie" },
     Line { msg: Msg::DetailedNumbers, en: "DETAILED NUMBERS", simple: "SHOW NUMBERS", ru: "ПОДРОБНЫЕ ЦИФРЫ", pl: "DOKŁADNE LICZBY" },
+    Line { msg: Msg::CensorNudity, en: "CENSOR NUDITY", simple: "HIDE NUDITY", ru: "ЦЕНЗУРА НАГОТЫ", pl: "CENZURA NAGOŚCI" },
     Line { msg: Msg::TorchFibre, en: "a twist of grass: two minutes, dim, drowns in rain", simple: "grass wad: burns a short time, rain puts it out", ru: "пучок травы: пара минут, тускло, гаснет под дождём", pl: "wiecheć trawy: dwie minuty, słabo, gaśnie w deszczu" },
     Line { msg: Msg::TorchTarred, en: "tarred: burns an evening, sheds rain, hangs on a wall", simple: "fat or tar wad: burns long, can go on a wall", ru: "просмолён: горит весь вечер, не боится дождя, вешается на стену", pl: "smołowana: płonie cały wieczór, nie boi się deszczu, wisi na ścianie" },
     Line { msg: Msg::VitalHealth,  en: "health",       simple: "how hurt",   ru: "здоровье", pl: "zdrowie" },

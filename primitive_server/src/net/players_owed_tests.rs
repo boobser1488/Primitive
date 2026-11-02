@@ -137,7 +137,7 @@ fn every_state_a_full_queue_refused_reaches_the_client_once_there_is_room() {
         ("a window", ServerMessage::OpenForm { id: "w".to_string(), title: "t".to_string(), elements: Vec::new() }),
         ("breath spent", ServerMessage::Exerted { spent: 3.0 }),
         ("a lid", ServerMessage::ChestLid { x: 2, y: 40, z: 2, open: false }),
-        ("a body's clothes", ServerMessage::BodyWorn { x: 3, y: 40, z: 3, worn: [0; primitive_shared::equipment::SLOTS] }),
+        ("a body's clothes", ServerMessage::BodyWorn { x: 3, y: 40, z: 3, worn: [0; primitive_shared::equipment::POSITIONS] }),
         ("a pit's pots", ServerMessage::PitPottery { x: 5, y: 40, z: 5, pieces: Vec::new() }),
         ("a thing set down", ServerMessage::SetDownItem { x: 6, y: 40, z: 6, item: 0 }),
     ];

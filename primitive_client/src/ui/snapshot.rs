@@ -994,6 +994,62 @@ fn a_dressed_body() -> primitive_shared::inventory::Equipment {
     worn
 }
 
+/// **Clothing under armour on the pack's worn squares**: a cap under a
+/// helm, a shirt under a cuirass, trousers alone, wraps inside boots and a
+/// rucksack -- once as it is, and once with the chest square opened into its
+/// two layers the way a finger opens it.
+///
+/// ```text
+/// UI_SNAPSHOT_DIR=C:/Users/Admin/Downloads/flatcraft/target/clothing cargo test \
+///     -p primitive_client --lib clothing_layers_snapshot -- --ignored --nocapture
+/// ```
+#[test]
+#[ignore = "a tool: writes PNGs of the worn squares with two layers"]
+fn clothing_layers_snapshot() {
+    use crate::ui::inventory_screen::Tab;
+    use primitive_shared::types::*;
+    wear_the_skin();
+    let out = std::env::var("UI_SNAPSHOT_DIR").unwrap_or_else(|_| ".".to_string());
+    std::fs::create_dir_all(&out).expect("output directory");
+    let font = FontAtlas::for_size(32, 1_000);
+    let layers = FaceLayers::empty_for_test();
+    let pack = a_playing_pack();
+    let mut worn = primitive_shared::inventory::Equipment::new();
+    for block in [
+        BLOCK_LEATHER_CAP,
+        BLOCK_BRONZE_HELM,
+        BLOCK_CLOTH_TUNIC,
+        BLOCK_BRONZE_CUIRASS,
+        BLOCK_WOOL_LEGGINGS,
+        BLOCK_CLOTH_WRAPS,
+        BLOCK_LEATHER_BOOTS,
+        BLOCK_RUCKSACK,
+        BLOCK_WOOL_CLOAK,
+        BLOCK_FUR_MITTENS,
+    ] {
+        worn.wear(Stack::new(block, 1));
+    }
+    let scale = crate::ui::inventory_screen::grow_by(snapshot_layout());
+    let keys = crate::ui::keybinds::Keybinds::default();
+    let knows = primitive_shared::discovery::Discovered::from_kinds([BLOCK_PEBBLE]);
+    let learning = crate::ui::ladder_screen::Learning { discovered: &knows, keys: &keys };
+    let tag = std::env::var("CLOTHING_TAG").unwrap_or_else(|_| "desktop".to_string());
+    for (language, lang) in [(Language::Russian, "ru"), (Language::English, "en")] {
+        for unfold in [None, Some(primitive_shared::equipment::Slot::Chest.index())] {
+            let mut screen = InventoryScreen::new();
+            screen.open = true;
+            screen.sync(&pack);
+            screen.set_tab(Tab::Pack);
+            screen.unfolded = unfold;
+            let mut vertices = Vec::new();
+            screen.build_into(font, &layers, &pack, &worn, &snapshot_wounds(), &snapshot_vitals(), learning, language, &mut vertices);
+            let name = if unfold.is_some() { "unfolded" } else { "worn" };
+            write_grown(&format!("{out}/pack_{name}_{tag}_{lang}.png"), &vertices, font, scale);
+        }
+    }
+    println!("wrote the worn squares to {out}");
+}
+
 /// A body in the state the health page exists to describe: hurt, thirsty,
 /// tired, soaked, filthy, in a cold draughty hut with a hole in the roof.
 ///

@@ -381,7 +381,72 @@ def person(p, seed):
     s.rect(x, y, w, h, legs['colour'])
     x, y, w, h = LEG['bottom']
     s.rect(x, y, w, h, shade(feet['colour'], 0.7))
+    if p.get('loin'):
+        loincloth(s, p)
+    elif p.get('bare'):
+        bare(s, p)
     return s.im
+
+
+def bare(s, p):
+    """A naked body as Rust draws one with its censoring off: the skin and
+    nothing over it, and at the bottom of the torso's front two texels a
+    shade under the skin -- what is there, as a 7-texel face draws a nose,
+    and no more. Behind, one texel of shadow where the legs part."""
+    skin = p['skin']
+    x, y, w, h = TORSO['front']
+    for i in (w // 2 - 1, w // 2):
+        s.put(x + i, y + h - 1, side_shade(shade(skin, 0.84), 'front'))
+    x, y, w, h = TORSO['back']
+    s.put(x + w // 2 - 1, y + h - 1, side_shade(shade(skin, 0.88), 'back'))
+    s.put(x + w // 2, y + h - 1, side_shade(shade(skin, 0.88), 'back'))
+
+
+def loincloth(s, p):
+    """What a person has on when they have nothing on and the censoring is
+    on (the client's setting, on by default as in Rust): a hide loincloth
+    round the hips, tied with a thong. Everything else they wear is an item
+    now, in the pack and on the body, and drawn over this from
+    `garments.png`."""
+    loin = p['loin']
+    tie = shade(loin, 0.7)
+    # The hips: the torso's two bottom rows, the upper one the thong.
+    for name in SIDES:
+        x, y, w, h = TORSO[name]
+        for i in range(w):
+            s.put(x + i, y + h - 2, side_shade(tie, name))
+            s.put(x + i, y + h - 1, side_shade(loin, name))
+    x, y, w, h = TORSO['bottom']
+    s.rect(x, y, w, h, shade(loin, 0.8))
+    # The top of each thigh, two rows, the front a row longer: the flap.
+    for name in SIDES:
+        x, y, w, h = LEG[name]
+        for j in range(3 if name == 'front' else 2):
+            for i in range(w):
+                s.put(x + i, y + j, side_shade(shade(loin, 0.92 if j else 1.0), name))
+    x, y, w, h = LEG['top']
+    s.rect(x, y, w, h, loin)
+
+
+def undress(p, censored=True):
+    """A person as the world first sees them: their own skin, hair, face and
+    ornaments, and none of the clothes `PEOPLE` was drawn in -- a player
+    starts with nothing on, as in Rust, and dresses in what they make."""
+    skin = p['skin']
+    q = dict(p)
+    top = dict(colour=skin, sleeve=0)
+    for keep in ('beads',):
+        if keep in p['top']:
+            top[keep] = p['top'][keep]
+    q['top'] = top
+    q['legs'] = dict(colour=skin, rows=0)
+    # Bare feet: the soles and the last row a shade down with the ground.
+    q['feet'] = dict(colour=shade(skin, 0.82), rows=1)
+    if censored:
+        q['loin'] = p.get('loin_colour', HIDE)
+    else:
+        q['bare'] = True
+    return q
 
 
 def garments():
@@ -534,7 +599,7 @@ PEOPLE = [
          belt_colour=(64, 42, 28), legs=dict(colour=LEATHER, rows=8, hem=True),
          feet=dict(colour=(84, 60, 42), rows=2, wraps=True)),
     # 1: tan skin, long black hair, a woven flax tunic, bare shins, sandals.
-    dict(skin=(196, 146, 104), hair=(34, 28, 26), hair_style='long', eyes=(60, 44, 32),
+    dict(skin=(196, 146, 104), hair=(34, 28, 26), hair_style='long', eyes=(60, 44, 32), loin_colour=FLAX,
          top=dict(colour=FLAX, sleeve=3, belt=6, hem=True, neck=True),
          belt_colour=(110, 80, 46), legs=dict(colour=shade(FLAX, 0.9), rows=4, hem=True),
          feet=dict(colour=(126, 90, 56), rows=1)),
@@ -550,7 +615,7 @@ PEOPLE = [
          feet=dict(colour=(96, 78, 62), rows=3, wraps=True)),
     # 4: olive skin, dark hair under a headband, a pale deerskin dress with a
     # fringe.
-    dict(skin=(184, 140, 100), hair=(54, 36, 26), hair_style='band', band=(150, 60, 40), eyes=(70, 52, 34),
+    dict(skin=(184, 140, 100), hair=(54, 36, 26), hair_style='band', band=(150, 60, 40), eyes=(70, 52, 34), loin_colour=(196, 162, 118),
          top=dict(colour=(196, 162, 118), sleeve=4, fringe=True, neck=True),
          belt_colour=(120, 84, 52), legs=dict(colour=(196, 162, 118), rows=5, hem=True),
          feet=dict(colour=(150, 112, 76), rows=2)),
@@ -576,10 +641,17 @@ def main():
     out = sys.argv[sys.argv.index("--out") + 1] if "--out" in sys.argv else OUT
     os.makedirs(out, exist_ok=True)
     pictures = []
+    # Both sets every time: `skin_N` with the loincloth, which is what the
+    # game draws while "Цензура наготы" is on (the default), and `bare_N`
+    # without it (`player_model::BARE_FILES`). One seed for both, so the two
+    # are the same person texel for texel above the hips.
+    # `--sheet` previews the censored set; `--bare` previews the other.
     for n, p in enumerate(PEOPLE):
-        im = person(p, 1000 + n)
+        im = person(undress(p, censored=True), 1000 + n)
         im.save(os.path.join(out, f'skin_{n}.png'))
-        pictures.append(im)
+        bare_im = person(undress(p, censored=False), 1000 + n)
+        bare_im.save(os.path.join(out, f'bare_{n}.png'))
+        pictures.append(bare_im if '--bare' in sys.argv else im)
     g = garments()
     g.save(os.path.join(out, 'garments.png'))
     pictures.append(g)

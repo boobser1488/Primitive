@@ -342,6 +342,14 @@ pub const TEXTURES: &[(&str, &[u8])] = &[
     ("players/skin_6.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/players/skin_6.png"))),
     ("players/skin_7.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/players/skin_7.png"))),
     ("players/garments.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/players/garments.png"))),
+    ("players/bare_0.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/players/bare_0.png"))),
+    ("players/bare_1.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/players/bare_1.png"))),
+    ("players/bare_2.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/players/bare_2.png"))),
+    ("players/bare_3.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/players/bare_3.png"))),
+    ("players/bare_4.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/players/bare_4.png"))),
+    ("players/bare_5.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/players/bare_5.png"))),
+    ("players/bare_6.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/players/bare_6.png"))),
+    ("players/bare_7.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/players/bare_7.png"))),
     // The wolf: a pelt, an eye, its flip, the coarse weave and a paw.
     // The rest of every head: a face, a muzzle, a nose and an ear each.
     ("effects/rain.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/effects/rain.png"))),
@@ -387,6 +395,8 @@ pub const TEXTURES: &[(&str, &[u8])] = &[
     ("worn/tunic.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/worn/tunic.png"))),
     ("worn/leggings.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/worn/leggings.png"))),
     ("worn/boots.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/worn/boots.png"))),
+    ("worn/cloak.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/worn/cloak.png"))),
+    ("worn/mittens.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/worn/mittens.png"))),
     // Three rocks, peat, and what a carcass is made of.
     ("terrain/sandstone.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/terrain/sandstone.png"))),
     ("terrain/limestone.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/terrain/limestone.png"))),

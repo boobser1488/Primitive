@@ -4,12 +4,12 @@ use crate::types::*;
 /// Dresses the four garment slots. The back is always empty here --
 /// a rucksack is worn and is not a garment, so it can change none of
 /// the numbers these tests are about.
-fn set(blocks: [Option<BlockId>; GARMENT_SLOTS]) -> Worn {
+fn set(blocks: [Option<BlockId>; LAYERED]) -> Worn {
     let mut pieces = [None; SLOTS];
     for (i, block) in blocks.iter().enumerate() {
         pieces[i] = block.and_then(garment);
     }
-    Worn::total(pieces)
+    Worn::total(pieces.into_iter().flatten())
 }
 
 #[test]
@@ -163,7 +163,7 @@ fn cloth_is_no_armour_fills_every_slot_and_weighs_less_than_wool() {
     let worn = full_cloth();
     assert_eq!(worn.protection, 0.0);
     assert_eq!(worn.bulk, 0.0);
-    assert_eq!(worn.pieces, GARMENT_SLOTS as u8);
+    assert_eq!(worn.pieces, LAYERED as u8);
     assert!(
         worn.insulation < full_leather().insulation * 0.5,
         "cloth insulates {:.1}, which is most of leather's {:.1}",
@@ -231,13 +231,13 @@ fn wool_is_ruined_by_rain_and_leather_is_not() {
 
 #[test]
 fn every_slot_can_be_filled_with_wool() {
-    // Four garments and four *garment* slots -- `GARMENT_SLOTS`, not
+    // Four garments and four *garment* slots -- `LAYERED`, not
     // `SLOTS`, since the back was added: a rucksack is worn and is
     // not clothing, so a fully dressed player is four pieces and the
     // fifth slot has nothing to do with dressing. A set with a hole
     // in it would be a material that cannot actually dress anybody,
     // and the heat shares would silently under-count.
-    assert_eq!(full_wool().pieces, GARMENT_SLOTS as u8);
+    assert_eq!(full_wool().pieces, LAYERED as u8);
     for (block, slot) in [
         (BLOCK_WOOL_CAP, Slot::Head),
         (BLOCK_WOOL_TUNIC, Slot::Chest),

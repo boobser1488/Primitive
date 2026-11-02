@@ -4616,6 +4616,28 @@ pub const BLOCK_CLOTH_TUNIC: BlockId = 192;
 pub const BLOCK_CLOTH_TROUSERS: BlockId = 193;
 pub const BLOCK_CLOTH_WRAPS: BlockId = 194;
 
+// ---- clothing under armour: ids 985-989 ----
+//
+// Taken from the middle of a gap rather than its start, with branches
+// beside this one counting up from 970 and holding 900-959: the low end
+// of a gap is what a parallel branch reaches for first. What they do is
+// in `equipment::garment`; where they sit, under or over, in
+// `equipment::layer_of`.
+
+/// Grass bound to a cord at the neck: the first rain cape, worn on the
+/// shoulders over everything (`equipment::Slot::Shoulders`).
+pub const BLOCK_GRASS_CAPE: BlockId = 985;
+/// A cloak of wool on the shoulders: the warmest single thing, and wet
+/// through in a shower.
+pub const BLOCK_WOOL_CLOAK: BlockId = 986;
+/// Raw hide gathered round the foot with a thong: a shoe before a boot.
+pub const BLOCK_LEATHER_SHOES: BlockId = 987;
+/// Cloth quilted thick over wool, worn under a cuirass or on its own.
+pub const BLOCK_QUILTED_JACKET: BlockId = 988;
+/// Fur mittens, hair inward: warm hands that work slower
+/// (`equipment::MITTEN_WORK`).
+pub const BLOCK_FUR_MITTENS: BlockId = 989;
+
 /// **What frost leaves of a field.**
 ///
 /// A crop that is still growing when the air goes below
@@ -4950,6 +4972,11 @@ pub fn rots_with_a_body(block: BlockId) -> bool {
             | BLOCK_CLOTH_WRAPS
             | BLOCK_FUR_HOOD
             | BLOCK_FUR_CLOAK
+            | BLOCK_GRASS_CAPE
+            | BLOCK_WOOL_CLOAK
+            | BLOCK_LEATHER_SHOES
+            | BLOCK_QUILTED_JACKET
+            | BLOCK_FUR_MITTENS
             // Snowshoes go by their lacing: the frame would last, and a frame
             // with no lacing is two bent sticks.
             | BLOCK_SNOWSHOES
@@ -5658,6 +5685,11 @@ pub const ALL_BLOCK_IDS: &[(BlockId, &str)] = &[
     (BLOCK_CLOTH_TUNIC, "cloth_tunic"),
     (BLOCK_CLOTH_TROUSERS, "cloth_trousers"),
     (BLOCK_CLOTH_WRAPS, "cloth_wraps"),
+    (BLOCK_GRASS_CAPE, "grass_cape"),
+    (BLOCK_WOOL_CLOAK, "wool_cloak"),
+    (BLOCK_LEATHER_SHOES, "leather_shoes"),
+    (BLOCK_QUILTED_JACKET, "quilted_jacket"),
+    (BLOCK_FUR_MITTENS, "fur_mittens"),
     (BLOCK_WITHERED_CROP, "withered_crop"),
     // The experimental trees' pieces. See `BLOCK_TWIG`.
     (BLOCK_TWIG, "twig"),
@@ -9142,10 +9174,21 @@ pub fn garment_tint(id: BlockId) -> Option<[f32; 3]> {
         }
         BLOCK_IRON_HELM | BLOCK_IRON_CUIRASS | BLOCK_IRON_GREAVES | BLOCK_IRON_BOOTS => Some(IRON),
         BLOCK_WOOL_CAP | BLOCK_WOOL_TUNIC | BLOCK_WOOL_LEGGINGS | BLOCK_WOOL_BOOTS => Some(WOOL),
-        BLOCK_FUR_HOOD | BLOCK_FUR_CLOAK => Some(FUR),
+        BLOCK_FUR_HOOD | BLOCK_FUR_CLOAK | BLOCK_FUR_MITTENS => Some(FUR),
         BLOCK_CLOTH_CAP | BLOCK_CLOTH_TUNIC | BLOCK_CLOTH_TROUSERS | BLOCK_CLOTH_WRAPS => {
             Some(CLOTH)
         }
+        BLOCK_WOOL_CLOAK => Some(WOOL),
+        // Raw hide: paler and yellower than tanned leather, which is what
+        // tanning darkens -- told from the boots beside it by value.
+        BLOCK_LEATHER_SHOES => Some([0.72, 0.56, 0.38]),
+        // Dry grass: the hay's own straw yellow, a step greener than the
+        // snowshoes' ash so the two never pass for one material.
+        BLOCK_GRASS_CAPE => Some([0.74, 0.70, 0.40]),
+        // Quilting: cloth gone a shade darker and warmer with the wool in
+        // it and the stitching over it -- told from the plain shirt it is
+        // worn instead of.
+        BLOCK_QUILTED_JACKET => Some([0.66, 0.60, 0.50]),
         // Tar: leather gone nearly black and a little warm, the colour of a
         // boat's seams. Darker than fur by a clear step, because the two sit
         // in the same slot and fur is the one coat it must not be taken for.

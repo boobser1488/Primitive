@@ -915,6 +915,9 @@ pub(crate) fn drain_network(
                 // against the wrong body part would be drawn in the
                 // wrong square.
                 equipment.sanitize();
+                // The pack screen asks it whether a worn square has two
+                // layers to open into under a finger.
+                inventory_screen.set_worn(equipment);
             }
 
             ServerMessage::WeatherSync { weather: new } => {

@@ -56,10 +56,14 @@ use crate::types::BlockId;
 
 /// Where on a body a garment goes.
 ///
-/// Four for clothing, and the reason there are not six is that every
-/// slot has to be worth filling separately. A "belt" or a "cloak" slot
-/// that only ever holds one item is a slot that is either always full
-/// or always empty, and neither is a choice.
+/// Four for clothing, and every slot has to be worth filling separately: a
+/// "belt" slot that only ever holds one item is a slot that is either
+/// always full or always empty, and neither is a choice. **The hands and
+/// the shoulders came later and earned it**: mittens are warmth paid for in
+/// work (`MITTEN_WORK`), and the shoulders hold three cloaks that each
+/// answer the weather differently -- over a cuirass, which is what made
+/// them a place and not a row on the chest. The first four have two layers
+/// each (`Layer`, `LAYERED`).
 ///
 /// **[`Slot::Back`] is the exception that proves the rule.** It holds
 /// one thing -- a rucksack -- and it is still a choice, because what it
@@ -79,27 +83,74 @@ pub enum Slot {
     Chest = 1,
     Legs = 2,
     Feet = 3,
-    /// What is slung over the shoulders. See [`GARMENT_SLOTS`].
+    /// What is slung over the shoulders: the rucksack. It stops no blow,
+    /// keeps no heat in and sheds no rain, so a "full set" never counts it.
     Back = 4,
+    /// Mittens. One layer: nobody wears a glove under a mitten here, and
+    /// there is no gauntlet to wear over one.
+    Hands = 5,
+    /// **A cloak or a cape, over whatever the body has on** -- a cuirass
+    /// included. A place of its own and not the body's outer layer,
+    /// because a cloak over mail is what anybody with both wore: the
+    /// cuirass turns the blow and the cloak keeps the rain and the cold
+    /// off the metal. On the outer layer the two would have been one
+    /// choice, and "armour or warmth" in the north would have been a
+    /// rule rather than a decision about what to carry. It warms and
+    /// sheds rain for the trunk (`Slot::place`), not for a part of its
+    /// own, and stops nothing.
+    Shoulders = 6,
 }
 
-/// How many there are. Anything indexing a worn set uses this.
-pub const SLOTS: usize = 5;
+/// How many places there are. Anything indexing what is worn by place
+/// uses this; what indexes a whole worn set, both layers, uses
+/// [`POSITIONS`].
+pub const SLOTS: usize = 7;
 
-/// How many of them clothe the body.
-///
-/// The first four. `Back` is worn and is not clothing: it stops no
-/// blow, keeps no heat in and sheds no rain, so a "full set" is four
-/// pieces and not five. Written down because `pieces == SLOTS` was the
-/// test for a fully dressed player right up until the rucksack arrived,
-/// and a reader who has not seen this line would read the new number as
-/// a bug.
-pub const GARMENT_SLOTS: usize = 4;
+/// How many places have a second layer -- clothing under the outer one:
+/// the first four, head to feet. The back, the hands and the shoulders
+/// hold one thing each.
+pub const LAYERED: usize = 4;
 
-/// Every slot, in the order they are drawn and indexed -- head down, and
-/// then the back.
+/// **Where a worn thing sits, as one number**: the seven places' outer
+/// (or only) layer at their own index, and the four layered places'
+/// clothing after them (`SLOTS + slot`). One list rather than two, so a
+/// save written when there was one layer is the same list shorter, and
+/// `Equipment::sanitize` grows it and moves what was worn into place.
+pub const POSITIONS: usize = SLOTS + LAYERED;
+
+/// Every slot, in the order they are drawn and indexed -- head down, the
+/// back, and the two added after it (their numbers are their place in
+/// the save, so they could not go in the middle).
 pub const ALL_SLOTS: [Slot; SLOTS] =
-    [Slot::Head, Slot::Chest, Slot::Legs, Slot::Feet, Slot::Back];
+    [Slot::Head, Slot::Chest, Slot::Legs, Slot::Feet, Slot::Back, Slot::Hands, Slot::Shoulders];
+
+/// The position a slot's layer is kept at; the outer layer for a place
+/// that has only one.
+#[inline]
+pub fn position(slot: Slot, layer: Layer) -> usize {
+    match layer {
+        Layer::Under if slot.index() < LAYERED => SLOTS + slot.index(),
+        _ => slot.index(),
+    }
+}
+
+/// The slot and the layer a position holds, if it is one.
+#[inline]
+pub fn at_position(position: usize) -> Option<(Slot, Layer)> {
+    if position < SLOTS {
+        Slot::from_index(position).map(|slot| (slot, Layer::Over))
+    } else if position < POSITIONS {
+        Slot::from_index(position - SLOTS).map(|slot| (slot, Layer::Under))
+    } else {
+        None
+    }
+}
+
+/// Where a wearable block goes: its slot and its layer, as a position.
+#[inline]
+pub fn position_of(block: BlockId) -> Option<usize> {
+    slot_of(block).map(|slot| position(slot, layer_of(block)))
+}
 
 impl Slot {
     #[inline]
@@ -124,6 +175,19 @@ impl Slot {
             Slot::Legs => "legs",
             Slot::Feet => "feet",
             Slot::Back => "back",
+            Slot::Hands => "hands",
+            Slot::Shoulders => "shoulders",
+        }
+    }
+
+    /// The part of the body whose warmth and rain this slot counts
+    /// toward: its own, except a cloak's, which is the trunk's -- a cloak
+    /// is a third layer over the chest, for the heat and the weather.
+    #[inline]
+    pub fn place(self) -> Slot {
+        match self {
+            Slot::Shoulders => Slot::Chest,
+            other => other,
         }
     }
 
@@ -150,6 +214,10 @@ impl Slot {
             // sum to one -- see the test below, which is what makes
             // `Worn::absorbed` an expected value.
             Slot::Back => 0.0,
+            // A blow on a hand is a blow on the arm (`covering`), and a
+            // mitten turns nothing; a cloak is cloth over whatever turns
+            // the blow, and is not armour by accident either.
+            Slot::Hands | Slot::Shoulders => 0.0,
         }
     }
 
@@ -162,11 +230,21 @@ impl Slot {
     /// blows, which is why a hat is the first thing anybody sensible
     /// puts on and the last thing a game usually models.
     pub fn heat_share(self) -> f32 {
+        // **Hands are seven parts in a hundred**, taken from the four that
+        // were there before the mittens: a bare hand in the cold is a real
+        // leak -- a lot of skin and no fat -- and still a small one beside
+        // a bare head, which is why a cap is the first thing to make and
+        // mittens a late one.
         match self {
-            Slot::Head => 0.25,
-            Slot::Chest => 0.40,
-            Slot::Legs => 0.22,
-            Slot::Feet => 0.13,
+            Slot::Head => 0.23,
+            Slot::Chest => 0.38,
+            Slot::Legs => 0.20,
+            Slot::Feet => 0.12,
+            Slot::Hands => 0.07,
+            // The trunk's, through `place`: a cloak warms the chest it
+            // hangs over, and a share of its own would count the trunk
+            // twice and break the sum below.
+            Slot::Shoulders => 0.0,
             // Zero for `hit_share`'s reason. A pack on your back does
             // keep a little wind off, and saying so here would make a
             // rucksack a warm coat you can also put things in -- one
@@ -186,6 +264,10 @@ impl Slot {
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Garment {
     pub slot: Slot,
+    /// Under or over, in its slot. Filled from [`layer_of`], so the table
+    /// below says each garment's numbers and that function says where it
+    /// sits, and neither can be forgotten when a row is added.
+    pub layer: Layer,
     /// Points of damage this stops, before the slot's share.
     ///
     /// Subtracted rather than scaled -- see the module note. Against the
@@ -232,9 +314,11 @@ pub struct Garment {
 /// put something on.
 pub fn garment(block: BlockId) -> Option<Garment> {
     use crate::types::*;
+    let layer = layer_of(block);
     let g = |slot, protection, insulation, shed_rain, bulk| {
         Some(Garment {
             slot,
+            layer,
             protection,
             insulation,
             shed_rain,
@@ -248,6 +332,7 @@ pub fn garment(block: BlockId) -> Option<Garment> {
     let loose = |slot, insulation, shed_rain, shade| {
         Some(Garment {
             slot,
+            layer,
             protection: 0.0,
             insulation,
             shed_rain,
@@ -347,7 +432,57 @@ pub fn garment(block: BlockId) -> Option<Garment> {
         // there is a tannery, and wool is the coat you cross the tundra
         // in -- and each is better than the next at exactly one thing.
         BLOCK_FUR_HOOD => g(Slot::Head, 1.0, 10.0, 0.45, 0.03),
-        BLOCK_FUR_CLOAK => g(Slot::Chest, 1.5, 13.0, 0.50, 0.04),
+        // On the shoulders now, over whatever the chest has on, and so no
+        // longer armour: it stopped a point and a half when it was the
+        // only thing on the chest, and over a cuirass that would be a fur
+        // cuirass. Warmth, rain and the stiffness are what it is for.
+        BLOCK_FUR_CLOAK => g(Slot::Shoulders, 0.0, 13.0, 0.50, 0.04),
+
+        // ---- cloaks and capes, over everything ----
+        //
+        // **The grass cape is the first thing that keeps the rain off**,
+        // and it is what the man in the Ötztal ice had on: grass bound to a
+        // cord at the neck, the thatch of a roof worn on a back. It sheds
+        // three quarters of a shower -- more than any hide but the tarred
+        // one -- and holds in next to nothing, so the first wet night is a
+        // choice between it and the fur and not something only a tannery
+        // answers. Made of hay and cord, which a player has on the second
+        // day.
+        //
+        // **The wool cloak is the warmest single thing** and the worst in
+        // the rain, wool's whole argument on the shoulders: over a tunic it
+        // is the north's coat, and in a shower it is a wet blanket. Over a
+        // grass cape it cannot go -- one cloak at a time -- so the
+        // shoulders are a choice between dry and warm, the same choice the
+        // chest's two layers already ask and one the player can make with
+        // a pack: carry the other.
+        BLOCK_GRASS_CAPE => g(Slot::Shoulders, 0.0, 4.0, 0.75, 0.02),
+        BLOCK_WOOL_CLOAK => g(Slot::Shoulders, 0.0, 12.0, 0.15, 0.02),
+
+        // ---- leather shoes ----
+        //
+        // Hide gathered round the foot with a thong, the shoe people wore
+        // for most of history: less than a boot in every number and made
+        // of raw hide, before there is a tannery. Over wraps, like any
+        // shoe; snow and rain get in at the top.
+        BLOCK_LEATHER_SHOES => g(Slot::Feet, 0.5, 4.0, 0.40, 0.00),
+
+        // ---- the quilted jacket ----
+        //
+        // **What makes the layer under armour worth thinking about.**
+        // Cloth quilted thick over wool: it turns a blow by itself about
+        // as well as a hide tunic, and under a cuirass it is the padding
+        // that is the difference between a blow stopped and a blow stopped
+        // on a rib. Warm, so in the south under bronze it is the wrong
+        // thing to have on -- the shirt is cooler and turns nothing.
+        BLOCK_QUILTED_JACKET => g(Slot::Chest, 2.5, 8.0, 0.20, 0.02),
+
+        // ---- mittens ----
+        //
+        // Fur, hair inward, one pouch for the fingers. Warm -- the only
+        // thing that covers the hands -- and what they cost is the hands:
+        // see [`MITTEN_WORK`].
+        BLOCK_FUR_MITTENS => g(Slot::Hands, 0.0, 14.0, 0.40, 0.00),
 
         // ---- bronze ----
         //
@@ -454,6 +589,52 @@ pub fn is_wearable(block: BlockId) -> bool {
     slot_of(block).is_some()
 }
 
+/// Which of a slot's two layers a garment is worn in.
+///
+/// **Two layers a place, and the garment says which.** Clothing goes on
+/// the skin and armour -- or a coat, a pair of boots, a hood -- goes over
+/// it, in the same place on the body: a shirt under a cuirass, an arming
+/// cap under a helm, footwraps inside boots. A second column of four
+/// squares was weighed and turned down: it is the same head twice, and a
+/// player who put a cap in the "armour" column would have had to be told
+/// why it was refused. Here there is nothing to choose and nothing to be
+/// refused -- a cap goes under, a helm goes over.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Layer {
+    /// Next to the skin: shirts, tunics, trousers, caps, wraps.
+    Under,
+    /// Over that: armour, cloaks and coats, hoods, boots, snowshoes --
+    /// and the rucksack, which is the only thing its slot holds.
+    Over,
+}
+
+/// Which layer a wearable block goes in. `Over` for anything that is not
+/// clothing next to the skin, which is also the answer for a block that is
+/// not wearable at all (and that nobody asks about).
+pub fn layer_of(block: BlockId) -> Layer {
+    use crate::types::*;
+    match crate::types::block_kind(block) {
+        BLOCK_LEATHER_CAP | BLOCK_WOOL_CAP | BLOCK_CLOTH_CAP => Layer::Under,
+        BLOCK_LEATHER_TUNIC | BLOCK_WOOL_TUNIC | BLOCK_CLOTH_TUNIC | BLOCK_QUILTED_JACKET => Layer::Under,
+        BLOCK_LEATHER_LEGGINGS | BLOCK_WOOL_LEGGINGS | BLOCK_CLOTH_TROUSERS => Layer::Under,
+        // Wool "boots" are felted socks: they go inside a shoe, which is
+        // where wool on a foot has always gone.
+        BLOCK_WOOL_BOOTS | BLOCK_CLOTH_WRAPS => Layer::Under,
+        _ => Layer::Over,
+    }
+}
+
+/// How fast hands in mittens work, as a share of bare ones: digging,
+/// chopping, anything a swing does.
+///
+/// **Four fifths.** A mitten is one pouch for four fingers, and a grip in
+/// one is a fist round a haft and no more -- warm hands that are clumsy.
+/// Without a cost they would be a fifth piece of a set that is always
+/// worn, which is a slot, not a choice; with it a player in the north
+/// takes them off to work and puts them on to walk, and in a long cold
+/// job decides which is dearer, the time or the warmth.
+pub const MITTEN_WORK: f32 = 0.8;
+
 /// What a worn set adds up to.
 ///
 /// Computed once from four slots and then asked four different
@@ -478,20 +659,49 @@ pub struct Worn {
 }
 
 impl Worn {
-    /// Adds up a set of four optional garments, in slot order.
-    pub fn total(pieces: [Option<Garment>; SLOTS]) -> Worn {
+    /// Adds up whatever is worn, both layers and the cloak, each piece by
+    /// its own slot and layer.
+    ///
+    /// **How two layers add up**, and why each number adds differently:
+    /// - *Protection and warmth add.* A quilted jacket under a cuirass is
+    ///   the padding that makes the cuirass a cuirass, and a tunic under a
+    ///   cloak is two coats.
+    /// - *Rain goes through the layers one after another.* What the outer
+    ///   one lets through is what reaches the one under it, so a place
+    ///   sheds `1 - (1 - outer)(1 - under)`. Wool under a grass cape or a
+    ///   tarred coat stays dry -- and wool alone in a shower is as useless
+    ///   as it always was. Added rather than multiplied, two layers that
+    ///   each shed half would have kept out all of the rain.
+    /// - *Shade is the outermost piece's*: what is in the sun is what is
+    ///   on top, and a linen shirt under bronze keeps no sun off anybody.
+    /// - *Bulk adds*, a stiff thing over a stiff thing being stiffer.
+    pub fn total(pieces: impl IntoIterator<Item = Garment>) -> Worn {
         let mut worn = Worn::default();
-        for (index, piece) in pieces.iter().enumerate() {
-            let Some(g) = piece else { continue };
-            let Some(slot) = Slot::from_index(index) else {
-                continue;
+        // Per place: the share of the rain every layer so far let through,
+        // and the outermost layer's shade with how far out it is.
+        let mut through = [1.0f32; SLOTS];
+        let mut outermost: [Option<(u8, f32)>; SLOTS] = [None; SLOTS];
+        for g in pieces {
+            let place = g.slot.place();
+            worn.protection += g.protection * g.slot.hit_share();
+            worn.insulation += g.insulation * place.heat_share();
+            through[place.index()] *= 1.0 - g.shed_rain.clamp(0.0, 1.0);
+            let depth = match (g.slot, g.layer) {
+                (Slot::Shoulders, _) => 2,
+                (_, Layer::Over) => 1,
+                (_, Layer::Under) => 0,
             };
-            worn.protection += g.protection * slot.hit_share();
-            worn.insulation += g.insulation * slot.heat_share();
-            worn.shed_rain += g.shed_rain * slot.heat_share();
-            worn.shade += g.shade * slot.heat_share();
+            if outermost[place.index()].is_none_or(|(d, _)| depth > d) {
+                outermost[place.index()] = Some((depth, g.shade));
+            }
             worn.bulk += g.bulk;
             worn.pieces += 1;
+        }
+        for slot in ALL_SLOTS {
+            worn.shed_rain += (1.0 - through[slot.index()]) * slot.heat_share();
+            if let Some((_, shade)) = outermost[slot.index()] {
+                worn.shade += shade * slot.heat_share();
+            }
         }
         worn
     }

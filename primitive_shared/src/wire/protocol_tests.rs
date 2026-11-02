@@ -138,9 +138,9 @@ fn a_dressed_player_arrives_dressed_and_still_holding_it() {
 }
 
 #[test]
-fn dressing_a_player_costs_twelve_bytes_of_snapshot() {
-    // The number the design argument in `Outfit` rests on. Twelve
-    // bytes a tick is 240 B/s per visible player per recipient; a
+fn dressing_a_player_costs_twenty_four_bytes_of_snapshot() {
+    // The number the design argument in `Outfit` rests on. Twenty-four
+    // bytes a tick is 480 B/s per visible player per recipient; a
     // length prefix on the worn set, or an `Option` tag per slot,
     // would be most of that again for nothing. If this ever changes,
     // the paragraph that justifies putting the outfit in the
@@ -152,6 +152,11 @@ fn dressing_a_player_costs_twelve_bytes_of_snapshot() {
     // same reason a cuirass does: it is a thing other players see on
     // you, and a body on the ground is drawn wearing what it was
     // wearing. Two more bytes is the whole price.
+    //
+    // **Then twenty-four**: eleven worn positions and the hand -- the
+    // hands and the shoulders, and the clothing under the first four
+    // (`equipment::POSITIONS`). A shirt under a cuirass is seen by the
+    // others as surely as the cuirass is: it shows at the sleeves.
     let bare = PlayerState {
         id: 1,
         x: 0.0,
@@ -194,7 +199,7 @@ fn dressing_a_player_costs_twelve_bytes_of_snapshot() {
     ))
     .unwrap();
     let with = bincode::serialized_size(&bare).unwrap();
-    assert_eq!(with - without, 12, "the outfit is {} bytes", with - without);
+    assert_eq!(with - without, 24, "the outfit is {} bytes", with - without);
 }
 
 #[test]

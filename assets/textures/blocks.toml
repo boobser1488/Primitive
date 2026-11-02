@@ -633,6 +633,14 @@ cloth_cap = "worn/cap.png"
 cloth_tunic = "worn/tunic.png"
 cloth_trousers = "worn/leggings.png"
 cloth_wraps = "worn/boots.png"
+# What went on over the clothing and under it when there came to be two
+# layers (`equipment::layer_of`): a cloak and mittens have pictures of
+# their own, the shoes and the jacket share the boots' and the tunic's.
+grass_cape = "worn/cloak.png"
+wool_cloak = "worn/cloak.png"
+leather_shoes = "worn/boots.png"
+quilted_jacket = "worn/tunic.png"
+fur_mittens = "worn/mittens.png"
 # Wheat's stalks, dead and folded over. One picture for every crop that
 # froze -- see `types::BLOCK_WITHERED_CROP`.
 withered_crop = "plants/withered_crop.png"
@@ -881,7 +889,7 @@ wool_boots = "worn/boots.png"
 # told apart by its tint alone (`types::garment_tint`). Two garments
 # rather than four: see `types::BLOCK_FUR_CLOAK`.
 fur_hood = "worn/cap.png"
-fur_cloak = "worn/tunic.png"
+fur_cloak = "worn/cloak.png"
 
 # A trunk with the bark off it: the log's own cut ends, with their rings,
 # and along it the pale debarked wood, straight-grained, with a knot or

@@ -128,8 +128,15 @@ pub struct PlayerModel {
     pub covers: Vec<(usize, Slot, f32, f32)>,
 }
 
-const SLOTS: [(&str, Slot); 5] =
-    [("head", Slot::Head), ("chest", Slot::Chest), ("legs", Slot::Legs), ("feet", Slot::Feet), ("back", Slot::Back)];
+const SLOTS: [(&str, Slot); 7] = [
+    ("head", Slot::Head),
+    ("chest", Slot::Chest),
+    ("legs", Slot::Legs),
+    ("feet", Slot::Feet),
+    ("back", Slot::Back),
+    ("hands", Slot::Hands),
+    ("shoulders", Slot::Shoulders),
+];
 
 fn slot_named(name: &str) -> Option<Slot> {
     SLOTS.iter().find(|(n, _)| *n == name).map(|&(_, slot)| slot)
