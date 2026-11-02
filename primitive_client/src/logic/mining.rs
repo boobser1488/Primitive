@@ -875,7 +875,9 @@ impl Mining {
         // position like a model's part (`cracks_on_model_face`), a stone a
         // quarter of a block across would show a corner of the pattern, and
         // for most stones that corner holds no crack until the last stage.
-        if let Some(relief) = layers.relief(block) {
+        // ...except a pebble, which is stones of its own now and cracks on
+        // them with the models below (`model_faces`).
+        if let Some(relief) = layers.relief(block).filter(|_| !crate::engine::mesh::is_pebble(block)) {
             use crate::engine::relief::Relief;
             let inset = primitive_shared::types::flat_inset(block);
             let turn = Relief::turn_of([cell.0, cell.1, cell.2]);
@@ -891,7 +893,7 @@ impl Mining {
             }
             return;
         }
-        if primitive_shared::types::is_flat(block) {
+        if primitive_shared::types::is_flat(block) && !crate::engine::mesh::is_pebble(block) {
             cracks_on_quad(
                 crate::engine::mesh::flat_quad(at, block),
                 layer,
@@ -1270,6 +1272,13 @@ fn model_faces(
         mesh::ostrich_nest_block(at, block, layers, 0xFF, &mut vertices, &mut indices);
     } else if kind == t::BLOCK_CAIRN {
         mesh::cairn_block(at, block, layers, 0xFF, &mut vertices, &mut indices);
+    } else if mesh::is_pebble(block) {
+        // A pebble cracks on its stones, turned as the mesher turns them in
+        // this cell (`mesh::pebble_block`) -- not on the relief of its
+        // picture it used to be drawn as, which would crack the grass
+        // between the stones and leave their flanks whole.
+        let turn = mesh::cell_hash(cell.0, cell.1, cell.2) & 3;
+        mesh::pebble_block(at, turn, true, block, layers, 0xFF, &mut vertices, &mut indices);
     } else if let Some(species) = t::species_in_bones(block) {
         crate::logic::animal_model::build_bones(
             species,

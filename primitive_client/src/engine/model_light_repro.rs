@@ -3130,3 +3130,7 @@ mod light_rect;
 /// `model_shadow_steps_repro`.
 #[path = "model_shadow_steps_repro.rs"]
 mod model_shadow_steps;
+
+/// Lumps of rubble and pebbles lying, dropped and held. See `boulder_repro`.
+#[path = "boulder_repro.rs"]
+mod boulder;

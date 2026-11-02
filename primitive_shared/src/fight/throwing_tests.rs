@@ -346,3 +346,45 @@ fn a_thrown_spear_hits_an_animal_about_as_an_arrow_of_its_point_does_and_a_perso
     // Anything else is the same blow on an animal as on a person.
     assert_eq!(thrown_at_animal(t::BLOCK_PEBBLE, 20.0), thrown_damage(t::BLOCK_PEBBLE, 20.0));
 }
+
+#[test]
+fn a_thing_thrown_at_a_slant_into_the_ground_hops_and_skids_on_the_way_it_was_going() {
+    // **The owner's report**: "физика приземления предмета странная и не
+    // реалистичная" -- a stick thrown across a meadow met the grass and was
+    // a stick lying still, at full speed one tick and none the next. Off the
+    // ground it comes up a little and goes on, slower, the way it went.
+    let cell = (4, 10, 4);
+    let velocity = (9.0, -6.0, 0.0);
+    // Stopped a bite inside the cell's top, having come in from above.
+    let at = (4.5, 11.0 - f64::from(crate::archery::BITES_IN) * 6.0 / 10.8, 4.5);
+    let (x, y, z) = rebound_off(t::BLOCK_STICK, t::BLOCK_GRASS, at, velocity, cell);
+    assert!(y > 0.0 && y < 6.0 * 0.5, "off the ground at {y} up: no hop, or a bounce of a ball");
+    // ...and a hide thrown the same way does not come up at all.
+    let (_, hide_up, _) = rebound_off(t::BLOCK_HIDE, t::BLOCK_GRASS, at, velocity, cell);
+    assert_eq!(hide_up, 0.0, "a hide hopped off the grass");
+    assert!(x > 0.0 && x < 9.0, "on along the ground at {x}: stopped dead, or not slowed at all");
+    assert_eq!(z, 0.0, "it went off sideways");
+}
+
+#[test]
+fn a_thing_thrown_square_at_a_wall_comes_back_off_it_slowly_and_falls() {
+    // Flat into a wall's west face: the part into the face comes back cut
+    // to the rebound, and nothing was going along it to keep.
+    let cell = (8, 11, 4);
+    let velocity = (12.0, 0.0, 0.0);
+    let at = (8.0 + f64::from(crate::archery::BITES_IN), 11.5, 4.5);
+    let (x, y, z) = rebound_off(t::BLOCK_PEBBLE, t::BLOCK_STONE, at, velocity, cell);
+    assert!(x < 0.0 && x > -12.0 * 0.5, "off the wall at {x}: not back off it, or back at a ball's speed");
+    assert_eq!((y, z), (0.0, 0.0), "a square blow sent it along the wall");
+}
+
+#[test]
+fn a_ground_never_sends_a_skidding_thing_back_the_way_it_came() {
+    // Friction stops a skid; a blow hard enough to take more than all of
+    // the run takes all of it and no more.
+    let cell = (4, 10, 4);
+    let velocity = (1.0, -20.0, 0.5);
+    let at = (4.5, 11.0 - f64::from(crate::archery::BITES_IN) * 20.0 / 20.03, 4.5);
+    let (x, _, z) = rebound_off(t::BLOCK_PEBBLE, t::BLOCK_GRASS, at, velocity, cell);
+    assert!(x.abs() < 1e-6 && z.abs() < 1e-6, "a steep blow sent it ({x}, {z}) along the ground");
+}

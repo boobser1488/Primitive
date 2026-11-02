@@ -528,10 +528,24 @@ pub fn comes_to_rest(at: (f64, f64, f64), velocity: (f32, f32, f32)) -> (f64, f6
 /// nearest one is it. The drop is put [`BOUNCES_BACK`] out along that face's
 /// normal, in the air in front of it, and from there it falls as any drop.
 pub fn comes_to_rest_off(at: (f64, f64, f64), velocity: (f32, f32, f32), cell: (i32, i32, i32)) -> (f64, f64, f64) {
+    let Some((entry, axis, out)) = face_entered(at, velocity, cell) else {
+        return comes_to_rest(at, velocity);
+    };
+    let lo = [f64::from(cell.0), f64::from(cell.1), f64::from(cell.2)];
+    let mut rest = entry;
+    // On the face exactly, then out along its normal.
+    rest[axis] = if out < 0.0 { lo[axis] } else { lo[axis] + 1.0 } + out * BOUNCES_BACK;
+    (rest[0], rest[1], rest[2])
+}
+
+/// The point a flight entered `cell` by, the bite taken off, and the face it
+/// lies on: its axis, and which way out of the cell that face looks. `None`
+/// for a flight with no speed to say where it came from.
+fn face_entered(at: (f64, f64, f64), velocity: (f32, f32, f32), cell: (i32, i32, i32)) -> Option<([f64; 3], usize, f64)> {
     let (x, y, z) = velocity;
     let speed = (x * x + y * y + z * z).sqrt();
     if !speed.is_finite() || speed < 1e-4 {
-        return comes_to_rest(at, velocity);
+        return None;
     }
     let bite = f64::from(crate::archery::BITES_IN) / f64::from(speed);
     let entry = [at.0 - f64::from(x) * bite, at.1 - f64::from(y) * bite, at.2 - f64::from(z) * bite];
@@ -546,11 +560,56 @@ pub fn comes_to_rest_off(at: (f64, f64, f64), velocity: (f32, f32, f32), cell: (
             }
         }
     }
-    let (_, axis, out) = best;
-    let mut rest = entry;
-    // On the face exactly, then out along its normal.
-    rest[axis] = if out < 0.0 { lo[axis] } else { lo[axis] + 1.0 } + out * BOUNCES_BACK;
-    (rest[0], rest[1], rest[2])
+    Some((entry, best.1, best.2))
+}
+
+/// **The velocity a thrown thing comes off the face it met with**
+/// (`comes_to_rest_off` is where): the part square into the face turned
+/// round and cut to the landing's rebound, and the part along it scrubbed by
+/// the impulse of the blow -- the grip times what the face took out of the
+/// square part -- down to nothing and never past it, and then cut again by
+/// the tumble. All three are `landing::landing` of the thing thrown against
+/// the block it met: a hide flops off a wall, an ingot rings off a rock.
+///
+/// **It used to come off with nothing**: a stick thrown at ten blocks a
+/// second met the grass and was a stick lying still in the next tick, in
+/// the air a hand off the ground it then fell straight down onto. A thing
+/// that hits the ground at a slant does not stop where it hits -- it hops
+/// and skids on in the way it was going -- and the owner saw the stop: "физика
+/// приземления предмета странная и не реалистичная". The skid is the item
+/// physics' (`items::step_one`), which takes the drop from here.
+///
+/// **The tumble is not decoration.** Without it a pebble thrown flat at
+/// twenty blocks a second skidded seven blocks over the meadow after it came
+/// down, a puck on ice, and a whole throw went three times as far as a
+/// breathless one half as fast (`out_of_breath_a_throw_carries_half_as_far...`):
+/// a skid grows with the square of the speed, the flight only with the speed.
+///
+/// Rejected: **a reflection with the same rebound on both parts.** A slant
+/// throw then keeps four fifths of its speed along the ground, and a pebble
+/// lobbed across a clearing rolls on past the far side of it; what the ground
+/// takes from a slant blow is friction, which grows with how hard it was
+/// struck, not a fixed share.
+pub fn rebound_off(thrown: BlockId, met: BlockId, at: (f64, f64, f64), velocity: (f32, f32, f32), cell: (i32, i32, i32)) -> (f32, f32, f32) {
+    let Some((_, axis, out)) = face_entered(at, velocity, cell) else {
+        return (0.0, 0.0, 0.0);
+    };
+    let crate::landing::Landing { rebound, grip, tumble } = crate::landing::landing(thrown, met);
+    let mut v = [velocity.0, velocity.1, velocity.2];
+    // Into the face is against its outward normal.
+    let into = (-v[axis] * out as f32).max(0.0);
+    v[axis] = into * rebound * out as f32;
+    let along = [0, 1, 2].map(|k| if k == axis { 0.0 } else { v[k] });
+    let slide = along.iter().map(|s| s * s).sum::<f32>().sqrt();
+    if slide > 1e-6 {
+        let kept = tumble * (slide - grip * (1.0 + rebound) * into).max(0.0) / slide;
+        for (k, s) in along.iter().enumerate() {
+            if k != axis {
+                v[k] = s * kept;
+            }
+        }
+    }
+    (v[0], v[1], v[2])
 }
 
 #[cfg(test)]

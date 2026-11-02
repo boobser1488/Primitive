@@ -4180,6 +4180,18 @@ pub fn build_mesh(
                             vertices,
                             indices,
                         );
+                    } else if drawn_as_pebbles(id, stone_detail) {
+                        // Pebbles on a stream bed, as on a path.
+                        pebble_block(
+                            [x as f32, y as f32 - rest_drop(id, cache.block_near(cell, y, 0, -1, 0)), z as f32],
+                            cell_hash(gx, y, gz) & 3,
+                            true,
+                            id,
+                            textures,
+                            model_light(cache, cell, y, cover_table),
+                            vertices,
+                            indices,
+                        );
                     } else if is_flat(id) {
                         flat_block(
                             [gx, y, gz],
@@ -4346,9 +4358,17 @@ pub fn build_mesh(
                     // floor of its own cell the snow on every lip of a
                     // winter hillside hung a quarter of a block over the
                     // grass, with the turf showing through the gap.
+                    let rest = [x as f32, y as f32 - rest_drop(id, cache.block_near(cell, y, 0, -1, 0)), z as f32];
+                    // A pebble is stones (`pebble_block`) wherever a stone has
+                    // a thickness at all, and the flat quad past that line.
+                    if drawn_as_pebbles(id, stone_detail) {
+                        let turn = cell_hash(gx, y, gz) & 3;
+                        pebble_block(rest, turn, true, id, textures, model_light(cache, cell, y, cover_table), vertices, indices);
+                        continue;
+                    }
                     flat_block(
                         [gx, y, gz],
-                        [x as f32, y as f32 - rest_drop(id, cache.block_near(cell, y, 0, -1, 0)), z as f32],
+                        rest,
                         id,
                         textures.layer_for_face(id, 0),
                         if stone_detail == crate::engine::lod::StoneDetail::Flat { None } else { textures.relief(id) },
@@ -9193,6 +9213,225 @@ pub(crate) fn cairn_block(
     }
 }
 
+/// Whether `block` is a pebble of any rock (`ground::ROCKS[..].pebble`).
+pub(crate) fn is_pebble(block: BlockId) -> bool {
+    primitive_shared::ground::is_pebble(block)
+}
+
+/// The rock a lump of rubble is of (`build::block_of_handful`), the common
+/// stone's for anything the id does not say.
+fn lump_rock(block: BlockId) -> &'static primitive_shared::ground::Rock {
+    use primitive_shared::ground::{rock_of, ROCKS};
+    primitive_shared::build::block_of_handful(block).and_then(rock_of).map_or(&ROCKS[0], |(rock, _)| rock)
+}
+
+/// **What a photograph of the stones may change**, and nothing a build of
+/// the game can reach: the size of a pebble cell's stones and whether a stone
+/// wears its rock's face or its cobble. Two questions the owner answers by
+/// looking (`boulder_repro`), each asked of one binary so a pair of pictures
+/// differs in the one thing.
+#[cfg(test)]
+#[derive(Clone, Copy, Default)]
+pub(crate) struct StonesForTest {
+    /// `Some(None)`: the pebble drawn as its relief, as it was.
+    pub pebbles: Option<Option<StoneLayout>>,
+    pub cobble: bool,
+}
+
+#[cfg(test)]
+thread_local! {
+    pub(crate) static STONES_FOR_TEST: std::cell::Cell<StonesForTest> = std::cell::Cell::new(StonesForTest::default());
+}
+
+/// **The picture a stone of this rock wears**: the rock's own face, as the
+/// bedrock shows it. A granite lump speckled pink, a chalk pebble white, a
+/// basalt one near black -- the rock is the one thing that tells two of them
+/// apart, so it is the one thing these models must not lose.
+///
+/// The rock's face and not its cobble: the cobble's picture is a wall of
+/// stones with the joints between them in shadow, and wrapped round a single
+/// stone those joints read as cracks through it.
+fn rock_face(rock: &primitive_shared::ground::Rock, textures: &crate::engine::texture::FaceLayers) -> u32 {
+    #[cfg(test)]
+    if STONES_FOR_TEST.with(|s| s.get().cobble) {
+        return textures.layer_for_face(rock.cobble, 0);
+    }
+    textures.layer_for_face(rock.stone, 0)
+}
+
+/// The three shapes a lump of rubble comes in, in sixteenths, each standing
+/// on its floor: a broken block, a squat boulder and a long fragment. See
+/// [`lump_block`].
+///
+/// **Each is a body and three lumps, every one pushed out past the body on
+/// a side of its own and to a height of its own** -- never one box set on
+/// another an even step in, which is a terrace. The first slab and wedge
+/// were exactly that ("новые модели глыб не нравятся они как ступеньки"):
+/// boxes nested inside each other, each a sixteenth or two in from the one
+/// under it, read as stairs from every side. So no box here lies inside
+/// another across both x and z, and along no axis do the tops climb box after
+/// box from one end to the other -- the profile goes up and down.
+///
+/// In every shape each face stands on a different whole sixteenth from every
+/// face of the others pointing its way (`model_overlap`) -- which is why the
+/// numbers are what they are -- except the undersides, which lie on the floor.
+const LUMPS: [&[([f32; 3], [f32; 3])]; 3] = [
+    // A block: a body, a lower shelf out to one side, a ridge standing off
+    // the middle and a knob out of one corner -- no middle and no front.
+    &[
+        ([3.0, 0.0, 4.0], [12.0, 6.0, 12.0]),
+        ([2.0, 0.0, 3.0], [10.0, 4.0, 11.0]),
+        ([4.0, 0.0, 6.0], [11.0, 8.0, 10.0]),
+        ([9.0, 0.0, 8.0], [13.0, 5.0, 13.0]),
+    ],
+    // A squat boulder, wider than it is tall: a low body, a lower lobe out
+    // to the east and the north, its highest shoulder out to the west and a
+    // second, nearly as high, out to the north -- lopsided, as a stone that
+    // rolled is.
+    &[
+        ([2.0, 0.0, 4.0], [12.0, 5.0, 12.0]),
+        ([5.0, 0.0, 2.0], [14.0, 4.0, 10.0]),
+        ([1.0, 0.0, 6.0], [8.0, 7.0, 11.0]),
+        ([7.0, 0.0, 1.0], [11.0, 6.0, 7.0]),
+    ],
+    // A long fragment, split along its length: a low body twelve long, a
+    // hump off its middle, its far end thick and turned aside, its near end
+    // a thin tail -- low, high, low, high again from end to end.
+    &[
+        ([1.0, 0.0, 5.0], [13.0, 4.0, 10.0]),
+        ([4.0, 0.0, 4.0], [9.0, 6.0, 9.0]),
+        ([10.0, 0.0, 6.0], [15.0, 5.0, 11.0]),
+        ([0.0, 0.0, 7.0], [4.0, 3.0, 12.0]),
+    ],
+];
+
+/// **Which of the three shapes a lump in a hand is**: its rock's, so a
+/// granite lump is held as the same stone every time it is taken out. A
+/// stack in a pack has no identity of its own to carry a shape further than
+/// that -- forty lumps are one number -- so the hand can only be steady per
+/// rock.
+fn held_lump_shape(block: BlockId) -> usize {
+    let rock = lump_rock(block);
+    primitive_shared::ground::ROCKS.iter().position(|r| r.stone == rock.stone).unwrap_or(0) % LUMPS.len()
+}
+
+/// **Which shape a lump lying on the ground is**: its entity's, mixed, so
+/// lumps lying apart are three kinds of stone and the same lump keeps its
+/// shape for as long as it lies there -- through every frame, the chunk
+/// reloading round it, and the next player to walk up to it. Lumps that land
+/// together lie as one stack (the server's), and a stack is one stone.
+pub(crate) fn dropped_lump_shape(entity: u64) -> usize {
+    // splitmix64's last step: neighbouring ids, which the server hands out
+    // in a row as things are dropped, land on unrelated shapes.
+    let mut z = entity.wrapping_add(0x9E37_79B9_7F4A_7C15);
+    z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+    z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+    ((z ^ (z >> 31)) % LUMPS.len() as u64) as usize
+}
+
+/// **A lump of rubble** (`types::BLOCK_STONE_CHIPS`, a quarter of a heap of
+/// cobble): one broken stone, in its own rock, as it lies dropped or is held,
+/// in one of three shapes ([`LUMPS`]).
+///
+/// "вместо крошки породы сделай глыбы и им модели": what a swing at cobble
+/// took off used to be carried as its icon cut into a plate, and the icon was
+/// a heap of grit -- a powder, from a heap of stones each the size of a fist.
+/// A quarter of a heap of cobble is a few big stones, and the thing a hand
+/// can carry of it is one of them. "Сделай ещё 2 модели глыбы как
+/// разновидности": one shape is a row of identical stones wherever lumps lie
+/// apart, so there are three, told apart by their outline -- a block, a
+/// squat boulder, a long fragment -- and not by a texel here and there.
+///
+/// Rejected: **a cube of the rock** at the dropped size -- the cube every
+/// dropped block is, and the one shape a broken stone never has; **the
+/// coconut's three crossed bars** -- round, and a rounded stone is a pebble
+/// worn in a river, not a stone broken off in a dig.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn lump_block(
+    at: [f32; 3],
+    block: BlockId,
+    shape: usize,
+    textures: &crate::engine::texture::FaceLayers,
+    light: u8,
+    vertices: &mut Vec<Vertex>,
+    indices: &mut Vec<u32>,
+) {
+    let (sky, block_light) = (light & 0x0F, (light >> 4) & 0x0F);
+    let stone = rock_face(lump_rock(block), textures);
+    for &(from, to) in LUMPS[shape % LUMPS.len()] {
+        push_box(at, from, to, 0, stone, true, sky, block_light, vertices, indices);
+    }
+}
+
+/// A pebble cell's stones, as `ground::PEBBLE_STONES` writes them.
+pub(crate) type StoneLayout = &'static [([f32; 2], [f32; 3])];
+
+/// The stones of a pebble cell (`ground::PEBBLE_STONES`, the rules' --
+/// they say where a player aims).
+pub(crate) const PEBBLES: [([f32; 2], [f32; 3]); 3] = primitive_shared::ground::PEBBLE_STONES;
+
+/// The stones a pebble cell is drawn with, or `None` for the relief it was.
+fn pebble_layout() -> Option<StoneLayout> {
+    #[cfg(test)]
+    if let Some(layout) = STONES_FOR_TEST.with(|s| s.get().pebbles) {
+        return layout;
+    }
+    Some(&PEBBLES)
+}
+
+/// Whether this cell is drawn as [`pebble_block`]: a pebble, at a distance
+/// the stones on the ground have a thickness at all.
+fn drawn_as_pebbles(id: BlockId, detail: crate::engine::lod::StoneDetail) -> bool {
+    is_pebble(id) && detail != crate::engine::lod::StoneDetail::Flat && pebble_layout().is_some()
+}
+
+/// **Pebbles lying on a path, picked up or held** (`ground::ROCKS[..].pebble`):
+/// a few stones worn round, each in its own rock.
+///
+/// "еще для камушков модели сделай". A pebble was the silhouette of its
+/// picture stood up in two tiers (`relief`): honest about the outline, and
+/// the outline was the picture's -- four flat discs with sides the colour of
+/// the picture's rim. These are stones: each is a low slab with its corners
+/// taken off by a second slab across it, and a crown on the big one, so from
+/// the player's eye it is a rounded thing with a lit top and a shaded flank.
+///
+/// Each stone is boxes whose faces pointing one way stand on different
+/// sixteenths (`model_overlap`): the slab inset a sixteenth along z, the cross
+/// slab a sixteenth along x and only one sixteenth tall, the crown two in from
+/// both. The undersides are left out in the world, where they lie on the
+/// ground and could only fight it, and kept in the hand.
+///
+/// Rejected: **the relief with a third tier** -- the second erosion of a five
+/// texel stone is a single texel, a spike (`relief`'s own note); **one stone
+/// per cell** -- a pebble cell has always shown a few, and its icon does.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn pebble_block(
+    at: [f32; 3],
+    quarters: u32,
+    lying: bool,
+    block: BlockId,
+    textures: &crate::engine::texture::FaceLayers,
+    light: u8,
+    vertices: &mut Vec<Vertex>,
+    indices: &mut Vec<u32>,
+) {
+    let (sky, block_light) = (light & 0x0F, (light >> 4) & 0x0F);
+    let rock = primitive_shared::ground::rock_of(block).map_or(&primitive_shared::ground::ROCKS[0], |(rock, _)| rock);
+    let stone = rock_face(rock, textures);
+    // Lying in the world the underside is on the ground: left out (face 1).
+    let open = if lying { 0b10 } else { 0 };
+    for &([x, z], [w, h, d]) in pebble_layout().unwrap_or(&PEBBLES) {
+        let slab = ([x, 0.0, z + 1.0], [x + w, 2.0f32.min(h), z + d - 1.0]);
+        let cross = ([x + 1.0, 0.0, z], [x + w - 1.0, 1.0, z + d]);
+        push_box_open(at, slab.0, slab.1, quarters, stone, true, sky, block_light, open, vertices, indices);
+        push_box_open(at, cross.0, cross.1, quarters, stone, true, sky, block_light, open, vertices, indices);
+        if h > 2.0 {
+            let crown = ([x + 2.0, 0.0, z + 2.0], [x + w - 2.0, h, z + d - 2.0]);
+            push_box_open(at, crown.0, crown.1, quarters, stone, true, sky, block_light, open, vertices, indices);
+        }
+    }
+}
+
 /// What one cell of a rack draws.
 ///
 /// **Three answers, and they were two.** This was an `Option`: `Some` for the
@@ -11638,9 +11877,13 @@ pub(crate) fn has_carried_model(block: BlockId) -> bool {
         // ...and every torch, which is one head on two sticks (`torch_head`).
         || t::is_torch(block)
         || primitive_shared::wildfire::is_standing_torch(block)
+        // ...and the rubble of a dig and the pebbles of a path, which are
+        // stones of their own rock (`lump_block`, `pebble_block`).
+        || is_pebble(block)
         || matches!(
             kind,
-            t::BLOCK_JUG
+            t::BLOCK_STONE_CHIPS
+                | t::BLOCK_JUG
                 | t::BLOCK_DRYING_RACK
                 | t::BLOCK_HIDE_FRAME
                 | t::BLOCK_NEST
@@ -11729,6 +11972,13 @@ pub(crate) fn carried_model(
         cache_block([0.0; 3], block, textures, OPEN_SKY, vertices, indices);
     } else if kind == t::BLOCK_CAIRN {
         cairn_block([0.0; 3], block, textures, OPEN_SKY, vertices, indices);
+    } else if kind == t::BLOCK_STONE_CHIPS {
+        lump_block([0.0; 3], block, held_lump_shape(block), textures, OPEN_SKY, vertices, indices);
+    } else if is_pebble(block) {
+        // The stones as they lay in the cell, unturned: a pebble picked up
+        // is the few stones the path showed, not one of them blown up to the
+        // size every dropped thing is drawn at.
+        pebble_block([0.0; 3], 0, false, block, textures, OPEN_SKY, vertices, indices);
     } else if kind == t::BLOCK_COCONUT {
         // A nut of the palm's own bunch, not the icon given a texel of
         // thickness: "кокосы надо добавлять как модели".
@@ -12952,6 +13202,10 @@ mod felled_log_tests;
 #[cfg(test)]
 #[path = "mesh_liquid_surface_tests.rs"]
 mod liquid_surface_tests;
+
+#[cfg(test)]
+#[path = "mesh_stone_tests.rs"]
+mod stone_tests;
 
 /// A wall-clock measurement of the two things the client does most.
 ///

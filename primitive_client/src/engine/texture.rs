@@ -579,6 +579,25 @@ pub const EXTRA_TEXTURES: &[&str] = &[
     // now, and a new arrow head is not green. Found by name, so it has no
     // index constant to keep in step.
     "furniture/bronze.png",
+    // **A lump of rubble in the pack, in the fourteen rocks past the common
+    // stone** (`ground::ROCKS[1..]`, in that order; the common stone's is its
+    // row's own picture): made at load from that picture and the rock's face
+    // (`pebble_art`), picked by the rock in the lump's id (`lump_icon`).
+    // Here for the knives' reason above, just before the bone (`EXTRA_LUMPS`).
+    "rocks/sandstone_lump.png",
+    "rocks/limestone_lump.png",
+    "rocks/granite_lump.png",
+    "rocks/basalt_lump.png",
+    "rocks/shale_lump.png",
+    "rocks/chalk_lump.png",
+    "rocks/dolomite_lump.png",
+    "rocks/marble_lump.png",
+    "rocks/quartzite_lump.png",
+    "rocks/gneiss_lump.png",
+    "rocks/diorite_lump.png",
+    "rocks/gabbro_lump.png",
+    "rocks/andesite_lump.png",
+    "rocks/tuff_lump.png",
     // **Bone as a material, what every skeleton is drawn in**
     // (`animal_model::bone_layer`): cream, yellowed where it lay, grey where
     // the rain had it, porous in patches -- opaque to the edges, since each
@@ -948,6 +967,24 @@ pub const EXTRA_HOLLOW_ENDS: usize = EXTRA_BUTCHER_BLOOD - 3;
 /// before the hollow logs' ends, counted back from them for the reason the
 /// ends are counted back from the blood.
 pub const EXTRA_BONE: usize = EXTRA_HOLLOW_ENDS - 1;
+/// **The lumps of rubble's icons**, one a rock past the common stone, the run
+/// just before the bone and counted back from it for the same reason.
+pub const EXTRA_LUMPS: usize = EXTRA_BONE - (primitive_shared::ground::ROCKS.len() - 1);
+
+/// **The icon a lump of rubble wears in its own rock** (`EXTRA_LUMPS`), or
+/// `None` for anything else and for the common stone's, which is the row's
+/// own picture. By the rock in the full id: the kind is one row for fifteen
+/// rocks, and a granite lump and a basalt one are two stacks that must not
+/// look like one.
+fn lump_icon(block_id: BlockId) -> Option<usize> {
+    use primitive_shared::ground::{rock_of, ROCKS};
+    if primitive_shared::types::block_kind(block_id) != primitive_shared::types::BLOCK_STONE_CHIPS {
+        return None;
+    }
+    let (rock, _) = rock_of(primitive_shared::build::block_of_handful(block_id)?)?;
+    let index = ROCKS.iter().position(|r| r.stone == rock.stone)?;
+    index.checked_sub(1).map(|i| EXTRA_LUMPS + i)
+}
 
 /// Two pictures a shape: the shade and the normal map.
 pub const TRACK_PICTURES: usize = 2 * primitive_shared::tracks::Shape::ALL.len();
@@ -1681,6 +1718,10 @@ impl FaceLayers {
     #[inline]
     pub fn layer_for_item(&self, block_id: BlockId) -> Option<u32> {
         if let Some(index) = wood_icon(block_id) {
+            return Some(self.extra(index));
+        }
+        // A lump of rubble in its rock: see `lump_icon`.
+        if let Some(index) = lump_icon(block_id) {
             return Some(self.extra(index));
         }
         // A sealed jug by its plug: see `sealed_icon`.
@@ -2676,6 +2717,10 @@ impl TextureManager {
     #[inline]
     pub fn layer_for_item(&self, block_id: BlockId) -> Option<u32> {
         if let Some(index) = wood_icon(block_id) {
+            return self.extra_layers.get(index).copied();
+        }
+        // ...and a lump of rubble in its rock.
+        if let Some(index) = lump_icon(block_id) {
             return self.extra_layers.get(index).copied();
         }
         // A sealed jug by its plug, as `FaceLayers::layer_for_item` has it.

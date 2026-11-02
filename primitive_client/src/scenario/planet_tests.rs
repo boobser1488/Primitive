@@ -150,8 +150,12 @@ fn a_walk_a_throw_and_a_ride_over_the_date_line_are_never_corrected() {
     }
 
     // ---- a throw ----
-    // Back to a stride west of the line, facing over it, and a stack let go.
-    s.stand_at(line.feet(f64::from(line.east - 2) + 0.5));
+    // Back to half a stride west of the line, facing over it, and a stack
+    // let go. **Half, not a whole one**: let go from a stride off, the stack
+    // came down short of the line and used to get over it on the hop it went
+    // on with after landing, which is gone (`landing::landing`) -- a lob
+    // carries a block and a half and stops where it comes down.
+    s.stand_at(line.feet(f64::from(line.east - 1) + 0.5));
     s.face(0.0);
     s.give(t::BLOCK_COBBLESTONE, 4);
     s.select(t::BLOCK_COBBLESTONE);

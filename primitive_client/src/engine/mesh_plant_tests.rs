@@ -255,19 +255,32 @@ fn a_loose_stone_costs_its_relief_and_a_coating_one_quad() {
     // itself is bounded where it is made (`relief::tests::
     // what_the_things_on_the_ground_cost`). A coating is still the
     // quad: it has no thickness to give.
-    use primitive_shared::types::{BLOCK_ASH, BLOCK_DIRT, BLOCK_PEBBLE};
-    let sprites = |block| {
-        let out = mesh_of(&cache_of(|x, y, z| match (x, y, z) {
+    //
+    // **A pebble is neither**: it is stones of its own (`pebble_block`),
+    // boxes with no picture to cut out, so it is drawn in the solid pass and
+    // costs exactly its stones there -- and nothing in the cut-out.
+    use primitive_shared::types::{BLOCK_ASH, BLOCK_DIRT, BLOCK_FLINT, BLOCK_PEBBLE};
+    let mesh_with = |block| {
+        mesh_of(&cache_of(|x, y, z| match (x, y, z) {
             (0, 0, 0) => BLOCK_DIRT,
             (0, 1, 0) => block,
             _ => BLOCK_AIR,
-        }));
+        }))
+    };
+    let sprites = |block| {
+        let out = mesh_with(block);
         (out.sprite_end - out.leaf_end) as usize
     };
     let layers = FaceLayers::empty_for_test();
-    let relief = layers.relief(BLOCK_PEBBLE).expect("a pebble has a thickness");
-    assert_eq!(sprites(BLOCK_PEBBLE), relief.triangles() * 3, "a stone is drawn as more than its relief");
+    let relief = layers.relief(BLOCK_FLINT).expect("a flint has a thickness");
+    assert_eq!(sprites(BLOCK_FLINT), relief.triangles() * 3, "a stone is drawn as more than its relief");
     assert_eq!(sprites(BLOCK_ASH), 6, "a coating should be one quad");
+    let (mut stones, mut stone_indices) = (Vec::new(), Vec::new());
+    pebble_block([0.0; 3], 0, true, BLOCK_PEBBLE, &layers, 0x0F, &mut stones, &mut stone_indices);
+    let alone = mesh_with(BLOCK_AIR).solid_index_count;
+    let pebble = mesh_with(BLOCK_PEBBLE);
+    assert_eq!(pebble.sprite_end - pebble.leaf_end, 0, "a pebble is drawn in the cut-out");
+    assert_eq!(pebble.solid_index_count - alone, stone_indices.len() as u32, "a pebble is drawn as more than its stones");
 }
 
 #[test]
@@ -442,11 +455,12 @@ fn a_stone_stands_on_the_ground_and_no_face_of_it_lies_in_the_grass() {
     // flicker the flat quad was lifted a fiftieth for: two coplanar faces
     // twenty blocks off land on one depth value and trade places as the
     // camera moves. The lowest upward face of a stone is its rim's top,
-    // a texel up -- more than twice that fiftieth.
-    use primitive_shared::types::{BLOCK_DIRT, BLOCK_PEBBLE};
+    // a texel up -- more than twice that fiftieth. A flint, since a pebble
+    // is stones of its own (`mesh_stone_tests` asks the same of them).
+    use primitive_shared::types::{BLOCK_DIRT, BLOCK_FLINT};
     let out = mesh_of(&cache_of(|x, y, z| match (x, y, z) {
         (0, 0, 0) => BLOCK_DIRT,
-        (0, 1, 0) => BLOCK_PEBBLE,
+        (0, 1, 0) => BLOCK_FLINT,
         _ => BLOCK_AIR,
     }));
     let stone: Vec<&Vertex> = out.indices[out.leaf_end as usize..out.sprite_end as usize]
@@ -475,18 +489,19 @@ fn a_stone_stands_on_the_ground_and_no_face_of_it_lies_in_the_grass() {
 #[test]
 fn stones_do_not_all_face_the_same_way() {
     // Turned a quarter at a time by a hash of where they lie, so a
-    // scattering does not read as one stone stamped over and over.
-    use primitive_shared::types::{BLOCK_DIRT, BLOCK_PEBBLE};
+    // scattering does not read as one stone stamped over and over. A
+    // flint's relief here; a pebble's stones in `mesh_stone_tests`.
+    use primitive_shared::types::{BLOCK_DIRT, BLOCK_FLINT};
     let out = mesh_of(&cache_of(|_, y, _| match y {
         0 => BLOCK_DIRT,
-        1 => BLOCK_PEBBLE,
+        1 => BLOCK_FLINT,
         _ => BLOCK_AIR,
     }));
     // The first quad of each stone is the rim's top, the whole picture:
     // where in its cell the picture's corner went says which way round
     // the stone was laid. The stone is turned, not its picture on it --
     // turning only the picture would leave the sides where they were.
-    let per_stone = FaceLayers::empty_for_test().relief(BLOCK_PEBBLE).expect("a pebble has a thickness").drawn.len() * 6;
+    let per_stone = FaceLayers::empty_for_test().relief(BLOCK_FLINT).expect("a flint has a thickness").drawn.len() * 6;
     let corners: std::collections::HashSet<[i32; 2]> = out.indices
         [out.leaf_end as usize..out.sprite_end as usize]
         .chunks(per_stone)

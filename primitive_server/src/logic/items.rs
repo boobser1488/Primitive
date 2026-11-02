@@ -101,10 +101,25 @@ const HARD_CEILING: usize = MAX_ITEMS * 4;
 
 const GRAVITY: f32 = -22.0;
 const TERMINAL_VELOCITY: f32 = -30.0;
-/// Horizontal drag per second while sliding after a landing.
-const GROUND_DRAG_PER_SEC: f32 = 0.02;
-/// How much speed a bounce keeps. Low: a dropped block should settle,
-/// not skitter across the floor.
+/// **How a thing comes down is `landing::landing`** of the thing against
+/// the block it lands on: how much of the blow it keeps, how hard the ground
+/// grips it (a skid loses the grip times gravity a second, a landing the
+/// grip times its blow -- `scrub`), and how much of its run goes into the
+/// tumble. A hide flops, a coconut rolls, a stone digs into turf and rings
+/// off rock.
+///
+/// **It was a drag, two hundredths of the speed kept per second** -- a share
+/// lost, not a speed: a fast thing touched down, lost a fifth in the tick of
+/// the hop, sailed on at nearly the speed it arrived with, and on the next
+/// touch was stopped dead by the settle, which zeroes every axis. A hop on
+/// and a halt from full speed in one tick, the owner: "физика приземления
+/// предмета странная и не реалистичная". Friction takes the same speed off
+/// whatever is left, so a slide slows evenly and ends where it would.
+/// Slower than this along the ground, a thing on it has stopped, in blocks a
+/// second: a slide that friction would end within a tick or two.
+const SLIDE_STOP: f32 = 0.3;
+/// How much speed a bounce off a *wall* keeps. Low: a dropped block should
+/// settle, not skitter across the floor. A landing asks `landing::landing`.
 const BOUNCE: f32 = 0.25;
 /// How much of its speed a thing in water keeps, per second.
 ///
@@ -503,6 +518,30 @@ impl Items {
             }
         }
         self.push(block, count, damage, at, direction, dropped_by, now, false);
+        true
+    }
+
+    /// **A thing already moving**, the world's drop: at exactly `velocity`,
+    /// not the lob a hand's `direction` is made into (`push`). For a thrown
+    /// thing coming off what it met (`throwing::rebound_off`): put through
+    /// the lob, the hop off the grass was doubled and a lift added to it, and
+    /// a stick that struck the ground flat came up off it like a ball.
+    #[allow(clippy::too_many_arguments)]
+    pub fn spawn_moving(
+        &mut self,
+        block: BlockId,
+        count: u32,
+        damage: u32,
+        at: (f64, f64, f64),
+        velocity: (f32, f32, f32),
+        now: Instant,
+    ) -> bool {
+        if !self.spawn_worn(block, count, damage, at, (0.0, 0.0, 0.0), None, now) {
+            return false;
+        }
+        if let Some(item) = self.items.last_mut() {
+            item.velocity = velocity;
+        }
         true
     }
 
@@ -1224,11 +1263,6 @@ fn step_one(item: &mut Item, world: &World, dt: f32, wind: (f32, f32), heap: &He
         item.position = try_z;
     }
 
-    // Whether this tick ended with the item in contact with a surface
-    // it could rub against. Read by the friction at the bottom, which
-    // is the only thing that has any business knowing it.
-    let mut on_ground = false;
-
     let try_y = (item.position.0, item.position.1 + step.1, item.position.2);
     // **Coming down onto something lying still** (`Heap::under`), when that
     // is higher than whatever the world has there: it is what this drop
@@ -1247,9 +1281,9 @@ fn step_one(item: &mut Item, world: &World, dt: f32, wind: (f32, f32), heap: &He
         // it (`settle`).
         let over = (item.position.0 - other.at.0).abs() < other.reach && (item.position.2 - other.at.2).abs() < other.reach;
         if other.bears && over {
-            on_ground = true;
             if item.velocity.1 < -3.0 {
-                item.velocity.1 *= -BOUNCE;
+                // On a drop, not a floor: turf's numbers.
+                come_down(item, primitive_shared::types::BLOCK_DIRT, true);
             } else if heap.beside(me, item.position, reach) {
                 // On the block, but inside the thing already on it.
                 settle(item, world, heap, me, ground_under(world, item.position).unwrap_or(item.position));
@@ -1263,7 +1297,6 @@ fn step_one(item: &mut Item, world: &World, dt: f32, wind: (f32, f32), heap: &He
         }
     } else if let Some(top) = world_top {
         if item.velocity.1 <= 0.0 {
-            on_ground = true;
             // Landed. Sit exactly on top of whatever stopped it, so the
             // cube rests on the surface rather than half through it.
             //
@@ -1276,9 +1309,33 @@ fn step_one(item: &mut Item, world: &World, dt: f32, wind: (f32, f32), heap: &He
             // its box in two cells at once, where the old line settled
             // it inside the floor.
             item.position.1 = top + f64::from(HALF);
-            if item.velocity.1 < -3.0 {
+            let hard = item.velocity.1 < -3.0;
+            // **The blow that stops the fall takes speed off its run with
+            // it**, and a bounce's blow is the fall and the rise again. On a
+            // slide this is the whole of the friction: every tick of it the
+            // fall is one tick of gravity, and the ground's grip times that
+            // is the Coulomb drag of a sliding thing (`landing::Landing::grip`). A
+            // second scrub for being on the ground counted it twice, and a
+            // run of five blocks a second stopped in a seventh of a block.
+            //
+            // **Friction is what the ground does, and it used to be done by
+            // the air.** A drag ran every tick, flying included, at
+            // ninety-eight per cent of the horizontal speed per second -- so
+            // a throw arrived at the ground with eighteen per cent of what
+            // it left with, and a gentle lob became a drop at the player's
+            // feet, just past the bottom of the frame ("выкидываю предметы --
+            // их не видно"). Nothing here touches a thing in the air.
+            let under = (item.position.0.floor() as i32, (top - 1e-3).floor() as i32, item.position.2.floor() as i32);
+            let ground = world.cached_block(under.0, under.1, under.2).unwrap_or(primitive_shared::types::BLOCK_DIRT);
+            come_down(item, ground, hard);
+            if hard {
                 // A real drop bounces once rather than stopping dead.
-                item.velocity.1 *= -BOUNCE;
+            } else if along_the_ground(item.velocity) > SLIDE_STOP {
+                // **Down, and still going**: it slides, on the ground, and
+                // the ground's grip below brings it to a stop where it
+                // would. A heap it slides into stops it as a wall does
+                // (`into_the_heap`), and it settles when it stops.
+                item.velocity.1 = 0.0;
             } else if heap.beside(me, item.position, reach) {
                 // **Down on the grass, but inside something already lying
                 // there**: two things tipped out together reach the ground
@@ -1296,36 +1353,41 @@ fn step_one(item: &mut Item, world: &World, dt: f32, wind: (f32, f32), heap: &He
         item.position = try_y;
     }
 
-    // **Friction is what the ground does, and it was being done by the
-    // air.** This ran every tick, flying included, at ninety-eight per
-    // cent of the horizontal speed per second -- so a throw arrived at
-    // the ground with eighteen per cent of what it left with, and a
-    // gentle lob became a drop at the player's feet.
-    //
-    // What that cost is not a number in a file. The thrower's eye is
-    // 1.62 up; a stack landing 0.96 blocks in front of them is 57 degrees
-    // below the horizon, and the bottom edge of the frame is half the
-    // field of view -- 35 degrees at the default 70. The item lands
-    // *just past the bottom of the screen*, which is what "выкидываю
-    // предметы -- их не видно" is. Without the drag in flight the same
-    // throw carries about 1.36 blocks, some 20 degrees down, well inside
-    // the frame.
-    //
-    // The fix is not a bigger throw. A faster lob with the same air
-    // drag would still arrive dead and would sail off every ledge it
-    // was mined from -- see the note on `spawn_worn`'s velocity, which
-    // is where that was already tried once. What was wrong was applying
-    // a *ground* number in the air, and the constant has said so since
-    // it was written.
-    //
-    // The slide it is named for is untouched: an item still in contact
-    // with a surface -- which is every tick of a bounce, and the moment
-    // of a landing -- is scrubbed exactly as before.
-    if on_ground {
-        let drag = GROUND_DRAG_PER_SEC.powf(dt);
-        item.velocity.0 *= drag;
-        item.velocity.2 *= drag;
+}
+
+/// **The blow of a thing coming down on `ground`** (`landing::landing`):
+/// the grip times the blow off its run, and on a `hard` landing -- one that
+/// bounces -- the run cut by the tumble and the fall turned round to the
+/// rebound. A bounce's blow is the fall and the rise again.
+///
+/// The tumble only on a bounce: a soft landing is every tick of a slide, and
+/// the tumble taken there would stop a rolling coconut in three ticks.
+fn come_down(item: &mut Item, ground: BlockId, hard: bool) {
+    let primitive_shared::landing::Landing { rebound, grip, tumble } = primitive_shared::landing::landing(item.block, ground);
+    let blow = -item.velocity.1 * if hard { 1.0 + rebound } else { 1.0 };
+    scrub(&mut item.velocity, grip * blow);
+    if hard {
+        item.velocity.0 *= tumble;
+        item.velocity.2 *= tumble;
+        item.velocity.1 *= -rebound;
     }
+}
+
+/// How fast a thing goes along the ground, in blocks a second.
+fn along_the_ground(velocity: (f32, f32, f32)) -> f32 {
+    (velocity.0 * velocity.0 + velocity.2 * velocity.2).sqrt()
+}
+
+/// Takes `speed` off a thing's run along the ground, down to nothing and
+/// never past it: friction stops a slide, it never sends it back.
+fn scrub(velocity: &mut (f32, f32, f32), speed: f32) {
+    let run = along_the_ground(*velocity);
+    if run <= 1e-6 {
+        return;
+    }
+    let kept = (run - speed.max(0.0)).max(0.0) / run;
+    velocity.0 *= kept;
+    velocity.2 *= kept;
 }
 
 /// Whether a drop of half-width `reach` at `at` and `other` lying still

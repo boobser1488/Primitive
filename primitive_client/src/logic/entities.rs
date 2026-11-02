@@ -318,6 +318,15 @@ struct Entity {
     span: Duration,
     /// Whether the server has it lying still, how far over it was drawn
     /// when that last changed, and when. See `tipped_over`.
+    ///
+    /// **Two snapshots in the same place, and no third opinion.** The server
+    /// already decides when a drop has landed (`items::step`, which parks
+    /// the velocity and sets `resting`), and it is not on the wire -- so
+    /// this reads the consequence instead of the flag: an item in the same
+    /// place, to a millimetre (`STILL_ENOUGH`), in the last two snapshots is
+    /// one that stopped. Reading it rather than adding a protocol field is
+    /// the cheap half of the trade; the expensive half would be a version
+    /// bump for a fact both sides can already see.
     lying: bool,
     tip_from: f32,
     tip_since: Instant,
@@ -983,6 +992,20 @@ impl Entities {
     }
 
     /// Seconds since the first frame of this session.
+    /// Which way a dropped thing is turned, in radians: spinning while it
+    /// moves, and **stopped where the spin had got to when it stopped**
+    /// (`Entity::tip_since`), so two loaves dropped together still lie two
+    /// ways, each as it came down.
+    ///
+    /// It used to lie at an angle hashed from its id (`settled_yaw`), which
+    /// is fixed and has nothing to do with where the spin was: a thing that
+    /// came to rest snapped round in one frame to some other heading -- part
+    /// of a landing the owner called "странная и не реалистичная".
+    fn item_yaw(&self, id: u64, entity: &Entity, now: Instant) -> f32 {
+        let at = if entity.lying { entity.tip_since } else { now };
+        (id as f32 * 0.7 + self.age(at)) * ITEM_SPIN
+    }
+
     fn age(&self, now: Instant) -> f32 {
         match self.started {
             Some(started) => now.duration_since(started).as_secs_f32(),
@@ -2102,7 +2125,15 @@ impl Entities {
                 EntityKind::Item { block, .. } if carried_models && crate::engine::mesh::has_carried_model(block) => {
                     model.0.clear();
                     model.1.clear();
-                    crate::engine::mesh::carried_model(block, layers, &mut model.0, &mut model.1);
+                    // A lump of rubble lies as the shape its own id picks
+                    // (`mesh::dropped_lump_shape`), not the one a hand holds
+                    // its rock in: a dig's four lumps are four stones.
+                    if primitive_shared::types::block_kind(block) == primitive_shared::types::BLOCK_STONE_CHIPS {
+                        let shape = crate::engine::mesh::dropped_lump_shape(*id);
+                        crate::engine::mesh::lump_block([0.0; 3], block, shape, layers, 0x0F, &mut model.0, &mut model.1);
+                    } else {
+                        crate::engine::mesh::carried_model(block, layers, &mut model.0, &mut model.1);
+                    }
                     // A torch lies on its side (`mesh::lies_down_when_dropped`).
                     let laid = if crate::engine::mesh::lies_down_when_dropped(block) {
                         glam::Mat4::from_rotation_z(std::f32::consts::FRAC_PI_2)
@@ -2115,7 +2146,7 @@ impl Entities {
                     // stand on, which a plate does not. The hover goes as it
                     // comes to rest, over the quarter second a cube takes.
                     let bob = item_bob(phase) * (1.0 - tipped_over(entity, now));
-                    let yaw = if has_settled(entity) { settled_yaw(*id) } else { phase * ITEM_SPIN };
+                    let yaw = self.item_yaw(*id, entity, now);
                     let scale = MODEL_DRAWN / (high - low).max_element().max(1.0 / 16.0);
                     let resting = entity.drawn(now);
                     // **On its foot, on the floor of the box the server
@@ -2149,13 +2180,12 @@ impl Entities {
                     // and the turn are what a falling item does; once
                     // the server has parked it, it is an object on the
                     // ground and it behaves like one -- see
-                    // `has_settled`.
+                    // `Entity::lying`.
                     // How far it has come to rest, and how far that has
                     // laid it down: the same for a plate, nothing for a
                     // pot, which settles on its foot (`ItemModel::stands`).
                     let rest = tipped_over(entity, now);
                     let tip = if model.stands { 0.0 } else { rest };
-                    let settled = has_settled(entity);
                     // The hover goes as it tips: an item on its side
                     // resting a finger's width above the ground is the
                     // fault `item_bob` was written to prevent, wearing a
@@ -2203,7 +2233,7 @@ impl Entities {
                         item_indices,
                         [at.x, at.y, at.z],
                         scale,
-                        if settled { settled_yaw(*id) } else { phase * ITEM_SPIN },
+                        self.item_yaw(*id, entity, now),
                         tip,
                         // The *carried* picture where a block has one,
                         // and the face only as a fallback -- because
@@ -2360,7 +2390,6 @@ impl Entities {
                     // Offset per entity, so a pile does not bob and
                     // turn as one object.
                     let phase = *id as f32 * 0.7 + self.age(now);
-                    let settled = has_settled(entity);
                     // A cube has no pose to tip into -- it is the same
                     // shape whichever way up it is -- so it only stops
                     // turning and stops hovering, and it does both over
@@ -2374,7 +2403,7 @@ impl Entities {
                         origin,
                         block,
                         ITEM_SCALE,
-                        if settled { settled_yaw(*id) } else { phase * ITEM_SPIN },
+                        self.item_yaw(*id, entity, now),
                         layers,
                         light,
                     );
@@ -2426,28 +2455,11 @@ const ITEM_SPIN: f32 = 1.1;
 /// position that was copied rather than computed.
 const STILL_ENOUGH: f32 = 1e-6;
 
-/// Whether the server has stopped moving this thing.
-///
-/// **Two snapshots in the same place, and no third opinion.** The server
-/// already decides when a drop has landed (`items::step`, which parks
-/// the velocity and sets `resting`), and it is not on the wire -- so
-/// this reads the consequence instead of the flag: an item that is in
-/// the same place in the last two snapshots it sent is one that stopped.
-/// The epsilon is a millimetre, well under the smallest step a falling
-/// item takes in a tick and well over float noise in a position that was
-/// copied rather than computed.
-///
-/// Reading it rather than adding a protocol field is the cheap half of
-/// the trade; the expensive half would be a version bump on every server
-/// and client for a fact both of them can already see.
-fn has_settled(entity: &Entity) -> bool {
-    (entity.current - entity.previous).length_squared() < f64::from(STILL_ENOUGH)
-}
 
 /// How far over a settled item has tipped, 0 (upright) to 1 (flat).
 ///
 /// **A quarter of a second of falling over, not a switch.** The first
-/// version chose the pose from `has_settled` alone, and the pose changed
+/// version chose the pose from the stop alone, and the pose changed
 /// between one frame and the next: a spinning plate became a plate lying
 /// flat with nothing in between, which reads as a glitch rather than as
 /// an object coming to rest. It is the same complaint as a bob that
@@ -2468,16 +2480,6 @@ fn tipped_over(entity: &Entity, now: Instant) -> f32 {
     entity.tip_from + (to - entity.tip_from) * t
 }
 
-/// Which way a settled item lies, in radians.
-///
-/// Hashed from the entity id so that two loaves dropped in the same
-/// place do not lie in exactly the same direction, and so that the angle
-/// does not change between frames -- an item that picked a new angle
-/// each frame would spin, which is the thing this replaced.
-fn settled_yaw(id: u64) -> f32 {
-    let mixed = id.wrapping_mul(2_654_435_761);
-    (mixed % 3600) as f32 / 3600.0 * std::f32::consts::TAU
-}
 
 /// The turn a thing set down lies at, from the facing its cell was written
 /// with (`types::BLOCK_SET_DOWN`), in `ItemModel::append_tipped`'s yaw.
