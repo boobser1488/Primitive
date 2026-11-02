@@ -7332,6 +7332,11 @@ mod gen_repro;
 #[cfg(test)]
 #[path = "catchment_repro.rs"]
 mod catchment_repro;
+/// A fjord and a volcano photographed from the ground (`worldgen::glacial`,
+/// `worldgen::volcanoes`). A child for the reason `lod_repro` is.
+#[cfg(test)]
+#[path = "icefire_repro.rs"]
+mod icefire_repro;
 
 /// The ground's say over a planet's cover photographed from the ground: a
 /// river's gallery through steppe, a bog in a closed hollow
