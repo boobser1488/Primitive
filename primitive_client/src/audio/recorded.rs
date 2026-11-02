@@ -674,12 +674,12 @@ pub const RECORDINGS: &[Recording] = &[
     one(Sfx::Stream, 0.55, WORLD_STREAM),
     one(Sfx::Surf, 0.6, WORLD_SURF),
     one(Sfx::Underwater, 0.5, WORLD_UNDERWATER),
-    // **The one file made here** (`tools/sounds/make_whistle.py`, and the
-    // section of `SOURCES.md` that says why): no CC0 recording of a person
-    // whistling to call somebody was to hand, and a whistle is a breath
-    // through a resonance -- nearly a sine with air round it -- which is
-    // the one kind of sound a script can make that an ear does not catch
-    // out. Three takes, for `next_variant`.
+    // **A person whistling to call somebody**, one CC0 recording cut down
+    // to the call and cleaned of its room (`SOURCES.md`, Freesound 320140).
+    // A whistle made by a script was tried first, three times, and an ear
+    // caught it out every time -- noise, a bird, a rasp, plastic -- so it
+    // is a recording, as every other sound is. Three takes, for
+    // `next_variant`.
     one(Sfx::Whistle, 0.55, PLAYER_WHISTLE),
     // **A piece of each pace, not a clop at a time.** A walk is four beats
     // in an uneven rhythm and a gallop three in a rush and a gap; timing
