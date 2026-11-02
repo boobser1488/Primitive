@@ -37,12 +37,24 @@
 //!
 //! ## Where the volume is drawn, and where the deck still is
 //!
-//! On a GLES device and at the Simple lighting step the deck stays: the
-//! phone is a first-class target and its GPU has no half millisecond to
-//! spare, and Simple is the step that promises to cost what the game always
-//! cost. The deck is not the old deck, though -- the grid is gone, and with
-//! it the staircase (see `deck_at` in `sky.wgsl`). `PRIMITIVE_OPT_CLOUDS`
-//! forces either path for a measurement.
+//! On a GLES device the deck stays: the phone is a first-class target and
+//! its GPU has no half millisecond to spare. The deck is not the old deck,
+//! though -- the grid is gone, and with it the staircase (see `deck_at` in
+//! `sky.wgsl`). `PRIMITIVE_OPT_CLOUDS` forces either path for a
+//! measurement.
+//!
+//! **Simple draws the volume too, on Vulkan and D3D12.** It drew the deck
+//! at first, because Simple is the step that promises to cost what the game
+//! always cost -- and Simple is the step a new player on a desktop starts
+//! at, so nobody who had not opened the settings ever saw a cloud with a
+//! belly. Priced on the GTX 1050 Ti at 1920x1080 (`what_the_clouds_cost`):
+//! the march is 0.23 ms looking out level, which is where a player stands,
+//! and 0.50-0.55 ms looking up into a bank; the sky pass with the volume in
+//! it is *cheaper* than with the deck (0.84 against 0.90 ms level, 1.15
+//! against 1.44 at thirty degrees up), because the deck's own fetches are
+//! gone from it. The whole sky costs 0.16-0.22 ms more than the deck's --
+//! under the half millisecond the volume was allowed, so the promise holds
+//! well enough to show every desktop player the clouds the owner asked for.
 //!
 //! The water's picture of the sky (`fs_sky_dome`) draws the deck at every
 //! step: it is a 512x128 picture of the whole sky smeared by ripples, the
@@ -63,18 +75,22 @@ pub enum CloudPath {
 /// The path for a lighting step on a backend, unless the environment says
 /// otherwise (`opt::clouds`).
 ///
-/// **GLES is the line, not the vendor.** The phone this game is played on
-/// first reaches wgpu through GLES, which is also where the atlas splits and
-/// every pass is priced hardest; a Vulkan phone would get the volume at
-/// Balanced and up, and that is a measurement nobody has taken, so it is
-/// the switch's to ask.
+/// **GLES is the line, not the vendor, nor the lighting step.** The phone
+/// this game is played on first reaches wgpu through GLES, which is also
+/// where the atlas splits and every pass is priced hardest; a Vulkan phone
+/// would get the volume, and that is a measurement nobody has taken, so it
+/// is the switch's to ask. The step does not decide it: see the module.
 pub fn path_for(lighting: crate::engine::lighting::Quality, backend: wgpu::Backend) -> CloudPath {
     crate::engine::opt::clouds().unwrap_or_else(|| default_path(lighting, backend))
 }
 
+// The lighting step is kept in the signature though nothing reads it now:
+// it is the one thing that would take the volume away again on a device
+// that cannot pay for it, and every caller already has it to hand.
+
 /// [`path_for`] without the environment, which a test can hold to.
-pub fn default_path(lighting: crate::engine::lighting::Quality, backend: wgpu::Backend) -> CloudPath {
-    if backend == wgpu::Backend::Gl || lighting.is_simple() {
+pub fn default_path(_lighting: crate::engine::lighting::Quality, backend: wgpu::Backend) -> CloudPath {
+    if backend == wgpu::Backend::Gl {
         CloudPath::Flat
     } else {
         CloudPath::Volume
@@ -106,11 +122,13 @@ pub fn specialise(source: &str, path: CloudPath) -> Cow<'_, str> {
 /// **Four**: a quarter each way is a sixteenth of the rays, and at four
 /// the march measured 0.22-0.71 ms at 1920x1080 on a GTX 1050 Ti
 /// (`what_the_clouds_cost` in `clouds_tests`), against the half
-/// millisecond the volume was allowed. Three would be 1.8 times the rays
-/// and over it. A cloud is soft enough that the stretch back up is not
-/// seen; the terrain's edge against the sky is drawn at full size
-/// regardless. The price is softness: an edge is a few screen pixels of
-/// blur, which a temporal pass could buy back (not built).
+/// millisecond the volume was allowed. Measured again with the others
+/// (`PRIMITIVE_OPT_CLOUD_SCALE`; level, thirty degrees up, overhead):
+/// four 0.23 / 0.50 / 0.55 ms, three 0.36 / 0.79 / 0.72, two 1.00 / 1.56 /
+/// 1.92 -- three is over the budget looking up, two is three times it.
+/// The terrain's edge against the sky is drawn at full size regardless.
+/// The price is softness: an edge is a dozen screen pixels of blur, most
+/// of which the sky steepens back (`cloud_edge_sharpened` in `sky.wgsl`).
 pub const MARCH_SCALE: u32 = 4;
 
 /// The picture the march writes: the clouds' light, premultiplied, and how
@@ -296,7 +314,8 @@ pub struct CloudVolume {
 impl CloudVolume {
     /// The march's size for a frame of `width` x `height`.
     pub fn march_size((width, height): (u32, u32)) -> (u32, u32) {
-        (width.div_ceil(MARCH_SCALE).max(1), height.div_ceil(MARCH_SCALE).max(1))
+        let scale = crate::engine::opt::cloud_scale().unwrap_or(MARCH_SCALE);
+        (width.div_ceil(scale).max(1), height.div_ceil(scale).max(1))
     }
 
     pub fn layout(device: &wgpu::Device) -> wgpu::BindGroupLayout {

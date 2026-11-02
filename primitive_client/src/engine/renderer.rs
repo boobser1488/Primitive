@@ -5123,10 +5123,10 @@ impl GraphicsState {
         // and all of it lives here. Put back below, the same way
         // `overlay_scratch` is.
         let mut gpu_timing = self.gpu_timing.take();
-        let (timestamp_writes, marks, sky_timestamps, shadow_timestamps) =
+        let (timestamp_writes, marks, sky_timestamps, shadow_timestamps, cloud_timestamps) =
             match gpu_timing.as_mut().and_then(|t| t.pass_writes()) {
-                Some((writes, marks, sky, shadow)) => (Some(writes), marks, Some(sky), Some(shadow)),
-                None => (None, None, None, None),
+                Some(w) => (Some(w.main), w.marks, Some(w.sky), Some(w.shadow), Some(w.clouds)),
+                None => (None, None, None, None, None),
             };
         // Closes a stage: the GPU writes the mark when it reaches this
         // point in the pass, so the gap to the previous one is what that
@@ -5194,8 +5194,10 @@ impl GraphicsState {
 
         // The clouds, marched into their own small picture, before anything
         // that reads it (`engine::clouds`).
+        // Timed in a slot of its own on the F3 line (`gpu_timing::STAGES`).
+        let clouds_marched = self.cloud_volume.is_some() && self.cloud_march_pipeline.is_some();
         if let (Some(volume), Some(pipeline)) = (&self.cloud_volume, &self.cloud_march_pipeline) {
-            volume.march(&mut encoder, pipeline, &self.globals_bind_group, &self.cloud_bind_group, None);
+            volume.march(&mut encoder, pipeline, &self.globals_bind_group, &self.cloud_bind_group, cloud_timestamps);
             draw_calls += 1;
         }
 
@@ -6442,7 +6444,7 @@ impl GraphicsState {
             // Whether the shadow pass *ran*, not whether there are
             // shadows: on a frame that reads the kept picture its queries
             // were never written, and an unwritten query cannot be resolved.
-            timing.resolve(&mut encoder, self.sky_target.is_some(), shadow_drawn);
+            timing.resolve(&mut encoder, self.sky_target.is_some(), shadow_drawn, clouds_marched);
         }
 
         // The frame, stretched over the window. Last of everything,

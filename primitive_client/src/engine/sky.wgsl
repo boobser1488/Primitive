@@ -619,7 +619,7 @@ const CLOUD_EXTINCTION: f32 = 0.10;
 // measured 0.77 ms looking straight up into a bank at twenty-four steps and
 // four light samples, and 0.55 at this and three (`what_the_clouds_cost`);
 // the jitter (`ray_jitter`) and the tent the sky reads the picture through
-// hide the coarser step.
+// make the four rays under a tent one ray of sixty-four steps.
 const CLOUD_STEPS: i32 = 16;
 const CLOUD_REACH: f32 = 3200.0;
 
@@ -721,12 +721,33 @@ fn henyey_greenstein(cos_angle: f32, g: f32) -> f32 {
 }
 
 // A pixel's offset along its ray, 0..1, so neighbouring rays sample the
-// slab at different depths and the step shows as a fine grain the linear
-// stretch then smooths, not as contour lines across every cloud.
-// Interleaved gradient noise: no texture, and its pattern has no low
-// frequencies to read as a blotch.
+// slab at different depths and the step shows as a fine grain the sky's
+// tent then smooths (`fs_sky_volume`), not as contour lines across every
+// cloud.
+//
+// **A 4x4 ordered (Bayer) pattern, so that every two-by-two block of the
+// small picture holds four offsets a quarter of a step apart**: the tent
+// the sky reads the picture through averages exactly such a block, and the
+// four rays under it are then one ray of sixty-four steps rather than four
+// guesses at a ray of sixteen.
+//
+// It was interleaved gradient noise, which is a stripe pattern: one column
+// to the next its offset moves on by 0.556 of a step, so neighbouring
+// columns alternate early and late. Wherever a cloud is thinner than a step
+// -- the crown of a cloud a few hundred blocks off, the frayed top of a
+// bank near the horizon at sunset -- whether a ray finds it depends on that
+// offset alone, and the crown came out as a fur of vertical streaks one
+// small texel (four screen pixels) apart. It was not the upsample: marched
+// at full size the fur was there too, and with every ray at the middle of
+// its step there was none (and contour lines instead). Forty-eight steps
+// took it away as well, at three times the steps; this takes it away for
+// nothing (`the_top_of_a_cloud_has_no_fur_of_columns`).
 fn ray_jitter(pixel: vec2<f32>) -> f32 {
-    return fract(52.9829189 * fract(dot(pixel, vec2<f32>(0.06711056, 0.00583715))));
+    let at = vec2<u32>(pixel) & vec2<u32>(3u);
+    // Indexed by a value, so a `var`: WGSL indexes a `let` array only by a
+    // constant.
+    var bayer = array<f32, 16>(0.0, 8.0, 2.0, 10.0, 12.0, 4.0, 14.0, 6.0, 3.0, 11.0, 1.0, 9.0, 15.0, 7.0, 13.0, 5.0);
+    return (bayer[at.y * 4u + at.x] + 0.5) / 16.0;
 }
 
 // **The colours of a cloud, which are the weather.** A fair-weather cloud
@@ -1297,6 +1318,49 @@ fn fs_cloud_march(in: SkyOut) -> @location(0) vec4<f32> {
     return cloud_march(dir, in.clip_position.xy);
 }
 
+// How much the cloud's edge is steepened against the blur around it.
+const CLOUD_EDGE_SHARPEN: f32 = 0.6;
+
+// **The edge of a cloud, steepened back** after the stretch from a quarter
+// of the frame and the tent blurred it over a dozen screen pixels: how much
+// sky the cloud hides is pushed away from the average of a wider ring
+// (three small texels out), an unsharp mask on the coverage alone. The
+// cloud's own colour (light over coverage) is kept, so a rim is neither
+// brighter nor darker than the cloud it belongs to, only harder.
+//
+// What was weighed, on a GTX 1050 Ti at 1920x1080 (`what_the_clouds_cost`,
+// the horizon, thirty degrees up and overhead):
+//
+// * **this**: four more fetches a sky pixel, 0.08-0.16 ms on the sky
+//   pass, the march unchanged (0.23 / 0.50 / 0.55 ms);
+// * **marching at a half**: crisp as the frame, and the march 1.00 /
+//   1.56 / 1.92 ms -- three times the volume's whole budget;
+// * **at a third**: 0.36 / 0.79 / 0.72 ms, the edge a third less soft;
+// * **a sharper stretch** (one bilinear tap, or Catmull-Rom): as hard as
+//   this, and it shows the march's jitter as the 4x4 pattern it is -- the
+//   jitter needs the tent (`ray_jitter`), so the edge is sharpened after it;
+// * **a temporal pass** (a different jitter each frame, the last frames'
+//   picture turned with the camera and blended in): the right answer at
+//   full price, and a history texture, a reprojection and a rule for when
+//   to throw the history away -- with nothing to show in a still picture,
+//   which is all a test or the owner's screenshot can look at. Not built.
+//
+// 1.2 was tried as well: a white lip round every fair-weather cloud,
+// where the coverage overshoots the ring and the cloud's white with it.
+fn cloud_edge_sharpened(cloud: vec4<f32>, uv: vec2<f32>, half_texel: vec2<f32>) -> vec4<f32> {
+    let ring = 3.0 * half_texel;
+    let wide = 0.25 * (textureSampleLevel(cloud_picture, cloud_picture_sampler, uv + ring, 0.0).a
+        + textureSampleLevel(cloud_picture, cloud_picture_sampler, uv - ring, 0.0).a
+        + textureSampleLevel(cloud_picture, cloud_picture_sampler, uv + vec2<f32>(ring.x, -ring.y), 0.0).a
+        + textureSampleLevel(cloud_picture, cloud_picture_sampler, uv - vec2<f32>(ring.x, -ring.y), 0.0).a);
+    // The 0.96 the march caps a bank at (`cloud_march`), kept.
+    let steep = clamp(cloud.a + CLOUD_EDGE_SHARPEN * (cloud.a - wide), 0.0, 0.96);
+    // No more than twice the coverage: a wisp of a few hundredths beside a
+    // bank would otherwise be scaled into a solid fleck.
+    let keep = select(0.0, min(steep / max(cloud.a, 1e-4), 2.0), cloud.a > 0.004);
+    return cloud * keep;
+}
+
 @fragment
 fn fs_sky_volume(in: SkyOut) -> @location(0) vec4<f32> {
     let dir = normalize(in.far_point.xyz / in.far_point.w - globals.camera_pos.xyz);
@@ -1304,15 +1368,16 @@ fn fs_sky_volume(in: SkyOut) -> @location(0) vec4<f32> {
     // Four bilinear taps half a small texel apart: a tent two texels wide.
     // One tap stretched the march's per-pixel jitter into a checker of
     // squares four screen pixels across; the tent averages the four rays
-    // under it, which is the jitter doing its job.
+    // under it, which is the jitter doing its job (`ray_jitter`).
     let half_texel = 0.5 / vec2<f32>(textureDimensions(cloud_picture));
     let cloud = 0.25 * (textureSampleLevel(cloud_picture, cloud_picture_sampler, in.screen_uv + half_texel, 0.0)
         + textureSampleLevel(cloud_picture, cloud_picture_sampler, in.screen_uv - half_texel, 0.0)
         + textureSampleLevel(cloud_picture, cloud_picture_sampler, in.screen_uv + vec2<f32>(half_texel.x, -half_texel.y), 0.0)
         + textureSampleLevel(cloud_picture, cloud_picture_sampler, in.screen_uv - vec2<f32>(half_texel.x, -half_texel.y), 0.0));
+    let sharp = cloud_edge_sharpened(cloud, in.screen_uv, half_texel);
     // Premultiplied: what the cloud hides of the sky, its stars first, and
     // its own light on top.
-    var colour = (clear.colour - clear.stars * cloud.a) * (1.0 - cloud.a) + cloud.rgb;
+    var colour = (clear.colour - clear.stars * sharp.a) * (1.0 - sharp.a) + sharp.rgb;
     // Under water, the lid: see the same line in `sky_in`.
     if (globals.extra.z > 0.5) {
         colour = globals.fog_color.rgb;

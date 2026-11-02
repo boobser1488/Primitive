@@ -51,6 +51,7 @@
 //! | `PRIMITIVE_OPT_CUTOUT_PREPASS=3` | the cut-out within 3 chunks drawn depth first, then shaded over its depth; for a tile-based GPU (no gain on a desktop, see the cut-out pass in `renderer::render`) |
 //! | `PRIMITIVE_OPT_HAZE=1` | the heat haze drawn at that strength (0..1) over the ground whatever the weather, the hour and the setting say, or `=0` never drawn -- the haze pass priced in any world |
 //! | `PRIMITIVE_OPT_CLOUDS=volume` | the cloud layer marched as a volume (`=flat` the cheap deck) whatever the lighting step and the device say (`engine::clouds`) -- the two paths priced against each other on one device |
+//! | `PRIMITIVE_OPT_CLOUD_SCALE=2` | the volume marched at a half of the frame each way (any of 1..8) instead of `clouds::MARCH_SCALE` -- the march's resolution priced on the device that has to pay for it |
 //! | `PRIMITIVE_OPT_CROWN_INSIDES=1000` | see-through crowns keep their insides to the edge of the world, for the "before" of `lod::CROWN_INSIDES_CHUNKS` |
 //! | `PRIMITIVE_OPT_HOLLOW_ROCK=1` | the near shadow picture's solid casters as they were, faces turned away from the sun only: the "before" of `shadow::NEAR_SOLID_CASTER_CULL`, lines of sun in a lit tunnel and all |
 //! | `PRIMITIVE_OPT_SEASONS=0` | summer's pictures in every month: the turf and the crowns as they were before the year turned them (`engine::year`) |
@@ -279,7 +280,7 @@ fn var(name: &str) -> Option<String> {
 /// the developer console's `opt` knows, and what it answers "needs a
 /// restart" for by name rather than "no such switch".
 pub const NAMES: &[&str] = &[
-    "ANISO", "BLOCK_SHADE", "CHEAP_LIGHT", "CLOUDS", "CROWN_INSIDES", "CUTOUT_PREPASS", "DEPTH16", "DRIFT_LIT",
+    "ANISO", "BLOCK_SHADE", "CHEAP_LIGHT", "CLOUDS", "CLOUD_SCALE", "CROWN_INSIDES", "CUTOUT_PREPASS", "DEPTH16", "DRIFT_LIT",
     "ENTITY_WATCH", "GRADE", "GROUND", "HAZE", "HOLLOW_ROCK", "LOD", "MIP_BIAS", "NO_FOG", "NO_LIGHT",
     "NO_MOTTLE", "NO_TEXTURE", "OWN_FIGURE_NEAR", "READOUT_EVERY_FRAME", "RESOLUTION", "SEASONS",
     "SECTION_CULL", "SMOOTH_LEAF_SHADOW", "SNOWED_TURF", "SUN", "SUN_CURSOR", "SUN_FORCE", "TRILINEAR",
@@ -796,6 +797,16 @@ pub fn clouds() -> Option<crate::engine::clouds::CloudPath> {
             "flat" | "0" => Some(CloudPath::Flat),
             _ => None,
         })
+    })
+}
+
+/// **How much smaller than the frame the cloud volume is marched**, each
+/// way: `PRIMITIVE_OPT_CLOUD_SCALE=2` is a half, against
+/// `clouds::MARCH_SCALE`. Read once: it sizes a texture.
+pub fn cloud_scale() -> Option<u32> {
+    static OVERRIDE: OnceLock<Option<u32>> = OnceLock::new();
+    *OVERRIDE.get_or_init(|| {
+        var("PRIMITIVE_OPT_CLOUD_SCALE").and_then(|value| value.trim().parse().ok()).filter(|n| (1..=8).contains(n))
     })
 }
 
@@ -1342,6 +1353,9 @@ pub fn announce() {
     }
     if let Some(path) = clouds() {
         on.push(format!("clouds {path:?}").to_lowercase());
+    }
+    if let Some(scale) = cloud_scale() {
+        on.push(format!("clouds marched at 1/{scale}"));
     }
     if crown_insides(i32::MIN) != i32::MIN {
         on.push(format!("crown insides {} chunks", crown_insides(i32::MIN)));

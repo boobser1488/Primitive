@@ -63,7 +63,17 @@ const SLOTS: usize = 3;
 /// It is listed here so the F3 line prints it beside the rest -- a
 /// shadow setting whose cost did not appear in the GPU figure would be
 /// measured as free by exactly the before-and-after it most needs.
-pub const STAGES: [&str; 7] = ["solid", "cutout", "sky", "actors", "water", "ui", "shadow"];
+///
+/// **`clouds` is the same rule for the cloud volume's march**
+/// (`engine::clouds`), a pass of its own into its small picture. It was
+/// left out when the volume came in, and the march -- a fifth to two
+/// thirds of a millisecond, by the sky it looks at -- was timed nowhere:
+/// not in a stage and not in the GPU total, so the frame read as cheaper
+/// than it was by exactly the clouds. Its own slot and
+/// not folded into `sky` as the small sky is, because the question a
+/// player's report raises is "is it the clouds?", and a sum cannot answer
+/// it. Zero where the deck is drawn.
+pub const STAGES: [&str; 8] = ["solid", "cutout", "sky", "actors", "water", "ui", "shadow", "clouds"];
 
 /// How many of `STAGES` are marks inside the main pass.
 const MAIN_STAGES: usize = 6;
@@ -71,9 +81,12 @@ const MAIN_STAGES: usize = 6;
 /// Where `shadow` sits in `STAGES`.
 const SHADOW_STAGE: usize = 6;
 
+/// ...and `clouds`.
+const CLOUDS_STAGE: usize = 7;
+
 /// Timestamps per frame: the start of the pass, one at the end of every
-/// stage, the end of the pass, two for the small sky and two for the
-/// shadow map.
+/// stage, the end of the pass, two for the small sky, two for the shadow
+/// map and two for the cloud march.
 ///
 /// The sky at reduced scale is drawn in a pass of its own *before* the
 /// frame -- its own target, no depth -- so the marks inside the main
@@ -84,20 +97,22 @@ const OFFSCREEN_BEGIN: u32 = 2 + MAIN_STAGES as u32;
 const OFFSCREEN_END: u32 = OFFSCREEN_BEGIN + 1;
 const SHADOW_BEGIN: u32 = OFFSCREEN_END + 1;
 const SHADOW_END: u32 = SHADOW_BEGIN + 1;
-const TIMESTAMPS: u32 = SHADOW_END + 1;
+const CLOUDS_BEGIN: u32 = SHADOW_END + 1;
+const CLOUDS_END: u32 = CLOUDS_BEGIN + 1;
+const TIMESTAMPS: u32 = CLOUDS_END + 1;
 
 /// `resolve_query_set` requires its destination offset to be aligned,
 /// and the simplest way to never think about it again is to give every
 /// group of timestamps a whole alignment unit to itself: the main pass
 /// in the first, the small sky in the second, the shadow pass in the
-/// third.
+/// third, the cloud march in the fourth.
 ///
-/// **Three resolves rather than one**, because a query that was never
-/// written must not be resolved (see `resolve`), and the sky and the
-/// shadow each come and go on their own -- one contiguous range could
-/// only ever stop short of the first missing one.
+/// **A resolve a group rather than one**, because a query that was never
+/// written must not be resolved (see `resolve`), and the sky, the shadow
+/// and the clouds each come and go on their own -- one contiguous range
+/// could only ever stop short of the first missing one.
 const ALIGN: u64 = wgpu::QUERY_RESOLVE_BUFFER_ALIGNMENT;
-const SLOT_BYTES: u64 = 3 * ALIGN;
+const SLOT_BYTES: u64 = 4 * ALIGN;
 
 /// Bytes copied out per frame: all three groups, written or not.
 const RESOLVED_BYTES: u64 = SLOT_BYTES;
@@ -125,6 +140,24 @@ struct Slot {
     /// ...and whether it drew the shadow map, which changes with the
     /// time of day as well as with the setting.
     shadow: bool,
+    /// ...and whether it marched the cloud volume, which changes with the
+    /// lighting step.
+    clouds: bool,
+}
+
+/// What a frame hands its passes so the GPU stamps them (`pass_writes`).
+pub struct PassWrites<'a> {
+    /// The main pass's start and end.
+    pub main: wgpu::RenderPassTimestampWrites<'a>,
+    /// The query set for the marks between the main pass's stages, or
+    /// `None` where the driver will not write them mid-pass.
+    pub marks: Option<&'a wgpu::QuerySet>,
+    /// The small sky's own pass.
+    pub sky: wgpu::RenderPassTimestampWrites<'a>,
+    /// The shadow map's pass.
+    pub shadow: wgpu::RenderPassTimestampWrites<'a>,
+    /// The cloud volume's march (`engine::clouds`).
+    pub clouds: wgpu::RenderPassTimestampWrites<'a>,
 }
 
 pub struct GpuTiming {
@@ -187,6 +220,7 @@ impl GpuTiming {
             state: Arc::new(AtomicU8::new(FREE)),
             offscreen: false,
             shadow: false,
+            clouds: false,
         });
         Some(Self {
             query_set,
@@ -206,15 +240,7 @@ impl GpuTiming {
     /// end. Claims a readback slot for this frame; if none is free --
     /// which means the GPU is more than `SLOTS` frames behind -- the
     /// frame simply goes unmeasured rather than waiting for one.
-    #[allow(clippy::type_complexity)]
-    pub fn pass_writes(
-        &mut self,
-    ) -> Option<(
-        wgpu::RenderPassTimestampWrites<'_>,
-        Option<&wgpu::QuerySet>,
-        wgpu::RenderPassTimestampWrites<'_>,
-        wgpu::RenderPassTimestampWrites<'_>,
-    )> {
+    pub fn pass_writes(&mut self) -> Option<PassWrites<'_>> {
         self.claimed = self
             .slots
             .iter()
@@ -243,7 +269,12 @@ impl GpuTiming {
             beginning_of_pass_write_index: Some(SHADOW_BEGIN),
             end_of_pass_write_index: Some(SHADOW_END),
         };
-        Some((writes, marks, offscreen, shadow))
+        let clouds = wgpu::RenderPassTimestampWrites {
+            query_set: &self.query_set,
+            beginning_of_pass_write_index: Some(CLOUDS_BEGIN),
+            end_of_pass_write_index: Some(CLOUDS_END),
+        };
+        Some(PassWrites { main: writes, marks, sky: offscreen, shadow, clouds })
     }
 
     /// The query index a stage's closing mark is written to.
@@ -263,19 +294,25 @@ impl GpuTiming {
     /// writes the last two timestamps, and the resolve has to stop
     /// short of them.
     /// ...and `shadow` is the same rule for the shadow pass, which does
-    /// not run at night, under a storm, or with the setting off.
-    pub fn resolve(&mut self, encoder: &mut wgpu::CommandEncoder, offscreen: bool, shadow: bool) {
+    /// not run at night, under a storm, or with the setting off, and
+    /// `clouds` for the cloud march, which does not run where the deck is
+    /// drawn.
+    pub fn resolve(&mut self, encoder: &mut wgpu::CommandEncoder, offscreen: bool, shadow: bool, clouds: bool) {
         let Some(slot) = self.claimed else {
             return;
         };
         self.slots[slot].offscreen = offscreen;
         self.slots[slot].shadow = shadow;
+        self.slots[slot].clouds = clouds;
         encoder.resolve_query_set(&self.query_set, 0..OFFSCREEN_BEGIN, &self.resolve, 0);
         if offscreen {
             encoder.resolve_query_set(&self.query_set, OFFSCREEN_BEGIN..SHADOW_BEGIN, &self.resolve, ALIGN);
         }
         if shadow {
-            encoder.resolve_query_set(&self.query_set, SHADOW_BEGIN..TIMESTAMPS, &self.resolve, 2 * ALIGN);
+            encoder.resolve_query_set(&self.query_set, SHADOW_BEGIN..CLOUDS_BEGIN, &self.resolve, 2 * ALIGN);
+        }
+        if clouds {
+            encoder.resolve_query_set(&self.query_set, CLOUDS_BEGIN..TIMESTAMPS, &self.resolve, 3 * ALIGN);
         }
         encoder.copy_buffer_to_buffer(
             &self.resolve,
@@ -340,12 +377,14 @@ impl GpuTiming {
                 };
                 let offscreen = pass_ms(slot.offscreen, 1);
                 let shadow = pass_ms(slot.shadow, 2);
+                let clouds = pass_ms(slot.clouds, 3);
                 if let Some(whole) = to_ms(ticks[0], ticks[1]) {
                     // Everything the GPU did this frame, every pass.
-                    self.last_ms = Some(whole + offscreen + shadow);
+                    self.last_ms = Some(whole + offscreen + shadow + clouds);
                 }
                 if self.stages_supported {
                     self.last_stage_ms[SHADOW_STAGE] = shadow;
+                    self.last_stage_ms[CLOUDS_STAGE] = clouds;
                     // Each stage runs from wherever the previous one
                     // finished, and the first from the start of the pass.
                     let mut previous = ticks[0];

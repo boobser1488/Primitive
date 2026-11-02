@@ -40,16 +40,17 @@ fn the_cloud_noise_tiles_without_a_seam() {
     }
 }
 
-/// The volume is a desktop's at Balanced and up; a phone on GLES and the
-/// Simple step keep the deck.
+/// The volume is every desktop step's, Simple too -- the step a new
+/// player starts at, who would otherwise never see it; a phone on GLES
+/// keeps the deck at every step.
 #[test]
-fn a_phone_and_the_simple_step_draw_the_deck_and_the_rest_the_volume() {
+fn a_phone_draws_the_deck_and_every_desktop_step_the_volume() {
     for quality in Quality::ALL {
         assert_eq!(default_path(quality, wgpu::Backend::Gl), CloudPath::Flat, "{quality:?} on GLES");
+        for backend in [wgpu::Backend::Vulkan, wgpu::Backend::Dx12] {
+            assert_eq!(default_path(quality, backend), CloudPath::Volume, "{quality:?} on {backend:?}");
+        }
     }
-    assert_eq!(default_path(Quality::Simple, wgpu::Backend::Vulkan), CloudPath::Flat);
-    assert_eq!(default_path(Quality::Balanced, wgpu::Backend::Vulkan), CloudPath::Volume);
-    assert_eq!(default_path(Quality::High, wgpu::Backend::Dx12), CloudPath::Volume);
 }
 
 /// **The glare asks the cloud the sky draws.** The volume's switch is the
@@ -241,6 +242,42 @@ fn a_night_cloud_is_dim_in_the_volume_as_in_the_deck() {
     }
 }
 
+/// How much a picture's rows zigzag against how much its columns do, over
+/// `(x0, y0, x1, y1)`: the mean second difference along a row over the
+/// mean second difference down a column. A fur of vertical streaks a few
+/// pixels apart is a row that zigzags while the column under it does not.
+fn column_fur(picture: &image::RgbaImage, (x0, y0, x1, y1): (u32, u32, u32, u32)) -> f32 {
+    let l = |x: u32, y: u32| luma(picture.get_pixel(x, y));
+    let (mut across, mut down) = (0.0, 0.0);
+    for y in y0 + 1..y1 - 1 {
+        for x in x0 + 1..x1 - 1 {
+            across += (l(x + 1, y) - 2.0 * l(x, y) + l(x - 1, y)).abs();
+            down += (l(x, y + 1) - 2.0 * l(x, y) + l(x, y - 1)).abs();
+        }
+    }
+    across / down.max(1e-3)
+}
+
+/// **The top of a cloud has no fur of columns.** A sunset, looking east
+/// thirty degrees up: the crown of the bank a few hundred blocks off is
+/// thinner than a step of the march, and with the jitter that alternated
+/// one column to the next it came out as vertical streaks a small texel
+/// apart (`ray_jitter`). Measured over that crown at the size the streaks
+/// were found at, the rows zigzagged as much as the columns (0.97); with
+/// the four offsets of a tent a quarter step apart they do three quarters
+/// as much, as a crown marched at three times the steps does.
+#[test]
+fn the_top_of_a_cloud_has_no_fur_of_columns() {
+    let Some(rig) = rig(Quality::High) else {
+        println!("no GPU adapter on this machine; skipping");
+        return;
+    };
+    let sky = Sky::new(0.735, 900.0);
+    let picture = rig.shot(&sky, DVec3::new(0.5, 90.0, 0.5), (0.0, 30.0), (1280, 720), CloudPath::Volume);
+    let fur = column_fur(&picture, (640, 465, 760, 500));
+    assert!(fur < 0.85, "the crown's rows zigzag {fur:.2} times as much as its columns: the fur is back");
+}
+
 // ---- the tools ----
 
 /// The sky's source before the volume, for the "before" pictures: the file
@@ -261,6 +298,13 @@ fn before_sky() -> Option<String> {
 ///     cargo test -p primitive_client --profile quick --lib \
 ///     what_the_clouds_look_like -- --ignored --nocapture
 /// ```
+///
+/// `DRAW_SCENE_SKY_FROM=<sky.wgsl>` draws every seat through another sky,
+/// the volume included -- how the before of a change to the march is
+/// taken without building the old one.
+/// A seat: its name, the hour, rain or not, `(yaw, pitch)` and the eye.
+type Seat = (String, f32, bool, (f32, f32), DVec3);
+
 #[test]
 #[ignore = "a tool: needs a GPU; writes the clouds' before-and-after"]
 fn what_the_clouds_look_like() {
@@ -283,26 +327,33 @@ fn what_the_clouds_look_like() {
         }
         sky
     };
-    let mut seats: Vec<(String, f32, bool, (f32, f32))> = Vec::new();
+    let mut seats: Vec<Seat> = Vec::new();
     for (hour_name, hour) in [("noon", 0.5f32), ("morning", 0.40), ("golden", 0.30), ("dusk", 0.24)] {
         for (bearing, yaw) in [("n", -90.0f32), ("e", 0.0), ("s", 90.0), ("w", 180.0)] {
-            seats.push((format!("{hour_name}_{bearing}_up30"), hour, false, (yaw, 30.0)));
+            seats.push((format!("{hour_name}_{bearing}_up30"), hour, false, (yaw, 30.0), eye));
         }
     }
     // The evening sun stands in the west (yaw 180).
-    seats.push(("sunset_w_up20".into(), 0.735, false, (180.0, 20.0)));
-    seats.push(("sunset_e_up30".into(), 0.735, false, (0.0, 30.0)));
+    seats.push(("sunset_w_up20".into(), 0.735, false, (180.0, 20.0), eye));
+    seats.push(("sunset_e_up30".into(), 0.735, false, (0.0, 30.0), eye));
+    // The horizon at sunset, where the rays through the slab are longest
+    // and the step is coarsest: where the streaks were (`ray_jitter`).
+    seats.push(("sunset_w_up6".into(), 0.735, false, (160.0, 6.0), eye));
     for (bearing, yaw) in [("n", -90.0f32), ("e", 0.0)] {
-        seats.push((format!("rain_{bearing}_up25"), 0.45, true, (yaw, 25.0)));
+        seats.push((format!("rain_{bearing}_up25"), 0.45, true, (yaw, 25.0), eye));
     }
-    seats.push(("night_e_up40".into(), 0.95, false, (0.0, 40.0)));
+    seats.push(("night_e_up40".into(), 0.95, false, (0.0, 40.0), eye));
+    // A high seat: a peak just under the base, looking out level, and a
+    // seat over the slab looking down on the tops.
+    seats.push(("peak_noon_s_up5".into(), 0.5, false, (90.0, 5.0), DVec3::new(0.5, 175.0, 0.5)));
+    seats.push(("above_noon_s_down25".into(), 0.5, false, (90.0, -25.0), DVec3::new(0.5, 420.0, 0.5)));
     let only = std::env::var("CLOUDS_ONLY").unwrap_or_default();
-    for (name, hour, rain, look) in &seats {
+    for (name, hour, rain, look, eye) in &seats {
         if !name.contains(only.as_str()) {
             continue;
         }
         let sky = make(*hour, *rain);
-        let look = *look;
+        let (look, eye) = (*look, *eye);
         let sky = &sky;
         if let Some(old) = &before {
             OFFSCREEN_SKY_SOURCE.with(|s| *s.borrow_mut() = Some(old.clone()));
