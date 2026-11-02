@@ -428,7 +428,7 @@ fn what_particles_look_like_where_they_are() {
     // The water's own layout and pictures, at the sky's step: see
     // `reflection::for_a_tool`.
     let (water_layout, water) = crate::engine::reflection::for_a_tool(device, &globals_layout, &texture_layout, FORMAT);
-    let look = LookPipelines::new(device, &config, &terrain_layout, &sky_layout, &water_layout, wgpu::MultisampleState::default(), quality, crate::engine::texture::AtlasSplit::ONE);
+    let look = LookPipelines::new(device, &config, &terrain_layout, &sky_layout, &water_layout, wgpu::MultisampleState::default(), quality, crate::engine::texture::AtlasSplit::ONE, None);
     // `GraphicsState::new`'s particle pipeline, down to the depth write. Its
     // layout there is the interface's, whose two groups are these two.
     let particle_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {

@@ -280,7 +280,7 @@ fn what_a_raft_looks_like_with_people_aboard() {
     // The water's own layout and pictures, at the sky's step: see
     // `reflection::for_a_tool`.
     let (water_layout, water) = crate::engine::reflection::for_a_tool(device, &globals_layout, &texture_layout, FORMAT);
-    let look = LookPipelines::new(device, &config, &terrain_layout, &sky_layout, &water_layout, wgpu::MultisampleState::default(), quality, crate::engine::texture::AtlasSplit::ONE);
+    let look = LookPipelines::new(device, &config, &terrain_layout, &sky_layout, &water_layout, wgpu::MultisampleState::default(), quality, crate::engine::texture::AtlasSplit::ONE, None);
     let zero_offset = buffer(device, "raft zero offset", bytemuck::cast_slice(&[[0.0f32; 4]]), wgpu::BufferUsages::VERTEX);
     let offsets: Vec<[f32; 4]> = meshes.iter().map(|(min, _)| [min[0] - ORIGIN.x, -ORIGIN.y, min[2] - ORIGIN.z, 0.0]).collect();
     let chunk_offsets = buffer(device, "raft chunk offsets", bytemuck::cast_slice(&offsets), wgpu::BufferUsages::VERTEX);
@@ -690,7 +690,7 @@ fn what_a_horse_looks_like_wild_saddled_and_ridden() {
     // The water's own layout and pictures, at the sky's step: see
     // `reflection::for_a_tool`.
     let (water_layout, water) = crate::engine::reflection::for_a_tool(device, &globals_layout, &texture_layout, FORMAT);
-    let look = LookPipelines::new(device, &config, &terrain_layout, &sky_layout, &water_layout, wgpu::MultisampleState::default(), quality, crate::engine::texture::AtlasSplit::ONE);
+    let look = LookPipelines::new(device, &config, &terrain_layout, &sky_layout, &water_layout, wgpu::MultisampleState::default(), quality, crate::engine::texture::AtlasSplit::ONE, None);
     let zero_offset = buffer(device, "raft zero offset", bytemuck::cast_slice(&[[0.0f32; 4]]), wgpu::BufferUsages::VERTEX);
     let offsets: Vec<[f32; 4]> = meshes.iter().map(|(min, _)| [min[0] - ORIGIN.x, -ORIGIN.y, min[2] - ORIGIN.z, 0.0]).collect();
     let chunk_offsets = buffer(device, "raft chunk offsets", bytemuck::cast_slice(&offsets), wgpu::BufferUsages::VERTEX);

@@ -213,6 +213,7 @@ fn every_step_builds_its_pipelines_on_a_real_adapter() {
                 &globals,
                 &clouds,
                 level,
+                crate::engine::clouds::CloudPath::Volume,
             );
             assert_eq!(fx.rays_target(device, (320, 180)).is_some(), level.rays(), "{level:?}");
         }

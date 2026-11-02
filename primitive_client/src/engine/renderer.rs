@@ -530,6 +530,9 @@ struct LookPipelines {
     /// The world mirrored in the water, solid and cut-out, from the
     /// terrain's module at one sample: at the Full step.
     mirror_pipelines: Option<(wgpu::RenderPipeline, wgpu::RenderPipeline)>,
+    /// The clouds marched into their small picture (`engine::clouds`),
+    /// from the sky's module: where the volume is drawn.
+    cloud_march: Option<wgpu::RenderPipeline>,
 }
 
 impl LookPipelines {
@@ -543,6 +546,9 @@ impl LookPipelines {
         multisample: wgpu::MultisampleState,
         lighting: crate::engine::lighting::Quality,
         atlas: crate::engine::texture::AtlasSplit,
+        // The sky's layout with the volume's picture in group 2, where the
+        // volume is drawn (`engine::clouds`); `None` draws the deck.
+        clouds: Option<&wgpu::PipelineLayout>,
     ) -> Self {
         let reflections = crate::engine::opt::water_reflections();
         // Compiled for the step. At Simple `specialise` hands back the
@@ -814,9 +820,17 @@ impl LookPipelines {
             label: Some("sky shader"),
             source: wgpu::ShaderSource::Wgsl(crate::engine::opt::graded(lighting.specialise(include_str!("sky.wgsl")))),
         });
+        // The deck inside the sky's own pass, or the clear sky with the
+        // volume's picture laid over it. One entry point a path, so the
+        // deck's pipeline never names group 2 and every tool that builds it
+        // with the sky's two groups still can.
+        let (sky_layout, sky_entry) = match clouds {
+            Some(layout) => (layout, "fs_sky_volume"),
+            None => (sky_pipeline_layout, "fs_sky"),
+        };
         let sky_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
             label: Some("sky pipeline"),
-            layout: Some(sky_pipeline_layout),
+            layout: Some(sky_layout),
             vertex: wgpu::VertexState {
                 module: &sky_shader,
                 entry_point: "vs_sky",
@@ -826,7 +840,7 @@ impl LookPipelines {
             },
             fragment: Some(wgpu::FragmentState {
                 module: &sky_shader,
-                entry_point: "fs_sky",
+                entry_point: sky_entry,
                 targets: &[Some(wgpu::ColorTargetState {
                     format: config.format,
                     blend: Some(wgpu::BlendState::REPLACE),
@@ -869,7 +883,7 @@ impl LookPipelines {
         // `sky_blit.wgsl`.
         let sky_offscreen_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
             label: Some("sky offscreen pipeline"),
-            layout: Some(sky_pipeline_layout),
+            layout: Some(sky_layout),
             vertex: wgpu::VertexState {
                 module: &sky_shader,
                 entry_point: "vs_sky",
@@ -877,7 +891,7 @@ impl LookPipelines {
             },
             fragment: Some(wgpu::FragmentState {
                 module: &sky_shader,
-                entry_point: "fs_sky",
+                entry_point: sky_entry,
                 targets: &[Some(wgpu::ColorTargetState {
                     format: config.format,
                     blend: Some(wgpu::BlendState::REPLACE),
@@ -954,6 +968,8 @@ impl LookPipelines {
         let mirror_pipelines = reflections
             .draws_the_mirror()
             .then(|| crate::engine::reflection::mirror_pipelines(device, &chunk_shader, chunk_pipeline_layout, config.format));
+        let cloud_march = clouds
+            .map(|_| crate::engine::clouds::CloudVolume::march_pipeline(device, &sky_shader, sky_pipeline_layout));
 
         Self {
             chunk_pipeline,
@@ -971,6 +987,7 @@ impl LookPipelines {
             outline,
             sky_dome_pipeline,
             mirror_pipelines,
+            cloud_march,
         }
     }
 }
@@ -1784,6 +1801,16 @@ pub struct GraphicsState {
     /// The sky's cloud layout, kept for the glare's pipeline, which reads the
     /// deck in front of the sun (`sky.wgsl`, `vs_sun_fx`).
     cloud_layout: wgpu::BindGroupLayout,
+    /// The volume's picture and its group (`engine::clouds`), where the
+    /// volume is drawn; made again with the frame's size.
+    cloud_volume: Option<crate::engine::clouds::CloudVolume>,
+    /// The march into it, compiled with the sky for the lighting step.
+    cloud_march_pipeline: Option<wgpu::RenderPipeline>,
+    cloud_volume_layout: wgpu::BindGroupLayout,
+    sky_volume_layout: wgpu::PipelineLayout,
+    /// The adapter's backend, which (with the lighting step) decides the
+    /// cloud path: GLES draws the deck (`clouds::path_for`).
+    backend: wgpu::Backend,
 
     /// The overlay's geometry, rebuilt every frame into a buffer that
     /// persists. Two quads most frames; a `Vec` returned by value was a
@@ -2360,14 +2387,15 @@ fn player_skin(
     layout: &wgpu::BindGroupLayout,
     atlas: crate::engine::texture::AtlasSplit,
 ) -> wgpu::BindGroup {
-    // **Every skin and the garments' picture, as the layers of one array**
-    // (`player_model::SKINS`, `GARMENT_LAYER`): a figure says which it wears
+    // **Every skin and the garments' pictures, as the layers of one array**
+    // (`player_model::SKINS`, `GARMENT_FILES`): a figure says which it wears
     // in its vertices (`SKIN_LAYER_SHIFT`), so eight people in eight skins
     // are one draw, as one person was.
     let files: Vec<&str> = crate::logic::player_model::SKIN_FILES
         .iter()
         .copied()
-        .chain(std::iter::once(crate::logic::player_model::GARMENT_FILE))
+        .chain(crate::logic::player_model::GARMENT_FILES.iter().copied())
+        .chain(crate::logic::player_model::BARE_FILES.iter().copied())
         .collect();
     let pictures: Vec<image::RgbaImage> = files
         .iter()
@@ -2856,6 +2884,18 @@ impl GraphicsState {
             bind_group_layouts: &[&globals_bind_group_layout, &cloud_layout],
             push_constant_ranges: &[],
         });
+        let backend = info.backend;
+        let cloud_volume_layout = crate::engine::clouds::CloudVolume::layout(&device);
+        let sky_volume_layout = crate::engine::clouds::CloudVolume::sky_layout(
+            &device,
+            &globals_bind_group_layout,
+            &cloud_layout,
+            &cloud_volume_layout,
+        );
+        let volume = crate::engine::clouds::path_for(lighting, backend) == crate::engine::clouds::CloudPath::Volume;
+        let cloud_volume = volume.then(|| {
+            crate::engine::clouds::CloudVolume::new(&device, &cloud_volume_layout, (config.width, config.height))
+        });
         // The atlas as the split lays it out, as every pipeline over it.
         let water_layout = crate::engine::reflection::water_pipeline_layout(
             &device,
@@ -2893,6 +2933,7 @@ impl GraphicsState {
             outline,
             sky_dome_pipeline,
             mirror_pipelines,
+            cloud_march: cloud_march_pipeline,
         } = LookPipelines::new(
             &device,
             &config,
@@ -2902,6 +2943,7 @@ impl GraphicsState {
             multisample,
             lighting,
             textures.split,
+            volume.then_some(&sky_volume_layout),
         );
 
         let sky_blit_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
@@ -3146,6 +3188,11 @@ impl GraphicsState {
             heat_haze: None,
             sun_fx: None,
             cloud_layout,
+            cloud_volume,
+            cloud_march_pipeline,
+            cloud_volume_layout,
+            sky_volume_layout,
+            backend,
             overlay_scratch: Vec::with_capacity(MAX_OVERLAY_VERTICES),
             overlay_key: None,
             arena,
@@ -3503,6 +3550,7 @@ impl GraphicsState {
             &self.globals_bind_group_layout,
             &self.cloud_layout,
             level,
+            self.cloud_path(),
         ));
     }
 
@@ -3570,6 +3618,11 @@ impl GraphicsState {
             mask: !0,
             alpha_to_coverage_enabled: false,
         };
+        // The cloud path follows the step (`clouds::path_for`), so the
+        // volume's picture is made or dropped here, before the sky that
+        // reads it is compiled.
+        let volume = self.cloud_path() == crate::engine::clouds::CloudPath::Volume;
+        self.rebuild_cloud_volume();
         let look = LookPipelines::new(
             &self.device,
             &self.config,
@@ -3579,7 +3632,9 @@ impl GraphicsState {
             multisample,
             lighting,
             self.textures.split,
+            volume.then_some(&self.sky_volume_layout),
         );
+        self.cloud_march_pipeline = look.cloud_march;
         self.sky_dome_pipeline = look.sky_dome_pipeline;
         self.mirror_pipelines = look.mirror_pipelines;
         self.chunk_pipeline = look.chunk_pipeline;
@@ -3601,6 +3656,12 @@ impl GraphicsState {
         if self.shadows.is_some() {
             self.shadows = None;
             self.set_shadows(self.shadow_mode);
+        }
+        // ...and the glare, whose question of the cloud in front of the sun
+        // is compiled for the path the step just chose (`cloud_cover`).
+        if let Some(level) = self.sun_fx.as_ref().map(|fx| fx.level) {
+            self.sun_fx = None;
+            self.set_sun_effects(level);
         }
     }
 
@@ -4114,6 +4175,7 @@ impl GraphicsState {
             &self.sky_blit_sampler,
             self.sky_scale,
         );
+        self.rebuild_cloud_volume();
         self.surface_ready = true;
         Ok(())
     }
@@ -4150,6 +4212,7 @@ impl GraphicsState {
             &self.sky_blit_sampler,
             self.sky_scale,
         );
+        self.rebuild_cloud_volume();
     }
 
     /// How much smaller than the frame the sky is drawn.
@@ -4258,6 +4321,25 @@ impl GraphicsState {
     /// when a world is joined; the same seed again costs nothing.
     pub fn set_star_seed(&self, seed: u32) {
         self.textures.clouds().paint_stars(&self.queue, seed);
+    }
+
+    /// Which cloud layer this device draws at this lighting step
+    /// (`engine::clouds`).
+    fn cloud_path(&self) -> crate::engine::clouds::CloudPath {
+        crate::engine::clouds::path_for(self.lighting, self.backend)
+    }
+
+    /// The volume's picture at the frame's size, or none where the deck is
+    /// drawn. After every change of size and of lighting step.
+    fn rebuild_cloud_volume(&mut self) {
+        let volume = self.cloud_path() == crate::engine::clouds::CloudPath::Volume;
+        self.cloud_volume = volume.then(|| {
+            crate::engine::clouds::CloudVolume::new(
+                &self.device,
+                &self.cloud_volume_layout,
+                (self.config.width, self.config.height),
+            )
+        });
     }
 
     pub fn set_sky_scale(&mut self, scale: u32) {
@@ -5042,10 +5124,10 @@ impl GraphicsState {
         // and all of it lives here. Put back below, the same way
         // `overlay_scratch` is.
         let mut gpu_timing = self.gpu_timing.take();
-        let (timestamp_writes, marks, sky_timestamps, shadow_timestamps) =
+        let (timestamp_writes, marks, sky_timestamps, shadow_timestamps, cloud_timestamps) =
             match gpu_timing.as_mut().and_then(|t| t.pass_writes()) {
-                Some((writes, marks, sky, shadow)) => (Some(writes), marks, Some(sky), Some(shadow)),
-                None => (None, None, None, None),
+                Some(w) => (Some(w.main), w.marks, Some(w.sky), Some(w.shadow), Some(w.clouds)),
+                None => (None, None, None, None, None),
             };
         // Closes a stage: the GPU writes the mark when it reaches this
         // point in the pass, so the gap to the previous one is what that
@@ -5111,6 +5193,15 @@ impl GraphicsState {
             );
         }
 
+        // The clouds, marched into their own small picture, before anything
+        // that reads it (`engine::clouds`).
+        // Timed in a slot of its own on the F3 line (`gpu_timing::STAGES`).
+        let clouds_marched = self.cloud_volume.is_some() && self.cloud_march_pipeline.is_some();
+        if let (Some(volume), Some(pipeline)) = (&self.cloud_volume, &self.cloud_march_pipeline) {
+            volume.march(&mut encoder, pipeline, &self.globals_bind_group, &self.cloud_bind_group, cloud_timestamps);
+            draw_calls += 1;
+        }
+
         // The sky, into its own small texture, before the frame proper.
         // Its own pass because it has its own target and no depth; the
         // main pass then stretches the result over whatever the terrain
@@ -5135,6 +5226,9 @@ impl GraphicsState {
             pass.set_pipeline(&self.sky_offscreen_pipeline);
             pass.set_bind_group(0, &self.globals_bind_group, &[]);
             pass.set_bind_group(1, &self.cloud_bind_group, &[]);
+            if let Some(volume) = &self.cloud_volume {
+                pass.set_bind_group(2, &volume.bind_group, &[]);
+            }
             pass.draw(0..3, 0..1);
             draw_calls += 1;
         }
@@ -5788,6 +5882,9 @@ impl GraphicsState {
                     pass.set_pipeline(&self.sky_pipeline);
                     pass.set_bind_group(0, &self.globals_bind_group, &[]);
                     pass.set_bind_group(1, &self.cloud_bind_group, &[]);
+                    if let Some(volume) = &self.cloud_volume {
+                        pass.set_bind_group(2, &volume.bind_group, &[]);
+                    }
                 }
             }
             pass.draw(0..3, 0..1);
@@ -6348,7 +6445,7 @@ impl GraphicsState {
             // Whether the shadow pass *ran*, not whether there are
             // shadows: on a frame that reads the kept picture its queries
             // were never written, and an unwritten query cannot be resolved.
-            timing.resolve(&mut encoder, self.sky_target.is_some(), shadow_drawn);
+            timing.resolve(&mut encoder, self.sky_target.is_some(), shadow_drawn, clouds_marched);
         }
 
         // The frame, stretched over the window. Last of everything,

@@ -2777,6 +2777,13 @@ pub struct CloudTexture {
     /// paint it twice. `u64::MAX` before the first. Atomic only so the
     /// texture manager stays shareable between threads.
     stars_seed: std::sync::atomic::AtomicU64,
+    /// The volume's noise (`engine::clouds::noise_texture`), the fourth
+    /// binding of this group for the stars' reason: every pipeline that
+    /// draws the sky or asks it about cloud already takes the group, and
+    /// the glare's `cloud_cover` marches the same volume the sky does.
+    /// Made at every lighting step and on every device, because the layout
+    /// is one layout -- 128 KB the deck never reads.
+    pub noise_view: wgpu::TextureView,
 }
 
 const CLOUD_FILE: &str = "effects/sky_clouds.png";
@@ -2852,6 +2859,7 @@ impl CloudTexture {
         });
         let field = Self {
             view: texture.create_view(&wgpu::TextureViewDescriptor::default()),
+            noise_view: crate::engine::clouds::noise_texture(device, queue),
             stars,
             stars_view,
             stars_seed: std::sync::atomic::AtomicU64::new(u64::MAX),
@@ -2930,6 +2938,18 @@ impl CloudTexture {
                     },
                     count: None,
                 },
+                // The volume's noise, read by the march and by the glare's
+                // corners (`cloud_cover`), so by both stages.
+                wgpu::BindGroupLayoutEntry {
+                    binding: 3,
+                    visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
+                    ty: wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                        view_dimension: wgpu::TextureViewDimension::D3,
+                        multisampled: false,
+                    },
+                    count: None,
+                },
             ],
         })
     }
@@ -2954,6 +2974,10 @@ impl CloudTexture {
                 wgpu::BindGroupEntry {
                     binding: 2,
                     resource: wgpu::BindingResource::TextureView(&self.stars_view),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 3,
+                    resource: wgpu::BindingResource::TextureView(&self.noise_view),
                 },
             ],
         })
