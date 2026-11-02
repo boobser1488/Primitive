@@ -1120,6 +1120,8 @@ pub const MODELS: &[(&str, &str)] = &[
     ("workstations/mason_block.bbmodel", include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/models/workstations/mason_block.bbmodel"))),
     ("workstations/potters_wheel.bbmodel", include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/models/workstations/potters_wheel.bbmodel"))),
     ("workstations/workbench.bbmodel", include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/models/workstations/workbench.bbmodel"))),
+    ("workstations/kiln.bbmodel", include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/models/workstations/kiln.bbmodel"))),
+    ("workstations/bloomery.bbmodel", include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/models/workstations/bloomery.bbmodel"))),
     ("items/apple.bbmodel", include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/models/items/apple.bbmodel"))),
     ("items/bone_arrow.bbmodel", include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/models/items/bone_arrow.bbmodel"))),
     ("items/bone_spear.bbmodel", include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/models/items/bone_spear.bbmodel"))),
