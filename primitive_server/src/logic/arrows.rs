@@ -175,7 +175,9 @@ pub enum Event {
     /// Into an animal.
     Animal { arrow: EntityId, block: BlockId, shooter: PlayerId, animal: EntityId, at: (f64, f64, f64), velocity: (f32, f32, f32) },
     /// Into the world: `into` as `ServerMessage::ArrowStruck` counts it.
-    Landed { at: (f64, f64, f64), into: u8 },
+    /// `shooter` is who loosed it, for the animals that hear it come down
+    /// (`Animals::startle_near`).
+    Landed { at: (f64, f64, f64), into: u8, shooter: PlayerId },
     /// Something that was holding an arrow let it go, and it is lying here now.
     /// `wear` is nought for an arrow and a blade's own for a thrown knife.
     Fell { block: BlockId, wear: u32, at: (f64, f64, f64) },
@@ -353,7 +355,7 @@ impl Arrows {
                                     // pulled out as it went in, wear and all.
                                     let speed = flight.speed().max(1e-3);
                                     let v = flight.velocity;
-                                    events.push(Event::Landed { at, into });
+                                    events.push(Event::Landed { at, into, shooter });
                                     self.arrows[index].place =
                                         Where::Stuck { at, heading: (v.0 / speed, v.1 / speed, v.2 / speed), cell };
                                     self.arrows[index].still_for = 0.0;
@@ -398,7 +400,7 @@ impl Arrows {
                             let block = world.block(cell.0, cell.1, cell.2).unwrap_or(primitive_shared::types::BLOCK_AIR);
                             let into = into_what(block);
                             let breaks = self.breaks(arrow.block, into);
-                            events.push(Event::Landed { at, into: if breaks { BROKE } else { into } });
+                            events.push(Event::Landed { at, into: if breaks { BROKE } else { into }, shooter });
                             if breaks {
                                 gone.push(index);
                             } else {

@@ -640,7 +640,12 @@ pub(crate) fn tick_arrows(ctx: &Arc<Context>, handles: &[Arc<players::PlayerHand
     };
     for event in events {
         match event {
-            Event::Landed { at, into } => {
+            Event::Landed { at, into, shooter } => {
+                // **And the animals hear it come down** -- «животные не
+                // боятся стрел которые падают рядом с ними»: a shaft in the
+                // turf beside a grazing deer lifts its head, and one at its
+                // feet sends it off. See `animals::fright`.
+                ctx.animals.lock().unwrap_or_else(|e| e.into_inner()).startle_near(primitive_shared::geometry::narrow(at), Some(shooter));
                 broadcast_near(
                     ctx,
                     at,
@@ -654,8 +659,8 @@ pub(crate) fn tick_arrows(ctx: &Arc<Context>, handles: &[Arc<players::PlayerHand
                 ctx.arrows.lock().unwrap_or_else(|e| e.into_inner()).remove(arrow);
                 arrow_in_person(ctx, block, shooter, victim, at, velocity);
             }
-            Event::Animal { arrow, block, animal, at, velocity, .. } => {
-                arrow_in_animal(ctx, arrow, block, animal, at, velocity);
+            Event::Animal { arrow, block, shooter, animal, at, velocity } => {
+                arrow_in_animal(ctx, arrow, block, shooter, animal, at, velocity);
             }
             Event::Thrown { block, wear, thrower, struck, at, velocity } => {
                 thrown_lands(ctx, block, wear, thrower, struck, at, velocity);
@@ -919,6 +924,7 @@ fn arrow_in_animal(
     ctx: &Arc<Context>,
     arrow: primitive_shared::protocol::EntityId,
     block: BlockId,
+    shooter: primitive_shared::protocol::PlayerId,
     animal: primitive_shared::protocol::EntityId,
     at: (f64, f64, f64),
     velocity: (f32, f32, f32),
@@ -928,6 +934,10 @@ fn arrow_in_animal(
     let damage = arms::arrow_damage(head, speed_of(velocity));
     let doses = arms::arrow_doses(block);
     let poison = if doses > 0 { combat::POISON_SECONDS } else { 0.0 };
+    // Where the archer stands, read before the animals are locked: a player's
+    // state is never locked inside the animals' lock (`tick_arrows` reads the
+    // bodies the same way round).
+    let archer_at = ctx.registry.get(shooter).map(|h| h.state.lock().unwrap_or_else(|e| e.into_inner()).position);
     let (struck, part, lodged, fell) = {
         let mut animals = ctx.animals.lock().unwrap_or_else(|e| e.into_inner());
         let Some(pose) = animals.pose(animal) else {
@@ -951,6 +961,17 @@ fn arrow_in_animal(
             poison,
             part,
         );
+        // **...and the herd hears it, and runs from the archer** -- «можно
+        // расстрелять животное но стадо проигнорирует». The shot one runs
+        // from the archer rather than from the shaft, and its kind within
+        // hearing go after it, each a moment later; a killed one too, which
+        // could alarm nobody once it was taken out of the living. See
+        // `animals::fright`.
+        if !matches!(struck, crate::logic::animals::Struck::Missed) {
+            if let Some(feet) = archer_at {
+                animals.shot_by(animal, pose.species, primitive_shared::geometry::narrow(at), shooter, primitive_shared::geometry::narrow(feet));
+            }
+        }
         let mut arrows = ctx.arrows.lock().unwrap_or_else(|e| e.into_inner());
         // **The arrow that kills falls out with the body**, or breaks on the
         // roll it would have had going in. It used to be asked to lodge, in

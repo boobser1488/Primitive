@@ -837,6 +837,9 @@ impl Animals {
             caches: 0,
             cache_for: 0.0,
             peek_for: 0.0,
+            fright: None,
+            alarmed_for: 0.0,
+            safe_at: 0.0,
         }
     }
 

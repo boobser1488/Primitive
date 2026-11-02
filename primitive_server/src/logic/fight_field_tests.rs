@@ -699,6 +699,6 @@ fn a_stone_and_an_arrow_that_meet_an_animal_already_gone_lie_where_they_met_it()
     thrown_lands(&ctx, BLOCK_PEBBLE, 0, 1, Met::Player(424_242), at, (10.0, 0.0, 0.0));
     assert_eq!(lying(&ctx, BLOCK_PEBBLE).len(), 2, "a stone thrown at a person who has left vanished");
     let arrow = ctx.arrows.lock().unwrap().stick(1, BLOCK_FLINT_ARROW, at, (6, FLOOR + 1, 8));
-    arrow_in_animal(&ctx, arrow, BLOCK_FLINT_ARROW, gone, at, (30.0, 0.0, 0.0));
+    arrow_in_animal(&ctx, arrow, BLOCK_FLINT_ARROW, 1, gone, at, (30.0, 0.0, 0.0));
     assert_eq!(lying(&ctx, BLOCK_FLINT_ARROW).len(), 1, "an arrow into an animal already dead vanished");
 }
