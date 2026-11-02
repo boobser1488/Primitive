@@ -681,6 +681,86 @@ impl WorldGen {
     }
 }
 
+/// How the broad country lies under a column, read off the network's own
+/// nodes: what the land cover asks of the drainage (`lie`).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) struct Lie {
+    /// The broad country here (`drainage_ground`), between the nodes round
+    /// the column.
+    pub ground: f64,
+    /// Its slope, east and south, in blocks a block.
+    pub slope: (f64, f64),
+    /// How much of the floor of a closed hollow the column is in, 0 .. 1: a
+    /// hollow of the broad country whose links end in a pit and never reach
+    /// the sea, within `SUMP_FLOOR` of the pit's bottom.
+    pub sump: f64,
+}
+
+/// How far above the bottom of a closed hollow a node may stand and still be
+/// its floor, in blocks of the broad country, and how many links down it
+/// may be from the pit. A hollow's sides are not its floor: a bog lies on
+/// the flat bottom, and the slope round it drains into it.
+const SUMP_FLOOR: f64 = 6.0;
+const SUMP_LINKS: usize = 3;
+
+impl WorldGen {
+    /// The broad country under a planet column and the closed hollows in it.
+    /// See `Lie`.
+    ///
+    /// **Between the nodes, not the noise**: the region the column's rivers
+    /// were read from already holds the broad country at every node, so the
+    /// height, the slope and the hollows cost four nodes and their
+    /// neighbours, where `drainage_ground` at the column would be every
+    /// field of the relief again.
+    pub(super) fn catchment_lie(&self, gx: i32, gz: i32) -> Lie {
+        let node = f64::from(NODE);
+        let (fx, fz) = (
+            f64::from(self.wrap_x(gx)) / node - 0.5,
+            f64::from(gz) / node - 0.5,
+        );
+        let (ix, iz) = (fx.floor() as i32, fz.floor() as i32);
+        let (tx, tz) = (fx - fx.floor(), fz - fz.floor());
+        let (region, wx, wz) = self.region_of(ix, iz);
+        let ground = |dx: i32, dz: i32| region.at(wx + dx, wz + dz).ground;
+        let mut lie = Lie {
+            ground: 0.0,
+            slope: (0.0, 0.0),
+            sump: 0.0,
+        };
+        for (dz, w_z) in [(0, 1.0 - tz), (1, tz)] {
+            for (dx, w_x) in [(0, 1.0 - tx), (1, tx)] {
+                let w = w_x * w_z;
+                lie.ground += w * ground(dx, dz);
+                lie.slope.0 += w * (ground(dx + 1, dz) - ground(dx - 1, dz)) / (2.0 * node);
+                lie.slope.1 += w * (ground(dx, dz + 1) - ground(dx, dz - 1)) / (2.0 * node);
+                lie.sump += w * Self::sump(&region, wx + dx, wz + dz);
+            }
+        }
+        lie
+    }
+
+    /// How much of a closed hollow's floor a node is: 1 at a pit -- a node of
+    /// land none of whose eight neighbours is lower -- easing to 0 at
+    /// `SUMP_FLOOR` over it, for the nodes whose links reach the pit within
+    /// `SUMP_LINKS`. Nought for a node that drains to the sea.
+    fn sump(region: &Region, ix: i32, iz: i32) -> f64 {
+        let start = region.at(ix, iz);
+        let mut at = (ix, iz);
+        for _ in 0..=SUMP_LINKS {
+            let here = region.at(at.0, at.1);
+            if here.outlet() {
+                return 0.0;
+            }
+            if here.down == NO_LINK {
+                return smoothstep(SUMP_FLOOR, 0.0, start.ground - here.ground);
+            }
+            let (dx, dz) = AROUND[here.down as usize];
+            at = (at.0 + dx, at.1 + dz);
+        }
+        0.0
+    }
+}
+
 #[cfg(test)]
 #[path = "catchments_tests.rs"]
 mod tests;
