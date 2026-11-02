@@ -2595,30 +2595,6 @@ impl Scenario {
     /// tool cannot draw itself: `(where, half a side, block whose picture it
     /// wears)`. The float, the rings on the water, the fish under it -- see
     /// `mesh::add_specks` for why they are boxes.
-    /// **The specks in the air, aged on by `seconds`** -- the pool is never
-    /// aged by a frame here (`specks_thrown`), so a picture of a splash in
-    /// flight has to ask for it.
-    pub fn age_particles(&mut self, seconds: f32) {
-        let mut left = seconds;
-        while left > 0.0 {
-            let step = left.min(FRAME);
-            self.particles.update(&self.chunks, step);
-            left -= step;
-        }
-    }
-
-    /// `shot`, with every speck in the air drawn as a fleck of snow: what
-    /// a splash looks like from where the camera is.
-    pub fn shot_with_particles(&self, name: &str) {
-        let specks: Vec<(DVec3, f32, BlockId)> = self
-            .particles
-            .positions()
-            .into_iter()
-            .map(|(at, size)| (at, size, primitive_shared::types::BLOCK_SNOW))
-            .collect();
-        self.shot_with(name, &specks);
-    }
-
     pub fn shot_with(&self, name: &str, specks: &[(DVec3, f32, BlockId)]) {
         let Ok(dir) = std::env::var("PRIMITIVE_SCENARIO_SHOTS") else {
             return;

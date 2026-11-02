@@ -2,9 +2,9 @@
 //! anticheat on: off a cliff twelve blocks up into a pool five deep the body
 //! goes under -- as deep as the fall says, the water slowing it rather than
 //! stopping it -- comes up again, and is unhurt; off a cliff into water one
-//! cell deep it is hurt (`survival::water_cushion`); and the splash a step
-//! off the bank throws is a small one beside the cliff's
-//! (`Particles::body_splash`).
+//! cell deep it is hurt (`survival::water_cushion`); and a step off the bank
+//! goes in softly where the cliff plunges -- heard, not drawn: going into
+//! the water throws no splash ("убери всплески", `Particles::watch_the_body`).
 
 use super::*;
 use primitive_shared::types as t;
@@ -52,7 +52,7 @@ fn walk_off(s: &mut Scenario, edge: (f64, f64, f64), surface: f64) -> (f64, bool
 }
 
 /// **Off a cliff into a deep pool: under, up, and unhurt** -- and the
-/// picture of the splash, and of the view under the water after it.
+/// picture of the view under the water after it.
 #[test]
 fn a_jump_from_a_cliff_into_deep_water_goes_under_comes_up_and_is_unhurt() {
     let mut s = Scenario::new();
@@ -68,31 +68,12 @@ fn a_jump_from_a_cliff_into_deep_water_goes_under_comes_up_and_is_unhurt() {
     s.release(Action::Forward);
     let mut deepest = 0.0f64;
     let mut under = false;
-    let mut shot_splash = false;
     let mut shot_under = false;
     for _ in 0..(6.0 / FRAME) as u32 {
         s.frame();
         if s.player.in_water {
             deepest = deepest.max(surface - s.feet().y);
             under |= s.player.submerged;
-        }
-        if !shot_splash && s.particles.last_body_splash.is_some() {
-            shot_splash = true;
-            // The splash a moment after the body went in, from the bank.
-            s.age_particles(0.2);
-            let (at, _) = s.particles.last_body_splash.expect("the splash");
-            let eye = s.camera.position;
-            let pitch = s.camera.pitch;
-            let yaw = s.camera.yaw;
-            let from = at.as_dvec3() + DVec3::new(-1.0, 3.0, 6.0);
-            let dir = (at.as_dvec3() - from).as_vec3().normalize();
-            s.camera.position = from;
-            s.camera.yaw = dir.z.atan2(dir.x);
-            s.camera.pitch = dir.y.asin();
-            s.shot_with_particles("plunge_splash_big");
-            s.camera.position = eye;
-            s.camera.pitch = pitch;
-            s.camera.yaw = yaw;
         }
         if !shot_under && s.player.submerged && deepest > 2.5 {
             shot_under = true;
@@ -125,39 +106,19 @@ fn a_jump_from_a_cliff_into_shallow_water_still_hurts() {
     assert!(s.health < health - 0.5, "a fall of ten blocks into a cell of water cost {:.2} health", health - s.health);
 }
 
-/// **A step off the bank is a small splash** beside a cliff's: a third of
-/// the beads, and a sound a third higher (`soundscape`'s splash).
+/// **A step off the bank goes in softly and a cliff plunges, and neither
+/// throws a splash.** The speed is what the plunge's sound is sized by
+/// (`soundscape`); not one particle comes of going in -- the owner had the
+/// splashes taken out ("убери всплески").
 #[test]
-fn a_step_off_the_bank_makes_a_small_splash_and_a_cliff_a_big_one() {
+fn a_step_off_the_bank_goes_in_softly_and_neither_it_nor_a_plunge_throws_a_splash() {
     let mut s = Scenario::new();
     let (x0, z) = FIELD;
     let surface = f64::from(GROUND + 1);
     let edge = cliff_and_pool(&mut s, x0, z, 0, 4);
     let before = s.specks_thrown();
     let _ = walk_off(&mut s, edge, surface);
-    let (_, small) = s.particles.last_body_splash.expect("no splash off the bank");
-    let small_beads = s.specks_thrown() - before;
+    let (_, small) = s.particles.last_body_splash.expect("the step off the bank never reached the water");
     assert!(small < crate::engine::particles::PLUNGE_SPEED, "a step off the bank hit the water at {small:.1} b/s");
-    s.release_all();
-    // The picture of the small one: walked out and in again, shot as it lands.
-    s.stand_at(edge);
-    s.seconds(1.0);
-    s.particles.last_body_splash = None;
-    s.hold(Action::Forward);
-    let went_in = s.until(3.0, |s| s.particles.last_body_splash.is_some());
-    s.release_all();
-    assert!(went_in, "the second step never reached the water");
-    s.age_particles(0.2);
-    let (at, _) = s.particles.last_body_splash.expect("the splash");
-    let from = at.as_dvec3() + DVec3::new(-1.0, 3.0, 6.0);
-    let dir = (at.as_dvec3() - from).as_vec3().normalize();
-    s.camera.position = from;
-    s.camera.yaw = dir.z.atan2(dir.x);
-    s.camera.pitch = dir.y.asin();
-    s.shot_with_particles("plunge_splash_small");
-
-    // ...and the beads, counted against a cliff's.
-    let mut big = crate::engine::particles::Particles::new();
-    big.body_splash(glam::Vec3::ZERO, 2.0 * crate::engine::particles::PLUNGE_SPEED);
-    assert!(big.len() > 2 * small_beads, "a cliff threw {} beads and a step off the bank {small_beads}", big.len());
+    assert_eq!(s.specks_thrown().saturating_sub(before), 0, "going into the water off the bank threw a splash");
 }

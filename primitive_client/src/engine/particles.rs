@@ -429,18 +429,20 @@ pub struct Particles {
     /// fraction of a sample the last frame's rate left over, so the rate in
     /// `FOAM_SAMPLES_PER_SECOND` is the rate at any frame rate.
     foam_owed: f32,
-    /// The player's own body at the water, for its splash
-    /// (`watch_the_body`): whether it was in the water last frame, and how
-    /// fast it was going in the air before it.
+    /// The player's own body at the water (`watch_the_body`): whether it
+    /// was in the water last frame, and how fast it was going in the air
+    /// before it.
     body_was_in_water: bool,
     body_falling: f32,
-    /// The last splash the body made, and how hard: what a scenario asks.
+    /// Where and how hard the body last went into the water: what the
+    /// plunge's sound is sized by and what a scenario asks. No particle is
+    /// thrown for it -- see `watch_the_body`.
     pub last_body_splash: Option<(Vec3, f32)>,
 }
 
-/// How hard a body has to hit the water, in blocks a second, for the
-/// splash to be the whole crown thrown up rather than a ring at the feet:
-/// about a two-block drop (`physics::GRAVITY`'s 22, `v = sqrt(2 g h)`).
+/// How hard a body has to hit the water, in blocks a second, to count as a
+/// plunge rather than a step in: about a two-block drop (`physics::GRAVITY`'s
+/// 22, `v = sqrt(2 g h)`).
 pub const PLUNGE_SPEED: f32 = 9.0;
 
 impl Particles {
@@ -456,70 +458,30 @@ impl Particles {
         }
     }
 
-    /// **The player's own body going into the water**, once a frame: a
-    /// splash the size of how it went in (`body_splash`), on the frame the
-    /// water is first touched. The speed is the one it had in the air the
+    /// **The player's own body going into the water**, once a frame: where
+    /// and how hard, on the frame the water is first touched
+    /// (`last_body_splash`). The speed is the one it had in the air the
     /// frame before -- on the frame it touches, the water's drag has
     /// already taken some of it (`physics`'s quadratic drag), and a cliff
-    /// would splash like a step.
+    /// would sound like a step.
+    ///
+    /// **No splash is thrown.** There was one, sized by the speed -- a ring
+    /// of beads off the bank, a crown of sixty from a cliff -- and in the
+    /// river's foam drawn as specks it read as a heap of ice cubes on the
+    /// water; the owner looked at it and said "убери всплески". The plunge
+    /// is heard (`soundscape`'s splash, sized by this speed) and felt (the
+    /// body goes under as deep as the fall says), not drawn.
     pub fn watch_the_body(&mut self, player: &crate::logic::physics::Player) {
         if player.in_water && !self.body_was_in_water && !player.flying {
             let horizontal = player.velocity.with_y(0.0).length();
             let speed = self.body_falling.max(horizontal * 0.5);
             let surface = player.position.as_vec3() + Vec3::Y * player.submersion;
-            self.body_splash(surface, speed);
             self.last_body_splash = Some((surface, speed));
         }
         if !player.in_water {
             self.body_falling = (-player.velocity.y).max(0.0);
         }
         self.body_was_in_water = player.in_water;
-    }
-
-    /// **A body breaking the surface at `speed` blocks a second**: beads of
-    /// water thrown up and out, as many and as high as the speed says.
-    ///
-    /// **Scaled, not one splash** -- "проработай падение в воду". A step
-    /// off a bank is a ring of a dozen beads that hardly leave the water; a
-    /// jump from a cliff is the crown: sixty beads thrown higher than a
-    /// body, and a ring spreading flat over the surface after it. The river's
-    /// own spray (`Look::Foam`), so a plunge is white water the way a rapid
-    /// is. Rejected: a column of a fixed picture. It would be the same
-    /// column from a kerb and from a cliff, which is what the one-sound
-    /// splash was and what was asked to go.
-    pub fn body_splash(&mut self, at: Vec3, speed: f32) {
-        let hard = (speed / PLUNGE_SPEED).clamp(0.0, 2.2);
-        let beads = (10.0 + 26.0 * hard) as usize;
-        for _ in 0..beads {
-            let angle = self.between(0.0, std::f32::consts::TAU);
-            let out = self.between(0.6, 1.4) * (1.0 + 0.9 * hard);
-            let up = self.between(1.0, 2.0) * (1.0 + 1.6 * hard);
-            let life = self.between(0.45, 0.8) * (1.0 + 0.4 * hard);
-            let size = self.between(0.05, 0.1) * (1.0 + 0.5 * hard);
-            self.emit(Particle {
-                position: (at + Vec3::new(angle.cos(), 0.0, angle.sin()) * 0.25).as_dvec3(),
-                velocity: Vec3::new(angle.cos() * out, up, angle.sin() * out),
-                life,
-                total: life,
-                size,
-                look: Look::Foam,
-                texel: (0, 0),
-                gravity: 9.0,
-                drag: 1.0,
-                collides: false,
-            });
-        }
-        // ...and the ring after a hard one, spreading over the water from
-        // where the body went in.
-        if hard >= 1.0 {
-            self.rise_ring(at);
-        }
-    }
-
-    /// Every particle alive, as where it is and how big: what a scenario's
-    /// picture draws them as (`Scenario::shot_with_particles`).
-    pub fn positions(&self) -> Vec<(glam::DVec3, f32)> {
-        self.live.iter().map(|particle| (particle.position, particle.size)).collect()
     }
 
     /// How many are alive. Shown in the F3 panel, which is where a
