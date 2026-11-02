@@ -139,6 +139,10 @@ const COUNT_FULL: [f32; 4] = crate::ui::widgets::ACCENT;
 /// rather than a fact belongs.
 pub(crate) const GHOST: [f32; 4] = [0.62, 0.58, 0.54, 0.45];
 
+/// How wide the clothing's small square is in the corner of a worn square
+/// that has armour over it, as a share of the square.
+const UNDER_BADGE: f32 = 0.46;
+
 /// Which picture stands for an empty body square.
 ///
 /// The leather set, because it is the one every player meets first --
@@ -162,6 +166,8 @@ fn ghost_garment(part: usize) -> Option<primitive_shared::types::BlockId> {
         // garments' are, so an empty back square says "a rucksack goes
         // here" in every language at once.
         Slot::Back => primitive_shared::types::BLOCK_RUCKSACK,
+        Slot::Hands => primitive_shared::types::BLOCK_FUR_MITTENS,
+        Slot::Shoulders => primitive_shared::types::BLOCK_FUR_CLOAK,
     })
 }
 
@@ -177,6 +183,8 @@ fn part_name(part: usize, language: Language) -> Option<&'static str> {
         Slot::Legs => Msg::SlotLegs,
         Slot::Feet => Msg::SlotFeet,
         Slot::Back => Msg::SlotBack,
+        Slot::Hands => Msg::SlotHands,
+        Slot::Shoulders => Msg::SlotShoulders,
     }))
 }
 
@@ -545,6 +553,15 @@ pub struct InventoryScreen {
     /// Kept while the stack is in hand, so `1` and a tap per square deals a
     /// stack out; put back with the next pick-up (`release`).
     portion: primitive_shared::inventory::Portion,
+    /// The worn square a finger opened into its two layers: the armour and
+    /// the clothing under it, each a square of its own beside it, so either
+    /// can be taken off with a finger -- the corner square the clothing is
+    /// drawn in is smaller than a finger.
+    pub(crate) unfolded: Option<usize>,
+    /// The worn set as the server last sent it (`set_worn`): what a tap on
+    /// a worn square needs to know -- whether it has two layers to open
+    /// into. The drawing takes the set it is handed, as it always did.
+    worn: primitive_shared::inventory::Equipment,
 }
 
 impl InventoryScreen {
@@ -908,6 +925,11 @@ impl InventoryScreen {
     /// sends whatever happens to be there now, which is how a player
     /// throws away something they never touched. If the block under the
     /// pick-up is not the one they took hold of, the gesture is dropped.
+    /// The worn set, as the server last sent it. See `worn`.
+    pub fn set_worn(&mut self, worn: &primitive_shared::inventory::Equipment) {
+        self.worn = worn.clone();
+    }
+
     pub fn sync(&mut self, inventory: &Inventory) {
         self.follow_the_rucksack(inventory);
         if let Some(slot) = self.held {
@@ -1066,7 +1088,37 @@ impl InventoryScreen {
         // are the mirror of each other: dropping a held garment on a
         // square puts it on, and clicking a filled square with empty
         // hands takes it off.
+        // **A worn square opened into its two layers, on glass**: a tap on
+        // either takes that one off, and a tap anywhere else closes it and
+        // is then whatever that tap would have been.
+        if let Some(part) = self.unfolded.take() {
+            let [outer, under] = unfold_rects(part);
+            if self.held.is_none() {
+                if outer.contains(cursor.0, cursor.1) {
+                    return Some(Intent::Unequip(part));
+                }
+                if under.contains(cursor.0, cursor.1) {
+                    return Some(Intent::Unequip(under_position(part)));
+                }
+            }
+        }
         if let Some(part) = equipment_at(cursor) {
+            // **Two layers and a finger: open the square.** The clothing's
+            // corner square is smaller than a fingertip (`FINGER`), so on
+            // glass a square with both layers opens into two squares of
+            // full size beside it rather than guessing which was meant. A
+            // mouse has a pointer and takes the corner directly.
+            let both = primitive_shared::equipment::Slot::from_index(part)
+                .is_some_and(|slot| self.worn.in_slot(slot).is_some() && self.worn.under_in(slot).is_some());
+            if self.held.is_none() && both {
+                if self.touch {
+                    self.unfolded = Some(part);
+                    return None;
+                }
+                if under_badge(part).contains(cursor.0, cursor.1) {
+                    return Some(Intent::Unequip(under_position(part)));
+                }
+            }
             return match self.held.take() {
                 Some(from) => {
                     self.release();
@@ -1440,7 +1492,14 @@ impl InventoryScreen {
         let in_hand = self.held.and_then(|slot| inventory.block_in(slot));
         for part in 0..primitive_shared::equipment::SLOTS {
             let cell = equipment_rect(part);
-            let worn = equipment.slots().get(part).copied().flatten();
+            // **One square a place, two layers in it.** The outer layer is
+            // the picture; the clothing under it is a small square in the
+            // bottom-right corner, the way a shirt shows at the collar of a
+            // cuirass. With nothing over it the clothing is the picture.
+            let outer = equipment.slots().get(part).copied().flatten();
+            let under = primitive_shared::equipment::Slot::from_index(part).and_then(|slot| equipment.under_in(slot));
+            let worn = outer.or(under);
+            let beneath = outer.and(under);
             let takes_it = in_hand.map(|block| {
                 primitive_shared::equipment::slot_of(block).map(|slot| slot.index()) == Some(part)
             });
@@ -1487,6 +1546,15 @@ impl InventoryScreen {
                     icon_tinted(&mut p, cell, icon_layer(layers, ghost), GHOST);
                 }
             }
+            if let Some(stack) = beneath {
+                let badge = under_badge(part);
+                let side = badge.width();
+                p.quad(badge, WEAR_BACK);
+                let inner = Rect::new(badge.x0 + side * 0.08, badge.y0 + side * 0.08, badge.x1 - side * 0.08, badge.y1 - side * 0.08);
+                let ground = p.theme().row;
+                p.quad(inner, ground);
+                item_icon(&mut p, inner, layers, stack.block, [1.0; 4]);
+            }
         }
 
         // ---- the figure ----
@@ -1505,6 +1573,20 @@ impl InventoryScreen {
                 self.cursor.and_then(body_part_at),
                 self.held.and_then(|slot| inventory.block_in(slot)),
             );
+        }
+        if let Some(part) = self.unfolded {
+            // The two layers side by side to the right of the square, on a
+            // plate over the figure: the outer first, as it is worn, and the
+            // clothing beyond it.
+            let outer = equipment.slots().get(part).copied().flatten();
+            let under = primitive_shared::equipment::Slot::from_index(part).and_then(|slot| equipment.under_in(slot));
+            let squares = unfold_rects(part);
+            let gap = PACK_GAP * 2.0;
+            let plate = Rect::new(squares[0].x0 - gap, squares[0].y0 - gap, squares[1].x1 + gap, squares[1].y1 + gap);
+            p.quad(plate, WEAR_BACK);
+            for (square, layer) in squares.into_iter().zip([outer, under]) {
+                draw_slot_worn(&mut p, square, layers, layer.map(|s| s.block), 0, SlotEdge::Hovered, layer.map(|s| s.condition()));
+            }
         }
 
         let hovered = self.cursor.and_then(|cursor| self.slot_at(cursor));
@@ -1655,7 +1737,7 @@ impl InventoryScreen {
                 // Not while carrying something: the two would sit on top
                 // of each other, and the player already knows what they
                 // picked up.
-                None => tooltip(&mut p, self.tab, inventory, injuries, cursor, language),
+                None => tooltip(&mut p, self.tab, inventory, equipment, injuries, cursor, language),
             }
         }
         self.rail_note(&mut p, language);
@@ -2783,7 +2865,16 @@ pub(crate) fn hover_note(p: &mut Painter, cursor: (f32, f32), text: &str, bounds
     p.note(cursor, &[(text.to_string(), tooltip_ink())], bounds);
 }
 
-fn tooltip(p: &mut Painter, tab: Tab, inventory: &Inventory, injuries: &Injuries, cursor: (f32, f32), language: Language) {
+#[allow(clippy::too_many_arguments)]
+fn tooltip(
+    p: &mut Painter,
+    tab: Tab,
+    inventory: &Inventory,
+    worn: &primitive_shared::inventory::Equipment,
+    injuries: &Injuries,
+    cursor: (f32, f32),
+    language: Language,
+) {
     // A part of the figure: its name, and every wound on it with what the
     // wound needs. On a phone this is what a tap on an arm with empty hands
     // shows, which is how a player with no pointer reads the figure.
@@ -2804,7 +2895,24 @@ fn tooltip(p: &mut Painter, tab: Tab, inventory: &Inventory, injuries: &Injuries
         let Some(name) = part_name(part, language) else {
             return;
         };
-        p.note(cursor, &[(name.to_string(), tooltip_ink())], note_bounds());
+        // ...and what is on it, both layers: the outer by name, and the
+        // clothing under it on a line of its own, since the corner square
+        // it is drawn in is too small to read a picture from.
+        let mut lines = vec![(name.to_string(), tooltip_ink())];
+        if let Some(slot) = primitive_shared::equipment::Slot::from_index(part) {
+            if let Some(outer) = worn.in_slot(slot) {
+                lines.push((crate::ui::names::stack_line(outer.block, 1, language), tooltip_ink()));
+            }
+            if let Some(under) = worn.under_in(slot) {
+                let line = crate::ui::names::stack_line(under.block, 1, language);
+                if worn.in_slot(slot).is_some() {
+                    lines.push((format!("{} {line}", language.text(Msg::WornUnder)), tooltip_ink()));
+                } else {
+                    lines.push((line, tooltip_ink()));
+                }
+            }
+        }
+        p.note(cursor, &lines, note_bounds());
         return;
     }
     let lines = match slot_place_at(cursor).and_then(|place| slot_in_place(tab, place)) {
@@ -3622,7 +3730,12 @@ pub fn equipment_rect(slot: usize) -> Rect {
         Some(Slot::Chest) => at(left, figure.y1 - height * 0.36),
         Some(Slot::Legs) => at(left, figure.y1 - height * 0.62),
         Some(Slot::Feet) => at(left, figure.y0 + PACK_CELL / 2.0),
+        // The right-hand column, head down as the left one is: the cloak at
+        // the shoulders' height, the rucksack under it as it hangs, and the
+        // mittens where the hands are, beside the legs.
+        Some(Slot::Shoulders) => at(right, figure.y1 - PACK_CELL / 2.0),
         Some(Slot::Back) => at(right, figure.y1 - height * 0.36),
+        Some(Slot::Hands) => at(right, figure.y1 - height * 0.62),
         None => at(right, figure.y0 + PACK_CELL / 2.0),
     }
 }
@@ -3636,6 +3749,31 @@ pub fn mannequin_rect() -> Rect {
 
 pub fn body_part_at(cursor: (f32, f32)) -> Option<Part> {
     crate::ui::mannequin::part_at(mannequin_rect(), cursor)
+}
+
+/// The clothing's corner of a worn square: the bottom right, a little
+/// under half the square (`UNDER_BADGE`). One function for the drawing and
+/// the click, as every rectangle on this screen has.
+pub fn under_badge(part: usize) -> Rect {
+    let cell = equipment_rect(part);
+    let side = cell.width() * UNDER_BADGE;
+    Rect::new(cell.x1 - side, cell.y0, cell.x1, cell.y0 + side)
+}
+
+/// Where the clothing under a place is kept and asked for
+/// (`equipment::position`).
+fn under_position(part: usize) -> usize {
+    primitive_shared::equipment::SLOTS + part
+}
+
+/// A worn square opened on glass: the outer layer and the clothing under
+/// it, two squares of full size to the right of it, over the figure.
+pub fn unfold_rects(part: usize) -> [Rect; 2] {
+    let cell = equipment_rect(part);
+    let gap = PACK_GAP * 2.0;
+    let x0 = cell.x1 + gap * 2.0;
+    let square = |x: f32| Rect::new(x, cell.y0, x + PACK_CELL, cell.y1);
+    [square(x0), square(x0 + PACK_CELL + PACK_GAP)]
 }
 
 pub fn equipment_at(cursor: (f32, f32)) -> Option<usize> {

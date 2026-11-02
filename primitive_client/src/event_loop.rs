@@ -3629,6 +3629,7 @@ pub(crate) fn run(
                         input.action_down(&settings.keybinds, crate::ui::keybinds::Action::Sprint) || input.uprooting,
                         input.action_pressed(&settings.keybinds, crate::ui::keybinds::Action::PickUp),
                         &inventory,
+                        equipment.in_slot(primitive_shared::equipment::Slot::Hands).is_some(),
                         &player,
                         &mut remote_players,
                         &chunks,
@@ -4065,6 +4066,9 @@ pub(crate) fn run(
                     // renderer to re-upload. See `frame::interface`.
                     debug_stats.split(19);
                     journal.set_detailed_numbers(settings.detailed_numbers);
+                    // Every frame, as the numbers are: a switch in the menu
+                    // reaches every figure on the next one.
+                    crate::logic::player_model::set_censor_nudity(settings.censor_nudity);
                     // The map's walk, a point every few blocks while a map
                     // is carried, and its tiles: drawn under a ration of
                     // the frame and on the card before the interface that

@@ -217,3 +217,102 @@ fn every_garment_on_every_posture() {
     let names: Vec<&str> = postures().iter().map(|(n, ..)| *n).chain(["first-person"]).collect();
     println!("columns: {}", names.join(", "));
 }
+
+/// **Clothing under armour**, for "сделай игроков голыми как в расте ... одежду
+/// и возможность надеть ее под броню": one row a set -- naked, clothing only,
+/// armour only, a shirt under bronze with a wool cloak and mittens, a quilted
+/// jacket under iron with a grass cape and a rucksack, and a fur cloak and
+/// mittens over clothing -- and in each row the figure from in
+/// front and behind in four skins, and the first again with "Цензура наготы" off.
+///
+/// ```text
+/// GPU_REPRO_DIR=C:/Users/Admin/Downloads/flatcraft/target/clothing \
+///     cargo test -p primitive_client --lib clothing_under_armour -- --ignored --nocapture
+/// ```
+#[test]
+#[ignore = "a tool: needs a GPU; photographs the clothing layer under armour to GPU_REPRO_DIR"]
+fn clothing_under_armour() {
+    let Some((device, queue)) = crate::engine::test_gpu() else {
+        println!("no GPU adapter on this machine; skipping");
+        return;
+    };
+    let out = std::env::var("GPU_REPRO_DIR").unwrap_or_else(|_| ".".to_string());
+    std::fs::create_dir_all(&out).expect("output directory");
+    let textures = TextureManager::load(device, queue, assets(), 16).expect("textures load");
+    let world = world(device, queue, &textures);
+    let rig = Rig::new(device, queue, &textures, assets(), (300, 400), 4);
+    let noon = 0.45f32;
+    let dress = |under: &[BlockId], over: &[BlockId]| {
+        let mut outfit = Outfit::BARE;
+        for &block in under.iter().chain(over) {
+            outfit.put_on(block);
+        }
+        outfit
+    };
+    let clothes = [BLOCK_WOOL_CAP, BLOCK_CLOTH_TUNIC, BLOCK_WOOL_LEGGINGS, BLOCK_CLOTH_WRAPS];
+    let bronze = [BLOCK_BRONZE_HELM, BLOCK_BRONZE_CUIRASS, BLOCK_BRONZE_GREAVES, BLOCK_BRONZE_BOOTS];
+    let iron = [BLOCK_IRON_HELM, BLOCK_IRON_CUIRASS, BLOCK_IRON_GREAVES, BLOCK_IRON_BOOTS, BLOCK_RUCKSACK];
+    let sets: Vec<(&str, Outfit)> = vec![
+        ("naked", Outfit::BARE),
+        ("clothing", dress(&clothes, &[BLOCK_LEATHER_SHOES])),
+        ("armour", dress(&[], &bronze)),
+        ("shirt-under-bronze-cloak-mittens", dress(&clothes, &[&bronze[..], &[BLOCK_WOOL_CLOAK, BLOCK_FUR_MITTENS]].concat())),
+        (
+            "jacket-under-iron-grass-cape",
+            dress(&[BLOCK_LEATHER_CAP, BLOCK_QUILTED_JACKET, BLOCK_CLOTH_TROUSERS, BLOCK_WOOL_BOOTS], &[&iron[..], &[BLOCK_GRASS_CAPE]].concat()),
+        ),
+        (
+            "fur-cloak-over-clothing",
+            dress(
+                &[BLOCK_CLOTH_CAP, BLOCK_WOOL_TUNIC, BLOCK_CLOTH_TROUSERS, BLOCK_CLOTH_WRAPS],
+                &[BLOCK_FUR_HOOD, BLOCK_FUR_CLOAK, BLOCK_LEATHER_BOOTS, BLOCK_FUR_MITTENS],
+            ),
+        ),
+    ];
+    let front = Vec3::new(2.2, 0.6, 2.0);
+    let back = Vec3::new(-2.2, 0.6, -2.0);
+    let columns: [(u8, Vec3); 5] = [(3, front), (3, back), (1, front), (4, front), (7, front)];
+    let mut rows = Vec::new();
+    for (name, outfit) in &sets {
+        let mut shots = Vec::new();
+        rig.fov.set(48.0);
+        for &(skin, camera) in &columns {
+            let pose = Pose { outfit: *outfit, skin, ..Pose::default() };
+            let rig_now = crate::logic::player_pose::rig(&pose);
+            let mut g = Geometry::default();
+            crate::logic::player_model::append_rigged(&pose, &rig_now, STAND - ORIGIN, [1.0; 3], &mut g.actor.0, &mut g.actor.1);
+            crate::logic::player_model::append_rigged(&pose, &rig_now, STAND - ORIGIN, [1.0; 3], &mut g.figures.0, &mut g.figures.1);
+            let middle = g.actor.0.iter().map(|v| Vec3::from(v.position)).sum::<Vec3>() / g.actor.0.len() as f32 + ORIGIN;
+            let models = models(device, &g);
+            rig.frame(Look::After, Quality::Balanced, true, &world, &models, (middle + camera, middle), noon);
+            shots.push(rig.read());
+        }
+        // ...and the first skin again from in front with "Цензура наготы"
+        // off (`player_model::set_censor_nudity`): the bare body under
+        // whatever is worn.
+        crate::logic::player_model::set_censor_nudity(false);
+        let pose = Pose { outfit: *outfit, skin: 3, ..Pose::default() };
+        let rig_now = crate::logic::player_pose::rig(&pose);
+        let mut g = Geometry::default();
+        crate::logic::player_model::append_rigged(&pose, &rig_now, STAND - ORIGIN, [1.0; 3], &mut g.actor.0, &mut g.actor.1);
+        crate::logic::player_model::append_rigged(&pose, &rig_now, STAND - ORIGIN, [1.0; 3], &mut g.figures.0, &mut g.figures.1);
+        crate::logic::player_model::set_censor_nudity(true);
+        let middle = g.actor.0.iter().map(|v| Vec3::from(v.position)).sum::<Vec3>() / g.actor.0.len() as f32 + ORIGIN;
+        let models = models(device, &g);
+        rig.frame(Look::After, Quality::Balanced, true, &world, &models, (middle + front, middle), noon);
+        shots.push(rig.read());
+        let line = row(&shots);
+        let path = format!("{out}/{name}.png");
+        line.save(&path).expect("write png");
+        println!("{path}");
+        rows.push(line);
+    }
+    let (w, h) = (rows[0].width(), rows[0].height());
+    let mut sheet = image::RgbaImage::from_pixel(w, (h + 2) * rows.len() as u32, image::Rgba([30, 30, 30, 255]));
+    for (i, line) in rows.iter().enumerate() {
+        image::imageops::replace(&mut sheet, line, 0, i64::from(i as u32 * (h + 2)));
+    }
+    let path = format!("{out}/figures_sheet.png");
+    sheet.save(&path).expect("write sheet");
+    println!("{path}");
+}

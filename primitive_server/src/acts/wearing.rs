@@ -40,10 +40,18 @@ pub(crate) fn equip_from_slot(
         let Some(body_slot) = primitive_shared::equipment::slot_of(stack.block) else {
             return; // not a garment; the client should not have offered it
         };
+        // **The layer is the garment's, like the slot**: a shirt goes under
+        // whatever is on the chest and displaces only another shirt, so a
+        // shirt can be changed under a cuirass without the cuirass coming
+        // off -- realism's one concession here, because taking armour off
+        // to change a shirt would be a chore and not a decision.
+        let Some(at) = primitive_shared::equipment::position_of(stack.block) else {
+            return;
+        };
         // Room for what is coming off, checked *before* anything moves.
         // The slot being vacated counts, which is what makes swapping a
         // helmet for a helmet work in a completely full pack.
-        let displaced = state.equipment.in_slot(body_slot);
+        let displaced = state.equipment.at(at);
         if let Some(coming_off) = displaced {
             let single = state.inventory.count_in(slot) == 1;
             let room = single || state.inventory.has_room_for(coming_off.block, 1);
@@ -103,7 +111,9 @@ pub(crate) fn unequip_slot(
     handle: &Arc<players::PlayerHandle>,
     slot: usize,
 ) {
-    let Some(body_slot) = primitive_shared::equipment::Slot::from_index(slot) else {
+    // A position (`equipment::position`): a slot's outer layer at its own
+    // index, the clothing under it past `equipment::SLOTS`.
+    let Some((body_slot, layer)) = primitive_shared::equipment::at_position(slot) else {
         return; // an index off the end of the body
     };
     let changed = {
@@ -111,7 +121,20 @@ pub(crate) fn unequip_slot(
         if state.vitals.is_dead() {
             return;
         }
-        let Some(worn) = state.equipment.in_slot(body_slot) else {
+        // **Nothing at the layer asked for: the other layer of the same
+        // place.** A square shows the outer layer, or the clothing when
+        // nothing is over it, and a click on it asks for the outer one; a
+        // click on its corner asks for the clothing. Either way the answer
+        // is what the player sees there, and the client need not know
+        // which layer it is drawing to ask for it.
+        let other = match layer {
+            primitive_shared::equipment::Layer::Over => {
+                primitive_shared::equipment::position(body_slot, primitive_shared::equipment::Layer::Under)
+            }
+            primitive_shared::equipment::Layer::Under => body_slot.index(),
+        };
+        let slot = if state.equipment.at(slot).is_some() { slot } else { other };
+        let Some(worn) = state.equipment.at(slot) else {
             return;
         };
         // **A rucksack with anything in it stays on.** The ten squares
@@ -151,7 +174,7 @@ pub(crate) fn unequip_slot(
             handle.send(ServerMessage::Notice { what: primitive_shared::notice::Notice::PackFull });
             return;
         }
-        let Some(taken) = state.equipment.take(body_slot) else {
+        let Some(taken) = state.equipment.take_at(slot) else {
             return;
         };
         // Through `put_in_slot` into the first free square rather than

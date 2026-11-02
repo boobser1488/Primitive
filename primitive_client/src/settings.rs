@@ -53,6 +53,15 @@ pub struct ClientSettings {
     /// settings file from before it opens with words.
     #[serde(default)]
     pub detailed_numbers: bool,
+    /// **"Цензура наготы"**, as Rust has it: a player starts with nothing
+    /// on, and with this on (the default) every body -- the player's own and
+    /// everybody else's -- is drawn in a loincloth; off, as it is. The
+    /// client's alone: what one player chooses to be shown is nothing the
+    /// server or another player hears about (`player_model::skin_layer`).
+    /// `serde(default = ..)` so a settings file from before it opens
+    /// censored.
+    #[serde(default = "default_censor_nudity")]
+    pub censor_nudity: bool,
     /// **The player's own body under the eye** -- the torso and the legs
     /// another player would see, drawn for a look down (`logic::own_body`).
     /// On by default: it is what the owner asked for, and thirty-odd quads
@@ -1812,6 +1821,12 @@ fn default_first_person_body() -> bool {
     true
 }
 
+/// On, as in Rust: a game nobody has opened the settings of draws its
+/// naked bodies in a loincloth.
+fn default_censor_nudity() -> bool {
+    true
+}
+
 fn default_block_shade() -> bool {
     !cfg!(target_os = "android")
 }
@@ -1871,6 +1886,7 @@ impl Default for ClientSettings {
             window_height: 720,
             fullscreen: false,
             detailed_numbers: false,
+            censor_nudity: default_censor_nudity(),
             planet_style: crate::ui::orbit::PlanetStyle::Chart,
             planet_style_chosen: false,
             first_person_body: default_first_person_body(),

@@ -382,17 +382,17 @@ fn a_soaked_body_is_cooler_in_the_heat_and_never_cold_for_it() {
 
 #[test]
 fn cloth_keeps_the_sun_off_and_a_coat_does_not() {
-    // `GARMENT_SLOTS`, not `SLOTS`: the fifth slot is the back,
+    // `LAYERED`, not `SLOTS`: the fifth slot is the back,
     // which holds a rucksack and never a garment. See
-    // `equipment::GARMENT_SLOTS`.
-    use crate::equipment::{garment, Worn, GARMENT_SLOTS, SLOTS};
+    // `equipment::LAYERED`.
+    use crate::equipment::{garment, Worn, LAYERED, SLOTS};
     use crate::types::*;
-    let set = |blocks: [BlockId; GARMENT_SLOTS]| {
+    let set = |blocks: [BlockId; LAYERED]| {
         let mut pieces = [None; SLOTS];
         for (piece, block) in pieces.iter_mut().zip(blocks) {
             *piece = garment(block);
         }
-        Worn::total(pieces)
+        Worn::total(pieces.into_iter().flatten())
     };
     let cloth = set([BLOCK_CLOTH_CAP, BLOCK_CLOTH_TUNIC, BLOCK_CLOTH_TROUSERS, BLOCK_CLOTH_WRAPS]);
     let leather = set([BLOCK_LEATHER_CAP, BLOCK_LEATHER_TUNIC, BLOCK_LEATHER_LEGGINGS, BLOCK_LEATHER_BOOTS]);

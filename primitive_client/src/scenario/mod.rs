@@ -168,6 +168,10 @@ mod hollow_tests;
 // furnaces they are. See `furnace_tests`.
 #[cfg(test)]
 mod furnace_tests;
+// A naked player making clothes, putting armour over them and a cloak over
+// that, seen by a friend. See `clothing_tests`.
+#[cfg(test)]
+mod clothing_tests;
 // A pool against a wall laid by hand, and a pond with lily pads let out
 // through its bank. See `waterflow_tests`.
 #[cfg(test)]
@@ -1940,6 +1944,7 @@ impl Scenario {
             self.input.action_down(&self.settings.keybinds, Action::Sprint) || self.input.uprooting,
             self.input.action_pressed(&self.settings.keybinds, Action::PickUp),
             &self.inventory,
+            self.equipment.in_slot(primitive_shared::equipment::Slot::Hands).is_some(),
             &self.player,
             &mut self.remote,
             &self.chunks,

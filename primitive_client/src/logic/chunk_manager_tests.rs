@@ -9,7 +9,7 @@ use primitive_shared::types::Chunk;
 fn the_bodies_drawn_are_the_bodies_lying_in_the_loaded_world() {
     use primitive_shared::types::{BLOCK_CORPSE, BLOCK_IRON_HELM, BLOCK_REMAINS, CHUNK_VOLUME};
     let mut chunks = ChunkManager::new(4);
-    let mut helm = [BLOCK_AIR; primitive_shared::equipment::SLOTS];
+    let mut helm = [BLOCK_AIR; primitive_shared::equipment::POSITIONS];
     helm[0] = BLOCK_IRON_HELM;
     chunks.note_body_worn((19, 40, 3), helm);
     let mut blocks = vec![BLOCK_AIR; CHUNK_VOLUME];
@@ -24,7 +24,7 @@ fn the_bodies_drawn_are_the_bodies_lying_in_the_loaded_world() {
     chunks.apply_block_update(19, 40, 3, BLOCK_REMAINS);
     assert_eq!(chunks.bodies().map(|b| b.cell).collect::<Vec<_>>(), vec![(20, 41, 5)]);
     chunks.apply_block_update(19, 40, 3, BLOCK_CORPSE);
-    assert_eq!(chunks.bodies().find(|b| b.cell == (19, 40, 3)).map(|b| b.worn), Some([BLOCK_AIR; primitive_shared::equipment::SLOTS]), "the bones kept the helmet");
+    assert_eq!(chunks.bodies().find(|b| b.cell == (19, 40, 3)).map(|b| b.worn), Some([BLOCK_AIR; primitive_shared::equipment::POSITIONS]), "the bones kept the helmet");
     chunks.unload(ChunkPos::new(1, 0));
     assert_eq!(chunks.bodies().count(), 0);
 }

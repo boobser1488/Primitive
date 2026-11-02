@@ -1,4 +1,4 @@
-"""The player skins and the garments' picture, drawn in code.
+"""The player skins, drawn in code.
 
     python tools/textures/skins.py            # writes assets/textures/players/
     python tools/textures/skins.py --sheet X  # ...and a preview of every net at 8x to X
@@ -8,9 +8,8 @@ Every skin is the same 64x32 layout, one texel to a sixteenth of a block
 (`player_model::PARTS`, `net`): the head's net at (0, 0), the torso's at
 (0, 16), an arm's at (20, 16) and a leg's at (34, 16), each the classic
 unfolded box -- the four sides in a strip under the top and the bottom.
-The garments' picture is the same layout in grey, worn over the band of the
-body a garment covers and tinted with its colour, with the rucksack's net at
-(32, 0).
+The garments' pictures are the same layout, one a material, drawn by
+`draw_garments.py` beside this, which borrows the layout from here.
 
 The people are stone-age people: hide, woven grass and bark cloth, fur,
 ochre and woad, and hair cut with a flint. Eight of them, told apart across
@@ -381,147 +380,114 @@ def person(p, seed):
     s.rect(x, y, w, h, legs['colour'])
     x, y, w, h = LEG['bottom']
     s.rect(x, y, w, h, shade(feet['colour'], 0.7))
+    if p.get('loin'):
+        loincloth(s, p)
+    elif p.get('bare'):
+        bare(s, p)
     return s.im
 
 
-def garments():
-    """The garments' picture: one grey for every material, worn on the band
-    a garment covers and tinted by it. Leather seams, a cap's crown, a hem,
-    trousers' seams and a boot's laces, so a garment reads as made."""
-    rng = random.Random(77)
-    s = Sheet()
-    base = (200, 200, 200)
-    cloth = grain(rng, base, 0.05)
-    # Head: the cap is the crown and the top three rows of the sides --
-    # stitched round its rim, panels meeting at the crown.
-    x, y, w, h = HEAD['top']
-    s.rect(x, y, w, h, lambda i, j: shade(cloth(i, j), 1.0 if (i != 3 and j != 3) else 0.86))
-    x, y, w, h = HEAD['bottom']
-    s.rect(x, y, w, h, shade(base, 0.7))
-    for name in SIDES:
-        x, y, w, h = HEAD[name]
-        for j in range(h):
-            for i in range(w):
-                c = side_shade(cloth(i, j), name)
-                if j == 2:
-                    c = side_shade(shade(base, 0.72), name)
-                s.put(x + i, y + j, c)
-    # Torso: a tunic, seams at the sides and a hem, a collar.
+def bare(s, p):
+    """A naked body as Rust draws one with its censoring off: the skin and
+    nothing over it, and the sex drawn as plainly as the face is -- a few
+    texels in the skin's own shades, at the bottom of the torso's front.
+
+    **Drawn, where it was two texels of shadow.** Two texels a shade under
+    the skin at the torso's lowest row read as a smudge, and the owner, with
+    the censoring off, asked where the rest of the man was ("где писюн").
+
+    **Every one of the eight is a man** -- the owner's own word on the set
+    is that there are no women in it ("баб нету", CHANGELOG), and nothing
+    in `PEOPLE` says otherwise: braids (3), long hair (1), a headband and a
+    fringed deerskin (4) are a man's in the stone age as much as a woman's.
+    A woman's skin, when there is one, wants a triangle of hair in the
+    hair's colour here and nipples on the chest instead.
+
+    On the torso's front, six texels across and nine down, the legs being
+    separate boxes with a gap between them (a texel painted on a thigh would
+    be split in two by the gap): hair over the lowest four rows' middle,
+    then the shaft down the middle two columns, lit on
+    the left and a step darker on the right, the light coming from the upper
+    left as on the face, the scrotum showing either side of its end, its
+    shaded side the darkest texel, the outline. Two texels of shaft, four
+    of hair over it, all of them the skin's own colour or the hair's, so
+    one rule draws it on fair skin and on dark. Behind, two texels of
+    shadow where the legs part."""
+    skin = p['skin']
+    # Body hair: the hair's own darker shade, or for a shaved head (7) the
+    # hair the head would have grown -- `hair` is still given for it.
+    hair = shade(p['hair'], 0.78)
+    x, y, w, h = TORSO['front']
+    mid = w // 2
+    front = lambda c: side_shade(c, 'front')
+    # The hair: a band four across, thinning at its ends, narrowing to the
+    # two middle columns under it -- a triangle pointing down. A band of
+    # four over a column of two read as a cross ("+") on the first render.
+    for i in range(mid - 2, mid + 2):
+        s.put(x + i, y + h - 4, front(mix(skin, hair, 0.7 if i in (mid - 1, mid) else 0.45)))
+    s.put(x + mid - 1, y + h - 3, front(mix(skin, hair, 0.85)))
+    s.put(x + mid, y + h - 3, front(mix(skin, hair, 0.85)))
+    # The shaft down the middle two columns, lit left and shaded right, its
+    # end a step lighter where it catches the light; the scrotum showing
+    # either side of it on the lowest row, the shaded side darkest -- the
+    # outline. At 0.86 and 0.76 of the skin it was lost in the torso's own
+    # mottle at a pace off; these are the face's mouth-and-nose steps.
+    s.put(x + mid - 1, y + h - 2, front(shade(skin, 0.8)))
+    s.put(x + mid, y + h - 2, front(shade(skin, 0.7)))
+    s.put(x + mid - 1, y + h - 1, front(shade(skin, 0.84)))
+    s.put(x + mid, y + h - 1, front(shade(skin, 0.72)))
+    s.put(x + mid - 2, y + h - 1, front(shade(skin, 0.7)))
+    s.put(x + mid + 1, y + h - 1, front(shade(skin, 0.56)))
+    x, y, w, h = TORSO['back']
+    s.put(x + w // 2 - 1, y + h - 1, side_shade(shade(skin, 0.88), 'back'))
+    s.put(x + w // 2, y + h - 1, side_shade(shade(skin, 0.88), 'back'))
+
+
+def loincloth(s, p):
+    """What a person has on when they have nothing on and the censoring is
+    on (the client's setting, on by default as in Rust): a hide loincloth
+    round the hips, tied with a thong. Everything else they wear is an item
+    now, in the pack and on the body, and drawn over this from its
+    material's sheet (`draw_garments.py`)."""
+    loin = p['loin']
+    tie = shade(loin, 0.7)
+    # The hips: the torso's two bottom rows, the upper one the thong.
     for name in SIDES:
         x, y, w, h = TORSO[name]
-        for j in range(h):
-            for i in range(w):
-                c = side_shade(cloth(i, j), name)
-                if j == 0 or j == h - 1:
-                    c = side_shade(shade(base, 0.8), name)
-                if name in ('right', 'left') and i in (0, w - 1):
-                    c = side_shade(shade(base, 0.88), name)
-                if j == 6:
-                    c = side_shade(shade(base, 0.7), name)
-                s.put(x + i, y + j, c)
-    x, y, w, h = TORSO['front']
-    for j in range(1, 6):
-        s.put(x + 2 + (j % 2), y + j, shade(base, 0.74))
-    for face in ('top', 'bottom'):
-        x, y, w, h = TORSO[face]
-        s.rect(x, y, w, h, shade(base, 0.85))
-    # Arms: the sleeve, cuffed at the elbow (the cover ends there).
-    for name in SIDES:
-        x, y, w, h = ARM[name]
-        for j in range(h):
-            for i in range(w):
-                c = side_shade(cloth(i, j), name)
-                if j == 4:
-                    c = side_shade(shade(base, 0.74), name)
-                s.put(x + i, y + j, c)
-    for face in ('top', 'bottom'):
-        x, y, w, h = ARM[face]
-        s.rect(x, y, w, h, shade(base, 0.85))
-    # Legs: trousers to row nine, the boot under it with its laces and sole.
+        for i in range(w):
+            s.put(x + i, y + h - 2, side_shade(tie, name))
+            s.put(x + i, y + h - 1, side_shade(loin, name))
+    x, y, w, h = TORSO['bottom']
+    s.rect(x, y, w, h, shade(loin, 0.8))
+    # The top of each thigh, two rows, the front a row longer: the flap.
     for name in SIDES:
         x, y, w, h = LEG[name]
-        for j in range(h):
+        for j in range(3 if name == 'front' else 2):
             for i in range(w):
-                c = side_shade(cloth(i, j), name)
-                if j < 9 and name in ('right', 'left') and i == (w - 1 if name == 'right' else 0):
-                    c = side_shade(shade(base, 0.86), name)
-                if j == 8:
-                    c = side_shade(shade(base, 0.76), name)
-                if j >= 9:
-                    c = side_shade(shade(base, 0.9), name)
-                    if name == 'front' and j == 10:
-                        c = shade(base, 0.68)
-                if j == h - 1:
-                    c = side_shade(shade(base, 0.6), name)
-                s.put(x + i, y + j, c)
-    for face in ('top', 'bottom'):
-        x, y, w, h = LEG[face]
-        s.rect(x, y, w, h, shade(base, 0.62 if face == 'bottom' else 0.85))
-    # The rucksack: a hide sack on a frame of sticks, the flap tied down.
-    sack = grain(rng, (190, 190, 190), 0.07)
-    for name in SIDES:
-        x, y, w, h = PACK[name]
-        for j in range(h):
-            for i in range(w):
-                c = side_shade(sack(i, j), name)
-                if j == 0 or j == 2:
-                    c = side_shade(shade(base, 0.7), name)
-                if name in ('back', 'front') and i in (0, w - 1):
-                    c = side_shade(shade(base, 0.55), name)
-                s.put(x + i, y + j, c)
-    x, y, w, h = PACK['back']
-    s.put(x + 2, y + 3, shade(base, 0.6))
-    s.put(x + 3, y + 3, shade(base, 0.6))
-    for face in ('top', 'bottom'):
-        x, y, w, h = PACK[face]
-        s.rect(x, y, w, h, lambda i, j: shade(base, 0.55 if i in (0, w - 1) else 0.8))
-    trim_patches(s)
-    return s.im
+                s.put(x + i, y + j, side_shade(shade(loin, 0.92 if j else 1.0), name))
+    x, y, w, h = LEG['top']
+    s.rect(x, y, w, h, loin)
 
 
-# The patches the garments' standing pieces read (`player_model::Trim`):
-# every face of a pauldron, a belt, a hood or a snowshoe reads the top-left
-# w x h of one of these, a texel a sixteenth, so a patch is a material and
-# not a net. Ten square because no face of any piece is longer than ten.
-# Drawn with their own seed, after everything else, so adding them moved no
-# texel of the garments that were already there.
-SOFT = (52, 0)
-PLATE = (52, 11)
-LATTICE = (52, 22)
-
-
-def trim_patches(s):
-    rng = random.Random(91)
-    base = (200, 200, 200)
-    # Hide, wool, fur and cloth: the garments' own grain, with a darker
-    # first row -- the seam or the turned edge a face starts at.
-    soft = grain(rng, base, 0.06)
-    x, y = SOFT
-    s.rect(x, y, 10, 10, lambda i, j: shade(soft(i, j), 0.8 if j == 0 else 1.0))
-    # Beaten metal: lighter than cloth, a bright rim along the first row
-    # (the edge that catches the light), the shadow of the rolled edge under
-    # it, and broad soft patches of hammering below. Not rivets: a row of
-    # dark texels on a helmet's shell read as a second pair of eyes.
-    plate = grain(rng, (214, 214, 214), 0.05)
-    x, y = PLATE
-    def metal(i, j):
-        if j == 0:
-            return shade(base, 1.12)
-        if j == 1:
-            return shade(plate(i, j), 0.86)
-        return plate(i, j)
-    s.rect(x, y, 10, 10, metal)
-    # A snowshoe: a bent frame along the first row and column and rawhide
-    # lacing across the rest, cords on every other row and column, the
-    # gaps between them darker.
-    x, y = LATTICE
-    def lattice(i, j):
-        if i == 0 or j == 0:
-            return shade(base, 1.05)
-        if i % 2 == 0 or j % 2 == 0:
-            return shade(base, 0.82)
-        return shade(base, 0.55)
-    s.rect(x, y, 10, 10, lattice)
+def undress(p, censored=True):
+    """A person as the world first sees them: their own skin, hair, face and
+    ornaments, and none of the clothes `PEOPLE` was drawn in -- a player
+    starts with nothing on, as in Rust, and dresses in what they make."""
+    skin = p['skin']
+    q = dict(p)
+    top = dict(colour=skin, sleeve=0)
+    for keep in ('beads',):
+        if keep in p['top']:
+            top[keep] = p['top'][keep]
+    q['top'] = top
+    q['legs'] = dict(colour=skin, rows=0)
+    # Bare feet: the soles and the last row a shade down with the ground.
+    q['feet'] = dict(colour=shade(skin, 0.82), rows=1)
+    if censored:
+        q['loin'] = p.get('loin_colour', HIDE)
+    else:
+        q['bare'] = True
+    return q
 
 
 HIDE = (128, 88, 58)
@@ -534,7 +500,7 @@ PEOPLE = [
          belt_colour=(64, 42, 28), legs=dict(colour=LEATHER, rows=8, hem=True),
          feet=dict(colour=(84, 60, 42), rows=2, wraps=True)),
     # 1: tan skin, long black hair, a woven flax tunic, bare shins, sandals.
-    dict(skin=(196, 146, 104), hair=(34, 28, 26), hair_style='long', eyes=(60, 44, 32),
+    dict(skin=(196, 146, 104), hair=(34, 28, 26), hair_style='long', eyes=(60, 44, 32), loin_colour=FLAX,
          top=dict(colour=FLAX, sleeve=3, belt=6, hem=True, neck=True),
          belt_colour=(110, 80, 46), legs=dict(colour=shade(FLAX, 0.9), rows=4, hem=True),
          feet=dict(colour=(126, 90, 56), rows=1)),
@@ -550,7 +516,7 @@ PEOPLE = [
          feet=dict(colour=(96, 78, 62), rows=3, wraps=True)),
     # 4: olive skin, dark hair under a headband, a pale deerskin dress with a
     # fringe.
-    dict(skin=(184, 140, 100), hair=(54, 36, 26), hair_style='band', band=(150, 60, 40), eyes=(70, 52, 34),
+    dict(skin=(184, 140, 100), hair=(54, 36, 26), hair_style='band', band=(150, 60, 40), eyes=(70, 52, 34), loin_colour=(196, 162, 118),
          top=dict(colour=(196, 162, 118), sleeve=4, fringe=True, neck=True),
          belt_colour=(120, 84, 52), legs=dict(colour=(196, 162, 118), rows=5, hem=True),
          feet=dict(colour=(150, 112, 76), rows=2)),
@@ -576,13 +542,17 @@ def main():
     out = sys.argv[sys.argv.index("--out") + 1] if "--out" in sys.argv else OUT
     os.makedirs(out, exist_ok=True)
     pictures = []
+    # Both sets every time: `skin_N` with the loincloth, which is what the
+    # game draws while "Цензура наготы" is on (the default), and `bare_N`
+    # without it (`player_model::BARE_FILES`). One seed for both, so the two
+    # are the same person texel for texel above the hips.
+    # `--sheet` previews the censored set; `--bare` previews the other.
     for n, p in enumerate(PEOPLE):
-        im = person(p, 1000 + n)
+        im = person(undress(p, censored=True), 1000 + n)
         im.save(os.path.join(out, f'skin_{n}.png'))
-        pictures.append(im)
-    g = garments()
-    g.save(os.path.join(out, 'garments.png'))
-    pictures.append(g)
+        bare_im = person(undress(p, censored=False), 1000 + n)
+        bare_im.save(os.path.join(out, f'bare_{n}.png'))
+        pictures.append(bare_im if '--bare' in sys.argv else im)
     if '--sheet' in sys.argv:
         out = sys.argv[sys.argv.index('--sheet') + 1]
         scale = 6

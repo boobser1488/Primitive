@@ -229,6 +229,11 @@ pub(crate) fn strike_player_aimed(
                 Slot::Legs => Notice::LegsArmourFell,
                 Slot::Feet => Notice::FeetArmourFell,
                 Slot::Back => Notice::BackArmourFell,
+                // Nothing worn on the hands or the shoulders has a life
+                // (`blocks`: mittens and cloaks stop no blow and are never
+                // charged for one), so neither can break; the nearest
+                // words, rather than a notice of their own nobody reads.
+                Slot::Hands | Slot::Shoulders => Notice::ChestArmourFell,
             },
         });
     }
@@ -1239,7 +1244,7 @@ pub(crate) fn snake_bite(victim: &Arc<players::PlayerHandle>, species: primitive
         return;
     }
     let mut state = victim.state.lock().unwrap_or_else(|e| e.into_inner());
-    let shod = state.equipment.in_slot(primitive_shared::equipment::Slot::Feet).is_some();
+    let shod = state.equipment.shod();
     let venom = if shod && species == primitive_shared::animals::Species::SandViper {
         venom * primitive_shared::animals::SHOD_VENOM
     } else {

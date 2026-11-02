@@ -77,6 +77,8 @@ pub fn step(
     // `careful_key`'s reason.
     pick_up_pressed: bool,
     inventory: &Inventory,
+    // Whether mittens are on: work a fifth slower (`equipment::MITTEN_WORK`).
+    mittens: bool,
     player: &Player,
     remote_players: &mut RemotePlayers,
     chunks: &ChunkManager,
@@ -258,7 +260,11 @@ pub fn step(
     // bite of it takes at this pace (`Hand::set_dig_pace`), and a bite whose
     // time is up waits for the head to come down -- the one this hand's
     // last frame brought down.
-    let pace = stamina.dig_rate() * body.injuries.strength_factor();
+    // ...and in mittens, slower again: a fist round a haft and no more
+    // (`equipment::MITTEN_WORK`). The server holds the same pace
+    // (`swing_in_hand`), so a client that left this out would only be
+    // refused its blocks.
+    let pace = stamina.dig_rate() * body.injuries.strength_factor() * if mittens { primitive_shared::equipment::MITTEN_WORK } else { 1.0 };
     hand.set_dig_pace(
         aim.and_then(|(_, block)| mining.bite_seconds(block, held_tool, tool_quality)).map(|seconds| seconds / pace.max(1e-3)),
     );
