@@ -317,6 +317,9 @@ impl Material {
                 "cotton" | "cord" | "bandage" | "splint" | "poultice" | "rucksack" | "saddle" | "saddlebags"
                     | "sail" | "nettle_bast" | "worm" | "grub" | "frog" | "fishing_fly" | "map" | "snowshoes"
                     | "roasted_grubs" | "rotten" | "tarred_tunic" | "resin" | "tar"
+                    // The two garments whose names say neither wool, fur,
+                    // cloth nor leather: set down, they rang like rock.
+                    | "grass_cape" | "quilted_jacket"
             )
         {
             return Material::Cloth;
