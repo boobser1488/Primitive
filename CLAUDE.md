@@ -342,6 +342,11 @@ PRIMITIVE_OPT_BLOCK_SHADE=1       the blocks' own shade on whatever the
                                   settings say (`=0` off) — the way to see
                                   on a phone the picture its default takes
                                   away
+PRIMITIVE_OPT_CLOUDS=volume       the clouds marched as a volume (`=flat` the
+                                  cheap deck) whatever the lighting step and
+                                  the device would choose (`engine::clouds`;
+                                  GLES and Simple draw the deck): the two
+                                  priced against each other on one device
 PRIMITIVE_OPT_CROWN_INSIDES=1000  see-through crowns keep the faces between
                                   their own leaves to the edge of the world,
                                   as ULTRA drew them before

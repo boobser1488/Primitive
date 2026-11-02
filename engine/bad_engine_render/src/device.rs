@@ -112,10 +112,13 @@ pub fn test_gpu() -> Option<&'static (wgpu::Device, wgpu::Queue)> {
             pollster::block_on(adapter.request_device(
                 &wgpu::DeviceDescriptor {
                     label: Some("the test device"),
-                    // The one optional feature a tool asks for: counting
-                    // fragments (`draw_scene`'s overdraw line). Taken only
-                    // where offered, so nothing else can come to depend on it.
-                    required_features: adapter.features() & wgpu::Features::PIPELINE_STATISTICS_QUERY,
+                    // The optional features tools ask for: counting
+                    // fragments (`draw_scene`'s overdraw line) and timing a
+                    // pass on the card's own clock (`draw_scene`'s pass
+                    // times, which price the sky's clouds). Taken only where
+                    // offered, so nothing else can come to depend on them.
+                    required_features: adapter.features()
+                        & (wgpu::Features::PIPELINE_STATISTICS_QUERY | wgpu::Features::TIMESTAMP_QUERY),
                     required_limits: terrain_limits(&adapter),
                 },
                 None,

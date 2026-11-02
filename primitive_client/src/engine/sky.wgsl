@@ -89,6 +89,11 @@ struct Globals {
 // `shader.wgsl`; the two are rewritten together.
 const LIGHTING: u32 = 0u;
 
+// Which cloud the glare asks about (`cloud_cover`): 0 the deck, 1 the
+// volume. Rewritten by `engine::clouds::specialise`, for the sun's module
+// only -- the sky itself is two entry points and a pipeline picks one.
+const CLOUD_VOLUME: u32 = 0u;
+
 // ---- the horizon, shared with sky.wgsl ----
 //
 // **Both shaders carry this block, character for character**, and
@@ -248,6 +253,19 @@ var cloud_sampler: sampler;
 // `textureLoad`, so no sampler: a star is one texel and nothing between.
 @group(1) @binding(2)
 var star_texture: texture_2d_array<f32>;
+// The volume's noise, 32 texels a side and tiling (`engine::clouds::
+// noise_texture`): r the puffs a cloud's edge is made of, g and b finer
+// ones. Read with `cloud_sampler`, which repeats in all three directions.
+@group(1) @binding(3)
+var cloud_noise: texture_3d<f32>;
+// The march's picture, a quarter of the frame each way, premultiplied
+// (`engine::clouds::CloudVolume`). Group 2 because the march reads group 1
+// while it writes this; binding 0 of group 2 is the sun's block, which no
+// sky pipeline binds.
+@group(2) @binding(1)
+var cloud_picture: texture_2d<f32>;
+@group(2) @binding(2)
+var cloud_picture_sampler: sampler;
 
 struct SkyOut {
     @builtin(position) clip_position: vec4<f32>,
@@ -271,6 +289,10 @@ struct SkyOut {
     // produced. The perspective divide stays per-pixel, because that
     // part is not affine.
     @location(0) far_point: vec4<f32>,
+    // Where on the screen this is, 0..1 from the top left: where the
+    // volume's small picture is read (`fs_sky_volume`). Linear across the
+    // triangle, so it costs the interpolator and not the fragment.
+    @location(1) screen_uv: vec2<f32>,
 };
 
 // One triangle rather than two, so there is no diagonal seam down the
@@ -281,6 +303,7 @@ fn vs_sky(@builtin(vertex_index) index: u32) -> SkyOut {
     let x = f32((index << 1u) & 2u) * 2.0 - 1.0;
     let y = f32(index & 2u) * 2.0 - 1.0;
     out.far_point = globals.inv_view_proj * vec4<f32>(x, y, 1.0, 1.0);
+    out.screen_uv = vec2<f32>(x * 0.5 + 0.5, 0.5 - y * 0.5);
     // z = 1: the far plane, so the depth test keeps this only where
     // nothing nearer was drawn.
     out.clip_position = vec4<f32>(x, y, 1.0, 1.0);
@@ -323,11 +346,9 @@ fn hash2(p: vec2<f32>) -> f32 {
     return fract(sin(dot(p, vec2<f32>(127.1, 311.7))) * 43758.5453);
 }
 
-/// How wide one cloud pixel is, in the units the cloud layer is sampled
-/// in (the layer scales world metres by 0.0022, so this is about twelve
-/// blocks square). Big enough to read as a deliberate pixel from the
-/// ground, small enough that a cloud is still made of several.
-const CLOUD_PIXEL: f32 = 0.026;
+/// How far toward the sun the deck looks for the cloud that shades it, in
+/// the layer's units (about twenty blocks).
+const CLOUD_SHADE_STEP: f32 = 0.045;
 
 /// How much of this layer's coordinate space one tile of the cloud
 /// picture covers. Matches `CLOUD_TILE` in the generator: get the two
@@ -468,7 +489,56 @@ const EARTHSHINE_COLOUR: vec3<f32> = vec3<f32>(0.62, 0.70, 0.90);
 const MOON_TERMINATOR: f32 = 0.18;
 const MOON_EDGE: f32 = 0.62;
 
-// ---- where a view ray meets the cloud deck ----
+// ---- where the cloud is: one plan for the deck and the volume ----
+//
+// **The plan is the cloud field where the wind has carried it, and nothing
+// else.** Both drawings of the cloud -- the flat deck (`deck_at`) and the
+// marched volume (`cloud_density`) -- read the field at the same place for
+// the same point of the sky, so the deck a phone draws, the volume a
+// desktop draws and the water's picture of either have their clouds over
+// the same fields.
+//
+// What the plan used to have and does not:
+//
+// * **A grid.** The field was snapped to cells about twelve blocks square,
+//   so a cloud would read as pixel art. From the ground at any angle but
+//   straight up a cell is a long thin parallelogram, and a nearly hard cut
+//   across a grid leaves each cell on a cloud's edge part-transparent: the
+//   edge was a staircase of slanted bands, which is the picture the owner's
+//   friend called "наркотские" (`target/clouds/noon_n_cloud_edge_2x.png`).
+//   The grid was the stair; a soft cut across a smooth field has none.
+// * **A warp.** A second fetch bent the field by half a tile, which is
+//   what curled every outline into the same S -- the swirl that read as a
+//   cartoon. The volume's own noise frays an edge without a direction.
+
+// The cut the cloud setting and the weather make together, in the field's
+// own values: below it is clear sky.
+//
+// `cloudiness` decides where the cut is: at 0 nothing survives it, at 1
+// most of the field does. Weather is the *other* half of where it lands. A
+// player's cloud setting says what a fair sky looks like; the front says
+// how far it has been overrun. So the two are combined rather than one
+// winning: rain takes a sparse sky to nearly solid, and a player who turned
+// clouds down still gets weather, because a downpour out of an empty sky is
+// worse than either setting.
+fn cloud_cut(overcast: f32) -> f32 {
+    let cover = mix(globals.sky_params.y, 0.94, overcast);
+    return 0.60 - cover * 0.40;
+}
+
+// Where the plan is read for a point of the world's ground plan.
+//
+// **Carried by the wind, not by the clock** (`Sky::blow_the_clouds`): the
+// CPU integrates the world's wind into the drift, so a gale runs the cloud
+// across the sky and a calm nearly stops it. 0.0022 a block is `CLOUD_SCALE`
+// in `sky.rs`; the drift wraps at a whole number of tiles of both the field
+// and the volume's noise, so the wrap moves no cloud.
+fn cloud_plan_at(world_xz: vec2<f32>) -> vec2<f32> {
+    let drift = vec2<f32>(globals.glow_dir.y, globals.glow_dir.w);
+    return world_xz * 0.0022 + drift;
+}
+
+// ---- the deck: where a view ray meets the plane of the cloud ----
 //
 // Out of `fs_sky` so the sun's glare can ask the same question of the
 // direction of the sun (`cloud_cover`, below): a ghost that shone through a
@@ -479,93 +549,374 @@ struct Deck {
     // and nothing below is filled in.
     toward: f32,
     travel: f32,
-    smooth_at: vec2<f32>,
     sample_at: vec2<f32>,
     density: f32,
     // How much cloud there is, 0..1, before the layer thins edge-on.
     amount: f32,
+    // How deep into a cloud this is, 0 at its edge and 1 in a core: what
+    // makes a belly grey and an edge bright.
+    thick: f32,
+    // 1 looking up at the deck, 0 looking down on it from above.
+    from_below: f32,
 };
 
 fn deck_at(dir: vec3<f32>, overcast: f32) -> Deck {
     var deck: Deck;
     let eye = globals.camera_pos.xyz + globals.render_origin.xyz;
-    let layer_height = 190.0;
+    let layer_height = CLOUD_BASE;
     let below = eye.y < layer_height;
     // Toward the layer: up if it is over us, down if we have climbed
     // above it. Rays going the other way never reach it at all.
     let toward = select(-dir.y, dir.y, below);
     deck.toward = toward;
+    deck.from_below = select(0.0, 1.0, below);
     if (toward > 0.015) {
         let travel = abs(layer_height - eye.y) / max(toward, 1e-4);
-        let at = (eye.xz + dir.xz * travel) * 0.0022;
-        // **Carried by the wind, not by the clock** (`Sky::blow_the_clouds`):
-        // it was `seconds` times one fixed slant, so a storm deck crawled
-        // toward the same corner as a fair one whatever the rain below it
-        // was slanting in. The CPU integrates the world's wind into this, so
-        // a gale runs the deck across the sky and a calm nearly stops it.
-        // The warp takes three times the drift, so the shapes deform as they
-        // move rather than sliding past as a rigid sheet.
-        let drift = vec2<f32>(globals.glow_dir.y, globals.glow_dir.w);
-
-        // The warp is **one octave**, not a stack of them.
-        //
-        // Its whole job is to bend the outline of a cloud so the edge
-        // curls instead of running smooth, and an octave at a sixteenth
-        // of the amplitude cannot be seen through a threshold at all --
-        // it moves the sample by less than the cut is wide. This is the
-        // sky pass, which runs for every pixel the terrain did not
-        // cover, so it is the one shader in the game where six noise
-        // samples are worth counting: dropping them measured as a third
-        // off the cost of the pass.
-        let warp = cloud_field(at * 2.1 + drift * 3.0 + 11.7).gb;
-        let smooth_at = at + drift + (warp - 0.5) * 0.55;
-
-        // ---- the cloud is drawn on a grid ----
-        //
-        // Everything else in this world is made of cubes a metre across,
-        // and the sky was the one surface with no scale to it at all: a
-        // soft airbrushed smear over a world of hard edges, which is the
-        // one thing that reads as *not belonging to the game* rather
-        // than as weather.
-        //
-        // So the field is sampled on a grid and held constant across
-        // each cell. The cell is a fixed size in the same units the
-        // layer is sampled in, which makes it a fixed size in *metres*
-        // -- roughly a dozen blocks square, the size that reads as a
-        // deliberate pixel from the ground rather than as noise.
-        //
-        // The drift is applied before the snap, not after, so the whole
-        // grid slides across the sky a cell at a time instead of the
-        // clouds sliding through a stationary grid: the pattern moves,
-        // its pixels stay square.
-        let sample_at = (floor(smooth_at / CLOUD_PIXEL) + 0.5) * CLOUD_PIXEL;
+        let sample_at = cloud_plan_at(eye.xz + dir.xz * travel);
         let density = cloud_field(sample_at).r;
-
-        // `cloudiness` decides where the cut is: at 0 nothing survives
-        // the threshold, at 1 most of it does.
-        //
-        // The cut is nearly hard now. It was a wide fade, which is what
-        // a smooth field wants -- but across a grid the fade only ever
-        // lands *within* one cell, so all it does is make some pixels
-        // half-transparent. Sharp edges are the whole point of drawing
-        // this on a grid.
-        //
-        // Weather is the *other* half of where it lands. A player's
-        // cloud setting says what a fair sky looks like; the front says
-        // how far it has been overrun. So the two are combined rather
-        // than one winning: rain takes a sparse sky to nearly solid, and
-        // a player who turned clouds down still gets weather, because a
-        // downpour out of an empty sky is worse than either setting.
-        let cover = mix(globals.sky_params.y, 0.94, overcast);
-        let floor_edge = 0.60 - cover * 0.40;
-        let amount = smoothstep(floor_edge, floor_edge + 0.03, density);
+        let cut = cloud_cut(overcast);
+        // **A soft cut, a tenth of the field's range wide.** It was three
+        // hundredths, which across a grid only ever landed inside one cell;
+        // across a smooth field it would be a hard white outline a pixel
+        // wide, the paper cut-out the deck was. A real cloud's edge is
+        // where it thins to nothing, and this is that.
+        deck.amount = smoothstep(cut - 0.02, cut + 0.08, density);
+        deck.thick = smoothstep(cut, cut + 0.30, density);
         deck.travel = travel;
-        deck.smooth_at = smooth_at;
         deck.sample_at = sample_at;
         deck.density = density;
-        deck.amount = amount;
     }
     return deck;
+}
+
+// ---- the volume: a slab of air, marched ----
+//
+// See `engine::clouds` for why, and for what was rejected. The slab's base
+// is the deck's plane, so the deck is the volume's floor drawn flat.
+
+// The cloud's base and how deep the slab is, in world blocks. **The base
+// is the deck's height**; the depth is what lets a cumulus over a meadow
+// stand as tall as it is wide.
+const CLOUD_BASE: f32 = 190.0;
+const CLOUD_DEPTH: f32 = 150.0;
+
+// The volume's noise, tiles a layer unit: two, so one tile is 227 blocks --
+// the size of a cumulus's heads. A whole number of tiles in `CLOUD_WRAP`
+// (78 units), so the drift's wrap moves no cloud.
+const NOISE_TILES: f32 = 2.0;
+
+// How much light a block of cloud at full density takes out. A cumulus
+// core thirty blocks through is then opaque, and its frayed edge, at a
+// tenth of the density, lets two thirds of the sky through forty blocks of
+// it. It was 0.06, and every cloud had a fringe a hundred blocks wide: a
+// soft grey smudge with no edge to catch the light.
+const CLOUD_EXTINCTION: f32 = 0.10;
+
+// Steps along a view ray through the slab, and the furthest a ray is
+// followed. Sixteen steps cover a ray straight up at ten blocks a step; a
+// ray at the horizon is cut at the reach, past which the fade and the haze
+// have taken the cloud anyway. **Sixteen and not twenty-four**: the march
+// measured 0.77 ms looking straight up into a bank at twenty-four steps and
+// four light samples, and 0.55 at this and three (`what_the_clouds_cost`);
+// the jitter (`ray_jitter`) and the tent the sky reads the picture through
+// hide the coarser step.
+const CLOUD_STEPS: i32 = 16;
+const CLOUD_REACH: f32 = 3200.0;
+
+// How much of the cloud `cloud_density` builds: the plan and the column's
+// profile alone (a light sample far from the point it lights), the large
+// puffs on it, or the fine ones as well (what the eye sees).
+const CLOUD_PLAN_ONLY: u32 = 0u;
+// How far the fine puffs are drawn, in blocks along the ray.
+const CLOUD_FINE_REACH: f32 = 1200.0;
+const CLOUD_PUFFS: u32 = 1u;
+const CLOUD_FINE: u32 = 2u;
+
+// The slab for this much weather: **lower and deeper under rain** -- the
+// grey ceiling a storm is comes down to meet the hills, and stands taller
+// than any fair-weather cloud.
+fn cloud_slab(overcast: f32) -> vec2<f32> {
+    let base = CLOUD_BASE - 30.0 * overcast;
+    return vec2<f32>(base, base + CLOUD_DEPTH + 80.0 * overcast);
+}
+
+// `x` measured from `low` up to one: what is left of a density once
+// `low` of it has been taken away, stretched so a core is still a core.
+fn remap_from(x: f32, low: f32) -> f32 {
+    return clamp((x - low) / max(1.0 - low, 1e-3), 0.0, 1.0);
+}
+
+// **The cloud at a point of the world**, 0..1: the one function the sky's
+// march and the glare's `volume_cover` both read.
+//
+// The plan says how deep into a cloud the column is (`core`); the core says
+// how tall the column stands, so a thick cloud is a tower and a thin one a
+// flat-topped puff; the base is flat, as a cumulus's base is flat (it is
+// the height the air reaches its dew point, the same for every cloud over
+// a field); the top is rounded. Then the noise takes the cloud away where
+// it is low -- the large puffs everywhere, the fine ones (`fine`) only
+// where the cloud is already thin, so a core stays solid and an edge
+// frays into heads.
+fn cloud_density(p: vec3<f32>, cut: f32, slab: vec2<f32>, detail: u32) -> f32 {
+    let h = (p.y - slab.x) / (slab.y - slab.x);
+    if (h <= 0.0 || h >= 1.0) {
+        return 0.0;
+    }
+    let at = cloud_plan_at(p.xz);
+    let plan = cloud_field(at).r;
+    // A little outside the deck's cut, so the noise has an edge to bite.
+    let core = clamp((plan - cut + 0.06) / 0.16, 0.0, 1.0);
+    if (core <= 0.0) {
+        return 0.0;
+    }
+    let crown = mix(0.28, 1.0, core);
+    let rise = clamp(h / 0.08, 0.0, 1.0);
+    let fall = clamp((crown - h) / (crown * 0.6), 0.0, 1.0);
+    var d = core * rise * fall * (2.0 - fall);
+    if (detail == CLOUD_PLAN_ONLY) {
+        // What the noise takes away on average, so a light sample read
+        // from the plan alone is not a shadow of a cloud that is not there.
+        return d * 0.55;
+    }
+    let n = textureSampleLevel(cloud_noise, cloud_sampler, vec3<f32>(at.x, p.y * 0.0022, at.y) * NOISE_TILES, 0.0);
+    d = remap_from(d, (1.0 - n.r) * 0.8);
+    if (detail == CLOUD_FINE && d > 0.0 && d < 0.7) {
+        // The same tile again, three and a third times smaller and turned
+        // on its side, so its puffs do not line up with the large ones:
+        // the frayed heads on a cloud's rim, a dozen blocks across.
+        let q = vec3<f32>(at.y, p.y * 0.0022, -at.x) * (NOISE_TILES * 3.3) + vec3<f32>(0.37, 0.11, 0.73);
+        let m = textureSampleLevel(cloud_noise, cloud_sampler, q, 0.0);
+        let fine = m.r * 0.5 + n.g * 0.3 + n.b * 0.2;
+        d = remap_from(d, (1.0 - fine) * 0.55 * (1.0 - d));
+    }
+    return d;
+}
+
+// Where a ray from `eye` is inside the slab: from x to y along it, or
+// y <= x when it never is.
+fn slab_span(eye: vec3<f32>, dir: vec3<f32>, slab: vec2<f32>) -> vec2<f32> {
+    if (abs(dir.y) < 1e-5) {
+        let inside = eye.y > slab.x && eye.y < slab.y;
+        return select(vec2<f32>(1.0, 0.0), vec2<f32>(0.0, CLOUD_REACH), inside);
+    }
+    let a = (slab.x - eye.y) / dir.y;
+    let b = (slab.y - eye.y) / dir.y;
+    let near = max(min(a, b), 0.0);
+    return vec2<f32>(near, min(max(a, b), near + CLOUD_REACH));
+}
+
+// How the slab thins toward the horizon: the deck's own fade, so the
+// volume ends where the deck did and the sky at the horizon is still the
+// fog's colour exactly (`engine::fog`).
+fn cloud_edge_on(dir: vec3<f32>) -> f32 {
+    return smoothstep(0.015, 0.30, abs(dir.y));
+}
+
+// The Henyey-Greenstein phase, times four pi so that light scattered the
+// same way in every direction is one.
+fn henyey_greenstein(cos_angle: f32, g: f32) -> f32 {
+    let g2 = g * g;
+    let denominator = 1.0 + g2 - 2.0 * g * cos_angle;
+    return (1.0 - g2) / (denominator * sqrt(denominator));
+}
+
+// A pixel's offset along its ray, 0..1, so neighbouring rays sample the
+// slab at different depths and the step shows as a fine grain the linear
+// stretch then smooths, not as contour lines across every cloud.
+// Interleaved gradient noise: no texture, and its pattern has no low
+// frequencies to read as a blotch.
+fn ray_jitter(pixel: vec2<f32>) -> f32 {
+    return fract(52.9829189 * fract(dot(pixel, vec2<f32>(0.06711056, 0.00583715))));
+}
+
+// **The colours of a cloud, which are the weather.** A fair-weather cloud
+// is a white thing with a grey underside. A rain cloud is neither: it is
+// dark all over, blue-grey rather than white-grey, and it has *less*
+// contrast across it, not more -- the shape stops reading because there is
+// no gap for the light to come through. The deck and the volume both start
+// from these.
+struct CloudTones {
+    sunlit: vec3<f32>,
+    shaded: vec3<f32>,
+};
+
+fn cloud_tones(overcast: f32) -> CloudTones {
+    var tones: CloudTones;
+    let sunlit = mix(vec3<f32>(1.02, 0.99, 0.95), vec3<f32>(0.40, 0.42, 0.48), overcast);
+    let shaded = mix(vec3<f32>(0.48, 0.52, 0.62), vec3<f32>(0.20, 0.21, 0.26), overcast);
+    tones.sunlit = sunlit;
+    tones.shaded = shaded;
+    return tones;
+}
+
+// **A cloud's colour once it is in the air**: dimmed with the hour, warmed
+// by a sunset, faded into the air with distance. The same for the deck and
+// the volume, which is what keeps a night cloud dim on both.
+//
+// `sunset` is how much of the cloud the sunset's underglow may replace:
+// the deck, which has no light of its own to speak of, takes nine tenths;
+// the volume, already lit from the side by a low sun, takes less.
+fn cloud_in_air(lit: vec3<f32>, dir: vec3<f32>, travel: f32, sunset: f32) -> vec3<f32> {
+    let daylight = globals.sun.w;
+    // Warmed by a low sun, like everything else in the sky is.
+    var cloud = lit * mix(vec3<f32>(0.30, 0.33, 0.42), vec3<f32>(1.0), daylight);
+    // **...and after dark, lit by the air it hangs in.** The line above
+    // takes a cloud down to about a third of its noon brightness and no
+    // further, while the sky behind it goes from noon to midnight by a
+    // factor of twenty-five: at midnight the deck came out five to six
+    // times as bright as the sky round it and five times the moonlit
+    // ground under it (measured off the game at 0.92, ULTRA and MEDIUM
+    // alike: cloud 163 of 255, sky 53, sand 25) -- a lamp-lit ceiling
+    // over a dark world, and the brightest thing in a night frame, with
+    // every hole in a canopy against it a white speck. Scaled by the
+    // air's own brightness (the fog colour, which carries the hour, the
+    // moon and the weather) once that falls below `CLOUD_DARK_BELOW`, so
+    // a night cloud stays a little lighter than the night sky -- the
+    // same proportion whether the moon is full or new -- and the same
+    // thing the murk under water already does (`Fog::color`). Above the
+    // threshold this is one: noon, a storm at noon and the sunset the
+    // deck catches below are exactly what they were.
+    let air = dot(globals.fog_color.rgb, GRADE_LUMA);
+    cloud = cloud * min(air / CLOUD_DARK_BELOW, 1.0);
+    // **Past the Simple step, the cloud catches the sunset.** Cloud on
+    // the sun's side of a low sky is lit from underneath by light that
+    // has crossed the most air, and that underside is the colour of
+    // the glow, only brighter than the sky beside it -- which is the
+    // one sight that makes a sunset worth stopping for. Its own
+    // brightness is kept (the mix is toward the glow at the cloud's
+    // luminance) so a grey rain cloud is not turned into a lamp.
+    if (LIGHTING >= 1u) {
+        let luma = dot(cloud, vec3<f32>(0.2126, 0.7152, 0.0722));
+        let lit_from_below = globals.horizon_glow.rgb * luma * 1.7;
+        cloud = mix(cloud, lit_from_below, clamp(glow_lobe(vec3<f32>(dir.x, 0.0, dir.z)) * sunset, 0.0, 1.0));
+    }
+    // Aerial perspective -- cloud thirty kilometres away is the colour of
+    // the air between, and without it the layer reads as a ceiling
+    // painted directly overhead. Toward the air's colour in *this*
+    // direction, sunset included, or a distant cloud on the sun's side
+    // would fade to lavender against an orange horizon.
+    let haze = clamp(travel / 26000.0, 0.0, 0.75);
+    return mix(cloud, glow_over(globals.fog_color.rgb, dir), haze);
+}
+
+// **The march.** Premultiplied light in rgb, how much of the sky behind is
+// hidden in a.
+//
+// Each step that finds cloud takes three samples toward the sun, ten,
+// thirty-four and ninety-two blocks out, and lets through what
+// Beer-Lambert says survives that much cloud -- with a floor under it for
+// the light that scatters more than once, without which a cumulus's
+// shaded side is black where a real one is grey. Then:
+//
+// * **the phase**: most of a cloud's light goes on forward, so the thin
+//   edge of a cloud between the eye and the sun is the brightest thing in
+//   it -- the silver lining -- and the side away from the sun is lit
+//   mostly by the sky;
+// * **the powder**: the outer skin of a cloud facing the eye scatters less
+//   back at it than the inside does, so a lit cumulus has darker rims and
+//   bright folds, the cauliflower look, unless the sun is behind it;
+// * **the ambient**: the sky lights the top and the ground does not light
+//   the base, so a belly is grey whatever the sun does.
+fn cloud_march(dir: vec3<f32>, pixel: vec2<f32>) -> vec4<f32> {
+    let overcast = clamp(globals.sky_params.w, 0.0, 1.0);
+    let slab = cloud_slab(overcast);
+    let fade = cloud_edge_on(dir);
+    let eye = globals.camera_pos.xyz + globals.render_origin.xyz;
+    let span = slab_span(eye, dir, slab);
+    if (span.y <= span.x || fade <= 0.0) {
+        return vec4<f32>(0.0);
+    }
+    let cut = cloud_cut(overcast);
+    let to_sun = -globals.sun.xyz;
+    // A sun under the horizon still lights the slab's underside for a
+    // while, from just under it, and never from below the ground.
+    let light_dir = normalize(vec3<f32>(to_sun.x, max(to_sun.y, 0.06), to_sun.z));
+    let mu = dot(dir, to_sun);
+    let phase = mix(henyey_greenstein(mu, -0.15), henyey_greenstein(mu, 0.72), 0.32);
+    let forward = clamp(mu, 0.0, 1.0);
+    let tones = cloud_tones(overcast);
+    // The direct light: the sun's colour (warm when it is low), and less
+    // of it the more weather is in the way.
+    let sun_up = smoothstep(-0.10, 0.04, to_sun.y);
+    let direct = tones.sunlit * globals.sun_color.rgb * (0.95 * (1.0 - overcast * 0.7) * sun_up);
+    // **A fair-weather base is a light grey, not a slate one.** The first
+    // numbers here were the deck's shaded tone at six tenths, and every
+    // cumulus at noon came out the grey of a storm.
+    let top = tones.sunlit * 0.92;
+    let belly = mix(tones.shaded, tones.sunlit, 0.3) * 0.8;
+
+    let dt = (span.y - span.x) / f32(CLOUD_STEPS);
+    var t = span.x + dt * ray_jitter(pixel);
+    var through = 1.0;
+    var light = vec3<f32>(0.0);
+    var depth = 0.0;
+    for (var i = 0; i < CLOUD_STEPS; i = i + 1) {
+        let p = eye + dir * t;
+        // The fine puffs only near: a dozen blocks across, a kilometre off
+        // they are a quarter of a pixel, and sampled two hundred blocks
+        // apart along a low ray they came out as a fur of vertical streaks
+        // on every distant cloud.
+        let d = cloud_density(p, cut, slab, select(CLOUD_PUFFS, CLOUD_FINE, t < CLOUD_FINE_REACH));
+        if (d > 0.002) {
+            // Three samples toward the light, ten, thirty-four and ninety-two
+            // blocks out; only the nearest with the puffs on it, because the
+            // nearest is the one whose shadow has a shape.
+            var shade = 0.0;
+            var reach = 0.0;
+            var leg = 10.0;
+            for (var j = 0u; j < 3u; j = j + 1u) {
+                reach = reach + leg;
+                shade = shade + cloud_density(p + light_dir * reach, cut, slab, select(CLOUD_PLAN_ONLY, CLOUD_PUFFS, j == 0u)) * leg;
+                leg = leg * 2.4;
+            }
+            let optical = shade * CLOUD_EXTINCTION;
+            let beer = max(exp(-optical), exp(-optical * 0.12) * 0.5);
+            let powder = mix(1.0 - exp(-(optical + d) * 2.0), 1.0, 0.35 + 0.65 * forward);
+            let h = (p.y - slab.x) / (slab.y - slab.x);
+            // The sky's light, from above: less of it under more cloud, so a
+            // thick tower's base is darker than a thin puff's and the
+            // underside of a bank reads as the shapes above it.
+            let ambient = mix(belly, top, smoothstep(0.0, 0.7, h)) * (0.6 + 0.4 * exp(-optical * 0.35));
+            let lum = direct * (beer * phase * powder) + ambient;
+            let kept = exp(-d * CLOUD_EXTINCTION * dt);
+            light = light + lum * (through * (1.0 - kept));
+            depth = depth + t * (through * (1.0 - kept));
+            through = through * kept;
+            if (through < 0.03) {
+                break;
+            }
+        }
+        t = t + dt;
+    }
+    let alpha = 1.0 - through;
+    if (alpha < 0.002) {
+        return vec4<f32>(0.0);
+    }
+    let cloud = cloud_in_air(light / alpha, dir, depth / alpha, 0.45);
+    // The 0.96 the deck has: even a thick bank lets a twenty-fifth of the
+    // sky through, so it never reads as a hole cut in the sky.
+    let seen = alpha * fade * 0.96;
+    return vec4<f32>(cloud * seen, seen);
+}
+
+// How much of the sky the volume hides in direction `dir`: the march with
+// no light in it, on a dozen steps. The glare's corners ask it
+// (`cloud_cover`), five times a quad.
+fn volume_cover(dir: vec3<f32>) -> f32 {
+    let overcast = clamp(globals.sky_params.w, 0.0, 1.0);
+    let slab = cloud_slab(overcast);
+    let eye = globals.camera_pos.xyz + globals.render_origin.xyz;
+    let span = slab_span(eye, dir, slab);
+    if (span.y <= span.x) {
+        return 0.0;
+    }
+    let cut = cloud_cut(overcast);
+    let dt = (span.y - span.x) / 12.0;
+    var optical = 0.0;
+    for (var i = 0; i < 12; i = i + 1) {
+        optical = optical + cloud_density(eye + dir * (span.x + dt * (f32(i) + 0.5)), cut, slab, CLOUD_PUFFS) * dt;
+    }
+    return (1.0 - exp(-optical * CLOUD_EXTINCTION)) * cloud_edge_on(dir) * 0.96;
 }
 
 @fragment
@@ -630,9 +981,20 @@ fn fs_sky_dome(@builtin(position) at: vec4<f32>) -> @location(0) vec4<f32> {
     return vec4<f32>(sky_in(dir), 1.0);
 }
 
-// **The sky in one direction**, ungraded: the body of `fs_sky`, which is
-// what both the screen's sky and the water's picture of it are made of.
-fn sky_in(dir: vec3<f32>) -> vec3<f32> {
+// **The sky in one direction with no cloud in it**: the colour, the stars,
+// the moon and the sun. What the deck (`sky_in`) and the volume
+// (`fs_sky_volume`) are both laid over -- the stars come back out separately
+// because a cloud hides them and not the sky's own colour.
+struct ClearSky {
+    colour: vec3<f32>,
+    stars: vec3<f32>,
+    // The sun's glow toward `dir`, and what the weather leaves of it: the
+    // deck's bright rim is made of these.
+    glow: f32,
+    glow_through: f32,
+};
+
+fn clear_sky(dir: vec3<f32>) -> ClearSky {
     let daylight = globals.sun.w;
     // The sun's *position*, which is the opposite of the direction its
     // light travels.
@@ -823,143 +1185,87 @@ fn sky_in(dir: vec3<f32>) -> vec3<f32> {
         colour = colour + vec3<f32>(1.0, 0.96, 0.86) * disc * above * through_cloud;
     }
 
+    var clear: ClearSky;
+    clear.colour = colour;
+    clear.stars = stars;
+    clear.glow = glow;
+    clear.glow_through = glow_through;
+    return clear;
+}
+
+// **The sky in one direction**, ungraded, with the flat deck in it: the
+// body of `fs_sky`, which is what the screen's sky draws where the volume
+// is not (`engine::clouds`) and what the water's picture of the sky is made
+// of everywhere.
+fn sky_in(dir: vec3<f32>) -> vec3<f32> {
+    let clear = clear_sky(dir);
+    let overcast = clamp(globals.sky_params.w, 0.0, 1.0);
+    let to_sun = -globals.sun.xyz;
+    var colour = clear.colour;
+
     // ---- cloud ----
     //
-    // A layer at a fixed height, sampled where the view ray crosses it.
-    // Three things about it were wrong, and each of them was visible:
-    //
-    // * **It drifted on the world clock**, which wraps. Every midnight
-    //   the whole sky snapped back to the pattern it had at the previous
-    //   one. It now drifts on a clock that only counts up.
-    // * **It ignored where the camera was.** The crossing point was
-    //   worked out as though the eye were always at y = 0, so the layer
-    //   hung the same distance overhead whether you were in a valley or
-    //   on a peak, and climbing a mountain moved you no closer to it.
-    //   Now it is a plane at a height in the world, and the ray is
-    //   intersected with it properly -- which also means that from above
-    //   it you look *down* on to it.
-    // * **It was one octave of noise through a threshold**, so the edges
-    //   were the edges of the noise: a smooth grey blob, thickest where
-    //   it happened to peak. Real cloud has a base that is flat and a
-    //   top that is not, and reads as depth mostly through the shadow
-    //   one part of it casts on another. The density is now warped by a
-    //   second field (which is what gives an edge its curl) and shaded
-    //   by sampling it again a little way toward the sun -- if there is
-    //   more cloud between this point and the light, this point is
-    //   darker.
-    // In *world* height and world x/z (`deck_at`), which is what the origin
-    // is added back for: a cloud belongs to the sky over a place, and a deck that
-    // was measured from a moving origin would slide across the world
-    // every time the origin caught up with the player.
+    // A layer at a fixed height, sampled where the view ray crosses it,
+    // in *world* height and world x/z (`deck_at`), which is what the
+    // origin is added back for: a cloud belongs to the sky over a place,
+    // and a deck that was measured from a moving origin would slide across
+    // the world every time the origin caught up with the player. It drifts
+    // on a clock that only counts up (the world clock wraps, and every
+    // midnight the sky used to snap back), and it is a plane in the world
+    // rather than a dome over the eye, so climbing a mountain brings it
+    // closer and from above it you look down on to it.
     let deck = deck_at(dir, overcast);
     let toward = deck.toward;
     if (toward > 0.015) {
-        let travel = deck.travel;
-        let smooth_at = deck.smooth_at;
-        let sample_at = deck.sample_at;
-        let density = deck.density;
         let amount = deck.amount;
 
-        // Self-shadowing: the same field again, a step toward the sun.
-        // More cloud that way means this part is in the shade of it.
+        // Self-shadowing: the field again, a step toward the sun. More
+        // cloud that way means this part is in the shade of it.
         //
         // Skipped where there is no cloud to shade, which is most of the
         // sky most of the time: the second fetch is a fetch for a colour
-        // that is about to be multiplied by an `amount` of zero. The branch is on a value the whole
-        // neighbourhood agrees about almost everywhere -- clouds are
-        // large -- so it costs nothing where it does not save anything.
-        var shadow = 0.0;
-        var mottle = 0.0;
-        if (amount > 0.001) {
-            // A whole cell toward the sun, so the shading lands on the
-            // grid as well: a pixel is lit or it is not, and the step
-            // between two of them falls on a cell wall like every other
-            // edge here.
-            let sun_step = normalize(vec2<f32>(to_sun.x, to_sun.z) + vec2<f32>(1e-4, 0.0))
-                * CLOUD_PIXEL * 2.0;
-            let toward_sun = cloud_field(sample_at + sun_step).r;
-            shadow = clamp((toward_sun - density) * 2.6, 0.0, 1.0);
-            // Three tones rather than a gradient. Two flat greys with a
-            // step between them is how a cloud is drawn in pixel art,
-            // and it is also all the shape information there is at this
-            // resolution.
-            shadow = floor(shadow * 3.0 + 0.5) / 3.0;
-            // A little per-cell variation on top, from the cell itself,
-            // so a bank of cloud is mottled rather than poster-flat --
-            // the same trick the block textures use, at the size of a
-            // cloud pixel.
-            mottle = (hash2(floor(smooth_at / CLOUD_PIXEL)) - 0.5) * 0.06;
-        }
-        // ---- what colour a cloud is, which is what the weather is ----
+        // that is about to be multiplied by an `amount` of zero. The branch
+        // is on a value the whole neighbourhood agrees about almost
+        // everywhere -- clouds are large -- so it costs nothing where it
+        // does not save anything.
         //
-        // A fair-weather cloud is a white thing with a grey underside.
-        // A rain cloud is neither: it is dark all over, blue-grey rather
-        // than white-grey, and it has *less* contrast across it, not
-        // more -- the shape stops reading because there is no gap for
-        // the light to come through. All three of those are here, and
-        // together they are most of what makes rain look like rain from
-        // inside it.
-        let sunlit = mix(vec3<f32>(1.02, 0.99, 0.95), vec3<f32>(0.40, 0.42, 0.48), overcast);
-        let shaded = mix(vec3<f32>(0.48, 0.52, 0.62), vec3<f32>(0.20, 0.21, 0.26), overcast);
+        // **Continuous, not three tones.** It was rounded to thirds, which
+        // across a smooth field is three contour lines through every cloud
+        // -- the patchwork inside the stair-stepped outline.
+        var shadow = 0.0;
+        if (amount > 0.001) {
+            let sun_step = normalize(vec2<f32>(to_sun.x, to_sun.z) + vec2<f32>(1e-4, 0.0)) * CLOUD_SHADE_STEP;
+            let toward_sun = cloud_field(deck.sample_at + sun_step).r;
+            shadow = clamp((toward_sun - deck.density) * 2.6, 0.0, 1.0);
+        }
+        let tones = cloud_tones(overcast);
+        // **Seen from under it, a cloud is darkest where it is thickest**:
+        // the grey belly is the depth of cloud the light has had to cross,
+        // and the bright edge is where there is little of it. From above,
+        // the thick part is the lit top, and only the shadow counts.
+        let belly = deck.thick * deck.from_below;
         // Flatter under weather: the self-shadow is a sun that is no
         // longer getting through.
-        let relief = shadow * mix(0.85, 0.45, overcast);
-        var cloud = mix(sunlit, shaded, relief) + mottle;
-        // Warmed by a low sun, like everything else in the sky is.
-        cloud = cloud * mix(vec3<f32>(0.30, 0.33, 0.42), vec3<f32>(1.0), daylight);
-        // **...and after dark, lit by the air it hangs in.** The line above
-        // takes a cloud down to about a third of its noon brightness and no
-        // further, while the sky behind it goes from noon to midnight by a
-        // factor of twenty-five: at midnight the deck came out five to six
-        // times as bright as the sky round it and five times the moonlit
-        // ground under it (measured off the game at 0.92, ULTRA and MEDIUM
-        // alike: cloud 163 of 255, sky 53, sand 25) -- a lamp-lit ceiling
-        // over a dark world, and the brightest thing in a night frame, with
-        // every hole in a canopy against it a white speck. Scaled by the
-        // air's own brightness (the fog colour, which carries the hour, the
-        // moon and the weather) once that falls below `CLOUD_DARK_BELOW`, so
-        // a night cloud stays a little lighter than the night sky -- the
-        // same proportion whether the moon is full or new -- and the same
-        // thing the murk under water already does (`Fog::color`). Above the
-        // threshold this is one: noon, a storm at noon and the sunset the
-        // deck catches below are exactly what they were.
-        let air = dot(globals.fog_color.rgb, GRADE_LUMA);
-        cloud = cloud * min(air / CLOUD_DARK_BELOW, 1.0);
-        // **Past the Simple step, the deck catches the sunset.** Cloud on
-        // the sun's side of a low sky is lit from underneath by light that
-        // has crossed the most air, and that underside is the colour of
-        // the glow, only brighter than the sky beside it -- which is the
-        // one sight that makes a sunset worth stopping for. Its own
-        // brightness is kept (the mix is toward the glow at the cloud's
-        // luminance) so a grey rain cloud is not turned into a lamp.
-        if (LIGHTING >= 1u) {
-            let luma = dot(cloud, vec3<f32>(0.2126, 0.7152, 0.0722));
-            let lit_from_below = globals.horizon_glow.rgb * luma * 1.7;
-            cloud = mix(cloud, lit_from_below, clamp(glow_lobe(vec3<f32>(dir.x, 0.0, dir.z)) * 0.9, 0.0, 1.0));
-        }
-        // The bright rim where the sun stands behind the deck. Fades
-        // with the weather along with the glow it comes from -- a storm
-        // has no sunlit edges.
-        cloud = cloud + vec3<f32>(0.35, 0.16, 0.06) * glow * (1.0 - shadow) * glow_through;
+        let relief = clamp(shadow * 0.6 + belly * 0.7, 0.0, 1.0) * mix(0.85, 0.45, overcast);
+        var cloud = mix(tones.sunlit, tones.shaded, relief);
+        // The bright rim where the sun stands behind the deck: the thin
+        // edge of a cloud lets the light through and scatters it on toward
+        // the eye. Fades with the weather along with the glow it comes
+        // from -- a storm has no sunlit edges.
+        cloud = cloud + vec3<f32>(0.35, 0.16, 0.06) * clear.glow * (1.0 - shadow) * (1.0 - deck.thick) * clear.glow_through;
+        cloud = cloud_in_air(cloud, dir, deck.travel, 0.9);
 
-        // Two fades, and they are different questions. The first is
-        // geometric: near the horizon the layer is edge-on and a long
-        // way off, so it thins out instead of ending in a line. The
-        // second is aerial perspective -- cloud thirty kilometres away
-        // is the colour of the air between, and without it the layer
-        // reads as a ceiling painted directly overhead.
+        // The geometric fade: near the horizon the layer is edge-on and a
+        // long way off, so it thins out instead of ending in a line. (The
+        // other fade, the air's, is in `cloud_in_air`.)
         let edge_on = smoothstep(0.015, 0.30, toward);
-        let haze = clamp(travel / 26000.0, 0.0, 0.75);
-        // Toward the air's colour in *this* direction, sunset included,
-        // or a distant cloud on the sun's side would fade to lavender
-        // against an orange horizon.
-        cloud = mix(cloud, glow_over(globals.fog_color.rgb, dir), haze);
         // The stars are taken out from behind the deck first. The 0.96 lets
         // a twenty-fifth of the sky through even a thick cloud, which was
         // nothing while a night cloud was five times the sky -- and once it
-        // is lit by the night it hangs in (above), a twenty-fifth of a star
-        // is a speck on a cloud as dark as the sky: every thick bank was
-        // dotted with the stars behind it.
+        // is lit by the night it hangs in (`cloud_in_air`), a twenty-fifth
+        // of a star is a speck on a cloud as dark as the sky: every thick
+        // bank was dotted with the stars behind it.
+        let stars = clear.stars;
         colour = mix(colour - stars * (amount * edge_on), cloud, amount * edge_on * 0.96);
     }
 
@@ -975,6 +1281,43 @@ fn sky_in(dir: vec3<f32>) -> vec3<f32> {
         colour = globals.fog_color.rgb;
     }
     return colour;
+}
+
+// ---- the volume's two entry points ----
+//
+// The march draws the volume into its small picture, before the frame
+// (`engine::clouds::CloudVolume::march`), the sky's own vertex stage
+// covering it. The sky then draws the clear sky and lays the picture over
+// it, stretched back up by the sampler -- the one place the small picture
+// is read.
+
+@fragment
+fn fs_cloud_march(in: SkyOut) -> @location(0) vec4<f32> {
+    let dir = normalize(in.far_point.xyz / in.far_point.w - globals.camera_pos.xyz);
+    return cloud_march(dir, in.clip_position.xy);
+}
+
+@fragment
+fn fs_sky_volume(in: SkyOut) -> @location(0) vec4<f32> {
+    let dir = normalize(in.far_point.xyz / in.far_point.w - globals.camera_pos.xyz);
+    let clear = clear_sky(dir);
+    // Four bilinear taps half a small texel apart: a tent two texels wide.
+    // One tap stretched the march's per-pixel jitter into a checker of
+    // squares four screen pixels across; the tent averages the four rays
+    // under it, which is the jitter doing its job.
+    let half_texel = 0.5 / vec2<f32>(textureDimensions(cloud_picture));
+    let cloud = 0.25 * (textureSampleLevel(cloud_picture, cloud_picture_sampler, in.screen_uv + half_texel, 0.0)
+        + textureSampleLevel(cloud_picture, cloud_picture_sampler, in.screen_uv - half_texel, 0.0)
+        + textureSampleLevel(cloud_picture, cloud_picture_sampler, in.screen_uv + vec2<f32>(half_texel.x, -half_texel.y), 0.0)
+        + textureSampleLevel(cloud_picture, cloud_picture_sampler, in.screen_uv - vec2<f32>(half_texel.x, -half_texel.y), 0.0));
+    // Premultiplied: what the cloud hides of the sky, its stars first, and
+    // its own light on top.
+    var colour = (clear.colour - clear.stars * cloud.a) * (1.0 - cloud.a) + cloud.rgb;
+    // Under water, the lid: see the same line in `sky_in`.
+    if (globals.extra.z > 0.5) {
+        colour = globals.fog_color.rgb;
+    }
+    return vec4<f32>(grade(colour), 1.0);
 }
 
 // ---- the sun in the eye: glare and flare ----
@@ -1055,9 +1398,16 @@ struct SunFxOut {
     @location(3) @interpolate(flat) cells: f32,
 };
 
-// How much cloud stands in direction `dir`, 0..1: the deck's own amount,
-// thinned edge-on as `fs_sky` thins it.
+// How much cloud stands in direction `dir`, 0..1: the cloud the player
+// sees. Where the volume is drawn that is the volume, marched again along
+// this one ray (`volume_cover`, through the same `cloud_density`); where
+// the deck is, the deck's own amount, thinned edge-on as `fs_sky` thins
+// it. Asked of the wrong one, the flare shone through the edge of every
+// tower the deck does not have.
 fn cloud_cover(dir: vec3<f32>) -> f32 {
+    if (CLOUD_VOLUME == 1u) {
+        return volume_cover(dir);
+    }
     let deck = deck_at(dir, clamp(globals.sky_params.w, 0.0, 1.0));
     return deck.amount * smoothstep(0.015, 0.30, deck.toward) * 0.96;
 }

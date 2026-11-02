@@ -80,7 +80,10 @@ impl SunFxGpu {
     /// constructor, handed `sky.wgsl` as the module the glare and the
     /// ghosts are drawn from -- **as written**, not specialised for the
     /// lighting step and not graded, because those two entry points read
-    /// neither and `deck_at` is the same at every step.
+    /// neither and `deck_at` is the same at every step. The one rewrite is
+    /// the cloud path (`clouds::specialise`): the glare asks the cloud the
+    /// sky draws, deck or volume.
+    #[allow(clippy::too_many_arguments)]
     pub fn new(
         device: &wgpu::Device,
         format: wgpu::TextureFormat,
@@ -89,6 +92,9 @@ impl SunFxGpu {
         globals: &wgpu::BindGroupLayout,
         clouds: &wgpu::BindGroupLayout,
         level: SunEffects,
+        // Which cloud the glare is to find in front of the sun: the one
+        // the sky draws (`engine::clouds`, `cloud_cover`).
+        cloud_path: crate::engine::clouds::CloudPath,
     ) -> Self {
         Self(bad_engine_render::sun_fx::SunFxGpu::new(
             device,
@@ -98,7 +104,7 @@ impl SunFxGpu {
             globals,
             clouds,
             level,
-            include_str!("sky.wgsl"),
+            &crate::engine::clouds::specialise(include_str!("sky.wgsl"), cloud_path),
         ))
     }
 }

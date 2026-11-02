@@ -234,12 +234,15 @@ const CLOUD_SCALE: f32 = 0.0022;
 /// Where the drift wraps, in those units, so a session left running for a
 /// week does not sample the picture at a coordinate a float cannot hold.
 ///
-/// **Thirteen tiles, and not one.** The wrap has to land the deck exactly on
+/// **Thirteen tiles, and not one.** The wrap has to land the cloud exactly on
 /// itself: a whole number of tiles of the picture (`CLOUD_TILE`, six, in
-/// `sky.wgsl`) *and* a whole number of the grid's cells (`CLOUD_PIXEL`,
-/// 0.026) -- one tile is 230.8 cells, so wrapping at six jumped every cloud a
-/// fraction of a cell sideways every few minutes of storm. Seventy-eight is
-/// three thousand cells.
+/// `sky.wgsl`) *and* of the volume's noise (`NOISE_TILES`, two a unit, so a
+/// tile is half a unit: seventy-eight is a hundred and fifty-six of them).
+/// It was chosen when the deck was drawn on a grid of cells 0.026 across,
+/// which six was not a whole number of -- wrapping there jumped every cloud
+/// a fraction of a cell sideways every few minutes of storm. The grid is
+/// gone (`engine::clouds`); the noise is why the number still has to be
+/// chosen and not just be a tile.
 const CLOUD_WRAP: f32 = 78.0;
 
 /// How fast the deck runs, in blocks a second: a floor that even a dead

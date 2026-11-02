@@ -675,7 +675,7 @@ impl<'a> Rig<'a> {
         let steps = Quality::ALL
             .iter()
             .map(|&quality| {
-                let look = LookPipelines::new(device, &config, &terrain_layout, &sky_layout, &water_layout, multisample, quality, AtlasSplit::ONE);
+                let look = LookPipelines::new(device, &config, &terrain_layout, &sky_layout, &water_layout, multisample, quality, AtlasSplit::ONE, None);
                 let map = ShadowMap::new(
                     device,
                     &globals_layout,

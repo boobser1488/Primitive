@@ -13,10 +13,10 @@
 // because it is not an optimisation of the work -- it is less of it.
 //
 // What it costs is detail the sky has very little of. The gradient and
-// the clouds survive it almost exactly: the clouds are already drawn on
-// a grid about twelve blocks square, which is far coarser than a pixel.
-// Stars, and the rims of the sun and the moon, are the things that
-// soften -- which is why this is a setting rather than a decision.
+// the clouds survive it almost exactly: the clouds are soft, and the
+// volume's own picture is smaller still (`engine::clouds`). Stars, and the
+// rims of the sun and the moon, are the things that soften -- which is why
+// this is a setting rather than a decision.
 
 @group(0) @binding(0)
 var sky_texture: texture_2d<f32>;
@@ -59,11 +59,14 @@ fn fs_blit(in: BlitOut) -> @location(0) vec4<f32> {
     //
     // This was the bare linear fetch, and a linear stretch of a third is a
     // ramp three screen pixels wide across every edge in the small picture.
-    // The clouds are drawn on a hard grid (`CLOUD_PIXEL`) in three flat
-    // tones -- pixel art, like every texture in the game -- and stretched
-    // that way at MEDIUM, the desktop default, every cloud's outline and
-    // every step of its shading came out as a soft staircase: the deck was
-    // the one blurred thing in a frame of sharp texels ("мыло"). Nearest
+    // The clouds were drawn on a hard grid in three flat tones then --
+    // pixel art, like every texture in the game -- and stretched that way
+    // at MEDIUM, the desktop default, every cloud's outline and every step
+    // of its shading came out as a soft staircase: the deck was the one
+    // blurred thing in a frame of sharp texels ("мыло"). The clouds are
+    // soft now (`engine::clouds`), and a soft edge enlarged this way is a
+    // run of plateaus a small pixel wide; the stars and the moon are why
+    // the squares stay. Nearest
     // would keep the squares and crawl at their edges as the view turns;
     // this is the usual way pixel art is enlarged by a fraction -- the
     // coordinate is held on the middle of its texel everywhere but the

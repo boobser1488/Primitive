@@ -1,0 +1,377 @@
+use super::*;
+use crate::engine::camera::Camera;
+use crate::engine::lighting::Quality;
+use crate::engine::renderer::offscreen_repro::{
+    draw_scene, OFFSCREEN_CLOUDS, OFFSCREEN_LIT, OFFSCREEN_PASS_MS, OFFSCREEN_SKY_SOURCE, OFFSCREEN_TIME_PASSES,
+};
+use crate::engine::sky::Sky;
+use crate::engine::texture::TextureManager;
+use crate::settings::ClientSettings;
+use glam::DVec3;
+
+const SKY: &str = include_str!("sky.wgsl");
+
+fn body<'a>(source: &'a str, head: &str) -> &'a str {
+    source.split(head).nth(1).unwrap_or_else(|| panic!("sky.wgsl has no `{head}`")).split("\n}\n").next().unwrap()
+}
+
+/// **The noise repeats without a seam**: the march tiles it across the
+/// whole sky, and a seam would be a straight line through every cloud at
+/// every tile, two hundred blocks apart. Across the wrap, neighbouring
+/// texels differ no more than neighbours anywhere else do.
+#[test]
+fn the_cloud_noise_tiles_without_a_seam() {
+    let side = NOISE_SIDE as usize;
+    let texels = noise_texels(NOISE_SIDE);
+    let at = |x: usize, y: usize, z: usize, c: usize| f32::from(texels[((z * side + y) * side + x) * 4 + c]);
+    for c in 0..4 {
+        let (mut inside, mut across) = (0.0f32, 0.0f32);
+        for z in 0..side {
+            for y in 0..side {
+                across = across.max((at(side - 1, y, z, c) - at(0, y, z, c)).abs());
+                for x in 0..side - 1 {
+                    inside = inside.max((at(x + 1, y, z, c) - at(x, y, z, c)).abs());
+                }
+            }
+        }
+        assert!(across <= inside, "channel {c} jumps {across} across the wrap and at most {inside} inside the tile");
+        let spread = texels.iter().skip(c).step_by(4).map(|&v| v as f32).fold((255.0f32, 0.0f32), |(lo, hi), v| (lo.min(v), hi.max(v)));
+        assert!(spread.1 - spread.0 > 120.0, "channel {c} is nearly flat: {spread:?}");
+    }
+}
+
+/// The volume is a desktop's at Balanced and up; a phone on GLES and the
+/// Simple step keep the deck.
+#[test]
+fn a_phone_and_the_simple_step_draw_the_deck_and_the_rest_the_volume() {
+    for quality in Quality::ALL {
+        assert_eq!(default_path(quality, wgpu::Backend::Gl), CloudPath::Flat, "{quality:?} on GLES");
+    }
+    assert_eq!(default_path(Quality::Simple, wgpu::Backend::Vulkan), CloudPath::Flat);
+    assert_eq!(default_path(Quality::Balanced, wgpu::Backend::Vulkan), CloudPath::Volume);
+    assert_eq!(default_path(Quality::High, wgpu::Backend::Dx12), CloudPath::Volume);
+}
+
+/// **The glare asks the cloud the sky draws.** The volume's switch is the
+/// one line `specialise` rewrites, and `cloud_cover` marches the volume
+/// through the same `cloud_density` the sky's march does -- so a tower the
+/// deck does not have still hides the flare.
+#[test]
+fn the_sky_and_the_glare_march_the_same_cloud() {
+    assert_eq!(specialise(SKY, CloudPath::Flat), SKY);
+    let volume = specialise(SKY, CloudPath::Volume);
+    assert!(volume.contains("const CLOUD_VOLUME: u32 = 1u;"));
+    let source = SKY.replace("\r\n", "\n");
+    assert!(body(&source, "fn cloud_cover(").contains("volume_cover(dir)"), "the glare no longer asks the volume");
+    assert!(body(&source, "fn volume_cover(").contains("cloud_density("), "the glare's volume is not the sky's");
+    assert!(body(&source, "fn cloud_march(").contains("cloud_density("), "the sky's march is not through cloud_density");
+    // ...and the deck and the volume read one plan.
+    assert!(body(&source, "fn deck_at(").contains("cloud_plan_at("), "the deck reads its own plan");
+    assert!(body(&source, "fn cloud_density(").contains("cloud_plan_at("), "the volume reads its own plan");
+}
+
+/// **No grid, no rounded tones and no warp in the deck.** The grid made
+/// every edge a staircase of slanted bands, the tones three contour lines
+/// through every cloud, and the warp curled every outline into the same
+/// swirl. Read as source, as the other deck tests are, so they cannot come
+/// back without this going red.
+#[test]
+fn the_deck_is_drawn_from_a_smooth_field_and_not_a_grid() {
+    let source = SKY.replace("\r\n", "\n");
+    assert!(!source.contains("CLOUD_PIXEL"), "the cloud grid is back");
+    assert!(!source.contains("floor(shadow * 3.0"), "the deck's shade is rounded to tones again");
+    assert!(!source.contains("cloud_field(at * 2.1"), "the deck is warped again");
+    let deck = body(&source, "fn deck_at(");
+    let cut = deck.lines().find(|l| l.contains("deck.amount = smoothstep(")).expect("the deck's cut");
+    let numbers: Vec<f32> = cut
+        .split(['(', ')', ','])
+        .filter_map(|part| part.trim().rsplit(' ').next().and_then(|n| n.parse::<f32>().ok()))
+        .collect();
+    assert!(numbers.len() >= 2 && numbers[0] + numbers[1] >= 0.09, "the deck's cut is narrow enough to step again: {cut}");
+}
+
+// ---- the pictures ----
+
+// A width of a whole number of 64 pixels: `draw_scene` reads the frame back
+// in rows of 256 bytes.
+const SIZE: (u32, u32) = (512, 288);
+
+struct Rig {
+    device: &'static wgpu::Device,
+    queue: &'static wgpu::Queue,
+    textures: TextureManager,
+    settings: ClientSettings,
+}
+
+fn rig(lighting: Quality) -> Option<Rig> {
+    let (device, queue) = crate::engine::test_gpu()?;
+    let mut settings = ClientSettings { lighting, cloudiness: 0.6, ..ClientSettings::default() };
+    settings.sanitize();
+    let assets = std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets"));
+    let textures = TextureManager::load(device, queue, assets, settings.anisotropy).expect("textures load");
+    Some(Rig { device, queue, textures, settings })
+}
+
+impl Rig {
+    /// The sky alone from `eye`, `(yaw, pitch)` in degrees, through the
+    /// real sky pipelines at `path`. No terrain: every pixel is sky.
+    fn shot(&self, sky: &Sky, eye: DVec3, (yaw, pitch): (f32, f32), size: (u32, u32), path: CloudPath) -> image::RgbaImage {
+        let mut camera = Camera::new(eye, size.0 as f32 / size.1 as f32);
+        camera.yaw = yaw.to_radians();
+        camera.pitch = pitch.to_radians();
+        camera.fov_y_radians = self.settings.fov_degrees.to_radians();
+        OFFSCREEN_CLOUDS.with(|c| c.set(Some(path)));
+        OFFSCREEN_LIT.with(|c| c.set(true));
+        let picture = draw_scene(
+            self.device,
+            self.queue,
+            &self.textures,
+            &self.settings,
+            &camera,
+            sky,
+            &[],
+            size,
+            include_str!("shader.wgsl"),
+            None,
+            None,
+            false,
+            1,
+        );
+        OFFSCREEN_CLOUDS.with(|c| c.set(None));
+        OFFSCREEN_LIT.with(|c| c.set(false));
+        picture
+    }
+}
+
+fn luma(p: &image::Rgba<u8>) -> f32 {
+    0.2126 * p[0] as f32 + 0.7152 * p[1] as f32 + 0.0722 * p[2] as f32
+}
+
+/// The mean brightness of the pixels where `cloudy` differs from `clear`
+/// -- the cloud's own pixels -- and how many there were.
+fn cloud_luma(cloudy: &image::RgbaImage, clear: &image::RgbaImage) -> (f32, usize) {
+    let (mut sum, mut count) = (0.0, 0);
+    for (a, b) in cloudy.pixels().zip(clear.pixels()) {
+        if (luma(a) - luma(b)).abs() > 12.0 {
+            sum += luma(a);
+            count += 1;
+        }
+    }
+    (sum / count.max(1) as f32, count)
+}
+
+/// **A cloud's belly is darker than its sunlit top.** The same clouds at
+/// noon, looked up at from under the slab and down on from over it: the
+/// sky lights the tops and the sun the upper faces, and the ground lights
+/// nothing, so the base a player sees from the meadow is grey and the
+/// field a player sees from a peak above it is white.
+#[test]
+fn a_cloud_s_belly_is_darker_than_its_sunlit_top() {
+    let Some(mut rig) = rig(Quality::High) else {
+        println!("no GPU adapter on this machine; skipping");
+        return;
+    };
+    let sky = Sky::new(0.5, 900.0);
+    let below = DVec3::new(0.5, 90.0, 0.5);
+    let above = DVec3::new(0.5, 420.0, 0.5);
+    let shoot = |rig: &Rig, eye, pitch| rig.shot(&sky, eye, (30.0, pitch), SIZE, CloudPath::Volume);
+    let (up, down) = (shoot(&rig, below, 80.0), shoot(&rig, above, -80.0));
+    rig.settings.cloudiness = 0.0;
+    let (clear_up, clear_down) = (shoot(&rig, below, 80.0), shoot(&rig, above, -80.0));
+    let (belly, belly_pixels) = cloud_luma(&up, &clear_up);
+    let (top, top_pixels) = cloud_luma(&down, &clear_down);
+    let enough = (SIZE.0 * SIZE.1 / 10) as usize;
+    assert!(belly_pixels > enough && top_pixels > enough, "too little cloud to judge: {belly_pixels} and {top_pixels} pixels");
+    assert!(belly < top * 0.92, "the belly ({belly:.0}) is not darker than the top ({top:.0})");
+}
+
+/// **The deck has no step along its edge.** The staircase was a jump of
+/// tens of levels between one band and the next; a soft cut across a
+/// smooth field changes by a few levels a pixel. Every pair of neighbours
+/// in a frame of fair-weather deck, away from the sun's disc.
+#[test]
+fn the_flat_deck_has_no_step_along_its_edge() {
+    let Some(rig) = rig(Quality::Simple) else {
+        println!("no GPU adapter on this machine; skipping");
+        return;
+    };
+    let sky = Sky::new(0.42, 900.0);
+    let picture = rig.shot(&sky, DVec3::new(0.5, 90.0, 0.5), (90.0, 35.0), SIZE, CloudPath::Flat);
+    let mut worst = 0.0f32;
+    for y in 0..SIZE.1 {
+        for x in 1..SIZE.0 {
+            worst = worst.max((luma(picture.get_pixel(x, y)) - luma(picture.get_pixel(x - 1, y))).abs());
+        }
+    }
+    for y in 1..SIZE.1 {
+        for x in 0..SIZE.0 {
+            worst = worst.max((luma(picture.get_pixel(x, y)) - luma(picture.get_pixel(x, y - 1))).abs());
+        }
+    }
+    assert!(worst <= 14.0, "two neighbouring pixels of the deck differ by {worst:.0} levels of 255");
+}
+
+/// **A cloud at night is dim, drawn either way**: a little lighter than
+/// the sky behind it, never the lamp-lit ceiling it once was (see
+/// `cloud_in_air`). Midnight, the deck and the volume over the same field.
+#[test]
+fn a_night_cloud_is_dim_in_the_volume_as_in_the_deck() {
+    let Some(mut rig) = rig(Quality::High) else {
+        println!("no GPU adapter on this machine; skipping");
+        return;
+    };
+    let sky = Sky::new(0.0, 900.0);
+    let eye = DVec3::new(0.5, 90.0, 0.5);
+    let look = (0.0, 60.0);
+    let deck = rig.shot(&sky, eye, look, SIZE, CloudPath::Flat);
+    let volume = rig.shot(&sky, eye, look, SIZE, CloudPath::Volume);
+    rig.settings.cloudiness = 0.0;
+    let clear = rig.shot(&sky, eye, look, SIZE, CloudPath::Flat);
+    let sky_luma = clear.pixels().map(luma).sum::<f32>() / (SIZE.0 * SIZE.1) as f32;
+    // The cloud's own pixels, not the brightest: the moon and the stars are
+    // in this frame too, and the moon is meant to be the brightest thing in
+    // a night sky.
+    for (name, picture) in [("deck", &deck), ("volume", &volume)] {
+        let (cloud, pixels) = cloud_luma(picture, &clear);
+        assert!(pixels > (SIZE.0 * SIZE.1 / 20) as usize, "too little night {name} to judge: {pixels} pixels");
+        assert!(
+            cloud < sky_luma * 2.5 + 8.0,
+            "the night {name} is {cloud:.0} over a sky of {sky_luma:.0}: a lamp-lit ceiling again"
+        );
+    }
+}
+
+// ---- the tools ----
+
+/// The sky's source before the volume, for the "before" pictures: the file
+/// `CLOUDS_BEFORE_SKY` names (`git show content-1.5:primitive_client/src/
+/// engine/sky.wgsl > ...`), or none.
+fn before_sky() -> Option<String> {
+    std::env::var("CLOUDS_BEFORE_SKY").ok().map(|path| std::fs::read_to_string(path).expect("CLOUDS_BEFORE_SKY reads"))
+}
+
+/// **The clouds, photographed**: the sky alone from a meadow's height at
+/// `look_repro`'s four hours and four bearings looking up (pitch 30), a
+/// sunset toward the sun and away from it, rain and a night -- before (the
+/// deck as it was, `CLOUDS_BEFORE_SKY`), the deck now, and the volume.
+/// `CLOUDS_ONLY=<part of a name>` takes the seats that match.
+///
+/// ```text
+/// CLOUDS_BEFORE_SKY=<old sky.wgsl> GPU_REPRO_DIR=<absolute dir> \
+///     cargo test -p primitive_client --profile quick --lib \
+///     what_the_clouds_look_like -- --ignored --nocapture
+/// ```
+#[test]
+#[ignore = "a tool: needs a GPU; writes the clouds' before-and-after"]
+fn what_the_clouds_look_like() {
+    let Some(rig) = rig(Quality::High) else {
+        println!("no GPU adapter on this machine; skipping");
+        return;
+    };
+    let out = std::env::var("GPU_REPRO_DIR").unwrap_or_else(|_| ".".to_string());
+    std::fs::create_dir_all(&out).expect("output directory");
+    let size = (1280, 720);
+    let eye = DVec3::new(0.5, 90.0, 0.5);
+    let before = before_sky();
+    let make = |hour: f32, rain: bool| {
+        let mut sky = Sky::new(hour, 900.0);
+        if rain {
+            sky.set_weather(primitive_shared::weather::Weather::Rain);
+            for _ in 0..400 {
+                sky.tick(0.5);
+            }
+        }
+        sky
+    };
+    let mut seats: Vec<(String, f32, bool, (f32, f32))> = Vec::new();
+    for (hour_name, hour) in [("noon", 0.5f32), ("morning", 0.40), ("golden", 0.30), ("dusk", 0.24)] {
+        for (bearing, yaw) in [("n", -90.0f32), ("e", 0.0), ("s", 90.0), ("w", 180.0)] {
+            seats.push((format!("{hour_name}_{bearing}_up30"), hour, false, (yaw, 30.0)));
+        }
+    }
+    // The evening sun stands in the west (yaw 180).
+    seats.push(("sunset_w_up20".into(), 0.735, false, (180.0, 20.0)));
+    seats.push(("sunset_e_up30".into(), 0.735, false, (0.0, 30.0)));
+    for (bearing, yaw) in [("n", -90.0f32), ("e", 0.0)] {
+        seats.push((format!("rain_{bearing}_up25"), 0.45, true, (yaw, 25.0)));
+    }
+    seats.push(("night_e_up40".into(), 0.95, false, (0.0, 40.0)));
+    let only = std::env::var("CLOUDS_ONLY").unwrap_or_default();
+    for (name, hour, rain, look) in &seats {
+        if !name.contains(only.as_str()) {
+            continue;
+        }
+        let sky = make(*hour, *rain);
+        let look = *look;
+        let sky = &sky;
+        if let Some(old) = &before {
+            OFFSCREEN_SKY_SOURCE.with(|s| *s.borrow_mut() = Some(old.clone()));
+            rig.shot(sky, eye, look, size, CloudPath::Flat).save(format!("{out}/{name}_before.png")).expect("png");
+            OFFSCREEN_SKY_SOURCE.with(|s| *s.borrow_mut() = None);
+        }
+        rig.shot(sky, eye, look, size, CloudPath::Flat).save(format!("{out}/{name}_deck.png")).expect("png");
+        rig.shot(sky, eye, look, size, CloudPath::Volume).save(format!("{out}/{name}_volume.png")).expect("png");
+        println!("{name}");
+    }
+}
+
+/// **What the clouds cost**, on the card's clock: the sky pass (the main
+/// pass with nothing in it but the sky) and the volume's march, at
+/// 1920x1080, from three seats -- the horizon, a little up and straight up
+/// -- interleaved round by round and the median of each taken.
+///
+/// ```text
+/// cargo test -p primitive_client --profile quick --lib \
+///     what_the_clouds_cost -- --ignored --nocapture
+/// ```
+///
+/// `CLOUDS_BEFORE_SKY` adds the deck as it was. See `MARCH_SCALE` for what
+/// it said.
+#[test]
+#[ignore = "a tool: needs a GPU with timestamps; prices the clouds"]
+fn what_the_clouds_cost() {
+    let Some(rig) = rig(Quality::High) else {
+        println!("no GPU adapter on this machine; skipping");
+        return;
+    };
+    if !rig.device.features().contains(wgpu::Features::TIMESTAMP_QUERY) {
+        println!("this card has no timestamps; skipping");
+        return;
+    }
+    let size = (1920, 1080);
+    let sky = Sky::new(0.42, 900.0);
+    let eye = DVec3::new(0.5, 90.0, 0.5);
+    let before = before_sky();
+    let rounds: usize = std::env::var("CLOUDS_ROUNDS").ok().and_then(|v| v.parse().ok()).unwrap_or(20);
+    let mut kinds: Vec<(&str, CloudPath, bool)> = vec![("deck", CloudPath::Flat, false), ("volume", CloudPath::Volume, false)];
+    if before.is_some() {
+        kinds.insert(0, ("before", CloudPath::Flat, true));
+    }
+    for (seat, pitch) in [("horizon", 5.0f32), ("up 30", 30.0), ("overhead", 80.0)] {
+        let mut times: Vec<(Vec<f64>, Vec<f64>)> = vec![(Vec::new(), Vec::new()); kinds.len()];
+        for round in 0..rounds + 3 {
+            for (i, (_, path, old)) in kinds.iter().enumerate() {
+                OFFSCREEN_SKY_SOURCE.with(|s| *s.borrow_mut() = if *old { before.clone() } else { None });
+                OFFSCREEN_TIME_PASSES.with(|t| t.set(true));
+                OFFSCREEN_PASS_MS.with(|t| t.set((None, None)));
+                rig.shot(&sky, eye, (20.0, pitch), size, *path);
+                OFFSCREEN_TIME_PASSES.with(|t| t.set(false));
+                OFFSCREEN_SKY_SOURCE.with(|s| *s.borrow_mut() = None);
+                let (march, main) = OFFSCREEN_PASS_MS.with(std::cell::Cell::get);
+                // The first rounds wake the card; they are not measured.
+                if round >= 3 {
+                    times[i].0.push(march.unwrap_or(0.0));
+                    times[i].1.push(main.expect("the main pass was timed"));
+                }
+            }
+        }
+        let median = |v: &mut Vec<f64>| {
+            v.sort_by(f64::total_cmp);
+            v[v.len() / 2]
+        };
+        for ((name, _, _), (march, main)) in kinds.iter().zip(times.iter_mut()) {
+            let (m, s) = (median(march), median(main));
+            println!("{seat:>8} {name:>7}: march {m:5.3} ms, sky pass {s:5.3} ms, together {:5.3} ms", m + s);
+        }
+    }
+}

@@ -10739,6 +10739,25 @@ fn draw_menu_backdrop(
 }
 
 thread_local! {
+    /// Which cloud layer a tool draws (`engine::clouds`), or `None` for what
+    /// the settings' lighting step would draw on a desktop.
+    /// `DRAW_SCENE_CLOUDS=flat|volume` says the same from the environment.
+    pub(crate) static OFFSCREEN_CLOUDS: std::cell::Cell<Option<crate::engine::clouds::CloudPath>> =
+        const { std::cell::Cell::new(None) };
+    /// The sky's source, for a tool drawing another sky than this build's:
+    /// the "before" of a before-and-after, out of git. `DRAW_SCENE_SKY_FROM=
+    /// <file>` says the same from the environment, and is also how a shader
+    /// edit is looked at without a rebuild.
+    pub(crate) static OFFSCREEN_SKY_SOURCE: std::cell::RefCell<Option<String>> = const { std::cell::RefCell::new(None) };
+    /// Set, and the next `draw_scene` on this thread times its passes on the
+    /// card's clock: the clouds' march and the first main pass, in
+    /// milliseconds, into `OFFSCREEN_PASS_MS`. Where the device has no
+    /// timestamps both stay `None`.
+    pub(crate) static OFFSCREEN_TIME_PASSES: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    pub(crate) static OFFSCREEN_PASS_MS: std::cell::Cell<(Option<f64>, Option<f64>)> = const { std::cell::Cell::new((None, None)) };
+}
+
+thread_local! {
     /// `DRAW_SCENE_CUTOUT_PREPASS` for a test, which cannot set the
     /// environment without racing every other test in the binary.
     pub(crate) static CUTOUT_PREPASS_HERE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
@@ -11091,13 +11110,36 @@ pub(crate) fn draw_scene_in_water(
         label: Some("menu backdrop chunk shader"),
         source: wgpu::ShaderSource::Wgsl(chunk_source.into()),
     });
+    let sky_text: String = OFFSCREEN_SKY_SOURCE
+        .with(|source| source.borrow().clone())
+        .or_else(|| {
+            std::env::var("DRAW_SCENE_SKY_FROM")
+                .ok()
+                .map(|path| std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("DRAW_SCENE_SKY_FROM={path}: {e}")))
+        })
+        .unwrap_or_else(|| include_str!("sky.wgsl").to_string());
+    // A sky from before the volume has no volume to draw.
+    let cloud_path = if sky_text.contains("fn fs_sky_volume(") {
+        use crate::engine::clouds::CloudPath;
+        OFFSCREEN_CLOUDS
+            .with(std::cell::Cell::get)
+            .or_else(|| match std::env::var("DRAW_SCENE_CLOUDS").as_deref() {
+                Ok("volume") => Some(CloudPath::Volume),
+                Ok("flat") => Some(CloudPath::Flat),
+                _ => None,
+            })
+            .unwrap_or_else(|| crate::engine::clouds::default_path(settings.lighting, wgpu::Backend::Vulkan))
+    } else {
+        crate::engine::clouds::CloudPath::Flat
+    };
+    let volume_on = cloud_path == crate::engine::clouds::CloudPath::Volume;
     let sky_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
         label: Some("menu backdrop sky shader"),
         // Graded or not with the frame: see `engine::opt::graded`.
         source: wgpu::ShaderSource::Wgsl(crate::engine::opt::graded(if lit {
-            settings.lighting.specialise(include_str!("sky.wgsl"))
+            settings.lighting.specialise(&sky_text)
         } else {
-            include_str!("sky.wgsl").into()
+            sky_text.as_str().into()
         })),
     });
 
@@ -11199,9 +11241,20 @@ pub(crate) fn draw_scene_in_water(
         bind_group_layouts: &[&globals_layout, &cloud_layout],
         push_constant_ranges: &[],
     });
+    // The volume as the frame draws it (`engine::clouds`): its picture, the
+    // march into it, and the sky that lays it over the clear sky.
+    let volume_layout = crate::engine::clouds::CloudVolume::layout(device);
+    let sky_volume_layout =
+        crate::engine::clouds::CloudVolume::sky_layout(device, &globals_layout, &cloud_layout, &volume_layout);
+    let volume = volume_on.then(|| {
+        (
+            crate::engine::clouds::CloudVolume::new(device, &volume_layout, (width, height)),
+            crate::engine::clouds::CloudVolume::march_pipeline(device, &sky_shader, &sky_layout),
+        )
+    });
     let sky_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
         label: Some("menu backdrop sky pipeline"),
-        layout: Some(&sky_layout),
+        layout: Some(if volume_on { &sky_volume_layout } else { &sky_layout }),
         vertex: wgpu::VertexState {
             module: &sky_shader,
             entry_point: "vs_sky",
@@ -11209,7 +11262,7 @@ pub(crate) fn draw_scene_in_water(
         },
         fragment: Some(wgpu::FragmentState {
             module: &sky_shader,
-            entry_point: "fs_sky",
+            entry_point: if volume_on { "fs_sky_volume" } else { "fs_sky" },
             targets: &[Some(wgpu::ColorTargetState {
                 format,
                 blend: Some(wgpu::BlendState::REPLACE),
@@ -11520,6 +11573,30 @@ pub(crate) fn draw_scene_in_water(
     if let Some(pipeline) = dome_pipeline.as_ref().filter(|_| !submerged) {
         reflection.take_sky(&mut encoder, pipeline, &globals_bind, &cloud_bind);
     }
+    // Four stamps on the card's clock: either side of the march, either
+    // side of the first main pass (`OFFSCREEN_TIME_PASSES`).
+    let stamps = (OFFSCREEN_TIME_PASSES.with(std::cell::Cell::get)
+        && device.features().contains(wgpu::Features::TIMESTAMP_QUERY))
+    .then(|| {
+        device.create_query_set(&wgpu::QuerySetDescriptor {
+            label: Some("draw_scene pass times"),
+            ty: wgpu::QueryType::Timestamp,
+            count: 4,
+        })
+    });
+    if let Some((volume, pipeline)) = &volume {
+        volume.march(
+            &mut encoder,
+            pipeline,
+            &globals_bind,
+            &cloud_bind,
+            stamps.as_ref().map(|set| wgpu::RenderPassTimestampWrites {
+                query_set: set,
+                beginning_of_pass_write_index: Some(0),
+                end_of_pass_write_index: Some(1),
+            }),
+        );
+    }
     {
         let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
             label: Some("menu backdrop pass"),
@@ -11558,7 +11635,11 @@ pub(crate) fn draw_scene_in_water(
                 }),
                 stencil_ops: None,
             }),
-            timestamp_writes: None,
+            timestamp_writes: stamps.as_ref().map(|set| wgpu::RenderPassTimestampWrites {
+                query_set: set,
+                beginning_of_pass_write_index: Some(2),
+                end_of_pass_write_index: Some(3),
+            }),
             occlusion_query_set: None,
         });
 
@@ -11612,6 +11693,9 @@ pub(crate) fn draw_scene_in_water(
                 pass.set_pipeline(&sky_pipeline);
                 pass.set_bind_group(0, &globals_bind, &[]);
                 pass.set_bind_group(1, &cloud_bind, &[]);
+                if let Some((volume, _)) = &volume {
+                    pass.set_bind_group(2, &volume.bind_group, &[]);
+                }
                 pass.draw(0..3, 0..1);
                 continue;
             }
@@ -11683,6 +11767,39 @@ pub(crate) fn draw_scene_in_water(
             }
             }
         }
+    }
+
+    // The pass times, read straight back: the stamps are resolved into a
+    // buffer in this encoder's tail, and the frame is waited for below
+    // anyway.
+    if let Some(set) = &stamps {
+        let resolve = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("draw_scene stamps"),
+            size: 512,
+            usage: wgpu::BufferUsages::QUERY_RESOLVE | wgpu::BufferUsages::COPY_SRC,
+            mapped_at_creation: false,
+        });
+        let read = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("draw_scene stamps read"),
+            size: 512,
+            usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        // Only the stamps that were written -- a query never written is
+        // undefined to resolve -- each pair at its own 256 bytes, the
+        // alignment a resolve wants.
+        if volume.is_some() {
+            encoder.resolve_query_set(set, 0..2, &resolve, 0);
+        }
+        encoder.resolve_query_set(set, 2..4, &resolve, 256);
+        encoder.copy_buffer_to_buffer(&resolve, 0, &read, 0, 512);
+        queue.submit(std::iter::once(std::mem::replace(&mut encoder, device.create_command_encoder(&Default::default())).finish()));
+        read.slice(..).map_async(wgpu::MapMode::Read, |_| {});
+        device.poll(wgpu::Maintain::Wait);
+        let ticks: Vec<u64> = bytemuck::cast_slice(&read.slice(..).get_mapped_range()).to_vec();
+        let period = f64::from(queue.get_timestamp_period()) / 1.0e6;
+        let span = |a: usize, b: usize| (ticks[b] > ticks[a]).then(|| (ticks[b] - ticks[a]) as f64 * period);
+        OFFSCREEN_PASS_MS.with(|out| out.set((volume.as_ref().and_then(|_| span(0, 1)), span(32, 33))));
     }
 
     // **What the water's reflection costs, stage by stage, on this frame.**

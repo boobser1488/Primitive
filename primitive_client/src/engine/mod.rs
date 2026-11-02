@@ -70,6 +70,7 @@ pub use bad_engine_render::arena;
 #[cfg(test)]
 mod arena_world_cost_tests;
 pub mod breeze;
+pub mod clouds;
 pub use bad_engine_render::{camera, capture};
 pub mod critters;
 pub mod curvature;
