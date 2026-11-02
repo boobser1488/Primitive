@@ -1173,6 +1173,16 @@ fn step_one(item: &mut Item, world: &World, dt: f32, wind: (f32, f32), heap: &He
     // crossing the wet pack makes a plan of was one throw.
     if wet > 0.0 {
         item.block = primitive_shared::wet::wetted(item.block);
+        // **...and a lit torch thrown or dropped into it goes out**
+        // (`types::doused_torch`): a fibre wad to the stick, a tarred one to
+        // the torch unlit. Any of it under, not the middle: a torch floats
+        // lying along the water, wad and all. It burnt on at the bottom of a
+        // pool, the one light in the world water did nothing to.
+        // The wear as the hand's would keep it (`Inventory::douse_torch`).
+        if let Some(out) = primitive_shared::types::doused_torch(item.block) {
+            item.damage = if primitive_shared::types::is_tarred_torch(out) { item.damage & primitive_shared::quality::WEAR_MASK } else { 0 };
+            item.block = out;
+        }
     }
     if wet > 0.0 {
         let ratio = primitive_shared::types::density(item.block)

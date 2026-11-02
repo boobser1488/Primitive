@@ -1562,6 +1562,28 @@ pub(crate) async fn tick_loop(ctx: Arc<Context>) {
                             // carried over -- see `types::TORCH_LIFE`.
                             let steps = (tick_duration.as_secs_f32() * 100.0) as u32;
                             let burn = state.inventory.burn_torch(slot, steps);
+                            // **Under water a torch goes out at once**
+                            // (`types::doused_torch`): a fibre wad drowned to
+                            // the stick, a tarred one put out whole and
+                            // relightable. "а что с факелами под водой?" --
+                            // a torch carried along the bed of a lake burnt
+                            // there as in the air.
+                            //
+                            // **By the head, not the waist** (`head_under`,
+                            // the breath's own question). A body wading or
+                            // swimming at the surface holds a torch up out of
+                            // the water, as anybody fording a river with one
+                            // does; a body with its head under has its arms
+                            // under with it. Rejected: the waist
+                            // (`swimming`), which put a torch out in the hand
+                            // of a player wading chest-deep with it held
+                            // over their head -- the very crossing a torch
+                            // is carried across a ford for.
+                            let doused = if burn == primitive_shared::inventory::TorchBurn::Burning && head_under {
+                                state.inventory.douse_torch(slot)
+                            } else {
+                                None
+                            };
                             // **The rain puts a torch out**, under an open
                             // sky and never under a roof: `rained_on` is the
                             // rain reaching this player, not merely falling.
@@ -1570,6 +1592,7 @@ pub(crate) async fn tick_loop(ctx: Arc<Context>) {
                             // Rolled per tick on the clock and the player, so
                             // it is the same storm on any host.
                             let drowned = burn == primitive_shared::inventory::TorchBurn::Burning
+                                && doused.is_none()
                                 && state.ambient.rained_on
                                 && state.inventory.block_in(slot).is_some_and(|held| {
                                     let storm = ctx.sky.lock().unwrap_or_else(|e| e.into_inner()).weather()
@@ -1580,15 +1603,26 @@ pub(crate) async fn tick_loop(ctx: Arc<Context>) {
                                     primitive_shared::injury::roll(seed) < chance
                                 })
                                 && state.inventory.put_out_torch(slot);
-                            (slot, burn == primitive_shared::inventory::TorchBurn::WentOut || drowned)
+                            let went_out = if burn == primitive_shared::inventory::TorchBurn::WentOut || drowned {
+                                Some(primitive_shared::types::BLOCK_TORCH_SPENT)
+                            } else {
+                                doused
+                            };
+                            // **And the owner is told**, by the snapshot every
+                            // other change to a pack goes out by. Nothing
+                            // marked the pack changed when a torch went out
+                            // here, so the hand went on drawing a flame the
+                            // server had put out -- in the rain, at the end of
+                            // the wad and under water alike -- until the pack
+                            // happened to change for some other reason.
+                            if went_out.is_some() {
+                                state.inventory_dirty = true;
+                            }
+                            (slot, went_out)
                         };
-                        if went_out {
-                            held_slot_changed(
-                                &ctx,
-                                handle.id,
-                                slot,
-                                Some(primitive_shared::types::BLOCK_TORCH_SPENT),
-                            );
+                        if let Some(now) = went_out {
+                            held_slot_changed(&ctx, handle.id, slot, Some(now));
+                            send_inventory(handle);
                         }
                     }
                     // Read before the player's lock is taken: the wildfire's
@@ -2567,7 +2601,11 @@ pub(crate) fn step_cells(ctx: &Arc<Context>, tick: u64, dt: f32) {
         if !carried.is_empty() {
             let mut items = ctx.items.lock().unwrap_or_else(|e| e.into_inner());
             for heap in carried {
-                let Some((handful, count)) = primitive_shared::build::handfuls_left(heap.block) else {
+                // ...or the stick of a torch the water floated off its wall
+                // (`wildfire::Doused::FloatsOff`): itself, one of it, which
+                // a heap's arithmetic has no answer for.
+                let stick = (heap.block == primitive_shared::types::BLOCK_TORCH_SPENT).then_some((heap.block, 1));
+                let Some((handful, count)) = primitive_shared::build::handfuls_left(heap.block).or(stick) else {
                     continue;
                 };
                 let centre = (heap.at.0 as f32 + 0.5, heap.at.1 as f32 + 0.25, heap.at.2 as f32 + 0.5);

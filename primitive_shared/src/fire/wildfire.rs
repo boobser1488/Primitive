@@ -939,6 +939,104 @@ pub fn is_standing_torch_top(block: BlockId) -> bool {
     matches!(block_kind(block), BLOCK_STANDING_TORCH_LIT | BLOCK_STANDING_TORCH_OUT)
 }
 
+// ---- a torch in the world, and the water ----
+//
+// "а что с факелами под водой?" -- nothing checked. A torch on a wall was a
+// tuft to the water (`types::can_be_displaced_by_falling`): the first eighth
+// of a flood wrote plain water over it, stick and all, with no drop and no
+// sound. A standing torch's lit top is a cube the water flowed round, and a
+// pole in a lake to the brim of its flame went on burning under the surface.
+
+/// **How high water has to stand beside a torch to reach its wad**, in eighths
+/// of the torch's cell: six, the top quarter, where the wad sits on a pole and
+/// on a wall alike. Water at the foot of a pole is not at its flame, and a
+/// pond lapping the bottom of a wall torch's cell is not either.
+pub const FLAME_EIGHTHS: u8 = 6;
+
+/// **What water does to a torch in the world when it reaches the wad.**
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Doused {
+    /// It goes out where it stands, as this: a standing torch's lit top,
+    /// whose pole is driven into the ground and does not move.
+    OutInPlace(BlockId),
+    /// **It floats off its wall**, and what the water has is the stick
+    /// (`types::BLOCK_TORCH_SPENT`), lit or burnt out before. A torch on a
+    /// wall is a stick set against the stone (`types::on_a_wall`), not a
+    /// bracket, and wood floats: the water that rises to the wad lifts it.
+    ///
+    /// Rejected: *out on its wall* (`BLOCK_WALL_TORCH_OUT` left in a flooded
+    /// cell). The cell would have to be the torch and the water at once, and
+    /// the only layer that says so (`held`) is read by the flow, the mesher and
+    /// the hand and by nothing that breathes or swims: a flooded gallery with
+    /// a torch every few blocks was a dry pocket of air at each of them to
+    /// breathe in, drawn as a hole in the water. Rejected too: *the stick
+    /// gone*, which is what the flood did before -- a torch quietly eaten.
+    FloatsOff,
+}
+
+/// What water reaching its wad does to the torch in this cell, or `None` for
+/// anything that is not a torch in the world the water can reach. A standing
+/// torch already out has nothing left to put out; a wall torch, lit or out, is
+/// a stick the water lifts either way.
+#[inline]
+pub fn doused(block: BlockId) -> Option<Doused> {
+    match block_kind(block) {
+        BLOCK_STANDING_TORCH_LIT => Some(Doused::OutInPlace(BLOCK_STANDING_TORCH_OUT)),
+        crate::types::BLOCK_WALL_TORCH | crate::types::BLOCK_WALL_TORCH_OUT => Some(Doused::FloatsOff),
+        _ => None,
+    }
+}
+
+/// **Does the water round a torch's cell reach its wad?** `beside` is the
+/// highest water standing in the four cells beside it, in eighths; `over`,
+/// whether the cell over it holds any. Water over the cell has the whole of
+/// it under; water beside it reaches the wad at [`FLAME_EIGHTHS`].
+#[inline]
+pub fn wad_under_water(beside: u8, over: bool) -> bool {
+    over || beside >= FLAME_EIGHTHS
+}
+
+/// ...asked of the world round `at`: the four cells beside it and the one
+/// over it. A cell nobody has loaded holds no water, which leaves a torch
+/// alight rather than drowning it on a guess.
+pub fn wad_under_water_at(at: (i32, i32, i32), block_at: impl Fn(i32, i32, i32) -> Option<BlockId>) -> bool {
+    let (x, y, z) = at;
+    let over = block_at(x, y + 1, z).is_some_and(crate::types::is_liquid);
+    let beside = [(1, 0), (-1, 0), (0, 1), (0, -1)]
+        .into_iter()
+        .filter_map(|(dx, dz)| block_at(x + dx, y, z + dz))
+        .map(crate::fluid::depth)
+        .max()
+        .unwrap_or(0);
+    wad_under_water(beside, over)
+}
+
+/// **Would this torch, put at `at`, have its wad under water at once?** The
+/// cell its flame is in -- the wall torch's own, a standing torch's top, a
+/// cell up -- holding water, or the water round that cell reaching the wad
+/// ([`wad_under_water_at`]). `None` for anything else, which is no torch.
+///
+/// **Refused rather than put out** (the placement asks this; the client too,
+/// so a refused torch never flickers onto the wall). A torch set up out is
+/// the burning wad in the hand spent on a misclick at the water's edge -- the
+/// misclick `types::layer_placement` already refuses a plant set into a
+/// plant for -- and a wall torch set up out would float off the next moment
+/// anyway. The campfire is no precedent either way: it is laid cold and lit
+/// after, so it never arrives in the water burning.
+pub fn drowns_where_placed(
+    placing: BlockId,
+    at: (i32, i32, i32),
+    block_at: impl Fn(i32, i32, i32) -> Option<BlockId>,
+) -> Option<bool> {
+    let flame = match block_kind(placing) {
+        crate::types::BLOCK_WALL_TORCH => at,
+        BLOCK_STANDING_TORCH => (at.0, at.1 + 1, at.2),
+        _ => return None,
+    };
+    let in_its_cell = block_at(flame.0, flame.1, flame.2).is_some_and(crate::types::is_liquid);
+    Some(in_its_cell || wad_under_water_at(flame, block_at))
+}
+
 /// Where the other cell of a standing torch is, and what a new one puts
 /// there: `types::bed_partner`'s contract for a pole. The top written for a
 /// pole is the lit one, because a torch is set up to be a light; whether a
