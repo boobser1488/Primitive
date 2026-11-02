@@ -16,10 +16,12 @@ would play a note:
   milliseconds so the start is a swell and not a click;
 * **not a bird.** The first takes sat at 1.85-2.4 kHz and leapt up into
   the second note in a few hundredths of a second: that is a songbird's
-  register and a songbird's gesture. These sit an octave-and-a-bit lower,
-  where a person whistles (1.2-1.7 kHz), and every move between pitches is
-  a slow slide of a tenth of a second or more -- no trill, no chirp, no
-  quick turn;
+  register and a songbird's gesture. It is the gesture that made the
+  bird: these sit lower, where a person whistles to be heard across a
+  clearing (1.45-1.95 kHz -- raised from 1.2-1.7, and each note held
+  longer, a call of a second and a half, when the owner asked for it
+  "длиннее и выше"), and every move between pitches is a slow slide of a
+  tenth of a second or more -- no trill, no chirp, no quick turn;
 * **no note is held still**: a slow wander of a few cents and a faint,
   slow tremble (a held breath is not a motor), and the second note sinks
   as the breath goes.
@@ -68,15 +70,15 @@ def swell(t, start, attack, hold, release):
 def take(seed):
     rng = np.random.default_rng(seed)
     jitter = lambda spread: 1.0 + spread * (rng.random() * 2.0 - 1.0)
-    base = 1300.0 * jitter(0.05)
+    base = 1550.0 * jitter(0.05)
     top = base * 1.26 * jitter(0.02)
     # Note one slides up from under its pitch to a third over it; a short
     # breath; note two starts at the top and slides down past where note
     # one began. Every slide a tenth of a second or more (see the doc).
-    n1_start, n1_attack, n1_hold, n1_release = 0.04, 0.04, 0.19 * jitter(0.12), 0.07
-    gap = 0.09 * jitter(0.25)
+    n1_start, n1_attack, n1_hold, n1_release = 0.04, 0.05, 0.34 * jitter(0.12), 0.09
+    gap = 0.11 * jitter(0.25)
     n2_start = n1_start + n1_attack + n1_hold + n1_release * 0.5 + gap
-    n2_attack, n2_hold, n2_release = 0.04, 0.24 * jitter(0.12), 0.22 * jitter(0.15)
+    n2_attack, n2_hold, n2_release = 0.05, 0.46 * jitter(0.12), 0.34 * jitter(0.15)
     length = n2_start + n2_attack + n2_hold + n2_release + 0.1
     n = int(length * RATE)
     t = np.arange(n) / RATE
