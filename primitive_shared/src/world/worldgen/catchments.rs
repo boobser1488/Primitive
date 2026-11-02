@@ -95,6 +95,7 @@ use std::cell::RefCell;
 use std::sync::{Arc, Mutex, OnceLock};
 
 use super::banks::{RiverBank, RiverCut};
+use super::valleys::{mid, reached, Piece, Valley};
 use super::scale::{Network, RiverOrder};
 use super::{hash2, smoothstep, TileStore, WorldGen, WorldKey, SEA_LEVEL};
 
@@ -127,12 +128,18 @@ pub(super) const SPRING: u16 = 6;
 
 /// A region's own nodes a side, and the ring of neighbours it keeps beyond
 /// them so a column at its edge reads every edge near it from one region.
+///
+/// **Seven, and it was five**: a column now reads the curve round the node
+/// *below* each node of its window (`valleys::Piece`), and the node below
+/// that for the curve's far end, from a window centred on the bent column,
+/// which may be a cell off its own -- three more than the look, and the
+/// ring kept is one wider than the halo.
 const CORE: i32 = 64;
-const HALO: i32 = 5;
+const HALO: i32 = 7;
 /// How far round a column's own node a column looks for an edge: the widest
 /// valley (`RIVER.valley`) and a whole link.
 const LOOK: i32 = 4;
-const _: () = assert!(LOOK < HALO, "a column looks past what its region keeps");
+const _: () = assert!(LOOK + 4 <= HALO + 1, "a column looks past what its region keeps");
 /// The margin a region is computed over: the cap, the ring it keeps, and one
 /// more whose own links are not known (its neighbours are outside).
 const MARGIN: i32 = REACH + HALO + 2;
@@ -190,10 +197,21 @@ pub(super) const CATCHMENT: RiverOrder = RiverOrder {
 /// (`trunks`), and the network that drains into them and into the sea.
 pub(super) const CATCHMENT_RIVERS: [RiverOrder; 2] = [super::trunks::TRUNK, CATCHMENT];
 
-/// How far a channel's line is pushed about, so a link is not a ruler line
-/// between two nodes: a wavelength and a reach in blocks. A third of a link
-/// wide, which bends a reach without ever taking it out of its valley.
-const BEND: (f64, f64) = (210.0, 40.0);
+/// How far a channel's line is pushed about, so a reach is not a smooth
+/// curve from one link's middle to the next: a wavelength, and how deep in
+/// an upland and on a lowland. **As deep as the country is low**: a lowland
+/// river wanders over its floodplain and a mountain stream runs straight
+/// down its gorge, which is a valley's floor as wide as its channel and no
+/// room to wander in. Forty blocks everywhere, as it was, put the mountain
+/// streams' bends through their own gorge walls.
+///
+/// The deepest is under a sixth of the wavelength, so the warp never folds
+/// a line back over itself (two channels where one was drawn).
+const BEND: (f64, f64, f64) = (300.0, 10.0, 46.0);
+
+/// The broad country's rise over the sea at which the bend is a lowland's,
+/// and at which it is an upland's.
+const BEND_LOWLAND: (f64, f64) = (10.0, 45.0);
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 struct Node {
@@ -231,6 +249,18 @@ impl Node {
             && self.acc >= SPRING
             && !self.outlet()
     }
+}
+
+/// One stretch of a channel (`WorldGen::spans`): its line, and from its
+/// start to its end how far from a brook to a river it is and how high the
+/// broad country under it stands.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct Span {
+    pub piece: Piece,
+    pub share: (f64, f64),
+    pub ground: (f64, f64),
+    /// A spring's first half link, which fades in.
+    pub spring: bool,
 }
 
 /// One region's nodes, with the ring round them. See the module note.
@@ -400,6 +430,16 @@ pub(super) struct Reach {
     /// From the column, as the line's bend sees it, to the nearest point of
     /// the line: where to step to stand on the water (`trunk_mouth`).
     pub toward: (f64, f64),
+    /// The lowest valley of every line near the column, as a height
+    /// (`valleys::Valley`, `valleys::reached`): the union of the valleys,
+    /// so two meeting at a confluence are one hollow and not a seam where
+    /// the nearest line changes.
+    pub carve: f64,
+    /// The floor of the nearest line's valley, for its dry bed.
+    pub floor: f64,
+    /// How many times its width the channel is here for being an estuary's
+    /// funnel (`trunks::Mouth`): one everywhere else.
+    pub funnel: f64,
 }
 
 /// How far from a brook to a river a node's count of country is, 0 .. 1: the
@@ -766,92 +806,140 @@ impl WorldGen {
     }
 
     fn reach_exact(&self, gx: i32, gz: i32) -> Option<Reach> {
-        // The line pushed about by a slow warp, the Earth's meander at a
-        // link's size: see `BEND`.
         let (x, z) = (f64::from(gx), f64::from(gz));
-        let (wavelength, reach) = BEND;
+        let node = f64::from(NODE);
+        // The region that owns the column's own cell, and the column in its
+        // frame: the same x a lap round, if the cell's index was.
+        let (cx, cz) = ((x / node).floor() as i32, (z / node).floor() as i32);
+        let (region, wx, _) = self.region_of(cx, cz);
+        let shift = f64::from((wx - cx) * NODE);
+        // The line pushed about by a slow warp (`BEND`), as deep as the
+        // country round the column is low: the four nodes round it, read
+        // as a bilinear patch so the depth has no seam, and nothing at all
+        // beside an outlet, where a channel has to end on the water it falls
+        // into and not a bend's depth to one side of it.
+        let (fx, fz) = ((x + shift) / node - 0.5, z / node - 0.5);
+        let (i0, k0) = (fx.floor() as i32, fz.floor() as i32);
+        let (u, v) = (fx - f64::from(i0), fz - f64::from(k0));
+        let mut low = 0.0;
+        let mut open = 0.0;
+        for (di, dk, w) in [(0, 0, (1.0 - u) * (1.0 - v)), (1, 0, u * (1.0 - v)), (0, 1, (1.0 - u) * v), (1, 1, u * v)] {
+            let n = region.at(i0 + di, k0 + dk);
+            low += w * smoothstep(BEND_LOWLAND.1, BEND_LOWLAND.0, n.ground - f64::from(SEA_LEVEL));
+            open += w * if n.outlet { 0.0 } else { 1.0 };
+        }
+        let (wavelength, upland, lowland) = BEND;
+        let depth = (upland + (lowland - upland) * low) * open;
         let (px, pz) = match self.lap() {
             Some(lap) => (
-                x + lap.noise2(&self.warp_noise, x, z, 1.0 / wavelength, (511.0, -511.0)) * reach,
-                z + lap.noise2(&self.warp_noise, x, z, 1.0 / wavelength, (-528.0, 528.0)) * reach,
+                x + lap.noise2(&self.warp_noise, x, z, 1.0 / wavelength, (511.0, -511.0)) * depth,
+                z + lap.noise2(&self.warp_noise, x, z, 1.0 / wavelength, (-528.0, 528.0)) * depth,
             ),
             None => (x, z),
         };
-        let (ix, iz) = (
-            (px / f64::from(NODE)).floor() as i32,
-            (pz / f64::from(NODE)).floor() as i32,
-        );
-        let (region, wx, wz) = self.region_of(ix, iz);
-        // The column in the region's frame: the same x a lap round, if the
-        // node's index was.
-        let px = px + f64::from((wx - ix) * NODE);
+        let p = (px + shift, pz);
+        let (ix, iz) = ((p.0 / node).floor() as i32, (p.1 / node).floor() as i32);
         let widest = RIVER.valley;
         let mut best: Option<(f64, Reach)> = None;
-        for dz in -LOOK..=LOOK {
-            for dx in -LOOK..=LOOK {
-                let node = region.at(wx + dx, wz + dz);
-                if !node.flows() {
-                    continue;
+        let mut carve = f64::INFINITY;
+        // **Every node whose link could bring a curve near**: a node's
+        // pieces lie round it and round the node it drains to, so the window
+        // is a node wider than the look (`HALO`).
+        for dz in -(LOOK + 1)..=LOOK + 1 {
+            for dx in -(LOOK + 1)..=LOOK + 1 {
+                let (ni, nk) = (ix + dx, iz + dz);
+                for Span { piece, share: (s0, s1), ground: (g0, g1), spring } in self.spans(&region, ni, nk).into_iter().flatten() {
+                    let reach_c = (p.0 - piece.c.0).hypot(p.1 - piece.c.1);
+                    if reach_c - piece.radius() > widest {
+                        continue;
+                    }
+                    let near = piece.nearest(p);
+                    if near.distance > widest {
+                        continue;
+                    }
+                    let share = lerp(s0, s1, near.s);
+                    let ground = lerp(g0, g1, near.s);
+                    let order = RiverOrder::between(share);
+                    let fade = smoothstep(
+                        f64::from(SEA_LEVEL) + order.fades.0,
+                        f64::from(SEA_LEVEL) + order.fades.1,
+                        ground,
+                    );
+                    // **A spring comes up, it does not start at full width**:
+                    // its first half link fades in.
+                    let wet = if spring { fade * smoothstep(0.0, 1.0, near.s) } else { fade };
+                    let valley = Valley::of(order.half_width, share, ground, wet);
+                    carve = carve.min(reached(valley.height_at(near.distance), near.distance, widest));
+                    // The nearest *for its width*: a column between a brook
+                    // and the river it joins belongs to the river sooner
+                    // than the blocks say.
+                    let rank = near.distance / order.half_width;
+                    if best.is_some_and(|(known, _)| known <= rank) {
+                        continue;
+                    }
+                    let (ex, ez) = near.along;
+                    let side = if ex * (p.1 - near.point.1) - ez * (p.0 - near.point.0) >= 0.0 { 1.0 } else { -1.0 };
+                    let fall = ((g0 - g1) / piece.length().max(1.0)).max(0.0);
+                    best = Some((
+                        rank,
+                        Reach {
+                            distance: near.distance,
+                            side,
+                            share,
+                            fade: wet,
+                            along: near.along,
+                            fall,
+                            toward: (near.point.0 - p.0, near.point.1 - p.1),
+                            carve: f64::INFINITY,
+                            floor: valley.floor,
+                            funnel: 1.0,
+                        },
+                    ));
                 }
-                let (lx, lz) = AROUND[node.down as usize];
-                let down = region.at(wx + dx + lx, wz + dz + lz);
-                // Into an outlet, on to where its water is (`Node::mouth`).
-                let (ax, az) = (node.x, node.z);
-                let (bx, bz) = if down.outlet { down.mouth } else { (down.x, down.z) };
-                let (ex, ez) = (bx - ax, bz - az);
-                let length2 = ex * ex + ez * ez;
-                let t = (((px - ax) * ex + (pz - az) * ez) / length2).clamp(0.0, 1.0);
-                let (qx, qz) = (ax + ex * t, az + ez * t);
-                let distance = (px - qx).hypot(pz - qz);
-                if distance > widest {
-                    continue;
-                }
-                let share = lerp(share(node.acc), share(down.acc), t);
-                let half = lerp(BROOK.half_width, RIVER.half_width, share);
-                // The nearest *for its width*: a column between a brook and
-                // the river it joins belongs to the river sooner than the
-                // blocks say.
-                let rank = distance / half;
-                if best.is_some_and(|(known, _)| known <= rank) {
-                    continue;
-                }
-                let length = length2.sqrt();
-                let along = (ex / length, ez / length);
-                let ground = lerp(node.ground, down.ground, t);
-                let order = RiverOrder::between(share);
-                let fade = smoothstep(
-                    f64::from(SEA_LEVEL) + order.fades.0,
-                    f64::from(SEA_LEVEL) + order.fades.1,
-                    ground,
-                );
-                // **A spring comes up, it does not start at full width**: the
-                // first link of a channel fades in over its first half.
-                let spring = if self.springs_here(&region, wx + dx, wz + dz) {
-                    smoothstep(0.0, 0.5, t)
-                } else {
-                    1.0
-                };
-                let side = if ex * (pz - az) - ez * (px - ax) >= 0.0 {
-                    1.0
-                } else {
-                    -1.0
-                };
-                let fall = ((node.ground - down.ground) / length).max(0.0);
-                best = Some((
-                    rank,
-                    Reach {
-                        distance,
-                        side,
-                        share,
-                        fade: fade * spring,
-                        along,
-                        fall,
-                        toward: (qx - px, qz - pz),
-                    },
-                ));
             }
         }
-        best.map(|(_, reach)| reach)
+        best.map(|(_, reach)| Reach { carve, ..reach })
+    }
+
+    /// **The stretches of channel a node's link lays** (`valleys::Piece`):
+    /// up to two -- a spring's own first half link, straight; and the curve
+    /// from the middle of its link round the node below to the middle of
+    /// that node's link, or the last half link straight into an outlet.
+    /// Nothing for a node that does not flow. Every stretch of every channel
+    /// is laid by exactly one node, so a column reading a window of nodes
+    /// reads every stretch near it once.
+    fn spans(&self, region: &Region, ni: i32, nk: i32) -> [Option<Span>; 2] {
+        let here = region.at(ni, nk);
+        if !here.flows() {
+            return [None, None];
+        }
+        let at = |n: &Node| (n.x, n.z);
+        let end = |n: &Node| if n.outlet { n.mouth } else { (n.x, n.z) };
+        let (lx, lz) = AROUND[here.down as usize];
+        let down = region.at(ni + lx, nk + lz);
+        let into = mid(at(here), end(down));
+        let (s_here, s_down) = (share(here.acc), share(down.acc));
+        let s_into = lerp(s_here, s_down, 0.5);
+        let g_into = lerp(here.ground, down.ground, 0.5);
+        let spring = self.springs_here(region, ni, nk).then(|| Span {
+            piece: Piece::straight(at(here), into),
+            share: (s_here, s_into),
+            ground: (here.ground, g_into),
+            spring: true,
+        });
+        let onward = if down.outlet {
+            Span { piece: Piece::straight(into, down.mouth), share: (s_into, s_down), ground: (g_into, down.ground), spring: false }
+        } else {
+            let (mx, mz) = AROUND[down.down as usize];
+            let below = region.at(ni + lx + mx, nk + lz + mz);
+            Span {
+                piece: Piece::round(into, at(down), mid(at(down), end(below))),
+                share: (s_into, lerp(s_down, share(below.acc), 0.5)),
+                ground: (g_into, lerp(down.ground, below.ground, 0.5)),
+                spring: false,
+            }
+        };
+        [spring, Some(onward)]
     }
 
     /// Whether the node at `(ix, iz)` is where a channel begins: it flows,
@@ -913,15 +1001,23 @@ impl WorldGen {
         let Some(reach) = self.network_reach(network, gx, gz) else {
             return (RiverOrder::of_network(network, 0.0), RiverCut::NONE);
         };
-        let order = RiverOrder::of_network(network, reach.share);
-        if reach.fade <= 0.0 || land_height < f64::from(SEA_LEVEL) + self.river_shore().0 {
+        let mut order = RiverOrder::of_network(network, reach.share);
+        // **An estuary is the river's mouth widened** (`trunks::Mouth`): a
+        // funnel of tidal water opening to the sea, deeper as it widens.
+        if reach.funnel > 1.0 {
+            order.half_width *= reach.funnel;
+            order.depth += (reach.funnel.ln() * 2.0).round() as i32;
+        }
+        // In the sea there is nothing to cut, and no valley under the water:
+        // a valley's floor is over the sea's level everywhere.
+        if land_height < f64::from(SEA_LEVEL) + self.river_shore().0 {
             return (order, RiverCut::NONE);
         }
         let (x, z) = (f64::from(gx), f64::from(gz));
         let distance = reach.distance;
         let bank = if distance < order.half_width * super::banks::WIDEST {
-            // No curvature: a link is straight, and its bend is the warp's.
-            // The banks' own noise still makes cut banks on a straight reach
+            // No curvature: the line's bend is its own and the warp's. The
+            // banks' own noise still makes cut banks on a gentle reach
             // (`banks`'s last rejection), which is most of them.
             self.river_bank(&order, x, z, reach.side, distance, 0.0)
         } else {
@@ -930,7 +1026,16 @@ impl WorldGen {
         let across = (distance / bank.edge).min(1.0);
         let channel = 1.0 - smoothstep(0.0, 1.0, across);
         let valley = 1.0 - smoothstep(0.0, 1.0, (distance / order.valley).min(1.0));
-        let mask = self.river_on_land(land_height) * reach.fade;
+        let on_land = self.river_on_land(land_height);
+        let mask = on_land * reach.fade;
+        // **The bed follows the valley's floor** where the river is dry: a
+        // stream bed a block and a half into it, and the sea-level channel
+        // only as the country lets the water in. A bed cut part of the way
+        // toward the sea's level, as the fade once cut it, was a dry trench a
+        // dozen blocks deep down the floor of every upland valley.
+        let wet_bed = f64::from(SEA_LEVEL - order.depth);
+        let dry_bed = reach.floor - super::valleys::DRY_BED;
+        let bed = dry_bed + (wet_bed - dry_bed) * reach.fade;
         (
             order,
             RiverCut {
@@ -938,6 +1043,9 @@ impl WorldGen {
                 valley: valley * mask,
                 mask,
                 bank,
+                carve: reach.carve,
+                bed,
+                groove: channel * on_land,
             },
         )
     }
@@ -971,6 +1079,12 @@ impl WorldGen {
             steps: node.steps,
             ground: node.ground,
         }
+    }
+
+    /// The stretches of channel a node of region `(rx, rz)` lays, as a
+    /// column reads them (`spans`).
+    pub(super) fn catchment_spans_in(&self, rx: i32, rz: i32, ix: i32, iz: i32) -> [Option<Span>; 2] {
+        self.spans(&self.catchment_region(rx, rz), ix, iz)
     }
 
     /// One node's link, from the region that owns its cell.

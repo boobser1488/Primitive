@@ -1739,6 +1739,7 @@ mod landforms;
 /// every confluence, every channel to the sea -- for a planet of the
 /// `Catchments` edition. See its module note.
 mod catchments;
+mod valleys;
 /// The great rivers of the `Catchments` edition: a continent's drainage,
 /// counted uncapped on a lattice over the whole planet, that the networks of
 /// `catchments` fall into. See its module note.
@@ -4937,7 +4938,7 @@ impl WorldGen {
         );
         let mask = on_land * lowland;
         let mask = if order.feeds.is_some() { mask * feeding } else { mask };
-        banks::RiverCut { channel: channel * mask, valley: valley * mask, mask, bank }
+        banks::RiverCut { channel: channel * mask, valley: valley * mask, mask, bank, ..banks::RiverCut::NONE }
     }
 
     /// `river`, and the order the column is cut with: the order itself, or
@@ -5025,7 +5026,21 @@ impl WorldGen {
         // channel thirty metres wide through a cay eighty across, its middle
         // under water. The island field is only ever over the open sea's out
         // past the shelf, where no river reaches either, so there is no seam.
+        // **A great river's delta** (`trunks::Mouth`), in the `Catchments`
+        // edition: its fan raises the sea floor to low wet land before the
+        // rivers are cut, so the great river runs out across it, and its
+        // distributaries are cut into the fan after. Never lowers the land.
+        let delta = if self.catchments() && !island { self.delta_at(gx, gz) } else { None };
+        let land_height = delta.map_or(land_height, |d| land_height.max(d.land));
         let (height, valley) = if island { (land_height, 0.0) } else { self.cut_rivers(gx, gz, land_height) };
+        let (height, valley) = match delta {
+            Some(d) => {
+                let height = if d.channel > 0.0 && height > d.bed { height + (d.bed - height) * d.channel } else { height };
+                // A delta's land is a river's, not a coast for the cliffs.
+                (height, valley.max(d.inside).max(d.channel))
+            }
+            None => (height, valley),
+        };
         // **A planet's rocky coasts** (`coasts`): the cliff's lift and the
         // platform at its foot, after the rivers so a river comes out through
         // the cliffs rather than being cut down into a plateau the masks
@@ -5440,8 +5455,23 @@ impl WorldGen {
         (height, valley)
     }
 
+    /// Whether a column is a delta's land or one of its channels, in the
+    /// `Catchments` edition. See `trunks::Mouth`.
+    pub(super) fn in_delta(&self, gx: i32, gz: i32) -> bool {
+        self.catchments() && self.delta_at(gx, gz).is_some_and(|d| d.inside > 0.5 || d.channel > 0.5)
+    }
+
     /// One order's valley and channel cut into `height`.
     fn cut_order(&self, order: &scale::RiverOrder, gx: i32, gz: i32, mut height: f64, cut: &banks::RiverCut) -> f64 {
+        // **A drainage graph's valley is the water's own** (`valleys`): the
+        // ground cut down to it, a floodplain in the lowland and a gorge in
+        // the mountains, and the channel cut into its floor -- wet to the
+        // sea's level where the country lets it be, a dry bed above. Only
+        // the `Catchments` edition's orders carry one; every older one keeps
+        // the blend below, to the block.
+        if order.catchment.is_some() {
+            return self.cut_graph_order(order, gx, gz, height, cut);
+        }
         // The valley first: a wide, shallow hollow easing the country
         // down toward the water. Only ever *downward* -- `min` -- so a
         // river running along a low place does not get a rampart built
@@ -5471,6 +5501,30 @@ impl WorldGen {
         }
         // ...and where this bank is a cut bank, the channel's own shape
         // pulled toward a wall. See `banks::cut_bank`.
+        if cut.channel > 0.0 && cut.bank.steep > 0.0 {
+            height = banks::cut_bank(order, before, height, cut);
+        }
+        height
+    }
+
+    /// `cut_order` for an order read off a drainage graph. See `valleys`.
+    fn cut_graph_order(&self, order: &scale::RiverOrder, gx: i32, gz: i32, mut height: f64, cut: &banks::RiverCut) -> f64 {
+        if !cut.carve.is_finite() {
+            return height;
+        }
+        // The floodplain's own rise and fall (`banks::FLOODPLAIN_SWING`),
+        // where the river is wet: a dry valley's floor is the country's.
+        let floodplain = self.floodplain_at(order, gx, gz, cut.bank.distance);
+        let carve = cut.carve + (floodplain - Self::FLOODPLAIN) * cut.mask;
+        height = valleys::soft_min(height, carve);
+        // ...a river's terrace on its valley wall, as before.
+        if order.feeds.is_none() && cut.valley > 0.0 && height > floodplain {
+            height = self.river_terrace(gx, gz, height, cut.valley, floodplain);
+        }
+        let before = height;
+        if cut.groove > 0.0 && height > cut.bed {
+            height = height * (1.0 - cut.groove) + cut.bed * cut.groove;
+        }
         if cut.channel > 0.0 && cut.bank.steep > 0.0 {
             height = banks::cut_bank(order, before, height, cut);
         }
@@ -6026,8 +6080,11 @@ impl WorldGen {
         if height >= SEA_LEVEL && self.lap.is_some() && ranges::reworked() && self.polar_cap(gx, gz) > 0.5 {
             return Biome::IceSheet;
         }
+        // **A delta's land and channels are the river's**, though the coast
+        // field under them is the sea's: mud and reeds, not a beach, and its
+        // channels a river's water (`trunks::Mouth`).
         let by_the_sea =
-            spline(CONTINENT_SPLINE, self.continent(gx, gz)) <= SEA_LEVEL as f64 + 2.5;
+            spline(CONTINENT_SPLINE, self.continent(gx, gz)) <= SEA_LEVEL as f64 + 2.5 && !self.in_delta(gx, gz);
 
         if height < SEA_LEVEL {
             return if by_the_sea { Biome::Ocean } else { Biome::River };

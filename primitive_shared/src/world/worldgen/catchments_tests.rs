@@ -925,3 +925,486 @@ fn the_worst_wait_on_a_region_riding_across_its_borders() {
     );
     assert!(worst.as_millis() <= 50, "a chunk waited {worst:?} on a region at planet x {worst_at}");
 }
+
+// ---- the valleys, the lines and the mouths (`valleys`, `trunks::Mouth`) ----
+
+/// The heading of a piece at `s`, in radians.
+fn heading(piece: &super::super::valleys::Piece, s: f64) -> f64 {
+    let (a, b) = (piece.at((s - 0.002).max(0.0)), piece.at((s + 0.002).min(1.0)));
+    (b.1 - a.1).atan2(b.0 - a.0)
+}
+
+fn turn(a: f64, b: f64) -> f64 {
+    let d = (b - a).rem_euclid(std::f64::consts::TAU);
+    d.min(std::f64::consts::TAU - d)
+}
+
+/// **A river reads as a river, not a crack**: the owner's word for the
+/// lines of the first cut, which turned at every node of the lattice by up
+/// to a hundred and thirty-five degrees in no distance and met their rivers
+/// square on. Over the wettest region of a small planet: no line turns more
+/// than `TURN` degrees in any sixteen blocks of its length, one stretch meets
+/// the next on the same heading, and **every tributary arrives along its
+/// river's own heading, downstream** -- the angle between the two where they
+/// meet under ten degrees, where the old links met at up to a hundred and
+/// thirty-five. Both numbers are printed against the old links'.
+#[test]
+fn a_river_bends_smoothly_and_its_tributaries_join_it_pointing_downstream() {
+    const TURN: f64 = 45.0;
+    let gen = drained(1337);
+    let ((rx, rz), _) = wet_regions(&gen)[0];
+    let (mut worst_bend, mut worst_join, mut old_worst, mut joins) = (0.0f64, 0.0f64, 0.0f64, 0);
+    for (ix, iz) in WorldGen::catchment_cells(rx, rz) {
+        let link = gen.catchment_link_in(rx, rz, ix, iz);
+        if !link.flows {
+            continue;
+        }
+        let spans: Vec<_> = gen.catchment_spans_in(rx, rz, ix, iz).into_iter().flatten().collect();
+        for span in &spans {
+            let length = span.piece.length();
+            let steps = (length / 16.0).ceil().max(1.0) as i32;
+            for k in 0..steps {
+                let (s0, s1) = (f64::from(k) / f64::from(steps), f64::from(k + 1) / f64::from(steps));
+                worst_bend = worst_bend.max(turn(heading(&span.piece, s0), heading(&span.piece, s1)).to_degrees());
+            }
+        }
+        // The old link's turn into the next.
+        let below = gen.catchment_link_in(rx, rz, link.down_cell.0, link.down_cell.1);
+        if below.flows {
+            let into = (link.to.1 - link.from.1).atan2(link.to.0 - link.from.0);
+            let out = (below.to.1 - below.from.1).atan2(below.to.0 - below.from.0);
+            old_worst = old_worst.max(turn(into, out).to_degrees());
+            // Where this node's curve ends, the node below's begins, on the
+            // same heading: the confluence, if anything else falls in there.
+            let onward = spans.last().expect("a flowing node lays its curve").piece;
+            if let Some(next) = gen.catchment_spans_in(rx, rz, link.down_cell.0, link.down_cell.1)[1] {
+                let gap = (onward.b.0 - next.piece.a.0).hypot(onward.b.1 - next.piece.a.1);
+                assert!(gap < 1e-6, "a curve ends {gap} blocks from the next one's start at {ix},{iz}");
+                let join = turn(heading(&onward, 1.0), heading(&next.piece, 0.0)).to_degrees();
+                worst_join = worst_join.max(join);
+                joins += 1;
+            }
+        }
+    }
+    println!("worst bend {worst_bend:.1} deg in 16 blocks, worst join {worst_join:.2} deg over {joins} joins; the old links turned up to {old_worst:.0} deg at a node");
+    assert!(joins > 100, "{joins} joins");
+    assert!(worst_bend < TURN, "a line turns {worst_bend:.1} degrees in sixteen blocks");
+    assert!(worst_join < 10.0, "a channel meets the next stretch at {worst_join:.1} degrees");
+}
+
+/// **The ground answers the water**: on the middle line of the channels of
+/// the wettest region, the ground stands under its valley's sides -- a
+/// column on the line, and the columns a valley's floor and forty blocks
+/// more out to either side, square to the line. Sides on another channel or
+/// in the sea are not sides, and are skipped.
+///
+/// **Every wet river's cell, without exception**; and of the dry valleys
+/// above them, nine in ten. A dry valley's floor is laid by the broad
+/// country (`valleys::Valley`), and the small relief over it -- a down's
+/// fold, a hill's hollow -- may stand lower beside it than its floor: a
+/// notch in a hillside above a hollow, which is the price of cutting a
+/// valley without reading the ground it is cut into. Both numbers printed.
+#[test]
+fn every_river_cell_lies_below_its_valley_sides() {
+    let gen = drained(1337);
+    let ((rx, rz), _) = wet_regions(&gen)[0];
+    let lap = gen.circumference().unwrap();
+    let column = |x: f64, z: f64| ((x.round() as i32).rem_euclid(lap), z.round() as i32);
+    let (mut wet, mut wet_above, mut dry, mut dry_above) = (0, 0, 0, 0);
+    for (ix, iz) in WorldGen::catchment_cells(rx, rz) {
+        for span in gen.catchment_spans_in(rx, rz, ix, iz).into_iter().flatten() {
+            for k in 1..4 {
+                // The piece's own point is in the line's bent frame: stepped
+                // onto the line as a column finds it, the way a brook's
+                // mouth steps onto a great river (`trunk_mouth`).
+                let (mut x, mut z) = span.piece.at(f64::from(k) / 4.0);
+                let mut found = None;
+                for _ in 0..5 {
+                    let (gx, gz) = column(x, z);
+                    let Some(reach) = gen.catchment_reach(gx, gz) else { break };
+                    found = Some(reach);
+                    if reach.distance < 1.0 {
+                        break;
+                    }
+                    x += reach.toward.0;
+                    z += reach.toward.1;
+                }
+                let Some(reach) = found.filter(|r| r.distance < 2.0) else { continue };
+                let (gx, gz) = column(x, z);
+                // The rivers end at the ice (`terrain_height`): a line under the
+                // cap's fringe is a line the sheet has filled.
+                if gen.polar_cap(gx, gz) > 0.0 {
+                    continue;
+                }
+                let line = gen.height_on_planet(gx, gz);
+                let half = RiverOrder::between(reach.share).half_width;
+                let out = half * 5.0 + 40.0;
+                for side in [-1.0, 1.0] {
+                    let (sx, sz) = column(x - reach.along.1 * out * side, z + reach.along.0 * out * side);
+                    let beside = gen.height_on_planet(sx, sz);
+                    let on_water = gen
+                        .catchment_reach(sx, sz)
+                        .is_some_and(|r| r.distance < 2.0 * RiverOrder::between(r.share).half_width);
+                    if beside < SEA_LEVEL || on_water || gen.polar_cap(sx, sz) > 0.0 {
+                        continue;
+                    }
+                    if reach.fade > 0.95 {
+                        wet += 1;
+                        wet_above += usize::from(beside <= line);
+                        if beside <= line && wet_above <= 6 {
+                            println!("  wet line {line} at {gx},{gz} (off {:.1}, share {:.2}, fade {:.2}, carve {:.1}, floor {:.1}) side {beside} at {sx},{sz}", reach.distance, reach.share, reach.fade, reach.carve, reach.floor);
+                        }
+                    } else {
+                        dry += 1;
+                        dry_above += usize::from(beside < line);
+                    }
+                }
+            }
+        }
+    }
+    println!("wet rivers: {wet_above} of {wet} sides no higher than the line; dry valleys: {dry_above} of {dry} under it");
+    assert!(wet > 100 && dry > 100, "{wet} wet sides, {dry} dry");
+    assert_eq!(wet_above, 0, "a wet river's side stands no higher than its water");
+    assert!(dry_above * 10 <= dry, "{dry_above} of {dry} dry valley sides under the line");
+}
+/// **A river's water never stands higher downstream**: along every stretch
+/// of every channel of the wettest region, from its spring to its outlet,
+/// the floor of its valley -- what its water or its dry bed lies on -- only
+/// falls, stretch by stretch and across every join.
+#[test]
+fn a_rivers_floor_never_rises_downstream() {
+    let gen = drained(1337);
+    let ((rx, rz), _) = wet_regions(&gen)[0];
+    let floor_at = |span: &Span, s: f64| {
+        let share = lerp(span.share.0, span.share.1, s);
+        let ground = lerp(span.ground.0, span.ground.1, s);
+        let order = RiverOrder::between(share);
+        let wet = smoothstep(f64::from(SEA_LEVEL) + order.fades.0, f64::from(SEA_LEVEL) + order.fades.1, ground);
+        super::super::valleys::Valley::of(order.half_width, share, ground, wet).floor
+    };
+    let (mut worst, mut walked) = (0.0f64, 0);
+    for (ix, iz) in WorldGen::catchment_cells(rx, rz) {
+        let Some(span) = gen.catchment_spans_in(rx, rz, ix, iz)[1] else { continue };
+        let mut last = floor_at(&span, 0.0);
+        for k in 1..=16 {
+            let here = floor_at(&span, f64::from(k) / 16.0);
+            worst = worst.max(here - last);
+            last = here;
+        }
+        let link = gen.catchment_link_in(rx, rz, ix, iz);
+        if let Some(next) = gen.catchment_spans_in(rx, rz, link.down_cell.0, link.down_cell.1)[1] {
+            worst = worst.max(floor_at(&next, 0.0) - last);
+        }
+        walked += 1;
+    }
+    assert!(walked > 150, "{walked} stretches");
+    assert!(worst <= 1e-6, "a valley floor rises {worst} blocks downstream");
+}
+
+/// **The strait check reads the coast alone, and answers as the broad
+/// country did** (`shore_base`): at lattice points of the slow fields over a
+/// band of the small planet, the coast's spline is a block or less over the
+/// sea exactly where the whole broad country is.
+#[test]
+fn a_shore_reads_the_same_off_the_coast_alone() {
+    let gen = drained(1337);
+    let lap = gen.circumference().unwrap();
+    let step = super::super::scale::SLOW_STEP;
+    let (mut checked, mut wet) = (0, 0);
+    let row = gen.origin().planet_origin.1.div_euclid(step);
+    for k in -40..40 {
+        for i in (0..lap / step).step_by(3) {
+            let (gx, gz) = (i * step, (row + k * 7) * step);
+            let broad = gen.with_exact_slow_forgotten(gx, gz, || gen.broad_ground(gx, gz));
+            let cheap = gen.shore_base(gx, gz);
+            let line = f64::from(SEA_LEVEL) + 1.0;
+            assert_eq!(broad <= line, cheap <= line, "at {gx},{gz}: broad {broad}, coast alone {cheap}");
+            checked += 1;
+            wet += usize::from(broad <= line);
+        }
+    }
+    assert!(wet > 100 && wet + 100 < checked, "{wet} of {checked} at sea: not a coast's sample");
+}
+
+/// **A planet's great rivers are built in under two seconds** -- the lattice,
+/// the flood, the strait check and the mouths -- on the small planet, in the
+/// build the tests run (the shared crate optimised, `Cargo.toml`). Nine to
+/// fourteen before the strait check read the coast alone.
+#[test]
+#[ignore = "a measurement: a timing in a suite run six tests at once is the suite's, not the build's"]
+fn the_great_rivers_build_in_under_two_seconds_on_the_small_planet() {
+    let gen = drained(77);
+    let started = std::time::Instant::now();
+    let drainage = gen.drainage_fresh();
+    let took = started.elapsed();
+    println!("the small planet's great rivers in {took:?}");
+    std::hint::black_box(drainage);
+    assert!(took < std::time::Duration::from_secs(2), "{took:?}");
+}
+
+/// **Deltas only where a delta is built**: every one at a great river's
+/// mouth with the water for it, on a low coast over a shallow shelf, off an
+/// active margin -- and there are some, and estuaries, on two small planets.
+#[test]
+fn deltas_lie_only_on_low_passive_coasts_at_big_rivers() {
+    use super::super::trunks::MouthKind;
+    let (mut deltas, mut estuaries) = (0, 0);
+    for seed in [1337, 42] {
+        let gen = drained(seed);
+        let (mouths, _) = gen.trunk_mouths();
+        for m in &mouths {
+            match m.kind {
+                MouthKind::Delta => {
+                    deltas += 1;
+                    assert!(m.flow >= 0.45 && m.arc < 0.3 && m.coast < 30.0, "seed {seed}: a delta at {m:?}");
+                    assert!(m.rays.len() >= 2 && m.rays[0].0 == 0.0, "seed {seed}: a delta without its channels {m:?}");
+                }
+                MouthKind::Estuary => {
+                    estuaries += 1;
+                    assert!(m.flow >= 0.25, "seed {seed}: an estuary on a small river {m:?}");
+                }
+                MouthKind::Plain => panic!("a plain mouth kept"),
+            }
+        }
+        println!("seed {seed}: {} mouths kept", mouths.len());
+        for m in mouths.iter().filter(|m| m.flow >= 0.4) {
+            println!("  {:?} flow {:.2} arc {:.2} coast {:.1} shelf {:.1} rays {}", m.kind, m.flow, m.arc, m.coast, m.shelf, m.rays.len());
+        }
+    }
+    println!("{deltas} deltas, {estuaries} estuaries");
+    assert!(deltas >= 1, "no delta on two small planets");
+    assert!(estuaries >= 1, "no estuary on two small planets");
+}
+
+/// **Every distributary reaches the sea**: walked out along each channel of
+/// every delta of two small planets, from the fan's first third to its end
+/// in the open sea, there is water across its corridor at every sixteen
+/// blocks -- the channel wanders a little about its heading
+/// (`delta_column`), so the walk looks across the width it may wander and
+/// finds the water there. Its end is laid only where the sea floor is the
+/// sea's, and its way only over the sea (`great_mouths`).
+#[test]
+fn every_distributary_reaches_the_sea() {
+    use super::super::trunks::MouthKind;
+    let mut walked = 0;
+    for seed in [1337, 42] {
+        let gen = drained(seed);
+        let lap = gen.circumference().unwrap();
+        let (mouths, spacing) = gen.trunk_mouths();
+        for m in mouths.iter().filter(|m| m.kind == MouthKind::Delta) {
+            let base = m.along.1.atan2(m.along.0);
+            for &(heading, length) in &m.rays {
+                let mut r = 0.3 * m.reach;
+                while r <= length {
+                    let turned = heading * smoothstep(0.0, 0.6 * m.reach, r);
+                    let wander = 0.13 + 8.0 / r;
+                    let steps = (2.0 * wander * r / 2.0).ceil() as i32;
+                    let water = (0..=steps).any(|k| {
+                        let angle = base + turned - wander + 2.0 * wander * f64::from(k) / f64::from(steps);
+                        let q = (m.apex.0 + angle.cos() * r, m.apex.1 + angle.sin() * r);
+                        let (x, z) = gen.trunk_unbend(spacing, q.0, q.1);
+                        gen.height_on_planet((x.round() as i32).rem_euclid(lap), z.round() as i32) < SEA_LEVEL
+                    });
+                    assert!(water, "seed {seed}: a distributary of the delta at {:?} runs dry {r:.0} of {length:.0} out on heading {heading:.2}", m.apex);
+                    walked += 1;
+                    r += 16.0;
+                }
+            }
+        }
+    }
+    assert!(walked > 50, "{walked} steps walked");
+}
+
+
+// ---- the relief maps (`valleys`) ----
+
+/// One map of relief, `side` pixels square at `scale` blocks a pixel from
+/// `(ox, oz)`: the sea by depth, rivers bright, the land by height and
+/// **shaded by its slope** from the north-west, so a valley shows as a
+/// valley whether or not water is in it. Written beside a raw grid of the
+/// heights for the sections.
+fn relief_map(gen: &WorldGen, name: &str, (ox, oz): (i32, i32), side: i32, scale: i32) {
+    let lap = gen.circumference().unwrap();
+    let points: Vec<(i32, i32)> = (0..side + 1)
+        .flat_map(|j| (0..side + 1).map(move |i| (ox + i * scale, oz + j * scale)))
+        .collect();
+    let cells: Vec<(i32, i32)> = super::in_parallel(&points, |&(x, z)| {
+        let (x, z) = (x.rem_euclid(lap), z);
+        (gen.height_on_planet(x, z), gen.water_level_at(x, z))
+    });
+    let at = |i: i32, j: i32| cells[(j * (side + 1) + i) as usize];
+    let mut pixels = Vec::with_capacity((side * side * 3) as usize);
+    for j in 0..side {
+        for i in 0..side {
+            let (height, water) = at(i, j);
+            let (east, south) = (at(i + 1, j).0, at(i, j + 1).0);
+            let colour: [f32; 3] = if height < water {
+                if water > SEA_LEVEL {
+                    [90.0, 190.0, 235.0]
+                } else {
+                    let depth = (SEA_LEVEL - height).clamp(0, 30) as f32 / 30.0;
+                    [20.0 + 30.0 * (1.0 - depth), 70.0 + 90.0 * (1.0 - depth), 150.0 + 80.0 * (1.0 - depth)]
+                }
+            } else {
+                let rise = (height - SEA_LEVEL).clamp(0, 160) as f32 / 160.0;
+                let base = [70.0 + 150.0 * rise, 140.0 + 60.0 * rise - 80.0 * rise * rise, 60.0 + 140.0 * rise];
+                // Light from the north-west, the slope in blocks a block.
+                let (sx, sz) = ((east - height) as f32 / scale as f32, (south - height) as f32 / scale as f32);
+                let shade = (1.0 + 2.2 * (sx + sz)).clamp(0.35, 1.6);
+                [base[0] * shade, base[1] * shade, base[2] * shade]
+            };
+            pixels.extend(colour.map(|c| c.clamp(0.0, 255.0) as u8));
+        }
+    }
+    save_map(name, side as u32, side as u32, pixels);
+}
+
+/// A height section across a valley: the ground every two blocks from
+/// `half` blocks on one side of `(x, z)` to `half` on the other, square to
+/// the way `(ax, az)` the water runs, drawn as a profile with the sea's
+/// level ruled across it.
+fn section(gen: &WorldGen, name: &str, (x, z): (f64, f64), (ax, az): (f64, f64), half: i32) {
+    let lap = gen.circumference().unwrap();
+    let length = ax.hypot(az);
+    let (nx, nz) = (-az / length, ax / length);
+    let heights: Vec<i32> = (-half / 2..=half / 2)
+        .map(|k| {
+            let d = f64::from(k * 2);
+            let (gx, gz) = (((x + nx * d).round() as i32).rem_euclid(lap), (z + nz * d).round() as i32);
+            gen.height_on_planet(gx, gz)
+        })
+        .collect();
+    let (w, h) = (heights.len() as u32 * 2, 300u32);
+    let top = heights.iter().copied().max().unwrap_or(SEA_LEVEL).max(SEA_LEVEL + 10) + 5;
+    let bottom = heights.iter().copied().min().unwrap_or(SEA_LEVEL).min(SEA_LEVEL) - 5;
+    let y_of = |height: i32| ((top - height) as f32 / (top - bottom) as f32 * (h - 1) as f32) as u32;
+    let mut pixels = vec![255u8; (w * h * 3) as usize];
+    let mut put = |px: u32, py: u32, c: [u8; 3]| {
+        if px < w && py < h {
+            let at = ((py * w + px) * 3) as usize;
+            pixels[at..at + 3].copy_from_slice(&c);
+        }
+    };
+    let sea = y_of(SEA_LEVEL);
+    for (k, &height) in heights.iter().enumerate() {
+        let ground = y_of(height);
+        for px in [k as u32 * 2, k as u32 * 2 + 1] {
+            for py in ground..h {
+                put(px, py, if py == ground { [40, 30, 20] } else { [170, 150, 110] });
+            }
+            for py in sea..ground {
+                put(px, py, [60, 120, 230]);
+            }
+        }
+    }
+    for px in 0..w {
+        put(px, sea, [30, 60, 200]);
+    }
+    save_map(name, w, h, pixels);
+    println!(
+        "{name}: {} blocks across, lowest {} highest {} (sea {SEA_LEVEL}): {:?}",
+        half * 2,
+        heights.iter().min().unwrap(),
+        heights.iter().max().unwrap(),
+        heights.iter().step_by(10).collect::<Vec<_>>()
+    );
+}
+
+/// **The relief of the wettest region of a small planet, shaded**, eight
+/// kilometres at eight blocks a pixel and two at two, the second at
+/// `PRIMITIVE_MAP_DETAIL`; close-ups at `PRIMITIVE_MAP_PLACES`
+/// (`name:x,z,side,scale;...`, planet blocks), and sections across valleys
+/// at `PRIMITIVE_MAP_SECTIONS` (`name:x,z,ax,az,half;...`). Places, not
+/// searches, so a build before a change draws the same ones.
+#[test]
+#[ignore = "a picture: writes shaded relief maps"]
+fn draw_the_relief_maps() {
+    let gen = drained(1337);
+    let ((rx, rz), _) = wet_regions(&gen)[0];
+    let (x0, z0) = (rx * CORE * NODE, rz * CORE * NODE);
+    let detail = std::env::var("PRIMITIVE_MAP_DETAIL")
+        .ok()
+        .and_then(|v| v.split_once(',').and_then(|(a, b)| Some((a.parse().ok()?, b.parse().ok()?))))
+        .unwrap_or((x0 + 3072, z0 + 3072));
+    relief_map(&gen, "relief_region.png", (x0, z0), 1024, 8);
+    relief_map(&gen, "relief_detail.png", detail, 1024, 2);
+    for place in std::env::var("PRIMITIVE_MAP_PLACES").unwrap_or_default().split(';').filter(|p| !p.is_empty()) {
+        let (name, rest) = place.split_once(':').expect("name:x,z,side,scale");
+        let v: Vec<i32> = rest.split(',').map(|n| n.trim().parse().expect("a number")).collect();
+        let [x, z, side, scale] = v[..] else { panic!("x,z,side,scale") };
+        relief_map(&gen, &format!("{name}.png"), (x - side * scale / 2, z - side * scale / 2), side, scale);
+    }
+    for cut in std::env::var("PRIMITIVE_MAP_SECTIONS").unwrap_or_default().split(';').filter(|p| !p.is_empty()) {
+        let (name, rest) = cut.split_once(':').expect("name:x,z,ax,az,half");
+        let v: Vec<f64> = rest.split(',').map(|n| n.trim().parse().expect("a number")).collect();
+        let [x, z, ax, az, half] = v[..] else { panic!("x,z,ax,az,half") };
+        section(&gen, &format!("{name}.png"), (x, z), (ax, az), half as i32);
+    }
+}
+
+/// **Where to look**, printed as `draw_the_relief_maps` reads it: the
+/// first delta and estuary of the small planet, a gorge -- a channel of the
+/// wettest region where the broad country is highest -- and a floodplain,
+/// where it is lowest and the river widest.
+#[test]
+#[ignore = "a probe: prints the places the relief maps are drawn at"]
+fn print_the_valley_places() {
+    use super::super::trunks::MouthKind;
+    let gen = drained(1337);
+    let lap = gen.circumference().unwrap();
+    let (mouths, spacing) = gen.trunk_mouths();
+    let mut places = Vec::new();
+    for kind in [MouthKind::Delta, MouthKind::Estuary] {
+        if let Some(m) = mouths.iter().find(|m| m.kind == kind) {
+            let (x, z) = gen.trunk_unbend(spacing, m.apex.0, m.apex.1);
+            let (x, z) = ((x.round() as i32).rem_euclid(lap), z.round() as i32);
+            println!("{kind:?} at {x},{z}: {m:?}");
+            places.push(format!("{kind:?}:{x},{z},1024,4"));
+        }
+    }
+    let ((rx, rz), _) = wet_regions(&gen)[0];
+    let mut gorge: Option<(f64, (f64, f64), (f64, f64))> = None;
+    let mut plain: Option<(f64, (f64, f64), (f64, f64))> = None;
+    for (ix, iz) in WorldGen::catchment_cells(rx, rz) {
+        let Some(span) = gen.catchment_spans_in(rx, rz, ix, iz)[1] else { continue };
+        let ground = lerp(span.ground.0, span.ground.1, 0.5);
+        let share = lerp(span.share.0, span.share.1, 0.5);
+        let at = span.piece.at(0.5);
+        let near = span.piece.nearest(at);
+        if share > 0.3 && gorge.is_none_or(|(g, _, _)| ground > g) {
+            gorge = Some((ground, at, near.along));
+        }
+        if share > 0.9 && plain.is_none_or(|(g, _, _)| ground < g) && ground > f64::from(SEA_LEVEL) + 2.0 {
+            plain = Some((ground, at, near.along));
+        }
+    }
+    let mut sections = Vec::new();
+    for (name, found) in [("section_gorge", gorge), ("section_floodplain", plain)] {
+        if let Some((ground, (x, z), (ax, az))) = found {
+            println!("{name}: broad country {ground:.1} at {x:.0},{z:.0}");
+            sections.push(format!("{name}:{:.0},{:.0},{ax:.3},{az:.3},500", x.rem_euclid(f64::from(lap)), z));
+            places.push(format!("{}:{:.0},{:.0},512,2", name.replace("section_", "close_"), x.rem_euclid(f64::from(lap)), z));
+        }
+    }
+    println!("PRIMITIVE_MAP_PLACES=\"{}\"", places.join(";"));
+    println!("PRIMITIVE_MAP_SECTIONS=\"{}\"", sections.join(";"));
+}
+
+/// Prints how one column's height is made, for `PRIMITIVE_PROBE=x,z`.
+#[test]
+#[ignore = "a probe: prints one column's height term by term"]
+fn probe_a_column() {
+    let gen = drained(1337);
+    let at = std::env::var("PRIMITIVE_PROBE").unwrap_or_else(|_| "59189,3508".into());
+    let (x, z) = at.split_once(',').map(|(a, b)| (a.parse::<i32>().unwrap(), b.parse::<i32>().unwrap())).unwrap();
+    let (land, island) = gen.land_before_rivers(x, z);
+    println!("land {land:.2} island {island} delta {:?}", gen.delta_at(x, z));
+    println!("reach {:?}", gen.catchment_reach(x, z));
+    let (order, cut) = gen.network_cut(Network::Trunk, x, z, land);
+    println!("trunk cut channel {:.2} carve {:.2} half {:.1}", cut.channel, cut.carve, order.half_width);
+    let after_trunk = gen.cut_order(&order, x, z, land, &cut);
+    let (order, cut) = gen.network_cut(Network::Branches, x, z, after_trunk);
+    println!("after trunk {after_trunk:.2}; branch cut channel {:.2} groove {:.2} bed {:.2} carve {:.2} mask {:.2} half {:.1}", cut.channel, cut.groove, cut.bed, cut.carve, cut.mask, order.half_width);
+    println!("cut_rivers {:?}", gen.cut_rivers(x, z, land));
+    println!("terrain {} height {}", gen.terrain_height(x, z), gen.height_on_planet(x, z));
+}

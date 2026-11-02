@@ -62,6 +62,16 @@
 //! a little over twice that country: the widths run on from a brook at a
 //! spring to a great river at a delta without a step in them.
 //!
+//! ## Its line, its valley and its mouth
+//!
+//! A great river is laid as the networks' channels are, a curve round every
+//! node from the middle of one link to the middle of the next
+//! (`valleys::Piece`): the 512-block lattice's forty-five-degree zigzag was
+//! the plainest crack on the planet's map. Its valley is the water's
+//! (`valleys::Valley`). Where it meets the sea it ends as the coast and the
+//! plates let it (`Mouth`): a delta on a low passive coast, an estuary where
+//! the sea came up it.
+//!
 //! ## Rejected
 //!
 //! * **Lifting the networks' cap.** The cap is what lets a region of the
@@ -95,6 +105,7 @@ use std::collections::BinaryHeap;
 use std::sync::{Arc, Mutex, OnceLock};
 
 use super::catchments::{in_parallel, note_wait, Reach, AROUND, JITTER, RIVER};
+use super::valleys::{mid, reached, Piece, Valley};
 use super::scale::{Network, RiverOrder, EARTH_RIVERS};
 use super::{hash2, smoothstep, WorldGen, WorldKey, SEA_LEVEL};
 
@@ -198,7 +209,15 @@ struct Basin {
     /// Whether any drawn link is near enough that a column in this node's
     /// cell has to look for it: the cull.
     near: bool,
+    /// The mouth its water leaves by (`Drainage::mouths`), or `NO_MOUTH`:
+    /// for an estuary's funnel up the river.
+    mouth: u16,
+    /// The delta whose fan reaches into this node's cell, or `NO_MOUTH`.
+    delta: u16,
 }
+
+/// The mouths' "none".
+const NO_MOUTH: u16 = u16::MAX;
 
 /// A planet's great rivers. See the module note.
 #[derive(Debug, PartialEq)]
@@ -214,6 +233,10 @@ pub(super) struct Drainage {
     /// How many cells round its own a column looks for a link.
     look: i32,
     nodes: Vec<Basin>,
+    /// The planet's lap, in blocks.
+    lap: f64,
+    /// Every great river's mouth that is a delta or an estuary.
+    mouths: Vec<Mouth>,
 }
 
 impl Drainage {
@@ -377,7 +400,7 @@ impl WorldGen {
                 let snap = |v: f64| (v / f64::from(SLOW_STEP)).round() as i32 * SLOW_STEP;
                 let gx = snap(ax + dx * t).rem_euclid(circumference);
                 let gz = snap(az + (bz - az) * t);
-                self.with_exact_slow_forgotten(gx, gz, || self.broad_ground(gx, gz)) <= f64::from(SEA_LEVEL) + SHORE
+                self.shore_base(gx, gz) <= f64::from(SEA_LEVEL) + SHORE
             })
         });
         let mut wet = vec![0u8; count];
@@ -438,6 +461,8 @@ impl WorldGen {
                 drawn: false,
                 sea,
                 near: false,
+                mouth: NO_MOUTH,
+                delta: NO_MOUTH,
             })
             .collect();
         for index in 0..count {
@@ -476,6 +501,9 @@ impl WorldGen {
         }
         let widest = GREAT.valley + spacing * LINK_BEND.1 + MEANDER.1;
         let look = (widest / spacing).ceil() as i32 + 1;
+        // A column reads the curve round the node a link falls into
+        // (`valleys::Piece`), a node further than the link's own: one more.
+        let ring = look + 1;
         for index in 0..count {
             let node = nodes[index];
             if node.down == NO_LINK || node.area < start {
@@ -483,8 +511,8 @@ impl WorldGen {
             }
             nodes[index].drawn = true;
             let (i, k) = ((index as i32) % columns, (index as i32) / columns);
-            for dk in -look..=look {
-                for di in -look..=look {
+            for dk in -ring..=ring {
+                for di in -ring..=ring {
                     let kk = k + dk;
                     if (0..rows).contains(&kk) {
                         nodes[(kk * columns + (i + di).rem_euclid(columns)) as usize].near = true;
@@ -492,6 +520,7 @@ impl WorldGen {
                 }
             }
         }
+        let mouths = self.great_mouths(&mut nodes, &raw, columns, rows, spacing, (start, full), circumference);
         Drainage {
             columns,
             rows,
@@ -501,7 +530,177 @@ impl WorldGen {
             full,
             look,
             nodes,
+            lap: f64::from(circumference),
+            mouths,
         }
+    }
+
+    /// **The great rivers' mouths**, judged once a planet: a delta or an
+    /// estuary where a great river meets the sea (`Mouth`), its funnel
+    /// marked up the river and its fan on the cells it reaches.
+    #[allow(clippy::too_many_arguments)]
+    fn great_mouths(
+        &self,
+        nodes: &mut [Basin],
+        raw: &[f64],
+        columns: i32,
+        rows: i32,
+        spacing: f64,
+        (start, full): (u32, u32),
+        circumference: i32,
+    ) -> Vec<Mouth> {
+        let lap = f64::from(circumference);
+        let sea = f64::from(SEA_LEVEL);
+        let share = |area: u32| {
+            let span = (f64::from(full) / f64::from(start)).ln();
+            ((f64::from(area.max(1)) / f64::from(start)).ln() / span).clamp(0.0, 1.0)
+        };
+        let wrap = |x: f64| (x.round() as i64).rem_euclid(i64::from(circumference)) as i32;
+        let below = |index: usize, node: &Basin| -> Option<usize> {
+            (node.down != NO_LINK).then(|| {
+                let (dx, dz) = AROUND[node.down as usize];
+                let (i, k) = ((index as i32) % columns, (index as i32) / columns);
+                ((k + dz) * columns + (i + dx).rem_euclid(columns)) as usize
+            })
+        };
+        let wet = |q: (f64, f64)| {
+            let (rx, rz) = self.trunk_unbend(spacing, q.0, q.1);
+            self.shore_base(wrap(rx), rz.round() as i32)
+        };
+        let mut mouths = Vec::new();
+        for index in 0..nodes.len() {
+            let node = nodes[index];
+            if !node.drawn {
+                continue;
+            }
+            let Some(down) = below(index, &node) else {
+                continue;
+            };
+            if !nodes[down].sea {
+                continue;
+            }
+            let (ax, az) = (node.x, node.z);
+            let dx = (nodes[down].x - ax + lap / 2.0).rem_euclid(lap) - lap / 2.0;
+            let dz = nodes[down].z - az;
+            let length = dx.hypot(dz);
+            let along = (dx / length, dz / length);
+            // Where the line meets the coast: the first point along the
+            // link, as the bent line lays it on the real ground, at the sea.
+            let mut apex = (ax + dx, az + dz);
+            for step in 0..=32 {
+                let t = f64::from(step) / 32.0;
+                let q = (ax + dx * t, az + dz * t);
+                if wet(q) <= sea + SHORE {
+                    apex = q;
+                    break;
+                }
+            }
+            let flow = share(node.area);
+            let arc = self.planet_continents(wrap(ax), az.round() as i32).map_or(0.0, |c| c.arc);
+            let half_width = RiverOrder::trunk_between(flow).half_width;
+            let low = raw[index] < sea + LOW_COAST;
+            // **The tide**, which the generator has no sea to raise: a coast's
+            // tidal range is its basin's shape and the moon's, and here it is
+            // a roll of the mouth. A strong tide scours what a river lays
+            // down, and a big river on a low passive coast under one is the
+            // Thames or the Plate, not the Mississippi.
+            let tide = f64::from(hash2(wrap(ax), az.round() as i32, self.seed.wrapping_add(0x71DE)) % 1000) / 1000.0;
+            let mut kind = if flow >= DELTA_SHARE && arc < ACTIVE && low && tide < CALM_TIDES {
+                MouthKind::Delta
+            } else if flow >= ESTUARY_SHARE {
+                MouthKind::Estuary
+            } else {
+                MouthKind::Plain
+            };
+            let reach = FAN.0 + (FAN.1 - FAN.0) * smoothstep(DELTA_SHARE, 1.0, flow);
+            let mut rays = Vec::new();
+            if kind == MouthKind::Delta {
+                // **Every distributary runs out into open water**: each is
+                // laid only if the sea floor past the fan's furthest reach,
+                // on its own heading, is the sea's -- a channel aimed at a
+                // headland would end in a ditch.
+                let (i, k) = ((index as i32) % columns, (index as i32) / columns);
+                let roll = hash2(i, k, self.seed.wrapping_add(0xDE17A));
+                let unit = |shift: u32| f64::from((roll >> shift) & 0xFF) / 255.0;
+                let count = 3 + (roll % 3) as usize;
+                for n in 0..count {
+                    let heading = match n {
+                        0 => 0.0,
+                        1 => -(0.35 + 0.25 * unit(8)),
+                        2 => 0.35 + 0.25 * unit(16),
+                        3 => -(0.7 + 0.25 * unit(24)),
+                        _ => 0.7 + 0.25 * unit(4),
+                    };
+                    let (sin, cos) = f64::sin_cos(heading);
+                    let way = (along.0 * cos - along.1 * sin, along.0 * sin + along.1 * cos);
+                    // ...and only across low ground or the sea on its way
+                    // there, with the room either side its wandering takes
+                    // (`delta_column`): a channel laid over an island cut a
+                    // canyon through it.
+                    let point = |r: f64, aside: f64| {
+                        let (sin, cos) = f64::sin_cos(aside);
+                        let w = (way.0 * cos - way.1 * sin, way.0 * sin + way.1 * cos);
+                        (apex.0 + w.0 * r, apex.1 + w.1 * r)
+                    };
+                    let out = (13..=22).map(|tenth| reach * f64::from(tenth) / 10.0).find(|&r| {
+                        [r, r + 0.1 * reach].iter().all(|&r| wet(point(r, 0.0)) <= sea - 2.0)
+                            && (5..=(r / reach * 10.0) as i32).all(|tenth| {
+                                let along = reach * f64::from(tenth) / 10.0;
+                                [-0.15, 0.0, 0.15].iter().all(|&aside| wet(point(along, aside)) <= sea + SHORE)
+                            })
+                    });
+                    match out {
+                        Some(r) => rays.push((heading, r + 0.1 * reach)),
+                        // The river's own way out blocked is a bay, not a
+                        // coast to build on: an estuary.
+                        None if n == 0 => break,
+                        None => {}
+                    }
+                }
+                if rays.first().is_none_or(|&(heading, _)| heading != 0.0) || rays.len() < 2 {
+                    kind = MouthKind::Estuary;
+                    rays.clear();
+                }
+            }
+            if kind == MouthKind::Plain || mouths.len() >= usize::from(NO_MOUTH) {
+                continue;
+            }
+            let at = mouths.len() as u16;
+            nodes[index].mouth = at;
+            if kind == MouthKind::Delta {
+                // Round the river's last node, which the apex is within a
+                // link of: the fan, the bend, and that link.
+                let span = ((reach * 1.6 + spacing * LINK_BEND.1 + MEANDER.1) / spacing).ceil() as i32 + 2;
+                let (i, k) = ((index as i32) % columns, (index as i32) / columns);
+                for dk in -span..=span {
+                    for di in -span..=span {
+                        let kk = k + dk;
+                        if (0..rows).contains(&kk) {
+                            let cell = (kk * columns + (i + di).rem_euclid(columns)) as usize;
+                            if nodes[cell].delta == NO_MOUTH {
+                                nodes[cell].delta = at;
+                            }
+                        }
+                    }
+                }
+            }
+            mouths.push(Mouth { kind, apex, along, reach, half_width, rays, flow, arc, coast: raw[index] - sea, shelf: raw[down] - sea });
+        }
+        // Up each river from its mouth: the lowest node first, so a node's
+        // link below is settled before it.
+        let mut order: Vec<usize> = (0..nodes.len()).filter(|&i| nodes[i].drawn).collect();
+        order.sort_by(|&a, &b| nodes[a].ground.total_cmp(&nodes[b].ground).then(a.cmp(&b)));
+        for index in order {
+            if nodes[index].mouth != NO_MOUTH {
+                continue;
+            }
+            if let Some(down) = below(index, &nodes[index]) {
+                if nodes[down].drawn {
+                    nodes[index].mouth = nodes[down].mouth;
+                }
+            }
+        }
+        mouths
     }
 
     /// Where a planet column stands to the nearest great river, or `None`
@@ -519,8 +718,59 @@ impl WorldGen {
         reach
     }
 
+    /// **Whether the broad country at a lattice point of the slow fields is
+    /// the sea**, for the strait check, without the broad country.
+    ///
+    /// `broad_ground` is the coast's spline (`base`) plus the relief, the
+    /// ranges and the rolling land, each times `land` -- which is nought
+    /// wherever `base` is at or under a block over the sea, and every one of
+    /// which is never negative (`a_shore_reads_the_same_off_the_coast_alone`).
+    /// So the broad country is under `SEA_LEVEL + SHORE` exactly where the
+    /// spline alone is, and the spline needs the plates' basin and one
+    /// two-octave field -- not the highland, whose rain shadow alone reads
+    /// the plates three times more. The strait check was most of what a
+    /// planet's great rivers cost (nine to fourteen seconds a small planet),
+    /// and every answer it gives is the one it gave.
+    pub(super) fn shore_base(&self, gx: i32, gz: i32) -> f64 {
+        let basin = match self.planet_continents(gx, gz) {
+            Some(continents) => continents.basin,
+            None => self.with_exact_slow_forgotten(gx, gz, || self.basin(gx, gz)),
+        };
+        self.coast_profile(self.open_sea(gx, gz, basin), basin)
+    }
+
+    /// How far the great rivers' line is pushed about at a planet column:
+    /// once at the size of a link and once at a meander's (`LINK_BEND`,
+    /// `MEANDER`).
+    fn trunk_bend(&self, spacing: f64, x: f64, z: f64) -> (f64, f64) {
+        let Some(lap) = self.lap() else {
+            return (0.0, 0.0);
+        };
+        let bend = |wavelength: f64, depth: f64, shift: f64| {
+            (
+                lap.noise2(&self.warp_noise, x, z, 1.0 / wavelength, (shift, -shift)) * depth,
+                lap.noise2(&self.warp_noise, x, z, 1.0 / wavelength, (-shift - 37.0, shift + 53.0)) * depth,
+            )
+        };
+        let link = bend(spacing * LINK_BEND.0, spacing * LINK_BEND.1, 1_301.0);
+        let meander = bend(MEANDER.0, MEANDER.1, 2_719.0);
+        (link.0 + meander.0, link.1 + meander.1)
+    }
+
+    /// The planet column whose bent place is `(x, z)`: the bend undone, by
+    /// asking the bend where it was a few times over. For the mouths, which
+    /// are laid on the bent line and judged on the real ground.
+    pub(super) fn trunk_unbend(&self, spacing: f64, x: f64, z: f64) -> (f64, f64) {
+        let (mut px, mut pz) = (x, z);
+        for _ in 0..10 {
+            let (bx, bz) = self.trunk_bend(spacing, px, pz);
+            (px, pz) = (x - bx, z - bz);
+        }
+        (px, pz)
+    }
+
     fn trunk_reach_exact(&self, gx: i32, gz: i32) -> Option<Reach> {
-        let lap = self.lap()?;
+        self.lap()?;
         let drainage = self.drainage();
         let spacing = drainage.spacing;
         let (x, z) = (f64::from(gx), f64::from(gz));
@@ -532,83 +782,147 @@ impl WorldGen {
         if !drainage.at(ci, ck).is_some_and(|(node, _)| node.near) {
             return None;
         }
-        let bend = |wavelength: f64, depth: f64, shift: f64| {
-            (
-                lap.noise2(&self.warp_noise, x, z, 1.0 / wavelength, (shift, -shift)) * depth,
-                lap.noise2(&self.warp_noise, x, z, 1.0 / wavelength, (-shift - 37.0, shift + 53.0)) * depth,
-            )
-        };
-        let link = bend(spacing * LINK_BEND.0, spacing * LINK_BEND.1, 1_301.0);
-        let meander = bend(MEANDER.0, MEANDER.1, 2_719.0);
-        let (px, pz) = (x + link.0 + meander.0, z + link.1 + meander.1);
+        let (bx, bz) = self.trunk_bend(spacing, x, z);
+        let p = (x + bx, z + bz);
         let (ci, ck) = (
-            (px / spacing).floor() as i32,
-            ((pz - drainage.south) / spacing).floor() as i32,
+            (p.0 / spacing).floor() as i32,
+            ((p.1 - drainage.south) / spacing).floor() as i32,
         );
         let mut best: Option<(f64, Reach)> = None;
-        for dk in -drainage.look..=drainage.look {
-            for di in -drainage.look..=drainage.look {
-                let Some((node, shift)) = drainage.at(ci + di, ck + dk) else {
+        let mut carve = f64::INFINITY;
+        let look = drainage.look + 1;
+        for dk in -look..=look {
+            for di in -look..=look {
+                let (ni, nk) = (ci + di, ck + dk);
+                let Some((node, shift)) = drainage.at(ni, nk) else {
                     continue;
                 };
                 if !node.drawn {
                     continue;
                 }
                 let (lx, lz) = AROUND[node.down as usize];
-                let Some((down, down_shift)) = drainage.at(ci + di + lx, ck + dk + lz) else {
+                let Some((down, down_shift)) = drainage.at(ni + lx, nk + lz) else {
                     continue;
                 };
-                let (ax, az) = (node.x + shift, node.z);
-                let (bx, bz) = (down.x + down_shift, down.z);
-                let (ex, ez) = (bx - ax, bz - az);
-                let length2 = ex * ex + ez * ez;
-                let t = (((px - ax) * ex + (pz - az) * ez) / length2).clamp(0.0, 1.0);
-                let (qx, qz) = (ax + ex * t, az + ez * t);
-                let distance = (px - qx).hypot(pz - qz);
+                let here = (node.x + shift, node.z);
+                let there = (down.x + down_shift, down.z);
+                let into = mid(here, there);
+                let s_here = drainage.share(node.area);
                 let below = if down.drawn || down.down == NO_LINK { down.area } else { node.area };
-                let share = lerp(drainage.share(node.area), drainage.share(below), t);
-                let order = RiverOrder::trunk_between(share);
-                if distance > order.valley {
-                    continue;
-                }
-                let rank = distance / order.half_width;
-                if best.is_some_and(|(known, _)| known <= rank) {
-                    continue;
-                }
-                let ground = lerp(node.ground, down.ground, t);
-                let fade = smoothstep(
-                    f64::from(SEA_LEVEL) + order.fades.0,
-                    f64::from(SEA_LEVEL) + order.fades.1,
-                    ground,
-                );
+                let s_down = drainage.share(below);
+                let s_into = lerp(s_here, s_down, 0.5);
+                let g_into = lerp(node.ground, down.ground, 0.5);
                 // **A great river comes in from the networks, it does not
-                // start at its full width**: its first link fades in over its
-                // first half, where the networks' river that made it runs.
+                // start at its full width**: a node no drawn link falls into
+                // has its own first half link, fading in.
                 let fed = AROUND.iter().any(|&(dx, dz)| {
-                    drainage.at(ci + di + dx, ck + dk + dz).is_some_and(|(up, _)| {
+                    drainage.at(ni + dx, nk + dz).is_some_and(|(up, _)| {
                         up.drawn && AROUND[up.down as usize] == (-dx, -dz)
                     })
                 });
-                let spring = if fed { 1.0 } else { smoothstep(0.0, 0.5, t) };
-                let length = length2.sqrt();
-                let along = (ex / length, ez / length);
-                let side = if ex * (pz - az) - ez * (px - ax) >= 0.0 { 1.0 } else { -1.0 };
-                let fall = ((node.ground - down.ground) / length).max(0.0);
-                best = Some((
-                    rank,
-                    Reach {
-                        distance,
-                        side,
-                        share,
-                        fade: fade * spring,
-                        along,
-                        fall,
-                        toward: (qx - px, qz - pz),
-                    },
-                ));
+                let mut pieces: [Option<(Piece, (f64, f64), (f64, f64), bool)>; 2] = [None, None];
+                if !fed {
+                    pieces[0] = Some((Piece::straight(here, into), (s_here, s_into), (node.ground, g_into), true));
+                }
+                let round = down.drawn
+                    && drainage.at(ni + lx + AROUND[down.down as usize].0, nk + lz + AROUND[down.down as usize].1).is_some();
+                pieces[1] = Some(if round {
+                    let (mx, mz) = AROUND[down.down as usize];
+                    let (after, after_shift) = drainage.at(ni + lx + mx, nk + lz + mz).expect("a node below");
+                    let out = mid(there, (after.x + after_shift, after.z));
+                    let s_after = drainage.share(if after.drawn || after.down == NO_LINK { after.area } else { down.area });
+                    let s_out = lerp(s_down, s_after, 0.5);
+                    let g_out = lerp(down.ground, after.ground, 0.5);
+                    (Piece::round(into, there, out), (s_into, s_out), (g_into, g_out), false)
+                } else {
+                    (Piece::straight(into, there), (s_into, s_down), (g_into, down.ground), false)
+                });
+                let mouth = drainage.mouths.get(usize::from(node.mouth)).filter(|m| m.kind == MouthKind::Estuary);
+                for (piece, (s0, s1), (g0, g1), spring) in pieces.into_iter().flatten() {
+                    if (p.0 - piece.c.0).hypot(p.1 - piece.c.1) - piece.radius() > GREAT.valley {
+                        continue;
+                    }
+                    let near = piece.nearest(p);
+                    let share = lerp(s0, s1, near.s);
+                    let order = RiverOrder::trunk_between(share);
+                    if near.distance > order.valley {
+                        continue;
+                    }
+                    // The funnel of an estuary, widest at its apex and
+                    // narrowing upstream over `FUNNEL_LENGTH`.
+                    let funnel = mouth.map_or(1.0, |m| {
+                        let dx = near.point.0 - m.apex.0;
+                        let dx = (dx + drainage.lap / 2.0).rem_euclid(drainage.lap) - drainage.lap / 2.0;
+                        let away = dx.hypot(near.point.1 - m.apex.1);
+                        1.0 + (FUNNEL_WIDEST - 1.0) * (-away / FUNNEL_LENGTH).exp()
+                    });
+                    let ground = lerp(g0, g1, near.s);
+                    let fade = smoothstep(
+                        f64::from(SEA_LEVEL) + order.fades.0,
+                        f64::from(SEA_LEVEL) + order.fades.1,
+                        ground,
+                    );
+                    let wet = if spring { fade * smoothstep(0.0, 1.0, near.s) } else { fade };
+                    let half = order.half_width * funnel;
+                    let valley = Valley::of(half, share, ground, wet);
+                    carve = carve.min(reached(valley.height_at(near.distance), near.distance, order.valley));
+                    let rank = near.distance / half;
+                    if best.is_some_and(|(known, _)| known <= rank) {
+                        continue;
+                    }
+                    let (ex, ez) = near.along;
+                    let side = if ex * (p.1 - near.point.1) - ez * (p.0 - near.point.0) >= 0.0 { 1.0 } else { -1.0 };
+                    let fall = ((g0 - g1) / piece.length().max(1.0)).max(0.0);
+                    best = Some((
+                        rank,
+                        Reach {
+                            distance: near.distance,
+                            side,
+                            share,
+                            fade: wet,
+                            along: near.along,
+                            fall,
+                            toward: (near.point.0 - p.0, near.point.1 - p.1),
+                            carve: f64::INFINITY,
+                            floor: valley.floor,
+                            funnel,
+                        },
+                    ));
+                }
             }
         }
-        best.map(|(_, reach)| reach)
+        best.map(|(_, reach)| Reach { carve, ..reach })
+    }
+
+    /// **A delta at a planet column**, if one is built out here
+    /// (`MouthKind::Delta`): the low wet land of its fan, and how much of a
+    /// distributary channel is cut into it. `None` nearly everywhere: a cell
+    /// with no delta near says so in one look.
+    pub(super) fn delta_at(&self, gx: i32, gz: i32) -> Option<DeltaColumn> {
+        self.lap()?;
+        let drainage = self.drainage();
+        let spacing = drainage.spacing;
+        let (x, z) = (f64::from(self.wrap_x(gx)), f64::from(gz));
+        let (ci, ck) = ((x / spacing).floor() as i32, ((z - drainage.south) / spacing).floor() as i32);
+        let (cell, _) = drainage.at(ci, ck)?;
+        let mouth = drainage.mouths.get(usize::from(cell.delta))?;
+        // In the great rivers' own bent frame, so the main distributary is
+        // the great river's own line out to the sea.
+        let (bx, bz) = self.trunk_bend(spacing, x, z);
+        let (px, pz) = (x + bx, z + bz);
+        let dx = (px - mouth.apex.0 + drainage.lap / 2.0).rem_euclid(drainage.lap) - drainage.lap / 2.0;
+        let dz = pz - mouth.apex.1;
+        let r = dx.hypot(dz);
+        let reach = mouth.reach;
+        if r > reach * 1.6 {
+            return None;
+        }
+        // The angle off the river's way out, signed.
+        let (ux, uz) = mouth.along;
+        let angle = (ux * dz - uz * dx).atan2(ux * dx + uz * dz);
+        Some(delta_column(mouth, r, angle, |a, b| {
+            self.lap().map_or(0.0, |lap| lap.noise2(&self.detail_noise, px, pz, 1.0 / a, (b, -b)))
+        }))
     }
 
     /// For a node of the networks at a planet column: the way from the
@@ -700,11 +1014,163 @@ impl WorldGen {
             .collect()
     }
 
+    /// The planet's deltas and estuaries, and its lattice's spacing, for the
+    /// tests and the maps.
+    #[cfg(test)]
+    pub(super) fn trunk_mouths(&self) -> (Vec<Mouth>, f64) {
+        let drainage = self.drainage();
+        (drainage.mouths.clone(), drainage.spacing)
+    }
+
     /// A planet's great-river lattice built from nothing, for the tests that
     /// hold two builds against each other.
     #[cfg(test)]
     pub(super) fn drainage_fresh(&self) -> Drainage {
         self.build_drainage()
+    }
+}
+
+/// What a great river does where it meets the sea. See `Mouth`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum MouthKind {
+    /// It runs in at its own width.
+    Plain,
+    /// It has built its coast out into the sea: a fan of low wet land with
+    /// its water spread over several channels.
+    Delta,
+    /// The sea has come up it: a funnel of tidal water opening to the coast.
+    Estuary,
+}
+
+/// **Where a great river meets the sea, and what it makes there.**
+///
+/// A delta is a river laying down more silt than the sea takes away: a big
+/// river (`DELTA_SHARE`), on a low coast (`LOW_COAST`) under a calm tide
+/// (`CALM_TIDES`), on a **passive margin** -- the trailing edge of a
+/// plate, a wide shelf and slow subsidence, which is where the Mississippi,
+/// the Niger and the Ganges built theirs. An estuary is the sea winning: a
+/// river mouth drowned by the rise of the sea, on a steep coast or an
+/// **active margin** (`ACTIVE`), whose narrow shelf and deep water carry
+/// the silt away, or simply a smaller river (`ESTUARY_SHARE`) whose valley
+/// the sea came up -- the Thames, the Severn, the Columbia. What a great
+/// river does not have the water for is a plain mouth.
+///
+/// Rejected: **a delta at every great river's mouth.** The fan is the
+/// decision a player meets at the coast -- a maze of channels and mud to
+/// wade, or a crossing a mile wide -- and a coast of nothing but fans is no
+/// decision, and no plate tectonics.
+#[derive(Clone, Debug, PartialEq)]
+pub(super) struct Mouth {
+    pub kind: MouthKind,
+    /// Where the river's line crosses the coast, in the great rivers' bent
+    /// frame (`trunk_bend`), x in the lattice's own copy of the lap.
+    pub apex: (f64, f64),
+    /// The river's way out to sea, unit length.
+    pub along: (f64, f64),
+    /// How far a delta's fan reaches out, in blocks.
+    pub reach: f64,
+    /// The great river's half width at its mouth.
+    pub half_width: f64,
+    /// A delta's distributaries: the angle each leaves the river's way out
+    /// at, and how far out it runs, the main one first.
+    pub rays: Vec<(f64, f64)>,
+    /// What it was judged on: how far from a brook to a great river the
+    /// river is, how much of an active margin the coast is in, and the
+    /// broad country of its last node of land and of the sea beyond, over
+    /// the sea's level.
+    pub flow: f64,
+    pub arc: f64,
+    pub coast: f64,
+    pub shelf: f64,
+}
+
+/// How far from a brook's to a great river's a river has to be to build a
+/// delta, and to have an estuary.
+const DELTA_SHARE: f64 = 0.45;
+const ESTUARY_SHARE: f64 = 0.25;
+/// The highest a coast's last node of land stands over the sea for a delta
+/// to build out from it.
+///
+/// **No test of the shelf**, though a delta wants a shallow one: this
+/// planet's coast spline is steep by design (`scale`, the coast's module
+/// note), and the sea a link off every coast of the small planet lies
+/// thirty-six to forty-six blocks down -- a shelf test kept not one delta
+/// of sixty-three great mouths. The fan is raised over the deep water as a
+/// steep front instead, which is what a delta building into a deep basin
+/// has (the Fraser's).
+const LOW_COAST: f64 = 30.0;
+/// The share of coasts whose tide is calm enough for a delta to stand
+/// (`great_mouths`'s `tide`): the rest are scoured into estuaries.
+const CALM_TIDES: f64 = 0.6;
+// How much of an active margin (`plates::Continents::arc`) a coast is in
+/// at which a delta is no longer built: the trench carries the silt away.
+const ACTIVE: f64 = 0.3;
+/// A delta's fan's reach at the delta share and at the widest river.
+const FAN: (f64, f64) = (900.0, 2_000.0);
+/// How many times its width an estuary is at its apex, and over how many
+/// blocks upstream the funnel closes to the river's own width (by e).
+pub(super) const FUNNEL_WIDEST: f64 = 4.5;
+pub(super) const FUNNEL_LENGTH: f64 = 900.0;
+/// The bed of a distributary under the sea's level.
+const DISTRIBUTARY_DEPTH: f64 = 3.0;
+
+/// A delta at one column: see `WorldGen::delta_at`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) struct DeltaColumn {
+    /// The height the fan raises the sea floor to; the land is never
+    /// lowered by it.
+    pub land: f64,
+    /// How much of a distributary channel is cut here, 0 .. 1, and to what.
+    pub channel: f64,
+    pub bed: f64,
+    /// How much of the fan's dry land this is, 0 .. 1: a river's country and
+    /// not the sea's shore, for the biome, the banks and the cliffs.
+    pub inside: f64,
+}
+
+/// A delta's fan and channels at `r` from its apex and `angle` off its way
+/// out. `noise(wavelength, shift)` is a field -1 .. 1 at the column.
+///
+/// **The fan is lobed at its channels**: a delta builds out where its
+/// water carries the silt, so the coast stands furthest out at the mouths
+/// of its distributaries and falls back between them -- the bird's foot of
+/// the Mississippi, the lobes of the Danube. A round fan read as a dish set
+/// on the sea.
+pub(super) fn delta_column(mouth: &Mouth, r: f64, angle: f64, noise: impl Fn(f64, f64) -> f64) -> DeltaColumn {
+    let reach = mouth.reach;
+    let sea = f64::from(SEA_LEVEL);
+    let mut lobe: f64 = 0.0;
+    let mut channel: f64 = 0.0;
+    for (k, &(start, length)) in mouth.rays.iter().enumerate() {
+        // Each channel leaves the apex along the river and turns out to its
+        // own angle over the first half of the fan, wandering as it goes;
+        // the main one stays on the river's own line.
+        let wander = if k == 0 { 0.0 } else { 0.12 * noise(reach * 0.45, 91.0 * k as f64) * smoothstep(0.0, 0.3 * reach, r) };
+        let heading = start * smoothstep(0.0, 0.6 * reach, r) + wander;
+        let off = angle - heading;
+        lobe = lobe.max((-(off / 0.3).powi(2)).exp() * smoothstep(1.2 * length, 0.8 * length, r).max(0.4));
+        if r > length {
+            continue;
+        }
+        let across = 2.0 * r * (off.abs().min(std::f64::consts::PI) / 2.0).sin();
+        let narrows = 1.0 - 0.35 * (r / reach).min(1.0);
+        let half = (mouth.half_width * if k == 0 { 0.55 } else { 0.38 } * narrows).max(4.0);
+        channel = channel.max(1.0 - smoothstep(0.55 * half, half, across));
+    }
+    let rim = reach * (0.6 + 0.4 * lobe + 0.1 * noise(reach * 0.3, 17.0));
+    // Seaward of the coast only, but all round the apex near it: an apex a
+    // little off the coast still joins the land.
+    let side = smoothstep(1.45, 1.1, angle.abs()).max(1.0 - smoothstep(0.3 * reach, 0.45 * reach, r));
+    let out = smoothstep(0.85 * rim, 1.1 * rim, r);
+    // Low wet land a block or so over the water, with hollows of a block
+    // under it: the silt laid unevenly, sloughs and levees.
+    let flat = sea + 0.75 + 0.6 * noise(55.0, 3.0);
+    let fan = flat - 9.0 * out;
+    DeltaColumn {
+        land: sea - 14.0 + (fan - (sea - 14.0)) * side,
+        channel: channel * side,
+        bed: sea - DISTRIBUTARY_DEPTH,
+        inside: (1.0 - smoothstep(0.85 * rim, rim, r)) * side,
     }
 }
 

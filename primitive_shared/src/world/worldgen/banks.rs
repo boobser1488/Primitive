@@ -191,6 +191,19 @@ pub(super) struct RiverCut {
     /// already; the cut bank needs it on its own. See `cut_bank`.
     pub mask: f64,
     pub bank: RiverBank,
+    /// The valley the water cut, as a height (`valleys::Valley`): the
+    /// ground is never left above it. Infinite where no valley reaches, and
+    /// in every world but the `Catchments` edition, whose two graphs alone
+    /// carve one -- every older order keeps `valley`'s blend.
+    pub carve: f64,
+    /// Where the bottom of the channel lies under its line: the sea-level
+    /// bed where the river is wet, a dry stream bed in its valley's floor
+    /// above, and between the two between. A graph's alone, like `carve`.
+    pub bed: f64,
+    /// How much of the channel's shape to cut toward `bed`, 0 .. 1: the
+    /// channel's profile with no fade by the country in it, because a dry
+    /// stream bed is still a bed. A graph's alone.
+    pub groove: f64,
 }
 
 impl RiverCut {
@@ -200,6 +213,9 @@ impl RiverCut {
         valley: 0.0,
         mask: 0.0,
         bank: RiverBank { distance: f64::INFINITY, edge: 1.0, steep: 0.0, bend: 0.0 },
+        carve: f64::INFINITY,
+        bed: 0.0,
+        groove: 0.0,
     };
 }
 
@@ -334,7 +350,7 @@ impl WorldGen {
         // Not on the sea's shore: a beach is the sea's, and a sea cliff with
         // gravel on its lip is a river bank a hundred blocks from any river.
         // The same test `biome_from` makes, asked only of the dry margin.
-        if rise >= 0 && spline(CONTINENT_SPLINE, self.continent(gx, gz)) <= f64::from(SEA_LEVEL) + 2.5 {
+        if rise >= 0 && spline(CONTINENT_SPLINE, self.continent(gx, gz)) <= f64::from(SEA_LEVEL) + 2.5 && !self.in_delta(gx, gz) {
             return None;
         }
         let m = (self.fbm(&self.deposit_noise, f64::from(gx) + 5_003.0, f64::from(gz) - 3_001.0, 1.0 / 15.0, 2) * 1.8).clamp(-1.0, 1.0);
