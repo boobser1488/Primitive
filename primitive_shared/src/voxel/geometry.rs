@@ -1265,6 +1265,16 @@ pub fn block_box_for_aim(
         let (x, y, z) = (bx as f32, by as f32, bz as f32);
         return Some(([x + min[0], y + min[1], z + min[2]], [x + max[0], y + max[1], z + max[2]]));
     }
+    // **A pebble is aimed at round its stones** (`ground::pebble_bounds`),
+    // which stand three sixteenths tall and reach two from the cell's edge:
+    // the box of a stone picture, a wafer a thirteenth in from the edge, left
+    // their tops and their outer flanks outside what a ray could hit -- a
+    // stone drawn where it could not be broken.
+    if crate::ground::is_pebble(block) {
+        let (min, max) = crate::ground::pebble_bounds();
+        let (x, y, z) = (bx as f32, by as f32, bz as f32);
+        return Some(([x + min[0], y + min[1], z + min[2]], [x + max[0], y + max[1], z + max[2]]));
+    }
     let (inset, height) = if is_flat(block) {
         // A stone lying on the ground. Thin, but not infinitely thin --
         // a zero-height box can only be hit by a ray exactly level with

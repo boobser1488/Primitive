@@ -633,7 +633,7 @@ pub const BLOCKS: &[Name] = &[
     Name { id: "handful_sand", en: "Handful of sand", simple: "Some sand", ru: "Горсть песка", pl: "Garść piasku" },
     Name { id: "handful_gravel", en: "Handful of gravel", simple: "Some gravel", ru: "Горсть гравия", pl: "Garść żwiru" },
     Name { id: "handful_clay", en: "Handful of clay", simple: "Some clay", ru: "Ком глины", pl: "Grudka gliny" },
-    Name { id: "stone_chips", en: "Stone chips", simple: "Small broken stones", ru: "Каменная крошка", pl: "Okruchy kamienia" },
+    Name { id: "stone_chips", en: "Lump of stone", simple: "A broken stone", ru: "Глыба", pl: "Bryła kamienia" },
     Name { id: "quicklime", en: "Quicklime", simple: "Burnt lime", ru: "Негашёная известь", pl: "Wapno palone" },
     Name { id: "mortar", en: "Mortar", simple: "Brick glue", ru: "Раствор", pl: "Zaprawa" },
     Name { id: "daub", en: "Daub", simple: "Clay and straw mud", ru: "Обмазка", pl: "Polepa" },

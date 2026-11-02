@@ -2102,7 +2102,15 @@ impl Entities {
                 EntityKind::Item { block, .. } if carried_models && crate::engine::mesh::has_carried_model(block) => {
                     model.0.clear();
                     model.1.clear();
-                    crate::engine::mesh::carried_model(block, layers, &mut model.0, &mut model.1);
+                    // A lump of rubble lies as the shape its own id picks
+                    // (`mesh::dropped_lump_shape`), not the one a hand holds
+                    // its rock in: a dig's four lumps are four stones.
+                    if primitive_shared::types::block_kind(block) == primitive_shared::types::BLOCK_STONE_CHIPS {
+                        let shape = crate::engine::mesh::dropped_lump_shape(*id);
+                        crate::engine::mesh::lump_block([0.0; 3], block, shape, layers, 0x0F, &mut model.0, &mut model.1);
+                    } else {
+                        crate::engine::mesh::carried_model(block, layers, &mut model.0, &mut model.1);
+                    }
                     // A torch lies on its side (`mesh::lies_down_when_dropped`).
                     let laid = if crate::engine::mesh::lies_down_when_dropped(block) {
                         glam::Mat4::from_rotation_z(std::f32::consts::FRAC_PI_2)

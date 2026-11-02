@@ -484,14 +484,16 @@ fn cracks_follow_the_shape_rather_than_boxing_it() {
     let (grass_quads, grass) = quads(BLOCK_TALL_GRASS);
     assert_eq!(grass_quads, 2, "grass got a box instead of its planes");
 
-    // A stone cracks on the stone: every face of the surface the mesher
-    // stands up out of its picture (`engine::relief`), not the six faces
-    // of a wafer -- and, since the stone got a thickness, not the one flat
-    // quad either, which lay under the stone's top and was hidden by it.
+    // A stone cracks on the stone: every face of the stones the mesher
+    // lays in a pebble cell (`mesh::pebble_block`), not the six faces of a
+    // wafer, not the one flat quad under the stones' tops, and not the
+    // relief of its picture it was drawn as before it was stones -- which
+    // would crack the grass between them.
     let (pebble_quads, pebble) = quads(BLOCK_PEBBLE);
     let layers = crate::engine::texture::FaceLayers::empty_for_test();
-    let relief = layers.relief(BLOCK_PEBBLE).expect("a pebble has a thickness");
-    assert_eq!(pebble_quads, relief.exact.len(), "a stone cracked on something other than its surface");
+    let (mut stones, mut stone_indices) = (Vec::new(), Vec::new());
+    crate::engine::mesh::pebble_block([0.0; 3], 0, true, BLOCK_PEBBLE, &layers, 0x0F, &mut stones, &mut stone_indices);
+    assert_eq!(pebble_quads, stones.len() / 4, "a stone cracked on something other than its stones");
 
     // A carcass cracks along the animal: one quad per face of every
     // part of the model, standing as tall as the animal is wide, and
@@ -508,10 +510,15 @@ fn cracks_follow_the_shape_rather_than_boxing_it() {
     // where the stone cannot be hit.
     let (lo, hi) = primitive_shared::geometry::block_box_for_aim(BLOCK_PEBBLE, CELL.0, CELL.1, CELL.2, false)
         .expect("a pebble can be aimed at");
+    // Under the floor by the hair every drawn box is grown by
+    // (`mesh::BITE`): a stone's flanks start that far into the ground it lies
+    // on, where nothing can be hit or seen.
+    let into_the_ground = crate::engine::mesh::BITE / 16.0;
     for vertex in &pebble {
         for axis in 0..3 {
+            let floor = if axis == 1 { into_the_ground } else { 0.0 };
             assert!(
-                (lo[axis] - 1e-4..=hi[axis] + 1e-4).contains(&vertex.position[axis]),
+                (lo[axis] - floor - 1e-4..=hi[axis] + 1e-4).contains(&vertex.position[axis]),
                 "a crack on the stone left its aim box on axis {axis}: {:?} outside {lo:?}..{hi:?}",
                 vertex.position
             );

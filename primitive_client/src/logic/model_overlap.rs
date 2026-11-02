@@ -181,6 +181,20 @@ pub(super) fn every_terrain_model() -> Vec<(String, Vec<Vertex>)> {
             mesh::carried_model(block, &layers, v, i);
         });
     }
+    // Every shape a lump of rubble lies in (`mesh::LUMPS`): the bare id above
+    // is only the shape its rock is held in, and the other two are the ones
+    // whose bodies and lumps run into each other most.
+    for shape in 0..3 {
+        build(format!("a lump of rubble, shape {shape}"), &mut |v, i| {
+            mesh::lump_block([0.0; 3], t::BLOCK_STONE_CHIPS, shape, &layers, 0x0F, v, i)
+        });
+    }
+    // A pebble cell as the world lays it: no undersides, turned each way.
+    for turn in 0..4 {
+        build(format!("pebbles lying, turned {turn}"), &mut |v, i| {
+            mesh::pebble_block([0.0; 3], turn, true, t::BLOCK_PEBBLE, &layers, 0x0F, v, i)
+        });
+    }
     // The world's own variants the hand never holds.
     for head in [true, false] {
         build(format!("a lone bed half (head {head})"), &mut |v, i| {
