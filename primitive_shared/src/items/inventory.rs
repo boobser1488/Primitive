@@ -972,6 +972,14 @@ impl Inventory {
                                 None => 0,
                             }
                         }
+                        // ...and a tarred torch the water put out, whose wad
+                        // keeps what it had burnt for its next flame
+                        // (`douse_torch`). Unlit, it has no life to wear
+                        // against, and cleared here every snapshot and every
+                        // save made a dip in a pool a fresh wad.
+                        None if crate::types::is_tarred_torch(stack.block) => {
+                            stack.wear().min(crate::types::TARRED_TORCH_LIFE)
+                        }
                         // ...and a pot carried with its plant, whose plant and
                         // earth are in the same word for the jug's reason
                         // (`garden::potted_contents`). A word that names
@@ -1795,10 +1803,16 @@ impl Inventory {
         // A tarred wad stays tarred alight (`types::TARRED`): it is what
         // decides how long it burns and whether it may go on a wall.
         let lit = lit | (stack.block & crate::types::TARRED);
+        // **What the wad has already burnt goes on being burnt**: nought for
+        // a fresh torch, and what a tarred one had used before the water put
+        // it out (`douse_torch`). The wear only, not the word: the maker's
+        // byte over it was cleared here before, and a lit torch carries none
+        // (see `burn_torch`).
+        let burnt = stack.wear();
         if stack.count == 1 {
             let stack = self.slots[slot].as_mut().expect("checked above");
             stack.block = lit;
-            stack.damage = 0;
+            stack.damage = burnt;
             return true;
         }
         // More than one. The lit torch needs a slot of its own, and if
@@ -1809,7 +1823,7 @@ impl Inventory {
         };
         let stack = self.slots[slot].as_mut().expect("checked above");
         stack.count -= 1;
-        self.slots[free] = Some(Stack { block: lit, count: 1, damage: 0 });
+        self.slots[free] = Some(Stack { block: lit, count: 1, damage: burnt });
         true
     }
 
@@ -1874,6 +1888,26 @@ impl Inventory {
         stack.block = crate::types::BLOCK_TORCH_SPENT;
         stack.damage = 0;
         true
+    }
+
+    /// **Puts a lit torch out under water** (`types::doused_torch`) and
+    /// answers what is in the slot now, or `None` if there was no lit torch.
+    /// A fibre wad is the stick back, as in the rain; a tarred one is the
+    /// tarred torch unlit, **with the wear it had**: the fat that kept the
+    /// water out kept what was left of the wad, and lit again at a fire
+    /// (`light_torch`) it burns for what it had left and not a fresh wad --
+    /// a dip in a pool is not a way to a new torch.
+    ///
+    /// The wear goes with it in the stack, so a half-burnt tarred torch does
+    /// not stack with fresh ones (`Stack::stacks_with`). That is the honest
+    /// answer: they are not the same torch, and a pile that averaged them
+    /// would be a pile that made wad out of nothing.
+    pub fn douse_torch(&mut self, slot: usize) -> Option<crate::types::BlockId> {
+        let stack = self.slots.get_mut(slot).and_then(|s| s.as_mut())?;
+        let next = crate::types::doused_torch(stack.block)?;
+        stack.damage = if crate::types::is_tarred_torch(next) { stack.wear() } else { 0 };
+        stack.block = next;
+        Some(next)
     }
 
     /// Whether `amount` of `block` would fit.

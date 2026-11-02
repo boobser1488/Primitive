@@ -312,6 +312,11 @@ mod swing_tests;
 // slow dolphin's stroke as a friend on the bank sees it. See `swim_tests`.
 #[cfg(test)]
 mod swim_tests;
+// A torch taken under water by a wader and a diver, a tarred one lit again
+// at a fire, and a basin filled up to a torch on its wall. See
+// `torch_water_tests`.
+#[cfg(test)]
+mod torch_water_tests;
 // A raft rowed right round, a look turned round over the shoulder on it and
 // the sea carrying it: where the view and the body face against the deck.
 // See `raft_tests`.

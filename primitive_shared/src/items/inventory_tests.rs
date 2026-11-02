@@ -1175,3 +1175,52 @@ fn a_stall_in_an_old_pack_or_chest_is_read_back_as_a_chest() {
     assert_eq!(chest.count_in(3), 2, "the stalls were not counted over as chests");
     assert_eq!(chest.count_in(4), 5, "the flint beside the stall changed");
 }
+
+#[test]
+fn a_grass_torch_doused_is_the_bare_stick_and_a_tarred_one_is_itself_unlit_with_what_it_had_burnt() {
+    // The decision a flooded cave is: fibre drowns, tallow sheds the water.
+    use crate::types::{is_tarred_torch, BLOCK_TORCH, BLOCK_TORCH_LIT, BLOCK_TORCH_SPENT, TARRED};
+    let mut pack = Inventory::new();
+    pack.add(BLOCK_TORCH_LIT, 1);
+    pack.burn_torch(0, 3_000);
+    assert_eq!(pack.douse_torch(0), Some(BLOCK_TORCH_SPENT));
+    assert_eq!(pack.slots[0].as_ref().map(|s| (s.block, s.damage)), Some((BLOCK_TORCH_SPENT, 0)), "the stick remembers a wad it lost");
+
+    let mut pack = Inventory::new();
+    pack.add(BLOCK_TORCH_LIT | TARRED, 1);
+    pack.burn_torch(0, 3_000);
+    let out = pack.douse_torch(0).expect("a lit tarred torch was not there to put out");
+    assert_eq!(out, BLOCK_TORCH | TARRED, "the water left {out:#x}, not the tarred torch unlit");
+    assert!(is_tarred_torch(out));
+    assert_eq!(pack.slots[0].as_ref().map(|s| s.damage), Some(3_000), "the dip gave back the wad it had burnt");
+    // ...and keeps it over the wire and a save, which both sanitize.
+    pack.sanitize();
+    assert_eq!(pack.slots[0].as_ref().map(|s| s.damage), Some(3_000), "a snapshot or a save gave the wad back");
+    // Nothing lit, nothing to douse.
+    assert_eq!(pack.douse_torch(0), None, "an unlit torch was put out twice");
+}
+
+#[test]
+fn a_tarred_torch_put_out_in_water_and_lit_again_burns_for_what_it_had_left() {
+    // A dip in a pool is not the way to a fresh wad: lit again at a fire it
+    // goes on from where the water stopped it.
+    use crate::types::{BLOCK_TORCH_LIT, TARRED, TARRED_TORCH_LIFE};
+    let mut pack = Inventory::new();
+    pack.add(BLOCK_TORCH_LIT | TARRED, 1);
+    pack.burn_torch(0, TARRED_TORCH_LIFE - 100);
+    pack.douse_torch(0);
+    assert!(pack.light_torch(0, BLOCK_TORCH_LIT), "the doused tarred torch would not take a flame");
+    assert_eq!(pack.burn_torch(0, 50), TorchBurn::Burning);
+    assert_eq!(pack.burn_torch(0, 50), TorchBurn::WentOut, "the relit torch burnt a second whole wad");
+}
+
+#[test]
+fn a_fresh_torch_lights_with_a_whole_wad_whatever_its_maker_wrote_on_it() {
+    // `light_torch` keeps the wear now, and the wear only: the maker's byte
+    // over it is not burnt fibre.
+    use crate::types::{BLOCK_TORCH, BLOCK_TORCH_LIT};
+    let mut pack = Inventory::new();
+    pack.slots[0] = Some(Stack { block: BLOCK_TORCH, count: 1, damage: 0xFF << crate::quality::QUALITY_SHIFT });
+    assert!(pack.light_torch(0, BLOCK_TORCH_LIT));
+    assert_eq!(pack.slots[0].as_ref().map(|s| s.wear()), Some(0), "a new torch lit already part burnt");
+}

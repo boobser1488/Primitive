@@ -2481,6 +2481,20 @@ pub(crate) fn set_block_from_client(
         }
     }
 
+    // **A torch is not set up with its wad under water**
+    // (`wildfire::drowns_where_placed`): refused, and nothing spent,
+    // rather than put up out. Silent, as the client's own refusal is --
+    // the water at the wall is the reason, in plain sight.
+    if primitive_shared::wildfire::drowns_where_placed(block_id, (global_x, global_y, global_z), |x, y, z| {
+        ctx.world.cached_block(x, y, z)
+    }) == Some(true)
+    {
+        if let Some(actual) = ctx.world.cached_block(global_x, global_y, global_z) {
+            handle.send(ServerMessage::BlockUpdate(BlockChange { global_x, global_y, global_z, block_id: actual }));
+        }
+        return true;
+    }
+
     // **A plant goes into the ground only with its root on**
     // (`garden::plantable`). Asked of what is in the *hand*, not of
     // the id asked for: a client holding a cut flower could name a

@@ -735,6 +735,28 @@ fn kindling_thrown_into_a_pond_comes_out_wet_and_a_stone_comes_out_a_stone() {
     assert!(items.iter().any(|i| i.block == BLOCK_STONE), "a stone came out of the water as something else");
 }
 
+#[test]
+fn a_lit_torch_thrown_into_a_pond_goes_out_and_a_tarred_one_comes_out_unlit_with_its_wear() {
+    use primitive_shared::types::{
+        block_kind, is_lit_torch, is_tarred_torch, BLOCK_TORCH, BLOCK_TORCH_LIT, BLOCK_TORCH_SPENT, BLOCK_WATER, TARRED,
+    };
+    let world = floor_topped_with(BLOCK_WATER);
+    let mut items = Items::new();
+    items.spawn(BLOCK_TORCH_LIT, 1, (4.5, 12.5, 4.5), (0.0, 0.0, 0.0), None, now());
+    let wear = 4_000;
+    items.spawn_worn(BLOCK_TORCH_LIT | TARRED, 1, wear, (6.5, 12.5, 6.5), (0.0, 0.0, 0.0), None, now());
+    for _ in 0..40 {
+        items.step(&world, 1.0 / 20.0, now());
+    }
+    assert!(!items.iter().any(|i| is_lit_torch(i.block)), "a torch burns on in the pond");
+    assert!(items.iter().any(|i| i.block == BLOCK_TORCH_SPENT && i.damage == 0), "the grass torch is not the bare stick");
+    let tarred = items
+        .iter()
+        .find(|i| block_kind(i.block) == BLOCK_TORCH && is_tarred_torch(i.block))
+        .expect("the tarred torch came out of the water as something other than itself, unlit");
+    assert_eq!(tarred.damage, wear, "the water gave the tarred torch a fresh wad, or ate what was left of it");
+}
+
 /// **A drop beside a rack lies on the ground, not on the rack.**
 ///
 /// A drying rack is a full cell tall and two and a half sixteenths
