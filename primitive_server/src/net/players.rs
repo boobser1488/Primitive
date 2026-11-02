@@ -311,6 +311,12 @@ pub struct PlayerRuntime {
     /// In water past the waist, as the server's world has it this tick. Only
     /// for everybody else's picture of this player: see `Posture::Swimming`.
     pub swimming: bool,
+    /// Crouched, as the client last said (`ClientMessage::Crouch`). Drawn
+    /// only while nothing else is: see `Posture::Crouching`.
+    pub crouching: bool,
+    /// When this player last whistled, for the cooldown
+    /// (`whistle::COOLDOWN_SECONDS`). `None` until the first.
+    pub whistled_at: Option<Instant>,
     /// What this player's hands last did that happens once, and how many
     /// times, for the snapshot (`protocol::Gesture`). Its `digging` is not
     /// kept here: that is `digging_until`, read when a snapshot is taken.
@@ -563,6 +569,8 @@ impl PlayerHandle {
                 left_saddle: None,
                 open_bags: None,
                 swimming: false,
+                crouching: false,
+                whistled_at: None,
                 gesture: primitive_shared::protocol::Gesture::default(),
                 digging_until: None,
                 uprooting: None,
@@ -821,6 +829,10 @@ impl PlayerHandle {
                 primitive_shared::protocol::Posture::Sitting
             } else if state.swimming {
                 primitive_shared::protocol::Posture::Swimming
+            } else if state.crouching {
+                // Last of the postures: a bent back is drawn only on a body
+                // nothing else has laid out. See `Posture::Crouching`.
+                primitive_shared::protocol::Posture::Crouching
             } else {
                 primitive_shared::protocol::Posture::Standing
             },

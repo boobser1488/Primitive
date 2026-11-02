@@ -429,7 +429,21 @@ pub struct Particles {
     /// fraction of a sample the last frame's rate left over, so the rate in
     /// `FOAM_SAMPLES_PER_SECOND` is the rate at any frame rate.
     foam_owed: f32,
+    /// The player's own body at the water (`watch_the_body`): whether it
+    /// was in the water last frame, and how fast it was going in the air
+    /// before it.
+    body_was_in_water: bool,
+    body_falling: f32,
+    /// Where and how hard the body last went into the water: what the
+    /// plunge's sound is sized by and what a scenario asks. No particle is
+    /// thrown for it -- see `watch_the_body`.
+    pub last_body_splash: Option<(Vec3, f32)>,
 }
+
+/// How hard a body has to hit the water, in blocks a second, to count as a
+/// plunge rather than a step in: about a two-block drop (`physics::GRAVITY`'s
+/// 22, `v = sqrt(2 g h)`).
+pub const PLUNGE_SPEED: f32 = 9.0;
 
 impl Particles {
     pub fn new() -> Self {
@@ -438,7 +452,36 @@ impl Particles {
             seed: 0x1234_5678,
             hearths: Vec::new(),
             foam_owed: 0.0,
+            body_was_in_water: true,
+            body_falling: 0.0,
+            last_body_splash: None,
         }
+    }
+
+    /// **The player's own body going into the water**, once a frame: where
+    /// and how hard, on the frame the water is first touched
+    /// (`last_body_splash`). The speed is the one it had in the air the
+    /// frame before -- on the frame it touches, the water's drag has
+    /// already taken some of it (`physics`'s quadratic drag), and a cliff
+    /// would sound like a step.
+    ///
+    /// **No splash is thrown.** There was one, sized by the speed -- a ring
+    /// of beads off the bank, a crown of sixty from a cliff -- and in the
+    /// river's foam drawn as specks it read as a heap of ice cubes on the
+    /// water; the owner looked at it and said "убери всплески". The plunge
+    /// is heard (`soundscape`'s splash, sized by this speed) and felt (the
+    /// body goes under as deep as the fall says), not drawn.
+    pub fn watch_the_body(&mut self, player: &crate::logic::physics::Player) {
+        if player.in_water && !self.body_was_in_water && !player.flying {
+            let horizontal = player.velocity.with_y(0.0).length();
+            let speed = self.body_falling.max(horizontal * 0.5);
+            let surface = player.position.as_vec3() + Vec3::Y * player.submersion;
+            self.last_body_splash = Some((surface, speed));
+        }
+        if !player.in_water {
+            self.body_falling = (-player.velocity.y).max(0.0);
+        }
+        self.body_was_in_water = player.in_water;
     }
 
     /// How many are alive. Shown in the F3 panel, which is where a

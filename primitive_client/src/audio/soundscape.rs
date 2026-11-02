@@ -63,14 +63,24 @@ const STRIDE: f32 = crate::logic::player_model::STEP_BLOCKS;
 /// collision-resolution jitter.
 const WALK_THRESHOLD: f32 = 0.6;
 
-/// The quietest a footfall gets, as a share of a sprint's.
+/// The quietest a footfall gets walking slowly, as a share of a sprint's.
 ///
-/// A quarter. There is no crouch key in this game, so the only way to
-/// move quietly is to move slowly, and this is what that buys: a creep
-/// against a sprint is two full stops of difference, which is about what
-/// it is in a room. Silence was rejected -- a player who cannot hear
-/// their own feet cannot tell walking from being stuck against a wall.
+/// A quarter. Moving slowly is one way to move quietly, and this is what
+/// it buys: a creep against a sprint is two full stops of difference,
+/// which is about what it is in a room. Silence was rejected -- a player
+/// who cannot hear their own feet cannot tell walking from being stuck
+/// against a wall.
 const CREEP_EFFORT: f32 = 0.25;
+
+/// **A crouched footfall**, as a share of what the same pace walked
+/// upright would be: a third, and never more than [`CROUCHED_MOST`] of a
+/// sprint. The crouch key's whole promise is "slow but quiet"
+/// (`physics::Player::crouched`), and the foot that is felt for before the
+/// weight goes on it is the quietest step a body takes -- still heard, for
+/// the creep's reason: a player who cannot hear their own feet cannot tell
+/// a stalk from a body stuck on a stone.
+const CROUCHED_SHARE: f32 = 1.0 / 3.0;
+const CROUCHED_MOST: f32 = 0.1;
 
 /// How often a foot finds a dry stick where the canopy is closed, and
 /// how loud that is against a whole branch coming down.
@@ -308,6 +318,9 @@ pub struct Soundscape {
     /// differ by a frame of the collision response, and the difference
     /// is most of the impact.
     fall_speed: f32,
+    /// Seconds until a plunge is heard from under the water (`body`), or
+    /// nought when there is none coming.
+    plunged: f32,
     was_submerged: bool,
     was_in_water: bool,
 
@@ -469,6 +482,7 @@ impl Soundscape {
             was_grounded: true,
             landing: None,
             fall_speed: 0.0,
+            plunged: 0.0,
             was_submerged: false,
             was_in_water: false,
             swim_stroke: 0.0,
@@ -586,10 +600,35 @@ impl Soundscape {
         if player.in_water && !self.was_in_water {
             // Loud in proportion to how hard the surface was hit. Wading
             // in off a beach should not sound like a dive.
+            //
+            // **...and deeper, too** -- "проработай падение в воду". The
+            // same three recordings are a plop from the bank and a burst
+            // from a cliff by their pitch as well as their loudness: a
+            // bigger body of water thrown up is a lower, longer sound, the
+            // way a stone and a boulder into a pond differ. A third higher
+            // at a step, a quarter lower from a cliff.
             let speed = self.fall_speed.max(horizontal);
             let gain = (0.25 + speed / 14.0).min(1.0);
-            audio.play_flat(Sfx::Splash, gain, self.jitter(0.08));
+            let hard = (speed / crate::engine::particles::PLUNGE_SPEED).clamp(0.0, 2.0);
+            let pitch = 1.3 - 0.27 * hard;
+            audio.play_flat(Sfx::Splash, gain, pitch * self.jitter(0.08));
+            // **A plunge is heard from under the water too**: the body going
+            // on down after the surface, a dull push of water and the air
+            // knocked out of the clothes -- the bubbles, low and many, under
+            // the muffle the head is about to be in (`set_submerged`).
+            if hard >= 1.0 {
+                self.plunged = 0.12;
+            }
             self.fall_speed = 0.0;
+        }
+        if self.plunged > 0.0 {
+            self.plunged -= frame.dt;
+            if self.plunged <= 0.0 && player.submerged {
+                audio.play_flat(Sfx::Material(Impact::Step, Material::Dirt), 0.5, 0.45 * self.jitter(0.1));
+                audio.play_flat(Sfx::Bubble, 0.85, 0.6 * self.jitter(0.1));
+                audio.play_flat(Sfx::Bubble, 0.6, 0.75 * self.jitter(0.1));
+                self.bubble_left = self.bubble_left.max(0.6);
+            }
         }
         self.was_in_water = player.in_water;
         self.was_submerged = player.submerged;
@@ -679,16 +718,18 @@ impl Soundscape {
                 // Quieter when creeping, louder at a run: the same clip,
                 // and the difference is entirely in these two numbers.
                 //
-                // **There is no crouch key in this game** (see
-                // `physics`), so creeping *is* walking slowly, and the
-                // only way a player can be quiet is to go slowly. That
-                // makes this the whole of the mechanic rather than a
-                // detail of it: the floor was 0.4 of a sprint's loudness
-                // and it is a quarter now, measured against the sprint
-                // (`animals::NOMINAL_SPRINT_SPEED`) rather than against
-                // a 6.0 nobody could say the origin of.
-                let effort = (horizontal / primitive_shared::animals::NOMINAL_SPRINT_SPEED)
-                    .clamp(CREEP_EFFORT, 1.15);
+                // Creeping is walking slowly, and the floor of it is a
+                // quarter of a sprint's loudness, measured against the
+                // sprint (`animals::NOMINAL_SPRINT_SPEED`) rather than
+                // against a 6.0 nobody could say the origin of. **A crouch
+                // goes under that floor** (`CROUCHED_SHARE`): it was "there
+                // is no crouch key in this game" here until there was one,
+                // and the key that promises quiet has to sound it -- the
+                // animals hear it at a fifth of a walk on the server
+                // (`PlayerSign::low`), and the player's own ears are told
+                // the same.
+                let walked = (horizontal / primitive_shared::animals::NOMINAL_SPRINT_SPEED).clamp(CREEP_EFFORT, 1.15);
+                let effort = if player.crouched { (walked * CROUCHED_SHARE).min(CROUCHED_MOST) } else { walked };
                 audio.play_flat(sfx, 0.55 * effort, self.jitter(0.12));
                 self.underfoot(audio, material, effort);
             }

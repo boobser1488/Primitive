@@ -285,9 +285,37 @@ impl Animals {
         true
     }
 
-    /// Whether one is running from something, for a test of `scare`.
-    #[cfg(test)]
-    pub(crate) fn is_fleeing(&self, id: EntityId) -> bool {
+    /// **Everything that hears a sharp noise at `from` and runs from it**: a
+    /// whistle (`whistle::LOUDNESS_TO_AN_ANIMAL`), heard by each animal at
+    /// its own ears' reach times `loudness` (`Species::hearing`, the same
+    /// reach a footstep is judged by) and answered as `scare` answers -- so
+    /// a boar or a wolf that fights does not run, and a deer, a hare or a
+    /// sheep within earshot does. Answers who ran.
+    ///
+    /// **Ears, not a radius.** A radius would frighten a sheep chewing at
+    /// forty blocks as surely as a hare, and the hare is the one that hears
+    /// everything: a whistle is a sound, and each animal has been given its
+    /// own ears for sounds.
+    pub fn startle(&mut self, from: (f32, f32, f32), loudness: f32) -> Vec<EntityId> {
+        let near = self.within(from, primitive_shared::whistle::REACH_OF_A_STARTLE);
+        let mut ran = Vec::new();
+        for id in near {
+            let Some(animal) = self.animals.iter().find(|a| a.id == id) else { continue };
+            let (dx, dz) = (animal.at().0 - from.0, animal.at().2 - from.2);
+            if dx.hypot(dz) > animal.species.hearing() * loudness {
+                continue;
+            }
+            if self.scare(id, from) {
+                ran.push(id);
+            }
+        }
+        ran
+    }
+
+    /// Whether one is running from something: a test of `scare`, and a
+    /// scenario's question of whether a deer noticed a stalker
+    /// (`Server::animal_is_fleeing`).
+    pub fn is_fleeing(&self, id: EntityId) -> bool {
         self.animals.iter().any(|a| a.id == id && a.mind == Mind::Flee)
     }
 

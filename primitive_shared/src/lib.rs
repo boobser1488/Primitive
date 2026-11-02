@@ -38,7 +38,7 @@
 //! | `items/`    | `inventory`, `equipment`, `cache`, `trail` |
 //! | `fight/`    | `combat`, `hit`, `archery`, `arms`, `throwing` |
 //! | `building/` | `build`, `lean_to`, `rack`, `raft`, `spikes`, `saltpan` |
-//! | `wire/`     | `protocol`, `net`, `secure`, `notice`, `form` |
+//! | `wire/`     | `protocol`, `net`, `secure`, `notice`, `form`, `whistle` |
 //!
 //! ## Where a module's tests are
 //!
@@ -82,7 +82,7 @@ pub use survival::{body, breath, food, comfort, shelter, wet, injury, downed, lo
 pub use items::{inventory, equipment, cache, trail, landing};
 pub use fight::{combat, hit, archery, arms, throwing};
 pub use building::{build, lean_to, rack, raft, spikes, saltpan};
-pub use wire::{protocol, net, secure, notice, form};
+pub use wire::{protocol, net, secure, notice, form, whistle};
 // `hook!` is the engine's now (`bad_engine_core::hook`) and is re-exported
 // where `#[macro_export]` used to put it, so `primitive_shared::hook!` -- the
 // name every chain in the game and every Rust mod is declared with -- did

@@ -767,7 +767,12 @@ pub(crate) async fn tick_loop(ctx: Arc<Context>) {
                         || lately(state.last_edit)
                         || lately(state.last_swing),
                     airborne: !state.on_ground && !state.flying,
-                    low: state.sitting_on.is_some() || state.sleeping_in.is_some() || state.rowing.is_some(),
+                    // ...and crouched (`Posture::Crouching`), which is what
+                    // the crouch key is for: a stalk.
+                    low: state.sitting_on.is_some()
+                        || state.sleeping_in.is_some()
+                        || state.rowing.is_some()
+                        || (state.crouching && !state.swimming && state.riding.is_none()),
                     wounded: state.vitals.health() < logic::survival::MAX_HEALTH * 0.5,
                     asleep: state.sleeping_in.is_some() && state.asleep_since.is_some(),
                     held: state.inventory.block_in(state.selected_slot),

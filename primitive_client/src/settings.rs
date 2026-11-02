@@ -939,6 +939,13 @@ pub enum Emits {
     /// a level (`frame::arms::Thumbs`), and **on the glass only while there
     /// is a shield in the belt** (`touch::Touch::set_holding`).
     Guard,
+    /// **The crouch, toggled** (`physics::Player::crouch_key`): the rein key
+    /// on foot, under a thumb. Not `Key(C)` for `Guard`'s reason -- a
+    /// button that sent C would stop crouching the day the player moved the
+    /// crouch to another key -- so it sends whatever the rein key is bound
+    /// to (`frame::events::glass_button_event`). Off the glass in the
+    /// saddle (`touch::Holding::riding`), where the act button is the rein.
+    Crouch,
     /// **The act button: the bow, or the careful dig, by what is at hand**
     /// (`platform::touch::ActOnGlass`).
     ///
@@ -1027,6 +1034,7 @@ impl Emits {
             // `texture::GLYPHS` -- so it is three of them.
             Emits::More => "...",
             Emits::Guard => "SHIELD",
+            Emits::Crouch => "CROUCH",
             Emits::Act => "BOW/DIG UP",
             Emits::Key(key) => crate::ui::keybinds::key_name(key),
         }
@@ -1056,6 +1064,7 @@ impl Emits {
             Emits::Key(Key::KeyB) => Msg::ThumbRecipes,
 
             Emits::Guard => Msg::ThumbGuard,
+            Emits::Crouch => Msg::ThumbCrouch,
             Emits::Act => Msg::ThumbAct,
             _ => return self.label(),
         };
@@ -1397,6 +1406,35 @@ impl Default for TouchLayout {
                 in_wheel: false,
                 radius: MOD_BUTTON,
             },
+            // ## The crouch -- "сделай функцию присесть на c"
+            //
+            // **Beside SHIFT, at its size, and not beside JUMP**, where it
+            // was first asked to stand. Every spot round JUMP is spoken for
+            // and written down where it is: the column beside it is the act
+            // button and the shield, the row over PACK is past the 55% a
+            // thumb swinging from the corner reaches
+            // (`the_buttons_pressed_while_moving_are_the_ones_under_the_thumb`),
+            // and the column beyond is the stick's ring on a phone held
+            // upright. Beside SHIFT it is with the other thing that changes
+            // how the body walks, under the thumb that walks: a crouch is
+            // toggled, so the left thumb leaves the stick for a tap and is
+            // back on it at once -- and the right thumb, which aims and
+            // digs, never has to come off what it is doing to stalk.
+            Spot {
+                emits: Emits::Crouch,
+                corner: Corner::BottomLeft,
+                inset: (
+                    MARGIN + MOD_BUTTON * 3.0 + crate::ui::hud::frame_overhang(MOD_BUTTON) * 2.0 + 0.03,
+                    MARGIN
+                        + RING * 2.0
+                        + crate::ui::hud::frame_overhang(RING)
+                        + crate::ui::hud::frame_overhang(MOD_BUTTON)
+                        + 0.02
+                        + MOD_BUTTON,
+                ),
+                in_wheel: false,
+                radius: MOD_BUTTON,
+            },
             // ## The shield, and the act button: beside the thumb that fights
             //
             // **On the glass only while there is something to raise, to draw
@@ -1507,7 +1545,7 @@ impl TouchLayout {
     /// One placement per `touch::Control`. Indexed against
     /// `Control::ALL`, which nothing in the type system enforces, so a
     /// test in `touch` checks the two agree.
-    pub const BUTTONS: usize = 10;
+    pub const BUTTONS: usize = 11;
 
     /// Whether two arrangements are the same one.
     ///

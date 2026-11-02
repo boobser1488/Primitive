@@ -186,6 +186,9 @@ pub fn step(
             );
         }
     }
+    // ...and the player's own body going into the water, as hard as it went
+    // (`Particles::watch_the_body`).
+    particles.watch_the_body(player);
     particles.update(chunks, dt);
     // ...and the butterflies, fireflies, bees and bats. The
     // frogs are the server's now, and the soundscape hears

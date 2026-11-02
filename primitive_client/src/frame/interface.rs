@@ -76,6 +76,7 @@ pub fn build(
     body: hud::BodyGauges,
     input: &input::InputState,
     entities: &entities::Entities,
+    whistles: &ui::whistle::Whistles,
     riding: &logic::riding::Riding,
     stamina: &stamina::Stamina,
     sleep: &logic::posture::Sleep,
@@ -158,6 +159,8 @@ pub fn build(
     // and what is worn. The HUD's overloaded row is the pace's reason
     // written down, so it is read off the same sum.
     let carried_kg = inventory.total_weight() + equipment.weight();
+    // The whistles heard, where they are from this eye (`ui::whistle`).
+    let whistle_marks = whistles.marks(camera.position, camera.yaw);
     crate::ui::style::poll();
     let key = UiKey {
         style: crate::ui::style::generation(),
@@ -203,6 +206,7 @@ pub fn build(
         sky_hint: sky_reading.filter(|_| sky_alpha > 0.0).map(|r| (r, sky_alpha >= 1.0)),
         line_gauge,
         pick_up_hint: pick_up_hint.map(text_fingerprint),
+        whistles: whistle_marks_key(&whistle_marks),
     };
     // The parts that change with no event behind them,
     // for which time is the only trigger there is.
@@ -221,7 +225,10 @@ pub fn build(
         || body.red.is_moving()
         // ...and a load, whose planet turns and whose tip changes on the
         // clock alone (`ui::tips`, `orbit::paint_loading`).
-        || loading.is_some();
+        || loading.is_some()
+        // ...and a whistle's mark, which fades on the clock and turns with
+        // the view (`ui::whistle`).
+        || whistles.is_showing();
     // **A running bar every frame, not at the animation
     // rate.** The marker is what a blow is timed against,
     // and one drawn a thirtieth of a second stale is a
@@ -500,6 +507,11 @@ pub fn build(
             );
         }
 
+        // **Where a whistle came from**, at the edge of the view
+        // (`ui::whistle`): over the gauges and under the thumbs, which are
+        // what a player is pressing while they turn toward it.
+        ui::whistle::build_into(graphics.textures.font, &whistle_marks, ui_aspect, ui_vertices);
+
         // The thumb controls, over the HUD and under
         // everything that can be opened: a player with
         // their pack open is not steering. Never drawn
@@ -526,6 +538,14 @@ pub fn build(
             hud::touch_controls(&mut painter, touch.layout(), |control| {
                 touch.is_held(control)
             }, touch.stick_thumb(), settings.language);
+            // CHAT held past the whistle's half second says so
+            // (`touch::WHISTLE_HOLD`): the word over the button, so a thumb
+            // that meant to chat sees why the box did not open.
+            if let Some((slot, true)) = touch.whistle_hold() {
+                if let Some(button) = touch.layout().buttons.get(slot).filter(|b| b.shown) {
+                    hud::whistle_on_the_glass(&mut painter, touch.layout().size, button, settings.language);
+                }
+            }
             *ui_vertices = painter.into_vertices();
         }
 
@@ -797,4 +817,17 @@ pub fn build(
     } // ui_rebuilt
 
     ui_rebuilt
+}
+
+/// The whistles' marks as `UiKey` keeps them: each one's bearing to a
+/// hundredth of a radian and its fade to a sixty-fourth, which is finer
+/// than a mark can be seen to move.
+fn whistle_marks_key(marks: &[ui::whistle::Mark]) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    for mark in marks {
+        ((mark.bearing * 100.0).round() as i32).hash(&mut h);
+        ((mark.alpha * 64.0).round() as i32).hash(&mut h);
+    }
+    h.finish()
 }

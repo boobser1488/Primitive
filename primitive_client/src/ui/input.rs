@@ -41,6 +41,10 @@ pub struct InputState {
     /// when the thumb is (`frame::events::thumb_off_the_rein`). Never set on
     /// a desktop, where the key itself is read.
     pub rein_thumb: bool,
+    /// **A whistle from the glass this frame**: the chat button held past
+    /// `touch::WHISTLE_HOLD` (`Touch::take_whistle`). An edge, cleared at
+    /// the frame's end, read beside the whistle key.
+    pub whistle_thumb: bool,
     /// **The use button is a tap on glass**: a press with no release ever
     /// coming (`touch::Touch::take_place`), so `using` is never set and the
     /// press is `use_tapped` instead. Set by the use button's own event
@@ -191,6 +195,7 @@ impl InputState {
         self.mouse_dy = 0.0;
         self.keys.end_frame();
         self.use_tapped = false;
+        self.whistle_thumb = false;
         if let Some(key) = self.let_up.take() {
             self.keys.release(key);
         }

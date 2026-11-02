@@ -54,6 +54,7 @@ mod phone_size_tests;
 #[cfg(test)]
 pub mod preview;
 pub mod tips;
+pub mod whistle;
 pub mod recipe_book;
 pub mod server_form;
 pub mod sleep;

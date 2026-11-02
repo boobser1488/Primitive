@@ -2936,4 +2936,25 @@ pub fn phone_sizes_line(aspect: f32, scale: f32) -> String {
 #[path = "hud_tests.rs"]
 mod tests;
 
-
+/// **WHISTLE over the chat button** while it is held past
+/// `touch::WHISTLE_HOLD`: the word on a plate just above the button, drawn
+/// from the same box the button is pressed in (`touch::Layout::button_at`),
+/// so the word sits over the thumb that is whistling. Nothing presses the
+/// plate: it is a label, with no hit-test to be the inverse of.
+pub fn whistle_on_the_glass(
+    painter: &mut Painter,
+    size: crate::platform::Size,
+    button: &crate::platform::touch::Placed,
+    language: crate::ui::lang::Language,
+) {
+    let size = (size.width, size.height);
+    let (cx, cy) = crate::ui::widgets::cursor_to_ui((f64::from(button.centre.0), f64::from(button.centre.1)), size, 1.0);
+    let half_h = button.half.1 * 2.0 / size.1.max(1) as f32;
+    let text = language.text(crate::ui::lang::Msg::ThumbWhistle);
+    let scale = painter.legible(0.9);
+    let width = widgets::ink_width(text, scale);
+    let cell = widgets::cell_height(scale);
+    let top = cy + half_h + 0.02 + cell;
+    painter.quad(Rect::new(cx - width / 2.0 - 0.014, top - cell - 0.006, cx + width / 2.0 + 0.014, top + 0.012), SAIL_DIAL_BG);
+    painter.text_centred(text, cx, top, scale, widgets::ink::text());
+}

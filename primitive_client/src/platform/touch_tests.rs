@@ -333,9 +333,12 @@ fn the_buttons_pressed_while_moving_are_the_ones_under_the_thumb() {
             // that aims, or the bow -- and the shield, which are the
             // fight: held while backing off a wolf and while standing to
             // draw.
+            // ...and the crouch beside it, for the same reason: it changes
+            // how the body walks, and is toggled by the thumb that walks.
             Emits::Key(Key::Space)
             | Emits::Key(Key::KeyI)
             | Emits::Key(Key::ShiftLeft)
+            | Emits::Crouch
             | Emits::Guard
             | Emits::Act => assert!(
                 top >= h * 0.45,
@@ -725,10 +728,10 @@ fn the_shield_and_bow_buttons_are_on_the_glass_only_with_a_shield_and_a_bow() {
     touch.set_holding(Holding::default());
     assert!(!touch.layout().buttons[guard].shown, "SHIELD on the glass with no shield");
     assert!(!touch.layout().buttons[draw].shown, "BOW on the glass with no bow");
-    touch.set_holding(Holding { shield: true, bow: false, throw: false, no_book: false });
+    touch.set_holding(Holding { shield: true, bow: false, throw: false, no_book: false, riding: false });
     assert!(touch.layout().buttons[guard].shown, "a shield in the belt and no SHIELD");
     assert!(!touch.layout().buttons[draw].shown);
-    touch.set_holding(Holding { shield: false, bow: true, throw: false, no_book: false });
+    touch.set_holding(Holding { shield: false, bow: true, throw: false, no_book: false, riding: false });
     assert!(!touch.layout().buttons[guard].shown);
     assert!(touch.layout().buttons[draw].shown, "a bow in the hand and no BOW");
     // ...and a resize -- which is every frame -- keeps the rule.
@@ -820,7 +823,7 @@ fn the_recipes_button_is_on_the_glass_without_a_map_and_pressed_over_its_whole_f
 fn the_shield_and_the_bow_are_pressed_where_they_are_drawn() {
     use crate::settings::Emits;
     let mut touch = controls();
-    touch.set_holding(Holding { shield: true, bow: true, throw: false, no_book: false });
+    touch.set_holding(Holding { shield: true, bow: true, throw: false, no_book: false, riding: false });
     for emits in [Emits::Guard, Emits::Act] {
         let slot = slot_of(emits);
         let button = touch.layout().buttons[slot];
@@ -839,7 +842,7 @@ fn a_thumb_holding_the_bow_aims_as_it_holds_and_does_not_let_go_off_the_edge() {
     use crate::settings::Emits;
     let slot = slot_of(Emits::Act);
     let mut touch = controls();
-    touch.set_holding(Holding { shield: false, bow: true, throw: false, no_book: false });
+    touch.set_holding(Holding { shield: false, bow: true, throw: false, no_book: false, riding: false });
     let at = touch.layout().buttons[slot].centre;
     assert_eq!(touch.handle(3, TouchPhase::Started, at.0, at.1, moment(0)), Hit::Pressed(slot));
     let _ = touch.take_look_delta();
@@ -1594,7 +1597,7 @@ fn the_act_button_is_the_bow_with_a_bow_the_dig_at_a_plant_and_off_the_glass_wit
         (false, false, ActOnGlass::Off),
     ] {
         let mut touch = controls();
-        touch.set_holding(Holding { shield: false, bow, throw: false, no_book: false });
+        touch.set_holding(Holding { shield: false, bow, throw: false, no_book: false, riding: false });
         touch.set_uproot_here(plant);
         let said = format!("bow {bow}, plant {plant}");
         assert_eq!(touch.act_now(), role, "{said}");
@@ -1655,7 +1658,7 @@ fn the_act_button_keeps_the_role_it_was_pressed_in_until_the_thumb_lifts() {
     let slot = slot_of(Emits::Act);
     // Drawn, then swung across a fern: still the bow, still aiming.
     let mut touch = controls();
-    touch.set_holding(Holding { shield: false, bow: true, throw: false, no_book: false });
+    touch.set_holding(Holding { shield: false, bow: true, throw: false, no_book: false, riding: false });
     let at = touch.layout().buttons[slot].centre;
     assert_eq!(touch.handle(1, TouchPhase::Started, at.0, at.1, moment(0)), Hit::Pressed(slot));
     touch.set_uproot_here(true);
@@ -1680,7 +1683,7 @@ fn the_act_button_keeps_the_role_it_was_pressed_in_until_the_thumb_lifts() {
     touch.set_uproot_here(true);
     let at = touch.layout().buttons[slot].centre;
     assert_eq!(touch.handle(2, TouchPhase::Started, at.0, at.1, moment(0)), Hit::Pressed(slot));
-    touch.set_holding(Holding { shield: false, bow: true, throw: false, no_book: false });
+    touch.set_holding(Holding { shield: false, bow: true, throw: false, no_book: false, riding: false });
     assert_eq!(touch.act_now(), ActOnGlass::Uproot);
     assert!(!touch.is_drawing(), "a held dig became a draw");
     assert!(touch.is_uprooting());
@@ -1725,9 +1728,9 @@ fn a_stone_in_the_hand_puts_throw_on_the_act_button_and_a_thumb_on_it_is_throwin
     let mut touch = Touch::default();
     touch.resize(Size::new(2400, 1080), crate::settings::TouchLayout::default(), 1.0);
     let slot = touch.layout().buttons.iter().position(|b| b.emits == crate::settings::Emits::Act).expect("an act button");
-    touch.set_holding(Holding { shield: false, bow: false, throw: false, no_book: false });
+    touch.set_holding(Holding { shield: false, bow: false, throw: false, no_book: false, riding: false });
     assert!(!touch.layout().buttons[slot].shown, "the act button stood on the glass with nothing in the hand");
-    touch.set_holding(Holding { shield: false, bow: false, throw: true, no_book: false });
+    touch.set_holding(Holding { shield: false, bow: false, throw: true, no_book: false, riding: false });
     let button = touch.layout().buttons[slot];
     assert!(button.shown, "no THROW on the glass with a stone in the hand");
     assert_eq!(touch.act_now(), ActOnGlass::Throw);
@@ -1822,7 +1825,9 @@ fn a_walking_thumb_landing_does_not_shut_the_wheel_the_other_thumb_is_reaching_f
     assert!(touch.wheel_open, "the walking thumb shut the wheel");
     assert!(touch.stick_thumb().is_some(), "...or did not walk");
 
-    let member = member_slots()[1];
+    // MENU's slot, not CHAT's: CHAT's key goes down on the lift, so a tap
+    // can still become a whistle (`WHISTLE_HOLD`).
+    let member = member_slots()[0];
     let (mx, my) = touch.layout.buttons[member].centre;
     assert_eq!(
         touch.handle(3, TouchPhase::Started, mx, my, moment(300)),
@@ -1973,4 +1978,51 @@ fn recipes_leaves_the_glass_in_a_world_without_the_book() {
     assert!(touch.layout().buttons[book].shown, "RECIPES is not on the glass of a world with the book");
     touch.set_holding(Holding { no_book: true, ..Holding::default() });
     assert!(!touch.layout().buttons[book].shown, "RECIPES is on the glass of a world without the book");
+}
+
+/// **CHAT: a tap opens the box, a hold whistles** (`WHISTLE_HOLD`). The tap's
+/// key goes down on the lift, so a hold never opens the box on its way to
+/// the whistle; the whistle is taken once, and the lift after it sends
+/// nothing.
+#[test]
+fn a_short_tap_on_chat_opens_the_chat_and_a_long_hold_whistles_instead() {
+    use crate::settings::Emits;
+    let mut touch = Touch::default();
+    touch.resize(phone(), crate::settings::TouchLayout::default(), 1.5);
+    let slot_of = |touch: &Touch, emits: Emits| touch.layout.buttons.iter().position(|b| b.emits == emits).expect("no such button");
+    let open_the_wheel = |touch: &mut Touch, finger: u64, at: u64| {
+        let hub = slot_of(touch, Emits::More);
+        let (x, y) = touch.layout.buttons[hub].centre;
+        touch.handle(finger, TouchPhase::Started, x, y, moment(at));
+        touch.handle(finger, TouchPhase::Ended, x, y, moment(at));
+    };
+    let chat = slot_of(&touch, Emits::Key(crate::platform::Key::Enter));
+
+    open_the_wheel(&mut touch, 1, 0);
+    let (x, y) = touch.layout.buttons[chat].centre;
+    assert_eq!(touch.handle(2, TouchPhase::Started, x, y, moment(10)), Hit::Nothing, "CHAT pressed its key as the thumb landed");
+    assert!(!touch.take_whistle(moment(200)), "a fifth of a second on CHAT whistled");
+    assert_eq!(touch.handle(2, TouchPhase::Ended, x, y, moment(200)), Hit::Pressed(chat), "a tap on CHAT did not open the box");
+
+    open_the_wheel(&mut touch, 3, 1000);
+    let (x, y) = touch.layout.buttons[chat].centre;
+    assert_eq!(touch.handle(4, TouchPhase::Started, x, y, moment(1010)), Hit::Nothing);
+    assert!(!touch.take_whistle(moment(1300)), "CHAT whistled before the half second");
+    assert!(touch.take_whistle(moment(1520)), "CHAT held past the half second did not whistle");
+    assert!(!touch.take_whistle(moment(1800)), "one hold whistled twice");
+    assert_eq!(touch.whistle_hold(), Some((chat, true)), "the held button does not say it whistled");
+    assert_eq!(touch.handle(4, TouchPhase::Ended, x, y, moment(1900)), Hit::Nothing, "the lift after a whistle opened the chat");
+    assert_eq!(touch.whistle_hold(), None);
+}
+
+/// **CROUCH is on the glass on foot and off it in the saddle**, where the
+/// act button is the rein.
+#[test]
+fn the_crouch_button_is_on_the_glass_on_foot_and_not_in_the_saddle() {
+    let mut touch = Touch::default();
+    touch.resize(phone(), crate::settings::TouchLayout::default(), 1.5);
+    let crouch = touch.layout.buttons.iter().position(|b| b.emits == crate::settings::Emits::Crouch).expect("no CROUCH");
+    assert!(touch.layout.buttons[crouch].shown, "CROUCH is not on the glass on foot");
+    touch.set_holding(Holding { riding: true, ..Holding::default() });
+    assert!(!touch.layout.buttons[crouch].shown, "CROUCH is on the glass in the saddle");
 }

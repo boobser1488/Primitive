@@ -79,6 +79,9 @@ impl Resting {
             // ...nor `Posture::Crawling`: a client learns it is on the ground
             // from `ServerMessage::Downed`, and the eye goes low off that.
             Posture::Crawling => Resting::Standing,
+            // ...nor `Posture::Crouching`: the crouch is this client's own
+            // (`Player::crouched`), and the eye goes down off that.
+            Posture::Crouching => Resting::Standing,
             // A rider sits, and with no front of their own to be turned to:
             // the horse turns under them and the view goes with the reins
             // (`horseback`), not with a chair.
