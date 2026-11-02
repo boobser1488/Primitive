@@ -46,7 +46,7 @@ const LOOKOUT: f32 = 26.0;
 /// The middle of the largest, flattest oak wood near the world's zero --
 /// `flora_repro::find`, for the same reason: a wood on a slope is a picture
 /// of the slope.
-fn find_wood(generator: &WorldGen) -> (i32, i32) {
+pub(super) fn find_wood(generator: &WorldGen) -> (i32, i32) {
     let mut best: Option<((usize, i32), (i32, i32))> = None;
     for gz in (-3000..3000).step_by(128) {
         for gx in (-3000..3000).step_by(128) {

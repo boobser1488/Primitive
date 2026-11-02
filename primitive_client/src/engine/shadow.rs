@@ -1152,6 +1152,26 @@ const NEAR_HALF: f64 = 24.0;
 /// before it is taken again round where the eye now is.
 const NEAR_RECENTRE: f64 = 4.0;
 
+/// One texel of the near picture, in blocks, for a main picture of `radius`
+/// blocks and `resolution` texels -- or of the main one where there is no
+/// near picture. What `NearCache::figure_due` measures a figure's shift
+/// against.
+pub fn near_texel(radius: f32, resolution: u32) -> f32 {
+    match near_half_blocks(radius, resolution) {
+        Some(half) => (2.0 * half / f64::from(near_resolution(resolution).max(1))) as f32,
+        None => (2.0 * f64::from(radius + MARGIN) / f64::from(resolution.max(1))) as f32,
+    }
+}
+
+/// How many of the near picture's texels the player's own figure may move
+/// before its shadow is retaken on that very frame, rather than on the
+/// clock's next thirtieth (`NearCache::figure_due`).
+///
+/// Half a texel: below it the picture would draw the figure where it already
+/// draws it, so the retake would change nothing a receiver reads; above it a
+/// shadow drawn a thirtieth late is a shadow that steps.
+const FIGURE_FOLLOW_TEXELS: f32 = 0.5;
+
 /// The near picture's side for a main picture of `resolution`.
 pub fn near_resolution(resolution: u32) -> u32 {
     resolution.min(NEAR_RESOLUTION)
@@ -1212,6 +1232,10 @@ pub struct NearCache {
     /// When the near picture was last retaken for the player's own figure
     /// alone (`figure_due`).
     figure_at: Option<f64>,
+    /// How far, at most, any corner of the player's own figure has moved
+    /// since the picture last had it, in blocks: the frames' shifts summed,
+    /// which is never less than the true distance (`figure_due`).
+    figure_drift: f32,
 }
 
 /// The near picture's half-width in blocks for a main one of `radius` blocks
@@ -1311,8 +1335,46 @@ impl NearCache {
     }
 
     /// **Whether the near picture alone is to be retaken for the player's
-    /// own figure this frame**: at most once a [`MOVING_CASTERS_EVERY`], as
-    /// the main one is for anything that moves.
+    /// own figure this frame**: on every frame the figure has moved half a
+    /// near texel since the picture last had it ([`FIGURE_FOLLOW_TEXELS`]),
+    /// and otherwise at most once a [`MOVING_CASTERS_EVERY`], as the main
+    /// one is for anything that moves.
+    ///
+    /// **"тень игрока двигается будто в 40 фпс".** It was the thirtieths
+    /// alone, whatever the figure did, and at a hundred frames a second and
+    /// more a walking player's shadow stood still for two or three frames
+    /// and then jumped: the body moved on every frame (`figures_rebuild_due`)
+    /// and its shadow on every third. Now a stride, a swing or a turn of the
+    /// head -- hundredths of a block a frame -- is followed on every frame,
+    /// and a breath, a thousandth of a block a frame and never half a texel
+    /// in a thirtieth, keeps the thirtieths, which is where the saving
+    /// below was. `shift` is how far the figure moved at this frame's build
+    /// (`frame::scene::FigureShift`); `texel` the near picture's texel in
+    /// blocks ([`near_texel`]).
+    ///
+    /// **What it costs, measured** (`frame_bench`, the `near` stage, which
+    /// exists for this): on a GTX 1050 Ti at the owner's settings -- soft
+    /// shadows, see-through leaves everywhere, 1920x1080 at four samples --
+    /// in the oak wood, one near picture is 1.78 ms (1.77-1.93 over sixteen
+    /// retakes; the main one 4.03). Walking at 144 frames a second that was
+    /// thirty pictures a second, 0.37 ms on the average frame and a 1.78 ms
+    /// frame every fifth; now it is 1.78 ms on every frame the figure
+    /// strides. Standing, nothing changes. The price of a smooth shadow is a
+    /// wood's crowns drawn again from the sun round the eye on every frame;
+    /// the way to most of it back, not taken yet, is the terrain's half of
+    /// the near picture kept and only the figure drawn over a copy of it --
+    /// sixty-four megabytes a copy at 4096 texels a side, which has to be
+    /// measured against the crowns before it is taken.
+    ///
+    /// Rejected: a frame rate cap on the retakes (sixty a second, say). The
+    /// player who sees the step is the one at 144, and a cap below the frame
+    /// rate is the same step a little smaller. And rejected: asking the
+    /// player's state -- walking, swinging -- instead of the corners. A head
+    /// turned, a pose eased into, a horse under the player all move the
+    /// figure without any of those, which is the reason [`FigureWatch`]
+    /// compares rather than infers.
+    ///
+    /// [`FigureWatch`]: crate::frame::scene::FigureWatch
     ///
     /// **The main picture does not need the player's own figure, and it was
     /// retaken thirty times a second for it.** The figure breathes
@@ -1345,15 +1407,19 @@ impl NearCache {
     /// for it -- the near one was taken sixty times a second, thirty with
     /// the main one and thirty more for the figure a frame later, which was
     /// more than before this existed (`shadow pictures/s` read 31/61).
-    pub fn figure_due(&mut self, now: f64, main_redrawn: bool) -> bool {
+    pub fn figure_due(&mut self, now: f64, main_redrawn: bool, shift: f32, texel: f32) -> bool {
+        self.figure_drift += shift;
         if main_redrawn {
             self.figure_at = Some(now);
+            self.figure_drift = 0.0;
             return false;
         }
         let tick = |seconds: f64| (seconds / MOVING_CASTERS_EVERY).floor();
-        let due = self.figure_at.is_none_or(|at| now < at || tick(now) > tick(at));
+        let due = self.figure_drift > FIGURE_FOLLOW_TEXELS * texel
+            || self.figure_at.is_none_or(|at| now < at || tick(now) > tick(at));
         if due {
             self.figure_at = Some(now);
+            self.figure_drift = 0.0;
         }
         due
     }

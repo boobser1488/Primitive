@@ -66,6 +66,10 @@ pub struct Dynamic {
     /// (`renderer::Scene::own_figure_moved`).
     pub own_figure_moved: bool,
     own_figure_watch: FigureWatch,
+    /// How far the player's own figure moved at its last build
+    /// (`renderer::Scene::own_figure_shift`).
+    pub own_figure_shift: f32,
+    own_figure_shift_watch: FigureShift,
     /// Whether the player's own figure is in that buffer at all
     /// (`renderer::Scene::own_figure_casts`).
     pub own_figure_casts: bool,
@@ -138,6 +142,8 @@ impl Dynamic {
             own_figure_moved: false,
             own_figure_casts: false,
             own_figure_watch: FigureWatch::default(),
+            own_figure_shift: 0.0,
+            own_figure_shift_watch: FigureShift::default(),
             entities_moved: false,
             entity_watch: FigureWatch::default(),
             break_mesh: graphics.new_dynamic_mesh(),
@@ -197,6 +203,40 @@ impl FigureWatch {
         self.before.clear();
         self.before.extend_from_slice(now);
         true
+    }
+}
+
+/// **How far a figure moved since it was last built**, in blocks: the most
+/// any one of its corners moved. What the near shadow picture asks before it
+/// follows the player's own figure on every frame (`NearCache::figure_due`).
+///
+/// [`FigureWatch`] says *whether*, and that was the whole question while the
+/// figure's shadow was retaken on the clock's thirtieths whatever it did; it
+/// cannot tell a breath (a few hundredths of a radian in the arms, a
+/// millimetre a frame) from a stride or a swing, and those are the two the
+/// throttle has to tell apart: "тень игрока двигается будто в 40 фпс".
+///
+/// Infinite when the figure is not the same figure -- a corner more or
+/// fewer, a tool taken up -- since nothing short of a new picture is right.
+#[derive(Default)]
+pub struct FigureShift {
+    corners: Vec<[f32; 3]>,
+}
+
+impl FigureShift {
+    pub fn moved_by(&mut self, vertices: &[remote_players::ActorVertex]) -> f32 {
+        let shift = if vertices.len() == self.corners.len() {
+            vertices
+                .iter()
+                .zip(&self.corners)
+                .map(|(now, before)| glam::Vec3::from(now.position).distance(glam::Vec3::from(*before)))
+                .fold(0.0, f32::max)
+        } else {
+            f32::INFINITY
+        };
+        self.corners.clear();
+        self.corners.extend(vertices.iter().map(|vertex| vertex.position));
+        shift
     }
 }
 
@@ -519,6 +559,7 @@ pub fn build(
     let (everybody_else, own_figure) = dynamic.figure_shadow_vertices.split_at(others);
     dynamic.figures_moved = dynamic.figure_watch.moved(everybody_else);
     dynamic.own_figure_moved = dynamic.own_figure_watch.moved(own_figure);
+    dynamic.own_figure_shift = dynamic.own_figure_shift_watch.moved_by(own_figure);
     dynamic.own_figure_casts = !own_figure.is_empty();
     graphics.write_dynamic_mesh(&mut dynamic.figure_shadow_mesh, &dynamic.figure_shadow_vertices, &dynamic.figure_shadow_indices);
     // The lid as the frame is drawing it, so the outline goes round the lid

@@ -923,7 +923,7 @@ impl<'a> Rig<'a> {
                 let started = std::time::Instant::now();
                 for _ in 0..repeats {
                     let mut encoder = self.device.create_command_encoder(&Default::default());
-                    pass.draw_near(&mut encoder, &near.view, &self.near_globals_bind, eye, self.origin.get(), Some(&models.entity), figures);
+                    pass.draw_near(&mut encoder, &near.view, &self.near_globals_bind, eye, self.origin.get(), Some(&models.entity), figures, None);
                     self.queue.submit([encoder.finish()]);
                 }
                 self.device.poll(wgpu::Maintain::Wait);
@@ -950,7 +950,7 @@ impl<'a> Rig<'a> {
             };
             pass.draw(&mut encoder, light, eye, self.origin.get(), Some(&models.entity), figures, None);
             if let Some(near) = &near {
-                pass.draw_near(&mut encoder, &near.view, &self.near_globals_bind, eye, self.origin.get(), Some(&models.entity), figures);
+                pass.draw_near(&mut encoder, &near.view, &self.near_globals_bind, eye, self.origin.get(), Some(&models.entity), figures, None);
             }
         }
         {
