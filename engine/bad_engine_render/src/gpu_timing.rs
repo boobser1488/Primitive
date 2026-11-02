@@ -73,7 +73,14 @@ const SLOTS: usize = 3;
 /// not folded into `sky` as the small sky is, because the question a
 /// player's report raises is "is it the clouds?", and a sum cannot answer
 /// it. Zero where the deck is drawn.
-pub const STAGES: [&str; 8] = ["solid", "cutout", "sky", "actors", "water", "ui", "shadow", "clouds"];
+///
+/// **`near` is the near shadow picture** (`shadow::NearCache`), a depth
+/// pass of its own like `shadow`. It carried no marks, so its cost hid in
+/// the frame's wait and `shadow pictures/s` was the only way to see it; the
+/// question "may the player's own shadow be retaken every frame it moves"
+/// needs its price in milliseconds, not in pictures. Zero on a frame that
+/// did not retake it.
+pub const STAGES: [&str; 9] = ["solid", "cutout", "sky", "actors", "water", "ui", "shadow", "clouds", "near"];
 
 /// How many of `STAGES` are marks inside the main pass.
 const MAIN_STAGES: usize = 6;
@@ -83,6 +90,8 @@ const SHADOW_STAGE: usize = 6;
 
 /// ...and `clouds`.
 const CLOUDS_STAGE: usize = 7;
+/// ...and `near`.
+const NEAR_STAGE: usize = 8;
 
 /// Timestamps per frame: the start of the pass, one at the end of every
 /// stage, the end of the pass, two for the small sky, two for the shadow
@@ -99,7 +108,9 @@ const SHADOW_BEGIN: u32 = OFFSCREEN_END + 1;
 const SHADOW_END: u32 = SHADOW_BEGIN + 1;
 const CLOUDS_BEGIN: u32 = SHADOW_END + 1;
 const CLOUDS_END: u32 = CLOUDS_BEGIN + 1;
-const TIMESTAMPS: u32 = CLOUDS_END + 1;
+const NEAR_BEGIN: u32 = CLOUDS_END + 1;
+const NEAR_END: u32 = NEAR_BEGIN + 1;
+const TIMESTAMPS: u32 = NEAR_END + 1;
 
 /// `resolve_query_set` requires its destination offset to be aligned,
 /// and the simplest way to never think about it again is to give every
@@ -112,7 +123,7 @@ const TIMESTAMPS: u32 = CLOUDS_END + 1;
 /// and the clouds each come and go on their own -- one contiguous range
 /// could only ever stop short of the first missing one.
 const ALIGN: u64 = wgpu::QUERY_RESOLVE_BUFFER_ALIGNMENT;
-const SLOT_BYTES: u64 = 4 * ALIGN;
+const SLOT_BYTES: u64 = 5 * ALIGN;
 
 /// Bytes copied out per frame: all three groups, written or not.
 const RESOLVED_BYTES: u64 = SLOT_BYTES;
@@ -143,6 +154,8 @@ struct Slot {
     /// ...and whether it marched the cloud volume, which changes with the
     /// lighting step.
     clouds: bool,
+    /// ...and whether it retook the near shadow picture.
+    near: bool,
 }
 
 /// What a frame hands its passes so the GPU stamps them (`pass_writes`).
@@ -158,6 +171,8 @@ pub struct PassWrites<'a> {
     pub shadow: wgpu::RenderPassTimestampWrites<'a>,
     /// The cloud volume's march (`engine::clouds`).
     pub clouds: wgpu::RenderPassTimestampWrites<'a>,
+    /// The near shadow picture's pass (`shadow::NearCache`).
+    pub near: wgpu::RenderPassTimestampWrites<'a>,
 }
 
 pub struct GpuTiming {
@@ -221,6 +236,7 @@ impl GpuTiming {
             offscreen: false,
             shadow: false,
             clouds: false,
+            near: false,
         });
         Some(Self {
             query_set,
@@ -274,7 +290,12 @@ impl GpuTiming {
             beginning_of_pass_write_index: Some(CLOUDS_BEGIN),
             end_of_pass_write_index: Some(CLOUDS_END),
         };
-        Some(PassWrites { main: writes, marks, sky: offscreen, shadow, clouds })
+        let near = wgpu::RenderPassTimestampWrites {
+            query_set: &self.query_set,
+            beginning_of_pass_write_index: Some(NEAR_BEGIN),
+            end_of_pass_write_index: Some(NEAR_END),
+        };
+        Some(PassWrites { main: writes, marks, sky: offscreen, shadow, clouds, near })
     }
 
     /// The query index a stage's closing mark is written to.
@@ -297,13 +318,16 @@ impl GpuTiming {
     /// not run at night, under a storm, or with the setting off, and
     /// `clouds` for the cloud march, which does not run where the deck is
     /// drawn.
-    pub fn resolve(&mut self, encoder: &mut wgpu::CommandEncoder, offscreen: bool, shadow: bool, clouds: bool) {
+    ///
+    /// ...and `near` for the near shadow picture, retaken on some frames only.
+    pub fn resolve(&mut self, encoder: &mut wgpu::CommandEncoder, offscreen: bool, shadow: bool, clouds: bool, near: bool) {
         let Some(slot) = self.claimed else {
             return;
         };
         self.slots[slot].offscreen = offscreen;
         self.slots[slot].shadow = shadow;
         self.slots[slot].clouds = clouds;
+        self.slots[slot].near = near;
         encoder.resolve_query_set(&self.query_set, 0..OFFSCREEN_BEGIN, &self.resolve, 0);
         if offscreen {
             encoder.resolve_query_set(&self.query_set, OFFSCREEN_BEGIN..SHADOW_BEGIN, &self.resolve, ALIGN);
@@ -312,7 +336,10 @@ impl GpuTiming {
             encoder.resolve_query_set(&self.query_set, SHADOW_BEGIN..CLOUDS_BEGIN, &self.resolve, 2 * ALIGN);
         }
         if clouds {
-            encoder.resolve_query_set(&self.query_set, CLOUDS_BEGIN..TIMESTAMPS, &self.resolve, 3 * ALIGN);
+            encoder.resolve_query_set(&self.query_set, CLOUDS_BEGIN..NEAR_BEGIN, &self.resolve, 3 * ALIGN);
+        }
+        if near {
+            encoder.resolve_query_set(&self.query_set, NEAR_BEGIN..TIMESTAMPS, &self.resolve, 4 * ALIGN);
         }
         encoder.copy_buffer_to_buffer(
             &self.resolve,
@@ -378,13 +405,15 @@ impl GpuTiming {
                 let offscreen = pass_ms(slot.offscreen, 1);
                 let shadow = pass_ms(slot.shadow, 2);
                 let clouds = pass_ms(slot.clouds, 3);
+                let near = pass_ms(slot.near, 4);
                 if let Some(whole) = to_ms(ticks[0], ticks[1]) {
                     // Everything the GPU did this frame, every pass.
-                    self.last_ms = Some(whole + offscreen + shadow + clouds);
+                    self.last_ms = Some(whole + offscreen + shadow + clouds + near);
                 }
                 if self.stages_supported {
                     self.last_stage_ms[SHADOW_STAGE] = shadow;
                     self.last_stage_ms[CLOUDS_STAGE] = clouds;
+                    self.last_stage_ms[NEAR_STAGE] = near;
                     // Each stage runs from wherever the previous one
                     // finished, and the first from the start of the pass.
                     let mut previous = ticks[0];

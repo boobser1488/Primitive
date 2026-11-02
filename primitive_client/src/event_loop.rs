@@ -4225,6 +4225,7 @@ pub(crate) fn run(
                             figure_shadow_mesh: Some(&dynamic.figure_shadow_mesh),
                             figures_moved: dynamic.figures_moved,
                             own_figure_moved: dynamic.own_figure_moved,
+                            own_figure_shift: dynamic.own_figure_shift,
                             own_figure_casts: dynamic.own_figure_casts,
                             entities_moved: dynamic.entities_moved,
                             entity_mesh: Some(&dynamic.entity_mesh),
