@@ -1103,6 +1103,14 @@ const AIR_DEPTH: f32 = 0.34;
 // distance of every machine this runs on -- a curve whose knee is past the
 // far plane is a constant.
 const AIR_HALF: f32 = 55.0;
+// **How much of the sky's hue the air leaves out.** The air took a surface
+// toward the sky's own colour at its brightness, and the sky's colour at
+// noon is a clear blue: a forest eighty blocks off came out a bluish green
+// and a grey cliff came out blue -- "то что в тумане выглядит часто
+// голубым". The long path scatters every colour nearly alike, so most of
+// the hue goes: toward a grey of the same weight, which `fill_color`
+// already is at luminance one, so exposure still does not move.
+const AIR_GREY: f32 = 0.6;
 // **How much of the air's own light comes in with it**, as a share of
 // `AIR_DEPTH`'s curve: toward the fog colour, so the middle distance goes
 // paler as well as greyer.
@@ -4180,7 +4188,7 @@ fn shade_lit_sky(in: VertexOutput, drawn: vec4<f32>, lambert: f32, sky_for_sun: 
         let far = dot(ray, ray);
         let luma = dot(color, vec3<f32>(0.2126, 0.7152, 0.0722));
         let air = AIR_DEPTH * far / (far + AIR_HALF * AIR_HALF);
-        color = mix(color, luma * globals.fill_color.rgb, air);
+        color = mix(color, luma * mix(globals.fill_color.rgb, vec3<f32>(1.0), AIR_GREY), air);
         // ...and, with the grade, the light the air *adds*. See `AIR_LIGHT`.
         if (GRADE) {
             color = mix(color, globals.fog_color.rgb, air * AIR_LIGHT);
