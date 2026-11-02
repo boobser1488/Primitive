@@ -1745,6 +1745,14 @@ mod valleys;
 /// `catchments` fall into. See its module note.
 mod trunks;
 pub use catchments::take_drainage_wait;
+/// The ocean's circulation in a `Catchments` planet's climate: warm east
+/// coasts, cold west coasts and fog deserts in the dry belt, mild west
+/// coasts in the westerlies. See its module note.
+mod gyres;
+/// The land cover of a `Catchments` planet following its ground: woods along
+/// the rivers, dry ridges, bogs in closed hollows, shaded slopes. See its
+/// module note.
+mod lie;
 /// Its tests, apart for `surface_metal_tests`' reason.
 #[cfg(test)]
 mod landforms_tests;
@@ -4221,6 +4229,9 @@ impl WorldGen {
         // The polar cap's own cold on a planet, which no weather lifts it out
         // of (`planet::POLAR_CHILL`); nought on a plane, so an older world's
         // temperature is the sum it always was.
+        // ...and on a planet of the `Catchments` edition, what the sea's
+        // currents do to its coasts (`gyres`).
+        let warmth = if self.catchments() { warmth + self.slow_field(gx, gz, scale::SLOW_SEA_WARMTH) } else { warmth };
         match self.lap {
             Some(_) => (warmth - self.polar_chill(gx, gz)).clamp(-1.0, 1.0),
             None => warmth.clamp(-1.0, 1.0),
@@ -4359,7 +4370,12 @@ impl WorldGen {
         // **...and the rain shadow on a planet** (`planet::rain_shadow`): the
         // country behind a range from the prevailing wind is drier, its
         // windward slope wetter. Nought on a plane, and not asked there.
+        // **...and the sea's currents** in the `Catchments` edition (`gyres`):
+        // a cold current's coast is a fog desert, a warm one's wet.
         match self.lap {
+            Some(_) if self.catchments() => {
+                (rain + belt - continentality * inland - self.shadow_at(gx, gz) + self.slow_field(gx, gz, scale::SLOW_SEA_WET)).clamp(-1.0, 1.0)
+            }
             Some(_) => (rain + belt - continentality * inland - self.shadow_at(gx, gz)).clamp(-1.0, 1.0),
             None => (rain + belt - continentality * inland).clamp(-1.0, 1.0),
         }
@@ -6132,6 +6148,17 @@ impl WorldGen {
         // Hill or plain country: (0, 0) in any world without landforms, so
         // every test below reads as it always did there.
         let (plain, hill) = if self.scale.landformed() { self.landform(gx, gz, self.highland(gx, gz)) } else { (0.0, 0.0) };
+        // **The ground's own say** on a planet of the `Catchments` edition
+        // (`lie`): a ridge drier and a fold wetter, the floor of a closed
+        // hollow wet and low, a shaded slope cooler and wetter, the tree line
+        // lower where the wind has it -- and the river's gallery, which is
+        // read below by the woods and not by the marsh. `None` in every other
+        // world, which chooses its biomes exactly as it did.
+        let lay = self.lay(gx, gz, height);
+        let (temperature, humidity) = match lay {
+            Some(lay) => (temperature - lay.chill, lay.soaked(humidity)),
+            None => (temperature, humidity),
+        };
 
         // High ground. Snow line follows temperature rather than a fixed
         // altitude, so a peak in the tropics can still be bare rock
@@ -6164,6 +6191,10 @@ impl WorldGen {
         // world went to 384, and a line left at forty-two bared their whole
         // new flank of its woods.
         let mountain_line = SEA_LEVEL + (42.0 * self.lapse_stretch()) as i32 + (hill * 20.0) as i32;
+        let mountain_line = match lay {
+            Some(lay) => mountain_line + lay.tree_line.round() as i32,
+            None => mountain_line,
+        };
         if height > mountain_line {
             return if temperature < -0.60 {
                 Biome::SnowyPeaks
@@ -6203,6 +6234,16 @@ impl WorldGen {
             ),
             None => (temperature, humidity, plain, hill),
         };
+        // **What the marsh and the bog read, and what the woods read**, two
+        // numbers only where the ground has its say (`lie`). The bog and the
+        // marsh are wet *ground*: the rain, and low land -- the sea's level,
+        // or the floor of a hollow nothing drains. The woods are wet *roots*:
+        // the rain, or a river's water under a gallery. A river bank drains
+        // toward the river and is no marsh for having one beside it.
+        let (soaked, low, humidity) = match lay {
+            Some(lay) => (humidity, height <= SEA_LEVEL + 4 || lay.sodden > 0.5, lay.wooded(humidity)),
+            None => (humidity, height <= SEA_LEVEL + 4, humidity),
+        };
 
         if temperature < FREEZING {
             // Cold, and split three ways rather than two.
@@ -6227,7 +6268,7 @@ impl WorldGen {
             //
             // Then conifers where it is merely damp, and bare tundra
             // where it is not.
-            if humidity > WET && height <= SEA_LEVEL + 4 {
+            if soaked > WET && low {
                 return Biome::Bog;
             }
             return if humidity > -0.10 {
@@ -6245,7 +6286,7 @@ impl WorldGen {
         // marshes there with it, and seed 4242 had none left on a
         // four-thousand-block transect. A savanna on waterlogged ground is
         // not a savanna.
-        if humidity > 0.34 && height <= SEA_LEVEL + 4 {
+        if soaked > 0.34 && low {
             return Biome::Swamp;
         }
 

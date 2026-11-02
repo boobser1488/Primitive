@@ -1475,8 +1475,8 @@ impl WorldGen {
     /// (`land_biome`), so a ridge of sand never stands in a savanna.
     pub(super) fn sand_sea_exact(&self, gz: i32, fields: &[f64; super::scale::SLOW_FIELDS]) -> f64 {
         use super::scale::{
-            COAST_SHARE, INTERIOR_SHARE, INTERIOR_SPAN, RAIN_REGIONAL, SLOW_BASIN, SLOW_HIGHLAND, SLOW_RAIN, SLOW_SHADOW,
-            SLOW_WEATHER, WEATHER_REGIONAL,
+            COAST_SHARE, INTERIOR_SHARE, INTERIOR_SPAN, RAIN_REGIONAL, SLOW_BASIN, SLOW_HIGHLAND, SLOW_RAIN, SLOW_SEA_WARMTH,
+            SLOW_SEA_WET, SLOW_SHADOW, SLOW_WEATHER, WEATHER_REGIONAL,
         };
         let degrees = self.degrees_north(gz);
         // The rain, as `humidity` reads it with the local lobes at their mean
@@ -1488,6 +1488,16 @@ impl WorldGen {
             - fields[SLOW_SHADOW];
         let warmth = super::LATITUDE_WEIGHT * super::along_latitude(&super::WARMTH_BY_LATITUDE, degrees)
             + (1.0 - super::LATITUDE_WEIGHT) * WEATHER_REGIONAL * fields[SLOW_WEATHER];
+        // **And the sea's currents**, in the `Catchments` edition only
+        // (`gyres`): the fog desert of a cold current is a sand sea's country
+        // -- the Namib's dunes run down to the surf. Not added in any other
+        // edition, where both fields are nought and the sum would be the
+        // same number by luck rather than by construction.
+        let (rain, warmth) = if self.catchments() {
+            (rain + fields[SLOW_SEA_WET], warmth + fields[SLOW_SEA_WARMTH])
+        } else {
+            (rain, warmth)
+        };
         // Drier still where it is not hot (`SAND_COOL`).
         let cool = 1.0 - smoothstep(SAND_HEAT.0, SAND_HEAT.1, warmth);
         let dry = smoothstep(SAND_SEA.0, SAND_SEA.1, rain + SAND_COOL * cool);

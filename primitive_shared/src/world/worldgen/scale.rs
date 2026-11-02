@@ -321,7 +321,15 @@ pub(super) const SLOW_RANGES: usize = 8;
 /// and nought on every lattice point of any other world.
 pub(super) const SLOW_ARC: usize = 9;
 pub(super) const SLOW_SUTURE: usize = 10;
-pub(super) const SLOW_FIELDS: usize = 11;
+/// What the ocean's currents do to a column's climate, in the units of the
+/// temperature and of the humidity: warmer and wetter up a continent's east
+/// coast, colder and drier down its west coast in the dry belt, milder and
+/// wetter on its west coast in the westerlies. Read only on a planet of the
+/// `Catchments` edition, and nought on every lattice point of any other
+/// world. See `gyres`.
+pub(super) const SLOW_SEA_WARMTH: usize = 11;
+pub(super) const SLOW_SEA_WET: usize = 12;
+pub(super) const SLOW_FIELDS: usize = 13;
 
 /// How far apart the slow fields are sampled, how many of those steps a
 /// remembered tile is on a side, and how many tiles a thread keeps.
@@ -375,6 +383,13 @@ thread_local! {
     static LAST_SLOW: std::cell::Cell<Option<LastSlow>> = const { std::cell::Cell::new(None) };
 }
 
+/// Whether the climate is being read as its province alone, for the
+/// overview (`WorldGen::province_only`): what the ground does to the cover
+/// (`lie`) is left out with the local lobes, for their reason.
+pub(super) fn province_only_now() -> bool {
+    PROVINCE_ONLY.with(std::cell::Cell::get)
+}
+
 impl WorldGen {
     /// Every slow field at a column, read from the noise: what a lattice
     /// point holds. See `SLOW_STEP`.
@@ -405,6 +420,9 @@ impl WorldGen {
         // turn over in tens of kilometres at the least.
         if self.lap().is_some() {
             fields[SLOW_SHADOW] = self.rain_shadow(gx, gz, fields[SLOW_HIGHLAND]);
+            // The sea's currents before the sand, which reads them: a cold
+            // current's fog desert is where the Namib's dunes are.
+            (fields[SLOW_SEA_WARMTH], fields[SLOW_SEA_WET]) = self.sea_climate(gx, gz, fields[SLOW_SHADOW]);
             fields[SLOW_SAND] = self.sand_sea_exact(gz, &fields);
             if super::ranges::reworked() {
                 fields[SLOW_RANGES] =

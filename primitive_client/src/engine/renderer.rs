@@ -7333,6 +7333,13 @@ mod gen_repro;
 #[path = "catchment_repro.rs"]
 mod catchment_repro;
 
+/// The ground's say over a planet's cover photographed from the ground: a
+/// river's gallery through steppe, a bog in a closed hollow
+/// (`worldgen::lie`). A child for the reason `lod_repro` is.
+#[cfg(test)]
+#[path = "ground_cover_repro.rs"]
+mod ground_cover_repro;
+
 /// The heat haze photographed over a desert at noon and over a campfire,
 /// before and after the haze pass. A child for the reason `lod_repro` is.
 #[cfg(test)]
