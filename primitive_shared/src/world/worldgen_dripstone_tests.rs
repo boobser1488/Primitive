@@ -164,7 +164,11 @@ fn dripstone_is_only_ever_underground() {
                     if !is_dripstone(block) {
                         continue;
                     }
-                    assert!(y as i32 <= SEA_LEVEL - 4, "{block:#x} at {y}, where a cave is a hollow in a hill");
+                    // ...save under a sea grotto's roof, which is a cave at
+                    // the sea's own level: the sea a few cells under it
+                    // (`cave_forms::over_the_sea`).
+                    let grotto = (y.saturating_sub(4)..y).any(|down| chunk.get(lx, down, lz) == crate::types::BLOCK_WATER);
+                    assert!(y as i32 <= SEA_LEVEL - 4 || grotto, "{block:#x} at {y}, where a cave is a hollow in a hill");
                     // Rock somewhere straight over it: under a roof,
                     // never under the open sky.
                     let roofed = (y + 1..CHUNK_SIZE_Y).any(|up| is_rock(block_kind(chunk.get(lx, up, lz))));

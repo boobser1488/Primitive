@@ -815,7 +815,7 @@ pub fn block_box(block: BlockId, bx: i32, by: i32, bz: i32) -> Option<([f32; 3],
         let (x, y, z) = (bx as f32, by as f32, bz as f32);
         return Some(([x + min[0], y + min[1], z + min[2]], [x + max[0], y + max[1], z + max[2]]));
     }
-    if crate::dripstone::is_dripstone(block) {
+    if crate::dripstone::in_tiers(block) {
         let (min, max) = crate::dripstone::body(block);
         let (x, y, z) = (bx as f32, by as f32, bz as f32);
         return Some(([x + min[0], y + min[1], z + min[2]], [x + max[0], y + max[1], z + max[2]]));
@@ -1132,7 +1132,7 @@ pub fn block_box_for_aim(
     // of the largest is half a cell across, and a box the width of its body
     // would let a ray at the base go on to the rock behind. The full height
     // of its spike, so the cracks are drawn where the spike is.
-    if crate::dripstone::is_dripstone(block) {
+    if crate::dripstone::in_tiers(block) {
         let (x, y, z) = (bx as f32, by as f32, bz as f32);
         let (lo, hi) = crate::dripstone::tiers(block).fold(([16.0f32; 3], [0.0f32; 3]), |(lo, hi), (from, to)| {
             ([lo[0].min(from[0]), lo[1].min(from[1]), lo[2].min(from[2])], [hi[0].max(to[0]), hi[1].max(to[1]), hi[2].max(to[2])])
