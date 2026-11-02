@@ -93,6 +93,7 @@ mod console;
 mod events;
 mod saving;
 mod tick;
+pub mod tick_split;
 
 pub use console::*;
 pub(crate) use events::*;
@@ -277,6 +278,9 @@ pub struct Metrics {
     /// is read or written whole, so it is one add a frame and no more.
     pub bytes_in: AtomicU64,
     pub bytes_out: AtomicU64,
+    /// The tick's time phase by phase, when `PRIMITIVE_TICK_SPLIT=1` asked
+    /// for it. See `tick_split`.
+    pub tick_split: tick_split::TickSplitTotals,
 }
 
 pub struct Context {
@@ -2879,7 +2883,7 @@ fn build_context_keyed(
             settings.day_length_seconds,
             settings.tick_rate_hz,
         )),
-        metrics: Arc::new(Metrics::default()),
+        metrics: Arc::new(Metrics { tick_split: tick_split::TickSplitTotals::from_environment(), ..Default::default() }),
         admin,
         world: Arc::clone(&world),
         snow_held: std::sync::atomic::AtomicU8::new(snow_layers_from(

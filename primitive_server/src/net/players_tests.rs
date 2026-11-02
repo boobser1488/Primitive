@@ -337,3 +337,34 @@ fn owed_cells_the_queue_had_no_room_for_stay_owed_whether_tried_or_not() {
     assert_eq!(owed.len(), 2 * 2048 + 1, "cells that never left were dropped");
     assert!(owed.contains(&(3 * 2048, 40, 0)), "the last cell is not owed");
 }
+
+/// **A chunk framed from its packed sections is the same bytes as one
+/// unpacked and framed by `bincode`** -- over real terrain, a chunk of sky,
+/// and a chunk a player has built a hundred kinds of block into (a `Wide`
+/// section, and runs that cross from one section into the next). What the
+/// wire gate cannot see: it frames one message of each kind, and this is
+/// one of them taken by another road.
+#[test]
+fn a_chunk_framed_from_its_sections_is_the_same_bytes_as_one_framed_flat() {
+    use primitive_shared::packed::PackedChunk;
+    use primitive_shared::types::{Chunk, ChunkPos, CHUNK_VOLUME};
+    let gen = primitive_shared::worldgen::WorldGen::new(4242);
+    let (sx, sz) = gen.spawn_column();
+    let centre = ChunkPos::from_global(sx, sz).0;
+    let mut chunks: Vec<Chunk> = Vec::new();
+    for (dx, dz) in [(0, 0), (1, 0), (0, -1), (-3, 2)] {
+        chunks.push(gen.generate_chunk(ChunkPos::new(centre.x + dx, centre.z + dz)));
+    }
+    chunks.push(Chunk { pos: ChunkPos::new(-7, 12), blocks: vec![0; CHUNK_VOLUME] });
+    let mut built = gen.generate_chunk(ChunkPos::new(centre.x - 1, centre.z + 1));
+    for (i, cell) in built.blocks.iter_mut().enumerate().skip(4000).take(300) {
+        *cell = (i % 100) as u16 + 1;
+    }
+    chunks.push(built);
+    for chunk in &chunks {
+        let packed = PackedChunk::pack(chunk);
+        let direct = frame_chunk(&packed).expect("framed from the sections");
+        let flat = frame_chunk_unpacked(&packed).expect("framed flat");
+        assert_eq!(&direct[..], &flat[..], "chunk ({}, {}) framed two ways differs", chunk.pos.x, chunk.pos.z);
+    }
+}
