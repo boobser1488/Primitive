@@ -16,8 +16,7 @@ download; the originals are not kept in the repository. The table in
 `primitive_client/src/audio/recorded.rs` says which game sound each file
 is played for.
 
-**Nothing in the game is synthesised any more** but the whistle, made by a
-script in this repository for the reason its section at the end gives. The fire, the rain, the
+**Nothing in the game is synthesised any more.** The fire, the rain, the
 drips, the three winds, the wings, the bees and every animal's voice were
 recipes until the player ordered every sound downloaded and everything
 generated deleted; the sections from "Freesound 637523" on are those. They
@@ -2454,15 +2453,17 @@ a horror film's stab and which the player called bad.
 | `world/underwater_2.ogg` | 150.00-153.20 s |
 | `world/underwater_3.ogg` | 300.00-303.20 s |
 
-## Made for this game: the whistle
+## Freesound 320140: Attention Whistle
 
-- Made by: `tools/sounds/make_whistle.py`
-- Licence: CC0 1.0 (made in this repository and dedicated to the public domain with it)
-- What it is: a person whistling through their lips to call somebody -- a short note sliding up and a longer one falling away -- with the breath through the lips round it; 32 kHz mono, Vorbis -q 3
-- Why it is not a recording, against the rule at the top of this file: no CC0 recording of a calling whistle was good enough: seven were fetched from Freesound (142896, 797586, 411638, 844285, 188221, 533057 and the page of 551960, whose licence was not plainly CC0 and was not downloaded) and the owner heard breath in the microphone or a mouth smacking in every one ("либо в микрофон дует, либо чавкает", "тут везде фон и шум"). A lip whistle is the one sound a script can make honestly -- the mouth is a resonator with one strong mode, so the sound is nearly a sine -- and what makes it a person is how it moves (slow slides into and out of each note, a pitch never held still, a second note that sinks as the breath goes), not air added to it: the first takes carried breath noise and were heard as noise, and sat in a songbird's register, so these carry none and sit where a person whistles to be heard (1.45-1.95 kHz, a call of a second and a half). A CC0 recording of a person whistling can replace these three files under the same names, and this section with its own
+- Author: OwlStorm (freesound.org)
+- Page: https://freesound.org/people/OwlStorm/sounds/320140/
+- Download: https://cdn.freesound.org/previews/320/320140_140737-hq.mp3 (the page's high-quality preview; the original needs an account, and none was used)
+- Licence: CC0 1.0 (the page says "Creative Commons 0" and links creativecommons.org/publicdomain/zero/1.0; checked when it was downloaded)
+- Chosen by the owner out of seventeen calling whistles fetched from Freesound and Wikimedia Commons, and after three rounds of a whistle made by a script that was heard as noise, a bird, a rasp and plastic in turn. The rest had breath in the microphone, a mouth smacking or a room under them ("либо в микрофон дует, либо чавкает", "тут везде фон и шум").
+- Cut at 0.115-0.600 s, the call alone ("fwee-oo-eet", 1.5-1.9 kHz). **Not only cut but isolated**: the owner asked for it fitted "по звуку, эхо и прочему", so the room's echo, the breath before it and the knock after it -- all spread across the spectrum -- were taken out by keeping only a band round the whistle's own pitch line and its second partial (tracked frame by frame, a Gaussian 140 Hz wide), then eased in over 15 ms and out over 45 ms and peak-normalised. A gentler cut (high- and low-pass only, the echo kept) was offered beside it and not chosen. Two takes are the same call resampled 3.5 % higher and lower, pitch and pace together as another breath would be, so two whistles in a row are not one clip twice. 32 kHz mono, Vorbis -q 3.
 
-| file | take |
+| file | cut from |
 |---|---|
-| `player/whistle_1.ogg` | seed 11 |
-| `player/whistle_2.ogg` | seed 23 |
-| `player/whistle_3.ogg` | seed 37 |
+| `player/whistle_1.ogg` | 0.115-0.600 s |
+| `player/whistle_2.ogg` | 0.115-0.600 s, 3.5 % higher |
+| `player/whistle_3.ogg` | 0.115-0.600 s, 3.5 % lower |
