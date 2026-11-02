@@ -405,11 +405,11 @@ def bare(s, p):
 
     On the torso's front, six texels across and nine down, the legs being
     separate boxes with a gap between them (a texel painted on a thigh would
-    be split in two by the gap): hair over the lowest four rows' middle,
-    then the shaft down the middle two columns, lit on
+    be split in two by the gap): two texels of hair over the lowest three
+    rows' middle, then the shaft down the middle two columns, lit on
     the left and a step darker on the right, the light coming from the upper
     left as on the face, the scrotum showing either side of its end, its
-    shaded side the darkest texel, the outline. Two texels of shaft, four
+    shaded side the darkest texel, the outline. Two texels of shaft, two
     of hair over it, all of them the skin's own colour or the hair's, so
     one rule draws it on fair skin and on dark. Behind, two texels of
     shadow where the legs part."""
@@ -420,11 +420,10 @@ def bare(s, p):
     x, y, w, h = TORSO['front']
     mid = w // 2
     front = lambda c: side_shade(c, 'front')
-    # The hair: a band four across, thinning at its ends, narrowing to the
-    # two middle columns under it -- a triangle pointing down. A band of
-    # four over a column of two read as a cross ("+") on the first render.
-    for i in range(mid - 2, mid + 2):
-        s.put(x + i, y + h - 4, front(mix(skin, hair, 0.7 if i in (mid - 1, mid) else 0.45)))
+    # The hair: the two middle columns over the shaft and nothing wider.
+    # There was a band four across over them -- a triangle pointing down --
+    # and on the fair skins it stood out as a pale bar across the belly; the
+    # owner circled it on every body and asked for it gone.
     s.put(x + mid - 1, y + h - 3, front(mix(skin, hair, 0.85)))
     s.put(x + mid, y + h - 3, front(mix(skin, hair, 0.85)))
     # The shaft down the middle two columns, lit left and shaded right, its
