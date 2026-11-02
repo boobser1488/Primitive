@@ -238,6 +238,8 @@ pub(crate) async fn tick_loop(ctx: Arc<Context>) {
     // See `PAUSE_GAP`.
     let mut last_tick_at = Instant::now();
     let mut was_paused = false;
+    // See `tick_split`: off unless `PRIMITIVE_TICK_SPLIT=1` asked.
+    let mut split = crate::tick_split::TickSplit::new();
 
     loop {
         // Every background loop exits on shutdown rather than running
@@ -297,6 +299,7 @@ pub(crate) async fn tick_loop(ctx: Arc<Context>) {
         ctx.world.refresh_clock();
         let tick = ctx.clock.advance();
         ctx.metrics.ticks.fetch_add(1, Ordering::Relaxed);
+        split.start(&ctx);
 
         // --- plugins ---
         // Once a second rather than every tick: a script that runs 20
@@ -314,17 +317,20 @@ pub(crate) async fn tick_loop(ctx: Arc<Context>) {
             on_tick(&ctx, tick);
         }
 
+        split.mark(&ctx, crate::tick_split::TickPhase::Hooks);
         // --- felled trees landing ---
         // On the tick their fall is over (`fall::landing_ticks`): the logs a
         // client has been drawing in the air are written where they came down.
         land_trees(&ctx, tick);
 
+        split.mark(&ctx, crate::tick_split::TickPhase::Trees);
         // --- falling blocks ---
         // Every tick, with the real timestep: falling blocks are
         // entities now, so this integrates their motion rather than
         // teleporting them one cell at a time.
         step_cells(&ctx, tick, tick_duration.as_secs_f32());
 
+        split.mark(&ctx, crate::tick_split::TickPhase::Cells);
         // --- the sky ---
         //
         // Before anything that reads it: the fires want to know whether
@@ -383,6 +389,7 @@ pub(crate) async fn tick_loop(ctx: Arc<Context>) {
         // hundred.
         let handles = ctx.registry.handles();
 
+        split.mark(&ctx, crate::tick_split::TickPhase::Sky);
         // --- the rain, into whatever standing water it can find ---
         //
         // **The one thing in the game that makes water**, and the only
@@ -609,6 +616,7 @@ pub(crate) async fn tick_loop(ctx: Arc<Context>) {
             broadcast_changes(&ctx, changes);
         }
 
+        split.mark(&ctx, crate::tick_split::TickPhase::Weather);
         // --- the ground, moving on its own ---
         //
         // Slopes that slide, roofs that sag, quakes -- and the warnings
@@ -651,6 +659,7 @@ pub(crate) async fn tick_loop(ctx: Arc<Context>) {
             was_submerged.retain(|id, _| online.contains(id));
         }
 
+        split.mark(&ctx, crate::tick_split::TickPhase::Ground);
         // --- rafts, and whoever is standing on them ---
         //
         // Before the items and long before the snapshots: a rider's world
@@ -671,6 +680,7 @@ pub(crate) async fn tick_loop(ctx: Arc<Context>) {
             }
         }
 
+        split.mark(&ctx, crate::tick_split::TickPhase::Rafts);
         // --- dropped items ---
         //
         // Stepped every tick, and that is all: nothing on the ground goes
@@ -787,6 +797,7 @@ pub(crate) async fn tick_loop(ctx: Arc<Context>) {
             })
             .collect();
 
+        split.mark(&ctx, crate::tick_split::TickPhase::Items);
         // --- fires, and what grows ---
         //
         // Both hand back block changes, and both go out through the same
@@ -1016,6 +1027,7 @@ pub(crate) async fn tick_loop(ctx: Arc<Context>) {
             }
         }
 
+        split.mark(&ctx, crate::tick_split::TickPhase::Fires);
         // --- the food, going off ---
         //
         // Four times a game day, every pack, chest and drop. The packs
@@ -1048,6 +1060,7 @@ pub(crate) async fn tick_loop(ctx: Arc<Context>) {
             broadcast_chest_state(&ctx, at);
         }
 
+        split.mark(&ctx, crate::tick_split::TickPhase::Food);
         // --- animals ---
         //
         // Stepped after the sky and the fires and before the snapshots,
@@ -1280,6 +1293,7 @@ pub(crate) async fn tick_loop(ctx: Arc<Context>) {
             }
         }
 
+        split.mark(&ctx, crate::tick_split::TickPhase::Animals);
         // --- riders, on the horses that have just moved ---
         //
         // After the animals and before the snapshots, for the reason the
@@ -1312,6 +1326,7 @@ pub(crate) async fn tick_loop(ctx: Arc<Context>) {
         // prints go out on their own clock (`tracks::FLUSH_SECONDS`).
         step_tracks(&ctx, &handles, tick_duration.as_secs_f32());
 
+        split.mark(&ctx, crate::tick_split::TickPhase::Arrows);
         // Falling blocks, dropped items and animals, bucketed the same
         // way the players are: built once per tick, queried once per
         // player, so the cost is what is actually near people rather
@@ -1334,6 +1349,7 @@ pub(crate) async fn tick_loop(ctx: Arc<Context>) {
             players::EntityGrid::build(states, radius).with_wrap(ctx.world.wrap())
         };
 
+        split.mark(&ctx, crate::tick_split::TickPhase::EntityGrid);
         if !handles.is_empty() {
             // Sample every player once, then reuse that sample for all
             // recipients. Sampling per recipient would be O(n²) lock
@@ -1411,6 +1427,7 @@ pub(crate) async fn tick_loop(ctx: Arc<Context>) {
                 }
             }
             figures_sent = figures_now;
+            split.mark(&ctx, crate::tick_split::TickPhase::Snapshots);
 
             // Breathing, then regeneration. Both every tick, because
             // both are continuous -- but `Vitals` only reports a change
@@ -2227,6 +2244,7 @@ pub(crate) async fn tick_loop(ctx: Arc<Context>) {
             // serialised once and fanned out as shared bytes rather
             // than bincoded again in every writer task.
             //
+            split.mark(&ctx, crate::tick_split::TickPhase::Bodies);
             // **Silence on a hand-paced server is counted in its ticks**
             // (`heard_at_tick`). The ping goes out every `keepalive_every`
             // ticks and the silence was measured by the wall
@@ -2292,6 +2310,7 @@ pub(crate) async fn tick_loop(ctx: Arc<Context>) {
             }
         }
 
+        split.mark(&ctx, crate::tick_split::TickPhase::Keepalive);
         let busy = started.elapsed();
         ctx.metrics
             .tick_busy_micros

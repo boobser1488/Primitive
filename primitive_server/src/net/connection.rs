@@ -3887,7 +3887,7 @@ async fn chunk_pump(
             // serialised is a bug, and it must not leave the player
             // subscribed to a chunk they were never sent. The client's
             // retry timer asks for it again.
-            let Some(bytes) = frame(&ServerMessage::ChunkData(Arc::new(chunk.unpack()))) else {
+            let Some(bytes) = crate::net::players::frame_chunk(&chunk) else {
                 return false;
             };
             {
