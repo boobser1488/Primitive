@@ -168,8 +168,8 @@ impl WorldGen {
         // **A network knows which way it runs**: down its link, at the speed
         // the broad country falls along it. No field to take a slope of, and
         // no question of which way along the line is down.
-        if order.catchment {
-            let Some(reach) = self.catchment_reach(gx, gz) else {
+        if let Some(network) = order.catchment {
+            let Some(reach) = self.network_reach(network, gx, gz) else {
                 return (0.0, 0.0);
             };
             let fall = reach.fall;

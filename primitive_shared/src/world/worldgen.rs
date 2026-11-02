@@ -1739,6 +1739,11 @@ mod landforms;
 /// every confluence, every channel to the sea -- for a planet of the
 /// `Catchments` edition. See its module note.
 mod catchments;
+/// The great rivers of the `Catchments` edition: a continent's drainage,
+/// counted uncapped on a lattice over the whole planet, that the networks of
+/// `catchments` fall into. See its module note.
+mod trunks;
+pub use catchments::take_drainage_wait;
 /// Its tests, apart for `surface_metal_tests`' reason.
 #[cfg(test)]
 mod landforms_tests;
@@ -4817,8 +4822,8 @@ impl WorldGen {
     fn river(&self, order: &scale::RiverOrder, gx: i32, gz: i32, land_height: f64) -> banks::RiverCut {
         // A network is read off its graph (`catchments`); a caller that also
         // needs the width it was cut with asks `river_and_order`.
-        if order.catchment {
-            return self.catchment_cut(gx, gz, land_height).1;
+        if let Some(network) = order.catchment {
+            return self.network_cut(network, gx, gz, land_height).1;
         }
         // Cheapest test first. The two masks below decide most of the
         // world on the height alone -- open sea has nothing to cut, high
@@ -4941,8 +4946,8 @@ impl WorldGen {
     /// orders calls, so a network's width is the same to the cut, the current
     /// and the coast.
     fn river_and_order(&self, order: &scale::RiverOrder, gx: i32, gz: i32, land_height: f64) -> (scale::RiverOrder, banks::RiverCut) {
-        if order.catchment {
-            self.catchment_cut(gx, gz, land_height)
+        if let Some(network) = order.catchment {
+            self.network_cut(network, gx, gz, land_height)
         } else {
             (*order, self.river(order, gx, gz, land_height))
         }

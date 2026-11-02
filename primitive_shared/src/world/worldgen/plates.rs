@@ -30,7 +30,10 @@
 //!   handful of seeds, the cell walls warped by a fractal field so a rift is
 //!   a winding line. **The warp is the same field for every piece** -- it is
 //!   read in the supercontinent's own coordinates -- so the two coasts of
-//!   one rift are one line, and they fit.
+//!   one rift are one line, and they fit. In the `Catchments` edition each
+//!   coast of a rift then gets the outline's finer octaves of its own
+//!   (`RIFT_FRINGE_FROM`): the fit holds at the scale of a continent, and
+//!   below it a rift coast is as ragged as the outer one.
 //! * **The drift**: each piece moved out from the supercontinent's middle by
 //!   its own factor, more east and west than north and south (the planet is
 //!   a lap round and only half a lap from pole to pole). The pieces near the
@@ -97,6 +100,42 @@ const TURN: f64 = 0.3;
 /// How wide the sea a rift opens is before any drift, as a fraction of the
 /// lap: two pieces that hardly moved are still two, with a strait between.
 const RIFT_GAP: f64 = 0.002;
+
+/// **The rift coasts' own fine octaves**, in the `Catchments` edition: the
+/// outline's octaves from this one down (`OUTLINE_OCTAVES`), at the
+/// outline's own reach and persistence, read for each piece apart.
+///
+/// The owner, of the overview: "в обводке все гладкое". The outer coast of
+/// the supercontinent had bays, headlands and islets at every scale down to
+/// the outline's last octave, and the coast of every rift -- most of the
+/// coast of a continent that drifted -- was a smooth arc: the rifts were
+/// warped by one shared field (which is what makes the two coasts of one
+/// rift fit), and the shared field stops at a fiftieth of the lap, far
+/// above where a coast gets ragged. From the fourth octave down -- a
+/// wavelength of an eightieth of the lap, under the shared warp's finest --
+/// the two coasts of a rift are drawn apart, each with its own bays and
+/// islets: they still fit as Africa fits Brazil, and no longer as the two
+/// halves of a broken tile.
+///
+/// Rejected:
+/// * **The fine octaves added to the shared warp.** Both coasts would get the
+///   same bays -- a bay on one shore is a headland that fills it on the other
+///   -- which is a crack, not a coast.
+/// * **A fringe that only ever takes land away**, so that two coasts never
+///   grow into each other: every rift coast would stand back by half the
+///   fringe's reach, and the straits between pieces that hardly drifted --
+///   the Eurasia of two or three pieces the module note promises -- would
+///   open into seas. Instead the fringe is let in by how far the two pieces
+///   drifted apart (`RIFT_FRINGE_OPEN`), so a strait stays a strait.
+const RIFT_FRINGE_FROM: u32 = 4;
+
+/// How far two pieces have to have drifted apart across their rift, as a
+/// fraction of the lap, for its coasts to get the whole of their fringe:
+/// none at the first number, all of it from the second. The fringe moves a
+/// coast about a hundredth of the lap either way, so pieces less than that
+/// apart would grow into each other and buckle a range where they touched
+/// (`SUTURE`).
+const RIFT_FRINGE_OPEN: (f64, f64) = (0.01, 0.04);
 
 /// How much each piece moves out from the middle: east-west between the
 /// first two numbers, north-south between the last two.
@@ -304,6 +343,7 @@ impl WorldGen {
         }
         let own = piece.seed;
         let to_own = (wu - own.0).powi(2) + (wv - own.1).powi(2);
+        let fringe = if self.catchments() { self.rift_fringe(i, du, dv) } else { 0.0 };
         let mut rift = f64::MAX;
         for (k, other) in layout.pieces.iter().enumerate() {
             if k == i {
@@ -312,7 +352,19 @@ impl WorldGen {
             let (ou, ov) = other.seed;
             let apart = (ou - own.0).hypot(ov - own.1).max(1e-9);
             let to_other = (wu - ou).powi(2) + (wv - ov).powi(2);
-            rift = rift.min((to_other - to_own) / (2.0 * apart));
+            let wall = (to_other - to_own) / (2.0 * apart);
+            // Each wall's own share of the fringe, by how far apart its two
+            // pieces drifted: the drift along the line between their seeds.
+            // A min over walls each continuous is continuous, so a coast
+            // does not jump where the nearest wall changes.
+            let wall = if fringe == 0.0 {
+                wall
+            } else {
+                let (au, av) = ((own.0 - ou) / apart, (own.1 - ov) / apart);
+                let drifted = (piece.offset.0 - other.offset.0) * au + (piece.offset.1 - other.offset.1) * av;
+                wall - fringe * smoothstep(RIFT_FRINGE_OPEN.0, RIFT_FRINGE_OPEN.1, drifted)
+            };
+            rift = rift.min(wall);
         }
         // How squarely the coast faces the drift: the column's bearing from
         // the piece's own seed against the heading.
@@ -321,4 +373,54 @@ impl WorldGen {
         let leading = (ru * piece.heading.0 + rv * piece.heading.1) / reach;
         (outline.min(rift - RIFT_GAP), leading)
     }
+
+    /// One piece's own fine octaves for its rift coasts, in fractions of the
+    /// lap: the outline's octaves from `RIFT_FRINGE_FROM` down, each shifted
+    /// by the piece so no two pieces share a bay. See `RIFT_FRINGE_FROM`.
+    fn rift_fringe(&self, piece: usize, du: f64, dv: f64) -> f64 {
+        let own = 311.0 + 91.7 * piece as f64;
+        let mut fringe = 0.0;
+        for octave in RIFT_FRINGE_FROM..OUTLINE_OCTAVES {
+            let amplitude = OUTLINE_REACH * OUTLINE_PERSISTENCE.powi(octave as i32);
+            let wavelength = OUTLINE_WAVELENGTH * 0.5f64.powi(octave as i32);
+            let shift = own + f64::from(octave) * 17.31;
+            fringe += amplitude * self.continent_noise.get([du / wavelength + shift, dv / wavelength - shift]);
+        }
+        fringe
+    }
+
+    /// The basin at a planet column, and whether the coast that bounds the
+    /// piece holding it there is a rift's rather than the outer outline's:
+    /// what the tests measure the two kinds of coast apart by.
+    #[cfg(test)]
+    pub(super) fn coast_kind(&self, layout: &Layout, gx: i32, gz: i32) -> (f64, bool) {
+        let lap = f64::from(self.circumference().unwrap_or(1));
+        let (pu, pv) = (f64::from(gx).rem_euclid(lap) / lap, f64::from(gz) / lap);
+        let mut best = (f64::MIN, false);
+        for (i, piece) in layout.pieces.iter().enumerate() {
+            let du = (pu - piece.offset.0 - layout.middle.0 + 0.5).rem_euclid(1.0) - 0.5;
+            let dv = pv - piece.offset.1 - layout.middle.1;
+            let (su, sv) = piece.seed;
+            let (sin, cos) = piece.turn;
+            let (du, dv) = (su + (du - su) * cos + (dv - sv) * sin, sv - (du - su) * sin + (dv - sv) * cos);
+            let (own, _) = self.piece_distance(layout, i, du, dv);
+            if own > best.0 {
+                // The outline alone at this point: the coast is a rift's
+                // where the rift, not the outline, is what bounds the piece.
+                let (a, b) = PANGAEA;
+                let r = ((du / a).powi(2) + (dv / b).powi(2)).sqrt();
+                let mut outline = (1.0 - r) * b;
+                let (mut amplitude, mut wavelength) = (OUTLINE_REACH, OUTLINE_WAVELENGTH);
+                for octave in 0..OUTLINE_OCTAVES {
+                    let shift = f64::from(octave) * 17.31;
+                    outline += amplitude * self.continent_noise.get([du / wavelength + shift, dv / wavelength - shift]);
+                    amplitude *= OUTLINE_PERSISTENCE;
+                    wavelength *= 0.5;
+                }
+                best = (own, outline > own + 1e-12);
+            }
+        }
+        best
+    }
+
 }

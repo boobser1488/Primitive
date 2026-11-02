@@ -1807,6 +1807,13 @@ impl WorldGen {
     /// to hold its lines to it.
     pub fn planet_great_river_rows(&self, columns: usize, rows: usize, which: &[usize]) -> Option<Vec<f32>> {
         let lap = self.lap()?;
+        // **A planet of the `Catchments` edition has no field to trace**: its
+        // great rivers are a graph's links (`trunks`), and a field read off
+        // them would be a promise of lines the chart cannot keep. No lines,
+        // as for a planet whose waves are too close to draw.
+        if self.catchments() {
+            return None;
+        }
         let (columns, rows) = (columns.max(1), rows.max(1));
         let order = self.river_orders().first()?;
         let blocks_per_cell = f64::from(lap.circumference()) / columns as f64;

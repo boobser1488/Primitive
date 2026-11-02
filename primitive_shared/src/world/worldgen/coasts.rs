@@ -388,10 +388,10 @@ impl WorldGen {
         };
         let (x, z) = (f64::from(gx), f64::from(gz));
         self.river_orders().iter().any(|order| {
-            if order.catchment {
+            if let Some(network) = order.catchment {
                 return self
-                    .catchment_reach(gx, gz)
-                    .is_some_and(|r| r.fade > 0.0 && r.distance < super::scale::RiverOrder::between(r.share).half_width * MOUTH_REACH);
+                    .network_reach(network, gx, gz)
+                    .is_some_and(|r| r.fade > 0.0 && r.distance < super::scale::RiverOrder::of_network(network, r.share).half_width * MOUTH_REACH);
             }
             let reach = order.half_width * MOUTH_REACH;
             let field = self.river_field(order, x, z);

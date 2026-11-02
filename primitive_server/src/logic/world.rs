@@ -891,6 +891,12 @@ impl World {
     /// of the edit overlay. Safe (and intended) to call from a blocking
     /// worker thread.
     pub fn generate(&self, pos: ChunkPos) -> Chunk {
+        // **The drainage regions round this chunk, started ahead** on a
+        // thread of their own (`WorldGen::foresee_chunk`): a region is
+        // seconds to build, and built here, when the first chunk of it is
+        // wanted, it was a pause of seconds for a player riding into it.
+        // Nothing at all in a world whose rivers are not drainage networks.
+        self.gen.foresee_chunk(pos);
         let mut chunk = match self.generator.get() {
             Some(chain) => chain.call(crate::rustmod::native_generate_chunk, &self.gen, pos),
             None => self.gen.generate_chunk(pos),

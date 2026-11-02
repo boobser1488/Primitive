@@ -500,7 +500,7 @@ impl WorldGen {
         // the broad country, ranges and all, so a network never has a range to
         // cross -- and its graph is laid on this very ground, which a gap read
         // off the graph would be a circle.
-        for order in self.river_orders().iter().filter(|order| order.feeds.is_none() && !order.catchment) {
+        for order in self.river_orders().iter().filter(|order| order.feeds.is_none() && order.catchment.is_none()) {
             let floor = order.half_width * GAP_FLOOR;
             let reach = floor + order.half_width * GAP_WALL;
             let field = self.river_field(order, x, z);

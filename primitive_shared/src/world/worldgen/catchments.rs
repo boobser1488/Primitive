@@ -26,8 +26,11 @@
 //! question about nine nodes, so it is the same answer whichever region asked
 //! it, and a chunk still needs nothing from any other chunk.
 //!
-//! * **An outlet** is a node at or under the sea's level: in the sea, or in a
-//!   great river's channel (which is cut under it). A channel is drawn only
+//! * **An outlet** is a node at or under the sea's level -- in the sea -- or a
+//!   node beside a great river's line (`trunks`), whose last link is drawn
+//!   on to the line itself (`Node::mouth`): a great river can be narrower
+//!   than the lattice, and a node beside one is a node beside its water. A
+//!   channel is drawn only
 //!   from a node whose links reach an outlet in at most `REACH` steps, so
 //!   **every channel drawn runs, edge by edge, to the sea or to a great river
 //!   that does** -- and a node whose links end in a hollow of the broad
@@ -74,9 +77,13 @@
 //! * **Keeping the wave and adding confluences to it.** A wave's lines are
 //!   parallel by construction (that is what keeps them open), and two
 //!   parallel lines never meet; the brooks ran *across* their river to look
-//!   as though they met it. The great river keeps its wave: it is twenty
-//!   kilometres from its neighbour, it crosses continents, and it is the
-//!   trunk every network here drains into.
+//!   as though they met it. The great river kept its wave in this edition's
+//!   first cut, and that is what the owner found on the map: a wave's line
+//!   is laid across the whole planet, sea and all, so a great river crossed
+//!   the strait and went on on the next island exactly where it had stopped
+//!   on the last. **The great rivers are a continent's drainage now**
+//!   (`trunks`), counted without a cap on a lattice over the whole planet,
+//!   and every network here drains into them or into the sea.
 //! * **Descent on the real ground**, downs, grain and all. A down is thirty
 //!   blocks over a fold four hundred metres away, and at the node spacing
 //!   every hollow between two of them is a pit: the networks broke into
@@ -88,7 +95,7 @@ use std::cell::RefCell;
 use std::sync::{Arc, Mutex, OnceLock};
 
 use super::banks::{RiverBank, RiverCut};
-use super::scale::RiverOrder;
+use super::scale::{Network, RiverOrder};
 use super::{hash2, smoothstep, TileStore, WorldGen, WorldKey, SEA_LEVEL};
 
 /// The spacing of the drainage lattice, in blocks: one node a pond cell, so a
@@ -100,7 +107,7 @@ pub(super) const NODE: i32 = super::scale::EARTH_POND_CELL;
 /// How far a node is moved about its cell, as a share of the cell either way.
 /// Under a half, so two nodes never swap places and the eight neighbours of a
 /// node are always the eight around it.
-const JITTER: f64 = 0.36;
+pub(super) const JITTER: f64 = 0.36;
 
 /// The cap on how much country a node counts as draining through it, and on
 /// how many links to an outlet a channel may be drawn from: about five
@@ -147,7 +154,7 @@ const NO_LINK: u8 = u8::MAX;
 const NEVER: u8 = u8::MAX;
 
 /// The eight directions, round from east.
-const AROUND: [(i32, i32); 8] = [
+pub(super) const AROUND: [(i32, i32); 8] = [
     (1, 0),
     (1, 1),
     (0, 1),
@@ -173,29 +180,37 @@ pub(super) const RIVER: RiverOrder = super::scale::EARTH_RIVERS[1];
 /// numbers (the widest the network gets, which every cull reads), marked as a
 /// catchment so `WorldGen::river` reads the graph and not a field.
 pub(super) const CATCHMENT: RiverOrder = RiverOrder {
-    catchment: true,
+    catchment: Some(Network::Branches),
     course: None,
     meander: None,
     ..RIVER
 };
 
-/// The catchment's orders: the great river, as the landforms draw it, and the
-/// network that drains into it and into the sea.
-pub(super) const CATCHMENT_RIVERS: [RiverOrder; 2] =
-    [super::landforms::LANDFORM_RIVERS[0], CATCHMENT];
+/// The catchment's orders: the great rivers, a continent's drainage
+/// (`trunks`), and the network that drains into them and into the sea.
+pub(super) const CATCHMENT_RIVERS: [RiverOrder; 2] = [super::trunks::TRUNK, CATCHMENT];
 
 /// How far a channel's line is pushed about, so a link is not a ruler line
 /// between two nodes: a wavelength and a reach in blocks. A third of a link
 /// wide, which bends a reach without ever taking it out of its valley.
 const BEND: (f64, f64) = (210.0, 40.0);
 
-#[derive(Clone, Copy, Debug, Default)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
 struct Node {
     /// Where the node is, in planet blocks, unwrapped in the region's frame.
     x: f64,
     z: f64,
     /// The broad country here, the great river cut in (`drainage_ground`).
     ground: f64,
+    /// Whether the water stops here: the sea, or a great river beside it.
+    outlet: bool,
+    /// Where a link into this node ends: the node itself, or for a node
+    /// beside a great river the nearest point of the river's line. **A great
+    /// river at its head is sixty blocks wide on a lattice of a hundred and
+    /// twenty-eight**, so a node is seldom *in* its water; a brook drawn to
+    /// the node beside it stopped up to half a link short of the river,
+    /// standing water in a ditch, and drawn to the line it falls in.
+    mouth: (f64, f64),
     /// Which of `AROUND` it drains to, or `NO_LINK`.
     down: u8,
     /// Links to an outlet, or `NEVER` past `REACH` or into a pit.
@@ -206,7 +221,7 @@ struct Node {
 
 impl Node {
     fn outlet(&self) -> bool {
-        self.ground <= f64::from(SEA_LEVEL) + OUTLET
+        self.outlet
     }
 
     /// Whether a channel is drawn from this node down its link.
@@ -219,6 +234,7 @@ impl Node {
 }
 
 /// One region's nodes, with the ring round them. See the module note.
+#[derive(PartialEq, Debug)]
 pub(super) struct Region {
     /// The lattice index of the first kept node, unwrapped.
     first: (i32, i32),
@@ -255,6 +271,113 @@ thread_local! {
     /// The last column asked, and its answer: one column asks four or five
     /// times (the cut, the current, the coast, the lake, the margin).
     static LAST: std::cell::Cell<Option<(Place, Option<Reach>)>> = const { std::cell::Cell::new(None) };
+    /// The region whose ring this thread last foresaw (`foresee_chunk`): a
+    /// region holds a quarter of a million chunks, and all but the first of
+    /// them ask nothing.
+    static FORESEEN: std::cell::Cell<Option<Place>> = const { std::cell::Cell::new(None) };
+    /// How long this thread has waited on a drainage graph -- a region, or a
+    /// planet's great rivers -- since it last asked (`take_drainage_wait`).
+    static WAITED: std::cell::Cell<std::time::Duration> = const { std::cell::Cell::new(std::time::Duration::ZERO) };
+}
+
+/// A region's slot in the shared store, made empty if there is none.
+fn region_slot(key: Place) -> RegionSlot {
+    let mut store = shared_regions()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    store
+        .get_or_insert(key, || Arc::new(OnceLock::new()))
+        .clone()
+}
+
+/// Counts a wait on a drainage graph against this thread.
+pub(super) fn note_wait(waited: std::time::Duration) {
+    WAITED.with(|total| total.set(total.get() + waited));
+}
+
+/// **How long this thread has waited on the drainage graphs** -- built them,
+/// or stood while another thread did -- since it last asked, and the count
+/// set back to nothing. What `the_worst_wait_on_a_region_riding_across_its_borders`
+/// measures a chunk by: a chunk's own work is milliseconds, and the stall a
+/// player feels is this.
+pub fn take_drainage_wait() -> std::time::Duration {
+    WAITED.with(|total| total.replace(std::time::Duration::ZERO))
+}
+
+/// How many threads build regions ahead of the players (`foresee_chunk`):
+/// one. A region is seconds on it, a player is minutes from needing the next
+/// one, and every thread more is a core taken from the chunk workers when a
+/// crowd spreads out.
+const FORESIGHT_THREADS: usize = 1;
+
+/// A region to build ahead.
+type Foresight = Box<dyn FnOnce() + Send>;
+
+/// Hands a region to the foresight thread, started the first time it is
+/// needed and kept for the life of the process: it holds nothing but its
+/// queue between jobs.
+fn foresight(job: Foresight) {
+    static QUEUE: OnceLock<Mutex<std::sync::mpsc::Sender<Foresight>>> = OnceLock::new();
+    let queue = QUEUE.get_or_init(|| {
+        let (send, receive) = std::sync::mpsc::channel::<Foresight>();
+        let receive = Arc::new(Mutex::new(receive));
+        for n in 0..FORESIGHT_THREADS {
+            let receive = receive.clone();
+            let spawned = std::thread::Builder::new()
+                .name(format!("drainage-foresight-{n}"))
+                .spawn(move || loop {
+                    let job = receive
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner)
+                        .recv();
+                    match job {
+                        Ok(job) => job(),
+                        Err(_) => return,
+                    }
+                });
+            // No thread is no foresight: the region is then built where it
+            // is asked, as it was before there was any.
+            if let Err(e) = spawned {
+                eprintln!("[world] could not start a drainage foresight thread: {e}");
+            }
+        }
+        Mutex::new(send)
+    });
+    let _ = queue
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .send(job);
+}
+
+/// How many threads one drainage graph's country is read on: half the
+/// machine, and four at the most -- the rest are the chunk workers', which
+/// may be making the chunks of a region already built while this one is.
+fn build_threads() -> usize {
+    std::thread::available_parallelism()
+        .map_or(1, |n| n.get() / 2)
+        .clamp(1, 4)
+}
+
+/// `ask` of every item, on `build_threads` threads, in the items' order.
+/// What each thread's caches held changes no answer: every question asked
+/// here reads the slow fields exactly (`with_exact_slow_forgotten`).
+pub(super) fn in_parallel<T: Sync, R: Send>(items: &[T], ask: impl Fn(&T) -> R + Sync) -> Vec<R> {
+    let threads = build_threads();
+    if threads <= 1 || items.len() < 64 {
+        return items.iter().map(&ask).collect();
+    }
+    let share = items.len().div_ceil(threads);
+    std::thread::scope(|scope| {
+        let ask = &ask;
+        let parts: Vec<_> = items
+            .chunks(share)
+            .map(|part| scope.spawn(move || part.iter().map(ask).collect::<Vec<R>>()))
+            .collect();
+        parts
+            .into_iter()
+            .flat_map(|part| part.join().expect("a drainage thread"))
+            .collect()
+    })
 }
 
 /// Where a column stands to the nearest channel of the network.
@@ -274,6 +397,9 @@ pub(super) struct Reach {
     pub along: (f64, f64),
     /// How far the broad country falls along the link, per block.
     pub fall: f64,
+    /// From the column, as the line's bend sees it, to the nearest point of
+    /// the line: where to step to stand on the water (`trunk_mouth`).
+    pub toward: (f64, f64),
 }
 
 /// How far from a brook to a river a node's count of country is, 0 .. 1: the
@@ -292,36 +418,42 @@ fn lerp(a: f64, b: f64, t: f64) -> f64 {
 }
 
 impl RiverOrder {
+    /// The order `share` of the way from `low` to `high`, every number of a
+    /// channel's between the two, on `template`'s identity.
+    pub(super) fn blend(low: &RiverOrder, high: &RiverOrder, share: f64, template: RiverOrder) -> RiverOrder {
+        let flow = super::currents::Flow {
+            calm: lerp(f64::from(low.flow.calm), f64::from(high.flow.calm), share) as f32,
+            rapid: lerp(f64::from(low.flow.rapid), f64::from(high.flow.rapid), share) as f32,
+            reach: lerp(low.flow.reach, high.flow.reach, share),
+        };
+        RiverOrder {
+            half_width: lerp(low.half_width, high.half_width, share),
+            valley: lerp(low.valley, high.valley, share),
+            depth: lerp(f64::from(low.depth), f64::from(high.depth), share).round() as i32,
+            fades: (lerp(low.fades.0, high.fades.0, share), lerp(low.fades.1, high.fades.1, share)),
+            flow,
+            ..template
+        }
+    }
+
     /// The catchment river `share` of the way from a brook to a river: what a
     /// column of it is cut with. See `BROOK`.
     pub(super) fn between(share: f64) -> RiverOrder {
-        let flow = super::currents::Flow {
-            calm: lerp(
-                f64::from(BROOK.flow.calm),
-                f64::from(RIVER.flow.calm),
-                share,
-            ) as f32,
-            rapid: lerp(
-                f64::from(BROOK.flow.rapid),
-                f64::from(RIVER.flow.rapid),
-                share,
-            ) as f32,
-            reach: lerp(BROOK.flow.reach, RIVER.flow.reach, share),
-        };
         RiverOrder {
-            half_width: lerp(BROOK.half_width, RIVER.half_width, share),
-            valley: lerp(BROOK.valley, RIVER.valley, share),
-            depth: lerp(f64::from(BROOK.depth), f64::from(RIVER.depth), share).round() as i32,
-            fades: (
-                lerp(BROOK.fades.0, RIVER.fades.0, share),
-                lerp(BROOK.fades.1, RIVER.fades.1, share),
-            ),
-            flow,
             // **A brook's valley is a fold, not a wall**: no terrace on it
             // (`cut_order`), which reads `feeds` for exactly that. Nothing
             // else reads it of a catchment.
             feeds: if share < 0.5 { Some(0) } else { None },
-            ..CATCHMENT
+            ..RiverOrder::blend(&BROOK, &RIVER, share, CATCHMENT)
+        }
+    }
+
+    /// What a column `share` of the way along a network's widths is cut
+    /// with: a great river's (`trunks`) or a brook's to a river's.
+    pub(super) fn of_network(network: Network, share: f64) -> RiverOrder {
+        match network {
+            Network::Trunk => RiverOrder::trunk_between(share),
+            Network::Branches => RiverOrder::between(share),
         }
     }
 }
@@ -333,6 +465,15 @@ impl WorldGen {
     /// kilometres across and wider -- and none of the downs, the hills or
     /// the grain (see the module note's last rejection).
     pub(super) fn drainage_ground(&self, gx: i32, gz: i32) -> f64 {
+        let ground = self.broad_ground(gx, gz);
+        let (great, cut) = self.network_cut(Network::Trunk, gx, gz, ground);
+        self.cut_order(&great, gx, gz, ground, &cut)
+    }
+
+    /// The broad country at a planet column before any river is cut into it:
+    /// what the great rivers' own lattice falls by (`trunks`), and what
+    /// `drainage_ground` cuts them into.
+    pub(super) fn broad_ground(&self, gx: i32, gz: i32) -> f64 {
         let basin = self.basin(gx, gz);
         let continent = self.open_sea(gx, gz, basin);
         let base = self.coast_profile(continent, basin);
@@ -346,10 +487,7 @@ impl WorldGen {
                 self.ridges(gx, gz).powi(2) * self.relief_amplitude(highland) * land * unworn
             }
         };
-        let ground = base + relief + self.rolling(gx, gz, highland) * land;
-        let great = &CATCHMENT_RIVERS[0];
-        let cut = self.river(great, gx, gz, ground);
-        self.cut_order(great, gx, gz, ground, &cut)
+        base + relief + self.rolling(gx, gz, highland) * land
     }
 
     /// Where the node of lattice cell `(ix, iz)` stands, unwrapped.
@@ -371,7 +509,9 @@ impl WorldGen {
     /// the one beside it already had. So the store is the process's, a
     /// region is a cell the first thread to ask fills while the others wait
     /// on it (`OnceLock`), and each thread keeps the last region it read so
-    /// a column's question takes no lock at all.
+    /// a column's question takes no lock at all. The region is usually
+    /// already there when the first chunk asks: `foresee_chunk` built it in
+    /// the background while the player was still in the region beside it.
     fn catchment_region(&self, rx: i32, rz: i32) -> Arc<Region> {
         let key = (self.key(), rx, rz);
         if let Some(region) = LAST_REGION.with(|last| {
@@ -382,52 +522,158 @@ impl WorldGen {
         }) {
             return region;
         }
-        let cell = {
-            let mut store = shared_regions()
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            store
-                .get_or_insert(key, || Arc::new(OnceLock::new()))
-                .clone()
+        let cell = region_slot(key);
+        let region = match cell.get() {
+            Some(region) => region.clone(),
+            None => {
+                // Built outside the lock: the other regions stay readable
+                // meanwhile. What this thread spends here -- building it,
+                // or waiting on whoever is -- is the stall a chunk feels.
+                let started = std::time::Instant::now();
+                let region = cell
+                    .get_or_init(|| Arc::new(self.build_region(rx, rz)))
+                    .clone();
+                note_wait(started.elapsed());
+                region
+            }
         };
-        // Built outside the lock: the other regions stay readable meanwhile.
-        let region = cell
-            .get_or_init(|| Arc::new(self.build_region(rx, rz)))
-            .clone();
         LAST_REGION.with(|last| *last.borrow_mut() = Some((key, region.clone())));
         region
     }
 
+    /// **Builds the regions round a chunk before anyone asks for them**, on a
+    /// thread of their own (`FORESIGHT_THREADS`): the region the chunk is in
+    /// and the eight round it. What the server calls for every chunk it
+    /// makes, so a player walking or riding toward a region's border finds
+    /// the region past it already built -- a region is eight kilometres a
+    /// side and seconds to build, and the eight round a player are started
+    /// the moment the first chunk of the one he stands in is made: four
+    /// kilometres at the least, minutes on a galloping horse, before any
+    /// chunk of theirs is wanted. Nothing at all in any other world, or in an
+    /// older edition.
+    ///
+    /// **The same region whoever builds it**: a region is a function of the
+    /// seed and its own coordinates
+    /// (`the_graph_is_the_seeds_and_the_same_from_every_region`), so the
+    /// thread that builds it, and the order regions are built in, change
+    /// nothing but when it is ready
+    /// (`a_region_built_ahead_is_the_region_built_where_it_is_asked`).
+    ///
+    /// Rejected:
+    /// * **Predicting the heading** and building only the region ahead. A
+    ///   player turns, a horse is turned, a boat goes where the river goes;
+    ///   the ring is eight regions where the heading was one or three, and
+    ///   eight regions are a quarter of the store and none of the chunk
+    ///   workers' time.
+    /// * **Building on the chunk workers themselves**, a region as one more
+    ///   job in their queue. A job of seconds in a queue of jobs of a
+    ///   millisecond holds a worker the chunks nearest a player were waiting
+    ///   for; a thread of its own spends a core the operating system shares
+    ///   out, and a chunk worker is never the one that waits.
+    /// * **Only making a region cheaper.** It is cheaper (`build_region` reads
+    ///   its country on several cores), and a second is still a pause a
+    ///   player feels on a horse; built ahead it is no pause at all.
+    pub fn foresee_chunk(&self, pos: crate::types::ChunkPos) {
+        if !self.catchments() {
+            return;
+        }
+        let (gx, gz) = self.on_planet(
+            pos.x * crate::types::CHUNK_SIZE_X as i32 + 8,
+            pos.z * crate::types::CHUNK_SIZE_Z as i32 + 8,
+        );
+        let (gx, gz) = (self.wrap_x(gx), gz);
+        let (rx, rz) = self.region_at(gx, gz);
+        let here = (self.key(), rx, rz);
+        if FORESEEN.with(|last| last.get() == Some(here)) {
+            return;
+        }
+        FORESEEN.with(|last| last.set(Some(here)));
+        // **Nearest first**: the one thread takes them in turn, and the
+        // region whose border the chunk is nearest is the one a player
+        // there reaches first.
+        let side = NODE * CORE;
+        let mut ring: Vec<(i64, i32, i32)> = (-1..=1)
+            .flat_map(|dz| (-1..=1).map(move |dx| (rx + dx, rz + dz)))
+            .map(|(x, z)| {
+                let away = |v: i32, from: i32| i64::from((from * side - v).max(v - (from + 1) * side + 1).max(0));
+                (away(gx, x).pow(2) + away(gz, z).pow(2), x, z)
+            })
+            .collect();
+        ring.sort_unstable();
+        let regions_round = (self.circumference().unwrap_or(i32::MAX) / side).max(1);
+        for (_, x, z) in ring {
+            let x = x.rem_euclid(regions_round);
+            let cell = region_slot((self.key(), x, z));
+            if cell.get().is_some() {
+                continue;
+            }
+            let gen = self.clone();
+            foresight(Box::new(move || {
+                cell.get_or_init(|| Arc::new(gen.build_region(x, z)));
+            }));
+        }
+    }
+
+    /// The region that owns a planet column's lattice cell.
+    pub(super) fn region_at(&self, gx: i32, gz: i32) -> (i32, i32) {
+        let cell_x = self.wrap_cell(self.wrap_x(gx).div_euclid(NODE), NODE);
+        (cell_x.div_euclid(CORE), gz.div_euclid(NODE).div_euclid(CORE))
+    }
+
+    /// Whether the region `(rx, rz)` is built and kept, for the tests that
+    /// hold the foresight to its word.
+    #[cfg(test)]
+    pub(super) fn region_ready(&self, rx: i32, rz: i32) -> bool {
+        region_slot((self.key(), rx, rz)).get().is_some()
+    }
+
+    /// The region `(rx, rz)` as the process keeps it.
+    #[cfg(test)]
+    pub(super) fn region_kept(&self, rx: i32, rz: i32) -> Arc<Region> {
+        self.catchment_region(rx, rz)
+    }
+
     /// A region's nodes, worked out over its margin. See the module note.
-    fn build_region(&self, rx: i32, rz: i32) -> Region {
+    ///
+    /// **Its country read on several cores** (`in_parallel`): the ground
+    /// under twenty-five thousand nodes is nearly all of a region's cost, and
+    /// every node's is its own question. The numbers before and after are in
+    /// the CHANGELOG.
+    pub(super) fn build_region(&self, rx: i32, rz: i32) -> Region {
         let circumference = self.circumference().unwrap_or(i32::MAX);
         let (x0, z0) = (rx * CORE - MARGIN, rz * CORE - MARGIN);
         let side = SIDE as usize;
-        let mut nodes = vec![Node::default(); side * side];
-        for k in 0..SIDE {
-            for i in 0..SIDE {
-                let (x, z) = self.node_position(x0 + i, z0 + k);
-                let gx = (x.round() as i64).rem_euclid(i64::from(circumference)) as i32;
-                // **The slow fields read exactly at the node**, not blended
-                // off their tiles: a region's window is twenty kilometres a
-                // side, eighty tiles to a row of nodes against the sixty-four
-                // a thread keeps, so a row walked through the tiles built
-                // every tile again for every node -- twenty-five lattice
-                // points of the plates for one -- and one region took
-                // minutes. Exactly, it is one point a node.
-                let gz = z.round() as i32;
-                let ground =
-                    self.with_exact_slow_forgotten(gx, gz, || self.drainage_ground(gx, gz));
-                nodes[(k * SIDE + i) as usize] = Node {
-                    x,
-                    z,
-                    ground,
-                    down: NO_LINK,
-                    steps: NEVER,
-                    acc: 0,
-                };
+        let places: Vec<(f64, f64)> = (0..SIDE)
+            .flat_map(|k| (0..SIDE).map(move |i| (i, k)))
+            .map(|(i, k)| self.node_position(x0 + i, z0 + k))
+            .collect();
+        let mut nodes = in_parallel(&places, |&(x, z)| {
+            let gx = (x.round() as i64).rem_euclid(i64::from(circumference)) as i32;
+            // **The slow fields read exactly at the node**, not blended
+            // off their tiles: a region's window is twenty kilometres a
+            // side, eighty tiles to a row of nodes against the sixty-four
+            // a thread keeps, so a row walked through the tiles built
+            // every tile again for every node -- twenty-five lattice
+            // points of the plates for one -- and one region took
+            // minutes. Exactly, it is one point a node.
+            let gz = z.round() as i32;
+            let ground = self.with_exact_slow_forgotten(gx, gz, || self.drainage_ground(gx, gz));
+            let mouth = if ground <= f64::from(SEA_LEVEL) + OUTLET {
+                Some((x, z))
+            } else {
+                self.trunk_mouth(gx, gz).map(|(dx, dz)| (x + dx, z + dz))
+            };
+            Node {
+                x,
+                z,
+                ground,
+                outlet: mouth.is_some(),
+                mouth: mouth.unwrap_or((x, z)),
+                down: NO_LINK,
+                steps: NEVER,
+                acc: 0,
             }
-        }
+        });
         // The links: steepest descent among the eight, the outer ring left
         // unlinked (its neighbours are not here).
         for k in 1..SIDE - 1 {
@@ -499,6 +745,14 @@ impl WorldGen {
 
     /// Where a planet column stands to the network, or `None` where no
     /// channel's valley could reach it. Remembered for the last column.
+    pub(super) fn network_reach(&self, network: Network, gx: i32, gz: i32) -> Option<Reach> {
+        match network {
+            Network::Trunk => self.trunk_reach(gx, gz),
+            Network::Branches => self.catchment_reach(gx, gz),
+        }
+    }
+
+    /// `network_reach` of the brooks and rivers.
     pub(super) fn catchment_reach(&self, gx: i32, gz: i32) -> Option<Reach> {
         let key = (self.key(), self.wrap_x(gx), gz);
         if let Some((at, reach)) = LAST.with(std::cell::Cell::get) {
@@ -541,7 +795,9 @@ impl WorldGen {
                 }
                 let (lx, lz) = AROUND[node.down as usize];
                 let down = region.at(wx + dx + lx, wz + dz + lz);
-                let (ax, az, bx, bz) = (node.x, node.z, down.x, down.z);
+                // Into an outlet, on to where its water is (`Node::mouth`).
+                let (ax, az) = (node.x, node.z);
+                let (bx, bz) = if down.outlet { down.mouth } else { (down.x, down.z) };
                 let (ex, ez) = (bx - ax, bz - az);
                 let length2 = ex * ex + ez * ez;
                 let t = (((px - ax) * ex + (pz - az) * ez) / length2).clamp(0.0, 1.0);
@@ -590,6 +846,7 @@ impl WorldGen {
                         fade: fade * spring,
                         along,
                         fall,
+                        toward: (qx - px, qz - pz),
                     },
                 ));
             }
@@ -642,16 +899,21 @@ impl WorldGen {
     /// One column's cut by the network: `WorldGen::river` for a catchment
     /// order, and the order the column is cut with -- the brook-to-river
     /// between that its count of country makes it (`RiverOrder::between`).
-    pub(super) fn catchment_cut(
+    ///
+    /// The great rivers are cut the same way off their own graph
+    /// (`trunk_reach`): what is a distance to a link and a share of a width
+    /// is the same question at either size.
+    pub(super) fn network_cut(
         &self,
+        network: Network,
         gx: i32,
         gz: i32,
         land_height: f64,
     ) -> (RiverOrder, RiverCut) {
-        let Some(reach) = self.catchment_reach(gx, gz) else {
-            return (CATCHMENT, RiverCut::NONE);
+        let Some(reach) = self.network_reach(network, gx, gz) else {
+            return (RiverOrder::of_network(network, 0.0), RiverCut::NONE);
         };
-        let order = RiverOrder::between(reach.share);
+        let order = RiverOrder::of_network(network, reach.share);
         if reach.fade <= 0.0 || land_height < f64::from(SEA_LEVEL) + self.river_shore().0 {
             return (order, RiverCut::NONE);
         }
@@ -700,7 +962,7 @@ impl WorldGen {
         let down = region.at(ix + lx, iz + lz);
         CatchmentEdge {
             from: (node.x, node.z),
-            to: (down.x, down.z),
+            to: if down.outlet { down.mouth } else { (down.x, down.z) },
             cell: (ix, iz),
             down_cell: (ix + lx, iz + lz),
             acc: node.acc,

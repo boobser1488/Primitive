@@ -347,7 +347,7 @@ pub(super) const SLOW_FIELDS: usize = 11;
 /// Rejected: the slow fields once per chunk, at its middle. Two chunks would
 /// then disagree about the columns along their seam -- a coast or a
 /// province boundary stepping sideways at every chunk border.
-const SLOW_STEP: i32 = 64;
+pub(super) const SLOW_STEP: i32 = 64;
 const SLOW_CELLS: i32 = 4;
 const SLOW_POINTS: i32 = SLOW_CELLS + 1;
 const SLOW_TILES_KEPT: usize = 64;
@@ -1311,10 +1311,24 @@ pub(super) struct RiverOrder {
     /// `Some` only for the landforms' brooks, which run only near the river
     /// they feed. See `landforms::tributary_reach`.
     pub feeds: Option<usize>,
-    /// Whether this order is a drainage network's (`catchments`) rather than
-    /// a field's zero line: `true` only for the `Catchments` edition's one
-    /// network, which `WorldGen::river` reads off its graph.
-    pub catchment: bool,
+    /// Which drainage graph this order is read off, or `None` for a field's
+    /// zero line: `Some` only in the `Catchments` edition, whose great rivers
+    /// are a continent's drainage (`trunks`) and whose brooks and rivers the
+    /// network that drains into them (`catchments`). `WorldGen::river` reads
+    /// either off its graph.
+    pub catchment: Option<Network>,
+}
+
+/// The two graphs of the `Catchments` edition's water. See `trunks` and
+/// `catchments`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Network {
+    /// A continent's drainage, counted to its last square kilometre on a
+    /// lattice laid over the whole planet: the great rivers.
+    Trunk,
+    /// The 128-block lattice's brooks and rivers, five kilometres of each
+    /// channel above the sea or the great river it falls into.
+    Branches,
 }
 
 /// The regional world's one river: every number what it was.
@@ -1329,7 +1343,7 @@ pub(super) const REGIONAL_RIVERS: [RiverOrder; 1] = [RiverOrder {
     flow: super::currents::Flow { calm: 0.6, rapid: 2.2, reach: 48.0 },
     course: None,
     feeds: None,
-    catchment: false,
+    catchment: None,
 }];
 
 /// The Earth's three orders, widest first -- the order they are cut in, so a
@@ -1387,7 +1401,7 @@ pub(super) const EARTH_RIVERS: [RiverOrder; 3] = [
         flow: super::currents::Flow { calm: 0.9, rapid: 1.4, reach: 240.0 },
         course: None,
         feeds: None,
-        catchment: false,
+        catchment: None,
     },
     RiverOrder {
         frequency: 0.000_14,
@@ -1400,7 +1414,7 @@ pub(super) const EARTH_RIVERS: [RiverOrder; 3] = [
         flow: super::currents::Flow { calm: 0.7, rapid: 2.6, reach: 64.0 },
         course: None,
         feeds: None,
-        catchment: false,
+        catchment: None,
     },
     // **Fourteen and six, not thirty and ten.** The water of every river here
     // stands at the sea's level, so a brook up a hillside is a ditch down to
@@ -1424,7 +1438,7 @@ pub(super) const EARTH_RIVERS: [RiverOrder; 3] = [
         flow: super::currents::Flow { calm: 0.4, rapid: 1.2, reach: 24.0 },
         course: None,
         feeds: None,
-        catchment: false,
+        catchment: None,
     },
 ];
 
@@ -1463,7 +1477,7 @@ impl WorldGen {
         // links (`catchment_reach`), and every reader of a river's field asks
         // the network its own way; one that forgot to is told "no river
         // here", which is a dry column and never a channel nobody can find.
-        if order.catchment {
+        if order.catchment.is_some() {
             return 1.0;
         }
         let frequency = order.frequency;
