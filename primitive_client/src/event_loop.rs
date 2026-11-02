@@ -3385,10 +3385,10 @@ pub(crate) fn run(
                     // step's trail cannot carry it back into the band; in
                     // the shake, so it moves the picture and not the ray.
                     {
-                        let under = resting.head_under_water(player.position, player.submerged, |x, y, z| chunks.block_at(x, y, z));
+                        let under = resting.head_under_water(player.position, player.submerged, |x, y, z| chunks.wet_block_at(x, y, z));
                         let drawn = camera.eye();
                         let cleared = logic::posture::clear_of_the_lid(drawn, under, f64::from(camera.near_reach()), |x, y, z| {
-                            chunks.block_at(x, y, z)
+                            chunks.wet_block_at(x, y, z)
                         });
                         camera.shake += (cleared - drawn).as_vec3();
                     }
@@ -3723,7 +3723,7 @@ pub(crate) fn run(
                     // arriving alone. One function with the view's
                     // clearance off the lid above, which keeps the eye on
                     // the side this says.
-                    let underwater = resting.head_under_water(player.position, player.submerged, |x, y, z| chunks.block_at(x, y, z));
+                    let underwater = resting.head_under_water(player.position, player.submerged, |x, y, z| chunks.wet_block_at(x, y, z));
 
                     // Asked of the eye and not of the feet, because
                     // this is a fact about what the *view* runs into: a

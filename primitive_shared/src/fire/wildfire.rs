@@ -953,38 +953,67 @@ pub fn is_standing_torch_top(block: BlockId) -> bool {
 /// pond lapping the bottom of a wall torch's cell is not either.
 pub const FLAME_EIGHTHS: u8 = 6;
 
-/// **What water does to a torch in the world when it reaches the wad.**
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Doused {
-    /// It goes out where it stands, as this: a standing torch's lit top,
-    /// whose pole is driven into the ground and does not move.
-    OutInPlace(BlockId),
-    /// **It floats off its wall**, and what the water has is the stick
-    /// (`types::BLOCK_TORCH_SPENT`), lit or burnt out before. A torch on a
-    /// wall is a stick set against the stone (`types::on_a_wall`), not a
-    /// bracket, and wood floats: the water that rises to the wad lifts it.
-    ///
-    /// Rejected: *out on its wall* (`BLOCK_WALL_TORCH_OUT` left in a flooded
-    /// cell). The cell would have to be the torch and the water at once, and
-    /// the only layer that says so (`held`) is read by the flow, the mesher and
-    /// the hand and by nothing that breathes or swims: a flooded gallery with
-    /// a torch every few blocks was a dry pocket of air at each of them to
-    /// breathe in, drawn as a hole in the water. Rejected too: *the stick
-    /// gone*, which is what the flood did before -- a torch quietly eaten.
-    FloatsOff,
+/// **How high the water in a hearth's own cell has to stand to reach its
+/// fire**, in eighths: two, the bottom quarter, where the bed of embers lies
+/// in all four -- inside a campfire's ring of stones (whose block is a
+/// quarter high), in a firepit's hollow, on the floor of a kiln behind its
+/// stoke hole and in a bloomery's hearth under its shaft. A film over the
+/// ground round a fire wets its stones and not its coals; a hand of water in
+/// the ring is over them.
+pub const EMBERS_EIGHTHS: u8 = 2;
+
+/// **The level in its own cell at which water reaches this fire**, in
+/// eighths (`held::level`), or `None` for anything that is no fire water can
+/// stand in: [`EMBERS_EIGHTHS`] for every hearth, lit or laid -- a laid one's
+/// fuel gets wet at the same line a lit one's goes out at -- and
+/// [`FLAME_EIGHTHS`] for a torch's wad, on its wall or on its pole, lit or
+/// out (an out one has nothing left to put out, and is asked so that the
+/// answer is one rule).
+#[inline]
+pub fn flame_line(block: BlockId) -> Option<u8> {
+    if crate::types::is_hearth(block) {
+        Some(EMBERS_EIGHTHS)
+    } else if crate::types::is_wall_torch(block) || is_standing_torch_top(block) {
+        Some(FLAME_EIGHTHS)
+    } else {
+        None
+    }
 }
 
-/// What water reaching its wad does to the torch in this cell, or `None` for
-/// anything that is not a torch in the world the water can reach. A standing
-/// torch already out has nothing left to put out; a wall torch, lit or out, is
-/// a stick the water lifts either way.
+/// **What water reaching the flame makes of this block** -- where it stands,
+/// in its own cell, which goes on holding the water (`held::stands_in`) --
+/// or `None` for anything not alight: a burning hearth goes out as its fuel
+/// running out would leave it (`types::burnt_out`: a campfire to ash in its
+/// own ring, a kiln to a cold kiln facing the same way), and a torch goes out
+/// as its wad running out would (`burns_down`).
+///
+/// **A torch on a wall stays on its wall, out.** It is a stick set against
+/// the stone (`types::on_a_wall`) and held there by it (`support_at`, the
+/// bracket fungus's rule), and a stick wedged against a wall is held by the
+/// wedge: the lift of a hand's length of wood under water is a few tens of
+/// grams, nothing to the grip that keeps it up in the air. So it is put out
+/// where it is, and taken down by hand as any burnt-out torch is.
+///
+/// Rejected, and what it had been: *it floats off*, the stick going down the
+/// water as a heap's handfuls do. That was chosen while the cell could not
+/// be the torch and the water at once for anything that breathes -- a torch
+/// left out on a flooded wall was a dry pocket of air in the gallery at each
+/// of them -- and it stopped being needed when the body learnt to read the
+/// water a cell holds (`held::as_water`). Rejected too, as before: *the
+/// stick gone*, a torch quietly eaten by the first eighth of a flood.
 #[inline]
-pub fn doused(block: BlockId) -> Option<Doused> {
-    match block_kind(block) {
-        BLOCK_STANDING_TORCH_LIT => Some(Doused::OutInPlace(BLOCK_STANDING_TORCH_OUT)),
-        crate::types::BLOCK_WALL_TORCH | crate::types::BLOCK_WALL_TORCH_OUT => Some(Doused::FloatsOff),
-        _ => None,
-    }
+pub fn doused(block: BlockId) -> Option<BlockId> {
+    crate::types::burnt_out(block).or_else(|| burns_down(block))
+}
+
+/// **Does the water in its own cell reach this fire's flame?** `was` and
+/// `now` are the cell's levels before and after a write: the answer is the
+/// out block only when the water *crosses* the line, so water that stood
+/// over a fire already has already put it out, and a holder's level moving
+/// an eighth either way above it asks nothing more.
+#[inline]
+pub fn drowned_by(block: BlockId, was: u8, now: u8) -> bool {
+    flame_line(block).is_some_and(|line| was < line && now >= line)
 }
 
 /// **Does the water round a torch's cell reach its wad?** `beside` is the
@@ -1033,7 +1062,11 @@ pub fn drowns_where_placed(
         BLOCK_STANDING_TORCH => (at.0, at.1 + 1, at.2),
         _ => return None,
     };
-    let in_its_cell = block_at(flame.0, flame.1, flame.2).is_some_and(crate::types::is_liquid);
+    // **The cell's own water, to the wad**: the torch keeps what it is put
+    // into (`held::kept_from`), and a film on the floor of a wall torch's cell
+    // is water under its wad, not over it. It was any water at all while the
+    // torch's cell could hold none.
+    let in_its_cell = block_at(flame.0, flame.1, flame.2).is_some_and(|b| crate::types::is_liquid(b) && crate::fluid::depth(b) >= FLAME_EIGHTHS);
     Some(in_its_cell || wad_under_water_at(flame, block_at))
 }
 

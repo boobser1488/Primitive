@@ -1274,6 +1274,20 @@ impl World {
         Some(primitive_shared::held::level_at(&entry.held, Chunk::index(lx, gy as usize, lz) as u32))
     }
 
+    /// **The cell as a body in it meets it** (`held::as_water`): the cached
+    /// block, or the water a holder in it holds, as plain water at its level.
+    /// What the breath, the waist and the anticheat's buoyancy read, so a
+    /// flooded torch's cell is water to a swimmer's head and not a breath of
+    /// air. The layer is read only for a holder, so a cell of anything else
+    /// costs what `cached_block` costs.
+    pub fn wet_block(&self, gx: i32, gy: i32, gz: i32) -> Option<BlockId> {
+        let block = self.cached_block(gx, gy, gz)?;
+        if !primitive_shared::held::holds(block) {
+            return Some(block);
+        }
+        Some(primitive_shared::held::as_water(block, self.held_water(gx, gy, gz).unwrap_or(0)))
+    }
+
     /// Writes the water a holder holds, and tells the clients on the next tick
     /// ([`World::take_held_changes`]). False out of the world's height or where
     /// the cell holds no holder.

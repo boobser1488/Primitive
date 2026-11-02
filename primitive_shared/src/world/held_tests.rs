@@ -134,3 +134,55 @@ fn a_handful_on_a_heap_in_water_keeps_what_still_fits() {
     assert_eq!(kept_in(fluid::with_depth(7), 0, heap), 6, "a heap laid in a pond is not full of the pond");
     assert_eq!(kept_in(BLOCK_AIR, 0, heap), 0);
 }
+
+#[test]
+fn a_fire_and_a_torch_hold_water_in_the_whole_of_their_cell_open_on_every_side() {
+    use crate::types::{
+        BLOCK_BLOOMERY, BLOCK_CAMPFIRE, BLOCK_CAMPFIRE_LIT, BLOCK_FIREPIT_LIT, BLOCK_KILN_LIT, BLOCK_PIT_KILN_LIT, BLOCK_STANDING_TORCH,
+        BLOCK_STANDING_TORCH_LIT, BLOCK_STANDING_TORCH_OUT, BLOCK_TORCH_LIT, BLOCK_WALL_TORCH, BLOCK_WALL_TORCH_OUT,
+    };
+    for id in [
+        BLOCK_CAMPFIRE,
+        BLOCK_CAMPFIRE_LIT,
+        BLOCK_FIREPIT_LIT,
+        BLOCK_KILN_LIT,
+        BLOCK_BLOOMERY,
+        BLOCK_WALL_TORCH,
+        BLOCK_WALL_TORCH_OUT,
+        BLOCK_STANDING_TORCH,
+        BLOCK_STANDING_TORCH_LIT,
+        BLOCK_STANDING_TORCH_OUT,
+    ] {
+        let name = crate::types::block_name(id);
+        assert!(holds(id), "{name} keeps the water out of its cell");
+        assert_eq!(floor(id), 0, "{name} stands water on a floor");
+        assert_eq!(capacity(id), fluid::SOURCE_DEPTH, "{name} holds less than its cell");
+        assert_eq!(open_faces(id), ALL_FACES, "{name} shuts a face against the water");
+    }
+    // A pit kiln burns under its cover and is the rain's (`logic::pits`); a
+    // torch in the hand is not in the world at all.
+    for id in [BLOCK_PIT_KILN_LIT, BLOCK_TORCH_LIT, BLOCK_STONE] {
+        assert!(!stands_in(id), "{} stands in the water", crate::types::block_name(id));
+    }
+}
+
+#[test]
+fn a_body_meets_a_cell_of_held_water_as_that_water_and_a_dry_holder_as_its_block() {
+    use crate::types::{BLOCK_CAMPFIRE, BLOCK_WALL_TORCH};
+    // A flooded wall torch's cell under more water is full to its ceiling,
+    // as any cell of water with water on it is: no twelfth of air at the top
+    // for a swimmer's head (`fluid::surface_height_with_above`).
+    let flooded = as_water(BLOCK_WALL_TORCH, fluid::SOURCE_DEPTH);
+    assert_eq!(flooded, fluid::with_depth(fluid::SOURCE_DEPTH));
+    assert!(fluid::covers_with_above(flooded, fluid::with_depth(fluid::SOURCE_DEPTH), 0.95), "the top of a flooded torch's cell is air");
+    assert!(fluid::covers_with_above(flooded, as_water(BLOCK_WALL_TORCH, 3), 0.95), "held water over held water left a band of air");
+    // Half a ring's water is the same half a cell of water would be.
+    assert_eq!(as_water(BLOCK_CAMPFIRE, 4), fluid::with_depth(4));
+    assert!(fluid::covers(as_water(BLOCK_CAMPFIRE, 4), 0.3) && !fluid::covers(as_water(BLOCK_CAMPFIRE, 4), 0.5));
+    // Dry, it is the block; and a block that holds nothing is the block.
+    assert_eq!(as_water(BLOCK_CAMPFIRE, 0), BLOCK_CAMPFIRE);
+    assert_eq!(as_water(BLOCK_STONE, 8), BLOCK_STONE, "stone was read as water");
+    // A heap's water stands over the heap, at its level.
+    let heap = crate::dig::heaped(BLOCK_DIRT);
+    assert_eq!(as_water(heap, 1), fluid::with_depth(level(heap, 1)));
+}

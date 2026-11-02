@@ -466,14 +466,44 @@ fn leaves_that_touch_nothing_solid_are_floating_and_leaves_on_a_twig_or_a_roof_a
 // ---- torches and water ----
 
 #[test]
-fn water_puts_a_pole_out_where_it_stands_and_floats_a_wall_torch_off_lit_or_out() {
-    use crate::types::{BLOCK_STANDING_TORCH, BLOCK_WALL_TORCH, BLOCK_WALL_TORCH_OUT};
-    assert_eq!(doused(BLOCK_STANDING_TORCH_LIT), Some(Doused::OutInPlace(BLOCK_STANDING_TORCH_OUT)));
-    assert_eq!(doused(BLOCK_WALL_TORCH | (2 << VARIANT_SHIFT)), Some(Doused::FloatsOff), "a wall torch facing a way stayed on the wall");
-    assert_eq!(doused(BLOCK_WALL_TORCH_OUT), Some(Doused::FloatsOff), "a burnt-out wall torch held its cell against the flood");
-    for nothing in [BLOCK_STANDING_TORCH, BLOCK_STANDING_TORCH_OUT, BLOCK_CAMPFIRE_LIT, BLOCK_AIR] {
+fn water_puts_a_pole_and_a_wall_torch_out_where_they_stand_and_a_burning_hearth_out_to_its_cold_self() {
+    use crate::types::{
+        burnt_out, faced, Facing, BLOCK_BLOOMERY_LIT, BLOCK_FIREPIT, BLOCK_FIREPIT_LIT, BLOCK_KILN_LIT, BLOCK_STANDING_TORCH,
+        BLOCK_WALL_TORCH, BLOCK_WALL_TORCH_OUT,
+    };
+    assert_eq!(doused(BLOCK_STANDING_TORCH_LIT), Some(BLOCK_STANDING_TORCH_OUT));
+    let facing = faced(BLOCK_WALL_TORCH, Facing::East);
+    assert_eq!(
+        doused(facing),
+        Some(faced(BLOCK_WALL_TORCH_OUT, Facing::East)),
+        "a wall torch the water reached did not go out on its wall, facing the way it faced"
+    );
+    assert_eq!(doused(BLOCK_FIREPIT_LIT), Some(BLOCK_FIREPIT));
+    for lit in [BLOCK_CAMPFIRE_LIT, faced(BLOCK_KILN_LIT, Facing::West), BLOCK_BLOOMERY_LIT] {
+        assert_eq!(doused(lit), burnt_out(lit), "{} is not put out as its fuel running out would leave it", crate::types::block_name(lit));
+    }
+    for nothing in [BLOCK_STANDING_TORCH, BLOCK_STANDING_TORCH_OUT, BLOCK_WALL_TORCH_OUT, crate::types::BLOCK_CAMPFIRE, BLOCK_AIR] {
         assert_eq!(doused(nothing), None, "{} was doused", crate::types::block_name(nothing));
     }
+}
+
+#[test]
+fn water_in_a_hearth_reaches_its_embers_at_a_quarter_and_a_torch_its_wad_at_three_quarters_and_only_on_the_way_up() {
+    use crate::types::{BLOCK_CAMPFIRE, BLOCK_KILN_LIT, BLOCK_STANDING_TORCH, BLOCK_WALL_TORCH};
+    assert_eq!(flame_line(BLOCK_CAMPFIRE_LIT), Some(EMBERS_EIGHTHS));
+    assert_eq!(flame_line(BLOCK_CAMPFIRE), Some(EMBERS_EIGHTHS), "a laid fire's fuel is not wetted where a lit one's goes out");
+    assert_eq!(flame_line(BLOCK_KILN_LIT), Some(EMBERS_EIGHTHS));
+    assert_eq!(flame_line(BLOCK_WALL_TORCH), Some(FLAME_EIGHTHS));
+    assert_eq!(flame_line(BLOCK_STANDING_TORCH_LIT), Some(FLAME_EIGHTHS));
+    assert_eq!(flame_line(BLOCK_STANDING_TORCH), None, "the pole has a flame of its own");
+    assert_eq!(flame_line(BLOCK_AIR), None);
+    assert!(!drowned_by(BLOCK_CAMPFIRE_LIT, 0, EMBERS_EIGHTHS - 1), "a film round the stones put the coals out");
+    assert!(drowned_by(BLOCK_CAMPFIRE_LIT, 0, EMBERS_EIGHTHS));
+    assert!(drowned_by(BLOCK_CAMPFIRE_LIT, 1, 8));
+    assert!(!drowned_by(BLOCK_CAMPFIRE_LIT, EMBERS_EIGHTHS, 8), "water already over the embers crossed the line again");
+    assert!(!drowned_by(BLOCK_CAMPFIRE_LIT, 8, 1), "water going down drowned a fire");
+    assert!(!drowned_by(BLOCK_WALL_TORCH, 0, FLAME_EIGHTHS - 1), "water under the wad reached it");
+    assert!(drowned_by(BLOCK_WALL_TORCH, FLAME_EIGHTHS - 1, FLAME_EIGHTHS));
 }
 
 #[test]
@@ -506,8 +536,10 @@ fn a_torch_is_not_set_up_with_its_wad_under_water_and_is_beside_water_under_it()
     // A pole's flame is a cell up: the same pool is only at its foot.
     assert_eq!(drowns_where_placed(BLOCK_STANDING_TORCH, (0, 1, 0), pool(fluid::SOURCE_DEPTH)), Some(false));
     assert_eq!(drowns_where_placed(BLOCK_STANDING_TORCH, (0, 0, 0), pool(fluid::SOURCE_DEPTH)), Some(true), "a pole with its flame in the pool went up");
-    // Into the water itself.
-    assert_eq!(drowns_where_placed(BLOCK_WALL_TORCH, (1, 1, 0), pool(1)), Some(true), "a torch went into a film of water");
+    // Into the water itself: a film is the floor of the torch's cell, and
+    // water to the wad is over it.
+    assert_eq!(drowns_where_placed(BLOCK_WALL_TORCH, (1, 1, 0), pool(1)), Some(false), "a torch was refused a film on its cell's floor");
+    assert_eq!(drowns_where_placed(BLOCK_WALL_TORCH, (1, 1, 0), pool(FLAME_EIGHTHS)), Some(true), "a torch went into water to its wad");
     // Anything else is not a torch, whatever the water.
     assert_eq!(drowns_where_placed(BLOCK_TORCH_LIT, (0, 1, 0), pool(fluid::SOURCE_DEPTH)), None);
     assert_eq!(drowns_where_placed(BLOCK_WATER, (0, 1, 0), pool(fluid::SOURCE_DEPTH)), None);

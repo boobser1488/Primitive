@@ -55,10 +55,45 @@
 //!   message, a file and a map a side, once, and every block that is taught to
 //!   hold water afterwards costs only its [`open_faces`] and its drawing.
 //!
-//! What the layer does *not* do yet, said plainly: only the water simulation,
-//! the mesher and the hand read it. A body in a cell of held water is not
-//! swimming (no player fits in a hollow log's core, and an animal in one is
-//! dry), the light does not dim through it, and it does not freeze.
+//! ## A body in it
+//!
+//! **A body in a cell of held water is in water** ([`as_water`]): the
+//! server's breath and waist (`acts::hands`), the anticheat's buoyancy, the
+//! client's swimming, wading and the view under water all ask through the
+//! cell's water rather than its block. It was not so while the only holders
+//! were a log no player fits in and floors no one stands under; it had to be
+//! once a fire and a torch held water (below), because a wall torch in a
+//! flooded gallery is at a swimmer's head height, and a cell of it read dry
+//! was a breath of air in the middle of the water at every torch.
+//!
+//! What it still does not do, said plainly: an animal in one is dry (the
+//! animals ask the block), the light does not dim through it, and it does
+//! not freeze.
+//!
+//! ## Fires and torches stand in it
+//!
+//! **A hearth -- a campfire, a firepit, a kiln, a bloomery -- and a torch
+//! in the world, on its wall or on its pole, hold water in their own cell**
+//! ([`stands_in`]): open on every face, the whole cell theirs to fill. «топи
+//! и туши»: a flood flowed round a campfire's cell and the fire burned on
+//! under the lake, and a pond rising up a wall either wrote itself over the
+//! torch or, later, kept a dry cell round it until the wad was reached and
+//! then floated the stick off. Water reaching the flame puts it out where it
+//! stands (`wildfire::doused`), a hearth's fuel is wet with it (`water` on
+//! the server), and the cell goes on holding the flood.
+//!
+//! Three ways were weighed:
+//!
+//! * *The water overwrites the block*, the torch's first rule: a flood
+//!   eating a campfire ring with its stones and its fuel slot, and a torch
+//!   with its stick -- a fire put out by being deleted.
+//! * *The block keeps its cell dry and the water flows round*: what the
+//!   campfire had. A fire burning at the bottom of a lake, and a dry box of
+//!   air the shape of a torch's cell in every flooded gallery.
+//! * **The cell holds both (chosen)**: what a ring of stones in a flood is
+//!   -- stones with the water among them -- for the price of one line here
+//!   and the body reading the layer, which the layer was always going to
+//!   need for the step, the wall and the model this doc lists below.
 //!
 //! ## Floors: a block part of the way up its cell
 //!
@@ -134,7 +169,58 @@ pub fn face_toward((dx, dy, dz): (i32, i32, i32)) -> Option<usize> {
 /// up ([`floor`]) over its top.
 #[inline]
 pub fn holds(id: BlockId) -> bool {
-    crate::hollow::is_hollow_log(id) || floor(id) > 0
+    crate::hollow::is_hollow_log(id) || floor(id) > 0 || stands_in(id)
+}
+
+/// **A fire or a torch standing in its cell with the water round it**: every
+/// hearth (`types::is_hearth`, lit or cold), a torch on a wall and both cells
+/// of a standing torch, lit or out. No floor, every face open: a ring of
+/// stones, a pit, a stick against a wall and a pole are all mostly air, and
+/// the water stands in the cell to the cell's own level, as it would without
+/// them. See the module doc for why here.
+///
+/// **A kiln and a bloomery too**, though their walls are clay: water rises
+/// into a furnace by its stoke hole and its tap hole at its foot, which is
+/// where its fire is, and a furnace whose fire burned on with the lake over
+/// its mouth was the campfire's bug in a bigger box. The mesher does not
+/// draw their water, which is behind the clay (`mesh::stands_in_its_cell`).
+///
+/// Not a pit kiln or a log pile: they burn under their own cover of earth
+/// and logs, on their own clock, and the rain is what reaches them
+/// (`logic::pits`).
+#[inline]
+pub fn stands_in(id: BlockId) -> bool {
+    crate::types::is_hearth(id) || crate::types::is_wall_torch(id) || crate::wildfire::is_standing_torch(id)
+}
+
+/// **The cell as a body in it meets it**: the water a holder holds standing
+/// in for the holder, as plain water at its [`level`] -- and the block as it
+/// is anywhere else, holding none.
+///
+/// What every question about a body and water asks through, on both sides
+/// (the breath, the waist, the anticheat's buoyancy, the client's swimming
+/// and its view under water), so `fluid::covers_with_above` and
+/// `fluid::surface_height_with_above` answer for a cell of held water exactly
+/// as for a cell of the same water with nothing in it -- the column above it
+/// included, which is how the top twelfth of a flooded torch's cell under
+/// more water is not a breath of air.
+///
+/// Rejected: *a held-aware copy of each of those questions*. There are
+/// a dozen callers between the two crates, and each copy would be a second
+/// idea of where the top of the water is -- the bug `fluid::covers` was
+/// written to end.
+///
+/// Only ever asked of water: the collider still reads the block, so a body
+/// stands on a flooded campfire's ring and in the water over it at once.
+#[inline]
+pub fn as_water(block: BlockId, held: u8) -> BlockId {
+    if holds(block) {
+        let water = water_in(block, held);
+        if water > 0 {
+            return fluid::with_depth(level(block, water));
+        }
+    }
+    block
 }
 
 /// **How many eighths of its cell, from the floor up, a block that holds

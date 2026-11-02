@@ -7,9 +7,10 @@
 //! waist-deep keeps a torch held up alight; under water a twist of grass
 //! drowns to the stick and a tarred wad goes out whole, comes up unlit and
 //! takes a flame again at a campfire for what it had left
-//! (`types::doused_torch`); and a torch on a wall beside a basin keeps its
-//! wall while the water is a hand deep and floats off as its stick when the
-//! basin is filled up to the wad (`wildfire::Doused::FloatsOff`).
+//! (`types::doused_torch`); and a torch on a wall beside a basin stands in the
+//! water alight while it is a hand deep, and goes out on its wall when the
+//! basin is filled up to the wad, its cell full (`wildfire::doused`,
+//! `held::stands_in`).
 
 use super::*;
 use primitive_shared::types as t;
@@ -145,7 +146,7 @@ fn a_torch_taken_under_water_goes_out_and_a_tarred_one_comes_up_unlit_and_lights
 }
 
 #[test]
-fn a_torch_on_a_wall_beside_a_basin_keeps_its_wall_in_a_puddle_and_floats_off_when_the_water_reaches_it() {
+fn a_torch_on_a_wall_beside_a_basin_stands_in_a_puddle_alight_and_goes_out_on_its_wall_when_the_water_reaches_it() {
     let mut s = Scenario::new();
     let (x0, z) = FIELD;
     let g = GROUND;
@@ -174,46 +175,54 @@ fn a_torch_on_a_wall_beside_a_basin_keeps_its_wall_in_a_puddle_and_floats_off_wh
     s.stand_at((x0 as f64 - 1.5, (g + 4) as f64, (z - 2) as f64 + 0.5));
     s.look_at(DVec3::new(at.0 as f64 + 0.5, at.1 as f64 + 0.5, at.2 as f64 + 0.5));
 
-    // **A puddle**: two cells' worth at the far end, spread over the floor a
-    // hand deep. The torch keeps its wall, and the flood no longer writes
-    // itself over the cell.
+    // **A puddle**: four cells' worth at the far end, spread over the floor a
+    // hand deep. The torch keeps its wall and its flame, and the puddle is in
+    // its cell too -- no dry square of floor under it.
     // Straight into the server's world: water runs the moment it is there,
     // so `build`'s wait for the client to hold exactly what was put would
     // wait for a full cell that is already a film.
-    for (x, zz) in [(x0 - 2, z - 1), (x0 - 2, z + 1)] {
+    // Four cells' worth over twelve: two or three eighths a cell, which is
+    // water that runs into the torch's cell -- a single eighth beside an
+    // empty cell is a difference levelling cannot split, and stays put.
+    for (x, zz) in [(x0 - 2, z - 1), (x0 - 2, z), (x0 - 2, z + 1), (x0 - 1, z)] {
         s.server().place_block(x, g + 1, zz, t::BLOCK_WATER);
     }
     let spread = s.until(10.0, |s| s.block((at.0 - 1, at.1, at.2)).is_some_and(t::is_liquid));
     assert!(spread, "the puddle never reached the torch's side");
+    assert!(
+        s.until(10.0, |s| s.chunks.held_water(at.0, at.1, at.2) > 0),
+        "the puddle stopped at the torch's cell: a dry square of floor under it"
+    );
     s.seconds(2.0);
     assert_eq!(
         s.block(at).map(t::block_kind),
         Some(t::BLOCK_WALL_TORCH),
-        "a puddle a hand deep took the torch off its wall: {:?}",
+        "a puddle a hand deep took the torch off its wall or put it out: {:?}",
         s.block(at).map(t::block_name)
     );
     s.shot("torch_water_wall_puddle");
 
     // **Filled up to it**: a layer of water poured over the basin. It falls,
-    // rises past the wad, and the torch floats off as its stick.
+    // rises past the wad, and the torch goes out on its wall: a stick wedged
+    // against the stone, which the water does not lift (`wildfire::doused`).
     for x in x0 - 2..=x0 + 1 {
         for zz in z - 1..=z + 1 {
             s.server().place_block(x, g + 3, zz, t::BLOCK_WATER);
         }
     }
-    let floated = s.until(10.0, |s| s.block(at).is_some_and(|b| !t::is_wall_torch(b)));
-    assert!(floated, "the basin filled to the wad and the torch burns on its wall: {:?}", s.block(at).map(t::block_name));
+    let out = s.until(10.0, |s| s.block(at).map(t::block_kind) == Some(t::BLOCK_WALL_TORCH_OUT));
+    assert!(out, "the basin filled to the wad and the torch is {:?}, not out on its wall", s.block(at).map(t::block_name));
     assert!(
-        s.until(5.0, |s| s.block(at).is_some_and(t::is_liquid)),
-        "the torch's cell is {:?}, not the flood",
-        s.block(at).map(t::block_name)
+        s.until(5.0, |s| s.chunks.held_water(at.0, at.1, at.2) >= primitive_shared::wildfire::FLAME_EIGHTHS),
+        "the torch's cell is a pocket in the flood: {} eighths",
+        s.chunks.held_water(at.0, at.1, at.2)
     );
+    s.seconds(1.0);
     assert!(
-        s.until(3.0, |s| s
-            .entities
+        !s.entities
             .values()
-            .any(|e| matches!(e.kind, primitive_shared::protocol::EntityKind::Item { block, .. } if t::block_kind(block) == t::BLOCK_TORCH_SPENT))),
-        "the torch floated off its wall and left no stick in the water"
+            .any(|e| matches!(e.kind, primitive_shared::protocol::EntityKind::Item { block, .. } if t::block_kind(block) == t::BLOCK_TORCH_SPENT)),
+        "the torch went out on its wall and left a stick in the water as well"
     );
     s.shot("torch_water_wall_flooded");
     no_corrections(&s);
