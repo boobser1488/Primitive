@@ -600,9 +600,9 @@ impl Fog {
     /// because the air at the horizon is a long path lit by the ground as
     /// well as by the sky. Three numbers, each with its reason:
     ///
-    /// * `HORIZON_GREY`, how much of the saturation goes -- a quarter,
-    ///   against the fifteenth part it was: the long path scatters every
-    ///   colour alike;
+    /// * `HORIZON_GREY`, how much of the saturation goes -- half, against a
+    ///   quarter before it and the fifteenth part before that: the long
+    ///   path scatters every colour alike;
     /// * `HORIZON_LIFT`, how much paler -- the same path adds light;
     ///   clamped under one so a noon haze is not white;
     /// * `GROUND_SHARE`, how far the hue leans toward the land's -- at the
@@ -622,8 +622,11 @@ impl Fog {
     /// drag the whole sky with it as the player crossed a line nobody can
     /// see.
     pub(crate) fn horizon_haze(sky: Vec3) -> Vec3 {
-        // A quarter of the sky's saturation gone. See above.
-        const HORIZON_GREY: f32 = 0.25;
+        // Half of the sky's saturation gone. A quarter, as it was, kept the
+        // far hills and everything the fog took a clear blue -- the owner:
+        // "то что в тумане выглядит часто голубым". Half is still blue first
+        // (the test below the grade says so) and reads as haze, not as sky.
+        const HORIZON_GREY: f32 = 0.5;
         // Four per cent paler: enough to read as haze against the sky over
         // it, little enough that the distance does not glow.
         const HORIZON_LIFT: f32 = 1.04;
