@@ -159,7 +159,10 @@ fn every_ocean_island_is_a_shield_of_basalt() {
                     assert!(raised > laid + 8.0, "an island of {:.0} at {x},{z} with no shield on it", island.radius);
                 }
                 let (rock, _, granite) = gen.stratum(x, z, Biome::Plains, Biome::Plains.surface());
-                assert_eq!(rock, BLOCK_BASALT, "an ocean island of {rock} at {x},{z}");
+                // Basalt -- or the andesite of an arc's cone that rose beside
+                // the hot spot's island and buried it.
+                let in_a_cone = gen.volcano_near(x, z).is_some_and(|(v, d)| d < v.radius);
+                assert!(rock == BLOCK_BASALT || in_a_cone && rock == BLOCK_ANDESITE, "an ocean island of {rock} at {x},{z}");
                 assert_eq!(granite, i32::MAX, "a granite line over an ocean island at {x},{z}");
                 shields += 1;
             }
