@@ -2293,7 +2293,7 @@ pub(crate) fn step_tracks(ctx: &Arc<Context>, handles: &[Arc<players::PlayerHand
         .iter()
         .map(|handle| {
             let state = handle.state.lock().unwrap_or_else(|e| e.into_inner());
-            let shod = state.equipment.in_slot(primitive_shared::equipment::Slot::Feet).is_some();
+            let shod = state.equipment.shod();
             let walking = state.on_ground
                 && !state.flying
                 && !state.swimming

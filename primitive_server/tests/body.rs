@@ -852,7 +852,7 @@ async fn a_garment_goes_on_and_comes_off_again() {
         .wait_for(10, |m| match m {
             ServerMessage::EquipmentState { equipment }
                 if equipment
-                    .in_slot(primitive_shared::equipment::Slot::Chest)
+                    .under_in(primitive_shared::equipment::Slot::Chest)
                     .is_some() =>
             {
                 Some(equipment.clone())
@@ -862,13 +862,16 @@ async fn a_garment_goes_on_and_comes_off_again() {
         .await
         .expect("the tunic never went on");
     assert_eq!(
-        worn.in_slot(primitive_shared::equipment::Slot::Chest)
+        worn.under_in(primitive_shared::equipment::Slot::Chest)
             .map(|s| s.block),
         Some(BLOCK_LEATHER_TUNIC)
     );
     assert!(worn.worn().insulation > 0.0, "a worn tunic was worth nothing");
 
-    // ...and off again, back into the pack.
+    // ...and off again, back into the pack. A tunic is clothing, worn under
+    // whatever the chest has on (`equipment::layer_of`), and a click on the
+    // chest square asks for the outer layer: with nothing over the tunic it
+    // is the tunic that comes off (`unequip_slot`).
     client
         .send(ClientMessage::Unequip {
             slot: primitive_shared::equipment::Slot::Chest as u8,

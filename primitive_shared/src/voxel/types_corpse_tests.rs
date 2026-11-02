@@ -109,6 +109,13 @@ fn the_list_of_things_the_ground_takes_from_a_body_is_the_soft_half() {
             "cloth_tunic",
             "cloth_trousers",
             "cloth_wraps",
+            // What came with the two layers: hay, wool, raw hide, cloth
+            // and fur -- every one of them soft, and the ground's.
+            "grass_cape",
+            "wool_cloak",
+            "leather_shoes",
+            "quilted_jacket",
+            "fur_mittens",
             // Worn and not a garment -- see `equipment::slot_of`.
             // It is in this list because the list is built from
             // `is_wearable`, which is the right question: anything
@@ -146,7 +153,10 @@ fn the_list_of_things_the_ground_takes_from_a_body_is_the_soft_half() {
             && garment_tint(id) != Some([0.92, 0.89, 0.82]) // wool
             && garment_tint(id) != Some([0.34, 0.28, 0.24]) // fur
             && garment_tint(id) != Some([0.78, 0.76, 0.68]) // cloth
-            && block_kind(id) != BLOCK_SNOWSHOES; // lacing, see `rots_with_a_body`
+            && block_kind(id) != BLOCK_SNOWSHOES // lacing, see `rots_with_a_body`
+            // Tinted for their own material (`garment_tint`) and as soft as
+            // any: raw hide, hay and quilted cloth.
+            && !matches!(block_kind(id), BLOCK_LEATHER_SHOES | BLOCK_GRASS_CAPE | BLOCK_QUILTED_JACKET);
         assert_eq!(
             rots_with_a_body(id),
             !metal,

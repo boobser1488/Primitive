@@ -2244,7 +2244,16 @@ fn barred_while_downed(msg: &ClientMessage) -> bool {
 /// refuses on its own terms.
 fn swing_in_hand(state: &super::players::PlayerRuntime, block: primitive_shared::types::BlockId) -> Option<f32> {
     let held = state.inventory.slots().get(state.selected_slot).copied().flatten();
-    primitive_shared::dig::swing_seconds_made(block, held.map(|stack| stack.block), held.map(|stack| stack.quality()).unwrap_or_default())
+    let seconds = primitive_shared::dig::swing_seconds_made(block, held.map(|stack| stack.block), held.map(|stack| stack.quality()).unwrap_or_default())?;
+    // **Mittens are held to here, not only on the client's bar**
+    // (`equipment::MITTEN_WORK`): a client that left the factor out would
+    // otherwise dig in mittens at bare-handed speed, and the cost that makes
+    // them a choice would be one a modified client did not pay.
+    Some(if state.equipment.in_slot(primitive_shared::equipment::Slot::Hands).is_some() {
+        seconds / primitive_shared::equipment::MITTEN_WORK
+    } else {
+        seconds
+    })
 }
 
 /// How many times a break claims a thing of several cells whose other cells

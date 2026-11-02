@@ -1641,4 +1641,22 @@ pub(super) const ROWS: &[Row] = &[
     // a camp is built round, and one that needed a bench first would be a
     // table nobody puts up at the far camp where the hares are.
     r(346, "butcher table", &[(BLOCK_LOG, 2), (BLOCK_PLANKS, 2), (BLOCK_PEG, 6)], (BLOCK_BUTCHER_TABLE, 1)),
+
+    // ---- clothing under armour, and over it ----
+    //
+    // **All five in the hands**, as the rest of the clothes are: a needle of
+    // bone and a thong is the whole workshop for a cape, a cloak, a shoe, a
+    // quilted coat and a pair of mittens. What each costs is its material,
+    // and the materials are what put them at different moments: hay and
+    // cord on the second day, raw hide from the first deer, fur from the
+    // first fox, wool from the first sheep, cloth from a bolt.
+    //
+    // The cape is hay because that is what it was -- grass bound to a cord
+    // -- and the shoes raw hide rather than leather, because a shoe like
+    // this is what was worn before there was a tannery to make a boot.
+    r(349, "grass cape", &[(BLOCK_HAY, 6), (BLOCK_CORD, 2)], (BLOCK_GRASS_CAPE, 1)),
+    r(350, "wool cloak", &[(BLOCK_WOOL, 6), (BLOCK_CORD, 1)], (BLOCK_WOOL_CLOAK, 1)),
+    r(351, "leather shoes", &[(BLOCK_HIDE, 2), (BLOCK_FIBER, 1)], (BLOCK_LEATHER_SHOES, 1)),
+    r(352, "quilted jacket", &[(BLOCK_CLOTH, 4), (BLOCK_WOOL, 2), (BLOCK_FIBER, 2)], (BLOCK_QUILTED_JACKET, 1)),
+    r(353, "fur mittens", &[(BLOCK_PELT, 1), (BLOCK_SINEW, 1)], (BLOCK_FUR_MITTENS, 1)),
 ];

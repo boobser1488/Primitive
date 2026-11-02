@@ -999,20 +999,20 @@ fn the_open_desert_at_noon_overheats_a_bare_player_and_the_shade_of_a_roof_does_
 
 /// A player's worn set, from the clothing blocks in slot order.
 ///
-/// **`GARMENT_SLOTS` and not `SLOTS`**: this is about what the weather
+/// **`LAYERED` and not `SLOTS`**: this is about what the weather
 /// finds, and the fifth slot is a rucksack (`equipment::Slot::Back`),
 /// which has no insulation and no shade. Spelled the narrow way round so
 /// that the day a sixth *garment* slot appears these arrays fail to
 /// compile, which is the reminder wanted, and the day another carried
 /// thing appears they do not.
 fn dressed_in(
-    blocks: [primitive_shared::types::BlockId; primitive_shared::equipment::GARMENT_SLOTS],
+    blocks: [primitive_shared::types::BlockId; primitive_shared::equipment::LAYERED],
 ) -> primitive_shared::equipment::Worn {
     let mut pieces = [None; primitive_shared::equipment::SLOTS];
     for (piece, block) in pieces.iter_mut().zip(blocks) {
         *piece = primitive_shared::equipment::garment(block);
     }
-    primitive_shared::equipment::Worn::total(pieces)
+    primitive_shared::equipment::Worn::total(pieces.into_iter().flatten())
 }
 
 fn full_cloth() -> primitive_shared::equipment::Worn {

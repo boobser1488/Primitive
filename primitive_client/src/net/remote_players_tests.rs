@@ -533,7 +533,7 @@ fn a_dressed_player_reaches_the_meshes_this_file_builds() {
     // A garment is worn on the body, in the garments' picture: the same
     // boxes, some of them in another layer (`player.bbmodel`, the `<slot> over <part>` cubes).
     let garment = |vertices: &[ActorVertex]| {
-        vertices.iter().filter(|v| v.light >> crate::logic::player_model::SKIN_LAYER_SHIFT == crate::logic::player_model::GARMENT_LAYER).count()
+        vertices.iter().filter(|v| v.light >> crate::logic::player_model::SKIN_LAYER_SHIFT == crate::logic::player_model::garment_layer(BLOCK_IRON_CUIRASS)).count()
     };
     assert_eq!(garment(&bare), 0);
     assert!(garment(&worn) > 0, "the cuirass was never drawn");
@@ -638,7 +638,7 @@ fn a_dead_player_is_drawn_lying_down_once_and_not_standing() {
 /// still that figure, where it lay.
 #[test]
 fn a_player_who_dies_crawling_lies_still_as_themselves_and_their_body_stays_so() {
-    use crate::logic::player_model::{skin_layer, GARMENT_LAYER, SKIN_LAYER_SHIFT};
+    use crate::logic::player_model::{garment_layer, skin_layer, SKIN_LAYER_SHIFT};
     use primitive_shared::equipment::Slot;
     use primitive_shared::types::{Chunk, ChunkPos, BLOCK_AIR, BLOCK_CORPSE, BLOCK_LEATHER_TUNIC, CHUNK_VOLUME};
     let mut chunks = crate::logic::chunk_manager::ChunkManager::new(4);
@@ -680,8 +680,9 @@ fn a_player_who_dies_crawling_lies_still_as_themselves_and_their_body_stays_so()
     assert!(largest < 0.12, "a corner of the dying figure jumped {largest:.2} blocks in one frame");
     let layers: Vec<u32> = last.iter().map(|v| v.light >> SKIN_LAYER_SHIFT).collect();
     assert!(layers.contains(&skin_layer(3)), "the dead figure is not in the skin they crawled in");
-    assert!(layers.contains(&GARMENT_LAYER), "the dead figure lost the tunic the body wears");
-    assert!(layers.iter().all(|&l| l == skin_layer(3) || l == GARMENT_LAYER), "the dead figure wears another skin");
+    let tunic_layer = garment_layer(BLOCK_LEATHER_TUNIC);
+    assert!(layers.contains(&tunic_layer), "the dead figure lost the tunic the body wears");
+    assert!(layers.iter().all(|&l| l == skin_layer(3) || l == tunic_layer), "the dead figure wears another skin");
     // Up again, a long way off: the body is the figure that lay there.
     let lying = last.clone();
     let risen = PlayerState { x: 300.5, posture: Posture::Standing, outfit: Outfit::BARE, ..crawler };

@@ -985,6 +985,11 @@ pub enum Setting {
     /// sees of the player, the question the row above it asks, and it
     /// costs no frames worth a graphics row.
     FirstPersonBody,
+    /// "Цензура наготы" (`ClientSettings::censor_nudity`): bodies drawn with
+    /// a loincloth or without. The last row of GRAPHICS: it is a question of
+    /// what is drawn, and the GAME page is full -- a twelfth row there was
+    /// the scroll the pages were cut to end.
+    CensorNudity,
     /// The clock in front of each open chat line
     /// (`ClientSettings::chat_timestamps`). On the GAME page under the
     /// detailed numbers: another "what the game tells you" row.
@@ -1026,7 +1031,7 @@ impl Setting {
     /// which is where every placement argument on the variants above
     /// still applies: the language first, the preset first of the
     /// graphics with the render distance under it, the volumes together.
-    pub const ALL: [Setting; 41] = [
+    pub const ALL: [Setting; 42] = [
         // GAME
         Setting::Language,
         Setting::Username,
@@ -1049,6 +1054,7 @@ impl Setting {
         Setting::AmbientOcclusion,
         Setting::SkyQuality,
         Setting::Cloudiness,
+        Setting::CensorNudity,
         // LIGHT
         Setting::Lighting,
         Setting::Shadows,
@@ -1096,6 +1102,7 @@ impl Setting {
             Setting::MusicVolume => Msg::Music,
             Setting::Vsync => Msg::Vsync,
             Setting::DetailedNumbers => Msg::DetailedNumbers,
+            Setting::CensorNudity => Msg::CensorNudity,
             Setting::ChatTimestamps => Msg::ChatTimestamps,
             Setting::Console => Msg::Console,
             Setting::DevConsole => Msg::DevConsole,
@@ -1181,6 +1188,7 @@ impl Setting {
             Setting::MusicVolume => percent_or_off(settings.music_volume, language),
             Setting::Vsync => on_off(settings.vsync, language),
             Setting::DetailedNumbers => on_off(settings.detailed_numbers, language),
+            Setting::CensorNudity => on_off(settings.censor_nudity, language),
             Setting::ChatTimestamps => on_off(settings.chat_timestamps, language),
             Setting::Console => on_off(settings.console, language),
             Setting::DevConsole => on_off(settings.dev_console, language),
@@ -1433,6 +1441,7 @@ impl Setting {
             self,
             Setting::Vsync
                 | Setting::DetailedNumbers
+                | Setting::CensorNudity
                 | Setting::ChatTimestamps
                 | Setting::Console
                 | Setting::DevConsole
@@ -1487,6 +1496,7 @@ impl Setting {
             Setting::MusicVolume => settings.music_volume += 0.05 * d,
             Setting::Vsync => settings.vsync = !settings.vsync,
             Setting::DetailedNumbers => settings.detailed_numbers = !settings.detailed_numbers,
+            Setting::CensorNudity => settings.censor_nudity = !settings.censor_nudity,
             Setting::ChatTimestamps => settings.chat_timestamps = !settings.chat_timestamps,
             Setting::Console => settings.console = !settings.console,
             Setting::DevConsole => settings.dev_console = !settings.dev_console,
@@ -1746,13 +1756,13 @@ impl SettingsTab {
             SettingsTab::Game => (0, 11),
             // Nine: LIGHTING is the first row of LIGHT, not the last of
             // GRAPHICS -- the cut was one row late and showed it there.
-            SettingsTab::Graphics => (11, 20),
-            SettingsTab::Light => (20, 27),
-            SettingsTab::Detail => (27, 37),
-            SettingsTab::Sound => (37, 39),
+            SettingsTab::Graphics => (11, 21),
+            SettingsTab::Light => (21, 28),
+            SettingsTab::Detail => (28, 38),
+            SettingsTab::Sound => (38, 40),
             // The developer console's row is the last of `ALL`, and a
             // phone stops one short of it: see `Setting::DevConsole`.
-            SettingsTab::Controls => (39, if crate::console::available() { 41 } else { 40 }),
+            SettingsTab::Controls => (40, if crate::console::available() { 42 } else { 41 }),
         };
         &Setting::ALL[from..to]
     }

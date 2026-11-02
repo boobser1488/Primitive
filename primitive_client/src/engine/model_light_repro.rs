@@ -1415,7 +1415,7 @@ fn what_a_player_holds_and_how_a_body_lies() {
         let mut blocks = vec![BLOCK_AIR; CHUNK_VOLUME];
         blocks[Chunk::index(8, 4, 1)] = BLOCK_CORPSE;
         bodies.insert(Chunk { pos: ChunkPos::new(0, 0), blocks });
-        let mut worn = [BLOCK_AIR; primitive_shared::equipment::SLOTS];
+        let mut worn = [BLOCK_AIR; primitive_shared::equipment::POSITIONS];
         worn[primitive_shared::equipment::Slot::Chest.index()] = BLOCK_LEATHER_TUNIC;
         worn[primitive_shared::equipment::Slot::Feet.index()] = primitive_shared::types::BLOCK_LEATHER_BOOTS;
         bodies.note_body_worn((8, 4, 1), worn);

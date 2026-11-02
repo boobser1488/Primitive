@@ -177,7 +177,7 @@ pub struct ChunkManager {
     /// because the two arrive in either order: chunk integration is budgeted
     /// and the message is not, so the clothes can be here a frame before the
     /// chunk they lie in.
-    body_worn: HashMap<(i32, i32, i32), [BlockId; primitive_shared::equipment::SLOTS]>,
+    body_worn: HashMap<(i32, i32, i32), [BlockId; primitive_shared::equipment::POSITIONS]>,
     /// **Where each body's figure is drawn**, as a box round its vertices
     /// measured from the cell's corner, by cell -- what the right click and the swing aim at
     /// (`aimed_block_for`), set once a frame from the actor mesh's own
@@ -250,7 +250,7 @@ impl Lid {
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Body {
     pub cell: (i32, i32, i32),
-    pub worn: [BlockId; primitive_shared::equipment::SLOTS],
+    pub worn: [BlockId; primitive_shared::equipment::POSITIONS],
 }
 
 /// The box a body's figure is drawn in, measured from its cell's corner:
@@ -606,7 +606,7 @@ impl ChunkManager {
     pub fn bodies(&self) -> impl Iterator<Item = Body> + '_ {
         self.bodies.iter().map(|&cell| Body {
             cell,
-            worn: self.body_worn.get(&cell).copied().unwrap_or([BLOCK_AIR; primitive_shared::equipment::SLOTS]),
+            worn: self.body_worn.get(&cell).copied().unwrap_or([BLOCK_AIR; primitive_shared::equipment::POSITIONS]),
         })
     }
 
@@ -641,7 +641,7 @@ impl ChunkManager {
     }
 
     /// What the server says the body at this cell has on. See `body_worn`.
-    pub fn note_body_worn(&mut self, cell: (i32, i32, i32), worn: [BlockId; primitive_shared::equipment::SLOTS]) {
+    pub fn note_body_worn(&mut self, cell: (i32, i32, i32), worn: [BlockId; primitive_shared::equipment::POSITIONS]) {
         self.body_worn.insert(cell, worn);
     }
 

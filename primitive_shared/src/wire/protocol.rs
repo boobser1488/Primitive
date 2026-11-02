@@ -795,7 +795,16 @@ pub type PlayerId = u64;
 /// what a knife sticks in and is stood there by the client
 /// (`throwing::is_stuck_blade`). An 84 client reads the new byte as nothing,
 /// which is a throw with no arm.
-pub const PROTOCOL_VERSION: u32 = 85;
+///
+/// **86: clothing under armour** -- a worn set is eleven positions, not
+/// five (`equipment::POSITIONS`: seven places, the hands and the shoulders
+/// added, and the clothing layer under the first four), so `Outfit::worn`,
+/// `BodyWorn::worn` and the `Equipment` a client is sent all grew, and
+/// `Unequip`'s byte names a position rather than a slot. An 85 client would
+/// read the next player's id out of this one's sleeves; an 85 server handed
+/// an `Unequip` for position 8 would ignore it, and the shirt under a
+/// cuirass could never come off.
+pub const PROTOCOL_VERSION: u32 = 86;
 
 /// The longest frame a server reads from a client once the line is sealed.
 ///
@@ -1111,14 +1120,15 @@ pub const MAX_CHAT_LEN: usize = 256;
 ///
 /// ## What it costs
 ///
-/// Ten bytes: four garments and one held block, at two bytes each,
-/// with no length prefix because the array is a fixed size (a `Vec`
-/// would spend eight more bytes per player per tick on a length both
-/// ends already know). At the default twenty ticks a second that is
-/// **200 bytes per second, per visible player, per recipient** -- so
-/// two people standing together cost 400 B/s between them, and the
-/// densest case the interest radius allows, sixteen players in sight of
-/// each other, costs 48 kB/s across the whole server. Against the
+/// Twenty-four bytes: eleven worn positions (both layers, the hands and
+/// the shoulders) and one held block, at two bytes each, with no length
+/// prefix because the array is a fixed size (a `Vec` would spend eight
+/// more bytes per player per tick on a length both ends already know).
+/// It was ten when there were four garments and a hand. At the default
+/// twenty ticks a second that is **480 bytes per second, per visible
+/// player, per recipient** -- and the densest case the interest radius
+/// allows, sixteen players in sight of each other, about 115 kB/s
+/// across the whole server. Against the
 /// 32 kB a *single* chunk costs to stream, that is not a number worth
 /// designing around.
 ///
@@ -1136,7 +1146,12 @@ pub struct Outfit {
     /// slot, which is how the rest of the game already says "nothing"
     /// -- an `Option<BlockId>` would be a tag byte per slot per tick to
     /// express what a zero expresses for free.
-    pub worn: [BlockId; crate::equipment::SLOTS],
+    ///
+    /// **Every position, both layers** (`equipment::POSITIONS`): the seven
+    /// places' outer layer at their own index and the clothing under the
+    /// first four after them -- the same numbering `Equipment` keeps, so
+    /// the outfit is the worn set's blocks and nothing to translate.
+    pub worn: [BlockId; crate::equipment::POSITIONS],
     /// What is in the selected hotbar slot, or `BLOCK_AIR` for an empty
     /// hand.
     pub holding: BlockId,
@@ -1145,9 +1160,32 @@ pub struct Outfit {
 impl Outfit {
     /// Nothing on and nothing in hand.
     pub const BARE: Outfit = Outfit {
-        worn: [crate::types::BLOCK_AIR; crate::equipment::SLOTS],
+        worn: [crate::types::BLOCK_AIR; crate::equipment::POSITIONS],
         holding: crate::types::BLOCK_AIR,
     };
+
+    /// What is worn under the outer layer on one body part, or `BLOCK_AIR`
+    /// -- always for the places that have one layer.
+    #[inline]
+    pub fn under_in(&self, slot: crate::equipment::Slot) -> BlockId {
+        if slot.index() >= crate::equipment::LAYERED {
+            return crate::types::BLOCK_AIR;
+        }
+        self.worn
+            .get(crate::equipment::position(slot, crate::equipment::Layer::Under))
+            .copied()
+            .unwrap_or(crate::types::BLOCK_AIR)
+    }
+
+    /// Puts a block on, at the position it is worn in. Not a rule -- the
+    /// server's `Equipment` is that -- but the one way the tools and tests
+    /// that draw an outfit dress one, so none of them works the numbering
+    /// out by hand.
+    pub fn put_on(&mut self, block: BlockId) {
+        if let Some(at) = crate::equipment::position_of(block) {
+            self.worn[at] = block;
+        }
+    }
 
     /// What is on one body part, or `BLOCK_AIR`.
     ///
@@ -2249,8 +2287,10 @@ pub enum ClientMessage {
     },
     /// "Take off what is on this body part and put it in my pack."
     ///
-    /// The index is into `equipment::ALL_SLOTS`. Out of range is
-    /// silence, like every other out-of-range index in this protocol.
+    /// The index is a position (`equipment::position`): a place's outer
+    /// layer at the slot's own index, the clothing under it past
+    /// `equipment::SLOTS`. Out of range is silence, like every other
+    /// out-of-range index in this protocol.
     Unequip {
         slot: u8,
     },
@@ -3373,7 +3413,7 @@ pub enum ServerMessage {
         x: i32,
         y: i32,
         z: i32,
-        worn: [BlockId; crate::equipment::SLOTS],
+        worn: [BlockId; crate::equipment::POSITIONS],
     },
     /// What pottery is in the pit kiln at this cell, in the order it went
     /// in: raw or fired vessels, moulds, jugs and bricks.

@@ -815,7 +815,8 @@ fn the_pack_and_the_clothes_are_read_as_they_are_when_asked() {
     assert!(matches!(pack.slots()[0], Some((b, 3)) if b.is("flint")));
     let worn = p.equipment();
     assert!(worn.worn("chest").is_air() && worn.worn("nose").is_air());
-    assert_eq!(worn.all().len(), 5);
+    assert_eq!(worn.all().len(), 7);
+    assert!(worn.under("chest").is_air());
     assert!(!worn.wears("flint"));
 }
 
