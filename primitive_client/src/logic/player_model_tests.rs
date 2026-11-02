@@ -46,6 +46,11 @@ fn layer_of(v: &ActorVertex) -> u32 {
     v.light >> SKIN_LAYER_SHIFT
 }
 
+/// Whether a layer is one of the garments' pictures.
+fn is_garment(layer: u32) -> bool {
+    (FIRST_GARMENT_LAYER..FIRST_GARMENT_LAYER + GARMENTS as u32).contains(&layer)
+}
+
 /// Every box faces out of itself, on every face.
 ///
 /// **The fault this exists for**: `push_box` once wound its ±Z faces the
@@ -261,15 +266,15 @@ fn a_figure_wears_the_skin_it_was_given() {
 fn every_face_of_the_model_lands_on_a_painted_part_of_its_picture() {
     let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../assets/textures");
     let read = |file: &str| image::open(dir.join(file)).unwrap_or_else(|e| panic!("{file} is missing ({e})")).to_rgba8();
-    let pictures: Vec<image::RgbaImage> = SKIN_FILES.iter().map(|file| read(file)).chain(std::iter::once(read(GARMENT_FILE))).collect();
+    let pictures: Vec<image::RgbaImage> = SKIN_FILES.iter().chain(GARMENT_FILES.iter()).map(|file| read(file)).collect();
     let mut dressed = in_full_iron();
     dressed.outfit.worn[Slot::Back.index()] = primitive_shared::types::BLOCK_RUCKSACK;
     // Every wearable thing, one at a time: what it covers and every piece
     // of it standing off the body reads painted texels.
     for block in every_wearable() {
         let vertices = drawn(&wearing(primitive_shared::equipment::slot_of(block).expect("wearable"), block));
-        for quad in vertices.chunks_exact(4).filter(|quad| layer_of(&quad[0]) == GARMENT_LAYER) {
-            let picture = &pictures[GARMENT_LAYER as usize];
+        for quad in vertices.chunks_exact(4).filter(|quad| is_garment(layer_of(&quad[0]))) {
+            let picture = &pictures[layer_of(&quad[0]) as usize];
             let (u0, u1) = quad.iter().fold((f32::MAX, f32::MIN), |(a, b), v| (a.min(v.uv[0]), b.max(v.uv[0])));
             let (v0, v1) = quad.iter().fold((f32::MAX, f32::MIN), |(a, b), v| (a.min(v.uv[1]), b.max(v.uv[1])));
             for ty in (v0 * SHEET_HEIGHT).round() as u32..(v1 * SHEET_HEIGHT).round() as u32 {
@@ -302,32 +307,107 @@ fn every_face_of_the_model_lands_on_a_painted_part_of_its_picture() {
     }
 }
 
-/// A garment is drawn in the colour its wearer reads off their own pack
-/// (`hotbar::icon_tint`, the one place that is decided), on the garment
-/// picture, over the band of the body it covers -- and the body elsewhere is
-/// untouched.
+/// **A garment is drawn in its own material's picture, untinted**, over the
+/// band of the body it covers -- its standing pieces too -- and the body
+/// elsewhere is untouched. The tint is the figure's, never the garment's:
+/// one grey picture tinted by `hotbar::icon_tint` made every garment the
+/// same cloth in another colour ("большую часть одежды сделай текстурой").
 #[test]
-fn a_garment_is_drawn_in_the_colour_its_wearer_sees_in_their_own_pack() {
+fn a_garment_is_drawn_in_its_own_picture_and_not_tinted() {
     use primitive_shared::types::BLOCK_IRON_HELM;
     let vertices = drawn(&wearing(Slot::Head, BLOCK_IRON_HELM));
-    let worn: Vec<&ActorVertex> = vertices.iter().filter(|v| layer_of(v) == GARMENT_LAYER).collect();
+    let worn: Vec<&ActorVertex> = vertices.iter().filter(|v| is_garment(layer_of(v))).collect();
     assert_eq!(worn.len(), 24 * (1 + HELM.len()), "a helmet should be its band, its shell and its nasal");
-    let wearer = crate::ui::hotbar::icon_tint(BLOCK_IRON_HELM, [1.0; 4]);
     for v in &worn {
-        assert_eq!(v.color, [wearer[0], wearer[1], wearer[2]]);
+        assert_eq!(layer_of(v), garment_layer(BLOCK_IRON_HELM), "a piece of the helmet is drawn from another material's picture");
+        assert_eq!(v.color, [1.0; 3], "the helmet is tinted over its own picture");
     }
-    assert_ne!(worn[0].color, [1.0; 3], "iron is drawn as no material at all");
-    assert_eq!(vertices[24 * 3].color, [1.0; 3], "the body under it took the garment's colour");
+    assert_eq!(layer_of(&vertices[24 * 3]), skin_layer(0), "the body under it took the garment's picture");
 }
 
+/// **Two garments worn in one place are never one picture**: every two
+/// wearables of a slot read different sheets, so a wool cap and a leather
+/// one, a tunic and a cuirass, are told apart by what they are drawn as. A
+/// material's sheet holds one garment a slot, which is the whole reason
+/// one sheet a material is enough (`GARMENT_FILES`). Snowshoes are let off:
+/// they draw nothing on the feet' band (`draws_band`), only their frame.
 #[test]
-fn two_materials_in_one_slot_are_two_different_colours() {
-    use primitive_shared::types::{BLOCK_IRON_HELM, BLOCK_LEATHER_CAP, BLOCK_WOOL_CAP};
-    let colour = |block| drawn(&wearing(Slot::Head, block)).into_iter().find(|v| layer_of(v) == GARMENT_LAYER).expect("worn").color;
-    let (iron, leather, wool) = (colour(BLOCK_IRON_HELM), colour(BLOCK_LEATHER_CAP), colour(BLOCK_WOOL_CAP));
-    assert_ne!(iron, leather);
-    assert_ne!(iron, wool);
-    assert_ne!(leather, wool);
+fn two_garments_worn_in_one_place_are_never_one_picture() {
+    let all = every_wearable();
+    let slot = |block| primitive_shared::equipment::slot_of(block).expect("wearable");
+    for (i, &a) in all.iter().enumerate() {
+        for &b in &all[i + 1..] {
+            if slot(a) != slot(b) || !draws_band(a) || !draws_band(b) {
+                continue;
+            }
+            assert_ne!(
+                garment_layer(a),
+                garment_layer(b),
+                "{} and {} are worn in one place and drawn from one picture",
+                primitive_shared::types::block_name(a),
+                primitive_shared::types::block_name(b)
+            );
+        }
+    }
+    // ...and a cloak's cape, which is all a cloak draws, is its own
+    // material: the three of them read three sheets.
+    use primitive_shared::types::{BLOCK_FUR_CLOAK, BLOCK_GRASS_CAPE, BLOCK_WOOL_CLOAK};
+    let capes = [BLOCK_FUR_CLOAK, BLOCK_WOOL_CLOAK, BLOCK_GRASS_CAPE].map(garment_layer);
+    assert!(capes[0] != capes[1] && capes[1] != capes[2] && capes[0] != capes[2], "two cloaks share a picture: {capes:?}");
+}
+
+/// **Two different garments on the same part are drawn from two different
+/// layers** -- seen on the figure, not only in the table: a leather tunic
+/// and a wool one put on the same torso give the torso's band two layers.
+#[test]
+fn two_garments_on_the_same_part_are_drawn_from_two_different_layers() {
+    use primitive_shared::types::{BLOCK_LEATHER_TUNIC, BLOCK_QUILTED_JACKET, BLOCK_WOOL_TUNIC};
+    let torso = |block| layer_of(&drawn(&wearing(Slot::Chest, block))[TORSO * 24]);
+    let (leather, wool, quilted) = (torso(BLOCK_LEATHER_TUNIC), torso(BLOCK_WOOL_TUNIC), torso(BLOCK_QUILTED_JACKET));
+    assert!(is_garment(leather) && is_garment(wool) && is_garment(quilted), "the torso is not drawn in a garment");
+    assert!(leather != wool && wool != quilted && leather != quilted, "two tunics on one torso are one picture: {leather} {wool} {quilted}");
+}
+
+/// **A worn tunic adds no box to the figure**: its belt is painted across
+/// its waist, not a box across it, and the same holds for every cap, coat,
+/// pair of leggings, boot and mitten -- the lumps the owner asked to be rid
+/// of ("большую часть одежды сделай текстурой"). What still adds boxes is
+/// armour ("броню объёмной"), a cloak's cape, snowshoes and the rucksack.
+#[test]
+fn a_worn_tunic_adds_no_box_to_the_figure() {
+    use primitive_shared::types::*;
+    // The bands a garment covers split parts, so a figure in clothes may be
+    // more boxes than a bare one; none of them stand off the body. Counted
+    // as boxes outside the bare figure's parts.
+    for block in [
+        BLOCK_LEATHER_TUNIC,
+        BLOCK_WOOL_TUNIC,
+        BLOCK_CLOTH_TUNIC,
+        BLOCK_TARRED_TUNIC,
+        BLOCK_QUILTED_JACKET,
+        BLOCK_LEATHER_CAP,
+        BLOCK_WOOL_CAP,
+        BLOCK_CLOTH_CAP,
+        BLOCK_FUR_HOOD,
+        BLOCK_LEATHER_LEGGINGS,
+        BLOCK_LEATHER_BOOTS,
+        BLOCK_WOOL_BOOTS,
+        BLOCK_LEATHER_SHOES,
+        BLOCK_CLOTH_WRAPS,
+        BLOCK_FUR_MITTENS,
+    ] {
+        assert!(trims_of(block).is_empty(), "{} stands a box off the body", block_name(block));
+        let pose = wearing(primitive_shared::equipment::slot_of(block).expect("wearable"), block);
+        assert!(worn_trims(&pose.outfit).is_empty(), "{} stands a box off the body", block_name(block));
+        let (bare, dressed) = (drawn(&Pose::default()), drawn(&pose));
+        for axis in 0..3 {
+            assert_eq!(span(&bare, axis), span(&dressed, axis), "{} reaches past the bare body along axis {axis}", block_name(block));
+        }
+    }
+    // The tunic exactly: it covers the whole torso and the whole upper arms,
+    // so it splits nothing and adds nothing.
+    let tunic = drawn(&wearing(Slot::Chest, BLOCK_LEATHER_TUNIC));
+    assert_eq!(tunic.len(), drawn(&Pose::default()).len(), "a tunic is more boxes than the body it is on");
 }
 
 /// Every slot shows somewhere, at the right end of the body: a boot at the
@@ -338,7 +418,7 @@ fn every_slot_shows_and_a_boot_is_at_the_foot_and_a_cap_on_the_head() {
     for block in [BLOCK_IRON_HELM, BLOCK_IRON_CUIRASS, BLOCK_IRON_GREAVES, BLOCK_IRON_BOOTS] {
         let slot = primitive_shared::equipment::slot_of(block).expect("a garment");
         let vertices = drawn(&wearing(slot, block));
-        let worn: Vec<ActorVertex> = vertices.into_iter().filter(|v| layer_of(v) == GARMENT_LAYER).collect();
+        let worn: Vec<ActorVertex> = vertices.into_iter().filter(|v| layer_of(v) == garment_layer(block)).collect();
         assert!(!worn.is_empty(), "the {} slot is worn and cannot be seen", slot.name());
         // The band, which comes before anything standing off it: a helmet's
         // nasal goes down the nose on purpose.
@@ -1206,7 +1286,7 @@ fn depth(a: &[Vec3; 8], b: &[Vec3; 8]) -> f32 {
 /// What it has caught: a pauldron over the whole shoulder, its inner edge at
 /// the head's side, two thirds of a sixteenth into the head on a thrust
 /// (`PAULDRONS`); a hood down to the jaw, a quarter into a swimmer's
-/// forearm at every stroke (`HOOD`); a belt at the hips inside a seated
+/// forearm at every stroke (`HOOD`, a box then); a belt at the hips inside a seated
 /// player's calves, and a rucksack's straps over the shoulder inside the
 /// chin of somebody asleep.
 #[test]

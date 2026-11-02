@@ -32,7 +32,7 @@
 //! anywhere but the middle of one. The player rides the actor pipeline,
 //! which has its own texture with ordinary coordinates that address a
 //! rectangle of it per face -- a texture array now, one layer a skin and
-//! one more for the garments (`GARMENT_LAYER`), chosen per vertex by the
+//! one a garment's material (`GARMENT_FILES`), chosen per vertex by the
 //! bits of `ActorVertex::light` above the light (`SKIN_LAYER_SHIFT`). See
 //! `net`, `vs_actor` in `engine/shader.wgsl` and `renderer::player_skin`.
 //!
@@ -112,11 +112,64 @@ pub const SKIN_FILES: [&str; SKINS] = [
     "players/skin_7.png",
 ];
 
-/// The garments' picture: the same layout as a skin, in grey, worn over the
-/// body where a garment is and tinted with the garment's colour
-/// (`garment_colour`). A layer of the skins' own array, after them.
-pub const GARMENT_FILE: &str = "players/garments.png";
-pub const GARMENT_LAYER: u32 = SKINS as u32;
+/// **The garments' pictures, one a material**: the same layout as a skin,
+/// worn over the band of the body a garment covers, drawn in the material's
+/// own colours by `tools/textures/draw_garments.py`. Layers of the skins'
+/// own array, after them (`FIRST_GARMENT_LAYER`, `garment_layer`).
+///
+/// **Ten pictures and no tint**, where there was one grey picture tinted
+/// with `hotbar::icon_tint`: "большую часть одежды сделай текстурой". In
+/// grey every garment was the same cloth in another colour -- a wool tunic
+/// a leather one gone pale, a quilted jacket a tunic gone brown, an iron
+/// cuirass a tunic gone blue -- and what told them apart was the boxes
+/// standing off the body (`Trim`), which is most of what the owner saw as
+/// lumps. A garment's slot covers its own band of the sheet (the head's top
+/// rows, the torso and sleeves, the legs, the feet, the hands), and no two
+/// slots' bands overlap, so a material's cap, tunic, leggings and boots are
+/// one sheet, each painted where its slot reads -- and two garments worn in
+/// one place are never one picture
+/// (`two_garments_worn_in_one_place_are_never_one_picture`). One sheet an
+/// item was weighed: thirty pictures, each four-fifths empty, for nothing a
+/// material's sheet does not already say.
+pub const GARMENTS: usize = 10;
+pub const GARMENT_FILES: [&str; GARMENTS] = [
+    "players/garments/leather.png",
+    "players/garments/wool.png",
+    "players/garments/cloth.png",
+    "players/garments/fur.png",
+    "players/garments/bronze.png",
+    "players/garments/iron.png",
+    "players/garments/quilted.png",
+    "players/garments/tarred.png",
+    "players/garments/rawhide.png",
+    "players/garments/straw.png",
+];
+pub const FIRST_GARMENT_LAYER: u32 = SKINS as u32;
+
+/// **Which picture a garment is drawn from**: its material's sheet. The
+/// rucksack is hide and rides the leather sheet, in the net no band reads
+/// (`pack_sheet`); snowshoes are ash and rawhide, beside the hide shoes they
+/// never share a band with -- a snowshoe draws none (`draws_band`).
+pub(crate) fn garment_layer(block: BlockId) -> u32 {
+    use primitive_shared::types as t;
+    let sheet = match t::block_kind(block) {
+        t::BLOCK_LEATHER_CAP | t::BLOCK_LEATHER_TUNIC | t::BLOCK_LEATHER_LEGGINGS | t::BLOCK_LEATHER_BOOTS | t::BLOCK_RUCKSACK => 0,
+        t::BLOCK_WOOL_CAP | t::BLOCK_WOOL_TUNIC | t::BLOCK_WOOL_LEGGINGS | t::BLOCK_WOOL_BOOTS | t::BLOCK_WOOL_CLOAK => 1,
+        t::BLOCK_CLOTH_CAP | t::BLOCK_CLOTH_TUNIC | t::BLOCK_CLOTH_TROUSERS | t::BLOCK_CLOTH_WRAPS => 2,
+        t::BLOCK_FUR_HOOD | t::BLOCK_FUR_CLOAK | t::BLOCK_FUR_MITTENS => 3,
+        t::BLOCK_BRONZE_HELM | t::BLOCK_BRONZE_CUIRASS | t::BLOCK_BRONZE_GREAVES | t::BLOCK_BRONZE_BOOTS => 4,
+        t::BLOCK_IRON_HELM | t::BLOCK_IRON_CUIRASS | t::BLOCK_IRON_GREAVES | t::BLOCK_IRON_BOOTS => 5,
+        t::BLOCK_QUILTED_JACKET => 6,
+        t::BLOCK_TARRED_TUNIC => 7,
+        t::BLOCK_LEATHER_SHOES | t::BLOCK_SNOWSHOES => 8,
+        t::BLOCK_GRASS_CAPE => 9,
+        // Nothing else is worn. A wearable added without a row here would
+        // be drawn in leather, and
+        // `two_garments_worn_in_one_place_are_never_one_picture` says so.
+        _ => 0,
+    };
+    FIRST_GARMENT_LAYER + sheet
+}
 
 /// Where the skin's layer rides in `ActorVertex::light`: above the fourteen
 /// bits the light word uses (`LIGHT_MASK` in shader.wgsl). The vertex stays
@@ -126,8 +179,8 @@ pub const SKIN_LAYER_SHIFT: u32 = 16;
 
 /// The same eight people with nothing on at all -- the pictures drawn while
 /// "Цензура наготы" is off (`ClientSettings::censor_nudity`). Layers after
-/// the garments' (`BARE_LAYER`), so the skins and the garments keep the
-/// numbers every vertex already carries.
+/// the garments' (`BARE_LAYER`). Nothing but one frame's vertices holds a
+/// layer's number, so the garments' ten moving these along costs nothing.
 pub const BARE_FILES: [&str; SKINS] = [
     "players/bare_0.png",
     "players/bare_1.png",
@@ -138,7 +191,7 @@ pub const BARE_FILES: [&str; SKINS] = [
     "players/bare_6.png",
     "players/bare_7.png",
 ];
-pub const BARE_LAYER: u32 = GARMENT_LAYER + 1;
+pub const BARE_LAYER: u32 = FIRST_GARMENT_LAYER + GARMENTS as u32;
 
 /// **Whether bodies are drawn with the loincloth** -- the client's
 /// "Цензура наготы", on unless the player turned it off, as in Rust.
@@ -371,7 +424,7 @@ fn knee(side: Side) -> Vec3 {
 /// colour: off the grid, a tunic that was the wearer's own face and laces in
 /// iron blue, and two padded legs that met in the middle and fought
 /// (`model_overlap`). Now the band of the body a garment covers is drawn in
-/// the garment's own picture (`GARMENT_FILE`), tinted -- on the grid, with
+/// the garment's own picture (`GARMENT_FILES`) -- on the grid, with
 /// nothing to fight, and a cap that stops above the eyes rather than a
 /// helmet that covers the face.
 ///
@@ -384,7 +437,7 @@ fn covers() -> &'static [(usize, Slot, f32, f32)] {
 /// The rucksack on a player's back: a box hanging off the torso, its front
 /// face against the torso's back (opposite faces, so one is always culled),
 /// high on the back where a framed pack rides and clear of the swinging
-/// arms. On the garment sheet at (32, 0).
+/// arms. On the leather sheet at (32, 0).
 /// The box and its net are the cube `pack` in `player.bbmodel`.
 fn pack_min() -> [f32; 3] {
     figure_file().pack_min
@@ -396,24 +449,31 @@ fn pack_sheet() -> [f32; 2] {
     figure_file().pack_sheet
 }
 
-/// What colour the rucksack is drawn: hide and a stick frame. A constant
-/// rather than a row in `types::garment_tint`, because that table is read by
-/// the systems that decide how warm a player is, and a pack has nothing to
-/// say to them.
-const PACK_TINT: [f32; 3] = [0.62, 0.45, 0.30];
-
 /// **A piece of a garment that stands off the body**: a helmet's shell, a
-/// pauldron, a belt, a cloak's cape, a boot's toe, a snowshoe's frame, a
-/// rucksack's straps. In model units at rest, riding `part`'s bone, and
-/// reading the top-left of `patch` on the garment sheet a texel a sixteenth.
+/// pauldron, a cloak's cape, a snowshoe's frame, a rucksack's straps. In
+/// model units at rest, riding `part`'s bone, and reading the top-left of
+/// `patch` on its garment's own sheet (`garment_layer`) a texel a sixteenth.
 ///
-/// **Why there are any.** A garment was only ever its band of the body
-/// repainted (`covers`), and the band is one grey picture tinted: an iron
-/// cuirass was a leather tunic in blue-grey, a helmet a cap in a metal's
-/// colour, a fur cloak a tunic in brown, and snowshoes a pair of pale
-/// boots. The band is still what covers the body; these are what make the
-/// material a shape -- plate stands off the shoulder, a hood stands round
-/// the face, a snowshoe is wider than the foot.
+/// **Why there are any, and why so few now.** A garment is its band of the
+/// body repainted (`covers`). When the band was one grey picture tinted, an
+/// iron cuirass was a leather tunic in blue-grey and snowshoes a pair of
+/// pale boots, and boxes were what made a material a shape: a belt, a cap's
+/// brim and peak, a hood's shell, a boot's toe. "Большую часть одежды
+/// сделай текстурой": seen on a figure those were lumps -- a slab on top
+/// of every cap, a block on every toe, a hood that was a second head -- and
+/// each garment has its own picture now (`GARMENT_FILES`), so the belt is
+/// painted across the tunic's waist, the brim and the peak on the cap's
+/// lowest row, the hood's edge round the face and the toe cap on the front
+/// of the boot (`tools/textures/draw_garments.py`), and those boxes are
+/// gone.
+///
+/// **What stayed is what really stands off a body**, and what the owner
+/// asked to keep standing: metal armour -- "броню объёмной" -- whose helm,
+/// pauldrons, girdle, knee plates and sabatons are plate a sixteenth proud
+/// of what is under it, which a painted band cannot say; a cloak's cape
+/// hanging down the back, which a picture on the torso's back would draw
+/// *in* the back; a snowshoe's frame, wider than the foot it is under; and
+/// the rucksack's straps (`STRAPS`, which says why they are not painted).
 ///
 /// **Why in code and not in `player.bbmodel`.** The file's hidden cubes are
 /// bands *per slot* (`<slot> over <part>`), which is what every garment in
@@ -446,9 +506,10 @@ pub(crate) struct Trim {
     behind: bool,
 }
 
-// Where on the garment sheet the pieces read, drawn by `tools/textures/skins.py`
-// (`trim_patches`): hide and cloth with a seam along a face's first row,
-// beaten metal with a bright rim and rivets, and a snowshoe's lacing.
+// Where on its garment's sheet a piece reads, drawn by
+// `tools/textures/draw_garments.py`: the material with a seam or a hem along
+// a face's first row (a cloak's cape, a strap), beaten metal with a bright
+// rim (armour's plates), and a snowshoe's lacing on the rawhide sheet.
 const SOFT: [f32; 2] = [52.0, 0.0];
 const PLATE: [f32; 2] = [52.0, 11.0];
 const LATTICE: [f32; 2] = [52.0, 22.0];
@@ -460,7 +521,10 @@ const fn pair(part: usize, min: [f32; 3], max: [f32; 3], patch: [f32; 2]) -> Tri
     Trim { part, min, max, patch, paired: true, behind: false }
 }
 
-/// A helmet: a shell a half-sixteenth out round the head and a sixteenth
+/// **A helmet, still a box** -- the owner's "броню объёмной": a beaten
+/// shell over the head is the one garment whose whole shape is that it
+/// stands off it, and painted on the head's band it was a metal cap.
+/// A shell a half-sixteenth out round the head and a sixteenth
 /// over it, open at the face -- its front is *inside* the head, a
 /// half-sixteenth behind the face, so from in front only its rim shows round
 /// the face and the band (`covers`) is the brow. And a nasal down the middle
@@ -473,23 +537,21 @@ const HELM: [Trim; 2] = [
     trim(HEAD, [-4.0, 24.0, -3.0], [4.0, 29.0, 4.0], PLATE),
     trim(HEAD, [-0.5, 23.0, -4.5], [0.5, 25.0, -3.5], PLATE),
 ];
-/// A hood: the helmet's shell in fur, without the nasal. It hung to a
-/// sixteenth over the jaw at first, and a swimmer's forearm went through
-/// its lower corners at every stroke where it passed clear of the head --
-/// half a sixteenth wider than the head, the shell can only come down as
-/// far as nothing passes beside the head.
-const HOOD: [Trim; 1] = [trim(HEAD, [-4.0, 24.0, -3.0], [4.0, 29.0, 4.0], SOFT)];
-/// A knitted cap's rolled brim, round the cap a row over its edge. Not on
-/// the edge: the cap's band ends there, and the brim's underside lay in the
-/// plane of the band's.
-const BRIM: [Trim; 1] = [trim(HEAD, [-4.0, 26.0, -4.0], [4.0, 27.0, 4.0], SOFT)];
-/// A leather cap's peak, over the eyes.
-const PEAK: [Trim; 1] = [trim(HEAD, [-2.5, 25.0, -4.5], [2.5, 26.0, -3.5], SOFT)];
-/// A belt, a half-sixteenth proud of the chest and the back. Narrower than
-/// the torso: at its full width its ends would lie in the torso's sides,
-/// and wider it would be in the forearms hanging beside it. A sixteenth
-/// over the torso's bottom, whose underside it would otherwise share.
-const BELT: Trim = trim(TORSO, [-2.5, 14.0, -2.5], [2.5, 15.0, 2.5], SOFT);
+// **Gone, painted instead** ("большую часть одежды сделай текстурой"): the
+// fur hood's shell, which stood half a sixteenth round the whole head and
+// a sixteenth over it -- a second, bigger head of fur; the wool cap's
+// rolled brim and the leather cap's peak, a slab round the head and a
+// shelf over the eyes; the tunics' and the jacket's belt, a box across the
+// waist; and the boots' and shoes' toes, a block on the front of each
+// foot. Each is now a row of its garment's picture where the box stood.
+// Kept painted only because their garments are cloth and hide: the metal
+// versions of the same pieces stay boxes (`HELM`, `GIRDLE`, `SABATON`).
+
+/// A cuirass's girdle, a half-sixteenth proud of the chest and the back.
+/// Narrower than the torso: at its full width its ends would lie in the
+/// torso's sides, and wider it would be in the forearms hanging beside it.
+/// A sixteenth over the torso's bottom, whose underside it would otherwise
+/// share. Plate, and so a box: "броню объёмной".
 const GIRDLE: Trim = trim(TORSO, [-2.5, 14.0, -2.5], [2.5, 15.0, 2.5], PLATE);
 /// **A pauldron, on the outer half of the shoulder only.** Over the whole
 /// shoulder it was in the head whenever the head turned: a seven-wide head
@@ -505,13 +567,14 @@ const CLOAK: [Trim; 2] = [
     pair(ARM_RIGHT, [5.0, 18.0, -3.0], [7.0, 22.0, 3.0], SOFT),
     Trim { part: TORSO, min: [-3.0, 12.0, 2.0], max: [3.0, 20.0, 3.0], patch: SOFT, paired: false, behind: true },
 ];
-/// A greave's knee plate, on the front of the shin under the knee: under it,
+/// A greave's knee plate -- plate, so a box ("броню объёмной") -- on the
+/// front of the shin under the knee: under it,
 /// because the shin turns about the front of the knee and a plate over it
 /// would fold into the thigh.
 const KNEE: [Trim; 1] = [pair(SHIN_RIGHT, [0.75, 3.0, -3.0], [2.75, 6.0, -2.0], PLATE)];
-/// A boot's toe, a sixteenth out in front of the foot: what makes a foot
-/// read as shod from across a clearing.
-const TOE: [Trim; 1] = [pair(SHIN_RIGHT, [0.25, 0.0, -3.0], [3.25, 1.0, -2.0], SOFT)];
+/// A metal boot's toe plate, a sixteenth out in front of the foot -- a box,
+/// where a hide boot's toe is painted, because it is armour ("броню
+/// объёмной").
 const SABATON: [Trim; 1] = [pair(SHIN_RIGHT, [0.25, 0.0, -3.0], [3.25, 1.0, -2.0], PLATE)];
 /// A snowshoe: a frame four wide and ten long under the foot, out to the
 /// side and not in -- in, the two frames would lie in one plane between the
@@ -522,6 +585,14 @@ const SNOWSHOE: [Trim; 1] = [pair(SHIN_RIGHT, [0.75, 0.0, -6.0], [4.75, 1.0, 4.0
 /// front, clear of the belt. A sixteenth in from the chest's outer one:
 /// out there the hit test calls a body an arm (`hit::ARMS_FROM`), and a
 /// blow on a strap would have been a blow on the arm.
+///
+/// **Boxes still, where the rest of the clothing became pictures.** The
+/// straps belong to the rucksack and lie over whatever the chest has on --
+/// bare skin, any of seven tunics and coats, two cuirasses. Painted, every
+/// chest picture would have to be drawn twice, with straps and without, or
+/// the actor shader would have to read a second picture over the first;
+/// and a strap is a thong standing off the chest, which is the one thing a
+/// box says truly.
 const STRAPS: [Trim; 1] = [pair(TORSO, [1.0, 15.0, -3.0], [2.0, 20.0, -2.0], SOFT)];
 
 /// What stands off the body for one thing worn.
@@ -529,21 +600,15 @@ fn trims_of(block: BlockId) -> &'static [Trim] {
     use primitive_shared::types as t;
     match t::block_kind(block) {
         t::BLOCK_BRONZE_HELM | t::BLOCK_IRON_HELM => &HELM,
-        t::BLOCK_FUR_HOOD => &HOOD,
-        t::BLOCK_WOOL_CAP => &BRIM,
-        t::BLOCK_LEATHER_CAP => &PEAK,
         t::BLOCK_BRONZE_CUIRASS | t::BLOCK_IRON_CUIRASS => &PAULDRONS,
-        t::BLOCK_LEATHER_TUNIC | t::BLOCK_WOOL_TUNIC | t::BLOCK_CLOTH_TUNIC | t::BLOCK_TARRED_TUNIC => {
-            std::slice::from_ref(&BELT)
-        }
         t::BLOCK_FUR_CLOAK | t::BLOCK_WOOL_CLOAK | t::BLOCK_GRASS_CAPE => &CLOAK,
-        t::BLOCK_QUILTED_JACKET => std::slice::from_ref(&BELT),
-        t::BLOCK_LEATHER_SHOES => &TOE,
         t::BLOCK_BRONZE_GREAVES | t::BLOCK_IRON_GREAVES => &KNEE,
-        t::BLOCK_LEATHER_BOOTS | t::BLOCK_WOOL_BOOTS => &TOE,
         t::BLOCK_BRONZE_BOOTS | t::BLOCK_IRON_BOOTS => &SABATON,
         t::BLOCK_SNOWSHOES => &SNOWSHOE,
         t::BLOCK_RUCKSACK => &STRAPS,
+        // Caps, the hood, tunics, the jacket, the coat, leggings, trousers,
+        // boots, shoes, wraps and mittens: their picture, nothing standing
+        // off it (`a_worn_tunic_adds_no_box_to_the_figure`).
         _ => &[],
     }
 }
@@ -576,9 +641,9 @@ fn mirrored(t: Trim) -> Trim {
 pub(crate) fn worn_trims(outfit: &Outfit) -> Vec<(Trim, BlockId)> {
     let mut all = Vec::new();
     for slot in primitive_shared::equipment::ALL_SLOTS {
-        // What stands off the clothing -- a belt, a cap's peak -- only where
-        // nothing is worn over it: a tunic's belt and a cuirass's girdle are
-        // one box in one place, and a peak under a helm is inside the helm.
+        // What stands off the clothing only where nothing is worn over it:
+        // a cuirass's girdle over a jacket is the cuirass's, and whatever a
+        // garment under a helm had would be inside the helm.
         let outer = outfit.worn_in(slot);
         let block = if outer == BLOCK_AIR { outfit.under_in(slot) } else { outer };
         if block == BLOCK_AIR {
@@ -600,15 +665,6 @@ pub(crate) fn worn_trims(outfit: &Outfit) -> Vec<(Trim, BlockId)> {
         }
     }
     all
-}
-
-/// What colour a piece is drawn: its garment's, or the rucksack's leather.
-fn trim_colour(block: BlockId, tint: [f32; 3]) -> [f32; 3] {
-    if primitive_shared::types::block_kind(block) == primitive_shared::types::BLOCK_RUCKSACK {
-        [PACK_TINT[0] * tint[0], PACK_TINT[1] * tint[1], PACK_TINT[2] * tint[2]]
-    } else {
-        garment_colour(block, tint)
-    }
 }
 
 /// Where a piece's face reads the sheet: the top-left of its patch, as big
@@ -1051,10 +1107,7 @@ fn append_figure_parts(
         let limb_top = limb_top(part);
         for (low, high, cover) in bands(index, &pose.outfit) {
             let band = ((limb_top - high) / part.limb[1], (limb_top - low) / part.limb[1]);
-            let (layer, colour) = match cover {
-                Some(block) => (GARMENT_LAYER, garment_colour(block, tint)),
-                None => (skin, tint),
-            };
+            let layer = cover.map_or(skin, garment_layer);
             push_box(
                 |unit| figure.place_corner(index, unit, low, high),
                 [x0, low, z0],
@@ -1062,7 +1115,7 @@ fn append_figure_parts(
                 |face| band_net(part.sheet, part.limb, face, band),
                 |face| keep(index, face),
                 layer,
-                colour,
+                tint,
                 vertices,
                 indices,
             );
@@ -1076,8 +1129,8 @@ fn append_figure_parts(
             max,
             |face| limb_net(pack_sheet(), pack_size(), face),
             |face| keep(PACK, face),
-            GARMENT_LAYER,
-            [PACK_TINT[0] * tint[0], PACK_TINT[1] * tint[1], PACK_TINT[2] * tint[2]],
+            garment_layer(primitive_shared::types::BLOCK_RUCKSACK),
+            tint,
             vertices,
             indices,
         );
@@ -1092,8 +1145,8 @@ fn append_figure_parts(
             t.max,
             |face| trim_net(&t, face),
             |face| keep(host, face),
-            GARMENT_LAYER,
-            trim_colour(block, tint),
+            garment_layer(block),
+            tint,
             vertices,
             indices,
         );
@@ -1355,10 +1408,7 @@ pub(crate) fn append_straight_arms(figure: &Figure, pose: &Pose, shown: [bool; 2
             // Past the limb's top -- the run-on -- the top row of the
             // sleeve, drawn down it.
             let band = (((limb_top - high) / p.limb[1]).max(0.0), ((limb_top - low) / p.limb[1]).max(0.0));
-            let (layer, colour) = match cover {
-                Some(block) => (GARMENT_LAYER, garment_colour(block, [1.0; 3])),
-                None => (skin, [1.0; 3]),
-            };
+            let layer = cover.map_or(skin, garment_layer);
             push_box(
                 |unit| figure.place(upper, unit),
                 [x0, low, z0],
@@ -1370,7 +1420,7 @@ pub(crate) fn append_straight_arms(figure: &Figure, pose: &Pose, shown: [bool; 2
                     _ => true,
                 },
                 layer,
-                colour,
+                [1.0; 3],
                 vertices,
                 indices,
             );
@@ -1575,25 +1625,6 @@ fn joint_inset(part: &Part) -> f32 {
 /// The top of the whole limb a part is a band of, in units.
 fn limb_top(part: &Part) -> f32 {
     part.at[1] + part.size[1] * 0.5 + part.band.0 * part.limb[1]
-}
-
-/// What colour a garment is drawn in, over whatever tint the figure already
-/// carries.
-///
-/// **Through `hotbar::icon_tint`, which is the one place this decision is
-/// made**: the pack screen, the hotbar and the hand all ask it what a bronze
-/// cuirass looks like, and a model that asked separately would be a fourth
-/// answer waiting to disagree.
-/// The colour a garment's band and pieces are drawn in on a figure tinted
-/// white: what a test looks for to say the garment is drawn at all.
-#[cfg(test)]
-pub(crate) fn garment_colour_of(block: BlockId) -> [f32; 3] {
-    garment_colour(block, [1.0; 3])
-}
-
-fn garment_colour(block: BlockId, base: [f32; 3]) -> [f32; 3] {
-    let material = crate::ui::hotbar::icon_tint(block, [1.0; 4]);
-    [base[0] * material[0], base[1] * material[1], base[2] * material[2]]
 }
 
 /// Where a rider's right sole is, in blocks from the point the server puts

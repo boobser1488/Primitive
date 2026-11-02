@@ -84,17 +84,17 @@ fn a_naked_player_dresses_puts_armour_and_a_cape_over_it_and_a_friend_sees_every
     });
     assert!(seen, "the friend never saw the jacket, the cuirass, the cape and the mittens together");
     // ...drawn: the figure on the friend's screen carries the jacket's
-    // colour (its sleeves, where the cuirass has none) as well as the
-    // cuirass's.
+    // picture (its sleeves, where the cuirass has none) as well as the
+    // cuirass's, the cape's and the mittens' -- four materials, four
+    // pictures (`player_model::garment_layer`).
     let figure = friend.remote.iter().next().expect("the friend sees the player");
     let (mut vertices, mut indices) = (Vec::new(), Vec::new());
     let pose = figure.pose();
     crate::logic::player_model::append_rigged(&pose, &figure.rig, glam::Vec3::ZERO, [1.0; 3], &mut vertices, &mut indices);
-    let colour = |block| crate::logic::player_model::garment_colour_of(block);
     for (block, what) in [(t::BLOCK_QUILTED_JACKET, "jacket"), (t::BLOCK_BRONZE_CUIRASS, "cuirass"), (t::BLOCK_GRASS_CAPE, "cape"), (t::BLOCK_FUR_MITTENS, "mittens")] {
-        let wanted = colour(block);
+        let wanted = crate::logic::player_model::garment_layer(block);
         assert!(
-            vertices.iter().any(|v| v.color.iter().zip(wanted).all(|(a, b)| (a - b).abs() < 1e-4)),
+            vertices.iter().any(|v| v.light >> crate::logic::player_model::SKIN_LAYER_SHIFT == wanted),
             "the {what} is not drawn on the figure the friend sees"
         );
     }

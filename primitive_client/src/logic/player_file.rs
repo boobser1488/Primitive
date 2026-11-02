@@ -373,7 +373,9 @@ impl PlayerModel {
         elements.extend(w.points);
         let textures = vec![
             bbmodel::texture("skin_0.png", &bbmodel::uuid(SEED, 0xF1), Some("../textures/players/skin_0.png"), None),
-            bbmodel::texture("garments.png", &bbmodel::uuid(SEED, 0xF2), Some("../textures/players/garments.png"), None),
+            // The leather sheet, which holds the rucksack's net: every
+            // garment's band reads the same place on its own material's sheet.
+            bbmodel::texture("leather.png", &bbmodel::uuid(SEED, 0xF2), Some("../textures/players/garments/leather.png"), None),
         ];
         let sheet = [crate::logic::player_model::SHEET_WIDTH as u32, crate::logic::player_model::SHEET_HEIGHT as u32];
         bbmodel::project("player", sheet, elements, outliner, textures)
