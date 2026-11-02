@@ -741,6 +741,9 @@ fn apply_settings(
     graphics.set_sun_effects(engine::opt::sun_effects(settings.sun_effects));
     graphics.set_ground_variation(settings.ground_variation);
     graphics.set_water_reflections(settings.water_reflections);
+    // After the step: a step that draws no mirror makes no picture for the
+    // resolution to resize.
+    graphics.set_mirror_resolution(settings.mirror_resolution);
     graphics.set_shadow_resolution(settings.shadow_resolution);
     graphics.set_shadows(settings.shadows);
     graphics.set_shadow_distance(settings.shadow_distance);

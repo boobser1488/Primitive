@@ -3583,6 +3583,15 @@ impl GraphicsState {
         }
     }
 
+    /// Sets how sharp the mirrored world is (`reflection::MirrorResolution`):
+    /// only the mirror's picture is made again, and no shader -- the water
+    /// reads the mirror at a share of the frame whatever its size.
+    pub fn set_mirror_resolution(&mut self, resolution: crate::engine::reflection::MirrorResolution) {
+        if crate::engine::opt::set_mirror_resolution(resolution) {
+            self.rebuild_reflection();
+        }
+    }
+
     /// The water's pictures made again, for the step, the frame's size and
     /// sample count and the depth buffer now in force: after anything that
     /// makes the depth buffer again.

@@ -1851,18 +1851,29 @@ fn what_reflections_look_like() {
         ("marsh_evening", Vec3::new(bx, surface + 0.35, bz) + back * 2.0, yaw, -1.0, &evening, &marsh_meshes, surface),
         ("lake_from_a_hill", hill, lake_best.1.to_degrees(), -11.0, &noon, &lake_meshes, lake_surface),
     ];
-    let mut steps: Vec<(String, Option<Reflections>, String)> = Vec::new();
+    use crate::engine::reflection::MirrorResolution;
+    // (name, step, shader, the mirror's resolution): the top step once a
+    // resolution of РАЗРЕШЕНИЕ ОТРАЖЕНИЙ, the others at the default.
+    let mut steps: Vec<(String, Option<Reflections>, String, MirrorResolution)> = Vec::new();
     if let Some(before) = &before {
         // The shipped shader's own steps: 2 the desktop's, 1 the phone's.
         for (name, line) in [("before_desktop", "2u"), ("before_phone", "1u")] {
             let text = before.replacen("const WATER_REFLECT: u32 = 2u;", &format!("const WATER_REFLECT: u32 = {line};"), 1);
-            steps.push((name.to_string(), Some(Reflections::Sky), text));
+            steps.push((name.to_string(), Some(Reflections::Sky), text, MirrorResolution::Half));
         }
     }
     for step in Reflections::ALL {
         let name = format!("{}_{}", step.level(), format!("{step:?}").to_lowercase());
-        steps.push((name, Some(step), crate::engine::opt::water_step(lit.as_str().into(), step).into_owned()));
+        let source = crate::engine::opt::water_step(lit.as_str().into(), step).into_owned();
+        if step.draws_the_mirror() {
+            for resolution in MirrorResolution::ALL {
+                steps.push((format!("{name}_{}", format!("{resolution:?}").to_lowercase()), Some(step), source.clone(), resolution));
+            }
+        } else {
+            steps.push((name, Some(step), source, MirrorResolution::Half));
+        }
     }
+    let wanted_steps = std::env::var("REFLECT_STEPS").ok();
 
     OFFSCREEN_LIT.with(|on| on.set(true));
     for (seat, eye, yaw, pitch, sky, meshes, lid) in &seats {
@@ -1873,7 +1884,11 @@ fn what_reflections_look_like() {
         camera.yaw = yaw.to_radians();
         camera.pitch = pitch.to_radians();
         camera.fov_y_radians = settings.fov_degrees.to_radians();
-        for (name, step, source) in &steps {
+        for (name, step, source, resolution) in &steps {
+            if wanted_steps.as_deref().is_some_and(|w| !w.split(',').any(|s| s == name)) {
+                continue;
+            }
+            crate::engine::opt::set_mirror_resolution(*resolution);
             OFFSCREEN_REFLECTIONS.with(|cell| cell.set(*step));
             OFFSCREEN_WATER_PLANE.with(|cell| cell.set(Some(*lid)));
             let mut png = draw_scene(
@@ -1891,6 +1906,7 @@ fn what_reflections_look_like() {
     }
     OFFSCREEN_REFLECTIONS.with(|cell| cell.set(None));
     OFFSCREEN_LIT.with(|on| on.set(false));
+    crate::engine::opt::set_mirror_resolution(MirrorResolution::Half);
 }
 
 /// The mean and the standard deviation of the luma (0..255) of a band of

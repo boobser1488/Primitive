@@ -603,6 +603,18 @@ pub struct ClientSettings {
     /// `clamp`.
     #[serde(default = "default_water_reflections")]
     pub water_reflections: crate::engine::water::Reflections,
+    /// How sharp the mirrored world is (`engine::reflection::MirrorResolution`):
+    /// the row РАЗРЕШЕНИЕ ОТРАЖЕНИЙ under ОТРАЖЕНИЯ В ВОДЕ, read only at its
+    /// top step. Half by default on every device, which is what the mirror
+    /// was before the row -- a file written before it reads as that.
+    ///
+    /// **Not one of the presets' rows** (`Graphics`): a preset says which
+    /// passes are drawn, and this sizes one picture inside a pass a phone is
+    /// never offered. Put in the table, every preset would have to choose
+    /// a number for a mirror most of them never draw, and a player who
+    /// sharpened it would find a preset change had blurred it again.
+    #[serde(default)]
+    pub mirror_resolution: crate::engine::reflection::MirrorResolution,
     /// The sun in the eye (`engine::sun_fx`): the row СОЛНЦЕ -- off, the
     /// glare, the glare and the ghosts, or all of it with the shafts.
     ///
@@ -1973,6 +1985,7 @@ impl Default for ClientSettings {
             ground_variation: default_ground_variation(),
             heat_haze: default_heat_haze(),
             water_reflections: default_water_reflections(),
+            mirror_resolution: crate::engine::reflection::MirrorResolution::default(),
             sun_effects: default_sun_effects(),
             lod_quality: crate::engine::lod::Quality::default(),
             cloudiness: 0.45,
