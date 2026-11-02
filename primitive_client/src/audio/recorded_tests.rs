@@ -128,7 +128,17 @@ fn every_recording_says_where_it_came_from() {
             .unwrap_or_else(|| panic!("{file} has no row in SOURCES.md"));
         let title = section.lines().next().unwrap_or("");
         assert!(section.contains("- Licence: CC0 1.0"), "{file} is listed under \"{title}\", which does not say CC0");
-        assert!(section.contains("- Page: https://"), "{file} is listed under \"{title}\", which names no page to check");
+        // ...or, for a file made in this repository, the script that makes
+        // it: that is the page to check, and it is here.
+        let made = section
+            .lines()
+            .find_map(|line| line.strip_prefix("- Made by: `"))
+            .and_then(|rest| rest.split('`').next())
+            .is_some_and(|script| assets().join("..").join(script).is_file());
+        assert!(
+            section.contains("- Page: https://") || made,
+            "{file} is listed under \"{title}\", which names no page to check and no script here that makes it"
+        );
     }
 }
 

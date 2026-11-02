@@ -89,6 +89,20 @@ pub const MOUNTED_SPEED: f32 = primitive_shared::horse::GALLOP * 1.35;
 /// that cannot run. A test holds it to the table.
 pub const FASTEST_CRAWL: f32 = 0.35;
 
+/// **What a crouched body is held to**, as a share of the walker's limit:
+/// the crouch's own share of a walk (`geometry::CROUCH_SPEED_SHARE`), a
+/// third, which against the limit's 9 is three blocks a second -- twice
+/// what a crouch goes (1.43), and well under a walk (4.3).
+///
+/// **Billed at all because the flag buys something.** A crouched body is
+/// heard and seen at six tenths of a standing one (`PlayerSign::low`), and
+/// the client says it is crouched (`ClientMessage::Crouch`): a modified
+/// client that said so and walked would carry a deer's deafness at a
+/// walker's pace. Held under the walk and not at the crouch itself, for
+/// the crawl's reason -- the limit's margin is for what the sender's
+/// clock does to a pace, and a crouch has a clock too.
+pub const FASTEST_CROUCH: f32 = primitive_shared::geometry::CROUCH_SPEED_SHARE;
+
 /// **What a body under more than it can carry is allowed to drift**, as a
 /// share of a walker's limit: a tenth, a block and a bit a second, with the
 /// budget's second and a half of burst. The client stands such a body still
@@ -217,6 +231,10 @@ pub struct AntiCheat {
     /// `set_crawling`.
     crawl_budget: TokenBucket,
     crawling: bool,
+    /// ...and a crouched body's, at [`FASTEST_CROUCH`] of it. See
+    /// `set_crouching`.
+    crouch_budget: TokenBucket,
+    crouching: bool,
     /// See [`AntiCheat::set_rooted`].
     rooted_budget: TokenBucket,
     rooted: bool,
@@ -412,6 +430,8 @@ impl AntiCheat {
             move_budget: TokenBucket::new(cfg.max_horizontal_speed, 1.5, now),
             crawl_budget: TokenBucket::new(cfg.max_horizontal_speed * FASTEST_CRAWL, 1.5, now),
             crawling: false,
+            crouch_budget: TokenBucket::new(cfg.max_horizontal_speed * FASTEST_CROUCH, 1.5, now),
+            crouching: false,
             rooted_budget: TokenBucket::new(cfg.max_horizontal_speed * ROOTED_SHARE, 1.5, now),
             rooted: false,
             facing: None,
@@ -629,6 +649,8 @@ impl AntiCheat {
             (&mut self.rooted_budget, self.cfg.max_horizontal_speed * ROOTED_SHARE)
         } else if self.crawling {
             (&mut self.crawl_budget, self.cfg.max_horizontal_speed * FASTEST_CRAWL)
+        } else if self.crouching {
+            (&mut self.crouch_budget, self.cfg.max_horizontal_speed * FASTEST_CROUCH)
         } else {
             (&mut self.move_budget, self.cfg.max_horizontal_speed)
         };
@@ -644,7 +666,9 @@ impl AntiCheat {
         // velocity (`physics::Player::current`, `running_water`), and a
         // modified client gains nothing it could not get by lying in the
         // river honestly.
-        let carried = if self.crawling || self.rooted { water_carries(world, x, y, z) * dt } else { 0.0 };
+        // A crouch wading a ford is carried the same way, and with its third
+        // of a walk's room it would meet the same correction a tick.
+        let carried = if self.crawling || self.rooted || self.crouching { water_carries(world, x, y, z) * dt } else { 0.0 };
         budget.refill(now);
         if !budget.take((horizontal - carried).max(0.0), now) {
             return self.flag(W_SPEED, format!("sustained speed above {limit:.1} b/s"));
@@ -1119,6 +1143,22 @@ impl AntiCheat {
         self.move_budget.refill(now);
     }
 
+    /// Crouched, or not (`ClientMessage::Crouch`): held to [`FASTEST_CROUCH`]
+    /// of the walker's limit while it is. Full on the way down, for the
+    /// crawl's reason: the stride a body was in when it bent its knees is
+    /// the burst the budget's second and a half absorbs. Mounted, crawling
+    /// and rooted are all asked first, so a flag left standing under a
+    /// rider or a downed body bills nothing it should not.
+    pub fn set_crouching(&mut self, crouching: bool) {
+        if self.crouching == crouching {
+            return;
+        }
+        self.crouching = crouching;
+        let now = Instant::now();
+        self.crouch_budget = TokenBucket::new(self.cfg.max_horizontal_speed * FASTEST_CROUCH, 1.5, now);
+        self.move_budget.refill(now);
+    }
+
     /// Under more than a body can move with (`load::Burden::Immovable`), or
     /// not. Judged against [`ROOTED_SHARE`] of a walker's limit, the way a
     /// crawl is judged against its own; set by the server every time it
@@ -1147,6 +1187,7 @@ impl AntiCheat {
     pub fn credit_shove(&mut self, distance: f32) {
         self.move_budget.credit(distance);
         self.crawl_budget.credit(distance);
+        self.crouch_budget.credit(distance);
         self.rooted_budget.credit(distance);
         self.mount_budget.credit(distance);
         self.backing_budget.credit(distance);

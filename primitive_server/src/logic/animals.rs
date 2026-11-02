@@ -1235,10 +1235,12 @@ const BACKSTAB: f32 = 1.5;
 /// **Read off where they are, not off a flag they send.** The server
 /// already has every player's position every tick; the gait is how far it
 /// moved over the last `GAIT_WINDOW`, which is a fact a client cannot leave
-/// unset. There is no crouch key in this game (see `physics`), so the
-/// quietest a person can be is *slow* -- a thumb eased onto the stick, or
-/// stop-start steps -- and still, which is quieter than slow and easier to
-/// see.
+/// unset. The quietest a person can be is *slow* -- a thumb eased onto the
+/// stick, stop-start steps, or the crouch key, whose third of a walk is
+/// always a creep (`geometry::CROUCH_SPEED_SHARE`) -- and still, which is
+/// quieter than slow and easier to see. A crouch is quieter again, but that
+/// is the posture's (`PlayerSign::low`), not the gait's: the pace is read off
+/// the positions, the bent back off the flag the anticheat bills.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Gait {
     Still,
@@ -1320,7 +1322,7 @@ pub struct PlayerSign {
     pub working: bool,
     /// Off the ground on their own legs: a jump, and the landing after it.
     pub airborne: bool,
-    /// Sitting or lying down.
+    /// Sitting, lying down or crouched.
     pub low: bool,
     /// Under half their health. What a wolf pack waits for.
     pub wounded: bool,
@@ -1361,7 +1363,13 @@ const WORKING_LOUDNESS: f32 = 2.2;
 /// How loud a jump is, against a walk: the thump of the landing.
 const AIRBORNE_LOUDNESS: f32 = 1.5;
 
-/// How much sitting or lying down takes off being seen and heard.
+/// How much sitting, lying down or crouching takes off being seen and heard.
+///
+/// **The crouch shares it**, and with the creep it is always walked at
+/// (three tenths of a walk's loudness, `Gait::loudness`) a crouched stalker
+/// is heard at a fifth of a walker's distance: a deer that hears a walker
+/// at eleven blocks hears a crouch at two, and sees it at its sight times
+/// six tenths times six tenths -- the stalk the key was asked for.
 const LOW_POSTURE: f32 = 0.6;
 
 /// How much standing in tall grass, a bush or a canopy takes off being

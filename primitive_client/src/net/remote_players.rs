@@ -604,8 +604,9 @@ impl RemotePlayer {
             limp_left: self.limp_left,
             // **Down at the work when it is at their feet**: digging with the
             // look steeply down is crouching to it, which is what somebody
-            // working at a turf or a plant does. The game has no crouch key,
-            // so this is the one crouch a watcher can be shown.
+            // working at a turf or a plant does. The crouch key's own crouch
+            // is a posture (`Posture::Crouching`), drawn by `player_pose`'s
+            // `sneaking`, not this squat.
             crouch: self.gesture.digging && self.pitch < -0.95,
             skin: self.skin,
             free_look: self.free_look,
@@ -679,6 +680,10 @@ pub struct RemotePlayers {
     /// (`player_pose::lying_dead`) -- it used to be the whole figure as it lay, at the feet
     /// and the yaw it went down at, and that figure lay out of its box.
     laid: HashMap<(i32, i32, i32), u8>,
+    /// **The whistles heard**, still marked at the edge of the screen
+    /// (`ui::whistle`). Here because a whistle is somebody else calling --
+    /// and this is where everybody else is kept, ticked and drawn from.
+    pub whistles: crate::ui::whistle::Whistles,
 }
 
 /// How far above or below a dead player's feet their body may lie
@@ -891,7 +896,8 @@ impl RemotePlayers {
                     // a respawn slid across the world is worse than a figure
                     // that is simply there. Into the water and out of it is
                     // not a jump: a wader crosses the line back and forth.
-                    let swam = |posture| matches!(posture, Posture::Standing | Posture::Swimming);
+                    // ...nor is a crouch, which is a walk with the knees bent.
+                    let swam = |posture| matches!(posture, Posture::Standing | Posture::Swimming | Posture::Crouching);
                     let restart = (p.posture != state.posture && !(swam(p.posture) && swam(state.posture)))
                         || last.is_none_or(|s| {
                             let ticks = ((at_ms - s.at_ms) / (tick_seconds * 1000.0)).clamp(1.0, 20.0) as f32;
@@ -975,6 +981,7 @@ impl RemotePlayers {
             p.follow(dt);
         }
         self.players.retain(|_, p| now.duration_since(p.last_seen) < STALE_AFTER);
+        self.whistles.tick(dt);
     }
 
     /// **A rank of players standing in front of the camera, so the model
@@ -1025,6 +1032,7 @@ impl RemotePlayers {
                 Ok("mounted") => Posture::Mounted,
                 Ok("swimming") => Posture::Swimming,
                 Ok("crawling") => Posture::Crawling,
+                Ok("crouching") => Posture::Crouching,
                 _ => Posture::Standing,
             };
             let outfit = posed_outfit();

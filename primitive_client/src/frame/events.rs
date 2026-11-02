@@ -465,6 +465,14 @@ pub fn glass_button_event(
             // (`Touch::is_uprooting`). They have nothing to send down this
             // path.
             settings::Emits::Guard => return None,
+            // The crouch is the rein key on foot, whatever key that is
+            // (`settings::Emits::Crouch`): both edges, as a key's.
+            settings::Emits::Crouch => platform::Event::Keyboard {
+                key: Some(keybinds.key(keybinds::Action::Rein)?),
+                text: platform::Text::default(),
+                pressed,
+                repeat: false,
+            },
             // ...except as the rein and the bags, which are the rein key:
             // see `act_on_the_glass`.
             settings::Emits::Act => return act_on_the_glass(pressed, touch, input, keybinds),

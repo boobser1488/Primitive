@@ -2957,6 +2957,9 @@ pub(crate) fn run(
                             &entities,
                         ));
                         frame::events::thumb_off_the_rein(&touch, &mut input, &settings.keybinds);
+                        // ...and CHAT held long enough to whistle
+                        // (`touch::WHISTLE_HOLD`), read by the body's step.
+                        input.whistle_thumb |= touch.take_whistle(Instant::now());
                         let mining = touch.is_mining(Instant::now())
                             || input.uprooting
                             || touch.held_slots().any(|slot| {
@@ -3266,7 +3269,13 @@ pub(crate) fn run(
                     // standing height: see `logic::posture`. Only the view
                     // moves -- the aim still comes from `eye_position`,
                     // the point the server measures reach from.
-                    camera.position = resting.ducked(resting.eye(player.position), |x, y, z| chunks.block_at(x, y, z));
+                    // ...and a crouched eye under a standing one, eased down
+                    // and up with the knees (`Player::eye_drop`).
+                    let crouch = if matches!(resting, logic::posture::Resting::Standing) { player.eye_drop() } else { 0.0 };
+                    camera.position = resting.ducked(
+                        resting.eye(player.position) - glam::DVec3::Y * f64::from(crouch),
+                        |x, y, z| chunks.block_at(x, y, z),
+                    );
                     // **Once a ride, how to get off it**, when the banner is
                     // free -- after "the horse is yours" rather than over it.
                     if let Some(horseback) = entities.horseback.as_mut() {
@@ -3608,6 +3617,7 @@ pub(crate) fn run(
                             .block_in(input.hotbar_slot)
                             .is_some_and(|held| primitive_shared::throwing::throwable(held).is_some()),
                         no_book: inventory_screen.no_book,
+                        riding: entities.horseback.is_some(),
                     });
                     // This player's arrows are drawn from their own flight
                     // while they fly, and every other arrow in the air hisses
@@ -4129,6 +4139,7 @@ pub(crate) fn run(
                         body,
                         &input,
                         &entities,
+                        &remote_players.whistles,
                         &riding,
                         &stamina,
                         &sleep,

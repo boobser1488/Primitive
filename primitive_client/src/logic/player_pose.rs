@@ -952,6 +952,7 @@ fn posture_rig(pose: &Pose, posture: Posture) -> Rig {
     let mut rig = Rig::default();
     match posture {
         Posture::Standing => standing(pose, &mut rig),
+        Posture::Crouching => sneaking(pose, &mut rig),
         Posture::Fallen => {
             // **Dead where the crawl stopped, face down as it was**: the
             // crawl's own body (`Crawling` below) gone still and slack -- one
@@ -1298,7 +1299,10 @@ fn standing(pose: &Pose, rig: &mut Rig) {
     let shuffle = pose.shuffle.clamp(0.0, 1.0) * still * ground;
     let half = LEG * reach(speed).sin() * moving + SHUFFLE_REACH * shuffle;
     let d = duty(speed);
-    let lift = lerp(2.2, 3.8, run) * moving + SHUFFLE_LIFT * shuffle;
+    // A crouch's feet are put down, not set down: half the lift, so the
+    // step is felt for before the weight goes onto it (`sneaking`).
+    let soft = if pose.posture == Posture::Crouching { SNEAK_LIFT } else { 1.0 };
+    let lift = (lerp(2.2, 3.8, run) * moving + SHUFFLE_LIFT * shuffle) * soft;
     let yielding = 1.0 * run;
     // Phase 0 is the right foot coming down in front; the left is half a
     // stride on.
@@ -1344,7 +1348,7 @@ fn standing(pose: &Pose, rig: &mut Rig) {
 
     // The arms opposite their own side's leg -- what a walk is; in phase is a
     // march -- swinging further and bending more at a run.
-    let arm = lerp(0.42, 0.85, run) * moving;
+    let arm = lerp(0.42, 0.85, run) * moving * soft;
     rest_arms(pose, rig, still);
     rig.shoulder[0][0] += -arm * s;
     rig.shoulder[1][0] += arm * s;
@@ -1385,6 +1389,46 @@ fn standing(pose: &Pose, rig: &mut Rig) {
             rig.shoulder[side][1] += 0.04 * low;
         }
     }
+}
+
+/// How far a crouched body's hips are lowered, in model units (sixteen a
+/// block): with [`SNEAK_LEAN`] it brings the crown from the standing 1.8
+/// to about the crouch's 1.4 (`geometry::CROUCH_HEIGHT`), so the figure
+/// another player sees under a low roof is not in it.
+pub const SNEAK_DROP: f32 = 3.6;
+/// How far forward a crouched back is bowed, in radians: the head and
+/// shoulders out over the knees, which is what keeps a body that low on
+/// its feet and what a stalker looks like from a hundred paces.
+pub const SNEAK_LEAN: f32 = 0.55;
+/// How much of a step's lift and arm swing a crouch keeps: half. Short,
+/// soft steps -- the foot felt for the ground, the arms held in.
+const SNEAK_LIFT: f32 = 0.5;
+
+/// **Crouched, on the crouch key** (`Posture::Crouching`): the walk with
+/// the knees bent, the back bowed and the arms in.
+///
+/// **Built on the walk and not beside it**, the way the dig's squat is
+/// (`Pose::crouch`): the feet are still placed by the stride so a planted
+/// foot stays planted, and the stride is already short at a crouch's pace
+/// (`reach` by the speed). What a crouch adds is the bend, which the
+/// squat's own `bend_for_drop` gives exactly -- the hips lowered by what
+/// keeps the feet under them -- and the lean and the arms, which are its
+/// own. A separate figure would have been one more gait to keep in step
+/// with every change to the walk.
+fn sneaking(pose: &Pose, rig: &mut Rig) {
+    standing(pose, rig);
+    let (hip, knee) = bend_for_drop(SNEAK_DROP);
+    for side in 0..2 {
+        rig.hip[side][0] += hip;
+        rig.knee[side] += knee;
+        // The arms in close and a little forward, the forearms bent up --
+        // nothing swinging out to be seen or to brush a branch.
+        rig.shoulder[side][0] += 0.3;
+        rig.shoulder[side][1] = rig.shoulder[side][1].min(0.05);
+        rig.elbow[side] += 0.7;
+    }
+    rig.drop += SNEAK_DROP;
+    rig.lean += SNEAK_LEAN;
 }
 
 /// The upper body's own layer: what is carried, the shield, the bow, the
@@ -1987,7 +2031,7 @@ impl Animator {
         }
 
         // Off the ground and back on it.
-        let airborne = !drive.on_ground && matches!(drive.posture, Posture::Standing);
+        let airborne = !drive.on_ground && matches!(drive.posture, Posture::Standing | Posture::Crouching);
         self.air += (f32::from(u8::from(airborne)) - self.air) * ease(AIR_EASE);
         self.rise += (drive.rise - self.rise) * ease(AIR_EASE);
         if drive.on_ground && !self.was_down && self.air > 0.3 {

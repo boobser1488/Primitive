@@ -1527,6 +1527,14 @@ pub fn wanted(setting: bool) -> bool {
         .unwrap_or(setting)
 }
 
+/// **On the feet**, upright or crouched: the two postures whose arms hold
+/// things out ahead and are handed to and from the screen's. A crouch is a
+/// standing body with its knees bent, and the hands it holds a spear in
+/// are the same hands.
+fn on_feet(posture: Posture) -> bool {
+    matches!(posture, Posture::Standing | Posture::Crouching)
+}
+
 /// How high over the feet the game holds the eye in a posture
 /// (`Resting::eye`): what the top of the chest is measured under.
 fn eye_over_feet(posture: Posture) -> f32 {
@@ -1534,6 +1542,9 @@ fn eye_over_feet(posture: Posture) -> f32 {
     let resting = match posture {
         Posture::Sitting => Resting::Sitting { facing: None },
         Posture::Mounted => Resting::Astride,
+        // A crouch's eye is the physics' (`Player::eye_drop`), all the way
+        // down: the figure is the one the eased eye is going to.
+        Posture::Crouching => return primitive_shared::geometry::CROUCH_EYE,
         _ => Resting::Standing,
     };
     resting.eye(DVec3::ZERO).y as f32
@@ -1950,7 +1961,7 @@ impl OwnBody {
     fn stood_back(&self, pose: &Pose, rig: &Rig) -> f32 {
         let facing = Vec3::new(pose.yaw.cos(), 0.0, pose.yaw.sin());
         match pose.posture {
-            Posture::Standing | Posture::Sitting | Posture::Mounted => {
+            Posture::Standing | Posture::Crouching | Posture::Sitting | Posture::Mounted => {
                 let neck = crate::logic::player_model::neck_front(pose, rig, Vec3::ZERO);
                 let under = (eye_over_feet(pose.posture) - neck.y).max(0.0);
                 neck.dot(facing) + under * (self.fov_y.max(NARROWEST_FIELD) * 0.5 - SHOULDERS_INSIDE_THE_FRAME).tan()
@@ -1977,7 +1988,7 @@ impl OwnBody {
         use crate::logic::player_model::{fist_of, Figure};
         use crate::logic::player_pose::Side;
         let held = pose.outfit.holding;
-        if held == primitive_shared::types::BLOCK_AIR || pose.posture != Posture::Standing {
+        if held == primitive_shared::types::BLOCK_AIR || !on_feet(pose.posture) {
             return base;
         }
         // A bow is carried in the hand that will hold it out.
@@ -1996,7 +2007,7 @@ impl OwnBody {
         let facing = Vec3::new(pose.yaw.cos(), 0.0, pose.yaw.sin());
         let fist = |pose: &Pose, rig: &Rig, back: &Rig| {
             let feet = -facing * self.stood_back(pose, back);
-            fist_of(&Figure::new(pose, rig, feet), side) - Vec3::Y * eye_over_feet(Posture::Standing)
+            fist_of(&Figure::new(pose, rig, feet), side) - Vec3::Y * eye_over_feet(pose.posture)
         };
         let wanted = fist(&still_pose, &still, &still);
         // ...the hand cocked back by as much, and by the run's lean, so what
@@ -2089,7 +2100,9 @@ impl OwnBody {
                 // a hand into a wall behind; the figure's arms are drawn over
                 // the world now (`build_arms_into`), so a wall is nothing to
                 // them, as it is nothing to the screen's.
-                Posture::Standing => self.hand_down() < HANDOFF.1 || -self.pitch < HANDOFF.1 || !self.figure_shows,
+                Posture::Standing | Posture::Crouching => {
+                    self.hand_down() < HANDOFF.1 || -self.pitch < HANDOFF.1 || !self.figure_shows
+                }
                 Posture::Sitting | Posture::Mounted => true,
                 _ => false,
             }
@@ -2181,7 +2194,7 @@ impl OwnBody {
     /// **How far the screen's arm has been carried to the figure's fist**,
     /// 0..1 (`HANDOFF`): on the feet only, eased, and not with Alt held.
     fn handed_over(&self) -> f32 {
-        if self.looking_about || self.pose.as_ref().is_none_or(|pose| pose.posture != Posture::Standing) {
+        if self.looking_about || self.pose.as_ref().is_none_or(|pose| !on_feet(pose.posture)) {
             return 0.0;
         }
         let (from, to) = HANDOFF;
@@ -2234,7 +2247,7 @@ impl OwnBody {
         };
         let bow = |held: Option<primitive_shared::types::BlockId>| held.is_some_and(primitive_shared::arms::is_bow);
         self.screen_hands()
-            && pose.posture == Posture::Standing
+            && on_feet(pose.posture)
             && !self.looking_about
             && self.hand_down() >= HANDOFF.1
             && -self.pitch >= HANDOFF.1
@@ -2694,7 +2707,7 @@ impl OwnBody {
         };
         // Arms only on the feet or a seat: on the belly or the back the look
         // runs along the body and there is no "in front" to hold out.
-        if !matches!(pose.posture, Posture::Standing | Posture::Sitting | Posture::Mounted) {
+        if !matches!(pose.posture, Posture::Standing | Posture::Crouching | Posture::Sitting | Posture::Mounted) {
             return;
         }
         let eye = to_world.transform_point3(Vec3::ZERO);

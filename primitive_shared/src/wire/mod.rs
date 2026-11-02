@@ -8,9 +8,11 @@
 //! | `secure`   | the connection's encryption |
 //! | `notice`   | what the server tells a player, as a code the client words |
 //! | `form`     | a window the server opens on a player's screen |
+//! | `whistle`  | how far a whistle carries, how often one may be blown, and whose it is |
 
 pub mod protocol;
 pub mod net;
 pub mod secure;
 pub mod notice;
 pub mod form;
+pub mod whistle;

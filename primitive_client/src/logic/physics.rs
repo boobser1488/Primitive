@@ -288,12 +288,41 @@ const _: () = assert!(
 /// every server reading of `feet + EYE_HEIGHT` -- breath, the sky, a hit
 /// -- would have to learn the posture to stay true.
 ///
-/// `UPRIGHT` and `LYING_ALONG` are how far over the feet the collider
-/// starts; see [`Player::lying_along`] for when a body lies down and gets
-/// up.
+/// `UPRIGHT` and `LYING` are the collider's span over the feet; see
+/// [`Player::lying_along`] for when a body lies down and gets up, and
+/// [`Player::crouched`] for `CROUCHED`.
 const SWIM_BODY: f32 = 0.6;
-const UPRIGHT: f32 = 0.0;
 const LYING_ALONG: f32 = PLAYER_HEIGHT - SWIM_BODY;
+
+/// **Where the collider starts and ends over the feet**: its floor and its
+/// crown.
+///
+/// **A span and not a floor alone.** It was one number -- how far over the
+/// feet the box began -- because the only other body there was was the
+/// swimmer's, whose crown stays where it was and whose legs are given up
+/// (`SWIM_BODY`). A crouch is the other way round: the feet stay on the
+/// ground and the crown comes down (`geometry::CROUCH_HEIGHT`). A second
+/// flag beside the floor was weighed and refused: every sweep, push-out and
+/// stand-up check would have had to be handed both and to combine them the
+/// same way, and the one that forgot would be a crouched body that cannot
+/// go under the gap it fits.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct Span {
+    low: f32,
+    high: f32,
+}
+const UPRIGHT: Span = Span { low: 0.0, high: PLAYER_HEIGHT };
+const LYING: Span = Span { low: LYING_ALONG, high: PLAYER_HEIGHT };
+const CROUCHED: Span = Span { low: 0.0, high: primitive_shared::geometry::CROUCH_HEIGHT };
+
+/// How long the eye takes to go down into a crouch or up out of one, as the
+/// time constant of an exponential ease, in seconds.
+///
+/// **Eased and not snapped**: the body's box changes in one step -- it has
+/// to, or a crouch under a lintel would be half a frame inside it -- but an
+/// eye that dropped a third of a block in one frame reads as the floor
+/// giving way. A tenth of a second is a knee bending.
+const CROUCH_EASE_SECONDS: f32 = 0.1;
 
 /// How steeply down a stroke has to be aimed, as the sine of its angle
 /// under the level, for the swimmer to be diving rather than swimming at
@@ -809,6 +838,26 @@ pub struct Player {
     /// ford -- and only where there is room over the bed to stand: in a
     /// flooded tunnel a block high it swims on.
     pub lying_along: bool,
+    /// **The crouch key is down** (toggled: see `frame::body`), as whoever
+    /// drives this body says. What the body *is* is [`Player::crouched`]:
+    /// asked for, a body crouches at once; let go, it stands only where
+    /// there is room to.
+    pub crouch_wanted: bool,
+    /// **Crouched**: the collider [`CROUCHED`] high, the pace a third of a
+    /// walk (`geometry::CROUCH_SPEED_SHARE`) and no sprint.
+    ///
+    /// **Never in water past the waist, never flying**: a swimmer lies along
+    /// the water instead (`lying_along`), and a crouch there would be a body
+    /// folded under the surface for no reason a player could see. **Stays
+    /// down under a low roof** even with the key let go -- standing up into
+    /// a slab is a head inside it -- and comes up the frame there is room.
+    pub crouched: bool,
+    /// How far down into the crouch the eye has gone, 0 standing to 1
+    /// crouched, eased (`CROUCH_EASE_SECONDS`). See [`Player::eye_drop`].
+    crouch_ease: f32,
+    /// What the server was last told of [`Player::crouched`]
+    /// (`take_crouch_change`).
+    crouch_told: bool,
     /// This frame's stroke is aimed down into the water (`DIVING_SLOPE`):
     /// a diver going down a wall, who is not climbing it. See
     /// `move_axis`'s ledge climb.
@@ -1011,6 +1060,10 @@ impl Player {
             in_water: false,
             swimming: false,
             lying_along: false,
+            crouch_wanted: false,
+            crouched: false,
+            crouch_ease: 0.0,
+            crouch_told: false,
             diving: false,
             submerged: false,
             speed_scale: 1.0,
@@ -1075,7 +1128,53 @@ impl Player {
     }
 
     pub fn eye_position(&self) -> DVec3 {
-        self.position + DVec3::new(0.0, f64::from(EYE_HEIGHT), 0.0)
+        self.position + DVec3::new(0.0, f64::from(EYE_HEIGHT - self.eye_drop()), 0.0)
+    }
+
+    /// **The crouch key, pressed or not, and whether a crouch may be had at
+    /// all** -- on foot, standing, alive and up.
+    ///
+    /// **A toggle, on a desk as on glass.** A hold was the other way, and
+    /// it is what a sprint is: but a sprint lasts a run, and a stalk lasts
+    /// minutes of a deer lifting and lowering its head, with W under one
+    /// finger and the mouse under the other hand -- C held through all of
+    /// it is a hand that cannot reach anything else. A phone has no held
+    /// key to give it either (`settings::Emits::Crouch`). The latch the
+    /// glass refuses for SHIFT (a modifier outliving the finger is found
+    /// out three actions later) does not bite here, because a crouch says
+    /// so the frame it starts: the view drops a third of a block and the
+    /// pace falls to a third.
+    ///
+    /// **Let go of by anything that takes the feet**: a saddle, a seat, a
+    /// bed, the ground (`may`). A rider who got down to find themselves
+    /// crouched from before they mounted would not know why.
+    pub fn crouch_key(&mut self, pressed: bool, may: bool) {
+        if !may {
+            self.crouch_wanted = false;
+        } else if pressed {
+            self.crouch_wanted = !self.crouch_wanted;
+        }
+    }
+
+    /// **The crouch to tell the server about**, once a change: `Some(true)`
+    /// the step the body went down, `Some(false)` the step it stood -- which
+    /// under a slab may be long after the key was let go. What is told is
+    /// the body, not the key: the server draws the posture and bills the
+    /// pace (`ClientMessage::Crouch`), and both are the body's.
+    pub fn take_crouch_change(&mut self) -> Option<bool> {
+        (self.crouched != self.crouch_told).then(|| {
+            self.crouch_told = self.crouched;
+            self.crouched
+        })
+    }
+
+    /// **How far under the standing eye a crouch has taken it**, eased:
+    /// nothing standing, `EYE_HEIGHT - CROUCH_EYE` crouched, and between the
+    /// two for the tenth of a second the knees take. Part of `eye_position`,
+    /// not only of the view, because the aim goes down with the head: a
+    /// crouched player looking under a ledge is looking from under it.
+    pub fn eye_drop(&self) -> f32 {
+        (EYE_HEIGHT - primitive_shared::geometry::CROUCH_EYE) * self.crouch_ease
     }
 
     /// How far *below* the eye the view should be drawn while a step
@@ -1219,6 +1318,7 @@ impl Player {
         self.diving = false;
         self.refresh_fluid_state(chunks);
         self.lie_or_stand(chunks, other_players);
+        self.crouch_or_rise(chunks, other_players, dt);
 
         // Sprinting is a land move. Swimming has its own top speed and
         // its own drag, and letting the multiplier through would make
@@ -1242,7 +1342,12 @@ impl Player {
         // quarter of a tonne walked home at a crawl. A NaN is no scale.
         let scale = if self.speed_scale.is_nan() { 1.0 } else { self.speed_scale.clamp(0.0, 1.0) };
         let base = self.move_speed * scale * underfoot;
-        let speed = if sprinting && !self.swimming {
+        let speed = if self.crouched {
+            // **A third of a walk, and no sprint under it**: a crouch is a
+            // stalk, and a stalk that could run would be a sprint nobody
+            // hears. See `geometry::CROUCH_SPEED_SHARE` for why a third.
+            base * primitive_shared::geometry::CROUCH_SPEED_SHARE
+        } else if sprinting && !self.swimming {
             base * SPRINT_MULTIPLIER
         } else {
             base
@@ -1539,7 +1644,7 @@ impl Player {
         // that grounded would hand them a second jump.
         if !self.grounded && !self.flying && self.velocity.y <= 0.0 {
             let probe = self.at - Vec3::new(0.0, 4.0 * CONTACT_SKIN, 0.0);
-            self.grounded = aabb_intersects_solid(chunks, probe, self.low());
+            self.grounded = aabb_intersects_solid(chunks, probe, self.span());
         }
 
         // **A step down is eased like a step up.** Walking off a slab is
@@ -1881,13 +1986,43 @@ impl Player {
         self.jumped = true;
     }
 
-    /// How far over the feet the collider starts this step: see
-    /// [`Player::lying_along`].
-    fn low(&self) -> f32 {
+    /// Where the collider is over the feet this step: see
+    /// [`Player::lying_along`] and [`Player::crouched`].
+    fn span(&self) -> Span {
         if self.lying_along {
-            LYING_ALONG
+            LYING
+        } else if self.crouched {
+            CROUCHED
         } else {
             UPRIGHT
+        }
+    }
+
+    /// **Crouches the body, or stands it up**, as [`Player::crouch_wanted`]
+    /// and the room over it say, and eases the eye after it.
+    ///
+    /// Down at once -- a smaller box always fits where a bigger one was --
+    /// and up only into room: where the standing box would be inside
+    /// something, the body stays crouched, and the key let go under a slab
+    /// is a crouch that comes up by itself the frame the slab is behind it.
+    /// Never down in deep water or in flight (see [`Player::crouched`]).
+    fn crouch_or_rise(&mut self, chunks: &impl Solids, other_players: &[Vec3], dt: f32) {
+        let wanted = self.crouch_wanted && !self.swimming && !self.lying_along && !self.flying;
+        if wanted {
+            self.crouched = true;
+        } else if self.crouched && !overlaps_anything(chunks, other_players, self.at, UPRIGHT) {
+            self.crouched = false;
+        }
+        // A swimmer under a roof is lying along the water, not crouched in
+        // it: the lying body is the one that collides.
+        if self.lying_along {
+            self.crouched = false;
+        }
+        let target = if self.crouched { 1.0 } else { 0.0 };
+        let blend = 1.0 - (-dt.max(0.0) / CROUCH_EASE_SECONDS).exp();
+        self.crouch_ease += (target - self.crouch_ease) * blend;
+        if (self.crouch_ease - target).abs() < 1e-3 {
+            self.crouch_ease = target;
         }
     }
 
@@ -1914,7 +2049,7 @@ impl Player {
         let (min, max) = player_box(self.at, UPRIGHT);
         let mut floor = feet;
         for_each_solid_tagged(chunks, min, max, |_, bmax, bark| {
-            if !bark && bmax[1] <= feet + LYING_ALONG {
+            if !bark && bmax[1] <= feet + LYING.low {
                 floor = floor.max(bmax[1]);
             }
         });
@@ -2260,7 +2395,7 @@ impl Player {
         if delta == 0.0 {
             return;
         }
-        let hit = sweep_axis(chunks, other_players, self.at, self.low(), delta, axis);
+        let hit = sweep_axis(chunks, other_players, self.at, self.span(), delta, axis);
         if !hit.blocked {
             self.at[axis] += hit.allowed;
             return;
@@ -2357,10 +2492,10 @@ impl Player {
             return false;
         }
         let raised = self.at + Vec3::new(0.0, lift + CONTACT_SKIN, 0.0);
-        if overlaps_anything(chunks, other_players, raised, self.low()) {
+        if overlaps_anything(chunks, other_players, raised, self.span()) {
             return false;
         }
-        let hit = sweep_axis(chunks, other_players, raised, self.low(), delta, axis);
+        let hit = sweep_axis(chunks, other_players, raised, self.span(), delta, axis);
         if hit.blocked {
             return false;
         }
@@ -2406,7 +2541,7 @@ impl Player {
     /// gets neither, and has to dig -- but they are not being dragged
     /// anywhere either.
     fn escape_solids(&mut self, chunks: &impl Solids, other_players: &[Vec3]) {
-        let (min, max) = player_box(self.at, self.low());
+        let (min, max) = player_box(self.at, self.span());
         // How far to move along each direction to clear everything the
         // collider currently overlaps.
         let mut trapped = false;
@@ -2416,7 +2551,7 @@ impl Player {
             chunks,
             other_players,
             self.at,
-            self.low(),
+            self.span(),
             |bmin, bmax, bark| {
                 trapped = true;
                 // **Never up out of bark.** A player a hair inside a palm's
@@ -2436,7 +2571,7 @@ impl Player {
         }
 
         let clear = |player: &Self, offset: Vec3| {
-            !overlaps_anything(chunks, other_players, player.at + offset, player.low())
+            !overlaps_anything(chunks, other_players, player.at + offset, player.span())
         };
         let step = CONTACT_SKIN * 2.0;
         // Sideways, shallowest first, so the player leaves by the face
@@ -2531,7 +2666,7 @@ impl Player {
     /// promise that physics resolves it, and this is where the promise
     /// is kept.
     fn settle_onto_step(&mut self, chunks: &impl Solids, other_players: &[Vec3], airborne: bool) {
-        let (min, max) = player_box(self.at, self.low());
+        let (min, max) = player_box(self.at, self.span());
         let mut top = self.at.y;
         // Never onto bark: the ratchet `try_step` had on a palm (see
         // `Contact::top`) is the same ratchet here, a quarter slice at a time,
@@ -2567,7 +2702,7 @@ impl Player {
             return;
         }
         let raised = self.at + Vec3::new(0.0, lift + CONTACT_SKIN, 0.0);
-        if overlaps_anything(chunks, other_players, raised, self.low()) {
+        if overlaps_anything(chunks, other_players, raised, self.span()) {
             return; // no room above: leave them where they are
         }
         self.at = raised;
@@ -3109,12 +3244,13 @@ pub fn solids_in(chunks: &impl Solids, min: Vec3, max: Vec3) -> Vec<(Vec3, Vec3)
     boxes
 }
 
-/// The player's collider as a world-space box, its floor `low` over the
-/// feet: [`UPRIGHT`] for a body on its feet, [`LYING_ALONG`] for a swimmer.
-fn player_box(feet: Vec3, low: f32) -> (Vec3, Vec3) {
+/// The player's collider as a world-space box, `span` over the feet:
+/// [`UPRIGHT`] for a body on its feet, [`LYING`] for a swimmer,
+/// [`CROUCHED`] for a crouch.
+fn player_box(feet: Vec3, span: Span) -> (Vec3, Vec3) {
     (
-        feet + Vec3::new(-PLAYER_HALF_WIDTH, low, -PLAYER_HALF_WIDTH),
-        feet + Vec3::new(PLAYER_HALF_WIDTH, PLAYER_HEIGHT, PLAYER_HALF_WIDTH),
+        feet + Vec3::new(-PLAYER_HALF_WIDTH, span.low, -PLAYER_HALF_WIDTH),
+        feet + Vec3::new(PLAYER_HALF_WIDTH, span.high, PLAYER_HALF_WIDTH),
     )
 }
 
@@ -3199,10 +3335,10 @@ fn for_each_overlap(
     chunks: &impl Solids,
     other_players: &[Vec3],
     feet: Vec3,
-    low: f32,
+    span: Span,
     visit: impl FnMut([f32; 3], [f32; 3], bool),
 ) {
-    let (min, max) = player_box(feet, low);
+    let (min, max) = player_box(feet, span);
     collider::for_each_overlap(chunks, &BodyBoxes, min.into(), max.into(), others_boxes(other_players), visit);
 }
 
@@ -3213,31 +3349,31 @@ fn sweep_axis(
     chunks: &impl Solids,
     other_players: &[Vec3],
     feet: Vec3,
-    low: f32,
+    span: Span,
     delta: f32,
     axis: usize,
 ) -> Contact {
-    let (min, max) = player_box(feet, low);
+    let (min, max) = player_box(feet, span);
     collider::sweep_axis(chunks, &BodyBoxes, min.into(), max.into(), delta, axis, others_boxes(other_players))
 }
 
-/// Would the player here, lying or standing as `low` says, be inside
+/// Would the player here, lying, crouched or standing as `span` says, be inside
 /// anything at all?
 fn overlaps_anything(
     chunks: &impl Solids,
     other_players: &[Vec3],
     feet: Vec3,
-    low: f32,
+    span: Span,
 ) -> bool {
-    aabb_intersects_solid(chunks, feet, low)
+    aabb_intersects_solid(chunks, feet, span)
         || other_players
             .iter()
-            .any(|&other_feet| aabb_overlaps_player(feet, low, other_feet))
+            .any(|&other_feet| aabb_overlaps_player(feet, span, other_feet))
 }
 
 /// True if the player's collider at `feet_pos` overlaps any solid block.
-fn aabb_intersects_solid(chunks: &impl Solids, feet_pos: Vec3, low: f32) -> bool {
-    let (min, max) = player_box(feet_pos, low);
+fn aabb_intersects_solid(chunks: &impl Solids, feet_pos: Vec3, span: Span) -> bool {
+    let (min, max) = player_box(feet_pos, span);
     collider::overlaps_any(chunks, &BodyBoxes, min.into(), max.into())
 }
 
@@ -3245,8 +3381,8 @@ fn aabb_intersects_solid(chunks: &impl Solids, feet_pos: Vec3, low: f32) -> bool
 /// `feet_pos` and another player standing at `other_feet` -- both using
 /// the same PLAYER_HALF_WIDTH/PLAYER_HEIGHT box, so two players simply
 /// can't occupy the same space.
-fn aabb_overlaps_player(feet_pos: Vec3, low: f32, other_feet: Vec3) -> bool {
-    let (min_a, max_a) = player_box(feet_pos, low);
+fn aabb_overlaps_player(feet_pos: Vec3, span: Span, other_feet: Vec3) -> bool {
+    let (min_a, max_a) = player_box(feet_pos, span);
     let (min_b, max_b) = player_box(other_feet, UPRIGHT);
 
     min_a.x < max_b.x

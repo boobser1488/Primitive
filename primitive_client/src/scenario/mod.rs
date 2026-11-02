@@ -312,6 +312,12 @@ mod swing_tests;
 // slow dolphin's stroke as a friend on the bank sees it. See `swim_tests`.
 #[cfg(test)]
 mod swim_tests;
+#[cfg(test)]
+mod whistle_tests;
+#[cfg(test)]
+mod crouch_tests;
+#[cfg(test)]
+mod plunge_tests;
 // A raft rowed right round, a look turned round over the shoulder on it and
 // the sea carrying it: where the view and the body face against the deck.
 // See `raft_tests`.
@@ -1624,6 +1630,9 @@ impl Scenario {
         self.shake.update(FRAME, 0.0, self.player.grounded, false);
         if self.world_ready && self.dead.is_none() {
             self.step_body();
+            // The body's own splash, as `frame::effects` throws it
+            // (`Particles::watch_the_body`).
+            self.particles.watch_the_body(&self.player);
             // No pick on the ground: `run`'s `can_mine`.
             if self.body.downed.is_none() {
                 self.step_arms();
@@ -1855,8 +1864,23 @@ impl Scenario {
         let decks = self.sim.rafts();
         self.riding.carry_player(&decks, &mut self.player.position, &mut self.camera.yaw);
         self.player.decks = decks.iter().map(|pose| pose.now).collect();
+        // The whistle, as `frame::body` has it.
+        if !frozen
+            && (self.input.action_pressed(&self.settings.keybinds, Action::Whistle) || self.input.whistle_thumb)
+            && self.remote.whistles.try_whistle()
+        {
+            self.net.send(ClientMessage::Whistle);
+        }
+        // The crouch on the rein key, as `frame::body` has it.
+        self.player.crouch_key(
+            !frozen && self.input.action_pressed(&self.settings.keybinds, Action::Rein),
+            matches!(self.resting, crate::logic::posture::Resting::Standing)
+                && self.body.downed.is_none()
+                && rowing.is_none(),
+        );
         // ...and only forwards, as `frame::body` has it.
         let sprinting = !frozen
+            && !self.player.crouched
             && self.input.action_down(&self.settings.keybinds, Action::Sprint)
             && crate::logic::physics::sprints_toward(wish, self.camera.forward_horizontal())
             && primitive_shared::load::can_sprint(carried)
@@ -1876,6 +1900,9 @@ impl Scenario {
         // says it.
         if self.player.take_struggle() {
             self.net.send(ClientMessage::Struggle);
+        }
+        if let Some(down) = self.player.take_crouch_change() {
+            self.net.send(ClientMessage::Crouch { down });
         }
         // **The breath, refilled and spent by the run, as `frame::body` has
         // it.** A harness whose tank only ever went down could not play a
@@ -2258,6 +2285,9 @@ impl Scenario {
                 }
                 // A sheet of ice giving way, heard where it was, by the game's
                 // own function (`ice_cracked`).
+                ServerMessage::Whistled { by, at } => {
+                    self.remote.whistles.hear(&self.audio, *by, DVec3::new(at.0, at.1, at.2), self.welcome.your_id);
+                }
                 ServerMessage::IceCracked { at } => {
                     crate::ice_cracked(&self.audio, at);
                 }
@@ -2565,6 +2595,30 @@ impl Scenario {
     /// tool cannot draw itself: `(where, half a side, block whose picture it
     /// wears)`. The float, the rings on the water, the fish under it -- see
     /// `mesh::add_specks` for why they are boxes.
+    /// **The specks in the air, aged on by `seconds`** -- the pool is never
+    /// aged by a frame here (`specks_thrown`), so a picture of a splash in
+    /// flight has to ask for it.
+    pub fn age_particles(&mut self, seconds: f32) {
+        let mut left = seconds;
+        while left > 0.0 {
+            let step = left.min(FRAME);
+            self.particles.update(&self.chunks, step);
+            left -= step;
+        }
+    }
+
+    /// `shot`, with every speck in the air drawn as a fleck of snow: what
+    /// a splash looks like from where the camera is.
+    pub fn shot_with_particles(&self, name: &str) {
+        let specks: Vec<(DVec3, f32, BlockId)> = self
+            .particles
+            .positions()
+            .into_iter()
+            .map(|(at, size)| (at, size, primitive_shared::types::BLOCK_SNOW))
+            .collect();
+        self.shot_with(name, &specks);
+    }
+
     pub fn shot_with(&self, name: &str, specks: &[(DVec3, f32, BlockId)]) {
         let Ok(dir) = std::env::var("PRIMITIVE_SCENARIO_SHOTS") else {
             return;

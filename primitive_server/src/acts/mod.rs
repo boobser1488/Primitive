@@ -28,6 +28,7 @@
 //! | `corpses` | a death: the body, what it holds, and the bags shown on the way back |
 //! | `trail` | the road a player walked and the marks and blazes on it |
 //! | `sleep` | beds, the lean-to, sitting, doors, a structure's rest, and the night that passes |
+//! | `calls` | a body's signals to the others: the whistle, and the crouch that is its opposite |
 //!
 //! A module's tests are beside it, a file each (`foo_tests.rs`); the
 //! gesture tests share one harness, a world with a player standing in it,
@@ -36,6 +37,7 @@
 
 pub(crate) mod breaking;
 pub(crate) mod burning;
+pub(crate) mod calls;
 pub(crate) mod chests;
 pub(crate) mod corpses;
 pub(crate) mod crafting;

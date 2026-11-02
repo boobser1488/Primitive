@@ -809,6 +809,8 @@ pub enum Msg {
     /// box: empty, and with a `/` in it. See `keybinds::Action::Chat`.
     OpenChat,
     OpenCommand,
+    /// The whistle's row on the controls screen (`keybinds::Action::Whistle`).
+    Whistle,
     /// The settings row for the clock in front of each chat line. See
     /// `ClientSettings::chat_timestamps`.
     ChatTimestamps,
@@ -1343,6 +1345,13 @@ pub enum Msg {
     /// The rein's button on the glass, in the saddle. See
     /// `platform::touch::ActOnGlass::Rein`.
     ThumbRein,
+    /// **The chat button held long enough to whistle** (`touch::WHISTLE_HOLD`):
+    /// what the button says while the thumb is still on it, so a player who
+    /// meant to chat lets go in time and one who meant to whistle knows it
+    /// went.
+    ThumbWhistle,
+    /// The crouch's button on the glass (`settings::Emits::Crouch`).
+    ThumbCrouch,
     /// The saddlebags' button on the glass, at a horse wearing them.
     ThumbBags,
     /// The act button on the glass with the crosshair on a thing lying on
@@ -1783,7 +1792,9 @@ pub const STRINGS: &[Line] = &[
     Line { msg: Msg::StrafeRight,  en: "STRAFE RIGHT", simple: "STEP RIGHT", ru: "ШАГ ВПРАВО", pl: "KROK W PRAWO" },
     Line { msg: Msg::Jump,         en: "JUMP",         simple: "JUMP",       ru: "ПРЫЖОК", pl: "SKOK" },
     Line { msg: Msg::Sprint,       en: "SPRINT",       simple: "RUN",        ru: "БЕГ", pl: "SPRINT" },
-    Line { msg: Msg::Rein,         en: "WALK / GET OFF", simple: "HORSE SLOW / GET DOWN", ru: "ШАГОМ / СПЕШИТЬСЯ", pl: "STĘPA / ZSIĄDŹ" },
+    // **The crouch first, the horse after**: on foot the key crouches, and
+    // most of a game is on foot (`keybinds::Action::Rein`).
+    Line { msg: Msg::Rein,         en: "CROUCH / HORSE: WALK, OFF", simple: "BEND DOWN / HORSE SLOW, GET DOWN", ru: "ПРИСЕСТЬ / ЛОШАДЬ: ШАГОМ, СПЕШИТЬСЯ", pl: "KUCNIJ / KOŃ: STĘPA, ZSIĄDŹ" },
     // **The drop key is the throw too, held** (`logic::arms::Arms::step`):
     // a tap lets it fall, a hold throws it further the longer it is held.
     // There was a THROW row of its own, on F, until the two were one key.
@@ -1872,6 +1883,8 @@ pub const STRINGS: &[Line] = &[
     Line { msg: Msg::ThumbMenu,    en: "MENU",         simple: "MENU",       ru: "МЕНЮ", pl: "MENU" },
     Line { msg: Msg::ThumbChat,    en: "CHAT",         simple: "TALK",       ru: "ЧАТ", pl: "CZAT" },
     Line { msg: Msg::ThumbJump,    en: "JUMP",         simple: "JUMP",       ru: "ПРЫЖОК", pl: "SKOK" },
+    Line { msg: Msg::ThumbWhistle, en: "WHISTLE",      simple: "WHISTLE",    ru: "СВИСТ", pl: "GWIZD" },
+    Line { msg: Msg::ThumbCrouch,  en: "CROUCH",       simple: "BEND",       ru: "ПРИСЕД", pl: "KUCNIJ" },
     Line { msg: Msg::ThumbPack,    en: "PACK",         simple: "BAG",        ru: "ВЕЩИ", pl: "TORBA" },
     Line { msg: Msg::ThumbMap,     en: "MAP",          simple: "MAP",        ru: "КАРТА", pl: "MAPA" },
     Line { msg: Msg::ThumbRecipes, en: "RECIPES",      simple: "RECIPES",    ru: "РЕЦЕПТЫ", pl: "PRZEPISY" },
@@ -2042,6 +2055,7 @@ pub const STRINGS: &[Line] = &[
     Line { msg: Msg::ChatUnread,   en: "NEW",          simple: "NOT READ",     ru: "НОВЫХ", pl: "NOWE" },
     Line { msg: Msg::OpenChat,     en: "CHAT",         simple: "WRITE TO PLAYERS", ru: "ЧАТ",   pl: "CZAT" },
     Line { msg: Msg::OpenCommand,  en: "COMMAND",      simple: "TYPE A COMMAND", ru: "КОМАНДА", pl: "POLECENIE" },
+    Line { msg: Msg::Whistle,      en: "WHISTLE",      simple: "WHISTLE TO FRIENDS", ru: "СВИСТНУТЬ", pl: "GWIZDNIJ" },
     Line { msg: Msg::Console,      en: "CONSOLE",      simple: "TEXT WINDOW",  ru: "КОНСОЛЬ", pl: "KONSOLA" },
     Line { msg: Msg::DevConsole,   en: "DEVELOPER CONSOLE", simple: "COMMAND WINDOW (KEY LEFT OF 1)", ru: "КОНСОЛЬ РАЗРАБОТЧИКА", pl: "KONSOLA DEWELOPERA" },
     Line { msg: Msg::DevConsoleTitle, en: "CONSOLE", simple: "COMMANDS", ru: "КОНСОЛЬ", pl: "KONSOLA" },

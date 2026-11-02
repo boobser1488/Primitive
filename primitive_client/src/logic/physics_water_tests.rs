@@ -899,7 +899,7 @@ fn a_body_on_its_feet_never_fits_a_tunnel_a_block_high_and_one_lying_along_the_w
         assert!(aabb_intersects_solid(&chunks, feet, UPRIGHT), "a standing body fits the tunnel with its feet at {}", feet.y);
     }
     let lying = Vec3::new(11.5, 10.0 - LYING_ALONG + 0.2, 8.5);
-    assert!(!aabb_intersects_solid(&chunks, lying, LYING_ALONG), "a lying body does not fit the tunnel with its feet at {}", lying.y);
+    assert!(!aabb_intersects_solid(&chunks, lying, LYING), "a lying body does not fit the tunnel with its feet at {}", lying.y);
     assert!((PLAYER_HEIGHT - LYING_ALONG - 0.6).abs() < 1e-6, "the lying body is {} tall", PLAYER_HEIGHT - LYING_ALONG);
     // The eye stays inside what is left of the body: breath, the sky and the
     // underwater view are all read at `EYE_HEIGHT` over the feet.

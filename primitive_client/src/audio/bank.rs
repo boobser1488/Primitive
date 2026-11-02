@@ -642,6 +642,14 @@ pub enum Sfx {
     /// The world with the player's head under the surface: everything above
     /// a low murmur taken away. A bed in the ears, not placed.
     Underwater,
+
+    // ---- people calling to people ----
+    /// **Two notes through the lips** (`ServerMessage::Whistled`): a short
+    /// one sliding up and a longer one falling away, the call people use to
+    /// find each other. Played where it was whistled from, at the
+    /// whistler's own pitch (`whistle::pitch_of`), out to `whistle::REACH`
+    /// rather than to the mixer's forty blocks (`Audio::play_at_reach`).
+    Whistle,
 }
 
 /// What a hoof lands on, as far as the ear can tell.
@@ -1239,9 +1247,17 @@ fn water_base() -> usize {
     hoof_base() + NIGHT_AND_HOOVES.len()
 }
 
+/// People calling to people: the whistle. Last, so nothing before it moves.
+const CALLS: [Sfx; 1] = [Sfx::Whistle];
+
+/// Where they begin.
+fn calls_base() -> usize {
+    water_base() + CHOP_AND_WATER.len()
+}
+
 /// How many slots the bank has.
 fn slot_count() -> usize {
-    water_base() + CHOP_AND_WATER.len()
+    calls_base() + CALLS.len()
 }
 
 /// Every sound, exactly once. The bank is a `Vec` indexed by
@@ -1264,6 +1280,7 @@ pub fn all() -> Vec<Sfx> {
     out.extend_from_slice(&FLOAT);
     out.extend_from_slice(&NIGHT_AND_HOOVES);
     out.extend_from_slice(&CHOP_AND_WATER);
+    out.extend_from_slice(&CALLS);
     out
 }
 
@@ -1298,6 +1315,7 @@ impl Sfx {
             Sfx::Chop | Sfx::Stream | Sfx::Surf | Sfx::Underwater => {
                 water_base() + CHOP_AND_WATER.iter().position(|s| *s == self).unwrap_or(0)
             }
+            Sfx::Whistle => calls_base(),
             other => {
                 let loose = LOOSE
                     .iter()
@@ -1380,6 +1398,7 @@ impl Sfx {
             Sfx::Stream => "world.stream".into(),
             Sfx::Surf => "world.surf".into(),
             Sfx::Underwater => "world.underwater".into(),
+            Sfx::Whistle => "player.whistle".into(),
             Sfx::Hoofs(gait, footing) => format!(
                 "step.hoof_{}{}",
                 match gait {

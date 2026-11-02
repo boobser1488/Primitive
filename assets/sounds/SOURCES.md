@@ -16,7 +16,8 @@ download; the originals are not kept in the repository. The table in
 `primitive_client/src/audio/recorded.rs` says which game sound each file
 is played for.
 
-**Nothing in the game is synthesised any more.** The fire, the rain, the
+**Nothing in the game is synthesised any more** but the whistle, made by a
+script in this repository for the reason its section at the end gives. The fire, the rain, the
 drips, the three winds, the wings, the bees and every animal's voice were
 recipes until the player ordered every sound downloaded and everything
 generated deleted; the sections from "Freesound 637523" on are those. They
@@ -2452,3 +2453,16 @@ a horror film's stab and which the player called bad.
 | `world/underwater_1.ogg` | 20.00-23.20 s |
 | `world/underwater_2.ogg` | 150.00-153.20 s |
 | `world/underwater_3.ogg` | 300.00-303.20 s |
+
+## Made for this game: the whistle
+
+- Made by: `tools/sounds/make_whistle.py`
+- Licence: CC0 1.0 (made in this repository and dedicated to the public domain with it)
+- What it is: a person whistling through their lips to call somebody -- a short note sliding up and a longer one falling away -- with the breath through the lips round it; 32 kHz mono, Vorbis -q 3
+- Why it is not a recording, against the rule at the top of this file: no CC0 recording of a calling whistle was to hand when the whistle went in (`ServerMessage::Whistled`), and a lip whistle is the one sound a script can make honestly -- the mouth is a resonator with one strong mode, so the sound is nearly a sine, and what makes it a person (the breath, the slide into and out of each note, a pitch that is never held still) is what the script puts round it. A CC0 recording of a person whistling can replace these three files under the same names, and this section with its own
+
+| file | take |
+|---|---|
+| `player/whistle_1.ogg` | seed 11 |
+| `player/whistle_2.ogg` | seed 23 |
+| `player/whistle_3.ogg` | seed 37 |

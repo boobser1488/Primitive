@@ -294,6 +294,28 @@ pub fn step(
                 *resting = logic::posture::Resting::Standing;
             }
         }
+        // **A whistle**, on its key or the chat button held on glass
+        // (`ui::whistle`): allowed down in the grass too, where it is the
+        // call for help (`acts::calls::whistle`), and kept to the server's
+        // cooldown here so a held key is not a message a frame.
+        let whistle_asked = controls_free
+            && (input.action_pressed(&settings.keybinds, keybinds::Action::Whistle) || input.whistle_thumb);
+        if whistle_asked && remote_players.whistles.try_whistle() {
+            net.send(ClientMessage::Whistle);
+            debug_stats.network_messages_out_this_second += 1;
+        }
+        // **The crouch, on the rein key on foot** (`Player::crouch_key`):
+        // C is a crouch in every game that has one, and in the saddle it
+        // stays the reins -- the two never mean something at once, because
+        // a rider's feet are in the stirrups.
+        player.crouch_key(
+            controls_free && input.action_pressed(&settings.keybinds, keybinds::Action::Rein),
+            !on_horse
+                && matches!(resting, logic::posture::Resting::Standing)
+                && body.downed.is_none()
+                && !death.is_open()
+                && rowing.is_none(),
+        );
         // Weight slows you down and stamina decides
         // whether the sprint is available at all. Both
         // are folded in here so physics only ever sees
@@ -402,7 +424,11 @@ pub fn step(
             // ...and a load light enough to run under (`load::can_sprint`).
             && primitive_shared::load::can_sprint(carried)
             && body.injuries.may_sprint()
-            && body.downed.is_none();
+            && body.downed.is_none()
+            // ...and not bent double: a crouch has no sprint under it
+            // (`Player::crouched`), and a run billed that never happened is
+            // breath gone for nothing.
+            && !player.crouched;
         // **Up on jump, down on sprint** -- the two keys
         // a hand is already on, and neither of them does
         // anything else while flying: there is no ground
@@ -546,6 +572,11 @@ pub fn step(
         // the keys on a desk -- the way out needs no button of its own.
         if player.take_struggle() {
             net.send(ClientMessage::Struggle);
+        }
+        // ...and the crouch, said when the body changes (`take_crouch_change`).
+        if let Some(down) = player.take_crouch_change() {
+            net.send(ClientMessage::Crouch { down });
+            debug_stats.network_messages_out_this_second += 1;
         }
 
         // Billed for the sprint the player actually got,
