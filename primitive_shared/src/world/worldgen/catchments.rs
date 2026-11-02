@@ -1019,7 +1019,7 @@ impl WorldGen {
             // No curvature: the line's bend is its own and the warp's. The
             // banks' own noise still makes cut banks on a gentle reach
             // (`banks`'s last rejection), which is most of them.
-            self.river_bank(&order, x, z, reach.side, distance, 0.0)
+            self.graph_bank(&order, x, z, reach.side, distance)
         } else {
             RiverBank::far(&order, distance)
         };

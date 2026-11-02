@@ -104,7 +104,7 @@ use std::cmp::Reverse;
 use std::collections::BinaryHeap;
 use std::sync::{Arc, Mutex, OnceLock};
 
-use super::catchments::{in_parallel, note_wait, Reach, AROUND, JITTER, RIVER};
+use super::catchments::{in_parallel, note_wait, Reach, Span, AROUND, JITTER, RIVER};
 use super::valleys::{mid, reached, Piece, Valley};
 use super::scale::{Network, RiverOrder, EARTH_RIVERS};
 use super::{hash2, smoothstep, WorldGen, WorldKey, SEA_LEVEL};
@@ -670,7 +670,7 @@ impl WorldGen {
             if kind == MouthKind::Delta {
                 // Round the river's last node, which the apex is within a
                 // link of: the fan, the bend, and that link.
-                let span = ((reach * 1.6 + spacing * LINK_BEND.1 + MEANDER.1) / spacing).ceil() as i32 + 2;
+                let span = ((reach * 1.8 + spacing * LINK_BEND.1 + MEANDER.1) / spacing).ceil() as i32 + 2;
                 let (i, k) = ((index as i32) % columns, (index as i32) / columns);
                 for dk in -span..=span {
                     for di in -span..=span {
@@ -820,9 +820,9 @@ impl WorldGen {
                         up.drawn && AROUND[up.down as usize] == (-dx, -dz)
                     })
                 });
-                let mut pieces: [Option<(Piece, (f64, f64), (f64, f64), bool)>; 2] = [None, None];
+                let mut pieces: [Option<Span>; 2] = [None, None];
                 if !fed {
-                    pieces[0] = Some((Piece::straight(here, into), (s_here, s_into), (node.ground, g_into), true));
+                    pieces[0] = Some(Span { piece: Piece::straight(here, into), share: (s_here, s_into), ground: (node.ground, g_into), spring: true });
                 }
                 let round = down.drawn
                     && drainage.at(ni + lx + AROUND[down.down as usize].0, nk + lz + AROUND[down.down as usize].1).is_some();
@@ -833,12 +833,12 @@ impl WorldGen {
                     let s_after = drainage.share(if after.drawn || after.down == NO_LINK { after.area } else { down.area });
                     let s_out = lerp(s_down, s_after, 0.5);
                     let g_out = lerp(down.ground, after.ground, 0.5);
-                    (Piece::round(into, there, out), (s_into, s_out), (g_into, g_out), false)
+                    Span { piece: Piece::round(into, there, out), share: (s_into, s_out), ground: (g_into, g_out), spring: false }
                 } else {
-                    (Piece::straight(into, there), (s_into, s_down), (g_into, down.ground), false)
+                    Span { piece: Piece::straight(into, there), share: (s_into, s_down), ground: (g_into, down.ground), spring: false }
                 });
                 let mouth = drainage.mouths.get(usize::from(node.mouth)).filter(|m| m.kind == MouthKind::Estuary);
-                for (piece, (s0, s1), (g0, g1), spring) in pieces.into_iter().flatten() {
+                for Span { piece, share: (s0, s1), ground: (g0, g1), spring } in pieces.into_iter().flatten() {
                     if (p.0 - piece.c.0).hypot(p.1 - piece.c.1) - piece.radius() > GREAT.valley {
                         continue;
                     }
@@ -914,7 +914,7 @@ impl WorldGen {
         let dz = pz - mouth.apex.1;
         let r = dx.hypot(dz);
         let reach = mouth.reach;
-        if r > reach * 1.6 {
+        if r > reach * 1.8 {
             return None;
         }
         // The angle off the river's way out, signed.
@@ -1165,9 +1165,13 @@ pub(super) fn delta_column(mouth: &Mouth, r: f64, angle: f64, noise: impl Fn(f64
     // Low wet land a block or so over the water, with hollows of a block
     // under it: the silt laid unevenly, sloughs and levees.
     let flat = sea + 0.75 + 0.6 * noise(55.0, 3.0);
-    let fan = flat - 9.0 * out;
+    // ...and past the rim the delta's front falls away to the sea floor
+    // well under any shelf it stands on, inside the reach the cells are
+    // marked to: a fan that stopped at a shallow depth stood a disc of
+    // shoal round every delta with its edge ruled on the sea.
+    let fan = flat - 9.0 * out - 80.0 * smoothstep(1.1 * rim, 1.6 * rim, r);
     DeltaColumn {
-        land: sea - 14.0 + (fan - (sea - 14.0)) * side,
+        land: sea - 90.0 + (fan - (sea - 90.0)) * side,
         channel: channel * side,
         bed: sea - DISTRIBUTARY_DEPTH,
         inside: (1.0 - smoothstep(0.85 * rim, rim, r)) * side,

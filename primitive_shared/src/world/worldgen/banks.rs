@@ -313,6 +313,37 @@ impl WorldGen {
         RiverBank { distance, edge, steep, bend }
     }
 
+    /// `river_bank` for a channel whose width changes along it -- a drainage
+    /// graph's, from a brook's to a great river's and out through an
+    /// estuary's funnel.
+    ///
+    /// **The bank's noise is read at two fixed sizes and blended**, an
+    /// octave apart round the channel's width. `river_bank` reads its noise a
+    /// few widths to a wave, and a planet closes every wave round its lap in
+    /// a whole number of cells (`planet::Lap::noise2`): a width that changes
+    /// by a block changed the number of cells, and the whole field jumped.
+    /// Along a river widening by a block every few columns the bank stepped
+    /// in and out every few columns -- a comb of teeth along both banks of
+    /// every great river, worst in an estuary, which widens fastest. Read at
+    /// the octaves either side, nothing about the field moves as the width
+    /// does; only the blend between them does, and the blend is smooth.
+    pub(super) fn graph_bank(&self, order: &RiverOrder, x: f64, z: f64, side: f64, distance: f64) -> RiverBank {
+        let level = order.half_width.max(1.0).log2();
+        let low = level.floor();
+        let t = level - low;
+        let at = |half: f64| {
+            let bank = self.river_bank(&RiverOrder { half_width: half, ..*order }, x, z, side, distance, 0.0);
+            (bank.edge / half, bank.steep)
+        };
+        let ((a_edge, a_steep), (b_edge, b_steep)) = (at(low.exp2()), at((low + 1.0).exp2()));
+        RiverBank {
+            distance,
+            edge: order.half_width * (a_edge + (b_edge - a_edge) * t),
+            steep: a_steep + (b_steep - a_steep) * t,
+            bend: 0.0,
+        }
+    }
+
     /// The height a river's valley pulls the country toward here, `distance`
     /// from an order's middle line. See `FLOODPLAIN_SWING`.
     pub(super) fn floodplain_at(&self, order: &RiverOrder, gx: i32, gz: i32, distance: f64) -> f64 {

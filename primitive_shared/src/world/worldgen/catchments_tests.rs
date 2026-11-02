@@ -1218,6 +1218,11 @@ fn every_distributary_reaches_the_sea() {
 
 // ---- the relief maps (`valleys`) ----
 
+/// The seed the relief maps draw: `PRIMITIVE_MAP_SEED`, or 1337.
+fn map_seed() -> u32 {
+    std::env::var("PRIMITIVE_MAP_SEED").ok().and_then(|v| v.parse().ok()).unwrap_or(1337)
+}
+
 /// One map of relief, `side` pixels square at `scale` blocks a pixel from
 /// `(ox, oz)`: the sea by depth, rivers bright, the land by height and
 /// **shaded by its slope** from the north-west, so a valley shows as a
@@ -1319,7 +1324,7 @@ fn section(gen: &WorldGen, name: &str, (x, z): (f64, f64), (ax, az): (f64, f64),
 #[test]
 #[ignore = "a picture: writes shaded relief maps"]
 fn draw_the_relief_maps() {
-    let gen = drained(1337);
+    let gen = drained(map_seed());
     let ((rx, rz), _) = wet_regions(&gen)[0];
     let (x0, z0) = (rx * CORE * NODE, rz * CORE * NODE);
     let detail = std::env::var("PRIMITIVE_MAP_DETAIL")
@@ -1349,8 +1354,10 @@ fn draw_the_relief_maps() {
 #[test]
 #[ignore = "a probe: prints the places the relief maps are drawn at"]
 fn print_the_valley_places() {
+    // The broad country under a channel, where, and which way it runs.
+    type Spot = (f64, (f64, f64), (f64, f64));
     use super::super::trunks::MouthKind;
-    let gen = drained(1337);
+    let gen = drained(map_seed());
     let lap = gen.circumference().unwrap();
     let (mouths, spacing) = gen.trunk_mouths();
     let mut places = Vec::new();
@@ -1363,14 +1370,17 @@ fn print_the_valley_places() {
         }
     }
     let ((rx, rz), _) = wet_regions(&gen)[0];
-    let mut gorge: Option<(f64, (f64, f64), (f64, f64))> = None;
-    let mut plain: Option<(f64, (f64, f64), (f64, f64))> = None;
+    let mut gorge: Option<Spot> = None;
+    let mut plain: Option<Spot> = None;
     for (ix, iz) in WorldGen::catchment_cells(rx, rz) {
         let Some(span) = gen.catchment_spans_in(rx, rz, ix, iz)[1] else { continue };
         let ground = lerp(span.ground.0, span.ground.1, 0.5);
         let share = lerp(span.share.0, span.share.1, 0.5);
         let at = span.piece.at(0.5);
         let near = span.piece.nearest(at);
+        if gen.polar_cap((at.0.round() as i32).rem_euclid(lap), at.1.round() as i32) > 0.0 {
+            continue;
+        }
         if share > 0.3 && gorge.is_none_or(|(g, _, _)| ground > g) {
             gorge = Some((ground, at, near.along));
         }
@@ -1400,6 +1410,7 @@ fn probe_a_column() {
     let (land, island) = gen.land_before_rivers(x, z);
     println!("land {land:.2} island {island} delta {:?}", gen.delta_at(x, z));
     println!("reach {:?}", gen.catchment_reach(x, z));
+    println!("trunk reach {:?}", gen.trunk_reach(x, z));
     let (order, cut) = gen.network_cut(Network::Trunk, x, z, land);
     println!("trunk cut channel {:.2} carve {:.2} half {:.1}", cut.channel, cut.carve, order.half_width);
     let after_trunk = gen.cut_order(&order, x, z, land, &cut);
@@ -1407,4 +1418,33 @@ fn probe_a_column() {
     println!("after trunk {after_trunk:.2}; branch cut channel {:.2} groove {:.2} bed {:.2} carve {:.2} mask {:.2} half {:.1}", cut.channel, cut.groove, cut.bed, cut.carve, cut.mask, order.half_width);
     println!("cut_rivers {:?}", gen.cut_rivers(x, z, land));
     println!("terrain {} height {}", gen.terrain_height(x, z), gen.height_on_planet(x, z));
+}
+
+/// **A widening channel's bank never jumps**: at one column, a channel's
+/// edge as its width grows by a tenth of a block at a time, from a brook's to
+/// an estuary's, moves by no more than the width did and a little -- where
+/// `river_bank` read alone jumped by a fifth of the width whenever the width
+/// changed the lap's whole number of noise cells, a comb of teeth along
+/// both banks of every great river (`graph_bank`).
+#[test]
+fn a_widening_channels_bank_never_jumps() {
+    let gen = drained(1337);
+    let (mut worst, mut old_worst) = (0.0f64, 0.0f64);
+    for (x, z) in [(61_866.0, 3_300.0), (52_130.0, -18_088.0), (12_345.0, 4_321.0)] {
+        let mut half = 6.0;
+        let (mut last, mut last_old): (Option<f64>, Option<f64>) = (None, None);
+        while half < 600.0 {
+            let order = RiverOrder { half_width: half, ..RiverOrder::trunk_between(0.5) };
+            let edge = gen.graph_bank(&order, x, z, 1.0, 10.0).edge / half;
+            let old = gen.river_bank(&order, x, z, 1.0, 10.0, 0.0).edge / half;
+            if let (Some(a), Some(b)) = (last, last_old) {
+                worst = worst.max((edge - a).abs());
+                old_worst = old_worst.max((old - b).abs());
+            }
+            (last, last_old) = (Some(edge), Some(old));
+            half += 0.1;
+        }
+    }
+    println!("the bank's share of its width moved at most {worst:.4} a tenth of a block; read alone, {old_worst:.4}");
+    assert!(worst < 0.01, "a bank jumped by {worst:.3} of its width");
 }
