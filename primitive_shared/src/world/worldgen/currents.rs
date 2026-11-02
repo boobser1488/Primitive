@@ -152,19 +152,31 @@ impl WorldGen {
         let mut height = land;
         let mut flow = (0.0f32, 0.0f32);
         for order in self.river_orders() {
-            let cut = self.river(order, gx, gz, height);
+            let (order, cut) = self.river_and_order(order, gx, gz, height);
             if cut.channel > SLACK_BANK {
-                let (dx, dz) = self.order_current(order, gx, gz, smoothstep(SLACK_BANK, FULL_STREAM, cut.channel));
+                let (dx, dz) = self.order_current(&order, gx, gz, smoothstep(SLACK_BANK, FULL_STREAM, cut.channel));
                 flow.0 += dx;
                 flow.1 += dz;
             }
-            height = self.cut_order(order, gx, gz, height, &cut);
+            height = self.cut_order(&order, gx, gz, height, &cut);
         }
         flow
     }
 
     /// One order's current at a column `share` of the way into full stream.
     fn order_current(&self, order: &RiverOrder, gx: i32, gz: i32, share: f64) -> (f32, f32) {
+        // **A network knows which way it runs**: down its link, at the speed
+        // the broad country falls along it. No field to take a slope of, and
+        // no question of which way along the line is down.
+        if order.catchment {
+            let Some(reach) = self.catchment_reach(gx, gz) else {
+                return (0.0, 0.0);
+            };
+            let fall = reach.fall;
+            let speed = f64::from(order.flow.calm) * fall / (fall + HALF_CALM_FALL)
+                + f64::from(order.flow.rapid) * smoothstep(RAPID_FROM, RAPID_TO, fall);
+            return ((reach.along.0 * speed * share) as f32, (reach.along.1 * speed * share) as f32);
+        }
         let (x, z) = (f64::from(gx), f64::from(gz));
         // Along the channel: square to the field's slope, which points
         // across it. A central difference two blocks wide, finer than the

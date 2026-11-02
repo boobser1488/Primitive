@@ -7327,6 +7327,12 @@ mod planet_repro;
 #[path = "gen_repro.rs"]
 mod gen_repro;
 
+/// A planet's drainage networks photographed from the ground, in both
+/// editions (`worldgen::Edition`). A child for the reason `lod_repro` is.
+#[cfg(test)]
+#[path = "catchment_repro.rs"]
+mod catchment_repro;
+
 /// The heat haze photographed over a desert at noon and over a campfire,
 /// before and after the haze pass. A child for the reason `lod_repro` is.
 #[cfg(test)]

@@ -388,6 +388,11 @@ impl WorldGen {
         };
         let (x, z) = (f64::from(gx), f64::from(gz));
         self.river_orders().iter().any(|order| {
+            if order.catchment {
+                return self
+                    .catchment_reach(gx, gz)
+                    .is_some_and(|r| r.fade > 0.0 && r.distance < super::scale::RiverOrder::between(r.share).half_width * MOUTH_REACH);
+            }
             let reach = order.half_width * MOUTH_REACH;
             let field = self.river_field(order, x, z);
             if field.abs() > super::scale::RIVER_SLOPE_BOUND * lap.steepest_frequency(order.frequency) * reach {

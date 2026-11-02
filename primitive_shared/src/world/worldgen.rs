@@ -1687,6 +1687,12 @@ mod lode_tests;
 #[cfg(test)]
 mod hive_tests;
 
+/// How far into a province of the plates (`WorldGen::province_rock`) a
+/// column has to be for its rock to be the province's: a little under half,
+/// so the edge of a province wanders with the slow field and the rock of the
+/// country between takes over over a few kilometres, not at a line.
+const PROVINCE_LINE: f64 = 0.45;
+
 /// The third round of the ground cover: high grass, the thicker meadow, the
 /// forest floor's litter and moss, the five plants of the empty countries,
 /// and hop. See its module note.
@@ -1729,6 +1735,10 @@ mod ranges_tests;
 /// follows the rock: what `Scale::Landforms` adds over `Scale::Earth`. See
 /// its module note.
 mod landforms;
+/// Rivers as a drainage network -- brooks that join, rivers that widen below
+/// every confluence, every channel to the sea -- for a planet of the
+/// `Catchments` edition. See its module note.
+mod catchments;
 /// Its tests, apart for `surface_metal_tests`' reason.
 #[cfg(test)]
 mod landforms_tests;
@@ -1783,6 +1793,67 @@ pub struct WorldOrigin {
     pub planet_origin: (i32, i32),
     pub origin_degrees: i32,
     pub landed: Option<(f64, f64)>,
+    /// Which edition of the planet's generator the world was made by. See
+    /// [`Edition`].
+    pub edition: Edition,
+}
+
+/// **Which edition of a planet's generator drew a world**: the rivers as the
+/// open lines of a wave field and the rock by the biome over it (`Waves`), or
+/// the rivers as a drainage network and the rock by the plates' history as
+/// well (`Catchments`; see `catchments` and `WorldGen::province`).
+///
+/// ## Why it rides on the origin, and not on the scale
+///
+/// `Scale` says that it is the generator's version, and that a second field
+/// beside it was rejected because every place a scale goes is a place a
+/// version would have to go too and could be forgotten. That was the right
+/// call for a whole new generator; it is the wrong one for this:
+///
+/// * **A fifth scale** is a fifth world on the new-world form, a fifth answer
+///   to every `scale == Scale::Planet` in three crates (the lap, the top of
+///   the world, the ice, the coasts -- forty-odd of them), and a fifth key to
+///   every tile cache. All of that for a world that *is* a planet, with the
+///   planet's lap, ground and sky, whose only difference is how its water
+///   finds the sea and what its rock is.
+/// * **A switch in the settings** is a choice a player could flip under a
+///   world with edits in it, which is the accident `Scale` exists to make
+///   impossible.
+/// * **The origin** (chosen) is the one record that is already the planet's
+///   alone, written once in a world's life beside its save, read back
+///   instead of searched for, and sent to every client in `Welcome`. A world
+///   whose origin file was written before this has no edition in it and
+///   reads as `Waves`, so its unexplored chunks keep coming out of the
+///   generator its explored ones did -- a river does not stop dead at the
+///   border of where the player has been.
+///
+/// Every older scale ignores it, as it ignores the origin.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Edition {
+    /// Every planet made before the drainage networks.
+    #[default]
+    Waves,
+    /// Every planet made since: rivers in catchments, rock by province.
+    Catchments,
+}
+
+impl Edition {
+    /// The newest edition: what a world made now is drawn with.
+    pub const NEWEST: Edition = Edition::Catchments;
+
+    /// What the origin file calls it.
+    pub fn name(self) -> &'static str {
+        match self {
+            Edition::Waves => "waves",
+            Edition::Catchments => "catchments",
+        }
+    }
+
+    /// The edition an origin file names, or `None`.
+    pub fn parse(name: &str) -> Option<Edition> {
+        [Edition::Waves, Edition::Catchments].into_iter().find(|e| name.eq_ignore_ascii_case(e.name()))
+    }
 }
 
 #[derive(Clone)]
@@ -1858,6 +1929,9 @@ pub struct WorldGen {
     /// (`meadow::Density`). `Thick` is what every generator before it grew,
     /// and is the default. See `WorldGen::grow_meadow`.
     meadow: crate::meadow::Density,
+    /// Which edition of the planet's generator draws this world: read only
+    /// on a planet. See [`Edition`].
+    edition: Edition,
 }
 
 /// What lives on top of a column, and what the soil under it is made of.
@@ -3549,11 +3623,19 @@ impl WorldGen {
         if scale != Scale::Planet {
             return Self::with_planet(seed, preset, zone, scale, size);
         }
+        // **The cut is searched in the first edition, and the world drawn in
+        // the newest.** The search reads columns kilometres apart, and in the
+        // newest edition each of them can be a drainage region of its own --
+        // seconds apiece (`catchments::what_one_region_costs`), minutes for a
+        // search. The cut asks of the coast, the zone and the lie of the
+        // land, none of which the networks move; the spawn column is found
+        // afterwards on the world's own ground (`spawn_column`).
         let unlaid = Self::laid_at(seed, preset, zone, zone.degrees(), scale, size, false);
-        match landing {
+        let laid = match landing {
             Some((latitude, longitude)) => unlaid.landed_near(latitude, longitude),
             None => unlaid.settled_near_zone(),
-        }
+        };
+        laid.in_edition(Edition::NEWEST)
     }
 
     /// **The generator of a world whose origin is already known** -- read
@@ -3572,6 +3654,7 @@ impl WorldGen {
         laid.planet_origin = origin.planet_origin;
         laid.origin_degrees = origin.origin_degrees;
         laid.landed = origin.landed;
+        laid.edition = origin.edition;
         laid
     }
 
@@ -3596,7 +3679,26 @@ impl WorldGen {
 
     /// Where this world is cut from its planet: see [`WorldOrigin`].
     pub fn origin(&self) -> WorldOrigin {
-        WorldOrigin { planet_origin: self.planet_origin, origin_degrees: self.origin_degrees, landed: self.landed }
+        WorldOrigin { planet_origin: self.planet_origin, origin_degrees: self.origin_degrees, landed: self.landed, edition: self.edition }
+    }
+
+    /// This generator drawing in another edition (`Edition`): for the tests
+    /// and pictures that hold the two side by side, and for `laid_new`.
+    pub fn in_edition(mut self, edition: Edition) -> Self {
+        self.edition = edition;
+        self
+    }
+
+    /// Which edition draws this world. See [`Edition`].
+    pub fn edition(&self) -> Edition {
+        self.edition
+    }
+
+    /// Whether this world's rivers are the drainage networks and its rock
+    /// is laid by province: a planet in the `Catchments` edition, and no
+    /// other world.
+    pub(super) fn catchments(&self) -> bool {
+        self.edition == Edition::Catchments && self.lap.is_some()
     }
 
     /// **The planet with no world cut from it yet**, for questions asked in
@@ -3662,6 +3764,10 @@ impl WorldGen {
             strata_noise: Field::new(seed.wrapping_add(43)),
             drain: [(0.0, (0.0, 1.0)); 3],
             meadow: crate::meadow::Density::Thick,
+            // The first edition, unless the caller is making a world now
+            // (`laid_new`) or rebuilding one from its origin (`with_origin`):
+            // every other way in is an old save's, a test's or a picture's.
+            edition: Edition::Waves,
         };
         laid.drain = laid.drain_courses();
         // **The landforms change the ground, not where a world is cut from.**
@@ -3941,7 +4047,11 @@ impl WorldGen {
     /// The planet's size as a key: nought on a plane, so an older world's
     /// key is the one it always had with one more field that never moves.
     fn lap_key(&self) -> u8 {
-        self.lap.map_or(0, |lap| 1 + lap.size().index())
+        // The edition in the top bit: two editions of one planet are two
+        // worlds to every cache, and a thread that drew one must not hand its
+        // tiles to the other (the tests draw both in one process).
+        let edition = if self.catchments() { 0x80 } else { 0 };
+        self.lap.map_or(0, |lap| 1 + lap.size().index()) | edition
     }
 
     // ---- the climate fields ----
@@ -4705,6 +4815,11 @@ impl WorldGen {
     /// Earth's scale, the one river of a regional world (`scale::RiverOrder`)
     /// -- each with its own field, width, valley and bed.
     fn river(&self, order: &scale::RiverOrder, gx: i32, gz: i32, land_height: f64) -> banks::RiverCut {
+        // A network is read off its graph (`catchments`); a caller that also
+        // needs the width it was cut with asks `river_and_order`.
+        if order.catchment {
+            return self.catchment_cut(gx, gz, land_height).1;
+        }
         // Cheapest test first. The two masks below decide most of the
         // world on the height alone -- open sea has nothing to cut, high
         // ground is not river country -- and everything after this point
@@ -4818,6 +4933,19 @@ impl WorldGen {
         let mask = on_land * lowland;
         let mask = if order.feeds.is_some() { mask * feeding } else { mask };
         banks::RiverCut { channel: channel * mask, valley: valley * mask, mask, bank }
+    }
+
+    /// `river`, and the order the column is cut with: the order itself, or
+    /// for a drainage network the brook-to-river its count of country makes
+    /// it here (`catchments::RiverOrder::between`). What every walk over the
+    /// orders calls, so a network's width is the same to the cut, the current
+    /// and the coast.
+    fn river_and_order(&self, order: &scale::RiverOrder, gx: i32, gz: i32, land_height: f64) -> (scale::RiverOrder, banks::RiverCut) {
+        if order.catchment {
+            self.catchment_cut(gx, gz, land_height)
+        } else {
+            (*order, self.river(order, gx, gz, land_height))
+        }
     }
 
     /// Where a river's cut fades out toward the sea, over the sea's level.
@@ -5297,12 +5425,12 @@ impl WorldGen {
         let mut height = land_height;
         let mut valley: f64 = 0.0;
         for order in self.river_orders() {
-            let cut = self.river(order, gx, gz, height);
+            let (order, cut) = self.river_and_order(order, gx, gz, height);
             if cut.valley > 0.0 {
                 let on_land = self.river_on_land(height);
                 valley = valley.max((cut.valley / on_land.max(1e-3)).min(1.0));
             }
-            height = self.cut_order(order, gx, gz, height, &cut);
+            height = self.cut_order(&order, gx, gz, height, &cut);
         }
         (height, valley)
     }
@@ -5611,6 +5739,14 @@ impl WorldGen {
             BLOCK_ANDESITE, BLOCK_CHALK, BLOCK_DIORITE, BLOCK_DOLOMITE, BLOCK_GNEISS, BLOCK_MARBLE, BLOCK_QUARTZITE,
             BLOCK_SHALE, BLOCK_TUFF,
         };
+        // **The rock of the plates' history**, in the `Catchments` edition,
+        // over the biome's: see `province`. A desert's sand is still laid on
+        // sandstone -- a dune sea is what lies on a basin, whatever is under.
+        if self.catchments() && biome != Biome::Desert {
+            if let Some(rock) = self.province_rock(gx, gz, biome, region) {
+                return (rock, 12 + swing(3.0), granite_from);
+            }
+        }
         if sandy {
             let rock = if biome == Biome::Desert && region > 0.2 { BLOCK_QUARTZITE } else { BLOCK_SANDSTONE };
             return (rock, 8 + swing(2.0), granite_from);
@@ -5652,6 +5788,57 @@ impl WorldGen {
             Biome::DeadForest => (BLOCK_TUFF, 8 + swing(2.0), granite_from),
             _ => (BLOCK_STONE, 0, granite_from),
         }
+    }
+
+    /// **Which province of the plates a column is in**: an ocean island, an
+    /// active margin, a collision, or the country between, which keeps the
+    /// rock its biome lays. In the `Catchments` edition, on a planet.
+    ///
+    /// TFC sorts its regions into ocean, volcanic, land and uplift, each with
+    /// its own rocks from the top down; its regions are a noise. Ours have a
+    /// history (`plates`): a continent rifted from one, drifted, rode over the
+    /// ocean on the edge it drifted toward and ran into its neighbour. So the
+    /// province is read off that history rather than rolled:
+    ///
+    /// * **An ocean island is lava**: basalt to its roots, the hot spot's
+    ///   rock (`scale::island_field`).
+    /// * **An active margin** -- trench, coast and cordillera on the edge a
+    ///   piece drifted toward -- is the arc's: andesite on its ranges (the
+    ///   rock is named for the Andes) and basalt on its coast and plain,
+    ///   where the flows ran down to the sea.
+    /// * **A collision belt** is metamorphic: the rock of two continents
+    ///   buried and baked between them -- marble where the region field
+    ///   says the beds were limestone, gneiss where they were anything else.
+    ///
+    /// Everything else -- the passive coasts, the interiors, the worn old
+    /// belts -- is the sedimentary country `stratum` always laid, so the
+    /// hardness that stands a ridge up (`landforms::hardness`) and the flint
+    /// in the chalk are where they were.
+    ///
+    /// Rejected: **TFC's whole column of rock by depth per province.** The
+    /// beds under the upper rock are laid by depth already (`beds_at`), and
+    /// the ores are keyed to the host they sit in (`lode::host`): a province
+    /// that changed the deep beds would move every lode in it. The upper rock
+    /// is what a player sees and digs, and what a province changes. Rejected
+    /// too: **schist, rhyolite and the rest of a geologist's list** -- the
+    /// rocks here are the ones with a block, a texture and a tier.
+    pub(super) fn province_rock(&self, gx: i32, gz: i32, biome: Biome, region: f64) -> Option<BlockId> {
+        use crate::types::{BLOCK_ANDESITE, BLOCK_GNEISS, BLOCK_MARBLE};
+        if self.island_field(gx, gz).is_some() {
+            return Some(BLOCK_BASALT);
+        }
+        let slow = self.slow_field_pair(gx, gz);
+        let (arc, suture) = slow;
+        if arc > PROVINCE_LINE && arc >= suture {
+            return Some(match biome {
+                Biome::Mountains | Biome::SnowyPeaks | Biome::Hills => BLOCK_ANDESITE,
+                _ => BLOCK_BASALT,
+            });
+        }
+        if suture > PROVINCE_LINE {
+            return Some(if region > 0.0 { BLOCK_MARBLE } else { BLOCK_GNEISS });
+        }
+        None
     }
 
     /// The deep rock at `y`, in a column whose granite line is

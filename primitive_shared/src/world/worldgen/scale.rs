@@ -315,7 +315,13 @@ pub(super) const SLOW_SAND: usize = 7;
 /// Range country, -1 .. 1: which of the two systems of ranges a column is
 /// in, or neither near nought. Read only on a planet. See `ranges`.
 pub(super) const SLOW_RANGES: usize = 8;
-pub(super) const SLOW_FIELDS: usize = 9;
+/// The plates' history, 0 .. 1 each: how much of an active margin and how
+/// much of a collision a column is in (`plates::Continents`). Read only on a
+/// planet of the `Catchments` edition, for its rock (`WorldGen::province`),
+/// and nought on every lattice point of any other world.
+pub(super) const SLOW_ARC: usize = 9;
+pub(super) const SLOW_SUTURE: usize = 10;
+pub(super) const SLOW_FIELDS: usize = 11;
 
 /// How far apart the slow fields are sampled, how many of those steps a
 /// remembered tile is on a side, and how many tiles a thread keeps.
@@ -376,10 +382,15 @@ impl WorldGen {
         let mut fields = [0.0; SLOW_FIELDS];
         // A planet's continents are the pieces of one (`plates`); every
         // other world's are the basin field's lobes.
-        fields[SLOW_BASIN] = match self.planet_continents(gx, gz) {
+        let continents = self.planet_continents(gx, gz);
+        fields[SLOW_BASIN] = match continents {
             Some(continents) => continents.basin,
             None => self.far_field(&self.continent_noise, gx, gz, BASIN_SPACING, BASIN_OCTAVES, BASIN_PERSISTENCE, 1_331.0),
         };
+        if let Some(continents) = continents.filter(|_| self.catchments()) {
+            fields[SLOW_ARC] = continents.arc;
+            fields[SLOW_SUTURE] = continents.suture;
+        }
         fields[SLOW_HIGHLAND] = self.highland_exact(gx, gz);
         fields[SLOW_WEATHER] = self.far_field(&self.temperature_noise, gx, gz, WEATHER_SPACING, 3, 0.5, 3_301.0);
         fields[SLOW_RAIN] = self.far_field(&self.humidity_noise, gx, gz, RAIN_SPACING, 3, 0.5, 4_409.0);
@@ -449,6 +460,13 @@ impl WorldGen {
         }
     }
 
+    /// The plates' two province fields at a column, `(arc, suture)`: see
+    /// `SLOW_ARC`.
+    pub(super) fn slow_field_pair(&self, gx: i32, gz: i32) -> (f64, f64) {
+        let slow = self.slow(gx, gz);
+        (slow[SLOW_ARC], slow[SLOW_SUTURE])
+    }
+
     /// One slow field at a column, off the lattice. For the planet's fields,
     /// whose accessors live beside the rest of the planet.
     pub(super) fn slow_field(&self, gx: i32, gz: i32, field: usize) -> f64 {
@@ -469,6 +487,17 @@ impl WorldGen {
         let fields = self.slow_exact(gx, gz);
         LAST_SLOW.with(|last| last.set(Some(((self.key(), gx, gz), fields))));
         ask()
+    }
+
+    /// `with_exact_slow`, and the remembered column forgotten after: for a
+    /// caller whose last column could be a column the terrain asks next
+    /// (`catchments`' nodes), which must then read the lattice's blend and
+    /// not the exact value, or the ground at a node would be one number
+    /// after a region was built there and another before.
+    pub(super) fn with_exact_slow_forgotten<R>(&self, gx: i32, gz: i32, ask: impl FnOnce() -> R) -> R {
+        let answer = self.with_exact_slow(gx, gz, ask);
+        LAST_SLOW.with(|last| last.set(None));
+        answer
     }
 
     /// Runs `ask` with the climate read as its province alone: the local
@@ -1149,6 +1178,18 @@ const GLADE_WEIGHT: f64 = 2.2;
 /// one.
 const LOWLAND_WETNESS: f64 = 0.14;
 
+/// How much wetter the ground is at a pond's shore, and how far from its
+/// water that eases off to nothing, in blocks -- in the `Catchments` edition.
+///
+/// **A lake waters the country round it** (TFC raises the rain by up to
+/// forty-five millimetres round one): the trees close in on a pond in a
+/// steppe and the grass stands thick on its shore, so a lake is a place you
+/// see from a rise before you see the water. A third of a unit, twice the
+/// valley's own (`LOWLAND_WETNESS`), over forty blocks: a grove round a pond,
+/// not a forest province.
+const LAKE_DAMP: f64 = 0.3;
+const LAKE_DAMP_REACH: f64 = 40.0;
+
 impl WorldGen {
     /// The weather half of the temperature: the local lobes it always was
     /// in a regional world, and a province under them at the Earth's scale.
@@ -1184,7 +1225,35 @@ impl WorldGen {
         }
         let patch = self.fbm(&self.ash_noise, f64::from(gx) - 90_017.0, f64::from(gz) + 60_013.0, GLADE_FREQUENCY, 2);
         let low = smoothstep(f64::from(SEA_LEVEL + 7), f64::from(SEA_LEVEL + 2), f64::from(height));
-        GLADE_WEIGHT * patch * patch * patch + LOWLAND_WETNESS * low
+        let lake = if self.catchments() { LAKE_DAMP * self.lake_damp(gx, gz) } else { 0.0 };
+        GLADE_WEIGHT * patch * patch * patch + LOWLAND_WETNESS * low + lake
+    }
+
+    /// How near a pond's water a column is, 1 at the shore and nothing past
+    /// `LAKE_DAMP_REACH`. See `LAKE_DAMP`.
+    ///
+    /// **Four cells, not nine**: a pond and its rim are inside their cell
+    /// (`earth_pond_candidate`) and the reach is under half a cell, so only
+    /// the column's own cell and the three in its quarter can hold a pond
+    /// near enough. The candidate is hashes; the basin is proved only where
+    /// the candidate is near, and remembered (`lake_site`).
+    pub(super) fn lake_damp(&self, gx: i32, gz: i32) -> f64 {
+        let cell = EARTH_POND_CELL;
+        let (cx, cz) = (gx.div_euclid(cell), gz.div_euclid(cell));
+        let toward = |v: i32| if v.rem_euclid(cell) < cell / 2 { -1 } else { 1 };
+        let (qx, qz) = (toward(gx), toward(gz));
+        let mut damp: f64 = 0.0;
+        for (dx, dz) in [(0, 0), (qx, 0), (0, qz), (qx, qz)] {
+            let (lx, lz, radius, _) = self.earth_pond_candidate(cx + dx, cz + dz);
+            let from_water = f64::from(gx - lx).hypot(f64::from(gz - lz)) - f64::from(radius);
+            if from_water >= LAKE_DAMP_REACH || !self.pond_offered(cx + dx, cz + dz) {
+                continue;
+            }
+            if self.lake_site(cx + dx, cz + dz).is_some() {
+                damp = damp.max(smoothstep(LAKE_DAMP_REACH, 0.0, from_water));
+            }
+        }
+        damp
     }
 }
 
@@ -1242,6 +1311,10 @@ pub(super) struct RiverOrder {
     /// `Some` only for the landforms' brooks, which run only near the river
     /// they feed. See `landforms::tributary_reach`.
     pub feeds: Option<usize>,
+    /// Whether this order is a drainage network's (`catchments`) rather than
+    /// a field's zero line: `true` only for the `Catchments` edition's one
+    /// network, which `WorldGen::river` reads off its graph.
+    pub catchment: bool,
 }
 
 /// The regional world's one river: every number what it was.
@@ -1256,6 +1329,7 @@ pub(super) const REGIONAL_RIVERS: [RiverOrder; 1] = [RiverOrder {
     flow: super::currents::Flow { calm: 0.6, rapid: 2.2, reach: 48.0 },
     course: None,
     feeds: None,
+    catchment: false,
 }];
 
 /// The Earth's three orders, widest first -- the order they are cut in, so a
@@ -1313,6 +1387,7 @@ pub(super) const EARTH_RIVERS: [RiverOrder; 3] = [
         flow: super::currents::Flow { calm: 0.9, rapid: 1.4, reach: 240.0 },
         course: None,
         feeds: None,
+        catchment: false,
     },
     RiverOrder {
         frequency: 0.000_14,
@@ -1325,6 +1400,7 @@ pub(super) const EARTH_RIVERS: [RiverOrder; 3] = [
         flow: super::currents::Flow { calm: 0.7, rapid: 2.6, reach: 64.0 },
         course: None,
         feeds: None,
+        catchment: false,
     },
     // **Fourteen and six, not thirty and ten.** The water of every river here
     // stands at the sea's level, so a brook up a hillside is a ditch down to
@@ -1348,6 +1424,7 @@ pub(super) const EARTH_RIVERS: [RiverOrder; 3] = [
         flow: super::currents::Flow { calm: 0.4, rapid: 1.2, reach: 24.0 },
         course: None,
         feeds: None,
+        catchment: false,
     },
 ];
 
@@ -1372,6 +1449,7 @@ impl WorldGen {
         match self.scale {
             Scale::Regional => &REGIONAL_RIVERS,
             Scale::Earth => &EARTH_RIVERS,
+            Scale::Planet if self.catchments() => &super::catchments::CATCHMENT_RIVERS,
             Scale::Landforms | Scale::Planet => &super::landforms::LANDFORM_RIVERS,
         }
     }
@@ -1381,6 +1459,13 @@ impl WorldGen {
     /// orders are three networks and not one drawn three times. The regional
     /// river is the plain `fbm` it always was.
     pub(super) fn river_field(&self, order: &RiverOrder, x: f64, z: f64) -> f64 {
+        // **A network has no field.** Its distance is a distance to a graph's
+        // links (`catchment_reach`), and every reader of a river's field asks
+        // the network its own way; one that forgot to is told "no river
+        // here", which is a dry column and never a channel nobody can find.
+        if order.catchment {
+            return 1.0;
+        }
         let frequency = order.frequency;
         match order.lattice {
             None => self.fbm(&self.river_noise, x, z, frequency, 2),
@@ -1496,13 +1581,44 @@ const _: () = assert!(2 * (EARTH_POND_LARGEST + 5) < EARTH_POND_CELL, "a pond an
 /// the CHANGELOG for the before and after.
 const POND_SHARE: u32 = 3;
 
+/// One spring in this many gets a lake at its head. See `head_lake`.
+const HEAD_LAKE_SHARE: u32 = 3;
+/// Blocks of bank between a head lake's shore and its spring.
+const HEAD_LAKE_GAP: f64 = 4.0;
+
 impl WorldGen {
     /// Whether a pond's cell is offered one at all, before its rim is read:
     /// always in a regional world, one in `POND_SHARE` at the Earth's scale.
     /// Asked first because it is a hash and the rim is forty columns of
     /// terrain.
     pub(super) fn pond_offered(&self, cell_x: i32, cell_z: i32) -> bool {
-        self.scale == Scale::Regional || hash2(self.wrap_cell(cell_x, EARTH_POND_CELL), cell_z, self.seed.wrapping_add(0x90D5)).is_multiple_of(POND_SHARE)
+        self.scale == Scale::Regional
+            || hash2(self.wrap_cell(cell_x, EARTH_POND_CELL), cell_z, self.seed.wrapping_add(0x90D5)).is_multiple_of(POND_SHARE)
+            || self.head_lake(cell_x, cell_z).is_some()
+    }
+
+    /// **A lake at the head of a river**, in the `Catchments` edition: the
+    /// spring in this pond's cell (`catchments::spring_in_cell`), one in
+    /// `HEAD_LAKE_SHARE` of them, as the point the water leaves the lake
+    /// and which way it goes. TFC gives a lake to one source in three, and
+    /// it is the place a river is *from* -- a player who follows a brook up
+    /// finds where it came out of, not a channel that stops in a meadow.
+    ///
+    /// **Still a proved basin** (`judge_lake_site`): only the place the pond
+    /// is tried at moves, a lake's width upstream of the spring so the
+    /// brook's channel is not cut through its rim -- a rim with a channel
+    /// through it is refused, and a pond whose rim is refused is no pond.
+    ///
+    /// Rejected: **a lake at every head.** A third is TFC's number, and a
+    /// pond at the top of every brook is a string of beads, a pattern a
+    /// player reads as a rule within an hour.
+    pub(super) fn head_lake(&self, cell_x: i32, cell_z: i32) -> Option<((f64, f64), (f64, f64))> {
+        if !self.catchments()
+            || !hash2(self.wrap_cell(cell_x, EARTH_POND_CELL), cell_z, self.seed.wrapping_add(0x4EAD)).is_multiple_of(HEAD_LAKE_SHARE)
+        {
+            return None;
+        }
+        self.spring_in_cell(cell_x, cell_z)
     }
 
     /// The side of a pond's cell at this world's scale.
@@ -1544,6 +1660,20 @@ impl WorldGen {
         let radius = EARTH_POND_SMALLEST + (f64::from(EARTH_POND_LARGEST - EARTH_POND_SMALLEST) * even * even).round() as i32;
         let depth = EARTH_POND_SHALLOWEST
             + (hash2(self.wrap_cell(cell_x, EARTH_POND_CELL), cell_z, salt ^ 0xD3E9) % (EARTH_POND_DEEPEST - EARTH_POND_SHALLOWEST + 1) as u32) as i32;
+        // At a river's head, where the cell has one (`head_lake`): the pond
+        // upstream of the spring by its own width and a little, kept inside
+        // the cell's play like any other, and not moved at all if keeping it
+        // in would put it back over the channel.
+        if let Some(((sx, sz), (dx, dz))) = self.head_lake(cell_x, cell_z) {
+            let back = f64::from(radius) + self.pond_wobble(radius) + HEAD_LAKE_GAP;
+            let (lx, lz) = ((sx - dx * back).round() as i32, (sz - dz * back).round() as i32);
+            let low = (cell_x * EARTH_POND_CELL + margin, cell_z * EARTH_POND_CELL + margin);
+            let high = (low.0 + play as i32 - 1, low.1 + play as i32 - 1);
+            let (cx, cz) = (lx.clamp(low.0, high.0), lz.clamp(low.1, high.1));
+            if (f64::from(cx) - sx).hypot(f64::from(cz) - sz) >= back - 1.0 {
+                return (cx, cz, radius, depth);
+            }
+        }
         (centre_x, centre_z, radius, depth)
     }
 }

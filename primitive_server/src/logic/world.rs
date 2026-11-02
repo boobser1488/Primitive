@@ -1895,16 +1895,30 @@ fn write_text(path: &std::path::Path, text: String) -> std::io::Result<()> {
 
 /// `x z degrees` and, for a world landed from orbit, `latitude longitude`
 /// on a second line -- written with Rust's shortest round-trip formatting,
-/// so the mark read back is the mark that was written, bit for bit.
+/// so the mark read back is the mark that was written, bit for bit -- and,
+/// for a world drawn by any edition but the first, `edition <name>` on a
+/// third (`worldgen::Edition`).
+///
+/// **The edition is a third line, the second left empty for a world with no
+/// landing**, so the file a build before the editions reads back is still
+/// the cut it understood. A file with no third line is the first edition:
+/// every planet whose origin was written before there were editions.
 fn write_origin(path: &std::path::Path, origin: primitive_shared::worldgen::WorldOrigin) -> std::io::Result<()> {
     let mut text = format!("{} {} {}\n", origin.planet_origin.0, origin.planet_origin.1, origin.origin_degrees);
     if let Some((latitude, longitude)) = origin.landed {
         text.push_str(&format!("{latitude:?} {longitude:?}\n"));
     }
+    if origin.edition != primitive_shared::worldgen::Edition::Waves {
+        if origin.landed.is_none() {
+            text.push('\n');
+        }
+        text.push_str(&format!("edition {}\n", origin.edition.name()));
+    }
     write_text(path, text)
 }
 
 fn read_origin(path: &std::path::Path) -> Option<primitive_shared::worldgen::WorldOrigin> {
+    use primitive_shared::worldgen::Edition;
     let text = std::fs::read_to_string(path).ok()?;
     let mut lines = text.lines();
     let first: Vec<i32> = lines.next()?.split_whitespace().map(str::parse).collect::<Result<_, _>>().ok()?;
@@ -1917,7 +1931,13 @@ fn read_origin(path: &std::path::Path) -> Option<primitive_shared::worldgen::Wor
         }
         None => None,
     };
-    Some(primitive_shared::worldgen::WorldOrigin { planet_origin: (x, z), origin_degrees: degrees, landed })
+    let edition = match lines.next().map(str::trim).and_then(|l| l.strip_prefix("edition")) {
+        // An edition this build has never heard of is a world it cannot
+        // draw: no origin at all, rather than a wrong one.
+        Some(name) => Edition::parse(name.trim())?,
+        None => Edition::Waves,
+    };
+    Some(primitive_shared::worldgen::WorldOrigin { planet_origin: (x, z), origin_degrees: degrees, landed, edition })
 }
 
 fn read_spawn(path: &std::path::Path) -> Option<(i32, i32)> {
@@ -1990,12 +2010,49 @@ mod origin_tests {
             planet_origin: (-123_456, 7_890),
             origin_degrees: 70,
             landed: Some((70.408_370_971_679_69, 81.445_777_893_066_4)),
+            edition: primitive_shared::worldgen::Edition::Waves,
         };
         write_origin(&dir.join(ORIGIN_FILE), origin).unwrap();
         assert_eq!(read_origin(&dir.join(ORIGIN_FILE)), Some(origin));
         let unlanded = primitive_shared::worldgen::WorldOrigin { landed: None, ..origin };
         write_origin(&dir.join(ORIGIN_FILE), unlanded).unwrap();
         assert_eq!(read_origin(&dir.join(ORIGIN_FILE)), Some(unlanded));
+        for landed in [None, origin.landed] {
+            let drained = primitive_shared::worldgen::WorldOrigin {
+                landed,
+                edition: primitive_shared::worldgen::Edition::Catchments,
+                ..origin
+            };
+            write_origin(&dir.join(ORIGIN_FILE), drained).unwrap();
+            assert_eq!(read_origin(&dir.join(ORIGIN_FILE)), Some(drained));
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn an_origin_written_before_the_editions_reads_back_as_the_first_edition() {
+        // What every planet already on a disk has: the cut and no edition.
+        // Its unexplored chunks must come out of the generator its explored
+        // ones did, or its rivers stop dead at the edge of the explored map.
+        let dir = scratch("before_editions");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join(ORIGIN_FILE), "-123456 7890 70\n").unwrap();
+        let origin = read_origin(&dir.join(ORIGIN_FILE)).unwrap();
+        assert_eq!(origin.edition, primitive_shared::worldgen::Edition::Waves);
+        std::fs::write(dir.join(ORIGIN_FILE), "-123456 7890 70\n70.5 81.25\n").unwrap();
+        assert_eq!(read_origin(&dir.join(ORIGIN_FILE)).unwrap().edition, primitive_shared::worldgen::Edition::Waves);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_new_planet_is_drawn_by_the_newest_edition_and_an_old_save_by_the_first() {
+        let (new, _) = laid_planet(7, Preset::Normal, Zone::Temperate, PlanetSize::Small, None, None);
+        assert_eq!(new.edition(), primitive_shared::worldgen::Edition::NEWEST);
+        let dir = scratch("old_edition");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("edits.bin"), b"").unwrap();
+        let (old, _) = laid_planet(7, Preset::Normal, Zone::Temperate, PlanetSize::Small, None, Some(&dir));
+        assert_eq!(old.edition(), primitive_shared::worldgen::Edition::Waves);
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

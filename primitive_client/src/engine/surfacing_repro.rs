@@ -28,7 +28,7 @@ use crate::engine::sky::Sky;
 use crate::logic::posture::{clear_of_the_lid, lid_near};
 use glam::Vec3;
 use primitive_shared::types::{block_name, ChunkPos, CHUNK_SIZE_Y};
-use primitive_shared::worldgen::{PlanetSize, Preset, Scale, WorldGen, WorldOrigin, Zone};
+use primitive_shared::worldgen::{Edition, PlanetSize, Preset, Scale, WorldGen, WorldOrigin, Zone};
 
 const SIZE: (u32, u32) = (1280, 720);
 const SEED: u32 = 424833833;
@@ -37,7 +37,7 @@ const FEET: (f32, f32, f32) = (-3.2, 66.3, 26.0);
 /// The owner's world as its `world.toml` and `origin.txt` say: the test
 /// field cut from the Earth-sized planet where it was laid.
 fn owners_world() -> WorldGen {
-    let origin = WorldOrigin { planet_origin: (20037632, 0), origin_degrees: 45, landed: None };
+    let origin = WorldOrigin { planet_origin: (20037632, 0), origin_degrees: 45, landed: None, edition: Edition::Waves };
     WorldGen::with_origin(SEED, Preset::Test, Zone::Temperate, Scale::Planet, PlanetSize::Earth, origin)
 }
 

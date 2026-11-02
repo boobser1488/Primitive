@@ -804,7 +804,14 @@ pub type PlayerId = u64;
 /// read the next player's id out of this one's sleeves; an 85 server handed
 /// an `Unequip` for position 8 would ignore it, and the shirt under a
 /// cuirass could never come off.
-pub const PROTOCOL_VERSION: u32 = 86;
+///
+/// **87: the planet's edition** -- `WorldOrigin::edition` appended, so
+/// `Welcome::origin` says whether the world's rivers are the drainage
+/// networks and its rock laid by province (`worldgen::Edition`). An 86 client
+/// would read the edition's byte as the end of the message and draw the
+/// first edition's rivers under the server's, every new world's water a
+/// block off where the server says it is.
+pub const PROTOCOL_VERSION: u32 = 87;
 
 /// The longest frame a server reads from a client once the line is sealed.
 ///

@@ -144,7 +144,24 @@ pub(super) struct Layout {
 pub(super) struct Continents {
     pub basin: f64,
     pub ranges: f64,
+    /// How much of an active margin the column is in, 0 .. 1: the edge of a
+    /// piece that faces its drift, from the trench off its coast to the
+    /// inland foot of its cordillera -- where one plate goes down under
+    /// another and the rock that comes up is lava. See `ACTIVE_MARGIN`.
+    pub arc: f64,
+    /// How much of a collision the column is in, 0 .. 1: the suture between
+    /// two pieces that ran together, where the rock of both was buried and
+    /// baked. The suture half of `ranges`, on its own.
+    pub suture: f64,
 }
+
+/// The active margin, as a piece's own distance to its coast in fractions of
+/// the lap: rising over the first two numbers from out at sea -- the trench
+/// and the arc of islands over it -- and falling over the last two inland,
+/// past the cordillera (`CORDILLERA`) to the plain behind it. Two to three
+/// hundred kilometres of land on the Earth's lap, which is the width of the
+/// Andes' volcanic country from the coast to the altiplano.
+const ACTIVE_MARGIN: (f64, f64, f64, f64) = (-0.004, -0.001, 0.007, 0.011);
 
 fn unit(seed: u32, a: i32, b: i32) -> f64 {
     f64::from(super::hash2(a, b, seed) % 1_000_000) / 1_000_000.0
@@ -225,7 +242,7 @@ impl WorldGen {
     pub(super) fn continents(&self, layout: &Layout, gx: i32, gz: i32) -> Continents {
         let lap = f64::from(self.circumference().unwrap_or(1));
         let (pu, pv) = (f64::from(gx).rem_euclid(lap) / lap, f64::from(gz) / lap);
-        let (mut best, mut second, mut ranges) = (f64::MIN, f64::MIN, 0.0f64);
+        let (mut best, mut second, mut ranges, mut arc) = (f64::MIN, f64::MIN, 0.0f64, 0.0f64);
         for (i, piece) in layout.pieces.iter().enumerate() {
             // The column in the supercontinent's coordinates, as this piece
             // sees it: moved back by its drift, round the lap to the copy
@@ -243,16 +260,18 @@ impl WorldGen {
                 // The cordillera of the piece that holds the column.
                 let (a, b, c, d) = CORDILLERA;
                 let band = smoothstep(a, b, own) * smoothstep(d, c, own);
-                ranges = band * smoothstep(LEADING.0, LEADING.1, leading);
+                let facing = smoothstep(LEADING.0, LEADING.1, leading);
+                ranges = band * facing;
+                let (a, b, c, d) = ACTIVE_MARGIN;
+                arc = smoothstep(a, b, own) * smoothstep(d, c, own) * facing;
             } else if own > second {
                 second = own;
             }
         }
         // Two pieces at once: the ground between them buckles.
-        if best > 0.0 {
-            ranges = ranges.max(smoothstep(SUTURE.0, SUTURE.1, second));
-        }
-        Continents { basin: best * BASIN_PER_LAP, ranges }
+        let suture = if best > 0.0 { smoothstep(SUTURE.0, SUTURE.1, second) } else { 0.0 };
+        ranges = ranges.max(suture);
+        Continents { basin: best * BASIN_PER_LAP, ranges, arc, suture }
     }
 
     /// One piece's signed distance to its own coast at a point of the

@@ -56,7 +56,7 @@ fn out_dir() -> String {
 }
 
 /// The disc round `centre`, generated, edited by `dig` and lit.
-fn stream(generator: WorldGen, centre: ChunkPos, radius: i32, dig: impl Fn(&mut Chunk) + Sync) -> World {
+pub(super) fn stream(generator: WorldGen, centre: ChunkPos, radius: i32, dig: impl Fn(&mut Chunk) + Sync) -> World {
     let mut positions = Vec::new();
     for dz in -radius..=radius {
         for dx in -radius..=radius {
@@ -82,7 +82,7 @@ fn stream(generator: WorldGen, centre: ChunkPos, radius: i32, dig: impl Fn(&mut 
     World { generator, chunks, light, positions }
 }
 
-fn top(world: &World, x: i32, z: i32) -> i32 {
+pub(super) fn top(world: &World, x: i32, z: i32) -> i32 {
     (1..CHUNK_SIZE_Y as i32)
         .rev()
         .find(|&y| world.chunks.block_at(x, y, z).is_some_and(|b| is_collidable(b) || is_liquid(b)))
@@ -90,7 +90,7 @@ fn top(world: &World, x: i32, z: i32) -> i32 {
 }
 
 #[allow(clippy::too_many_arguments)]
-fn photograph(
+pub(super) fn photograph(
     device: &wgpu::Device,
     queue: &wgpu::Queue,
     textures: &TextureManager,

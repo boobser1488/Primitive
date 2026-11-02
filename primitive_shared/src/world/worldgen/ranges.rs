@@ -496,7 +496,11 @@ impl WorldGen {
         // The rivers and the great rivers: the orders that have to reach the
         // sea. A brook runs only near the river it feeds and rises in the hills
         // like a brook (`landforms::tributary_reach`).
-        for order in self.river_orders().iter().filter(|order| order.feeds.is_none()) {
+        // **Not the drainage networks** (`catchments`): their links fall with
+        // the broad country, ranges and all, so a network never has a range to
+        // cross -- and its graph is laid on this very ground, which a gap read
+        // off the graph would be a circle.
+        for order in self.river_orders().iter().filter(|order| order.feeds.is_none() && !order.catchment) {
             let floor = order.half_width * GAP_FLOOR;
             let reach = floor + order.half_width * GAP_WALL;
             let field = self.river_field(order, x, z);
