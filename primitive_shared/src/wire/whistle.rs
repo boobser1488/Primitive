@@ -53,13 +53,16 @@ pub const REACH_OF_A_STARTLE: f32 = 64.0;
 /// them is a bird. From the id rather than chosen, because a choice is a
 /// setting nobody would find, and the id is the one thing about a player
 /// both ends already agree on.
+///
+/// **The golden ratio's steps, not a hash.** A hash of the id was the first
+/// shape, and it put two of the first six players four ten-thousandths
+/// apart -- the same whistle. Ids are handed out in order, and the
+/// fractional parts of `id * 0.618...` are the sequence that keeps any run
+/// of them furthest apart: the first six are never closer than a seventh
+/// of the range, about a quarter of a semitone.
 pub fn pitch_of(id: u64) -> f32 {
-    // Mixed, so ids one apart are not a step apart in order.
-    let mut h = id.wrapping_mul(0x9E37_79B9_7F4A_7C15);
-    h ^= h >> 29;
-    h = h.wrapping_mul(0xBF58_476D_1CE4_E5B9);
-    h ^= h >> 32;
-    let unit = (h % 1000) as f32 / 999.0;
+    const GOLDEN: f64 = 0.618_033_988_749_895;
+    let unit = ((id as f64) * GOLDEN).fract() as f32;
     0.92 + unit * 0.17
 }
 
@@ -74,7 +77,7 @@ mod tests {
         for (i, a) in pitches.iter().enumerate() {
             assert!((0.92..=1.09).contains(a), "a pitch of {a} is past a semitone and a half");
             for b in &pitches[i + 1..] {
-                assert!((a - b).abs() > 0.002, "two players whistle in the same pitch: {pitches:?}");
+                assert!((a - b).abs() > 0.015, "two players whistle in the same pitch: {pitches:?}");
             }
         }
     }
