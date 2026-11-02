@@ -1566,6 +1566,32 @@ pub struct Touch {
     /// The fingers holding an aiming button, and where each last was. See
     /// [`aims`].
     aiming: Vec<(TouchId, (f32, f32))>,
+    /// **The thumb on CHAT, and since when** -- a short tap opens the chat,
+    /// a hold whistles (`WHISTLE_HOLD`). See [`Touch::take_whistle`].
+    chat_hold: Option<ChatHold>,
+}
+
+/// How long the chat button is held before it whistles instead, in seconds.
+///
+/// **A hold on CHAT and not a button of its own** -- "придумай как сделать
+/// на андройд". The glass has no room for one more button that is wanted a
+/// few times an hour (`settings::TouchLayout::default` says where every one
+/// went and why), and a whistle is the same act as a line in the chat: a
+/// word to the others. Half a second is longer than any tap (a tap is a
+/// tenth to a quarter) and short enough that a player who means to whistle
+/// is not waiting for it. While the thumb is down past it the button says
+/// WHISTLE (`Touch::whistle_hold`), so a player who meant to chat and held
+/// too long sees why the box did not open.
+pub const WHISTLE_HOLD: f32 = 0.5;
+
+/// The thumb on CHAT: which finger, which slot, since when, and whether it
+/// has whistled yet.
+#[derive(Debug, Clone, Copy)]
+struct ChatHold {
+    id: TouchId,
+    slot: Slot,
+    since: std::time::Instant,
+    whistled: bool,
 }
 
 /// What the game says is in the hands, for the buttons that only mean
@@ -1586,6 +1612,9 @@ pub struct Holding {
     /// Something in the hand a hand can throw (`throwing::throwable`): the
     /// act button is THROW when nothing else wants it (`act_for`).
     pub throw: bool,
+    /// In the saddle: CROUCH is off the glass, where the act button is the
+    /// rein (`settings::Emits::Crouch`).
+    pub riding: bool,
     /// The world keeps no recipe book (`journal::Pages`), so RECIPES is not
     /// on the glass: the one condition the button has, and not one about
     /// the hands -- but the same gate, because it is the same question of
@@ -1754,6 +1783,7 @@ pub fn act_for_at(
 fn wanted_for(emits: crate::settings::Emits, holding: Holding) -> bool {
     match emits {
         crate::settings::Emits::Guard => holding.shield,
+        crate::settings::Emits::Crouch => !holding.riding,
         crate::settings::Emits::Key(crate::platform::Key::KeyB) => !holding.no_book,
         _ => true,
     }
@@ -1786,6 +1816,12 @@ fn aims(emits: crate::settings::Emits, act: ActOnGlass) -> bool {
         crate::settings::Emits::Act => act == ActOnGlass::Bow,
         _ => false,
     }
+}
+
+/// What CHAT sends: Enter, the one key on the glass that opens the box
+/// (`settings::Emits::label`).
+fn chat_key() -> crate::settings::Emits {
+    crate::settings::Emits::Key(crate::platform::Key::Enter)
 }
 
 impl Touch {
@@ -2025,8 +2061,29 @@ impl Touch {
             self.is_held(slot).hash(&mut h);
         }
         self.layout.act.hash(&mut h);
+        self.whistle_hold().hash(&mut h);
         self.stick_thumb().map(|thumb| (pixel(thumb.origin), pixel(thumb.at))).hash(&mut h);
         h.finish()
+    }
+
+    /// **The whistle, once, when CHAT has been held [`WHISTLE_HOLD`]**.
+    /// Asked every frame, for `is_mining`'s reason: a thumb resting still
+    /// sends no events, and the moment a tap becomes a hold arrives while
+    /// the platform has nothing to say.
+    pub fn take_whistle(&mut self, now: std::time::Instant) -> bool {
+        match self.chat_hold.as_mut() {
+            Some(hold) if !hold.whistled && now.saturating_duration_since(hold.since).as_secs_f32() >= WHISTLE_HOLD => {
+                hold.whistled = true;
+                true
+            }
+            _ => false,
+        }
+    }
+
+    /// The thumb on CHAT, if one is there: its slot, and whether it has
+    /// whistled -- what the button is labelled while it is held.
+    pub fn whistle_hold(&self) -> Option<(Slot, bool)> {
+        self.chat_hold.map(|hold| (hold.slot, hold.whistled))
     }
 
     /// Whether a button is currently held down.
@@ -2086,6 +2143,13 @@ impl Touch {
         // the mine button must mine rather than turn the camera.
         if let Some(slot) = self.layout.button_at(x, y) {
             self.held.push((id, slot));
+            // CHAT waits to see whether it is a tap or a hold
+            // (`WHISTLE_HOLD`): its key goes down on the lift, as a tap, or
+            // never, as a whistle.
+            if self.layout.buttons.get(slot).is_some_and(|b| b.emits == chat_key()) && self.chat_hold.is_none() {
+                self.chat_hold = Some(ChatHold { id, slot, since: now, whistled: false });
+                return Hit::Nothing;
+            }
             // The act button's role is the one it was drawn with when the
             // thumb landed, and it is kept until the thumb lifts (`act_now`).
             // Only the first thumb on it locks it: a second is on a button
@@ -2230,6 +2294,11 @@ impl Touch {
             if self.layout.button_at(x, y).is_none() {
                 let (_, slot) = self.held.swap_remove(index);
                 self.let_go_of_the_act(id);
+                // A thumb that slid off CHAT never pressed its key: nothing
+                // to let go of, and no whistle.
+                if self.chat_hold.take_if(|hold| hold.id == id).is_some() {
+                    return Hit::Nothing;
+                }
                 return Hit::Released(slot);
             }
         }
@@ -2276,6 +2345,13 @@ impl Touch {
         // as held, while the thumb is on it.
         if released.is_some_and(|slot| self.layout.is_wheel_member(slot)) {
             self.set_wheel(false);
+        }
+        // CHAT lifted: a tap is its key, pressed now, on the lift -- the
+        // chat box opens and takes the glass, and the release has nothing
+        // left to reach (`settle_the_glass`). A hold has whistled already,
+        // and sends nothing.
+        if let Some(hold) = self.chat_hold.take_if(|hold| hold.id == id) {
+            return if hold.whistled { Hit::Nothing } else { Hit::Pressed(hold.slot) };
         }
         match released {
             Some(slot) => Hit::Released(slot),
@@ -2345,6 +2421,7 @@ impl Touch {
         // the block they were looking at. The same argument the buttons
         // make just below.
         let was_mining = self.look.is_some_and(|f| f.mining);
+        self.chat_hold = None;
         self.stick = None;
         self.look = None;
         self.held.clear();

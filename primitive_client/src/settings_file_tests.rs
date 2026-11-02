@@ -66,7 +66,8 @@ fn a_hand_edited_leaf_or_stone_distance_lands_on_a_stop_the_row_can_show() {
     assert_eq!(odd.relief_chunks, 0);
     let mut far = ClientSettings::parse("transparent_leaves_chunks = 2147483647\nrelief_chunks = 40\n", SETTINGS_PATH);
     far.clamp();
-    assert_eq!(far.transparent_leaves_chunks, crate::engine::lod::LEAVES_SEE_THROUGH_EVERYWHERE);
+    // ...and no limit, which there was once and a saved file may still say, is eight.
+    assert_eq!(far.transparent_leaves_chunks, 8);
     assert_eq!(far.relief_chunks, 8);
 }
 

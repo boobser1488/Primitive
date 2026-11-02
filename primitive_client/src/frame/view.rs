@@ -120,6 +120,9 @@ pub(crate) struct UiKey {
     /// words: it comes and goes with the look, and a look moves nothing
     /// else on this key. See `hud::pick_up_hint`.
     pub(crate) pick_up_hint: Option<u64>,
+    /// The whistles' marks at the edge of the view (`ui::whistle`), by
+    /// where they point and how faded.
+    pub(crate) whistles: u64,
 }
 
 impl UiKey {

@@ -805,13 +805,22 @@ pub type PlayerId = u64;
 /// an `Unequip` for position 8 would ignore it, and the shirt under a
 /// cuirass could never come off.
 ///
-/// **87: the planet's edition** -- `WorldOrigin::edition` appended, so
+/// **87: a whistle and a crouch** -- `ClientMessage::Whistle` and
+/// `ClientMessage::Crouch` appended, `ServerMessage::Whistled` appended (who
+/// whistled and from where, to everybody within `whistle::REACH`), and
+/// `Posture::Crouching` the byte after `Crawling`. An 86 server handed either
+/// message reads a variant it has never heard of; an 86 client draws a
+/// crouched player standing, which is wrong and harmless, and never hears a
+/// whistle.
+///
+/// **88: the planet's edition** -- `WorldOrigin::edition` appended, so
 /// `Welcome::origin` says whether the world's rivers are the drainage
-/// networks and its rock laid by province (`worldgen::Edition`). An 86 client
+/// networks and its rock laid by province (`worldgen::Edition`). An 87 client
 /// would read the edition's byte as the end of the message and draw the
 /// first edition's rivers under the server's, every new world's water a
-/// block off where the server says it is.
-pub const PROTOCOL_VERSION: u32 = 87;
+/// block off where the server says it is. It was 87 on its own branch; 87
+/// went to the whistle, which reached the main line first.
+pub const PROTOCOL_VERSION: u32 = 88;
 
 /// The longest frame a server reads from a client once the line is sealed.
 ///
@@ -1441,6 +1450,20 @@ pub enum Posture {
     /// byte after `Mounted`, so an older client draws them standing, which is
     /// wrong and harmless.
     Crawling,
+    /// **Crouched**: knees bent, back bowed, going slow and quiet -- the
+    /// crouch key (`physics::Player::crouched`). The figure walks it in
+    /// short soft steps rather than strides (`player_pose`).
+    ///
+    /// **In `PlayerState` for everybody, never in the player's own
+    /// `ServerMessage::Posture`**: the client crouched itself and knows,
+    /// and the posture message is about furniture. Said by the client
+    /// (`ClientMessage::Crouch`) because it is a choice nothing in the
+    /// world can show, and kept by the server only as long as the body is
+    /// on its feet: a swimmer, a rider, a sitter or a downed body is drawn
+    /// as that whatever the flag says (`players::player_state`). The byte
+    /// after `Crawling`, so an older client draws a crouched player
+    /// standing, which is wrong and harmless.
+    Crouching,
 }
 
 impl From<u8> for Posture {
@@ -1452,6 +1475,7 @@ impl From<u8> for Posture {
             4 => Posture::Swimming,
             5 => Posture::Mounted,
             6 => Posture::Crawling,
+            7 => Posture::Crouching,
             _ => Posture::Standing,
         }
     }
@@ -2940,6 +2964,30 @@ pub enum ClientMessage {
         global_y: i32,
         global_z: i32,
     },
+    /// **"I whistle"**: two notes through the lips, for a friend to find
+    /// the whistler by. Appended on eighty-seven.
+    ///
+    /// **Nothing in it but the act.** Where it came from is the server's own
+    /// copy of the whistler, and whether it may is the server's clock
+    /// (`whistle::COOLDOWN_SECONDS`): a client that sent a whistle a frame
+    /// would otherwise be a siren nobody could find anything by, and every
+    /// deer within earshot running for ever (`Animals::startle`). A refused
+    /// whistle is dropped without a word -- the whistler's own client keeps
+    /// the same clock and never sends one early, so the only one ever
+    /// refused is from a client that did not.
+    Whistle,
+    /// **"I am crouched", or "I have stood up"** -- the crouch key, sent on
+    /// the change. Appended on eighty-seven.
+    ///
+    /// A flag the client says because nothing in the world shows it: the
+    /// server could read a slow walk off the positions (it does,
+    /// `animals::Gait`), but not a bent back. What believing it buys a
+    /// client is held to what it costs: a crouched body is billed for its
+    /// pace against a crouch's budget (`AntiCheat::set_crouching`), so a
+    /// modified client cannot run at a walk with a deer's ears shut.
+    Crouch {
+        down: bool,
+    },
 }
 
 /// Messages the server sends to the client.
@@ -3953,6 +4001,19 @@ pub enum ServerMessage {
         cells: Vec<(u32, u8)>,
         whole: bool,
     },
+    /// **`by` whistled, standing at `at`** (`ClientMessage::Whistle`): sent
+    /// to everybody within `whistle::REACH` of it, the whistler included,
+    /// who hears their own. Appended on eighty-seven.
+    ///
+    /// **The place, not only the id**: a friend out of the snapshot's
+    /// interest radius is not on the listener's screen at all, and a
+    /// whistle is how they are found -- so the sound and the mark at the
+    /// edge of the screen (`ui::whistle`) are pointed at the place it was
+    /// heard from, which is the whole of what an ear gets.
+    Whistled {
+        by: PlayerId,
+        at: (f64, f64, f64),
+    },
 }
 
 impl ClientMessage {
@@ -4051,6 +4112,8 @@ impl ClientMessage {
             | ClientMessage::Throw { .. }
             | ClientMessage::Breath { .. }
             | ClientMessage::Struggle
+            | ClientMessage::Whistle
+            | ClientMessage::Crouch { .. }
             // A mod's bytes: whatever place is in them is the mod's to wrap.
             | ClientMessage::Mod { .. }
             // An entity, by its id: the server knows where it is.
@@ -4136,6 +4199,7 @@ impl ServerMessage {
             | ServerMessage::IceCracked { at, .. }
             | ServerMessage::Mounted { at, .. }
             | ServerMessage::PickedUp { at, .. }
+            | ServerMessage::Whistled { at, .. }
             | ServerMessage::Lightning { at, .. } => near(&mut at.0),
             ServerMessage::Posture { at, .. } => {
                 if let Some(at) = at {

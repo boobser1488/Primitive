@@ -80,6 +80,85 @@ pub fn frame(msg: &ServerMessage) -> Option<Arc<[u8]>> {
         .map(Arc::from)
 }
 
+/// **A cached chunk as the bytes of its `ChunkData` message, written
+/// straight from the packed sections** -- the same bytes, byte for byte,
+/// as framing the flat chunk (`frame_chunk_unpacked`), which a test holds
+/// it to over real terrain and player edits.
+///
+/// Framing the flat chunk was three passes over a chunk's 98,304 cells and
+/// a 196 KB array nobody kept: unpacking it, then the run-length encoder
+/// (`chunk::rle_blocks`) twice -- once for `bincode`'s size pass and once
+/// to write -- each building its own list of runs, and then the payload
+/// copied into the frame. Measured on the 169 chunks round the benchmark
+/// world's spawn, one thread (`tests/chunk_send_cost.rs`): 0.416 ms a
+/// chunk, which is a fifth of a second of a server's time for the 450
+/// chunks of a player arriving at render distance twelve. Here each
+/// section is decoded into one 8 KB buffer on the stack and run-length
+/// encoded once, into a frame allocated at its final size: **0.34 ms a
+/// chunk against 0.71** for the plain way in the same run (medians of seven
+/// interleaved rounds each, spreads 0.32-0.38 and 0.69-0.78, with a dozen
+/// other compilers on the machine) -- half the server's time a chunk sent,
+/// and not a byte different.
+///
+/// The message's head -- the variant, the position, and nothing about the
+/// blocks -- is still `bincode`'s own, taken from the same message with no
+/// blocks in it, so a variant added before `ChunkData` cannot leave this
+/// writing an old number. Only the runs are written by hand, in the one
+/// layout `bincode` 1 gives a `Vec<(u32, u16)>`: a little-endian `u64`
+/// length, then each pair little-endian.
+///
+/// Rejected: a `PackedChunk::runs` in the engine core that skips a uniform
+/// section without decoding it. Faster again on the sky, but it moves the
+/// wire's layout into the storage crate, and the buffer here already takes
+/// a section of sky in one fill and one comparison loop.
+pub fn frame_chunk(chunk: &primitive_shared::packed::PackedChunk) -> Option<Arc<[u8]>> {
+    use primitive_shared::packed::{SECTIONS, SECTION_CELLS};
+    use primitive_shared::types::{BlockId, Chunk};
+    if opt_unpacked_chunk_frame() {
+        return frame_chunk_unpacked(chunk);
+    }
+    let mut runs: Vec<(u32, BlockId)> = Vec::with_capacity(2048);
+    let mut cells = [0 as BlockId; SECTION_CELLS];
+    for section in 0..SECTIONS {
+        chunk.copy_run(section * SECTION_CELLS, &mut cells);
+        for &block in &cells {
+            match runs.last_mut() {
+                Some((count, last)) if *last == block => *count += 1,
+                _ => runs.push((1, block)),
+            }
+        }
+    }
+    let head = bincode::serialize(&ServerMessage::ChunkData(Arc::new(Chunk { pos: chunk.pos, blocks: Vec::new() }))).ok()?;
+    // An empty block list is the head and a `u64` nought.
+    let head = head.get(..head.len().checked_sub(8)?)?;
+    const RUN_BYTES: usize = 4 + std::mem::size_of::<BlockId>();
+    let payload = head.len() + 8 + runs.len() * RUN_BYTES;
+    let mut frame = Vec::with_capacity(4 + payload);
+    frame.extend_from_slice(&u32::try_from(payload).ok()?.to_be_bytes());
+    frame.extend_from_slice(head);
+    frame.extend_from_slice(&(runs.len() as u64).to_le_bytes());
+    for (count, block) in runs {
+        frame.extend_from_slice(&count.to_le_bytes());
+        frame.extend_from_slice(&block.to_le_bytes());
+    }
+    Some(Arc::from(frame))
+}
+
+/// The chunk framed the plain way: unpacked to the flat array the protocol
+/// type holds, and handed to `bincode`. What `frame_chunk` must equal.
+pub fn frame_chunk_unpacked(chunk: &primitive_shared::packed::PackedChunk) -> Option<Arc<[u8]>> {
+    frame(&ServerMessage::ChunkData(Arc::new(chunk.unpack())))
+}
+
+/// `PRIMITIVE_OPT_UNPACKED_CHUNK_FRAME=1`: chunks framed the plain way
+/// again (`frame_chunk_unpacked`), so a before and an after of the server's
+/// chunk sending come from one binary, in the manner of the client's
+/// `engine::opt` switches.
+fn opt_unpacked_chunk_frame() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var("PRIMITIVE_OPT_UNPACKED_CHUNK_FRAME").is_ok_and(|v| v.trim() == "1"))
+}
+
 /// Mutable per-player state. Guarded by a short-lived std mutex; nothing
 /// in here is ever held across an `.await`.
 pub struct PlayerRuntime {
@@ -311,6 +390,12 @@ pub struct PlayerRuntime {
     /// In water past the waist, as the server's world has it this tick. Only
     /// for everybody else's picture of this player: see `Posture::Swimming`.
     pub swimming: bool,
+    /// Crouched, as the client last said (`ClientMessage::Crouch`). Drawn
+    /// only while nothing else is: see `Posture::Crouching`.
+    pub crouching: bool,
+    /// When this player last whistled, for the cooldown
+    /// (`whistle::COOLDOWN_SECONDS`). `None` until the first.
+    pub whistled_at: Option<Instant>,
     /// What this player's hands last did that happens once, and how many
     /// times, for the snapshot (`protocol::Gesture`). Its `digging` is not
     /// kept here: that is `digging_until`, read when a snapshot is taken.
@@ -563,6 +648,8 @@ impl PlayerHandle {
                 left_saddle: None,
                 open_bags: None,
                 swimming: false,
+                crouching: false,
+                whistled_at: None,
                 gesture: primitive_shared::protocol::Gesture::default(),
                 digging_until: None,
                 uprooting: None,
@@ -821,6 +908,10 @@ impl PlayerHandle {
                 primitive_shared::protocol::Posture::Sitting
             } else if state.swimming {
                 primitive_shared::protocol::Posture::Swimming
+            } else if state.crouching {
+                // Last of the postures: a bent back is drawn only on a body
+                // nothing else has laid out. See `Posture::Crouching`.
+                primitive_shared::protocol::Posture::Crouching
             } else {
                 primitive_shared::protocol::Posture::Standing
             },

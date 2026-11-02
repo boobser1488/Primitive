@@ -696,6 +696,36 @@ pub const PLAYER_HEIGHT: f32 = 1.8;
 /// Camera height above the feet.
 pub const EYE_HEIGHT: f32 = 1.62;
 
+/// **The collider of a crouched body, feet to crown** -- knees bent, back
+/// bowed, head down: 1.4, where a standing one is [`PLAYER_HEIGHT`].
+///
+/// **Under a block and a half, and over a block and a quarter**, and both
+/// edges are the mechanic. A body that fits a gap one and a half blocks
+/// high (a slab laid as a roof over a crawl, a log fallen across two
+/// stones) can stalk under it where a standing one cannot; one that fitted
+/// under a single block would be a crawl, which is a downed body's and
+/// nobody's choice (`downed`). Shared, because the server lays the body
+/// out by the same number the client collides with -- a crouched figure
+/// drawn a head taller than the gap it is in is a figure in the roof.
+pub const CROUCH_HEIGHT: f32 = 1.4;
+
+/// The eye of a crouched body, over the feet: the crown less the same
+/// sixth of a block a standing head keeps over its eye
+/// ([`PLAYER_HEIGHT`] - [`EYE_HEIGHT`]), so the view under a low roof is
+/// never inside it.
+pub const CROUCH_EYE: f32 = CROUCH_HEIGHT - (PLAYER_HEIGHT - EYE_HEIGHT);
+
+/// How fast a crouched body goes, as a share of a walk: a third.
+///
+/// **A third, because that is where the ear's line is.** The server hears a
+/// person by their pace (`animals::Gait`): under 2.2 blocks a second is a
+/// creep, heard at three tenths of a walk. A third of the walk's 4.3 is
+/// 1.43, well under that line with a pack and a slope eating into it, so a
+/// crouch is always a creep to a deer -- and a creep is what the key is
+/// for. Half a walk (2.15) sat on the line, and a player crouched on
+/// level ground would have been heard as a walker one step in three.
+pub const CROUCH_SPEED_SHARE: f32 = 1.0 / 3.0;
+
 /// How high the eye is above the mattress, lying: a head on a pillow.
 ///
 /// **Here and not in the client**, because the server has to ask the world

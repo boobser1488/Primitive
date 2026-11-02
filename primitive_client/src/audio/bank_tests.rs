@@ -431,6 +431,9 @@ fn nothing_in_the_bank_is_a_note() {
             // thunder, all crack, scored 0.56. The measure reads low-pass
             // as a note here, so these two are not asked.
             Sfx::Thunder | Sfx::Underwater => continue,
+            // A whistle is a note by what it is -- a breath through one
+            // resonance -- and one that passed would be a sigh, not a call.
+            Sfx::Whistle => continue,
             Sfx::Material(_, Material::Metal | Material::Glass | Material::Ceramic) => continue,
             // An anvil is a tuned lump of steel and a hammer on it
             // rings for a second and a half; that ring is the sound,

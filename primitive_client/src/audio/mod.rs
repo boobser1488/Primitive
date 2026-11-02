@@ -316,6 +316,34 @@ impl Audio {
         self.voice(sfx, gain * distance_gain, pan, pitch);
     }
 
+    /// **A sound that carries further than the mixer's forty blocks**
+    /// (`HEARING`): the whistle, heard out to `reach`. Placed against the
+    /// listener as `play_at` places, by [`far_placement`].
+    pub fn play_at_reach(&self, sfx: Sfx, at: glam::DVec3, reach: f32, gain: f32, pitch: f32) {
+        #[cfg(test)]
+        {
+            self.heard.lock().unwrap_or_else(|e| e.into_inner()).push(sfx);
+            let (ear, right) = *self.ears.lock().unwrap_or_else(|e| e.into_inner());
+            let (distance_gain, pan) = far_placement((at - ear).as_vec3(), right, reach);
+            if distance_gain > 0.0 {
+                self.played.lock().unwrap_or_else(|e| e.into_inner()).push(Played {
+                    sfx,
+                    gain: gain * distance_gain,
+                    pan,
+                    pitch,
+                });
+            }
+        }
+        let Some((ear, right)) = self.speaker.listener() else {
+            return;
+        };
+        let (distance_gain, pan) = far_placement((at - ear).as_vec3(), right, reach);
+        if distance_gain <= 0.0 {
+            return;
+        }
+        self.voice(sfx, gain * distance_gain, pan, pitch);
+    }
+
     /// The block at `cell`, heard from its middle rather than its
     /// corner.
     pub fn play_at_block(&self, sfx: Sfx, cell: (i32, i32, i32), gain: f32, pitch: f32) {
@@ -389,4 +417,30 @@ pub fn export(dir: &Path, music_seconds: f32) -> std::io::Result<Vec<PathBuf>> {
         written.push(path);
     }
     Ok(written)
+}
+
+/// **Where a far sound sits in the two ears, and how loud**: gain and pan
+/// for a sound `offset` from the ear, heard out to `reach` blocks.
+///
+/// **Not `placement` with a longer reach.** That one is an inverse
+/// distance from a metre (`NEAR`), right for a footstep and wrong for a
+/// call: at a hundred blocks it is a hundredth, which is silence under the
+/// wind, and a whistle across a valley is faint and plain. So the fall is
+/// gentler -- the square root of the inverse distance from eight blocks --
+/// and the taper to `reach` is softened the same way, so the edge of the
+/// reach is quiet rather than a cliff. The pan is `placement`'s: the side
+/// it came from, up to eight tenths, which is what the ear is asked.
+pub fn far_placement(offset: glam::Vec3, right: glam::Vec3, reach: f32) -> (f32, f32) {
+    let distance = offset.length();
+    if !distance.is_finite() || distance >= reach || reach <= 0.0 {
+        return (0.0, 0.0);
+    }
+    let falloff = (8.0 / distance.max(8.0)).sqrt();
+    let taper = (1.0 - distance / reach).sqrt();
+    let pan = if distance > 1e-3 {
+        offset.dot(right.normalize_or_zero()) / distance * 0.8 * (distance / 1.5).min(1.0)
+    } else {
+        0.0
+    };
+    (falloff * taper, pan)
 }

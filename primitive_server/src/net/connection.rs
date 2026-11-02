@@ -1372,7 +1372,19 @@ async fn read_loop(
                     // fall into water is broken by its depth
                     // (`survival::water_cushion`), and a cell of it over rock
                     // breaks nothing. Counted only as far as the depth that
-                    // takes a fall whole, so a lake costs four lookups.
+                    // takes a fall whole, so a lake costs eight lookups.
+                    //
+                    // **From the surface, not from the feet.** It was counted
+                    // down from the feet, and the feet a transform names are
+                    // wherever the body had got to when it was sent: a fall
+                    // from a cliff meets the water at twenty blocks a second,
+                    // and a client sending twenty transforms a second names
+                    // the feet a block or more under the surface on the first
+                    // one in. Four cells of lake then read as three -- a
+                    // third of the fall charged, or not, by which frame the
+                    // transform happened to leave on. So the cells of water
+                    // over the feet are counted too: the depth of the water
+                    // the body went into, whatever moment it was asked at.
                     let water_depth = {
                         let (bx, by, bz) = (x.floor() as i32, y.floor() as i32, z.floor() as i32);
                         let wet = |dy: i32| {
@@ -1380,7 +1392,10 @@ async fn read_loop(
                                 .cached_block(bx, by - dy, bz)
                                 .is_some_and(|block| primitive_shared::fluid::covers(block, 0.5))
                         };
-                        (0..crate::logic::survival::DEEP_ENOUGH_TO_DIVE_INTO as i32).take_while(|&dy| wet(dy)).count() as u32
+                        let most = crate::logic::survival::DEEP_ENOUGH_TO_DIVE_INTO as i32;
+                        let below = (0..most).take_while(|&dy| wet(dy)).count() as i32;
+                        let above = if below > 0 { (1..=most).take_while(|&up| wet(-up)).count() as i32 } else { 0 };
+                        (below + above).min(most) as u32
                     };
                     // ...and whether the feet came down on the point of a
                     // stalagmite, out of the server's own world for the same
@@ -2031,6 +2046,15 @@ async fn read_loop(
                 crate::logic::butchery::cleaver_at_table(&ctx, &handle, (global_x, global_y, global_z));
             }
 
+            // Two notes through the lips, and a body made small
+            // (`acts::calls`).
+            ClientMessage::Whistle => {
+                crate::whistle(&ctx, &handle, std::time::Instant::now());
+            }
+            ClientMessage::Crouch { down } => {
+                crate::crouch(&handle, down);
+            }
+
             // A hare carried home and cut in the pack (`butcher_in_pack`).
             ClientMessage::ButcherInPack { carcass, blade } => {
                 crate::butcher_in_pack(&ctx, &handle, carcass as usize, blade as usize);
@@ -2136,6 +2160,10 @@ fn barred_while_downed(msg: &ClientMessage) -> bool {
         // can still answer one, the way they can still chat.
         | ClientMessage::FormSubmit { .. }
         | ClientMessage::FormClosed { .. }
+        // **A whistle from the grass** is what a downed body has left to
+        // call a friend with, and the minute it is down is the minute it
+        // is for.
+        | ClientMessage::Whistle
         // The pack, and a chest or a corpse within reach: the bandage is
         // somewhere in there, and so is the coat. Crafting too -- a bandage
         // torn from cloth with twenty seconds left is the decision this
@@ -2234,7 +2262,10 @@ fn barred_while_downed(msg: &ClientMessage) -> bool {
         // ...and nobody knifes a tree from the floor.
         | ClientMessage::Blaze { .. }
         // Nobody on the ground lifts anybody else off it.
-        | ClientMessage::HelpUp { .. } => true,
+        | ClientMessage::HelpUp { .. }
+        // ...nor crouches: a body on its belly is lower than a crouch
+        // already, and the flag would outlive the fall.
+        | ClientMessage::Crouch { .. } => true,
     }
 }
 
@@ -2479,6 +2510,20 @@ pub(crate) fn set_block_from_client(
             handle.send(ServerMessage::Notice { what: primitive_shared::notice::Notice::NeedsSolidGround });
             return true;
         }
+    }
+
+    // **A torch is not set up with its wad under water**
+    // (`wildfire::drowns_where_placed`): refused, and nothing spent,
+    // rather than put up out. Silent, as the client's own refusal is --
+    // the water at the wall is the reason, in plain sight.
+    if primitive_shared::wildfire::drowns_where_placed(block_id, (global_x, global_y, global_z), |x, y, z| {
+        ctx.world.cached_block(x, y, z)
+    }) == Some(true)
+    {
+        if let Some(actual) = ctx.world.cached_block(global_x, global_y, global_z) {
+            handle.send(ServerMessage::BlockUpdate(BlockChange { global_x, global_y, global_z, block_id: actual }));
+        }
+        return true;
     }
 
     // **A plant goes into the ground only with its root on**
@@ -3873,7 +3918,7 @@ async fn chunk_pump(
             // serialised is a bug, and it must not leave the player
             // subscribed to a chunk they were never sent. The client's
             // retry timer asks for it again.
-            let Some(bytes) = frame(&ServerMessage::ChunkData(Arc::new(chunk.unpack()))) else {
+            let Some(bytes) = crate::net::players::frame_chunk(&chunk) else {
                 return false;
             };
             {

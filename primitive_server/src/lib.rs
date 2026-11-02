@@ -93,13 +93,14 @@ mod console;
 mod events;
 mod saving;
 mod tick;
+pub mod tick_split;
 
 pub use console::*;
 pub(crate) use events::*;
 pub(crate) use saving::*;
 pub use tick::*;
 pub(crate) use acts::{
-    breaking::*, burning::*, chests::*, corpses::*, creatures::*, fishing::*, hands::*, sleep::*,
+    breaking::*, burning::*, calls::*, chests::*, corpses::*, creatures::*, fishing::*, hands::*, sleep::*,
     trail::*, vitals::*, wearing::*,
 };
 pub use acts::crafting::*;
@@ -277,6 +278,9 @@ pub struct Metrics {
     /// is read or written whole, so it is one add a frame and no more.
     pub bytes_in: AtomicU64,
     pub bytes_out: AtomicU64,
+    /// The tick's time phase by phase, when `PRIMITIVE_TICK_SPLIT=1` asked
+    /// for it. See `tick_split`.
+    pub tick_split: tick_split::TickSplitTotals,
 }
 
 pub struct Context {
@@ -1507,6 +1511,13 @@ impl Server {
     /// would otherwise prove nothing by leaving nothing.
     pub fn put_animal(&self, id: primitive_shared::protocol::EntityId, to: (f64, f64, f64)) -> bool {
         self.ctx.animals.lock().unwrap_or_else(|e| e.into_inner()).teleport(id, to)
+    }
+
+    /// **Whether an animal is running from something** -- a whistle, a
+    /// stalker it noticed, a blow: a scenario's way of asking whether it
+    /// was frightened, without guessing it from how fast it moves.
+    pub fn animal_is_fleeing(&self, id: primitive_shared::protocol::EntityId) -> bool {
+        self.ctx.animals.lock().unwrap_or_else(|e| e.into_inner()).is_fleeing(id)
     }
 
     /// Makes an animal bolt away from `from`, as a fire lit beside it does
@@ -2872,7 +2883,7 @@ fn build_context_keyed(
             settings.day_length_seconds,
             settings.tick_rate_hz,
         )),
-        metrics: Arc::new(Metrics::default()),
+        metrics: Arc::new(Metrics { tick_split: tick_split::TickSplitTotals::from_environment(), ..Default::default() }),
         admin,
         world: Arc::clone(&world),
         snow_held: std::sync::atomic::AtomicU8::new(snow_layers_from(

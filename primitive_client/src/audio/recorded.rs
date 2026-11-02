@@ -135,6 +135,7 @@ const DIG_SAND: &[&str] = &["dig/sand_1.ogg", "dig/sand_2.ogg", "dig/sand_3.ogg"
 const WORLD_STREAM: &[&str] = &["world/stream_1.ogg", "world/stream_2.ogg", "world/stream_3.ogg", "world/stream_4.ogg"];
 const WORLD_SURF: &[&str] = &["world/surf_1.ogg", "world/surf_2.ogg", "world/surf_3.ogg", "world/surf_4.ogg"];
 const WORLD_UNDERWATER: &[&str] = &["world/underwater_1.ogg", "world/underwater_2.ogg", "world/underwater_3.ogg"];
+const PLAYER_WHISTLE: &[&str] = &["player/whistle_1.ogg", "player/whistle_2.ogg", "player/whistle_3.ogg"];
 const DIG_WOOD: &[&str] = &["dig/wood_1.ogg", "dig/wood_2.ogg", "dig/wood_3.ogg", "dig/wood_4.ogg", "dig/wood_5.ogg"];
 const FIRE_IGNITE: &[&str] = &["fire/ignite_1.ogg", "fire/ignite_2.ogg", "fire/ignite_3.ogg", "fire/ignite_4.ogg"];
 const HAND_HIT: &[&str] = &["hand/hit_1.ogg", "hand/hit_2.ogg", "hand/hit_3.ogg", "hand/hit_4.ogg", "hand/hit_5.ogg"];
@@ -673,6 +674,13 @@ pub const RECORDINGS: &[Recording] = &[
     one(Sfx::Stream, 0.55, WORLD_STREAM),
     one(Sfx::Surf, 0.6, WORLD_SURF),
     one(Sfx::Underwater, 0.5, WORLD_UNDERWATER),
+    // **A person whistling to call somebody**, one CC0 recording cut down
+    // to the call and cleaned of its room (`SOURCES.md`, Freesound 320140).
+    // A whistle made by a script was tried first, three times, and an ear
+    // caught it out every time -- noise, a bird, a rasp, plastic -- so it
+    // is a recording, as every other sound is. Three takes, for
+    // `next_variant`.
+    one(Sfx::Whistle, 0.55, PLAYER_WHISTLE),
     // **A piece of each pace, not a clop at a time.** A walk is four beats
     // in an uneven rhythm and a gallop three in a rush and a gap; timing
     // single hoof strikes from a speed would be a metronome of whichever

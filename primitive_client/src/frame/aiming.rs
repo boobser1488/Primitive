@@ -487,6 +487,13 @@ pub(crate) fn try_place_block(
         }
     }
 
+    // ...and a torch is not set up with its wad under water: the server's
+    // refusal (`wildfire::drowns_where_placed`) asked here so the torch never
+    // flickers onto a flooded wall and back into the hand.
+    if primitive_shared::wildfire::drowns_where_placed(block_id, target, |x, y, z| chunks.block_at(x, y, z)) == Some(true) {
+        return None;
+    }
+
     // ...and a bed needs its second cell, behind the first, on the same
     // terms. The server refuses it with a reason; asked here as well so a
     // bed that cannot go down is never sent. See `types::BED_HEAD`.

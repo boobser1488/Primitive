@@ -579,6 +579,28 @@ pub fn torch_rain_chance(id: BlockId, storm: bool) -> f32 {
     }
 }
 
+/// **What a lit torch in the hand or in the water becomes when the water
+/// closes over its flame**, or `None` for anything that is not a lit torch.
+///
+/// * **A twist of fibre is drowned**: the stick back with its black end
+///   (`BLOCK_TORCH_SPENT`), as the rain leaves it. Soaked grass is a wad
+///   nobody lights again; another wad of fibre is.
+/// * **A tarred wad is only put out**: the torch again, unlit and still
+///   tarred (`BLOCK_TORCH | TARRED`). Tallow, wax, resin and pitch shed water
+///   -- which is what they were smeared on for, and why a tarred torch does
+///   not get wet in a swim (`wet::gets_wet`) -- so the wad comes up whole and
+///   takes a flame at the next fire. What it had burnt it keeps
+///   (`Inventory::douse_torch`).
+///
+/// That difference is the decision: a flooded cave is crossed with a tarred
+/// torch, or not crossed with a light at all.
+pub fn doused_torch(id: BlockId) -> Option<BlockId> {
+    if !is_lit_torch(id) {
+        return None;
+    }
+    Some(if is_tarred_torch(id) { BLOCK_TORCH | TARRED } else { BLOCK_TORCH_SPENT })
+}
+
 /// The same life, counted in the units `BlockDef::durability` is counted
 /// in.
 ///

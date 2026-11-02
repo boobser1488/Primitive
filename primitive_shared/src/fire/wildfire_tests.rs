@@ -462,3 +462,53 @@ fn leaves_that_touch_nothing_solid_are_floating_and_leaves_on_a_twig_or_a_roof_a
     let unknown = |x, y, z| if x > 5 { None } else { look(x, y, z) };
     assert!(unsupported_leaves(unknown, (6, 12, 0), 2).is_empty(), "leaves at the edge of the loaded world fell");
 }
+
+// ---- torches and water ----
+
+#[test]
+fn water_puts_a_pole_out_where_it_stands_and_floats_a_wall_torch_off_lit_or_out() {
+    use crate::types::{BLOCK_STANDING_TORCH, BLOCK_WALL_TORCH, BLOCK_WALL_TORCH_OUT};
+    assert_eq!(doused(BLOCK_STANDING_TORCH_LIT), Some(Doused::OutInPlace(BLOCK_STANDING_TORCH_OUT)));
+    assert_eq!(doused(BLOCK_WALL_TORCH | (2 << VARIANT_SHIFT)), Some(Doused::FloatsOff), "a wall torch facing a way stayed on the wall");
+    assert_eq!(doused(BLOCK_WALL_TORCH_OUT), Some(Doused::FloatsOff), "a burnt-out wall torch held its cell against the flood");
+    for nothing in [BLOCK_STANDING_TORCH, BLOCK_STANDING_TORCH_OUT, BLOCK_CAMPFIRE_LIT, BLOCK_AIR] {
+        assert_eq!(doused(nothing), None, "{} was doused", crate::types::block_name(nothing));
+    }
+}
+
+#[test]
+fn water_reaches_a_wad_from_beside_at_the_top_quarter_and_from_over_at_once() {
+    assert!(!wad_under_water(0, false));
+    assert!(!wad_under_water(FLAME_EIGHTHS - 1, false), "water under the wad reached it");
+    assert!(wad_under_water(FLAME_EIGHTHS, false));
+    assert!(wad_under_water(1, true), "water standing on the cell left its wad dry");
+}
+
+#[test]
+fn a_torch_is_not_set_up_with_its_wad_under_water_and_is_beside_water_under_it() {
+    use crate::fluid;
+    use crate::types::{BLOCK_STONE, BLOCK_TORCH_LIT, BLOCK_WALL_TORCH, BLOCK_WATER};
+    // A pool at y = 1 to `depth`, all round the cell (0, 1, 0) and over
+    // nothing; the cell itself is air.
+    let pool = |depth: u8| {
+        move |x: i32, y: i32, z: i32| {
+            Some(if y == 1 && (x, z) != (0, 0) {
+                fluid::with_depth(depth)
+            } else if y < 1 {
+                BLOCK_STONE
+            } else {
+                BLOCK_AIR
+            })
+        }
+    };
+    assert_eq!(drowns_where_placed(BLOCK_WALL_TORCH, (0, 1, 0), pool(FLAME_EIGHTHS)), Some(true));
+    assert_eq!(drowns_where_placed(BLOCK_WALL_TORCH, (0, 1, 0), pool(FLAME_EIGHTHS - 1)), Some(false));
+    // A pole's flame is a cell up: the same pool is only at its foot.
+    assert_eq!(drowns_where_placed(BLOCK_STANDING_TORCH, (0, 1, 0), pool(fluid::SOURCE_DEPTH)), Some(false));
+    assert_eq!(drowns_where_placed(BLOCK_STANDING_TORCH, (0, 0, 0), pool(fluid::SOURCE_DEPTH)), Some(true), "a pole with its flame in the pool went up");
+    // Into the water itself.
+    assert_eq!(drowns_where_placed(BLOCK_WALL_TORCH, (1, 1, 0), pool(1)), Some(true), "a torch went into a film of water");
+    // Anything else is not a torch, whatever the water.
+    assert_eq!(drowns_where_placed(BLOCK_TORCH_LIT, (0, 1, 0), pool(fluid::SOURCE_DEPTH)), None);
+    assert_eq!(drowns_where_placed(BLOCK_WATER, (0, 1, 0), pool(fluid::SOURCE_DEPTH)), None);
+}

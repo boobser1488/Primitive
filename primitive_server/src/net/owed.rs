@@ -197,6 +197,9 @@ fn kind_of(message: &ServerMessage) -> Kind {
         | M::Blood { .. }
         | M::Staked { .. }
         | M::IceCracked { .. }
+        // A whistle heard late is a whistle from somewhere the friend has
+        // walked on from: an event, and dropped like one.
+        | M::Whistled { .. }
         | M::Caught { .. }
         | M::RackRefused { .. }
         | M::Lightning { .. }

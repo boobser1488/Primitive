@@ -1536,7 +1536,8 @@ pub struct GraphicsState {
     /// `None` -- every frame of a game without them, which then takes not
     /// one instruction of this.
     mod_passes: Option<crate::engine::mod_pass::ModPasses>,
-    surface: wgpu::Surface<'static>,
+    /// `None` for the headless renderer of the frame bench (`headless`).
+    surface: Option<wgpu::Surface<'static>>,
     /// The instance the surface came from.
     ///
     /// Kept because on Android the surface does not last as long as the
@@ -1924,6 +1925,12 @@ pub struct Scene<'a> {
     /// because only the near shadow picture has to follow it
     /// (`shadow::NearCache::figure_due`).
     pub own_figure_moved: bool,
+    /// How far the player's own figure moved at that build, in blocks: the
+    /// most any corner of it moved (`frame::scene::FigureShift`). A breath
+    /// is a thousandth of a block a frame, a stride or a swing tens of
+    /// them, and only the second is followed on every frame
+    /// (`shadow::NearCache::figure_due`).
+    pub own_figure_shift: f32,
     /// Whether the player's own figure is in `figure_shadow_mesh` at all:
     /// what keeps the hand out of the sun's map (`hand_reads_the_sun`).
     pub own_figure_casts: bool,
@@ -1976,7 +1983,31 @@ pub struct Scene<'a> {
 /// wrong by accident: `render` takes one of these and there is only one
 /// way to make one, which is to call `acquire` -- and calling `acquire`
 /// is what puts the wait at the top of the frame where it belongs.
-pub struct Frame(wgpu::SurfaceTexture);
+pub struct Frame(FrameTarget);
+
+/// What a frame is drawn into: the swapchain's image, or -- for the
+/// headless renderer of the frame bench (`GraphicsState::headless`) -- a
+/// texture of the window's size that nobody presents.
+enum FrameTarget {
+    Surface(wgpu::SurfaceTexture),
+    #[cfg_attr(not(test), allow(dead_code))]
+    Offscreen(wgpu::Texture),
+}
+
+impl FrameTarget {
+    fn texture(&self) -> &wgpu::Texture {
+        match self {
+            FrameTarget::Surface(output) => &output.texture,
+            FrameTarget::Offscreen(texture) => texture,
+        }
+    }
+
+    fn present(self) {
+        if let FrameTarget::Surface(output) = self {
+            output.present();
+        }
+    }
+}
 
 /// The depth format, re-exported here because this file is where every
 /// attachment and every pipeline that uses it is written.
@@ -2525,6 +2556,46 @@ impl GraphicsState {
         // desktop that opens on Balanced compiles its shaders once.
         lighting: crate::engine::lighting::Quality,
     ) -> anyhow::Result<Self> {
+        Self::build(Some(target.into()), size, assets_dir, vsync, anisotropy, msaa, resolution_scale, lighting).await
+    }
+
+    /// **The whole renderer with no window under it**, for the frame bench
+    /// (`frame_bench`): every pass, every pipeline and the GPU's own
+    /// timestamps, drawing into a texture that `acquire_offscreen` hands
+    /// out instead of a swapchain image.
+    ///
+    /// It exists because the owner's rule is that an agent never opens the
+    /// game's window, and every other way of timing a pass -- `draw_scene`
+    /// and the repros -- rebuilds the passes beside `render` rather than
+    /// running it, so a cost that lives in `render` itself (the culling, the
+    /// sub-draw lists, the binds, the encode) was measured nowhere.
+    ///
+    /// Rejected: a hidden window. It is still a window -- it takes the
+    /// focus on some desktops and a taskbar slot on all of them -- and
+    /// the swapchain it brings is the one part of the frame a bench
+    /// should not be waiting on.
+    #[cfg(test)]
+    pub(crate) async fn headless(
+        size: crate::platform::Size,
+        assets_dir: &Path,
+        anisotropy: u16,
+        msaa: u32,
+        lighting: crate::engine::lighting::Quality,
+    ) -> anyhow::Result<Self> {
+        Self::build(None, size, assets_dir, false, anisotropy, msaa, Some(1.0), lighting).await
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn build(
+        target: Option<wgpu::SurfaceTarget<'static>>,
+        size: crate::platform::Size,
+        assets_dir: &Path,
+        vsync: bool,
+        anisotropy: u16,
+        msaa: u32,
+        resolution_scale: Option<f32>,
+        lighting: crate::engine::lighting::Quality,
+    ) -> anyhow::Result<Self> {
         // **The environment before the settings, for the two settings a
         // device under test has to be asked about without a menu tap.**
         // A player who sets neither variable gets their own settings
@@ -2552,12 +2623,15 @@ impl GraphicsState {
             ..Default::default()
         });
 
-        let surface = instance.create_surface(target)?;
+        let surface = match target {
+            Some(target) => Some(instance.create_surface(target)?),
+            None => None,
+        };
 
         let adapter = instance
             .request_adapter(&wgpu::RequestAdapterOptions {
                 power_preference: wgpu::PowerPreference::HighPerformance,
-                compatible_surface: Some(&surface),
+                compatible_surface: surface.as_ref(),
                 force_fallback_adapter: false,
             })
             .await
@@ -2618,7 +2692,18 @@ impl GraphicsState {
             crate::engine::arena::ceiling(&device) / (1024 * 1024)
         );
 
-        let surface_caps = surface.get_capabilities(&adapter);
+        // Headless (`headless`), what this machine's swapchain offers when
+        // there is one: an sRGB eight-bit target, so the bench draws the
+        // pixels the window would.
+        let surface_caps = match &surface {
+            Some(surface) => surface.get_capabilities(&adapter),
+            None => wgpu::SurfaceCapabilities {
+                formats: vec![wgpu::TextureFormat::Bgra8UnormSrgb],
+                present_modes: vec![wgpu::PresentMode::Fifo],
+                alpha_modes: vec![wgpu::CompositeAlphaMode::Opaque],
+                usages: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+            },
+        };
         let surface_format = surface_caps
             .formats
             .iter()
@@ -2656,7 +2741,9 @@ impl GraphicsState {
             // the other half of the same fix.
             desired_maximum_frame_latency: 1,
         };
-        surface.configure(&device, &surface_config(&config, size));
+        if let Some(surface) = &surface {
+            surface.configure(&device, &surface_config(&config, size));
+        }
 
         // Asked of the adapter, not assumed: the counts a card offers
         // differ by format, and a pipeline built for a count the depth
@@ -3800,8 +3887,9 @@ impl ShadowPass<'_> {
         origin: Vec3,
         entities: Option<&DynamicMesh>,
         figures: Option<&DynamicMesh>,
+        timestamps: Option<wgpu::RenderPassTimestampWrites<'_>>,
     ) -> u32 {
-        self.draw_into(encoder, near, Some(near_globals), eye, origin, entities, figures, None)
+        self.draw_into(encoder, near, Some(near_globals), eye, origin, entities, figures, timestamps)
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -4075,8 +4163,7 @@ impl GraphicsState {
         // window. Handing the config straight over here is the bug that
         // would show up only for a player who changes vsync while the
         // resolution row is turned down -- see `surface_config`.
-        self.surface
-            .configure(&self.device, &surface_config(&self.config, self.size));
+        self.configure_surface(self.size);
         self.resolved_under.swapchain = self.sample_count;
     }
 
@@ -4144,13 +4231,12 @@ impl GraphicsState {
         size: crate::platform::Size,
     ) -> anyhow::Result<()> {
         let size = size.non_zero();
-        self.surface = self.instance.create_surface(target)?;
+        self.surface = Some(self.instance.create_surface(target)?);
         self.size = size;
         let drawn = render_size(size, scale_for(self.resolution_setting, size));
         self.config.width = drawn.width;
         self.config.height = drawn.height;
-        self.surface
-            .configure(&self.device, &surface_config(&self.config, size));
+        self.configure_surface(size);
         self.scene = create_scene_target(
             &self.device,
             &self.config,
@@ -4190,8 +4276,7 @@ impl GraphicsState {
         let drawn = render_size(new_size, scale_for(self.resolution_setting, new_size));
         self.config.width = drawn.width;
         self.config.height = drawn.height;
-        self.surface
-            .configure(&self.device, &surface_config(&self.config, new_size));
+        self.configure_surface(new_size);
         self.scene = create_scene_target(
             &self.device,
             &self.config,
@@ -4649,13 +4734,46 @@ impl GraphicsState {
         // what the pass resolves into, and an image that has taken one
         // count's resolves must not take another's. See `ResolvedUnder`.
         if self.surface_ready && self.resolved_under.swapchain_is_stale(self.sample_count, self.scene.is_some()) {
-            self.surface
-                .configure(&self.device, &surface_config(&self.config, self.size));
+            self.configure_surface(self.size);
             self.resolved_under.swapchain = self.sample_count;
         }
-        let output = self.surface.get_current_texture()?;
+        let Some(surface) = &self.surface else {
+            // A headless renderer has no swapchain to wait on; the frame
+            // bench asks `acquire_offscreen` instead.
+            return Err(wgpu::SurfaceError::Lost);
+        };
+        let output = surface.get_current_texture()?;
         self.acquire_time_last_frame = waited.elapsed();
-        Ok(Frame(output))
+        Ok(Frame(FrameTarget::Surface(output)))
+    }
+
+    /// `acquire` for the headless renderer (`headless`): waits for the
+    /// last frame the same way, then hands out a fresh texture of the
+    /// window's size to draw into in place of a swapchain image.
+    #[cfg(test)]
+    pub(crate) fn acquire_offscreen(&mut self) -> Frame {
+        if let Some(index) = self.last_submission.take() {
+            self.device.poll(wgpu::Maintain::WaitForSubmissionIndex(index));
+        }
+        let texture = self.device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("headless frame"),
+            size: wgpu::Extent3d { width: self.size.width, height: self.size.height, depth_or_array_layers: 1 },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: self.config.format,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+            view_formats: &[],
+        });
+        Frame(FrameTarget::Offscreen(texture))
+    }
+
+    /// The swapchain configured to `size` -- the window's, never the
+    /// frame's (`surface_config`) -- where there is a swapchain at all.
+    fn configure_surface(&self, size: crate::platform::Size) {
+        if let Some(surface) = &self.surface {
+            surface.configure(&self.device, &surface_config(&self.config, size));
+        }
     }
 
     pub fn render(
@@ -4676,6 +4794,7 @@ impl GraphicsState {
             figure_shadow_mesh,
             figures_moved,
             own_figure_moved,
+            own_figure_shift,
             own_figure_casts,
             entity_mesh,
             entities_moved,
@@ -4828,7 +4947,12 @@ impl GraphicsState {
         let near_plan = match (&light, &self.shadows) {
             (Some(light), Some(map)) => {
                 let for_figure = own_figure_near_only
-                    && self.near_cache.figure_due(f64::from(params.elapsed_seconds), shadow_drawn);
+                    && self.near_cache.figure_due(
+                        f64::from(params.elapsed_seconds),
+                        shadow_drawn,
+                        own_figure_shift,
+                        crate::engine::shadow::near_texel(self.shadow_radius, map.resolution),
+                    );
                 self.near_cache.plan(light, shadow_drawn || for_figure, camera_rel, map.resolution)
             }
             _ => None,
@@ -5082,7 +5206,7 @@ impl GraphicsState {
 
         let output = frame.0;
         let surface_view = output
-            .texture
+            .texture()
             .create_view(&wgpu::TextureViewDescriptor::default());
         // Where the frame is drawn: the scene texture when the
         // resolution is scaled down, and the swapchain itself when it
@@ -5124,10 +5248,10 @@ impl GraphicsState {
         // and all of it lives here. Put back below, the same way
         // `overlay_scratch` is.
         let mut gpu_timing = self.gpu_timing.take();
-        let (timestamp_writes, marks, sky_timestamps, shadow_timestamps, cloud_timestamps) =
+        let (timestamp_writes, marks, sky_timestamps, shadow_timestamps, cloud_timestamps, near_timestamps) =
             match gpu_timing.as_mut().and_then(|t| t.pass_writes()) {
-                Some(w) => (Some(w.main), w.marks, Some(w.sky), Some(w.shadow), Some(w.clouds)),
-                None => (None, None, None, None, None),
+                Some(w) => (Some(w.main), w.marks, Some(w.sky), Some(w.shadow), Some(w.clouds), Some(w.near)),
+                None => (None, None, None, None, None, None),
             };
         // Closes a stage: the GPU writes the mark when it reaches this
         // point in the pass, so the gap to the previous one is what that
@@ -5190,6 +5314,7 @@ impl GraphicsState {
                 origin,
                 entity_mesh,
                 figure_shadow_mesh,
+                near_timestamps,
             );
         }
 
@@ -6445,7 +6570,7 @@ impl GraphicsState {
             // Whether the shadow pass *ran*, not whether there are
             // shadows: on a frame that reads the kept picture its queries
             // were never written, and an unwritten query cannot be resolved.
-            timing.resolve(&mut encoder, self.sky_target.is_some(), shadow_drawn, clouds_marched);
+            timing.resolve(&mut encoder, self.sky_target.is_some(), shadow_drawn, clouds_marched, near_drawn.is_some());
         }
 
         // The frame, stretched over the window. Last of everything,
@@ -6489,7 +6614,7 @@ impl GraphicsState {
         // resolution scale. See `engine::mod_pass` for why here and not
         // inside the world.
         if let Some(passes) = &mut self.mod_passes {
-            draw_calls += passes.apply(&self.device, &self.queue, &mut encoder, &output.texture, &surface_view);
+            draw_calls += passes.apply(&self.device, &self.queue, &mut encoder, output.texture(), &surface_view);
         }
 
         self.draw_calls_last_frame = draw_calls;
@@ -6514,7 +6639,7 @@ impl GraphicsState {
             match crate::engine::capture::write_png(
                 &self.device,
                 &self.queue,
-                &output.texture,
+                output.texture(),
                 self.config.format,
                 // The *window*, because what is read back here is the
                 // swapchain: at a scaled resolution the frame has
@@ -7448,6 +7573,13 @@ mod lode_repro;
 #[cfg(test)]
 #[path = "leaf_distance_repro.rs"]
 mod leaf_distance_repro;
+
+/// Where a frame goes: the whole renderer run headless over a generated
+/// world, timed by the GPU's own stamps and the encode clock. A child so it
+/// can reach `render`'s state the way the repros do.
+#[cfg(test)]
+#[path = "frame_bench.rs"]
+mod frame_bench;
 
 /// Every kind of tree, alone, photographed. A child for the reason
 /// `lod_repro` is.

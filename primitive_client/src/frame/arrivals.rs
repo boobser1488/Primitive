@@ -468,6 +468,13 @@ pub(crate) fn drain_network(
                 frame::arms::picked_up(audio, block, glam::DVec3::new(at.0, at.1, at.2));
             }
 
+            // Somebody whistled -- or this player did, and hears it: the
+            // sound where it came from, and the mark at the edge
+            // (`ui::whistle`).
+            ServerMessage::Whistled { by, at } => {
+                remote_players.whistles.hear(audio, by, glam::DVec3::new(at.0, at.1, at.2), my_id);
+            }
+
             ServerMessage::InventoryState { inventory: mut state } => {
                 // Repaired before it is trusted: slot counts and stack
                 // limits change between versions, and this arrived over

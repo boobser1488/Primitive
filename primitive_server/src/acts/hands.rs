@@ -233,10 +233,16 @@ pub(crate) fn use_block(
         let (slot, lit) = {
             let mut state = handle.state.lock().unwrap_or_else(|e| e.into_inner());
             let slot = state.selected_slot;
-            (slot, state.inventory.light_torch(slot, primitive_shared::types::BLOCK_TORCH_LIT))
+            let lit = state.inventory.light_torch(slot, primitive_shared::types::BLOCK_TORCH_LIT);
+            // The pack changed, so the owner hears it (`send_inventory`):
+            // unmarked, the torch lit here stayed unlit in the hand on the
+            // player's own screen until something else changed the pack.
+            state.inventory_dirty |= lit;
+            (slot, lit)
         };
         if lit {
             held_slot_changed(ctx, handle.id, slot, Some(primitive_shared::types::BLOCK_TORCH_LIT));
+            crate::send_inventory(handle);
         }
         return;
     }

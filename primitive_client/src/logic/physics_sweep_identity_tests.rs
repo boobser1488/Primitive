@@ -50,6 +50,17 @@ fn partial_blocks() -> Vec<primitive_shared::types::BlockId> {
             primitive_shared::types::block_kind(id) != primitive_shared::types::BLOCK_CAIRN
                 || primitive_shared::campfire::campfire_rock(id) == 0
         })
+        // ...nor the five garments the clothing added (985-989), for the
+        // sheets' reason: set down they are partial like every garment, and
+        // five new ids strew a different world after them. Their boxes are
+        // the garments' one shape, already in this list many times over.
+        .filter(|&id| {
+            use primitive_shared::types as t;
+            !matches!(
+                t::block_kind(id),
+                t::BLOCK_GRASS_CAPE | t::BLOCK_WOOL_CLOAK | t::BLOCK_LEATHER_SHOES | t::BLOCK_QUILTED_JACKET | t::BLOCK_FUR_MITTENS
+            )
+        })
         .filter(|&id| {
             let mut boxes = Vec::new();
             primitive_shared::geometry::for_each_block_box(id, 0, 0, 0, |_, _, _| BLOCK_AIR, |lo, hi| boxes.push((lo, hi)));

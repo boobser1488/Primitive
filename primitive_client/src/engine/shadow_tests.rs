@@ -858,13 +858,58 @@ fn only_the_near_picture_follows_a_still_player_s_own_figure() {
     assert!(cache.figure_needs_main(eye.as_dvec3(), 16.0, 8192));
 }
 
-/// The near picture alone is retaken for the figure no more often than the
-/// main one is for anything that moves: once a thirtieth of the clock.
+/// How fast a breath moves the figure's furthest corner, in blocks a second:
+/// `player_pose::BREATH` radians at `BREATHS_PER_SECOND`, at its fastest,
+/// on an arm and a tool a block long -- rounded up.
+const BREATH_BLOCKS_A_SECOND: f32 = 0.05;
+
+/// A breathing figure keeps the old saving: the near picture alone is
+/// retaken for it no more often than the main one is for anything that
+/// moves, once a thirtieth of the clock.
 #[test]
-fn the_near_picture_follows_the_figure_thirty_times_a_second_at_any_frame_rate() {
+fn a_breathing_figure_is_retaken_thirty_times_a_second_at_any_frame_rate() {
     let mut near = NearCache::default();
-    let taken = (0..240).filter(|frame| near.figure_due(f64::from(*frame) / 240.0, false)).count();
+    let texel = near_texel(192.0, 8192);
+    let taken = (0..240)
+        .filter(|frame| near.figure_due(f64::from(*frame) / 240.0, false, BREATH_BLOCKS_A_SECOND / 240.0, texel))
+        .count();
     assert!((30..=31).contains(&taken), "{taken} pictures in a second at 240 frames");
+}
+
+/// "тень игрока двигается будто в 40 фпс": a walking figure's shadow is
+/// retaken on every frame it is drawn, at any frame rate, not on the clock's
+/// thirtieths.
+#[test]
+fn a_walking_figure_s_shadow_follows_it_on_every_frame() {
+    for (rate, resolution) in [(60u32, 8192u32), (144, 8192), (240, 8192), (144, 2048)] {
+        let mut near = NearCache::default();
+        let texel = near_texel(192.0, resolution);
+        // A walk, 4.3 blocks a second -- the slowest thing a player does
+        // that the eye follows across the ground.
+        let shift = 4.3 / rate as f32;
+        let taken = (0..rate)
+            .filter(|frame| near.figure_due(f64::from(*frame) / f64::from(rate), false, shift, texel))
+            .count();
+        assert_eq!(taken, rate as usize, "{taken} pictures in a second at {rate} frames, a {resolution} map");
+    }
+}
+
+/// The line between the two is where it says it is: a breath never moves
+/// the figure half a near texel in a thirtieth, so it is never followed
+/// frame by frame -- and a figure that has crept that far over several
+/// frames is retaken on the frame it gets there, not a thirtieth later.
+#[test]
+fn a_breath_never_reaches_half_a_near_texel_in_a_thirtieth() {
+    for resolution in [2048u32, 4096, 8192] {
+        let texel = near_texel(192.0, resolution);
+        assert!(BREATH_BLOCKS_A_SECOND / 30.0 < 0.5 * texel, "a breath crosses half a texel of {texel} blocks");
+    }
+    let mut near = NearCache::default();
+    let texel = near_texel(192.0, 8192);
+    assert!(near.figure_due(0.0, false, 0.0, texel), "the first frame has no picture of the figure");
+    let creep = 0.2 * texel;
+    let taken: Vec<bool> = (1..4).map(|frame| near.figure_due(f64::from(frame) * 0.001, false, creep, texel)).collect();
+    assert_eq!(taken, [false, false, true], "retaken on the frame the drift passed half a texel");
 }
 
 /// With the main picture retaken thirty times a second for an animal, the
@@ -877,7 +922,7 @@ fn a_main_picture_taken_this_thirtieth_is_the_figure_s_picture_too() {
     let mut extra = 0;
     for frame in 0..240u32 {
         let main = frame == 0 || tick(frame) > tick(frame - 1);
-        extra += usize::from(near.figure_due(f64::from(frame) / 240.0, main));
+        extra += usize::from(near.figure_due(f64::from(frame) / 240.0, main, BREATH_BLOCKS_A_SECOND / 240.0, near_texel(192.0, 8192)));
     }
     assert_eq!(extra, 0, "the figure took {extra} near pictures of its own beside the main one's");
 }

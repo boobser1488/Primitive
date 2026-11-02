@@ -1767,6 +1767,9 @@ pub static SOUNDS: &[(&str, &[u8])] = &[
     ("world/surf_3.ogg", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/sounds/world/surf_3.ogg"))),
     ("world/surf_4.ogg", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/sounds/world/surf_4.ogg"))),
     ("world/underwater_1.ogg", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/sounds/world/underwater_1.ogg"))),
+    ("player/whistle_1.ogg", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/sounds/player/whistle_1.ogg"))),
+    ("player/whistle_2.ogg", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/sounds/player/whistle_2.ogg"))),
+    ("player/whistle_3.ogg", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/sounds/player/whistle_3.ogg"))),
     ("world/underwater_2.ogg", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/sounds/world/underwater_2.ogg"))),
     ("world/underwater_3.ogg", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/sounds/world/underwater_3.ogg"))),
 ];

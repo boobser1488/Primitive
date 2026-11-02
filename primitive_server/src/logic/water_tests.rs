@@ -3549,3 +3549,103 @@ fn a_full_hollow_log_drains_through_its_open_end_and_loses_nothing() {
     assert!(world.held_at(0, 1, 0) < fluid::SOURCE_DEPTH, "no water left the log through its open end");
     assert!(fluid::depth(world.get(1, 1, 0)) > 0, "nothing ran out of the log's end");
 }
+
+// ---- torches, and the water that reaches them (`douse_round`) ----
+
+/// A torch's cell at (0, 2, 0) shut in on every side but +x, and beside it at
+/// (1, 2, 0) a shaft one cell across with a floor, which `poured` eighths
+/// fall into from the cell over it. What is at (0, 1, 0) and under is the
+/// caller's: a pole's foot, or stone under a wall torch.
+fn a_shaft_beside(torch: BlockId, foot: BlockId, poured: u8) -> (TestWorld, Water) {
+    use primitive_shared::fluid;
+    let world = floored();
+    world.put(0, 1, 0, foot);
+    world.put(0, 2, 0, torch);
+    for (x, y, z) in [(-1, 2, 0), (0, 2, 1), (0, 2, -1), (0, 3, 0), (1, 1, 0), (2, 2, 0), (1, 2, 1), (1, 2, -1), (2, 3, 0), (1, 3, 1), (1, 3, -1), (1, 4, 0)] {
+        world.put(x, y, z, BLOCK_STONE);
+    }
+    world.put(1, 3, 0, fluid::with_depth(poured));
+    let mut sim = Water::new();
+    sim.on_block_changed(1, 3, 0);
+    (world, sim)
+}
+
+#[test]
+fn water_rising_to_a_standing_torchs_flame_puts_it_out_on_its_pole() {
+    use primitive_shared::types::{BLOCK_STANDING_TORCH, BLOCK_STANDING_TORCH_LIT, BLOCK_STANDING_TORCH_OUT};
+    let (world, mut sim) = a_shaft_beside(BLOCK_STANDING_TORCH_LIT, BLOCK_STANDING_TORCH, primitive_shared::fluid::SOURCE_DEPTH);
+    settle(&mut sim, &world, 400);
+    assert_eq!(world.get(0, 2, 0), BLOCK_STANDING_TORCH_OUT, "a pole with water to the brim of its flame burns on");
+    assert_eq!(world.get(0, 1, 0), BLOCK_STANDING_TORCH, "the pole under the flame went with it");
+    assert!(sim.take_carried().is_empty(), "a pole driven into the ground floated off");
+}
+
+#[test]
+fn water_a_hand_deep_beside_a_standing_torchs_flame_leaves_it_alight() {
+    use primitive_shared::types::{BLOCK_STANDING_TORCH, BLOCK_STANDING_TORCH_LIT};
+    let (world, mut sim) = a_shaft_beside(BLOCK_STANDING_TORCH_LIT, BLOCK_STANDING_TORCH, primitive_shared::wildfire::FLAME_EIGHTHS - 2);
+    settle(&mut sim, &world, 400);
+    assert_eq!(world.get(0, 2, 0), BLOCK_STANDING_TORCH_LIT, "water under the wad put the flame out");
+}
+
+#[test]
+fn water_filling_the_foot_of_a_standing_torch_leaves_its_flame_alight() {
+    use primitive_shared::fluid;
+    use primitive_shared::types::{BLOCK_STANDING_TORCH, BLOCK_STANDING_TORCH_LIT};
+    // The pole's foot at (0, 1, 0) beside a cell the water falls into whole.
+    let world = floored();
+    world.put(0, 1, 0, BLOCK_STANDING_TORCH);
+    world.put(0, 2, 0, BLOCK_STANDING_TORCH_LIT);
+    for (x, y, z) in [(2, 1, 0), (1, 1, 1), (1, 1, -1), (2, 2, 0), (1, 2, 1), (1, 2, -1), (1, 3, 0)] {
+        world.put(x, y, z, BLOCK_STONE);
+    }
+    world.put(1, 2, 0, fluid::with_depth(fluid::SOURCE_DEPTH));
+    let mut sim = Water::new();
+    sim.on_block_changed(1, 2, 0);
+    settle(&mut sim, &world, 400);
+    assert_eq!(fluid::depth(world.get(1, 1, 0)), fluid::SOURCE_DEPTH, "the water did not come down to the foot");
+    assert_eq!(world.get(0, 2, 0), BLOCK_STANDING_TORCH_LIT, "water at the foot of a pole put out the flame a cell over it");
+}
+
+#[test]
+fn water_over_a_standing_torchs_flame_puts_it_out() {
+    use primitive_shared::fluid;
+    use primitive_shared::types::{BLOCK_STANDING_TORCH, BLOCK_STANDING_TORCH_LIT, BLOCK_STANDING_TORCH_OUT};
+    let world = floored();
+    world.put(0, 1, 0, BLOCK_STANDING_TORCH);
+    world.put(0, 2, 0, BLOCK_STANDING_TORCH_LIT);
+    // A cell of water falling onto the flame's top, free to spread across
+    // it once there.
+    world.put(0, 4, 0, fluid::with_depth(fluid::SOURCE_DEPTH));
+    for (x, z) in [(1, 0), (-1, 0), (0, 1), (0, -1)] {
+        world.put(x, 2, z, BLOCK_STONE);
+    }
+    let mut sim = Water::new();
+    sim.on_block_changed(0, 4, 0);
+    settle(&mut sim, &world, 400);
+    assert_eq!(world.get(0, 2, 0), BLOCK_STANDING_TORCH_OUT, "a flame with water standing on it burns on");
+}
+
+#[test]
+fn water_rising_to_a_wall_torchs_wad_floats_it_off_as_the_stick_and_floods_its_cell() {
+    use primitive_shared::types::{is_liquid, BLOCK_TORCH_SPENT, BLOCK_WALL_TORCH};
+    let (world, mut sim) = a_shaft_beside(BLOCK_WALL_TORCH, BLOCK_STONE, primitive_shared::fluid::SOURCE_DEPTH);
+    settle(&mut sim, &world, 400);
+    assert!(is_liquid(world.get(0, 2, 0)), "the torch's cell is {:?}, not the flood", world.get(0, 2, 0));
+    let carried = sim.take_carried();
+    assert_eq!(carried.len(), 1, "one torch, and not one stick out of it: {carried:?}");
+    assert_eq!((carried[0].at, carried[0].block), ((0, 2, 0), BLOCK_TORCH_SPENT));
+}
+
+#[test]
+fn water_a_hand_deep_beside_a_wall_torch_runs_up_to_it_and_does_not_write_over_it() {
+    use primitive_shared::fluid;
+    use primitive_shared::types::BLOCK_WALL_TORCH;
+    // The flood used to take the first eighth into the torch's cell and the
+    // torch with it, stick and all.
+    let (world, mut sim) = a_shaft_beside(BLOCK_WALL_TORCH, BLOCK_STONE, primitive_shared::wildfire::FLAME_EIGHTHS - 2);
+    settle(&mut sim, &world, 400);
+    assert_eq!(world.get(0, 2, 0), BLOCK_WALL_TORCH, "water under the wad took the torch off the wall");
+    assert_eq!(fluid::depth(world.get(1, 2, 0)), primitive_shared::wildfire::FLAME_EIGHTHS - 2, "the shaft's water went somewhere");
+    assert!(sim.take_carried().is_empty(), "something was carried off");
+}

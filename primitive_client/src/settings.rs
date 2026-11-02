@@ -351,8 +351,8 @@ pub struct ClientSettings {
     pub ui_scale: f32,
     /// How far out, in chunks, leaves are drawn see-through; past it a
     /// canopy is a solid shell drawn in the opaque pass.
-    /// `lod::LEAVES_SEE_THROUGH_EVERYWHERE` is no limit, zero is solid
-    /// everywhere. See `lod::leaves_see_through_at` for why the line is
+    /// Zero is solid everywhere and eight the most there is
+    /// (`TRANSPARENT_LEAVES_STOPS` says why). See `lod::leaves_see_through_at` for why the line is
     /// decided at the mesher.
     ///
     /// **This was a switch, and the switch's note is kept below**, because
@@ -939,6 +939,13 @@ pub enum Emits {
     /// a level (`frame::arms::Thumbs`), and **on the glass only while there
     /// is a shield in the belt** (`touch::Touch::set_holding`).
     Guard,
+    /// **The crouch, toggled** (`physics::Player::crouch_key`): the rein key
+    /// on foot, under a thumb. Not `Key(C)` for `Guard`'s reason -- a
+    /// button that sent C would stop crouching the day the player moved the
+    /// crouch to another key -- so it sends whatever the rein key is bound
+    /// to (`frame::events::glass_button_event`). Off the glass in the
+    /// saddle (`touch::Holding::riding`), where the act button is the rein.
+    Crouch,
     /// **The act button: the bow, or the careful dig, by what is at hand**
     /// (`platform::touch::ActOnGlass`).
     ///
@@ -1027,6 +1034,7 @@ impl Emits {
             // `texture::GLYPHS` -- so it is three of them.
             Emits::More => "...",
             Emits::Guard => "SHIELD",
+            Emits::Crouch => "CROUCH",
             Emits::Act => "BOW/DIG UP",
             Emits::Key(key) => crate::ui::keybinds::key_name(key),
         }
@@ -1056,6 +1064,7 @@ impl Emits {
             Emits::Key(Key::KeyB) => Msg::ThumbRecipes,
 
             Emits::Guard => Msg::ThumbGuard,
+            Emits::Crouch => Msg::ThumbCrouch,
             Emits::Act => Msg::ThumbAct,
             _ => return self.label(),
         };
@@ -1397,6 +1406,35 @@ impl Default for TouchLayout {
                 in_wheel: false,
                 radius: MOD_BUTTON,
             },
+            // ## The crouch -- "сделай функцию присесть на c"
+            //
+            // **Beside SHIFT, at its size, and not beside JUMP**, where it
+            // was first asked to stand. Every spot round JUMP is spoken for
+            // and written down where it is: the column beside it is the act
+            // button and the shield, the row over PACK is past the 55% a
+            // thumb swinging from the corner reaches
+            // (`the_buttons_pressed_while_moving_are_the_ones_under_the_thumb`),
+            // and the column beyond is the stick's ring on a phone held
+            // upright. Beside SHIFT it is with the other thing that changes
+            // how the body walks, under the thumb that walks: a crouch is
+            // toggled, so the left thumb leaves the stick for a tap and is
+            // back on it at once -- and the right thumb, which aims and
+            // digs, never has to come off what it is doing to stalk.
+            Spot {
+                emits: Emits::Crouch,
+                corner: Corner::BottomLeft,
+                inset: (
+                    MARGIN + MOD_BUTTON * 3.0 + crate::ui::hud::frame_overhang(MOD_BUTTON) * 2.0 + 0.03,
+                    MARGIN
+                        + RING * 2.0
+                        + crate::ui::hud::frame_overhang(RING)
+                        + crate::ui::hud::frame_overhang(MOD_BUTTON)
+                        + 0.02
+                        + MOD_BUTTON,
+                ),
+                in_wheel: false,
+                radius: MOD_BUTTON,
+            },
             // ## The shield, and the act button: beside the thumb that fights
             //
             // **On the glass only while there is something to raise, to draw
@@ -1507,7 +1545,7 @@ impl TouchLayout {
     /// One placement per `touch::Control`. Indexed against
     /// `Control::ALL`, which nothing in the type system enforces, so a
     /// test in `touch` checks the two agree.
-    pub const BUTTONS: usize = 10;
+    pub const BUTTONS: usize = 11;
 
     /// Whether two arrangements are the same one.
     ///
@@ -1536,9 +1574,17 @@ fn default_transparent_leaves_chunks() -> i32 {
 }
 
 /// The stops the see-through leaves row walks, in chunks: solid
-/// everywhere, then out to sixteen, then no limit.
-pub const TRANSPARENT_LEAVES_STOPS: [i32; 9] =
-    [0, 2, 3, 4, 6, 8, 12, 16, crate::engine::lod::LEAVES_SEE_THROUGH_EVERYWHERE];
+/// everywhere, then out to eight and no further.
+///
+/// **Eight is the ceiling, and ULTRA's step too.** There were three more
+/// stops, twelve, sixteen and no limit, and ULTRA stood on the last: the
+/// owner's wood at ULTRA spent 4.8 ms of a 7.7 ms frame in the cut-out
+/// pass (`frame_bench`, GTX 1050 Ti, 1080p, MSAA 4), most of it far crowns
+/// whose holes are under a pixel past six chunks (`lod::CROWN_INSIDES_CHUNKS`
+/// has the arithmetic). Offered the trade, the owner chose it: "поставь
+/// лимит до 8 чанков". A saved file with twelve, sixteen or no limit is
+/// read as eight (`nearest_stop` in `sanitize`).
+pub const TRANSPARENT_LEAVES_STOPS: [i32; 6] = [0, 2, 3, 4, 6, 8];
 
 fn default_relief_chunks() -> i32 {
     // A phone opens on LOW, and LOW's line is two chunks for the plants'
@@ -2492,7 +2538,7 @@ impl Preset {
                 lod_distance_chunks: 0,
                 lod_quality: Lod::Fine,
                 cloudiness: 0.45,
-                transparent_leaves_chunks: crate::engine::lod::LEAVES_SEE_THROUGH_EVERYWHERE,
+                transparent_leaves_chunks: 8,
                 relief_chunks: 4,
                 grass_reach: Reach::Far,
                 wind_sway: Sway::Full,

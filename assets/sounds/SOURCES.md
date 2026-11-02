@@ -2452,3 +2452,18 @@ a horror film's stab and which the player called bad.
 | `world/underwater_1.ogg` | 20.00-23.20 s |
 | `world/underwater_2.ogg` | 150.00-153.20 s |
 | `world/underwater_3.ogg` | 300.00-303.20 s |
+
+## Freesound 320140: Attention Whistle
+
+- Author: OwlStorm (freesound.org)
+- Page: https://freesound.org/people/OwlStorm/sounds/320140/
+- Download: https://cdn.freesound.org/previews/320/320140_140737-hq.mp3 (the page's high-quality preview; the original needs an account, and none was used)
+- Licence: CC0 1.0 (the page says "Creative Commons 0" and links creativecommons.org/publicdomain/zero/1.0; checked when it was downloaded)
+- Chosen by the owner out of seventeen calling whistles fetched from Freesound and Wikimedia Commons, and after three rounds of a whistle made by a script that was heard as noise, a bird, a rasp and plastic in turn. The rest had breath in the microphone, a mouth smacking or a room under them ("либо в микрофон дует, либо чавкает", "тут везде фон и шум").
+- Cut at 0.115-0.600 s, the call alone ("fwee-oo-eet", 1.5-1.9 kHz). **Not only cut but isolated**: the owner asked for it fitted "по звуку, эхо и прочему", so the room's echo, the breath before it and the knock after it -- all spread across the spectrum -- were taken out by keeping only a band round the whistle's own pitch line and its second partial (tracked frame by frame, a Gaussian 140 Hz wide), then eased in over 15 ms and out over 45 ms and peak-normalised. A gentler cut (high- and low-pass only, the echo kept) was offered beside it and not chosen. Two takes are the same call resampled 3.5 % higher and lower, pitch and pace together as another breath would be, so two whistles in a row are not one clip twice. 32 kHz mono, Vorbis -q 3.
+
+| file | cut from |
+|---|---|
+| `player/whistle_1.ogg` | 0.115-0.600 s |
+| `player/whistle_2.ogg` | 0.115-0.600 s, 3.5 % higher |
+| `player/whistle_3.ogg` | 0.115-0.600 s, 3.5 % lower |

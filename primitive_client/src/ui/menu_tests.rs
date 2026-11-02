@@ -3934,9 +3934,9 @@ fn the_leaf_and_stone_distance_rows_are_pressed_where_they_are_drawn_and_walk_th
         assert_eq!(menu.click(), Some(wanted), "pressing the middle of {row:?}'s button pressed something else");
     }
 
-    // The leaves walk from solid everywhere to see-through everywhere
-    // and stop at both ends, showing words at the ends and chunks
-    // between.
+    // The leaves walk from solid everywhere out to eight chunks -- the
+    // most there is (`TRANSPARENT_LEAVES_STOPS`) -- and stop at both ends,
+    // showing a word at the solid end and chunks after it.
     let mut settings = fixture.settings.clone();
     settings.transparent_leaves_chunks = 0;
     assert_eq!(Setting::TransparentLeaves.value(&settings), settings.language.text(Msg::Off));
@@ -3947,8 +3947,8 @@ fn the_leaf_and_stone_distance_rows_are_pressed_where_they_are_drawn_and_walk_th
         Setting::TransparentLeaves.step(&mut settings, 1);
         shown.push(settings.transparent_leaves_chunks);
     }
-    assert_eq!(settings.transparent_leaves_chunks, crate::engine::lod::LEAVES_SEE_THROUGH_EVERYWHERE);
-    assert_eq!(Setting::TransparentLeaves.value(&settings), settings.language.text(Msg::Everywhere));
+    assert_eq!(settings.transparent_leaves_chunks, 8);
+    assert_eq!(Setting::TransparentLeaves.value(&settings), format!("8 {}", settings.language.text(Msg::Chunks)));
     assert!(shown.windows(2).all(|w| w[0] <= w[1]), "the row went backwards: {shown:?}");
     settings.transparent_leaves_chunks = 6;
     assert_eq!(Setting::TransparentLeaves.value(&settings), format!("6 {}", settings.language.text(Msg::Chunks)));

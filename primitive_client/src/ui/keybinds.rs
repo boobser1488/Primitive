@@ -32,12 +32,18 @@ pub enum Action {
     Right,
     Jump,
     Sprint,
-    /// **On a horse: walk, and get down.** Held with forward, the horse
-    /// walks rather than trots (`horse::Gait`); pressed with the horse
-    /// standing, the rider gets off. A key of its own because the two it
-    /// might have borrowed are the horse's: the jump key jumps it and the
-    /// sprint key gallops it. On foot it does nothing -- see `Keybinds`'s
-    /// note on keys that mean something only somewhere.
+    /// **On a horse: walk, and get down. On foot: crouch.** Held with
+    /// forward, the horse walks rather than trots (`horse::Gait`); pressed
+    /// with the horse standing, the rider gets off. A key of its own because
+    /// the two it might have borrowed are the horse's: the jump key jumps it
+    /// and the sprint key gallops it. On foot it is the crouch, toggled
+    /// (`physics::Player::crouch_key`) -- C is where a crouch lives in every
+    /// game that has one, and a rider's feet are in the stirrups, so the two
+    /// never mean something at once. **One action and not two on one key**:
+    /// the bindings give a key to one action (a second on the same key is
+    /// dead), and a crouch rebound away from the reins would have been a
+    /// rebinding nobody asked for. The setting's name stays `rein`, so every
+    /// settings file keeps its key.
     Rein,
     /// Held to lay a *single layer* of loose material instead of a
     /// whole block. See `types::layer_placement`.
@@ -115,6 +121,10 @@ pub enum Action {
     /// why Enter is not rebindable -- but Enter is under the right hand
     /// and a player walking with WASD reaches the box with the left.
     Chat,
+    /// **Two notes through the lips**, for a friend to find you by
+    /// (`ui::whistle`). H, which nothing else had, under the right edge of
+    /// the left hand: reached without letting go of the walk.
+    Whistle,
     /// The chat box, opened with a `/` already in it: the command line.
     ///
     /// Its own key rather than T and then a slash, because the commands
@@ -125,7 +135,7 @@ pub enum Action {
 
 impl Action {
     /// Every action, in the order the controls screen lists them.
-    pub const ALL: [Action; 22] = [
+    pub const ALL: [Action; 23] = [
         Action::Forward,
         Action::Back,
         Action::Left,
@@ -147,6 +157,7 @@ impl Action {
         Action::Guard,
         Action::FreeLook,
         Action::Chat,
+        Action::Whistle,
         Action::Command,
     ];
 
@@ -181,6 +192,7 @@ impl Action {
             Action::Guard => Msg::Guard,
             Action::FreeLook => Msg::FreeLook,
             Action::Chat => Msg::OpenChat,
+            Action::Whistle => Msg::Whistle,
             Action::Command => Msg::OpenCommand,
         }
     }
@@ -209,6 +221,7 @@ impl Action {
             Action::Guard => "guard",
             Action::FreeLook => "free_look",
             Action::Chat => "chat",
+            Action::Whistle => "whistle",
             Action::Command => "command",
         }
     }
@@ -248,6 +261,7 @@ impl Action {
             Action::Guard => KeyCode::KeyV,
             Action::FreeLook => KeyCode::AltLeft,
             Action::Chat => KeyCode::KeyT,
+            Action::Whistle => KeyCode::KeyH,
             // Where the slash is printed on the board the labels come
             // from. On a Russian layout that key types a full stop; the
             // box gets a `/` whatever the layout, because it is put there
