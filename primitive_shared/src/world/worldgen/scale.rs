@@ -861,7 +861,7 @@ impl WorldGen {
 
     /// Where a cell's group would be and what kind it is, from hashes alone:
     /// `None` for the cells that have none, which is most of them.
-    fn island_candidate(&self, cell_x: i32, cell_z: i32) -> Option<(i32, i32, bool)> {
+    pub(super) fn island_candidate(&self, cell_x: i32, cell_z: i32) -> Option<(i32, i32, bool)> {
         let salt = self.seed.wrapping_add(0x151A_4D00);
         let roll = hash2(self.wrap_cell(cell_x, ISLAND_CELL), cell_z, salt) % ISLAND_ROLL;
         let archipelago = roll < ARCHIPELAGO_ROLLS;
@@ -877,7 +877,7 @@ impl WorldGen {
 
     /// The group of a cell, if its centre is over the abyss; remembered per
     /// thread, like a lake.
-    fn island_group(&self, cell_x: i32, cell_z: i32, (x, z, archipelago): (i32, i32, bool)) -> Option<IslandGroup> {
+    pub(super) fn island_group(&self, cell_x: i32, cell_z: i32, (x, z, archipelago): (i32, i32, bool)) -> Option<IslandGroup> {
         let key = (self.key(), cell_x, cell_z);
         let known = ISLAND_GROUPS.with(|store| store.borrow().tiles.get(&key).copied());
         if let Some(group) = known {
@@ -1595,6 +1595,10 @@ impl WorldGen {
         self.scale == Scale::Regional
             || hash2(self.wrap_cell(cell_x, EARTH_POND_CELL), cell_z, self.seed.wrapping_add(0x90D5)).is_multiple_of(POND_SHARE)
             || self.head_lake(cell_x, cell_z).is_some()
+            // A tarn or a crater lake is always tried (`glacial`,
+            // `volcanoes`), and every cell of the scoured lake country is.
+            || self.ice_fire_pond(cell_x, cell_z).is_some()
+            || (self.ice_and_fire() && self.scoured(cell_x * EARTH_POND_CELL + EARTH_POND_CELL / 2, cell_z * EARTH_POND_CELL + EARTH_POND_CELL / 2))
     }
 
     /// **A lake at the head of a river**, in the `Catchments` edition: the
@@ -1660,6 +1664,12 @@ impl WorldGen {
         let radius = EARTH_POND_SMALLEST + (f64::from(EARTH_POND_LARGEST - EARTH_POND_SMALLEST) * even * even).round() as i32;
         let depth = EARTH_POND_SHALLOWEST
             + (hash2(self.wrap_cell(cell_x, EARTH_POND_CELL), cell_z, salt ^ 0xD3E9) % (EARTH_POND_DEEPEST - EARTH_POND_SHALLOWEST + 1) as u32) as i32;
+        // On a cirque's floor or a crater's, where the cell has one: the
+        // pond at the floor's middle, as wide as the floor lets its rim lie
+        // flat, and as deep as a tarn is.
+        if let Some((x, z, wide)) = self.ice_fire_pond(cell_x, cell_z) {
+            return (x, z, wide, EARTH_POND_DEEPEST);
+        }
         // At a river's head, where the cell has one (`head_lake`): the pond
         // upstream of the spring by its own width and a little, kept inside
         // the cell's play like any other, and not moved at all if keeping it

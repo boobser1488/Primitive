@@ -7332,6 +7332,11 @@ mod gen_repro;
 #[cfg(test)]
 #[path = "catchment_repro.rs"]
 mod catchment_repro;
+/// A fjord and a volcano photographed from the ground (`worldgen::glacial`,
+/// `worldgen::volcanoes`). A child for the reason `lod_repro` is.
+#[cfg(test)]
+#[path = "icefire_repro.rs"]
+mod icefire_repro;
 
 /// The heat haze photographed over a desert at noon and over a campfire,
 /// before and after the haze pass. A child for the reason `lod_repro` is.

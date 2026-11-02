@@ -1775,6 +1775,13 @@ mod coasts;
 /// Its tests, apart for `surface_metal_tests`' reason.
 #[cfg(test)]
 mod coasts_tests;
+/// The country the ice made -- troughs, cirques and their tarns, fjords,
+/// moraines, erratics, the scoured lake country -- on a planet of the
+/// `Catchments` edition. See its module note.
+mod glacial;
+/// Stratovolcanoes on the arcs, shields on the ocean islands, lava fields and
+/// cinder cones, on a planet of the `Catchments` edition. See its module note.
+mod volcanoes;
 
 /// **Where a planet's world is cut from its planet**: the planet column
 /// that is the world's (0, 0), the latitude the world reckons from, and the
@@ -5021,11 +5028,31 @@ impl WorldGen {
         // under water. The island field is only ever over the open sea's out
         // past the shelf, where no river reaches either, so there is no seam.
         let (height, valley) = if island { (land_height, 0.0) } else { self.cut_rivers(gx, gz, land_height) };
+        // **No river through a volcano** (`volcanoes::volcanic_cover`): the
+        // network's ground does not know the cone is there, and a channel
+        // cut to the sea's level through a cone two hundred blocks high is a
+        // slot no river made. It ends at the foot, as at the ice below.
+        //
+        // ...and no cliff lifted onto one: a cone standing out of the sea is
+        // inside the coast's rocky country by the spline, and the lift
+        // (`rocky_coast_height`) stood its crater floor up a dozen blocks
+        // toward its rim and left a slot down its flank along the line of the
+        // river it had faded -- the lift takes itself out of a valley, and the
+        // faded river's valley was still a valley to it. The coast is told
+        // the cone is a valley it keeps out of.
+        let (height, valley) = match self.volcanic_cover(gx, gz) {
+            cover if cover > 0.0 => (height + (land_height - height) * cover, valley.max(cover)),
+            _ => (height, valley),
+        };
         // **A planet's rocky coasts** (`coasts`): the cliff's lift and the
         // platform at its foot, after the rivers so a river comes out through
         // the cliffs rather than being cut down into a plateau the masks
         // would have read as high ground. The ground as it was anywhere else.
         let height = self.rocky_coast_height(gx, gz, land_height, height, valley, island);
+        // **The fjords** (`glacial::fjord_ground`), after the cliffs, which
+        // would otherwise stand across their mouths: a drowned trough is cut
+        // through the coast, not lifted with it.
+        let height = if island { height } else { self.fjord_ground(gx, gz, height) };
         // **The rivers end at the ice.** A channel is cut down to the sea's
         // level, and the ice sheet stands only a few blocks over it, so a
         // river followed north would have cut a frozen trench across the cap
@@ -5091,6 +5118,23 @@ impl WorldGen {
     /// the country the river runs through, not the channel it cut, whose
     /// floor is level at the sea.
     fn land_before_rivers(&self, gx: i32, gz: i32) -> (f64, bool) {
+        let (ground, island) = self.laid_land(gx, gz);
+        // **The ice's work and the volcanoes'**, on the country as it was laid
+        // and before the rivers, so a river crosses a moraine through a gap
+        // and runs on a trough's floor (`glacial`, `volcanoes`). Nothing in
+        // any world but the newest edition's.
+        if !self.ice_and_fire() {
+            return (ground, island);
+        }
+        (self.volcanic_ground(gx, gz, self.glacial_ground(gx, gz, ground)), island)
+    }
+
+    /// The ground before the rivers, as the relief, the ranges, the tables,
+    /// the dunes and the ice sheet lay it: `land_before_rivers` without the
+    /// ice's landforms and the volcanoes, which are judged against it -- a
+    /// cirque's floor is cut below the flank it was there, and a cone stands
+    /// on the country it was built on.
+    fn laid_land(&self, gx: i32, gz: i32) -> (f64, bool) {
         let basin = self.basin(gx, gz);
         // The continent field, and an island's where one raises it: what
         // `continent_on` answers, taken apart so the rivers can be told.
@@ -5552,7 +5596,12 @@ impl WorldGen {
         }
         let (cx, cz, radius, depth) = self.lake_candidate(cell_x, cell_z);
         let centre = self.terrain_height(cx, cz);
-        if !(LAKE_MIN_WATER..=SEA_LEVEL + 75).contains(&centre) {
+        // **A tarn and a crater lake stand high**: a pond of the lowland is
+        // refused over seventy-five blocks, and these are the two lakes that
+        // are only ever up there. Everything else about the proof is the
+        // same -- the rim read, its lowest the water.
+        let highest = if self.ice_fire_pond(cell_x, cell_z).is_some() { MAX_HEIGHT } else { SEA_LEVEL + 75 };
+        if !(LAKE_MIN_WATER..=highest).contains(&centre) {
             return None;
         }
         // The rim is judged from the furthest the shore can wander to,
@@ -5735,6 +5784,12 @@ impl WorldGen {
         // are the roots of mountains, andesite the lava of high peaks, tuff
         // the ash under a dead forest.
         let region = if ground_on() { self.fbm(&self.strata_noise, gx as f64 - 3301.0, gz as f64 + 4409.0, 0.0045, 1) } else { -0.2 };
+        // **A volcano is its own rock to its summit** (`volcanoes`): no granite
+        // line is asked of a cone, a cinder cone or a flow, and the rock goes
+        // down through all of what the volcano built.
+        if let Some((rock, thickness)) = self.volcanic_rock(gx, gz) {
+            return (rock, thickness + swing(3.0), i32::MAX);
+        }
         use crate::types::{
             BLOCK_ANDESITE, BLOCK_CHALK, BLOCK_DIORITE, BLOCK_DOLOMITE, BLOCK_GNEISS, BLOCK_MARBLE, BLOCK_QUARTZITE,
             BLOCK_SHALE, BLOCK_TUFF,
@@ -5744,7 +5799,13 @@ impl WorldGen {
         // sandstone -- a dune sea is what lies on a basin, whatever is under.
         if self.catchments() && biome != Biome::Desert {
             if let Some(rock) = self.province_rock(gx, gz, biome, region) {
-                return (rock, 12 + swing(3.0), granite_from);
+                // **And an arc's peaks and an island's are lava, not
+                // granite**: a granite line over an andesite range put granite
+                // on every summit of the arc, the one rock its summits are not.
+                // A collision belt keeps the line -- granite is what rises in
+                // the roots of one.
+                let volcanic = self.ice_and_fire() && matches!(rock, BLOCK_ANDESITE | BLOCK_BASALT);
+                return (rock, 12 + swing(3.0), if volcanic { i32::MAX } else { granite_from });
             }
         }
         if sandy {
@@ -10298,11 +10359,20 @@ fn broken_course(hash: u32) -> i32 {
                     let column = columns.at(lx, lz);
                     column.rocky_shore && column.height >= column.water
                 };
-                if !on_shore && (!roll.is_multiple_of(self.boulder_spacing()) || !self.boulder_ground_here(columns, lx, lz)) {
+                // **An erratic** (`glacial::erratic_here`): granite the ice
+                // carried out onto the plain, lying on whatever the plain is
+                // -- a boulder in the middle of a meadow, which everywhere
+                // else is the one thing a boulder must not be, and here is
+                // the sign of where the ice has been.
+                let erratic = !on_shore && self.erratic_here(gx, gz) && {
+                    let column = columns.at(lx, lz);
+                    column.height > SEA_LEVEL + 2 && column.height >= column.water && column.slope < BANK_SLOPE
+                };
+                if !on_shore && !erratic && (!roll.is_multiple_of(self.boulder_spacing()) || !self.boulder_ground_here(columns, lx, lz)) {
                     continue;
                 }
                 let root = columns.at(lx, lz);
-                let stone = if root.rock == BLOCK_GRANITE {
+                let stone = if erratic || root.rock == BLOCK_GRANITE {
                     BLOCK_GRANITE
                 } else {
                     crate::ground::rubble_of(root.rock, crate::ground::Form::Cobble)
@@ -10331,6 +10401,11 @@ fn broken_course(hash: u32) -> i32 {
                         continue;
                     }
                     put_block(blocks, lx + dx, column.height + 1, lz + dz, stone, false);
+                    // An erratic stands a head high at its middle: a block the
+                    // size of a hut, not a stone in the grass.
+                    if erratic && (dx, dz) == (0, 0) {
+                        put_block(blocks, lx, column.height + 2, lz, stone, false);
+                    }
                 }
             }
         }
@@ -12245,6 +12320,15 @@ fn build_column_tile(gen: &WorldGen, tx: i32, tz: i32) -> ColumnTile {
             let tor = height > water && gen.on_a_tor(gx, gz);
             if tor {
                 surface = Surface { top: BLOCK_COBBLESTONE, filler: BLOCK_STONE, soil: 1 };
+            }
+            // **A moraine, a lava flow, a cinder cone, a black beach**
+            // (`glacial`, `volcanoes`): what the ice and the volcanoes laid
+            // there, over the biome's own ground. Dry ground and the beach
+            // only; the bed of the water is the water's.
+            if height >= water.min(SEA_LEVEL) && gen.ice_and_fire() {
+                if let Some(laid) = gen.volcanic_surface(gx, gz, surface).or_else(|| gen.glacial_surface(gx, gz)) {
+                    surface = laid;
+                }
             }
             let clay_bed = if tor { 0 } else { gen.clay_bed(gx, gz, height, water, uphill, biome) };
             // The soil over it cut back to a skin, so the band is within
