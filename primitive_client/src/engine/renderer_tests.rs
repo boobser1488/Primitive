@@ -225,23 +225,24 @@ fn an_empty_group_between_two_drawn_ones_does_not_split_the_draw() {
     assert_eq!(ranges.iter().collect::<Vec<_>>(), vec![(0, 40)]);
 }
 
-/// **A star has to be wider than a pixel, or it crawls.**
+/// **A star's disc has to fit in the cells painted round it**, or it is
+/// cut square.
 ///
-/// The stars were moved on to cube faces precisely because indexing
-/// them by `floor(dir * 90)` made slivers, and a sliver is a star
-/// narrower than a pixel: it cannot hold still between two frames,
-/// because which pixel it lands on is decided by where the camera
-/// happens to be pointing. Nothing in the shader can notice that
-/// happening again -- `STAR_GRID` is one number in a file with no
-/// tests in it, and the comment above it claimed a size four times
-/// what the arithmetic gives.
+/// A star is a disc of `STAR_SIZE` pixels round its exact place, and the
+/// picture holds it in its own cell and the eight round it
+/// (`stars::paint`); a disc reaching further than a cell is cut off by the
+/// next texel along, which is the cube's grid drawn back into the stars.
+/// The shader clamps every disc to that reach (`star_reach`), so a
+/// change that made the stars bigger or the cells smaller would not
+/// break anything visibly at a face's middle -- it would quietly shrink
+/// the figures' stars at the corners, where the cells are narrowest.
 ///
-/// So the arithmetic is here, taken from the shader's own source so
-/// it cannot drift from it, and the property is the mechanism
-/// rather than a picture: *at the sizes people play at, the
-/// smallest cell on a cube face is at least two pixels across.*
+/// So the arithmetic is here, taken from the shader's own source so it
+/// cannot drift from it: *at the sizes people play at, a figure's lead
+/// star, with its anti-aliased edge, fits in one cell at a face's
+/// corner.*
 #[test]
-fn every_star_is_wide_enough_to_hold_still() {
+fn every_star_s_disc_fits_in_the_cells_painted_round_it() {
     let source = include_str!("sky.wgsl");
     let grid: f32 = source
         .split("const STAR_GRID: f32 = ")
@@ -250,19 +251,29 @@ fn every_star_is_wide_enough_to_hold_still() {
         .and_then(|value| value.trim().parse().ok())
         .expect("sky.wgsl declares STAR_GRID");
 
+    let size: Vec<f32> = source
+        .split("const STAR_SIZE: vec3<f32> = vec3<f32>(")
+        .nth(1)
+        .and_then(|rest| rest.split(')').next())
+        .map(|list| list.split(',').filter_map(|v| v.trim().parse().ok()).collect())
+        .expect("sky.wgsl declares STAR_SIZE");
+    // The widest star: a figure's lead, at full brightness, and its edge's
+    // half pixel.
+    let widest = size[0] + size[1] + size[2] + 0.5;
+
     // The corner of a cube face, which is where a cell is smallest.
-    // `star_cell` divides `dir.yz / |dir.x|` by the grid, so one
+    // `star_face` divides `dir.yz / |dir.x|` by the grid, so one
     // cell steps the projected coordinate by `1 / grid`; the angle
     // that step covers is `|d(normalize(1, u, v)) / du|`, which at
     // the corner (u = v = 1) is sqrt(2) / 3.
     let smallest_cell_radians = (2.0f32).sqrt() / 3.0 / grid;
     for (width, height, fov) in [(1920.0, 1080.0, 70.0f32), (2712.0, 1220.0, 70.0)] {
         let pixels_per_radian = (height / 2.0) / (fov.to_radians() / 2.0).tan();
-        let star = smallest_cell_radians * pixels_per_radian;
+        let cell = smallest_cell_radians * pixels_per_radian * 0.98;
         assert!(
-            star >= 2.0,
-            "at {width}x{height} and {fov} degrees a star is {star:.2} pixels across, \
-             which is the sliver STAR_GRID exists to avoid"
+            widest <= cell,
+            "at {width}x{height} and {fov} degrees the corner's cell is {cell:.2} pixels \
+             and a figure's star reaches {widest:.2}: it is cut short there"
         );
     }
 }

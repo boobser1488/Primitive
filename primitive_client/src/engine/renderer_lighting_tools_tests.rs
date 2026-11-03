@@ -2355,6 +2355,205 @@ fn what_two_worlds_night_skies_look_like() {
     println!("pictures in {out}");
 }
 
+/// **The stars where the sky's cube folds**, the owner's «на скринах я могу
+/// увидеть прям угол скайбокса», and the band close up, his «полоса
+/// галактики слегка с шумом серым».
+///
+/// ```text
+/// GPU_REPRO_DIR=C:/absolute/dir cargo test -p primitive_client --lib \
+///     what_the_stars_look_like_where_the_cube_folds -- --ignored --nocapture
+/// ```
+///
+/// Seed 1337 at latitude 45, 1920x1080 at 70 degrees, a moonless midnight:
+/// looking straight at the middle of a face of the star picture
+/// (`stars_face.png`), at the middle of one of its edges (`stars_edge.png`)
+/// and at one of its corners (`stars_corner.png`) -- each the one standing
+/// highest over this player's horizon, found through the sky's own frame
+/// (`Sky::star_uniform`) -- and the milky band at its highest
+/// (`band.png`). Every one with a crop of its middle at three times
+/// (`*_x3.png`), nearest-neighbour, where a stretched star or a grain of
+/// grey shows as what it is. Run on both sides of a change: the seats are
+/// the sky's, so the same file name is the same patch of sky.
+#[test]
+#[ignore = "a tool: needs a GPU; writes the stars at a cube face, edge and corner, and the band, to GPU_REPRO_DIR"]
+fn what_the_stars_look_like_where_the_cube_folds() {
+    let Some((device, queue)) = crate::engine::test_gpu() else {
+        println!("no GPU adapter on this machine; skipping");
+        return;
+    };
+    let out = std::env::var("GPU_REPRO_DIR").unwrap_or_else(|_| ".".to_string());
+    std::fs::create_dir_all(&out).expect("output directory");
+    let assets = std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets"));
+    let textures = TextureManager::load(device, queue, assets, 4).expect("textures load");
+    let (width, height) = (1920u32, 1080u32);
+    let rig = Rig::new(device, queue, &textures, width, height, 1);
+    let scene = bare_sky(device);
+    for (name, look) in where_the_cube_folds(&rig, queue, &textures) {
+        println!("{name}: looking at {look:?}");
+        rig.frame(Mode::Step(Quality::High, false), &scene, (Vec3::ZERO, look * 10.0), 0.0);
+        let picture = rig.read();
+        picture.save(format!("{out}/{name}.png")).expect("write png");
+        let (cw, ch) = (width / 6, height / 6);
+        let crop = image::imageops::crop_imm(&picture, (width - cw) / 2, (height - ch) / 2, cw, ch).to_image();
+        image::imageops::resize(&crop, cw * 3, ch * 3, image::imageops::FilterType::Nearest)
+            .save(format!("{out}/{name}_x3.png"))
+            .expect("write png");
+        if name.starts_with("stars") {
+            let shapes = star_shapes(&picture);
+            println!("  {} stars measured, median aspect {:.2}", shapes.len(), shapes.get(shapes.len() / 2).copied().unwrap_or(0.0));
+        }
+    }
+    rig.knobs.latitude.set(None);
+    rig.knobs.moon_days.set(None);
+    println!("pictures in {out}");
+}
+
+/// **A star is as round at a corner of the sky's cube as at the middle of
+/// one of its faces.** The stars are painted on the six faces of a cube,
+/// and a cube face is not equal-angle: toward its corner a cell is
+/// squeezed to under half its width and sheared along the diagonal. While
+/// the cell was the star, every star there was a slanted parallelogram --
+/// the owner's «прям угол скайбокса». Measured as the picture says it: each
+/// star's footprint, weighted by its light, has an aspect (the square root
+/// of its two second moments' ratio), and the middle one of a seat's stars
+/// is held near round at both seats.
+#[test]
+fn a_star_is_as_round_at_a_cube_corner_as_at_a_face_s_middle() {
+    let Some((device, queue)) = crate::engine::test_gpu() else {
+        println!("no GPU adapter on this machine; skipping");
+        return;
+    };
+    let assets = std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets"));
+    let textures = TextureManager::load(device, queue, assets, 4).expect("textures load");
+    let rig = Rig::new(device, queue, &textures, 1920, 1080, 1);
+    let scene = bare_sky(device);
+    let mut middle = Vec::new();
+    for (name, look) in where_the_cube_folds(&rig, queue, &textures) {
+        if name != "stars_face" && name != "stars_corner" {
+            continue;
+        }
+        rig.frame(Mode::Step(Quality::High, false), &scene, (Vec3::ZERO, look * 10.0), 0.0);
+        let shapes = star_shapes(&rig.read());
+        assert!(shapes.len() >= 8, "{name}: only {} stars big enough to measure", shapes.len());
+        let median = shapes[shapes.len() / 2];
+        println!("{name}: {} stars, median aspect {median:.2}", shapes.len());
+        assert!(median < 1.25, "{name}: the middle star is {median:.2} times as long as it is wide");
+        middle.push(median);
+    }
+    rig.knobs.latitude.set(None);
+    rig.knobs.moon_days.set(None);
+    assert!((middle[1] - middle[0]).abs() < 0.15, "a star is {:.2} long at a face's middle and {:.2} at its corner", middle[0], middle[1]);
+}
+
+/// The seats of `what_the_stars_look_like_where_the_cube_folds`, with the
+/// rig set for them: seed 1337, latitude 45, 70 degrees, a clear midnight
+/// at the darkest moon of the month. Each seat is a direction of the sky's
+/// own frame -- a face's middle, an edge's, a corner, the band -- taken to
+/// the world through the frame's rows (`Sky::star_uniform`), the one of
+/// its kind standing highest.
+fn where_the_cube_folds(rig: &Rig, queue: &wgpu::Queue, textures: &TextureManager) -> Vec<(&'static str, Vec3)> {
+    rig.knobs.fov_degrees.set(Some(70.0));
+    rig.knobs.cloudiness.set(Some(-1.0));
+    rig.knobs.latitude.set(Some(45.0));
+    textures.clouds().paint_stars(queue, 1337);
+    let rows_on = |days: f32| {
+        let mut sky = crate::engine::sky::Sky::new(0.0, 900.0);
+        sky.on_time_sync(0.0, days);
+        sky.star_uniform(Some(45.0))
+    };
+    let days = (0..60).map(|d| d as f32 * 0.5).min_by(|a, b| rows_on(*a)[0][3].total_cmp(&rows_on(*b)[0][3])).unwrap_or(0.0);
+    rig.knobs.moon_days.set(Some(days));
+    let rows = rows_on(days);
+    println!("moon day {days}, moonlight {:.3}", rows[0][3]);
+    // The sky's frame turns a world direction into the sky's by its rows,
+    // so its columns turn one back.
+    let to_world = |s: Vec3| {
+        (Vec3::from_slice(&rows[0][..3]) * s.x + Vec3::from_slice(&rows[1][..3]) * s.y + Vec3::from_slice(&rows[2][..3]) * s.z).normalize()
+    };
+    let highest = |candidates: Vec<Vec3>| candidates.into_iter().map(to_world).max_by(|a, b| a.y.total_cmp(&b.y)).expect("candidates");
+    let signs = [-1.0f32, 1.0];
+    let faces: Vec<Vec3> = [Vec3::X, Vec3::Y, Vec3::Z].iter().flat_map(|&a| signs.map(|s| a * s)).collect();
+    let mut edges = Vec::new();
+    for (a, b) in [(Vec3::X, Vec3::Y), (Vec3::Y, Vec3::Z), (Vec3::X, Vec3::Z)] {
+        for s in signs {
+            for t in signs {
+                edges.push(a * s + b * t);
+            }
+        }
+    }
+    let corners: Vec<Vec3> = signs.iter().flat_map(|&x| signs.iter().flat_map(move |&y| signs.map(|z| Vec3::new(x, y, z)))).collect();
+    let field = crate::engine::stars::StarField::generate(1337);
+    let (e1, e2) = (field.band_normal.any_orthonormal_vector(), field.band_normal.cross(field.band_normal.any_orthonormal_vector()));
+    let band: Vec<Vec3> = (0..128).map(|i| {
+        let a = i as f32 / 128.0 * std::f32::consts::TAU;
+        e1 * a.cos() + e2 * a.sin()
+    }).collect();
+    vec![("stars_face", highest(faces)), ("stars_edge", highest(edges)), ("stars_corner", highest(corners)), ("band", highest(band))]
+}
+
+/// The shapes of the stars in the middle half of a night picture: for each
+/// patch of pixels standing clear of the sky round it, five pixels or
+/// more, the square root of the ratio of its two second moments, weighted
+/// by how much light each pixel adds. One for a round star, about 1.7 for
+/// a rhombus of sixty degrees, which is what a cell at a cube's corner
+/// was. Sorted, so the middle one is the median.
+fn star_shapes(picture: &image::RgbaImage) -> Vec<f32> {
+    let (w, h) = picture.dimensions();
+    let lum = |x: u32, y: u32| {
+        let p = picture.get_pixel(x, y);
+        (f32::from(p[0]) + f32::from(p[1]) + f32::from(p[2])) / 3.0
+    };
+    let (x0, y0, x1, y1) = (w / 4, h / 4, w * 3 / 4, h * 3 / 4);
+    let mut all: Vec<f32> = (y0..y1).flat_map(|y| (x0..x1).map(move |x| (x, y))).map(|(x, y)| lum(x, y)).collect();
+    all.sort_by(f32::total_cmp);
+    let floor = all[all.len() / 2];
+    let lit = |x: u32, y: u32| lum(x, y) > floor + 12.0;
+    let mut seen = vec![false; (w * h) as usize];
+    let mut shapes = Vec::new();
+    for y in y0..y1 {
+        for x in x0..x1 {
+            if seen[(y * w + x) as usize] || !lit(x, y) {
+                continue;
+            }
+            let mut patch = Vec::new();
+            let mut stack = vec![(x, y)];
+            seen[(y * w + x) as usize] = true;
+            let mut edge = false;
+            while let Some((px, py)) = stack.pop() {
+                patch.push((px, py));
+                for (nx, ny) in [(px.wrapping_sub(1), py), (px + 1, py), (px, py.wrapping_sub(1)), (px, py + 1)] {
+                    if nx < x0 || ny < y0 || nx >= x1 || ny >= y1 {
+                        edge = true;
+                        continue;
+                    }
+                    if !seen[(ny * w + nx) as usize] && lit(nx, ny) {
+                        seen[(ny * w + nx) as usize] = true;
+                        stack.push((nx, ny));
+                    }
+                }
+            }
+            if edge || patch.len() < 5 || patch.len() > 80 {
+                continue;
+            }
+            let weight = |&(px, py): &(u32, u32)| lum(px, py) - floor;
+            let total: f32 = patch.iter().map(weight).sum();
+            let (mx, my) = patch.iter().fold((0.0, 0.0), |(sx, sy), p| (sx + p.0 as f32 * weight(p), sy + p.1 as f32 * weight(p)));
+            let (mx, my) = (mx / total, my / total);
+            let (mut xx, mut yy, mut xy) = (0.0f32, 0.0f32, 0.0f32);
+            for p in &patch {
+                let (dx, dy, k) = (p.0 as f32 - mx, p.1 as f32 - my, weight(p) / total);
+                xx += dx * dx * k;
+                yy += dy * dy * k;
+                xy += dx * dy * k;
+            }
+            let (mean, spread) = ((xx + yy) / 2.0, (((xx - yy) / 2.0).powi(2) + xy * xy).sqrt());
+            shapes.push(((mean + spread) / (mean - spread).max(1e-4)).sqrt());
+        }
+    }
+    shapes.sort_by(f32::total_cmp);
+    shapes
+}
+
 /// **A shooting star crossing the sky, frame by frame**, the owner's
 /// "редкие падающие кометы".
 ///

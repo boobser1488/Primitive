@@ -248,9 +248,11 @@ var<uniform> globals: Globals;
 var cloud_texture: texture_2d<f32>;
 @group(1) @binding(1)
 var cloud_sampler: sampler;
-// The world's stars and its milky band, painted from its seed: six layers,
-// a cube face each, one texel a star cell (`engine::stars`). Read with
-// `textureLoad`, so no sampler: a star is one texel and nothing between.
+// The world's stars and its milky band, painted from its seed
+// (`engine::stars::paint`): twenty-four layers, four a cube face, one
+// texel a star cell holding up to two stars. The stars are read with `textureLoad` -- a texel says which
+// star and where, and nothing between two of them means anything -- and
+// the band with `cloud_sampler`, filtered, because it is a smooth light.
 @group(1) @binding(2)
 var star_texture: texture_2d_array<f32>;
 // The volume's noise, 32 texels a side and tiling (`engine::clouds::
@@ -383,66 +385,94 @@ fn cloud_field(p: vec2<f32>) -> vec3<f32> {
     return textureSampleLevel(cloud_texture, cloud_sampler, p / CLOUD_TILE, 0.0).rgb;
 }
 
-/// How many squares across one face of the sky is.
+/// How many squares across half of one face of the sky is.
 ///
-/// **What this is worth in pixels, worked out rather than asserted.**
-/// One face runs -1..1 in the projected coordinate, so it holds `2 *
-/// STAR_GRID` cells; at the middle of a face a cell is `1 / STAR_GRID`
-/// radians across, and toward its corner the same cell is squeezed to
-/// about 0.47 of that, because a cube face is not equal-angle. A screen
-/// `h` pixels tall at field of view `f` puts `(h / 2) / tan(f / 2)`
-/// pixels in a radian. At 150, 1080 and 70 degrees that is a star of
-/// 5.1 screen pixels in the middle of a face and 2.4 at its corner.
-///
-/// This comment used to claim a dozen-odd pixels, which was never true
-/// of any size anybody plays at -- and the number matters, because the
-/// whole reason the stars were rebuilt on cube faces was that a star
-/// narrower than a pixel crawls between them when the camera turns. Two
-/// pixels is the floor; `every_star_is_wide_enough_to_hold_still` in
-/// `engine::renderer` does the arithmetic above and fails if a change
-/// here takes a star under it.
-///
-/// It is a floor and not a comfortable margin. At 720p and a 95 degree
-/// field of view the corner cell is 1.6 pixels and stars do crawl;
-/// curing that means about 62 here, which is 2.4 times the star and a
-/// fifth as many of them -- a different night sky, not a bug fix, so it
-/// is written down rather than done.
+/// **A square is no longer the star**, so its size on screen is no longer
+/// how big a star is: a star is a disc of `STAR_SIZE` pixels drawn round
+/// the exact place its texel records. What the grid still decides is how
+/// far that disc may reach (`star_reach`): a cell either way of its own,
+/// which at the corner of a face, where a cell is narrowest (0.47 of its
+/// width at the face's middle, because a cube face is not equal-angle), is
+/// `0.47 / STAR_GRID` radians. At 1080 pixels and 70 degrees that is 2.4
+/// pixels; `every_star_s_disc_fits_in_the_cells_painted_round_it` in
+/// `engine::renderer` does that arithmetic against `STAR_SIZE` and fails
+/// if a change here would cut the figures' stars short at a corner.
 const STAR_GRID: f32 = 150.0;
 
-/// Which square of the sky a direction falls in.
+/// How far from its own cell's middle a star is painted, in cells: the
+/// picture's `stars::SPREAD`, which the offset bytes are scaled by.
+const STAR_SPREAD: f32 = 1.5;
+
+/// How wide a star is drawn, as a radius in screen pixels: `x` for every
+/// star, `y` more for each unit of its brightness, `z` more for the big
+/// stars of the figures and the pole -- so the faintest is a pixel and a
+/// half across, the brightest of the field two and a half, a figure's lead
+/// nearly four. No bigger, because a figure's lead with its edge must fit
+/// in one cell at a face's corner at 1080 lines (`star_reach`, and the test
+/// that names it above). Pixels and not an angle, so a star is a point at every
+/// resolution and field of view, as a real one is; anti-aliased over one
+/// pixel at its edge, so it moves smoothly when the camera turns rather
+/// than snapping from pixel to pixel, which is what made the old sub-pixel
+/// points crawl.
+const STAR_SIZE: vec3<f32> = vec3<f32>(0.65, 0.75, 0.45);
+
+/// How much brighter a star's middle is than the light its texel records.
+/// A star used to be a whole cell, three to twenty-five pixels of it; a
+/// disc a pixel or two wide carries a fraction of that light, and at the
+/// texel's own brightness the faint half of the field was lost against the
+/// band. Never so much that the brightest field star (0.74) clips white.
+const STAR_GAIN: f32 = 1.3;
+
+/// Which face of the sky a direction falls on, and where on it.
 ///
-/// **Half a cell off the plain floor**, so that the middle of a face is the
-/// middle of a cell: the pole is the middle of the -z face, and a pole star
-/// on the corner of four cells would be a square swinging round its corner
-/// all night instead of turning in place. `engine::stars::cell_of` is this
-/// function again, and paints the picture by it.
+/// **Projecting onto the dominant axis**, so every cell is a square on one
+/// of six faces and none of them is a sliver. The stars used to be indexed
+/// by `floor(dir * 90)`, which cuts direction space into cubes and then
+/// asks where the unit sphere crosses them -- and the sphere clips some of
+/// those cubes almost tangentially.
 ///
-/// **A cube face, not a lattice.** The stars used to be indexed by
-/// `floor(dir * 90)`, which cuts direction space into cubes and then
-/// asks where the unit sphere crosses them -- and the sphere clips some
-/// of those cubes almost tangentially, so the cells it makes are wildly
-/// unequal and some of them are slivers. A sliver is a star narrower
-/// than a pixel, and a star narrower than a pixel crawls between them
-/// whenever the camera turns.
-///
-/// Projecting onto the dominant axis first is the standard fix: every
-/// cell is a square on one of six faces, they are all about the same
-/// size on screen, and none of them is a sliver.
-///
-/// Returns the cell's two coordinates and which face it is on, which
-/// together are what the hash is taken of.
-fn star_cell(dir: vec3<f32>, grid: f32) -> vec3<f32> {
+/// Returns the place on the face, -1..1 each way, and which face (0..5).
+/// `engine::stars::face_of` is this function again, including which face
+/// wins a tie, and paints the picture by it. The cell is `floor(uv *
+/// STAR_GRID + 0.5)`, half a cell off the plain floor, so that the middle
+/// of a face is the middle of a cell: the pole is the middle of the -z
+/// face, and its star is the middle of its cell however the sky turns.
+fn star_face(dir: vec3<f32>) -> vec3<f32> {
     let a = abs(dir);
     if (a.x >= a.y && a.x >= a.z) {
-        let uv = dir.yz / max(a.x, 1e-6);
-        return vec3<f32>(floor(uv * grid + 0.5), select(1.0, 0.0, dir.x > 0.0));
+        return vec3<f32>(dir.yz / max(a.x, 1e-6), select(1.0, 0.0, dir.x > 0.0));
     }
     if (a.y >= a.z) {
-        let uv = dir.xz / max(a.y, 1e-6);
-        return vec3<f32>(floor(uv * grid + 0.5), select(3.0, 2.0, dir.y > 0.0));
+        return vec3<f32>(dir.xz / max(a.y, 1e-6), select(3.0, 2.0, dir.y > 0.0));
     }
-    let uv = dir.xy / max(a.z, 1e-6);
-    return vec3<f32>(floor(uv * grid + 0.5), select(5.0, 4.0, dir.z > 0.0));
+    return vec3<f32>(dir.xy / max(a.z, 1e-6), select(5.0, 4.0, dir.z > 0.0));
+}
+
+/// The direction through `uv` on `face`'s plane, not normalised: the
+/// inverse of `star_face`, and `stars::face_point` in Rust.
+fn star_face_point(face: i32, uv: vec2<f32>) -> vec3<f32> {
+    switch face {
+        case 0: { return vec3<f32>(1.0, uv.x, uv.y); }
+        case 1: { return vec3<f32>(-1.0, uv.x, uv.y); }
+        case 2: { return vec3<f32>(uv.x, 1.0, uv.y); }
+        case 3: { return vec3<f32>(uv.x, -1.0, uv.y); }
+        case 4: { return vec3<f32>(uv.x, uv.y, 1.0); }
+        default: { return vec3<f32>(uv.x, uv.y, -1.0); }
+    }
+}
+
+/// **The furthest a star's disc may reach at `uv`, in radians**: one cell,
+/// across the narrower of its two ways. The picture paints each star into
+/// the cell it falls in and the eight round it (`stars::SPREAD`), so a
+/// pixel within one cell of a star always finds that star in its own
+/// texel, and a disc that reached further would be cut square by the next
+/// texel along -- the cube's grid drawn back into the stars. A cell spans
+/// `sqrt(1 + w^2) / (1 + u^2 + v^2)` of `1 / STAR_GRID` radians across
+/// `u`, `w` being the other coordinate: 1 at a face's middle, 0.47 at its
+/// corner.
+fn star_reach(uv: vec2<f32>) -> f32 {
+    let across = sqrt(1.0 + min(uv.x * uv.x, uv.y * uv.y)) / (1.0 + dot(uv, uv));
+    return 0.98 * across / STAR_GRID;
 }
 
 // How much moonlight it takes to put a star out, as a brightness: under a
@@ -453,17 +483,22 @@ fn star_cell(dir: vec3<f32>, grid: f32) -> vec3<f32> {
 // a sky.
 const STAR_WASH: f32 = 0.40;
 
-// The milky band at its brightest cell, in linear light added to the sky.
-// Grey with the least warmth in it: the galaxy's light is old stars, and
-// the eye sees it without colour at all -- the blue-white it was (0.042,
-// 0.047, 0.062) is what made a smooth band read as spilt milk.
-//
-// The cells are grain now (`stars::band_cell`): a speck is up to the whole
-// of this and most of the band is a fifth of it, so the brightest specks
-// stand a little over where the old smooth band stood, and the band as a
-// whole is fainter than it was. It never reaches the field's faintest star
+// The milky band at its densest, in linear light added to the sky: grey,
+// the least bit cool, because the galaxy's light is old stars and the eye
+// sees it without colour at all -- the blue-white it once was (0.042,
+// 0.047, 0.062) is what made a smooth band read as spilt milk -- and
+// `BAND_WARM` toward the core, where the oldest and reddest of them are
+// (`Band::warmth`). Neither ever reaches the field's faintest star
 // (`LEVELS[0]`, 0.13), so the band is never mistaken for stars.
-const BAND_LIGHT: vec3<f32> = vec3<f32>(0.050, 0.049, 0.047);
+//
+// **Smooth, and read filtered.** It was grain for a day: each cell a few
+// chance specks, so a band of grey squares three to five pixels across --
+// "полоса галактики слегка с шумом серым". Its structure is the density's
+// own now (the core, the rifts, the ragged edges, all a degree or more
+// across), and its points are its own crowd of faint stars, drawn as
+// stars.
+const BAND_LIGHT: vec3<f32> = vec3<f32>(0.036, 0.037, 0.039);
+const BAND_WARM: vec3<f32> = vec3<f32>(0.046, 0.039, 0.030);
 
 // **How dark the sky must be for the band to show**, as `night` (0 at the
 // day's end, 1 once the sun is well down): from nothing at 0.70 to all of
@@ -472,6 +507,20 @@ const BAND_LIGHT: vec3<f32> = vec3<f32>(0.050, 0.049, 0.047);
 // the stars are. The moon does the same (`band_dark` in `clear_sky`): past
 // a third of the moonlight it is gone, where the stars only thin.
 const BAND_NIGHT: vec2<f32> = vec2<f32>(0.70, 1.0);
+
+// **How wide a pixel of the picture being drawn is, in radians**: set by
+// each fragment entry point from the derivative of its direction before it
+// asks for the sky, because a star is a disc of so many *pixels* and a
+// derivative cannot be taken inside the branches the stars are drawn in.
+// A module-level private rather than a parameter, so `sky_in` and
+// `clear_sky` keep the one argument every reader of them knows. Nought --
+// an entry point that forgot -- draws every star at its reach's floor.
+var<private> sky_pixel: f32 = 0.0;
+
+// The width of a pixel at `dir`, from how `dir` changes across the quad.
+fn pixel_of(dir: vec3<f32>) -> f32 {
+    return max(length(dpdx(dir)), length(dpdy(dir)));
+}
 
 // A shooting star's light at its head, linear: brighter than any star of
 // the field (0.74 at most) and a little warm, the colour of a meteor's
@@ -1014,6 +1063,7 @@ fn fs_sky(in: SkyOut) -> @location(0) vec4<f32> {
     // by a fraction of a degree that changed every frame, which is the
     // sky visibly trembling.
     let dir = normalize(in.far_point.xyz / in.far_point.w - globals.camera_pos.xyz);
+    sky_pixel = pixel_of(dir);
     // The same grade the terrain ends on, so the horizon still meets the
     // fog exactly. See `grade`.
     return vec4<f32>(grade(sky_in(dir)), 1.0);
@@ -1060,6 +1110,7 @@ fn fs_sky_dome(@builtin(position) at: vec4<f32>) -> @location(0) vec4<f32> {
     let around = (uv.x - 0.5) * 6.2831853;
     let level = sqrt(max(1.0 - rise * rise, 0.0));
     let dir = vec3<f32>(cos(around) * level, rise, sin(around) * level);
+    sky_pixel = pixel_of(dir);
     return vec4<f32>(sky_in(dir), 1.0);
 }
 
@@ -1164,27 +1215,67 @@ fn clear_sky(dir: vec3<f32>) -> ClearSky {
     // frame takes the same way, and below the horizon, which is a branch
     // whole regions of the screen take together.
     if (star_seen > 0.0) {
-        // **The cell is the star.** It used to be a soft point a fraction
-        // of a cell wide, which at any resolution is smaller than a pixel
-        // -- and a sub-pixel point is the one thing on a screen that cannot
-        // hold still. A star fills its square outright, hard-edged: it
-        // either covers a pixel or it does not.
-        let cell = star_cell(to_sky, STAR_GRID);
-        let texel = textureLoad(star_texture, vec2<i32>(cell.xy) + vec2<i32>(i32(STAR_GRID)), i32(cell.z), 0);
+        // **A star is a round point at its own place, not its cell.** The
+        // cell used to be the star, hard-edged; toward a cube face's corner
+        // the cells are squeezed and sheared, so the stars there were
+        // slanted parallelograms in rows running together -- the skybox's
+        // corner, drawn in stars, "прям угол скайбокса". The texel now says
+        // where inside it its star is (`stars::paint`), and the star is a
+        // disc of so many pixels round that exact direction, measured as an
+        // angle on the sphere: the same round point at a face's middle, on
+        // an edge and in a corner.
         let moonlight = clamp(globals.star_x.w, 0.0, 1.0);
-        let brightest = max(texel.r, max(texel.g, texel.b));
-        // Twinkles on the world clock, so everyone sees the same sky: two
-        // steps rather than a smooth fade, because a smooth fade on a
-        // hard-edged square is the one place the pixel would show as an
-        // accident.
-        let twinkle = select(0.75, 1.0, sin(globals.sky_params.x * 900.0 + hash3(cell) * 60.0) > -0.5);
-        let star = texel.rgb * twinkle * step(STAR_WASH * moonlight, brightest);
+        let on_face = star_face(to_sky);
+        let face = i32(on_face.z);
+        let g = on_face.xy * STAR_GRID;
+        let cell = floor(g + 0.5);
+        let texel_at = clamp(vec2<i32>(cell) + vec2<i32>(i32(STAR_GRID)), vec2<i32>(0), vec2<i32>(2 * i32(STAR_GRID)));
+        let reach = star_reach(on_face.xy);
+        let pixel = max(sky_pixel, 1e-6);
+        var star = vec3<f32>(0.0);
+        // Two stars a cell (`stars::paint`): the second only looked for
+        // where there is a first, which is one pixel in eight or so.
+        for (var slot = 0; slot < 2; slot = slot + 1) {
+            let texel = textureLoad(star_texture, texel_at, face + 12 * slot, 0);
+            let brightest = max(texel.r, max(texel.g, texel.b));
+            if (brightest == 0.0) {
+                break;
+            }
+            // The moonlight takes the faint ones first.
+            if (brightest < STAR_WASH * moonlight) {
+                continue;
+            }
+            let place = textureLoad(star_texture, texel_at, face + 6 + 12 * slot, 0);
+            let star_uv = (cell + (place.rg * 2.0 - 1.0) * STAR_SPREAD) / STAR_GRID;
+            let star_dir = normalize(star_face_point(face, star_uv));
+            // A chord, which is the angle to well under a part in a
+            // thousand at a star's few pixels.
+            let apart = length(to_sky - star_dir);
+            let tag = u32(round(texel.a * 255.0));
+            let size = STAR_SIZE.x + STAR_SIZE.y * brightest + select(0.0, STAR_SIZE.z, tag >= 128u);
+            let radius = max(min(size * pixel, reach - 0.5 * pixel), 0.0);
+            let cover = clamp((radius - apart) / pixel + 0.5, 0.0, 1.0);
+            // Twinkles on the world clock, so everyone sees the same sky,
+            // by the star's own phase (`stars::paint`), so the nine cells
+            // one star is painted into twinkle as one.
+            let twinkle = select(0.75, 1.0, sin(globals.sky_params.x * 900.0 + f32(tag & 127u) * 0.47) > -0.5);
+            star = star + texel.rgb * (STAR_GAIN * twinkle * cover);
+        }
         // Under twilight and moonlight the band goes first and wholly: it
         // used to keep a seventh of itself under a full moon, the one sky
-        // a real band is never seen in.
+        // a real band is never seen in. Not fetched at all when it is gone,
+        // which is a branch the whole frame takes one way.
         let moon_left = clamp(1.0 - moonlight * 3.0, 0.0, 1.0);
         let band_dark = smoothstep(BAND_NIGHT.x, BAND_NIGHT.y, night) * moon_left * moon_left;
-        let band = BAND_LIGHT * texel.a * band_dark;
+        var band = vec3<f32>(0.0);
+        if (band_dark > 0.0) {
+            // Filtered, a texel's half from the face's border so the
+            // sampler's wrap never reaches the far side of the face.
+            let side = 2.0 * STAR_GRID + 1.0;
+            let band_uv = clamp((g + STAR_GRID + 0.5) / side, vec2<f32>(0.5 / side), vec2<f32>(1.0 - 0.5 / side));
+            let glow = textureSampleLevel(star_texture, cloud_sampler, band_uv, face + 6, 0.0);
+            band = mix(BAND_LIGHT, BAND_WARM, glow.b) * glow.a * band_dark;
+        }
         stars = (star + band) * star_seen;
     }
 
@@ -1439,6 +1530,7 @@ fn cloud_edge_sharpened(cloud: vec4<f32>, uv: vec2<f32>, half_texel: vec2<f32>) 
 @fragment
 fn fs_sky_volume(in: SkyOut) -> @location(0) vec4<f32> {
     let dir = normalize(in.far_point.xyz / in.far_point.w - globals.camera_pos.xyz);
+    sky_pixel = pixel_of(dir);
     let clear = clear_sky(dir);
     // Four bilinear taps half a small texel apart: a tent two texels wide.
     // One tap stretched the march's per-pixel jitter into a checker of
