@@ -269,6 +269,26 @@ var cloud_picture: texture_2d<f32>;
 @group(2) @binding(2)
 var cloud_picture_sampler: sampler;
 
+// The frame the march and the gather are on (`engine::clouds::CloudFrame`,
+// the same fields in the same order).
+struct CloudFrame {
+    // The last frame's view-projection: where a direction stood on the
+    // screen one frame ago.
+    last_view_proj: mat4x4<f32>,
+    // xy: this frame's ray inside its small texel, in small texels from the
+    // centre; z: 1 where the history may be read; w: 1 where the march is
+    // gathered over frames.
+    offset: vec4<f32>,
+    // xy: the small picture's size; zw: the frame's.
+    sizes: vec4<f32>,
+};
+@group(2) @binding(3)
+var<uniform> cloud_frame: CloudFrame;
+// The gathered picture the last frame left, the frame's size
+// (`fs_cloud_resolve`).
+@group(2) @binding(4)
+var cloud_history: texture_2d<f32>;
+
 struct SkyOut {
     @builtin(position) clip_position: vec4<f32>,
     // This pixel's point on the far plane, still homogeneous, worked
@@ -1480,8 +1500,98 @@ fn sky_in(dir: vec3<f32>) -> vec3<f32> {
 
 @fragment
 fn fs_cloud_march(in: SkyOut) -> @location(0) vec4<f32> {
+    // Gathered, the ray is not the texel's centre but one of the full-size
+    // pixels under it, a different one each frame (`clouds::ray_offset`):
+    // the far point is affine across the screen, so its step to the next
+    // small pixel is the same everywhere and the ray's own point is the
+    // centre's plus a fraction of that step.
+    let off = cloud_frame.offset.xy;
+    let far = in.far_point + dpdx(in.far_point) * off.x + dpdy(in.far_point) * off.y;
+    let dir = normalize(far.xyz / far.w - globals.camera_pos.xyz);
+    // **The offset along the ray is the full-size pixel's, gathered**: the
+    // four pixels of a two-by-two block then hold four depths a quarter of a
+    // step apart, as the tent the sky reads them through wants
+    // (`ray_jitter`) -- and a still picture becomes exactly the full-size
+    // march, which is what it is tested against. Stretched, it is the small
+    // pixel's, as it was.
+    var pixel = in.clip_position.xy;
+    if (cloud_frame.offset.w > 0.5) {
+        pixel = (in.clip_position.xy + off) * cloud_frame.sizes.zw / cloud_frame.sizes.xy;
+    }
+    return cloud_march(dir, pixel);
+}
+
+// How far past what the small picture holds round a pixel the history may
+// stand before it is pulled back: a share of the spread, and a floor. Not
+// none, because the full-size pixel was marched at another point and depth
+// than any of the nine small texels this frame, and a converged picture
+// clamped hard to them flickers once a cycle where it pokes out. Not much,
+// because the slack is what a ghost is made of: a cloud gone from round a
+// pixel leaves at most two hundredths of it, which no eye finds.
+const CLOUD_HISTORY_SLACK: f32 = 0.15;
+const CLOUD_HISTORY_FLOOR: f32 = 0.02;
+
+// The small picture through the tent `fs_sky_volume` reads it with: what a
+// pixel no frame has marched yet is given.
+fn cloud_stretched(uv: vec2<f32>) -> vec4<f32> {
+    let half_texel = 0.5 / vec2<f32>(textureDimensions(cloud_picture));
+    return 0.25 * (textureSampleLevel(cloud_picture, cloud_picture_sampler, uv + half_texel, 0.0)
+        + textureSampleLevel(cloud_picture, cloud_picture_sampler, uv - half_texel, 0.0)
+        + textureSampleLevel(cloud_picture, cloud_picture_sampler, uv + vec2<f32>(half_texel.x, -half_texel.y), 0.0)
+        + textureSampleLevel(cloud_picture, cloud_picture_sampler, uv - vec2<f32>(half_texel.x, -half_texel.y), 0.0));
+}
+
+// **The gather** (`engine::clouds::History`): the frame's size, one pixel a
+// pixel, into the picture the sky reads.
+//
+// * The pixel this frame's ray was marched for takes the ray, whole. Not a
+//   blend toward it: sixteen frames still and every pixel has had its own
+//   ray, and the picture is the full-size march, not an average that still
+//   remembers the stretch it started from.
+// * Every other pixel takes the last picture, read where its direction
+//   stood a frame ago -- a direction, not a point (w = 0), because a cloud
+//   two hundred blocks up does not move on the screen as a player walks
+//   under it, and the matrix's translation would only add the render
+//   origin's jumps.
+// * **That history is held inside the nine small texels round the pixel**,
+//   a little slack aside. Where the sky behind a cloud has been uncovered --
+//   the wind took it on, the camera turned, the weather cleared -- the small
+//   picture says "clear" all round, and the old cloud is clamped to a
+//   wisp of two hundredths: the ghost a gathered picture is otherwise
+//   made of. A cloud that has newly come is let in the same way, from
+//   underneath.
+// * Where the direction was off the last frame's screen, or there is no
+//   last frame, the small picture stretched, as the sky drew it before.
+@fragment
+fn fs_cloud_resolve(in: SkyOut) -> @location(0) vec4<f32> {
+    let small = cloud_frame.sizes.xy;
+    let last = vec2<i32>(small) - vec2<i32>(1);
+    let cell = clamp(vec2<i32>(floor(in.screen_uv * small)), vec2<i32>(0), last);
+    let fresh = textureLoad(cloud_picture, cell, 0);
+    let ray_at = (vec2<f32>(cell) + 0.5 + cloud_frame.offset.xy) * cloud_frame.sizes.zw / small;
+    if (all(abs(ray_at - in.clip_position.xy) < vec2<f32>(0.5))) {
+        return fresh;
+    }
     let dir = normalize(in.far_point.xyz / in.far_point.w - globals.camera_pos.xyz);
-    return cloud_march(dir, in.clip_position.xy);
+    let then = cloud_frame.last_view_proj * vec4<f32>(dir, 0.0);
+    let ndc = then.xy / max(then.w, 1e-6);
+    let uv = vec2<f32>(ndc.x * 0.5 + 0.5, 0.5 - ndc.y * 0.5);
+    let seen = then.w > 1e-6 && all(uv >= vec2<f32>(0.0)) && all(uv <= vec2<f32>(1.0));
+    if (cloud_frame.offset.z < 0.5 || !seen) {
+        return cloud_stretched(in.screen_uv);
+    }
+    var lo = fresh;
+    var hi = fresh;
+    for (var dy = -1; dy <= 1; dy = dy + 1) {
+        for (var dx = -1; dx <= 1; dx = dx + 1) {
+            let v = textureLoad(cloud_picture, clamp(cell + vec2<i32>(dx, dy), vec2<i32>(0), last), 0);
+            lo = min(lo, v);
+            hi = max(hi, v);
+        }
+    }
+    let slack = (hi - lo) * CLOUD_HISTORY_SLACK + vec4<f32>(CLOUD_HISTORY_FLOOR);
+    let past = textureSampleLevel(cloud_history, cloud_picture_sampler, uv, 0.0);
+    return clamp(past, max(lo - slack, vec4<f32>(0.0)), hi + slack);
 }
 
 // How much the cloud's edge is steepened against the blur around it.
@@ -1506,10 +1616,14 @@ const CLOUD_EDGE_SHARPEN: f32 = 0.6;
 //   this, and it shows the march's jitter as the 4x4 pattern it is -- the
 //   jitter needs the tent (`ray_jitter`), so the edge is sharpened after it;
 // * **a temporal pass** (a different jitter each frame, the last frames'
-//   picture turned with the camera and blended in): the right answer at
-//   full price, and a history texture, a reprojection and a rule for when
-//   to throw the history away -- with nothing to show in a still picture,
-//   which is all a test or the owner's screenshot can look at. Not built.
+//   picture turned with the camera and blended in): the right answer, and
+//   a history texture, a reprojection and a rule for when to throw the
+//   history away. Not built at first, for want of a still picture to show
+//   it in; built since (`fs_cloud_resolve`, `clouds::History`), when the
+//   owner called the noon clouds blurred and low-quality at Высоко. Where
+//   it runs, this reads the gathered picture at the frame's size, and the
+//   ring is a pixel and a half -- a hair of crispness, not a dozen pixels
+//   of it.
 //
 // 1.2 was tried as well: a white lip round every fair-weather cloud,
 // where the coverage overshoots the ring and the cloud's white with it.

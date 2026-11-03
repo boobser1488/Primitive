@@ -52,6 +52,7 @@
 //! | `PRIMITIVE_OPT_HAZE=1` | the heat haze drawn at that strength (0..1) over the ground whatever the weather, the hour and the setting say, or `=0` never drawn -- the haze pass priced in any world |
 //! | `PRIMITIVE_OPT_CLOUDS=volume` | the cloud layer marched as a volume (`=flat` the cheap deck) whatever the lighting step and the device say (`engine::clouds`) -- the two paths priced against each other on one device |
 //! | `PRIMITIVE_OPT_CLOUD_SCALE=2` | the volume marched at a half of the frame each way (any of 1..8) instead of `clouds::MARCH_SCALE` -- the march's resolution priced on the device that has to pay for it |
+//! | `PRIMITIVE_OPT_CLOUD_TEMPORAL=0` | the volume's small picture stretched over the sky as it was, not gathered frame by frame into a full-size one (`clouds::CloudVolume`) -- the "before" of the sharp clouds, and their price |
 //! | `PRIMITIVE_OPT_CROWN_INSIDES=1000` | see-through crowns keep their insides to the edge of the world, for the "before" of `lod::CROWN_INSIDES_CHUNKS` |
 //! | `PRIMITIVE_OPT_HOLLOW_ROCK=1` | the near shadow picture's solid casters as they were, faces turned away from the sun only: the "before" of `shadow::NEAR_SOLID_CASTER_CULL`, lines of sun in a lit tunnel and all |
 //! | `PRIMITIVE_OPT_SEASONS=0` | summer's pictures in every month: the turf and the crowns as they were before the year turned them (`engine::year`) |
@@ -280,7 +281,7 @@ fn var(name: &str) -> Option<String> {
 /// the developer console's `opt` knows, and what it answers "needs a
 /// restart" for by name rather than "no such switch".
 pub const NAMES: &[&str] = &[
-    "ANISO", "BLOCK_SHADE", "CHEAP_LIGHT", "CLOUDS", "CLOUD_SCALE", "CROWN_INSIDES", "CUTOUT_PREPASS", "DEPTH16", "DRIFT_LIT",
+    "ANISO", "BLOCK_SHADE", "CHEAP_LIGHT", "CLOUDS", "CLOUD_SCALE", "CLOUD_TEMPORAL", "CROWN_INSIDES", "CUTOUT_PREPASS", "DEPTH16", "DRIFT_LIT",
     "ENTITY_WATCH", "GRADE", "GROUND", "HAZE", "HOLLOW_ROCK", "LOD", "MIP_BIAS", "NO_FOG", "NO_LIGHT",
     "NO_MOTTLE", "NO_TEXTURE", "OWN_FIGURE_NEAR", "READOUT_EVERY_FRAME", "RESOLUTION", "SEASONS",
     "SECTION_CULL", "SMOOTH_LEAF_SHADOW", "SNOWED_TURF", "SUN", "SUN_CURSOR", "SUN_FORCE", "TRILINEAR",
@@ -807,6 +808,20 @@ pub fn cloud_scale() -> Option<u32> {
     static OVERRIDE: OnceLock<Option<u32>> = OnceLock::new();
     *OVERRIDE.get_or_init(|| {
         var("PRIMITIVE_OPT_CLOUD_SCALE").and_then(|value| value.trim().parse().ok()).filter(|n| (1..=8).contains(n))
+    })
+}
+
+/// **Whether the cloud volume is gathered over frames** into a picture the
+/// size of the frame (`clouds::CloudVolume`): `PRIMITIVE_OPT_CLOUD_TEMPORAL=0`
+/// is the small picture stretched as it was. Read once: it sizes textures.
+pub fn cloud_temporal() -> Option<bool> {
+    static OVERRIDE: OnceLock<Option<bool>> = OnceLock::new();
+    *OVERRIDE.get_or_init(|| {
+        var("PRIMITIVE_OPT_CLOUD_TEMPORAL").and_then(|value| match value.trim() {
+            "1" => Some(true),
+            "0" => Some(false),
+            _ => None,
+        })
     })
 }
 
@@ -1392,6 +1407,9 @@ pub fn announce() {
     }
     if let Some(scale) = cloud_scale() {
         on.push(format!("clouds marched at 1/{scale}"));
+    }
+    if let Some(temporal) = cloud_temporal() {
+        on.push(if temporal { "clouds gathered over frames" } else { "clouds stretched, not gathered" }.into());
     }
     if crown_insides(i32::MIN) != i32::MIN {
         on.push(format!("crown insides {} chunks", crown_insides(i32::MIN)));

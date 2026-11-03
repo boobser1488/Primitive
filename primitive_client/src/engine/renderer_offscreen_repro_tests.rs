@@ -10755,6 +10755,17 @@ thread_local! {
     /// timestamps both stay `None`.
     pub(crate) static OFFSCREEN_TIME_PASSES: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     pub(crate) static OFFSCREEN_PASS_MS: std::cell::Cell<(Option<f64>, Option<f64>)> = const { std::cell::Cell::new((None, None)) };
+    /// Whether the volume is gathered over frames (`clouds::CloudVolume`),
+    /// or `None` for what the game does.
+    pub(crate) static OFFSCREEN_CLOUD_GATHER: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
+    /// Set, and every `draw_scene` on this thread hands its cloud volume to
+    /// the next: a run of draws is a run of frames, the gathered picture
+    /// carried from one to the next as the game carries it.
+    pub(crate) static OFFSCREEN_CLOUD_KEEP: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    pub(crate) static OFFSCREEN_CLOUD_KEPT: std::cell::RefCell<Vec<crate::engine::clouds::CloudVolume>> =
+        const { std::cell::RefCell::new(Vec::new()) };
+    /// The march's scale for a tool's draws, or `None` for the game's.
+    pub(crate) static OFFSCREEN_CLOUD_SCALE: std::cell::Cell<Option<u32>> = const { std::cell::Cell::new(None) };
 }
 
 thread_local! {
@@ -11243,18 +11254,28 @@ pub(crate) fn draw_scene_in_water(
     });
     // The volume as the frame draws it (`engine::clouds`): its picture, the
     // march into it, and the sky that lays it over the clear sky.
-    let volume_layout = crate::engine::clouds::CloudVolume::layout(device);
-    let sky_volume_layout =
-        crate::engine::clouds::CloudVolume::sky_layout(device, &globals_layout, &cloud_layout, &volume_layout);
-    let volume = volume_on.then(|| {
+    // Gathered over frames where the game gathers it, and kept from one
+    // draw to the next where a tool asks (`OFFSCREEN_CLOUD_KEEP`): a single
+    // draw of a gathered volume is its first frame, the stretch.
+    let cloud_layouts = crate::engine::clouds::CloudLayouts::new(device, &globals_layout, &cloud_layout);
+    let sky_volume_layout = &cloud_layouts.sky;
+    let mut volume = volume_on.then(|| {
+        use crate::engine::clouds::CloudVolume;
+        let gather = OFFSCREEN_CLOUD_GATHER.with(std::cell::Cell::get).unwrap_or_else(CloudVolume::gathers);
+        let scale = OFFSCREEN_CLOUD_SCALE.with(std::cell::Cell::get).unwrap_or_else(CloudVolume::scale);
+        let kept = OFFSCREEN_CLOUD_KEPT.with(|kept| {
+            let mut kept = kept.borrow_mut();
+            let at = kept.iter().position(|volume| volume.fits((width, height), gather, scale))?;
+            Some(kept.swap_remove(at))
+        });
         (
-            crate::engine::clouds::CloudVolume::new(device, &volume_layout, (width, height)),
-            crate::engine::clouds::CloudVolume::march_pipeline(device, &sky_shader, &sky_layout),
+            kept.unwrap_or_else(|| CloudVolume::marched_at(device, &cloud_layouts, (width, height), gather, scale)),
+            cloud_layouts.pipelines(device, &sky_shader),
         )
     });
     let sky_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
         label: Some("menu backdrop sky pipeline"),
-        layout: Some(if volume_on { &sky_volume_layout } else { &sky_layout }),
+        layout: Some(if volume_on { sky_volume_layout } else { &sky_layout }),
         vertex: wgpu::VertexState {
             module: &sky_shader,
             entry_point: "vs_sky",
@@ -11584,12 +11605,14 @@ pub(crate) fn draw_scene_in_water(
             count: 4,
         })
     });
-    if let Some((volume, pipeline)) = &volume {
+    if let Some((volume, pipelines)) = &mut volume {
         volume.march(
             &mut encoder,
-            pipeline,
+            queue,
+            pipelines,
             &globals_bind,
             &cloud_bind,
+            view_proj,
             stamps.as_ref().map(|set| wgpu::RenderPassTimestampWrites {
                 query_set: set,
                 beginning_of_pass_write_index: Some(0),
@@ -11694,7 +11717,7 @@ pub(crate) fn draw_scene_in_water(
                 pass.set_bind_group(0, &globals_bind, &[]);
                 pass.set_bind_group(1, &cloud_bind, &[]);
                 if let Some((volume, _)) = &volume {
-                    pass.set_bind_group(2, &volume.bind_group, &[]);
+                    pass.set_bind_group(2, volume.bind_group(), &[]);
                 }
                 pass.draw(0..3, 0..1);
                 continue;
@@ -11800,6 +11823,11 @@ pub(crate) fn draw_scene_in_water(
         let period = f64::from(queue.get_timestamp_period()) / 1.0e6;
         let span = |a: usize, b: usize| (ticks[b] > ticks[a]).then(|| (ticks[b] - ticks[a]) as f64 * period);
         OFFSCREEN_PASS_MS.with(|out| out.set((volume.as_ref().and_then(|_| span(0, 1)), span(32, 33))));
+    }
+    if OFFSCREEN_CLOUD_KEEP.with(std::cell::Cell::get) {
+        if let Some((kept, _)) = volume.take() {
+            OFFSCREEN_CLOUD_KEPT.with(|slot| slot.borrow_mut().push(kept));
+        }
     }
 
     // **What the water's reflection costs, stage by stage, on this frame.**
