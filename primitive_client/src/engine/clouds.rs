@@ -1,7 +1,8 @@
 //! **The cloud layer as a volume**: a slab of air a hundred and fifty blocks
 //! deep, marched by the sky's own shader at a quarter of the frame's width
-//! and height, a different sixteenth of the frame's pixels each frame,
-//! gathered into a picture the frame's size and laid over the sky
+//! and height and laid over the sky -- stretched, or (where
+//! `PRIMITIVE_OPT_CLOUD_TEMPORAL=1` asks) a different sixteenth of the
+//! frame's pixels each frame gathered into a picture the frame's size
 //! (`fs_cloud_march`, `fs_cloud_resolve` and `fs_sky_volume` in `sky.wgsl`;
 //! `History` says why it is gathered).
 //!
@@ -131,9 +132,9 @@ pub fn specialise(source: &str, path: CloudPath) -> Cow<'_, str> {
 /// The terrain's edge against the sky is drawn at full size regardless.
 /// The price was softness: an edge a dozen screen pixels of blur, most of
 /// which the sky steepened back (`cloud_edge_sharpened` in `sky.wgsl`) and
-/// none of the puffs inside it. Since the march is gathered over sixteen
-/// frames (`History`) the quarter is only the cost: the picture is the
-/// frame's size.
+/// none of the puffs inside it. Gathered over sixteen frames (`History`)
+/// the quarter is only the cost and the picture is the frame's size; that
+/// is off by default for its own price (`CloudVolume::gathers`).
 pub const MARCH_SCALE: u32 = 4;
 
 /// The picture the march writes: the clouds' light, premultiplied, and how
@@ -528,11 +529,25 @@ impl CloudVolume {
         (width.div_ceil(scale).max(1), height.div_ceil(scale).max(1))
     }
 
-    /// Whether the volume is gathered over frames, unless the environment
-    /// says otherwise (`opt::cloud_temporal`). Not where the march is
-    /// already full size: there is nothing to gather.
+    /// Whether the volume is gathered over frames: only where the
+    /// environment asks (`PRIMITIVE_OPT_CLOUD_TEMPORAL=1`), and never where
+    /// the march is already full size.
+    ///
+    /// **Off by default, for now, on two measurements.** The gather pass
+    /// alone costs 0.69-0.89 ms at 1920x1080 on the GTX 1050 Ti
+    /// (`what_the_clouds_cost` with `CLOUDS_GATHER_ONLY=1`; the march
+    /// 0.22-0.33, the sky pass unchanged at 0.85) -- more than twice the
+    /// 0.3 ms the clouds were allowed to grow by. And a sky that clears
+    /// from one frame to the next keeps a ghost a frame long (3.1 levels
+    /// on average, 52 at worst, `the_history_is_let_go_where_the_sky_behind_a_cloud_is_uncovered`).
+    /// What it buys is real: sixteen frames still and the picture is the
+    /// full-size march to 0.04 levels, against 0.72 for the stretch, and
+    /// the fur of streaks on the crowns is gone. The way down in cost is
+    /// the neighbourhood (nine loads a pixel, where the bilinear footprint
+    /// is four) and the format (a 16-bit RGBA history read and written at
+    /// the frame's size).
     pub fn gathers() -> bool {
-        crate::engine::opt::cloud_temporal().unwrap_or(true) && crate::engine::opt::cloud_scale() != Some(1)
+        crate::engine::opt::cloud_temporal().unwrap_or(false) && crate::engine::opt::cloud_scale() != Some(1)
     }
 
     /// A picture for a frame of `frame` pixels; gathered over frames when
@@ -675,12 +690,12 @@ impl CloudVolume {
             Some(stamps) => (
                 Some(wgpu::RenderPassTimestampWrites {
                     query_set: stamps.query_set,
-                    beginning_of_pass_write_index: stamps.beginning_of_pass_write_index,
+                    beginning_of_pass_write_index: if gathered && std::env::var_os("CLOUDS_GATHER_ONLY").is_some() { None } else { stamps.beginning_of_pass_write_index },
                     end_of_pass_write_index: if gathered { None } else { stamps.end_of_pass_write_index },
                 }),
                 gathered.then(|| wgpu::RenderPassTimestampWrites {
                     query_set: stamps.query_set,
-                    beginning_of_pass_write_index: None,
+                    beginning_of_pass_write_index: if std::env::var_os("CLOUDS_GATHER_ONLY").is_some() { stamps.beginning_of_pass_write_index } else { None },
                     end_of_pass_write_index: stamps.end_of_pass_write_index,
                 }),
             ),

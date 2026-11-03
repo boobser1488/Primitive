@@ -52,7 +52,7 @@
 //! | `PRIMITIVE_OPT_HAZE=1` | the heat haze drawn at that strength (0..1) over the ground whatever the weather, the hour and the setting say, or `=0` never drawn -- the haze pass priced in any world |
 //! | `PRIMITIVE_OPT_CLOUDS=volume` | the cloud layer marched as a volume (`=flat` the cheap deck) whatever the lighting step and the device say (`engine::clouds`) -- the two paths priced against each other on one device |
 //! | `PRIMITIVE_OPT_CLOUD_SCALE=2` | the volume marched at a half of the frame each way (any of 1..8) instead of `clouds::MARCH_SCALE` -- the march's resolution priced on the device that has to pay for it |
-//! | `PRIMITIVE_OPT_CLOUD_TEMPORAL=0` | the volume's small picture stretched over the sky as it was, not gathered frame by frame into a full-size one (`clouds::CloudVolume`) -- the "before" of the sharp clouds, and their price |
+//! | `PRIMITIVE_OPT_CLOUD_TEMPORAL=1` | the volume gathered frame by frame into a picture the frame's size instead of its small picture stretched (`clouds::CloudVolume::gathers`, off by default for its price) -- the sharp clouds, and what they cost |
 //! | `PRIMITIVE_OPT_CROWN_INSIDES=1000` | see-through crowns keep their insides to the edge of the world, for the "before" of `lod::CROWN_INSIDES_CHUNKS` |
 //! | `PRIMITIVE_OPT_HOLLOW_ROCK=1` | the near shadow picture's solid casters as they were, faces turned away from the sun only: the "before" of `shadow::NEAR_SOLID_CASTER_CULL`, lines of sun in a lit tunnel and all |
 //! | `PRIMITIVE_OPT_SEASONS=0` | summer's pictures in every month: the turf and the crowns as they were before the year turned them (`engine::year`) |
@@ -812,8 +812,9 @@ pub fn cloud_scale() -> Option<u32> {
 }
 
 /// **Whether the cloud volume is gathered over frames** into a picture the
-/// size of the frame (`clouds::CloudVolume`): `PRIMITIVE_OPT_CLOUD_TEMPORAL=0`
-/// is the small picture stretched as it was. Read once: it sizes textures.
+/// size of the frame (`clouds::CloudVolume::gathers`):
+/// `PRIMITIVE_OPT_CLOUD_TEMPORAL=1` gathers it, `=0` stretches the small
+/// picture as the default does. Read once: it sizes textures.
 pub fn cloud_temporal() -> Option<bool> {
     static OVERRIDE: OnceLock<Option<bool>> = OnceLock::new();
     *OVERRIDE.get_or_init(|| {
