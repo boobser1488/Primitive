@@ -54,6 +54,17 @@ fn a_phone_draws_the_deck_and_every_desktop_step_the_volume() {
     }
 }
 
+/// **Высоко marches the clouds at a half, the two steps under it at a
+/// quarter**: Simple and Medium promise the game's old cost, and the half
+/// is what the owner's «размыты» at Высоко bought (`HIGH_MARCH_SCALE`).
+#[test]
+fn high_marches_the_clouds_at_a_half_and_the_steps_under_it_at_a_quarter() {
+    assert_eq!(march_scale_for(Quality::High), 2);
+    assert_eq!(march_scale_for(Quality::Balanced), MARCH_SCALE);
+    assert_eq!(march_scale_for(Quality::Simple), MARCH_SCALE);
+    assert_eq!(MARCH_SCALE, 4);
+}
+
 /// **The glare asks the cloud the sky draws.** The volume's switch is the
 /// one line `specialise` rewrites, and `cloud_cover` marches the volume
 /// through the same `cloud_density` the sky's march does -- so a tower the
@@ -652,6 +663,11 @@ fn what_the_sharp_clouds_look_like() {
         }
     }
 }
+
+/// A seat of the detail tool: its name, the hour, `(yaw, pitch)` and two
+/// crops' corners.
+type DetailSeat = (&'static str, f32, (f32, f32), [(u32, u32); 2]);
+
 /// **The clouds with their billows, photographed**: noon thirty degrees up,
 /// noon at the horizon and a sunset, from the meadow -- before (the sky
 /// `CLOUDS_BEFORE_SKY` names, marched at the quarter it was) and after (this
@@ -677,7 +693,7 @@ fn what_the_detailed_clouds_look_like() {
     let before = before_sky();
     // Where each seat's crops stand, (x, y) of a 160x90 window's corner: on
     // a cloud's edge against the sky, where softness shows first.
-    let seats: [(&str, f32, (f32, f32), [(u32, u32); 2]); 3] = [
+    let seats: [DetailSeat; 3] = [
         ("noon_up30", 0.5, (30.0, 30.0), [(280, 300), (620, 440)]),
         ("noon_horizon", 0.5, (30.0, 6.0), [(80, 130), (660, 230)]),
         ("sunset_w_up20", 0.735, (180.0, 20.0), [(300, 300), (760, 300)]),

@@ -773,6 +773,10 @@ const CLOUD_FINE: u32 = 2u;
 // core (a remap from a low threshold leaves one at one), but the rim and
 // the crown are where the threshold lands, and they come out as rounded
 // heads.
+//
+// The plan's own ramp was steepened as well, to half its width, and taken
+// back: every cloud grew into its neighbour, the gaps between them closed,
+// and the lit flank of a bank rang with contour lines.
 const CLOUD_BILLOW_TILES: f32 = 3.3;
 const CLOUD_BILLOW: f32 = 0.85;
 
