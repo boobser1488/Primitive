@@ -32,7 +32,7 @@ use crate::logic::worlds::{self, Worlds};
 use crate::ui::lang::{Language, Msg};
 use primitive_shared::meadow::Density;
 use primitive_shared::upheaval::Frequency;
-use primitive_shared::worldgen::{PlanetSize, Preset, Scale, Zone};
+use primitive_shared::worldgen::{Edition, PlanetSize, Preset, Scale, Zone};
 
 
 /// How dark the world behind a menu is pushed.
@@ -2100,6 +2100,13 @@ pub struct Menu {
     /// is a kind of world in the list rather than a question asked after
     /// it. See `worldgen::PlanetSize`.
     pub world_planet: PlanetSize,
+    /// The edition a world made from this form is drawn in
+    /// (`Edition::for_new_worlds`, read once a process). Kept on the menu
+    /// rather than asked where it is used, so the form's line about the
+    /// ball (`globe_help`) and the view from orbit agree with the server
+    /// that will lay the world -- and so a test can stand the form in an
+    /// edition without the environment.
+    pub new_world_edition: Edition,
     /// The planet being looked at from orbit, while `Screen::Orbit` is up --
     /// and kept after, for the loading screen to show it turning. See
     /// `ui::orbit`.
@@ -2537,6 +2544,21 @@ fn scale_help(scale: Scale, planet: PlanetSize) -> Msg {
     }
 }
 
+/// **The line a globe adds under the size**: that its parallels shorten
+/// toward the poles, said as the one fact a player can picture -- the circle
+/// at sixty degrees is half the equator. Only where it is true and only
+/// where the size is being chosen: a planet's size row, in the `Globe`
+/// edition. A cylinder's sixtieth parallel is as long as its equator, and
+/// saying otherwise under its size would be the first lie the world told.
+///
+/// Rejected: **a row of its own on the form**, an edition stepper. The
+/// edition is not the player's to choose -- every later one is the earlier
+/// one and more, and a new world is always the newest -- so a control
+/// for it would be a question with one right answer.
+fn globe_help(explaining: FormRow, scale: Scale, edition: Edition) -> Option<Msg> {
+    (explaining == FormRow::Scale && scale == Scale::Planet && edition >= Edition::Globe).then_some(Msg::PlanetGlobeHelp)
+}
+
 /// The next scale along, wrapping.
 ///
 /// **Newest first, which is the other way round from `Scale::ALL`.** That
@@ -2661,6 +2683,7 @@ impl Menu {
             world_zone: Zone::Temperate,
             world_scale: Scale::default(),
             world_planet: PlanetSize::default(),
+            new_world_edition: Edition::for_new_worlds(),
             orbit: None,
             world_events: Frequency::default(),
             world_grass: Density::default(),
@@ -5125,7 +5148,11 @@ impl Menu {
             // Not rows of the new-world form; a world is made with both.
             FormRow::Recipes | FormRow::Give => Msg::NameHelp,
         };
-        self.explain_under(p, layout, panel, frame.body.y0, say(ctx, explained));
+        let explained = match globe_help(self.explaining, self.world_scale, self.new_world_edition) {
+            Some(ball) => format!("{}. {}", say(ctx, explained), say(ctx, ball)),
+            None => say(ctx, explained).to_string(),
+        };
+        self.explain_under(p, layout, panel, frame.body.y0, &explained);
         self.action_bar(p, cursor, ctx, &frame, actions.to_vec(), help, None);
     }
 

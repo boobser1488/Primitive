@@ -9,34 +9,56 @@
 //! Every world before this one was a plane that went on for ever, cut from a
 //! globe that existed only as a latitude (`BLOCKS_PER_DEGREE`).
 //!
-//! ## A cylinder, not a ball
+//! ## A ball, on a grid
 //!
-//! **Chosen: x is read round a circle and z runs from pole to pole.** Walk
-//! east for long enough and you come back from the west; walk north and the
-//! country turns to taiga, tundra and then ice that does not end -- the
-//! polar cap is the edge of the world, and it is a place with weather in it
-//! rather than a wall nobody can see. A meridian is half the circumference
-//! long, as it is on a sphere, so the climate bands are where a player who
-//! knows the Earth expects them.
+//! **Chosen: each chunk row is a ring as long as its parallel, on a flat
+//! grid** -- a sinusoidal projection (`docs/world/sphere_plan.md`, option
+//! (a); the `Globe` edition, see "The globe" below). Walk east for long
+//! enough and you come back from the west, sooner the further north you
+//! are: the seventieth parallel is a third of the equator's walk, as on the
+//! Earth. Walk north and the country turns to taiga, tundra and then ice
+//! that does not end -- the polar cap is the edge of the world, a place
+//! with weather in it rather than a wall nobody can see. A meridian is half
+//! the circumference long, so the climate bands are where a player who
+//! knows the Earth expects them, and **the share of the planet poleward of
+//! sixty-six degrees is the sphere's 8.6%**. Up is +y in every column,
+//! every block is a block and grid north is north, as before: the one
+//! place the rows meet out of step is a seam laid under open sea
+//! (`worldgen::seam`), and the poles end in a tube of ice no narrower than
+//! twice the widest view (`bad_engine_core::wrap::P_MIN`).
 //!
-//! Rejected: **a true sphere.** "Up" is +y in every line of this game -- the
-//! physics, the light, the water, the generator, the anticheat, the mesher
-//! and the wire all mean the same thing by it, and on a ball it would mean
-//! something different at every column. A sphere also has no grid of square
-//! chunks on it: something has to pinch at the poles, and every scheme that
-//! hides the pinch (a cube with its faces bent, six charts stitched together)
-//! puts a seam where a block is not a block. The cylinder's one lie is that
-//! a parallel near the pole is as long as the equator; it is a lie told in
-//! country nobody can live in (`POLAR_CAP`), and it is the price of keeping
-//! every other line of the game true.
+//! Rejected, and **kept as the older editions**: **a cylinder** -- x read
+//! round the equator's lap in every row and z from pole to pole. It was the
+//! first planet and every world made before the ball is still one, to the
+//! block. Its lie is that a parallel near the pole is as long as the
+//! equator: poleward of sixty-six degrees was 26.7% of the planet where a
+//! sphere has 8.6%, and walking round the seventieth parallel took as long
+//! as round the equator. That was meant to be a lie told in country nobody
+//! lives in (`POLAR_CAP`); once the ice and the tundra were drawn, it was a
+//! quarter of the world.
 //!
-//! Rejected too: **a torus** -- z wrapping as x does. It is the same amount
-//! of work and a worse planet: a player walking north would come back from
-//! the south through the other pole without ever having been cold.
+//! Rejected: **a cube-sphere** -- six flat faces glued at their edges, and
+//! with it every other true sphere. "Up" is +y in every line of this game --
+//! the physics, the light, the water, the generator, the anticheat, the
+//! mesher and the wire all mean the same thing by it -- and a cube turns the
+//! horizontal frame by a quarter at each of twelve edges, with eight corners
+//! where only three quarters of a turn of ground meet, in temperate country
+//! at about thirty-five degrees. Every oriented block, every yaw on the wire
+//! and every neighbour lookup would be rotated across faces: more than a
+//! hundred files, for seams where a block is not a block in the middle of
+//! the land. The ball on a grid keeps its one seam in the sea.
+//!
+//! Rejected too: **an equal-area cylinder** (z as the sine of latitude),
+//! which swaps a lie about area for a lie about shape -- eight to one at
+//! seventy degrees -- and **a torus**, z wrapping as x does, which would
+//! bring a player walking north back from the south through the other pole
+//! without ever having been cold.
 //!
 //! ## Where the seam is, and why nothing sees it
 //!
-//! The planet is `circumference` blocks round. Its own x runs from nought to
+//! *On a cylinder* -- every older edition; a globe's seam is a path under
+//! the sea (`worldgen::seam`) and "The globe" below says how its fields
+//! close. The planet is `circumference` blocks round. Its own x runs from nought to
 //! one short of that, and the line where it closes is the planet's date
 //! line: a world's origin is laid half a lap away from it
 //! (`meridian_with_land`), so a new player starts on the far side of the
@@ -147,11 +169,12 @@
 //!   ground underfoot is the plane's ground and nothing a player stands on
 //!   is distorted.
 //!
-//! Not yet: the plates as a spherical tiling, the great rivers' and the
-//! gyres' lattices in degrees, the polar tube, and the seam under the sea --
-//! the plan's steps 2b and 3. Until the seam is laid, the rows either side
-//! of the date line meet out of step, which is why no player can make a
-//! globe yet (`Edition::for_new_worlds`).
+//! * **The plates, the great rivers, the gyres and the cap are on the
+//!   ball** (steps 2b and 2c of the plan), and **the seam** where a ring's
+//!   local fields meet themselves runs from ice to ice under open sea
+//!   (`worldgen::seam`, step 3). A globe is still made only through
+//!   `PRIMITIVE_EDITION=globe` (`Edition::for_new_worlds`) until it is the
+//!   newest edition.
 //!
 //! ## What the client draws
 //!

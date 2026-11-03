@@ -679,16 +679,42 @@ impl ExploredMap {
     /// lookup, which is what lets the map pass over a square nobody walked
     /// without drawing it.
     pub fn walked_any(&self, x0: i32, z0: i32, x1: i32, z1: i32) -> bool {
+        // **Every chunk row of the band in its own ring.** On a cylinder
+        // every row is one ring, and the band is asked as one: a column of
+        // trail cells a lookup, as it always was. On a globe each row closes
+        // round its own parallel, so the same x of the player's frame is
+        // another column of the server's range in each row; the band is
+        // asked a chunk row at a time. A trail cell (eight blocks) never
+        // straddles two rows (sixteen), so a row's cells are all of it.
+        //
+        // It used to wrap the whole band by the ring of its north edge,
+        // which on a globe put every row under the first one's column: near
+        // the range's edge, half a ring from home, a tile a player had
+        // walked could be asked at a column a ring away and left blank --
+        // or one nobody walked drawn as walked, which `draw_tile` then
+        // samples to nothing.
+        if !self.wrap.is_globe() {
+            return self.walked_any_in_one_ring(x0, z0, x1, z1, Row::of_block(z0));
+        }
+        let rows = CHUNK_SIZE_Z as i32;
+        let mut z = z0;
+        while z < z1 {
+            let row = Row::of_block(z);
+            let end = ((row.0 + 1) * rows).min(z1);
+            if self.walked_any_in_one_ring(x0, z, x1, end, row) {
+                return true;
+            }
+            z = end;
+        }
+        false
+    }
+
+    /// `walked_any` for a band whose every block z lies in rows of one ring
+    /// (`row`'s): one wrap a column of trail cells.
+    fn walked_any_in_one_ring(&self, x0: i32, z0: i32, x1: i32, z1: i32, row: Row) -> bool {
         let cell = primitive_shared::trail::CELL;
         let (cz0, cz1) = (z0.div_euclid(cell), (z1 - 1).div_euclid(cell));
         let mut x = x0.div_euclid(cell) * cell;
-        // **The ring of the band's north edge**, for the whole band. On a
-        // cylinder every row is one ring; on a globe a band of trail cells
-        // can straddle two rings and is wrapped by the first -- a few
-        // blocks of difference at the date line, which the globe's client
-        // (`sphere_plan.md`, step 5) has to take up before the map is drawn
-        // on one.
-        let row = Row::of_block(z0);
         while x < x1 {
             let cx = self.wrap.wrap_block(x, row).div_euclid(cell);
             if self.trail.knows_any_in_column(cx, cz0, cz1) {

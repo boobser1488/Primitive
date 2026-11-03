@@ -561,6 +561,57 @@ keeps well clear of the continents. On the walked map the continents
 are whole on home's side of the cut. The walked map's own left and
 right edges are the picture's, not a cut.
 
+### Step 5, 2026-11-03 (`globe-client`, off `globe-seam`)
+
+Done beside step 4, which owns the server, the wire, the origin file and
+the landing search; nothing here touches them.
+
+What 5 did:
+
+- **The orbit globe draws a globe as a ball.** `Orbit::new` takes the
+  world's edition. A globe's overview is read in the Globe edition, which
+  is already a map of the sphere (`column_at`, step 2a), so wrapped on the
+  orbit's sphere it is in true areas. Every cylinder is still read in the
+  first edition, as before. That is not quite true of a Catchments world:
+  its chart draws the first edition's great rivers, which such a world
+  does not have. It is left as it was, for the owner.
+  - The loading screen's globe reads a saved world's edition off the
+    origin file (`worlds::edition_of`): any line beginning `edition`, so
+    step 4's seam line cannot break it. A world never started is
+    `Edition::for_new_worlds`. The new-world form keeps that edition on the
+    menu (`Menu::new_world_edition`).
+  - `the_orbit_globe_picks_the_column_it_draws` (seed 1, Small): a place
+    picked off the screen at the equator and at 70° is a world column
+    whose own coordinates are that place, to two blocks of its ring;
+    twenty degrees of longitude at 60° N is half the columns it is at the
+    equator; and every orbit cell over the seam between ±70° is sea.
+- **The map.** It draws the walked grid, and on a globe the walked grid
+  *is* the sinusoidal projection centred on home (`map_screen`'s module
+  note says why nothing reprojects it). Every row was already wrapped by
+  its own ring, except `ExploredMap::walked_any`, which wrapped a whole
+  tile's band by the ring of its north row. It now asks a globe's band a
+  chunk row at a time. A trail cell (8 blocks) never straddles two rows
+  (16), and the range's west end is on a chunk edge, so no cell straddles
+  the range edge either.
+  `a_map_square_across_the_globes_range_edge_finds_the_cells_walked_in_every_row`.
+  The cylinder keeps its one pass.
+- **Sky, stars, compass, seasons:** all read `latitude_degrees(z)`, which
+  depends on z alone and is the same on a globe. No change.
+- **The new-world form.** Under a planet's size, in the Globe edition only,
+  the line adds «планета — шар: круг на 60° вдвое короче экватора» (en,
+  simple, ru, pl). It is a sentence in the help card, not a row, so the
+  form's layout is unchanged, and `not_one_vertex_of_the_desktop_menu_moved`
+  (default edition) holds without a new fingerprint.
+  `the_line_about_the_ball_is_under_a_globes_size_and_nowhere_else` also
+  checks that the rings say it: the ring at 60° is half the equator, to
+  1%, on every size. Rejected: an edition row on the form, because a new
+  world is always the newest edition.
+- **Docs.** `planet.rs` now leads with "A ball, on a grid", with the
+  cylinder (the older editions) and the cube-sphere written down as the
+  rejected options. `orbit.rs` leads with the same.
+
+**Pictures:** `target/globe/step5/` (`globe_snapshot`).
+
 ### Step 1, 2026-11-03 (`globe-rings`)
 
 `Wrap::rings` and `Row` are in `bad_engine_core::wrap`; every call site takes

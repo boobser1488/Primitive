@@ -4687,3 +4687,133 @@ fn console_snapshot() {
     paint(&console, Language::English, "script_error");
     let _ = std::fs::remove_dir_all(cfg);
 }
+
+/// **The globe on the client** (`docs/world/sphere_plan.md`, step 5): the
+/// view from orbit of one seed as a cylinder and as a ball, the new-world
+/// form with the size row explained in both editions, and the map open
+/// over a globe's ground -- at home, and across the server's range edge
+/// half a ring away, where each row closes round its own ring. In English
+/// and Russian, at whatever size `UI_SNAPSHOT_SIZE` says, so a phone and a
+/// desktop are two runs:
+///
+/// ```text
+/// UI_SNAPSHOT_SIZE=1920x1080 UI_SNAPSHOT_DIR=target/globe/step5 \
+///   cargo test -p primitive_client --lib globe_snapshot -- --ignored --nocapture
+/// UI_SNAPSHOT_SIZE=2712x1220 UI_SNAPSHOT_SCALE=1.5 PRIMITIVE_TOUCH_UI=1 \
+///   UI_SNAPSHOT_DIR=target/globe/step5 cargo test ... globe_snapshot ...
+/// ```
+///
+/// `GLOBE_SNAPSHOT_PARTS=orbit,form,map` draws only some of them; the map
+/// generates a few hundred chunks of a globe and is the slow one.
+#[test]
+#[ignore = "a tool: writes PNGs of the globe's orbit, form and map"]
+fn globe_snapshot() {
+    use crate::ui::orbit::{Orbit, View, COLUMNS, ROWS};
+    use primitive_shared::worldgen::{Edition, PlanetSize, Preset, WorldGen, Zone};
+    wear_the_skin();
+    let out = std::env::var("UI_SNAPSHOT_DIR").unwrap_or_else(|_| ".".to_string());
+    std::fs::create_dir_all(&out).expect("output directory");
+    let parts = std::env::var("GLOBE_SNAPSHOT_PARTS").unwrap_or_else(|_| "orbit,form,map".to_string());
+    let font = FontAtlas::for_size(32, 1_000);
+    let (saves, worlds) = a_few_worlds();
+    let mut settings = crate::settings::ClientSettings::default();
+    let touch = if crate::ui::widgets::touch_layout() { "_touch" } else { "" };
+    let tag = format!("{}x{}{touch}", width(), height());
+    let seed = 1u32;
+    let size = PlanetSize::Small;
+    let lang_tag = |language: Language| if language == Language::Russian { "_ru" } else { "" };
+    let mut menu = crate::ui::menu::Menu::new(crate::ui::menu::ServerList::default());
+    let paint_menu = |menu: &mut crate::ui::menu::Menu, settings: &crate::settings::ClientSettings, path: String| {
+        let context = crate::ui::menu::MenuContext {
+            version: "1.5.0",
+            font,
+            settings,
+            worlds: &worlds,
+            background: backdrop(),
+            layout: snapshot_layout(),
+        };
+        let mut vertices = Vec::new();
+        menu.build_into(&context, &mut vertices);
+        write(&path, &vertices, font);
+        println!("[globe] {path}");
+    };
+    if parts.contains("orbit") {
+        // What the orbit draws for each: a cylinder is read in the first
+        // edition whatever its own (`Orbit::new`), a globe as a globe.
+        for (name, edition) in [("cylinder", Edition::Waves), ("globe", Edition::Globe)] {
+            let map = WorldGen::planet_only(seed, Preset::Normal, Zone::Temperate, size)
+                .in_edition(edition)
+                .planet_overview(COLUMNS, ROWS)
+                .expect("a planet");
+            for (look, view) in [("tropics", View { longitude: 20.0, latitude: 15.0, zoom: 1.0 }), ("north", View { longitude: 20.0, latitude: 60.0, zoom: 1.0 })] {
+                let mut orbit = Orbit::from_map(0, seed, size, &map);
+                orbit.view = view;
+                orbit.hold_still();
+                menu.orbit = Some(orbit);
+                menu.screen = crate::ui::menu::Screen::Orbit;
+                settings.language = Language::English;
+                paint_menu(&mut menu, &settings, format!("{out}/orbit_{name}_{look}_seed{seed}_{tag}.png"));
+            }
+        }
+    }
+    if parts.contains("form") {
+        for (name, edition) in [("catchments", Edition::Catchments), ("globe", Edition::Globe)] {
+            for language in [Language::English, Language::Russian] {
+                settings.language = language;
+                menu.apply(crate::ui::menu::Action::NewWorld);
+                menu.new_world_edition = edition;
+                // From the Earth's size to the smallest, which explains
+                // the size row.
+                for _ in 0..3 {
+                    menu.apply(crate::ui::menu::Action::StepScale(1));
+                }
+                paint_menu(&mut menu, &settings, format!("{out}/form_{name}_{tag}{}.png", lang_tag(language)));
+                menu.apply(crate::ui::menu::Action::Cancel);
+            }
+        }
+    }
+    if parts.contains("map") {
+        use crate::logic::map::survey;
+        use crate::ui::journal::{Journal, Tab};
+        use primitive_shared::packed::PackedChunk;
+        use primitive_shared::types::ChunkPos;
+        use primitive_shared::wrap::Row;
+        let layers = FaceLayers::empty_for_test();
+        let pack = a_playing_pack();
+        let aspect = width() as f32 / height() as f32;
+        let generator = WorldGen::planet_only(seed, Preset::Normal, Zone::Temperate, size).in_edition(Edition::Globe);
+        let wrap = generator.wrap();
+        // Home, and the west end of the range of home's row: half a ring
+        // away, where every row closes round its own ring and the picture
+        // is in the player's frame across the line.
+        for (place, x) in [("home", 0), ("range_edge", wrap.west(Row(0)) + 8)] {
+            let mut journal = Journal::new();
+            journal.explored.set_wrap(wrap);
+            let (cx0, started) = (x.div_euclid(16), std::time::Instant::now());
+            for cx in cx0 - 12..cx0 + 12 {
+                for cz in -8..8 {
+                    let pos = ChunkPos::new(cx, cz);
+                    journal.explored.insert(pos, survey(&PackedChunk::pack(&generator.generate_chunk(pos))));
+                }
+            }
+            println!("[globe] {place}: {} chunks in {:?}", 24 * 16, started.elapsed());
+            journal.explored.pretend_walked(Vec::new());
+            for i in 0..80 {
+                let t = i as f32 * 0.08;
+                journal.explored.walked_to(x - 60 + (t * 20.0) as i32, (20.0 * (t * 1.3).sin() - 12.0) as i32);
+            }
+            journal.set_carries_map(true);
+            journal.toggle(Tab::Map);
+            let player = crate::ui::map_screen::PlayerMark { x: x as f32 + 0.5, z: -11.5, yaw: 0.6, known: true };
+            sketched(&mut journal, player, aspect);
+            for language in [Language::English, Language::Russian] {
+                let mut vertices = Vec::new();
+                journal.build_into(font, &layers, &pack, player, aspect, language, &mut vertices);
+                let path = format!("{out}/map_globe_{place}_{tag}{}.png", lang_tag(language));
+                write(&path, &vertices, font);
+                println!("[globe] {path}");
+            }
+        }
+    }
+    let _ = std::fs::remove_dir_all(saves);
+}

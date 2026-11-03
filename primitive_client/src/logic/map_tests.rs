@@ -310,6 +310,34 @@ fn a_grid_sample_is_every_column_asked_alone() {
     assert!(!map.walked_any(230, 40, 300, 90), "a square nobody walked was walked");
 }
 
+/// **On a globe a square of the map is asked in each row's own ring.** A
+/// cell walked just inside the west end of its row's range, half a ring
+/// from home, is asked by a player standing a ring east of it, in a band
+/// whose north row is another ring: wrapped by the north row, as it was,
+/// the cell was looked for seventy-odd blocks off and the tile was left
+/// blank over ground the player had walked.
+#[test]
+fn a_map_square_across_the_globes_range_edge_finds_the_cells_walked_in_every_row() {
+    use primitive_shared::wrap::{Row, Wrap};
+    let wrap = Wrap::rings_about_home(65536, 0, 0);
+    let mut map = ExploredMap::new();
+    map.set_wrap(wrap);
+    // Forty-five degrees north: neighbouring rows differ by tens of blocks.
+    let (north, south) = (Row(-512), Row(-511));
+    assert_ne!(wrap.ring(north), wrap.ring(south), "the test wants two rings");
+    let cell = primitive_shared::trail::CELL;
+    let z = south.0 * 16 + 4;
+    let walked_x = wrap.west(south) + cell;
+    map.trail_arrived(vec![(walked_x.div_euclid(cell), z.div_euclid(cell))], Vec::new(), true);
+    // The player's frame: the same cell a ring east, past the range's end.
+    let x = walked_x + wrap.ring(south).expect("a globe");
+    assert_eq!(wrap.wrap_block(x, south), walked_x);
+    let band = (x - 32, north.0 * 16, x + 32, (south.0 + 1) * 16);
+    assert!(map.walked_any(band.0, band.1, band.2, band.3), "a walked cell in the band's second row was not found");
+    // The north row alone holds nothing walked, at that x or its ring's.
+    assert!(!map.walked_any(band.0, band.1, band.2, south.0 * 16), "the north row was walked where nobody went");
+}
+
 /// The walk is a point every few blocks inside the trail, the pen lifts
 /// over a jump, and it comes back from its file as it went in.
 #[test]

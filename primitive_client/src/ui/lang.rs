@@ -1402,6 +1402,8 @@ pub enum Msg {
     PlanetMediumHelp,
     PlanetLargeHelp,
     PlanetEarthHelp,
+    /// Under a planet's size in the `Globe` edition only (`menu::globe_help`).
+    PlanetGlobeHelp,
     /// The landforms on the plane, which their old line called a planet.
     ScaleEndless,
     ScaleEndlessHelp,
@@ -2627,6 +2629,7 @@ pub const STRINGS: &[Line] = &[
     Line { msg: Msg::PlanetMediumHelp, en: "about a day and a half on foot round the equator without a stop", simple: "about a day and a half of walking to go all the way round", ru: "около полутора суток пешком вокруг экватора без остановки", pl: "około półtorej doby pieszo dookoła równika bez postoju" },
     Line { msg: Msg::PlanetLargeHelp, en: "about 11 days on foot round the equator without a stop", simple: "about 11 days of walking to go all the way round", ru: "около 11 суток пешком вокруг экватора без остановки", pl: "około 11 dób pieszo dookoła równika bez postoju" },
     Line { msg: Msg::PlanetEarthHelp, en: "the Earth's own size: about 108 days on foot round the equator without a stop", simple: "as big as the real Earth: about 108 days of walking to go all the way round", ru: "размер настоящей Земли: около 108 суток пешком вокруг экватора без остановки", pl: "rozmiar prawdziwej Ziemi: około 108 dób pieszo dookoła równika bez postoju" },
+    Line { msg: Msg::PlanetGlobeHelp, en: "a ball: the circle at 60° is half as long as the equator", simple: "it is round like a ball: the way round at 60° is half the way round the middle", ru: "планета — шар: круг на 60° вдвое короче экватора", pl: "planeta to kula: okrąg na 60° jest o połowę krótszy niż równik" },
     Line { msg: Msg::ScaleEndless, en: "ENDLESS LAND", simple: "LAND WITH NO END", ru: "БЕСКРАЙНЯЯ ЗЕМЛЯ", pl: "ZIEMIA BEZ KRAŃCA" },
     Line { msg: Msg::ScaleEndlessHelp, en: "the same country on a plane that never closes -- for a world begun before the planets", simple: "the same land, but it goes on for ever and never comes round", ru: "та же страна на плоскости без края -- для мира, начатого до планет", pl: "ten sam kraj na płaszczyźnie bez końca -- dla świata sprzed planet" },
     Line { msg: Msg::Curvature,    en: "CURVE OF THE HORIZON", simple: "ROUND HORIZON", ru: "КРИВИЗНА ГОРИЗОНТА", pl: "KRZYWIZNA HORYZONTU" },

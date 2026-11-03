@@ -1,18 +1,43 @@
 //! The view from orbit: a new world's planet, turned with a finger, and
 //! the place on it where the player lands.
 //!
-//! ## A globe of a world that is a cylinder, and why that is honest
+//! ## A ball, on a grid
 //!
-//! The world closes in longitude and runs pole to pole in latitude, with
-//! latitude linear in `z` (`worldgen::planet`): it is a cylinder, and the
-//! overview it is drawn from is an equirectangular map of it. Three ways to
-//! show that were weighed:
+//! **A planet of the `Globe` edition is a ball** (`docs/world/sphere_plan.md`,
+//! option (a)): each chunk row is a ring as long as its parallel, so the
+//! seventieth parallel is a third of the equator's walk, and the overview
+//! of such a planet is read on the sphere -- every cell at the latitude and
+//! longitude where the ball has that ground (`WorldGen::column_at`). Wrapped
+//! on the sphere drawn here, that overview is **the planet as it is, in
+//! true areas**: the ice is as small from orbit as it is to walk, and a
+//! continent is where it lies on the ball, not where a flat grid would put
+//! it. The seam -- the one cut where the rows of the ring meet out of step
+//! -- is under open sea by construction (`worldgen::seam`), so the globe
+//! shows no line there: water drawn either side of it is the same water.
 //!
-//! * **A cylinder**, the true shape. It reads as a tin can: the poles are
-//!   two flat lids, and the polar ice -- the edge of the world, which is
-//!   the thing a player most needs to understand is *far away* -- becomes
-//!   a rim on the screen's edge. Nobody has ever looked at a planet and
-//!   seen that.
+//! What a tap picks is a latitude and a longitude, and the world column a
+//! landing is laid at is the generator's for that place
+//! (`WorldGen::world_column_at`): on a globe the column of the row's own
+//! ring at that longitude, which is the ground the cell was read from.
+//! `the_orbit_globe_picks_the_column_it_draws` holds the two together.
+//!
+//! The older editions are cylinders: x closes round the equator's lap in
+//! every row, and their overview is an equirectangular map of that. **The
+//! same sphere draws them**, and what it gets wrong there is *area near
+//! the poles*: such a world is as wide at 80 degrees as at the equator,
+//! and the globe draws that band small. So their ice looks narrower from
+//! orbit than it is to walk -- the forgiving direction to be wrong in, and
+//! the panel's walking time from the equator is computed from the world,
+//! not from the picture. On a globe the picture is no longer wrong at all.
+//!
+//! Three ways to show a cylinder were weighed, before there were balls,
+//! and the reasons stand for the planet that is one:
+//!
+//! * **A cylinder**, the old worlds' true shape. It reads as a tin can: the
+//!   poles are two flat lids, and the polar ice -- the edge of the world,
+//!   which is the thing a player most needs to understand is *far away* --
+//!   becomes a rim on the screen's edge. Nobody has ever looked at a planet
+//!   and seen that.
 //! * **The flat map.** Honest, readable, and not what was asked for: the
 //!   owner wants the moment of looking down at a world from orbit, and a
 //!   map is a screen of the menu, not a place.
@@ -21,12 +46,7 @@
 //!   every point of the globe is one point of the map and back
 //!   (`project` and `pick` are inverses, and a test says so), and the
 //!   equator, the tropics and the poles are where a player who has seen
-//!   the Earth looks for them. What the sphere gets wrong is *area near
-//!   the poles*: the world is as wide at 80 degrees as at the equator, and
-//!   the globe draws that band small. So the ice looks narrower from orbit
-//!   than it is to walk -- the forgiving direction to be wrong in, and the
-//!   panel's walking time from the equator is computed from the world,
-//!   not from the picture.
+//!   the Earth looks for them.
 //!
 //! ## Drawn as pixels, on the processor
 //!
@@ -105,7 +125,7 @@
 //! drawing run backwards in every style.
 
 use primitive_shared::placenames::{self, Kind, Label};
-use primitive_shared::worldgen::{Biome, PlanetCell, PlanetSize, Preset, WorldGen, Zone, WALKING_SPEED};
+use primitive_shared::worldgen::{Biome, Edition, PlanetCell, PlanetSize, Preset, WorldGen, Zone, WALKING_SPEED};
 
 use crate::ui::lang::{Language, Msg};
 use crate::ui::widgets::{Painter, Rect};
@@ -483,7 +503,18 @@ const TAP_SLOP: f32 = 0.03;
 impl Orbit {
     /// The view of a planet, and the job that reads its overview -- on a
     /// thread of its own, so the menu keeps drawing while it does.
-    pub fn new(world: usize, seed: u32, preset: Preset, zone: Zone, size: PlanetSize) -> Self {
+    ///
+    /// **A globe is read as a globe** (`Edition::Globe`): its overview is
+    /// read on the ball, and a cylinder's map of the same seed is another
+    /// planet -- other continents, other ice. Every cylinder is still read
+    /// in the first edition, as `planet_only` always read it, whatever
+    /// edition the world is: so the orbit of every older world is the
+    /// picture it was. That is not quite true of a `Catchments` world --
+    /// its chart draws the first edition's great rivers, which such a world
+    /// does not have (`planet_great_river_rows` answers `None` for it) --
+    /// and it is left as it was on purpose, for the owner to decide, rather
+    /// than changed in passing by the step that brought the ball.
+    pub fn new(world: usize, seed: u32, preset: Preset, zone: Zone, size: PlanetSize, edition: Edition) -> Self {
         let mut orbit = Self::empty(world, size);
         let (send, receive) = std::sync::mpsc::channel();
         std::thread::Builder::new()
@@ -494,6 +525,7 @@ impl Orbit {
                 // on it was, on the Earth-sized one, most of a minute of
                 // a globe with nothing on it. See `WorldGen::planet_only`.
                 let gen = WorldGen::planet_only(seed, preset, zone, size);
+                let gen = if edition >= Edition::Globe { gen.in_edition(edition) } else { gen };
                 let order = reveal_order(ROWS);
                 let mut all = vec![None; COLUMNS * ROWS];
                 if send.send(Arrival::RiverTop(gen.river_lowland())).is_err() {
@@ -1437,6 +1469,12 @@ pub fn from_the_equator(latitude: f32, size: PlanetSize, language: Language) -> 
 /// the order a player planning a first week would ask. A day is twelve
 /// hours at walking speed; on a small planet that is most of a hemisphere,
 /// so the look is held to four overview cells either way.
+///
+/// **Measured on the ball** (`arc`, and a step east widened by the cosine of
+/// the latitude): on a globe that is the world's own geometry, a day's walk
+/// east at sixty degrees covering twice the longitude it does at the
+/// equator; on a cylinder it is the picture's, and the reach near the
+/// poles a little short of the walk.
 ///
 /// No rivers and no animals: the overview leaves the rivers out
 /// (`planet_overview`), and what lives in a country is decided where its
