@@ -11047,15 +11047,19 @@ fn broken_course(hash: u32) -> i32 {
                 // wood; a maple wood would be another biome to walk
                 // between. Only over plain oak leaves, so an apple tree
                 // stays an apple tree.
+                //
+                // **A desert poplar by the water in dry country**, where the
+                // gallery would otherwise be an oak wood (`lie::poplar_at`):
+                // only over plain oak leaves, so an apple tree stays one, and
+                // only a broadleaf's shape, in the willow's bark. Asked before
+                // the maple, which a desert gallery -- a forest to the biome --
+                // grew one crown in five of: red crowns along the Tarim.
+                let poplar = kind == TreeKind::Broadleaf && wood.1 == BLOCK_LEAVES && self.poplar_at(gx, gz, ground);
                 let maple = biome == Biome::Forest
+                    && !poplar
                     && wood.1 == BLOCK_LEAVES
                     && hash2(self.wrap_x(gx), gz, self.seed.wrapping_add(0x3A91E)).is_multiple_of(MAPLE_SHARE);
                 let wood = if maple { (BLOCK_LOG, BLOCK_MAPLE_LEAVES) } else { wood };
-                // **A desert poplar by the water in dry country**, where the
-                // gallery would otherwise be an oak wood (`lie::poplar_at`):
-                // only over plain oak leaves, so an apple or a maple stays
-                // one, and only a broadleaf's shape, in the willow's bark.
-                let poplar = kind == TreeKind::Broadleaf && wood.1 == BLOCK_LEAVES && self.poplar_at(gx, gz, ground);
                 let wood = if poplar { (crate::types::BLOCK_WILLOW_LOG, crate::types::BLOCK_POPLAR_LEAVES) } else { wood };
                 // **An apple tree is an orchard tree**: a short trunk and a
                 // low, wide, round crown, whatever wood it stands in. "яблони
