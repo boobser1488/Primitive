@@ -349,7 +349,7 @@ fn a_planet_wakes_its_player_on_land_half_a_lap_from_the_date_line() {
             let from_seam = px.rem_euclid(lap).min(lap - px.rem_euclid(lap));
             assert!(from_seam >= lap / 4 - 3_000, "{size:?} seed {seed}: woke {from_seam} blocks from the date line");
             assert!(gen.height_at(x, z) > SEA_LEVEL, "{size:?} seed {seed}: woke in the sea at {x},{z}");
-            assert_eq!(gen.wrap_world_block_x(x), x, "{size:?} seed {seed}: the spawn is outside the world's own range");
+            assert_eq!(gen.wrap_world_block_x(x, z), x, "{size:?} seed {seed}: the spawn is outside the world's own range");
         }
     }
 }
@@ -777,12 +777,14 @@ fn a_new_worlds_date_line_is_on_a_chunk_edge_and_every_chunk_over_it_comes_back_
         assert_eq!(lap.rem_euclid(size_x), 0, "{what}: a lap of {lap} is not whole chunks");
         // The server's range begins at the generator's own seam, not at a
         // chunk edge rounded to somewhere near it.
-        assert_eq!(wrap.west(), -ox, "{what}: the date line is not where the planet's seam is");
-        let (west, east) = (wrap.west() / size_x, (wrap.west() + lap) / size_x);
+        // Row nought: the chunks below are all asked for in it.
+        let row = crate::wrap::Row(0);
+        assert_eq!(wrap.west(row), -ox, "{what}: the date line is not where the planet's seam is");
+        let (west, east) = (wrap.west(row) / size_x, (wrap.west(row) + lap) / size_x);
         // A player either side of the line, at either end of the range --
         // the client keeps its x as it walked it -- and every chunk a
         // client four chunks out would ask for.
-        for line in [wrap.west(), wrap.west() + lap] {
+        for line in [wrap.west(row), wrap.west(row) + lap] {
             for feet in [line - 20, line - 1, line, line + 20] {
                 let here = feet.div_euclid(size_x);
                 let asked: Vec<ChunkPos> = (here - 4..=here + 4).map(|cx| ChunkPos::new(cx, 0)).collect();

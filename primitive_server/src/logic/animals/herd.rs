@@ -8,6 +8,7 @@
 //! all of them are handled at once, which is where the costs are.
 
 use super::*;
+use primitive_shared::wrap::Row;
 
 impl Animals {
     pub fn new() -> Self {
@@ -944,7 +945,7 @@ impl Animals {
         let copies = world.wrap().with_copies_over_the_line(
             players,
             f64::from(DESPAWN_DISTANCE) + 32.0,
-            |p| f64::from(p.1 .0),
+            |p| (f64::from(p.1 .0), Row::of(p.1 .2)),
             |p, x| (p.0, (x as f32, p.1 .1, p.1 .2)),
         );
         let (everybody, players) = (players, &*copies);
@@ -1095,9 +1096,9 @@ impl Animals {
         // rider there too.
         if wrap.is_planet() {
             for animal in &mut self.animals {
-                animal.position.0 = wrap.wrap(animal.position.0);
+                animal.position.0 = wrap.wrap(animal.position.0, Row::of(animal.position.2));
                 if let Some(ride) = animal.ride.as_mut() {
-                    ride.body.x = wrap.wrap(ride.body.x);
+                    ride.body.x = wrap.wrap(ride.body.x, Row::of(ride.body.z));
                 }
             }
         }

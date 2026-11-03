@@ -1007,7 +1007,7 @@ pub(crate) fn teleport(handle: &Arc<players::PlayerHandle>, x: impl Into<f64>, y
     let (x, y, z) = (x.into(), y.into(), z.into());
     let x = {
         let mut state = handle.state.lock().unwrap_or_else(|e| e.into_inner());
-        let x = state.anticheat.wrap().wrap(x);
+        let x = state.anticheat.wrap().wrap(x, primitive_shared::wrap::Row::of(z));
         state.position = (x, y, z);
         // Tell the anti-cheat too, or the jump it just authorised looks
         // exactly like the teleport hack it exists to catch -- and fenced

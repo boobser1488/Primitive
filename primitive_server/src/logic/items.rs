@@ -734,7 +734,7 @@ impl Items {
                 continue;
             }
             step_one(item, world, dt, wind, &heap, index);
-            item.position.0 = wrap.wrap(item.position.0);
+            item.position.0 = wrap.wrap(item.position.0, primitive_shared::wrap::Row::of(item.position.2));
             any_moving |= !item.resting;
             heap.update(index, &self.items[index]);
         }

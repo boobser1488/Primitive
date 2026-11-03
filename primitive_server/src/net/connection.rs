@@ -372,7 +372,7 @@ async fn run_connection(
     let start = ctx.world.safe_position(restored.position);
     // In the server's range on a planet, whatever the profile said: a body
     // saved before its x was taken round the lap is the same body.
-    let start = (ctx.world.wrap().wrap(start.0), start.1, start.2);
+    let start = (ctx.world.wrap().wrap(start.0, primitive_shared::wrap::Row::of(start.2)), start.1, start.2);
 
     let (tx, mut rx) = mpsc::channel::<Outgoing>(ctx.settings.outgoing_queue_capacity);
     let (chunk_tx, chunk_rx) = mpsc::channel::<ChunkPos>(ctx.settings.chunk_queue_capacity);
@@ -3877,7 +3877,7 @@ async fn chunk_pump(
                 // the chunk just over the date line is next to the player,
                 // not a lap from them at the back of the queue.
                 let (dx, dz) = (
-                    wrap.near_chunk(pos.x, at.x) as i64 - at.x as i64,
+                    wrap.near_chunk(pos.x, primitive_shared::wrap::Row::chunk(pos.z), at.x) as i64 - at.x as i64,
                     pos.z as i64 - at.z as i64,
                 );
                 (pos, dx * dx + dz * dz)

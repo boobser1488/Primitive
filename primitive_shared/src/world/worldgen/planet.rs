@@ -574,8 +574,8 @@ impl WorldGen {
     /// the one meridian a new player starts furthest from -- and the same
     /// meridian a test, a scenario or a player who reads the coordinates can
     /// find.
-    pub fn wrap_world_x(&self, x: f64) -> f64 {
-        self.wrap().wrap(x)
+    pub fn wrap_world_x(&self, x: f64, z: f64) -> f64 {
+        self.wrap().wrap(x, crate::wrap::Row::of(z))
     }
 
     /// The closure of this world for the server and the client: the lap and
@@ -589,8 +589,8 @@ impl WorldGen {
     }
 
     /// `wrap_world_x` for a block column.
-    pub fn wrap_world_block_x(&self, x: i32) -> i32 {
-        self.wrap().wrap_block(x)
+    pub fn wrap_world_block_x(&self, x: i32, z: i32) -> i32 {
+        self.wrap().wrap_block(x, crate::wrap::Row::of_block(z))
     }
 }
 
@@ -1876,7 +1876,7 @@ impl WorldGen {
     /// into the range the server keeps positions in (`wrap_world_x`).
     pub(super) fn wrap_off_planet(&self, px: i32, pz: i32) -> (i32, i32) {
         let (x, z) = self.off_planet(px, pz);
-        (self.wrap_world_block_x(x), z)
+        (self.wrap_world_block_x(x, z), z)
     }
 }
 

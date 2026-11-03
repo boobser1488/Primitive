@@ -27,6 +27,7 @@
 //!    `connection::chunk_pump`.
 
 use std::collections::HashMap;
+use primitive_shared::wrap::Row;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, RwLock};
@@ -858,7 +859,7 @@ impl World {
         if gy < 0 || gy as usize >= CHUNK_SIZE_Y {
             return BLOCK_AIR;
         }
-        let (pos, lx, lz) = ChunkPos::from_global(self.gen.wrap().wrap_block(gx), gz);
+        let (pos, lx, lz) = ChunkPos::from_global(self.gen.wrap().wrap_block(gx, Row::of_block(gz)), gz);
         let chunk = self.insert(self.generate(pos));
         chunk.get(lx, gy as usize, lz)
     }
@@ -1182,7 +1183,7 @@ impl World {
         // x one past the range -- and an edit stored there, or a chunk
         // cached there, would be a second copy of the block the rest of the
         // world never sees. The identity on a plane.
-        let gx = self.gen.wrap().wrap_block(gx);
+        let gx = self.gen.wrap().wrap_block(gx, Row::of_block(gz));
         let block = self.left_in_the_snow(gx, gy, gz, block);
         let (pos, lx, lz) = ChunkPos::from_global(gx, gz);
         let index = Chunk::index(lx, gy as usize, lz) as u32;
@@ -1266,7 +1267,7 @@ impl World {
         if gy < 0 || gy as usize >= CHUNK_SIZE_Y {
             return Some(0);
         }
-        let gx = self.gen.wrap().wrap_block(gx);
+        let gx = self.gen.wrap().wrap_block(gx, Row::of_block(gz));
         let (pos, lx, lz) = ChunkPos::from_global(gx, gz);
         let shard = &self.shards[Self::shard_index(pos)];
         let guard = shard.read().unwrap_or_else(|e| e.into_inner());
@@ -1281,7 +1282,7 @@ impl World {
         if gy < 0 || gy as usize >= CHUNK_SIZE_Y {
             return false;
         }
-        let gx = self.gen.wrap().wrap_block(gx);
+        let gx = self.gen.wrap().wrap_block(gx, Row::of_block(gz));
         let Some(holder) = self.cached_block(gx, gy, gz).filter(|&b| primitive_shared::held::holds(b)) else {
             return false;
         };
@@ -1371,7 +1372,7 @@ impl World {
         if gy < 0 || gy as usize >= CHUNK_SIZE_Y {
             return false;
         }
-        let (pos, lx, lz) = ChunkPos::from_global(self.gen.wrap().wrap_block(gx), gz);
+        let (pos, lx, lz) = ChunkPos::from_global(self.gen.wrap().wrap_block(gx, Row::of_block(gz)), gz);
         let index = Chunk::index(lx, gy as usize, lz) as u32;
         let edits = self.edits.read().unwrap_or_else(|e| e.into_inner());
         edits.get(&pos).is_some_and(|chunk| chunk.contains_key(&index))
@@ -1388,7 +1389,7 @@ impl World {
     /// One column of a cached chunk, for the sweep (`Cells`): the chunk is
     /// asked for once and read down, as the client's store does.
     pub fn cached_column(&self, gx: i32, gz: i32) -> Option<WorldColumn> {
-        let (pos, lx, lz) = ChunkPos::from_global(self.gen.wrap().wrap_block(gx), gz);
+        let (pos, lx, lz) = ChunkPos::from_global(self.gen.wrap().wrap_block(gx, Row::of_block(gz)), gz);
         Some(WorldColumn { chunk: self.cached(pos)?, lx, lz })
     }
 
@@ -1396,7 +1397,7 @@ impl World {
         if gy < 0 || gy as usize >= CHUNK_SIZE_Y {
             return None;
         }
-        let (pos, lx, lz) = ChunkPos::from_global(self.gen.wrap().wrap_block(gx), gz);
+        let (pos, lx, lz) = ChunkPos::from_global(self.gen.wrap().wrap_block(gx, Row::of_block(gz)), gz);
         let chunk = self.cached(pos)?;
         Some(chunk.get(lx, gy as usize, lz))
     }
