@@ -98,9 +98,10 @@ fn every_setting_has_a_note_and_a_box() {
     }
     for field in &fields {
         assert!(!field.note.is_empty(), "{} has no note", field.key);
-        // `world_landing` is unset by default and so not in the file.
+        // `world_landing` and `world_edition` are unset by default and so
+        // not in the file.
         assert!(
-            keys.contains(&field.key.to_string()) || field.key == "world_landing",
+            keys.contains(&field.key.to_string()) || ["world_landing", "world_edition"].contains(&field.key),
             "{} is not a setting",
             field.key
         );

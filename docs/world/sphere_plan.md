@@ -883,6 +883,50 @@ further: whether the harness wait or the generation cost there.
 **Not run:** `a_new_globe_on_every_size_of_planet_wakes_its_player_on_dry_ground_with_nothing_floating_round_them`
 in `--profile quick`, and so the Earth's seam cost.
 
+### Step 4c, 2026-11-03 (`globe-server`)
+
+- **`stand_at` waits as long as the ground keeps coming.** It waits ten
+  seconds after the last chunk round the feet arrived, not a fixed ten in
+  all, and keeps the diagnostic. At eighty degrees a fresh chunk took
+  0.14 to 1.2 s of a debug build with two workers. That was measured with
+  the generator instrumented, during 4b. No globe-only slowness was found
+  in the timings. The first chunk at a new place is the slow one (cold
+  tiles), which is no different from a cylinder.
+- `every_setting_has_a_note_and_a_box` holds `world_edition` as it holds
+  `world_landing`: both are unset by default, so neither is in the file.
+- `content-1.5` was already an ancestor, so there was nothing to merge.
+
+**Checks:** workspace clippy is silent. `-p primitive_server` is green
+(1 599 tests, the settings one fixed after the run). `-p engine_gates` is
+green, with the wire bytes unchanged since step 4. The shared subset
+`globe`, `seam`, `every_older_edition` and `wire::` is green in quick (70
+tests).
+
+**The three globe scenarios, 20 runs at two threads, debug, beside other
+builds:** all 20 of 20 green.
+
+| scenario | runs | green |
+|---|---|---|
+| `a_raft_crosses_the_seam_and_its_rider_never_jumps` | 20 | 20 |
+| `two_players_either_side_of_a_globes_date_line_see_each_other_and_the_same_ground` | 20 | 20 |
+| `walking_east_round_the_eightieth_parallel_comes_home_in_a_fifth_of_the_equators_walk` | 20 | 20 |
+
+**The Globe sweep in `--profile quick`**
+(`a_new_globe_on_every_size_of_planet_wakes_its_player_on_dry_ground_with_nothing_floating_round_them`,
+seed 4242, beside the scenario loop), green, 0 faults:
+
+| size | landing | cut | seam | rivers | spawn search | chunk | spawn |
+|---|---|---|---|---|---|---|---|
+| Small | none | 17 ms | 15.2 s | 3.2 s | 2.2 s | 77 ms | 43.6°, birch forest |
+| Medium | (0, 20) | 5 ms | 27.7 s | 12.7 s | 3.0 s | 76 ms | 0.2°, savanna |
+| Large | (85, 0) | 35 ms | 81.2 s | 19.3 s | 5.1 s | 652 ms | 71.9°, taiga |
+| Earth | (-30, -179.95) | 292 ms | 92.9 s | 10.5 s | 2.1 s | 50 ms | -12.6°, forest |
+
+On the larger planets the seam is the cost of making a new world: a
+minute and a half on the Earth, paid once and kept. The Earth's landing
+at 30° S came down at 12.6° S. That is 17° of moving for a mark in the
+sea, and it is not looked into.
+
 ### Step 1, 2026-11-03 (`globe-rings`)
 
 `Wrap::rings` and `Row` are in `bad_engine_core::wrap`; every call site takes
