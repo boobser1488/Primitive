@@ -2978,6 +2978,7 @@ impl GraphicsState {
                 &cloud_layouts,
                 (config.width, config.height),
                 crate::engine::clouds::CloudVolume::gathers(),
+                lighting,
             )
         });
         // The atlas as the split lays it out, as every pipeline over it.
@@ -4429,6 +4430,7 @@ impl GraphicsState {
                 &self.cloud_layouts,
                 (self.config.width, self.config.height),
                 crate::engine::clouds::CloudVolume::gathers(),
+                self.lighting,
             )
         });
     }

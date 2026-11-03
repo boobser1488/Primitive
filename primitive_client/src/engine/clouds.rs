@@ -137,6 +137,26 @@ pub fn specialise(source: &str, path: CloudPath) -> Cow<'_, str> {
 /// is off by default for its own price (`CloudVolume::gathers`).
 pub const MARCH_SCALE: u32 = 4;
 
+/// How much smaller than the frame the volume is marched at Высоко, each
+/// way. See [`march_scale_for`].
+pub const HIGH_MARCH_SCALE: u32 = 2;
+
+/// The march's scale for a lighting step, unless the environment says
+/// otherwise ([`CloudVolume::scale_for`]).
+///
+/// **Высоко marches finer than the two steps under it.** Simple and Medium
+/// promise to cost what the game always cost, and keep the quarter; High is
+/// the step a desktop with a card to spare is set to, and it is where the
+/// owner, on a GTX 1050 Ti, called the noon clouds «размыты и будто в низком
+/// качестве». A phone never reaches this: GLES draws the deck (`path_for`).
+pub fn march_scale_for(lighting: crate::engine::lighting::Quality) -> u32 {
+    use crate::engine::lighting::Quality;
+    match lighting {
+        Quality::Simple | Quality::Balanced => MARCH_SCALE,
+        Quality::High => HIGH_MARCH_SCALE,
+    }
+}
+
 /// The picture the march writes: the clouds' light, premultiplied, and how
 /// much of the sky behind they hide. Half floats, because a dusk cloud is a
 /// few hundredths of brightness spread over a gradient, and eight bits of
@@ -310,7 +330,9 @@ pub fn noise_texture(device: &wgpu::Device, queue: &wgpu::Queue) -> wgpu::Textur
 /// `n % 16` inside every small texel. Bayer rather than row by row, so two
 /// frames running mark pixels as far apart as a texel allows -- a camera
 /// turning mid-cycle leaves the gaps spread, not a half of every texel
-/// a whole cycle old. The same table as `ray_jitter` in `sky.wgsl`.
+/// a whole cycle old. `ray_jitter` in `sky.wgsl` used this table for the
+/// depth along a ray too; that is a 2x2 table now (see there), and this one
+/// only says which pixel is marched.
 const BAYER: [u32; 16] = [0, 8, 2, 10, 12, 4, 14, 6, 3, 11, 1, 9, 15, 7, 13, 5];
 
 /// Where frame `count`'s ray stands inside its small texel, in small
@@ -518,10 +540,10 @@ pub struct CloudVolume {
 }
 
 impl CloudVolume {
-    /// How much smaller than the frame the march is, each way: [`MARCH_SCALE`]
-    /// unless the environment says otherwise.
-    pub fn scale() -> u32 {
-        crate::engine::opt::cloud_scale().unwrap_or(MARCH_SCALE)
+    /// How much smaller than the frame the march is, each way, at a lighting
+    /// step: [`march_scale_for`] unless the environment says otherwise.
+    pub fn scale_for(lighting: crate::engine::lighting::Quality) -> u32 {
+        crate::engine::opt::cloud_scale().unwrap_or_else(|| march_scale_for(lighting))
     }
 
     /// The march's size for a frame of `width` x `height` at `scale`.
@@ -550,10 +572,20 @@ impl CloudVolume {
         crate::engine::opt::cloud_temporal().unwrap_or(false) && crate::engine::opt::cloud_scale() != Some(1)
     }
 
-    /// A picture for a frame of `frame` pixels; gathered over frames when
-    /// `gather` says so.
-    pub fn new(device: &wgpu::Device, layouts: &CloudLayouts, frame: (u32, u32), gather: bool) -> Self {
-        Self::marched_at(device, layouts, frame, gather, Self::scale())
+    /// A picture for a frame of `frame` pixels at a lighting step; gathered
+    /// over frames when `gather` says so.
+    pub fn new(
+        device: &wgpu::Device,
+        layouts: &CloudLayouts,
+        frame: (u32, u32),
+        gather: bool,
+        lighting: crate::engine::lighting::Quality,
+    ) -> Self {
+        let scale = Self::scale_for(lighting);
+        // The gather's sixteen rays are the sixteen pixels of a quarter's
+        // texel (`ray_offset`); at any other scale it would march the wrong
+        // ones, so it is the quarter's alone.
+        Self::marched_at(device, layouts, frame, gather && scale == MARCH_SCALE, scale)
     }
 
     /// [`new`](Self::new) at a march `scale` of the caller's: a tool's full-size

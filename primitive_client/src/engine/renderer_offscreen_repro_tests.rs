@@ -11262,7 +11262,7 @@ pub(crate) fn draw_scene_in_water(
     let mut volume = volume_on.then(|| {
         use crate::engine::clouds::CloudVolume;
         let gather = OFFSCREEN_CLOUD_GATHER.with(std::cell::Cell::get).unwrap_or_else(CloudVolume::gathers);
-        let scale = OFFSCREEN_CLOUD_SCALE.with(std::cell::Cell::get).unwrap_or_else(CloudVolume::scale);
+        let scale = OFFSCREEN_CLOUD_SCALE.with(std::cell::Cell::get).unwrap_or_else(|| CloudVolume::scale_for(settings.lighting));
         let kept = OFFSCREEN_CLOUD_KEPT.with(|kept| {
             let mut kept = kept.borrow_mut();
             let at = kept.iter().position(|volume| volume.fits((width, height), gather, scale))?;

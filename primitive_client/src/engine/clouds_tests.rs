@@ -267,6 +267,13 @@ fn column_fur(picture: &image::RgbaImage, (x0, y0, x1, y1): (u32, u32, u32, u32)
 /// were found at, the rows zigzagged as much as the columns (0.97); with
 /// the four offsets of a tent a quarter step apart they do three quarters
 /// as much, as a crown marched at three times the steps does.
+///
+/// **0.92, not 0.85, since Высоко marches at a half** (`march_scale_for`):
+/// a picture twice as sharp zigzags more along a row because it has more
+/// in it -- the billows on the crown, an edge a few pixels wide -- and the
+/// crown measures 0.86 with no streak in it to be seen. The fur itself
+/// measured 1.16 at a half (the 4x4 jitter, `ray_jitter`) and 0.97 at a
+/// quarter, both over the line.
 #[test]
 fn the_top_of_a_cloud_has_no_fur_of_columns() {
     let Some(rig) = rig(Quality::High) else {
@@ -276,7 +283,7 @@ fn the_top_of_a_cloud_has_no_fur_of_columns() {
     let sky = Sky::new(0.735, 900.0);
     let picture = rig.shot(&sky, DVec3::new(0.5, 90.0, 0.5), (0.0, 30.0), (1280, 720), CloudPath::Volume);
     let fur = column_fur(&picture, (640, 465, 760, 500));
-    assert!(fur < 0.85, "the crown's rows zigzag {fur:.2} times as much as its columns: the fur is back");
+    assert!(fur < 0.92, "the crown's rows zigzag {fur:.2} times as much as its columns: the fur is back");
 }
 
 // ---- the tools ----
@@ -399,21 +406,29 @@ fn what_the_clouds_cost() {
     // over frames (`History`), each kept from round to round as the game
     // keeps it -- a gathered draw with no last frame takes the stretch's
     // shortcut and would price nothing.
-    let mut kinds: Vec<(&str, CloudPath, bool, bool)> = vec![
-        ("deck", CloudPath::Flat, false, false),
-        ("stretch", CloudPath::Volume, false, false),
-        ("gather", CloudPath::Volume, false, true),
+    // The march at the quarter Simple and Medium keep, at the third and the
+    // half Высоко was weighed at, and gathered at the quarter.
+    let mut kinds: Vec<(&str, CloudPath, bool, bool, u32)> = vec![
+        ("deck", CloudPath::Flat, false, false, MARCH_SCALE),
+        ("quarter", CloudPath::Volume, false, false, 4),
+        ("third", CloudPath::Volume, false, false, 3),
+        ("half", CloudPath::Volume, false, false, 2),
+        ("gather", CloudPath::Volume, false, true, 4),
     ];
+    // The sky before, as a volume at the quarter it was marched at.
     if before.is_some() {
-        kinds.insert(0, ("before", CloudPath::Flat, true, false));
+        kinds.insert(0, ("before", CloudPath::Volume, true, false, MARCH_SCALE));
     }
+    let only = std::env::var("CLOUDS_KINDS").unwrap_or_default();
+    kinds.retain(|kind| only.is_empty() || only.split(',').any(|k| k == kind.0));
     OFFSCREEN_CLOUD_KEEP.with(|k| k.set(true));
     for (seat, pitch) in [("horizon", 5.0f32), ("up 30", 30.0), ("overhead", 80.0)] {
         let mut times: Vec<(Vec<f64>, Vec<f64>)> = vec![(Vec::new(), Vec::new()); kinds.len()];
         for round in 0..rounds + 3 {
-            for (i, (_, path, old, gather)) in kinds.iter().enumerate() {
+            for (i, (_, path, old, gather, scale)) in kinds.iter().enumerate() {
                 OFFSCREEN_SKY_SOURCE.with(|s| *s.borrow_mut() = if *old { before.clone() } else { None });
                 OFFSCREEN_CLOUD_GATHER.with(|g| g.set(Some(*gather)));
+                OFFSCREEN_CLOUD_SCALE.with(|s| s.set(Some(*scale)));
                 OFFSCREEN_TIME_PASSES.with(|t| t.set(true));
                 OFFSCREEN_PASS_MS.with(|t| t.set((None, None)));
                 rig.shot(&sky, eye, (20.0, pitch), size, *path);
@@ -431,13 +446,14 @@ fn what_the_clouds_cost() {
             v.sort_by(f64::total_cmp);
             v[v.len() / 2]
         };
-        for ((name, _, _, _), (march, main)) in kinds.iter().zip(times.iter_mut()) {
+        for ((name, ..), (march, main)) in kinds.iter().zip(times.iter_mut()) {
             let (m, s) = (median(march), median(main));
             println!("{seat:>8} {name:>7}: march {m:5.3} ms, sky pass {s:5.3} ms, together {:5.3} ms", m + s);
         }
     }
     OFFSCREEN_CLOUD_KEEP.with(|k| k.set(false));
     OFFSCREEN_CLOUD_GATHER.with(|g| g.set(None));
+    OFFSCREEN_CLOUD_SCALE.with(|s| s.set(None));
     OFFSCREEN_CLOUD_KEPT.with(|k| k.borrow_mut().clear());
 }
 
@@ -634,5 +650,57 @@ fn what_the_sharp_clouds_look_like() {
             picture.save(format!("{out}/turn_{kind}_{i:02}.png")).expect("png");
             crop(picture, &format!("turn_{kind}_{i:02}_crop3x.png"));
         }
+    }
+}
+/// **The clouds with their billows, photographed**: noon thirty degrees up,
+/// noon at the horizon and a sunset, from the meadow -- before (the sky
+/// `CLOUDS_BEFORE_SKY` names, marched at the quarter it was) and after (this
+/// sky, marched at what Высоко marches at, `march_scale_for`), each with
+/// three-times crops laid on a cloud's edge.
+///
+/// ```text
+/// CLOUDS_BEFORE_SKY=<old sky.wgsl> GPU_REPRO_DIR=<absolute dir> \
+///     cargo test -p primitive_client --lib \
+///     what_the_detailed_clouds_look_like -- --ignored --nocapture
+/// ```
+#[test]
+#[ignore = "a tool: needs a GPU; writes the detailed clouds' before-and-after"]
+fn what_the_detailed_clouds_look_like() {
+    let Some(rig) = rig(Quality::High) else {
+        println!("no GPU adapter on this machine; skipping");
+        return;
+    };
+    let out = std::env::var("GPU_REPRO_DIR").unwrap_or_else(|_| ".".to_string());
+    std::fs::create_dir_all(&out).expect("output directory");
+    let size = (1280, 720);
+    let eye = DVec3::new(0.5, 90.0, 0.5);
+    let before = before_sky();
+    // Where each seat's crops stand, (x, y) of a 160x90 window's corner: on
+    // a cloud's edge against the sky, where softness shows first.
+    let seats: [(&str, f32, (f32, f32), [(u32, u32); 2]); 3] = [
+        ("noon_up30", 0.5, (30.0, 30.0), [(280, 300), (620, 440)]),
+        ("noon_horizon", 0.5, (30.0, 6.0), [(80, 130), (660, 230)]),
+        ("sunset_w_up20", 0.735, (180.0, 20.0), [(300, 300), (760, 300)]),
+    ];
+    let scale = march_scale_for(Quality::High);
+    for (name, hour, look, crops) in seats {
+        let sky = Sky::new(hour, 900.0);
+        let mut pictures = Vec::new();
+        if let Some(old) = &before {
+            OFFSCREEN_SKY_SOURCE.with(|s| *s.borrow_mut() = Some(old.clone()));
+            pictures.push(("before", run(&rig, &sky, eye, &[look], size, false, MARCH_SCALE).pop().unwrap()));
+            OFFSCREEN_SKY_SOURCE.with(|s| *s.borrow_mut() = None);
+        }
+        pictures.push(("after", run(&rig, &sky, eye, &[look], size, false, scale).pop().unwrap()));
+        for (kind, picture) in &pictures {
+            picture.save(format!("{out}/{name}_{kind}.png")).expect("png");
+            for (i, &(x, y)) in crops.iter().enumerate() {
+                let part = image::imageops::crop_imm(picture, x, y, 160, 90).to_image();
+                image::imageops::resize(&part, 480, 270, image::imageops::FilterType::Nearest)
+                    .save(format!("{out}/{name}_{kind}_edge{i}_x3.png"))
+                    .expect("png");
+            }
+        }
+        println!("{name}");
     }
 }

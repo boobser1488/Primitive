@@ -762,6 +762,43 @@ const CLOUD_FINE_REACH: f32 = 1200.0;
 const CLOUD_PUFFS: u32 = 1u;
 const CLOUD_FINE: u32 = 2u;
 
+// **The billows**: the noise tile again, this many times smaller (69
+// blocks a tile, its puffs nine to seventeen blocks across), and how much
+// of a cloud's density they may take away. They were there before, at
+// 0.55 and only where the cloud was already under seven tenths and
+// scaled down by how dense it was -- so they frayed a wisp and never
+// touched an edge, and the owner's noon cloud at Высоко was a smooth
+// gradient with no heads on it («размыты и будто в низком качестве»).
+// Now they bite everywhere a cloud is, as hard as 0.85: a core is still a
+// core (a remap from a low threshold leaves one at one), but the rim and
+// the crown are where the threshold lands, and they come out as rounded
+// heads.
+const CLOUD_BILLOW_TILES: f32 = 3.3;
+const CLOUD_BILLOW: f32 = 0.85;
+
+// The nearest light sample sees the billows too, so a head shades the
+// crease beside it -- the cauliflower is light as much as outline. One
+// more fetch a lit step (`CLOUD_PUFFS` there was the large puffs alone).
+const CLOUD_LIGHT_DETAIL: u32 = 2u;
+
+// **How much denser the eye finds a cloud than its density says**, capped
+// at a core's. The density's edges are ramps a hundred blocks long (the
+// plan is a smooth field, and the crown falls off over six tenths of the
+// column), and at a tenth of `CLOUD_EXTINCTION` a ray through a ramp gave
+// a fringe of half-transparent grey round every cloud: the soft edge read
+// as a low-quality picture whatever the resolution, because a march at
+// the frame's full size drew it too (`what_the_sharp_clouds_look_like`).
+// Two and a half times makes what the billows leave nearly opaque within
+// a few blocks of its surface, so the edge is where the billows put it.
+// Four was tried: hard enough that the edge stepped from one small texel
+// to the next, a saw along the holes in a sunset bank. The light is not
+// scaled -- the shading is the cloud's as it was, only its outline moved.
+const CLOUD_FILL: f32 = 2.5;
+
+// How much of the billows this ray may have, 0..1, set by the march from
+// its step (`cloud_march`); one everywhere else.
+var<private> cloud_billow_weight: f32 = 1.0;
+
 // The slab for this much weather: **lower and deeper under rain** -- the
 // grey ceiling a storm is comes down to meet the hills, and stands taller
 // than any fair-weather cloud.
@@ -810,14 +847,19 @@ fn cloud_density(p: vec3<f32>, cut: f32, slab: vec2<f32>, detail: u32) -> f32 {
     }
     let n = textureSampleLevel(cloud_noise, cloud_sampler, vec3<f32>(at.x, p.y * 0.0022, at.y) * NOISE_TILES, 0.0);
     d = remap_from(d, (1.0 - n.r) * 0.8);
-    if (detail == CLOUD_FINE && d > 0.0 && d < 0.7) {
-        // The same tile again, three and a third times smaller and turned
+    if (detail == CLOUD_FINE && d > 0.0) {
+        // The same tile again, CLOUD_BILLOW_TILES times smaller and turned
         // on its side, so its puffs do not line up with the large ones:
-        // the frayed heads on a cloud's rim, a dozen blocks across.
-        let q = vec3<f32>(at.y, p.y * 0.0022, -at.x) * (NOISE_TILES * 3.3) + vec3<f32>(0.37, 0.11, 0.73);
+        // the billows on a cloud's rim and crown, a dozen blocks across.
+        let q = vec3<f32>(at.y, p.y * 0.0022, -at.x) * (NOISE_TILES * CLOUD_BILLOW_TILES) + vec3<f32>(0.37, 0.11, 0.73);
         let m = textureSampleLevel(cloud_noise, cloud_sampler, q, 0.0);
-        let fine = m.r * 0.5 + n.g * 0.3 + n.b * 0.2;
-        d = remap_from(d, (1.0 - fine) * 0.55 * (1.0 - d));
+        let billows = m.r * 0.55 + m.g * 0.30 + m.b * 0.15;
+        // Billowed over the top and wisped under it: the puffs' rounded
+        // heads are what is left where they are dense, and near the flat
+        // base the inverse -- what is left between them -- is the ragged
+        // fringe a cumulus's underside trails.
+        let shape = mix(1.0 - billows, billows, smoothstep(0.04, 0.22, h));
+        d = remap_from(d, shape * (CLOUD_BILLOW * cloud_billow_weight));
     }
     return d;
 }
@@ -855,11 +897,20 @@ fn henyey_greenstein(cos_angle: f32, g: f32) -> f32 {
 // tent then smooths (`fs_sky_volume`), not as contour lines across every
 // cloud.
 //
-// **A 4x4 ordered (Bayer) pattern, so that every two-by-two block of the
-// small picture holds four offsets a quarter of a step apart**: the tent
-// the sky reads the picture through averages exactly such a block, and the
-// four rays under it are then one ray of sixty-four steps rather than four
-// guesses at a ray of sixteen.
+// **A 2x2 ordered (Bayer) pattern, so that every two-by-two block of the
+// small picture holds the same four offsets a quarter of a step apart**:
+// the tent the sky reads the picture through averages such a block, and
+// the four rays under it are then one ray of sixty-four steps rather than
+// four guesses at a ray of sixteen.
+//
+// It was the 4x4 pattern, whose two-by-two blocks are the same four
+// offsets shifted by an eighth or a sixteenth of a step from one block to
+// the next -- a finer depth the tent cannot average, because it never
+// covers more than one block. At a quarter's texel that shift was sixteen
+// screen pixels apart and nobody saw it; marched at a half for Высоко, a
+// crown thinner than a step came out as streaks eight pixels apart, the
+// fur back (`the_top_of_a_cloud_has_no_fur_of_columns`: 1.16 at a half,
+// 0.86 with this; and 1.67 against a pass at the frame's full size).
 //
 // It was interleaved gradient noise, which is a stripe pattern: one column
 // to the next its offset moves on by 0.556 of a step, so neighbouring
@@ -873,11 +924,11 @@ fn henyey_greenstein(cos_angle: f32, g: f32) -> f32 {
 // took it away as well, at three times the steps; this takes it away for
 // nothing (`the_top_of_a_cloud_has_no_fur_of_columns`).
 fn ray_jitter(pixel: vec2<f32>) -> f32 {
-    let at = vec2<u32>(pixel) & vec2<u32>(3u);
+    let at = vec2<u32>(pixel) & vec2<u32>(1u);
     // Indexed by a value, so a `var`: WGSL indexes a `let` array only by a
     // constant.
-    var bayer = array<f32, 16>(0.0, 8.0, 2.0, 10.0, 12.0, 4.0, 14.0, 6.0, 3.0, 11.0, 1.0, 9.0, 15.0, 7.0, 13.0, 5.0);
-    return (bayer[at.y * 4u + at.x] + 0.5) / 16.0;
+    var bayer = array<f32, 4>(0.0, 2.0, 3.0, 1.0);
+    return (bayer[at.y * 2u + at.x] + 0.5) / 4.0;
 }
 
 // **The colours of a cloud, which are the weather.** A fair-weather cloud
@@ -997,10 +1048,19 @@ fn cloud_march(dir: vec3<f32>, pixel: vec2<f32>) -> vec4<f32> {
     let belly = mix(tones.shaded, tones.sunlit, 0.3) * 0.8;
 
     let dt = (span.y - span.x) / f32(CLOUD_STEPS);
+    // **The billows only where the step can see them.** A head a dozen
+    // blocks across, sampled forty blocks apart along a low ray, is found
+    // or missed by the jitter alone, and the crown of every bank off
+    // toward the horizon came out as a fur of vertical streaks, column by
+    // column (the fur `ray_jitter` was written against). Looking up, a
+    // step is ten to twenty blocks and the heads are all there; toward the
+    // horizon they fade out and the large puffs draw the edge, as before.
+    cloud_billow_weight = 1.0 - smoothstep(8.0, 28.0, dt);
     var t = span.x + dt * ray_jitter(pixel);
     var through = 1.0;
     var light = vec3<f32>(0.0);
     var depth = 0.0;
+    var last = 0.0;
     for (var i = 0; i < CLOUD_STEPS; i = i + 1) {
         let p = eye + dir * t;
         // The fine puffs only near: a dozen blocks across, a kilometre off
@@ -1017,7 +1077,7 @@ fn cloud_march(dir: vec3<f32>, pixel: vec2<f32>) -> vec4<f32> {
             var leg = 10.0;
             for (var j = 0u; j < 3u; j = j + 1u) {
                 reach = reach + leg;
-                shade = shade + cloud_density(p + light_dir * reach, cut, slab, select(CLOUD_PLAN_ONLY, CLOUD_PUFFS, j == 0u)) * leg;
+                shade = shade + cloud_density(p + light_dir * reach, cut, slab, select(CLOUD_PLAN_ONLY, CLOUD_LIGHT_DETAIL, j == 0u)) * leg;
                 leg = leg * 2.4;
             }
             let optical = shade * CLOUD_EXTINCTION;
@@ -1029,7 +1089,14 @@ fn cloud_march(dir: vec3<f32>, pixel: vec2<f32>) -> vec4<f32> {
             // underside of a bank reads as the shapes above it.
             let ambient = mix(belly, top, smoothstep(0.0, 0.7, h)) * (0.6 + 0.4 * exp(-optical * 0.35));
             let lum = direct * (beer * phase * powder) + ambient;
-            let kept = exp(-d * CLOUD_EXTINCTION * dt);
+            // **The step's cloud is the mean of its two ends**, not the far
+            // end's alone. With the fill (`CLOUD_FILL`) a ray's first
+            // sample inside a cloud takes most of the light it will ever
+            // have, so where it lands -- a quarter of a step early or late,
+            // by the jitter -- decided the colour, and a lit flank seen
+            // low came out as rings of contour lines a quarter step apart.
+            // The mean shares the entry between two samples.
+            let kept = exp(-min(0.5 * (d + last) * CLOUD_FILL, 1.0) * CLOUD_EXTINCTION * dt);
             light = light + lum * (through * (1.0 - kept));
             depth = depth + t * (through * (1.0 - kept));
             through = through * kept;
@@ -1037,6 +1104,7 @@ fn cloud_march(dir: vec3<f32>, pixel: vec2<f32>) -> vec4<f32> {
                 break;
             }
         }
+        last = d;
         t = t + dt;
     }
     let alpha = 1.0 - through;
@@ -1065,7 +1133,10 @@ fn volume_cover(dir: vec3<f32>) -> f32 {
     let dt = (span.y - span.x) / 12.0;
     var optical = 0.0;
     for (var i = 0; i < 12; i = i + 1) {
-        optical = optical + cloud_density(eye + dir * (span.x + dt * (f32(i) + 0.5)), cut, slab, CLOUD_PUFFS) * dt;
+        // Filled as the sky's march fills it (`CLOUD_FILL`), so a sun
+        // behind a rim the player sees as solid is hidden by it.
+        let d = cloud_density(eye + dir * (span.x + dt * (f32(i) + 0.5)), cut, slab, CLOUD_PUFFS);
+        optical = optical + min(d * CLOUD_FILL, 1.0) * dt;
     }
     return (1.0 - exp(-optical * CLOUD_EXTINCTION)) * cloud_edge_on(dir) * 0.96;
 }
@@ -1595,7 +1666,11 @@ fn fs_cloud_resolve(in: SkyOut) -> @location(0) vec4<f32> {
 }
 
 // How much the cloud's edge is steepened against the blur around it.
-const CLOUD_EDGE_SHARPEN: f32 = 0.6;
+// **0.3, down from 0.6**, once the march itself drew a hard edge
+// (`CLOUD_FILL`) and Высоко marched at a half: steepening an edge that is
+// already steep pushed it to a step a small texel long, a saw along the
+// rim, and there is less blur round it to win back.
+const CLOUD_EDGE_SHARPEN: f32 = 0.3;
 
 // **The edge of a cloud, steepened back** after the stretch from a quarter
 // of the frame and the tent blurred it over a dozen screen pixels: how much

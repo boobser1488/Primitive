@@ -51,7 +51,7 @@
 //! | `PRIMITIVE_OPT_CUTOUT_PREPASS=3` | the cut-out within 3 chunks drawn depth first, then shaded over its depth; for a tile-based GPU (no gain on a desktop, see the cut-out pass in `renderer::render`) |
 //! | `PRIMITIVE_OPT_HAZE=1` | the heat haze drawn at that strength (0..1) over the ground whatever the weather, the hour and the setting say, or `=0` never drawn -- the haze pass priced in any world |
 //! | `PRIMITIVE_OPT_CLOUDS=volume` | the cloud layer marched as a volume (`=flat` the cheap deck) whatever the lighting step and the device say (`engine::clouds`) -- the two paths priced against each other on one device |
-//! | `PRIMITIVE_OPT_CLOUD_SCALE=2` | the volume marched at a half of the frame each way (any of 1..8) instead of `clouds::MARCH_SCALE` -- the march's resolution priced on the device that has to pay for it |
+//! | `PRIMITIVE_OPT_CLOUD_SCALE=2` | the volume marched at a half of the frame each way (any of 1..8) instead of `clouds::march_scale_for` the step -- the march's resolution priced on the device that has to pay for it |
 //! | `PRIMITIVE_OPT_CLOUD_TEMPORAL=1` | the volume gathered frame by frame into a picture the frame's size instead of its small picture stretched (`clouds::CloudVolume::gathers`, off by default for its price) -- the sharp clouds, and what they cost |
 //! | `PRIMITIVE_OPT_CROWN_INSIDES=1000` | see-through crowns keep their insides to the edge of the world, for the "before" of `lod::CROWN_INSIDES_CHUNKS` |
 //! | `PRIMITIVE_OPT_HOLLOW_ROCK=1` | the near shadow picture's solid casters as they were, faces turned away from the sun only: the "before" of `shadow::NEAR_SOLID_CASTER_CULL`, lines of sun in a lit tunnel and all |
@@ -803,7 +803,7 @@ pub fn clouds() -> Option<crate::engine::clouds::CloudPath> {
 
 /// **How much smaller than the frame the cloud volume is marched**, each
 /// way: `PRIMITIVE_OPT_CLOUD_SCALE=2` is a half, against
-/// `clouds::MARCH_SCALE`. Read once: it sizes a texture.
+/// `clouds::march_scale_for` the lighting step. Read once: it sizes a texture.
 pub fn cloud_scale() -> Option<u32> {
     static OVERRIDE: OnceLock<Option<u32>> = OnceLock::new();
     *OVERRIDE.get_or_init(|| {
