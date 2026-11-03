@@ -642,6 +642,11 @@ fn draw_the_whole_edition() {
     }
 }
 
+/// **What the straight ridges across the ice of `draw_the_whole_edition`'s
+/// region are**, term by term in both editions along a row across two of
+/// them: a range's crest standing through the sheet (`ranges` sixty blocks
+/// at the crest, the basin and the coast the same in both), which the first
+/// edition let down only where its great river's gap crossed it (`gap` 0.99).
 #[test]
 #[ignore = "a probe: the ridges under the ice of the whole region's map"]
 fn probe_ridges_under_the_ice() {
@@ -788,6 +793,46 @@ fn every_great_river_runs_to_the_sea_of_its_own_land_and_never_across_one() {
         }
         assert!(rivers >= 40, "seed {seed}: only {rivers} links of great river on a planet");
         assert!(mouths.len() >= 4, "seed {seed}: the great rivers reach the sea at {} places", mouths.len());
+    }
+}
+
+/// **The polar cap is not country a river runs over, nor a range stands
+/// through**: on a grid over the whole of two small planets, every column
+/// in the cap's broad sheet has no great river's channel cut into it, and
+/// its ground stands no higher than the sheet's dome at
+/// the pole and a hummock. The great river's lattice took every node of an
+/// ice-capped continent for land and ran a channel two hundred blocks wide
+/// across the white (`trunks::ON_THE_CAP`), and the sheet, a lid a few
+/// blocks over the sea at its front, left the ranges' crests standing
+/// through it as straight walls sixty blocks tall (`laid_land`'s burial).
+#[test]
+fn the_polar_ice_has_no_river_on_it_and_no_range_through_it() {
+    const HUMMOCK: f64 = 12.0;
+    for seed in [1337, 42] {
+        let gen = drained(seed);
+        let lap = gen.circumference().unwrap();
+        let pole = lap / 4;
+        let points: Vec<(i32, i32)> = (0..128).flat_map(|j| (0..256).map(move |i| (i * lap / 256, -pole + j * lap / 256))).collect();
+        let found = in_parallel(&points, |&(x, z)| {
+            if gen.polar_cap(x, z) < 1.0 {
+                return None;
+            }
+            let ground = gen.land_before_rivers(x, z).0;
+            // The great rivers only: the networks' brooks are a drainage
+            // region a sample here, and the cut they are let go by is the
+            // same line of `network_cut`.
+            let channel = gen.network_cut(Network::Trunk, x, z, ground).1.channel;
+            Some(((x, z), ground, channel))
+        });
+        let capped: Vec<_> = found.into_iter().flatten().collect();
+        assert!(capped.len() > 1000, "seed {seed}: only {} columns under the cap", capped.len());
+        let top = f64::from(SEA_LEVEL) + 2.0 + super::super::planet::ICE_DOME + HUMMOCK;
+        let highest = capped.iter().map(|&(_, ground, _)| ground).fold(f64::MIN, f64::max);
+        println!("seed {seed}: {} columns under the cap, the highest {highest:.1}", capped.len());
+        for &(at, ground, channel) in &capped {
+            assert!(channel <= 0.0, "seed {seed}: a river's channel ({channel:.2}) on the ice at {at:?}");
+            assert!(ground <= top, "seed {seed}: ground at {ground:.1} stands through the ice at {at:?}");
+        }
     }
 }
 

@@ -1110,7 +1110,7 @@ pub(super) const POLAR_CAP: (f64, f64) = (76.0, 80.0);
 /// How high the ice stands over the sea at the pole, in blocks. The sheet
 /// rises from the cap's edge to the pole, so walking toward it is a long
 /// climb into wind, not a wall.
-const ICE_DOME: f64 = 36.0;
+pub(super) const ICE_DOME: f64 = 36.0;
 
 /// How deep the ice of the sheet goes under its snow, in blocks
 /// (`Biome::IceSheet`'s soil). Deep enough that a hole dug for shelter is a

@@ -504,6 +504,11 @@ fn probe_a_planets_river_mouths() {
     }
 }
 
+/// **Where a new world's spawn search spends its time**: the cut, the
+/// planet's great rivers, the first column (its drainage region) and the
+/// search, apart. What found the landing on the sea: the Large planet of
+/// seed 4242 landed at (0, 20) read 18 at its origin in the newest edition
+/// and 98 in the first, which the cut had been searched in.
 #[test]
 #[ignore = "a probe: where a new world's spawn search spends its time"]
 fn probe_spawn_search_cost() {
