@@ -21,13 +21,41 @@
 //!   a loop over hundreds of entries on every pixel of the sky pass, which is
 //!   the one pass in the game its own comments call the most expensive.
 //! * **A picture of the whole sphere, made on the processor when a world is
-//!   joined** (chosen). Six faces of a cube, one texel a star cell, the band
-//!   in the alpha channel; the sky shader takes one `textureLoad` where it
-//!   used to take two hashes, and only at night (`fs_sky`). Everything about
-//!   the sky -- figures, magnitudes, colours, the band's course -- is decided
-//!   here in Rust, where a test can hold it to the seed.
+//!   joined** (chosen). Six faces of a cube, one texel a star cell; the sky
+//!   shader takes one `textureLoad` a pixel where it used to take two
+//!   hashes, and only at night (`fs_sky`). Everything about the sky --
+//!   figures, magnitudes, colours, the band's course -- is decided here in
+//!   Rust, where a test can hold it to the seed.
 //!
-//! What it costs is memory: 301 x 301 x 6 texels, two megabytes, once.
+//! What it costs is memory: 301 x 301 x 24 texels, eight and a half
+//! megabytes, once -- four layers a face, see [`paint`].
+//!
+//! ## A texel says where its star is, and the shader draws it round
+//!
+//! "на скринах я могу увидеть прям угол скайбокса". A star used to *be* its
+//! texel: the cell a direction fell in was lit or not, hard-edged. A cube
+//! face is not equal-angle, so toward a face's corner its cells are
+//! squeezed to under half their width at its middle and sheared along the
+//! diagonal -- every star there a slanted parallelogram, and the rows of
+//! them, which are the cube's grid lines, visibly running together toward
+//! the corner. On a still screenshot that is the skybox's corner, drawn in
+//! stars.
+//!
+//! Now a texel carries the star's exact place inside it (to a
+//! two-hundredth of a cell), and the shader draws a disc of a constant
+//! number of *screen pixels* round that point, anti-aliased, measured as
+//! an angle on the sphere -- so no cell's shape reaches the picture at all.
+//! A disc near its cell's border would be cut off by the next cell, so the
+//! painting spreads each star into the eight cells round its own (and
+//! across a face's edge into the next face), and the shader keeps every
+//! disc inside that reach ([`SPREAD`]).
+//!
+//! Rejected: **the shader reading the two-by-two block of cells round each
+//! pixel**. Exact without spreading, and four fetches a pixel (eight with
+//! the second layer) on the pass whose price is counted in hundredths of a
+//! millisecond; spreading on the processor once a world costs nothing a
+//! frame. What spreading costs instead is that stars a cell apart share the
+//! cells between them, which is why a cell holds two.
 //!
 //! ## Where the sky stands
 //!
@@ -64,8 +92,20 @@ pub const STAR_GRID: u32 = 150;
 /// of one it turns in place. The shift costs one row and one column.
 pub const FACE_CELLS: u32 = 2 * STAR_GRID + 1;
 
-/// The cube's six faces, in the order `star_cell` numbers them.
+/// The cube's six faces, in the order `star_face` numbers them.
 pub const FACES: u32 = 6;
+
+/// The picture's layers: four a face (see [`paint`]).
+pub const LAYERS: u32 = 4 * FACES;
+
+/// How far from the middle of the cell holding it a star may be painted,
+/// in cells: half a cell inside its own, and a whole one out into each of
+/// the eight round it. **The shader keeps every disc within a cell of its
+/// own** (`star_reach` in `sky.wgsl`), which is exactly what lets this
+/// spread hold the whole disc: a pixel within a cell of a star is never
+/// more than a cell and a half from the middle of the star's cell, so its
+/// own cell is one of the nine.
+pub const SPREAD: f32 = 1.5;
 
 /// The north celestial pole, in the sky's own frame. At latitude nought and
 /// hour nought the sky's frame is the world's, and north is -z
@@ -106,21 +146,18 @@ pub struct Star {
     pub dir: Vec3,
     /// Its colour times its brightness, linear, added to the sky.
     pub light: [f32; 3],
-    /// Drawn as a cross of five cells rather than one: the stars of the
-    /// figures and the pole star. See [`ARM`].
+    /// Drawn as a wider disc than its brightness alone would give it: the
+    /// stars of the figures and the pole star.
+    ///
+    /// **Why the figures are drawn bigger and not only brighter.** The
+    /// first pictures of a seeded sky had its figures at full white among
+    /// field stars at a third of it -- and no figure could be picked out: at
+    /// a few pixels the eye reads a dot's size long before its brightness.
+    /// They were a cross of five cells then; they are a disc half a pixel
+    /// wider now (`STAR_SIZE` in `sky.wgsl`), which a cell's shape no longer
+    /// decides.
     pub big: bool,
 }
-
-/// How bright a big star's four arms are, as a share of its middle.
-///
-/// **Why the figures are drawn bigger and not only brighter.** A star is
-/// one cell, three or four pixels across at the sizes people play at, and
-/// the first pictures of a seeded sky had its figures at full white among
-/// field stars at a third of it -- and no figure could be picked out: at
-/// that size the eye reads a dot's size long before its brightness. A
-/// cross of five cells is how pixel art has always drawn a bright star, and
-/// it is what makes a W or a long cross a shape on the screen.
-const ARM: f32 = 0.5;
 
 /// The whole sky of one seed: the stars, the figures they are drawn into,
 /// and the picture the shader reads.
@@ -137,8 +174,8 @@ pub struct StarField {
     /// The plane the milky band runs along, as its normal.
     #[cfg_attr(not(test), allow(dead_code))]
     pub band_normal: Vec3,
-    /// `FACES` layers of `FACE_CELLS` squared texels, RGBA8: the star's
-    /// light in rgb and the band in alpha.
+    /// `LAYERS` layers of `FACE_CELLS` squared texels, RGBA8: see
+    /// [`paint`] for what each channel holds.
     pub texels: Vec<u8>,
 }
 
@@ -264,11 +301,23 @@ pub fn seen_colour(class: usize, level: f32) -> [f32; 3] {
 ///
 /// What it is now, a property at a time:
 ///
-/// * **Grain, not glow.** Each cell of the band is a few faint stars too
-///   faint to tell apart, drawn by chance from how dense the band is there
-///   ([`band_cell`]): two neighbouring cells of one density differ, and the
-///   band is a powder of uneven points over a faint floor. A sky painted
-///   from a smooth function is a gradient however it is quantised.
+/// * **Light, with its structure in the light.** The band is a smooth
+///   density ([`Band::glow`]) the shader reads filtered, so it has no edge
+///   a cell or a pixel could show -- and every irregularity below is a
+///   shape a degree or more across, which is what the real band's are.
+///   The points in it are its own crowd of faint stars ([`BAND_STARS`]),
+///   drawn as stars.
+///
+///   It was grain for a day: each cell a few chance specks over a floor of
+///   a fifth of the density, so two neighbouring cells of one density
+///   differed. At one texel a cell that was a powder of grey squares three
+///   to five pixels across, and the owner's word for it was "с шумом
+///   серым". A grain finer than a pixel is the only grain that reads as
+///   unresolved stars, and a texel is never finer than a pixel here.
+/// * **A warm core.** The band's light is old stars, grey to the eye; the
+///   bulge, where most of them are oldest and redder, carries the faintest
+///   warmth ([`Band::warmth`], `BAND_WARM` in `sky.wgsl`), so the core has a
+///   side a player can find.
 /// * **A centre.** Wider and brighter toward the core's side, with a swell
 ///   of its own round the core, and thin and faint across the sky from it.
 /// * **Dust.** A rift along the band's middle, off its line by a meander of
@@ -282,7 +331,7 @@ pub fn seen_colour(class: usize, level: f32) -> [f32; 3] {
 ///   in a sky that has none.
 ///
 /// Its colour and how faint it is are the shader's (`BAND_LIGHT` in
-/// sky.wgsl); its alpha here is only how much of it is in a cell.
+/// sky.wgsl); the picture holds only how much of it there is and how warm.
 ///
 /// Rejected: **the band as thousands more stars in the field.** At one star
 /// a cell the faintest step (`LEVELS[0]`) is already several times the
@@ -356,7 +405,7 @@ impl Band {
     }
 
     /// How dense the band's unresolved stars are in direction `d`, about
-    /// 0..1: the smooth part, before a cell's grain (`band_cell`).
+    /// 0..1, smooth: the light the shader adds is this, filtered.
     fn glow(&self, d: Vec3) -> f32 {
         let p = d * 3.0 + self.clump_at;
         let across = d.dot(self.normal);
@@ -387,26 +436,16 @@ impl Band {
         glow *= 1.0 - 0.75 * dust * (-(off / (width * 1.4)).powi(2)).exp();
         glow.max(0.0)
     }
-}
 
-/// **How much band there is in one cell**, 0..1: the density [`Band::glow`]
-/// gives, shared out as faint stars too small to see apart. A floor of a
-/// fifth of the density is the light of the ones fainter still; on it,
-/// three chances at a speck, each likelier the denser the band and each of
-/// its own brightness. `roll` is the cell's own four draws.
-fn band_cell(density: f32, roll: [f32; 4]) -> f32 {
-    if density < 0.02 {
-        return 0.0;
+    /// How much of the core's warmth is in direction `d`, 0..1: the bulge
+    /// and the near half of the band's length, nothing across the sky from
+    /// it. Only ever a tint on [`Band::glow`]'s light, so it need not fade
+    /// across the band -- off the band there is no light for it to tint.
+    fn warmth(&self, d: Vec3) -> f32 {
+        let along = d.dot(self.e2).atan2(d.dot(self.e1));
+        let from_core = (along - self.core + TAU * 1.5).rem_euclid(TAU) - TAU * 0.5;
+        (-(from_core / 0.9).powi(2)).exp()
     }
-    let chance = (density * 0.8).min(0.9);
-    let mut light = density * 0.2;
-    for (i, &r) in roll[..3].iter().enumerate() {
-        if r < chance {
-            let speck = 0.15 + 0.35 * ((roll[3] * (i as f32 + 1.0) * 7.31).fract());
-            light += speck * (0.5 + 0.5 * density.min(1.0));
-        }
-    }
-    light.min(1.0)
 }
 
 /// The shapes the bright figures are drawn from, in radians on the sky
@@ -582,49 +621,166 @@ impl StarField {
             }
         }
 
-        let texels = paint(&stars, &band, &mut colours);
+        let texels = paint(&stars, &band);
         Self { stars, figures, band_normal: band.normal, texels }
     }
 }
 
-/// The picture: every star into its cell, the brighter of two winning a
-/// cell they share, and the band into alpha, a cell at a time with each
-/// cell's grain drawn from `colours` (the stream that places nothing).
-fn paint(stars: &[Star], band: &Band, colours: &mut Rng) -> Vec<u8> {
+/// The face of the cube `dir` projects onto most squarely, and where on it,
+/// -1..1 each way: `star_face` in `sky.wgsl`, including which face wins a
+/// tie.
+fn face_of(dir: Vec3) -> (u32, f32, f32) {
+    let a = dir.abs();
+    if a.x >= a.y && a.x >= a.z {
+        (if dir.x > 0.0 { 0 } else { 1 }, dir.y / a.x.max(1e-6), dir.z / a.x.max(1e-6))
+    } else if a.y >= a.z {
+        (if dir.y > 0.0 { 2 } else { 3 }, dir.x / a.y.max(1e-6), dir.z / a.y.max(1e-6))
+    } else {
+        (if dir.z > 0.0 { 4 } else { 5 }, dir.x / a.z.max(1e-6), dir.y / a.z.max(1e-6))
+    }
+}
+
+/// Where `dir` lands on `face`'s plane, -1..1 being the face itself and
+/// beyond it the plane carried on past the edge -- or nothing, if `dir`
+/// points away from the face. What lets a star just over an edge be painted
+/// into the cells this side of it.
+fn on_face(face: u32, dir: Vec3) -> Option<(f32, f32)> {
+    let (axis, u, v) = match face {
+        0 => (dir.x, dir.y, dir.z),
+        1 => (-dir.x, dir.y, dir.z),
+        2 => (dir.y, dir.x, dir.z),
+        3 => (-dir.y, dir.x, dir.z),
+        4 => (dir.z, dir.x, dir.y),
+        _ => (-dir.z, dir.x, dir.y),
+    };
+    (axis > 0.3).then(|| (u / axis, v / axis))
+}
+
+/// A star's place inside a cell, `-SPREAD..SPREAD` cells, as the byte the
+/// shader turns back into it.
+fn offset_byte(cells: f32) -> u8 {
+    ((cells / SPREAD * 0.5 + 0.5).clamp(0.0, 1.0) * 255.0).round() as u8
+}
+
+/// The inverse of [`offset_byte`], as the shader does it.
+pub fn offset_of(byte: u8) -> f32 {
+    (f32::from(byte) / 255.0 * 2.0 - 1.0) * SPREAD
+}
+
+/// The direction through the point `(u, v)` of `face`'s plane, in cells
+/// from the face's middle: the inverse of [`on_face`], as the shader does
+/// it to find a star again from its cell and offset.
+pub fn face_point(face: u32, u_cells: f32, v_cells: f32) -> Vec3 {
+    let (u, v) = (u_cells / STAR_GRID as f32, v_cells / STAR_GRID as f32);
+    match face {
+        0 => Vec3::new(1.0, u, v),
+        1 => Vec3::new(-1.0, u, v),
+        2 => Vec3::new(u, 1.0, v),
+        3 => Vec3::new(u, -1.0, v),
+        4 => Vec3::new(u, v, 1.0),
+        _ => Vec3::new(u, v, -1.0),
+    }
+    .normalize()
+}
+
+/// **The picture**, four layers a face -- two stars a cell, each in two:
+///
+/// * layer `face` (and `face + 2 * FACES` for a cell's second star): the
+///   star's light in rgb; in alpha, 128 if it is a big star, plus its own
+///   twinkle's phase, 0..127 -- the star's and not the cell's, so the nine
+///   cells one star is painted into twinkle together;
+/// * layer `face + FACES` (and `face + 3 * FACES`): where the star is, as
+///   its offset from the cell's middle in red and green ([`offset_byte`]);
+///   in the first star's layer, the band's warmth in blue and its density
+///   in alpha, both read filtered.
+///
+/// Each star goes into the cell it falls in and the eight round it
+/// ([`SPREAD`]), on every face whose plane it lands near, so a star by an
+/// edge is in the cells either side. **Two stars a cell**, because one was
+/// not enough: in the band, where stars crowd one cell in twenty-five, a
+/// bright star's spread kept meeting a faint star's own cell, and the
+/// bright one came out cut square along the cell's edge -- the grid again,
+/// in the one place the eye looks hardest. A star's own cell is always
+/// ranked before a spread into it, then the brighter first; a third star in
+/// one cell's reach is the one cut, a handful in a sky.
+fn paint(stars: &[Star], band: &Band) -> Vec<u8> {
     let side = FACE_CELLS as usize;
-    let mut texels = vec![0u8; side * side * FACES as usize * 4];
-    let at = |face: u32, column: u32, row: u32| ((face as usize * side + row as usize) * side + column as usize) * 4;
-    // The band first, so the stars' loop below never has to think about it.
-    // **A cell at a time**, where it used to be a block of nine in four flat
-    // steps: see `Band` for what that looked like.
+    let mut texels = vec![0u8; side * side * LAYERS as usize * 4];
+    let at = |layer: u32, column: u32, row: u32| ((layer as usize * side + row as usize) * side + column as usize) * 4;
+    // The band first, a cell at a time, smooth.
     for face in 0..FACES {
         for row in 0..FACE_CELLS {
             for column in 0..FACE_CELLS {
-                let roll = [colours.unit(), colours.unit(), colours.unit(), colours.unit()];
-                let light = band_cell(band.glow(cell_centre(face, column, row)), roll);
-                texels[at(face, column, row) + 3] = (light * 255.0).round() as u8;
+                let d = cell_centre(face, column, row);
+                let i = at(face + FACES, column, row);
+                texels[i + 2] = (band.warmth(d).clamp(0.0, 1.0) * 255.0).round() as u8;
+                texels[i + 3] = (band.glow(d).clamp(0.0, 1.0) * 255.0).round() as u8;
             }
         }
     }
-    let lead = |b: &[u8]| b.iter().copied().max().unwrap_or(0);
-    let mut put = |face: u32, column: u32, row: u32, light: [f32; 3]| {
-        let i = at(face, column, row);
-        let bytes = light.map(|c| (c.clamp(0.0, 1.0) * 255.0).round() as u8);
-        if lead(&bytes) > lead(&texels[i..i + 3]) {
-            texels[i..i + 3].copy_from_slice(&bytes);
+    // Who holds each star cell, best first: whether it is the star's own
+    // cell, how bright the star is, and what is written for it.
+    #[derive(Clone, Copy)]
+    struct Held {
+        own: bool,
+        bright: u8,
+        colour: [u8; 4],
+        place: [u8; 2],
+    }
+    let mut held: Vec<[Option<Held>; 2]> = vec![[None, None]; side * side * FACES as usize];
+    let lead = |light: [f32; 3]| light.iter().cloned().fold(0.0f32, f32::max);
+    let grid = STAR_GRID as f32;
+    for (index, star) in stars.iter().enumerate() {
+        let bytes = star.light.map(|c| (c.clamp(0.0, 1.0) * 255.0).round() as u8);
+        let bright = (lead(star.light).clamp(0.0, 1.0) * 255.0).round() as u8;
+        if bright == 0 {
+            continue;
         }
-    };
-    for star in stars {
-        let (face, column, row) = cell_of(star.dir);
-        put(face, column, row, star.light);
-        if star.big {
-            // The arms stay on the star's own face; at a face's edge one
-            // goes missing, which is a few stars in a whole sky.
-            let arm = star.light.map(|c| c * ARM);
-            for (dc, dr) in [(-1i32, 0i32), (1, 0), (0, -1), (0, 1)] {
-                let (c, r) = (column as i32 + dc, row as i32 + dr);
-                if (0..FACE_CELLS as i32).contains(&c) && (0..FACE_CELLS as i32).contains(&r) {
-                    put(face, c as u32, r as u32, arm);
+        // A phase of the star's own: a hash of which star it is, so it
+        // costs no draw from either stream.
+        let phase = ((index as u32).wrapping_mul(0x9E37_79B9) >> 25) as u8;
+        let alpha = phase | if star.big { 128 } else { 0 };
+        let home = face_of(star.dir).0;
+        for face in 0..FACES {
+            let Some((u, v)) = on_face(face, star.dir) else { continue };
+            let (gu, gv) = (u * grid, v * grid);
+            let (cu, cv) = (gu.round(), gv.round());
+            for (du, dv) in (-1..=1).flat_map(|du| (-1..=1).map(move |dv| (du, dv))) {
+                let (ku, kv) = (cu + du as f32, cv + dv as f32);
+                if ku.abs() > grid || kv.abs() > grid {
+                    continue;
+                }
+                let (ou, ov) = (gu - ku, gv - kv);
+                if ou.abs() > SPREAD || ov.abs() > SPREAD {
+                    continue;
+                }
+                let (column, row) = ((ku + grid) as u32, (kv + grid) as u32);
+                // Its own: the cell it falls in, on the face it falls on --
+                // or the half cell over an edge that is the same place.
+                let own = du == 0 && dv == 0 && (face == home || ou.abs() <= 0.5 && ov.abs() <= 0.5);
+                let this = Held { own, bright, colour: [bytes[0], bytes[1], bytes[2], alpha], place: [offset_byte(ou), offset_byte(ov)] };
+                let beats = |other: &Option<Held>| other.map_or(true, |o| (own, bright) > (o.own, o.bright));
+                let slots = &mut held[(face as usize * side + row as usize) * side + column as usize];
+                if beats(&slots[0]) {
+                    slots[1] = slots[0];
+                    slots[0] = Some(this);
+                } else if beats(&slots[1]) {
+                    slots[1] = Some(this);
+                }
+            }
+        }
+    }
+    for face in 0..FACES {
+        for row in 0..FACE_CELLS {
+            for column in 0..FACE_CELLS {
+                let slots = held[(face as usize * side + row as usize) * side + column as usize];
+                for (slot, kept) in slots.iter().enumerate() {
+                    let Some(kept) = kept else { continue };
+                    let layer = face + 2 * FACES * slot as u32;
+                    let i = at(layer, column, row);
+                    texels[i..i + 4].copy_from_slice(&kept.colour);
+                    let j = at(layer + FACES, column, row);
+                    texels[j..j + 2].copy_from_slice(&kept.place);
                 }
             }
         }

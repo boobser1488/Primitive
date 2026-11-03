@@ -1,5 +1,9 @@
 use super::*;
 
+/// Seed 1337's stars as they stood before they were drawn as discs:
+/// how many, their directions summed, and their light summed.
+const PINNED: (usize, [f32; 3], f32) = (6545, [256.7657, 1238.9525, -37.000633], 3951.1343);
+
 #[test]
 fn the_same_seed_is_the_same_sky_and_two_seeds_are_two_skies() {
     let (a, again, b) = (StarField::generate(1337), StarField::generate(1337), StarField::generate(1338));
@@ -56,10 +60,11 @@ fn the_band_is_a_band_and_not_a_veil() {
     // Bright along its own great circle, dark a quarter turn off it.
     let field = StarField::generate(42);
     let (face, column, row) = cell_of(field.band_normal);
-    let i = ((face * FACE_CELLS + row) * FACE_CELLS + column) as usize * 4 + 3;
+    let i = (((face + FACES) * FACE_CELLS + row) * FACE_CELLS + column) as usize * 4 + 3;
     assert_eq!(field.texels[i], 0, "the band's pole is inside the band");
-    let lit = field.texels.chunks(4).filter(|t| t[3] > 0).count();
-    let share = lit as f32 / (field.texels.len() / 4) as f32;
+    let band = &field.texels[field.texels.len() / 4..field.texels.len() / 2];
+    let lit = band.chunks(4).filter(|t| t[3] > 0).count();
+    let share = lit as f32 / (band.len() / 4) as f32;
     assert!((0.08..0.45).contains(&share), "the band covers {share:.2} of the sky");
 }
 
@@ -150,4 +155,81 @@ fn bright_stars_come_in_colours_and_faint_ones_are_white() {
     assert!(blue * 20 > bright, "{blue} of {bright} bright stars are blue");
     assert!(red * 10 > bright, "{red} of {bright} bright stars are orange or red");
     assert!((blue + red) * 2 < bright * 3, "nearly every bright star is strongly coloured");
+}
+
+#[test]
+fn every_star_is_found_again_from_its_cell_to_a_hundredth_of_a_cell() {
+    let field = StarField::generate(1337);
+    let side = FACE_CELLS as usize;
+    let grid = STAR_GRID as f32;
+    let mut found = 0;
+    let mut sharing = std::collections::HashMap::new();
+    for star in &field.stars {
+        *sharing.entry(cell_of(star.dir)).or_insert(0) += 1;
+    }
+    for star in &field.stars {
+        let (face, column, row) = cell_of(star.dir);
+        // Two stars in one cell: only one of them is in the picture, as
+        // only one ever was, and two faint ones look alike byte for byte.
+        if sharing[&(face, column, row)] > 1 {
+            continue;
+        }
+        let i = ((face as usize * side + row as usize) * side + column as usize) * 4;
+        let bytes = star.light.map(|c| (c.clamp(0.0, 1.0) * 255.0).round() as u8);
+        assert_eq!(field.texels[i..i + 3], bytes, "a star alone in its cell is not in it");
+        let j = (((face + FACES) as usize * side + row as usize) * side + column as usize) * 4;
+        let u = column as f32 - grid + offset_of(field.texels[j]);
+        let v = row as f32 - grid + offset_of(field.texels[j + 1]);
+        // The chord, not `acos` of the dot: an f32 dot this close to one
+        // leaves a third of a milliradian of noise in the angle.
+        let apart = (face_point(face, u, v) - star.dir).length();
+        assert!(apart < 0.01 / grid, "a star is drawn {:.3} cells from where it is", apart * grid);
+        found += 1;
+    }
+    assert!(found * 10 > field.stars.len() * 9, "only {found} of {} stars hold their own cell", field.stars.len());
+}
+
+#[test]
+fn a_star_by_a_face_s_edge_is_painted_on_the_face_over_the_edge_too() {
+    // Every star within a cell of an edge of its face: the face across that
+    // edge holds it too, in a cell of its own edge row, pointing at the
+    // same place -- or a disc there is cut along the cube's edge.
+    let field = StarField::generate(1337);
+    let side = FACE_CELLS as usize;
+    let grid = STAR_GRID as f32;
+    let mut checked = 0;
+    for star in field.stars.iter().filter(|s| !s.big) {
+        let (home, u, v) = face_of(star.dir);
+        if (1.0 - u.abs().max(v.abs())) * grid > 0.4 {
+            continue;
+        }
+        for face in (0..FACES).filter(|&f| f != home) {
+            let Some((fu, fv)) = on_face(face, star.dir) else { continue };
+            if fu.abs().max(fv.abs()) > 1.0 + 0.4 / grid || fu.abs().min(fv.abs()) > 1.0 {
+                continue;
+            }
+            let (column, row) = ((fu * grid).round().clamp(-grid, grid) + grid, (fv * grid).round().clamp(-grid, grid) + grid);
+            let lead = star.light.iter().cloned().fold(0.0, f32::max);
+            let held = [0, 2].iter().any(|&slot| {
+                let i = (((face + slot * FACES) as usize * side + row as usize) * side + column as usize) * 4;
+                field.texels[i..i + 3].iter().any(|&b| f32::from(b) >= lead * 255.0 - 1.0)
+            });
+            assert!(held, "a star by an edge is missing over it");
+            checked += 1;
+        }
+    }
+    assert!(checked > 10, "only {checked} stars by an edge in a whole sky");
+}
+
+#[test]
+fn the_stars_of_a_seed_stand_where_they_stood_before_they_were_drawn_round() {
+    // The disc changed how a star is drawn and nothing about where it is:
+    // the list of seed 1337, summed, is the list it was.
+    let field = StarField::generate(1337);
+    let sum = field.stars.iter().fold(Vec3::ZERO, |a, s| a + s.dir);
+    let light: f32 = field.stars.iter().map(|s| s.light.iter().sum::<f32>()).sum();
+    println!("{} stars, directions summed {sum:?}, light {light}", field.stars.len());
+    assert_eq!(field.stars.len(), PINNED.0);
+    assert!((sum - Vec3::from(PINNED.1)).length() < 1e-2, "the stars of seed 1337 moved: {sum:?}");
+    assert!((light - PINNED.2).abs() < 1e-1, "the stars of seed 1337 changed colour: {light}");
 }
