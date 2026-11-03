@@ -3,7 +3,7 @@
 //! the ball, and every older edition drawn to the block as it was.
 //!
 //! The maps of a globe beside the cylinder it was are `globe_maps_of_one_seed`
-//! (ignored, run by hand): `target/globe/step2a/`.
+//! (ignored, run by hand): `target/globe/step2b/`.
 
 use super::planet::BALL_GAIN;
 use super::scale::{SLOW_BASIN, SLOW_HIGHLAND, SLOW_RAIN, SLOW_SAND, SLOW_WEATHER};
@@ -286,14 +286,81 @@ fn a_new_globe_lands_on_dry_ground_and_closes_its_home_row_round_its_parallel() 
     println!("a home chunk, tables built: globe {:.1} ms, cylinder {:.1} ms", took[0], took[1]);
 }
 
+/// **The plates on the ball still collide, ride over the sea and rift**:
+/// over four seeds, the share of the planet's ground in an active margin,
+/// in a suture, under a range, and on land bounded by a rift's coast is
+/// there on the globe, and within a factor of the cylinder's. The pieces
+/// drift by rotations about their Euler poles now (`plates`, "On a
+/// globe"); a sign wrong in one of them pulls every piece back to the wrong
+/// place, and the collisions and the margins are the first to go.
+#[test]
+fn a_globes_plates_still_have_margins_sutures_ranges_and_rift_coasts() {
+    let (columns, rows) = (180usize, 90usize);
+    // Shares of the ground: margin, suture, ranges, rift-coast land, land.
+    let measure = |gen: &WorldGen| {
+        let lap = gen.lap().unwrap();
+        let layout = gen.plate_layout().unwrap();
+        let (mut sums, mut all) = ([0.0f64; 7], 0.0);
+        for row in 0..rows {
+            let latitude = 90.0 - (row as f64 + 0.5) * 180.0 / rows as f64;
+            // The ground a cell stands for: its parallel on the globe, the
+            // lap on the cylinder.
+            let weight = if gen.globe() { latitude.to_radians().cos() } else { 1.0 };
+            for column in 0..columns {
+                let longitude = -180.0 + (column as f64 + 0.5) * 360.0 / columns as f64;
+                let (px, pz) = gen.column_at(lap, latitude, longitude);
+                let c = gen.continents(&layout, px, pz);
+                let (basin, rift) = gen.coast_kind(&layout, px, pz);
+                let high = latitude.abs() >= 60.0;
+                let marks = [
+                    c.arc > 0.5,
+                    c.suture > 0.5,
+                    c.ranges > 0.5,
+                    basin > 0.0 && rift,
+                    basin > 0.0,
+                    c.suture > 0.5 && high,
+                    basin > 0.0 && high,
+                ];
+                for (sum, mark) in sums.iter_mut().zip(marks) {
+                    if mark {
+                        *sum += weight;
+                    }
+                }
+                all += weight;
+            }
+        }
+        sums.map(|s| s / all)
+    };
+    let (mut globe, mut cylinder) = ([0.0; 7], [0.0; 7]);
+    for seed in 1..=4 {
+        for (sum, edition) in [(&mut globe, Edition::Globe), (&mut cylinder, Edition::Catchments)] {
+            for (s, share) in sum.iter_mut().zip(measure(&planet(seed, edition))) {
+                *s += share / 4.0;
+            }
+        }
+    }
+    let names = ["active margin", "suture", "ranges", "rift-coast land", "land", "suture past 60", "land past 60"];
+    let report: String = names
+        .iter()
+        .enumerate()
+        .map(|(i, name)| format!("{name:<16} cylinder {:>6.2}%  globe {:>6.2}%\n", 100.0 * cylinder[i], 100.0 * globe[i]))
+        .collect();
+    println!("{report}");
+    for (i, name) in names.iter().enumerate().take(5) {
+        assert!(globe[i] > 0.0, "no {name} on the globe\n{report}");
+        let ratio = globe[i] / cylinder[i].max(1e-9);
+        assert!((0.25..=4.0).contains(&ratio), "{name}: the globe has {ratio:.2} of the cylinder's\n{report}");
+    }
+}
+
 /// The overview of one seed as a globe and as the cylinder it was, side by
-/// side as pictures, for a person to look at: `target/globe/step2a/`.
+/// side as pictures, for a person to look at: `target/globe/step2b/`.
 /// `cargo test -p primitive_shared --lib globe_maps -- --ignored`
 #[test]
 #[ignore = "pictures, run by hand"]
 fn globe_maps_of_one_seed() {
-    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../target/globe/step2a");
-    std::fs::create_dir_all(&dir).expect("target/globe/step2a");
+    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../target/globe/step2b");
+    std::fs::create_dir_all(&dir).expect("target/globe/step2b");
     let seed = std::env::var("GLOBE_SEED").ok().and_then(|s| s.parse().ok()).unwrap_or(1u32);
     for (name, edition) in [("catchments", Edition::Catchments), ("globe", Edition::Globe)] {
         let gen = planet(seed, edition);

@@ -53,6 +53,33 @@
 //! edge of each piece that faces its own drift, and a suture range where two
 //! pieces overlap. The old belts stay as the worn ranges of the interiors.
 //!
+//! ## On a globe
+//!
+//! A planet of the `Globe` edition (`planet`, "The globe") draws the same
+//! layout on the ball, not on the lap's flat coordinates:
+//!
+//! * **The supercontinent is a cap of the sphere**: its flat coordinates are
+//!   read as an azimuthal equidistant chart about its middle (`Ball`), so a
+//!   point a fraction of the lap from the middle is that fraction of a great
+//!   circle from it, in its own bearing. The outline, the warp and the rift
+//!   walls are the flat ones, read through the chart: **one field for every
+//!   piece still**, so the two coasts of a rift are still one line and still
+//!   fit, and the walls are the cells' walls measured along the ball near
+//!   the middle -- a spherical Voronoi where the pieces are, which is the
+//!   only place it is read.
+//! * **The drift is a rotation about each piece's Euler pole**: the one that
+//!   carries its seed along a great circle to where the flat drift put it
+//!   (`BallPiece::drift`), and the piece's own turn a rotation about its
+//!   seed. A piece is moved whole, so nothing in it stretches as it goes
+//!   poleward, and a piece that drifts past a pole comes down the other side
+//!   rather than off the edge of a chart.
+//!
+//! Rejected: **a spherical Voronoi of its own** (the seeds as points of the
+//! ball, the walls great circles). The cells would be right far from the
+//! middle, where no piece is, and the warp that makes a rift wind would have
+//! to be a field on the ball read at a point the rift does not move with --
+//! the two coasts would no longer be one line once the pieces turned.
+//!
 //! ## Rejected
 //!
 //! * **A Voronoi of plates with land thresholded on top**: the plates' edges
@@ -175,6 +202,101 @@ struct Piece {
 pub(super) struct Layout {
     middle: (f64, f64),
     pieces: Vec<Piece>,
+    /// The same layout on the ball, for a globe; `None` on a cylinder.
+    ball: Option<Ball>,
+}
+
+/// A layout's chart on the ball (see the module note, "On a globe"): the
+/// middle and its east and north, and each piece's drift and turn as
+/// rotations.
+#[derive(Clone, Debug)]
+struct Ball {
+    middle: [f64; 3],
+    east: [f64; 3],
+    north: [f64; 3],
+    pieces: Vec<BallPiece>,
+}
+
+#[derive(Clone, Copy, Debug)]
+struct BallPiece {
+    /// The seed, a point of the ball.
+    seed: [f64; 3],
+    /// The Euler pole the piece drifted about, and the sine and cosine of
+    /// how far.
+    pole: [f64; 3],
+    drift: (f64, f64),
+}
+
+fn dot(a: [f64; 3], b: [f64; 3]) -> f64 {
+    a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
+}
+
+fn cross(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
+    [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]]
+}
+
+/// `v` turned about the unit `axis` by the angle whose sine and cosine are
+/// given (Rodrigues).
+fn turned_about(v: [f64; 3], axis: [f64; 3], (sin, cos): (f64, f64)) -> [f64; 3] {
+    let k = cross(axis, v);
+    let along = dot(axis, v) * (1.0 - cos);
+    std::array::from_fn(|i| v[i] * cos + k[i] * sin + axis[i] * along)
+}
+
+/// The point of the ball at a longitude and latitude, in radians.
+pub(super) fn ball_point(longitude: f64, latitude: f64) -> [f64; 3] {
+    let (sin_lat, cos_lat) = latitude.sin_cos();
+    let (sin_lon, cos_lon) = longitude.sin_cos();
+    [cos_lat * cos_lon, cos_lat * sin_lon, sin_lat]
+}
+
+impl Ball {
+    fn new(middle: (f64, f64), pieces: &[Piece]) -> Ball {
+        let longitude = middle.0 * std::f64::consts::TAU;
+        let latitude = (middle.1 * 360.0 + f64::from(super::PLANET_ORIGIN_DEGREES)).to_radians();
+        let (sin_lat, cos_lat) = latitude.sin_cos();
+        let (sin_lon, cos_lon) = longitude.sin_cos();
+        let mut ball = Ball {
+            middle: ball_point(longitude, latitude),
+            east: [-sin_lon, cos_lon, 0.0],
+            north: [-sin_lat * cos_lon, -sin_lat * sin_lon, cos_lat],
+            pieces: Vec::new(),
+        };
+        ball.pieces = pieces
+            .iter()
+            .map(|piece| {
+                let seed = ball.unchart(piece.seed);
+                let to = ball.unchart((piece.seed.0 + piece.offset.0, piece.seed.1 + piece.offset.1));
+                let axis = cross(seed, to);
+                let sin = dot(axis, axis).sqrt();
+                let pole = if sin < 1e-12 { ball.north } else { axis.map(|a| a / sin) };
+                BallPiece { seed, pole, drift: (sin, dot(seed, to)) }
+            })
+            .collect();
+        ball
+    }
+
+    /// The point of the ball at chart coordinates, in fractions of the lap
+    /// east and north of the middle along the great circle of that bearing.
+    fn unchart(&self, (u, v): (f64, f64)) -> [f64; 3] {
+        let reach = u.hypot(v);
+        if reach < 1e-15 {
+            return self.middle;
+        }
+        let (sin, cos) = (reach * std::f64::consts::TAU).sin_cos();
+        std::array::from_fn(|i| self.middle[i] * cos + (self.east[i] * u + self.north[i] * v) / reach * sin)
+    }
+
+    /// The chart coordinates of a point of the ball: `unchart` turned round.
+    fn chart(&self, p: [f64; 3]) -> (f64, f64) {
+        let (e, n) = (dot(p, self.east), dot(p, self.north));
+        let across = e.hypot(n);
+        if across < 1e-15 {
+            return (0.0, 0.0);
+        }
+        let reach = across.atan2(dot(p, self.middle)) / std::f64::consts::TAU;
+        (e / across * reach, n / across * reach)
+    }
 }
 
 /// What the continents say at a column: the basin field, and how much
@@ -204,6 +326,39 @@ const ACTIVE_MARGIN: (f64, f64, f64, f64) = (-0.004, -0.001, 0.007, 0.011);
 
 fn unit(seed: u32, a: i32, b: i32) -> f64 {
     f64::from(super::hash2(a, b, seed) % 1_000_000) / 1_000_000.0
+}
+
+/// A column as the plates read it: see `WorldGen::plate_point`.
+#[derive(Clone, Copy)]
+enum PlatePoint {
+    Flat(f64, f64),
+    Ball([f64; 3]),
+}
+
+/// A column in the supercontinent's coordinates as piece `i` sees it:
+/// moved back by its drift and turned back about its own seed.
+fn piece_chart(layout: &Layout, i: usize, at: PlatePoint) -> (f64, f64) {
+    let piece = layout.pieces[i];
+    match at {
+        PlatePoint::Ball(p) => {
+            // Back about its Euler pole, back about its seed, and read
+            // through the chart (module note, "On a globe").
+            let ball = layout.ball.as_ref().expect("a point of the ball is only asked of a globe's layout");
+            let own = ball.pieces[i];
+            let back = turned_about(p, own.pole, (-own.drift.0, own.drift.1));
+            let back = turned_about(back, own.seed, (-piece.turn.0, piece.turn.1));
+            ball.chart(back)
+        }
+        PlatePoint::Flat(pu, pv) => {
+            // Round the lap to the copy nearest the middle...
+            let du = (pu - piece.offset.0 - layout.middle.0 + 0.5).rem_euclid(1.0) - 0.5;
+            let dv = pv - piece.offset.1 - layout.middle.1;
+            // ...and turned back about its own seed.
+            let (su, sv) = piece.seed;
+            let (sin, cos) = piece.turn;
+            (su + (du - su) * cos + (dv - sv) * sin, sv - (du - su) * sin + (dv - sv) * cos)
+        }
+    }
 }
 
 thread_local! {
@@ -273,30 +428,29 @@ impl WorldGen {
                 let turn = (TURN * (2.0 * unit(salt, 7, i) - 1.0)).sin_cos();
                 Piece { seed, offset, turn, heading: (offset.0 / length, offset.1 / length) }
             })
-            .collect();
-        Some(Layout { middle, pieces })
+            .collect::<Vec<Piece>>();
+        let ball = self.globe().then(|| Ball::new(middle, &pieces));
+        Some(Layout { middle, pieces, ball })
+    }
+
+    /// Where a planet column lies for the plates: its point of the ball on
+    /// a globe, its place on the lap's flat coordinates -- longitude and
+    /// row in fractions of the lap -- on a cylinder.
+    fn plate_point(&self, gx: i32, gz: i32) -> PlatePoint {
+        if self.globe() {
+            let (longitude, latitude) = self.on_the_ball(gx, gz);
+            return PlatePoint::Ball(ball_point(longitude, latitude));
+        }
+        let lap = f64::from(self.circumference().unwrap_or(1));
+        PlatePoint::Flat(f64::from(gx).rem_euclid(lap) / lap, f64::from(gz) / lap)
     }
 
     /// The continents at a planet column. See the module note.
     pub(super) fn continents(&self, layout: &Layout, gx: i32, gz: i32) -> Continents {
-        let lap = f64::from(self.circumference().unwrap_or(1));
-        // On a globe the column's longitude (`planet::longitude_lap`), so the
-        // supercontinent lies on the ball and not on the walked map; the
-        // pieces themselves are still drawn in the lap's flat coordinates,
-        // which is the plan's step 2b (`docs/world/sphere_plan.md`).
-        let pu = if self.globe() { self.longitude_lap(f64::from(gx), gz) } else { f64::from(gx).rem_euclid(lap) / lap };
-        let pv = f64::from(gz) / lap;
+        let at = self.plate_point(gx, gz);
         let (mut best, mut second, mut ranges, mut arc) = (f64::MIN, f64::MIN, 0.0f64, 0.0f64);
-        for (i, piece) in layout.pieces.iter().enumerate() {
-            // The column in the supercontinent's coordinates, as this piece
-            // sees it: moved back by its drift, round the lap to the copy
-            // nearest the middle.
-            let du = (pu - piece.offset.0 - layout.middle.0 + 0.5).rem_euclid(1.0) - 0.5;
-            let dv = pv - piece.offset.1 - layout.middle.1;
-            // ...and turned back about its own seed.
-            let (su, sv) = piece.seed;
-            let (sin, cos) = piece.turn;
-            let (du, dv) = (su + (du - su) * cos + (dv - sv) * sin, sv - (du - su) * sin + (dv - sv) * cos);
+        for i in 0..layout.pieces.len() {
+            let (du, dv) = piece_chart(layout, i, at);
             let (own, leading) = self.piece_distance(layout, i, du, dv);
             if own > best {
                 second = best;
@@ -399,16 +553,10 @@ impl WorldGen {
     /// what the tests measure the two kinds of coast apart by.
     #[cfg(test)]
     pub(super) fn coast_kind(&self, layout: &Layout, gx: i32, gz: i32) -> (f64, bool) {
-        let lap = f64::from(self.circumference().unwrap_or(1));
-        let pu = if self.globe() { self.longitude_lap(f64::from(gx), gz) } else { f64::from(gx).rem_euclid(lap) / lap };
-        let pv = f64::from(gz) / lap;
+        let at = self.plate_point(gx, gz);
         let mut best = (f64::MIN, false);
-        for (i, piece) in layout.pieces.iter().enumerate() {
-            let du = (pu - piece.offset.0 - layout.middle.0 + 0.5).rem_euclid(1.0) - 0.5;
-            let dv = pv - piece.offset.1 - layout.middle.1;
-            let (su, sv) = piece.seed;
-            let (sin, cos) = piece.turn;
-            let (du, dv) = (su + (du - su) * cos + (dv - sv) * sin, sv - (du - su) * sin + (dv - sv) * cos);
+        for i in 0..layout.pieces.len() {
+            let (du, dv) = piece_chart(layout, i, at);
             let (own, _) = self.piece_distance(layout, i, du, dv);
             if own > best.0 {
                 // The outline alone at this point: the coast is a rift's

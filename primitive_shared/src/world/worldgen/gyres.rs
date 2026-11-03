@@ -340,7 +340,17 @@ impl WorldGen {
     pub(super) fn sea_row_land(&self, row: i32) -> (Vec<bool>, f64, i32) {
         let degrees = (f64::from(row) + 0.5) * CELL_DEGREES - 90.0;
         let z = self.planet_row_at(degrees);
-        let land = (0..COLUMNS).map(|i| self.planet_continents(self.sea_cell_x(i), z).is_some_and(|c| c.basin > 0.0)).collect();
+        // On a globe the cell's middle is a longitude, and its column is
+        // the row's ring's (`planet::column_of_longitude`), not a column of
+        // the equator's lap.
+        let column = |i: i32| {
+            if self.globe() {
+                self.column_of_longitude((f64::from(i) + 0.5) * CELL_DEGREES / 360.0, z).round() as i32
+            } else {
+                self.sea_cell_x(i)
+            }
+        };
+        let land = (0..COLUMNS).map(|i| self.planet_continents(column(i), z).is_some_and(|c| c.basin > 0.0)).collect();
         (land, self.degrees_north(z), z)
     }
 

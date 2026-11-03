@@ -590,6 +590,16 @@ impl Lap {
         (sum / total).clamp(-1.0, 1.0)
     }
 
+    /// One sample of a field at a point of the unit ball, as `noise2` is one
+    /// on the lap: three-dimensional noise at the point scaled to the
+    /// planet's radius in blocks, at `frequency` (folded as `noise2` folds
+    /// it), times `BALL_GAIN` so it spreads as the plane's field did.
+    pub(super) fn noise_on_ball(self, field: &Field, point: [f64; 3], frequency: f64, shift: (f64, f64)) -> f64 {
+        let scale = f64::from(self.circumference) / std::f64::consts::TAU * self.frequency(frequency);
+        let at = [point[0] * scale + shift.0, point[1] * scale + shift.1, point[2] * scale + 0.5 * (shift.0 - shift.1)];
+        perlin_3d(at, &field.table) * BALL_GAIN
+    }
+
     /// The x part of a wave's direction closed round the lap: the nearest
     /// direction whose crests meet themselves after one lap.
     ///
@@ -1388,13 +1398,21 @@ impl WorldGen {
         let (edge, land) = self.cap_edge(lap, gx, gz);
         let per_degree = lap.blocks_per_degree();
         let fringe = CAP_FRINGE.min(1.2 * per_degree);
-        let (x, z) = (f64::from(lap.wrap(gx)), f64::from(gz));
-        let ragged = lap.noise2(&self.warp_noise, x, z, 1.0 / (fringe * 4.0), (19_301.0, -7_103.0)) * fringe
-            + lap.noise2(&self.warp_noise, x, z, 1.0 / (fringe * 0.7), (-3_911.0, 12_007.0)) * fringe * 0.3;
+        let ragged = self.cap_noise(lap, &self.warp_noise, gx, gz, 1.0 / (fringe * 4.0), (19_301.0, -7_103.0)) * fringe
+            + self.cap_noise(lap, &self.warp_noise, gx, gz, 1.0 / (fringe * 0.7), (-3_911.0, 12_007.0)) * fringe * 0.3;
         // How far past the edge the column is, in blocks.
         let past = (degrees - edge) * per_degree + ragged;
         let width = 0.25 * fringe;
         let sheet = smoothstep(-width, width, past).max(smoothstep(POLE_ICE.0, POLE_ICE.1, degrees));
+        // **The tube is ice from wall to wall** on a globe: past the least
+        // ring (`wrap::P_MIN`) a row is no shorter however near the pole it
+        // lies, and the ground there is the same few thousand blocks seen
+        // round and round. Ice, so that what repeats is a white plain, and
+        // ramped in over the degree before it so the sheet does not step.
+        let sheet = match self.tube_degrees(lap) {
+            Some(tube) => sheet.max(smoothstep(tube - 1.0, tube, degrees)),
+            None => sheet,
+        };
         let reach = (PACK_DEGREES * per_degree).max(PACK_REACH * fringe);
         if land >= 1.0 || past <= -reach {
             return sheet;
@@ -1403,10 +1421,37 @@ impl WorldGen {
         // kilometres across with open water between (what orbit sees), each
         // field floes and leads (what a raft sees).
         let pack = smoothstep(-reach, 0.0, past);
-        let field = 0.5 + 0.5 * lap.noise2(&self.warp_noise, x, z, 1.0 / (reach * 0.35), (-6_101.0, 3_301.0));
-        let floe = 0.5 + 0.5 * lap.noise2(&self.grain_noise, x, z, 1.0 / FLOE_SIZE, (6_607.0, 2_203.0));
+        let field = 0.5 + 0.5 * self.cap_noise(lap, &self.warp_noise, gx, gz, 1.0 / (reach * 0.35), (-6_101.0, 3_301.0));
+        let floe = 0.5 + 0.5 * self.cap_noise(lap, &self.grain_noise, gx, gz, 1.0 / FLOE_SIZE, (6_607.0, 2_203.0));
         let floes = smoothstep(-0.04, 0.04, pack * 1.2 - 0.2 - 0.55 * field - 0.45 * floe);
         sheet.max(floes * (1.0 - land))
+    }
+
+    /// One of the cap's noise fields at a column: the lap's on a cylinder, as
+    /// it always was, and read on the ball on a globe (`Lap::noise_on_ball`).
+    ///
+    /// **Every one of them, the floes too**, though the floes are forty
+    /// blocks across and every other field that fine stays on the grid. The
+    /// cap is where the rings are shortest: a field periodic in the equator's
+    /// lap meets itself out of step across the meridian opposite home by
+    /// the difference between the lap and the ring, and in the cap that is
+    /// most of the lap -- the edge of the ice stood a band of latitude
+    /// higher on one side of that meridian than the other. A field on the
+    /// ball has no meridian of its own.
+    fn cap_noise(&self, lap: Lap, field: &Field, gx: i32, gz: i32, frequency: f64, shift: (f64, f64)) -> f64 {
+        if self.globe() {
+            let (longitude, latitude) = self.on_the_ball(gx, gz);
+            return lap.noise_on_ball(field, super::plates::ball_point(longitude, latitude), frequency, shift);
+        }
+        lap.noise2(field, f64::from(lap.wrap(gx)), f64::from(gz), frequency, shift)
+    }
+
+    /// Where a globe's tube begins, in degrees from the equator: the
+    /// latitude whose parallel is the least ring (`wrap::P_MIN`). `None` on
+    /// a cylinder, whose every row is the lap.
+    fn tube_degrees(&self, lap: Lap) -> Option<f64> {
+        let least = f64::from(crate::wrap::P_MIN) / f64::from(lap.circumference());
+        self.globe().then(|| least.min(1.0).acos().to_degrees())
     }
 
     /// The broad edge of the cap at a column, in degrees from the equator,
@@ -1414,9 +1459,8 @@ impl WorldGen {
     /// `CAP_EDGE`.
     fn cap_edge(&self, lap: Lap, gx: i32, gz: i32) -> (f64, f64) {
         let land = smoothstep(-0.005, 0.06, self.basin(gx, gz));
-        let (x, z) = (f64::from(lap.wrap(gx)), f64::from(gz));
-        let wander = lap.noise2(&self.warp_noise, x, z, 1.0 / CAP_WANDER_SPACING, (4_409.0, -9_133.0))
-            + 0.5 * lap.noise2(&self.warp_noise, x, z, 8.0 / CAP_WANDER_SPACING, (-2_207.0, 5_501.0));
+        let wander = self.cap_noise(lap, &self.warp_noise, gx, gz, 1.0 / CAP_WANDER_SPACING, (4_409.0, -9_133.0))
+            + 0.5 * self.cap_noise(lap, &self.warp_noise, gx, gz, 8.0 / CAP_WANDER_SPACING, (-2_207.0, 5_501.0));
         // Over the sea the edge swings further than over land: sea ice is
         // what the currents push about, and some longitudes stay open water
         // far toward the pole while others freeze far out.
