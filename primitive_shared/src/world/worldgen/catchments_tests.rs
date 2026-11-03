@@ -594,6 +594,111 @@ fn planet_pixel(gen: &WorldGen, px: i32, pz: i32) -> [u8; 3] {
     [(70.0 + 150.0 * rise) as u8, (140.0 + 60.0 * rise - 80.0 * rise * rise) as u8, (60.0 + 140.0 * rise) as u8]
 }
 
+/// **Everything the edition draws, on one map**: the whole small planet pole
+/// to pole and the wettest region of it, eight kilometres at eight blocks a
+/// pixel -- the region the valleys' relief maps draw -- coloured by the
+/// biome the column really gets (the currents' climate and the ground's say
+/// in it, `gyres` and `lie`), shaded by the real ground (valleys, deltas,
+/// troughs, cones), the rivers, the lakes and the deltas bright, the ice's
+/// country paled by how much of it lay under the ice, the volcanoes' rock
+/// dark. The four lines were drawn apart, on four branches; this is the one
+/// picture that says they agree. `PRIMITIVE_MAP_DIR` for the folder.
+#[test]
+#[ignore = "a picture: writes PNGs to target/tfc_worldgen"]
+fn draw_the_whole_edition() {
+    let gen = drained(map_seed());
+    let lap = gen.circumference().unwrap();
+    let ((rx, rz), _) = wet_regions(&gen)[0];
+    let (x0, z0) = (rx * CORE * NODE, rz * CORE * NODE);
+    println!("region {rx},{rz} at {x0},{z0}");
+    let pole = lap / 4;
+    for (name, (ox, oz), (w, h), scale) in [
+        ("whole_planet.png", (0, -pole), (2048, 1024), lap / 2048),
+        ("whole_region.png", (x0, z0), (1024, 1024), 8),
+    ] {
+        // One row and one column past the edge, for the shading.
+        let points: Vec<(i32, i32)> =
+            (0..=h).flat_map(|j| (0..=w).map(move |i| ((ox + i * scale).rem_euclid(lap), oz + j * scale))).collect();
+        let cells = super::in_parallel(&points, |&(x, z)| whole_cell(&gen, x, z));
+        let at = |i: i32, j: i32| cells[(j * (w + 1) + i) as usize];
+        let mut pixels = Vec::with_capacity((w * h * 3) as usize);
+        for j in 0..h {
+            for i in 0..w {
+                let (height, colour, shaded) = at(i, j);
+                let shade = if shaded {
+                    let fall = (at(i + 1, j).0 - height) + (at(i, j + 1).0 - height);
+                    (1.0 + 2.2 * fall as f32 / scale as f32).clamp(0.45, 1.5)
+                } else {
+                    1.0
+                };
+                pixels.extend(colour.map(|c| (f32::from(c) * shade).clamp(0.0, 255.0) as u8));
+            }
+        }
+        save_map(name, w as u32, h as u32, pixels);
+    }
+}
+
+/// One column of `draw_the_whole_edition`: its height, its colour, and
+/// whether the colour is land's, to be shaded by the slope.
+fn whole_cell(gen: &WorldGen, x: i32, z: i32) -> (i32, [u8; 3], bool) {
+    let height = gen.height_on_planet(x, z);
+    let water = gen.water_level_at(x, z);
+    if gen.in_delta(x, z) && height >= water - 1 {
+        return (height, [120, 110, 70], true);
+    }
+    if height < water {
+        let colour = if water > SEA_LEVEL {
+            [120, 205, 240]
+        } else if gen.land_before_rivers(x, z).0 > f64::from(SEA_LEVEL) {
+            [30, 110, 255]
+        } else {
+            let depth = (SEA_LEVEL - height).clamp(0, 60) as f32 / 60.0;
+            [(20.0 * (1.0 - depth)) as u8 + 8, (70.0 * (1.0 - depth)) as u8 + 20, (150.0 - 60.0 * depth) as u8]
+        };
+        return (height, colour, false);
+    }
+    // A great river at a pixel's spacing is seldom stood on by the column
+    // the pixel samples; drawn off its own line, as the rivers' map draws it.
+    let broad = gen.broad_ground(x, z);
+    if gen.network_cut(Network::Trunk, x, z, broad).1.channel > 0.2 {
+        return (height, [30, 110, 255], false);
+    }
+    let biome = gen.biome_from(x, z, height);
+    let mut colour = whole_palette(biome);
+    let lift = ((height - SEA_LEVEL) as f32 / 160.0).clamp(0.0, 1.0);
+    colour = colour.map(|c| (f32::from(c) * (0.85 + 0.35 * lift)).min(255.0) as u8);
+    if let Some((rock, _)) = gen.volcanic_rock(x, z) {
+        colour = if rock == BLOCK_ANDESITE { [120, 70, 64] } else { [52, 44, 48] };
+    } else if biome != Biome::IceSheet {
+        let ice = gen.glaciation(x, z) as f32 * 0.35;
+        colour = colour.map(|c| (f32::from(c) + (235.0 - f32::from(c)) * ice) as u8);
+    }
+    (height, colour, true)
+}
+
+fn whole_palette(biome: Biome) -> [u8; 3] {
+    match biome {
+        Biome::Ocean => [34, 64, 118],
+        Biome::River => [70, 140, 210],
+        Biome::Beach => [226, 210, 150],
+        Biome::Desert => [230, 204, 126],
+        Biome::Savanna => [184, 176, 92],
+        Biome::Plains => [134, 184, 96],
+        Biome::Forest => [46, 112, 52],
+        Biome::DeadForest => [128, 106, 78],
+        Biome::BirchForest => [120, 170, 104],
+        Biome::Swamp => [66, 104, 86],
+        Biome::Bog => [98, 96, 72],
+        Biome::Taiga => [52, 98, 90],
+        Biome::Tundra => [182, 192, 186],
+        Biome::Mountains => [132, 126, 120],
+        Biome::SnowyPeaks => [246, 248, 252],
+        Biome::IceSheet => [226, 236, 248],
+        Biome::Steppe => [200, 196, 112],
+        Biome::Hills => [96, 156, 64],
+    }
+}
+
 // ---- the great rivers (`trunks`) ----
 
 /// **A great river runs to the sea of its own land, and no further**: from
@@ -1004,13 +1109,15 @@ fn a_river_bends_smoothly_and_its_tributaries_join_it_pointing_downstream() {
 /// fold, a hill's hollow -- may stand lower beside it than its floor: a
 /// notch in a hillside above a hollow, which is the price of cutting a
 /// valley without reading the ground it is cut into. Both numbers printed.
+/// A dry line under the ice is not counted: it has no valley of its own
+/// there, only the range's trough (`cut_graph_order`).
 #[test]
 fn every_river_cell_lies_below_its_valley_sides() {
     let gen = drained(1337);
     let ((rx, rz), _) = wet_regions(&gen)[0];
     let lap = gen.circumference().unwrap();
     let column = |x: f64, z: f64| ((x.round() as i32).rem_euclid(lap), z.round() as i32);
-    let (mut wet, mut wet_above, mut dry, mut dry_above) = (0, 0, 0, 0);
+    let (mut wet, mut wet_above, mut dry, mut dry_above, mut iced) = (0, 0, 0, 0, 0);
     for (ix, iz) in WorldGen::catchment_cells(rx, rz) {
         for span in gen.catchment_spans_in(rx, rz, ix, iz).into_iter().flatten() {
             for k in 1..4 {
@@ -1054,6 +1161,11 @@ fn every_river_cell_lies_below_its_valley_sides() {
                         if beside <= line && wet_above <= 6 {
                             println!("  wet line {line} at {gx},{gz} (off {:.1}, share {:.2}, fade {:.2}, carve {:.1}, floor {:.1}) side {beside} at {sx},{sz}", reach.distance, reach.share, reach.fade, reach.carve, reach.floor);
                         }
+                    } else if gen.trough_ice(gx, gz) > 0.0 {
+                        // Under the ice a dry valley gives way to the
+                        // range's trough (`cut_graph_order`): the line runs
+                        // on whatever the ice left, and is no valley's floor.
+                        iced += 1;
                     } else {
                         dry += 1;
                         dry_above += usize::from(beside < line);
@@ -1062,8 +1174,10 @@ fn every_river_cell_lies_below_its_valley_sides() {
             }
         }
     }
-    println!("wet rivers: {wet_above} of {wet} sides no higher than the line; dry valleys: {dry_above} of {dry} under it");
-    assert!(wet > 100 && dry > 100, "{wet} wet sides, {dry} dry");
+    println!("wet rivers: {wet_above} of {wet} sides no higher than the line; dry valleys: {dry_above} of {dry} under it; {iced} under the ice");
+    // The wettest region is a glaciated range: most of its dry lines run
+    // under the ice, and are counted apart.
+    assert!(wet > 100 && dry + iced > 100, "{wet} wet sides, {dry} dry, {iced} under the ice");
     assert_eq!(wet_above, 0, "a wet river's side stands no higher than its water");
     assert!(dry_above * 10 <= dry, "{dry_above} of {dry} dry valley sides under the line");
 }

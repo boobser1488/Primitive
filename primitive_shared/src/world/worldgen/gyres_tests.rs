@@ -203,7 +203,7 @@ fn draw_the_planets_climate_with_and_without_the_currents() {
     let gen = WorldGen::planet_only(seed, Preset::Normal, Zone::Temperate, PlanetSize::Medium).in_edition(Edition::Catchments);
     let lap = gen.circumference().unwrap();
     let (w, h) = (1024u32, 512u32);
-    let mut pictures: Vec<Vec<u8>> = vec![Vec::with_capacity((w * h * 3) as usize); 6];
+    let mut pictures: Vec<Vec<u8>> = (0..6).map(|_| Vec::with_capacity((w * h * 3) as usize)).collect();
     let mut previous_land = vec![false; w as usize];
     for j in 0..h as i32 {
         let mut row_land = vec![false; w as usize];

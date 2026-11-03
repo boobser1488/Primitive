@@ -253,7 +253,7 @@ pub(super) fn shores(land: &[bool], i: usize) -> (Option<Shore>, Option<Shore>) 
             k + back - 1
         };
         let cell = 360.0 / n as f64;
-        (width < n as isize).then(|| Shore {
+        (width < n as isize).then_some(Shore {
             distance: (k as f64 - 0.5) * cell,
             width: width as f64 * cell,
         })

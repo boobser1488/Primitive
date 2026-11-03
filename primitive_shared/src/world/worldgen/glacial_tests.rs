@@ -157,14 +157,110 @@ fn fjords_are_cut_only_at_high_latitude_on_mountainous_glaciated_coasts() {
             let high = f64::from(SEA_LEVEL) + 30.0;
             if gen.fjord_ground(x, z, high) < high {
                 cut += 1;
-                assert!(coast.rock > 0.2, "a fjord on a coast of sand at {x},{z}");
-                assert!(degrees.abs() >= FJORD_LATITUDE, "a fjord at {degrees} degrees, {x},{z}");
-                assert!(gen.highland(x, z) > FJORD_HIGHLAND.0, "a fjord on a lowland coast at {x},{z}");
-                assert!(gen.glaciation(x, z) > 0.3, "a fjord where no ice was, at {x},{z}");
+                // A fjord lets go over a cell of its fade's lattice
+                // (`fjord_fade`): the country is asked of the corners of the
+                // column's cell, one of which has to be a fjord's.
+                let cell = FJORD_FADE_CELL;
+                let (cx, cz) = (x.div_euclid(cell) * cell, z.div_euclid(cell) * cell);
+                let corners = [(cx, cz), (cx + cell, cz), (cx, cz + cell), (cx + cell, cz + cell)];
+                let fjord_country = |&(x, z): &(i32, i32)| {
+                    gen.coast_at(x, z).rock > 0.2
+                        && gen.degrees_north(z).abs() >= FJORD_LATITUDE
+                        && gen.highland(x, z) > FJORD_HIGHLAND.0
+                        && gen.glaciation(x, z) > 0.3
+                };
+                assert!(
+                    corners.iter().any(fjord_country),
+                    "a fjord at {x},{z} with no corner of its cell in a fjord's country: {degrees} degrees, rock {:.2}",
+                    coast.rock
+                );
             }
         }
     }
     assert!(cut > 0, "not one fjord on a small planet's cold coasts");
+}
+
+/// **No fin of rock stands in a fjord**: round the first dozen fjords of a
+/// small planet's cold coasts, every column of the real ground standing more
+/// than `STANDS` blocks out of the water, between two reaches of water the
+/// fjords let in, has land under it at least `FIN` blocks across along every
+/// one of four ways -- a ledge of talus or a skerry four blocks over the water
+/// is the wall's foot or what a remnant was cut down to, not a fin. Two cuts
+/// that ran close once left a sliver a block or two thick between them, tens
+/// of blocks tall, and where the field turned between two lines it left a
+/// needle standing on the floor -- the "обрубки" of the first ground picture.
+#[test]
+fn no_fin_of_rock_stands_in_a_fjord() {
+    const FIN: i32 = 6;
+    const STANDS: i32 = 4;
+    const SIDE: i32 = 72;
+    let gen = iced(1337);
+    let lap = gen.circumference().expect("a planet");
+    let high = f64::from(SEA_LEVEL) + 200.0;
+    let mut sites = Vec::new();
+    'rows: for degrees in (54..=72).step_by(2).flat_map(|d| [f64::from(d), -f64::from(d)]) {
+        let z = row_at(&gen, degrees);
+        let mut last: Option<i32> = None;
+        for x in (0..lap).step_by(29) {
+            if last.is_none_or(|l| x - l > 400) && gen.fjord_ground(x, z, high) < f64::from(SEA_LEVEL) {
+                sites.push((x, z));
+                last = Some(x);
+                if sites.len() >= 12 {
+                    break 'rows;
+                }
+            }
+        }
+    }
+    assert!(sites.len() >= 4, "only {} fjords to look at", sites.len());
+    let mut fins = Vec::new();
+    let mut standing = 0;
+    for &(cx, cz) in &sites {
+        let (x0, z0) = (cx - SIDE / 2, cz - SIDE / 2);
+        let heights: Vec<i32> = (0..SIDE * SIDE).map(|k| gen.height_on_planet((x0 + k % SIDE).rem_euclid(lap), z0 + k / SIDE)).collect();
+        let at = |i: i32, j: i32| ((0..SIDE).contains(&i) && (0..SIDE).contains(&j)).then(|| heights[(j * SIDE + i) as usize]);
+        for j in 0..SIDE {
+            for i in 0..SIDE {
+                let Some(h) = at(i, j) else { continue };
+                if h <= SEA_LEVEL + STANDS || gen.fjord_ground((x0 + i).rem_euclid(lap), z0 + j, high) >= high {
+                    continue;
+                }
+                standing += 1;
+                // Across land along a way, both directions, to the water at
+                // each end -- and a remnant only where both are a fjord's
+                // water. The tip of a headland between a fjord and the open
+                // sea, or a river's mouth, narrows to a point as every
+                // headland does; the window's edge counts as land going on.
+                let across = |dx: i32, dz: i32| {
+                    let mut run = 1;
+                    for sign in [1, -1] {
+                        let mut k = 1;
+                        loop {
+                            let (a, b) = (i + sign * dx * k, j + sign * dz * k);
+                            match at(a, b) {
+                                None => return i32::MAX,
+                                Some(h) if h > SEA_LEVEL => run += 1,
+                                Some(_) => {
+                                    if gen.fjord_ground((x0 + a).rem_euclid(lap), z0 + b, high) >= f64::from(SEA_LEVEL) {
+                                        return i32::MAX;
+                                    }
+                                    break;
+                                }
+                            }
+                            k += 1;
+                        }
+                    }
+                    run
+                };
+                let narrowest = [(1, 0), (0, 1), (1, 1), (1, -1)].iter().map(|&(dx, dz)| across(dx, dz)).min().unwrap();
+                if narrowest < FIN {
+                    fins.push(format!("{},{} stands {} over the sea, {narrowest} across", x0 + i, z0 + j, h - SEA_LEVEL));
+                }
+            }
+        }
+    }
+    println!("{} fjords, {standing} columns standing in their reach, {} fins", sites.len(), fins.len());
+    assert!(standing > 100, "only {standing} columns of rock round the fjords");
+    assert!(fins.is_empty(), "{} fins of rock in the fjords, the first: {:?}", fins.len(), &fins[..fins.len().min(8)]);
 }
 
 #[test]

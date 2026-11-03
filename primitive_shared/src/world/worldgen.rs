@@ -5080,6 +5080,9 @@ impl WorldGen {
             cover if cover > 0.0 => (height + (land_height - height) * cover, valley.max(cover)),
             _ => (height, valley),
         };
+        // ...nor onto a cirque, whose floor is cut level for its tarn
+        // (`glacial::cirque_cover`).
+        let valley = if self.ice_and_fire() { valley.max(self.cirque_cover(gx, gz)) } else { valley };
         // **A planet's rocky coasts** (`coasts`): the cliff's lift and the
         // platform at its foot, after the rivers so a river comes out through
         // the cliffs rather than being cut down into a plateau the masks
@@ -5088,7 +5091,18 @@ impl WorldGen {
         // **The fjords** (`glacial::fjord_ground`), after the cliffs, which
         // would otherwise stand across their mouths: a drowned trough is cut
         // through the coast, not lifted with it.
-        let height = if island { height } else { self.fjord_ground(gx, gz, height) };
+        //
+        // ...and not into a volcano: a trough's walls climb at a slope until
+        // they meet the country, and a cone two hundred blocks over it is a
+        // great deal of country -- a fjord beside a cone took its flank and its
+        // crater rim with it. The ice was before the cone.
+        let height = if island {
+            height
+        } else {
+            let cover = if self.ice_and_fire() { self.volcanic_cover(gx, gz) } else { 0.0 };
+            let fjord = self.fjord_ground(gx, gz, height);
+            fjord + (height - fjord) * cover
+        };
         // **The rivers end at the ice.** A channel is cut down to the sea's
         // level, and the ice sheet stands only a few blocks over it, so a
         // river followed north would have cut a frozen trench across the cap
@@ -5567,6 +5581,26 @@ impl WorldGen {
         height
     }
 
+    /// How much of the ice's greatest extent a column must have lain under for
+    /// the range's trough to be its valley (`cut_graph_order`): a column on
+    /// the fringe of a valley glacier's reach kept the river's valley.
+    const ICE_TROUGH: (f64, f64) = (0.3, 0.7);
+
+    /// How much a column's valley is the range's trough rather than the
+    /// river's (`cut_graph_order`): under the ice, and in a range's country.
+    /// **Not the ice alone**: `glaciation`'s valley glaciers are read off the
+    /// crest a province's highland would carry, which the plains of the
+    /// middle latitudes carry too, and the whole wettest region of the small
+    /// planet came out glaciated -- every dry valley of its plain given up to
+    /// a trough the plain has no ravine for.
+    pub(super) fn trough_ice(&self, gx: i32, gz: i32) -> f64 {
+        smoothstep(Self::ICE_TROUGH.0, Self::ICE_TROUGH.1, self.glaciation(gx, gz))
+            * smoothstep(Self::TROUGH_HIGHLAND.0, Self::TROUGH_HIGHLAND.1, self.highland(gx, gz))
+    }
+
+    /// The highland over which a country has a range's ravines to be troughs.
+    const TROUGH_HIGHLAND: (f64, f64) = (0.45, 0.6);
+
     /// `cut_order` for an order read off a drainage graph. See `valleys`.
     fn cut_graph_order(&self, order: &scale::RiverOrder, gx: i32, gz: i32, mut height: f64, cut: &banks::RiverCut) -> f64 {
         if !cut.carve.is_finite() {
@@ -5586,7 +5620,17 @@ impl WorldGen {
         //
         // Rejected: a U for the graph's own valley under ice. It would still
         // be a second trough, at the graph's angle, beside the range's own.
-        let ice = if self.ice_and_fire() { self.glaciation(gx, gz) * (1.0 - cut.mask) } else { 0.0 };
+        //
+        // **The wet share is the fade, not the mask**: the mask carries the
+        // fade toward the sea too (`river_on_land`), and read as dryness it
+        // took the valley off every wet river's last reach to the coast.
+        let ice = if self.ice_and_fire() {
+            let on_land = self.river_on_land(height);
+            let wet = if on_land > 1e-3 { (cut.mask / on_land).min(1.0) } else { 1.0 };
+            self.trough_ice(gx, gz) * (1.0 - wet)
+        } else {
+            0.0
+        };
         let uncut = height;
         // The floodplain's own rise and fall (`banks::FLOODPLAIN_SWING`),
         // where the river is wet: a dry valley's floor is the country's.

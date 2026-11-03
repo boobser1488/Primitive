@@ -201,6 +201,26 @@ const FJORD_SPACING: f64 = 700.0;
 /// fjords, on a field of its own so one fjord is a slot and the next a sound.
 const FJORD_NARROW: f64 = 30.0;
 const FJORD_WIDE: f64 = 100.0;
+/// The least slope the fjord field's distance is read off, as field units
+/// over `FJORD_SPACING`: under it the field is turning between two lines, and
+/// a distance read off a slope of nothing is infinite. See `fjord_ground`.
+const FJORD_SLOPE_FLOOR: f64 = 0.6;
+/// How steep a fjord's wall climbs, in blocks a block, averaged over its
+/// benches: steeper than any slope the country has, short of a cliff.
+const FJORD_WALL: f64 = 2.4;
+/// How tall a wall's ledges are, and how far its foot wanders.
+const FJORD_BENCH: f64 = 6.0;
+const FJORD_WOBBLE: f64 = 6.0;
+/// How far either side a column looks for a fjord to know it is a remnant
+/// between two, in blocks; and how high a skerry left of one stands at most.
+const FJORD_SLIVER: f64 = 9.0;
+const FJORD_SKERRY: f64 = 6.0;
+/// The lattice a fjord's fade is read on, in blocks, and how far past its
+/// mouth and head a column is asked at all (`fjord_fade`): the coast spline
+/// moves by a few blocks over a cell, and a column between a corner inside
+/// the fjord and one outside is outside the range itself.
+const FJORD_FADE_CELL: i32 = 16;
+const FJORD_FADE_SLACK: f64 = 30.0;
 /// How far under the sea's level a fjord's floor lies at its mouth, for the
 /// narrowest and the widest: deep water a stone's throw from a cliff.
 const FJORD_DEPTH: (f64, f64) = (12.0, 30.0);
@@ -372,6 +392,11 @@ impl WorldGen {
         if high - ground < 8.0 || ground - low < 6.0 {
             return None;
         }
+        // Not where a fjord comes up the valley: the sea would be let into
+        // the floor through its lip, and a tarn tried there is half a fjord.
+        if self.fjord_ground(cx, cz, ground) < ground {
+            return None;
+        }
         let roll = hash2(self.wrap_cell(cell_x, CIRQUE_CELL), cell_z, self.seed.wrapping_add(0x7A27));
         let radius = CIRQUE_FLOOR.0 + (CIRQUE_FLOOR.1 - CIRQUE_FLOOR.0) * f64::from(roll % 1_000) / 1_000.0;
         Some(Cirque {
@@ -417,6 +442,21 @@ impl WorldGen {
             ground.max(cirque.floor - 1.1 * out)
         };
         shaped + (ground - shaped) * smoothstep(CIRQUE_REACH - 10.0, CIRQUE_REACH, out)
+    }
+
+    /// How much of a cirque's floor and headwall a column is in, 0 .. 1: what
+    /// the rocky coast's lift is kept out of (`terrain_height`), as it is
+    /// kept out of a valley and a cone. **A cirque near the sea was lifted
+    /// with the coast's hinterland**, and the lift is not even -- the coast's
+    /// rock and its cliff wander across a few hundred blocks -- so a floor
+    /// cut level stood five to twenty blocks out of level, and not one tarn
+    /// of thirteen cirques round the glaciated flanks of seed 1337 proved its
+    /// basin once the rift coasts had moved the rocky country inland.
+    pub(super) fn cirque_cover(&self, gx: i32, gz: i32) -> f64 {
+        if !self.ice_and_fire() {
+            return 0.0;
+        }
+        self.cirque_near(gx, gz).map_or(0.0, |(cirque, d)| smoothstep(cirque.radius + CIRQUE_REACH, cirque.radius + 8.0, d))
     }
 
     /// The tarn a pond cell is to try, if a cirque with one has its middle in
@@ -466,50 +506,149 @@ impl WorldGen {
         // in steps a lattice cell wide wherever a flat came in -- a staircase
         // of sea cut into the shore, measured on the first picture.
         let coast = self.coast_at(gx, gz);
-        if !(FJORD_MOUTH..FJORD_HEAD).contains(&coast.base) {
+        if !(FJORD_MOUTH - FJORD_FADE_SLACK..FJORD_HEAD + FJORD_FADE_SLACK).contains(&coast.base) {
             return height;
         }
         // The cold rocky coast `coasts` already draws, mountainous: Norway,
-        // not the Baltic.
-        let country = smoothstep(FJORD_HIGHLAND.0, FJORD_HIGHLAND.1, self.highland(gx, gz))
-            * smoothstep(0.3, 0.6, self.glaciation(gx, gz))
-            * smoothstep(0.2, 0.6, coast.rock);
-        if country <= 0.05 || self.polar_cap(gx, gz) > 0.0 {
+        // not the Baltic. The column's own, for the width; where the fjord
+        // country and its head end is read off a lattice (`fjord_fade`).
+        let country = self.fjord_country(gx, gz, coast.rock);
+        let fade = self.fjord_fade(gx, gz);
+        if fade <= 0.0 {
             return height;
         }
         // The fjords' own lines: the zero lines of a slow field, a few
         // hundred blocks apart, wherever they cross the coast. Its slope is
         // read over a few blocks, which turns the field's value into a
         // distance from the line.
+        //
+        // **The slope is floored** (`FJORD_SLOPE_FLOOR`): between two lines
+        // that come close the field rises a little and turns back, its slope
+        // falls to nothing at the turn, and the distance read off it was
+        // infinite -- a column the cut never reached, standing in the middle
+        // of the water a block or two thick and as tall as the country: the
+        // rock needles the owner found in the first fjord's picture.
         let (x, z) = (f64::from(gx), f64::from(gz));
         let line = |x: f64, z: f64| self.fbm(&self.river_noise, x + 12_011.0, z - 7_717.0, 1.0 / FJORD_SPACING, 2);
-        let here = line(x, z);
-        let step = 4.0;
-        let slope = ((line(x + step, z) - here) / step).hypot((line(x, z + step) - here) / step);
-        if slope <= 1e-9 {
-            return height;
-        }
-        let distance = here.abs() / slope;
+        let distance_at = |x: f64, z: f64| {
+            let here = line(x, z);
+            let step = 4.0;
+            let slope = ((line(x + step, z) - here) / step).hypot((line(x, z + step) - here) / step);
+            here.abs() / slope.max(FJORD_SLOPE_FLOOR / FJORD_SPACING)
+        };
+        let distance = distance_at(x, z);
         let size = 0.5 + 0.5 * self.fbm(&self.river_noise, x - 3_303.0, z + 9_901.0, 1.0 / (FJORD_SPACING * 3.0), 1);
         // **Narrower toward the edge of the country, not shallower**: a fjord
         // half as deep as the country is cold was a dip of a few blocks in a
         // coastal meadow, which no one reads as anything. It is a fjord or it
         // is not, and the country decides how big.
         let half = (FJORD_NARROW + (FJORD_WIDE - FJORD_NARROW) * size) * (0.35 + 0.65 * country);
-        if distance >= half {
-            return height;
-        }
         // Deepest at the mouth, shoaling to a few blocks under the sea at the
         // head, where the river comes in; and the head itself let out over its
         // last two fifths, so the trough runs on up the valley as the river's.
         let inland = (coast.base / FJORD_HEAD).clamp(0.0, 1.0);
         let deep = FJORD_DEPTH.0 + (FJORD_DEPTH.1 - FJORD_DEPTH.0) * size;
         let floor = f64::from(SEA_LEVEL) - 3.0 - (deep - 3.0) * (1.0 - inland);
-        let head = smoothstep(1.0, 0.6, inland);
-        // Flat across the middle half, the wall over the rest: a U.
-        let across = smoothstep(1.0, 0.55, distance / half);
-        let share = across * head;
-        height.min(height + (floor - height) * share)
+        // **The walls rise at a slope, not to the country's height in one
+        // band** (`FJORD_WALL`): the floor flat across the middle, then a wall
+        // climbing a couple of blocks a block from its edge until it meets
+        // the country -- the higher the country, the wider the trough at its
+        // top, as a glacier's is. The wall's foot wanders a few blocks along
+        // its length and the climb is broken into benches (`fjord_benches`),
+        // so the top edge is ledges and talus and not one ruled line. It was
+        // a share of the height across the outer half of the half width: a
+        // wall a hundred and fifty blocks tall over thirty, sheer, with the
+        // country's flat top meeting it at a knife edge -- slabs, not rock.
+        let wobble = FJORD_WOBBLE * self.fbm(&self.river_noise, x * 0.5 + 811.0, z * 0.5 - 2_207.0, 1.0 / 24.0, 2);
+        let flat = 0.55 * half;
+        let reach = flat + (height - floor + FJORD_BENCH) / FJORD_WALL + FJORD_WOBBLE;
+        // **Where the fjord lets go it narrows, it does not shoal** (`fjord_fade`):
+        // the fade moves the column away from the line by as much as the whole
+        // trough is wide, so the fjord tapers to its end with its floor and its
+        // walls as they are. Blended toward the country instead, a half-faded
+        // fjord was a shelf at half the country's height, and the remnants
+        // between two of them stood out of the water as fins again.
+        let shift = (1.0 - fade) * (reach + FJORD_SLIVER);
+        let distance = distance + shift;
+        if distance >= reach + FJORD_SLIVER {
+            return height;
+        }
+        let wall = |distance: f64| floor + self.fjord_benches((distance + wobble - flat).max(0.0) * FJORD_WALL, x, z);
+        let mut cut = wall(distance);
+        // **No sliver between two cuts** (`FJORD_SLIVER`): a column whose two
+        // sides, a few blocks off along any of four ways, are both under the
+        // water of a fjord is a remnant between two troughs, and goes with them -- to
+        // the lower of the two walls there, which leaves a low rounded skerry
+        // where the remnant was broad enough to have a body and nothing where
+        // it was a fin. Rejected: widening every fjord by as much, which
+        // drowns the headlands between two that are honestly apart.
+        if cut < height {
+            for (dx, dz) in [(1.0, 0.0), (0.0, 1.0), (0.7071, 0.7071), (0.7071, -0.7071)] {
+                let (ax, az) = (x + dx * FJORD_SLIVER, z + dz * FJORD_SLIVER);
+                let (bx, bz) = (x - dx * FJORD_SLIVER, z - dz * FJORD_SLIVER);
+                let (da, db) = (distance_at(ax, az) + shift, distance_at(bx, bz) + shift);
+                let (wa, wb) = (wall(da), wall(db));
+                if wa < f64::from(SEA_LEVEL) && wb < f64::from(SEA_LEVEL) {
+                    cut = cut.min(wa.max(wb) + 0.5 * (wall(distance) - floor).min(FJORD_SKERRY));
+                }
+            }
+        }
+        height.min(cut)
+    }
+
+    /// How much of a fjord country a column's coast is, 0 .. 1: mountainous,
+    /// glaciated and rock.
+    fn fjord_country(&self, gx: i32, gz: i32, rock: f64) -> f64 {
+        smoothstep(FJORD_HIGHLAND.0, FJORD_HIGHLAND.1, self.highland(gx, gz))
+            * smoothstep(0.3, 0.6, self.glaciation(gx, gz))
+            * smoothstep(0.2, 0.6, rock)
+    }
+
+    /// **How much of a fjord's cut a column takes, eased over a lattice**
+    /// (`FJORD_FADE_CELL`): its head, where the coast has climbed
+    /// `FJORD_HEAD`, and the edge of the fjord country. Both were read at the
+    /// column and both turn over in a few blocks on a steep coast -- the
+    /// spline climbs three blocks a block, and the province's highland
+    /// crossed the country's floor in four -- so a fjord cut full depth on
+    /// one column was not cut at all on the next: a wall of the whole
+    /// country's height, sheer, along the edge of the country and across the
+    /// head. That wall, seen end on from the water, was the row of "обрубки"
+    /// in the ground picture. Read at the corners and between them, the
+    /// fjord lets go over a cell at the least.
+    fn fjord_fade(&self, gx: i32, gz: i32) -> f64 {
+        let cell = FJORD_FADE_CELL;
+        let (cx, cz) = (gx.div_euclid(cell), gz.div_euclid(cell));
+        let side = f64::from(cell);
+        let (fx, fz) = (f64::from(gx.rem_euclid(cell)) / side, f64::from(gz.rem_euclid(cell)) / side);
+        let corner = |i: i32, j: i32| {
+            let (x, z) = ((cx + i) * cell, (cz + j) * cell);
+            if self.degrees_north(z).abs() < FJORD_LATITUDE || self.polar_cap(x, z) > 0.0 {
+                return 0.0;
+            }
+            let coast = self.coast_at(x, z);
+            if !(FJORD_MOUTH..FJORD_HEAD).contains(&coast.base) {
+                return 0.0;
+            }
+            let inland = (coast.base / FJORD_HEAD).clamp(0.0, 1.0);
+            smoothstep(1.0, 0.6, inland) * smoothstep(0.05, 0.3, self.fjord_country(x, z, coast.rock))
+        };
+        let (a, b, c, d) = (corner(0, 0), corner(1, 0), corner(0, 1), corner(1, 1));
+        if a.max(b).max(c).max(d) <= 0.0 {
+            return 0.0;
+        }
+        let (top, bottom) = (a + (b - a) * fx, c + (d - c) * fx);
+        top + (bottom - top) * fz
+    }
+
+    /// A fjord wall's climb broken into benches: `rise` blocks over the
+    /// floor made a flight of ledges `FJORD_BENCH` tall, each riser steep and
+    /// each tread sloping back, the phase wandering so no two ledges line up.
+    fn fjord_benches(&self, rise: f64, x: f64, z: f64) -> f64 {
+        let phase = 0.5 * self.fbm(&self.river_noise, x * 0.5 - 5_101.0, z * 0.5 + 3_301.0, 1.0 / 40.0, 1);
+        let t = rise / FJORD_BENCH + phase;
+        let step = t.floor();
+        let riser = smoothstep(0.0, 0.7, t - step);
+        (FJORD_BENCH * (step + riser - phase)).max(0.0).min(rise + FJORD_BENCH)
     }
 
     // ---- the moraines ----

@@ -90,10 +90,18 @@ fn banded_borders(gen: &WorldGen) -> (u32, u32) {
 #[test]
 fn a_planets_countries_meet_in_a_band_and_not_along_a_line() {
     let gen = planet(1337);
-    BIOME_LINES.with(|lines| lines.set(true));
-    let (before, before_banded) = banded_borders(&gen);
-    BIOME_LINES.with(|lines| lines.set(false));
-    let (after, after_banded) = banded_borders(&gen);
+    // **The climate's borders, without the ground's say** (`lie`): a river's
+    // gallery, a crest's turf and a shaded slope are borders of their own,
+    // drawn by the ground and not by the blend, and they are in both runs
+    // alike -- with them the "lines" run read 35 of 78 borders banded, and
+    // the blend could not be two and a half times anything.
+    let (before, before_banded) = super::lie::without_the_ground(|| {
+        BIOME_LINES.with(|lines| lines.set(true));
+        let lines = banded_borders(&gen);
+        BIOME_LINES.with(|lines| lines.set(false));
+        lines
+    });
+    let (after, after_banded) = super::lie::without_the_ground(|| banded_borders(&gen));
     println!("lines: {before_banded} of {before} borders banded; blended: {after_banded} of {after}");
     assert!(after > 20, "only {after} borders to judge by");
     // A share and not all: a border is also where a sand sea, an ash field or
