@@ -239,6 +239,53 @@ fn a_globes_landing_keeps_the_longitude_the_search_read() {
     }
 }
 
+/// **A globe made the way a new world is made** -- the landing search, the
+/// origin, the chunks round it -- stands on dry ground, closes its own row
+/// round its parallel; and what a chunk costs it against the cylinder is
+/// printed, for the plan's "cost per column essentially unchanged".
+#[test]
+fn a_new_globe_lands_on_dry_ground_and_closes_its_home_row_round_its_parallel() {
+    let globe =
+        WorldGen::laid_new_in(Edition::Globe, 11, Preset::Normal, Zone::Temperate, Scale::Planet, PlanetSize::Small, None);
+    assert_eq!(globe.origin().edition, Edition::Globe);
+    // The slow fields under the origin are the ones the search read, with
+    // the origin at nought, at that column: the search and the clearing of
+    // the regions' borders after it kept the landing's longitude.
+    let (ox, oz) = globe.origin().planet_origin;
+    let searched = planet(11, Edition::Globe);
+    for (field, (a, b)) in globe.slow_exact(ox, oz).iter().zip(searched.slow_exact(ox, oz)).enumerate() {
+        assert!((a - b).abs() < 0.01, "slow field {field} at the landing: {a} laid, {b} searched");
+    }
+    let wrap = globe.wrap();
+    assert!(wrap.is_globe());
+    let (latitude, _) = globe.coordinates_of(0, 0).expect("a planet");
+    let ring = f64::from(wrap.ring(crate::wrap::Row(0)).unwrap()) / f64::from(globe.circumference().unwrap());
+    assert!((ring - latitude.to_radians().cos()).abs() < 0.01, "the home row is {ring} of the equator at {latitude}");
+    // Dry ground within a chunk or two of the origin: the spawn search
+    // takes it from there, and kept off the regions' borders the origin
+    // itself may have moved a little (`clear_of_region_borders`).
+    let dry = (-4..=4).any(|dz| (-4..=4).any(|dx| globe.height_at(dx * 8, dz * 8) > SEA_LEVEL));
+    assert!(dry, "the globe woke its player in open sea");
+
+    // Timed at the same planet chunks in both (the origin at nought, where
+    // the two projections agree on the row), and on a second pass: the
+    // first builds the drainage regions and the tiles, and what the globe
+    // could change is the cost of a column.
+    let home = [(0, 0), (1, 0), (0, 1), (-1, 0), (0, -1), (1, 1), (-1, -1), (2, 0)];
+    let mut took = [0.0; 2];
+    for (spent, gen) in took.iter_mut().zip([&planet(11, Edition::Globe), &planet(11, Edition::Catchments)]) {
+        for (x, z) in home {
+            let _ = gen.generate_chunk(ChunkPos::new(x, z));
+        }
+        let started = std::time::Instant::now();
+        for (x, z) in home {
+            let _ = gen.generate_chunk(ChunkPos::new(x, z));
+        }
+        *spent = started.elapsed().as_secs_f64() * 1000.0 / home.len() as f64;
+    }
+    println!("a home chunk, tables built: globe {:.1} ms, cylinder {:.1} ms", took[0], took[1]);
+}
+
 /// The overview of one seed as a globe and as the cylinder it was, side by
 /// side as pictures, for a person to look at: `target/globe/step2a/`.
 /// `cargo test -p primitive_shared --lib globe_maps -- --ignored`

@@ -164,7 +164,11 @@ What 2a did:
   (`planet::longitude_lap`). The landing meridian's own longitude is its
   column over its row's ring, so a landing found with the origin at nought
   wakes the player in the country the search read; a found x is not taken
-  round the equator's lap on a globe (`landed_x`).
+  round the equator's lap on a globe (`landed_x`). For the same reason
+  `clear_of_region_borders` moves a globe's origin along its row only.
+  Moving it to another row would move the slow fields under it, by
+  kilometres on Small. A z border under the origin costs the spawn search
+  a second region.
 - Every `far_field` (weather, rain, rolling, landform, range country,
   upland, belts, branches) is three-dimensional noise on the ball
   (`Lap::far_on_ball`), times `BALL_GAIN = 1.361`: a slice of 3D Perlin
@@ -217,6 +221,15 @@ landing meridian in the middle). What they show:
 
 The arcs in the globe's deserts are the overview sampling the dunes (160
 blocks) every 91·cos φ blocks: aliasing in the picture, not ground.
+
+**Cost, not settled.** Eight home chunks of `planet_only` seed 11, timed
+on a second pass with the tables built, in a debug build: 3.4 ms a chunk
+on the globe against 1.6 on the cylinder (an earlier run gave 10.3 against
+7.5 at the two worlds' own landings). The same chunks carry different
+ground once the slow fields move, so this is not yet a like-for-like
+figure. The first 2b task is a `--profile quick` measurement of the same
+ground: the globe adds a `longitude_lap` to every `planet_continents`
+call, which `trunks` and `volcanoes` make for each column.
 
 **Left for 2b:**
 

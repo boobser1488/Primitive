@@ -695,6 +695,20 @@ impl WorldGen {
                 v
             }
         };
+        // **On a globe, along the row only, and never round the lap.** The
+        // origin's longitude is its column over its own row's ring
+        // (`planet::longitude_lap`), which is what keeps a landing where the
+        // search read it; moved to another row, the same column is another
+        // longitude -- by the origin's column times the change in one over
+        // the ring, which for a kilometre north at half a lap round a Small
+        // planet is about four kilometres of slow fields -- and taken round the
+        // equator's lap it is another again. A border left under the origin
+        // in z costs the spawn search a second region, which is time and
+        // not ground. The globe's regions belong on the latitude-longitude
+        // lattice (`docs/world/sphere_plan.md`, step 2b), where this goes.
+        if self.globe() {
+            return (clear(x), z);
+        }
         (self.wrap_x(clear(self.wrap_x(x))), clear(z))
     }
 
