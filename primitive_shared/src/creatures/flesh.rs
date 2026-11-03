@@ -71,6 +71,20 @@ pub fn lumps(species: Species) -> Option<&'static [Lump]> {
     lumps::LUMPS.get(index).copied().filter(|l| !l.is_empty())
 }
 
+/// ...and on the wing: a bird's spread wings instead of its folded ones
+/// (`Gait::Wing`, drawn while `Attitude::Flying`), the same as standing for
+/// everything else.
+///
+/// «Двенадцать стрел в чайку в воздухе, и ни одна не вошла.» The standing
+/// body is what a gull is on the ground -- a hand long, its wings folded to
+/// five sixteenths across -- and on the wing it is two blocks from tip to
+/// tip. Shot from below, an arrow through the spread wing a player saw went
+/// through air where the table had nothing.
+pub fn lumps_aloft(species: Species) -> Option<&'static [Lump]> {
+    let index = Species::ALL.iter().position(|&s| s == species)?;
+    lumps::LUMPS_ALOFT.get(index).copied().filter(|l| !l.is_empty()).or_else(|| lumps(species))
+}
+
 /// Where a segment of a flight first meets the body of `species` standing at
 /// `centre` facing `yaw`, as a share of the segment (0..1). `half` is the
 /// animal's hit box as the server has it (`(across, up, along)`): a young
@@ -84,7 +98,21 @@ pub fn meets(
     yaw: f32,
     half: (f32, f32, f32),
 ) -> Option<f32> {
-    let Some(lumps) = lumps(species) else {
+    meets_posed(species, from, to, centre, yaw, half, false)
+}
+
+/// `meets`, with a bird's wings spread if it is `aloft` (`lumps_aloft`).
+pub fn meets_posed(
+    species: Species,
+    from: (f64, f64, f64),
+    to: (f64, f64, f64),
+    centre: (f64, f64, f64),
+    yaw: f32,
+    half: (f32, f32, f32),
+    aloft: bool,
+) -> Option<f32> {
+    let lumps = if aloft { lumps_aloft(species) } else { lumps(species) };
+    let Some(lumps) = lumps else {
         return crate::archery::segment_meets_turned_box(from, to, centre, yaw, half);
     };
     let adult = species.half_extents();

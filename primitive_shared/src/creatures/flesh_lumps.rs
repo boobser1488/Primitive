@@ -815,6 +815,181 @@ pub(super) const LUMPS: &[&[Lump]] = &[
     ],
 ];
 
+/// On the wing, where that is another shape (`flesh::lumps_aloft`): empty
+/// for every species that is the same in the air.
+pub(super) const LUMPS_ALOFT: &[&[Lump]] = &[
+    // hare
+    &[
+    ],
+    // deer
+    &[
+    ],
+    // boar
+    &[
+    ],
+    // wolf
+    &[
+    ],
+    // sheep
+    &[
+    ],
+    // bear
+    &[
+    ],
+    // fowl
+    &[
+        l([0.0, 0.0, 0.0], [3.0, 2.0, 1.5]), // body
+        l([7.5, 3.5, 0.0], [0.5, 0.5, 0.5]), // beak
+        l([-0.5, -3.0, -1.0], [0.5, 1.0, 0.5]), // leg left
+        l([-0.5, -3.0, 1.0], [0.5, 1.0, 0.5]), // leg right
+        l([3.5, -0.5, 0.0], [0.5, 1.5, 0.5]), // breast
+        l([0.0, 2.5, 0.0], [2.0, 0.5, 0.5]), // back
+        l([-3.5, 1.0, 0.0], [0.5, 1.0, 1.5]), // tail
+        l([-4.5, 2.0, 0.0], [0.5, 1.0, 2.5]), // tail feathers
+        l([-5.5, 2.5, 0.0], [0.5, 0.5, 1.5]), // tail feathers tip
+        l([0.0, 1.5, -4.0], [2.0, 0.5, 2.5]), // wing left
+        l([1.0, 2.5, -3.5], [1.0, 0.5, 2.0]), // wing left coverts
+        l([-2.5, 1.5, -4.0], [0.5, 0.5, 2.5]), // wing left trailing
+        l([-0.5, 1.5, -7.5], [1.5, 0.5, 1.0]), // wingtip left
+        l([0.5, 1.5, -9.0], [0.5, 0.5, 0.5]), // wingtip left finger
+        l([-1.5, 1.5, -9.0], [0.5, 0.5, 0.5]), // wingtip left finger back
+        l([0.0, 1.5, 4.0], [2.0, 0.5, 2.5]), // wing right
+        l([1.0, 2.5, 3.5], [1.0, 0.5, 2.0]), // wing right coverts
+        l([-2.5, 1.5, 4.0], [0.5, 0.5, 2.5]), // wing right trailing
+        l([-0.5, 1.5, 7.5], [1.5, 0.5, 1.0]), // wingtip right
+        l([0.5, 1.5, 9.0], [0.5, 0.5, 0.5]), // wingtip right finger
+        l([-1.5, 1.5, 9.0], [0.5, 0.5, 0.5]), // wingtip right finger back
+        l([3.5, 2.0, 0.0], [0.5, 1.0, 0.5]), // neck
+        l([5.5, 3.5, 0.0], [1.5, 1.5, 1.5]), // head
+    ],
+    // zebra
+    &[
+    ],
+    // antelope
+    &[
+    ],
+    // lion
+    &[
+    ],
+    // fish
+    &[
+    ],
+    // cod
+    &[
+    ],
+    // gull
+    &[
+        l([0.0, 0.4, 0.0], [3.0, 2.0, 1.5]), // body
+        l([8.0, 3.9, 0.0], [1.0, 0.5, 0.5]), // beak
+        l([-0.5, -2.6, -1.0], [0.5, 1.0, 0.5]), // leg left
+        l([-0.5, -2.6, 1.0], [0.5, 1.0, 0.5]), // leg right
+        l([3.5, -0.1, 0.0], [0.5, 1.5, 0.5]), // breast
+        l([0.0, 2.9, 0.0], [2.0, 0.5, 0.5]), // back
+        l([-3.5, 1.4, 0.0], [0.5, 1.0, 1.5]), // tail
+        l([-5.5, 1.9, 0.0], [1.5, 0.5, 0.5]), // tail feathers
+        l([0.0, 1.9, -5.5], [2.0, 0.5, 4.0]), // wing left
+        l([1.0, 2.9, -5.0], [1.0, 0.5, 3.5]), // wing left coverts
+        l([-2.5, 1.9, -5.5], [0.5, 0.5, 4.0]), // wing left trailing
+        l([-0.5, 1.9, -10.5], [1.5, 0.5, 1.0]), // wingtip left
+        l([0.5, 1.9, -12.0], [0.5, 0.5, 0.5]), // wingtip left finger
+        l([-1.5, 1.9, -12.0], [0.5, 0.5, 0.5]), // wingtip left finger back
+        l([0.0, 1.9, 5.5], [2.0, 0.5, 4.0]), // wing right
+        l([1.0, 2.9, 5.0], [1.0, 0.5, 3.5]), // wing right coverts
+        l([-2.5, 1.9, 5.5], [0.5, 0.5, 4.0]), // wing right trailing
+        l([-0.5, 1.9, 10.5], [1.5, 0.5, 1.0]), // wingtip right
+        l([0.5, 1.9, 12.0], [0.5, 0.5, 0.5]), // wingtip right finger
+        l([-1.5, 1.9, 12.0], [0.5, 0.5, 0.5]), // wingtip right finger back
+        l([3.5, 2.4, 0.0], [0.5, 1.0, 0.5]), // neck
+        l([5.5, 3.9, 0.0], [1.5, 1.5, 1.5]), // head
+    ],
+    // trout
+    &[
+    ],
+    // pike
+    &[
+    ],
+    // herring
+    &[
+    ],
+    // rat
+    &[
+    ],
+    // horse
+    &[
+    ],
+    // monkey
+    &[
+    ],
+    // crab
+    &[
+    ],
+    // fox
+    &[
+    ],
+    // elk
+    &[
+    ],
+    // beaver
+    &[
+    ],
+    // duck
+    &[
+        l([0.0, 0.64, 0.0], [3.0, 2.0, 1.5]), // body
+        l([8.0, 4.14, 0.0], [1.0, 0.5, 0.5]), // beak
+        l([-0.5, -2.36, -1.0], [0.5, 1.0, 0.5]), // leg left
+        l([-0.5, -2.36, 1.0], [0.5, 1.0, 0.5]), // leg right
+        l([3.5, 0.14, 0.0], [0.5, 1.5, 0.5]), // breast
+        l([0.0, 3.14, 0.0], [2.0, 0.5, 0.5]), // back
+        l([-3.5, 1.64, 0.0], [0.5, 1.0, 1.5]), // tail
+        l([-4.5, 2.64, 0.0], [0.5, 1.0, 2.5]), // tail feathers
+        l([-5.5, 3.14, 0.0], [0.5, 0.5, 1.5]), // tail feathers tip
+        l([0.0, 2.14, -4.0], [2.0, 0.5, 2.5]), // wing left
+        l([1.0, 3.14, -3.5], [1.0, 0.5, 2.0]), // wing left coverts
+        l([-2.5, 2.14, -4.0], [0.5, 0.5, 2.5]), // wing left trailing
+        l([-0.5, 2.14, -7.5], [1.5, 0.5, 1.0]), // wingtip left
+        l([0.5, 2.14, -9.0], [0.5, 0.5, 0.5]), // wingtip left finger
+        l([-1.5, 2.14, -9.0], [0.5, 0.5, 0.5]), // wingtip left finger back
+        l([0.0, 2.14, 4.0], [2.0, 0.5, 2.5]), // wing right
+        l([1.0, 3.14, 3.5], [1.0, 0.5, 2.0]), // wing right coverts
+        l([-2.5, 2.14, 4.0], [0.5, 0.5, 2.5]), // wing right trailing
+        l([-0.5, 2.14, 7.5], [1.5, 0.5, 1.0]), // wingtip right
+        l([0.5, 2.14, 9.0], [0.5, 0.5, 0.5]), // wingtip right finger
+        l([-1.5, 2.14, 9.0], [0.5, 0.5, 0.5]), // wingtip right finger back
+        l([3.5, 2.64, 0.0], [0.5, 1.0, 0.5]), // neck
+        l([5.5, 4.14, 0.0], [1.5, 1.5, 1.5]), // head
+    ],
+    // frog
+    &[
+    ],
+    // squirrel
+    &[
+    ],
+    // turtle
+    &[
+    ],
+    // grass snake
+    &[
+    ],
+    // adder
+    &[
+    ],
+    // sand viper
+    &[
+    ],
+    // cobra
+    &[
+    ],
+    // python
+    &[
+    ],
+    // rat snake
+    &[
+    ],
+    // ostrich
+    &[
+    ],
+];
+
 /// `fallen_pose`'s shift, whole and with one cut made, in sixteenths.
 pub const LYING: &[[[f32; 3]; 2]] = &[
     [[-2.0, -2.26, -1.0], [-2.0, -2.26, -1.0]], // hare
