@@ -2095,7 +2095,10 @@ fn not_one_vertex_of_the_desktop_menu_moved() {
     // all three numbers move.
     // ...and PICK UP (`keybinds::Action::PickUp`, E) took E from EAT, which
     // moved to F: one more row, and both words on the screen changed.
-    ("controls", 1752, 3102339090794066122, 11031974026248921431),
+    // ...and WHISTLE (`keybinds::Action::Whistle`, H) and CROUCH on C, two
+    // more rows below the fold: sixty more vertices of letters and keys,
+    // and all three numbers move.
+    ("controls", 1812, 10075585631965386406, 4170070924431092623),
     // Shape only: BACK is the middle third of the panel (`columns`).
     ("credits", 660, 9276851471066569224, 8839627669466572295),
     // Shape only, as the credits.
@@ -2105,7 +2108,9 @@ fn not_one_vertex_of_the_desktop_menu_moved() {
     ("confirm", 450, 17975948003418693321, 17677132869537127563),
     // ...and a tip under CANCEL (`ui::tips`), the load's one line of
     // advice.
-    ("connecting", 1926, 11655107643089512352, 5065976886356776195),
+    // ...and a longer tip there since the whistle, the crouch and the
+    // torch under water each brought one (`ui::tips`).
+    ("connecting", 2166, 15444815600054572093, 3389837976646754051),
     ("failed", 324, 11905877325476136111, 11497816310893826663),
     ];
 

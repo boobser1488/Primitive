@@ -306,7 +306,7 @@ pub(super) const ROWS: &[Row] = &[
     r(354, "burn calcite", &[(BLOCK_CALCITE, 1)], (BLOCK_QUICKLIME, 3)),
     // ...and the spring's rock, which is limestone laid down again and
     // burns like it.
-    r(355, "burn travertine", &[(BLOCK_TRAVERTINE, 1)], (BLOCK_QUICKLIME, 2)),
+    r(355, "burn tufa", &[(BLOCK_TRAVERTINE, 1)], (BLOCK_QUICKLIME, 2)),
 
     // ---- the saw and the edge ----
     //

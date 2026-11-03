@@ -6134,6 +6134,8 @@ pub const PLACEABLE_BLOCKS: &[BlockId] = &[
     BLOCK_ANDESITE_GRAVEL,
     BLOCK_ANDESITE_SAND,
     BLOCK_ANDESITE_PEBBLE,
+    // The springs' rock (`dripstone`): laid like any quarried stone.
+    BLOCK_TRAVERTINE,
     BLOCK_TUFF,
     BLOCK_TUFF_COBBLE,
     BLOCK_TUFF_GRAVEL,
