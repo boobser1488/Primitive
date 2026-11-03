@@ -1458,7 +1458,17 @@ impl WorldGen {
     /// and how much of a continent's interior the column is in. See
     /// `CAP_EDGE`.
     fn cap_edge(&self, lap: Lap, gx: i32, gz: i32) -> (f64, f64) {
-        let land = smoothstep(-0.005, 0.06, self.basin(gx, gz));
+        // **On a globe, the plates' own basin at the column**, not the slow
+        // lattice's blend of it. The lattice is laid on the walked grid, and
+        // a row's lattice points lie at other longitudes in the next row by
+        // the projection's shear -- opposite shears either side of the
+        // meridian opposite home -- so the blend there stepped by a few
+        // hundred blocks of basin, and the edge of the ice, which turns on
+        // a few hundredths of it, stood ten degrees apart across one block.
+        // A few microseconds a column, and only poleward of `CAP_NEAREST`.
+        let on_the_ball = if self.globe() { self.planet_continents(gx, gz) } else { None };
+        let basin = on_the_ball.map_or_else(|| self.basin(gx, gz), |continents| continents.basin);
+        let land = smoothstep(-0.005, 0.06, basin);
         let wander = self.cap_noise(lap, &self.warp_noise, gx, gz, 1.0 / CAP_WANDER_SPACING, (4_409.0, -9_133.0))
             + 0.5 * self.cap_noise(lap, &self.warp_noise, gx, gz, 8.0 / CAP_WANDER_SPACING, (-2_207.0, 5_501.0));
         // Over the sea the edge swings further than over land: sea ice is

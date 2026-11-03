@@ -402,3 +402,115 @@ fn globe_maps_of_one_seed() {
         }
     }
 }
+
+/// **The tube is ice from wall to wall**: every column of every row past
+/// the latitude whose parallel is the least ring, on a globe of each of
+/// two seeds, is under the whole of the sheet.
+#[test]
+fn the_polar_tube_is_ice_from_wall_to_wall() {
+    for seed in [1, 2] {
+        let globe = planet(seed, Edition::Globe);
+        let lap = globe.lap().unwrap();
+        let tube = (f64::from(crate::wrap::P_MIN) / f64::from(lap.circumference())).acos().to_degrees();
+        for latitude in [tube + 0.05, (tube + 90.0) / 2.0, 89.9, -tube - 0.05, -89.9] {
+            for step in 0..64 {
+                let (px, pz) = globe.column_at(lap, latitude, -180.0 + f64::from(step) * 5.625);
+                let cap = globe.polar_cap(px, pz);
+                assert!(cap >= 0.999, "seed {seed}: {cap} of the sheet at {latitude:.2}, column {px}");
+            }
+        }
+    }
+}
+
+/// **The cap's edge has no step at the meridian opposite home**: there, a
+/// globe's columns jump from half a ring east of the landing meridian to
+/// half a ring west of it, and a field periodic in the equator's lap read
+/// either side of that line was two different fields -- the edge of the
+/// ice stood a band of latitude higher on one side. Read on the ball
+/// (`planet::cap_noise`), the two sides of the line are one country.
+#[test]
+fn the_polar_caps_edge_has_no_step_at_the_meridian_opposite_home() {
+    let globe = planet(1, Edition::Globe);
+    let lap = globe.lap().unwrap();
+    let (mut worst, mut seen) = (0.0f64, 0);
+    for tenth in 600..880 {
+        let latitude = f64::from(tenth) / 10.0;
+        let (_, pz) = globe.column_at(lap, latitude, 0.0);
+        let ring = globe.ring_of(pz);
+        // The far meridian of `planet_only`'s origin at column nought: half
+        // a ring either way, a block apart on the ball.
+        let (east, west) = ((ring / 2.0).floor() as i32 - 1, -((ring / 2.0).floor() as i32));
+        let (a, b) = (globe.polar_cap(east, pz), globe.polar_cap(west, pz));
+        worst = worst.max((a - b).abs());
+        seen += 1;
+    }
+    assert!(seen > 0);
+    assert!(worst < 0.2, "the cap steps by {worst:.2} of the sheet across the far meridian");
+}
+
+/// **What the globe costs, beside the cylinder**, for the plan's
+/// "Measurements": the trunk lattice's build and a chunk, Small and Earth,
+/// in both editions. The chunks are the same planet chunks in both (round
+/// the planet's row zero, where `planet_only` lays the origin), timed on a
+/// second pass so the regions and the tiles are built; the ground in them
+/// differs, since the slow fields moved, so the chunk figure is a mean over
+/// sixty-four of them. Run with `--profile quick`:
+/// `cargo test --profile quick -p primitive_shared --lib globe_costs -- --ignored --nocapture`
+#[test]
+#[ignore = "a measurement, run by hand"]
+fn globe_costs_side_by_side() {
+    let mut report = String::new();
+    for size in [PlanetSize::Small, PlanetSize::Earth] {
+        for edition in [Edition::Catchments, Edition::Globe] {
+            let gen = WorldGen::planet_only(1337, Preset::Normal, Zone::Temperate, size).in_edition(edition);
+            let started = std::time::Instant::now();
+            let _ = gen.drainage_fresh();
+            let lattice = started.elapsed().as_secs_f64();
+            // Scattered over the planet between sixty south and sixty north,
+            // so the country under them -- which the slow fields moved -- is
+            // a mix of every kind in both editions rather than one wood in
+            // one and one steppe in the other.
+            let lap = gen.lap().unwrap();
+            let mut stream = Stream(99);
+            let chunks: Vec<ChunkPos> = (0..48)
+                .map(|_| {
+                    let (latitude, longitude) = (-60.0 + 120.0 * stream.next(), -180.0 + 360.0 * stream.next());
+                    let (px, pz) = gen.column_at(lap, latitude, longitude);
+                    ChunkPos::new(px.div_euclid(16), pz.div_euclid(16))
+                })
+                .collect();
+            for &pos in &chunks {
+                let _ = gen.generate_chunk(pos);
+            }
+            let started = std::time::Instant::now();
+            for &pos in &chunks {
+                let _ = gen.generate_chunk(pos);
+            }
+            let chunk = started.elapsed().as_secs_f64() * 1_000.0 / chunks.len() as f64;
+            // Where it goes: the ground's height alone at the same columns,
+            // the plates and a column's longitude by themselves.
+            let started = std::time::Instant::now();
+            for &pos in &chunks {
+                for i in 0..256 {
+                    std::hint::black_box(gen.height_at(pos.x * 16 + i % 16, pos.z * 16 + i / 16));
+                }
+            }
+            let height = started.elapsed().as_secs_f64() * 1_000.0 / chunks.len() as f64;
+            let started = std::time::Instant::now();
+            for i in 0..100_000 {
+                std::hint::black_box(gen.planet_continents(i * 7, i % 5_000));
+            }
+            let plates = started.elapsed().as_secs_f64() * 1e9 / 100_000.0;
+            let started = std::time::Instant::now();
+            for i in 0..100_000 {
+                std::hint::black_box(gen.longitude_lap(f64::from(i * 7), i % 5_000));
+            }
+            let longitude = started.elapsed().as_secs_f64() * 1e9 / 100_000.0;
+            report += &format!(
+                "{size:?} {edition:?}: trunk lattice {lattice:.2} s, {chunk:.2} ms a chunk (tables built), \
+                 of it {height:.2} ms the heights; plates {plates:.0} ns, longitude {longitude:.0} ns a call\n"
+            );
+        }
+    }
+    println!("{report}");
+}

@@ -231,17 +231,100 @@ figure. The first 2b task is a `--profile quick` measurement of the same
 ground: the globe adds a `longitude_lap` to every `planet_continents`
 call, which `trunks` and `volcanoes` make for each column.
 
-**Left for 2b:**
+**Left for 2b:** see step 2b below.
 
-- plates on the sphere: spherical Voronoi rifts, and drift as rotation
-  about Euler poles (the pieces are still ellipses in lap fractions);
-- the great rivers' trunk lattice (`trunks.rs`) and the gyres' grid
-  (`gyres.rs`) on a latitude-longitude lattice: the gyres read the
-  longitude now, but their cells are still `CELL_DEGREES` of the
-  cylinder's lap;
-- the polar cap and the tube: the cap's edge wander (`cap_edge`) on the
-  ball, and ice from wall to wall past `P_MIN`;
-- the landing search on the sphere (step 4 lists it), and step 3's seam.
+### Step 2b, 2026-11-03 (`globe-generator`)
+
+What 2b did:
+
+- **The plates on the ball** (`plates.rs`, "On a globe"). The
+  supercontinent's flat coordinates are read as an azimuthal equidistant
+  chart about its middle, so it is a cap of the sphere. The rift walls and
+  the warp are the flat ones read through the chart: one field for every
+  piece, so the coasts still fit. Each piece drifts by the rotation about
+  its own Euler pole that carries its seed to where the flat drift put it,
+  and its turn is a rotation about its seed. The cylinder's path is
+  unchanged, and its prints hold.
+- **The polar cap on the ball.** Every cap noise (wander, ragged edge, pack
+  fields, floes) is 3D noise on the ball (`Lap::noise_on_ball`). On a globe
+  the cap's land share reads the plates' basin at the column, not the slow
+  lattice's blend: the lattice lies on the walked grid, its shear flips
+  sign at the meridian opposite home, and the blend stepped there. **The
+  tube** past the least ring is ice from wall to wall, ramped in over the
+  degree before it.
+- **The gyres** measure their shores' distances and widths in degrees of
+  the equator (times cos φ). That is the same as columns ∝ cos φ without
+  changing the grid. Their land mask now reads the ring's column at each
+  cell's longitude (a 2a bug: it read a column of the equator's lap).
+
+**Plates, cylinder against globe** (4 seeds, Small, share of the ground,
+`a_globes_plates_still_have_margins_sutures_ranges_and_rift_coasts`):
+
+| | cylinder | globe |
+|---|---|---|
+| active margin | 3.77% | 3.55% |
+| suture | 0.21% | 0.73% |
+| ranges | 2.00% | 2.39% |
+| rift-coast land | 16.77% | 22.73% |
+| land | 31.99% | 40.00% |
+| land poleward of 60 | 4.98% | 2.39% |
+
+The extra land and sutures are not at the poles: poleward of 60 the globe
+has less land, and no sutures in either. In -70..70 the basin's share is
+37.7% against 39.1% (the distribution test). Not yet explained. A first
+guess is that pieces drifting outward along great circles converge again
+past 90° from the middle, where the flat lap spread them apart. Tuning
+`PANGAEA` for the ball is open.
+
+**Cost** (`globe_costs_side_by_side`, `--profile quick`, 48 chunks
+scattered over ±60°, second pass):
+
+| | trunk lattice | a chunk |
+|---|---|---|
+| Small, cylinder | 0.71 s | 128 ms |
+| Small, globe | 0.66 s | 103 ms |
+| Earth, cylinder | 4.84 s | 894 ms |
+| Earth, globe | 4.60 s | 988 ms |
+
+Most of a scattered Earth chunk is cold tiles even on the second pass:
+48 places are more than the thread's tile stores keep. So the chunk
+figures compare like with like, but they are not the steady-state cost.
+On 64 chunks round one place the globe was twice the cylinder (40 against
+22 ms) and its heights only 2.2 against 1.5 ms. The rest is the different
+country in those chunks, not the globe's arithmetic. A `longitude_lap`
+costs 85-90 ns against 10 on the cylinder; a plates read costs 5-9 µs in
+both. The trunk lattice is not slower. Step 0's 19 s for Earth was
+measured on `with_planet`, beside other agents' builds, so it is not
+comparable with the 4.8 s here. The comparison is the two editions in the
+one test.
+
+**Maps:** `target/globe/step2b/` (`before_*` is step 2a). The continents
+now lie on the ball: the northern one widens toward the pole on the
+latitude-longitude map, as the Earth's do. The cap has no step at the far
+meridian.
+
+**Left for after 2b:**
+
+- **The trunk lattice on a latitude-longitude lattice.** It is still
+  `columns` nodes round the equator's lap, laid at columns of the lap.
+  On a globe a node's column is read as a column of its row's ring, so
+  past half a ring the lattice reads country at other longitudes twice.
+  The way in:
+  - the lattice in longitude (node X → `column_of_longitude`);
+  - queries entering through `longitude_lap`;
+  - each node's area times cos φ in the counts;
+  - distances to a link scaled by cos φ east-west.
+
+  It is about 1 500 lines with the geometry of a link in lap columns
+  throughout, and it needs its own step, with
+  `the_great_rivers_on_the_sphere_lattice_all_reach_the_sea`.
+- `PANGAEA` and the drift factors tuned on the ball for the land share.
+- The slow lattice itself across the far meridian. It is blended on the
+  walked grid, so every slow field steps there by the shear. The cap is
+  mended by reading the plates directly. The rest is the seam's (step 3).
+- The drainage regions (`catchments`) on the ball, and with them the
+  origin's z clearing.
+- Step 3's seam and step 4's landing search on the sphere.
 
 ### Step 1, 2026-11-03 (`globe-rings`)
 

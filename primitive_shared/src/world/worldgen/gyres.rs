@@ -329,8 +329,26 @@ impl WorldGen {
     /// One row of the grid, from the plates. See the module note.
     fn sea_row(&self, row: i32) -> Row {
         let (land, degrees, _) = self.sea_row_land(row);
+        // **On a globe a degree of longitude is a degree of the equator times
+        // the cosine of the latitude**, and every width and reach here was
+        // given in degrees of the equator (`OCEAN_WIDTH`, `REACH_WARM`...):
+        // on the cylinder the two are one, on the ball a sea forty degrees
+        // of longitude wide at sixty north is twenty degrees of ocean, too
+        // narrow for the gyre a sea of forty would turn at the equator.
+        // So the shores' distances and widths are taken in degrees of the
+        // equator, which is a row of cells as many as its parallel is long
+        // without changing the grid. Rejected: **rows of fewer cells
+        // toward the poles** (columns as the cosine), which is the same
+        // measure at a coarser resolution, and every reading between two
+        // rows would have had to find its cell in two grids of two sizes.
+        let along = if self.globe() { degrees.to_radians().cos() } else { 1.0 };
+        let on_the_ball = |shore: Option<Shore>| shore.map(|s| Shore { distance: s.distance * along, width: s.width * along });
         let cells = (0..COLUMNS as usize)
-            .map(|i| sea_effect(land[i], degrees, shores(&land, i)).map(|v| v as f32))
+            .map(|i| {
+                let (east, west) = shores(&land, i);
+                let shores = if self.globe() { (on_the_ball(east), on_the_ball(west)) } else { (east, west) };
+                sea_effect(land[i], degrees, shores).map(|v| v as f32)
+            })
             .collect();
         Row { cells }
     }
