@@ -1,7 +1,11 @@
 //! **The cloud layer as a volume**: a slab of air a hundred and fifty blocks
 //! deep, marched by the sky's own shader at a quarter of the frame's width
-//! and height and laid back over the sky at full size (`fs_cloud_march` and
-//! `fs_sky_volume` in `sky.wgsl`).
+//! and height (a third at Высоко, `march_scale_for`) and laid over the sky --
+//! stretched, or (where
+//! `PRIMITIVE_OPT_CLOUD_TEMPORAL=1` asks) a different sixteenth of the
+//! frame's pixels each frame gathered into a picture the frame's size
+//! (`fs_cloud_march`, `fs_cloud_resolve` and `fs_sky_volume` in `sky.wgsl`;
+//! `History` says why it is gathered).
 //!
 //! ## Why it is a volume now
 //!
@@ -126,10 +130,53 @@ pub fn specialise(source: &str, path: CloudPath) -> Cow<'_, str> {
 /// (`PRIMITIVE_OPT_CLOUD_SCALE`; level, thirty degrees up, overhead):
 /// four 0.23 / 0.50 / 0.55 ms, three 0.36 / 0.79 / 0.72, two 1.00 / 1.56 /
 /// 1.92 -- three is over the budget looking up, two is three times it.
+/// That is the half millisecond Simple and Medium were held to; Высоко has
+/// a millisecond, and a third ([`HIGH_MARCH_SCALE`]).
 /// The terrain's edge against the sky is drawn at full size regardless.
-/// The price is softness: an edge is a dozen screen pixels of blur, most
-/// of which the sky steepens back (`cloud_edge_sharpened` in `sky.wgsl`).
+/// The price was softness: an edge a dozen screen pixels of blur, most of
+/// which the sky steepened back (`cloud_edge_sharpened` in `sky.wgsl`) and
+/// none of the puffs inside it. Gathered over sixteen frames (`History`)
+/// the quarter is only the cost and the picture is the frame's size; that
+/// is off by default for its own price (`CloudVolume::gathers`).
 pub const MARCH_SCALE: u32 = 4;
+
+/// How much smaller than the frame the volume is marched at Высоко, each
+/// way. See [`march_scale_for`].
+///
+/// **A third.** It was a half for one version, when the march was the
+/// even sixteen steps with the billows carved into the rim alone: 0.48-0.99
+/// ms against 0.15-0.25 for the quarter. The owner still saw smooth grey
+/// bodies and rings of contour lines on lit flanks, and what fixed both --
+/// shorter steps inside a cloud, a third light sample, scattering in three
+/// octaves (`CLOUD_REFINE`, `CLOUD_LIGHT_TAPS`, `CLOUD_SCATTER_KEEP` in
+/// `sky.wgsl`) -- made the half 1.10 / 1.58 / 1.34 ms. Priced on the GTX
+/// 1050 Ti at 1920x1080 against the sky as it was before any of it, at the
+/// quarter it was marched at (`what_the_clouds_cost`, two runs of twenty
+/// rounds, interleaved, medians; the horizon / thirty degrees up /
+/// overhead): the third marches in 0.50-0.56 / 0.78-0.99 / 0.63-0.87 ms
+/// against 0.15-0.17 / 0.25-0.32 / 0.24-0.33, the sky pass unchanged --
+/// 0.33-0.39 / 0.53-0.68 / 0.39-0.55 ms more, inside the millisecond
+/// Высоко was allowed on a frame of about 7.7 ms in a forest. The half is
+/// 0.8-2.1 ms more, over it. The look was worth more than the
+/// resolution: the half with the even march was sharper and still a grey
+/// mass, the third with these is a cumulus.
+pub const HIGH_MARCH_SCALE: u32 = 3;
+
+/// The march's scale for a lighting step, unless the environment says
+/// otherwise ([`CloudVolume::scale_for`]).
+///
+/// **Высоко marches finer than the two steps under it.** Simple and Medium
+/// promise to cost what the game always cost, and keep the quarter; High is
+/// the step a desktop with a card to spare is set to, and it is where the
+/// owner, on a GTX 1050 Ti, called the noon clouds «размыты и будто в низком
+/// качестве». A phone never reaches this: GLES draws the deck (`path_for`).
+pub fn march_scale_for(lighting: crate::engine::lighting::Quality) -> u32 {
+    use crate::engine::lighting::Quality;
+    match lighting {
+        Quality::Simple | Quality::Balanced => MARCH_SCALE,
+        Quality::High => HIGH_MARCH_SCALE,
+    }
+}
 
 /// The picture the march writes: the clouds' light, premultiplied, and how
 /// much of the sky behind they hide. Half floats, because a dusk cloud is a
@@ -299,7 +346,210 @@ pub fn noise_texture(device: &wgpu::Device, queue: &wgpu::Queue) -> wgpu::Textur
     texture.create_view(&wgpu::TextureViewDescriptor::default())
 }
 
-/// The march's picture, and the group the sky reads it through.
+/// **The order the sixteen rays of a small texel are taken in**, frame by
+/// frame: frame `n` marches the full-size pixel whose 4x4 Bayer value is
+/// `n % 16` inside every small texel. Bayer rather than row by row, so two
+/// frames running mark pixels as far apart as a texel allows -- a camera
+/// turning mid-cycle leaves the gaps spread, not a half of every texel
+/// a whole cycle old. `ray_jitter` in `sky.wgsl` used this table for the
+/// depth along a ray too; that is a 2x2 table now (see there), and this one
+/// only says which pixel is marched.
+const BAYER: [u32; 16] = [0, 8, 2, 10, 12, 4, 14, 6, 3, 11, 1, 9, 15, 7, 13, 5];
+
+/// Where frame `count`'s ray stands inside its small texel, in small
+/// texels from the texel's centre: one of the sixteen full-size pixel
+/// centres a texel covers at `MARCH_SCALE` four.
+pub fn ray_offset(count: u64) -> [f32; 2] {
+    let phase = (count % 16) as u32;
+    let at = BAYER.iter().position(|&b| b == phase).expect("every phase is in the table") as u32;
+    let (x, y) = (at % 4, at / 4);
+    [(x as f32 + 0.5) / 4.0 - 0.5, (y as f32 + 0.5) / 4.0 - 0.5]
+}
+
+/// The block `fs_cloud_march` and `fs_cloud_resolve` read (`CloudFrame` in
+/// `sky.wgsl`).
+#[repr(C)]
+#[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
+struct CloudFrame {
+    /// The last frame's view-projection: where a direction stood on the
+    /// screen one frame ago.
+    last_view_proj: [[f32; 4]; 4],
+    /// xy: this frame's ray inside its small texel ([`ray_offset`]); z: 1
+    /// where the history may be read; w: 1 where the march is gathered.
+    offset: [f32; 4],
+    /// xy: the small picture's size; zw: the frame's.
+    sizes: [f32; 4],
+}
+
+/// The layouts every volume and its pipelines are made against, made once:
+/// a bind group is only good for the layout object it was made with.
+pub struct CloudLayouts {
+    /// Group 2 of the sky: the picture it lays over the clear sky
+    /// (bindings 1 and 2).
+    pub picture: wgpu::BindGroupLayout,
+    /// Group 2 of the march: the frame's block alone (binding 3).
+    frame: wgpu::BindGroupLayout,
+    /// Group 2 of the gather: the small picture, its sampler, the block and
+    /// the history (bindings 1 to 4).
+    gather: wgpu::BindGroupLayout,
+    /// The sky's pipeline layout with the picture's group after it: what
+    /// `fs_sky_volume` is built against.
+    pub sky: wgpu::PipelineLayout,
+    march: wgpu::PipelineLayout,
+    gather_pipeline: wgpu::PipelineLayout,
+}
+
+fn texture_entry(binding: u32) -> wgpu::BindGroupLayoutEntry {
+    wgpu::BindGroupLayoutEntry {
+        binding,
+        visibility: wgpu::ShaderStages::FRAGMENT,
+        ty: wgpu::BindingType::Texture {
+            sample_type: wgpu::TextureSampleType::Float { filterable: true },
+            view_dimension: wgpu::TextureViewDimension::D2,
+            multisampled: false,
+        },
+        count: None,
+    }
+}
+
+fn sampler_entry(binding: u32) -> wgpu::BindGroupLayoutEntry {
+    wgpu::BindGroupLayoutEntry {
+        binding,
+        visibility: wgpu::ShaderStages::FRAGMENT,
+        ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+        count: None,
+    }
+}
+
+fn frame_entry(binding: u32) -> wgpu::BindGroupLayoutEntry {
+    wgpu::BindGroupLayoutEntry {
+        binding,
+        visibility: wgpu::ShaderStages::FRAGMENT,
+        ty: wgpu::BindingType::Buffer {
+            ty: wgpu::BufferBindingType::Uniform,
+            has_dynamic_offset: false,
+            min_binding_size: None,
+        },
+        count: None,
+    }
+}
+
+impl CloudLayouts {
+    pub fn new(device: &wgpu::Device, globals: &wgpu::BindGroupLayout, clouds: &wgpu::BindGroupLayout) -> Self {
+        let layout = |label, entries: &[wgpu::BindGroupLayoutEntry]| {
+            device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor { label: Some(label), entries })
+        };
+        let picture = layout("cloud picture layout", &[texture_entry(1), sampler_entry(2)]);
+        let frame = layout("cloud frame layout", &[frame_entry(3)]);
+        let gather = layout("cloud gather layout", &[texture_entry(1), sampler_entry(2), frame_entry(3), texture_entry(4)]);
+        let pipeline_layout = |label, group: &wgpu::BindGroupLayout| {
+            device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+                label: Some(label),
+                bind_group_layouts: &[globals, clouds, group],
+                push_constant_ranges: &[],
+            })
+        };
+        let sky = pipeline_layout("sky volume pipeline layout", &picture);
+        let march = pipeline_layout("cloud march pipeline layout", &frame);
+        let gather_pipeline = pipeline_layout("cloud gather pipeline layout", &gather);
+        Self { picture, frame, gather, sky, march, gather_pipeline }
+    }
+
+    /// The march and the gather, from the sky's module compiled for the
+    /// lighting step, so the volume catches the sunset exactly as the deck
+    /// does.
+    pub fn pipelines(&self, device: &wgpu::Device, sky_shader: &wgpu::ShaderModule) -> CloudPipelines {
+        let pipeline = |label, layout, entry_point| {
+            device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                label: Some(label),
+                layout: Some(layout),
+                vertex: wgpu::VertexState { module: sky_shader, entry_point: "vs_sky", buffers: &[] },
+                fragment: Some(wgpu::FragmentState {
+                    module: sky_shader,
+                    entry_point,
+                    targets: &[Some(wgpu::ColorTargetState {
+                        format: MARCH_FORMAT,
+                        blend: Some(wgpu::BlendState::REPLACE),
+                        write_mask: wgpu::ColorWrites::ALL,
+                    })],
+                }),
+                primitive: wgpu::PrimitiveState::default(),
+                depth_stencil: None,
+                multisample: wgpu::MultisampleState::default(),
+                multiview: None,
+            })
+        };
+        CloudPipelines {
+            march: pipeline("cloud march pipeline", &self.march, "fs_cloud_march"),
+            gather: pipeline("cloud gather pipeline", &self.gather_pipeline, "fs_cloud_resolve"),
+        }
+    }
+}
+
+/// The volume's two passes before the frame.
+pub struct CloudPipelines {
+    march: wgpu::RenderPipeline,
+    gather: wgpu::RenderPipeline,
+}
+
+/// **The march gathered over frames into a picture the frame's size**
+/// (`fs_cloud_resolve` in `sky.wgsl`): two full-size pictures, each read
+/// while the other is written.
+///
+/// The owner, on a GTX 1050 Ti at Высоко: «днём облака размыты и будто в
+/// низком качестве». A quarter-size march is a dozen screen pixels of blur
+/// at every edge, and the unsharp ring (`cloud_edge_sharpened`) steepens
+/// the coverage without putting back a single puff smaller than a texel.
+///
+/// What was weighed, with the numbers the module's tools gave
+/// (`what_the_clouds_cost`, 1920x1080, level / thirty degrees up /
+/// overhead):
+///
+/// * **this** -- each frame marches one full-size pixel in sixteen, a
+///   different one each frame, and lays it into the picture the last
+///   frames built, turned with the camera. Sixteen frames still and the
+///   picture *is* the full-size march, at the quarter march's cost plus one
+///   full-size pass that reads a few texels. Its risks are the temporal
+///   ones -- a smear behind a turning camera, a ghost where a cloud has
+///   drifted off -- and the history is held inside what the small picture
+///   says is there now (`fs_cloud_resolve`), which is what removes both;
+/// * **a joint (depth- or alpha-aware) upsample** -- sharper edges from the
+///   same sixteenth of the rays, but only edges: a puff narrower than a
+///   texel was never marched, and there is nothing to upsample it from. It
+///   would sharpen the outline the owner did not complain about and leave
+///   the "low quality" inside it;
+/// * **a march size per lighting step** (Высоко at a half) -- priced at
+///   first at 1.00 / 1.56 / 1.92 ms against 0.23 / 0.50 / 0.55 for the
+///   quarter and set aside; priced again side by side with the quarter it
+///   added 0.3-0.75 ms and was taken, and Высоко marches at a third now
+///   that the march does more a ray ([`HIGH_MARCH_SCALE`]);
+/// * **finer erosion noise** -- set aside at first because detail finer
+///   than a texel aliases. It was the other half of the softness, though:
+///   the owner's cloud was a smooth ramp of density with no heads on it,
+///   and a march at the frame's full size drew it just as soft. It is in
+///   the density now (`CLOUD_BILLOW` and `CLOUD_FILL` in `sky.wgsl`),
+///   faded out where the step is too long to hold it.
+///
+/// **This stays off by default with both of those in.** It gathers only
+/// the quarter (`ray_offset` is the sixteen pixels of a quarter's texel),
+/// so at Высоко it would mean going back to the quarter and paying the
+/// gather's 0.69-0.89 ms on top -- more than the third costs, for a picture
+/// that converges only while the camera is still, with a one-frame ghost
+/// where the sky clears, and the dither of sixteen jittered rays on every
+/// rim while it converges (`compare_horizon_x2` in the gather's report). The
+/// third is as sharp on the first frame and has none of the three.
+struct History {
+    views: [wgpu::TextureView; 2],
+    /// `gather[i]` reads `views[i]` and is drawn into `views[1 - i]`.
+    gather: [wgpu::BindGroup; 2],
+    /// `sky[i]` lays `views[i]` over the sky.
+    sky: [wgpu::BindGroup; 2],
+    /// The picture the last gather wrote, which the sky reads.
+    current: usize,
+}
+
+/// The march's picture, the gathered one where there is one, and the groups
+/// the sky reads them through.
 ///
 /// **Group 2, bindings 1 and 2**: group 1 is the cloud field the march
 /// itself reads, and a texture cannot be sampled in the pass that renders
@@ -307,73 +557,93 @@ pub fn noise_texture(device: &wgpu::Device, queue: &wgpu::Queue) -> wgpu::Textur
 /// group 2 is the sun's block (`vs_sun_fx`), which no sky pipeline binds.
 pub struct CloudVolume {
     view: wgpu::TextureView,
-    pub bind_group: wgpu::BindGroup,
+    frame: wgpu::Buffer,
+    frame_group: wgpu::BindGroup,
+    /// The small picture laid over the sky as it is, where nothing is
+    /// gathered.
+    small_sky: wgpu::BindGroup,
+    history: Option<History>,
     pub size: (u32, u32),
+    full: (u32, u32),
+    /// Frames marched since the picture was made: the phase of the ray.
+    count: u64,
+    /// The view-projection the last frame was drawn with; none before the
+    /// first, which is a history nobody wrote.
+    last_view_proj: Option<glam::Mat4>,
 }
 
 impl CloudVolume {
-    /// The march's size for a frame of `width` x `height`.
-    pub fn march_size((width, height): (u32, u32)) -> (u32, u32) {
-        let scale = crate::engine::opt::cloud_scale().unwrap_or(MARCH_SCALE);
+    /// How much smaller than the frame the march is, each way, at a lighting
+    /// step: [`march_scale_for`] unless the environment says otherwise.
+    pub fn scale_for(lighting: crate::engine::lighting::Quality) -> u32 {
+        crate::engine::opt::cloud_scale().unwrap_or_else(|| march_scale_for(lighting))
+    }
+
+    /// The march's size for a frame of `width` x `height` at `scale`.
+    pub fn march_size((width, height): (u32, u32), scale: u32) -> (u32, u32) {
         (width.div_ceil(scale).max(1), height.div_ceil(scale).max(1))
     }
 
-    pub fn layout(device: &wgpu::Device) -> wgpu::BindGroupLayout {
-        device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-            label: Some("cloud volume layout"),
-            entries: &[
-                wgpu::BindGroupLayoutEntry {
-                    binding: 1,
-                    visibility: wgpu::ShaderStages::FRAGMENT,
-                    ty: wgpu::BindingType::Texture {
-                        sample_type: wgpu::TextureSampleType::Float { filterable: true },
-                        view_dimension: wgpu::TextureViewDimension::D2,
-                        multisampled: false,
-                    },
-                    count: None,
-                },
-                wgpu::BindGroupLayoutEntry {
-                    binding: 2,
-                    visibility: wgpu::ShaderStages::FRAGMENT,
-                    ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
-                    count: None,
-                },
-            ],
-        })
+    /// Whether the volume is gathered over frames: only where the
+    /// environment asks (`PRIMITIVE_OPT_CLOUD_TEMPORAL=1`), and never where
+    /// the march is already full size.
+    ///
+    /// **Off by default, for now, on two measurements.** The gather pass
+    /// alone costs 0.69-0.89 ms at 1920x1080 on the GTX 1050 Ti
+    /// (`what_the_clouds_cost` with `CLOUDS_GATHER_ONLY=1`; the march
+    /// 0.22-0.33, the sky pass unchanged at 0.85) -- more than twice the
+    /// 0.3 ms the clouds were allowed to grow by. And a sky that clears
+    /// from one frame to the next keeps a ghost a frame long (3.1 levels
+    /// on average, 52 at worst, `the_history_is_let_go_where_the_sky_behind_a_cloud_is_uncovered`).
+    /// What it buys is real: sixteen frames still and the picture is the
+    /// full-size march to 0.04 levels, against 0.72 for the stretch, and
+    /// the fur of streaks on the crowns is gone. The way down in cost is
+    /// the neighbourhood (nine loads a pixel, where the bilinear footprint
+    /// is four) and the format (a 16-bit RGBA history read and written at
+    /// the frame's size).
+    pub fn gathers() -> bool {
+        crate::engine::opt::cloud_temporal().unwrap_or(false) && crate::engine::opt::cloud_scale() != Some(1)
     }
 
-    /// The sky's layout with the volume's group after it: what
-    /// `fs_sky_volume` is built against.
-    pub fn sky_layout(
+    /// A picture for a frame of `frame` pixels at a lighting step; gathered
+    /// over frames when `gather` says so.
+    pub fn new(
         device: &wgpu::Device,
-        globals: &wgpu::BindGroupLayout,
-        clouds: &wgpu::BindGroupLayout,
-        volume: &wgpu::BindGroupLayout,
-    ) -> wgpu::PipelineLayout {
-        device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-            label: Some("sky volume pipeline layout"),
-            bind_group_layouts: &[globals, clouds, volume],
-            push_constant_ranges: &[],
-        })
+        layouts: &CloudLayouts,
+        frame: (u32, u32),
+        gather: bool,
+        lighting: crate::engine::lighting::Quality,
+    ) -> Self {
+        let scale = Self::scale_for(lighting);
+        // The gather's sixteen rays are the sixteen pixels of a quarter's
+        // texel (`ray_offset`); at any other scale it would march the wrong
+        // ones, so it is the quarter's alone.
+        Self::marched_at(device, layouts, frame, gather && scale == MARCH_SCALE, scale)
     }
 
-    /// A picture for a frame of `frame` pixels.
-    pub fn new(device: &wgpu::Device, layout: &wgpu::BindGroupLayout, frame: (u32, u32)) -> Self {
-        let size = Self::march_size(frame);
-        let texture = device.create_texture(&wgpu::TextureDescriptor {
-            label: Some("cloud march"),
-            size: wgpu::Extent3d { width: size.0, height: size.1, depth_or_array_layers: 1 },
-            mip_level_count: 1,
-            sample_count: 1,
-            dimension: wgpu::TextureDimension::D2,
-            format: MARCH_FORMAT,
-            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
-            view_formats: &[],
-        });
-        let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
+    /// [`new`](Self::new) at a march `scale` of the caller's: a tool's full-size
+    /// march to hold the gathered one to.
+    pub fn marched_at(device: &wgpu::Device, layouts: &CloudLayouts, frame: (u32, u32), gather: bool, scale: u32) -> Self {
+        let size = Self::march_size(frame, scale);
+        let picture = |label, (width, height): (u32, u32)| {
+            device
+                .create_texture(&wgpu::TextureDescriptor {
+                    label: Some(label),
+                    size: wgpu::Extent3d { width, height, depth_or_array_layers: 1 },
+                    mip_level_count: 1,
+                    sample_count: 1,
+                    dimension: wgpu::TextureDimension::D2,
+                    format: MARCH_FORMAT,
+                    usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
+                    view_formats: &[],
+                })
+                .create_view(&wgpu::TextureViewDescriptor::default())
+        };
+        let view = picture("cloud march", size);
         // Linear and clamped: the stretch back up is the whole point of the
         // small picture, and a repeat would wrap the top row's cloud into
-        // the bottom row's edge.
+        // the bottom row's edge -- and, in the gather, a cloud that left the
+        // top of the screen into the bottom of the next frame.
         let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
             label: Some("cloud march sampler"),
             address_mode_u: wgpu::AddressMode::ClampToEdge,
@@ -382,75 +652,167 @@ impl CloudVolume {
             min_filter: wgpu::FilterMode::Linear,
             ..Default::default()
         });
-        let bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("cloud volume"),
-            layout,
-            entries: &[
-                wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(&view) },
-                wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::Sampler(&sampler) },
-            ],
+        let frame_buffer = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("cloud frame"),
+            size: std::mem::size_of::<CloudFrame>() as u64,
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
         });
-        Self { view, bind_group, size }
+        let sky_group = |picture: &wgpu::TextureView| {
+            device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some("cloud volume"),
+                layout: &layouts.picture,
+                entries: &[
+                    wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(picture) },
+                    wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::Sampler(&sampler) },
+                ],
+            })
+        };
+        let small_sky = sky_group(&view);
+        let frame_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("cloud frame"),
+            layout: &layouts.frame,
+            entries: &[wgpu::BindGroupEntry { binding: 3, resource: frame_buffer.as_entire_binding() }],
+        });
+        let history = gather.then(|| {
+            let views = [picture("cloud history a", frame), picture("cloud history b", frame)];
+            let gather_group = |past: &wgpu::TextureView| {
+                device.create_bind_group(&wgpu::BindGroupDescriptor {
+                    label: Some("cloud gather"),
+                    layout: &layouts.gather,
+                    entries: &[
+                        wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(&view) },
+                        wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::Sampler(&sampler) },
+                        wgpu::BindGroupEntry { binding: 3, resource: frame_buffer.as_entire_binding() },
+                        wgpu::BindGroupEntry { binding: 4, resource: wgpu::BindingResource::TextureView(past) },
+                    ],
+                })
+            };
+            History {
+                gather: [gather_group(&views[0]), gather_group(&views[1])],
+                sky: [sky_group(&views[0]), sky_group(&views[1])],
+                views,
+                current: 0,
+            }
+        });
+        Self {
+            view,
+            frame: frame_buffer,
+            frame_group,
+            small_sky,
+            history,
+            size,
+            full: frame,
+            count: 0,
+            last_view_proj: None,
+        }
     }
 
-    /// The march pipeline: the sky's vertex stage and `fs_cloud_march`, over
-    /// the sky's own two groups, into the picture. `sky_shader` is the sky's
-    /// module compiled for the lighting step, so the volume catches the
-    /// sunset exactly as the deck does.
-    pub fn march_pipeline(
-        device: &wgpu::Device,
-        sky_shader: &wgpu::ShaderModule,
-        sky_layout: &wgpu::PipelineLayout,
-    ) -> wgpu::RenderPipeline {
-        device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-            label: Some("cloud march pipeline"),
-            layout: Some(sky_layout),
-            vertex: wgpu::VertexState { module: sky_shader, entry_point: "vs_sky", buffers: &[] },
-            fragment: Some(wgpu::FragmentState {
-                module: sky_shader,
-                entry_point: "fs_cloud_march",
-                targets: &[Some(wgpu::ColorTargetState {
-                    format: MARCH_FORMAT,
-                    blend: Some(wgpu::BlendState::REPLACE),
-                    write_mask: wgpu::ColorWrites::ALL,
-                })],
-            }),
-            primitive: wgpu::PrimitiveState::default(),
-            depth_stencil: None,
-            multisample: wgpu::MultisampleState::default(),
-            multiview: None,
-        })
+    /// The group the sky reads the clouds through this frame: the gathered
+    /// picture the last [`march`](Self::march) wrote, or the small one.
+    pub fn bind_group(&self) -> &wgpu::BindGroup {
+        match &self.history {
+            Some(history) => &history.sky[history.current],
+            None => &self.small_sky,
+        }
     }
 
-    /// The march, as a pass of its own before the frame.
+    /// Whether this volume gathers over frames.
+    pub fn is_gathered(&self) -> bool {
+        self.history.is_some()
+    }
+
+    /// Whether this volume is the one a frame of `frame` pixels, gathered or
+    /// not as `gather` says and marched at `scale`, would make.
+    pub fn fits(&self, frame: (u32, u32), gather: bool, scale: u32) -> bool {
+        self.full == frame && self.is_gathered() == gather && self.size == Self::march_size(frame, scale)
+    }
+
+    /// The march, and the gather after it where there is one, as passes of
+    /// their own before the frame. `view_proj` is the one this frame's
+    /// globals were written with; the stamps, where given, open on the
+    /// march and close on the gather, so the F3 line's clouds are both.
+    #[allow(clippy::too_many_arguments)]
     pub fn march<'a>(
-        &'a self,
+        &'a mut self,
         encoder: &mut wgpu::CommandEncoder,
-        pipeline: &'a wgpu::RenderPipeline,
+        queue: &wgpu::Queue,
+        pipelines: &'a CloudPipelines,
         globals: &'a wgpu::BindGroup,
         clouds: &'a wgpu::BindGroup,
+        view_proj: glam::Mat4,
         timestamps: Option<wgpu::RenderPassTimestampWrites<'a>>,
     ) {
-        let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-            label: Some("cloud march pass"),
-            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                view: &self.view,
-                resolve_target: None,
-                ops: wgpu::Operations {
-                    // Every pixel is written: a ray that meets no cloud
-                    // writes nothing-and-clear.
-                    load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
-                    store: wgpu::StoreOp::Store,
-                },
-            })],
-            depth_stencil_attachment: None,
-            timestamp_writes: timestamps,
-            occlusion_query_set: None,
-        });
-        pass.set_pipeline(pipeline);
-        pass.set_bind_group(0, globals, &[]);
-        pass.set_bind_group(1, clouds, &[]);
-        pass.draw(0..3, 0..1);
+        let gathered = self.history.is_some();
+        let offset = if gathered { ray_offset(self.count) } else { [0.0, 0.0] };
+        let frame = CloudFrame {
+            last_view_proj: self.last_view_proj.unwrap_or(view_proj).to_cols_array_2d(),
+            offset: [offset[0], offset[1], f32::from(u8::from(self.last_view_proj.is_some())), f32::from(u8::from(gathered))],
+            sizes: [self.size.0 as f32, self.size.1 as f32, self.full.0 as f32, self.full.1 as f32],
+        };
+        queue.write_buffer(&self.frame, 0, bytemuck::bytes_of(&frame));
+        let (open, close) = match &timestamps {
+            Some(stamps) => (
+                Some(wgpu::RenderPassTimestampWrites {
+                    query_set: stamps.query_set,
+                    beginning_of_pass_write_index: if gathered && std::env::var_os("CLOUDS_GATHER_ONLY").is_some() { None } else { stamps.beginning_of_pass_write_index },
+                    end_of_pass_write_index: if gathered { None } else { stamps.end_of_pass_write_index },
+                }),
+                gathered.then(|| wgpu::RenderPassTimestampWrites {
+                    query_set: stamps.query_set,
+                    beginning_of_pass_write_index: if std::env::var_os("CLOUDS_GATHER_ONLY").is_some() { stamps.beginning_of_pass_write_index } else { None },
+                    end_of_pass_write_index: stamps.end_of_pass_write_index,
+                }),
+            ),
+            None => (None, None),
+        };
+        {
+            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("cloud march pass"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: &self.view,
+                    resolve_target: None,
+                    ops: wgpu::Operations {
+                        // Every pixel is written: a ray that meets no cloud
+                        // writes nothing-and-clear.
+                        load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
+                        store: wgpu::StoreOp::Store,
+                    },
+                })],
+                depth_stencil_attachment: None,
+                timestamp_writes: open,
+                occlusion_query_set: None,
+            });
+            pass.set_pipeline(&pipelines.march);
+            pass.set_bind_group(0, globals, &[]);
+            pass.set_bind_group(1, clouds, &[]);
+            pass.set_bind_group(2, &self.frame_group, &[]);
+            pass.draw(0..3, 0..1);
+        }
+        if let Some(history) = &mut self.history {
+            let past = history.current;
+            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("cloud gather pass"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: &history.views[1 - past],
+                    resolve_target: None,
+                    // Every pixel is written, so nothing is loaded.
+                    ops: wgpu::Operations { load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT), store: wgpu::StoreOp::Store },
+                })],
+                depth_stencil_attachment: None,
+                timestamp_writes: close,
+                occlusion_query_set: None,
+            });
+            pass.set_pipeline(&pipelines.gather);
+            pass.set_bind_group(0, globals, &[]);
+            pass.set_bind_group(1, clouds, &[]);
+            pass.set_bind_group(2, &history.gather[past], &[]);
+            pass.draw(0..3, 0..1);
+            drop(pass);
+            history.current = 1 - past;
+        }
+        self.count = self.count.wrapping_add(1);
+        self.last_view_proj = Some(view_proj);
     }
 }
 
