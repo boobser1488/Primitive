@@ -820,7 +820,18 @@ pub type PlayerId = u64;
 /// first edition's rivers under the server's, every new world's water a
 /// block off where the server says it is. It was 87 on its own branch; 87
 /// went to the whistle, which reached the main line first.
-pub const PROTOCOL_VERSION: u32 = 88;
+///
+/// **89: a globe's seam** -- `WorldOrigin::seam` appended
+/// (`worldgen::SeamPath`): the one line under the sea where a globe's rings
+/// are cut, found by the server when the world was made and kept in its
+/// origin file. The client builds its generator from it and searches for
+/// nothing (`WorldGen::with_origin`); a client that searched for its own
+/// could place the cut a chunk off the server's -- the search reads the
+/// copies of each column nearest home, and a later build may search a
+/// little differently -- and draw a raft's sea a ring out of step with
+/// the server's. An 88 client would read the seam's first byte as the end
+/// of the message.
+pub const PROTOCOL_VERSION: u32 = 89;
 
 /// The longest frame a server reads from a client once the line is sealed.
 ///
@@ -3050,7 +3061,13 @@ pub enum ServerMessage {
         /// for minutes on the Earth-sized planet, and a client that searched
         /// with other code than its server's would cut another world.
         /// Appended on sixty-one.
-        origin: Option<crate::worldgen::WorldOrigin>,
+        ///
+        /// **Boxed since eighty-nine**, when a globe's seam made it a
+        /// hundred bytes (`worldgen::SeamPath`): inline, every message the
+        /// server queues -- a block change, a footstep -- was as large as
+        /// the one `Welcome` a player is sent. A box is the same bytes on
+        /// the wire (bincode writes what it points at).
+        origin: Option<Box<crate::worldgen::WorldOrigin>>,
         /// **How thick the world's meadow grows** (`meadow::Density`),
         /// chosen when the world was made. A graphics step until sixty-eight,
         /// so a guest who turned it down saw a lawn where the host saw a

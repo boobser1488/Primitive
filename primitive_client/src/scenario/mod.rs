@@ -156,6 +156,10 @@ mod combat_tests;
 // players either side of it. See `planet_tests`.
 #[cfg(test)]
 mod planet_tests;
+// The globe: round the eightieth parallel, a raft over the seam, two
+// players either side of a globe's date line. See `globe_tests`.
+#[cfg(test)]
+mod globe_tests;
 // The cache in the ground and the sealed jug, between two players. See
 // `cache_tests`.
 #[cfg(test)]

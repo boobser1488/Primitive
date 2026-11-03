@@ -407,7 +407,7 @@ pub async fn connect(
                 day_length_seconds,
                 planet,
                 landing,
-                origin,
+                origin: origin.map(|origin| *origin),
                 grass,
                 clock_jumps,
             }

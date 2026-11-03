@@ -150,11 +150,19 @@ fn seam_cliffs(patch: &Patch) -> Vec<String> {
 
 /// One world's promises, as lines a person can read; and one line of what
 /// it was, for the record.
-fn sweep_one(seed: u32, size: PlanetSize, landing: Option<(f64, f64)>) -> (Vec<String>, String) {
+fn sweep_one(edition: Edition, seed: u32, size: PlanetSize, landing: Option<(f64, f64)>) -> (Vec<String>, String) {
     let mut wrong = Vec::new();
     let started = std::time::Instant::now();
-    let gen = WorldGen::laid_new(seed, Preset::Normal, Zone::Temperate, Scale::Planet, size, landing);
+    let gen = WorldGen::laid_new_in(edition, seed, Preset::Normal, Zone::Temperate, Scale::Planet, size, landing);
     let cut = started.elapsed();
+    // **A globe's seam is found before the clock too**, and timed apart:
+    // the server finds it once, when it writes the new world's origin
+    // (`WorldOrigin::seam`), before it searches for the spawn -- and
+    // counted in, the spawn search would be billed for a grid of the whole
+    // planet the first time it read a column through the cut.
+    let started = std::time::Instant::now();
+    let _ = gen.seam();
+    let seamed = started.elapsed();
     // **The planet's great rivers are made before the clock starts**, and
     // timed apart: they are the planet's, one lattice over the whole of it
     // (`trunks`), made once a process for every world of the seed and size
@@ -243,7 +251,7 @@ fn sweep_one(seed: u32, size: PlanetSize, landing: Option<(f64, f64)>) -> (Vec<S
     }
 
     let record = format!(
-        "seed {seed:>10} {size:<6?} landing {landing:<22} cut {cut:>8.1?} rivers {drained:>8.1?} search {searched:>8.1?} chunk {per_chunk:>7.1?}  spawn ({sx},{sz}) at {:>5.1} deg, {:<12} ground top {ground_high} ({} over the sea), {} faults",
+        "seed {seed:>10} {size:<6?} {edition:?} landing {landing:<22} cut {cut:>8.1?} seam {seamed:>8.1?} rivers {drained:>8.1?} search {searched:>8.1?} chunk {per_chunk:>7.1?}  spawn ({sx},{sz}) at {:>5.1} deg, {:<12} ground top {ground_high} ({} over the sea), {} faults",
         latitude,
         biome.name(),
         ground_high - SEA_LEVEL,
@@ -254,6 +262,11 @@ fn sweep_one(seed: u32, size: PlanetSize, landing: Option<(f64, f64)>) -> (Vec<S
 }
 
 fn sweep(cases: impl IntoIterator<Item = (u32, PlanetSize, Option<(f64, f64)>)>) {
+    sweep_in(Edition::for_new_worlds(), cases);
+}
+
+/// `sweep`, every world drawn in `edition`.
+fn sweep_in(edition: Edition, cases: impl IntoIterator<Item = (u32, PlanetSize, Option<(f64, f64)>)>) {
     // On threads, as the server generates: a sweep is a few dozen worlds
     // and each is independent of the others.
     let cases: Vec<_> = cases.into_iter().collect();
@@ -269,7 +282,7 @@ fn sweep(cases: impl IntoIterator<Item = (u32, PlanetSize, Option<(f64, f64)>)>)
     let results: Vec<(Vec<String>, String)> = std::thread::scope(|scope| {
         let handles: Vec<_> = chunks
             .into_iter()
-            .map(|mine| scope.spawn(move || mine.into_iter().map(|(seed, size, landing)| sweep_one(seed, size, landing)).collect::<Vec<_>>()))
+            .map(|mine| scope.spawn(move || mine.into_iter().map(|(seed, size, landing)| sweep_one(edition, seed, size, landing)).collect::<Vec<_>>()))
             .collect();
         handles.into_iter().flat_map(|h| h.join().expect("a sweep thread")).collect()
     });
@@ -288,6 +301,18 @@ fn sweep(cases: impl IntoIterator<Item = (u32, PlanetSize, Option<(f64, f64)>)>)
 fn a_new_world_on_every_size_of_planet_wakes_its_player_on_dry_ground_with_nothing_floating_round_them() {
     let landings = [None, Some((0.0, 20.0)), Some((85.0, 0.0)), Some((-30.0, -179.95))];
     sweep(PlanetSize::ALL.iter().flat_map(|&size| landings.map(|landing| (4242u32, size, landing))));
+}
+
+/// **A new globe on every size of planet wakes its player on dry ground**
+/// (`docs/world/sphere_plan.md`, step 4): the landing searches read the
+/// ball on a globe (`landed_near`, `settled_near_zone`), and the spawn and
+/// the chunks round it keep every promise a cylinder's do. One world a
+/// size, the four landings of the fast half shared out among them, so each
+/// size and each kind of landing is played once.
+#[test]
+fn a_new_globe_on_every_size_of_planet_wakes_its_player_on_dry_ground_with_nothing_floating_round_them() {
+    let landings = [None, Some((0.0, 20.0)), Some((85.0, 0.0)), Some((-30.0, -179.95))];
+    sweep_in(Edition::Globe, PlanetSize::ALL.iter().zip(landings).map(|(&size, landing)| (4242u32, size, landing)));
 }
 
 #[test]

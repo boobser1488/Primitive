@@ -562,6 +562,18 @@ impl AntiCheat {
         if x.abs() > border || z.abs() > border || y < -256.0 || y > (CHUNK_SIZE_Y as f64 + 256.0) {
             return Verdict::Kick(format!("position outside world bounds ({x:.0},{y:.0},{z:.0})"));
         }
+        // **A globe ends at its poles** (`Wrap::poles`): past the end of the
+        // polar tube there is no row of the planet, only the least ring
+        // repeated for as long as the lap border above lets z run -- a
+        // quarter of the equator's lap of ice that is nowhere on the ball.
+        // A wall, not a kick: the walk there is honest, and the player is
+        // put back where they stood, with nothing on the score -- as a move
+        // from before a teleport is (`fence`). Flying does not pass it.
+        if let Some((north, south)) = wrap.poles() {
+            if z < north || z > south {
+                return Verdict::Reject { reason: "past the pole".to_string(), correction: self.last_pos };
+            }
+        }
 
         if !self.transform_bucket.take(1.0, now) {
             return self.flag(W_RATE_LIMIT, "movement update rate limit exceeded");

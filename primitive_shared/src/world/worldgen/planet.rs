@@ -916,8 +916,15 @@ impl WorldGen {
         };
         // Short of the ice sheet's edge, as `landed_at` is.
         let latitude = latitude.clamp(-72.0, 72.0);
-        let (px, pz) = planet_column(lap, latitude, longitude);
-        let dry = |x: i32, z: i32| self.coarse_ground(lap.wrap(x), z) > super::SEA_LEVEL + 1;
+        // **On a globe the mark is read on the ball** (`column_at`): the
+        // column of the mark's own row's ring at its longitude, and every
+        // column the search reads after it kept as found (`landed_x`) --
+        // `longitude_lap` closes a globe's row round its ring by itself.
+        // Taken round the equator's lap, as a cylinder's are, a mark at sixty
+        // degrees was read at twice its longitude from the search's
+        // meridian, and the world woke its player in country nobody chose.
+        let (px, pz) = self.column_at(lap, latitude, longitude);
+        let dry = |x: i32, z: i32| self.coarse_ground(self.landed_x(lap, x), z) > super::SEA_LEVEL + 1;
         let band = (planet_column(lap, -72.0, 0.0).1, planet_column(lap, 72.0, 0.0).1);
         let mut found = near_first(lap, (px, pz), band, |x, z| dry(x, z).then_some(())).map_or((px, pz), |(at, ())| at);
         // **And then off the ice, toward the equator.** The clamp to
@@ -947,7 +954,7 @@ impl WorldGen {
         // is, the meridian finds only water, and only then is the search's
         // own circles asked for dry ground off the ice -- far, perhaps, but
         // ground; a floe at the origin is no start at all.
-        let on_ice = |x: i32, z: i32| self.polar_cap(lap.wrap(x), z) > 0.0;
+        let on_ice = |x: i32, z: i32| self.polar_cap(self.landed_x(lap, x), z) > 0.0;
         if on_ice(found.0, found.1) {
             let equator = planet_column(lap, 0.0, 0.0).1;
             let toward = (equator - found.1).signum();
@@ -992,7 +999,11 @@ impl WorldGen {
             self.planet_origin = self.landing();
             return self;
         }
-        let home = (lap.circumference() / 2, self.planet_origin.1);
+        // The meridian half a lap from the date line, as it always was --
+        // on a globe the column of its own row's ring there (`column_at`),
+        // and every column after it kept as found (`landed_x`; see
+        // `landed_near`).
+        let home = (self.column_at(lap, self.degrees_north(self.planet_origin.1), 0.0).0, self.planet_origin.1);
         let band = (row_of(lap, self.origin_degrees - 8), row_of(lap, self.origin_degrees + 8));
         const LOWLAND: std::ops::RangeInclusive<i32> = 3..=24;
         let mut first_dry: Option<(i32, i32)> = None;
@@ -1002,11 +1013,11 @@ impl WorldGen {
             (0..8).any(|k| {
                 let angle = f64::from(k) * std::f64::consts::TAU / 8.0;
                 let (dx, dz) = ((SHORE * angle.cos()) as i32, (SHORE * angle.sin()) as i32);
-                self.coarse_ground(lap.wrap(x + dx), z + dz) <= super::SEA_LEVEL
+                self.coarse_ground(self.landed_x(lap, x + dx), z + dz) <= super::SEA_LEVEL
             })
         };
         let coast = near_first(lap, home, band, |x, z| {
-            let x = lap.wrap(x);
+            let x = self.landed_x(lap, x);
             let rise = self.coarse_ground(x, z) - super::SEA_LEVEL;
             if rise > 1 && first_dry.is_none() {
                 first_dry = Some((x, z));
@@ -1033,7 +1044,11 @@ impl WorldGen {
         let wider = || {
             let circumference = f64::from(lap.circumference());
             let home_latitude = f64::from(super::PLANET_ORIGIN_DEGREES) + f64::from(home.1) / lap.blocks_per_degree();
-            let home_longitude = f64::from(home.0) / circumference * 360.0 - 180.0;
+            let home_longitude = if self.globe() {
+                self.longitude_lap(f64::from(home.0), home.1) * 360.0 - 180.0
+            } else {
+                f64::from(home.0) / circumference * 360.0 - 180.0
+            };
             let mut grid: Vec<(f64, f64, f64)> = (-LIVED_IN / 2..=LIVED_IN / 2)
                 .flat_map(|lat| (-90..90).map(move |lon| (f64::from(lat * 2), f64::from(lon * 2))))
                 .map(|(latitude, longitude)| {
@@ -1052,12 +1067,12 @@ impl WorldGen {
             let low = grid
                 .iter()
                 .filter(|&&(_, latitude, _)| (latitude - zone).abs() <= 8.0)
-                .map(|&(_, latitude, longitude)| planet_column(lap, latitude, longitude))
-                .find(|&(x, z)| LOWLAND.contains(&(self.coarse_ground(lap.wrap(x), z) - super::SEA_LEVEL)));
+                .map(|&(_, latitude, longitude)| self.column_at(lap, latitude, longitude))
+                .find(|&(x, z)| LOWLAND.contains(&(self.coarse_ground(self.landed_x(lap, x), z) - super::SEA_LEVEL)));
             low.or_else(|| {
                 grid.iter()
-                    .map(|&(_, latitude, longitude)| planet_column(lap, latitude, longitude))
-                    .find(|&(x, z)| self.coarse_ground(lap.wrap(x), z) > super::SEA_LEVEL + 1)
+                    .map(|&(_, latitude, longitude)| self.column_at(lap, latitude, longitude))
+                    .find(|&(x, z)| self.coarse_ground(self.landed_x(lap, x), z) > super::SEA_LEVEL + 1)
             })
         };
         let (found, moved) = match coast.or(first_dry) {

@@ -233,7 +233,7 @@ fn a_globes_landing_keeps_the_longitude_the_search_read() {
             Zone::Temperate,
             Scale::Planet,
             PlanetSize::Small,
-            WorldOrigin { planet_origin: (px, pz), origin_degrees: 45, landed: None, edition: Edition::Globe },
+            WorldOrigin { planet_origin: (px, pz), origin_degrees: 45, landed: None, edition: Edition::Globe, seam: None },
         );
         assert!((laid.longitude_lap(f64::from(px), pz) - found).abs() < 1e-9, "at {latitude}, {longitude}");
         // To a hair, not to the bit: the rain shadow's walk upwind lands on
@@ -842,3 +842,4 @@ fn a_great_river_half_a_ring_from_home_lies_in_its_valley() {
         );
     }
 }
+

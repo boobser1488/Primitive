@@ -12,12 +12,18 @@ use super::*;
 use primitive_shared::protocol::EntityKind;
 use primitive_shared::wrap::Row;
 use primitive_shared::types as t;
-use primitive_shared::worldgen::{PlanetSize, Preset, Scale, WorldGen, Zone};
+use primitive_shared::worldgen::{Edition, PlanetSize, Preset, Scale, WorldGen, Zone};
 
 const SEED: u32 = 4242;
 
 fn planet_settings() -> primitive_server::settings::ServerSettings {
+    planet_settings_in(None)
+}
+
+/// `planet_settings`, a new world drawn in `edition` (`globe_tests`).
+pub(super) fn planet_settings_in(edition: Option<Edition>) -> primitive_server::settings::ServerSettings {
     primitive_server::settings::ServerSettings {
+        world_edition: edition,
         world_seed: SEED,
         world_preset: Preset::Normal,
         world_zone: Zone::Temperate,
@@ -27,21 +33,21 @@ fn planet_settings() -> primitive_server::settings::ServerSettings {
     }
 }
 
-fn no_corrections(s: &Scenario) {
+pub(super) fn no_corrections(s: &Scenario) {
     assert!(s.corrections.is_empty(), "the server corrected the player: {:#?}", s.corrections);
 }
 
 /// Where the date line is in the world's own x, approached from the west:
 /// the east end of the server's range, one past its last column.
-struct Line {
-    gen: WorldGen,
-    wrap: primitive_shared::wrap::Wrap,
-    east: i32,
-    z: i32,
+pub(super) struct Line {
+    pub(super) gen: WorldGen,
+    pub(super) wrap: primitive_shared::wrap::Wrap,
+    pub(super) east: i32,
+    pub(super) z: i32,
     /// The height of a walkway laid over the line: a block over the highest
     /// ground within `REACH` of it on the row, so nothing on either side is
     /// in the way.
-    floor: i32,
+    pub(super) floor: i32,
 }
 
 /// How far either side of the line the scenarios walk.
@@ -49,14 +55,20 @@ const REACH: i32 = 40;
 
 impl Line {
     fn find() -> Line {
+        Line::find_in(Edition::for_new_worlds(), 0)
+    }
+
+    /// The line on the row of world z `z` of a world drawn in `edition`.
+    pub(super) fn find_in(edition: Edition, z: i32) -> Line {
         // Cut as the server cuts a world made now: a scenario's server has
         // no folder and nothing saved (`world::laid_planet`).
-        let gen = WorldGen::laid_new(SEED, Preset::Normal, Zone::Temperate, Scale::Planet, PlanetSize::Small, None);
+        let gen = WorldGen::laid_new_in(edition, SEED, Preset::Normal, Zone::Temperate, Scale::Planet, PlanetSize::Small, None);
         let wrap = gen.wrap();
-        let lap = wrap.circumference().expect("a planet");
-        // The range is [west, west + lap): the line is its east end.
-        let z = 0;
         let row = Row::of_block(z);
+        // The row's own ring: the equator's lap on a cylinder, the row's
+        // parallel on a globe (`Wrap::ring`).
+        let lap = wrap.ring(row).expect("a planet");
+        // The range is [west, west + lap): the line is its east end.
         let east = wrap.west(row) + lap;
         let floor = (east - REACH - 8..east + REACH + 8)
             .map(|x| gen.height_at(wrap.wrap_block(x, row), z).max(primitive_shared::worldgen::SEA_LEVEL))
@@ -78,7 +90,7 @@ impl Line {
     /// west, was the first one over the line, and looked for an hour like
     /// the line's fault. Twenty-four blocks from the feet is never more
     /// than two chunks east.
-    fn lay_walkway(&self, s: &mut Scenario, half: i32) {
+    pub(super) fn lay_walkway(&self, s: &mut Scenario, half: i32) {
         const STRETCH: i32 = 24;
         let (mut west, east) = (self.east - REACH, self.east + REACH);
         // Down to the ground under the first stretch: the walkway is a
@@ -93,7 +105,7 @@ impl Line {
         }
     }
 
-    fn feet(&self, x: f64) -> (f64, f64, f64) {
+    pub(super) fn feet(&self, x: f64) -> (f64, f64, f64) {
         (x, f64::from(self.floor) + 1.0, f64::from(self.z) + 0.5)
     }
 }
@@ -228,8 +240,14 @@ fn saddled_horse(s: &mut Scenario, x: i32, z: i32, floor: i32) -> primitive_shar
 /// both.
 #[test]
 fn two_players_either_side_of_the_date_line_see_each_other_and_the_same_ground() {
-    let line = Line::find();
-    let mut west = Scenario::with(planet_settings());
+    either_side_of_the_line(Line::find(), planet_settings());
+}
+
+/// The two players of `two_players_either_side_of_the_date_line_see_each_
+/// other_and_the_same_ground`, at `line` of a world made with `settings`:
+/// the cylinder's above, a globe's in `globe_tests`.
+pub(super) fn either_side_of_the_line(line: Line, settings: primitive_server::settings::ServerSettings) {
+    let mut west = Scenario::with(settings);
     let mut east = west.join("east");
     line.lay_walkway(&mut west, 2);
     // `west` stands at the east end of the range, looking east over the

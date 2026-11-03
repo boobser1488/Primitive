@@ -204,6 +204,87 @@ fn walking_over_the_date_line_is_never_flagged() {
     assert!(ac.check_chunk_request(over).is_allowed(), "a chunk over the date line was out of view");
 }
 
+/// **A Small globe with no search in it**: its origin and its seam given,
+/// as a save's file gives them (`WorldGen::with_origin`), so a test of the
+/// judge does not pay for a landing or a seam. The seam runs straight down
+/// a meridian a hundred degrees round; the judge never reads the ground.
+fn a_small_globe() -> World {
+    use primitive_shared::worldgen::{Edition, PlanetSize, Preset, Scale, SeamPath, WorldGen, WorldOrigin, Zone};
+    let origin = WorldOrigin {
+        planet_origin: (12_288, 0),
+        origin_degrees: 45,
+        landed: None,
+        edition: Edition::Globe,
+        seam: SeamPath::parse(&format!("100 0 {}", "4".repeat(179))),
+    };
+    let gen = WorldGen::with_origin(5, Preset::Normal, Zone::Temperate, Scale::Planet, PlanetSize::Small, origin);
+    World::from_generator(gen, (0, 0), 64)
+}
+
+/// **The anticheat's border in z is the end of the polar tube**: a body
+/// walking north up the tube is let walk to the pole and is put back where
+/// it stood when it steps past -- a wall, not a kick, and nothing on its
+/// score -- and the same at the south pole. A cylinder has no poles and
+/// keeps the lap border it always had.
+#[test]
+fn the_anticheat_border_in_z_is_the_end_of_the_tube() {
+    let world = a_small_globe();
+    let wrap = world.wrap();
+    let (north, south) = wrap.poles().expect("a globe has poles");
+    assert!(north < 0.0 && south > 0.0 && south - north > 0.4 * f64::from(wrap.circumference().unwrap()));
+    for (pole, toward) in [(north, -1.0), (south, 1.0)] {
+        let start = pole - toward * 2.0;
+        let mut ac = AntiCheat::new(cfg(), 8, (0.0, 80.0, start)).with_wrap(wrap);
+        let (mut z, mut stopped) = (start, None);
+        for seq in 1..40u32 {
+            std::thread::sleep(Duration::from_millis(20));
+            z += toward * 0.11;
+            match ac.check_transform(0.0, 80.0, z, true, seq, &world) {
+                Verdict::Allow => assert!((z - pole) * toward <= 0.0, "a step past the pole to {z} was let through"),
+                Verdict::Reject { reason, correction } => {
+                    assert!((z - pole) * toward > 0.0, "a step short of the pole, at {z}, was stopped: {reason}");
+                    let back = correction.expect("put back where it stood").2;
+                    assert!((back - pole) * toward <= 0.0, "put back past the pole, at {back}");
+                    stopped = Some(z);
+                    break;
+                }
+                Verdict::Kick(reason) => panic!("kicked at the pole: {reason}"),
+            }
+        }
+        assert!(stopped.is_some(), "a walk past the pole at {pole} was never stopped");
+        assert_eq!(ac.score(), 0.0, "the pole is a wall, not a violation");
+    }
+    use primitive_shared::worldgen::{PlanetSize, Preset, Scale, Zone};
+    let cylinder = World::with_planet(5, Preset::Test, Zone::Temperate, Scale::Planet, PlanetSize::Small, 64);
+    assert_eq!(cylinder.wrap().poles(), None, "a cylinder grew poles");
+}
+
+/// **A walk over a globe's date line is a walk at every latitude**, each
+/// row closed round its own ring (`Wrap::rings_about_home`): at sixty
+/// degrees the line is half that row's ring from home, half the equator's
+/// half, and a step over it is a stride to the judge.
+#[test]
+fn walking_over_a_globes_date_line_at_sixty_degrees_is_never_flagged() {
+    let world = a_small_globe();
+    let wrap = world.wrap();
+    let (north, south) = wrap.poles().expect("a globe has poles");
+    let z = (north + south) / 2.0 - (south - north) / 3.0;
+    let row = primitive_shared::wrap::Row::of(z);
+    let ring = f64::from(wrap.ring(row).expect("a ring"));
+    assert!(ring < 0.55 * f64::from(wrap.circumference().unwrap()), "the row at sixty degrees is {ring} round");
+    let east_end = f64::from(wrap.west(row)) + ring - 2.0;
+    let mut ac = AntiCheat::new(cfg(), 8, (east_end, 80.0, z)).with_wrap(wrap);
+    let mut x = east_end;
+    for seq in 1..40u32 {
+        std::thread::sleep(Duration::from_millis(20));
+        x = wrap.wrap(x + 0.11, row);
+        let verdict = ac.check_transform(x, 80.0, z, true, seq, &world);
+        assert!(verdict.is_allowed(), "a step over a globe's date line at {x} was flagged: {verdict:?}");
+    }
+    assert!(x < 0.0, "the walk never crossed the line: {x}");
+    assert_eq!(ac.total_violations, 0);
+}
+
 #[test]
 fn normal_walking_is_never_flagged() {
     let world = empty_world();

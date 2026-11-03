@@ -484,7 +484,7 @@ async fn run_connection(
         day_length_seconds: ctx.settings.day_length_seconds,
         planet: ctx.world.planet_size(),
         landing: ctx.world.landing(),
-        origin: ctx.world.origin(),
+        origin: ctx.world.origin().map(Box::new),
         grass: ctx.settings.grass_density,
         clock_jumps: ctx.clock.jumps(),
     });

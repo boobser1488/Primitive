@@ -82,6 +82,7 @@ const MAX_LEAN: i32 = 4;
 /// other, and then through as few cells of land as there are.
 const CLOSED: f64 = 1.0e12;
 
+
 /// A globe's seam: its longitude at every row of the grid. See the module
 /// note.
 #[derive(Debug, Clone, PartialEq)]
@@ -93,9 +94,109 @@ pub struct Seam {
     /// How many closed cells the path had to cross: nought where the sea
     /// let it through.
     drowned: u32,
+    /// The same path as it is kept and sent (`SeamPath`).
+    path: SeamPath,
+}
+
+/// **A seam as the world keeps it**: the grid column it crosses the first
+/// row at, and how far it leans at every row after, four bits a row. The
+/// search's path is whole cells of the grid and leans at most `MAX_LEAN` a
+/// row, so this is the whole of it and not an approximation: `Seam::of`
+/// rebuilds every longitude to the bit, which is what lets the server's
+/// file, the client's `Welcome` and a search made today agree on the cut to
+/// the block.
+///
+/// Stored in the origin file (`seam` line) and carried in
+/// `WorldOrigin::seam`, so **a world finds its seam once, when it is made,
+/// and never again**: the search may change -- step 3's did twice in a
+/// day -- and a world already played must not have its cut moved under a
+/// raft by a build that searches a little differently.
+///
+/// Rejected: the 180 longitudes as numbers. Twelve hundred bytes on every
+/// `Welcome` against ninety-eight, and a `WorldOrigin` that is no longer
+/// `Copy` -- every place a client holds the welcome would have to clone it
+/// -- to carry a path that was never anything but whole cells.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct SeamPath {
+    /// The grid column the seam crosses the northernmost row at, unwrapped
+    /// (it may stand a little outside 0 .. 360).
+    north: i16,
+    /// `Seam::drowned`.
+    drowned: u16,
+    /// Row `r + 1`'s lean from row `r`, plus `MAX_LEAN`, in the four bits
+    /// at `4 * (r % 16)` of word `r / 16`.
+    leans: [u64; LEAN_WORDS],
+}
+
+/// Enough words for a lean between every two rows at four bits each.
+const LEAN_WORDS: usize = (ROWS - 1).div_ceil(16);
+
+impl SeamPath {
+    /// The path through these unwrapped grid columns, one a row.
+    fn through(columns: &[i32], drowned: u32) -> Self {
+        let mut leans = [0u64; LEAN_WORDS];
+        for (row, pair) in columns.windows(2).enumerate() {
+            let lean = (pair[1] - pair[0]).clamp(-MAX_LEAN, MAX_LEAN) + MAX_LEAN;
+            leans[row / 16] |= (lean as u64) << (4 * (row % 16));
+        }
+        Self { north: columns[0] as i16, drowned: drowned.min(u32::from(u16::MAX)) as u16, leans }
+    }
+
+    /// The unwrapped grid column of every row. A lean past `MAX_LEAN` -- a
+    /// file or a message no search wrote -- is read as the most there is.
+    fn columns(&self) -> Vec<i32> {
+        let mut at = i32::from(self.north);
+        let mut columns = Vec::with_capacity(ROWS);
+        columns.push(at);
+        for row in 0..ROWS - 1 {
+            let nibble = ((self.leans[row / 16] >> (4 * (row % 16))) & 0xf) as i32;
+            at += (nibble - MAX_LEAN).clamp(-MAX_LEAN, MAX_LEAN);
+            columns.push(at);
+        }
+        columns
+    }
+
+    /// As the origin file writes it: `north drowned` and a digit a row,
+    /// the lean plus four.
+    pub fn to_text(&self) -> String {
+        let columns = self.columns();
+        let leans: String = columns.windows(2).map(|p| char::from(b'0' + (p[1] - p[0] + MAX_LEAN) as u8)).collect();
+        format!("{} {} {leans}", self.north, self.drowned)
+    }
+
+    /// `to_text` read back; `None` for anything it would not have written.
+    pub fn parse(text: &str) -> Option<Self> {
+        let mut words = text.split_whitespace();
+        let north: i16 = words.next()?.parse().ok()?;
+        let drowned: u16 = words.next()?.parse().ok()?;
+        let leans = words.next()?;
+        if words.next().is_some() || leans.len() != ROWS - 1 {
+            return None;
+        }
+        let mut columns = vec![i32::from(north)];
+        for digit in leans.bytes() {
+            let lean = i32::from(digit) - i32::from(b'0') - MAX_LEAN;
+            if !(-MAX_LEAN..=MAX_LEAN).contains(&lean) {
+                return None;
+            }
+            columns.push(columns[columns.len() - 1] + lean);
+        }
+        Some(Self::through(&columns, u32::from(drowned)))
+    }
 }
 
 impl Seam {
+    /// The seam a kept path draws: the longitudes as the search made them,
+    /// to the bit (`(column + 0.5) / COLUMNS`, as `find_seam` writes them).
+    pub fn of(path: SeamPath) -> Self {
+        let longitudes = path.columns().into_iter().map(|c| (f64::from(c) + 0.5) / COLUMNS as f64).collect();
+        Seam { longitudes, drowned: u32::from(path.drowned), path }
+    }
+
+    /// The path to keep and to send. See [`SeamPath`].
+    pub fn path(&self) -> SeamPath {
+        self.path
+    }
     /// Where the seam crosses a parallel, in laps east of the date line,
     /// 0 .. 1: read between the grid's rows, and straight on past the first
     /// and the last into the caps.
@@ -139,6 +240,12 @@ impl WorldGen {
         if !self.globe() || FINDING.with(std::cell::Cell::get) {
             return None;
         }
+        // **The world's own, where it has one**: read back from its origin
+        // file or its `Welcome` (`WorldGen::with_origin`), and never
+        // searched again. See `SeamPath`.
+        if let Some(kept) = &self.kept_seam {
+            return Some(kept.clone());
+        }
         let key = (self.key(), self.planet_origin);
         if let Some(seam) = LAST.with(|last| last.borrow().as_ref().filter(|(at, _)| *at == key).map(|(_, s)| s.clone())) {
             return Some(seam);
@@ -162,6 +269,34 @@ impl WorldGen {
         };
         LAST.with(|last| *last.borrow_mut() = Some((key, seam.clone())));
         Some(seam)
+    }
+
+    /// **Where the row of world z `gz` is cut**, in the world's own x and in
+    /// the server's range (`wrap`): the chunk edge where its local fields
+    /// meet themselves round the ring. `None` off a globe. For the
+    /// scenarios that row over it, and for a picture of it.
+    pub fn seam_x(&self, gz: i32) -> Option<i32> {
+        if !self.globe() {
+            return None;
+        }
+        let pz = gz.wrapping_add(self.planet_origin.1);
+        let x = self.cut_column(pz) - self.planet_origin.0;
+        Some(self.wrap().wrap_block(x, crate::wrap::Row::of_block(gz)))
+    }
+
+    /// **`ask`, with no seam asked for**: the cut falls back to the
+    /// meridian opposite home, as while a seam is being found. For the
+    /// landing searches (`WorldGen::laid_new_in`), which read a globe with
+    /// its origin not yet placed -- each origin is another key, and a
+    /// search that asked for the seam of the origin it was looking from
+    /// paid a whole seam's search for an origin it then moved, before the
+    /// world's own. The search reads the slow fields and the coast, which
+    /// no cut moves, and the copy of each column nearest its own meridian.
+    pub(super) fn without_seam<R>(ask: impl FnOnce() -> R) -> R {
+        let was = FINDING.with(|f| f.replace(true));
+        let answer = ask();
+        FINDING.with(|f| f.set(was));
+        answer
     }
 
     /// The column of planet row `pz` where its ring is cut: on a chunk edge,
@@ -211,15 +346,32 @@ impl WorldGen {
         ground > f64::from(SEA_LEVEL) && self.polar_cap(px, pz) <= 0.0
     }
 
-    /// The search of the module note.
-    fn find_seam(&self) -> Seam {
-        let Some(lap) = self.lap() else {
-            return Seam { longitudes: vec![0.5; ROWS], drowned: 0 };
-        };
+    /// **The land the seam keeps clear of**, a cell of the grid each, north
+    /// to south: the search's first half, and nearly all of its cost -- two
+    /// copies of some 55 000 cells, each a full read of the ground.
+    ///
+    /// Paid once in a world's life: the seam is kept in the origin file and
+    /// sent in `Welcome` (`SeamPath`), so a server opening a world and a
+    /// client joining it never search. Measured in `--profile quick` on a
+    /// Small globe, beside another agent's build: 9-13 s a seed on a quiet
+    /// run, 16 s on a busy one.
+    ///
+    /// Rejected, tried and measured: **a deep-sea screen**, the coast
+    /// spline's base (`coast_profile` of the continent and any ocean island)
+    /// twelve blocks under the sea taken as sea without laying the ground.
+    /// It halved the search (15.9 s to 7.7 on seed 1) and drew 66 cells of
+    /// land as sea; on seed 2 a column it called deep stands at 81 -- the
+    /// base is not the only term that lifts a column out of the sea. A seam
+    /// laid by a screen that can miss land is a seam that can run beside an
+    /// island, which is the one thing it is for. Rejected too: **a coarser
+    /// grid**. A cell of two degrees is 320 blocks of a Small globe, and the
+    /// kilometre's margin grows by two of them; and it would cut the reads
+    /// by four only on the planets where they cost least, since on the
+    /// Earth's a degree is already 111 km.
+    pub(super) fn seam_land(&self, lap: super::planet::Lap) -> Vec<bool> {
         let latitude = |row: usize| 90.0 - (row as f64 + 0.5) * 180.0 / ROWS as f64;
         let longitude = |column: usize| -180.0 + (column as f64 + 0.5) * 360.0 / COLUMNS as f64;
         let in_cap = |row: usize| latitude(row).abs() >= POLAR_CAP.0;
-        // The land, a band of rows a thread.
         let mut land = vec![false; ROWS * COLUMNS];
         let threads = std::thread::available_parallelism().map_or(1, |n| n.get()).min(ROWS);
         let band = ROWS.div_ceil(threads);
@@ -242,12 +394,26 @@ impl WorldGen {
                         // whose cut stood beside a hill of the other.
                         let ring = self.ring_of(pz) as i32;
                         let other = if px > self.planet_origin.0 { px - ring } else { px + ring };
-                        *slot = [px, other].into_iter().any(|px| self.ground_for_the_seam(px, pz));
+                        *slot = [px, other]
+                            .into_iter()
+                            .any(|px| self.ground_for_the_seam(px, pz));
                     }
                     FINDING.with(|f| f.set(false));
                 });
             }
         });
+        land
+    }
+
+    /// The search of the module note.
+    fn find_seam(&self) -> Seam {
+        let Some(lap) = self.lap() else {
+            return Seam::of(SeamPath::through(&[COLUMNS as i32 / 2; ROWS], 0));
+        };
+        let latitude = |row: usize| 90.0 - (row as f64 + 0.5) * 180.0 / ROWS as f64;
+        let in_cap = |row: usize| latitude(row).abs() >= POLAR_CAP.0;
+        // The land, a band of rows a thread.
+        let land = self.seam_land(lap);
         // Open: no land within `CLEAR_BLOCKS`, through a running count of
         // land along each row (closed round it).
         let cell = f64::from(lap.circumference()) / COLUMNS as f64;
@@ -339,19 +505,19 @@ impl WorldGen {
             .fold((0, f64::INFINITY), |best, (c, v)| if v < best.1 { (c, v) } else { best });
         let drowned = (total / CLOSED).floor() as u32;
         // Back from the south, unwrapped as it goes.
-        let mut unwrapped = vec![0.0; ROWS];
-        let mut at = f64::from(column);
+        let mut unwrapped = vec![0; ROWS];
+        let mut at = column;
         for row in (first..=last).rev() {
-            unwrapped[row] = (at + 0.5) / COLUMNS as f64;
+            unwrapped[row] = at;
             if row > first {
                 let before = from[row * COLUMNS + column.rem_euclid(COLUMNS as i32) as usize];
-                at += f64::from(before - column);
+                at += before - column;
                 column = before;
             }
         }
         let (north, south) = (unwrapped[first], unwrapped[last]);
         unwrapped[..first].fill(north);
         unwrapped[last + 1..].fill(south);
-        Seam { longitudes: unwrapped, drowned }
+        Seam::of(SeamPath::through(&unwrapped, drowned))
     }
 }

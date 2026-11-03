@@ -1961,6 +1961,12 @@ impl Server {
         self.ctx.rafts.lock().unwrap_or_else(|e| e.into_inner()).launch(body)
     }
 
+    /// Where the server has a raft: its body, or `None` for no such raft.
+    /// For the scenarios that hold a client's raft to the server's.
+    pub fn raft_body(&self, id: primitive_shared::protocol::EntityId) -> Option<primitive_shared::raft::Body> {
+        self.ctx.rafts.lock().unwrap_or_else(|e| e.into_inner()).get(id).map(|raft| raft.body)
+    }
+
     /// One step of the rot clock over every trap, snare and salt pan, now,
     /// in the weather the sky has -- the step the tick loop's rot pass takes
     /// four times a day (`fill_traps`). For the scenarios, which cannot wait
@@ -2431,6 +2437,7 @@ fn build_context_keyed(
         settings.world_scale,
         settings.world_planet,
         settings.world_landing,
+        settings.world_edition,
         settings.max_cached_chunks,
         world_dir.as_deref().filter(|_| keep_key),
     );

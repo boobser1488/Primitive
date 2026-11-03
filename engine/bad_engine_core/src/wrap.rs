@@ -274,6 +274,16 @@ impl Wrap {
         self.lap.is_some()
     }
 
+    /// **The block z of a globe's two poles**, north (the lesser) then
+    /// south: a quarter of the equator's lap either side of it, where the
+    /// polar tube ends. `None` off a globe, whose z runs on to the border
+    /// it always had. What the anticheat stops a body at.
+    pub fn poles(self) -> Option<(f64, f64)> {
+        let equator = f64::from(self.equator?);
+        let quarter = f64::from(self.blocks) / 4.0;
+        Some((equator - quarter, equator + quarter))
+    }
+
     /// Whether the rows are rings of their own parallels (`rings`).
     pub fn is_globe(self) -> bool {
         self.equator.is_some()
