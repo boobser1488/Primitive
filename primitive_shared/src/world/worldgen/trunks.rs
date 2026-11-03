@@ -51,6 +51,48 @@
 //! So a great river is where the country is big enough to make one, and it
 //! ends where its own land does.
 //!
+//! ## On a globe
+//!
+//! A globe's row is a ring of its parallel (`Wrap::rings`), shorter than
+//! the equator's lap, and its column `x` is a longitude only through
+//! `longitude_lap`. The lattice laid at columns of the lap, as it is on a
+//! cylinder, read a node past half a ring as a column of its row's ring --
+//! another longitude, country the row's other nodes had already read -- and
+//! counted a polar cell, a sixteenth of the ground of an equator's cell on
+//! Small, as much country as the equator's.
+//!
+//! So on a globe **the lattice is laid in longitude**: a node's `x` is its
+//! longitude in blocks of the equator (the *frame*), the same `columns`
+//! round every row, and
+//!
+//! * the country under a node is read at its row's column of that longitude
+//!   (`trunk_column`, the one way out of the frame);
+//! * a column asked about enters the frame through its longitude
+//!   (`trunk_frame`, the one way in: `trunk_reach` and `delta_at`), and is
+//!   never converted again past that;
+//! * every distance east-west -- a link's fall, the strait check's samples,
+//!   a mouth's fetch and bay, a column's distance to a link -- is the
+//!   frame's times the row's parallel over the equator (`trunk_squash`):
+//!   the ground's own blocks;
+//! * each node's country is counted at its row's share of an equator's cell
+//!   (`Drainage::unit`), so a basin is its area on the ball and a river
+//!   rising in the high north is no wider for its narrow cells;
+//! * the bend is read on the ball (`trunk_bend`).
+//!
+//! A column's distance to a link is measured in a chart of the ground round
+//! the column, the frame times the column's own row's squash. Rejected:
+//! **each node at its own row's column**, the links in the walked grid's
+//! blocks. The walked grid shears away from the landing meridian (the
+//! plan's "shear"), and a lattice laid on it leans with it: a river half a
+//! planet from home would have been drawn across the slant of the
+//! continents it drains, and its row-to-row neighbours a ring's difference
+//! apart at the far meridian. In the chart a river lies where its country
+//! is, as the slow fields read it.
+//!
+//! On a cylinder the squash is one, the unit is one, and the frame is the
+//! column: every number the lattice made is the number it made before
+//! (`every_older_edition_draws_its_chunks_to_the_block_as_before`).
+//!
 //! ## How the networks nest into it
 //!
 //! `drainage_ground` -- the country the networks fall by -- has these
@@ -115,6 +157,13 @@ use super::{hash2, smoothstep, WorldGen, WorldKey, SEA_LEVEL};
 /// laid at the finest (128 round), every larger one at this many.
 const SPACING_LEAST: i32 = 4 * super::catchments::NODE;
 const COLUMNS_MOST: i32 = 256;
+
+/// A cell of the equator's ground in a globe's counts (`Drainage::unit`):
+/// fine enough that the least ring's cells (a sixteenth of the equator's on
+/// Small) still count sixty-four, and coarse enough that the Earth's whole
+/// lattice, thirty-two thousand nodes at a thousand and twenty-four, is under
+/// a hundredth of a `u32`.
+pub(super) const GLOBE_UNIT: u32 = 1024;
 
 /// How much country -- square kilometres -- a great river starts at, and at
 /// how much it is the widest the Earth's orders have. **One and a half, and
@@ -246,9 +295,15 @@ pub(super) struct Drainage {
     spacing: f64,
     /// The planet row of the lattice's southern edge: the south pole.
     south: f64,
-    /// `START_KM2` and `FULL_KM2` in this lattice's nodes.
+    /// `START_KM2` and `FULL_KM2` in this lattice's nodes, counted in
+    /// `unit`s.
     start: u32,
     full: u32,
+    /// What one cell of the equator's ground counts for in a node's `area`:
+    /// one on a cylinder, where every cell is that much ground, and
+    /// `GLOBE_UNIT` on a globe, where a cell of a row counts `GLOBE_UNIT`
+    /// times its parallel's share of the equator (see "On a globe").
+    unit: u32,
     /// How many cells round its own a column looks for a link.
     look: i32,
     nodes: Vec<Basin>,
@@ -364,6 +419,19 @@ impl WorldGen {
         let cell_km2 = (spacing / 1000.0).powi(2);
         let start = ((START_KM2 / cell_km2).ceil() as u32).max(START_NODES);
         let full = ((FULL_KM2 / cell_km2).ceil() as u32).max(FULL_NODES).max(start * 2);
+        // **What a cell of each row is, on the ground** (see "On a
+        // globe"): its parallel's share of the equator, and what it counts
+        // for in the basins. One and one on a cylinder, so its counts and
+        // its geometry are the ones they always were, to the bit.
+        let globe = self.globe();
+        let unit = if globe { GLOBE_UNIT } else { 1 };
+        let (start, full) = (start * unit, full * unit);
+        let squash: Vec<f64> = (0..rows).map(|k| self.trunk_squash(south + (f64::from(k) + 0.5) * spacing)).collect();
+        let weight: Vec<u32> = squash
+            .iter()
+            .map(|&s| if globe { ((s * f64::from(GLOBE_UNIT)).round() as u32).max(1) } else { 1 })
+            .collect();
+        let squash = &squash;
         let places: Vec<(f64, f64)> = (0..rows)
             .flat_map(|k| (0..columns).map(move |i| (i, k)))
             .map(|(i, k)| {
@@ -376,7 +444,7 @@ impl WorldGen {
             })
             .collect();
         let raw = in_parallel(&places, |&(x, z)| {
-            let gx = (x.round() as i64).rem_euclid(i64::from(circumference)) as i32;
+            let gx = self.trunk_column(x, z);
             let gz = z.round() as i32;
             self.with_exact_slow_forgotten(gx, gz, || (self.broad_ground(gx, gz), self.polar_cap(gx, gz) >= ON_THE_CAP))
         });
@@ -413,13 +481,21 @@ impl WorldGen {
         let crossings = in_parallel(&pairs, |&(index, _, next)| {
             let ((ax, az), (bx, bz)) = (places[index], places[next]);
             let dx = (bx - ax + lapped / 2.0).rem_euclid(lapped) - lapped / 2.0;
-            let length = dx.hypot(bz - az);
+            let s = 0.5 * (squash[index / columns as usize] + squash[next / columns as usize]);
+            let length = (dx * s).hypot(bz - az);
             let samples = ((length / f64::from(SLOW_STEP)).ceil() as i32).clamp(2, WET_SAMPLES);
             (1..samples).any(|s| {
                 let t = f64::from(s) / f64::from(samples);
                 let snap = |v: f64| (v / f64::from(SLOW_STEP)).round() as i32 * SLOW_STEP;
-                let gx = snap(ax + dx * t).rem_euclid(circumference);
                 let gz = snap(az + (bz - az) * t);
+                // On a globe the point's longitude is taken to its own
+                // row's column first: snapped as a column of the lap, it
+                // would be another longitude past half a ring.
+                let gx = if globe {
+                    snap(f64::from(self.trunk_column(ax + dx * t, f64::from(gz))))
+                } else {
+                    snap(ax + dx * t).rem_euclid(circumference)
+                };
                 self.shore_base(gx, gz) <= f64::from(SEA_LEVEL) + SHORE
             })
         });
@@ -487,6 +563,9 @@ impl WorldGen {
                 delta: NO_MOUTH,
             })
             .collect();
+        for (index, node) in nodes.iter_mut().enumerate() {
+            node.area = weight[index / columns as usize];
+        }
         for index in 0..count {
             if sea[index] {
                 continue;
@@ -496,10 +575,12 @@ impl WorldGen {
             for (d, next) in neighbours(index) {
                 let there = &nodes[next];
                 // The lap's seam: the neighbour's x a lap away, measured
-                // the short way round.
+                // the short way round -- and on a globe, east-west in the
+                // blocks of the two rows' parallels, not of the equator's.
                 let lapped = f64::from(circumference);
                 let dx = (there.x - here.x + lapped / 2.0).rem_euclid(lapped) - lapped / 2.0;
-                let fall = (here.ground - there.ground) / dx.hypot(there.z - here.z);
+                let s = 0.5 * (squash[index / columns as usize] + squash[next / columns as usize]);
+                let fall = (here.ground - there.ground) / (dx * s).hypot(there.z - here.z);
                 if fall > best.0 {
                     best = (fall, d as u8);
                 }
@@ -534,15 +615,19 @@ impl WorldGen {
             nodes[index].drawn = true;
             let (i, k) = ((index as i32) % columns, (index as i32) / columns);
             for dk in -ring..=ring {
-                for di in -ring..=ring {
-                    let kk = k + dk;
-                    if (0..rows).contains(&kk) {
-                        nodes[(kk * columns + (i + di).rem_euclid(columns)) as usize].near = true;
-                    }
+                let kk = k + dk;
+                if !(0..rows).contains(&kk) {
+                    continue;
+                }
+                // A row's cells are its parallel's share of a cell wide:
+                // as many more of them east and west as it is narrower.
+                let wide = widen(ring, squash[kk as usize], columns);
+                for di in -wide..=wide {
+                    nodes[(kk * columns + (i + di).rem_euclid(columns)) as usize].near = true;
                 }
             }
         }
-        let mouths = self.great_mouths(&mut nodes, &raw, (columns, rows, south), spacing, (start, full), circumference);
+        let mouths = self.great_mouths(&mut nodes, &raw, (columns, rows, south), spacing, (start, full), (circumference, squash, &weight));
         Drainage {
             columns,
             rows,
@@ -550,6 +635,7 @@ impl WorldGen {
             south,
             start,
             full,
+            unit,
             look,
             nodes,
             lap: f64::from(circumference),
@@ -568,9 +654,10 @@ impl WorldGen {
         (columns, rows, south): (i32, i32, f64),
         spacing: f64,
         (start, full): (u32, u32),
-        circumference: i32,
+        (circumference, squash, weight): (i32, &[f64], &[u32]),
     ) -> Vec<Mouth> {
         let lap = f64::from(circumference);
+        let row = |index: usize| index / columns as usize;
         let sea = f64::from(SEA_LEVEL);
         let share = |area: u32| {
             let span = (f64::from(full) / f64::from(start)).ln();
@@ -586,7 +673,7 @@ impl WorldGen {
         };
         let wet = |q: (f64, f64)| {
             let (rx, rz) = self.trunk_unbend(spacing, q.0, q.1);
-            self.shore_base(wrap(rx), rz.round() as i32)
+            self.shore_base(self.trunk_column(rx, rz), rz.round() as i32)
         };
         // **What each great river carries down**: the rain over its basin
         // and how high the basin stands, gathered down the drawn network
@@ -599,7 +686,7 @@ impl WorldGen {
             let nodes = &*nodes;
             super::catchments::in_parallel(&drawn, |&i| {
                 let n = nodes[i];
-                self.humidity(wrap(n.x), n.z.round() as i32)
+                self.humidity(self.trunk_column(n.x, n.z), n.z.round() as i32)
             })
         };
         let mut fed = vec![0u32; nodes.len()];
@@ -653,10 +740,15 @@ impl WorldGen {
                 continue;
             }
             let (ax, az) = (node.x, node.z);
+            // East-west in the blocks of the river's own parallel (one on a
+            // cylinder): the way out, the fetch and the bay are the ground's
+            // own directions and distances, and only `cell_at` is in the
+            // lattice's longitude.
+            let s = squash[row(index)];
             let dx = (nodes[down].x - ax + lap / 2.0).rem_euclid(lap) - lap / 2.0;
             let dz = nodes[down].z - az;
-            let length = dx.hypot(dz);
-            let along = (dx / length, dz / length);
+            let length = (dx * s).hypot(dz);
+            let along = (dx * s / length, dz / length);
             // **The fetch**: open water along each heading out to sea, in
             // links, to `FETCH` -- read from the river's last node of land.
             // **Past an island, not stopped by one**: a swell bends round a
@@ -670,7 +762,7 @@ impl WorldGen {
                 let (mut open, mut ashore) = (0, 0);
                 for step in 1..=FETCH {
                     let r = f64::from(step) * spacing;
-                    if cell_at(ax + way.0 * r, az + way.1 * r).is_some_and(open_sea) {
+                    if cell_at(ax + way.0 * r / s, az + way.1 * r).is_some_and(open_sea) {
                         open += 1;
                         ashore = 0;
                     } else {
@@ -705,7 +797,7 @@ impl WorldGen {
             // into a funnel -- open water ahead, land close on both hands --
             // and over a broad shallow shelf; an amphidromic point (a place
             // the tide wheels round and hardly rises) is the roll.
-            let ocean = smoothstep(0.15, 0.8, self.reach_of_sea(down, nodes, columns, rows));
+            let ocean = smoothstep(0.15, 0.8, self.reach_of_sea(down, nodes, (columns, rows), weight));
             //
             // **The funnel is a bay's widths**, read across the river's way
             // out at one and at four links: open water to either hand until
@@ -716,12 +808,12 @@ impl WorldGen {
             // is land at once -- and read every straight coast as a funnel.
             let ahead = fetch(0.0).0;
             let width = |out: f64| {
-                let centre = (ax + along.0 * out * spacing, az + along.1 * out * spacing);
+                let centre = (ax + along.0 * out * spacing / s, az + along.1 * out * spacing);
                 let side = |hand: f64| {
                     (1..=BAY_SIDE)
                         .take_while(|&step| {
                             let r = f64::from(step) * spacing * hand;
-                            cell_at(centre.0 - along.1 * r, centre.1 + along.0 * r).is_some_and(open_sea)
+                            cell_at(centre.0 - along.1 * r / s, centre.1 + along.0 * r).is_some_and(open_sea)
                         })
                         .count() as f64
                 };
@@ -746,6 +838,7 @@ impl WorldGen {
         for (index, down, along, flow, supply, wave, tide) in judged {
             let node = nodes[index];
             let (ax, az) = (node.x, node.z);
+            let s = squash[row(index)];
             let dx = (nodes[down].x - ax + lap / 2.0).rem_euclid(lap) - lap / 2.0;
             let dz = nodes[down].z - az;
             // Where the line meets the coast: the first point along the
@@ -759,7 +852,7 @@ impl WorldGen {
                     break;
                 }
             }
-            let arc = self.planet_continents(wrap(ax), az.round() as i32).map_or(0.0, |c| c.arc);
+            let arc = self.planet_continents(self.trunk_column(ax, az), az.round() as i32).map_or(0.0, |c| c.arc);
             let half_width = RiverOrder::trunk_between(flow).half_width;
             let low = raw[index] < sea + LOW_COAST;
             let Judged { mut kind, form } = judge_mouth(Shore { flow, arc, low, supply, wave, tide });
@@ -803,7 +896,7 @@ impl WorldGen {
                         let point = |r: f64, aside: f64| {
                             let (sin, cos) = f64::sin_cos(aside);
                             let w = (way.0 * cos - way.1 * sin, way.0 * sin + way.1 * cos);
-                            (apex.0 + w.0 * r, apex.1 + w.1 * r)
+                            (apex.0 + w.0 * r / s, apex.1 + w.1 * r)
                         };
                         let out = (13..=22).map(|tenth| reach * f64::from(tenth) / 10.0).find(|&r| {
                             [r, r + 0.1 * reach].iter().all(|&r| wet(point(r, 0.0)) <= sea - 2.0)
@@ -844,13 +937,14 @@ impl WorldGen {
                 let span = ((reach * 1.8 + spacing * LINK_BEND.1 + MEANDER.1) / spacing).ceil() as i32 + 2;
                 let (i, k) = ((index as i32) % columns, (index as i32) / columns);
                 for dk in -span..=span {
-                    for di in -span..=span {
-                        let kk = k + dk;
-                        if (0..rows).contains(&kk) {
-                            let cell = (kk * columns + (i + di).rem_euclid(columns)) as usize;
-                            if nodes[cell].delta == NO_MOUTH {
-                                nodes[cell].delta = at;
-                            }
+                    let kk = k + dk;
+                    if !(0..rows).contains(&kk) {
+                        continue;
+                    }
+                    for di in -widen(span, squash[kk as usize], columns)..=widen(span, squash[kk as usize], columns) {
+                        let cell = (kk * columns + (i + di).rem_euclid(columns)) as usize;
+                        if nodes[cell].delta == NO_MOUTH {
+                            nodes[cell].delta = at;
                         }
                     }
                 }
@@ -895,8 +989,12 @@ impl WorldGen {
     /// inland sea -- the Mediterranean, the Black Sea, the Baltic -- has
     /// next to none, and the Nile, the Danube and the Volga built their
     /// deltas there for that reason as much as any other.
-    fn reach_of_sea(&self, from: usize, nodes: &[Basin], columns: i32, rows: i32) -> f64 {
-        let enough = ((columns * rows) as f64 * OCEAN_SHARE).ceil() as usize;
+    ///
+    /// On a globe a node counts its row's `weight`, as the basins do: a
+    /// polar sea of narrow cells is not an ocean for having many of them.
+    fn reach_of_sea(&self, from: usize, nodes: &[Basin], (columns, rows): (i32, i32), weight: &[u32]) -> f64 {
+        let total: u64 = weight.iter().map(|&w| u64::from(w)).sum::<u64>() * columns as u64;
+        let enough = (total as f64 * OCEAN_SHARE).ceil() as u64;
         let open = |n: &Basin| n.sea && !n.ice && n.ground <= f64::from(SEA_LEVEL) + OUTLET;
         if !open(&nodes[from]) {
             return 0.0;
@@ -906,11 +1004,11 @@ impl WorldGen {
         seen[from] = true;
         let mut count = 0;
         while let Some(index) = queue.pop_front() {
-            count += 1;
+            let (i, k) = ((index as i32) % columns, (index as i32) / columns);
+            count += u64::from(weight[k as usize]);
             if count >= enough {
                 return 1.0;
             }
-            let (i, k) = ((index as i32) % columns, (index as i32) / columns);
             for (dx, dz) in [(1, 0), (-1, 0), (0, 1), (0, -1)] {
                 let kk = k + dz;
                 if !(0..rows).contains(&kk) {
@@ -929,14 +1027,21 @@ impl WorldGen {
     /// Where a planet column stands to the nearest great river, or `None`
     /// where no great river's valley could reach it. Remembered for the
     /// last column.
+    ///
+    /// **The one way in from a column** (with `delta_at`): the column is
+    /// taken to the lattice's frame here (`trunk_frame`) and nowhere after,
+    /// so no answer is a longitude converted twice. On a globe the column is
+    /// the caller's as it stands -- a column taken round the equator's lap
+    /// first is another longitude of its row.
     pub(super) fn trunk_reach(&self, gx: i32, gz: i32) -> Option<Reach> {
-        let key = (self.key(), self.wrap_x(gx), gz);
+        let gx = if self.globe() { gx } else { self.wrap_x(gx) };
+        let key = (self.key(), gx, gz);
         if let Some((at, reach)) = LAST.with(std::cell::Cell::get) {
             if at == key {
                 return reach;
             }
         }
-        let reach = self.trunk_reach_exact(self.wrap_x(gx), gz);
+        let reach = self.trunk_reach_exact(self.trunk_frame(gx, gz), f64::from(gz), self.trunk_squash(f64::from(gz)));
         LAST.with(|last| last.set(Some((key, reach))));
         reach
     }
@@ -965,14 +1070,28 @@ impl WorldGen {
     /// How far the great rivers' line is pushed about at a planet column:
     /// once at the size of a link and once at a meander's (`LINK_BEND`,
     /// `MEANDER`).
+    ///
+    /// `(x, z)` is in the lattice's frame and the push is in blocks of the
+    /// ground. **On a globe the noise is read on the ball**, so a meander is
+    /// as long east-west as north-south at every latitude: read in the
+    /// frame, whose east-west is the equator's, a sixtieth parallel's
+    /// meanders would be half as long across as along.
     fn trunk_bend(&self, spacing: f64, x: f64, z: f64) -> (f64, f64) {
         let Some(lap) = self.lap() else {
             return (0.0, 0.0);
         };
+        let ball = self.globe().then(|| {
+            let longitude = x / f64::from(lap.circumference()) * std::f64::consts::TAU;
+            super::plates::ball_point(longitude, self.degrees_north(z.round() as i32).to_radians())
+        });
+        let read = |frequency: f64, shift: (f64, f64)| match ball {
+            Some(point) => lap.noise_on_ball(&self.warp_noise, point, frequency, shift),
+            None => lap.noise2(&self.warp_noise, x, z, frequency, shift),
+        };
         let bend = |wavelength: f64, depth: f64, shift: f64| {
             (
-                lap.noise2(&self.warp_noise, x, z, 1.0 / wavelength, (shift, -shift)) * depth,
-                lap.noise2(&self.warp_noise, x, z, 1.0 / wavelength, (-shift - 37.0, shift + 53.0)) * depth,
+                read(1.0 / wavelength, (shift, -shift)) * depth,
+                read(1.0 / wavelength, (-shift - 37.0, shift + 53.0)) * depth,
             )
         };
         let link = bend(spacing * LINK_BEND.0, spacing * LINK_BEND.1, 1_301.0);
@@ -983,20 +1102,27 @@ impl WorldGen {
     /// The planet column whose bent place is `(x, z)`: the bend undone, by
     /// asking the bend where it was a few times over. For the mouths, which
     /// are laid on the bent line and judged on the real ground.
+    /// In the lattice's frame, both ways.
     pub(super) fn trunk_unbend(&self, spacing: f64, x: f64, z: f64) -> (f64, f64) {
         let (mut px, mut pz) = (x, z);
         for _ in 0..10 {
             let (bx, bz) = self.trunk_bend(spacing, px, pz);
-            (px, pz) = (x - bx, z - bz);
+            (px, pz) = (x - bx / self.trunk_squash(pz), z - bz);
         }
         (px, pz)
     }
 
-    fn trunk_reach_exact(&self, gx: i32, gz: i32) -> Option<Reach> {
+    /// `trunk_reach` at a point of the lattice's frame, `squash` its row's
+    /// (`trunk_squash`). Everything past the cull is measured in a chart of
+    /// the ground round the column: the frame's x times `squash`, so a
+    /// distance, a width and the way to the water (`Reach::toward`) are
+    /// blocks of the column's own row -- the walked grid's -- and
+    /// `trunk_mouth` steps by them as they are.
+    fn trunk_reach_exact(&self, x: f64, z: f64, squash: f64) -> Option<Reach> {
         self.lap()?;
         let drainage = self.drainage();
         let spacing = drainage.spacing;
-        let (x, z) = (f64::from(gx), f64::from(gz));
+        let s = squash;
         // A cheap first look, unbent: no drawn link anywhere near.
         let (ci, ck) = (
             (x / spacing).floor() as i32,
@@ -1006,16 +1132,18 @@ impl WorldGen {
             return None;
         }
         let (bx, bz) = self.trunk_bend(spacing, x, z);
-        let p = (x + bx, z + bz);
+        let p = (x + bx / s, z + bz);
         let (ci, ck) = (
             (p.0 / spacing).floor() as i32,
             ((p.1 - drainage.south) / spacing).floor() as i32,
         );
+        let p = (p.0 * s, p.1);
         let mut best: Option<(f64, Reach)> = None;
         let mut carve = f64::INFINITY;
         let look = drainage.look + 1;
+        let look_x = widen(look, s, drainage.columns);
         for dk in -look..=look {
-            for di in -look..=look {
+            for di in -look_x..=look_x {
                 let (ni, nk) = (ci + di, ck + dk);
                 let Some((node, shift)) = drainage.at(ni, nk) else {
                     continue;
@@ -1027,8 +1155,8 @@ impl WorldGen {
                 let Some((down, down_shift)) = drainage.at(ni + lx, nk + lz) else {
                     continue;
                 };
-                let here = (node.x + shift, node.z);
-                let there = (down.x + down_shift, down.z);
+                let here = ((node.x + shift) * s, node.z);
+                let there = ((down.x + down_shift) * s, down.z);
                 let into = mid(here, there);
                 let s_here = drainage.share(node.area);
                 let below = if down.drawn || down.down == NO_LINK { down.area } else { node.area };
@@ -1052,7 +1180,7 @@ impl WorldGen {
                 pieces[1] = Some(if round {
                     let (mx, mz) = AROUND[down.down as usize];
                     let (after, after_shift) = drainage.at(ni + lx + mx, nk + lz + mz).expect("a node below");
-                    let out = mid(there, (after.x + after_shift, after.z));
+                    let out = mid(there, ((after.x + after_shift) * s, after.z));
                     let s_after = drainage.share(if after.drawn || after.down == NO_LINK { after.area } else { down.area });
                     let s_out = lerp(s_down, s_after, 0.5);
                     let g_out = lerp(down.ground, after.ground, 0.5);
@@ -1074,8 +1202,8 @@ impl WorldGen {
                     // The funnel of an estuary, widest at its apex and
                     // narrowing upstream over `FUNNEL_LENGTH`.
                     let funnel = mouth.map_or(1.0, |m| {
-                        let dx = near.point.0 - m.apex.0;
-                        let dx = (dx + drainage.lap / 2.0).rem_euclid(drainage.lap) - drainage.lap / 2.0;
+                        let dx = near.point.0 / s - m.apex.0;
+                        let dx = ((dx + drainage.lap / 2.0).rem_euclid(drainage.lap) - drainage.lap / 2.0) * s;
                         let away = dx.hypot(near.point.1 - m.apex.1);
                         1.0 + (FUNNEL_WIDEST - 1.0) * (-away / FUNNEL_LENGTH).exp()
                     });
@@ -1125,15 +1253,17 @@ impl WorldGen {
         self.lap()?;
         let drainage = self.drainage();
         let spacing = drainage.spacing;
-        let (x, z) = (f64::from(self.wrap_x(gx)), f64::from(gz));
+        let gx = if self.globe() { gx } else { self.wrap_x(gx) };
+        let (x, z) = (self.trunk_frame(gx, gz), f64::from(gz));
+        let s = self.trunk_squash(z);
         let (ci, ck) = ((x / spacing).floor() as i32, ((z - drainage.south) / spacing).floor() as i32);
         let (cell, _) = drainage.at(ci, ck)?;
         let mouth = drainage.mouths.get(usize::from(cell.delta))?;
         // In the great rivers' own bent frame, so the main distributary is
         // the great river's own line out to the sea.
         let (bx, bz) = self.trunk_bend(spacing, x, z);
-        let (px, pz) = (x + bx, z + bz);
-        let dx = (px - mouth.apex.0 + drainage.lap / 2.0).rem_euclid(drainage.lap) - drainage.lap / 2.0;
+        let (px, pz) = (x + bx / s, z + bz);
+        let dx = ((px - mouth.apex.0 + drainage.lap / 2.0).rem_euclid(drainage.lap) - drainage.lap / 2.0) * s;
         let dz = pz - mouth.apex.1;
         let r = dx.hypot(dz);
         let reach = mouth.reach;
@@ -1209,7 +1339,7 @@ impl WorldGen {
                 }
                 let (lx, lz) = AROUND[node.down as usize];
                 let (down, shift) = drainage.at(i + lx, k + lz).expect("a node below");
-                out.push(((node.x, node.z), (down.x + shift, down.z), f64::from(node.area) * km2));
+                out.push(((node.x, node.z), (down.x + shift, down.z), f64::from(node.area) * km2 / f64::from(drainage.unit)));
             }
         }
         out
@@ -1250,6 +1380,42 @@ impl WorldGen {
     #[cfg(test)]
     pub(super) fn drainage_fresh(&self) -> Drainage {
         self.build_drainage()
+    }
+
+    /// **The external way in**: a planet column's x in the lattice's frame
+    /// (see "On a globe"). The column itself, taken round the lap, on a
+    /// cylinder; on a globe its longitude (`longitude_lap`) in blocks of the
+    /// equator. Called once per question, by `trunk_reach` and `delta_at`.
+    pub(super) fn trunk_frame(&self, gx: i32, gz: i32) -> f64 {
+        match self.lap() {
+            Some(lap) if self.globe() => self.longitude_lap(f64::from(gx), gz) * f64::from(lap.circumference()),
+            _ => f64::from(self.wrap_x(gx)),
+        }
+    }
+
+    /// **The internal way out**: the planet column at a point of the
+    /// lattice's frame, for reading the country there. Rounded and taken
+    /// round the lap on a cylinder, as the lattice always read it; on a
+    /// globe the column of the point's own row at its longitude
+    /// (`column_of_longitude`), the copy nearest the landing meridian.
+    pub(super) fn trunk_column(&self, x: f64, z: f64) -> i32 {
+        let circumference = self.circumference().unwrap_or(1);
+        if self.globe() {
+            let longitude = x / f64::from(circumference);
+            return self.column_of_longitude(longitude.rem_euclid(1.0), z.round() as i32).round() as i32;
+        }
+        (x.round() as i64).rem_euclid(i64::from(circumference)) as i32
+    }
+
+    /// How much of the equator's length a planet row's parallel is: the
+    /// east-west blocks of the ground in a block of the lattice's frame.
+    /// Exactly one on a cylinder, so every product and quotient by it there
+    /// is the number it multiplies.
+    pub(super) fn trunk_squash(&self, z: f64) -> f64 {
+        match self.lap() {
+            Some(lap) if self.globe() => self.ring_of(z.round() as i32) / f64::from(lap.circumference()),
+            _ => 1.0,
+        }
     }
 }
 
@@ -1551,6 +1717,17 @@ pub(super) fn delta_column(mouth: &Mouth, r: f64, angle: f64, noise: impl Fn(f64
         channel: channel * side,
         bed: sea - DISTRIBUTARY_DEPTH,
         inside: (1.0 - smoothstep(0.85 * rim, rim, r)) * side,
+    }
+}
+
+/// `cells` of the equator's lattice, as cells of a row whose parallel is
+/// `squash` of the equator: as many more as the row is narrower, and never
+/// more than half the row round. `cells` itself on a cylinder.
+fn widen(cells: i32, squash: f64, columns: i32) -> i32 {
+    if squash >= 1.0 {
+        cells
+    } else {
+        ((f64::from(cells) / squash).ceil() as i32).min(columns / 2 + 1)
     }
 }
 

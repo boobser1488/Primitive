@@ -12,9 +12,18 @@ use crate::types::{
 /// A small planet of the newest edition, cut nowhere: its graph is asked in
 /// the planet's own blocks.
 fn drained(seed: u32) -> WorldGen {
-    WorldGen::planet_only(seed, Preset::Normal, Zone::Temperate, PlanetSize::Small)
-        .in_edition(Edition::Catchments)
+    drained_in(seed, Edition::Catchments)
 }
+
+/// `drained` in an edition: the great rivers' tests run on the globe too.
+fn drained_in(seed: u32, edition: Edition) -> WorldGen {
+    WorldGen::planet_only(seed, Preset::Normal, Zone::Temperate, PlanetSize::Small).in_edition(edition)
+}
+
+/// The seeds and editions the great rivers' graph is held to: two small
+/// planets, as a cylinder and as a globe (`trunks`, "On a globe").
+const RIVER_PLANETS: [(u32, Edition); 4] =
+    [(1337, Edition::Catchments), (42, Edition::Catchments), (1337, Edition::Globe), (42, Edition::Globe)];
 
 /// The regions of a small planet's lap along the temperate row and the rows
 /// either side, with how many of their nodes flow: the land the tests walk.
@@ -836,8 +845,8 @@ fn whole_palette(biome: Biome) -> [u8; 3] {
 /// ashore on the next island where they had left the last.
 #[test]
 fn every_great_river_runs_to_the_sea_of_its_own_land_and_never_across_one() {
-    for seed in [1337, 42] {
-        let gen = drained(seed);
+    for (seed, edition) in RIVER_PLANETS {
+        let gen = drained_in(seed, edition);
         let nodes = gen.trunk_nodes();
         let mut rivers = 0;
         let mut mouths = std::collections::HashSet::new();
@@ -920,30 +929,43 @@ fn the_polar_ice_has_no_river_on_it_and_no_range_through_it() {
 /// Sampled every thirty-two blocks of every link of two small planets.
 #[test]
 fn no_great_river_cell_lies_in_the_sea_between_two_lands() {
-    for seed in [1337, 42] {
-        let gen = drained(seed);
-        let lap = gen.circumference().unwrap();
+    for (seed, edition) in RIVER_PLANETS {
+        let gen = drained_in(seed, edition);
         let (mut sampled, mut at_sea, mut lagoons) = (0, 0, 0);
         for (from, to, _) in gen.trunk_links() {
-            let length = (to.0 - from.0).hypot(to.1 - from.1);
+            // A link is in the lattice's frame (`trunks`, "On a globe"):
+            // its length is the ground's, east-west by its row's parallel,
+            // and a point of it is read at its row's column.
+            let squash = gen.trunk_squash(from.1);
+            let length = ((to.0 - from.0) * squash).hypot(to.1 - from.1);
             let steps = (length / 32.0).ceil() as i32;
             // The link's own end is where it meets the next; a link that
             // ends in the sea is a mouth, and may run out to its node.
-            let ends_at_sea = gen.broad_ground(
-                (to.0.round() as i32).rem_euclid(lap),
-                to.1.round() as i32,
-            ) <= f64::from(SEA_LEVEL) + 0.5;
+            let ends_at_sea = gen.broad_ground(gen.trunk_column(to.0, to.1), to.1.round() as i32) <= f64::from(SEA_LEVEL) + 0.5;
             let mut run = 0;
             for s in 0..=steps {
                 let t = f64::from(s) / f64::from(steps.max(1));
                 let (x, z) = (from.0 + (to.0 - from.0) * t, from.1 + (to.1 - from.1) * t);
-                let ground = gen.broad_ground((x.round() as i32).rem_euclid(lap), z.round() as i32);
+                let ground = gen.broad_ground(gen.trunk_column(x, z), z.round() as i32);
                 sampled += 1;
                 if ground < f64::from(SEA_LEVEL) - 4.0 {
                     at_sea += 1;
                     run += 1;
                     if !ends_at_sea && run == 1 {
                         lagoons += 1;
+                    }
+                    if !(ends_at_sea || run < 2) {
+                        let (tx, tz) = (gen.trunk_column(to.0, to.1), to.1.round() as i32);
+                        let exact = gen.with_exact_slow_forgotten(tx, tz, || gen.broad_ground(tx, tz));
+                        let shores: Vec<String> = (0..=12)
+                            .map(|s| {
+                                let t = f64::from(s) / 12.0;
+                                let (x, z) = (from.0 + (to.0 - from.0) * t, from.1 + (to.1 - from.1) * t);
+                                let (gx, gz) = (gen.trunk_column(x, z), z.round() as i32);
+                                format!("{:.1}/{:.1}", gen.shore_base(gx, gz), gen.broad_ground(gx, gz))
+                            })
+                            .collect();
+                        println!("from {from:?} to {to:?} squash {squash:.3}, the end exact {exact:.1}, shore/broad {shores:?}");
                     }
                     assert!(
                         ends_at_sea || run < 2,
@@ -955,7 +977,7 @@ fn no_great_river_cell_lies_in_the_sea_between_two_lands() {
             }
         }
         assert!(sampled > 1000, "seed {seed}: {sampled} samples");
-        println!("seed {seed}: {at_sea} of {sampled} samples of great river at sea, {lagoons} of them single samples on a link between lands");
+        println!("seed {seed} {edition:?}: {at_sea} of {sampled} samples of great river at sea, {lagoons} of them single samples on a link between lands");
 
     }
 }

@@ -448,6 +448,89 @@ fn the_polar_caps_edge_has_no_step_at_the_meridian_opposite_home() {
     assert!(worst < 0.2, "the cap steps by {worst:.2} of the sheet across the far meridian");
 }
 
+/// **The great rivers on a globe's lattice all reach the sea, and the
+/// lattice is the ball's** (`trunks`, "On a globe"), on two small globes:
+///
+/// * from every node a great river is drawn from, the walk down its links
+///   ends in the sea, the country only growing;
+/// * every node reads its country at its own row's column of its longitude,
+///   within half that row's ring of the landing meridian -- laid at columns
+///   of the equator's lap, a node past half a ring read a longitude another
+///   node had already read;
+/// * the lattice's cells count the ball's ground: all of them together are
+///   the sphere's area, 2/π of the cylinder's, to a percent;
+/// * a column a player stands on at the middle of a drawn link -- the river's
+///   own line, taken back through the bend and into the walked grid -- is
+///   told it stands in that river (`trunk_reach`), so the way in through a
+///   column's longitude finds the line the frame laid.
+#[test]
+fn the_great_rivers_on_the_sphere_lattice_all_reach_the_sea() {
+    for seed in [1, 2] {
+        let globe = planet(seed, Edition::Globe);
+        let nodes = globe.trunk_nodes();
+        let links = globe.trunk_links();
+        let (mut mouths_seen, mut rivers) = (std::collections::HashSet::new(), 0);
+        for (start, &(_, sea, drawn, _)) in nodes.iter().enumerate() {
+            if !drawn {
+                continue;
+            }
+            rivers += 1;
+            assert!(!sea, "seed {seed}: a great river drawn from the sea at node {start}");
+            let mut at = start;
+            for _ in 0..nodes.len() {
+                let (down, sea, drawn, area) = nodes[at];
+                if sea {
+                    mouths_seen.insert(at);
+                    break;
+                }
+                assert!(drawn, "seed {seed}: the great river from node {start} stops on land at {at}");
+                let next = down.expect("land that drains nowhere");
+                assert!(nodes[next].3 > area, "seed {seed}: the country under a great river shrank at {next}");
+                at = next;
+            }
+            assert!(nodes[at].1, "seed {seed}: the great river from node {start} runs in a ring");
+        }
+        assert!(rivers >= 40, "seed {seed}: only {rivers} links of great river on a globe");
+        assert!(mouths_seen.len() >= 4, "seed {seed}: the great rivers reach the sea at {} places", mouths_seen.len());
+
+        let origin = globe.planet_origin().0;
+        for &(from, _, _) in &links {
+            let column = globe.trunk_column(from.0, from.1);
+            let half = globe.ring_of(from.1.round() as i32) / 2.0;
+            assert!(
+                f64::from(column - origin).abs() <= half + 1.0,
+                "seed {seed}: a node at {from:?} reads column {column}, past half its ring ({half:.0}) from home"
+            );
+        }
+
+        // Every node's own count ends in exactly one node that drains
+        // nowhere (the sea and the ice), so those hold the planet's whole.
+        let total: f64 = nodes.iter().filter(|n| n.0.is_none()).map(|n| f64::from(n.3)).sum();
+        let ball = total / nodes.len() as f64 / f64::from(super::trunks::GLOBE_UNIT);
+        assert!(
+            (ball / std::f64::consts::FRAC_2_PI - 1.0).abs() < 0.01,
+            "seed {seed}: the lattice counts {ball:.4} of the cylinder's ground, the ball is {:.4}",
+            std::f64::consts::FRAC_2_PI
+        );
+
+        let (_, spacing) = globe.trunk_mouths();
+        let (mut asked, mut worst) = (0, 0.0f64);
+        for &(from, to, _) in links.iter().step_by(3).take(300) {
+            let middle = (0.5 * (from.0 + to.0), 0.5 * (from.1 + to.1));
+            let (x, z) = globe.trunk_unbend(spacing, middle.0, middle.1);
+            let (gx, gz) = (globe.trunk_column(x, z), z.round() as i32);
+            let reach = globe
+                .trunk_reach(gx, gz)
+                .unwrap_or_else(|| panic!("seed {seed}: no great river at the middle of the link from {from:?}"));
+            worst = worst.max(reach.distance);
+            asked += 1;
+        }
+        println!("seed {seed}: {rivers} links, {} mouths, {asked} middles asked, the farthest {worst:.1} blocks off", mouths_seen.len());
+        assert!(asked >= 30, "seed {seed}: only {asked} links asked");
+        assert!(worst < 4.0, "seed {seed}: a column on a link's middle is {worst:.1} blocks from its river");
+    }
+}
+
 /// **What the globe costs, beside the cylinder**, for the plan's
 /// "Measurements": the trunk lattice's build and a chunk, Small and Earth,
 /// in both editions. The chunks are the same planet chunks in both (round
