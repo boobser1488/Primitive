@@ -59,6 +59,102 @@ fn lead(s: &mut Scenario, id: primitive_shared::protocol::EntityId, speed: f64, 
     aim
 }
 
+/// **A skilled archer's aim at a bird on the wing**: where it will be, on
+/// the circle it is flying, when an arrow loosed now gets there -- and where
+/// to look to put the arrow's real flight there, drop, drag and wind and all.
+///
+/// The bird's circle is read off the last half second of where it was: the
+/// middle and the turn of the circle through three of those points
+/// (`circling`), and its climb or sink as a straight line. The arrow is the
+/// server's own `archery::Flight`, flown a step at a time until it is as far
+/// out as the bird will be; the aim is moved by however far that flight
+/// came down from the bird, until it comes down on it.
+///
+/// «Двенадцать стрел в чайку в воздухе, и ни одна не вошла.» The straight
+/// lead `lead` takes -- the bird's speed of the last fifth of a second, the
+/// arc without drag -- was good enough for a gull's standing box, which was
+/// a hand bigger than the gull every way. Once an arrow had to meet the
+/// gull that is drawn (`flesh::lumps_aloft`), a circling bird that had
+/// turned a tenth of its circle while the arrow flew was a miss by more
+/// than it is wide. The game keeps the gull its true size; the archer here
+/// aims the way a good one does.
+fn lead_on_the_wing(s: &mut Scenario, id: primitive_shared::protocol::EntityId, speed: f32, track: &mut Vec<DVec3>) -> Option<DVec3> {
+    use primitive_shared::archery::{Flight, STEP};
+    let (now, velocity) = moving(s, id, track)?;
+    let eye = s.player.eye_position();
+    let wind = primitive_shared::raft::wind(s.server().world_days(), s.server().weather()).vector();
+    let ahead = |t: f64| circling(track).map_or(now + velocity * t, |predict| predict(t));
+    // Where an arrow aimed at `aim` is once it is as far out across the
+    // ground as `target`, and how long it took.
+    let fly = |aim: DVec3, target: DVec3| -> Option<(DVec3, f64)> {
+        let dir = aim - eye;
+        let mut flight = Flight::loose((eye.x, eye.y, eye.z), (dir.x as f32, dir.y as f32, dir.z as f32), speed)?;
+        let reach = (target - eye).with_y(0.0).length();
+        for step in 1..240 {
+            flight.fly(STEP, wind, |_, _, _| None, |_, _| None::<((), f32)>);
+            let at = DVec3::new(flight.at.0, flight.at.1, flight.at.2);
+            if (at - eye).with_y(0.0).length() >= reach {
+                return Some((at, f64::from(step) * f64::from(STEP)));
+            }
+        }
+        None
+    };
+    let mut t = (now - eye).length() / f64::from(speed);
+    let mut aim = now;
+    for _ in 0..5 {
+        let target = ahead(t);
+        aim = target;
+        let mut took = t;
+        for _ in 0..5 {
+            let (arrived, time) = fly(aim, target)?;
+            aim += target - arrived;
+            took = time;
+        }
+        t = took;
+    }
+    Some(aim)
+}
+
+/// The circle a bird is flying, from the last half second of `track`: a
+/// prediction of where it is `t` seconds on -- round the circle's middle at
+/// the turn it is making, climbing or sinking as it was. `None` while there
+/// is not half a second of track, or when the three points are a straight
+/// line (no circle to speak of).
+///
+/// The three points are fifteen frames apart, five of the server's ticks,
+/// so that a tick's step does not read as a turn.
+fn circling(track: &[DVec3]) -> Option<impl Fn(f64) -> DVec3> {
+    const APART: usize = 15;
+    let n = track.len();
+    if n < 2 * APART + 1 {
+        return None;
+    }
+    let (a, b, c) = (track[n - 1 - 2 * APART], track[n - 1 - APART], track[n - 1]);
+    let (ax, az, bx, bz, cx, cz) = (a.x, a.z, b.x, b.z, c.x, c.z);
+    let d = 2.0 * (ax * (bz - cz) + bx * (cz - az) + cx * (az - bz));
+    if d.abs() < 1e-6 {
+        return None;
+    }
+    let sq = |x: f64, z: f64| x * x + z * z;
+    let mx = (sq(ax, az) * (bz - cz) + sq(bx, bz) * (cz - az) + sq(cx, cz) * (az - bz)) / d;
+    let mz = (sq(ax, az) * (cx - bx) + sq(bx, bz) * (ax - cx) + sq(cx, cz) * (bx - ax)) / d;
+    let radius = (cx - mx).hypot(cz - mz);
+    // A turn wider than a hundred blocks is a straight line read badly.
+    if radius > 100.0 {
+        return None;
+    }
+    let angle = |p: DVec3| (p.z - mz).atan2(p.x - mx);
+    let wrap = |r: f64| (r + std::f64::consts::PI).rem_euclid(std::f64::consts::TAU) - std::f64::consts::PI;
+    let span = f64::from(FRAME) * (2 * APART) as f64;
+    let turn = (wrap(angle(b) - angle(a)) + wrap(angle(c) - angle(b))) / span;
+    let climb = (c.y - a.y) / span;
+    let start = angle(c);
+    Some(move |t: f64| {
+        let at = start + turn * t;
+        DVec3::new(mx + radius * at.cos(), c.y + climb * t, mz + radius * at.sin())
+    })
+}
+
 /// Whether the animal has been hurt since it had `before`: less health, or
 /// none at all.
 fn hurt(s: &Scenario, id: primitive_shared::protocol::EntityId, before: f32) -> bool {
@@ -95,7 +191,10 @@ fn loose(s: &mut Scenario, id: primitive_shared::protocol::EntityId, throw: bool
     }
     let mut track = Vec::new();
     for _ in 0..(hold / FRAME) as usize {
-        if let Some(aim) = lead(s, id, f64::from(speed), &mut track) {
+        // The bow is aimed the way a skilled archer aims at a bird
+        // (`lead_on_the_wing`); a stone the old way, which is its own case.
+        let aim = if throw { lead(s, id, f64::from(speed), &mut track) } else { lead_on_the_wing(s, id, speed, &mut track) };
+        if let Some(aim) = aim {
             s.look_at(aim);
         }
     }
