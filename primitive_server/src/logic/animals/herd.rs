@@ -296,7 +296,11 @@ impl Animals {
     /// forty blocks as surely as a hare, and the hare is the one that hears
     /// everything: a whistle is a sound, and each animal has been given its
     /// own ears for sounds.
-    pub fn startle(&mut self, from: (f32, f32, f32), loudness: f32) -> Vec<EntityId> {
+    ///
+    /// Named for the sound and not plain `startle`: that is one animal told
+    /// of one fright (`fright`'s `Animals::startle`), and a whistle is a
+    /// noise many animals hear, each by its own ears.
+    pub fn startle_by_sound(&mut self, from: (f32, f32, f32), loudness: f32) -> Vec<EntityId> {
         let near = self.within(from, primitive_shared::whistle::REACH_OF_A_STARTLE);
         let mut ran = Vec::new();
         for id in near {
