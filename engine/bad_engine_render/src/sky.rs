@@ -180,6 +180,19 @@ impl SkyClock {
         self.shown as f32
     }
 
+    /// `world_days` at the clock's own precision, for what must land on the
+    /// same frame for two players a year into a world -- a shooting star
+    /// half a second long (`stars::meteor_at`) -- where an `f32` of days is a
+    /// twentieth of a second coarse.
+    pub fn world_days_exact(&self) -> f64 {
+        self.shown
+    }
+
+    /// How many seconds a day of this clock lasts.
+    pub fn day_length_seconds(&self) -> f32 {
+        self.day_length_seconds
+    }
+
     /// What the clock reads, taken at once: a session's first word, and
     /// every tool or test that wants a sky at an hour. A sync off the wire
     /// goes through [`on_server_sync`](Self::on_server_sync).

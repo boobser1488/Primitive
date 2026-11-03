@@ -954,6 +954,12 @@ pub enum Setting {
     /// never on a phone. Under the haze, as the other row about what light
     /// does on its way to the eye.
     WaterReflections,
+    /// How sharp the mirrored world is (`engine::reflection::MirrorResolution`):
+    /// a quarter, half or all of the frame's pixels. Straight under the row
+    /// it sharpens, the two together the screen's reflections section, and
+    /// greyed while that row draws no mirror -- on a phone always, since a
+    /// phone is never offered the mirror (`Reflections::offered`).
+    ReflectionResolution,
     /// How much a planet's horizon bends for the eye (`engine::curvature`).
     /// With the distance rows below it, because the curve is a thing seen
     /// at a distance and nowhere else.
@@ -1031,7 +1037,7 @@ impl Setting {
     /// which is where every placement argument on the variants above
     /// still applies: the language first, the preset first of the
     /// graphics with the render distance under it, the volumes together.
-    pub const ALL: [Setting; 42] = [
+    pub const ALL: [Setting; 43] = [
         // GAME
         Setting::Language,
         Setting::Username,
@@ -1071,6 +1077,7 @@ impl Setting {
         Setting::WindSway,
         Setting::HeatHaze,
         Setting::WaterReflections,
+        Setting::ReflectionResolution,
         Setting::Curvature,
         Setting::LodDistance,
         Setting::LodQuality,
@@ -1126,6 +1133,7 @@ impl Setting {
             Setting::WindSway => Msg::WindSway,
             Setting::HeatHaze => Msg::HeatHaze,
             Setting::WaterReflections => Msg::WaterReflections,
+            Setting::ReflectionResolution => Msg::ReflectionResolution,
             Setting::Curvature => Msg::Curvature,
             Setting::LodDistance => Msg::LodDistance,
             Setting::LodQuality => Msg::LodQuality,
@@ -1222,6 +1230,16 @@ impl Setting {
                         Reflections::Sky => Msg::WaterReflectSky,
                         Reflections::Screen => Msg::WaterReflectScreen,
                         Reflections::Full => Msg::WaterReflectFull,
+                    })
+                    .to_string()
+            }
+            Setting::ReflectionResolution => {
+                use crate::engine::reflection::MirrorResolution;
+                language
+                    .text(match settings.mirror_resolution {
+                        MirrorResolution::Quarter => Msg::MirrorQuarter,
+                        MirrorResolution::Half => Msg::MirrorHalf,
+                        MirrorResolution::Full => Msg::MirrorFull,
                     })
                     .to_string()
             }
@@ -1457,6 +1475,20 @@ impl Setting {
         matches!(self, Setting::MenuBackgroundScene)
     }
 
+    /// Whether this row does anything with `settings` as they stand: the
+    /// menu's backdrop scene only with the backdrop on, and the mirror's
+    /// resolution only at the step that draws a mirror. Greyed otherwise,
+    /// not hidden -- see where the row is drawn.
+    pub fn applies(&self, settings: &crate::settings::ClientSettings) -> bool {
+        match self {
+            Setting::MenuBackgroundScene => settings.menu_background,
+            Setting::ReflectionResolution => crate::engine::water::Reflections::offered()
+                .contains(&crate::engine::water::Reflections::Full)
+                && settings.water_reflections.draws_the_mirror(),
+            _ => true,
+        }
+    }
+
     /// True for the one setting that is typed rather than stepped.
     pub fn is_text(&self) -> bool {
         matches!(self, Setting::Username)
@@ -1608,6 +1640,8 @@ impl Setting {
             Setting::FireShadows => settings.fire_shadows = settings.fire_shadows.step(delta),
             // Walked, not wrapped: see `Reflections::step`.
             Setting::WaterReflections => settings.water_reflections = settings.water_reflections.step(delta),
+            // Walked, not wrapped: see `MirrorResolution::step`.
+            Setting::ReflectionResolution => settings.mirror_resolution = settings.mirror_resolution.step(delta),
             // Walked, not wrapped: see `SunEffects::step`.
             Setting::SunEffects => settings.sun_effects = settings.sun_effects.step(delta),
             Setting::DetailDistance => settings.detail_distance += 0.1 * d,
@@ -1758,11 +1792,12 @@ impl SettingsTab {
             // GRAPHICS -- the cut was one row late and showed it there.
             SettingsTab::Graphics => (11, 21),
             SettingsTab::Light => (21, 28),
-            SettingsTab::Detail => (28, 38),
-            SettingsTab::Sound => (38, 40),
+            // Eleven, with the mirror's resolution under the reflections.
+            SettingsTab::Detail => (28, 39),
+            SettingsTab::Sound => (39, 41),
             // The developer console's row is the last of `ALL`, and a
             // phone stops one short of it: see `Setting::DevConsole`.
-            SettingsTab::Controls => (40, if crate::console::available() { 42 } else { 41 }),
+            SettingsTab::Controls => (41, if crate::console::available() { 43 } else { 42 }),
         };
         &Setting::ALL[from..to]
     }
@@ -5251,8 +5286,7 @@ impl Menu {
                 // A setting that does nothing while another is off is
                 // shown greyed rather than hidden: knowing the option
                 // exists is most of what the row is there for.
-                let enabled =
-                    !setting.depends_on_menu_background() || ctx.settings.menu_background;
+                let enabled = setting.applies(ctx.settings);
                 // A switch reads a word and everything else reads a
                 // number. The word comes down a notch -- see
                 // `RowStyle::value` -- and the numbers stay exactly the

@@ -395,6 +395,11 @@ PRIMITIVE_OPT_TURF_LIPS=1         the mat of turf a sixteenth proud over
                                   thick hanging from it (`mesh::TurfLip`):
                                   the small 3D cubes along the edges of
                                   blocks the owner asked to be rid of
+PRIMITIVE_OPT_MIRROR=full         the water's mirror at quarter, half or
+                                  full of the frame's pixels (or 4, 2, 1)
+                                  whatever the setting says: the mirror
+                                  step of the reflections priced on a
+                                  phone (`reflection::MirrorResolution`)
 ```
 
 **With shadows on, the four `NO_` switches measure nothing.** The terrain is

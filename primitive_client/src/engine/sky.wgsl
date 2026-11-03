@@ -453,15 +453,76 @@ fn star_cell(dir: vec3<f32>, grid: f32) -> vec3<f32> {
 // a sky.
 const STAR_WASH: f32 = 0.40;
 
-// The milky band at its brightest, in linear light added to the sky, and a
-// little blue of white. Faint by intent: on a moonless night it is a pale
-// road across the sky, next to which the dark sky is darker; under a full
-// moon it is gone (`star_x.w` takes it out), as the real one is.
+// The milky band at its brightest cell, in linear light added to the sky.
+// Grey with the least warmth in it: the galaxy's light is old stars, and
+// the eye sees it without colour at all -- the blue-white it was (0.042,
+// 0.047, 0.062) is what made a smooth band read as spilt milk.
 //
-// 0.030 was the first number, and in the first pictures the band was ten
-// levels of 255 over the sky beside it: there if pointed at, and not
-// something anyone would look up and see.
-const BAND_LIGHT: vec3<f32> = vec3<f32>(0.042, 0.047, 0.062);
+// The cells are grain now (`stars::band_cell`): a speck is up to the whole
+// of this and most of the band is a fifth of it, so the brightest specks
+// stand a little over where the old smooth band stood, and the band as a
+// whole is fainter than it was. It never reaches the field's faintest star
+// (`LEVELS[0]`, 0.13), so the band is never mistaken for stars.
+const BAND_LIGHT: vec3<f32> = vec3<f32>(0.050, 0.049, 0.047);
+
+// **How dark the sky must be for the band to show**, as `night` (0 at the
+// day's end, 1 once the sun is well down): from nothing at 0.70 to all of
+// it at 1. The stars come out through the dusk and the band only after it,
+// as on Earth -- in twilight the band is the first thing lost, long before
+// the stars are. The moon does the same (`band_dark` in `clear_sky`): past
+// a third of the moonlight it is gone, where the stars only thin.
+const BAND_NIGHT: vec2<f32> = vec2<f32>(0.70, 1.0);
+
+// A shooting star's light at its head, linear: brighter than any star of
+// the field (0.74 at most) and a little warm, the colour of a meteor's
+// sodium and iron rather than a star's.
+const METEOR_COLOUR: vec3<f32> = vec3<f32>(1.15, 1.08, 0.92);
+
+// **A shooting star's light toward `dir`**: the star `id` (`stars::Meteor`)
+// at `progress` through its fall. Its path is drawn from the number here,
+// not sent: where it starts (a bearing, and twenty to fifty-seven degrees
+// up), which way it falls (downward, up to seventy degrees either side of
+// straight down) and how long its arc is (seven to eighteen degrees). The
+// clock that chose `id` is the server's, so every player's hash of it is
+// the same path.
+//
+// A thin line along the great circle: a head that runs the arc, and a tail
+// up to forty-five hundredths of it behind, brightest at the head and gone
+// at its far end. It flares in over the first eighth and fades over the
+// last third, so it neither switches on nor off.
+//
+// In the world's frame, not the stars': it burns in the air, and does not
+// turn with the sky.
+//
+// Rejected: **its own pass**, a quad drawn over the sky. A pipeline, a
+// buffer and a draw for something on the screen a second a night; here it
+// is a branch every pixel takes the same way and a few dozen instructions
+// on the frames it is in.
+fn meteor_light(dir: vec3<f32>, progress: f32, id: f32) -> vec3<f32> {
+    let azimuth = hash3(vec3<f32>(id, 3.1, 7.7)) * 6.2831853;
+    let elevation = 0.35 + 0.65 * hash3(vec3<f32>(id, 11.3, 1.9));
+    let start = vec3<f32>(cos(elevation) * cos(azimuth), sin(elevation), cos(elevation) * sin(azimuth));
+    let down = normalize(vec3<f32>(0.0, -1.0, 0.0) + start * start.y);
+    let side = cross(start, down);
+    let lean = (hash3(vec3<f32>(id, 5.3, 23.1)) - 0.5) * 2.4;
+    let heading = down * cos(lean) + side * sin(lean);
+    let arc = 0.12 + 0.20 * hash3(vec3<f32>(id, 17.9, 2.3));
+    // Where `dir` is, along the great circle from `start` and across it.
+    let along = atan2(dot(dir, heading), dot(dir, start));
+    let across = abs(dot(dir, cross(start, heading)));
+    let head = arc * progress;
+    let tail = max(head - arc * 0.45, 0.0);
+    // Half a width of about a pixel and a half at the sizes people play at.
+    let width = 0.0018;
+    if (across > width || along < tail || along > head) {
+        return vec3<f32>(0.0);
+    }
+    let core = 1.0 - across / width;
+    let behind = (along - tail) / max(head - tail, 1e-4);
+    let envelope = smoothstep(0.0, 0.12, progress) * (1.0 - smoothstep(0.66, 1.0, progress));
+    let strength = 0.6 + 0.8 * hash3(vec3<f32>(id, 29.7, 13.1));
+    return METEOR_COLOUR * core * behind * behind * envelope * strength;
+}
 
 // The moon's angular radius, in radians. Six times the real moon's, which
 // is the size a moon has to be on a screen to be a face rather than a dot.
@@ -1118,7 +1179,12 @@ fn clear_sky(dir: vec3<f32>) -> ClearSky {
         // accident.
         let twinkle = select(0.75, 1.0, sin(globals.sky_params.x * 900.0 + hash3(cell) * 60.0) > -0.5);
         let star = texel.rgb * twinkle * step(STAR_WASH * moonlight, brightest);
-        let band = BAND_LIGHT * texel.a * (1.0 - moonlight * 0.85);
+        // Under twilight and moonlight the band goes first and wholly: it
+        // used to keep a seventh of itself under a full moon, the one sky
+        // a real band is never seen in.
+        let moon_left = clamp(1.0 - moonlight * 3.0, 0.0, 1.0);
+        let band_dark = smoothstep(BAND_NIGHT.x, BAND_NIGHT.y, night) * moon_left * moon_left;
+        let band = BAND_LIGHT * texel.a * band_dark;
         stars = (star + band) * star_seen;
     }
 
@@ -1185,6 +1251,15 @@ fn clear_sky(dir: vec3<f32>) -> ClearSky {
             stars = stars * (1.0 - moon_seen);
             colour = colour + light * moon_seen;
         }
+    }
+    // ---- a shooting star ----
+    //
+    // After the moon, because it burns in the air in front of it; into
+    // `stars`, because a cloud hides it as it hides them. A branch every
+    // pixel of the frame takes the same way, and nought on all but a
+    // second or two of a night (`Sky::meteor`).
+    if (globals.star_y.w > 0.0 && star_seen > 0.0) {
+        stars = stars + meteor_light(dir, globals.star_y.w, globals.star_z.w) * star_seen;
     }
     colour = colour + stars;
 

@@ -1308,6 +1308,12 @@ pub enum Msg {
     WaterReflectSky,
     WaterReflectScreen,
     WaterReflectFull,
+    /// How sharp the mirrored world is, and its three steps. See
+    /// `engine::reflection::MirrorResolution`.
+    ReflectionResolution,
+    MirrorQuarter,
+    MirrorHalf,
+    MirrorFull,
     // ---- fishing, read off the float ----
     /// A strike while the float only trembled: the fish was nosing the
     /// bait and has gone, and the cast with it (`fishing::Bite`).
@@ -2571,6 +2577,10 @@ pub const STRINGS: &[Line] = &[
     Line { msg: Msg::WaterReflectSky,    en: "SKY",    simple: "THE SKY",           ru: "НЕБО",   pl: "NIEBO" },
     Line { msg: Msg::WaterReflectScreen, en: "SCREEN", simple: "WHAT IS ON SCREEN", ru: "ЭКРАН",  pl: "EKRAN" },
     Line { msg: Msg::WaterReflectFull,   en: "FULL",   simple: "THE WHOLE WORLD",   ru: "ПОЛНОЕ", pl: "PEŁNE" },
+    Line { msg: Msg::ReflectionResolution, en: "REFLECTION RESOLUTION", simple: "HOW SHARP THE WATER'S PICTURE IS", ru: "РАЗРЕШЕНИЕ ОТРАЖЕНИЙ", pl: "ROZDZIELCZOŚĆ ODBIĆ" },
+    Line { msg: Msg::MirrorQuarter, en: "QUARTER", simple: "BLURRY",   ru: "ЧЕТВЕРТЬ", pl: "ĆWIERĆ" },
+    Line { msg: Msg::MirrorHalf,    en: "HALF",    simple: "SOFT",     ru: "ПОЛОВИНА", pl: "POŁOWA" },
+    Line { msg: Msg::MirrorFull,    en: "FULL",    simple: "SHARP",    ru: "ПОЛНОЕ",   pl: "PEŁNA" },
     Line { msg: Msg::WindGentle,   en: "GENTLE", simple: "A LITTLE",  ru: "СЛАБЫЙ",  pl: "SŁABY" },
     Line { msg: Msg::WindFull,     en: "FULL",   simple: "AS IT BLOWS", ru: "ПОЛНЫЙ", pl: "PEŁNY" },
     Line { msg: Msg::FishingStruckTooSoon, en: "too soon: it was only nibbling", simple: "too early - the fish was only nibbling", ru: "рано: рыба только трогала наживку", pl: "za wcześnie: ryba tylko skubała" },
