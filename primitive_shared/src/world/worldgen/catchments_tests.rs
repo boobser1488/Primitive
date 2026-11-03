@@ -689,6 +689,41 @@ fn probe_ridges_under_the_ice() {
     }
 }
 
+#[test]
+#[ignore = "a probe: the wet bank and the ring on the ice"]
+fn probe_wet_bank_and_ring() {
+    let gen = drained(1337);
+    let show = |name: &str, x: i32, z: i32| {
+        let trunk = gen.trunk_reach(x, z);
+        let branch = gen.catchment_reach(x, z);
+        println!(
+            "{name} ({x},{z}): height {} water {} laid {:.1} before {:.1} broad {:.1} cap {:.2} delta {} volcanic {:.2} {:?} cirque {:.2} trunk {:?} branch {:?}",
+            gen.height_on_planet(x, z),
+            gen.water_level_at(x, z),
+            gen.laid_land(x, z).0,
+            gen.land_before_rivers(x, z).0,
+            gen.broad_ground(x, z),
+            gen.polar_cap(x, z),
+            gen.in_delta(x, z),
+            gen.volcanic_cover(x, z),
+            gen.volcanic_rock(x, z),
+            gen.cirque_cover(x, z),
+            trunk.map(|r| (r.distance.round(), (r.share * 100.0).round(), (r.fade * 100.0).round(), r.carve.round())),
+            branch.map(|r| (r.distance.round(), (r.share * 100.0).round(), (r.fade * 100.0).round(), r.carve.round())),
+        );
+    };
+    show("line", 51307, 3951);
+    for k in 0..=8 {
+        let t = f64::from(k) / 8.0;
+        show("toward side", 51307 + ((51165 - 51307) as f64 * t) as i32, 3951 + ((4061 - 3951) as f64 * t) as i32);
+    }
+    for i in (800..=920).step_by(8) {
+        let x = 49152 + i * 8;
+        let lake = gen.lake_near(x, 6800).map(|(lake, d2)| (lake.water, d2, gen.lake_reach2(&lake, x, 6800)));
+        println!("  lake {lake:?} terrain {} scoured {}", gen.terrain_height(x, 6800), gen.scoured(x, 6800));
+    }
+}
+
 /// One column of `draw_the_whole_edition`: its height, its colour, and
 /// whether the colour is land's, to be shaded by the slope.
 fn whole_cell(gen: &WorldGen, x: i32, z: i32) -> (i32, [u8; 3], bool) {
@@ -1279,7 +1314,6 @@ fn every_river_cell_lies_below_its_valley_sides() {
 #[test]
 fn a_rivers_floor_never_rises_downstream() {
     let gen = drained(1337);
-    let ((rx, rz), _) = wet_regions(&gen)[0];
     let floor_at = |span: &Span, s: f64| {
         let share = lerp(span.share.0, span.share.1, s);
         let ground = lerp(span.ground.0, span.ground.1, s);
@@ -1288,7 +1322,20 @@ fn a_rivers_floor_never_rises_downstream() {
         super::super::valleys::Valley::of(order.half_width, share, ground, wet).floor
     };
     let (mut worst, mut walked) = (0.0f64, 0);
-    for (ix, iz) in WorldGen::catchment_cells(rx, rz) {
+    // **The wettest regions in turn until a hundred and fifty stretches are
+    // walked**, not the wettest alone: it is half under the polar cap, and
+    // since the cap is where a great river ends (`trunks::ON_THE_CAP`) and
+    // its ranges lie buried under the ice, it holds 143 -- the same property,
+    // asked of fewer rivers. The next region makes up the count.
+    let wettest = wet_regions(&gen);
+    let cells = wettest
+        .iter()
+        .take(3)
+        .flat_map(|&((rx, rz), _)| WorldGen::catchment_cells(rx, rz).map(move |(ix, iz)| (rx, rz, ix, iz)));
+    for (rx, rz, ix, iz) in cells {
+        if walked > 150 {
+            break;
+        }
         let Some(span) = gen.catchment_spans_in(rx, rz, ix, iz)[1] else { continue };
         let mut last = floor_at(&span, 0.0);
         for k in 1..=16 {

@@ -3677,10 +3677,16 @@ impl WorldGen {
         // second search whenever the two disagree -- and a rift coast is
         // exactly where they do.
         let unlaid = Self::laid_at(seed, preset, zone, zone.degrees(), scale, size, false).in_edition(Edition::NEWEST);
-        match landing {
+        let mut laid = match landing {
             Some((latitude, longitude)) => unlaid.landed_near(latitude, longitude),
             None => unlaid.settled_near_zone(),
+        };
+        // ...and kept off the drainage regions' borders, so the spawn search
+        // round it builds one region and not four (`clear_of_region_borders`).
+        if laid.catchments() && preset != Preset::Test {
+            laid.planet_origin = laid.clear_of_region_borders(laid.planet_origin);
         }
+        laid
     }
 
     /// **The generator of a world whose origin is already known** -- read
@@ -5780,6 +5786,12 @@ impl WorldGen {
             return None;
         }
         let (cx, cz, radius, depth) = self.lake_candidate(cell_x, cell_z);
+        // Nor a pond on the polar cap, for the wide lakes' reason
+        // (`scale::judge_wide_lake`): the sheet's flat top is a basin to the
+        // judge and no lake to anyone.
+        if self.ice_and_fire() && self.polar_cap(cx, cz) > 0.0 {
+            return None;
+        }
         let centre = self.terrain_height(cx, cz);
         // **A tarn and a crater lake stand high**: a pond of the lowland is
         // refused over seventy-five blocks, and these are the two lakes that

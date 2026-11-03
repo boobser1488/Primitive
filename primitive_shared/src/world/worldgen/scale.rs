@@ -1865,6 +1865,15 @@ impl WorldGen {
 
     fn judge_wide_lake(&self, cell_x: i32, cell_z: i32) -> Option<Lake> {
         let (cx, cz, radius, depth) = self.wide_lake_candidate(cell_x, cell_z);
+        // **No lake on the polar cap**, in the newest edition: the sheet is
+        // the flattest ground there is, so its ring passed the judge as a
+        // basin's -- and the lake it made was a ring a kilometre across, its
+        // skirt cutting the sheet down a dozen blocks to water that was never
+        // there to freeze (`whole_region.png`, the ring on the ice). The
+        // first edition keeps the lakes it already drew.
+        if self.ice_and_fire() && self.polar_cap(cx, cz) > 0.0 {
+            return None;
+        }
         let centre = self.terrain_height(cx, cz);
         if !(LAKE_MIN_WATER..=WIDE_LAKE_HIGHEST).contains(&centre) {
             return None;

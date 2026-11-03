@@ -918,8 +918,19 @@ impl WorldGen {
     /// a river is not a reason to land somewhere else. Measured in a test
     /// build: a polar landing of a few hundred columns took 3.3 s through
     /// `height_on_planet`.
+    ///
+    /// **The ground as it was laid, without the ice's work and the
+    /// volcanoes'** (`laid_land`, not `land_before_rivers`): since the
+    /// searches ask in the edition the world is drawn in, every column read
+    /// also judged a cirque's site, a moraine's three samples of the ice and
+    /// the cones round it -- and the Earth-sized planet's landing at 72°
+    /// south went from inside its second to 1.1 s. None of them moves a
+    /// coast, which is all a search asks: a moraine lies on land, a cirque
+    /// is cut into a range forty blocks up, and a cone out of the sea is an
+    /// island, which no search lands on. The same number in every older
+    /// edition, where the two are one.
     pub(super) fn coarse_ground(&self, x: i32, z: i32) -> i32 {
-        self.with_exact_slow(x, z, || self.land_before_rivers(x, z).0.round() as i32)
+        self.with_exact_slow(x, z, || self.laid_land(x, z).0.round() as i32)
     }
 }
 

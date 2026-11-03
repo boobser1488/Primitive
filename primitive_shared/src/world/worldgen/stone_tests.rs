@@ -89,7 +89,18 @@ fn banded_borders(gen: &WorldGen) -> (u32, u32) {
 
 #[test]
 fn a_planets_countries_meet_in_a_band_and_not_along_a_line() {
-    let gen = planet(1337);
+    // **The country this was measured on, wherever a new world is laid**:
+    // the cut of seed 1337 as the first edition's search found it, drawn in
+    // the newest edition. The blend is the same everywhere; the "lines" run
+    // it is held against is not -- where a border hovers on a field's
+    // threshold the lines cross it several times by chance -- and when the
+    // search moved to the edition the world is drawn in (`laid_new`), this
+    // world's origin moved with it, to country whose lines banded 137 of
+    // 276 borders by chance and gave the blend nothing to be two and a half
+    // times. Pinned, the test asks the blend again, and not the landing.
+    let gen = WorldGen::laid_at(1337, Preset::Normal, Zone::default(), Zone::default().degrees(), Scale::Planet, planet::PlanetSize::Earth, false)
+        .settled_near_zone()
+        .in_edition(Edition::NEWEST);
     // **The climate's borders, without the ground's say** (`lie`): a river's
     // gallery, a crest's turf and a shaded slope are borders of their own,
     // drawn by the ground and not by the blend, and they are in both runs

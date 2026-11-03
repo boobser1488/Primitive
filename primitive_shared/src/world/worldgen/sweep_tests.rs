@@ -257,7 +257,14 @@ fn sweep(cases: impl IntoIterator<Item = (u32, PlanetSize, Option<(f64, f64)>)>)
     // On threads, as the server generates: a sweep is a few dozen worlds
     // and each is independent of the others.
     let cases: Vec<_> = cases.into_iter().collect();
-    let threads = std::thread::available_parallelism().map_or(4, |n| n.get()).min(8);
+    // **As many worlds at once as the machine has room for**, not one a
+    // core: each world's regions and great rivers are built on threads of
+    // their own (`catchments::build_threads`), and a world a core put twice
+    // the machine's threads to work -- on the four cores this was measured
+    // on, every search timed twice what it costs and the budget measured
+    // the crowding.
+    let room = std::thread::available_parallelism().map_or(4, |n| n.get()) / super::catchments::build_threads();
+    let threads = room.clamp(1, 8);
     let chunks: Vec<Vec<_>> = (0..threads).map(|t| cases.iter().skip(t).step_by(threads).copied().collect()).collect();
     let results: Vec<(Vec<String>, String)> = std::thread::scope(|scope| {
         let handles: Vec<_> = chunks
@@ -512,25 +519,24 @@ fn probe_a_planets_river_mouths() {
 #[test]
 #[ignore = "a probe: where a new world's spawn search spends its time"]
 fn probe_spawn_search_cost() {
-    for (size, landing) in [(PlanetSize::Large, Some((0.0, 20.0))), (PlanetSize::Small, None)] {
+    for (size, landing) in [(PlanetSize::Large, None), (PlanetSize::Large, Some((0.0, 20.0))), (PlanetSize::Medium, Some((85.0, 0.0)))] {
         let t = std::time::Instant::now();
         let gen = WorldGen::laid_new(4242, Preset::Normal, Zone::Temperate, Scale::Planet, size, landing);
-        println!("{size:?} cut {:?}", t.elapsed());
+        println!("{size:?} {landing:?} cut {:?}", t.elapsed());
         let (px, pz) = gen.on_planet(0, 0);
         let t = std::time::Instant::now();
         let _ = gen.trunk_nodes();
         println!("  drainage {:?}", t.elapsed());
-        let t = std::time::Instant::now();
-        let h = gen.height_on_planet(px, pz);
-        let old = gen.clone().in_edition(Edition::Waves).height_on_planet(px, pz);
-        println!("  first column {:?} (height {h}, coarse {}, old {old})", t.elapsed(), gen.coarse_ground(px, pz));
-        let t = std::time::Instant::now();
-        for i in 0..100 {
-            let _ = gen.height_on_planet(px + i * 8, pz + 16);
-        }
-        println!("  100 more columns {:?}", t.elapsed());
+        let (rx, rz) = gen.region_at(px, pz);
+        let ready = |gen: &WorldGen| {
+            (-1..=1).flat_map(|dz| (-1..=1).map(move |dx| (dx, dz))).filter(|&(dx, dz)| gen.region_ready(rx + dx, rz + dz)).collect::<Vec<_>>()
+        };
+        println!("  origin ({px},{pz}) in region ({rx},{rz}), ready before: {:?}", ready(&gen));
         let t = std::time::Instant::now();
         let s = gen.spawn_column();
-        println!("  spawn {s:?} {:?}", t.elapsed());
+        println!("  spawn {s:?} {:?}, ready after: {:?}", t.elapsed(), ready(&gen));
+        let t = std::time::Instant::now();
+        let _ = gen.spawn_column();
+        println!("  again, warm {:?}", t.elapsed());
     }
 }

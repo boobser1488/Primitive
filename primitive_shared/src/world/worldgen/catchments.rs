@@ -135,6 +135,11 @@ pub(super) const SPRING: u16 = 6;
 /// which may be a cell off its own -- three more than the look, and the
 /// ring kept is one wider than the halo.
 const CORE: i32 = 64;
+
+/// How far a new world's origin is kept from a region's border, in blocks:
+/// an eighth of a region, a whole number of chunks. See
+/// `WorldGen::clear_of_region_borders`.
+const CLEAR_OF_BORDERS: i32 = CORE * NODE / 8;
 const HALO: i32 = 7;
 /// How far round a column's own node a column looks for an edge: the widest
 /// valley (`RIVER.valley`) and a whole link.
@@ -382,7 +387,7 @@ fn foresight(job: Foresight) {
 /// How many threads one drainage graph's country is read on: half the
 /// machine, and four at the most -- the rest are the chunk workers', which
 /// may be making the chunks of a region already built while this one is.
-fn build_threads() -> usize {
+pub(super) fn build_threads() -> usize {
     std::thread::available_parallelism()
         .map_or(1, |n| n.get() / 2)
         .clamp(1, 4)
@@ -658,6 +663,39 @@ impl WorldGen {
     pub(super) fn region_at(&self, gx: i32, gz: i32) -> (i32, i32) {
         let cell_x = self.wrap_cell(self.wrap_x(gx).div_euclid(NODE), NODE);
         (cell_x.div_euclid(CORE), gz.div_euclid(NODE).div_euclid(CORE))
+    }
+
+    /// **A new world's origin moved off the regions' borders**: to the
+    /// nearest place at least `CLEAR_OF_BORDERS` from every border of the
+    /// drainage regions, along each axis apart.
+    ///
+    /// A world's origin falls on the planet's round numbers -- the meridian
+    /// half a lap round, the zone's row, a landing's longitude -- and a
+    /// region is a round number of blocks too (`CORE` nodes of `NODE`), so
+    /// the origin stood on a border, often on a corner: the spawn search's
+    /// first rings, a few blocks either side of it, asked four regions where
+    /// one would do. Measured in a debug build on seed 4242: the Large
+    /// planet's origin was a corner of four regions and its spawn search
+    /// built all of them (3.7 s), the landing at (0, 20) and the Medium
+    /// planet's polar landing each stood on an edge and built two (4.1 s,
+    /// 3.9 s); a region is a second or two apiece. Moved a kilometre at the
+    /// most, which the spawn search's three kilometres round the origin take
+    /// in their stride. Rejected: moving the regions' lattice off the round
+    /// numbers instead, which moves every region and with it the sample of
+    /// every test that walks one.
+    pub(super) fn clear_of_region_borders(&self, (x, z): (i32, i32)) -> (i32, i32) {
+        let side = CORE * NODE;
+        let clear = |v: i32| {
+            let into = v.rem_euclid(side);
+            if into < CLEAR_OF_BORDERS {
+                v + (CLEAR_OF_BORDERS - into)
+            } else if into > side - CLEAR_OF_BORDERS {
+                v - (into - (side - CLEAR_OF_BORDERS))
+            } else {
+                v
+            }
+        };
+        (self.wrap_x(clear(self.wrap_x(x))), clear(z))
     }
 
     /// Whether the region `(rx, rz)` is built and kept, for the tests that
