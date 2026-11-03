@@ -595,6 +595,19 @@ What 5 did:
   the range edge either.
   `a_map_square_across_the_globes_range_edge_finds_the_cells_walked_in_every_row`.
   The cylinder keeps its one pass.
+- **The walk's pen lifted at every row crossed near the range edge.** The
+  first globe map showed it: `walked_to` measured a step with
+  `near_block` of the new point beside the last, but the two are kept in
+  two rows' ranges, and near the range's edge both are a ring ahead of
+  the player -- two different rings. The step read as the rings'
+  difference (about 64 blocks at 45°, over `WALK_JUMP`). `kept_east_of`
+  takes each a ring either way and keeps the nearest pair.
+  `a_walk_across_the_globes_range_edge_is_one_unbroken_line`.
+  **The same arithmetic is in `Wrap::east_of` and `Wrap::beside`**, which
+  the server measures kept positions with: between two kept positions in
+  different rows near the range edge they are off by the rings'
+  difference. That is step 4's ground (the anticheat, animals near a
+  player out there); it is flagged, not changed, here.
 - **Sky, stars, compass, seasons:** all read `latitude_degrees(z)`, which
   depends on z alone and is the same on a globe. No change.
 - **The new-world form.** Under a planet's size, in the Globe edition only,
@@ -610,7 +623,31 @@ What 5 did:
   cylinder (the older editions) and the cube-sphere written down as the
   rejected options. `orbit.rs` leads with the same.
 
-**Pictures:** `target/globe/step5/` (`globe_snapshot`).
+**Pictures:** `target/globe/step5/` (`globe_snapshot`, seed 1, Small;
+desktop 1920x1080 and phone 2712x1220, en and ru). Looked at:
+
+- `orbit_cylinder_*` against `orbit_globe_*`: from 60° N the cylinder's
+  ice is a sprawl reaching half the disc; the globe's is a small round cap,
+  and the continents keep their shape toward the pole.
+- `form_globe_*` carries the line under the size, wrapped in the help card;
+  `form_catchments_*` does not.
+- `map_globe_range_edge_*`: open sea, and the walk one unbroken line across
+  the range edge (before the fix it had a gap at the row boundary).
+- **`map_globe_coast_*` shows a staircase coast**, 16.7 km east of home at
+  50° N: the coast steps about 32 blocks sideways at every chunk row. That
+  is not the map. It is the generator's ground in those chunks. A row's
+  slow fields are read at the longitude `x / ring(row)`, and the ring
+  changes by a whole chunk between rows (about 77 blocks at 50°), so at
+  `x` from home a row's whole slow-field country is shifted by
+  `x · Δring / ring` against the row beside it: 32 blocks here, about 70
+  half a ring out (step 1's figure). The local fields stay continuous, so
+  the coast is a cliff of slow-field land and sea every 16 blocks. Near
+  home the shift is under a block. **This is the plan's "lean" in
+  practice, and it is a staircase, not a lean.** It has to be settled in
+  the generator, not the client. Two ways in, neither tried: read a slow
+  field's longitude through a ring interpolated per block row (the field
+  then leans smoothly; the local fields and the wrap keep the chunk-row
+  ring), or blend the slow lattice across the row boundary.
 
 ### Step 1, 2026-11-03 (`globe-rings`)
 

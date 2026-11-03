@@ -375,6 +375,38 @@ pub const EVERYWHERE: (i32, i32, i32, i32) = (i32::MIN, i32::MIN, i32::MAX, i32:
 const WALK_STEP: i32 = 4;
 /// A step longer than this is not a step: the pen lifts.
 const WALK_JUMP: i32 = 48;
+
+/// How far east the kept block `to` is of the kept block `from`, the short
+/// way: each is in its own row's range, and the answer is how far apart the
+/// two are underfoot.
+///
+/// **On a globe, both copies of both**, because two rows are two rings: near
+/// the range's edge, half a ring from home, a block kept at the east end of
+/// one row and its neighbour kept at the east end of the next are both a
+/// ring ahead of where the player stands -- but two different rings ahead,
+/// so `Wrap::near_block` of the one beside the other was off by the
+/// rings' difference, seventy blocks at forty-five degrees, and the walk's
+/// pen lifted at every row a player crossed out there (the gap that showed
+/// on the first globe map). Taking each a ring either way and keeping the
+/// nearest pair is the frame the player walked in. On a cylinder every
+/// row is one ring and `near_block` is that already, as it always was.
+fn kept_east_of(wrap: primitive_shared::wrap::Wrap, from: (i32, i32), to: (i32, i32)) -> i32 {
+    if !wrap.is_globe() {
+        return wrap.near_block(to.0, Row::of_block(to.1), from.0) - from.0;
+    }
+    let ring = |z: i32| i64::from(wrap.ring(Row::of_block(z)).unwrap_or(0));
+    let (ring_from, ring_to) = (ring(from.1), ring(to.1));
+    let mut best = i64::from(to.0) - i64::from(from.0);
+    for a in [-1, 0, 1] {
+        for b in [-1, 0, 1] {
+            let d = (i64::from(to.0) + a * ring_to) - (i64::from(from.0) + b * ring_from);
+            if d.abs() < best.abs() {
+                best = d;
+            }
+        }
+    }
+    best as i32
+}
 /// How many points the walk keeps before it forgets its oldest: a
 /// hundred and sixty kilometres of walking, and a megabyte on disk.
 const WALK_POINTS: usize = 200_000;
@@ -736,7 +768,7 @@ impl ExploredMap {
             return;
         }
         if let Some(&last) = self.walk.last().filter(|&&p| p != WALK_BREAK) {
-            let dx = self.wrap.near_block(x, Row::of_block(z), last.0) - last.0;
+            let dx = kept_east_of(self.wrap, last, (x, z));
             let d = dx.abs().max((z - last.1).abs());
             if d < WALK_STEP {
                 return;

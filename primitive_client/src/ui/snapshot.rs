@@ -4691,7 +4691,7 @@ fn console_snapshot() {
 /// **The globe on the client** (`docs/world/sphere_plan.md`, step 5): the
 /// view from orbit of one seed as a cylinder and as a ball, the new-world
 /// form with the size row explained in both editions, and the map open
-/// over a globe's ground -- at home, and across the server's range edge
+/// over a globe's ground -- on a coast off home, and across the range edge
 /// half a ring away, where each row closes round its own ring. In English
 /// and Russian, at whatever size `UI_SNAPSHOT_SIZE` says, so a phone and a
 /// desktop are two runs:
@@ -4783,28 +4783,41 @@ fn globe_snapshot() {
         let aspect = width() as f32 / height() as f32;
         let generator = WorldGen::planet_only(seed, Preset::Normal, Zone::Temperate, size).in_edition(Edition::Globe);
         let wrap = generator.wrap();
-        // Home, and the west end of the range of home's row: half a ring
-        // away, where every row closes round its own ring and the picture
-        // is in the player's frame across the line.
-        for (place, x) in [("home", 0), ("range_edge", wrap.west(Row(0)) + 8)] {
+        // A coast, found off the globe's own overview (the land nearest
+        // fifty degrees north that has sea beside it), and the west end of
+        // the range of home's row: half a ring from home, where every row
+        // closes round its own ring and the picture is in the player's
+        // frame across the line.
+        let overview = generator.planet_overview(COLUMNS, ROWS).expect("a planet");
+        let coast = (0..COLUMNS * ROWS)
+            .filter(|&i| {
+                let (c, r) = (i % COLUMNS, i / COLUMNS);
+                let cell = overview.at(c, r);
+                cell.land && cell.biome != primitive_shared::worldgen::Biome::IceSheet && !overview.at((c + 1) % COLUMNS, r).land
+            })
+            .map(|i| overview.at(i % COLUMNS, i / COLUMNS))
+            .min_by(|a, b| (a.latitude - 50.0).abs().total_cmp(&(b.latitude - 50.0).abs()))
+            .expect("a coast");
+        let coast = generator.world_column_at(f64::from(coast.latitude), f64::from(coast.longitude)).expect("a planet");
+        for (place, (x, z)) in [("coast", coast), ("range_edge", (wrap.west(Row(0)) + 8, 0))] {
             let mut journal = Journal::new();
             journal.explored.set_wrap(wrap);
-            let (cx0, started) = (x.div_euclid(16), std::time::Instant::now());
+            let (cx0, cz0, started) = (x.div_euclid(16), z.div_euclid(16), std::time::Instant::now());
             for cx in cx0 - 12..cx0 + 12 {
-                for cz in -8..8 {
+                for cz in cz0 - 8..cz0 + 8 {
                     let pos = ChunkPos::new(cx, cz);
                     journal.explored.insert(pos, survey(&PackedChunk::pack(&generator.generate_chunk(pos))));
                 }
             }
-            println!("[globe] {place}: {} chunks in {:?}", 24 * 16, started.elapsed());
+            println!("[globe] {place} at {x},{z}: {} chunks in {:?}", 24 * 16, started.elapsed());
             journal.explored.pretend_walked(Vec::new());
             for i in 0..80 {
                 let t = i as f32 * 0.08;
-                journal.explored.walked_to(x - 60 + (t * 20.0) as i32, (20.0 * (t * 1.3).sin() - 12.0) as i32);
+                journal.explored.walked_to(x - 60 + (t * 20.0) as i32, z + (20.0 * (t * 1.3).sin()) as i32);
             }
             journal.set_carries_map(true);
             journal.toggle(Tab::Map);
-            let player = crate::ui::map_screen::PlayerMark { x: x as f32 + 0.5, z: -11.5, yaw: 0.6, known: true };
+            let player = crate::ui::map_screen::PlayerMark { x: x as f32 + 0.5, z: z as f32 + 0.5, yaw: 0.6, known: true };
             sketched(&mut journal, player, aspect);
             for language in [Language::English, Language::Russian] {
                 let mut vertices = Vec::new();
