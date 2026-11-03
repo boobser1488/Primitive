@@ -5571,8 +5571,20 @@ impl WorldGen {
     fn cut_rivers(&self, gx: i32, gz: i32, land_height: f64) -> (f64, f64) {
         let mut height = land_height;
         let mut valley: f64 = 0.0;
+        // **A network's channel is judged against the country, not against
+        // the great river's cut** (the `Catchments` edition): where a river
+        // crossed a great river's floodplain, the great river's half-faded
+        // groove had already let the ground down under the sea's line, the
+        // river read itself as in the sea and cut nothing -- and the coast
+        // then lifted the column back to the bank's height, so the river
+        // stopped dead a stone's throw from the great river with a dry bank
+        // level with the water beside it
+        // (`every_river_cell_lies_below_its_valley_sides`, at 51307,3951 of
+        // seed 1337's small planet). The first order is the great river, and
+        // reads the same number either way.
         for order in self.river_orders() {
-            let (order, cut) = self.river_and_order(order, gx, gz, height);
+            let judged = if self.catchments() { land_height } else { height };
+            let (order, cut) = self.river_and_order(order, gx, gz, judged);
             if cut.valley > 0.0 {
                 let on_land = self.river_on_land(height);
                 valley = valley.max((cut.valley / on_land.max(1e-3)).min(1.0));

@@ -713,6 +713,17 @@ fn probe_wet_bank_and_ring() {
         );
     };
     show("line", 51307, 3951);
+    let (x, z) = (51307, 3951);
+    let land = gen.land_before_rivers(x, z).0;
+    let (trunk, tcut) = gen.network_cut(Network::Trunk, x, z, land);
+    let after_trunk = gen.cut_graph_order(&trunk, x, z, land, &tcut);
+    let (branch, bcut) = gen.network_cut(Network::Branches, x, z, after_trunk);
+    let after_branch = gen.cut_graph_order(&branch, x, z, after_trunk, &bcut);
+    println!(
+        "  land {land:.1} trunk ch {:.2} groove {:.2} bed {:.1} mask {:.2} -> {after_trunk:.1}; branch ch {:.2} groove {:.2} bed {:.1} mask {:.2} carve {:.1} -> {after_branch:.1}; cut_rivers {:?} terrain {}",
+        tcut.channel, tcut.groove, tcut.bed, tcut.mask, bcut.channel, bcut.groove, bcut.bed, bcut.mask, bcut.carve,
+        gen.cut_rivers(x, z, land), gen.terrain_height(x, z)
+    );
     for k in 0..=8 {
         let t = f64::from(k) / 8.0;
         show("toward side", 51307 + ((51165 - 51307) as f64 * t) as i32, 3951 + ((4061 - 3951) as f64 * t) as i32);
