@@ -406,6 +406,10 @@ pub struct Water {
     /// Handfuls running water has taken off a heap since the server last
     /// asked ([`CellMechanic::take_carried`]), to go downstream as items.
     carried: Vec<Carried>,
+    /// Hearths the water has risen to the embers of since the server last
+    /// asked ([`CellMechanic::take_drowned`]), lit or laid: their fuel is the
+    /// server's to wet, in a store this module has no hand in.
+    drowned: Vec<Cell>,
     /// The height of the sea's surface, where open water joined to the sea
     /// is held full (`level_one`, "the water table"). `None` in `new`,
     /// which every test of conservation builds on; the generator's
@@ -426,9 +430,7 @@ pub struct Water {
 
 /// **A heap running water has taken**: where it was, what it was, and which
 /// way the water was going, for the server to put in the stream as the
-/// handfuls it was made of. **Or the stick of a torch the water lifted off
-/// its wall** (`douse_round`), `BLOCK_TORCH_SPENT` itself, put in the water
-/// as one stick. This module has no items and no `Context`; the
+/// handfuls it was made of. This module has no items and no `Context`; the
 /// flow says what it took and the caller spawns it.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Carried {
@@ -547,12 +549,12 @@ impl Water {
     /// and the things that stand in a cell without filling it. A tuft of
     /// grass does not hold back a flood.
     fn holds_water(block: BlockId) -> bool {
-        // **But not a torch on a wall** (`wildfire::doused`): it is a tuft to
-        // falling sand, and to water it was one too -- the first eighth of a
-        // flood wrote itself over the torch, and the stick went nowhere. It
-        // keeps its cell until the water round it reaches the wad, and then
-        // floats off (`douse_round`), which opens the cell to the flood.
-        can_be_displaced_by_falling(block) && !primitive_shared::types::is_wall_torch(block)
+        // **But not a holder** (`held`), which keeps its water beside itself:
+        // a torch on a wall is a tuft to falling sand, and to water it was one
+        // too -- the first eighth of a flood wrote itself over the torch, and
+        // the stick went nowhere. Its cell holds the flood with the torch in
+        // it now (`held::stands_in`), by `takes_water`.
+        can_be_displaced_by_falling(block) && !held::holds(block)
     }
 
     /// **Can water be in this cell, in this world**: anything `holds_water`
@@ -649,7 +651,28 @@ impl Water {
         // is; not a sheet's or a film's -- those are plain water's, and a
         // level in a log neither soaks away nor is levelled through.
         if let Some(holder) = before.filter(|&b| held::holds(b)) {
+            // **A fire the water has risen to goes out where it stands**
+            // (`wildfire::drowned_by`): a hearth to its cold self, a torch to
+            // its burnt wad, and the cell goes on holding the water. The
+            // level before is read only for the few blocks with a flame in
+            // them, and only the write that crosses the line does anything --
+            // water already over a fire has already put it out.
+            let was = if primitive_shared::wildfire::flame_line(holder).is_some() {
+                world.held(cell.0, cell.1, cell.2).unwrap_or(0)
+            } else {
+                depth
+            };
             world.set_held(cell.0, cell.1, cell.2, depth);
+            if primitive_shared::wildfire::drowned_by(holder, was, depth) {
+                if let Some(out) = primitive_shared::wildfire::doused(holder) {
+                    world.set(cell.0, cell.1, cell.2, out);
+                    changes.push(BlockChange { global_x: cell.0, global_y: cell.1, global_z: cell.2, block_id: out });
+                }
+                // Lit or laid, what is in a hearth is under water now.
+                if primitive_shared::types::is_hearth(holder) {
+                    self.drowned.push(cell);
+                }
+            }
             // **A lip under water is a drowned meadow too** (`garden::drowned`):
             // its blades stand in the water over its top, in its own cell, so
             // it is the holder that loses them and not the block under it --
@@ -658,6 +681,17 @@ impl Water {
                 if let Some(bare) = primitive_shared::garden::drowned(holder) {
                     world.set(cell.0, cell.1, cell.2, bare);
                     changes.push(BlockChange { global_x: cell.0, global_y: cell.1, global_z: cell.2, block_id: bare });
+                }
+            }
+            // ...and **the meadow under a fire or a torch drowns as under
+            // plain water**: their cell has no floor of its own, and the turf
+            // a pole stands in was the one green square on the bed of the
+            // pond round it.
+            if depth > 0 && held::stands_in(holder) {
+                let below = (cell.0, cell.1 - 1, cell.2);
+                if let Some(bare) = world.block(below.0, below.1, below.2).and_then(primitive_shared::garden::drowned) {
+                    world.set(below.0, below.1, below.2, bare);
+                    changes.push(BlockChange { global_x: below.0, global_y: below.1, global_z: below.2, block_id: bare });
                 }
             }
             self.wake(cell);
@@ -724,64 +758,6 @@ impl Water {
         }
         if self.soaks && depth > 0 && depth <= SOAKS_AT_OR_BELOW && self.thin.len() < MAX_QUEUE && self.thin_set.insert(cell) {
             self.thin.push_back((cell, self.clock + SOAK_SECONDS));
-        }
-        self.douse_round(world, cell, before.map_or(0, fluid::depth), depth, changes);
-    }
-
-    /// **Water that has just risen to a torch's wad puts it out**
-    /// (`wildfire::doused`): the cell under this one has water over it, and
-    /// the four beside it have it standing at `depth` -- which reaches a wad
-    /// at `wildfire::FLAME_EIGHTHS`. A standing torch goes out on its pole; a
-    /// torch on a wall floats off it, and the stick goes with the water as a
-    /// heap's handfuls do (`carried`).
-    ///
-    /// **Here, where water is written**, for the reason the drowned meadow is
-    /// asked here: still water is never written, so the sea and every lake
-    /// the generator laid cost nothing, and the water that rose to a torch is
-    /// exactly the water that was written. A torch set up beside water that
-    /// already reaches it is refused at the hand (`wildfire::
-    /// drowns_where_placed`), so nothing is missed by not asking the still.
-    ///
-    /// **And only when the water crosses the line** -- `was` is the cell's
-    /// depth before this write: the cell under, when this one first holds
-    /// any; the four beside, when it first stands at the wad. Asked at every
-    /// write, it was five reads on every eighth the flow moved, and the
-    /// breached pond went over its ceiling in
-    /// `what_water_costs_in_the_four_places_a_player_meets_it` (472 thousand
-    /// reads against 450). Water already over a line has already put out
-    /// whatever was at it, and nothing can be set up at it since.
-    fn douse_round(&mut self, world: &dyn BlockWorld, (x, y, z): Cell, was: u8, depth: u8, changes: &mut Vec<BlockChange>) {
-        let mut round = [None; 5];
-        if was == 0 && depth > 0 {
-            round[0] = Some((x, y - 1, z));
-        }
-        let reaches = |level| primitive_shared::wildfire::wad_under_water(level, false);
-        if reaches(depth) && !reaches(was) {
-            for (i, (dx, dz)) in SIDES.into_iter().enumerate() {
-                round[i + 1] = Some((x + dx, y, z + dz));
-            }
-        }
-        for at in round.into_iter().flatten() {
-            let Some(torch) = world.block(at.0, at.1, at.2) else {
-                continue;
-            };
-            match primitive_shared::wildfire::doused(torch) {
-                Some(primitive_shared::wildfire::Doused::OutInPlace(out)) => {
-                    world.set(at.0, at.1, at.2, out);
-                    changes.push(BlockChange { global_x: at.0, global_y: at.1, global_z: at.2, block_id: out });
-                }
-                Some(primitive_shared::wildfire::Doused::FloatsOff) => {
-                    let velocity = fluid::running_velocity(Self::running_at(world, (x, y, z)));
-                    self.carried.push(Carried { at, block: primitive_shared::types::BLOCK_TORCH_SPENT, velocity });
-                    world.set(at.0, at.1, at.2, BLOCK_AIR);
-                    changes.push(BlockChange { global_x: at.0, global_y: at.1, global_z: at.2, block_id: BLOCK_AIR });
-                    // Somewhere water can be now, and nothing else will
-                    // notice: `wash_out`'s two lines.
-                    self.push(at);
-                    self.wake(at);
-                }
-                None => {}
-            }
         }
     }
 
@@ -2503,6 +2479,10 @@ impl CellMechanic for Water {
 
     fn take_carried(&mut self) -> Vec<Carried> {
         std::mem::take(&mut self.carried)
+    }
+
+    fn take_drowned(&mut self) -> Vec<Cell> {
+        std::mem::take(&mut self.drowned)
     }
 
     fn step(&mut self, world: &dyn BlockWorld, dt: f32, budget: usize) -> Vec<BlockChange> {

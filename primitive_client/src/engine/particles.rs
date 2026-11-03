@@ -1819,10 +1819,12 @@ const INDICES_PER_PARTICLE: usize = 12;
 /// air's side of it.
 pub fn under_water_at(chunks: &ChunkManager, at: Vec3) -> bool {
     let (x, y, z) = (at.x.floor() as i32, at.y.floor() as i32, at.z.floor() as i32);
-    let Some(block) = chunks.block_at(x, y, z) else {
+    // Through the water a cell holds (`ChunkManager::wet_block_at`), which
+    // the mesher draws in a flooded campfire's ring and a torch's cell.
+    let Some(block) = chunks.wet_block_at(x, y, z) else {
         return false;
     };
-    let above = chunks.block_at(x, y + 1, z).unwrap_or(primitive_shared::types::BLOCK_AIR);
+    let above = chunks.wet_block_at(x, y + 1, z).unwrap_or(primitive_shared::types::BLOCK_AIR);
     primitive_shared::fluid::covers_with_above(block, above, at.y - y as f32)
 }
 

@@ -3045,9 +3045,22 @@ impl Neighbourhood {
     /// the layer cannot say: a snapshot nobody told (`held_told`), or a cell
     /// in the padding of one told only its own chunk (`set_held`, not
     /// `set_held_around`).
+    ///
+    /// **And a fire's or a torch's** (`held::stands_in`), whose water is the
+    /// layer's alone -- but where the layer cannot say, nought rather than
+    /// `None`: a fire is drawn dry unless the layer says the water is in it,
+    /// as it always was, and never flooded on a guess from the pond beside it
+    /// (`part_in_water`'s fallback), which would be a burning ring drawn
+    /// under a lake the server has not let into it. Not a furnace, whose
+    /// water is behind its clay and is not drawn (`stands_in_its_cell`): the
+    /// water beside one meets its walls as it always did.
     fn floor_water(&self, cell: usize, y: i32, id: BlockId) -> Option<u8> {
-        if !self.held_told || primitive_shared::held::floor(id) == 0 || y < 0 || y >= CHUNK_SIZE_Y as i32 {
+        let fire = primitive_shared::held::stands_in(id) && !is_furnace(id);
+        if primitive_shared::held::floor(id) == 0 && !fire {
             return None;
+        }
+        if !self.held_told || y < 0 || y >= CHUNK_SIZE_Y as i32 {
+            return fire.then_some(0);
         }
         let plane = cell % (PADDED_X * PADDED_Z);
         let (x, z) = ((plane % PADDED_X) as i32 - PAD, (plane / PADDED_X) as i32 - PAD);
@@ -3056,7 +3069,7 @@ impl Neighbourhood {
             return Some(primitive_shared::held::water_in(id, self.held_at(x, y, z)));
         }
         if !self.held_ring_told {
-            return None;
+            return fire.then_some(0);
         }
         let at = padded_index((x + PAD) as usize, y as usize, (z + PAD) as usize);
         let held = self.held_ring.binary_search_by_key(&at, |&(i, _)| i).map_or(0, |i| self.held_ring[i].1);
@@ -7260,6 +7273,19 @@ fn neighbour_surface(cache: &Neighbourhood, cell: usize, y: i32, dx: i32, dz: i3
     }
     if over_water && !is_lid(near) {
         let under = cache.block_near(cell, y, dx, -1, dz);
+        // **...and so does the cell under it**, asked the same way. A film
+        // still levelling on a pool that holds a flooded campfire (`held::
+        // stands_in`) slopes down to the pool under the air beside it -- and
+        // on the fire's row the cell under that air is the ring, not water by
+        // its id: the film's corners stood over the ring's surface and the
+        // side under them was drawn, a pane of water on the ring's edge seen
+        // through the surface as a dark bar a cell wide across the pond
+        // («че за полоска»).
+        let under = match cache.floor_water((near_cell as isize - STRIDE_Y) as usize, y - 1, under) {
+            Some(0) => return None,
+            Some(held) => primitive_shared::fluid::with_depth(primitive_shared::held::level(under, held)),
+            None => under,
+        };
         if is_liquid(under) && !is_falling(under, cache.block_near(cell, y, dx, -2, dz)) {
             return Some((surface_height(under) - 1.0, -1, false));
         }
@@ -7679,14 +7705,26 @@ fn floods(id: BlockId) -> bool {
 /// stood in the same glass box as the stool. Not a crown or a trap, which
 /// have their own water already (`crown_in_water`, `trap_in_water`). Not a
 /// branch, which drowns into a row of its own (`types::BLOCK_DROWNED_BOUGH`).
-/// Not anything that burns -- a campfire, a torch, a kiln -- whose flame
-/// drawn under a surface is a fire the water has not put out. Not a thing
-/// set down, which is drawn by the frame and not by the cell. And not snow,
-/// which a pond beside it does not flood but melts.
+/// Not a thing set down, which is drawn by the frame and not by the cell.
+/// And not snow, which a pond beside it does not flood but melts.
+///
+/// **A campfire, a firepit and a torch, by the water the layer says is in
+/// them** (`held::stands_in`, `Neighbourhood::floor_water`), and by nothing
+/// else: they were left out of this whole list once, because a flame drawn
+/// under a surface the water round it guessed at was a fire the water had
+/// not put out -- and a wall torch then stood in a shallow flood on a dry
+/// square of floor the shape of its cell. The water that reaches their flame
+/// puts it out now (`wildfire::drowned_by`), so what is drawn in their cell
+/// is what the server holds there. **Not a kiln or a bloomery**, which hold
+/// water too: theirs is behind the clay, and drawn it would be a box of
+/// water standing through the furnace's walls.
 fn stands_in_its_cell(id: BlockId) -> bool {
     use primitive_shared::types as t;
     if is_liquid(id) || id == BLOCK_AIR {
         return false;
+    }
+    if primitive_shared::held::stands_in(id) {
+        return !is_furnace(id);
     }
     if primitive_shared::dig::snow_eighths(id).is_some() || t::is_snow(id) {
         return false;
