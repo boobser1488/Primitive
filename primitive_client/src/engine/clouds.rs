@@ -154,7 +154,7 @@ pub const MARCH_SCALE: u32 = 4;
 /// The earlier pricing of a half at 1.00 / 1.56 / 1.92 ms was taken on a
 /// card busier than these runs; the quarter it was compared with moved
 /// with it, and the differences are what these runs repeat.
-pub const HIGH_MARCH_SCALE: u32 = 2;
+pub const HIGH_MARCH_SCALE: u32 = 3;
 
 /// The march's scale for a lighting step, unless the environment says
 /// otherwise ([`CloudVolume::scale_for`]).

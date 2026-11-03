@@ -59,7 +59,7 @@ fn a_phone_draws_the_deck_and_every_desktop_step_the_volume() {
 /// is what the owner's «размыты» at Высоко bought (`HIGH_MARCH_SCALE`).
 #[test]
 fn high_marches_the_clouds_at_a_half_and_the_steps_under_it_at_a_quarter() {
-    assert_eq!(march_scale_for(Quality::High), 2);
+    assert_eq!(march_scale_for(Quality::High), 3);
     assert_eq!(march_scale_for(Quality::Balanced), MARCH_SCALE);
     assert_eq!(march_scale_for(Quality::Simple), MARCH_SCALE);
     assert_eq!(MARCH_SCALE, 4);

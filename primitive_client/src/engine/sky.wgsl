@@ -799,9 +799,70 @@ const CLOUD_LIGHT_DETAIL: u32 = 2u;
 // scaled -- the shading is the cloud's as it was, only its outline moved.
 const CLOUD_FILL: f32 = 2.5;
 
+// **The towers**: how tall a column stands is its plan's crown times this
+// much and this much more of the large puffs (`n.r`), so a field of cloud
+// is a row of rounded towers of different heights over one flat base --
+// not one slab with a dome on it, which from anywhere but straight under
+// read as a grey ceiling. The large puffs then bite the column by up to
+// `CLOUD_PUFF_BITE` of their own lack (it was 0.8 when they were the only
+// shape; the towers carry part of that now).
+const CLOUD_TOWER_LOW: f32 = 0.55;
+const CLOUD_TOWER_SPAN: f32 = 0.6;
+const CLOUD_PUFF_BITE: f32 = 0.6;
+
+// **More steps where the cloud is** (`cloud_march`): a ray that finds
+// cloud goes back most of a step and walks on at a third of it, never
+// finer than ten blocks, until two samples running find none; at most six
+// steps more than `CLOUD_STEPS` a ray. 1 on; 0 is the even march, for a
+// before-and-after.
+//
+// Not more steps everywhere: sixty-four even steps drew this picture and
+// cost four times the march. A lit flank seen low is where the even march
+// failed -- the large puffs, sixty blocks across, sampled forty and more
+// blocks apart along a grazing ray, came out as moire, the faint rings of
+// contour lines the owner saw on the sunlit side of a bank, which neither
+// the jitter nor the mean of a step's two ends took away.
+const CLOUD_REFINE: u32 = 1u;
+const CLOUD_INSIDE: f32 = 0.34;
+const CLOUD_INSIDE_LEAST: f32 = 10.0;
+const CLOUD_INSIDE_EXTRA: i32 = 6;
+
+// Samples toward the sun from a lit step: five, twenty and sixty-five
+// blocks out, the nearest with the billows on it. Three and not four, and
+// one of them fine and not two, for the cost (`HIGH_MARCH_SCALE`): with
+// four and two the march at a half was 3.4 ms looking up.
+const CLOUD_LIGHT_TAPS: u32 = 3u;
+
+// **Light that scatters more than once**, as three octaves: each the last
+// one's share times this, through a third of the cloud, with a phase half
+// as peaked (the octaves' phases are made once a ray, `phases` in
+// `cloud_march`). It was one octave with a floor (`max(beer, half of a
+// tenth of it)`), and the floor was the flat grey of every shaded body:
+// whatever the depth, the light came out the same.
+const CLOUD_SCATTER_KEEP: f32 = 0.5;
+
+// How much of the sky's light a step keeps however buried it is under the
+// cloud just above it; the rest goes with the near light sample's depth.
+const CLOUD_AMBIENT_FLOOR: f32 = 0.45;
+
+// **The lumps' own shade**: a step at the heart of a puff (`cloud_lump` at
+// one) stands out of the body and catches more of the sky and the sun than
+// a step in a crease between two (at nought), by this much either way.
+// The light samples find the large creases; a crease ten blocks wide is
+// narrower than their first leg, and the belly seen from under it, lit by
+// the sky alone, had nothing else to tell one puff from the next -- the
+// smooth grey mass the owner called it.
+const CLOUD_LUMP_DARK: f32 = 0.7;
+const CLOUD_LUMP_BRIGHT: f32 = 1.15;
+
 // How much of the billows this ray may have, 0..1, set by the march from
 // its step (`cloud_march`); one everywhere else.
 var<private> cloud_billow_weight: f32 = 1.0;
+// How much of a puff's heart the last `cloud_density` stood in, 0..1: the
+// large puffs, and the billows where the step can hold them. Read by the
+// march straight after its own sample, before the light samples overwrite
+// it.
+var<private> cloud_lump: f32 = 0.5;
 
 // The slab for this much weather: **lower and deeper under rain** -- the
 // grey ceiling a storm is comes down to meet the hills, and stands taller
@@ -842,15 +903,18 @@ fn cloud_density(p: vec3<f32>, cut: f32, slab: vec2<f32>, detail: u32) -> f32 {
     }
     let crown = mix(0.28, 1.0, core);
     let rise = clamp(h / 0.08, 0.0, 1.0);
-    let fall = clamp((crown - h) / (crown * 0.6), 0.0, 1.0);
-    var d = core * rise * fall * (2.0 - fall);
     if (detail == CLOUD_PLAN_ONLY) {
+        let fall = clamp((crown - h) / (crown * 0.6), 0.0, 1.0);
         // What the noise takes away on average, so a light sample read
         // from the plan alone is not a shadow of a cloud that is not there.
-        return d * 0.55;
+        return core * rise * fall * (2.0 - fall) * 0.55;
     }
     let n = textureSampleLevel(cloud_noise, cloud_sampler, vec3<f32>(at.x, p.y * 0.0022, at.y) * NOISE_TILES, 0.0);
-    d = remap_from(d, (1.0 - n.r) * 0.8);
+    let tower = crown * (CLOUD_TOWER_LOW + CLOUD_TOWER_SPAN * n.r);
+    let fall = clamp((tower - h) / (tower * 0.5), 0.0, 1.0);
+    var d = core * rise * fall * (2.0 - fall);
+    d = remap_from(d, (1.0 - n.r) * CLOUD_PUFF_BITE);
+    cloud_lump = n.r;
     if (detail == CLOUD_FINE && d > 0.0) {
         // The same tile again, CLOUD_BILLOW_TILES times smaller and turned
         // on its side, so its puffs do not line up with the large ones:
@@ -858,11 +922,12 @@ fn cloud_density(p: vec3<f32>, cut: f32, slab: vec2<f32>, detail: u32) -> f32 {
         let q = vec3<f32>(at.y, p.y * 0.0022, -at.x) * (NOISE_TILES * CLOUD_BILLOW_TILES) + vec3<f32>(0.37, 0.11, 0.73);
         let m = textureSampleLevel(cloud_noise, cloud_sampler, q, 0.0);
         let billows = m.r * 0.55 + m.g * 0.30 + m.b * 0.15;
+        cloud_lump = mix(n.r, billows * 0.6 + n.r * 0.4, cloud_billow_weight);
         // Billowed over the top and wisped under it: the puffs' rounded
         // heads are what is left where they are dense, and near the flat
         // base the inverse -- what is left between them -- is the ragged
         // fringe a cumulus's underside trails.
-        let shape = mix(1.0 - billows, billows, smoothstep(0.04, 0.22, h));
+        let shape = mix(billows, 1.0 - billows, smoothstep(0.03, 0.15, h));
         d = remap_from(d, shape * (CLOUD_BILLOW * cloud_billow_weight));
     }
     return d;
@@ -1008,11 +1073,12 @@ fn cloud_in_air(lit: vec3<f32>, dir: vec3<f32>, travel: f32, sunset: f32) -> vec
 // **The march.** Premultiplied light in rgb, how much of the sky behind is
 // hidden in a.
 //
-// Each step that finds cloud takes three samples toward the sun, ten,
-// thirty-four and ninety-two blocks out, and lets through what
-// Beer-Lambert says survives that much cloud -- with a floor under it for
-// the light that scatters more than once, without which a cumulus's
-// shaded side is black where a real one is grey. Then:
+// Each step that finds cloud takes three samples toward the sun
+// (`CLOUD_LIGHT_TAPS`) and lets through what Beer-Lambert says survives
+// that much cloud, in three octaves for the light that scatters more than
+// once (`CLOUD_SCATTER_KEEP`), without which a cumulus's shaded side is
+// black where a real one is grey. Inside a cloud the steps are a third as
+// long (`CLOUD_REFINE`). Then:
 //
 // * **the phase**: most of a cloud's light goes on forward, so the thin
 //   edge of a cloud between the eye and the sun is the brightest thing in
@@ -1038,7 +1104,11 @@ fn cloud_march(dir: vec3<f32>, pixel: vec2<f32>) -> vec4<f32> {
     // while, from just under it, and never from below the ground.
     let light_dir = normalize(vec3<f32>(to_sun.x, max(to_sun.y, 0.06), to_sun.z));
     let mu = dot(dir, to_sun);
-    let phase = mix(henyey_greenstein(mu, -0.15), henyey_greenstein(mu, 0.72), 0.32);
+    let phases = vec3<f32>(
+        mix(henyey_greenstein(mu, -0.15), henyey_greenstein(mu, 0.72), 0.32),
+        mix(henyey_greenstein(mu, -0.075), henyey_greenstein(mu, 0.36), 0.32) * CLOUD_SCATTER_KEEP,
+        mix(henyey_greenstein(mu, -0.0375), henyey_greenstein(mu, 0.18), 0.32) * CLOUD_SCATTER_KEEP * CLOUD_SCATTER_KEEP,
+    );
     let forward = clamp(mu, 0.0, 1.0);
     let tones = cloud_tones(overcast);
     // The direct light: the sun's colour (warm when it is low), and less
@@ -1059,40 +1129,73 @@ fn cloud_march(dir: vec3<f32>, pixel: vec2<f32>) -> vec4<f32> {
     // column (the fur `ray_jitter` was written against). Looking up, a
     // step is ten to twenty blocks and the heads are all there; toward the
     // horizon they fade out and the large puffs draw the edge, as before.
-    cloud_billow_weight = 1.0 - smoothstep(8.0, 28.0, dt);
+    // Measured on the step inside a cloud (`CLOUD_INSIDE`), which is the
+    // one that meets them.
+    cloud_billow_weight = 1.0 - smoothstep(8.0, 28.0, dt * CLOUD_INSIDE);
     var t = span.x + dt * ray_jitter(pixel);
     var through = 1.0;
     var light = vec3<f32>(0.0);
     var depth = 0.0;
     var last = 0.0;
-    for (var i = 0; i < CLOUD_STEPS; i = i + 1) {
+    var step = dt;
+    var inside = false;
+    var entry = 0.0;
+    for (var i = 0; i < CLOUD_STEPS + CLOUD_INSIDE_EXTRA; i = i + 1) {
+        if (t > span.y) {
+            break;
+        }
         let p = eye + dir * t;
         // The fine puffs only near: a dozen blocks across, a kilometre off
         // they are a quarter of a pixel, and sampled two hundred blocks
         // apart along a low ray they came out as a fur of vertical streaks
         // on every distant cloud.
+        cloud_lump = 0.5;
         let d = cloud_density(p, cut, slab, select(CLOUD_PUFFS, CLOUD_FINE, t < CLOUD_FINE_REACH));
+        let lump = smoothstep(0.25, 0.75, cloud_lump);
+        if (CLOUD_REFINE == 1u && !inside && d > 0.002) {
+            inside = true;
+            entry = t;
+            let fine = max(dt * CLOUD_INSIDE, min(dt, CLOUD_INSIDE_LEAST));
+            if (fine < dt * 0.9) {
+                step = fine;
+                if (t - (dt - step) > span.x) {
+                    t = t - (dt - step);
+                    continue;
+                }
+            }
+        }
         if (d > 0.002) {
-            // Three samples toward the light, ten, thirty-four and ninety-two
-            // blocks out; only the nearest with the puffs on it, because the
-            // nearest is the one whose shadow has a shape.
+            // Toward the sun, five, twenty and sixty-five blocks out
+            // (`CLOUD_LIGHT_TAPS`); the nearest twice over for the sky's
+            // light, which comes from above as the noon sun does.
             var shade = 0.0;
+            var near = 0.0;
             var reach = 0.0;
-            var leg = 10.0;
-            for (var j = 0u; j < 3u; j = j + 1u) {
+            var leg = 5.0;
+            for (var j = 0u; j < CLOUD_LIGHT_TAPS; j = j + 1u) {
                 reach = reach + leg;
-                shade = shade + cloud_density(p + light_dir * reach, cut, slab, select(CLOUD_PLAN_ONLY, CLOUD_LIGHT_DETAIL, j == 0u)) * leg;
-                leg = leg * 2.4;
+                var kind = CLOUD_PLAN_ONLY;
+                if (j < 1u) {
+                    kind = CLOUD_FINE;
+                } else if (j == 2u) {
+                    kind = CLOUD_PUFFS;
+                }
+                let s = cloud_density(p + light_dir * reach, cut, slab, kind) * leg;
+                shade = shade + s;
+                if (j < 1u) {
+                    near = near + s * 2.0;
+                }
+                leg = leg * 3.0;
             }
             let optical = shade * CLOUD_EXTINCTION;
-            let beer = max(exp(-optical), exp(-optical * 0.12) * 0.5);
+            let beer = exp(-optical) * phases.x + exp(-optical * 0.35) * phases.y + exp(-optical * 0.1225) * phases.z;
             let powder = mix(1.0 - exp(-(optical + d) * 2.0), 1.0, 0.35 + 0.65 * forward);
             let h = (p.y - slab.x) / (slab.y - slab.x);
             // The sky's light, from above: less of it under more cloud, so a
             // thick tower's base is darker than a thin puff's and the
             // underside of a bank reads as the shapes above it.
-            let ambient = mix(belly, top, smoothstep(0.0, 0.7, h)) * (0.6 + 0.4 * exp(-optical * 0.35));
-            let lum = direct * (beer * phase * powder) + ambient;
+            let ambient = mix(belly, top, smoothstep(0.0, 0.7, h)) * (CLOUD_AMBIENT_FLOOR + (1.0 - CLOUD_AMBIENT_FLOOR) * exp(-near * CLOUD_EXTINCTION * 0.9));
+            let lum = (direct * (beer * powder) + ambient) * mix(CLOUD_LUMP_DARK, CLOUD_LUMP_BRIGHT, lump);
             // **The step's cloud is the mean of its two ends**, not the far
             // end's alone. With the fill (`CLOUD_FILL`) a ray's first
             // sample inside a cloud takes most of the light it will ever
@@ -1100,16 +1203,20 @@ fn cloud_march(dir: vec3<f32>, pixel: vec2<f32>) -> vec4<f32> {
             // by the jitter -- decided the colour, and a lit flank seen
             // low came out as rings of contour lines a quarter step apart.
             // The mean shares the entry between two samples.
-            let kept = exp(-min(0.5 * (d + last) * CLOUD_FILL, 1.0) * CLOUD_EXTINCTION * dt);
+            let kept = exp(-min(0.5 * (d + last) * CLOUD_FILL, 1.0) * CLOUD_EXTINCTION * step);
             light = light + lum * (through * (1.0 - kept));
             depth = depth + t * (through * (1.0 - kept));
             through = through * kept;
-            if (through < 0.03) {
+            if (through < 0.05) {
                 break;
             }
         }
+        if (inside && t > entry && d <= 0.002 && last <= 0.002) {
+            inside = false;
+            step = dt;
+        }
         last = d;
-        t = t + dt;
+        t = t + step;
     }
     let alpha = 1.0 - through;
     if (alpha < 0.002) {
