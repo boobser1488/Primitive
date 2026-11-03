@@ -62,6 +62,7 @@ pub mod fire;
 pub mod fishing;
 pub mod garden;
 pub mod growth;
+pub mod icicles;
 pub mod items;
 pub mod credentials;
 pub mod password_jobs;

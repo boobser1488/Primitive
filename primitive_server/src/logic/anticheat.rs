@@ -725,9 +725,12 @@ impl AntiCheat {
             .any(|offset| {
                 let height = probe_y + f64::from(*offset);
                 let (cx, cy, cz) = (x.floor() as i32, height.floor() as i32, z.floor() as i32);
-                world.cached_block(cx, cy, cz).is_some_and(|id| {
+                // Through the water a cell holds (`World::wet_block`), as the
+                // client's own swimming reads it: a body wading in a flooded
+                // campfire's ring is in the water, on both sides of the wire.
+                world.wet_block(cx, cy, cz).is_some_and(|id| {
                     let above = world
-                        .cached_block(cx, cy + 1, cz)
+                        .wet_block(cx, cy + 1, cz)
                         .unwrap_or(primitive_shared::types::BLOCK_AIR);
                     primitive_shared::fluid::covers_with_above(
                         id,

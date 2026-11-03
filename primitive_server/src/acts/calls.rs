@@ -13,7 +13,7 @@ use primitive_shared::wrap::Row;
 /// (`whistle::COOLDOWN_SECONDS`) and never sends one early. Otherwise every
 /// player within `whistle::REACH` -- the whistler too, who hears their own --
 /// is told who and where (`ServerMessage::Whistled`), and every animal whose
-/// ears reach it is startled (`Animals::startle`).
+/// ears reach it is startled (`Animals::startle_by_sound`).
 ///
 /// **Allowed to a downed body** (`connection::refused_while_downed`): lying
 /// in the grass with a minute left is the moment a whistle is for.
@@ -53,7 +53,7 @@ pub(crate) fn whistle(ctx: &Arc<Context>, handle: &Arc<players::PlayerHandle>, n
     ctx.animals
         .lock()
         .unwrap_or_else(|e| e.into_inner())
-        .startle(primitive_shared::geometry::narrow(at), primitive_shared::whistle::LOUDNESS_TO_AN_ANIMAL);
+        .startle_by_sound(primitive_shared::geometry::narrow(at), primitive_shared::whistle::LOUDNESS_TO_AN_ANIMAL);
     true
 }
 

@@ -2095,7 +2095,10 @@ fn not_one_vertex_of_the_desktop_menu_moved() {
     // all three numbers move.
     // ...and PICK UP (`keybinds::Action::PickUp`, E) took E from EAT, which
     // moved to F: one more row, and both words on the screen changed.
-    ("controls", 1752, 3102339090794066122, 11031974026248921431),
+    // ...and WHISTLE (`keybinds::Action::Whistle`, H) and CROUCH on C, two
+    // more rows below the fold: sixty more vertices of letters and keys,
+    // and all three numbers move.
+    ("controls", 1812, 10075585631965386406, 4170070924431092623),
     // Shape only: BACK is the middle third of the panel (`columns`).
     ("credits", 660, 9276851471066569224, 8839627669466572295),
     // Shape only, as the credits.
@@ -2105,7 +2108,9 @@ fn not_one_vertex_of_the_desktop_menu_moved() {
     ("confirm", 450, 17975948003418693321, 17677132869537127563),
     // ...and a tip under CANCEL (`ui::tips`), the load's one line of
     // advice.
-    ("connecting", 1926, 11655107643089512352, 5065976886356776195),
+    // ...and a longer tip there since the whistle, the crouch and the
+    // torch under water each brought one (`ui::tips`).
+    ("connecting", 2166, 15444815600054572093, 3389837976646754051),
     ("failed", 324, 11905877325476136111, 11497816310893826663),
     ];
 
@@ -3708,6 +3713,9 @@ fn every_setting_is_reachable_by_scrolling() {
     // With the wallpaper off its block choice is deliberately
     // inert, so turn it on to see every control.
     fixture.settings.menu_background = true;
+    // And the mirror's resolution is greyed unless the mirror is drawn
+    // (`Setting::applies`): the top step of the reflections.
+    fixture.settings.water_reflections = crate::engine::water::Reflections::Full;
 
     // Page by page now: every row is on some page and shown by some
     // scroll position of it.
@@ -4792,6 +4800,36 @@ fn the_scene_choice_is_inert_while_the_backdrop_is_off() {
     fixture.settings.menu_background = true;
     menu.build(&fixture.ctx());
     assert!(has_control(&menu));
+}
+
+#[test]
+fn the_mirror_s_resolution_can_be_changed_only_while_the_mirror_is_drawn() {
+    use crate::engine::water::Reflections;
+    let mut fixture = Fixture::new();
+    let mut menu = Menu::new(ServerList::default());
+    menu.screen = Screen::Settings;
+    menu.show_settings_tab(SettingsTab::Detail);
+    let has_control = |m: &mut Menu, fixture: &Fixture| {
+        // Every scroll position of the page, so the row is looked for
+        // wherever the window onto it stands.
+        m.settings_scroll = 0;
+        loop {
+            m.build(&fixture.ctx());
+            if m.hot.iter().any(|(_, a)| matches!(a, Action::Tweak(Setting::ReflectionResolution, _))) {
+                return true;
+            }
+            let before = m.settings_scroll;
+            m.scroll_settings(1);
+            if m.settings_scroll == before {
+                return false;
+            }
+        }
+    };
+    for step in Reflections::ALL {
+        fixture.settings.water_reflections = step;
+        let wanted = step.draws_the_mirror() && Reflections::offered().contains(&Reflections::Full);
+        assert_eq!(has_control(&mut menu, &fixture), wanted, "the mirror's resolution at the {step:?} step");
+    }
 }
 
 #[test]

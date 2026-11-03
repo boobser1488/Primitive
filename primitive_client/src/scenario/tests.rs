@@ -1454,6 +1454,93 @@ fn a_cave_wall_reads_as_beds_of_rock_and_a_column_of_dripstone_stands_in_it() {
     no_corrections(&s);
 }
 
+/// **A cave is lime**: a gour and a sheet of flowstone on a limestone
+/// floor, snapped off by hand, come up as calcite, and a piece of calcite
+/// in a lit kiln comes out as three of quicklime -- one more than a block of
+/// limestone gives. The whole of the reason to go into a cave before there
+/// is ore in one, played: the hand, the pick-up, the kiln's squares and its
+/// fire (`dripstone`'s module note).
+#[test]
+fn dripstone_snapped_off_by_hand_is_calcite_and_a_kiln_burns_it_to_three_of_quicklime() {
+    use primitive_shared::dripstone::{formed, Form};
+    use primitive_shared::hearth::{FUEL_SLOT, INPUT_SLOTS, OUTPUT_SLOTS};
+    let mut s = Scenario::new();
+    s.server().hold_wild_spawning();
+    let (x0, z) = FIELD;
+    let g = GROUND;
+    s.stand_at(feet_on(x0, z));
+    s.input.mouse_grabbed = true;
+    // A limestone floor in front of the player with a gour and a lobe of
+    // flowstone standing on it.
+    let (gour, lobe) = ((x0 + 2, g + 1, z), (x0 + 2, g + 1, z + 1));
+    s.fill((x0 + 1, g, z - 1), (x0 + 3, g, z + 2), t::BLOCK_LIMESTONE);
+    s.build(&[(gour, formed(t::BLOCK_STALAGMITE, Form::Rimstone)), (lobe, formed(t::BLOCK_STALAGMITE, Form::Flowstone))]);
+    s.frames(10);
+    s.shot("caves/forms-on-the-floor");
+    for cell in [gour, lobe] {
+        s.look_at(DVec3::new(cell.0 as f64 + 0.5, cell.1 as f64 + 0.1, cell.2 as f64 + 0.5));
+        s.frames(4);
+        assert_eq!(s.aimed().map(|(at, _)| at), Some(cell), "the crosshair is not on the form at {cell:?}");
+        s.input.breaking = true;
+        let gone = s.until(6.0, |s| s.block(cell) == Some(t::BLOCK_AIR));
+        s.input.breaking = false;
+        assert!(gone, "a hand never snapped off the form at {cell:?}");
+    }
+    s.pick_up_round(3.5);
+    assert!(
+        s.until(3.0, |s| s.inventory.count(t::BLOCK_CALCITE) == 2),
+        "two forms broken and {} calcite in the pack",
+        s.inventory.count(t::BLOCK_CALCITE)
+    );
+    assert_eq!(s.inventory.count(t::BLOCK_PEBBLE), 0, "dripstone still breaks into rubble");
+
+    // ---- the kiln: a piece of calcite and charcoal, struck alight ----
+    s.give(t::BLOCK_KILN, 1);
+    s.give(t::BLOCK_COAL, 6);
+    s.give(t::BLOCK_FLINT, 1);
+    s.give(t::BLOCK_PEBBLE, 1);
+    s.seconds(0.3);
+    let kiln = (x0 - 2, g + 1, z + 2);
+    s.select(t::BLOCK_KILN);
+    s.look_at_face((kiln.0, g, kiln.2), (0, 1, 0));
+    s.use_aimed();
+    assert!(s.until(3.0, |s| s.block(kiln).map(t::block_kind) == Some(t::BLOCK_KILN)), "the kiln was not set down");
+    s.select(t::BLOCK_PEBBLE);
+    s.look_at_face(kiln, (1, 0, 0));
+    s.use_aimed();
+    assert!(s.until(3.0, |s| s.chest_screen.is_open()), "the kiln never opened");
+    // One piece in the tray: the recipe is one calcite, and a stack of two
+    // would be two batches -- the count asked of the tray below is one's.
+    let mut inputs = INPUT_SLOTS;
+    load_hearth(&mut s, t::BLOCK_CALCITE, inputs.next().expect("a free input square"));
+    load_hearth(&mut s, t::BLOCK_COAL, FUEL_SLOT);
+    s.close_screens();
+    s.select(t::BLOCK_FLINT);
+    s.look_at_face(kiln, (1, 0, 0));
+    s.use_aimed();
+    assert!(
+        s.until(3.0, |s| s.block(kiln).map(t::block_kind) == Some(t::BLOCK_KILN_LIT)),
+        "flint struck on a loaded kiln did not light it: {:?}",
+        s.heard.iter().rev().take(4).collect::<Vec<_>>()
+    );
+    s.select(t::BLOCK_PEBBLE);
+    s.look_at_face(kiln, (1, 0, 0));
+    s.use_aimed();
+    assert!(s.until(3.0, |s| s.chest_screen.is_open()), "the lit kiln never opened");
+    let lime = |s: &Scenario| {
+        OUTPUT_SLOTS
+            .clone()
+            .filter(|&slot| last_contents(s).block_in(slot).map(t::block_kind) == Some(t::BLOCK_QUICKLIME))
+            .map(|slot| last_contents(s).count_in(slot))
+            .sum::<u32>()
+    };
+    let burnt = s.until(240.0, |s| lime(s) >= 3);
+    assert!(burnt, "four minutes of a lit kiln and {} quicklime from a piece of calcite: {:?}", lime(&s), last_contents(&s));
+    assert!(lime(&s) % 3 == 0, "a piece of calcite burnt to {} quicklime, not three a piece", lime(&s));
+    s.shot("caves/calcite-burnt");
+    no_corrections(&s);
+}
+
 #[test]
 fn peat_set_down_with_shift_lies_on_the_grass_and_dries_in_the_sun() {
     let mut s = Scenario::new();

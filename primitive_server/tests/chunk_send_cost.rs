@@ -32,7 +32,8 @@ fn what_framing_a_chunk_for_the_wire_costs() {
     // The way chunks are framed and the plain way (`frame_chunk_unpacked`),
     // in interleaved rounds so the machine's load falls on both alike.
     use primitive_server::net::players::{frame_chunk, frame_chunk_unpacked};
-    let ways: [(&str, fn(&PackedChunk) -> Option<std::sync::Arc<[u8]>>); 2] =
+    type Framer = fn(&PackedChunk) -> Option<std::sync::Arc<[u8]>>;
+    let ways: [(&str, Framer); 2] =
         [("from the sections", frame_chunk), ("unpacked", frame_chunk_unpacked)];
     let mut times: [Vec<f64>; 2] = [Vec::new(), Vec::new()];
     let mut bytes = 0usize;

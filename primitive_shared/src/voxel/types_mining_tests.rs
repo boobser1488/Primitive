@@ -33,6 +33,7 @@ fn what_cannot_be_broken_is_a_short_and_deliberate_list() {
             "sandstone",
             "limestone",
             "granite",
+            "travertine",
             // ...and slag laid as a wall, which is glassy stone and a
             // pick's work like the rock it was smelted out of. See
             // `BLOCK_SLAG`.

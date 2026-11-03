@@ -179,16 +179,179 @@ fn an_arrow_in_a_deers_leg_lames_it() {
         .server()
         .spawn_animal(primitive_shared::animals::Species::Deer, (x0 as f32 + 5.5, GROUND as f32 + 1.0, z as f32 + 0.5))
         .expect("a deer");
+    // Side-on, its legs to the bow (`face_animal`), and aimed and loosed on
+    // one frame: a leg is two sixteenths wide, and a deer that turned its
+    // head or took a step between the aim and the loose took the arrow in
+    // the flank, or not at all.
+    s.server().face_animal(deer, std::f32::consts::FRAC_PI_2);
     s.frames(2);
     let pose = s.server().animal_pose(deer).expect("the deer stands");
-    // Low on it, and a little above the point to allow for the drop.
-    let target = DVec3::new(pose.centre.0, pose.centre.1 - f64::from(pose.half.1) * 0.62, pose.centre.2);
-    s.look_at(target);
-    s.frame();
+    // **At a leg, not at the air between them**: an arrow goes into the
+    // drawn body (`flesh`) now, and the middle of the hit box's bottom third
+    // -- where this used to aim -- is under the deer's belly. The leg nearest
+    // the archer, in the bottom third, where `hit::animal_part` says legs are.
+    let eye = eye(&s);
+    let leg = lumps_of(&pose)
+        .into_iter()
+        .filter(|&(_, up, _)| up < pose.centre.1 - f64::from(pose.half.1) * 0.4)
+        .map(|(x, y, z)| DVec3::new(x, y, z))
+        .min_by(|a, b| a.distance(eye).total_cmp(&b.distance(eye)))
+        .expect("a deer with no legs");
+    s.look_at(aim_for(&s, deer, leg));
     s.press_use(false);
     s.frames(2);
     let lamed = s.until(3.0, |s| s.server().animal_wounds(deer).is_some_and(|w| w.lame() > 0.2));
     assert!(lamed, "an arrow at a deer's legs left it walking: {:?}", s.server().animal_wounds(deer));
+    no_corrections(&s);
+}
+
+/// The middle of every box of a living animal's body (`flesh::lumps`), in
+/// the world, as the server stands it: its pose's middle, turned by its yaw,
+/// at its size.
+fn lumps_of(pose: &primitive_server::logic::animals::Pose) -> Vec<(f64, f64, f64)> {
+    let adult = pose.species.half_extents();
+    let size = [pose.half.2 / adult.2, pose.half.1 / adult.1, pose.half.0 / adult.0];
+    let (sin, cos) = pose.yaw.sin_cos();
+    primitive_shared::flesh::lumps(pose.species)
+        .unwrap_or(&[])
+        .iter()
+        .map(|lump| {
+            let [along, up, across] = [0, 1, 2].map(|i| lump.at[i] / 16.0 * size[i]);
+            (
+                pose.centre.0 + f64::from(along * cos - across * sin),
+                pose.centre.1 + f64::from(up),
+                pose.centre.2 + f64::from(along * sin + across * cos),
+            )
+        })
+        .collect()
+}
+
+/// Whether an arrow with its point at `point` and its shaft back along
+/// `heading` is in the body of the animal standing as `pose`: the last third
+/// of a block of the shaft goes through flesh.
+///
+/// **The shaft, not the point.** The point is `BITES_IN` past where the
+/// arrow met the body -- through an ear, a tine or a leg thinner than that,
+/// and out of the far side. An arrow through a deer's ear has its point in
+/// the air, and is in the deer.
+fn in_the_body(pose: &primitive_server::logic::animals::Pose, point: (f64, f64, f64), heading: [f32; 3]) -> bool {
+    let length = f64::from(heading[0].hypot(heading[1]).hypot(heading[2])).max(1e-6);
+    let back = 0.35 / length;
+    let tail = (
+        point.0 - f64::from(heading[0]) * back,
+        point.1 - f64::from(heading[1]) * back,
+        point.2 - f64::from(heading[2]) * back,
+    );
+    primitive_shared::flesh::meets(pose.species, tail, point, pose.centre, pose.yaw, pose.half).is_some()
+}
+
+/// Where to look to put a full draw's arrow into `target` on `animal`: the
+/// flight the server will fly (`archery::Flight`, the bow's full speed, the
+/// day's wind), tried at every lift a fiftieth of a block apart, and the
+/// lift whose arrow meets the body nearest `target` taken. A scenario that
+/// guessed at the drop shot under a deer's belly at twenty blocks; one that
+/// took any lift that met the deer put a shot meant for its leg into its
+/// flank above it.
+fn aim_for(s: &Scenario, animal: primitive_shared::protocol::EntityId, target: DVec3) -> DVec3 {
+    use primitive_shared::archery::{Flight, Landed};
+    let pose = s.server().animal_pose(animal).expect("the animal stands");
+    let speed = arms::bow(arms::BLOCK_BOW).expect("a bow").speed;
+    let wind = primitive_shared::raft::wind(s.server().world_days(), s.server().weather()).vector();
+    let eye = eye(s);
+    let meets = |lift: f64| {
+        let to = target + DVec3::new(0.0, lift, 0.0) - eye;
+        let mut flight = Flight::loose((eye.x, eye.y, eye.z), (to.x as f32, to.y as f32, to.z as f32), speed)?;
+        match flight.fly(4.0, wind, |_, _, _| None, |from, to| {
+            primitive_shared::flesh::meets(pose.species, from, to, pose.centre, pose.yaw, pose.half).map(|t| ((), t))
+        }) {
+            Some(Landed::Body { at, .. }) => Some((lift, DVec3::new(at.0, at.1, at.2).distance(target))),
+            _ => None,
+        }
+    };
+    let lift = (0..200)
+        .filter_map(|n| meets(f64::from(n) * 0.02 - 0.5))
+        .min_by(|a, b| a.1.total_cmp(&b.1))
+        .map_or(0.0, |(lift, _)| lift);
+    target + DVec3::new(0.0, lift, 0.0)
+}
+
+/// **A deer shot from out past its senses takes its herd with it, away from
+/// the archer -- and the arrow stands in the deer, not in the air beside
+/// it.** The owner's three: «можно расстрелять животное но стадо
+/// проигнорирует», «стадо убегает на 50 метров и стоит ждёт», and «стрелы
+/// висят в воздухе». Three deer grazing eighteen blocks off, past what a
+/// deer sees of a person standing still; one shot in the body. The herd
+/// has to be running inside a second and a half, all of it, and still be
+/// putting ground between itself and the archer after six; the arrow, once
+/// it stops, has to be in the deer's drawn body.
+#[test]
+fn a_deer_shot_from_out_of_its_sight_takes_its_herd_away_and_the_arrow_stands_in_it() {
+    use primitive_shared::animals::Species;
+    let mut s = Scenario::new();
+    s.server().hold_wild_spawning();
+    s.server().console_command("/weather clear");
+    an_archer(&mut s, arms::BLOCK_FLINT_ARROW, 3);
+    let (x0, z) = FIELD;
+    s.face(0.0);
+    s.press_use(true);
+    s.seconds(1.2);
+    let herd: Vec<_> = [(18.5, 0.5), (21.5, 3.5), (20.5, -3.0)]
+        .into_iter()
+        .map(|(dx, dz)| {
+            s.server()
+                .spawn_animal(Species::Deer, (x0 as f32 + dx, GROUND as f32 + 1.0, z as f32 + dz))
+                .expect("a deer")
+        })
+        .collect();
+    let shot = herd[0];
+    // Its flank to the bow: an arrow into a deer that has turned to face the
+    // archer goes into its head, and a deer struck on the head stands dazed
+    // (`wounds::DAZED_SECONDS`) -- which is a deer, and not this case.
+    s.server().face_animal(shot, std::f32::consts::FRAC_PI_2);
+    s.frames(2);
+    let pose = s.server().animal_pose(shot).expect("the deer stands");
+    // The biggest box of it: the body.
+    let body = lumps_of(&pose)
+        .into_iter()
+        .zip(primitive_shared::flesh::lumps(Species::Deer).expect("a deer's body").iter())
+        .max_by(|a, b| {
+            let volume = |l: &primitive_shared::flesh::Lump| l.half[0] * l.half[1] * l.half[2];
+            volume(a.1).total_cmp(&volume(b.1))
+        })
+        .map(|((x, y, z), _)| DVec3::new(x, y, z))
+        .expect("a deer with a body");
+    let archer = s.feet();
+    let off = |s: &Scenario, id| {
+        s.server().animal_pose(id).map(|p| ((p.centre.0 - archer.x).powi(2) + (p.centre.2 - archer.z).powi(2)).sqrt())
+    };
+    let before: Vec<_> = herd.iter().map(|&id| off(&s, id).expect("a deer")).collect();
+    // Aimed and loosed on one frame, as at the leg.
+    s.look_at(aim_for(&s, shot, body));
+    s.press_use(false);
+    s.frames(2);
+    let struck = s.until(3.0, |s| s.server().animal_health(shot).is_none_or(|h| h < Species::Deer.health()));
+    assert!(struck, "the arrow never reached the deer");
+    // Where the arrow stopped, against the deer as it stood that frame.
+    let stopped = s.server().arrows().into_iter().find(|(_, _, stuck)| *stuck);
+    if let (Some((at, heading, _)), Some(pose)) = (stopped, s.server().animal_pose(shot)) {
+        assert!(in_the_body(&pose, at, heading), "the arrow stopped at {at:?}, in the air beside the deer at {:?}", pose.centre);
+        s.look_at(DVec3::new(at.0, at.1, at.2));
+        s.frame();
+        s.shot("herd_arrows/the_arrow_in_the_deer");
+    }
+    s.seconds(1.5);
+    let running: Vec<_> = herd.iter().map(|&id| off(&s, id).unwrap_or(f64::MAX)).collect();
+    for (i, (&now, &was)) in running.iter().zip(&before).enumerate() {
+        assert!(now > was + 2.0, "deer {i} was {was:.1} blocks off and is {now:.1} a second and a half after the shot");
+    }
+    s.look_at(DVec3::new(x0 as f64 + 24.0, GROUND as f64 + 1.5, z as f64));
+    s.frame();
+    s.shot("herd_arrows/the_herd_running");
+    s.seconds(4.5);
+    for (i, &id) in herd.iter().enumerate() {
+        let now = off(&s, id).unwrap_or(f64::MAX);
+        assert!(now > 40.0, "deer {i} stopped {now:.1} blocks from the archer six seconds after the shot");
+    }
     no_corrections(&s);
 }
 
@@ -965,5 +1128,76 @@ fn a_rider_shoots_and_throws_at_the_ground_ahead_and_never_hits_their_own_horse(
     assert_eq!(s.server().animal_health(horse), Some(whole), "the rider's stone struck their own horse");
     assert!(lying, "the stone thrown at the ground ahead never came to lie on it");
     assert!(s.horseback.is_some(), "the rider came off the horse");
+    no_corrections(&s);
+}
+
+/// **The arrow in a deer lies in its carcass**, in the flank it lies with
+/// up, where it went in -- «стрелы остаются на туше». It used to fall out
+/// onto the grass the moment the deer died. A deer side-on six blocks off,
+/// one arrow into the body, and then its death: the carcass that is laid
+/// has the arrow standing in it, and nothing lies on the grass.
+#[test]
+fn the_arrow_in_a_deer_stands_in_its_carcass_when_it_dies() {
+    use primitive_shared::animals::Species;
+    let mut s = Scenario::new();
+    s.server().hold_wild_spawning();
+    s.server().console_command("/weather clear");
+    an_archer(&mut s, arms::BLOCK_FLINT_ARROW, 2);
+    let (x0, z) = FIELD;
+    s.face(0.0);
+    s.press_use(true);
+    s.seconds(1.0);
+    let deer = s
+        .server()
+        .spawn_animal(Species::Deer, (x0 as f32 + 6.5, GROUND as f32 + 1.0, z as f32 + 0.5))
+        .expect("a deer");
+    // Its right flank to the archer: the flank a carcass lies with up
+    // (`flesh::in_carcass`).
+    s.server().face_animal(deer, std::f32::consts::FRAC_PI_2);
+    s.frames(2);
+    let pose = s.server().animal_pose(deer).expect("the deer stands");
+    let body = lumps_of(&pose)
+        .into_iter()
+        .zip(primitive_shared::flesh::lumps(Species::Deer).expect("a deer's body").iter())
+        .max_by(|a, b| {
+            let volume = |l: &primitive_shared::flesh::Lump| l.half[0] * l.half[1] * l.half[2];
+            volume(a.1).total_cmp(&volume(b.1))
+        })
+        .map(|((x, y, z), _)| DVec3::new(x, y, z))
+        .expect("a deer with a body");
+    s.look_at(aim_for(&s, deer, body));
+    s.frame();
+    s.press_use(false);
+    s.frames(2);
+    let in_it = s.until(2.0, |s| s.server().arrows().iter().any(|(_, _, stuck)| *stuck));
+    assert!(in_it, "the arrow never stopped");
+    // In the living deer first: in its body, and drawn there.
+    if let (Some(&(at, heading, _)), Some(pose)) = (s.server().arrows().first(), s.server().animal_pose(deer)) {
+        assert!(in_the_body(&pose, at, heading), "the arrow stopped at {at:?}, in the air beside the deer at {:?}", pose.centre);
+        s.look_at(DVec3::new(at.0, at.1, at.2));
+        s.frame();
+        s.shot("herd_arrows/the_arrow_in_the_flank");
+    }
+    s.server().kill_animal(deer);
+    // Down, and laid: `FALL_SECONDS`, and a tick to lay it.
+    let laid = s.until(4.0, |s| {
+        s.server().arrows().iter().any(|&((x, y, z), _, stuck)| {
+            stuck && (-1..=1).any(|dy| {
+                s.server()
+                    .block_at(x.floor() as i32, y.floor() as i32 + dy, z.floor() as i32)
+                    .is_some_and(|b| Species::of_carcass(b).is_some())
+            })
+        })
+    });
+    s.seconds(0.5);
+    let arrows = s.server().arrows();
+    let at = arrows.first().map(|(at, _, _)| *at);
+    if let Some(at) = at {
+        s.look_at(DVec3::new(at.0, at.1, at.2));
+        s.frame();
+        s.shot("herd_arrows/the_arrow_in_the_carcass");
+    }
+    assert!(laid, "no arrow stands in the deer's carcass: {arrows:?}");
+    assert_eq!(s.server().count_on_the_ground(arms::BLOCK_FLINT_ARROW), 0, "the arrow fell out onto the grass");
     no_corrections(&s);
 }

@@ -699,6 +699,9 @@ pub const BLOCKS: &[Name] = &[
     Name { id: "granite", en: "Granite", simple: "Granite", ru: "Гранит", pl: "Granit" },
     Name { id: "stalagmite", en: "Stalagmite", simple: "Stone spike", ru: "Сталагмит", pl: "Stalagmit" },
     Name { id: "stalactite", en: "Stalactite", simple: "Hanging stone spike", ru: "Сталактит", pl: "Stalaktyt" },
+    Name { id: "icicle", en: "Icicle", simple: "Icicle", ru: "Сосулька", pl: "Sopel" },
+    Name { id: "calcite", en: "Calcite", simple: "Cave lime stone", ru: "Кальцит", pl: "Kalcyt" },
+    Name { id: "travertine", en: "Travertine", simple: "Spring stone", ru: "Травертин", pl: "Trawertyn" },
     Name { id: "peat", en: "Peat", simple: "Peat", ru: "Торф", pl: "Torf" },
     Name { id: "drying_peat", en: "Half-dried peat", simple: "Peat, drying", ru: "Подсохший торф", pl: "Podsuszony torf" },
     Name { id: "dried_peat", en: "Dried peat", simple: "Dry peat", ru: "Сухой торф", pl: "Suchy torf" },
@@ -1410,6 +1413,8 @@ pub const RECIPES: &[Name] = &[
     Name { id: "burn chalk", en: "Burn chalk", simple: "Lime from chalk", ru: "Обжечь мел", pl: "Wypalić kredę" },
     Name { id: "burn shells", en: "Burn shells", simple: "Lime from shells", ru: "Обжечь ракушки", pl: "Wypalić muszle" },
     Name { id: "burn starfish", en: "Burn starfish", simple: "Lime from starfish", ru: "Обжечь морских звёзд", pl: "Wypalić rozgwiazdy" },
+    Name { id: "burn calcite", en: "Burn calcite", simple: "Lime from cave stone", ru: "Обжечь кальцит", pl: "Wypalić kalcyt" },
+    Name { id: "burn tufa", en: "Burn travertine", simple: "Lime from spring stone", ru: "Обжечь травертин", pl: "Wypalić trawertyn" },
     // A coast's roof and bed. See `types::BLOCK_DRIED_SEAGRASS`.
     Name { id: "seagrass roof", en: "Seagrass roof", simple: "Roof from sea grass", ru: "Кровля из морской травы", pl: "Strzecha z trawy morskiej" },
     Name { id: "seagrass bed", en: "Seagrass bed", simple: "Bed from sea grass", ru: "Лежбище из морской травы", pl: "Posłanie z trawy morskiej" },

@@ -152,6 +152,13 @@ pub(super) fn think(
         }
     }
 
+    // **A fright it was told of** (an arrow at its feet, a herd-mate shot):
+    // reacted to on the tick it falls due, not at the next thought. See
+    // `fright`.
+    if fright::react(animal, world, seen, rng, dt) {
+        return;
+    }
+
     // **Panic does not wait its turn.** Everything else in this
     // function happens once a second, which is right for deciding
     // whether to walk somewhere and wrong for noticing that the animal
@@ -370,9 +377,23 @@ pub(super) fn think(
             // Not past anything any of its senses could reach, however
             // recently it was running: a person who has been carried off
             // (a bed, a death) is not a person it is still running from.
-            .filter(|&(_, _, distance)| distance <= furthest_sense(animal.species, acuity)),
+            // Not stretched by an alarm (`fright::sight_factor`): that is
+            // for seeing a person again, and a flight that ran on while he
+            // was within two and a half of these ran on while he stood
+            // still a hundred blocks back. Past them, `keep_running` takes
+            // it to where it meant to be, and stops it there.
+            .filter(|&(_, _, distance)| distance <= furthest_sense(animal.species, acuity))
+            // ...and not once an alarmed one is as far as it meant to be
+            // (`fright::far_enough_from`).
+            .filter(|&(_, _, distance)| !fright::far_enough_from(animal, distance)),
         _ => None,
     };
+    // **...and an alarmed one runs on to where it meant to be**, sensed or
+    // not: an archer is out past everything a deer can sense, and a run that
+    // ended when he could not be sensed ended a burst after the shot -- the
+    // owner's herd «убегает на 50 метров и стоит ждёт». See
+    // `fright::keep_running`.
+    let running_from = running_from.or_else(|| fright::keep_running(animal));
     let mut deferred = false;
     let mut maybe = None;
     // **A tame animal does not run from people**, whatever else set it
@@ -492,6 +513,9 @@ pub(super) fn think(
             // would be a herd with one mind.
             animal.target = who;
             animal.threat_at = Some((at.0, at.2));
+            // An alarmed animal that has seen its hunter again runs its
+            // whole flight from where he is now (`fright::run_on`).
+            fright::run_on(animal);
             let (dx, dz) = (at.0 - animal.at().0, at.2 - animal.at().2);
             bolt(animal, world, (-dz).atan2(-dx), seen);
         }
@@ -1147,7 +1171,9 @@ pub(super) fn perceive(
         }
     }
     // Sight: the reach, then the cone, and only then the ray.
-    let sight = species.awareness() * figure.visibility * keen * acuity;
+    // ...and an alarmed one's eyes reach further (`fright::ALARMED_SIGHT`):
+    // it is watching its back trail for the person who shot at it.
+    let sight = species.awareness() * figure.visibility * keen * acuity * fright::sight_factor(animal);
     if distance <= sight {
         let (sin, cos) = animal.yaw.sin_cos();
         let looking = keen > 1.0 || (dx * cos + dz * sin) / distance.max(1e-3) >= species.view_cone();
@@ -1194,7 +1220,7 @@ pub(super) fn notice(
     senses: &mut Senses<'_>,
     acuity: f32,
 ) -> Option<Noticed> {
-    let furthest = furthest_sense(animal.species, acuity);
+    let furthest = furthest_sense(animal.species, acuity) * fright::sight_factor(animal);
     // A handful of people at most, nearest first, so the first sure answer
     // is the right one and the rays go on the nearest.
     let mut near: Vec<(usize, f32)> = senses

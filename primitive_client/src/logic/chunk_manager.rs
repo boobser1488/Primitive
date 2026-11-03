@@ -565,6 +565,18 @@ impl ChunkManager {
     }
 
     /// How much water a cell holds beside its block, as the server last said.
+    /// **The cell as a body in it meets it** (`held::as_water`): the block,
+    /// or the water a holder in it holds. What the view under water and the
+    /// sleeper's breath ask, as physics does through `Solids::as_water` and
+    /// the server through `World::wet_block`.
+    pub fn wet_block_at(&self, gx: i32, gy: i32, gz: i32) -> Option<primitive_shared::types::BlockId> {
+        let block = self.block_at(gx, gy, gz)?;
+        if !primitive_shared::held::holds(block) {
+            return Some(block);
+        }
+        Some(primitive_shared::held::as_water(block, self.held_water(gx, gy, gz)))
+    }
+
     pub fn held_water(&self, gx: i32, gy: i32, gz: i32) -> u8 {
         if gy < 0 || gy as usize >= CHUNK_SIZE_Y {
             return 0;

@@ -194,6 +194,9 @@ pub(crate) async fn tick_loop(ctx: Arc<Context>) {
     frost.reach_view(ctx.settings.view_distance_chunks);
     let mut snowfall = crate::logic::snowfall::Snowfall::new();
     snowfall.reach_view(ctx.settings.view_distance_chunks);
+    // The ice under the eaves, a local for the snow's reason. See
+    // `logic::icicles`.
+    let mut icicles = crate::logic::icicles::Icicles::new();
     // Whether the sky is held wet for `PRIMITIVE_SNOW_LAYERS`' snowfall, so
     // it is handed back once, when the snow has grown (`hook_sky`).
     let mut hook_snowing = false;
@@ -581,6 +584,39 @@ pub(crate) async fn tick_loop(ctx: Arc<Context>) {
                 |x, y, z| world.climate_at(x, y, z).0,
                 |z| world.latitude_degrees(z),
                 |x, z| primitive_shared::season::deepest_snow(world.biome_at(x, z)),
+            );
+            for change in &changes {
+                notify_mechanics(&ctx, change.global_x, change.global_y, change.global_z);
+            }
+            broadcast_changes(&ctx, changes);
+        }
+
+        // --- the ice under the eaves ---
+        //
+        // Icicles grown where meltwater or spray freezes and melted by the
+        // thaw; see `logic::icicles`. The snowfall's questions of the
+        // world, asked the same way.
+        if icicles.due(tick_duration.as_secs_f32()) && !handles.is_empty() {
+            let around: Vec<(i32, i32, i32)> = handles
+                .iter()
+                .map(|handle| {
+                    let (x, y, z) = handle.state.lock().unwrap_or_else(|e| e.into_inner()).position;
+                    (
+                        x.floor() as i32,
+                        (y.floor() as i32).clamp(0, primitive_shared::types::CHUNK_SIZE_Y as i32 - 1),
+                        z.floor() as i32,
+                    )
+                })
+                .collect();
+            let world = Arc::clone(&ctx.world);
+            let sunny = !raining && !crate::logic::animals::is_night(ctx.clock.time_of_day());
+            let changes = icicles.pass(
+                &*ctx.world,
+                &around,
+                sunny,
+                ctx.clock.world_days(),
+                |x, y, z| world.climate_at(x, y, z).0,
+                |z| world.latitude_degrees(z),
             );
             for change in &changes {
                 notify_mechanics(&ctx, change.global_x, change.global_y, change.global_z);
@@ -1521,7 +1557,7 @@ pub(crate) async fn tick_loop(ctx: Arc<Context>) {
                         Some(yaw) => primitive_shared::body::sleeper_head_under_water(
                             primitive_shared::geometry::narrow(position),
                             yaw,
-                            |x, y, z| ctx.world.cached_block(x, y, z),
+                            |x, y, z| ctx.world.wet_block(x, y, z),
                         ),
                         None => head_under_water_at(&ctx, position, eye_height),
                     };
@@ -2621,15 +2657,31 @@ pub(crate) fn step_cells(ctx: &Arc<Context>, tick: u64, dt: f32) {
         // the rest (`items::step_one`). Deleted, a trench bank washed
         // out was earth that went nowhere.
         let carried = mechanics.take_carried();
+        let drowned = mechanics.take_drowned();
         drop(mechanics);
+        // **A hearth the water rose to is wet inside** (`water`'s
+        // `drowned`): the fuel in its slot, and whatever else in it gets wet
+        // (`wet::gets_wet`), as a pack in a river is -- so a fire put out by
+        // a flood does not catch again from the same sodden logs, and a
+        // laid one does not catch at all until they have dried by another
+        // fire (`wet::will_not_light`, which the strike already asks). The
+        // fire map is told the cell changed, for a lit one the water put
+        // out: the flow's own changes reach the clients and not it.
+        for at in drowned {
+            let wetted = ctx
+                .chests
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .edit(at, |store| primitive_shared::wet::weather_inventory(store, primitive_shared::wet::PackWeather::Soak));
+            if wetted {
+                broadcast_chest_state(ctx, at);
+            }
+            ctx.fires.lock().unwrap_or_else(|e| e.into_inner()).on_block_changed(at.0, at.1, at.2);
+        }
         if !carried.is_empty() {
             let mut items = ctx.items.lock().unwrap_or_else(|e| e.into_inner());
             for heap in carried {
-                // ...or the stick of a torch the water floated off its wall
-                // (`wildfire::Doused::FloatsOff`): itself, one of it, which
-                // a heap's arithmetic has no answer for.
-                let stick = (heap.block == primitive_shared::types::BLOCK_TORCH_SPENT).then_some((heap.block, 1));
-                let Some((handful, count)) = primitive_shared::build::handfuls_left(heap.block).or(stick) else {
+                let Some((handful, count)) = primitive_shared::build::handfuls_left(heap.block) else {
                     continue;
                 };
                 let centre = (heap.at.0 as f32 + 0.5, heap.at.1 as f32 + 0.25, heap.at.2 as f32 + 0.5);

@@ -232,9 +232,15 @@ fn an_arrangement_saved_with_a_bow_button_or_a_dig_up_button_or_both_reads_into_
     // ship, and MAP where it stood, after F3 -- every file from those
     // days has it, and none of them may come out with it.
     // RECIPES is not among them: it shipped after all of these files were
-    // written, and each must gain it where it ships.
+    // written, and each must gain it where it ships. Nor is CROUCH, for
+    // the same reason, later still.
     let book = Emits::Key(crate::platform::Key::KeyB);
-    let mut seven: Vec<Placement> = shipped.buttons.iter().copied().filter(|b| !matches!(b.emits, Emits::Act | Emits::Guard) && b.emits != book).collect();
+    let mut seven: Vec<Placement> = shipped
+        .buttons
+        .iter()
+        .copied()
+        .filter(|b| !matches!(b.emits, Emits::Act | Emits::Guard | Emits::Crouch) && b.emits != book)
+        .collect();
     assert_eq!(seven.len(), 7);
     seven[0].inset = (0.31, 0.29);
     let map = Placement { corner: Corner::TopRight, inset: (0.43, 0.13), emits: Emits::Key(crate::platform::Key::KeyM), ..shipped.buttons[0] };
@@ -269,6 +275,8 @@ fn an_arrangement_saved_with_a_bow_button_or_a_dig_up_button_or_both_reads_into_
         assert_eq!(read.buttons.iter().filter(|b| b.emits == Emits::Act).count(), 1, "{which}: other than one act button");
         let at = read.buttons.iter().position(|b| b.emits == book).unwrap_or_else(|| panic!("{which}: RECIPES did not arrive"));
         assert!(read.buttons[at].same_as(&shipped.buttons[slot(book)]), "{which}: RECIPES did not arrive where it ships");
+        let at = read.buttons.iter().position(|b| b.emits == Emits::Crouch).unwrap_or_else(|| panic!("{which}: CROUCH did not arrive"));
+        assert!(read.buttons[at].same_as(&shipped.buttons[slot(Emits::Crouch)]), "{which}: CROUCH did not arrive where it ships");
     };
 
     let nine = file(&[(dig, "Uproot")]);
@@ -602,5 +610,24 @@ fn a_phone_defaults_to_the_sky_and_a_desktop_to_the_screen_and_the_row_only_walk
     for preset in crate::settings::Preset::CHOOSABLE {
         let step = preset.graphics().water_reflections;
         assert!(Reflections::offered().contains(&step), "{preset:?} asks for {step:?}");
+    }
+}
+
+/// **A settings file written before РАЗРЕШЕНИЕ ОТРАЖЕНИЙ loads, at the half
+/// the mirror always was**, and every resolution comes back out of the file
+/// it was written to: an old file that failed to parse would be every
+/// setting a player ever chose thrown away by an update.
+#[test]
+fn an_old_settings_file_loads_with_the_mirror_at_half_and_every_resolution_survives_the_file() {
+    use crate::engine::reflection::MirrorResolution;
+    let old: ClientSettings = toml::from_str("username = \"Ada\"\nwater_reflections = \"world\"").expect("a file without the row");
+    assert_eq!(old.mirror_resolution, MirrorResolution::Half);
+    assert_eq!(ClientSettings::default().mirror_resolution, MirrorResolution::Half);
+    for resolution in MirrorResolution::ALL {
+        let settings = ClientSettings { mirror_resolution: resolution, ..ClientSettings::default() };
+        let written = toml::to_string(&settings).expect("settings must serialise");
+        let mut read: ClientSettings = toml::from_str(&written).expect("settings must parse");
+        read.sanitize();
+        assert_eq!(read.mirror_resolution, resolution, "{resolution:?} came back changed:\n{written}");
     }
 }

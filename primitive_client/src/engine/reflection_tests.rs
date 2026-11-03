@@ -311,3 +311,36 @@ fn water_looked_along_from_just_over_it_is_not_one_flat_sheet_of_the_sky_at_any_
         }
     }
 }
+
+/// **The top resolution is the frame's own size, and the water reads it at
+/// the middle of a texel**, so the linear filter has nothing to blend: the
+/// owner's "максимальное разрешение ... без размытий". `fs_water` reads the
+/// mirror at `1 - clip.x / width` across (turned back left for right) and
+/// `clip.y / height` down, where `clip` is a pixel's middle; at the full
+/// size that is texel `width - 1 - x`'s middle, for every pixel of frames
+/// of every shape a player plays at.
+#[test]
+fn the_max_reflection_resolution_is_the_full_frame_and_reads_every_texel_at_its_middle() {
+    assert_eq!(MirrorResolution::Full.shrink(), 1);
+    assert_eq!(MirrorResolution::Half.shrink(), MIRROR_SHRINK, "the default moved: the mirror the game had was half");
+    assert_eq!(MirrorResolution::default(), MirrorResolution::Half);
+    for size in [(1920u32, 1080u32), (1280, 720), (2400, 1080), (1366, 767), (3840, 2160)] {
+        assert_eq!(MirrorResolution::Full.picture_size(size), size);
+        let (width, height) = (size.0 as f32, size.1 as f32);
+        for x in (0..size.0).step_by(7).chain([size.0 - 1]) {
+            let texel = (1.0 - (x as f32 + 0.5) / width) * width - 0.5;
+            assert!((texel - (size.0 - 1 - x) as f32).abs() < 2e-3, "pixel column {x} of {size:?} reads texel {texel}");
+        }
+        for y in (0..size.1).step_by(7).chain([size.1 - 1]) {
+            let texel = (y as f32 + 0.5) / height * height - 0.5;
+            assert!((texel - y as f32).abs() < 2e-3, "pixel row {y} of {size:?} reads texel {texel}");
+        }
+    }
+    // The coarser two never lose the frame's last row or column to rounding.
+    assert_eq!(MirrorResolution::Quarter.picture_size((1366, 767)), (342, 192));
+    assert_eq!(MirrorResolution::Half.picture_size((1, 1)), (1, 1));
+    // Walked, not wrapped.
+    assert_eq!(MirrorResolution::Full.step(1), MirrorResolution::Full);
+    assert_eq!(MirrorResolution::Quarter.step(-1), MirrorResolution::Quarter);
+    assert_eq!(MirrorResolution::Quarter.step(2), MirrorResolution::Full);
+}

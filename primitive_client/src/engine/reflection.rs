@@ -48,10 +48,88 @@ pub const DOME_SIZE: (u32, u32) = (512, 128);
 /// anything on the screen (`SKY_DISTANCE` in reflection.wgsl, past
 /// `SCREEN_SKY` in shader.wgsl).
 pub const SKY_DISTANCE: f32 = 60000.0;
-/// The mirror's picture against the frame's, each way. Half: a reflection
-/// in water is the softest thing in the frame, and a quarter of the pixels
-/// is a quarter of the mirrored world's shading.
+/// The mirror's picture against the frame's, each way, at the default
+/// resolution ([`MirrorResolution::Half`]): a quarter of the pixels is a
+/// quarter of the mirrored world's shading. What the row РАЗРЕШЕНИЕ
+/// ОТРАЖЕНИЙ chooses is [`MirrorResolution::shrink`]; this is its default.
 pub const MIRROR_SHRINK: u32 = 2;
+
+/// **How sharp the mirrored world is** -- the row РАЗРЕШЕНИЕ ОТРАЖЕНИЙ, the
+/// owner's "разрешение отражений в настройку ... максимальное разрешение
+/// сделай таким чтобы было без размытий". Only the `Full` step of
+/// ОТРАЖЕНИЯ В ВОДЕ draws a mirror, so only it reads this; the sky's picture
+/// and the screen's copy are what they were at every resolution.
+///
+/// * `Quarter` -- a sixteenth of the pixels: a reflection a block wide is
+///   one texel smeared over four pixels each way.
+/// * `Half` -- the default, and what the mirror always was (`MIRROR_SHRINK`).
+/// * `Full` -- one texel a pixel, **and no blur at all**: the water reads
+///   the mirror at `clip_position / size` (`fs_water`), which at the
+///   frame's own size is the middle of a texel to the last bit, so the
+///   linear filter that softened the half picture hands back one texel
+///   untouched. Nothing else in the read blurs -- the uv carries no ripple
+///   -- so a calm lake's shore is the shore's own pixels, mirrored.
+///
+/// **Priced on the GTX 1050 Ti** (`what_reflections_look_like` with
+/// `DRAW_SCENE_REFLECTION_TIMING=40`, `REFLECT_ONLY=marsh_standing`,
+/// 1280x720, MSAA 4x, the mirror's own pass; 2026-11-02, with eight
+/// compilers of other branches on the machine): see `MIRROR_COSTS`. The
+/// medians wandered 3.6 to 5.7 ms between runs at every resolution, so
+/// the numbers kept are the best of forty, three runs each, and the gap
+/// between them is the finding: **the pass is geometry, not pixels.** It
+/// draws the whole world a second time, and a sixteenth of the pixels
+/// (`Quarter`) costs what a quarter does; every pixel (`Full`) is about
+/// half a millisecond more. So `Quarter` buys nothing on this card and is
+/// there for a tile GPU, where pixels are what a pass pays for.
+/// (The lake from a hill was the seat first meant here; looking down at
+/// a lake from a rise, its water shows only the sky at every step, so it
+/// prices a mirror with nothing in it.)
+///
+/// Rejected: **a resolution for the sky's picture too.** `DOME_SIZE` is a
+/// constant of sky.wgsl's own (`fs_sky_dome` reads its pixel against it),
+/// and the dome is 512 by 128 whatever the screen -- at the horizon it is a
+/// texel to every 0.7 degree, finer than any ripple shows. Making it a
+/// setting is a second module of the sky for nothing a player could see.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum MirrorResolution {
+    Quarter,
+    #[default]
+    Half,
+    Full,
+}
+
+/// What [`MirrorResolution`] costs, measured: (resolution, the mirror's
+/// pass in ms) on the GTX 1050 Ti -- see the type's note for the frame.
+pub const MIRROR_COSTS: [(MirrorResolution, f32); 3] =
+    [(MirrorResolution::Quarter, 2.5), (MirrorResolution::Half, 2.5), (MirrorResolution::Full, 3.0)];
+
+impl MirrorResolution {
+    /// Every resolution, coarsest first, as the row walks them.
+    pub const ALL: [MirrorResolution; 3] = [MirrorResolution::Quarter, MirrorResolution::Half, MirrorResolution::Full];
+
+    /// How many of the frame's pixels a side of one mirror texel is.
+    pub fn shrink(self) -> u32 {
+        match self {
+            MirrorResolution::Quarter => 4,
+            MirrorResolution::Half => MIRROR_SHRINK,
+            MirrorResolution::Full => 1,
+        }
+    }
+
+    /// Walked, not wrapped, as every quality row is (`Setting::Lighting`).
+    pub fn step(self, delta: i32) -> Self {
+        let at = Self::ALL.iter().position(|r| *r == self).unwrap_or(1) as i32;
+        Self::ALL[(at + delta).clamp(0, Self::ALL.len() as i32 - 1) as usize]
+    }
+
+    /// The mirror's picture for a frame of `size`: never a zero side, and a
+    /// frame an odd number of pixels wide rounds up rather than losing its
+    /// last column.
+    pub fn picture_size(self, size: (u32, u32)) -> (u32, u32) {
+        (size.0.div_ceil(self.shrink()).max(1), size.1.div_ceil(self.shrink()).max(1))
+    }
+}
 /// How far under the water's plane the mirror still draws, in blocks: the
 /// bank's foot at the waterline is in the reflection, the bed a block under
 /// it is not.
@@ -404,7 +482,11 @@ impl Targets {
             (None, None, None)
         };
         let mirror = at.level.draws_the_mirror().then(|| {
-            let size = (at.size.0.div_ceil(MIRROR_SHRINK), at.size.1.div_ceil(MIRROR_SHRINK));
+            // The row's resolution, read here rather than handed in: the
+            // renderer's two calls and every tool's stay the calls they were,
+            // and a change of the row is `rebuild_reflection` (see
+            // `GraphicsState::set_mirror_resolution`).
+            let size = crate::engine::opt::mirror_resolution().picture_size(at.size);
             (
                 picture(device, "mirrored world", size, at.format, drawn),
                 picture(device, "mirrored world depth", size, crate::engine::opt::depth_format(), wgpu::TextureUsages::RENDER_ATTACHMENT),

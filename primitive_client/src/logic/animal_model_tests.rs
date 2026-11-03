@@ -2945,3 +2945,249 @@ fn every_carcass_lies_on_its_torso_and_nothing_goes_under_the_floor() {
     }
 }
 
+
+/// The boxes `primitive_shared::flesh` should hold for `species`, from the
+/// model as it stands: every part drawn standing (`Gait::shown`), in the
+/// shared frame -- `(along, up, across)`, along toward the head, which is
+/// the model's -z (`posed_quads` turns `-z` to the facing) -- less any box
+/// wholly inside another, which no flight could meet first. `aloft` is the
+/// parts drawn on the wing instead: a bird's spread wings for its folded
+/// ones.
+fn flesh_of(species: Species, aloft: bool) -> Vec<(primitive_shared::flesh::Lump, &'static str)> {
+    use primitive_shared::flesh::Lump;
+    let lumps: Vec<_> = parts(species)
+        .iter()
+        .filter(|part| part.gait.shown(aloft))
+        .map(|part| {
+            // `0.0 -` rather than `-`, so a part on the middle line is
+            // written `0.0` and not `-0.0`.
+            let lump = Lump {
+                at: [0.0 - part.at[2], part.at[1], part.at[0]],
+                half: [part.size[2] * 0.5, part.size[1] * 0.5, part.size[0] * 0.5],
+            };
+            (lump, part.name)
+        })
+        .collect();
+    let inside = |a: &Lump, b: &Lump| {
+        (0..3).all(|i| a.at[i] - a.half[i] >= b.at[i] - b.half[i] - 1e-4 && a.at[i] + a.half[i] <= b.at[i] + b.half[i] + 1e-4)
+    };
+    lumps
+        .iter()
+        .enumerate()
+        .filter(|&(i, (a, _))| {
+            !lumps.iter().enumerate().any(|(j, (b, _))| j != i && inside(a, b) && (!inside(b, a) || j < i))
+        })
+        .map(|(_, &lump)| lump)
+        .collect()
+}
+
+/// `flesh_lumps.rs` as `flesh_of` would write it.
+fn flesh_table() -> String {
+    let mut text = String::from(
+        "//! **Written by a test: do not edit.** The boxes of every animal's drawn\n\
+         //! model, standing, that an arrow can go into -- see `flesh` for why, and\n\
+         //! `animal_model::the_shared_flesh_is_the_model_that_is_drawn` for how it\n\
+         //! is kept. Change a `.bbmodel` and that test fails; run it again with\n\
+         //! `FLESH_LUMPS_BLESS=1` and this file is the new model.\n\
+         //!\n\
+         //! One row a species, in `Species::ALL`'s order; sixteenths, as\n\
+         //! `(along, up, across)` about the animal's middle.\n\n\
+         // A part that stands 3.14 sixteenths up is not pi.\n\
+         #![allow(clippy::approx_constant)]\n\n\
+         use super::Lump;\n\n\
+         const fn l(at: [f32; 3], half: [f32; 3]) -> Lump {\n    Lump { at, half }\n}\n\n\
+         pub(super) const LUMPS: &[&[Lump]] = &[\n",
+    );
+    for &species in Species::ALL {
+        text.push_str(&format!("    // {}\n    &[\n", species.name()));
+        for (lump, name) in flesh_of(species, false) {
+            text.push_str(&format!("        l({:?}, {:?}), // {name}\n", lump.at, lump.half));
+        }
+        text.push_str("    ],\n");
+    }
+    text.push_str("];\n\n/// On the wing, where that is another shape (`flesh::lumps_aloft`): empty\n/// for every species that is the same in the air.\npub(super) const LUMPS_ALOFT: &[&[Lump]] = &[\n");
+    for &species in Species::ALL {
+        let aloft = flesh_of(species, true);
+        text.push_str(&format!("    // {}\n    &[\n", species.name()));
+        if aloft != flesh_of(species, false) {
+            for (lump, name) in aloft {
+                text.push_str(&format!("        l({:?}, {:?}), // {name}\n", lump.at, lump.half));
+            }
+        }
+        text.push_str("    ],\n");
+    }
+    text.push_str("];\n\n/// `fallen_pose`'s shift, whole and with one cut made, in sixteenths.\npub const LYING: &[[[f32; 3]; 2]] = &[\n");
+    for &species in Species::ALL {
+        let shift = |stage| {
+            let s = fallen_pose(species, stage).shift / SCALE;
+            // To a thousandth of a sixteenth, so the table does not carry
+            // the last bit of a float's arithmetic.
+            let r = |v: f32| (v * 1000.0).round() / 1000.0 + 0.0;
+            [r(s.x), r(s.y), r(s.z)]
+        };
+        text.push_str(&format!("    [{:?}, {:?}], // {}\n", shift(0), shift(1), species.name()));
+    }
+    text.push_str("];\n");
+    text
+}
+
+/// **An arrow in a living animal is in the same place on its carcass.** The
+/// server lays the arrows into the carcass with `flesh::in_carcass`, which
+/// does `build_fallen`'s arithmetic on the table's shift; here every part's
+/// middle, put through it, has to land on the middle of that part as the
+/// carcass draws it -- along every quarter it can lie on.
+#[test]
+fn the_shared_carcass_lies_where_it_is_drawn() {
+    for &species in Species::ALL.iter().filter(|s| s.carcass().is_some()) {
+        let laid = laid_parts(species, 0);
+        for quarter in 0..4u8 {
+            let cell = (10, 40, -7);
+            let ground = Vec3::new(cell.0 as f32 + 0.5, cell.1 as f32, cell.2 as f32 + 0.5);
+            let (mut v, mut i) = (Vec::new(), Vec::new());
+            build_fallen(species, ground, primitive_shared::carcass::lie_yaw(quarter), 0, &FaceLayers::empty_for_test(), (15, 0), &mut v, &mut i);
+            for (index, part) in laid.iter().enumerate() {
+                // A part cut under the torso is not where it was.
+                let whole = parts(species).iter().any(|p| p.name == part.name && p.at == part.at && p.size == part.size);
+                if !whole {
+                    continue;
+                }
+                let drawn = v[index * 24..index * 24 + 24].iter().map(|v| Vec3::from_array(v.position)).sum::<Vec3>() / 24.0;
+                let offset = (-part.at[2] * SCALE, part.at[1] * SCALE, part.at[0] * SCALE);
+                let Some((at, _)) = primitive_shared::flesh::in_carcass(species, 0, offset, (1.0, 0.0, 0.0), cell, quarter) else {
+                    continue;
+                };
+                let off = (Vec3::new(at.0 as f32, at.1 as f32, at.2 as f32) - drawn).length();
+                assert!(
+                    off < 0.01,
+                    "a {}'s {} lies {off:.3} from where its carcass draws it, lying along {quarter}",
+                    species.name(),
+                    part.name
+                );
+            }
+        }
+    }
+}
+
+/// **The body an arrow goes into is the animal that is drawn.** The server
+/// stops an arrow on `primitive_shared::flesh`, a table of boxes it cannot
+/// read from the models itself; this is what keeps the table the model.
+/// When it fails, a model was changed: `FLESH_LUMPS_BLESS=1` rewrites the
+/// table from the models, and the diff is the change.
+#[test]
+fn the_shared_flesh_is_the_model_that_is_drawn() {
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../primitive_shared/src/creatures/flesh_lumps.rs");
+    let want = flesh_table();
+    let have = std::fs::read_to_string(&path).unwrap_or_default().replace("\r\n", "\n");
+    if have != want {
+        if std::env::var_os("FLESH_LUMPS_BLESS").is_some() {
+            std::fs::write(&path, &want).expect("write flesh_lumps.rs");
+            return;
+        }
+        panic!("the arrows' body table is not the models: run this test with FLESH_LUMPS_BLESS=1 and read the diff");
+    }
+    // And the table is read the way it was written: in `Species::ALL`'s
+    // order, every species with a body.
+    for &species in Species::ALL {
+        let lumps = primitive_shared::flesh::lumps(species).expect("a species with no body in the table");
+        assert_eq!(lumps.len(), flesh_of(species, false).len(), "{}", species.name());
+    }
+}
+
+/// Shots at `species` standing at the origin facing `yaw`, from sixteen
+/// sides at three heights, aimed through a grid of points across its hit
+/// box: how many met it, how many of those met it where nothing is drawn
+/// (`in_air`), and how many went in rather than glancing along a face: a
+/// hundredth of a block past where it met, inside a drawn part (`went_in`).
+fn arrows_into(species: Species, meets: impl Fn((f64, f64, f64), (f64, f64, f64)) -> Option<f32>, yaw: f32) -> (usize, usize, usize) {
+    let (across, up, along) = species.half_extents();
+    let drawn: Vec<_> = parts(species).iter().filter(|part| part.gait.shown(false)).collect();
+    // A local point (along, up, across), in blocks, to the world and back to
+    // the model's sixteenths.
+    let world = |l: (f64, f64, f64)| {
+        let (sin, cos) = (f64::from(yaw).sin(), f64::from(yaw).cos());
+        (l.0 * cos - l.2 * sin, l.1, l.0 * sin + l.2 * cos)
+    };
+    let model = |w: (f64, f64, f64)| {
+        let (sin, cos) = (f64::from(-yaw).sin(), f64::from(-yaw).cos());
+        let (along, up, across) = (w.0 * cos - w.2 * sin, w.1, w.0 * sin + w.2 * cos);
+        [across / f64::from(SCALE), up / f64::from(SCALE), -along / f64::from(SCALE)]
+    };
+    // How far outside the nearest drawn part a point is, in sixteenths.
+    let outside = |p: [f64; 3]| {
+        drawn
+            .iter()
+            .map(|part| {
+                (0..3)
+                    .map(|i| ((p[i] - f64::from(part.at[i])).abs() - f64::from(part.size[i]) * 0.5).max(0.0))
+                    .fold(0.0, f64::max)
+            })
+            .fold(f64::INFINITY, f64::min)
+    };
+    let (mut met, mut in_air, mut went_in) = (0, 0, 0);
+    for side in 0..16 {
+        for rise in [-0.35f64, 0.0, 0.35] {
+            let turn = f64::from(side) * std::f64::consts::TAU / 16.0;
+            let dir = (turn.cos() * (1.0 - rise * rise).sqrt(), rise, turn.sin() * (1.0 - rise * rise).sqrt());
+            for a in -3..=3 {
+                for u in -3..=3 {
+                    for c in -1..=1 {
+                        let aim = world((
+                            f64::from(along) * f64::from(a) / 3.5,
+                            f64::from(up) * f64::from(u) / 3.5,
+                            f64::from(across) * f64::from(c) / 1.5,
+                        ));
+                        let from = (aim.0 - dir.0 * 4.0, aim.1 - dir.1 * 4.0, aim.2 - dir.2 * 4.0);
+                        let to = (aim.0 + dir.0 * 4.0, aim.1 + dir.1 * 4.0, aim.2 + dir.2 * 4.0);
+                        let Some(t) = meets(from, to) else { continue };
+                        met += 1;
+                        let t = f64::from(t);
+                        let at = (from.0 + (to.0 - from.0) * t, from.1 + (to.1 - from.1) * t, from.2 + (to.2 - from.2) * t);
+                        if outside(model(at)) > 0.05 {
+                            in_air += 1;
+                        }
+                        // Not the whole bite: that goes through a hare's ear and
+                        // out of the far side, which is an arrow through it and
+                        // not one in the air. A hundredth of a block past where
+                        // it met says it met a face going in.
+                        let past = (at.0 + dir.0 * 0.01, at.1 + dir.1 * 0.01, at.2 + dir.2 * 0.01);
+                        if outside(model(past)) == 0.0 {
+                            went_in += 1;
+                        }
+                    }
+                }
+            }
+        }
+    }
+    (met, in_air, went_in)
+}
+
+/// **An arrow stops on the animal, not in the air beside it.** «Стрелы
+/// висят в воздухе»: tested against the hit box, almost every shot that met
+/// a deer met it where nothing is drawn -- over its back, under its belly,
+/// behind its tail -- and the arrow stayed there, riding along beside it.
+/// Measured by this test against the hit box before the body existed: of
+/// 7056 shots that met a deer, 7028 stopped in the air (an elk 7003, a
+/// hare 6573, an adder, the best of them, 3844). Against the body every one
+/// meets a drawn part, and the point goes in.
+#[test]
+fn an_arrow_into_an_animal_stops_on_the_model_that_is_drawn_and_not_in_the_air_round_it() {
+    let yaw = 0.7;
+    for &species in Species::ALL {
+        let half = species.half_extents();
+        let (met, in_air, went_in) = arrows_into(
+            species,
+            |from, to| primitive_shared::flesh::meets(species, from, to, (0.0, 0.0, 0.0), yaw, half),
+            yaw,
+        );
+        assert!(met > 0, "no shot met a {}", species.name());
+        assert_eq!(in_air, 0, "{} of {met} arrows stopped in the air round a {}", in_air, species.name());
+        // A shot along a face only grazes it, and a fin or a wing is a face
+        // with no thickness to go into (a herring's fins are a twentieth of
+        // its shots); anything else goes in.
+        assert!(
+            went_in * 100 >= met * 90,
+            "only {went_in} of {met} arrows into a {} went into it",
+            species.name()
+        );
+    }
+}

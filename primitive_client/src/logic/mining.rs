@@ -1260,7 +1260,7 @@ fn model_faces(
         mesh::barrel_block(at, block, layers, 0xFF, &mut vertices, &mut indices);
     } else if kind == t::BLOCK_BRACKET_FUNGUS {
         mesh::bracket_block(at, block, layers, 0xFF, &mut vertices, &mut indices);
-    } else if primitive_shared::dripstone::is_dripstone(block) {
+    } else if primitive_shared::dripstone::in_tiers(block) {
         mesh::dripstone_block(at, block, layers, 0xFF, &mut vertices, &mut indices);
     } else if kind == t::BLOCK_CACTUS {
         // A prickly pear cracks on its pads, which stand the way its cell

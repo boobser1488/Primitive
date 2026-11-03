@@ -281,6 +281,11 @@ pub const CVARS: &[Cvar] = &[
         setting: Setting::WaterReflections,
         shape: Shape::Steps { read: |s| lower_debug(s.water_reflections) },
     },
+    Cvar {
+        name: "reflection_resolution",
+        setting: Setting::ReflectionResolution,
+        shape: Shape::Steps { read: |s| lower_debug(s.mirror_resolution) },
+    },
     Cvar { name: "curvature", setting: Setting::Curvature, shape: Shape::Steps { read: |s| lower_debug(s.curvature) } },
     Cvar { name: "lod", setting: Setting::LodDistance, shape: Shape::Steps { read: |s| s.lod_distance_chunks.to_string() } },
     Cvar { name: "lod_quality", setting: Setting::LodQuality, shape: Shape::Steps { read: |s| lower_debug(s.lod_quality) } },
