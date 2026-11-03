@@ -262,7 +262,11 @@ fn is_canopy_of(wood: BlockId, block: BlockId) -> bool {
         primitive_shared::types::BLOCK_FIR_LOG => block_kind(block) == primitive_shared::types::BLOCK_FIR_NEEDLES,
         primitive_shared::types::BLOCK_SAXAUL_LOG => block_kind(block) == primitive_shared::types::BLOCK_SAXAUL_LEAVES,
         primitive_shared::types::BLOCK_PINE_LOG => block_kind(block) == primitive_shared::types::BLOCK_PINE_NEEDLES,
-        primitive_shared::types::BLOCK_WILLOW_LOG => block_kind(block) == primitive_shared::types::BLOCK_WILLOW_LEAVES,
+        // ...and a desert poplar's, on the willow's timber (`types::BLOCK_POPLAR_LEAVES`).
+        primitive_shared::types::BLOCK_WILLOW_LOG => matches!(
+            block_kind(block),
+            primitive_shared::types::BLOCK_WILLOW_LEAVES | primitive_shared::types::BLOCK_POPLAR_LEAVES
+        ),
         // ...and a prickly pear's crown is its clumps of pads (`opuntia`).
         primitive_shared::types::BLOCK_CACTUS_LOG => block_kind(block) == primitive_shared::types::BLOCK_CACTUS,
         _ => matches!(

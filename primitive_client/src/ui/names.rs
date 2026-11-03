@@ -838,6 +838,7 @@ pub const BLOCKS: &[Name] = &[
     Name { id: "barrel_seeds", en: "Barrel of seed", simple: "Barrel of seeds", ru: "Бочка семян", pl: "Beczka nasion" },
     Name { id: "barrel_millet", en: "Barrel of millet", simple: "Barrel of millet", ru: "Бочка проса", pl: "Beczka prosa" },
     Name { id: "acacia_leaves", en: "Acacia leaves", simple: "Acacia leaves", ru: "Листва акации", pl: "Liście akacji" },
+    Name { id: "poplar_leaves", en: "Desert poplar leaves", simple: "Poplar leaves", ru: "Листва туранги", pl: "Liście topoli eufratejskiej" },
     Name { id: "termite_mound", en: "Termite mound", simple: "Termite hill", ru: "Термитник", pl: "Kopiec termitów" },
     Name { id: "maple_leaves", en: "Maple leaves", simple: "Maple leaves", ru: "Кленовая листва", pl: "Liście klonu" },
     Name { id: "sandy_soil", en: "Sandy soil", simple: "Sandy dirt", ru: "Супесь", pl: "Piaszczysta gleba" },

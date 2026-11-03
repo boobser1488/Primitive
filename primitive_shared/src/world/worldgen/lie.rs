@@ -263,6 +263,38 @@ impl WorldGen {
     }
 }
 
+/// **The desert poplar's country**: the climate's own rain (before the
+/// gallery raises it) under this -- the desert and the dry steppe, about
+/// three hundred millimetres a year and less -- and the warmth over that,
+/// which keeps it out of the forest-tundra, whose river galleries are fir.
+/// Populus euphratica lines the Tarim, the Amu Darya and the Euphrates and
+/// stands through a Xinjiang winter of thirty below, so the warmth is a
+/// floor well under the temperate.
+///
+/// Rejected: **every gallery a poplar.** The oak and the willow line the
+/// rivers of wet country, and a turanga wood in a meadow is a tree out of
+/// its place as much as an oak in the Karakum was.
+const POPLAR_DRY: f64 = -0.08;
+const POPLAR_WARM: f64 = -0.3;
+/// How much of a gallery a column has to be in for its tree to be a
+/// poplar: the bank, not the gallery's thinning edge out in the steppe.
+const POPLAR_GALLERY: f64 = 0.5;
+/// How tall a desert poplar's trunk is, in blocks.
+pub(super) const POPLAR_TRUNK: (i32, i32) = (8, 14);
+
+impl WorldGen {
+    /// **Whether the tree rooted at a planet column is a desert poplar**: in
+    /// a river's gallery (`gallery`), in arid or semi-arid country
+    /// (`POPLAR_DRY`). `false` on every world but a planet of the
+    /// `Catchments` edition, which grows its galleries as it did.
+    pub(super) fn poplar_at(&self, gx: i32, gz: i32, height: i32) -> bool {
+        let Some(lay) = self.lay(gx, gz, height) else {
+            return false;
+        };
+        lay.gallery >= POPLAR_GALLERY && self.humidity(gx, gz) < POPLAR_DRY && self.temperature(gx, gz) > POPLAR_WARM
+    }
+}
+
 #[cfg(test)]
 #[path = "lie_tests.rs"]
 mod tests;

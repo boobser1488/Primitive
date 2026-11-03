@@ -1918,6 +1918,40 @@ pub const BLOCKS: &[BlockDef] = &[
         turns: false,
         propped: false,
     },
+    // The desert poplar's crown: the acacia leaf's row. See
+    // `types::BLOCK_POPLAR_LEAVES`.
+    BlockDef {
+        id: BLOCK_POPLAR_LEAVES,
+        name: "poplar_leaves",
+        shape: Shape::Cube,
+        thickness: LAYERS_PER_BLOCK,
+        matter: Matter::Solid,
+        opacity: 1,
+        emission: 0,
+        hardness: Some(0.6),
+        felled: None,
+        needs: Tier::Hand,
+        work: Work::Plant,
+        tool: None,
+        drop: Some(BLOCK_LEAF_HANDFUL),
+        leaves_behind: None,
+        weight: 0.2,
+        stack: crate::inventory::MAX_STACK,
+        durability: None,
+        // Slow, not solid, as every canopy is -- see the birch leaf.
+        drag: 0.35,
+        grip: 1.0,
+        placeable: true,
+        // **Untinted.** The climate tint's hot, dry corner is straw, and
+        // an acacia the colour of the grass under it is no landmark.
+        foliage: false,
+        orientable: false,
+        faces: false,
+        falls: false,
+        container: false,
+        turns: false,
+        propped: false,
+    },
     // The maple's canopy: the acacia's row above in everything but its
     // colour. Untinted for the reason `types::BLOCK_MAPLE_LEAVES` gives.
     BlockDef {

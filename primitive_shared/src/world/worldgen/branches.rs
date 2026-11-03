@@ -622,6 +622,11 @@ pub fn bark_for(leaves: BlockId) -> BlockId {
     if block_kind(leaves) == crate::types::BLOCK_CACTUS {
         return crate::types::BLOCK_CACTUS_LOG;
     }
+    // ...and a desert poplar's crown is on the willow's: one family, one
+    // timber (`types::BLOCK_POPLAR_LEAVES`).
+    if block_kind(leaves) == crate::types::BLOCK_POPLAR_LEAVES {
+        return crate::types::BLOCK_WILLOW_LOG;
+    }
     // A wood's own crown says its wood (`wood::WOODS`) -- a birch's, a
     // willow's; every other leaf is on an oak's timber.
     crate::wood::WOODS.iter().find(|w| w.leaves == block_kind(leaves)).map_or(BLOCK_LOG, |w| w.log)

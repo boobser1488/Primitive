@@ -35,6 +35,54 @@ fn node_rows(gen: &WorldGen, band: (f64, f64)) -> Vec<i32> {
 /// The seeds every test here walks: two, for the reason `node_rows` gives.
 const SEEDS: [u32; 2] = [1337, 4242];
 
+/// **The desert poplar grows only by water in dry country**: on the banks
+/// of the dry belt's channels some trees are poplars, and every column a
+/// poplar would root in is in a gallery with the climate's own rain under
+/// `POPLAR_DRY` -- while the banks of wet country keep their oaks and
+/// willows.
+#[test]
+fn the_poplar_grows_only_by_water_in_dry_country() {
+    let (mut dry_banks, mut wet_banks, mut far) = ((0usize, 0usize), (0usize, 0usize), 0usize);
+    for seed in SEEDS {
+        let gen = drained(seed);
+        let lap = gen.circumference().unwrap();
+        for iz in node_rows(&gen, (10.0, 56.0)) {
+            for ix in 0..lap / NODE {
+                for k in 0..16 {
+                    let roll = super::super::hash2(ix * 31 + k, iz, 0x9091A);
+                    let px = ix * NODE + (roll % NODE as u32) as i32;
+                    let pz = iz * NODE + ((roll >> 8) % NODE as u32) as i32;
+                    let height = gen.height_on_planet(px, pz);
+                    if height <= SEA_LEVEL + 2 || height < gen.water_level_at(px, pz) {
+                        continue;
+                    }
+                    let poplar = gen.poplar_at(px, pz, height);
+                    let near = gen.catchment_reach(px, pz).is_some_and(|reach| reach.distance <= NEAR);
+                    let dry = gen.humidity(px, pz) < POPLAR_DRY;
+                    if poplar && near && dry_banks.0 < 3 {
+                        println!("a poplar bank at {px},{pz}, {height} high");
+                    }
+                    if poplar {
+                        let gallery = gen.lay(px, pz, height).map_or(0.0, |lay| lay.gallery);
+                        assert!(gallery >= POPLAR_GALLERY, "a poplar off the water at {px},{pz}: gallery {gallery}");
+                        assert!(dry, "a poplar in wet country at {px},{pz}");
+                    }
+                    if !near {
+                        far += usize::from(poplar);
+                        continue;
+                    }
+                    let bank = if dry { &mut dry_banks } else { &mut wet_banks };
+                    bank.0 += usize::from(poplar);
+                    bank.1 += 1;
+                }
+            }
+        }
+    }
+    println!("poplar banks (poplar columns, columns): dry {dry_banks:?}, wet {wet_banks:?}; on the watersheds {far}");
+    assert!(dry_banks.0 >= 10, "too few poplar banks in dry country: {dry_banks:?}");
+    assert_eq!(wet_banks.0, 0, "a poplar on a wet country's bank");
+}
+
 /// A column's biome with the ground's say and without it.
 fn both_biomes(gen: &WorldGen, px: i32, pz: i32) -> (Biome, Biome) {
     (gen.biome_on_planet(px, pz), without_the_ground(|| gen.biome_on_planet(px, pz)))

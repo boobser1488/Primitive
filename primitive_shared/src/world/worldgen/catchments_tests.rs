@@ -1406,37 +1406,99 @@ fn the_great_rivers_build_in_under_two_seconds_on_the_small_planet() {
 }
 
 /// **Deltas only where a delta is built**: every one at a great river's
-/// mouth with the water for it, on a low coast over a shallow shelf, off an
-/// active margin -- and there are some, and estuaries, on two small planets.
+/// mouth with the water for it, on a low coast off an active margin, whose
+/// silt outweighs the sea's waves and tide -- and some on two small
+/// planets. Measured when this was written: of thirty-six great mouths the
+/// river outbuilt the sea at sixteen, as about half the Earth's do (the
+/// Nile, the Volga, the Lena, the Danube against the Thames, the Elbe, the
+/// Plate), and eight of those had open water off them for a fan; the rest
+/// open into an inlet or onto a skerry a link out, and stay estuaries.
 #[test]
-fn deltas_lie_only_on_low_passive_coasts_at_big_rivers() {
-    use super::super::trunks::MouthKind;
-    let (mut deltas, mut estuaries) = (0, 0);
+fn deltas_lie_only_where_the_river_outbuilds_the_sea() {
+    use super::super::trunks::{DeltaForm, MouthKind};
+    let (mut deltas, mut estuaries, mut plain, mut big) = (0, 0, 0, 0);
     for seed in [1337, 42] {
         let gen = drained(seed);
         let (mouths, _) = gen.trunk_mouths();
+        let count = |kind: MouthKind, form: Option<DeltaForm>| {
+            mouths.iter().filter(|m| m.flow >= 0.45 && m.kind == kind && form.is_none_or(|f| m.form == f)).count()
+        };
+        println!(
+            "seed {seed}: of {} great mouths, deltas {} (bird's foot {}, lobate {}, cuspate {}), estuaries {}, plain {}",
+            mouths.iter().filter(|m| m.flow >= 0.45).count(),
+            count(MouthKind::Delta, None),
+            count(MouthKind::Delta, Some(DeltaForm::BirdsFoot)),
+            count(MouthKind::Delta, Some(DeltaForm::Lobate)),
+            count(MouthKind::Delta, Some(DeltaForm::Cuspate)),
+            count(MouthKind::Estuary, None),
+            count(MouthKind::Plain, None),
+        );
         for m in &mouths {
             match m.kind {
                 MouthKind::Delta => {
                     deltas += 1;
                     assert!(m.flow >= 0.45 && m.arc < 0.3 && m.coast < 30.0, "seed {seed}: a delta at {m:?}");
+                    assert!(m.supply > 0.35 * (m.wave + m.tide), "seed {seed}: a delta the sea outworks {m:?}");
                     assert!(m.rays.len() >= 2 && m.rays[0].0 == 0.0, "seed {seed}: a delta without its channels {m:?}");
                 }
                 MouthKind::Estuary => {
                     estuaries += 1;
                     assert!(m.flow >= 0.25, "seed {seed}: an estuary on a small river {m:?}");
                 }
-                MouthKind::Plain => panic!("a plain mouth kept"),
+                MouthKind::Plain => {
+                    plain += 1;
+                    assert!(m.flow >= 0.25 && m.wave > m.tide, "seed {seed}: a plain mouth kept that is no waves' coast {m:?}");
+                }
+            }
+            if m.flow >= 0.45 {
+                big += 1;
             }
         }
-        println!("seed {seed}: {} mouths kept", mouths.len());
-        for m in mouths.iter().filter(|m| m.flow >= 0.4) {
-            println!("  {:?} flow {:.2} arc {:.2} coast {:.1} shelf {:.1} rays {}", m.kind, m.flow, m.arc, m.coast, m.shelf, m.rays.len());
+        for m in mouths.iter().filter(|m| m.flow >= 0.45) {
+            println!(
+                "  {:?} {:?} flow {:.2} arc {:.2} coast {:.1} supply {:.2} wave {:.2} tide {:.2} rays {}",
+                m.kind, m.form, m.flow, m.arc, m.coast, m.supply, m.wave, m.tide, m.rays.len()
+            );
         }
     }
-    println!("{deltas} deltas, {estuaries} estuaries");
-    assert!(deltas >= 1, "no delta on two small planets");
+    println!("{deltas} deltas, {estuaries} estuaries, {plain} plain of {big} great mouths");
+    assert!(deltas >= 4, "{deltas} deltas on two small planets");
     assert!(estuaries >= 1, "no estuary on two small planets");
+}
+
+fn shore(supply: f64, wave: f64, tide: f64) -> super::super::trunks::Shore {
+    super::super::trunks::Shore { flow: 0.8, arc: 0.0, low: true, supply, wave, tide }
+}
+
+/// **A big river's mouth in a sheltered gulf builds a delta, and the same
+/// river on an open stormy coast does not**: the waves take its silt along
+/// the shore as fast as it comes, and the coast runs straight past it.
+#[test]
+fn a_sheltered_mouth_of_a_big_river_has_a_delta_and_an_exposed_one_does_not() {
+    use super::super::trunks::{judge_mouth, MouthKind};
+    assert_eq!(judge_mouth(shore(0.6, 0.1, 0.1)).kind, MouthKind::Delta);
+    assert_eq!(judge_mouth(shore(0.35, 0.9, 0.1)).kind, MouthKind::Plain);
+}
+
+/// **A funnel of high tide is an estuary however much the river brings**:
+/// the ebb scours every bar the river lays (the Thames, the Severn).
+#[test]
+fn a_high_tide_funnel_is_an_estuary() {
+    use super::super::trunks::{judge_mouth, MouthKind};
+    assert_eq!(judge_mouth(shore(0.95, 0.1, 0.8)).kind, MouthKind::Estuary);
+}
+
+/// **The waves shape the delta**: still water a bird's foot, some swell a
+/// lobe, heavy swell a cusp -- and a steep or active coast none at all.
+#[test]
+fn the_waves_make_a_delta_a_birds_foot_a_lobe_or_a_cusp() {
+    use super::super::trunks::{judge_mouth, DeltaForm, MouthKind, Shore};
+    assert_eq!(judge_mouth(shore(0.9, 0.05, 0.1)).form, DeltaForm::BirdsFoot);
+    assert_eq!(judge_mouth(shore(0.9, 0.35, 0.1)).form, DeltaForm::Lobate);
+    assert_eq!(judge_mouth(shore(0.9, 0.6, 0.1)).form, DeltaForm::Cuspate);
+    assert_eq!(judge_mouth(shore(0.9, 0.6, 0.1)).kind, MouthKind::Delta);
+    assert_ne!(judge_mouth(Shore { arc: 0.6, ..shore(0.9, 0.05, 0.1) }).kind, MouthKind::Delta);
+    assert_ne!(judge_mouth(Shore { low: false, ..shore(0.9, 0.05, 0.1) }).kind, MouthKind::Delta);
 }
 
 /// **Every distributary reaches the sea**: walked out along each channel of

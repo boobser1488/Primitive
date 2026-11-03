@@ -9178,6 +9178,7 @@ impl WorldGen {
                             // nothing else for a mile.
                             | crate::types::BLOCK_ACACIA_LEAVES
                             | BLOCK_MAPLE_LEAVES
+                            | crate::types::BLOCK_POPLAR_LEAVES
                     );
                     if leafy && sky {
                         put_block(
@@ -11062,10 +11063,20 @@ fn broken_course(hash: u32) -> i32 {
                 // wood; a maple wood would be another biome to walk
                 // between. Only over plain oak leaves, so an apple tree
                 // stays an apple tree.
+                //
+                // **A desert poplar by the water in dry country**, where the
+                // gallery would otherwise be an oak wood (`lie::poplar_at`):
+                // only over plain oak leaves, so an apple tree stays one, and
+                // only a broadleaf's shape, in the willow's bark. Asked before
+                // the maple, which a desert gallery -- a forest to the biome --
+                // grew one crown in five of: red crowns along the Tarim.
+                let poplar = kind == TreeKind::Broadleaf && wood.1 == BLOCK_LEAVES && self.poplar_at(gx, gz, ground);
                 let maple = biome == Biome::Forest
+                    && !poplar
                     && wood.1 == BLOCK_LEAVES
                     && hash2(self.wrap_x(gx), gz, self.seed.wrapping_add(0x3A91E)).is_multiple_of(MAPLE_SHARE);
                 let wood = if maple { (BLOCK_LOG, BLOCK_MAPLE_LEAVES) } else { wood };
+                let wood = if poplar { (crate::types::BLOCK_WILLOW_LOG, crate::types::BLOCK_POPLAR_LEAVES) } else { wood };
                 // **An apple tree is an orchard tree**: a short trunk and a
                 // low, wide, round crown, whatever wood it stands in. "яблони
                 // сделай нормального размера": it was drawn as the wood's own
@@ -11084,6 +11095,9 @@ fn broken_course(hash: u32) -> i32 {
                     ((shortest, tallest), canopy)
                 };
                 let variant = hash2(self.wrap_x(gx), gz, self.seed.wrapping_add(0x7A11));
+                // A turanga stands eight to fourteen blocks, whatever the
+                // country's own trees are (`lie::POPLAR_TRUNK`).
+                let trunk_range = if poplar { lie::POPLAR_TRUNK } else { trunk_range };
                 let (shortest, tallest) = trunk_range;
                 let span = (tallest - shortest + 1).max(1) as u32;
                 let trunk = shortest + (variant % span) as i32;

@@ -249,6 +249,11 @@ CROWNS = {
     'bush_leaves': ('plants/bush_leaves.png', 'terrain/log_side.png',
                     [(0.5, (160, 72, 42)), (0.5, (152, 112, 50))],
                     (84, 66, 52), (124, 146, 64)),
+    # The desert poplar: the turanga's gold, on the willow's bark. Last, so
+    # every crown before it keeps the seed it was drawn with.
+    'poplar_leaves': ('plants/poplar_leaves.png', 'terrain/willow_log_side.png',
+                      [(0.6, (214, 178, 52)), (0.4, (196, 156, 48))],
+                      (120, 110, 92), (150, 166, 108)),
 }
 
 YOUNG = [(0.6, (126, 168, 62)), (0.4, (150, 178, 74))]
