@@ -1722,6 +1722,10 @@ pub use planet::{overview_colour, PlanetCell, PlanetMap, PlanetSize, NEAR_BUDGET
 /// Its tests, apart for `surface_metal_tests`' reason.
 #[cfg(test)]
 mod planet_tests;
+/// Measurements for the planet as a ball (`docs/world/sphere_plan.md`,
+/// step 0): tools, every one ignored.
+#[cfg(test)]
+mod globe_measure_tests;
 /// The planet's relief: ranges in chains, foothills, plains. See its module
 /// note.
 mod ranges;

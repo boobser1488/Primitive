@@ -162,6 +162,62 @@ came to:
 - Pinned rings (Small): row 341 is 56 752, row 512 is 46 304, row 682 is
   32 784, row 921 is 10 256; Earth row 563 558 is 6 269 136.
 
-Step 0's tools (`globe_measure_tests.rs` on `globe-measure`, off
-`tfc-worldgen-2`) are written and not yet run: the land share by band, the
-seam census and the baselines are still to be measured.
+### Step 0, 2026-11-03 (`globe-measure`, off `tfc-worldgen-2`)
+
+`globe_measure_tests.rs`, every test ignored, run with `--profile quick` on
+the 1050 Ti machine with two or three other agents building beside it, so
+the times are good to a fifth at best. The text and the picture are in
+`target/globe/`.
+
+**Land share by band, cylinder** (seeds 1-3, 360 x 180 overview). The ice
+cap counts as land, which is why 80-90 is 86-92%.
+
+| band | Small: land in band | Small: share of all land, cylinder / ball | Earth: share, cylinder / ball |
+|---|---|---|---|
+| 80..90 N | 86% | 10.5% / 1.5% | 10.7% / 1.5% |
+| 70..80 N | 51% | 6.3% / 2.8% | 6.0% / 2.7% |
+| 60..70 N | 32% | 3.8% / 2.8% | 3.8% / 2.8% |
+| 40..50 N | 44% | 5.4% / 6.6% | 5.1% / 6.4% |
+| 0..10 N | 46% | 5.7% / 9.8% | 5.8% / 10.2% |
+| 60..70 S | 21% | 2.5% / 1.8% | 3.2% / 2.4% |
+| 70..80 S | 50% | 6.1% / 2.6% | 8.1% / 3.6% |
+| 80..90 S | 92% | 11.3% / 1.6% | 11.2% / 1.7% |
+
+Land poleward of 66 degrees (seed 1): **37.5% of the land on the cylinder,
+10.9% as the same land would weigh on a ball**. The planet as a whole is
+26.7% against 8.6% (above); the land is worse, because the polar ice is
+counted as land.
+
+**Shear of option (a) on Small** (seed 1, home at 33.8 E,
+`shear_small.png`, a dark line every 15 degrees of lean): the farthest land
+leans 179 degrees; of the land 70% leans over 15 degrees, 49% over 30 and
+33% over 45. At 45 N a lean of 10 degrees is reached 1.8 km from home. The
+ground a player walks in an evening is true; a continent on the far side of
+the planet is drawn on its side.
+
+**Seam census** (5 seeds a size; the sea eroded so that every cell of the
+path has 1 km of sea round it, or one whole cell where a cell is wider than
+a kilometre; 4-connected, x closed round the lap, free in the caps
+poleward of 76 degrees):
+
+| size | cell | open seam without a drowned strait |
+|---|---|---|
+| Small | 0.18 km | 5 of 5 |
+| Medium | 1.46 km | 5 of 5 |
+| Large | 11.7 km | 5 of 5 |
+| Earth | 111 km | 5 of 5 |
+
+No seed needed a strait. On Large and Earth the grid is coarse, so a
+channel narrower than a cell is missed and one cell either side is stricter
+than a kilometre. The answer holds in both directions. The drowned strait
+remains a fallback that the census has not yet needed. Ten seeds a size did
+not fit in fifteen minutes: the Earth's overviews and lattice are slow.
+
+**Baselines** (seed 1337, quick profile):
+
+| | Small | Earth |
+|---|---|---|
+| `landed_near` | 0.00 s | 0.07 s |
+| trunk lattice (`drainage_fresh`) | 1.34 s | 19.2 s |
+| a chunk, 16 round the spawn | 19 ms | 39 ms |
+| overview 360 x 180 | 1.4-1.6 s | 3.5-4.6 s |
