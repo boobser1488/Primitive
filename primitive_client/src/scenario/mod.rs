@@ -1085,7 +1085,14 @@ impl Scenario {
         self.expected_move = Some(at);
         self.server().teleport_named(&self.name, feet.0 as f32, feet.1 as f32, feet.2 as f32);
         let arrived = self.until(10.0, |s| s.expected_move.is_none() && s.world_ready);
-        assert!(arrived, "the teleport to {feet:?} never came back");
+        assert!(
+            arrived,
+            "the teleport to {feet:?} never came back: the player at {:?}, the move {}, the world {}, corrections {:?}",
+            self.player.position,
+            if self.expected_move.is_none() { "answered" } else { "never answered" },
+            if self.world_ready { "ready" } else { "not ready" },
+            &self.corrections[before..]
+        );
         self.seconds(0.3);
         self.until(2.0, |s| s.player.grounded || s.player.in_water);
         // **Standing where it was asked, or saying so here.** The
