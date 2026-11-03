@@ -1557,7 +1557,7 @@ pub(crate) async fn tick_loop(ctx: Arc<Context>) {
                         Some(yaw) => primitive_shared::body::sleeper_head_under_water(
                             primitive_shared::geometry::narrow(position),
                             yaw,
-                            |x, y, z| ctx.world.cached_block(x, y, z),
+                            |x, y, z| ctx.world.wet_block(x, y, z),
                         ),
                         None => head_under_water_at(&ctx, position, eye_height),
                     };
@@ -2657,15 +2657,31 @@ pub(crate) fn step_cells(ctx: &Arc<Context>, tick: u64, dt: f32) {
         // the rest (`items::step_one`). Deleted, a trench bank washed
         // out was earth that went nowhere.
         let carried = mechanics.take_carried();
+        let drowned = mechanics.take_drowned();
         drop(mechanics);
+        // **A hearth the water rose to is wet inside** (`water`'s
+        // `drowned`): the fuel in its slot, and whatever else in it gets wet
+        // (`wet::gets_wet`), as a pack in a river is -- so a fire put out by
+        // a flood does not catch again from the same sodden logs, and a
+        // laid one does not catch at all until they have dried by another
+        // fire (`wet::will_not_light`, which the strike already asks). The
+        // fire map is told the cell changed, for a lit one the water put
+        // out: the flow's own changes reach the clients and not it.
+        for at in drowned {
+            let wetted = ctx
+                .chests
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .edit(at, |store| primitive_shared::wet::weather_inventory(store, primitive_shared::wet::PackWeather::Soak));
+            if wetted {
+                broadcast_chest_state(ctx, at);
+            }
+            ctx.fires.lock().unwrap_or_else(|e| e.into_inner()).on_block_changed(at.0, at.1, at.2);
+        }
         if !carried.is_empty() {
             let mut items = ctx.items.lock().unwrap_or_else(|e| e.into_inner());
             for heap in carried {
-                // ...or the stick of a torch the water floated off its wall
-                // (`wildfire::Doused::FloatsOff`): itself, one of it, which
-                // a heap's arithmetic has no answer for.
-                let stick = (heap.block == primitive_shared::types::BLOCK_TORCH_SPENT).then_some((heap.block, 1));
-                let Some((handful, count)) = primitive_shared::build::handfuls_left(heap.block).or(stick) else {
+                let Some((handful, count)) = primitive_shared::build::handfuls_left(heap.block) else {
                     continue;
                 };
                 let centre = (heap.at.0 as f32 + 0.5, heap.at.1 as f32 + 0.25, heap.at.2 as f32 + 0.5);

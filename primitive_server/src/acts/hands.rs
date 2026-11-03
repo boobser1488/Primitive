@@ -39,12 +39,15 @@ pub(crate) fn head_under_water_at(ctx: &Arc<Context>, feet: (f64, f64, f64), eye
         eye.1.floor() as i32,
         eye.2.floor() as i32,
     );
+    // **Through the water a cell holds** (`World::wet_block`): a head in a
+    // flooded torch's cell is under the flood, not in a pocket of air the
+    // torch kept.
     ctx.world
-        .cached_block(cell.0, cell.1, cell.2)
+        .wet_block(cell.0, cell.1, cell.2)
         .is_some_and(|block| {
             let above = ctx
                 .world
-                .cached_block(cell.0, cell.1 + 1, cell.2)
+                .wet_block(cell.0, cell.1 + 1, cell.2)
                 .unwrap_or(primitive_shared::types::BLOCK_AIR);
             primitive_shared::fluid::covers_with_above(block, above, (eye.1 - eye.1.floor()) as f32)
         })
@@ -61,10 +64,10 @@ pub(crate) fn head_under_water_at(ctx: &Arc<Context>, feet: (f64, f64, f64), eye
 pub(crate) fn waist_in_water(ctx: &Arc<Context>, feet: (f64, f64, f64)) -> bool {
     let waist = feet.1 + f64::from(primitive_shared::geometry::PLAYER_HEIGHT * 0.5);
     let cell = (feet.0.floor() as i32, waist.floor() as i32, feet.2.floor() as i32);
-    ctx.world.cached_block(cell.0, cell.1, cell.2).is_some_and(|block| {
+    ctx.world.wet_block(cell.0, cell.1, cell.2).is_some_and(|block| {
         let above = ctx
             .world
-            .cached_block(cell.0, cell.1 + 1, cell.2)
+            .wet_block(cell.0, cell.1 + 1, cell.2)
             .unwrap_or(primitive_shared::types::BLOCK_AIR);
         primitive_shared::fluid::covers_with_above(block, above, (waist - waist.floor()) as f32)
     })
@@ -709,7 +712,13 @@ pub(crate) fn use_block(
         .unwrap_or_else(|e| e.into_inner())
         .contents(at)
         .block_in(primitive_shared::hearth::FUEL_SLOT);
-    if fuel.is_some_and(primitive_shared::wet::will_not_light) {
+    // **...nor does a fire with the water over its embers** (`held`): a ring
+    // standing in a flood is wet sticks under water whatever the slot holds,
+    // and the spark is refused as it is for wet fuel -- which is what the
+    // laid sticks in it are.
+    let flooded = primitive_shared::held::level(block, ctx.world.held_water(at.0, at.1, at.2).unwrap_or(0))
+        >= primitive_shared::wildfire::EMBERS_EIGHTHS;
+    if flooded || fuel.is_some_and(primitive_shared::wet::will_not_light) {
         handle.send(ServerMessage::Notice { what: primitive_shared::notice::Notice::FuelWet });
         return;
     }

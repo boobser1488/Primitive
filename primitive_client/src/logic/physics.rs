@@ -681,6 +681,25 @@ pub trait Solids: Cells {
     fn frame(&self) -> (i32, i32) {
         (0, 0)
     }
+    /// The water a holder at this cell holds beside its block, in eighths
+    /// (`primitive_shared::held`): nought where the view knows of none.
+    fn held(&self, _x: i32, _y: i32, _z: i32) -> u8 {
+        0
+    }
+    /// **The cell as a body in it meets it** (`held::as_water`): `block`, or
+    /// the water it holds standing in for it. What the client's swimming,
+    /// wading and view under water read -- the same answer the server's
+    /// breath and anticheat read through `World::wet_block`, or a swimmer
+    /// in a flooded campfire's ring is corrected for floating in the air.
+    /// The layer is asked only of a holder.
+    #[inline]
+    fn as_water(&self, x: i32, y: i32, z: i32, block: primitive_shared::types::BlockId) -> primitive_shared::types::BlockId {
+        if primitive_shared::held::holds(block) {
+            primitive_shared::held::as_water(block, self.held(x, y, z))
+        } else {
+            block
+        }
+    }
 }
 
 impl Cells for ChunkManager {
@@ -695,7 +714,11 @@ impl Cells for ChunkManager {
     }
 }
 
-impl Solids for ChunkManager {}
+impl Solids for ChunkManager {
+    fn held(&self, x: i32, y: i32, z: i32) -> u8 {
+        self.held_water(x, y, z)
+    }
+}
 
 impl CellColumn for crate::logic::chunk_manager::Column<'_> {
     #[inline]
@@ -790,6 +813,9 @@ impl Solids for Local<'_> {
     }
     fn frame(&self) -> (i32, i32) {
         (self.x, self.z)
+    }
+    fn held(&self, x: i32, y: i32, z: i32) -> u8 {
+        self.chunks.held_water(x + self.x, y, z + self.z)
     }
 }
 
@@ -2083,10 +2109,12 @@ impl Player {
             };
             let crown = (self.at.y + PLAYER_HEIGHT).floor() as i32;
             let mut surface = crown as f32;
+            let (x, z) = (self.at.x.floor() as i32, self.at.z.floor() as i32);
             // A sea is as deep as anybody dives; past this the diver is
             // simply deep, and the bed is nowhere near the surface.
             for gy in (crown..).take(64) {
-                let (block, above) = (column.block(gy), column.block(gy + 1));
+                let block = chunks.as_water(x, gy, z, column.block(gy));
+                let above = chunks.as_water(x, gy + 1, z, column.block(gy + 1));
                 if !primitive_shared::types::is_liquid(block) {
                     break;
                 }
@@ -2328,9 +2356,12 @@ impl Player {
         // move the collider makes for the same reason.
         let first = feet.y.floor() as i32;
         let last = (feet.y + PLAYER_HEIGHT).floor() as i32;
+        let (x, z) = (feet.x.floor() as i32, feet.z.floor() as i32);
         let mut surface = f32::NEG_INFINITY;
         for gy in first..=last {
-            let block = column.block(gy);
+            // **Through the water a cell holds** (`Solids::as_water`): a
+            // flooded campfire's ring under the feet is water to wade in.
+            let block = chunks.as_water(x, gy, z, column.block(gy));
             if primitive_shared::types::is_liquid(block) {
                 // **With the cell above in hand, which is the whole of
                 // what `surface_height` alone gets wrong.** A full cell
@@ -2355,7 +2386,7 @@ impl Player {
                 // so the lift on a diver pulsed between 2.4 and 4.0
                 // blocks a second squared, once a block, for as long as
                 // they swam. It read as the water being lumpy.
-                let above = column.block(gy + 1);
+                let above = chunks.as_water(x, gy + 1, z, column.block(gy + 1));
                 surface = surface
                     .max(gy as f32 + primitive_shared::fluid::surface_height_with_above(block, above));
             }

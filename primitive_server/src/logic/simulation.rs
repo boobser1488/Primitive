@@ -81,6 +81,13 @@ pub trait CellMechanic: Send {
         Vec::new()
     }
 
+    /// The hearths this mechanic has put under water since it was last asked
+    /// (`water`'s, at the line `wildfire::EMBERS_EIGHTHS`), for the server to
+    /// wet what is in them. Nothing, for anything else.
+    fn take_drowned(&mut self) -> Vec<(i32, i32, i32)> {
+        Vec::new()
+    }
+
     /// Where the players are, so a mechanic whose queue is longer than its
     /// budget can spend the budget where somebody is looking (water's
     /// `nearest_first`). Told now and then rather than every tick: a
@@ -122,6 +129,11 @@ impl Mechanics {
     /// Everything every mechanic has carried off since the last call.
     pub fn take_carried(&mut self) -> Vec<crate::logic::water::Carried> {
         self.mechanics.iter_mut().flat_map(|m| m.take_carried()).collect()
+    }
+
+    /// Every hearth every mechanic has drowned since the last call.
+    pub fn take_drowned(&mut self) -> Vec<(i32, i32, i32)> {
+        self.mechanics.iter_mut().flat_map(|m| m.take_drowned()).collect()
     }
 
     /// Tells every mechanic where the players are. See `CellMechanic::near`.

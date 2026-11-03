@@ -317,6 +317,11 @@ mod swim_tests;
 // `torch_water_tests`.
 #[cfg(test)]
 mod torch_water_tests;
+// A campfire, a torch on a wall and a standing torch under a flood: out where
+// they stand, the water in their cells, and a body there in it. See
+// `fire_flood_tests`.
+#[cfg(test)]
+mod fire_flood_tests;
 #[cfg(test)]
 mod whistle_tests;
 #[cfg(test)]
@@ -1161,10 +1166,10 @@ impl Scenario {
     fn keep_the_eye_off_the_lid(&mut self, shake: Vec3) {
         self.camera.shake = shake;
         let chunks = &self.chunks;
-        let under = self.resting.head_under_water(self.player.position, self.player.submerged, |x, y, z| chunks.block_at(x, y, z));
+        let under = self.resting.head_under_water(self.player.position, self.player.submerged, |x, y, z| chunks.wet_block_at(x, y, z));
         let drawn = self.camera.eye();
         let cleared = crate::logic::posture::clear_of_the_lid(drawn, under, f64::from(self.camera.near_reach()), |x, y, z| {
-            chunks.block_at(x, y, z)
+            chunks.wet_block_at(x, y, z)
         });
         self.camera.shake += (cleared - drawn).as_vec3();
     }

@@ -2843,7 +2843,7 @@ impl CloudTexture {
         let side = crate::engine::stars::FACE_CELLS;
         let stars = device.create_texture(&wgpu::TextureDescriptor {
             label: Some("star field"),
-            size: wgpu::Extent3d { width: side, height: side, depth_or_array_layers: crate::engine::stars::FACES },
+            size: wgpu::Extent3d { width: side, height: side, depth_or_array_layers: crate::engine::stars::LAYERS },
             mip_level_count: 1,
             sample_count: 1,
             dimension: wgpu::TextureDimension::D2,
@@ -2898,7 +2898,7 @@ impl CloudTexture {
             },
             &field.texels,
             wgpu::ImageDataLayout { offset: 0, bytes_per_row: Some(4 * side), rows_per_image: Some(side) },
-            wgpu::Extent3d { width: side, height: side, depth_or_array_layers: crate::engine::stars::FACES },
+            wgpu::Extent3d { width: side, height: side, depth_or_array_layers: crate::engine::stars::LAYERS },
         );
         self.stars_seed.store(u64::from(seed), std::sync::atomic::Ordering::Relaxed);
     }
@@ -2928,11 +2928,14 @@ impl CloudTexture {
                     ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
                     count: None,
                 },
+                // The stars, read texel by texel, and the band, read
+                // through the cloud sampler: a smooth light whose cells
+                // would otherwise show as squares (`stars::paint`).
                 wgpu::BindGroupLayoutEntry {
                     binding: 2,
                     visibility: wgpu::ShaderStages::FRAGMENT,
                     ty: wgpu::BindingType::Texture {
-                        sample_type: wgpu::TextureSampleType::Float { filterable: false },
+                        sample_type: wgpu::TextureSampleType::Float { filterable: true },
                         view_dimension: wgpu::TextureViewDimension::D2Array,
                         multisampled: false,
                     },

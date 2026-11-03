@@ -179,6 +179,11 @@ fn an_arrow_in_a_deers_leg_lames_it() {
         .server()
         .spawn_animal(primitive_shared::animals::Species::Deer, (x0 as f32 + 5.5, GROUND as f32 + 1.0, z as f32 + 0.5))
         .expect("a deer");
+    // Side-on, its legs to the bow (`face_animal`), and aimed and loosed on
+    // one frame: a leg is two sixteenths wide, and a deer that turned its
+    // head or took a step between the aim and the loose took the arrow in
+    // the flank, or not at all.
+    s.server().face_animal(deer, std::f32::consts::FRAC_PI_2);
     s.frames(2);
     let pose = s.server().animal_pose(deer).expect("the deer stands");
     // **At a leg, not at the air between them**: an arrow goes into the
@@ -193,7 +198,6 @@ fn an_arrow_in_a_deers_leg_lames_it() {
         .min_by(|a, b| a.distance(eye).total_cmp(&b.distance(eye)))
         .expect("a deer with no legs");
     s.look_at(aim_for(&s, deer, leg));
-    s.frame();
     s.press_use(false);
     s.frames(2);
     let lamed = s.until(3.0, |s| s.server().animal_wounds(deer).is_some_and(|w| w.lame() > 0.2));
@@ -222,16 +226,23 @@ fn lumps_of(pose: &primitive_server::logic::animals::Pose) -> Vec<(f64, f64, f64
         .collect()
 }
 
-/// Whether `point` is inside the body of the animal standing as `pose`, give
-/// or take `slack` blocks.
-fn in_the_body(pose: &primitive_server::logic::animals::Pose, point: (f64, f64, f64), slack: f64) -> bool {
-    // A segment that starts and ends at the point meets the body only if the
-    // point is in it; one that crosses a box of `slack` round it, if the body
-    // is within it.
-    (-1..=1).flat_map(|x| (-1..=1).flat_map(move |y| (-1..=1).map(move |z| (x, y, z)))).any(|(x, y, z)| {
-        let to = (point.0 + f64::from(x) * slack, point.1 + f64::from(y) * slack, point.2 + f64::from(z) * slack);
-        primitive_shared::flesh::meets(pose.species, point, to, pose.centre, pose.yaw, pose.half).is_some()
-    })
+/// Whether an arrow with its point at `point` and its shaft back along
+/// `heading` is in the body of the animal standing as `pose`: the last third
+/// of a block of the shaft goes through flesh.
+///
+/// **The shaft, not the point.** The point is `BITES_IN` past where the
+/// arrow met the body -- through an ear, a tine or a leg thinner than that,
+/// and out of the far side. An arrow through a deer's ear has its point in
+/// the air, and is in the deer.
+fn in_the_body(pose: &primitive_server::logic::animals::Pose, point: (f64, f64, f64), heading: [f32; 3]) -> bool {
+    let length = f64::from(heading[0].hypot(heading[1]).hypot(heading[2])).max(1e-6);
+    let back = 0.35 / length;
+    let tail = (
+        point.0 - f64::from(heading[0]) * back,
+        point.1 - f64::from(heading[1]) * back,
+        point.2 - f64::from(heading[2]) * back,
+    );
+    primitive_shared::flesh::meets(pose.species, tail, point, pose.centre, pose.yaw, pose.half).is_some()
 }
 
 /// Where to look to put a full draw's arrow into `target` on `animal`: the
@@ -292,8 +303,12 @@ fn a_deer_shot_from_out_of_its_sight_takes_its_herd_away_and_the_arrow_stands_in
                 .expect("a deer")
         })
         .collect();
-    s.frames(2);
     let shot = herd[0];
+    // Its flank to the bow: an arrow into a deer that has turned to face the
+    // archer goes into its head, and a deer struck on the head stands dazed
+    // (`wounds::DAZED_SECONDS`) -- which is a deer, and not this case.
+    s.server().face_animal(shot, std::f32::consts::FRAC_PI_2);
+    s.frames(2);
     let pose = s.server().animal_pose(shot).expect("the deer stands");
     // The biggest box of it: the body.
     let body = lumps_of(&pose)
@@ -305,21 +320,21 @@ fn a_deer_shot_from_out_of_its_sight_takes_its_herd_away_and_the_arrow_stands_in
         })
         .map(|((x, y, z), _)| DVec3::new(x, y, z))
         .expect("a deer with a body");
-    s.look_at(aim_for(&s, shot, body));
-    s.frame();
     let archer = s.feet();
     let off = |s: &Scenario, id| {
         s.server().animal_pose(id).map(|p| ((p.centre.0 - archer.x).powi(2) + (p.centre.2 - archer.z).powi(2)).sqrt())
     };
     let before: Vec<_> = herd.iter().map(|&id| off(&s, id).expect("a deer")).collect();
+    // Aimed and loosed on one frame, as at the leg.
+    s.look_at(aim_for(&s, shot, body));
     s.press_use(false);
     s.frames(2);
     let struck = s.until(3.0, |s| s.server().animal_health(shot).is_none_or(|h| h < Species::Deer.health()));
     assert!(struck, "the arrow never reached the deer");
     // Where the arrow stopped, against the deer as it stood that frame.
-    let stopped = s.server().arrows().into_iter().find(|(_, _, stuck)| *stuck).map(|(at, _, _)| at);
-    if let (Some(at), Some(pose)) = (stopped, s.server().animal_pose(shot)) {
-        assert!(in_the_body(&pose, at, 0.05), "the arrow stopped at {at:?}, in the air beside the deer at {:?}", pose.centre);
+    let stopped = s.server().arrows().into_iter().find(|(_, _, stuck)| *stuck);
+    if let (Some((at, heading, _)), Some(pose)) = (stopped, s.server().animal_pose(shot)) {
+        assert!(in_the_body(&pose, at, heading), "the arrow stopped at {at:?}, in the air beside the deer at {:?}", pose.centre);
         s.look_at(DVec3::new(at.0, at.1, at.2));
         s.frame();
         s.shot("herd_arrows/the_arrow_in_the_deer");
@@ -1157,8 +1172,8 @@ fn the_arrow_in_a_deer_stands_in_its_carcass_when_it_dies() {
     let in_it = s.until(2.0, |s| s.server().arrows().iter().any(|(_, _, stuck)| *stuck));
     assert!(in_it, "the arrow never stopped");
     // In the living deer first: in its body, and drawn there.
-    if let (Some(&(at, _, _)), Some(pose)) = (s.server().arrows().first(), s.server().animal_pose(deer)) {
-        assert!(in_the_body(&pose, at, 0.05), "the arrow stopped at {at:?}, in the air beside the deer at {:?}", pose.centre);
+    if let (Some(&(at, heading, _)), Some(pose)) = (s.server().arrows().first(), s.server().animal_pose(deer)) {
+        assert!(in_the_body(&pose, at, heading), "the arrow stopped at {at:?}, in the air beside the deer at {:?}", pose.centre);
         s.look_at(DVec3::new(at.0, at.1, at.2));
         s.frame();
         s.shot("herd_arrows/the_arrow_in_the_flank");

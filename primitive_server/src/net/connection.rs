@@ -1389,7 +1389,7 @@ async fn read_loop(
                         let (bx, by, bz) = (x.floor() as i32, y.floor() as i32, z.floor() as i32);
                         let wet = |dy: i32| {
                             ctx.world
-                                .cached_block(bx, by - dy, bz)
+                                .wet_block(bx, by - dy, bz)
                                 .is_some_and(|block| primitive_shared::fluid::covers(block, 0.5))
                         };
                         let most = crate::logic::survival::DEEP_ENOUGH_TO_DIVE_INTO as i32;
