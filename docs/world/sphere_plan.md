@@ -549,7 +549,17 @@ seam in the origin file, so a server pays it once a world's life.
   anticheat told of the cut.
 - The cost above, measured with `--profile quick`. A coarser grid or the
   slow fields alone as a first screen are the two ways in.
-- The maps: `target/globe/step3/` (`globe_seam_maps`).
+- Seed 2 is not drawn in `target/globe/step3/`; only seeds 1 and 1337
+  fitted in the time.
+
+**Maps** (`target/globe/step3/`, `globe_seam_maps`, seeds 1 and 1337):
+`overview_seam_*` is the latitude-longitude overview with the seam in
+red, and `walked_seam_*` is the walked map centred on home with each
+row's cut in red. Looked at: on both seeds the seam runs through open
+ocean from cap to cap. It leans with the ocean, crosses no coast, and
+keeps well clear of the continents. On the walked map the continents
+are whole on home's side of the cut. The walked map's own left and
+right edges are the picture's, not a cut.
 
 ### Step 1, 2026-11-03 (`globe-rings`)
 

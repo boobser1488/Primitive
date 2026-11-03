@@ -221,7 +221,7 @@ fn a_globes_every_row_is_kept_in_the_ring_centred_on_home() {
         let ring = w.ring(row).expect("a planet");
         let west = w.west(row);
         assert_eq!(west.rem_euclid(16), 0, "{row:?}: the range begins in a chunk");
-        assert!(home - west >= ring / 2 - 16 && home - west <= ring / 2, "{row:?}: home {home} is not in the middle of {west}..+{ring}");
+        assert!(home - west >= ring / 2 && home - west < ring / 2 + 16, "{row:?}: home {home} is not in the middle of {west}..+{ring}");
         for x in [home, home - ring / 2 + 16, home + ring / 2 - 16] {
             assert_eq!(w.wrap_block(x, row), x, "{row:?}: {x} near home is moved");
             assert_eq!(w.wrap_block(x + 3 * ring, row), x, "{row:?}: {x} three rings round is not {x}");
