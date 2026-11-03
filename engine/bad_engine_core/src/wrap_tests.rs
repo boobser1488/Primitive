@@ -423,3 +423,41 @@ fn two_positions_in_different_rows_by_the_range_edge_are_as_far_apart_as_they_ar
         assert_eq!(c.beside(p, (from, 0.0, 64.0)).0.to_bits(), c.near(to, Row(9), from).to_bits());
     }
 }
+
+/// **A chunk a row south of a player kept at the end of a short ring is
+/// as near as it is** (`Wrap::chunk_distance`): numbered as the client
+/// walked to it, past that end, it was the two rings' difference away --
+/// six chunks a row at eighty degrees on Small -- and a teleport near the
+/// end of a row's range never had the world round it sent.
+#[test]
+fn a_chunk_a_row_away_from_a_player_at_the_end_of_a_short_ring_is_as_near_as_it_is() {
+    let w = Wrap::rings_about_home(65_536, 0, 0);
+    let mut checked = 0;
+    for r in -1_400..-100 {
+        let (short, long) = (Row::chunk(r), Row::chunk(r + 3));
+        let (a, b) = (w.ring(short).unwrap() / 16, w.ring(long).unwrap() / 16);
+        if b - a < 2 {
+            continue;
+        }
+        // The player walked past the east end of the short row, so kept a
+        // ring west; the chunk three rows south, one east, as the client
+        // numbers it -- inside the long row's range, kept where it is.
+        let walked = w.west(long) / 16 + b - 2;
+        if walked < w.west(short) / 16 + a {
+            continue;
+        }
+        let player = crate::ChunkPos::new(w.wrap_chunk(walked, short), r);
+        assert_ne!(player.x, walked);
+        let asked = crate::ChunkPos::new(walked + 1, r + 3);
+        assert_eq!(w.chunk_distance(player, asked), 3, "row {r}: rings of {a} and {b} chunks");
+        // ...and the same chunk as the server keeps it.
+        let kept = crate::ChunkPos::new(w.wrap_chunk(asked.x, long), asked.z);
+        assert_eq!(w.chunk_distance(player, kept), 3, "row {r}: the kept copy");
+        checked += 1;
+    }
+    assert!(checked > 20, "only {checked} rows checked");
+    let c = Wrap::round(65_536, -32_768);
+    let (p, q) = (crate::ChunkPos::new(2_047, 3), crate::ChunkPos::new(-2_048, 9));
+    assert_eq!(c.chunk_distance(p, q), p.chebyshev_distance(crate::ChunkPos::new(c.near_chunk(q.x, Row::chunk(9), p.x), 9)));
+    assert_eq!(c.chunk_distance(p, crate::ChunkPos::new(i32::MAX, i32::MIN)), i32::MAX);
+}

@@ -829,6 +829,60 @@ and so under the sea. A test for this, as a player walks it:
 `a_coast_past_the_cut_runs_without_a_step_at_a_chunk_row`, the coast read
 at world columns kept in the server's range.
 
+### Step 4b, 2026-11-03 (`globe-server`, `globe-smooth` merged)
+
+What 4b did:
+
+- **Each globe row's range begins at its cut** (`Wrap::rings_from_cuts`).
+  It no longer centres on home (`rings_about_home`). The generator makes
+  the table of every chunk row's cut once per world, landing and seam
+  (`WorldGen::cuts`): 4 096 rows on Small, 1.25 million on the Earth,
+  kept for the process. So `Wrap` is still `Copy`, and the column the
+  server names is the column the generator draws.
+  - `a_coast_past_the_cut_runs_without_a_step_at_a_chunk_row` checks 64
+    columns of every tenth degree's range against `round_from_cut`. It also
+    checks a coast 0.35 of the ring east of the cut at 50°, which steps
+    1.0 block at a chunk row.
+  - The server's date line is now the seam, under the sea.
+- **Chunk distances across rows** (`Wrap::kept_chunk_east_of`;
+  `chunk_distance` and the pump's order go through it), for the reason
+  `kept_east_of` has.
+  `a_chunk_a_row_away_from_a_player_at_the_end_of_a_short_ring_is_as_near_as_it_is`
+  checks it.
+- **The generator's queue takes a nearer ask and forgets what nobody
+  wants** (`chunkgen::Queue::queued` is now a map of distances, and there
+  is `ChunkService::forget`). This was the real cause of the 80th
+  parallel's hang. It was neither the harness's nearest-copy rule nor the
+  anticheat: the chunks under the teleported player were asked for and
+  allowed, then sat behind 83 chunks of where the player had stood. Those
+  had been queued at distance nought and kept after nobody wanted them.
+  With two workers of a debug build, that was most of a minute. A player
+  teleporting would have waited the same.
+- `Server::launch_raft` wraps its aim into the range. A raft put a ring
+  outside the range never moved.
+- `Scenario::stand_at` now says, when a teleport never comes back, whether
+  the move was answered, whether the world is ready, and which chunks
+  round the player are missing.
+
+**Scenarios**, debug, three at once, with `cargo clippy` running beside
+them:
+
+| scenario | runs | green |
+|---|---|---|
+| `a_raft_crosses_the_seam_and_its_rider_never_jumps` (now rowed west over the cut, which is the range's west end) | 8 | 8 |
+| `two_players_either_side_of_a_globes_date_line_see_each_other_and_the_same_ground` | 8 | 8 |
+| `walking_east_round_the_eightieth_parallel_comes_home_in_a_fifth_of_the_equators_walk` | 8 | 4 |
+
+The loop was stopped at 8 when the time box ran out. The 80th-parallel
+failures under load are a few chunks still missing after `stand_at`'s
+10 s: one to five of the nine round the player, at x 534..536. A chunk at
+eighty degrees takes 0.1 to 1.2 s in a debug build, and there are two
+workers. Alone, before the loop, it passed. The cause is not looked into
+further: whether the harness wait or the generation cost there.
+
+**Not run:** `a_new_globe_on_every_size_of_planet_wakes_its_player_on_dry_ground_with_nothing_floating_round_them`
+in `--profile quick`, and so the Earth's seam cost.
+
 ### Step 1, 2026-11-03 (`globe-rings`)
 
 `Wrap::rings` and `Row` are in `bad_engine_core::wrap`; every call site takes

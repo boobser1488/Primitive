@@ -1016,7 +1016,7 @@ fn a_coast_past_the_cut_runs_without_a_step_at_a_chunk_row() {
         // home kept a ring east of where the generator drew it.
         for share in [0.15, 0.25, 0.35, 0.2, 0.3, 0.1] {
             let x = west + (f64::from(ring) * share) as i32;
-            if let Some(coast) = coast_by_row_on(&land, x, pz, rows) {
+            if let Some(coast) = coast_by_row_on(land, x, pz, rows) {
                 found = Some((latitude, share, pz, coast));
                 break 'search;
             }

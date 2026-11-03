@@ -1087,10 +1087,17 @@ impl Scenario {
         let arrived = self.until(10.0, |s| s.expected_move.is_none() && s.world_ready);
         assert!(
             arrived,
-            "the teleport to {feet:?} never came back: the player at {:?}, the move {}, the world {}, corrections {:?}",
+            "the teleport to {feet:?} never came back: the player at {:?}, the move {}, the world {}, the chunks round it missing {:?}, corrections {:?}",
             self.player.position,
             if self.expected_move.is_none() { "answered" } else { "never answered" },
             if self.world_ready { "ready" } else { "not ready" },
+            {
+                let centre = ChunkManager::chunk_for_world_pos(self.player.position.x, self.player.position.z);
+                (-1..=1)
+                    .flat_map(|dx| (-1..=1).map(move |dz| ChunkPos::new(centre.x + dx, centre.z + dz)))
+                    .filter(|pos| !self.chunks.is_loaded(*pos))
+                    .collect::<Vec<_>>()
+            },
             &self.corrections[before..]
         );
         self.seconds(0.3);

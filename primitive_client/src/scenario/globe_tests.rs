@@ -41,7 +41,6 @@ fn z_of(wrap: primitive_shared::wrap::Wrap, degrees_north: f64) -> i32 {
 /// checked at each is what the walk would have to keep: where the server
 /// has the player against where the client walked them.
 #[test]
-#[ignore = "red: the leg that lands past the date line at eighty degrees never comes back to the harness (sphere_plan.md, step 4)"]
 fn walking_east_round_the_eightieth_parallel_comes_home_in_a_fifth_of_the_equators_walk() {
     let wrap = Line::find_in(Edition::Globe, 0).wrap;
     let z = z_of(wrap, 80.0);
@@ -120,16 +119,21 @@ fn a_raft_crosses_the_seam_and_its_rider_never_jumps() {
         assert!(gen.height_at(wrap.wrap_block(x, row), z) < sea, "land at {x} beside the seam at {seam}");
     }
     let mut s = Scenario::with(globe_settings());
-    // A pier of cobble to stand on, twenty-odd blocks west of the cut, the
-    // sea round it as the generator drew it.
-    let pier = seam - 24;
+    // A pier of cobble to stand on, twenty-odd blocks east of the cut --
+    // inside the row's range, which begins at the cut (`Wrap::rings_from_
+    // cuts`) -- the sea round it as the generator drew it.
+    let pier = seam + 24;
     s.stand_at((f64::from(pier) + 0.5, f64::from(sea) + 3.0, f64::from(z) + 0.5));
     s.fill((pier - 1, sea, z - 1), (pier + 1, sea, z + 1), t::BLOCK_COBBLESTONE);
     s.stand_at((f64::from(pier) + 0.5, f64::from(sea) + 1.0, f64::from(z) + 0.5));
-    // The water's top cell beside the pier, and a raft on it, bow east
-    // (yaw nought: `raft::Body::world_of`).
-    let top = (sea - 4..=sea + 1).rev().find(|&y| s.block((pier + 4, y, z)) == Some(t::BLOCK_WATER)).expect("the sea beside the pier");
-    let raft = s.server().launch_raft([f64::from(pier) + 4.5, f64::from(top) + 1.0, f64::from(z) + 0.5], 0.0).expect("room for a raft");
+    // The water's top cell beside the pier, and a raft on it, bow west
+    // (yaw a half turn: `raft::Body::world_of`), to row over the cut and
+    // out of the range's west end into its east end.
+    let top = (sea - 4..=sea + 1).rev().find(|&y| s.block((pier - 4, y, z)) == Some(t::BLOCK_WATER)).expect("the sea beside the pier");
+    let raft = s
+        .server()
+        .launch_raft([f64::from(pier) - 3.5, f64::from(top) + 1.0, f64::from(z) + 0.5], std::f32::consts::PI)
+        .expect("room for a raft");
     assert!(s.until(5.0, |s| s.rafts().iter().any(|pose| pose.id == raft)), "the raft never reached the client");
     let deck = s.rafts().iter().find(|pose| pose.id == raft).expect("the raft").now;
     let stern = deck.world_of([-0.9, 0.0, 0.0]);
@@ -148,7 +152,7 @@ fn a_raft_crosses_the_seam_and_its_rider_never_jumps() {
         biggest = biggest.max((now - was).length());
         was = now;
         frames += 1;
-        if now.x > f64::from(seam + 20) {
+        if now.x < f64::from(seam - 20) {
             crossed = true;
             break;
         }

@@ -1957,6 +1957,10 @@ impl Server {
     /// along the look rather than refuse it against a bank), without a
     /// player holding one. `None` where there is no water a raft fits on.
     pub fn launch_raft(&self, aim: [f64; 3], yaw: f32) -> Option<primitive_shared::protocol::EntityId> {
+        // In the server's range, as a player's own launch arrives: a raft
+        // put down a ring outside it never moved (the globe's seam
+        // scenario, launched west of the cut that begins the range).
+        let aim = [self.ctx.world.wrap().wrap(aim[0], primitive_shared::wrap::Row::of(aim[2])), aim[1], aim[2]];
         let body = primitive_shared::raft::launch(aim, yaw, &|x, y, z| self.ctx.world.cached_block(x, y, z))?;
         self.ctx.rafts.lock().unwrap_or_else(|e| e.into_inner()).launch(body)
     }

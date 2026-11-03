@@ -586,11 +586,35 @@ impl Wrap {
         std::borrow::Cow::Owned(all)
     }
 
-    /// The Chebyshev distance between two chunks, the short way round `b`'s
-    /// row.
+    /// **How many chunks east `b` is of `a`, each kept in its own row**:
+    /// `kept_east_of` for chunks, and for its reason. A player kept at the
+    /// east end of a short ring asks for the chunks round where they stand,
+    /// numbered as the client walked them -- past that end, in the longer
+    /// rows south. Moved only by `b`'s ring, the chunk a row south came out
+    /// the two rings' difference away, which at eighty degrees on Small is
+    /// six chunks a row: three rows off, the chunks a teleport landed among
+    /// were out of view to the anticheat, refused, and the world round the
+    /// player never arrived. `a` is tried a ring of its own row either way.
+    pub fn kept_chunk_east_of(self, a: crate::ChunkPos, b: crate::ChunkPos) -> i32 {
+        // In i64 and saturated: `b` may be a forged request at the end of
+        // the numbers, and this is what the anticheat measures it with.
+        let east = |from: i32| (i64::from(self.near_chunk(b.x, Row::chunk(b.z), from)) - i64::from(from)).clamp(i64::from(i32::MIN), i64::from(i32::MAX)) as i32;
+        let direct = east(a.x);
+        if self.equator.is_none() {
+            return direct;
+        }
+        let round = self.row_lap(Row::chunk(a.z)).1 / crate::CHUNK_SIZE_X as i32;
+        [a.x.saturating_sub(round), a.x.saturating_add(round)]
+            .into_iter()
+            .map(east)
+            .fold(direct, |best, d| if d.unsigned_abs() < best.unsigned_abs() { d } else { best })
+    }
+
+    /// The Chebyshev distance between two chunks, the short way round:
+    /// `kept_chunk_east_of` east-west.
     pub fn chunk_distance(self, a: crate::ChunkPos, b: crate::ChunkPos) -> i32 {
-        let near = crate::ChunkPos::new(self.near_chunk(b.x, Row::chunk(b.z), a.x), b.z);
-        a.chebyshev_distance(near)
+        let dz = (i64::from(b.z) - i64::from(a.z)).unsigned_abs();
+        u64::from(self.kept_chunk_east_of(a, b).unsigned_abs()).max(dz).min(i32::MAX as u64) as i32
     }
 }
 
