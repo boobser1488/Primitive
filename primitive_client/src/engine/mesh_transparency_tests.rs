@@ -1159,6 +1159,51 @@ fn a_floor_part_way_up_its_cell_is_drawn_holding_the_water_the_simulation_put_ov
     );
 }
 
+/// **«че за полоска»**: a flooded campfire in a pool, its ring's water level
+/// with the pool round it or an eighth under it (the flow levels to within
+/// one), is one surface with the pool -- no face of water drawn standing on
+/// the edge of its cell, which from above is a dark bar across the pond at
+/// the ring.
+#[test]
+fn a_flooded_fire_in_a_pool_is_one_surface_with_it_and_draws_no_wall_of_water_at_its_edge() {
+    use primitive_shared::types::{burnt_out, Chunk, BLOCK_CAMPFIRE_LIT, BLOCK_STANDING_TORCH, BLOCK_WALL_TORCH};
+    let ash = burnt_out(BLOCK_CAMPFIRE_LIT).expect("a lit campfire burns out");
+    for (fire, ring_held) in [(ash, 8u8), (ash, 7), (BLOCK_STANDING_TORCH, 8), (BLOCK_WALL_TORCH, 7)] {
+        let name = primitive_shared::types::block_name(fire);
+        let pool = |x: i32, z: i32| (3..=9).contains(&x) && (3..=9).contains(&z);
+        let at = (6, 6);
+        let mut cache = cache_of(|x, y, z| match y {
+            _ if y < 10 => BLOCK_STONE,
+            10 if (x, z) == at => fire,
+            10 if pool(x, z) => BLOCK_WATER,
+            10 => BLOCK_STONE,
+            _ => BLOCK_AIR,
+        });
+        cache.set_held(vec![(Chunk::index(at.0 as usize, 10, at.1 as usize) as u32, ring_held)]);
+        let out = mesh_of(&cache);
+        let quads: Vec<Vec<[f32; 3]>> = out.indices[out.sprite_end as usize..]
+            .chunks(6)
+            .map(|q| [q[0], q[1], q[2], q[5]].iter().map(|&i| out.vertices[i as usize].position).collect())
+            .collect();
+        let span = |q: &Vec<[f32; 3]>, a: usize| {
+            (q.iter().map(|c| c[a]).fold(f32::MAX, f32::min), q.iter().map(|c| c[a]).fold(f32::MIN, f32::max))
+        };
+        // A face of water standing on one of the ring's four edges, above
+        // the ring's own quarter.
+        let walls: Vec<&Vec<[f32; 3]>> = quads
+            .iter()
+            .filter(|q| {
+                let ((x0, x1), (y0, y1), (z0, z1)) = (span(q, 0), span(q, 1), span(q, 2));
+                let on_x = (x1 - x0).abs() < 1e-3 && [at.0 as f32, at.0 as f32 + 1.0].iter().any(|e| (x0 - e).abs() < 1e-3);
+                let on_z = (z1 - z0).abs() < 1e-3 && [at.1 as f32, at.1 as f32 + 1.0].iter().any(|e| (z0 - e).abs() < 1e-3);
+                let beside = x0 > at.0 as f32 - 0.01 && x1 < at.0 as f32 + 1.01 && z0 > at.1 as f32 - 0.01 && z1 < at.1 as f32 + 1.01;
+                (on_x || on_z) && beside && y1 > 10.3 && y1 - y0 > 1e-3
+            })
+            .collect();
+        assert!(walls.is_empty(), "{name} holding {ring_held} in a full pool: a wall of water at its edge {walls:?}");
+    }
+}
+
 #[test]
 fn a_drowned_snag_is_a_post_standing_in_its_pool_and_not_a_hole_in_it() {
     // **"болотные ветки не заполнены водой и вытесняют ее".** A snag's
