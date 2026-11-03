@@ -430,11 +430,20 @@ Rejected: a smaller `PANGAEA` on the globe. It does not shrink the
 outline's reach or the rift fringe, which are lap fractions too, so the
 continent would be more ragged edge for its size.
 
-**Cost not measured.** `globe_trunk_lattice_costs` (ignored) times
-Small and Earth, Catchments against Globe, twice each. It did not fit in
-the time box. A debug build of the test binary took 10-15 minutes here,
-with other agents building beside it. Two things in the code may cost
-something:
+**Cost, measured but not settled.** `globe_trunk_lattice_costs` (ignored)
+builds the lattice twice in each of four configurations, seed 1337, in a
+debug build with other agents building beside it:
+
+| | first | second |
+|---|---|---|
+| Small, cylinder | 1.97 s | 5.95 s |
+| Small, globe | 3.53 s | 13.55 s |
+| Earth, cylinder | 93.5 s | 64.3 s |
+| Earth, globe | 18.9 s | 94.1 s |
+
+The same build varies by up to five times, so these figures settle
+nothing. The next step should run the comparison with `--profile quick`
+on a quiet machine. Two things in the code may cost something:
 
 - `ring_of` is called once per question (`trunk_squash`), and
   `longitude_lap` once per column, 85-90 ns.
