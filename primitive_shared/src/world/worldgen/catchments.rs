@@ -1027,6 +1027,12 @@ impl WorldGen {
         let channel = 1.0 - smoothstep(0.0, 1.0, across);
         let valley = 1.0 - smoothstep(0.0, 1.0, (distance / order.valley).min(1.0));
         let on_land = self.river_on_land(land_height);
+        // **And none under the polar cap**: the sheet stands over the country
+        // as land does, so the land's own test let a channel run on across
+        // it -- a great river's last link, from the margin out to its node on
+        // the ice (`trunks::ON_THE_CAP`), was a channel cut through the white.
+        // A river leaves the ice at its front; it does not lie on top of it.
+        let on_land = on_land * (1.0 - self.polar_cap(gx, gz));
         let mask = on_land * reach.fade;
         // **The bed follows the valley's floor** where the river is dry: a
         // stream bed a block and a half into it, and the sea-level channel

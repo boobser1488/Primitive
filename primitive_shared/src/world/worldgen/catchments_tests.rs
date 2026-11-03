@@ -642,6 +642,48 @@ fn draw_the_whole_edition() {
     }
 }
 
+#[test]
+#[ignore = "a probe: the ridges under the ice of the whole region's map"]
+fn probe_ridges_under_the_ice() {
+    let gen = drained(map_seed());
+    let lap = gen.circumference().unwrap();
+    let ((rx, rz), _) = wet_regions(&gen)[0];
+    let (x0, z0) = (rx * CORE * NODE, rz * CORE * NODE);
+    let old = gen.clone().in_edition(Edition::Waves);
+    for j in [700] {
+        let z = z0 + j * 8;
+        println!("row {j}: {:.1} deg", gen.degrees_north(z));
+        for i in (360..460).step_by(4).chain((600..700).step_by(4)) {
+            let x = (x0 + i * 8).rem_euclid(lap);
+            for (name, g) in [("new", &gen), ("old", &old)] {
+                let basin = g.basin(x, z);
+                let open = g.open_sea(x, z, basin);
+                let highland = g.highland(x, z);
+                let base = g.coast_profile(open, basin);
+                let land = smoothstep(f64::from(SEA_LEVEL) + 1.0, f64::from(SEA_LEVEL) + 7.0, base);
+                let r = g.planet_ranges(x, z, highland, land).unwrap_or_default();
+                let (plain, hill) = g.landform(x, z, highland);
+                println!(
+                    "    {name}: basin {basin:.3} open {open:.3} base {base:.1} highland {highland:.2} ranges {:.1} massif {:.2} piedmont {:.2} gap {:.2} plain {plain:.2} hill {hill:.2} rolling {:.1}",
+                    r.height, r.massif, r.piedmont, r.gap, g.rolling(x, z, highland)
+                );
+            }
+            let highland = gen.highland(x, z);
+            let ranged = gen.planet_ranges(x, z, highland, 1.0).map_or(0.0, |r| r.height);
+            let country = gen.slow_field(x, z, super::super::scale::SLOW_RANGES);
+            println!(
+                "  i {i}: height {} old {} laid {:.1} ranges {ranged:.1} belt {:.1} glaciation {:.2} cap {:.2} highland {highland:.2} country {country:.2}",
+                gen.height_on_planet(x, z),
+                old.height_on_planet(x, z),
+                gen.laid_land(x, z).0,
+                gen.belt_uplift(highland),
+                gen.glaciation(x, z),
+                gen.polar_cap(x, z),
+            );
+        }
+    }
+}
+
 /// One column of `draw_the_whole_edition`: its height, its colour, and
 /// whether the colour is land's, to be shaded by the slope.
 fn whole_cell(gen: &WorldGen, x: i32, z: i32) -> (i32, [u8; 3], bool) {

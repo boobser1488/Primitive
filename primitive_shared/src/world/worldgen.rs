@@ -3657,19 +3657,30 @@ impl WorldGen {
         if scale != Scale::Planet {
             return Self::with_planet(seed, preset, zone, scale, size);
         }
-        // **The cut is searched in the first edition, and the world drawn in
-        // the newest.** The search reads columns kilometres apart, and in the
-        // newest edition each of them can be a drainage region of its own --
-        // seconds apiece (`catchments::what_one_region_costs`), minutes for a
-        // search. The cut asks of the coast, the zone and the lie of the
-        // land, none of which the networks move; the spawn column is found
-        // afterwards on the world's own ground (`spawn_column`).
-        let unlaid = Self::laid_at(seed, preset, zone, zone.degrees(), scale, size, false);
-        let laid = match landing {
+        // **The cut is searched in the edition the world is drawn in.** It
+        // was searched in the first, on the grounds that the search asks of
+        // the coast and the zone and the networks move neither -- but the
+        // newest edition moves the coast itself: its rifts fray a continent's
+        // edge (`plates::rift_fringe`) and its ice and volcanoes lay ground
+        // on the country (`land_before_rivers`). Measured on seed 4242, the
+        // Large planet landed at (0, 20): the first edition's ground at the
+        // landing 98, the newest's 18 -- open sea, and the spawn search read
+        // its three kilometres of water for a minute and a half of a debug
+        // build and woke the player at the origin with no room for a body.
+        //
+        // The search's own question is still cheap in the newest edition:
+        // `coarse_ground` is the slow fields and the coast spline before any
+        // river, and no drainage region is built for it (the regions are
+        // what made a sample of the networks seconds apiece,
+        // `catchments::what_one_region_costs`). Rejected: searching in the
+        // first edition and checking the answer in the newest, which is a
+        // second search whenever the two disagree -- and a rift coast is
+        // exactly where they do.
+        let unlaid = Self::laid_at(seed, preset, zone, zone.degrees(), scale, size, false).in_edition(Edition::NEWEST);
+        match landing {
             Some((latitude, longitude)) => unlaid.landed_near(latitude, longitude),
             None => unlaid.settled_near_zone(),
-        };
-        laid.in_edition(Edition::NEWEST)
+        }
     }
 
     /// **The generator of a world whose origin is already known** -- read
@@ -5285,6 +5296,28 @@ impl WorldGen {
             Some(r) => (r.height + self.belt_uplift(highland) * (1.0 - r.gap)) * land,
             None => self.ridges(gx, gz).powi(2) * self.relief_amplitude(highland) * land * unworn,
         };
+        // **Under the polar cap the ice buries the ranges**, in the newest
+        // edition: the sheet (`planet::under_the_ice`) is a lid a few blocks
+        // over the sea at its front, and it flattened all of the country
+        // under it but what stood higher -- which is a range's crest and
+        // nothing else. A crest is the one line of a range that runs ruler
+        // straight for kilometres (the wave's strike, `ranges::range_system`;
+        // the flanks, ravines and passes that break it up were all under the
+        // lid), so the cap was crossed by long straight walls sixty blocks
+        // tall: the "ridges under the ice" of the first `whole_region.png`.
+        // The first edition has the same crests and showed fewer only by
+        // chance -- its great river's water gap (`ranges::water_gap`) let two
+        // of them down across the region the map draws, and the networks
+        // run no river there.
+        //
+        // Let down by the cap, so a range running into the ice front sinks
+        // under it over the front's width, as a range under an ice sheet
+        // does. Rejected: a sheet whose surface rides over the range at a
+        // thickness, which is what an ice sheet does over mountains and needs
+        // the ground smoothed under it -- tens of samples a column on every
+        // polar chunk -- for a few nunataks; and burying only part of the
+        // range, which left the same straight crests standing lower.
+        let relief = if self.ice_and_fire() { relief * (1.0 - self.polar_cap(gx, gz)) } else { relief };
 
         // Small-scale roughness, so a plain is not a plane -- but not at
         // the waterline, where ±2 blocks of noise is the difference

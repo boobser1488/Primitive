@@ -155,6 +155,18 @@ fn sweep_one(seed: u32, size: PlanetSize, landing: Option<(f64, f64)>) -> (Vec<S
     let started = std::time::Instant::now();
     let gen = WorldGen::laid_new(seed, Preset::Normal, Zone::Temperate, Scale::Planet, size, landing);
     let cut = started.elapsed();
+    // **The planet's great rivers are made before the clock starts**, and
+    // timed apart: they are the planet's, one lattice over the whole of it
+    // (`trunks`), made once a process for every world of the seed and size
+    // and not by the search -- 4.1 s of a debug build for the Large planet
+    // alone, 3 of the 6 the budget is, on a machine with nothing else on it.
+    // Counted in, the budget measured the lattice and the threads this sweep
+    // runs side by side, and said nothing about whether the search walks
+    // too far, which is what it is for: the landing on the sea went 13 s to
+    // 97 s.
+    let started = std::time::Instant::now();
+    let _ = gen.trunk_nodes();
+    let drained = started.elapsed();
     let started = std::time::Instant::now();
     let (sx, sz) = gen.spawn_column();
     let searched = started.elapsed();
@@ -231,7 +243,7 @@ fn sweep_one(seed: u32, size: PlanetSize, landing: Option<(f64, f64)>) -> (Vec<S
     }
 
     let record = format!(
-        "seed {seed:>10} {size:<6?} landing {landing:<22} cut {cut:>8.1?} search {searched:>8.1?} chunk {per_chunk:>7.1?}  spawn ({sx},{sz}) at {:>5.1} deg, {:<12} ground top {ground_high} ({} over the sea), {} faults",
+        "seed {seed:>10} {size:<6?} landing {landing:<22} cut {cut:>8.1?} rivers {drained:>8.1?} search {searched:>8.1?} chunk {per_chunk:>7.1?}  spawn ({sx},{sz}) at {:>5.1} deg, {:<12} ground top {ground_high} ({} over the sea), {} faults",
         latitude,
         biome.name(),
         ground_high - SEA_LEVEL,
@@ -489,5 +501,31 @@ fn probe_a_planets_river_mouths() {
             }
         }
         println!("== {size:?}: {shut} of {mouths} mouths shut by a sill ({rocky_shut} of {rocky} on a rocky coast)");
+    }
+}
+
+#[test]
+#[ignore = "a probe: where a new world's spawn search spends its time"]
+fn probe_spawn_search_cost() {
+    for (size, landing) in [(PlanetSize::Large, Some((0.0, 20.0))), (PlanetSize::Small, None)] {
+        let t = std::time::Instant::now();
+        let gen = WorldGen::laid_new(4242, Preset::Normal, Zone::Temperate, Scale::Planet, size, landing);
+        println!("{size:?} cut {:?}", t.elapsed());
+        let (px, pz) = gen.on_planet(0, 0);
+        let t = std::time::Instant::now();
+        let _ = gen.trunk_nodes();
+        println!("  drainage {:?}", t.elapsed());
+        let t = std::time::Instant::now();
+        let h = gen.height_on_planet(px, pz);
+        let old = gen.clone().in_edition(Edition::Waves).height_on_planet(px, pz);
+        println!("  first column {:?} (height {h}, coarse {}, old {old})", t.elapsed(), gen.coarse_ground(px, pz));
+        let t = std::time::Instant::now();
+        for i in 0..100 {
+            let _ = gen.height_on_planet(px + i * 8, pz + 16);
+        }
+        println!("  100 more columns {:?}", t.elapsed());
+        let t = std::time::Instant::now();
+        let s = gen.spawn_column();
+        println!("  spawn {s:?} {:?}", t.elapsed());
     }
 }

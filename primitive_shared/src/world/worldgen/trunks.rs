@@ -137,6 +137,22 @@ const FULL_NODES: u32 = 60;
 /// A node at or under this height over the sea's level is the sea.
 const OUTLET: f64 = 0.5;
 
+/// **How much of the polar cap a node stands in before it is an outlet**,
+/// as the sea is: the ice sheet is where a great river ends, not country it
+/// runs over.
+///
+/// The lattice used to stop at its first and last rows only, and every node
+/// of an ice-capped continent between was land: the flood ran up onto the
+/// sheet, the sheet's dome drained down across it, and a great river two
+/// hundred blocks wide was cut through the ice toward the margin -- the blue
+/// channel across the white of the first `whole_region.png`. A river of
+/// meltwater rises *at* the margin, which is where the links into these
+/// nodes now end; the channel itself is let go under the sheet
+/// (`catchments::network_cut`), so the last link stops at the ice's front.
+/// Half the cap: its broad front, not the pack's floes over the sea, which
+/// are the sea already.
+const ON_THE_CAP: f64 = 0.5;
+
 /// How high over the sea's level the ground along a link between two nodes
 /// of land has to stand everywhere for the link to be dry, and at how many
 /// points at the most it is read.
@@ -206,6 +222,9 @@ struct Basin {
     /// Whether the node is the sea (or the ice at a pole): where the flood
     /// started, and where every link ends.
     sea: bool,
+    /// Whether the node is under the polar cap (`planet::polar_cap`): a
+    /// sea to the flood, and no sea a mouth is laid into. See `ON_THE_CAP`.
+    ice: bool,
     /// Whether any drawn link is near enough that a column in this node's
     /// cell has to look for it: the cull.
     near: bool,
@@ -359,8 +378,9 @@ impl WorldGen {
         let raw = in_parallel(&places, |&(x, z)| {
             let gx = (x.round() as i64).rem_euclid(i64::from(circumference)) as i32;
             let gz = z.round() as i32;
-            self.with_exact_slow_forgotten(gx, gz, || self.broad_ground(gx, gz))
+            self.with_exact_slow_forgotten(gx, gz, || (self.broad_ground(gx, gz), self.polar_cap(gx, gz) >= ON_THE_CAP))
         });
+        let (raw, ice): (Vec<f64>, Vec<bool>) = raw.into_iter().unzip();
         let count = places.len();
         let neighbours = |index: usize| {
             let (i, k) = ((index as i32) % columns, (index as i32) / columns);
@@ -379,7 +399,7 @@ impl WorldGen {
         // (`no_great_river_cell_lies_in_the_sea_between_two_lands`). Such a
         // link is no link: the flood does not cross it and no river drains
         // down it. Four directions a node, so each pair is read once.
-        let land = |index: usize| raw[index] > f64::from(SEA_LEVEL) + OUTLET;
+        let land = |index: usize| raw[index] > f64::from(SEA_LEVEL) + OUTLET && !ice[index];
         let height = |index: usize| raw[index];
         let lapped = f64::from(circumference);
         let pairs: Vec<(usize, usize, usize)> = (0..count)
@@ -429,7 +449,7 @@ impl WorldGen {
         let mut heap = BinaryHeap::new();
         for (index, &ground) in raw.iter().enumerate() {
             let k = index as i32 / columns;
-            if ground <= f64::from(SEA_LEVEL) + OUTLET || k == 0 || k == rows - 1 {
+            if ground <= f64::from(SEA_LEVEL) + OUTLET || ice[index] || k == 0 || k == rows - 1 {
                 sea[index] = true;
                 filled[index] = ground;
                 heap.push(Reverse((sortable(ground), index)));
@@ -452,7 +472,8 @@ impl WorldGen {
             .iter()
             .zip(&filled)
             .zip(&sea)
-            .map(|((&(x, z), &ground), &sea)| Basin {
+            .zip(&ice)
+            .map(|(((&(x, z), &ground), &sea), &ice)| Basin {
                 x,
                 z,
                 ground,
@@ -460,6 +481,7 @@ impl WorldGen {
                 area: 1,
                 drawn: false,
                 sea,
+                ice,
                 near: false,
                 mouth: NO_MOUTH,
                 delta: NO_MOUTH,
@@ -576,7 +598,10 @@ impl WorldGen {
             let Some(down) = below(index, &node) else {
                 continue;
             };
-            if !nodes[down].sea {
+            // No delta or estuary into the ice: the river ends at the
+            // sheet's front, which has no sea for a fan to build out over
+            // nor a tide to scour a funnel (`ON_THE_CAP`).
+            if !nodes[down].sea || nodes[down].ice {
                 continue;
             }
             let (ax, az) = (node.x, node.z);
