@@ -3670,6 +3670,15 @@ impl GraphicsState {
         }
     }
 
+    /// Sets how sharp the mirrored world is (`reflection::MirrorResolution`):
+    /// only the mirror's picture is made again, and no shader -- the water
+    /// reads the mirror at a share of the frame whatever its size.
+    pub fn set_mirror_resolution(&mut self, resolution: crate::engine::reflection::MirrorResolution) {
+        if crate::engine::opt::set_mirror_resolution(resolution) {
+            self.rebuild_reflection();
+        }
+    }
+
     /// The water's pictures made again, for the step, the frame's size and
     /// sample count and the depth buffer now in force: after anything that
     /// makes the depth buffer again.
@@ -7518,6 +7527,12 @@ mod fire_repro;
 #[cfg(test)]
 #[path = "dripstone_repro.rs"]
 mod dripstone_repro;
+
+/// The cave's forms past the spikes, a tufa spring, a sea grotto, bare
+/// karst and icicles under an eave, before and after.
+#[cfg(test)]
+#[path = "cave_forms_repro.rs"]
+mod cave_forms_repro;
 
 /// The forest floor, the birch wood and the wild plants, before and after
 /// the floor and the crowns changed. A child for the reason `lod_repro` is.

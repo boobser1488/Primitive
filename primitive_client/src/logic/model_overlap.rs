@@ -230,11 +230,17 @@ pub(super) fn every_terrain_model() -> Vec<(String, Vec<Vertex>)> {
     build("bracket fungus".to_string(), &mut |v, i| {
         mesh::bracket_block([0.0; 3], t::BLOCK_BRACKET_FUNGUS, &layers, 0x0F, v, i)
     });
+    // Every form of dripstone, the spikes and the six past them
+    // (`dripstone::Form`), and every icicle.
     for kind in [t::BLOCK_STALAGMITE, t::BLOCK_STALACTITE] {
-        for size in 0..primitive_shared::dripstone::SIZES {
-            let block = primitive_shared::dripstone::sized(kind, size);
+        for variant in 0..primitive_shared::dripstone::VARIANTS {
+            let block = kind | (t::BlockId::from(variant) << t::VARIANT_SHIFT);
             build(format!("dripstone {block:#x}"), &mut |v, i| mesh::dripstone_block([0.0; 3], block, &layers, 0x0F, v, i));
         }
+    }
+    for size in 0..primitive_shared::dripstone::SIZES - 1 {
+        let block = primitive_shared::dripstone::sized(t::BLOCK_ICICLE, size);
+        build(format!("icicle {block:#x}"), &mut |v, i| mesh::dripstone_block([0.0; 3], block, &layers, 0x0F, v, i));
     }
     // Every stage of a prickly pear, with a clump on it and without, in cells
     // turned every way: the pads are joined edge to edge so that none of

@@ -922,6 +922,16 @@ granite = "terrain/granite.png"
 # see `dripstone`). Drawn cropped, so a thin tip wears two columns of it.
 stalagmite = "terrain/dripstone.png"
 stalactite = "terrain/dripstone.png"
+# An icicle is the ice's own picture in the stalactite's tiers: the same
+# file, so the same layer, and nothing new in the atlas.
+icicle = "terrain/ice.png"
+# What a piece of dripstone breaks into: pale rhombs of spar, the
+# kiln's best lime. Drawn by recolouring nothing -- an item on a clear
+# ground, lit from the upper left like the others.
+calcite = "rocks/calcite.png"
+# The spring's rock: limestone's light and shade, warmer, in broken beds
+# with pores in patches.
+travertine = "rocks/travertine.png"
 
 # ---- the bog's fuel ----
 # Three stages of one sod, and each is a thing (`types::BLOCK_DRYING_PEAT`):

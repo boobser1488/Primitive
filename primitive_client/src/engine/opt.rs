@@ -1224,6 +1224,42 @@ pub fn set_water_reflections(reflections: crate::engine::water::Reflections) -> 
     water_reflections() != before
 }
 
+/// **How sharp the mirrored world is** (`reflection::MirrorResolution`), the
+/// row РАЗРЕШЕНИЕ ОТРАЖЕНИЙ, held here as `water_reflections` is so that
+/// `reflection::Targets::new` reads it without a new argument in every call.
+/// `PRIMITIVE_OPT_MIRROR=quarter|half|full` (or the shrink, `4|2|1`)
+/// overrules the settings -- an instrument, for pricing the mirror on a
+/// device nobody can tap.
+pub fn mirror_resolution() -> crate::engine::reflection::MirrorResolution {
+    use crate::engine::reflection::MirrorResolution;
+    let forced = MIRROR_OVERRIDE.get_or_init(|| {
+        var("PRIMITIVE_OPT_MIRROR").and_then(|value| match value.trim() {
+            "quarter" | "4" => Some(MirrorResolution::Quarter),
+            "half" | "2" => Some(MirrorResolution::Half),
+            "full" | "1" => Some(MirrorResolution::Full),
+            _ => None,
+        })
+    });
+    forced.unwrap_or_else(|| MirrorResolution::ALL[MIRROR.load(std::sync::atomic::Ordering::Relaxed) as usize])
+}
+
+/// What `PRIMITIVE_OPT_MIRROR` says, if it says anything.
+static MIRROR_OVERRIDE: OnceLock<Option<crate::engine::reflection::MirrorResolution>> = OnceLock::new();
+
+/// What the settings say, as a place in `MirrorResolution::ALL`: half until
+/// a settings file is read, which is what the mirror always was.
+static MIRROR: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(1);
+
+/// Hands the setting over, and says whether the mirror's picture would come
+/// out a different size.
+pub fn set_mirror_resolution(resolution: crate::engine::reflection::MirrorResolution) -> bool {
+    use crate::engine::reflection::MirrorResolution;
+    let before = mirror_resolution();
+    let at = MirrorResolution::ALL.iter().position(|r| *r == resolution).unwrap_or(1);
+    MIRROR.store(at as u8, std::sync::atomic::Ordering::Relaxed);
+    mirror_resolution() != before
+}
+
 /// **A 16-bit depth buffer in place of the 32-bit float one.**
 ///
 /// Colour and depth are 8 bytes a pixel of tile memory on a tile-based
@@ -1398,6 +1434,9 @@ pub fn announce() {
         (water_reflections() == crate::engine::water::Reflections::Off, "water reflections off"),
         (water_reflections() == crate::engine::water::Reflections::Sky, "water reflections sky"),
         (water_reflections() == crate::engine::water::Reflections::Full, "water reflections full"),
+        // Named only away from half, which is every stock run's mirror.
+        (mirror_resolution() == crate::engine::reflection::MirrorResolution::Quarter, "mirror quarter"),
+        (mirror_resolution() == crate::engine::reflection::MirrorResolution::Full, "mirror full"),
     ] {
         if set {
             on.push(name.into());

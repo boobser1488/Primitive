@@ -296,6 +296,17 @@ pub(super) const ROWS: &[Row] = &[
     // better one.
     r(342, "burn shells", &[(BLOCK_SHELL, 4)], (BLOCK_QUICKLIME, 1)),
     r(343, "burn starfish", &[(BLOCK_STARFISH, 4)], (BLOCK_QUICKLIME, 1)),
+    // ...and the cave's: **a piece of dripstone burns to three where a
+    // block of limestone gives two.** Not more lime in a spike than in a
+    // block -- calcite is the carbonate clean, snapped off by hand in a
+    // second, where the block wants a pick and burns with its bed's clay in
+    // it. So the white ground is one way to lime and a wet cave the better
+    // one, and the cave is dark, far and cuts whoever drops into it: a
+    // decision, not a shortcut (`dripstone`'s module note).
+    r(354, "burn calcite", &[(BLOCK_CALCITE, 1)], (BLOCK_QUICKLIME, 3)),
+    // ...and the spring's rock, which is limestone laid down again and
+    // burns like it.
+    r(355, "burn travertine", &[(BLOCK_TRAVERTINE, 1)], (BLOCK_QUICKLIME, 2)),
 
     // ---- the saw and the edge ----
     //

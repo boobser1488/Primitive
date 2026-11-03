@@ -119,6 +119,8 @@
 //! `PRIMITIVE_ICE_FIRE=0` turns it and the volcanoes off in the newest
 //! edition too, for the "before" of a picture.
 
+use std::f64::consts::FRAC_1_SQRT_2;
+
 use super::{hash2, smoothstep, Surface, TileStore, WorldGen, SEA_LEVEL};
 use crate::types::{BLOCK_COBBLESTONE, BLOCK_GRAVEL};
 
@@ -583,7 +585,7 @@ impl WorldGen {
         // it was a fin. Rejected: widening every fjord by as much, which
         // drowns the headlands between two that are honestly apart.
         if cut < height {
-            for (dx, dz) in [(1.0, 0.0), (0.0, 1.0), (0.7071, 0.7071), (0.7071, -0.7071)] {
+            for (dx, dz) in [(1.0, 0.0), (0.0, 1.0), (FRAC_1_SQRT_2, FRAC_1_SQRT_2), (FRAC_1_SQRT_2, -FRAC_1_SQRT_2)] {
                 let (ax, az) = (x + dx * FJORD_SLIVER, z + dz * FJORD_SLIVER);
                 let (bx, bz) = (x - dx * FJORD_SLIVER, z - dz * FJORD_SLIVER);
                 let (da, db) = (distance_at(ax, az) + shift, distance_at(bx, bz) + shift);

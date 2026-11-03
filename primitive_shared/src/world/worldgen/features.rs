@@ -95,6 +95,13 @@ pub enum FeatureKind {
     BerryThicket,
     KnappingFloor,
     MushroomRing,
+    /// **A tufa spring**: a stair of travertine pools down a limestone
+    /// hillside, where a spring lays its lime down again. A planet's only,
+    /// and not in [`FeatureKind::ALL`] -- see [`FeatureKind::OF_THE_WATER`].
+    TufaSpring,
+    /// **A sea grotto**: a chamber cut into a cliff at the sea's level, open
+    /// to the sea and floored with it. See [`FeatureKind::OF_THE_WATER`].
+    SeaGrotto,
 }
 
 impl FeatureKind {
@@ -106,6 +113,15 @@ impl FeatureKind {
         FeatureKind::MushroomRing,
     ];
 
+    /// **What the water builds out of limestone in the open** -- the
+    /// cave's forms' kin on the surface (`cave_forms`). Apart from
+    /// [`FeatureKind::ALL`] because they are a planet's alone: every world
+    /// on an older scale must place exactly the finds it placed before, and
+    /// the walk-length survey over `ALL` is about the finds a player
+    /// *forages* at, which these are not. Placed only when the world grows
+    /// the cave's forms (`WorldGen::cave_forms`).
+    pub const OF_THE_WATER: [FeatureKind; 2] = [FeatureKind::TufaSpring, FeatureKind::SeaGrotto];
+
     /// A word for a tool's log line.
     pub fn name(self) -> &'static str {
         match self {
@@ -114,6 +130,8 @@ impl FeatureKind {
             FeatureKind::BerryThicket => "berry thicket",
             FeatureKind::KnappingFloor => "knapping floor",
             FeatureKind::MushroomRing => "mushroom ring",
+            FeatureKind::TufaSpring => "tufa spring",
+            FeatureKind::SeaGrotto => "sea grotto",
         }
     }
 
@@ -133,6 +151,11 @@ impl FeatureKind {
             FeatureKind::BerryThicket => 224,
             FeatureKind::KnappingFloor => 128,
             FeatureKind::MushroomRing => 144,
+            // A spring wants a limestone hillside and refuses most cells;
+            // a grotto wants a cliff over the sea, and a coast is a line
+            // through a cell rather than its area, so most cells have none.
+            FeatureKind::TufaSpring => 160,
+            FeatureKind::SeaGrotto => 128,
         }
     }
 
@@ -169,6 +192,10 @@ impl FeatureKind {
             FeatureKind::KnappingFloor => 2,
             // A ring of radius four reaches four and a half.
             FeatureKind::MushroomRing => 5,
+            // Four terraces two deep down the slope, and the wall behind.
+            FeatureKind::TufaSpring => 9,
+            // The chamber five behind the middle and its mouth seven out.
+            FeatureKind::SeaGrotto => 8,
         }
     }
 
@@ -179,6 +206,8 @@ impl FeatureKind {
             FeatureKind::BerryThicket => 0xBE44_71C7,
             FeatureKind::KnappingFloor => 0xF117_F100,
             FeatureKind::MushroomRing => 0xFA1E_0419,
+            FeatureKind::TufaSpring => 0x70FA_5123,
+            FeatureKind::SeaGrotto => 0x6207_7055,
         }
     }
 }
@@ -256,6 +285,33 @@ impl Feature {
     }
 }
 
+/// **Which of the water's finds are placed.**
+///
+/// * **The tufa spring, yes**: its seam test (`cave_forms_tests`) finds one
+///   on the first seed and its travertine whole in both chunks it crosses.
+///   It was held back once, while that test read a planet position off a
+///   world chunk and called the spring cut by its seam.
+/// * **The sea grotto, not yet**: its judge found no cliff over the sea
+///   within two thousand blocks of the planet's origin on six seeds, so it
+///   has never been seen standing, let alone whole across a seam. It stays
+///   written and judged, and is placed nowhere until a test has found one.
+///
+/// A switch rather than a deletion, so a find whose seam goes red comes out
+/// of new chunks in one line.
+pub(super) fn water_find_ready(kind: FeatureKind) -> bool {
+    matches!(kind, FeatureKind::TufaSpring)
+}
+
+/// How far down its slope a tufa spring runs, in blocks: two a pool.
+const SPRING_RUN: i32 = 8;
+/// How many pools a tufa spring steps down in.
+const SPRING_POOLS: i32 = 4;
+const _: () = assert!(SPRING_RUN == SPRING_POOLS * 2);
+
+/// How far out from a grotto's middle the sea is looked for, and how far
+/// its mouth is carved toward it.
+const GROTTO_MOUTH: i32 = 7;
+
 /// One fallen giant in this many is hollow, where the ground allows it.
 ///
 /// **Rare on purpose, and not rarer than that.** A giant is already a find a
@@ -309,7 +365,7 @@ fn offered(gen: &WorldGen, kind: FeatureKind, cx: i32, cz: i32) -> bool {
 
 /// One column, from the tile store -- the copy every chunk's cache is
 /// assembled from. The same four lines `ruins` has, which is private there.
-fn column(gen: &WorldGen, gx: i32, gz: i32) -> Column {
+pub(super) fn column(gen: &WorldGen, gx: i32, gz: i32) -> Column {
     let (tx, tz) = (gx.div_euclid(TILE), gz.div_euclid(TILE));
     let (lx, lz) = (gx.rem_euclid(TILE), gz.rem_euclid(TILE));
     column_tile_with(gen, tx, tz, |columns| columns[(lz * TILE + lx) as usize])
@@ -368,6 +424,11 @@ impl WorldGen {
         if !offered(self, kind, cx, cz) {
             return None;
         }
+        // The water's finds are a planet's alone. See `OF_THE_WATER`.
+        // **Only the ones that have been seen whole** (`water_find_ready`).
+        if FeatureKind::OF_THE_WATER.contains(&kind) && !(water_find_ready(kind) && self.cave_forms()) {
+            return None;
+        }
         let (x, z, roll) = candidate(self, kind, cx, cz);
         let middle = column(self, x, z);
         if !dry(&middle) || middle.height + 8 >= self.top() {
@@ -406,7 +467,81 @@ impl WorldGen {
             FeatureKind::BerryThicket => self.judge_thicket(site),
             FeatureKind::KnappingFloor => self.judge_knapping(site, &middle),
             FeatureKind::MushroomRing => self.judge_ring(site),
+            FeatureKind::TufaSpring => self.judge_spring(site, &middle),
+            FeatureKind::SeaGrotto => self.judge_grotto(site, &middle),
         }
+    }
+
+    /// The step downhill from a site, the drop over `run` blocks that way,
+    /// and the roll with the step written into it -- so `Feature::step`
+    /// turns the find the way the ground falls rather than the way its
+    /// roll happened to.
+    fn downhill(&self, site: &Feature, run: i32) -> (u32, i32) {
+        let steps = [(1, 0), (0, 1), (-1, 0), (0, -1)];
+        let (mut best, mut drop) = (0u32, i32::MIN);
+        for (i, (fx, fz)) in steps.iter().enumerate() {
+            let fall = site.ground - column(self, site.x + fx * run, site.z + fz * run).height;
+            if fall > drop {
+                (best, drop) = (i as u32, fall);
+            }
+        }
+        ((site.roll & !(3 << 8)) | (best << 8), drop)
+    }
+
+    /// **A tufa spring wants a limestone hillside**: the rock the spring
+    /// comes through is what it lays down (`dripstone::forms_in`), and a
+    /// slope of three to eight blocks over the terraces' run, so four pools
+    /// step down it. Open ground and no tree over it, for the shelter's
+    /// reason; above the sea and its own water.
+    fn judge_spring(&self, mut site: Feature, middle: &Column) -> Option<Feature> {
+        if !crate::dripstone::forms_in(middle.rock) || middle.height >= middle.granite_from {
+            return None;
+        }
+        let (roll, drop) = self.downhill(&site, SPRING_RUN);
+        if !(3..=8).contains(&drop) {
+            return None;
+        }
+        site.roll = roll;
+        site.material = crate::types::BLOCK_TRAVERTINE;
+        for u in -1..=SPRING_RUN {
+            for v in -2..=2 {
+                let (gx, gz) = site.world(u, v);
+                let here = column(self, gx, gz);
+                if !dry(&here) || !self.ground_is_whole(gx, gz, &here) {
+                    return None;
+                }
+            }
+        }
+        let (a, b) = (site.world(-1, -2), site.world(SPRING_RUN, 2));
+        self.clear_of_trees(a, b, 1).then_some(site)
+    }
+
+    /// **A grotto wants a cliff over the sea**: a top five or more over the
+    /// water, and the sea within [`GROTTO_MOUTH`] of it. Any rock: a granite
+    /// grotto is cut as a limestone one is, and only the limestone one is
+    /// dressed (`cave_forms`).
+    fn judge_grotto(&self, mut site: Feature, middle: &Column) -> Option<Feature> {
+        if middle.height < SEA_LEVEL + 6 || middle.height + 2 >= self.top() {
+            return None;
+        }
+        let steps = [(1, 0), (0, 1), (-1, 0), (0, -1)];
+        let seaward = steps.iter().position(|&(fx, fz)| {
+            let out = column(self, site.x + fx * GROTTO_MOUTH, site.z + fz * GROTTO_MOUTH);
+            out.water > out.height && out.water == SEA_LEVEL
+        })?;
+        site.roll = (site.roll & !(3 << 8)) | ((seaward as u32) << 8);
+        // A roof over the whole chamber: the cliff stands over it, not a
+        // slope coming down to the water through it.
+        for u in -5..=1 {
+            for v in -3..=3 {
+                let (gx, gz) = site.world(u, v);
+                if column(self, gx, gz).height < SEA_LEVEL + 5 {
+                    return None;
+                }
+            }
+        }
+        site.material = middle.rock;
+        Some(site)
     }
 
     /// A shelter wants rock that makes shelters and level ground to stand
@@ -644,6 +779,102 @@ impl WorldGen {
             FeatureKind::BerryThicket => self.plan_thicket(site, emit),
             FeatureKind::KnappingFloor => self.plan_knapping(site, emit),
             FeatureKind::MushroomRing => self.plan_ring(site, emit),
+            FeatureKind::TufaSpring => self.plan_spring(site, emit),
+            FeatureKind::SeaGrotto => self.plan_grotto(site, emit),
+        }
+    }
+
+    /// ```text
+    ///   side view, down the slope to the right
+    ///    #~~#                     ~ the pool, one deep
+    ///    ####~~#                  # travertine: the floor, the rims, and
+    ///    #######~~#                 everything under them to the ground
+    ///    ##########~~#
+    /// ```
+    ///
+    /// **Four pools, each a step lower**, two cells of the slope each: the
+    /// water in the first, the lip of travertine in the second, which is
+    /// the next pool's back wall. Rims along both sides, the ground cut
+    /// away over a pool and built up under it -- so the stair stands on the
+    /// slope whatever the slope did under it. The drop is shared out over
+    /// the four, so a steep slope is a stair of tall steps and a gentle one
+    /// of low ones.
+    ///
+    /// Rejected: **pools of `Form::Rimstone`**, the cave's gour. A gour is
+    /// a partial block and holds no water in its cell without the held
+    /// layer the generator does not write (`dripstone`'s module note); full
+    /// cells of travertine hold water as any rock does.
+    fn plan_spring(&self, site: &Feature, emit: &mut dyn FnMut(i32, i32, i32, BlockId, bool)) {
+        let rock = crate::types::BLOCK_TRAVERTINE;
+        let water = crate::types::BLOCK_WATER;
+        let end = column(self, site.world(SPRING_RUN, 0).0, site.world(SPRING_RUN, 0).1).height;
+        let fall = (site.ground - end).max(SPRING_POOLS);
+        // The back wall: rock to the first pool's level, so its water has
+        // something to stand against uphill.
+        for v in -2..=2 {
+            let (gx, gz) = site.world(-1, v);
+            let ground = column(self, gx, gz).height;
+            for y in ground + 1..=site.ground {
+                emit(gx, y, gz, rock, true);
+            }
+        }
+        for pool in 0..SPRING_POOLS {
+            let level = site.ground - fall * pool / SPRING_POOLS;
+            for u in pool * 2..=pool * 2 + 1 {
+                for v in -2..=2 {
+                    let (gx, gz) = site.world(u, v);
+                    let ground = column(self, gx, gz).height;
+                    // Built up from the ground to the floor under the
+                    // pool...
+                    for y in ground + 1..level {
+                        emit(gx, y, gz, rock, true);
+                    }
+                    emit(gx, level - 1, gz, rock, true);
+                    // ...the water in the pool's middle, the rims round it...
+                    let in_pool = u == pool * 2 && v.abs() <= 1;
+                    emit(gx, level, gz, if in_pool { water } else { rock }, true);
+                    // ...and the ground cut away over it, so a pool is not
+                    // under a hill.
+                    for y in level + 1..=ground.max(level) + 1 {
+                        emit(gx, y, gz, BLOCK_AIR, true);
+                    }
+                }
+            }
+        }
+    }
+
+    /// ```text
+    ///   side view, the sea to the right
+    ///    ##########
+    ///    ######   ######       a dome four over the water, five behind
+    ///    ###          ###      the middle and open to the sea in front
+    ///    ##~~~~~~~~~~~~~~~~~
+    /// ```
+    ///
+    /// A half-dome over a floor of the sea's own water, carved only where
+    /// the ground is two over the cell -- so the cliff keeps a roof and the
+    /// carve opens out of its face rather than taking its top off -- and a
+    /// mouth three wide on to the sea. Nothing is laid in it here: what
+    /// hangs from its roof is the cave's forms' to grow (`cave_forms`),
+    /// which see the rock it is cut in.
+    fn plan_grotto(&self, site: &Feature, emit: &mut dyn FnMut(i32, i32, i32, BlockId, bool)) {
+        for u in -6..=GROTTO_MOUTH {
+            for v in -4..=4 {
+                let (gx, gz) = site.world(u, v);
+                let ground = column(self, gx, gz).height;
+                for y in SEA_LEVEL - 2..=SEA_LEVEL + 4 {
+                    let du = f64::from(u + 1) / 5.5;
+                    let dv = f64::from(v) / 3.5;
+                    let dy = f64::from(y - SEA_LEVEL) / if y > SEA_LEVEL { 4.5 } else { 2.5 };
+                    let dome = du * du + dv * dv + dy * dy <= 1.0;
+                    let mouth = u >= 0 && v.abs() <= 1 && (SEA_LEVEL - 1..=SEA_LEVEL + 2).contains(&y);
+                    if !(dome || mouth) || y > ground - 2 {
+                        continue;
+                    }
+                    let id = if y <= SEA_LEVEL { crate::types::BLOCK_WATER } else { BLOCK_AIR };
+                    emit(gx, y, gz, id, true);
+                }
+            }
         }
     }
 
@@ -948,7 +1179,8 @@ impl WorldGen {
             return;
         }
         let (size_x, size_z) = (CHUNK_SIZE_X as i32, CHUNK_SIZE_Z as i32);
-        for kind in FeatureKind::ALL {
+        let water: &[FeatureKind] = if self.cave_forms() { &FeatureKind::OF_THE_WATER } else { &[] };
+        for kind in FeatureKind::ALL.into_iter().chain(water.iter().copied()) {
             let (cell, reach) = (kind_cell(self, kind), kind.reach());
             for cz in (origin_z - reach).div_euclid(cell)..=(origin_z + size_z - 1 + reach).div_euclid(cell) {
                 for cx in (origin_x - reach).div_euclid(cell)..=(origin_x + size_x - 1 + reach).div_euclid(cell) {

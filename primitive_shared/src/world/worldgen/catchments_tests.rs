@@ -613,7 +613,7 @@ fn draw_the_whole_edition() {
     println!("region {rx},{rz} at {x0},{z0}");
     let pole = lap / 4;
     for (name, (ox, oz), (w, h), scale) in [
-        ("whole_planet.png", (0, -pole), (2048, 1024), lap / 2048),
+        ("whole_planet.png", (0, -pole), (1024, 512), lap / 1024),
         ("whole_region.png", (x0, z0), (1024, 1024), 8),
     ] {
         // One row and one column past the edge, for the shading.

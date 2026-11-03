@@ -92,3 +92,62 @@ fn the_pole_star_stands_as_high_as_the_latitude_due_north_all_night() {
         }
     }
 }
+
+#[test]
+fn shooting_stars_are_rare_brief_and_fall_one_way() {
+    // Two game days of two day lengths, looked at sixty times a second.
+    for day in [1200.0f64, 1800.0] {
+        let hours = 48.0;
+        let step = 1.0 / 60.0;
+        // Which one, first seen, last seen, how far along when last seen.
+        let mut seen: Vec<(u32, f64, f64, f32)> = Vec::new();
+        let mut t = 0.0;
+        while t < hours / 24.0 * day {
+            if let Some(m) = meteor_at(t / day, day) {
+                match seen.last_mut() {
+                    Some(last) if last.0 == m.id && t - last.2 < 0.1 => {
+                        assert!(m.progress > last.3, "a shooting star went backwards along its arc");
+                        last.2 = t;
+                        last.3 = m.progress;
+                    }
+                    _ => seen.push((m.id, t, t, m.progress)),
+                }
+            }
+            t += step;
+        }
+        let per_hour = seen.len() as f64 / hours;
+        assert!(
+            (METEORS_PER_HOUR * 0.6..METEORS_PER_HOUR * 1.4).contains(&per_hour),
+            "a {day}-second day has {per_hour:.2} shooting stars a game hour, not about {METEORS_PER_HOUR}"
+        );
+        for (id, first, last, _) in &seen {
+            let lasted = last - first;
+            assert!(
+                (METEOR_SECONDS.0 - 2.0 * step..=METEOR_SECONDS.1).contains(&lasted),
+                "shooting star {id} lasted {lasted:.2} s"
+            );
+        }
+    }
+}
+
+#[test]
+fn bright_stars_come_in_colours_and_faint_ones_are_white() {
+    let field = StarField::generate(1337);
+    let lead = |s: &Star| s.light.iter().cloned().fold(0.0, f32::max);
+    let (mut blue, mut red, mut bright) = (0, 0, 0);
+    for star in &field.stars {
+        let [r, _, b] = star.light;
+        let least = star.light.iter().cloned().fold(f32::MAX, f32::min);
+        if lead(star) <= LEVELS[0] + 1e-4 {
+            assert!(least / lead(star) > 0.85, "a faint star is coloured: {:?}", star.light);
+        }
+        if lead(star) >= LEVELS[3] - 1e-4 {
+            bright += 1;
+            blue += usize::from(b > r * 1.3);
+            red += usize::from(r > b * 2.0);
+        }
+    }
+    assert!(blue * 20 > bright, "{blue} of {bright} bright stars are blue");
+    assert!(red * 10 > bright, "{red} of {bright} bright stars are orange or red");
+    assert!((blue + red) * 2 < bright * 3, "nearly every bright star is strongly coloured");
+}

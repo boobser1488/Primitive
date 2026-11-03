@@ -296,7 +296,11 @@ impl Animals {
     /// forty blocks as surely as a hare, and the hare is the one that hears
     /// everything: a whistle is a sound, and each animal has been given its
     /// own ears for sounds.
-    pub fn startle(&mut self, from: (f32, f32, f32), loudness: f32) -> Vec<EntityId> {
+    ///
+    /// Named for the sound and not plain `startle`: that is one animal told
+    /// of one fright (`fright`'s `Animals::startle`), and a whistle is a
+    /// noise many animals hear, each by its own ears.
+    pub fn startle_by_sound(&mut self, from: (f32, f32, f32), loudness: f32) -> Vec<EntityId> {
         let near = self.within(from, primitive_shared::whistle::REACH_OF_A_STARTLE);
         let mut ran = Vec::new();
         for id in near {
@@ -369,7 +373,7 @@ impl Animals {
     pub(super) fn drop_carried(&mut self, dropped: Option<woods::Carried>, at: (f32, f32, f32), position: (f64, f64, f64)) {
         match dropped {
             Some(woods::Carried::Kill(prey)) => {
-                self.fallen.push(Death { species: prey, at, growth: youth::GROWN, shorn: false, yaw: 0.0 });
+                self.fallen.push(Death { species: prey, at, growth: youth::GROWN, shorn: false, yaw: 0.0, body: None });
             }
             Some(woods::Carried::Meat(block)) => self.spilled.push((position, vec![(block, 1, 0)])),
             None => {}
@@ -383,7 +387,7 @@ impl Animals {
         self.drop_carried(dropped, at, position);
         let mut body = self.animals.remove(index);
         self.killed += 1;
-        let death = Death { species: body.species, at: body.at(), growth: body.growth, shorn: body.shorn(), yaw: body.yaw };
+        let death = Death { species: body.species, at: body.at(), growth: body.growth, shorn: body.shorn(), yaw: body.yaw, body: Some(body.id) };
         // **A horse's saddle and load go down with it**, where it fell, for
         // the tick loop to throw on the ground: see `horse::Gear::left_behind`
         // for why all of it. The rider is put off by the tick loop, which
@@ -425,8 +429,15 @@ impl Animals {
         self.falling = going;
         for body in down {
             self.deaths.push(body.id);
-            self.fallen.push(Death { species: body.species, at: body.at(), growth: body.growth, shorn: body.shorn(), yaw: body.yaw });
+            self.fallen.push(Death { species: body.species, at: body.at(), growth: body.growth, shorn: body.shorn(), yaw: body.yaw, body: Some(body.id) });
         }
+    }
+
+    /// Whether `id` is a body still going down (`fell`): the arrows in it
+    /// stay in it until it lies (`Arrows::into_carcass`), rather than falling
+    /// out onto the grass the moment it was killed.
+    pub fn is_falling(&self, id: EntityId) -> bool {
+        self.falling.iter().any(|body| body.id == id)
     }
 
     /// How many bodies are still going down. Tests and `/stats`.
@@ -865,6 +876,9 @@ impl Animals {
             caches: 0,
             cache_for: 0.0,
             peek_for: 0.0,
+            fright: None,
+            alarmed_for: 0.0,
+            safe_at: 0.0,
         }
     }
 

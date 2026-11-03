@@ -536,6 +536,10 @@ struct Knobs {
     /// (`Sky::moon_uniform`); none, and the frames have no moon, as they
     /// had before there was one.
     moon_days: std::cell::Cell<Option<f32>>,
+    /// A shooting star put in the sky by hand, as (how far through its fall,
+    /// which one): what `Sky::star_uniform` would carry when the clock has
+    /// one, without hunting the clock for the second it falls at.
+    meteor: std::cell::Cell<Option<(f32, u32)>>,
     /// Whether the crowns are drawn into the shadow picture
     /// (`ShadowPass::cast_leaves`). On, as the game does it.
     cast_leaves: std::cell::Cell<bool>,
@@ -817,6 +821,10 @@ impl<'a> Rig<'a> {
         globals.sky_params = [time_of_day, self.knobs.cloudiness.get().unwrap_or(settings.cloudiness), 40.0, 0.0];
         globals.render_origin = [origin.x, origin.y, origin.z, 0.0];
         globals.stars = sky.star_uniform(self.knobs.latitude.get());
+        if let Some((progress, id)) = self.knobs.meteor.get() {
+            globals.stars[1][3] = progress;
+            globals.stars[2][3] = id as f32;
+        }
         let (sun_colour, fill) = (sky.sun_color_for(quality), sky.fill_color_for(quality));
         globals.sun_color = [sun_colour.x, sun_colour.y, sun_colour.z, 0.0];
         globals.fill_color = [fill.x, fill.y, fill.z, 0.0];
@@ -2342,6 +2350,71 @@ fn what_two_worlds_night_skies_look_like() {
             rig.read().save(format!("{out}/night_{seed}_{label}.png")).expect("write png");
         }
     }
+    rig.knobs.latitude.set(None);
+    rig.knobs.moon_days.set(None);
+    println!("pictures in {out}");
+}
+
+/// **A shooting star crossing the sky, frame by frame**, the owner's
+/// "редкие падающие кометы".
+///
+/// ```text
+/// GPU_REPRO_DIR=C:/absolute/dir cargo test -p primitive_client --lib \
+///     what_a_shooting_star_looks_like -- --ignored --nocapture
+/// ```
+///
+/// The night of `what_two_worlds_night_skies_look_like`, looking up and
+/// south. The star is put in by hand (`Knobs::meteor`), the first of the
+/// shader's ids that falls inside the view, and drawn at five points of its
+/// fall (`meteor_<id>_<progress>.png`) beside the same sky without it
+/// (`meteor_none.png`); the count of changed pixels says it was drawn.
+#[test]
+#[ignore = "a tool: needs a GPU; writes a shooting star's fall to GPU_REPRO_DIR"]
+fn what_a_shooting_star_looks_like() {
+    let Some((device, queue)) = crate::engine::test_gpu() else {
+        println!("no GPU adapter on this machine; skipping");
+        return;
+    };
+    let out = std::env::var("GPU_REPRO_DIR").unwrap_or_else(|_| ".".to_string());
+    std::fs::create_dir_all(&out).expect("output directory");
+    let assets = std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets"));
+    let textures = TextureManager::load(device, queue, assets, 4).expect("textures load");
+    let rig = Rig::new(device, queue, &textures, 1920, 1080, 1);
+    rig.knobs.fov_degrees.set(Some(95.0));
+    rig.knobs.cloudiness.set(Some(-1.0));
+    rig.knobs.moon_days.set(Some(5.0));
+    rig.knobs.latitude.set(Some(45.0));
+    let scene = bare_sky(device);
+    textures.clouds().paint_stars(queue, 1337);
+    let view = (Vec3::ZERO, Vec3::new(0.0, 1.4, 1.0) * 10.0);
+    let draw = |meteor: Option<(f32, u32)>| {
+        rig.knobs.meteor.set(meteor);
+        rig.frame(Mode::Step(Quality::High, false), &scene, view, 0.0);
+        rig.read()
+    };
+    // Progress nought, which is "none": not `None`, which would leave the
+    // clock's own shooting star in, if day 5 happens to have one.
+    let none = draw(Some((0.0, 0)));
+    none.save(format!("{out}/meteor_none.png")).expect("write png");
+    let changed = |a: &image::RgbaImage, b: &image::RgbaImage| a.pixels().zip(b.pixels()).filter(|(p, q)| p != q).count();
+    let mut shown = 0;
+    for id in 1..200u32 {
+        let middle = draw(Some((0.5, id)));
+        if changed(&middle, &none) < 20 {
+            continue;
+        }
+        for progress in [0.1f32, 0.3, 0.5, 0.7, 0.9] {
+            let picture = draw(Some((progress, id)));
+            println!("  meteor {id} at {progress}: {} pixels changed", changed(&picture, &none));
+            picture.save(format!("{out}/meteor_{id}_{progress}.png")).expect("write png");
+        }
+        shown += 1;
+        if shown == 2 {
+            break;
+        }
+    }
+    assert!(shown > 0, "no shooting star of two hundred fell inside the view");
+    rig.knobs.meteor.set(None);
     rig.knobs.latitude.set(None);
     rig.knobs.moon_days.set(None);
     println!("pictures in {out}");

@@ -272,14 +272,20 @@ impl Animals {
     /// The nearest living animal a segment of an arrow's flight meets, and
     /// how far along it (0..1) -- passing over `except`, the horse under the
     /// one who shot it (`arrows::Body::riding`).
+    ///
+    /// **Its body, not its hit box** (`primitive_shared::flesh`): the hit box
+    /// is nine tenths air on a deer, and an arrow that stopped there hung in
+    /// the air beside it for as long as it lived. The hit box is asked first
+    /// only because it is one box and the body is a dozen, and the body is
+    /// inside it.
     pub fn arrow_meets(&self, from: (f64, f64, f64), to: (f64, f64, f64), except: Option<EntityId>) -> Option<(EntityId, f32)> {
         self.animals
             .iter()
             .filter(|a| a.health > 0.0 && Some(a.id) != except)
             .filter_map(|a| {
                 let pose = a.pose();
-                primitive_shared::archery::segment_meets_turned_box(from, to, pose.centre, pose.yaw, pose.half)
-                    .map(|t| (a.id, t))
+                primitive_shared::archery::segment_meets_turned_box(from, to, pose.centre, pose.yaw, pose.half)?;
+                primitive_shared::flesh::meets(pose.species, from, to, pose.centre, pose.yaw, pose.half).map(|t| (a.id, t))
             })
             .min_by(|a, b| a.1.total_cmp(&b.1))
     }

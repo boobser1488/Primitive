@@ -12,7 +12,7 @@ fn only_rock_and_what_is_cut_from_rock_sounds_like_rock() {
     let rock = [
         "stone", "glowstone", "sandstone", "limestone", "granite", "basalt", "shale", "chalk", "dolomite",
         "marble", "quartzite", "gneiss", "diorite", "gabbro", "andesite", "tuff", "rusty_stone", "lodestone",
-        "sandstone_bricks", "mason_block", "cobblestone_stairs", "dry_stone_wall", "stalagmite", "stalactite",
+        "sandstone_bricks", "mason_block", "cobblestone_stairs", "dry_stone_wall", "stalagmite", "stalactite", "calcite", "travertine",
         "whetstone", "honing_stone", "slag", "stream_tin", "native_copper", "malachite", "gossan", "quicklime", "brain_coral",
         "fire_coral", "mussel_bed", "mussel_rock", "water_compass", "set_down",
     ];

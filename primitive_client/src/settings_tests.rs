@@ -604,3 +604,22 @@ fn a_phone_defaults_to_the_sky_and_a_desktop_to_the_screen_and_the_row_only_walk
         assert!(Reflections::offered().contains(&step), "{preset:?} asks for {step:?}");
     }
 }
+
+/// **A settings file written before РАЗРЕШЕНИЕ ОТРАЖЕНИЙ loads, at the half
+/// the mirror always was**, and every resolution comes back out of the file
+/// it was written to: an old file that failed to parse would be every
+/// setting a player ever chose thrown away by an update.
+#[test]
+fn an_old_settings_file_loads_with_the_mirror_at_half_and_every_resolution_survives_the_file() {
+    use crate::engine::reflection::MirrorResolution;
+    let old: ClientSettings = toml::from_str("username = \"Ada\"\nwater_reflections = \"world\"").expect("a file without the row");
+    assert_eq!(old.mirror_resolution, MirrorResolution::Half);
+    assert_eq!(ClientSettings::default().mirror_resolution, MirrorResolution::Half);
+    for resolution in MirrorResolution::ALL {
+        let settings = ClientSettings { mirror_resolution: resolution, ..ClientSettings::default() };
+        let written = toml::to_string(&settings).expect("settings must serialise");
+        let mut read: ClientSettings = toml::from_str(&written).expect("settings must parse");
+        read.sanitize();
+        assert_eq!(read.mirror_resolution, resolution, "{resolution:?} came back changed:\n{written}");
+    }
+}
