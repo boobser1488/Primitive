@@ -649,6 +649,86 @@ desktop 1920x1080 and phone 2712x1220, en and ru). Looked at:
   then leans smoothly; the local fields and the wrap keep the chunk-row
   ring), or blend the slow lattice across the row boundary.
 
+### Step 5b, 2026-11-03 (`globe-smooth`, off `globe-client`)
+
+The staircase coast, settled in the generator.
+
+- **Longitude is read over the parallel, not the ring.**
+  `wrap::parallel_blocks` is `ring_blocks` before its rounding: the same
+  cosine series, the same floor (`P_MIN`) and ceiling, at the block's own
+  z. `WorldGen::parallel_of` gives it for a planet row of blocks.
+  `longitude_lap`, `column_of_longitude`, home's own longitude
+  (`home_longitude`), the rain shadow's walk upwind and the great rivers'
+  `trunk_squash` all read it. Between two rows of blocks the parallel
+  changes by at most 2π blocks, so a column half a parallel from home
+  moves at most π blocks a row: a lean, as the plan meant. The ring stays
+  where a row closes: the server's range, the cut (`cut_column`,
+  `round_from_cut`).
+- **The ring and the parallel differ by half a chunk plus half a chunk
+  row's change of the parallel**, at most about 58 blocks at seventy
+  degrees on Small. A drawn copy from the cut is a ring long and a lap of
+  longitude is a parallel long, so the difference is met once a row, at
+  the cut, under the open sea (step 3).
+- **The slow lattice** (`slow_in_longitude`) is unchanged and still
+  consistent: its points are longitudes, each read at
+  `column_of_longitude`, and the blend reads `longitude_lap`. Both now go
+  through the parallel.
+- **A longitude's drawn column** (`drawn_column_of_longitude`): the copy
+  nearest home taken round the *parallel* into the copy from the cut.
+  Taken round the ring, a longitude between the cut and the meridian
+  opposite home came back as many blocks off as the two lengths differ.
+  `world_column_at` uses it on a globe, so it now asks for the seam, as
+  `coordinates_of` already did. The seam search's second copy of a column
+  is a parallel away for the same reason.
+- **Rejected:** blending the slow lattice across each chunk row's edge.
+  It smooths the slow fields only. The plates, the gyres, the cap and the
+  great rivers' frame read longitude too, and they would still step.
+
+**Tests.** `a_coast_half_a_ring_from_home_runs_without_a_step_at_a_chunk_row`
+(seed 1, Small) follows a coast row by row over eight chunk rows. It takes
+the median, over chunk-row edges, of the jump across the edge less the
+mean of the jumps either side. Near home (45°, 0.06 of the parallel west)
+that is 0.0 blocks. Far from home (45°, 0.45 of the parallel west) it is
+also 0.0, where the coast leans about 2 blocks a row. The step was not
+measured on the old code in this run; step 5's map shows it.
+`a_globes_column_and_its_longitude_take_each_other_back_to_the_block`:
+200 columns a row at 15 latitudes, across the whole copy from the cut
+except a margin of the two lengths' difference. Each comes back to the
+block through `longitude_lap` and `drawn_column_of_longitude`, and to a
+block through `coordinates_of` and `world_column_at`.
+`a_rows_ring_is_its_smooth_parallel_rounded_to_a_chunk` is in
+`bad_engine_core`. The seam tests, the great river far from home, the
+other globe tests and
+`every_older_edition_draws_its_chunks_to_the_block_as_before` are green.
+
+**Pictures:** `target/globe/smooth/` holds `before_map_globe_coast_*`
+(step 5's) and `map_globe_coast_*` (redrawn). **The redrawn map is still
+not smooth.** It is a sawtooth: each chunk row leans about 2.6 blocks a
+row, then jumps back 77 blocks at the next chunk row. That is worse than
+the 32-block steps before. The cause, probed: for seed 1 `planet_only`,
+the cut at 50° N is at -38 016, so the copy drawn from it runs to +4 144,
+just east of home. The map's coast at world x 16 696 is **past the cut**.
+The generator draws it from the copy a ring west (-25 464), and the ring
+is a different number in every chunk row. At a fixed world x, two
+neighbouring chunk rows are drawn from columns `ΔRing` (77) blocks apart.
+Before this step longitude was ring-periodic, so that did not show
+beyond the 32-block shear. Read over the parallel, it is no longer
+ring-periodic, and the stagger shows in full. Inside the copy from the
+cut, which the test walks, the coast is smooth.
+
+**What is left (step 4's ground, not touched here):** the server's
+range (`Wrap::rings_about_home`, centred on home) and the generator's
+cut must be the same line in every row. Either the range of each row
+begins at that row's cut, or the generator cuts where the range ends.
+Otherwise every column between the cut and the edge of the range is
+drawn staggered by the change in the ring at each chunk row: here a strip
+17 km wide east of home. Step 3 kept the two apart on purpose ("the range
+is bookkeeping, the cut is the generator's"). With longitude read over
+the parallel, that no longer holds. The range edge has to sit at the cut,
+and so under the sea. A test for this, as a player walks it:
+`a_coast_past_the_cut_runs_without_a_step_at_a_chunk_row`, the coast read
+at world columns kept in the server's range.
+
 ### Step 1, 2026-11-03 (`globe-rings`)
 
 `Wrap::rings` and `Row` are in `bad_engine_core::wrap`; every call site takes
