@@ -114,6 +114,11 @@ pub(crate) struct RowShape {
     pub inset: f32,
     /// The scale a reading and a state's word are written at.
     pub words: f32,
+    /// How tall -- and wide -- the mark at the row's left end is drawn: a
+    /// row's own, because the desktop's grew and the phone's did not
+    /// (`DESKTOP_ROW`). One `ICON_SIZE` for both was the reason a row could
+    /// not grow without its mark shrinking inside it.
+    pub mark: f32,
 }
 
 impl RowShape {
@@ -123,29 +128,61 @@ impl RowShape {
     }
 }
 
-/// A row on a desktop: eighteen pixels tall on a 1080-line screen, its
-/// fill eleven, where a strip was seven and a half.
+/// A row on a desktop: twenty-seven pixels tall on a 1080-line screen, its
+/// fill seventeen, its mark twenty-four -- **half as big again as it was**,
+/// and every part of its height by the same half, so the row is the one
+/// the owner settled on, grown (its width by a third, below).
 ///
-/// **Rust's rows, thinner**: «сделай в стиле раст но не такими толстыми».
-/// The first cut was Rust's own thickness, twenty-four pixels a row with a
-/// fill of thirteen, and six of them stood a fifth of the way up the glass.
-/// Now the row is **the mark and a pixel of plate round it** -- the mark is
-/// sixteen pixels, one a texel (`ICON_SIZE`), and nothing in a row may be
-/// smaller than that without blurring the pictures `ICON_SIZE` was set to
-/// end -- and the fill is as thick as the plate leaves room for, so the
-/// plate reads as the fill's own rim rather than a slab it lies on.
+/// **The history, which is two complaints pulling opposite ways.** First
+/// «сделай в стиле раст но не такими толстыми»: the first cut was Rust's
+/// own thickness, twenty-four pixels a row with a fill of thirteen, and six
+/// of them stood a fifth of the way up the glass, so the row became the
+/// mark and a pixel of plate round it -- eighteen pixels, a fill of eleven,
+/// the words at one font pixel a screen pixel. Then, playing on a monitor,
+/// «полоски HUD крупнее». Twenty-seven pixels is past Rust's twenty-four
+/// on purpose and only by an eighth, because the owner asked for bigger
+/// after having had both; what he kept from «не такими толстыми» is the
+/// shape -- the row is still its mark and a little plate round it, and the
+/// fill keeps the share of the plate (three fifths) it had at eighteen.
 ///
-/// **The words at 0.6, a font pixel to a screen pixel at 1080 lines**: the
-/// smallest size at which the face is drawn as it was drawn rather than
-/// resampled, and the eleven-pixel capitals fit the row with their
-/// descender rows inside it.
+/// **The mark at twenty-four pixels, a texel and a half each** at 1080
+/// lines -- and exactly two at 1440, which is where a monitor bigger than
+/// 1080 most often is. The two alternatives, both rejected:
 ///
-/// **As wide as a meter and its reading need and no wider**: 0.5, two
-/// hundred and seventy pixels at 1080 lines, of which the fill is about two
-/// thirds. The panel it replaces was seven tenths across, most of it a
-/// strip forty times as long as it was thick and room kept for two marks
-/// that were almost never there.
-pub(crate) const DESKTOP_ROW: RowShape = RowShape { height: 0.033, gap: 0.004, width: 0.50, fill: 0.020, inset: 0.004, words: 0.6 };
+/// * *Thirty-two pixels, two to a texel.* The only integer scale above
+///   one, and it wants a row of thirty-four: nearly double the row the
+///   owner had just called right, and past Rust's, which he had called
+///   too thick.
+/// * *Sixteen pixels, centred in the bigger row.* Crisp, and a mark
+///   smaller than the fill beside it -- a row whose picture shrank while
+///   the row grew, which reads as a mistake.
+///
+/// The UI's sampler is nearest (`texture.rs`), so a texel and a half is
+/// columns of one and two pixels, never a smear: the pictures stay hard-
+/// edged, and at 1440 lines and past them (where sixteen pixels were
+/// already 21.3) they are no less even than they were.
+///
+/// **The words at 0.9, a font pixel and a half.** One font pixel a screen
+/// pixel (0.6) left eleven-pixel capitals lost in a row half as tall again;
+/// two (1.2) is twenty-two-pixel capitals in a twenty-seven-pixel row, the
+/// descender rows hanging out of it. A font pixel and a half is no blur:
+/// text is read four times a pixel (`glyph_coverage` in `hotbar.wgsl`), so
+/// every font pixel comes out the same width with a grey edge, where a
+/// picture's would be columns of two widths -- and at 1440 lines it is
+/// exactly two.
+///
+/// **Wider, but not by the whole half**: 0.68, three hundred and
+/// sixty-seven pixels at 1080 lines, the fill still more than half of it.
+/// 0.75 -- the half again everything else grew by -- put the column's left
+/// edge under the first minute's line on a 640 by 360 window, where that
+/// line is grown to a font pixel a screen pixel and runs a whole unit
+/// either side of the middle
+/// (`the_first_minutes_line_on_a_small_window_is_a_whole_pixel_a_font_pixel_on_the_grid`).
+/// The fill is a third longer for it rather than half, which a meter read
+/// as a share does not miss. On a 4:3 window the panel and the belt share
+/// what is left across the bottom (`GaugesDrawn::growth`), as they did.
+pub(crate) const DESKTOP_ROW: RowShape =
+    RowShape { height: 0.050, gap: 0.006, width: 0.68, fill: 0.0315, inset: 0.006, words: 0.9, mark: 24.0 / 540.0 };
 
 /// ...and on a phone, where the column is grown so that the fill is
 /// [`PHONE_STRIP_DP`] thick: the strips' own thickness, so what the owner
@@ -162,7 +199,13 @@ pub(crate) const DESKTOP_ROW: RowShape = RowShape { height: 0.033, gap: 0.004, w
 /// that. Only the states, while there are any, make the column longer
 /// than the strips' panel was, or put a second one beside it
 /// (`PHONE_ROWS_DOWN`).
-pub(crate) const PHONE_ROW: RowShape = RowShape { height: 0.033, gap: 0.0025, width: 0.42, fill: 0.014, inset: 0.004, words: 0.6 };
+///
+/// **Not grown with the desktop's** («полоски HUD крупнее» was said at a
+/// monitor): a phone's row is sized in dp against the owner's own two
+/// complaints about it, and the desktop's half again would undo the
+/// second.
+pub(crate) const PHONE_ROW: RowShape =
+    RowShape { height: 0.033, gap: 0.0025, width: 0.42, fill: 0.014, inset: 0.004, words: 0.6, mark: ICON_SIZE };
 
 /// The row a pointer of this kind is drawn with.
 pub(crate) fn row_shape_for(touch: bool) -> RowShape {
@@ -298,8 +341,8 @@ pub(crate) fn row_rect(index: usize, touch: bool) -> Rect {
 /// a pixel out of the bottom of the plate -- under the belt's floor, in
 /// the column's lowest row.
 fn mark_centre(row: Rect, shape: RowShape) -> (f32, f32) {
-    let shadow = ICON_SIZE / ICON_GRID as f32 * 0.5;
-    (row.x0 + shape.inset + ICON_SIZE / 2.0, row.centre_y() + shadow / 2.0)
+    let shadow = shape.mark / ICON_GRID as f32 * 0.5;
+    (row.x0 + shape.inset + shape.mark / 2.0, row.centre_y() + shadow / 2.0)
 }
 
 /// The widest reading a meter's row writes at its right end: a temperature
@@ -313,7 +356,7 @@ pub(crate) fn fill_track(row: Rect, shape: RowShape) -> Rect {
     // Two insets past the mark, as a state's word is: the mark's shadow
     // stands half a cell to its right, and one inset put it on the
     // groove's rim.
-    let x0 = row.x0 + shape.inset + ICON_SIZE + 2.0 * shape.inset;
+    let x0 = row.x0 + shape.inset + shape.mark + 2.0 * shape.inset;
     let x1 = row.x1 - shape.inset - widgets::measure(WIDEST_READING, shape.words) - shape.inset;
     let cy = row.centre_y();
     Rect::new(x0, cy - shape.fill / 2.0, x1, cy + shape.fill / 2.0)
@@ -489,14 +532,17 @@ pub const GAUGE_LEGEND: &[Gauge] = &[
 /// иконок". It was 0.022, twelve pixels for sixteen texels, so the stomach's
 /// fold and the drop's glint were averaged into their neighbours and the
 /// five-cell marks were two and a half pixels a cell -- coarser than the
-/// font beside them. One size for every mark in the column, on a desktop and
-/// on a phone alike (the column grows as a whole, `GaugesDrawn::growth`).
+/// font beside them. A phone's row draws its marks at this size, and the
+/// desktop's at half as big again (`DESKTOP_ROW`, «полоски HUD крупнее»):
+/// each row's own `RowShape::mark`, never smaller than this.
 pub(crate) const ICON_SIZE: f32 = 16.0 / 540.0;
 
 // A mark is inside its row's plate on both shapes, and so is the fill --
 // asserted where the numbers are rather than in a test, so a row cut
 // thinner than its mark fails the build.
-const _: () = assert!(ICON_SIZE <= DESKTOP_ROW.height && ICON_SIZE <= PHONE_ROW.height);
+const _: () = assert!(DESKTOP_ROW.mark <= DESKTOP_ROW.height && PHONE_ROW.mark <= PHONE_ROW.height);
+// ...and never under a texel a pixel, which blurs the pictures (above).
+const _: () = assert!(DESKTOP_ROW.mark >= ICON_SIZE && PHONE_ROW.mark >= ICON_SIZE);
 const _: () = assert!(DESKTOP_ROW.fill < DESKTOP_ROW.height && PHONE_ROW.fill < PHONE_ROW.height);
 
 /// The pale half of a mark, and the dark half under it.
@@ -749,10 +795,10 @@ fn state_row(painter: &mut Painter, row: Rect, shape: RowShape, state: GaugeRow,
     painter.quad(row, plate);
     // The pale ink over its shadow: the plate is a colour, and a mark in
     // that colour's own hue would vanish into it.
-    draw_icon(painter, icon, mark_centre(row, shape), ICON_SIZE);
+    draw_icon(painter, icon, mark_centre(row, shape), shape.mark);
     // Two insets past the mark, not one: the mark's shadow stands half a
     // cell to its right, and a word set against it read as the mark's tail.
-    let left = row.x0 + shape.inset + ICON_SIZE + 2.0 * shape.inset;
+    let left = row.x0 + shape.inset + shape.mark + 2.0 * shape.inset;
     let top = row.centre_y() + widgets::cap_height(shape.words) / 2.0;
     painter.text(language.text(word), left, top, shape.words, widgets::ink::text());
     if let GaugeRow::Overloaded(_) = state {
@@ -970,7 +1016,7 @@ fn meter_row(
         lit_fill(painter, Rect::new(track.x0, track.y0, track.x0 + track.width() * fraction, track.y1), fill);
     }
     painter.border(track, BAR_EDGE_WIDTH, BAR_EDGE);
-    draw_mark(painter, icon, picture, mark_centre(row, shape), ICON_SIZE, fill);
+    draw_mark(painter, icon, picture, mark_centre(row, shape), shape.mark, fill);
     reading(painter, row, shape, figure);
 }
 
@@ -1413,11 +1459,11 @@ pub fn temperature_gauge(painter: &mut Painter, row: Rect, body: BodyGauges) {
     painter.quad(row, ROW_PLATE);
     let track = fill_track(row, shape);
     // As long as the other rows' fills, the sealed end and all.
-    let cell = ICON_SIZE / BULB_CELLS as f32;
+    let cell = shape.mark / BULB_CELLS as f32;
     thermometer(
         painter,
         mark_centre(row, shape),
-        ICON_SIZE,
+        shape.mark,
         (track.x0, track.x1 - 2.0 * cell),
         body.temperature_c,
         body.comfort,
