@@ -443,6 +443,65 @@ fn globe_maps_of_one_seed() {
     }
 }
 
+/// **Pictures of the seam** (step 3): the globe's overview with the seam
+/// drawn in red over it, and the walked map -- each row its ring, centred
+/// on home -- with the cut each row of chunks is read from in red.
+/// `cargo test -p primitive_shared --lib globe_seam_maps -- --ignored`
+/// (`GLOBE_SEEDS=1,2,1337` for the seeds).
+#[test]
+#[ignore = "pictures, run by hand"]
+fn globe_seam_maps() {
+    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../target/globe/step3");
+    std::fs::create_dir_all(&dir).expect("target/globe/step3");
+    let seeds: Vec<u32> = std::env::var("GLOBE_SEEDS")
+        .ok()
+        .map(|s| s.split(',').filter_map(|s| s.trim().parse().ok()).collect())
+        .unwrap_or_else(|| SEAM_SEEDS.to_vec());
+    for seed in seeds {
+        let gen = planet(seed, Edition::Globe);
+        let lap = gen.lap().expect("a planet");
+        let seam = gen.seam().expect("a seam");
+        let (columns, rows) = (720usize, 360usize);
+        let map = gen.planet_overview(columns, rows).expect("a planet");
+        let red = image::Rgb([230, 20, 20]);
+        let mut picture = image::RgbImage::new(columns as u32, rows as u32);
+        for row in 0..rows {
+            for column in 0..columns {
+                picture.put_pixel(column as u32, row as u32, image::Rgb(map.at(column, row).colour()));
+            }
+            let latitude = 90.0 - (row as f64 + 0.5) * 180.0 / rows as f64;
+            let column = (seam.longitude_at(latitude) * columns as f64) as u32;
+            picture.put_pixel(column.min(columns as u32 - 1), row as u32, red);
+        }
+        picture.save(dir.join(format!("overview_seam_seed{seed}.png"))).expect("png");
+        let origin = gen.planet_origin().0;
+        let mut walked = image::RgbImage::from_pixel(columns as u32, rows as u32, image::Rgb([0, 0, 0]));
+        for row in 0..rows {
+            let latitude = 90.0 - (row as f64 + 0.5) * 180.0 / rows as f64;
+            let (_, pz) = gen.column_at(lap, latitude, 0.0);
+            let ring = gen.ring_of(pz);
+            let share = ring / f64::from(lap.circumference());
+            for column in 0..columns {
+                let x = (column as f64 + 0.5) / columns as f64 - 0.5;
+                if x.abs() > share / 2.0 {
+                    continue;
+                }
+                // Home is at the middle; a walked column's longitude is
+                // home's and its share of the ring east of it.
+                let longitude = gen.longitude_lap(f64::from(origin) + x * f64::from(lap.circumference()), pz);
+                let source = (longitude * columns as f64).floor() as usize;
+                walked.put_pixel(column as u32, row as u32, image::Rgb(map.at(source.min(columns - 1), row).colour()));
+            }
+            // The cut, in the ring centred on home.
+            let east = (f64::from(gen.cut_column(pz) - origin) / ring + 0.5).rem_euclid(1.0) - 0.5;
+            let column = ((east * share + 0.5) * columns as f64) as u32;
+            walked.put_pixel(column.min(columns as u32 - 1), row as u32, red);
+        }
+        walked.save(dir.join(format!("walked_seam_seed{seed}.png"))).expect("png");
+        println!("seed {seed}: the seam drowned {} cells", seam.drowned());
+    }
+}
+
 /// **The tube is ice from wall to wall**: every column of every row past
 /// the latitude whose parallel is the least ring, on a globe of each of
 /// two seeds, is under the whole of the sheet.

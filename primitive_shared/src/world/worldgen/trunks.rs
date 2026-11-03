@@ -488,11 +488,16 @@ impl WorldGen {
                 let t = f64::from(s) / f64::from(samples);
                 let snap = |v: f64| (v / f64::from(SLOW_STEP)).round() as i32 * SLOW_STEP;
                 let gz = snap(az + (bz - az) * t);
-                // On a globe the point's longitude is taken to its own
-                // row's column first: snapped as a column of the lap, it
-                // would be another longitude past half a ring.
+                // On a globe the point is snapped in the frame, to a point
+                // of the slow lattice -- which lies in longitude there
+                // (`scale::slow_in_longitude`) -- and only then taken to
+                // its row's column. Snapped as a walked column, it fell
+                // between the lattice's points, where the blend a chunk
+                // reads and the field part most: seed 1337 had a link end
+                // on a speck of land with deep sea thirty blocks off its
+                // line (step 2c).
                 let gx = if globe {
-                    snap(f64::from(self.trunk_column(ax + dx * t, f64::from(gz))))
+                    self.trunk_column(f64::from(snap(ax + dx * t)), f64::from(gz))
                 } else {
                     snap(ax + dx * t).rem_euclid(circumference)
                 };

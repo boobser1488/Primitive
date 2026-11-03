@@ -468,6 +468,89 @@ white arcs are the dune aliasing noted in 2a.
 - `PANGAEA`'s outline and rift widths in kilometres: they are 15% smaller on
   a globe than on the cylinder of the same seed.
 
+### Step 3, 2026-11-03 (`globe-seam`)
+
+What 3 did:
+
+- **The seam** (`worldgen/seam.rs`, `WorldGen::seam()`). It is found on
+  a grid of whole degrees. A cell is land where the overview's ground
+  (`land_before_rivers`, the slow fields exact) stands over the sea and
+  is not polar ice. The ice is read on the ball and is the same either
+  side of a cut. The land is read in **both copies of the column**: the
+  one nearest home and the one a ring away. Which copy a chunk draws
+  depends on the cut, and judged in one copy the cut of seed 1337 stood
+  beside a hill of the other. A cell is open where no land stands within
+  a kilometre and two cells. The land is sampled at a cell's middle, and
+  with only one cell of margin seed 1337 still had land 900 blocks off.
+  The search goes row by row from cap to cap and crosses each row once,
+  leaning at most four cells a row. It is the shortest path through open
+  cells, measured on the ball. Kept per world and landing for the process
+  (`SEAMS`).
+- **The cut.** Every planet column of a globe is read in the copy of its
+  ring that begins at the cut and holds home (`round_from_cut`). This
+  happens in `on_planet` and in `generate_chunk`, which until now took a
+  globe's chunk round the *equator's* lap. The cut is on a chunk edge, so
+  no chunk is split.
+  - Today's cut, before the seam, was the server's date line. Its range
+    began at one meridian for every row, so a landing half a lap from it
+    lay outside its own row's range at sixty degrees.
+- **The server's range is centred on home** (`Wrap::rings_about_home`).
+  The cut is not in it: the range is bookkeeping, the cut is the
+  generator's.
+- **The slow lattice lies in longitude on a globe**
+  (`scale::slow_in_longitude`). Its points are `SLOW_STEP` blocks of the
+  equator apart, the same number round every row, each read at its own
+  row's column. So the slow fields close round the ball with no cut, and
+  the blend a chunk reads is the field's own at every distance from home.
+- **The strait check snaps in the frame** (`trunks`). Seed 1337's speck
+  was a point snapped as a walked column, between the lattice's points.
+  `no_great_river_on_a_globe_lies_in_the_sea_between_two_lands` is no
+  longer ignored, and it reads the blend as a chunk does.
+
+Rejected, written at `seam.rs`: the antimeridian of home as the cut (it
+crossed seed 1's northern continent), and closing each local field round
+its own ring (neighbouring rows would be different lattices, a step at
+every chunk row far from home). The site grids, caves and catchment
+regions need no per-ring cell counts for the same reason: they read the
+column in the copy from the cut, and the one place their cells are cut
+is under open sea.
+
+**Tests.** `the_seam_runs_from_ice_to_ice_under_open_water` and
+`no_land_stands_within_a_kilometre_of_the_seam` (seeds 1, 2 and 1337:
+every half degree between the caps, every 50 blocks across ±1 km, as the
+chunks draw it), `a_great_river_half_a_ring_from_home_lies_in_its_valley`,
+and `a_globes_every_row_is_kept_in_the_ring_centred_on_home` (in
+`bad_engine_core`). No seed needed a drowned strait, so
+`a_drowned_strait_is_on_the_globe_before_the_landing` was not written.
+
+**The blend against the exact country** under the great rivers'
+links (`a_great_river_half_a_ring_from_home_lies_in_its_valley`): seed 1,
+18.1 blocks at most near home and 4.0 more than 0.35 of a ring away; seed
+2, 36.3 and 36.5. Far from home is now no worse than at home. The test
+holds far to twice near. What is left is the blend's own error at a
+coast, the same as on a cylinder.
+
+**Cost, not settled.** In a debug build with other agents building, the
+seam takes 17-23 s a Small seed with one copy of each column and 46 s
+with two. That is about 130 000 reads of the overview's ground. A
+release build is about a tenth of that, and it is paid once a world, but
+it is paid by every test that draws a globe's chunk. Step 4 stores the
+seam in the origin file, so a server pays it once a world's life.
+
+**Left for step 4 and after:**
+
+- **The drowned strait is not built.** The search takes the path through
+  the fewest closed cells and counts them (`Seam::drowned`), but nothing
+  drowns them in the slow fields yet. No seed has needed it.
+- **The seam depends on the landing as well as the seed.** The land is
+  read in the copies nearest home, so two landings of one seed may draw
+  two seams through one ocean. Both are open. Step 4 stores it.
+- The seam into the origin file and `Welcome`, and the client and the
+  anticheat told of the cut.
+- The cost above, measured with `--profile quick`. A coarser grid or the
+  slow fields alone as a first screen are the two ways in.
+- The maps: `target/globe/step3/` (`globe_seam_maps`).
+
 ### Step 1, 2026-11-03 (`globe-rings`)
 
 `Wrap::rings` and `Row` are in `bad_engine_core::wrap`; every call site takes

@@ -933,33 +933,25 @@ fn no_great_river_cell_lies_in_the_sea_between_two_lands() {
 }
 
 /// `no_great_river_cell_lies_in_the_sea_between_two_lands` on two small
-/// globes. **Red, and left so** (step 2c, `docs/world/sphere_plan.md`): on
-/// seed 1337 one link ends at a node of land on a speck of it, with deep
-/// sea within thirty blocks of the node on the link's own line. The
-/// lattice's strait check reads at most twelve points a link, snapped to
-/// the slow lattice's sixty-four blocks, and the snap can put the last of
-/// them on the speck. Not yet looked into further.
+/// globes, the country read as a chunk reads it. Red in step 2c on seed
+/// 1337: a link ended on a speck of land with deep sea thirty blocks off
+/// its line, because the strait check snapped its points to walked columns
+/// that fell between the slow lattice's points. The lattice lies in
+/// longitude now and the check snaps in it (`trunks`, the strait check).
 #[test]
-#[ignore = "red on the globe of seed 1337: see the note"]
 fn no_great_river_on_a_globe_lies_in_the_sea_between_two_lands() {
     no_great_river_crosses_open_sea(&RIVER_PLANETS[2..]);
 }
 
 fn no_great_river_crosses_open_sea(planets: &[(u32, Edition)]) {
-    // The broad country at a point of a link, as the lattice read it. **On a
-    // globe with the slow fields exact**: their blend lies on the walked
-    // grid, whose rows a few lattice points apart are longitudes apart in
-    // proportion to the distance from home, and half a planet from home it
-    // read a node of the sea (36.9, exact) as land forty blocks higher
-    // (76.8) -- the blend's shear, the seam's to mend (step 3), not a river
-    // across a strait.
+    // The broad country at a point of a link, as a chunk reads it: off the
+    // slow lattice's blend, on a globe too. Its blend lay on the walked grid
+    // until step 3, and half a planet from home it read a node of the sea
+    // (36.9, exact) as land forty blocks higher (76.8); in longitude it is
+    // the field's own at every distance from home.
     let ground = |gen: &WorldGen, x: f64, z: f64| {
         let (gx, gz) = (gen.trunk_column(x, z), z.round() as i32);
-        if gen.globe() {
-            gen.with_exact_slow_forgotten(gx, gz, || gen.broad_ground(gx, gz))
-        } else {
-            gen.broad_ground(gx, gz)
-        }
+        gen.broad_ground(gx, gz)
     };
     for &(seed, edition) in planets {
         let gen = drained_in(seed, edition);

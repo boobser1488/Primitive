@@ -206,6 +206,29 @@ fn a_rings_length_is_the_same_number_on_every_target() {
     assert_eq!(Wrap::rings(LAP, 0, 4_096).ring(Row(341 + 256)), Some(56_752));
 }
 
+/// **A world's globe keeps every row's x in the ring centred on home**
+/// (`Wrap::rings_about_home`): home is inside every row's range with half a
+/// ring either side of it, to the chunk, and the range begins on a chunk
+/// edge -- so a landing half a lap from the old fixed line is no longer
+/// outside the range of a row whose ring is half the lap.
+#[test]
+fn a_globes_every_row_is_kept_in_the_ring_centred_on_home() {
+    let home = 5_000;
+    let w = Wrap::rings_about_home(LAP, home, 0);
+    let quarter = LAP / 4 / 16;
+    for cz in (-quarter - 8..quarter + 8).step_by(29) {
+        let row = Row(cz);
+        let ring = w.ring(row).expect("a planet");
+        let west = w.west(row);
+        assert_eq!(west.rem_euclid(16), 0, "{row:?}: the range begins in a chunk");
+        assert!(home - west >= ring / 2 - 16 && home - west <= ring / 2, "{row:?}: home {home} is not in the middle of {west}..+{ring}");
+        for x in [home, home - ring / 2 + 16, home + ring / 2 - 16] {
+            assert_eq!(w.wrap_block(x, row), x, "{row:?}: {x} near home is moved");
+            assert_eq!(w.wrap_block(x + 3 * ring, row), x, "{row:?}: {x} three rings round is not {x}");
+        }
+    }
+}
+
 #[test]
 fn a_block_and_the_same_block_a_ring_over_are_one_block_in_every_row() {
     let w = globe();

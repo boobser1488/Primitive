@@ -252,10 +252,11 @@ impl WorldGen {
         // land along each row (closed round it).
         let cell = f64::from(lap.circumference()) / COLUMNS as f64;
         // The land is sampled at the middle of each cell, so a coast can
-        // stand anywhere up to a cell nearer than its cell says: the reach
-        // is a kilometre and a cell. Without the cell, seed 1 drew land 950
-        // blocks from its seam.
-        let clear = CLEAR_BLOCKS + cell;
+        // stand anywhere up to a cell nearer than its cell says, and an
+        // islet smaller than a cell can lie between two samples: the reach
+        // is a kilometre and two cells. Without them seed 1 drew land 950
+        // blocks from its seam, and with one cell seed 1337 900.
+        let clear = CLEAR_BLOCKS + 2.0 * cell;
         let reach_rows = (clear / cell).ceil().max(1.0) as i32;
         let mut counts = vec![0u32; ROWS * (COLUMNS + 1)];
         for row in 0..ROWS {
