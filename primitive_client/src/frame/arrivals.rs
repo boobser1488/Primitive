@@ -191,7 +191,7 @@ pub(crate) fn drain_network(
                 // over the date line asked for it a lap on. See
                 // `primitive_shared::wrap`.
                 let near = (player.position.x.floor() as i32).div_euclid(primitive_shared::types::CHUNK_SIZE_X as i32);
-                chunk.pos.x = net.wrap.near_chunk(chunk.pos.x, near);
+                chunk.pos.x = net.wrap.near_chunk(chunk.pos.x, primitive_shared::wrap::Row::chunk(chunk.pos.z), near);
                 // Mark it satisfied immediately, or the retry logic will
                 // keep asking for a chunk that's already in the queue.
                 chunks.note_arrival(chunk.pos);

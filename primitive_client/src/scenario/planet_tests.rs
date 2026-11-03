@@ -10,6 +10,7 @@
 
 use super::*;
 use primitive_shared::protocol::EntityKind;
+use primitive_shared::wrap::Row;
 use primitive_shared::types as t;
 use primitive_shared::worldgen::{PlanetSize, Preset, Scale, WorldGen, Zone};
 
@@ -54,10 +55,11 @@ impl Line {
         let wrap = gen.wrap();
         let lap = wrap.circumference().expect("a planet");
         // The range is [west, west + lap): the line is its east end.
-        let east = wrap.west() + lap;
         let z = 0;
+        let row = Row::of_block(z);
+        let east = wrap.west(row) + lap;
         let floor = (east - REACH - 8..east + REACH + 8)
-            .map(|x| gen.height_at(wrap.wrap_block(x), z).max(primitive_shared::worldgen::SEA_LEVEL))
+            .map(|x| gen.height_at(wrap.wrap_block(x, row), z).max(primitive_shared::worldgen::SEA_LEVEL))
             .max()
             .expect("columns")
             + 2;
@@ -127,9 +129,9 @@ fn a_walk_a_throw_and_a_ride_over_the_date_line_are_never_corrected() {
     let feet = s.feet();
     assert!(feet.x > f64::from(line.east), "the client's x jumped back a lap at the line: {feet:?}");
     let server = s.server().position_named("scenario").expect("the server has the player");
-    assert_eq!(server.0, line.wrap.wrap(server.0), "the server kept an x outside its range");
+    assert_eq!(server.0, line.wrap.wrap(server.0, Row::of(server.2)), "the server kept an x outside its range");
     assert!(
-        (line.wrap.near(server.0, feet.x) - feet.x).abs() < 1.5,
+        (line.wrap.near(server.0, Row::of(server.2), feet.x) - feet.x).abs() < 1.5,
         "the server has the player at {server:?}, a lap from where the client stands at {feet:?}"
     );
     // The chunks either side of the line are loaded, and they are the
@@ -143,7 +145,7 @@ fn a_walk_a_throw_and_a_ride_over_the_date_line_are_never_corrected() {
             let z = line.z + 4;
             assert_eq!(
                 s.block((x, y, z)),
-                s.server().block_at(line.wrap.wrap_block(x), y, z),
+                s.server().block_at(line.wrap.wrap_block(x, Row::of_block(z)), y, z),
                 "the client's block at {x},{y},{z} is not the server's"
             );
         }
@@ -197,8 +199,9 @@ fn a_walk_a_throw_and_a_ride_over_the_date_line_are_never_corrected() {
     no_corrections(&s);
     let server = s.server().animal_position(horse).expect("the horse is gone");
     let client = s.horseback.as_ref().expect("fell off").feet();
-    assert_eq!(f64::from(server.0), line.wrap.wrap(f64::from(server.0)), "the server's horse is outside its range");
-    let apart = (line.wrap.near(f64::from(server.0), client.x) - client.x).hypot(client.z - f64::from(server.2));
+    let row = Row::of(server.2);
+    assert_eq!(f64::from(server.0), line.wrap.wrap(f64::from(server.0), row), "the server's horse is outside its range");
+    let apart = (line.wrap.near(f64::from(server.0), row, client.x) - client.x).hypot(client.z - f64::from(server.2));
     assert!(apart < 1.5, "the client's horse stopped {apart:.2} blocks from the server's over the line");
 }
 
@@ -232,7 +235,7 @@ fn two_players_either_side_of_the_date_line_see_each_other_and_the_same_ground()
     // `west` stands at the east end of the range, looking east over the
     // line; `east` stands over it, at the west end of the range.
     west.stand_at(line.feet(f64::from(line.east - 6) + 0.5));
-    let over = line.wrap.wrap(f64::from(line.east + 6) + 0.5);
+    let over = line.wrap.wrap(f64::from(line.east + 6) + 0.5, Row::of_block(line.z));
     east.stand_at(line.feet(over));
     let see = west.until_both(&mut east, 10.0, |w, e| {
         let near = |s: &Scenario| s.remote.iter_positions().any(|p| (p - s.feet()).length() < 16.0);
@@ -247,14 +250,14 @@ fn two_players_either_side_of_the_date_line_see_each_other_and_the_same_ground()
     // them is what the other has at the same place.
     for x in line.east - 10..line.east + 10 {
         for y in line.floor - 4..line.floor + 3 {
-            let theirs = line.wrap.near_block(x, east.feet().x.floor() as i32);
+            let theirs = line.wrap.near_block(x, Row::of_block(line.z + 1), east.feet().x.floor() as i32);
             assert_eq!(west.block((x, y, line.z + 1)), east.block((theirs, y, line.z + 1)), "the two see {x},{y} differently");
         }
     }
     // A block set down over the line by the one is the other's block.
     let cell = (line.east + 2, line.floor + 1, line.z);
     west.build(&[(cell, t::BLOCK_PLANKS)]);
-    let at_east = (line.wrap.near_block(cell.0, east.feet().x.floor() as i32), cell.1, cell.2);
+    let at_east = (line.wrap.near_block(cell.0, Row::of_block(cell.2), east.feet().x.floor() as i32), cell.1, cell.2);
     let told = east.until(5.0, |s| s.block(at_east) == Some(t::BLOCK_PLANKS));
     assert!(told, "the other side of the line never saw the block: it has {:?}", east.block(at_east));
     no_corrections(&west);

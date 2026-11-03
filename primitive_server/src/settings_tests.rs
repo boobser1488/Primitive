@@ -169,3 +169,24 @@ fn only_a_setting_a_command_moves_is_offered_live_and_its_command_is_one_the_con
     assert_eq!(line, "/events lifelike");
     assert!(crate::commands::parse(&line).is_ok(), "{line}");
 }
+
+/// **A ring a player can see across is a ring they see round**: the same
+/// column on both sides of one picture, and their own back across the ice
+/// near a globe's pole. The view is `MAX_VIEW_DISTANCE_CHUNKS` either way,
+/// so the least ring (`wrap::P_MIN`) has to be more than that whole width
+/// -- and twice it, so a player at one side of a polar tube does not stream
+/// the chunks the far side of their own view is about to ask for again
+/// (`sphere_plan.md`, "the poles").
+#[test]
+fn the_least_ring_is_wider_than_twice_the_farthest_view() {
+    let size = primitive_shared::types::CHUNK_SIZE_X as i32;
+    let widest_view = 2 * MAX_VIEW_DISTANCE_CHUNKS * size + size;
+    assert!(
+        primitive_shared::wrap::P_MIN > 2 * widest_view,
+        "the least ring is {} blocks and the widest view {widest_view} across",
+        primitive_shared::wrap::P_MIN
+    );
+    let mut settings = ServerSettings { view_distance_chunks: 1_000, ..ServerSettings::default() };
+    settings.clamp();
+    assert_eq!(settings.view_distance_chunks, MAX_VIEW_DISTANCE_CHUNKS);
+}

@@ -508,7 +508,7 @@ fn walk(p: &mut Painter, view: &MapView, map: &ExploredMap, player: PlayerMark, 
         }
         // Each point a lap away from the one before it never, whichever
         // side of the date line the walk crossed (`Wrap::near`).
-        let x = wrap.near(f64::from(point.0) + 0.5, previous_world.unwrap_or(f64::from(player.x)));
+        let x = wrap.near(f64::from(point.0) + 0.5, primitive_shared::wrap::Row::of_block(point.1), previous_world.unwrap_or(f64::from(player.x)));
         previous_world = Some(x);
         let here = view.to_screen(body, player, (x as f32, point.1 as f32 + 0.5));
         let Some(from) = last else {
@@ -660,7 +660,7 @@ pub fn paint(
     let place = |world: (f32, f32)| -> ((f32, f32), bool) {
         // The copy beside the player on a planet: a mark is kept in the
         // server's range, and a player a lap east of it is still beside it.
-        let world = (map.wrap().near(f64::from(world.0), f64::from(player.x)) as f32, world.1);
+        let world = (map.wrap().near(f64::from(world.0), primitive_shared::wrap::Row::of(world.1), f64::from(player.x)) as f32, world.1);
         let (x, y) = view.to_screen(body, player, world);
         let inside = x > body.x0 + inset && x < body.x1 - inset && y > body.y0 + inset && y < body.y1 - inset;
         (

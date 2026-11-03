@@ -381,3 +381,40 @@ fn a_name_cannot_hide_a_difference_in_characters_that_draw_nothing() {
     // Letters of every alphabet the game's font draws are untouched.
     assert_eq!(sanitize_username("Шамхан"), "Шамхан");
 }
+
+/// **On a globe a thing is moved by its own row's ring** (`Wrap::near`):
+/// a player at the east end of the equator's range and a block, a chunk and
+/// a correction just over the date line in a row far to the north, whose
+/// ring is a fraction of the equator's. Moved by the player's ring -- the
+/// equator's -- each would land tens of thousands of blocks away; moved by
+/// its own, it lands a stride east of the player.
+#[test]
+fn a_position_sent_from_across_the_seam_lands_beside_the_player_in_its_own_row() {
+    use crate::wrap::{Row, Wrap};
+    const LAP: i32 = 65_536;
+    let wrap = Wrap::rings(LAP, -LAP / 2, 0);
+    // Row 900 of a Small globe, about seventy-nine degrees north.
+    let z = 900 * 16 + 3;
+    let ring = wrap.ring(Row::of_block(z)).expect("a planet");
+    assert!(ring < LAP / 4, "row 900 is {ring} round");
+    // The player at the east end of row 900's range, as the client walked
+    // it: two blocks short of the line.
+    let west = wrap.west(Row::of_block(z));
+    let player = f64::from(west + ring) - 2.0;
+    // The server names everything in its range: three blocks over the line
+    // is the range's west end plus one.
+    let mut block = ServerMessage::BlockUpdate(BlockChange { global_x: west + 1, global_y: 70, global_z: z, block_id: 1 });
+    block.unwrap_near(wrap, player);
+    let ServerMessage::BlockUpdate(change) = block else { unreachable!() };
+    assert_eq!(change.global_x, west + ring + 1, "the block landed at {} for a player at {player}", change.global_x);
+    let mut told = ServerMessage::PositionCorrection { x: f64::from(west) + 0.5, y: 70.0, z: f64::from(z), reason: String::new() };
+    told.unwrap_near(wrap, player);
+    let ServerMessage::PositionCorrection { x, .. } = told else { unreachable!() };
+    assert!((x - (player + 2.5)).abs() < 1e-9, "the correction landed at {x} for a player at {player}");
+    // And the same block on the equator's row, for a player at the
+    // equator's east end, moves by the equator's lap: the row is read.
+    let mut equator = ServerMessage::BlockUpdate(BlockChange { global_x: west + 1, global_y: 70, global_z: 3, block_id: 1 });
+    equator.unwrap_near(wrap, f64::from(west + LAP) - 2.0);
+    let ServerMessage::BlockUpdate(change) = equator else { unreachable!() };
+    assert_eq!(change.global_x, west + LAP + 1);
+}

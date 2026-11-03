@@ -1059,7 +1059,9 @@ impl Scenario {
         // was asked of a chunk the client held as -1987, not 2109. So a
         // long way round is walked in hops of at most a quarter lap, each a
         // real teleport, high in the air where nothing is in the way.
-        if let Some(lap) = self.net.wrap.circumference().map(f64::from) {
+        // The lap of the row it lands in: on a globe a quarter of the
+        // equator is more than half the ring of a row near the pole.
+        if let Some(lap) = self.net.wrap.ring(primitive_shared::wrap::Row::of(feet.2)).map(f64::from) {
             const SKY: f64 = (primitive_shared::types::CHUNK_SIZE_Y - 8) as f64;
             loop {
                 let gap = feet.0 - self.player.position.x;
@@ -1090,7 +1092,8 @@ impl Scenario {
         // carried on from the spawn -- a hill walked from the wrong place,
         // reported as a hill a body could not climb.
         let wrap = self.net.wrap;
-        let off = (wrap.near(feet.0, self.player.position.x) - self.player.position.x).hypot(feet.2 - self.player.position.z);
+        let off = (wrap.near(feet.0, primitive_shared::wrap::Row::of(feet.2), self.player.position.x) - self.player.position.x)
+            .hypot(feet.2 - self.player.position.z);
         assert!(
             off < 1.5,
             "set down at {feet:?}, standing at {:?}: {:?}",
@@ -2060,7 +2063,7 @@ impl Scenario {
             let message = match incoming {
                 network::Incoming::Chunk(mut chunk) => {
                     let near = (self.player.position.x.floor() as i32).div_euclid(primitive_shared::types::CHUNK_SIZE_X as i32);
-                    chunk.pos.x = self.net.wrap.near_chunk(chunk.pos.x, near);
+                    chunk.pos.x = self.net.wrap.near_chunk(chunk.pos.x, primitive_shared::wrap::Row::chunk(chunk.pos.z), near);
                     self.explored.note_chunk(chunk.pos);
                     // What its holders held goes with the old copy: the
                     // server sends this one's behind it (`HeldWater`).
@@ -2125,7 +2128,9 @@ impl Scenario {
                     // teleport was wrong.
                     let wrap = self.net.wrap;
                     let asked_for = |wanted: Option<DVec3>| {
-                        wanted.is_some_and(|w| DVec3::new(wrap.near(w.x, at.x), w.y, w.z).distance(at) < 0.01)
+                        wanted.is_some_and(|w| {
+                            DVec3::new(wrap.near(w.x, primitive_shared::wrap::Row::of(w.z), at.x), w.y, w.z).distance(at) < 0.01
+                        })
                     };
                     if asked_for(self.expected_move) {
                         self.expected_move = None;

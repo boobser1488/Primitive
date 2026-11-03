@@ -18,6 +18,7 @@
 use super::view_distance_repro::{in_parallel, mesh_world, World};
 use super::*;
 use crate::engine::curvature::Curvature;
+use primitive_shared::wrap::Row;
 use crate::engine::sky::Sky;
 use crate::logic::chunk_manager::ChunkManager;
 use crate::settings::ClientSettings;
@@ -237,11 +238,12 @@ fn what_the_planet_looks_like() {
     {
         let gen = planet(4242, PlanetSize::Small);
         let wrap = gen.wrap();
-        let line = wrap.west() + wrap.circumference().expect("a planet");
+        // Row nought's line: a cylinder's is every row's.
+        let line = wrap.west(Row(0)) + wrap.circumference().expect("a planet");
         // A row near the world's own origin with land on both sides.
         let z = (-2_000..2_000)
             .step_by(37)
-            .find(|&z| (line - 40..line + 40).step_by(8).all(|x| gen.height_at(wrap.wrap_block(x), z) > SEA_LEVEL + 2))
+            .find(|&z| (line - 40..line + 40).step_by(8).all(|x| gen.height_at(wrap.wrap_block(x, Row::of_block(z)), z) > SEA_LEVEL + 2))
             .unwrap_or(0);
         let radius = 12;
         // Streamed round a chunk west of the line, at the unwrapped
