@@ -1084,7 +1084,29 @@ impl Scenario {
         let before = self.corrections.len();
         self.expected_move = Some(at);
         self.server().teleport_named(&self.name, feet.0 as f32, feet.1 as f32, feet.2 as f32);
-        let arrived = self.until(10.0, |s| s.expected_move.is_none() && s.world_ready);
+        let mut arrived = self.until(10.0, |s| s.expected_move.is_none() && s.world_ready);
+        // **Waited for as long as the ground keeps coming**, not a fixed ten
+        // seconds: while the move is answered and the chunks round the feet
+        // are still arriving, ten more seconds a chunk. At eighty degrees on
+        // a globe a fresh chunk takes up to 1.2 s of a debug build, two
+        // workers make them, and the nine round a teleport landed four runs
+        // in eight red beside a busy build -- a harness's clock, not a world
+        // that would not arrive. A chunk that never comes still fails here,
+        // ten seconds after the last one that did.
+        let missing = |s: &Self| {
+            let centre = ChunkManager::chunk_for_world_pos(s.player.position.x, s.player.position.z);
+            (-1..=1)
+                .flat_map(|dx| (-1..=1).map(move |dz| ChunkPos::new(centre.x + dx, centre.z + dz)))
+                .filter(|pos| !s.chunks.is_loaded(*pos))
+                .count()
+        };
+        while !arrived && self.expected_move.is_none() {
+            let left = missing(self);
+            if !self.until(10.0, |s| s.world_ready || missing(s) < left) {
+                break;
+            }
+            arrived = self.world_ready;
+        }
         assert!(
             arrived,
             "the teleport to {feet:?} never came back: the player at {:?}, the move {}, the world {}, the chunks round it missing {:?}, corrections {:?}",
