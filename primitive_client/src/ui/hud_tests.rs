@@ -526,7 +526,7 @@ fn hunger_and_thirst_are_marked_with_a_stomach_and_a_drop() {
     nourishment_bar(&mut bare, first_row(), 0.5);
     // In the mark's own place at the left of the row: the reading at the
     // other end is letters, and letters are textured.
-    let mark_right = mark_centre(first_row(), DESKTOP_ROW).0 + ICON_SIZE;
+    let mark_right = mark_centre(first_row(), DESKTOP_ROW).0 + DESKTOP_ROW.mark;
     assert!(bare.into_vertices().iter().filter(|v| v.position[0] <= mark_right).all(|v| v.tex_layer == crate::ui::hotbar::UNTEXTURED));
 }
 
@@ -1285,7 +1285,8 @@ fn no_two_rows_overlap_and_every_row_is_inside_the_column_on_both_shapes() {
 /// root of its tube, which are the warmth's mark.
 fn marked_rows(vertices: &[HotbarVertex]) -> Vec<usize> {
     let (x, _) = mark_centre(first_row(), DESKTOP_ROW);
-    let (left, right) = (x - ICON_SIZE / 2.0, x + ICON_SIZE / 2.0 + ICON_SIZE / ICON_GRID as f32);
+    let mark = DESKTOP_ROW.mark;
+    let (left, right) = (x - mark / 2.0, x + mark / 2.0 + mark / ICON_GRID as f32);
     let mut marked: Vec<usize> = Vec::new();
     for v in vertices {
         if v.position[0] < left - 1e-4 || v.position[0] > right + 1e-4 {
@@ -1394,7 +1395,7 @@ fn the_marks_beside_the_meters_touch_neither_each_other_nor_the_belt() {
         },
     );
     let (x, _) = mark_centre(first_row(), DESKTOP_ROW);
-    let (left, right) = (x - ICON_SIZE / 2.0, x + ICON_SIZE / 2.0);
+    let (left, right) = (x - DESKTOP_ROW.mark / 2.0, x + DESKTOP_ROW.mark / 2.0);
     let lowest = vertices
         .iter()
         .filter(|v| v.position[0] >= left - 1e-4 && v.position[0] <= right + 1e-4)
@@ -1405,7 +1406,7 @@ fn the_marks_beside_the_meters_touch_neither_each_other_nor_the_belt() {
     let centres: Vec<f32> = marked_rows(&vertices).into_iter().map(|i| row_rect(i, false).centre_y()).collect();
     assert_eq!(centres.len(), 5, "five meters were up and {} were marked", centres.len());
     for pair in centres.windows(2) {
-        assert!(pair[1] - pair[0] >= ICON_SIZE, "two marks at {} and {} are closer than a mark is tall", pair[0], pair[1]);
+        assert!(pair[1] - pair[0] >= DESKTOP_ROW.mark, "two marks at {} and {} are closer than a mark is tall", pair[0], pair[1]);
     }
 }
 
@@ -1870,24 +1871,35 @@ fn on_shape<T>(touch: bool, body: impl FnOnce() -> T) -> T {
     }
 }
 
-/// **A row on a monitor is the size the owner settled on**: bigger than
-/// the strips were -- «сделай шкалы голода воды и энергии побольше» -- and
-/// thinner than Rust's own -- «сделай в стиле раст но не такими толстыми».
-/// Sixteen to eighteen pixels a row on a 1080-line screen at INTERFACE
-/// SIZE 1, its fill thicker than the seven-and-a-half-pixel strip, and the
-/// column really drawn at that size there, not shrunk to fit by the belt.
+/// **A row on a monitor is the size the owner asked for last**: bigger
+/// than the strips were -- «сделай шкалы голода воды и энергии побольше»
+/// -- then thinner than Rust's own -- «сделай в стиле раст но не такими
+/// толстыми» -- and then, playing on a monitor, «полоски HUD крупнее»: the
+/// eighteen-pixel row grown by half. Twenty-six to twenty-eight pixels a
+/// row on a 1080-line screen at INTERFACE SIZE 1, short of the
+/// thirty-four a two-to-a-texel mark would have wanted, its fill and its
+/// mark grown with it, and the column really drawn at that size there,
+/// not shrunk to fit by the belt.
 #[test]
-fn a_row_on_a_1080_line_monitor_is_bigger_than_a_strip_and_thinner_than_rust_s() {
+fn a_row_on_a_1080_line_monitor_is_half_as_big_again_as_the_row_the_owner_called_thin_enough() {
     let (at, anchor) = gauge_panel(16.0 / 9.0, false);
     let drawn = GaugesDrawn { range: 0..0, anchor, left: at.map(|at| at.x0) };
-    let pixels = DESKTOP_ROW.height * drawn.growth(1.0) * 540.0;
-    assert!((16.0..=18.0).contains(&pixels), "a row is {pixels:.1} pixels tall at 1080 lines");
-    let fill = DESKTOP_ROW.fill * drawn.growth(1.0) * 540.0;
-    assert!(fill >= 7.5 * 1.3, "a fill is {fill:.1} pixels, hardly thicker than the strips were");
-    // ...and its words a font pixel to a screen pixel, the smallest the
-    // face is drawn clean at.
+    let grown = drawn.growth(1.0);
+    assert!((grown - 1.0).abs() < 1e-6, "the column is shrunk to {grown:.3} on a 16:9 monitor");
+    let pixels = DESKTOP_ROW.height * grown * 540.0;
+    assert!((26.0..=28.0).contains(&pixels), "a row is {pixels:.1} pixels tall at 1080 lines");
+    let fill = DESKTOP_ROW.fill * grown * 540.0;
+    assert!((16.0..=18.0).contains(&fill), "a fill is {fill:.1} pixels, not the eleven grown by half");
+    // The mark a texel and a half at 1080 lines -- exactly two at 1440 --
+    // and never smaller than the picture's own sixteen.
+    let mark = DESKTOP_ROW.mark * grown * 540.0;
+    assert!((mark - 24.0).abs() < 1e-3, "a mark is {mark:.2} pixels at 1080 lines");
+    assert!((DESKTOP_ROW.mark * 720.0 - 32.0).abs() < 1e-3, "a mark is not two pixels a texel at 1440 lines");
+    // ...and the words a font pixel and a half, which the four reads a
+    // pixel in `hotbar.wgsl` draw evenly: the capitals fill the row the
+    // way they filled the thinner one.
     let font_pixel = widgets::PIXEL * DESKTOP_ROW.words * 540.0;
-    assert!((font_pixel - 1.0).abs() < 0.02, "a font pixel is {font_pixel:.2} screen pixels in a row");
+    assert!((font_pixel - 1.5).abs() < 0.03, "a font pixel is {font_pixel:.2} screen pixels in a row");
 }
 
 /// **On a phone the column is no bigger on the glass than the strips'
@@ -1907,7 +1919,7 @@ fn six_meters_on_a_phone_take_no_more_glass_than_the_six_strips_did() {
     assert!(six <= strips_tall, "six rows are {six:.0} dp tall, the strips' panel was {strips_tall:.0}");
     assert!(wide <= strips_wide, "a row is {wide:.0} dp wide, the strips' panel was {strips_wide:.0}");
     assert!((dp(PHONE_ROW.fill) - PHONE_STRIP_DP).abs() < 1e-4, "a fill is not the strip's thickness");
-    assert!(dp(ICON_SIZE) >= 15.0, "a mark is {:.1} dp", dp(ICON_SIZE));
+    assert!(dp(PHONE_ROW.mark) >= 15.0, "a mark is {:.1} dp", dp(PHONE_ROW.mark));
 }
 
 /// **A state's row is up exactly while it is true**, and says the most
