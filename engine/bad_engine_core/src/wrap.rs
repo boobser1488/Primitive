@@ -186,6 +186,37 @@ pub fn ring_blocks(circumference: i32, from_equator: f64) -> i32 {
     (chunks * size).clamp(least, circumference)
 }
 
+/// The parallel `from_equator` blocks north or south of the equator **as it
+/// is, not rounded to a chunk**: `ring_blocks` before its rounding, in the
+/// same arithmetic, between the same floor and ceiling. What a globe's
+/// generator measures longitude by (`WorldGen::parallel_of`).
+///
+/// **Why a second length beside the ring.** The ring is where a row closes,
+/// and it has to be whole chunks; but it is one number for sixteen rows of
+/// blocks and then jumps by a chunk or more (77 blocks at 50 degrees on
+/// Small). A column read at `x / ring` was so many laps round, and at `x`
+/// blocks from home the row beside it read its whole country
+/// `x · Δring / ring` further over: a coast 16.7 km east of home stepped 32
+/// blocks sideways at every chunk row, and half a ring out it would step
+/// seventy. Read at `x / parallel`, the shift between two rows of blocks is
+/// half a lap times the parallel's change over one block -- three blocks at
+/// most, everywhere -- a lean, which is what the projection is. The two
+/// lengths differ by at most half a chunk plus half a chunk row's change
+/// of the parallel, and that difference is met at the generator's cut,
+/// under the sea.
+///
+/// Rejected: **rounding the ring to a block instead of a chunk.** Then the
+/// rows would be smooth and every chunk on the cut would be split, which is
+/// what `Wrap::round`'s note says a cut through a chunk does to the server.
+pub fn parallel_blocks(circumference: i32, from_equator: f64) -> f64 {
+    let least = f64::from(P_MIN.min(circumference));
+    let t = from_equator.abs() / (f64::from(circumference) / 4.0);
+    if t >= 1.0 {
+        return least;
+    }
+    (f64::from(circumference) * cos_quarter(t)).clamp(least, f64::from(circumference))
+}
+
 impl Default for Wrap {
     fn default() -> Self {
         Wrap::PLANE

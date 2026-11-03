@@ -1418,7 +1418,7 @@ impl WorldGen {
     /// is the number it multiplies.
     pub(super) fn trunk_squash(&self, z: f64) -> f64 {
         match self.lap() {
-            Some(lap) if self.globe() => self.ring_of(z.round() as i32) / f64::from(lap.circumference()),
+            Some(lap) if self.globe() => self.parallel_of(z.round() as i32) / f64::from(lap.circumference()),
             _ => 1.0,
         }
     }

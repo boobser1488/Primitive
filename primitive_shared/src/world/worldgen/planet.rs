@@ -151,8 +151,10 @@
 //! round its own parallel** (`bad_engine_core::wrap::Wrap::rings`), so the
 //! seventieth parallel is a third of the equator's walk.
 //!
-//! * **x is longitude scaled by the row's ring**, measured from the landing
-//!   meridian (`longitude_lap`): the projection is centred on the world's
+//! * **x is longitude scaled by the parallel through the block's row**,
+//!   measured from the landing meridian (`longitude_lap`, `parallel_of`):
+//!   the ring closes the row, the parallel says how far round it a column
+//!   is, and only the second is smooth from row to row. The projection is centred on the world's
 //!   origin, so home is never sheared, and the lean of a far continent on
 //!   the walked map is λ·sin φ, which on a Small planet shows a few
 //!   kilometres out.
@@ -733,15 +735,54 @@ impl WorldGen {
         f64::from(self.wrap().ring(row).unwrap_or(1))
     }
 
+    /// **How many blocks round a planet row of blocks the ground is**, for
+    /// reading longitude: on a globe the parallel through the block's
+    /// middle, smooth from one row of blocks to the next and not rounded to
+    /// a chunk (`wrap::parallel_blocks`); the ring on a cylinder, which is
+    /// the lap.
+    ///
+    /// **The ring is where a row closes; this is how far round it a column
+    /// is.** Longitude used to be read over the ring (`ring_of`), which is
+    /// one number for a chunk row and jumps by a chunk or more at the next:
+    /// at `x` from home every chunk row read its slow fields `x · Δring /
+    /// ring` further round than the row beside it, and a coast 16.7 km east
+    /// of home at fifty degrees north stood as a staircase of 32-block
+    /// steps, one a chunk row (`a_coast_half_a_ring_from_home_runs_without_a_step_at_a_chunk_row`).
+    /// Over the parallel the rows lean into one another a few blocks at a
+    /// time. Where the ring and the parallel disagree -- up to half a chunk
+    /// and half a chunk row's change of the parallel -- is met once round
+    /// the row, at the cut (`seam`), under open sea.
+    ///
+    /// Rejected: **blending the slow lattice across each chunk row's edge.**
+    /// It would smooth the slow fields and leave every other reader of
+    /// longitude -- the plates, the gyres, the cap, the great rivers' frame --
+    /// stepping at the same edges.
+    pub(super) fn parallel_of(&self, pz: i32) -> f64 {
+        match self.lap {
+            Some(lap) if self.globe() => {
+                crate::wrap::parallel_blocks(lap.circumference(), f64::from(pz) + 0.5 - f64::from(equator_row(lap)))
+            }
+            _ => self.ring_of(pz),
+        }
+    }
+
+    /// The landing meridian's own longitude on a globe, in laps east of the
+    /// date line: the origin's column over the origin row's parallel. See
+    /// `longitude_lap`.
+    pub(super) fn home_longitude(&self) -> f64 {
+        f64::from(self.planet_origin.0) / self.parallel_of(self.planet_origin.1)
+    }
+
     /// **Where round its parallel a planet column is**, in laps east of the
     /// date line, 0 .. 1: the column over the lap on a cylinder.
     ///
     /// On a globe, the column's offset from the landing meridian over its
-    /// own row's ring, added to the landing meridian's own longitude -- the
-    /// origin's column over the origin row's ring. **That last is what
-    /// keeps a landing where the search found it**: the search
-    /// (`landed_near`) reads the planet with the origin at column nought,
-    /// where a column `px` of row `pz` lies `px / ring(pz)` laps round; the
+    /// own row's parallel (`parallel_of`), added to the landing meridian's
+    /// own longitude -- the origin's column over the origin row's
+    /// parallel. **That last is what keeps a landing where the search
+    /// found it**: the search (`landed_near`) reads the planet with the
+    /// origin at column nought, where a column `px` of row `pz` lies
+    /// `px / parallel(pz)` laps round; the
     /// world it lands is laid with its origin at that `px`, and this puts
     /// the origin back at the same longitude, so the slow fields under the
     /// first footstep are the ones the search judged. Rejected: the
@@ -754,9 +795,8 @@ impl WorldGen {
             return px.rem_euclid(lap) / lap;
         }
         let origin = f64::from(self.planet_origin.0);
-        let home = origin / self.ring_of(self.planet_origin.1);
-        let east = ((px - origin) / self.ring_of(pz) + 0.5).rem_euclid(1.0) - 0.5;
-        (home + east).rem_euclid(1.0)
+        let east = ((px - origin) / self.parallel_of(pz) + 0.5).rem_euclid(1.0) - 0.5;
+        (self.home_longitude() + east).rem_euclid(1.0)
     }
 
     /// The point of the ball under a planet column: longitude and latitude in
@@ -768,9 +808,9 @@ impl WorldGen {
 
     /// The x a landing search's column is laid at: taken round the lap on a
     /// cylinder, as it always was, and **left as found on a globe**. There
-    /// the origin's own longitude is its column over its row's ring
+    /// the origin's own longitude is its column over its row's parallel
     /// (`longitude_lap`), and a lap of the equator is not a whole number of
-    /// that ring: the column taken round it would be another longitude, and
+    /// that parallel: the column taken round it would be another longitude, and
     /// the world would wake its player in country the search never read.
     pub(super) fn landed_x(&self, lap: Lap, x: i32) -> i32 {
         if self.globe() {
@@ -1275,7 +1315,7 @@ impl WorldGen {
         let reach = SHADOW_REACH.min(f64::from(lap.circumference()) / 12.0);
         let mut upwind = 0.0f64;
         // **On a globe the walk upwind is a walk on the ball**: so many
-        // blocks of the row's own ring west, then the column of the row
+        // blocks of the row's own parallel west, then the column of the row
         // upwind at that longitude. Walked on the grid instead, a row a
         // few thousand blocks north lies at another longitude the further
         // the column is from the landing meridian (the projection's shear),
@@ -1286,7 +1326,7 @@ impl WorldGen {
             let d = reach * f64::from(step) / 3.0;
             let uz = (f64::from(gz) - north * d) as i32;
             let ux = match along {
-                Some(longitude) => self.column_of_longitude(longitude - east * d / self.ring_of(gz), uz) as i32,
+                Some(longitude) => self.column_of_longitude(longitude - east * d / self.parallel_of(gz), uz) as i32,
                 None => (f64::from(gx) - east * d) as i32,
             };
             upwind = upwind.max(self.highland_exact(ux, uz));
@@ -2132,9 +2172,18 @@ impl WorldGen {
 
     /// The world column at a latitude and longitude of this planet, or
     /// `None` for a world that is not one. The inverse of `coordinates_of`.
+    ///
+    /// On a globe, the column the chunks draw that longitude at
+    /// (`drawn_column_of_longitude`), which asks for the seam: the copy
+    /// nearest home is another longitude past the cut.
     pub fn world_column_at(&self, latitude: f64, longitude: f64) -> Option<(i32, i32)> {
         let lap = self.lap()?;
         let (px, pz) = self.column_at(lap, latitude, longitude);
+        let px = if self.globe() {
+            self.drawn_column_of_longitude((longitude + 180.0) / 360.0, pz).floor() as i32
+        } else {
+            px
+        };
         Some(self.wrap_off_planet(px, pz))
     }
 
@@ -2169,9 +2218,8 @@ impl WorldGen {
     /// landing meridian.
     pub(super) fn column_of_longitude(&self, longitude_lap: f64, pz: i32) -> f64 {
         let origin = f64::from(self.planet_origin.0);
-        let home = origin / self.ring_of(self.planet_origin.1);
-        let east = (longitude_lap - home + 0.5).rem_euclid(1.0) - 0.5;
-        origin + east * self.ring_of(pz)
+        let east = (longitude_lap - self.home_longitude() + 0.5).rem_euclid(1.0) - 0.5;
+        origin + east * self.parallel_of(pz)
     }
 
     /// A planet column back in this world's coordinates, taken round the lap

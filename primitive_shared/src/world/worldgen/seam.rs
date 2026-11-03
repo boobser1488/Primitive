@@ -174,10 +174,7 @@ impl WorldGen {
         let origin = self.planet_origin.0;
         let longitude = match self.seam() {
             Some(seam) => seam.longitude_at(self.degrees_north(middle)),
-            None => {
-                let home = f64::from(origin) / self.ring_of(self.planet_origin.1);
-                (home + 0.5).rem_euclid(1.0)
-            }
+            None => (self.home_longitude() + 0.5).rem_euclid(1.0),
         };
         let column = (self.column_of_longitude(longitude, middle).floor() as i32).div_euclid(size) * size;
         if column > origin {
@@ -198,6 +195,26 @@ impl WorldGen {
         let ring = self.ring_of(middle) as i32;
         let cut = self.cut_column(pz);
         cut + (px - cut).rem_euclid(ring)
+    }
+
+    /// **The column a globe draws a longitude at**, in planet row `pz`: the
+    /// column of that longitude (`column_of_longitude`) taken round the
+    /// row's *parallel* into the copy from the cut. The inverse of reading a
+    /// drawn column's longitude (`round_from_cut`, then `longitude_lap`) to
+    /// the block, everywhere but the few dozen blocks at the cut where the
+    /// ring and the parallel disagree.
+    ///
+    /// **Round the parallel, not the ring.** A column and the same column a
+    /// ring over are one block, but they are not one longitude: longitude
+    /// is read over the parallel (`parallel_of`). Taken round the ring, a
+    /// longitude between the cut and the meridian opposite home came back
+    /// as many blocks off as the ring and the parallel differ -- up to half
+    /// a chunk and half a chunk row's change of the parallel, fifty blocks
+    /// at seventy degrees on Small.
+    pub(super) fn drawn_column_of_longitude(&self, longitude_lap: f64, pz: i32) -> f64 {
+        let near = self.column_of_longitude(longitude_lap, pz);
+        let cut = f64::from(self.cut_column(pz));
+        cut + (near - cut).rem_euclid(self.parallel_of(pz))
     }
 
     /// **Whether a column is ground the seam must keep a kilometre from**:
@@ -235,13 +252,15 @@ impl WorldGen {
                         let (px, pz) = self.column_at(lap, latitude(row), longitude(at % COLUMNS));
                         // **Both copies of the column** that a ring cut
                         // anywhere can draw: the one nearest home and the
-                        // one a ring away on the far side of it. The local
+                        // one a parallel away on the far side of it. The local
                         // fields are not the same in the two, and which one
                         // a chunk reads depends on the cut being found --
                         // judged in one copy only, seed 1337 drew a seam
                         // whose cut stood beside a hill of the other.
-                        let ring = self.ring_of(pz) as i32;
-                        let other = if px > self.planet_origin.0 { px - ring } else { px + ring };
+                        // The other copy is a *parallel* away, which is
+                        // the same longitude (`drawn_column_of_longitude`).
+                        let parallel = self.parallel_of(pz).round() as i32;
+                        let other = if px > self.planet_origin.0 { px - parallel } else { px + parallel };
                         *slot = [px, other].into_iter().any(|px| self.ground_for_the_seam(px, pz));
                     }
                     FINDING.with(|f| f.set(false));
