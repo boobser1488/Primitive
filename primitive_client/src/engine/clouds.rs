@@ -1,6 +1,6 @@
 //! **The cloud layer as a volume**: a slab of air a hundred and fifty blocks
 //! deep, marched by the sky's own shader at a quarter of the frame's width
-//! and height (a half at Высоко, `march_scale_for`) and laid over the sky --
+//! and height (a third at Высоко, `march_scale_for`) and laid over the sky --
 //! stretched, or (where
 //! `PRIMITIVE_OPT_CLOUD_TEMPORAL=1` asks) a different sixteenth of the
 //! frame's pixels each frame gathered into a picture the frame's size
@@ -131,7 +131,7 @@ pub fn specialise(source: &str, path: CloudPath) -> Cow<'_, str> {
 /// four 0.23 / 0.50 / 0.55 ms, three 0.36 / 0.79 / 0.72, two 1.00 / 1.56 /
 /// 1.92 -- three is over the budget looking up, two is three times it.
 /// That is the half millisecond Simple and Medium were held to; Высоко has
-/// a millisecond, and a half ([`HIGH_MARCH_SCALE`]).
+/// a millisecond, and a third ([`HIGH_MARCH_SCALE`]).
 /// The terrain's edge against the sky is drawn at full size regardless.
 /// The price was softness: an edge a dozen screen pixels of blur, most of
 /// which the sky steepened back (`cloud_edge_sharpened` in `sky.wgsl`) and
@@ -143,17 +143,23 @@ pub const MARCH_SCALE: u32 = 4;
 /// How much smaller than the frame the volume is marched at Высоко, each
 /// way. See [`march_scale_for`].
 ///
-/// **A half**, priced on the GTX 1050 Ti at 1920x1080 against the sky as it
-/// was (`what_the_clouds_cost`, two runs of twenty and twenty-five rounds,
-/// interleaved, medians; the horizon / thirty degrees up / overhead): the
-/// march 0.48-0.56 / 0.70-0.89 / 0.72-0.99 ms against 0.15-0.17 / 0.22-0.25
-/// / 0.18-0.24 for the quarter, so the sky grows by 0.33-0.39 / 0.48-0.64 /
-/// 0.54-0.75 ms -- inside the millisecond Высоко was allowed on a frame of
-/// about 7.7 ms in a forest. A third (0.25-0.29 / 0.35-0.44 / 0.33-0.46)
-/// would have left half of that unspent for a picture a third less sharp.
-/// The earlier pricing of a half at 1.00 / 1.56 / 1.92 ms was taken on a
-/// card busier than these runs; the quarter it was compared with moved
-/// with it, and the differences are what these runs repeat.
+/// **A third.** It was a half for one version, when the march was the
+/// even sixteen steps with the billows carved into the rim alone: 0.48-0.99
+/// ms against 0.15-0.25 for the quarter. The owner still saw smooth grey
+/// bodies and rings of contour lines on lit flanks, and what fixed both --
+/// shorter steps inside a cloud, a third light sample, scattering in three
+/// octaves (`CLOUD_REFINE`, `CLOUD_LIGHT_TAPS`, `CLOUD_SCATTER_KEEP` in
+/// `sky.wgsl`) -- made the half 1.10 / 1.58 / 1.34 ms. Priced on the GTX
+/// 1050 Ti at 1920x1080 against the sky as it was before any of it, at the
+/// quarter it was marched at (`what_the_clouds_cost`, two runs of twenty
+/// rounds, interleaved, medians; the horizon / thirty degrees up /
+/// overhead): the third marches in 0.50-0.56 / 0.78-0.99 / 0.63-0.87 ms
+/// against 0.15-0.17 / 0.25-0.32 / 0.24-0.33, the sky pass unchanged --
+/// 0.33-0.39 / 0.53-0.68 / 0.39-0.55 ms more, inside the millisecond
+/// Высоко was allowed on a frame of about 7.7 ms in a forest. The half is
+/// 0.8-2.1 ms more, over it. The look was worth more than the
+/// resolution: the half with the even march was sharper and still a grey
+/// mass, the third with these is a cumulus.
 pub const HIGH_MARCH_SCALE: u32 = 3;
 
 /// The march's scale for a lighting step, unless the environment says
@@ -515,8 +521,8 @@ pub struct CloudPipelines {
 /// * **a march size per lighting step** (Высоко at a half) -- priced at
 ///   first at 1.00 / 1.56 / 1.92 ms against 0.23 / 0.50 / 0.55 for the
 ///   quarter and set aside; priced again side by side with the quarter it
-///   adds 0.3-0.75 ms, and it is what Высоко does now
-///   ([`HIGH_MARCH_SCALE`]);
+///   added 0.3-0.75 ms and was taken, and Высоко marches at a third now
+///   that the march does more a ray ([`HIGH_MARCH_SCALE`]);
 /// * **finer erosion noise** -- set aside at first because detail finer
 ///   than a texel aliases. It was the other half of the softness, though:
 ///   the owner's cloud was a smooth ramp of density with no heads on it,
@@ -527,11 +533,11 @@ pub struct CloudPipelines {
 /// **This stays off by default with both of those in.** It gathers only
 /// the quarter (`ray_offset` is the sixteen pixels of a quarter's texel),
 /// so at Высоко it would mean going back to the quarter and paying the
-/// gather's 0.69-0.89 ms on top -- more than the half costs, for a picture
+/// gather's 0.69-0.89 ms on top -- more than the third costs, for a picture
 /// that converges only while the camera is still, with a one-frame ghost
 /// where the sky clears, and the dither of sixteen jittered rays on every
 /// rim while it converges (`compare_horizon_x2` in the gather's report). The
-/// half is sharp on the first frame and has none of the three.
+/// third is as sharp on the first frame and has none of the three.
 struct History {
     views: [wgpu::TextureView; 2],
     /// `gather[i]` reads `views[i]` and is drawn into `views[1 - i]`.

@@ -840,6 +840,10 @@ const CLOUD_LIGHT_TAPS: u32 = 3u;
 // tenth of it)`), and the floor was the flat grey of every shaded body:
 // whatever the depth, the light came out the same.
 const CLOUD_SCATTER_KEEP: f32 = 0.5;
+// The three octaves together, scaled back: unshadowed they sum to one and
+// three quarters of the single one they replaced, and every sunlit flank
+// came out the flat white of a clipped picture, its billows gone in it.
+const CLOUD_SCATTER_NORM: f32 = 0.7;
 
 // How much of the sky's light a step keeps however buried it is under the
 // cloud just above it; the rest goes with the near light sample's depth.
@@ -1188,7 +1192,7 @@ fn cloud_march(dir: vec3<f32>, pixel: vec2<f32>) -> vec4<f32> {
                 leg = leg * 3.0;
             }
             let optical = shade * CLOUD_EXTINCTION;
-            let beer = exp(-optical) * phases.x + exp(-optical * 0.35) * phases.y + exp(-optical * 0.1225) * phases.z;
+            let beer = (exp(-optical) * phases.x + exp(-optical * 0.35) * phases.y + exp(-optical * 0.1225) * phases.z) * CLOUD_SCATTER_NORM;
             let powder = mix(1.0 - exp(-(optical + d) * 2.0), 1.0, 0.35 + 0.65 * forward);
             let h = (p.y - slab.x) / (slab.y - slab.x);
             // The sky's light, from above: less of it under more cloud, so a
@@ -1778,7 +1782,7 @@ fn fs_cloud_resolve(in: SkyOut) -> @location(0) vec4<f32> {
 
 // How much the cloud's edge is steepened against the blur around it.
 // **0.3, down from 0.6**, once the march itself drew a hard edge
-// (`CLOUD_FILL`) and Высоко marched at a half: steepening an edge that is
+// (`CLOUD_FILL`) and Высоко marched finer: steepening an edge that is
 // already steep pushed it to a step a small texel long, a saw along the
 // rim, and there is less blur round it to win back.
 const CLOUD_EDGE_SHARPEN: f32 = 0.3;

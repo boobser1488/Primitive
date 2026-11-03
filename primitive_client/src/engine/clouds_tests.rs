@@ -54,11 +54,11 @@ fn a_phone_draws_the_deck_and_every_desktop_step_the_volume() {
     }
 }
 
-/// **Высоко marches the clouds at a half, the two steps under it at a
-/// quarter**: Simple and Medium promise the game's old cost, and the half
+/// **Высоко marches the clouds at a third, the two steps under it at a
+/// quarter**: Simple and Medium promise the game's old cost, and the third
 /// is what the owner's «размыты» at Высоко bought (`HIGH_MARCH_SCALE`).
 #[test]
-fn high_marches_the_clouds_at_a_half_and_the_steps_under_it_at_a_quarter() {
+fn high_marches_the_clouds_at_a_third_and_the_steps_under_it_at_a_quarter() {
     assert_eq!(march_scale_for(Quality::High), 3);
     assert_eq!(march_scale_for(Quality::Balanced), MARCH_SCALE);
     assert_eq!(march_scale_for(Quality::Simple), MARCH_SCALE);
@@ -279,7 +279,7 @@ fn column_fur(picture: &image::RgbaImage, (x0, y0, x1, y1): (u32, u32, u32, u32)
 /// the four offsets of a tent a quarter step apart they do three quarters
 /// as much, as a crown marched at three times the steps does.
 ///
-/// **0.92, not 0.85, since Высоко marches at a half** (`march_scale_for`):
+/// **0.92, not 0.85, since Высоко marches finer** (`march_scale_for`):
 /// a picture twice as sharp zigzags more along a row because it has more
 /// in it -- the billows on the crown, an edge a few pixels wide -- and the
 /// crown measures 0.86 with no streak in it to be seen. The fur itself
@@ -664,15 +664,15 @@ fn what_the_sharp_clouds_look_like() {
     }
 }
 
-/// A seat of the detail tool: its name, the hour, `(yaw, pitch)` and two
-/// crops' corners.
-type DetailSeat = (&'static str, f32, (f32, f32), [(u32, u32); 2]);
+/// A seat of the detail tool: its name, the hour, `(yaw, pitch)`, and the
+/// corners of its crops -- two on a cloud's edge, two inside a body.
+type DetailSeat = (&'static str, f32, (f32, f32), [(u32, u32); 2], [(u32, u32); 2]);
 
 /// **The clouds with their billows, photographed**: noon thirty degrees up,
 /// noon at the horizon and a sunset, from the meadow -- before (the sky
 /// `CLOUDS_BEFORE_SKY` names, marched at the quarter it was) and after (this
 /// sky, marched at what Высоко marches at, `march_scale_for`), each with
-/// three-times crops laid on a cloud's edge.
+/// three-times crops laid on a cloud's edge and inside a cloud's body.
 ///
 /// ```text
 /// CLOUDS_BEFORE_SKY=<old sky.wgsl> GPU_REPRO_DIR=<absolute dir> \
@@ -692,14 +692,15 @@ fn what_the_detailed_clouds_look_like() {
     let eye = DVec3::new(0.5, 90.0, 0.5);
     let before = before_sky();
     // Where each seat's crops stand, (x, y) of a 160x90 window's corner: on
-    // a cloud's edge against the sky, where softness shows first.
+    // a cloud's edge against the sky, where softness shows first, and in
+    // the middle of a body, where a smooth grey mass shows.
     let seats: [DetailSeat; 3] = [
-        ("noon_up30", 0.5, (30.0, 30.0), [(280, 300), (620, 440)]),
-        ("noon_horizon", 0.5, (30.0, 6.0), [(80, 130), (660, 230)]),
-        ("sunset_w_up20", 0.735, (180.0, 20.0), [(300, 300), (760, 300)]),
+        ("noon_up30", 0.5, (30.0, 30.0), [(280, 300), (620, 440)], [(760, 160), (60, 420)]),
+        ("noon_horizon", 0.5, (30.0, 6.0), [(80, 130), (660, 230)], [(900, 60), (120, 200)]),
+        ("sunset_w_up20", 0.735, (180.0, 20.0), [(300, 300), (760, 300)], [(150, 120), (950, 300)]),
     ];
     let scale = march_scale_for(Quality::High);
-    for (name, hour, look, crops) in seats {
+    for (name, hour, look, edges, bodies) in seats {
         let sky = Sky::new(hour, 900.0);
         let mut pictures = Vec::new();
         if let Some(old) = &before {
@@ -710,10 +711,11 @@ fn what_the_detailed_clouds_look_like() {
         pictures.push(("after", run(&rig, &sky, eye, &[look], size, false, scale).pop().unwrap()));
         for (kind, picture) in &pictures {
             picture.save(format!("{out}/{name}_{kind}.png")).expect("png");
-            for (i, &(x, y)) in crops.iter().enumerate() {
+            let crops = edges.iter().map(|at| ("edge", at)).chain(bodies.iter().map(|at| ("body", at)));
+            for (i, (part_name, &(x, y))) in crops.enumerate() {
                 let part = image::imageops::crop_imm(picture, x, y, 160, 90).to_image();
                 image::imageops::resize(&part, 480, 270, image::imageops::FilterType::Nearest)
-                    .save(format!("{out}/{name}_{kind}_edge{i}_x3.png"))
+                    .save(format!("{out}/{name}_{kind}_{part_name}{}_x3.png", i % 2))
                     .expect("png");
             }
         }
