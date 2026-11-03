@@ -347,13 +347,14 @@ impl World {
         scale: primitive_shared::worldgen::Scale,
         size: primitive_shared::worldgen::PlanetSize,
         landing: Option<(f64, f64)>,
+        edition: Option<primitive_shared::worldgen::Edition>,
         max_cached_chunks: usize,
         dir: Option<&std::path::Path>,
     ) -> Self {
         if scale != primitive_shared::worldgen::Scale::Planet {
             return Self::landed(seed, preset, zone, scale, size, landing, max_cached_chunks);
         }
-        let (gen, spawn_column) = laid_planet(seed, preset, zone, size, landing, dir);
+        let (gen, spawn_column) = laid_planet(seed, preset, zone, size, landing, edition, dir);
         Self::from_generator(gen, spawn_column, max_cached_chunks)
     }
 
@@ -363,7 +364,7 @@ impl World {
         self.gen.set_meadow(density);
     }
 
-    fn from_generator(gen: WorldGen, spawn_column: (i32, i32), max_cached_chunks: usize) -> Self {
+    pub(crate) fn from_generator(gen: WorldGen, spawn_column: (i32, i32), max_cached_chunks: usize) -> Self {
         let mut shards = Vec::with_capacity(SHARD_COUNT);
         for _ in 0..SHARD_COUNT {
             shards.push(RwLock::new(Shard::default()));
@@ -1859,12 +1860,26 @@ fn laid_planet(
     zone: primitive_shared::worldgen::Zone,
     size: primitive_shared::worldgen::PlanetSize,
     landing: Option<(f64, f64)>,
+    edition: Option<primitive_shared::worldgen::Edition>,
     dir: Option<&std::path::Path>,
 ) -> (WorldGen, (i32, i32)) {
     use primitive_shared::worldgen::Scale;
     let stored = dir.and_then(|d| read_origin(&d.join(ORIGIN_FILE)));
     let gen = match stored {
-        Some(origin) => WorldGen::with_origin(seed, preset, zone, Scale::Planet, size, origin),
+        Some(origin) => {
+            let gen = WorldGen::with_origin(seed, preset, zone, Scale::Planet, size, origin);
+            // **A globe whose file has no seam** -- written by a build
+            // before the seam was kept -- finds it now, once, and keeps
+            // it: the next start reads it back like any other.
+            if origin.edition == primitive_shared::worldgen::Edition::Globe && origin.seam.is_none() {
+                if let Some(d) = dir {
+                    if let Err(e) = write_origin(&d.join(ORIGIN_FILE), gen.origin()) {
+                        eprintln!("[world] could not keep the world's seam: {e}");
+                    }
+                }
+            }
+            gen
+        }
         None => {
             // **A server with no folder at all -- a test's, a scenario's --
             // is a world made now**, and is cut the way a new world is.
@@ -1880,7 +1895,8 @@ fn laid_planet(
             let gen = if saved_before {
                 WorldGen::with_planet_landed(seed, preset, zone, Scale::Planet, size, landing)
             } else {
-                WorldGen::laid_new(seed, preset, zone, Scale::Planet, size, landing)
+                let edition = edition.unwrap_or_else(primitive_shared::worldgen::Edition::for_new_worlds);
+                WorldGen::laid_new_in(edition, seed, preset, zone, Scale::Planet, size, landing)
             };
             if let Some(d) = dir {
                 if let Err(e) = write_origin(&d.join(ORIGIN_FILE), gen.origin()) {
@@ -1924,6 +1940,12 @@ fn write_text(path: &std::path::Path, text: String) -> std::io::Result<()> {
 /// landing**, so the file a build before the editions reads back is still
 /// the cut it understood. A file with no third line is the first edition:
 /// every planet whose origin was written before there were editions.
+///
+/// **A globe's seam is a fourth line**, `seam <north> <drowned> <leans>`
+/// (`SeamPath::to_text`), after the edition, which a globe always has. A
+/// build before it reads three lines and stops; a globe's file without it
+/// is a globe whose seam is found again, once, and then kept
+/// (`laid_planet`).
 fn write_origin(path: &std::path::Path, origin: primitive_shared::worldgen::WorldOrigin) -> std::io::Result<()> {
     let mut text = format!("{} {} {}\n", origin.planet_origin.0, origin.planet_origin.1, origin.origin_degrees);
     if let Some((latitude, longitude)) = origin.landed {
@@ -1934,6 +1956,9 @@ fn write_origin(path: &std::path::Path, origin: primitive_shared::worldgen::Worl
             text.push('\n');
         }
         text.push_str(&format!("edition {}\n", origin.edition.name()));
+        if let Some(seam) = origin.seam {
+            text.push_str(&format!("seam {}\n", seam.to_text()));
+        }
     }
     write_text(path, text)
 }
@@ -1958,7 +1983,14 @@ fn read_origin(path: &std::path::Path) -> Option<primitive_shared::worldgen::Wor
         Some(name) => Edition::parse(name.trim())?,
         None => Edition::Waves,
     };
-    Some(primitive_shared::worldgen::WorldOrigin { planet_origin: (x, z), origin_degrees: degrees, landed, edition })
+    let seam = match lines.next().map(str::trim).and_then(|l| l.strip_prefix("seam")) {
+        // A seam line that does not read is a cut this build cannot place:
+        // no origin, as for an unknown edition, rather than a seam searched
+        // again somewhere else under the world's rafts.
+        Some(text) => Some(primitive_shared::worldgen::SeamPath::parse(text)?),
+        None => None,
+    };
+    Some(primitive_shared::worldgen::WorldOrigin { planet_origin: (x, z), origin_degrees: degrees, landed, edition, seam })
 }
 
 fn read_spawn(path: &std::path::Path) -> Option<(i32, i32)> {
@@ -1983,10 +2015,10 @@ mod origin_tests {
     fn a_saved_planet_world_reopens_with_the_same_origin_and_spawn_without_searching() {
         let dir = scratch("reopen");
         let landing = Some((-12.0, 100.0));
-        let (first, spawn) = laid_planet(7, Preset::Normal, Zone::Temperate, PlanetSize::Small, landing, Some(&dir));
+        let (first, spawn) = laid_planet(7, Preset::Normal, Zone::Temperate, PlanetSize::Small, landing, None, Some(&dir));
         assert!(dir.join(ORIGIN_FILE).is_file() && dir.join(SPAWN_FILE).is_file());
         let started = std::time::Instant::now();
-        let (again, spawn_again) = laid_planet(7, Preset::Normal, Zone::Temperate, PlanetSize::Small, landing, Some(&dir));
+        let (again, spawn_again) = laid_planet(7, Preset::Normal, Zone::Temperate, PlanetSize::Small, landing, None, Some(&dir));
         let took = started.elapsed();
         assert_eq!(again.origin(), first.origin());
         assert_eq!(spawn_again, spawn);
@@ -2004,7 +2036,7 @@ mod origin_tests {
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(dir.join("players.bin"), b"").unwrap();
         let landing = Some((45.0, 170.0));
-        let (gen, _) = laid_planet(7, Preset::Normal, Zone::Temperate, PlanetSize::Small, landing, Some(&dir));
+        let (gen, _) = laid_planet(7, Preset::Normal, Zone::Temperate, PlanetSize::Small, landing, None, Some(&dir));
         let old = WorldGen::with_planet(7, Preset::Normal, Zone::Temperate, primitive_shared::worldgen::Scale::Planet, PlanetSize::Small)
             .landed_at(45.0, 170.0);
         assert_eq!(gen.origin(), old.origin());
@@ -2018,7 +2050,7 @@ mod origin_tests {
         // planet world gets; the old search here hid the cut new worlds have
         // from every test of the date line.
         for landing in [None, Some((-12.0, 100.0))] {
-            let (gen, _) = laid_planet(7, Preset::Normal, Zone::Temperate, PlanetSize::Small, landing, None);
+            let (gen, _) = laid_planet(7, Preset::Normal, Zone::Temperate, PlanetSize::Small, landing, None, None);
             let new = WorldGen::laid_new(7, Preset::Normal, Zone::Temperate, primitive_shared::worldgen::Scale::Planet, PlanetSize::Small, landing);
             assert_eq!(gen.origin(), new.origin(), "landing {landing:?}");
         }
@@ -2032,6 +2064,7 @@ mod origin_tests {
             origin_degrees: 70,
             landed: Some((70.408_370_971_679_69, 81.445_777_893_066_4)),
             edition: primitive_shared::worldgen::Edition::Waves,
+            seam: None,
         };
         write_origin(&dir.join(ORIGIN_FILE), origin).unwrap();
         assert_eq!(read_origin(&dir.join(ORIGIN_FILE)), Some(origin));
@@ -2065,15 +2098,51 @@ mod origin_tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// **A globe's seam is the file's, not a search's**: the seam a world
+    /// was made with is written beside it and read back to the bit, and a
+    /// generator rebuilt from the file draws that seam and searches for
+    /// none -- the path here runs straight down a meridian, which no search
+    /// would lay through the land it crosses, so a search would be seen.
+    #[test]
+    fn a_globe_world_reads_its_seam_back_from_its_origin_file() {
+        use primitive_shared::worldgen::{Edition, Scale, SeamPath, WorldOrigin};
+        let dir = scratch("globe_seam");
+        let straight = SeamPath::parse(&format!("100 0 {}", "4".repeat(179))).expect("a seam line");
+        let origin = WorldOrigin {
+            planet_origin: (12_288, -2_048),
+            origin_degrees: 45,
+            landed: Some((45.0, 30.0)),
+            edition: Edition::Globe,
+            seam: Some(straight),
+        };
+        write_origin(&dir.join(ORIGIN_FILE), origin).unwrap();
+        let text = std::fs::read_to_string(dir.join(ORIGIN_FILE)).unwrap();
+        assert!(text.lines().nth(3).is_some_and(|l| l.starts_with("seam 100 0 4444")), "the seam is not the fourth line: {text}");
+        let read = read_origin(&dir.join(ORIGIN_FILE)).expect("the origin reads back");
+        assert_eq!(read, origin);
+        let started = std::time::Instant::now();
+        let gen = WorldGen::with_origin(7, Preset::Normal, Zone::Temperate, Scale::Planet, PlanetSize::Small, read);
+        let seam = gen.seam().expect("a globe has a seam");
+        assert_eq!(seam.path(), straight, "the generator drew another seam than its file's");
+        assert!((seam.longitude_at(30.0) - 100.5 / 360.0).abs() < 1e-12, "the kept seam is not where its file puts it");
+        assert_eq!(gen.origin(), origin, "the world would write back another origin than it read");
+        assert!(started.elapsed() < std::time::Duration::from_secs(2), "the seam was searched for: {:?}", started.elapsed());
+        // A seam line this build cannot read is no origin at all, as an
+        // unknown edition is: never a seam searched again elsewhere.
+        std::fs::write(dir.join(ORIGIN_FILE), text.replace("seam 100 0 4", "seam 100 0 9")).unwrap();
+        assert_eq!(read_origin(&dir.join(ORIGIN_FILE)), None);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     #[test]
     fn a_new_planet_is_drawn_by_the_newest_edition_and_an_old_save_by_the_first() {
-        let (new, _) = laid_planet(7, Preset::Normal, Zone::Temperate, PlanetSize::Small, None, None);
+        let (new, _) = laid_planet(7, Preset::Normal, Zone::Temperate, PlanetSize::Small, None, None, None);
         // The newest, or what `PRIMITIVE_EDITION` names for a run that set it.
         assert_eq!(new.edition(), primitive_shared::worldgen::Edition::for_new_worlds());
         let dir = scratch("old_edition");
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(dir.join("edits.bin"), b"").unwrap();
-        let (old, _) = laid_planet(7, Preset::Normal, Zone::Temperate, PlanetSize::Small, None, Some(&dir));
+        let (old, _) = laid_planet(7, Preset::Normal, Zone::Temperate, PlanetSize::Small, None, None, Some(&dir));
         assert_eq!(old.edition(), primitive_shared::worldgen::Edition::Waves);
         let _ = std::fs::remove_dir_all(&dir);
     }

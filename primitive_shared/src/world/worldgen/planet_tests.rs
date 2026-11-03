@@ -740,7 +740,7 @@ fn a_world_rebuilt_from_its_origin_is_the_same_world_and_needs_no_search() {
         Scale::Planet,
         PlanetSize::Earth,
         Some((70.4, 81.4)),
-        Some(WorldOrigin { planet_origin: (3_000_000, 1_000_000), origin_degrees: 70, landed: Some((70.4, 81.4)), edition: super::Edition::Waves }),
+        Some(WorldOrigin { planet_origin: (3_000_000, 1_000_000), origin_degrees: 70, landed: Some((70.4, 81.4)), edition: super::Edition::Waves, seam: None }),
     );
     let took = started.elapsed();
     assert!(took < std::time::Duration::from_millis(200), "a client built its generator from Welcome in {took:?}");

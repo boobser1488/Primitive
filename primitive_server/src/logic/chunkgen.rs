@@ -67,7 +67,7 @@
 //! all, so no amount of terrain can delay a snapshot, a keepalive or a
 //! block update -- which was the other half of the original problem.
 
-use std::collections::{BinaryHeap, HashSet};
+use std::collections::{BinaryHeap, HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 
@@ -108,10 +108,24 @@ impl PartialOrd for Wanted {
 #[derive(Default)]
 struct Queue {
     heap: BinaryHeap<Wanted>,
-    /// What is in the heap. A heap cannot be searched, and without this
-    /// a player walking back and forth over a border would queue the
-    /// same chunk once a tick forever.
-    queued: HashSet<ChunkPos>,
+    /// What is in the heap, and how near the nearest who wants it is. A
+    /// heap cannot be searched, and without this a player walking back
+    /// and forth over a border would queue the same chunk once a tick
+    /// forever.
+    ///
+    /// **The distance is the one that counts, and a nearer ask moves a
+    /// chunk up.** The queue used to keep whatever distance a chunk was
+    /// first asked at, and to keep it after nobody wanted it: a player who
+    /// teleported found the chunks round where they had stood -- asked
+    /// for at a distance of nought -- generated before the ones under
+    /// their feet, eighty of them with two workers of a debug build, and
+    /// the world round them did not arrive for the better part of a
+    /// minute (the globe's eightieth-parallel scenario, which timed out).
+    /// Now a nearer ask pushes a second entry and the worker skips the one
+    /// whose distance is no longer the map's; a chunk the asker has walked
+    /// away from is forgotten (`forget`), and asked for again next tick by
+    /// anyone else who still wants it.
+    queued: HashMap<ChunkPos, i64>,
     /// What a worker has taken and not yet published. Kept separate from
     /// `queued` so a request that arrives mid-generation is dropped
     /// rather than re-queued behind the worker already doing it.
@@ -219,11 +233,11 @@ impl ChunkService {
         if queue.stopping {
             return;
         }
-        if queue.queued.contains(&pos) || queue.in_flight.contains(&pos) {
+        if queue.in_flight.contains(&pos) || queue.queued.get(&pos).is_some_and(|&was| was <= distance) {
             self.deduplicated.fetch_add(1, Ordering::Relaxed);
             return;
         }
-        queue.queued.insert(pos);
+        queue.queued.insert(pos, distance);
         queue.heap.push(Wanted { distance, pos });
         // Over the cap: throw away the furthest thing in the queue,
         // which may be the entry that was just pushed. `BinaryHeap` has
@@ -232,6 +246,8 @@ impl ChunkService {
         // then only once per further request.
         if queue.heap.len() > MAX_QUEUED {
             let mut all: Vec<Wanted> = queue.heap.drain().collect();
+            // The entries a nearer ask or a `forget` left behind first.
+            all.retain(|w| queue.queued.get(&w.pos) == Some(&w.distance));
             // Nearest first, so the tail is the furthest.
             all.sort_by_key(|w| w.distance);
             for far in all.drain(MAX_QUEUED..) {
@@ -256,7 +272,7 @@ impl ChunkService {
             return;
         }
         for (pos, distance) in wanted {
-            if queue.queued.contains(&pos) || queue.in_flight.contains(&pos) {
+            if queue.in_flight.contains(&pos) || queue.queued.get(&pos).is_some_and(|&was| was <= distance) {
                 self.deduplicated.fetch_add(1, Ordering::Relaxed);
                 continue;
             }
@@ -268,12 +284,14 @@ impl ChunkService {
                 self.deduplicated.fetch_add(1, Ordering::Relaxed);
                 continue;
             }
-            queue.queued.insert(pos);
+            queue.queued.insert(pos, distance);
             queue.heap.push(Wanted { distance, pos });
             woke += 1;
         }
         if queue.heap.len() > MAX_QUEUED {
             let mut all: Vec<Wanted> = queue.heap.drain().collect();
+            // The entries a nearer ask or a `forget` left behind first.
+            all.retain(|w| queue.queued.get(&w.pos) == Some(&w.distance));
             all.sort_by_key(|w| w.distance);
             for far in all.drain(MAX_QUEUED..) {
                 queue.queued.remove(&far.pos);
@@ -285,6 +303,15 @@ impl ChunkService {
         for _ in 0..woke.min(64) {
             self.work.notify_one();
         }
+    }
+
+    /// **Nobody who asked for it wants it any more**: taken off the queue,
+    /// unless a worker has it already. A chunk pump calls this for what its
+    /// player walked or was carried away from; another player who still
+    /// wants it asks again on the pump's next tick. See `Queue::queued`.
+    pub fn forget(&self, pos: ChunkPos) {
+        let mut queue = self.queue.lock().unwrap_or_else(|e| e.into_inner());
+        queue.queued.remove(&pos);
     }
 
     /// The chunk if it is ready, generating it here and now if the pool
@@ -315,7 +342,7 @@ impl ChunkService {
     pub fn stats(&self) -> ChunkServiceStats {
         let queue = self.queue.lock().unwrap_or_else(|e| e.into_inner());
         ChunkServiceStats {
-            queued: queue.heap.len(),
+            queued: queue.queued.len(),
             in_flight: queue.in_flight.len(),
             workers: self
                 .workers
@@ -363,6 +390,10 @@ impl ChunkService {
                         return;
                     }
                     if let Some(wanted) = queue.heap.pop() {
+                        // An entry a nearer ask or a `forget` left behind.
+                        if queue.queued.get(&wanted.pos) != Some(&wanted.distance) {
+                            continue;
+                        }
                         queue.queued.remove(&wanted.pos);
                         queue.in_flight.insert(wanted.pos);
                         break wanted.pos;

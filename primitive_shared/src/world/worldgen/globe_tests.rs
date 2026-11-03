@@ -3,7 +3,7 @@
 //! the ball, and every older edition drawn to the block as it was.
 //!
 //! The maps of a globe beside the cylinder it was are `globe_maps_of_one_seed`
-//! (ignored, run by hand): `target/globe/step2b/`.
+//! (ignored, run by hand): `target/globe/step2c/`.
 
 use super::planet::BALL_GAIN;
 use super::scale::{SLOW_BASIN, SLOW_HIGHLAND, SLOW_RAIN, SLOW_SAND, SLOW_WEATHER};
@@ -115,7 +115,18 @@ fn the_sphere_read_slow_fields_keep_the_planes_distribution() {
         report += &format!("{name:<28} cylinder {:>6.2}%  ball {:>6.2}%\n", 100.0 * cylinder[i], 100.0 * ball[i]);
     }
     println!("{report}");
-    for (i, &(_, name, _, _)) in CUTS.iter().enumerate() {
+    for (i, &(field, name, _, _)) in CUTS.iter().enumerate() {
+        // **Not the basin.** It is the plates', not a noise field with a
+        // gain, and its share is the ground's on the ball: since the plates
+        // were laid on the ball and their chart shortened to keep the
+        // cylinder's land (`plates::BALL_REACH`, step 2c), the land between
+        // seventy south and seventy north is 29% here against the
+        // cylinder's 38%, whose flat supercontinent crowds those latitudes.
+        // `a_globes_plates_still_have_margins_sutures_ranges_and_rift_coasts`
+        // holds the land to the cylinder's, over the whole planet.
+        if field == SLOW_BASIN {
+            continue;
+        }
         // Two and a half points, or a fifth of a share that is small: the
         // seeds' own scatter at this many samples is about one point.
         let allowed = 0.025f64.max(0.2 * cylinder[i]);
@@ -222,7 +233,7 @@ fn a_globes_landing_keeps_the_longitude_the_search_read() {
             Zone::Temperate,
             Scale::Planet,
             PlanetSize::Small,
-            WorldOrigin { planet_origin: (px, pz), origin_degrees: 45, landed: None, edition: Edition::Globe },
+            WorldOrigin { planet_origin: (px, pz), origin_degrees: 45, landed: None, edition: Edition::Globe, seam: None },
         );
         assert!((laid.longitude_lap(f64::from(px), pz) - found).abs() < 1e-9, "at {latitude}, {longitude}");
         // To a hair, not to the bit: the rain shadow's walk upwind lands on
@@ -235,7 +246,7 @@ fn a_globes_landing_keeps_the_longitude_the_search_read() {
         // ...and home is not sheared: a column a hundred blocks east of the
         // origin is a hundred blocks of its own ring east of it.
         let east = laid.longitude_lap(f64::from(px + 100), pz) - found;
-        assert!((east.rem_euclid(1.0) - 100.0 / laid.ring_of(pz)).abs() < 1e-9);
+        assert!((east.rem_euclid(1.0) - 100.0 / laid.parallel_of(pz)).abs() < 1e-9);
     }
 }
 
@@ -354,14 +365,18 @@ fn a_globes_plates_still_have_margins_sutures_ranges_and_rift_coasts() {
 }
 
 /// The overview of one seed as a globe and as the cylinder it was, side by
-/// side as pictures, for a person to look at: `target/globe/step2b/`.
+/// side as pictures, for a person to look at: `target/globe/step2c/`, each
+/// name begun with `GLOBE_TAG` (a before and an after of one change). The
+/// great rivers' links are drawn over the overview in blue, deeper for a
+/// bigger basin, where the lattice laid them.
 /// `cargo test -p primitive_shared --lib globe_maps -- --ignored`
 #[test]
 #[ignore = "pictures, run by hand"]
 fn globe_maps_of_one_seed() {
-    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../target/globe/step2b");
-    std::fs::create_dir_all(&dir).expect("target/globe/step2b");
+    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../target/globe/step2c");
+    std::fs::create_dir_all(&dir).expect("target/globe/step2c");
     let seed = std::env::var("GLOBE_SEED").ok().and_then(|s| s.parse().ok()).unwrap_or(1u32);
+    let tag = std::env::var("GLOBE_TAG").unwrap_or_else(|_| "now".to_owned());
     for (name, edition) in [("catchments", Edition::Catchments), ("globe", Edition::Globe)] {
         let gen = planet(seed, edition);
         let (columns, rows) = (720usize, 360usize);
@@ -377,7 +392,32 @@ fn globe_maps_of_one_seed() {
                 picture.put_pixel(column as u32, row as u32, image::Rgb(colour));
             }
         }
-        picture.save(dir.join(format!("overview_{name}_seed{seed}.png"))).expect("png");
+        // The great rivers: a link's ends in the lattice's frame, taken to
+        // the overview's longitude and latitude (`trunks`, "On a globe").
+        let lap = f64::from(gen.circumference().unwrap());
+        let pixel = |(x, z): (f64, f64)| {
+            let longitude = x.rem_euclid(lap) / lap * 360.0 - 180.0;
+            let latitude = gen.degrees_north(z.round() as i32);
+            ((longitude + 180.0) / 360.0 * columns as f64, (90.0 - latitude) / 180.0 * rows as f64)
+        };
+        let links = gen.trunk_links();
+        for &(from, to, km2) in &links {
+            let (a, b) = (pixel(from), pixel(to));
+            if (a.0 - b.0).abs() > columns as f64 / 2.0 {
+                continue;
+            }
+            let deep = (km2 / 24.0).clamp(0.0, 1.0);
+            let colour = [(40.0 * (1.0 - deep)) as u8, (110.0 * (1.0 - deep)) as u8, (255.0 - 90.0 * deep) as u8];
+            for step in 0..=16 {
+                let t = f64::from(step) / 16.0;
+                let (px, py) = (a.0 + (b.0 - a.0) * t, a.1 + (b.1 - a.1) * t);
+                if (0.0..columns as f64).contains(&px) && (0.0..rows as f64).contains(&py) {
+                    picture.put_pixel(px as u32, py as u32, image::Rgb(colour));
+                }
+            }
+        }
+        println!("{tag} {name} seed {seed}: {} links of great river", links.len());
+        picture.save(dir.join(format!("{tag}_overview_{name}_seed{seed}.png"))).expect("png");
         // The globe as it lies on the walked map: each row its ring wide,
         // centred on the landing meridian (the sinusoidal projection).
         if edition == Edition::Globe {
@@ -386,7 +426,7 @@ fn globe_maps_of_one_seed() {
             for row in 0..rows {
                 let latitude = 90.0 - (row as f64 + 0.5) * 180.0 / rows as f64;
                 let (_, pz) = gen.column_at(lap, latitude, 0.0);
-                let ring = gen.ring_of(pz) / f64::from(lap.circumference());
+                let ring = gen.parallel_of(pz) / f64::from(lap.circumference());
                 for column in 0..columns {
                     let x = (column as f64 + 0.5) / columns as f64 - 0.5;
                     if x.abs() > ring / 2.0 {
@@ -398,8 +438,67 @@ fn globe_maps_of_one_seed() {
                     walked.put_pixel(column as u32, row as u32, image::Rgb(map.at(source.min(columns - 1), row).colour()));
                 }
             }
-            walked.save(dir.join(format!("walked_globe_seed{seed}.png"))).expect("png");
+            walked.save(dir.join(format!("{tag}_walked_globe_seed{seed}.png"))).expect("png");
         }
+    }
+}
+
+/// **Pictures of the seam** (step 3): the globe's overview with the seam
+/// drawn in red over it, and the walked map -- each row its ring, centred
+/// on home -- with the cut each row of chunks is read from in red.
+/// `cargo test -p primitive_shared --lib globe_seam_maps -- --ignored`
+/// (`GLOBE_SEEDS=1,2,1337` for the seeds).
+#[test]
+#[ignore = "pictures, run by hand"]
+fn globe_seam_maps() {
+    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../target/globe/step3");
+    std::fs::create_dir_all(&dir).expect("target/globe/step3");
+    let seeds: Vec<u32> = std::env::var("GLOBE_SEEDS")
+        .ok()
+        .map(|s| s.split(',').filter_map(|s| s.trim().parse().ok()).collect())
+        .unwrap_or_else(|| SEAM_SEEDS.to_vec());
+    for seed in seeds {
+        let gen = planet(seed, Edition::Globe);
+        let lap = gen.lap().expect("a planet");
+        let seam = gen.seam().expect("a seam");
+        let (columns, rows) = (720usize, 360usize);
+        let map = gen.planet_overview(columns, rows).expect("a planet");
+        let red = image::Rgb([230, 20, 20]);
+        let mut picture = image::RgbImage::new(columns as u32, rows as u32);
+        for row in 0..rows {
+            for column in 0..columns {
+                picture.put_pixel(column as u32, row as u32, image::Rgb(map.at(column, row).colour()));
+            }
+            let latitude = 90.0 - (row as f64 + 0.5) * 180.0 / rows as f64;
+            let column = (seam.longitude_at(latitude) * columns as f64) as u32;
+            picture.put_pixel(column.min(columns as u32 - 1), row as u32, red);
+        }
+        picture.save(dir.join(format!("overview_seam_seed{seed}.png"))).expect("png");
+        let origin = gen.planet_origin().0;
+        let mut walked = image::RgbImage::from_pixel(columns as u32, rows as u32, image::Rgb([0, 0, 0]));
+        for row in 0..rows {
+            let latitude = 90.0 - (row as f64 + 0.5) * 180.0 / rows as f64;
+            let (_, pz) = gen.column_at(lap, latitude, 0.0);
+            let ring = gen.parallel_of(pz);
+            let share = ring / f64::from(lap.circumference());
+            for column in 0..columns {
+                let x = (column as f64 + 0.5) / columns as f64 - 0.5;
+                if x.abs() > share / 2.0 {
+                    continue;
+                }
+                // Home is at the middle; a walked column's longitude is
+                // home's and its share of the ring east of it.
+                let longitude = gen.longitude_lap(f64::from(origin) + x * f64::from(lap.circumference()), pz);
+                let source = (longitude * columns as f64).floor() as usize;
+                walked.put_pixel(column as u32, row as u32, image::Rgb(map.at(source.min(columns - 1), row).colour()));
+            }
+            // The cut, in the ring centred on home.
+            let east = (f64::from(gen.cut_column(pz) - origin) / ring + 0.5).rem_euclid(1.0) - 0.5;
+            let column = ((east * share + 0.5) * columns as f64) as u32;
+            walked.put_pixel(column.min(columns as u32 - 1), row as u32, red);
+        }
+        walked.save(dir.join(format!("walked_seam_seed{seed}.png"))).expect("png");
+        println!("seed {seed}: the seam drowned {} cells", seam.drowned());
     }
 }
 
@@ -436,9 +535,10 @@ fn the_polar_caps_edge_has_no_step_at_the_meridian_opposite_home() {
     for tenth in 600..880 {
         let latitude = f64::from(tenth) / 10.0;
         let (_, pz) = globe.column_at(lap, latitude, 0.0);
-        let ring = globe.ring_of(pz);
         // The far meridian of `planet_only`'s origin at column nought: half
-        // a ring either way, a block apart on the ball.
+        // the parallel either way (`parallel_of`, what longitude is read
+        // over), a block apart on the ball.
+        let ring = globe.parallel_of(pz);
         let (east, west) = ((ring / 2.0).floor() as i32 - 1, -((ring / 2.0).floor() as i32));
         let (a, b) = (globe.polar_cap(east, pz), globe.polar_cap(west, pz));
         worst = worst.max((a - b).abs());
@@ -446,6 +546,107 @@ fn the_polar_caps_edge_has_no_step_at_the_meridian_opposite_home() {
     }
     assert!(seen > 0);
     assert!(worst < 0.2, "the cap steps by {worst:.2} of the sheet across the far meridian");
+}
+
+/// **The great rivers on a globe's lattice all reach the sea, and the
+/// lattice is the ball's** (`trunks`, "On a globe"), on two small globes:
+///
+/// * from every node a great river is drawn from, the walk down its links
+///   ends in the sea, the country only growing;
+/// * every node reads its country at its own row's column of its longitude,
+///   within half that row's ring of the landing meridian -- laid at columns
+///   of the equator's lap, a node past half a ring read a longitude another
+///   node had already read;
+/// * the lattice's cells count the ball's ground: all of them together are
+///   the sphere's area, 2/π of the cylinder's, to a percent;
+/// * a column a player stands on at the middle of a drawn link -- the river's
+///   own line, taken back through the bend and into the walked grid -- is
+///   told it stands in that river (`trunk_reach`), so the way in through a
+///   column's longitude finds the line the frame laid.
+#[test]
+fn the_great_rivers_on_the_sphere_lattice_all_reach_the_sea() {
+    for seed in [1, 2] {
+        let globe = planet(seed, Edition::Globe);
+        let nodes = globe.trunk_nodes();
+        let links = globe.trunk_links();
+        let (mut mouths_seen, mut rivers) = (std::collections::HashSet::new(), 0);
+        for (start, &(_, sea, drawn, _)) in nodes.iter().enumerate() {
+            if !drawn {
+                continue;
+            }
+            rivers += 1;
+            assert!(!sea, "seed {seed}: a great river drawn from the sea at node {start}");
+            let mut at = start;
+            for _ in 0..nodes.len() {
+                let (down, sea, drawn, area) = nodes[at];
+                if sea {
+                    mouths_seen.insert(at);
+                    break;
+                }
+                assert!(drawn, "seed {seed}: the great river from node {start} stops on land at {at}");
+                let next = down.expect("land that drains nowhere");
+                assert!(nodes[next].3 > area, "seed {seed}: the country under a great river shrank at {next}");
+                at = next;
+            }
+            assert!(nodes[at].1, "seed {seed}: the great river from node {start} runs in a ring");
+        }
+        assert!(rivers >= 40, "seed {seed}: only {rivers} links of great river on a globe");
+        assert!(mouths_seen.len() >= 4, "seed {seed}: the great rivers reach the sea at {} places", mouths_seen.len());
+
+        let origin = globe.planet_origin().0;
+        for &(from, _, _) in &links {
+            let column = globe.trunk_column(from.0, from.1);
+            let half = globe.parallel_of(from.1.round() as i32) / 2.0;
+            assert!(
+                f64::from(column - origin).abs() <= half + 1.0,
+                "seed {seed}: a node at {from:?} reads column {column}, past half its ring ({half:.0}) from home"
+            );
+        }
+
+        // Every node's own count ends in exactly one node that drains
+        // nowhere (the sea and the ice), so those hold the planet's whole.
+        let total: f64 = nodes.iter().filter(|n| n.0.is_none()).map(|n| f64::from(n.3)).sum();
+        let ball = total / nodes.len() as f64 / f64::from(super::trunks::GLOBE_UNIT);
+        assert!(
+            (ball / std::f64::consts::FRAC_2_PI - 1.0).abs() < 0.01,
+            "seed {seed}: the lattice counts {ball:.4} of the cylinder's ground, the ball is {:.4}",
+            std::f64::consts::FRAC_2_PI
+        );
+
+        let (_, spacing) = globe.trunk_mouths();
+        let (mut asked, mut worst) = (0, 0.0f64);
+        for &(from, to, _) in links.iter().step_by(3).take(300) {
+            let middle = (0.5 * (from.0 + to.0), 0.5 * (from.1 + to.1));
+            let (x, z) = globe.trunk_unbend(spacing, middle.0, middle.1);
+            let (gx, gz) = (globe.trunk_column(x, z), z.round() as i32);
+            let reach = globe
+                .trunk_reach(gx, gz)
+                .unwrap_or_else(|| panic!("seed {seed}: no great river at the middle of the link from {from:?}"));
+            worst = worst.max(reach.distance);
+            asked += 1;
+        }
+        println!("seed {seed}: {rivers} links, {} mouths, {asked} middles asked, the farthest {worst:.1} blocks off", mouths_seen.len());
+        assert!(asked >= 30, "seed {seed}: only {asked} links asked");
+        assert!(worst < 4.0, "seed {seed}: a column on a link's middle is {worst:.1} blocks from its river");
+    }
+}
+
+/// **What the great rivers' lattice costs to build**, Small and Earth, on
+/// the globe beside the cylinder, the four built one after another in one
+/// process: the plan's "trunk-lattice times" for step 2c, without the
+/// chunks `globe_costs_side_by_side` also draws.
+/// `cargo test -p primitive_shared --lib globe_trunk_lattice -- --ignored --nocapture`
+#[test]
+#[ignore = "a measurement, run by hand"]
+fn globe_trunk_lattice_costs() {
+    for size in [PlanetSize::Small, PlanetSize::Earth] {
+        for edition in [Edition::Catchments, Edition::Globe, Edition::Catchments, Edition::Globe] {
+            let gen = WorldGen::planet_only(1337, Preset::Normal, Zone::Temperate, size).in_edition(edition);
+            let started = std::time::Instant::now();
+            let _ = gen.drainage_fresh();
+            println!("{size:?} {edition:?}: trunk lattice {:.2} s", started.elapsed().as_secs_f64());
+        }
+    }
 }
 
 /// **What the globe costs, beside the cylinder**, for the plan's
@@ -513,4 +714,316 @@ fn globe_costs_side_by_side() {
         }
     }
     println!("{report}");
+}
+
+/// The seeds the seam is held to: two of the maps' and the strait test's.
+const SEAM_SEEDS: [u32; 3] = [1, 2, 1337];
+
+/// The rows of a globe the seam tests cross: every half degree between the
+/// caps, as planet rows.
+fn seam_rows(gen: &WorldGen) -> Vec<i32> {
+    let lap = gen.lap().expect("a planet");
+    let cap = super::planet::POLAR_CAP.0;
+    (0..(4.0 * cap) as i32)
+        .map(|i| f64::from(i) * 0.5 - cap + 0.25)
+        .map(|latitude| super::planet::planet_column_for_tests(lap, latitude, 0.0).1)
+        .collect()
+}
+
+/// The ground a chunk draws at a planet column, before its rivers: read in
+/// the copy of the ring the chunks are drawn from (`round_from_cut`), off
+/// the slow lattice as a chunk reads it.
+fn drawn_ground(gen: &WorldGen, px: i32, pz: i32) -> f64 {
+    gen.land_before_rivers(gen.round_from_cut(px, pz), pz).0
+}
+
+/// Whether a chunk draws land there, the polar ice not counted: the cap,
+/// the pack and the floes are read on the ball, the same on either side
+/// of a cut (`WorldGen::ground_for_the_seam`).
+fn drawn_land(gen: &WorldGen, px: i32, pz: i32) -> bool {
+    let px = gen.round_from_cut(px, pz);
+    drawn_ground(gen, px, pz) > f64::from(SEA_LEVEL) && gen.polar_cap(px, pz) <= 0.0
+}
+
+/// **The seam runs from ice to ice under open water** (`seam`): found
+/// without a drowned cell, and at every half degree between the caps the
+/// columns either side of the cut -- the last of the ring and the first --
+/// are sea, as the chunks draw them.
+#[test]
+fn the_seam_runs_from_ice_to_ice_under_open_water() {
+    for seed in SEAM_SEEDS {
+        let gen = planet(seed, Edition::Globe);
+        let started = std::time::Instant::now();
+        let seam = gen.seam().expect("a globe has a seam");
+        println!("seed {seed}: the seam found in {:.2} s", started.elapsed().as_secs_f64());
+        assert_eq!(seam.drowned(), 0, "seed {seed}: the seam had to cross {} cells of land", seam.drowned());
+        assert!(gen.seam() == Some(seam.clone()), "seed {seed}: a second ask found another seam");
+        let origin = gen.planet_origin().0;
+        for pz in seam_rows(&gen) {
+            let cut = gen.cut_column(pz);
+            assert_eq!(cut.rem_euclid(CHUNK_SIZE_X as i32), 0, "seed {seed}: row {pz}'s cut {cut} is not on a chunk edge");
+            let ring = gen.ring_of(pz) as i32;
+            assert!(cut <= origin && origin < cut + ring, "seed {seed}: row {pz}'s ring from {cut} does not hold home {origin}");
+            for px in [cut - 1, cut] {
+                assert!(
+                    !drawn_land(&gen, px, pz),
+                    "seed {seed}: the ground at {px},{pz} beside the cut stands at {:.1}, over the sea",
+                    drawn_ground(&gen, px, pz)
+                );
+            }
+        }
+    }
+}
+
+/// **No land stands within a kilometre of the seam**, either side, along
+/// its parallel, as the chunks draw it -- the copy east of the cut and the
+/// copy a ring round on its west.
+#[test]
+fn no_land_stands_within_a_kilometre_of_the_seam() {
+    for seed in SEAM_SEEDS {
+        let gen = planet(seed, Edition::Globe);
+        let seam = gen.seam().expect("a globe has a seam");
+        let (mut asked, mut nearest) = (0, f64::INFINITY);
+        for pz in seam_rows(&gen) {
+            // The seam's own line, not the chunk edge the cut is moved to.
+            let line = gen.column_of_longitude(seam.longitude_at(gen.degrees_north(pz)), pz).floor() as i32;
+            for step in -20..=20 {
+                asked += 1;
+                if drawn_land(&gen, line + step * 50, pz) {
+                    nearest = nearest.min(f64::from(step.abs() * 50));
+                }
+            }
+        }
+        println!("seed {seed}: {asked} columns asked, the nearest land {nearest} blocks from the seam");
+        assert!(nearest.is_infinite(), "seed {seed}: land stands {nearest} blocks from the seam");
+    }
+}
+
+/// **A great river half a ring from home lies in its valley**: the country
+/// the chunks read under a link far from home -- the slow lattice's blend
+/// -- is the country the lattice laid the river on, the slow fields exact.
+/// On the walked grid the blend read the far side of the planet through
+/// the shear, and a sea node there read forty blocks of land (step 2c); in
+/// longitude (`scale::slow_in_longitude`) the two agree at every distance
+/// from home.
+#[test]
+fn a_great_river_half_a_ring_from_home_lies_in_its_valley() {
+    for seed in [1, 2] {
+        let gen = planet(seed, Edition::Globe);
+        let origin = gen.planet_origin().0;
+        // Near home and far from it: the blend is a blend at home too, and
+        // what the shear did was make it worse with distance.
+        let (mut near, mut far) = ((0, 0.0f64), (0, 0.0f64));
+        for (from, to, _) in gen.trunk_links() {
+            let middle = (0.5 * (from.0 + to.0), 0.5 * (from.1 + to.1));
+            let (gx, gz) = (gen.trunk_column(middle.0, middle.1), middle.1.round() as i32);
+            let away = f64::from(gx - origin).abs() / gen.ring_of(gz);
+            let blended = gen.broad_ground(gx, gz);
+            let exact = gen.with_exact_slow_forgotten(gx, gz, || gen.broad_ground(gx, gz));
+            let off = (blended - exact).abs();
+            let side = if away >= 0.35 {
+                &mut far
+            } else if away < 0.15 {
+                &mut near
+            } else {
+                continue;
+            };
+            *side = (side.0 + 1, side.1.max(off));
+        }
+        println!(
+            "seed {seed}: the blend at most {:.2} blocks off the exact ground at {} links near home, {:.2} at {} far from it",
+            near.1, near.0, far.1, far.0
+        );
+        assert!(far.0 >= 20 && near.0 >= 5, "seed {seed}: only {} links far from home, {} near", far.0, near.0);
+        assert!(
+            far.1 <= 2.0 * near.1.max(2.0),
+            "seed {seed}: far from home the chunks read a great river's country {:.1} blocks off, at home {:.1}",
+            far.1,
+            near.1
+        );
+    }
+}
+
+/// Where a coast crosses each row of blocks from `pz` to `pz + rows`,
+/// followed from a crossing found near column `px` on the first row: the
+/// column at which the drawn ground goes from one side of the sea to the
+/// other the same way as at the start, nearest the row before's. `None`
+/// when there is no crossing near `px`, or the coast is lost (it turned
+/// along the rows, or ran into an inlet wider than the window).
+fn coast_by_row(gen: &WorldGen, px: i32, pz: i32, rows: i32) -> Option<Vec<i32>> {
+    coast_by_row_on(|x, z| drawn_ground(gen, x, z) > f64::from(SEA_LEVEL), px, pz, rows)
+}
+
+/// `coast_by_row` over any reading of the land at a column and a row.
+fn coast_by_row_on(land: impl Fn(i32, i32) -> bool, px: i32, pz: i32, rows: i32) -> Option<Vec<i32>> {
+    const WINDOW: i32 = 96;
+    // The first crossing east of `px - 2000`, every 16 blocks, then to the
+    // block row by row.
+    let mut at = None;
+    let mut last = land(px - 2_000, pz);
+    for x in ((px - 2_000)..(px + 2_000)).step_by(16) {
+        let here = land(x + 16, pz);
+        if here != last {
+            at = Some((x, here));
+            break;
+        }
+        last = here;
+    }
+    let (mut x, east_is_land) = at?;
+    let mut coast = Vec::with_capacity(rows as usize);
+    for z in pz..pz + rows {
+        let crossing = ((x - WINDOW)..(x + WINDOW))
+            .filter(|&c| land(c, z) != east_is_land && land(c + 1, z) == east_is_land)
+            .min_by_key(|&c| (c - x).abs())?;
+        coast.push(crossing);
+        x = crossing;
+    }
+    Some(coast)
+}
+
+/// **How far a coast steps sideways at a chunk row's edge, beyond its own
+/// slope**: for each edge between two rows of blocks that lie in two chunk
+/// rows, the jump across it less the mean of the jumps one row either side;
+/// the median of those over the edges. A staircase is a step at every edge
+/// and none between; a lean is the same jump at both.
+fn step_at_chunk_rows(coast: &[i32], first_row: i32) -> f64 {
+    let jump = |i: usize| f64::from(coast[i + 1] - coast[i]);
+    let mut steps: Vec<f64> = (1..coast.len() - 2)
+        .filter(|&i| (first_row + i as i32 + 1).rem_euclid(CHUNK_SIZE_Z as i32) == 0)
+        .map(|i| (jump(i) - 0.5 * (jump(i - 1) + jump(i + 1))).abs())
+        .collect();
+    steps.sort_by(f64::total_cmp);
+    steps[steps.len() / 2]
+}
+
+/// **A coast half a ring from home runs without a step at a chunk row**
+/// (`planet::parallel_of`). A row's longitude used to be its column over
+/// the chunk row's ring, which jumps by a chunk or more from one chunk row
+/// to the next, and a coast 16.7 km east of home at fifty degrees north
+/// stood as a staircase of 32-block steps, one every sixteen rows (step 5's
+/// map). Read over the parallel through each row of blocks, the coast far
+/// from home steps at a chunk row's edge no more than one at home does, to
+/// two blocks.
+#[test]
+fn a_coast_half_a_ring_from_home_runs_without_a_step_at_a_chunk_row() {
+    let gen = planet(1, Edition::Globe);
+    let lap = gen.lap().expect("a planet");
+    let origin = gen.planet_origin().0;
+    // Eight chunk rows of coast, the first row a chunk row's first.
+    let rows = 8 * CHUNK_SIZE_Z as i32;
+    let find = |shares: &[f64]| {
+        for latitude in [50.0, 45.0, 40.0, 55.0, 35.0, -40.0, -50.0, 30.0, 60.0] {
+            for &share in shares {
+                let (_, pz) = gen.column_at(lap, latitude, 0.0);
+                let pz = pz.div_euclid(CHUNK_SIZE_Z as i32) * CHUNK_SIZE_Z as i32;
+                let px = origin + (share * gen.parallel_of(pz)) as i32;
+                // On home's side of the cut: the copy the chunks draw.
+                if gen.round_from_cut(px - 2_100, pz) != px - 2_100 || gen.round_from_cut(px + 2_100, pz) != px + 2_100 {
+                    continue;
+                }
+                if let Some(coast) = coast_by_row(&gen, px, pz, rows) {
+                    return Some((latitude, share, pz, coast));
+                }
+            }
+        }
+        None
+    };
+    let (latitude, share, pz, near) = find(&[0.0, 0.03, -0.03, 0.06, -0.06]).expect("a coast near home");
+    let near_step = step_at_chunk_rows(&near, pz);
+    println!("near home: {latitude} degrees, {share} of the parallel out: the coast steps {near_step:.1} blocks at a chunk row");
+    let (latitude, share, pz, far) = find(&[0.45, -0.45, 0.4, -0.4, 0.35, -0.35]).expect("a coast far from home");
+    let far_step = step_at_chunk_rows(&far, pz);
+    println!("far from home: {latitude} degrees, {share} of the parallel out: the coast steps {far_step:.1} blocks at a chunk row");
+    println!("the far coast, row by row: {far:?}");
+    assert!(
+        far_step <= near_step + 2.0,
+        "{share} of the parallel from home at {latitude} degrees the coast steps {far_step:.1} blocks at every chunk row, at home {near_step:.1}"
+    );
+}
+
+/// **A drawn column's longitude takes it back to the same column**: every
+/// block of a row read at its longitude (`round_from_cut`, then
+/// `longitude_lap`) and that longitude's drawn column
+/// (`drawn_column_of_longitude`) are one column, across the whole ring
+/// from the cut but for the blocks at the cut where the ring and the
+/// parallel disagree; and `coordinates_of` and `world_column_at` are each
+/// other's inverse there to a block, as the orbit's picker needs.
+#[test]
+fn a_globes_column_and_its_longitude_take_each_other_back_to_the_block() {
+    let gen = planet(1, Edition::Globe);
+    let wrap = gen.wrap();
+    let mut asked = 0;
+    for latitude in (-7..=7).map(|i| f64::from(i) * 10.0 + 3.0) {
+        let (_, pz) = gen.column_at(gen.lap().unwrap(), latitude, 0.0);
+        let cut = gen.cut_column(pz);
+        let ring = gen.ring_of(pz) as i32;
+        let margin = (gen.ring_of(pz) - gen.parallel_of(pz)).abs().ceil() as i32 + 2;
+        for step in 0..200 {
+            let px = cut + margin + (ring - 2 * margin) * step / 199;
+            let longitude = gen.longitude_lap(f64::from(px), pz);
+            let back = gen.drawn_column_of_longitude(longitude, pz).round() as i32;
+            assert_eq!(back, px, "row {pz} ({latitude} degrees): column {px} came back as {back}");
+            let (x, z) = gen.off_planet(px, pz);
+            let (lat, lon) = gen.coordinates_of(x, z).expect("a planet");
+            let (bx, bz) = gen.world_column_at(lat, lon).expect("a planet");
+            assert_eq!(bz, z, "row {pz} ({latitude} degrees): came back in another row");
+            let off = wrap.east_of(f64::from(x), f64::from(bx), crate::wrap::Row::of_block(z)).abs();
+            assert!(off <= 1.0, "row {pz} ({latitude} degrees): world column {x} came back {off} blocks off, at {bx}");
+            asked += 1;
+        }
+    }
+    assert!(asked > 2_000);
+}
+
+/// **A coast past the cut runs without a step at a chunk row**, read at the
+/// world columns the server keeps (`Wrap::rings_from_cuts`). Each row's
+/// range used to be centred on home while the generator drew from the cut,
+/// so a column between the cut and the end of the range was drawn from the
+/// copy a ring away -- a different number in every chunk row -- and the
+/// coast there stood as a sawtooth of 77-block steps (step 5b's map). Kept
+/// from the cut, every column the server names is the column the generator
+/// draws (checked across every row's whole range), and a coast anywhere in
+/// it steps at a chunk row's edge no more than it leans.
+#[test]
+fn a_coast_past_the_cut_runs_without_a_step_at_a_chunk_row() {
+    let gen = planet(1, Edition::Globe);
+    let lap = gen.lap().expect("a planet");
+    let wrap = gen.wrap();
+    let (ox, oz) = gen.planet_origin();
+    for latitude in (-7..=7).map(|i| f64::from(i) * 10.0 + 3.0) {
+        let (_, pz) = gen.column_at(lap, latitude, 0.0);
+        let row = crate::wrap::Row::of_block(pz - oz);
+        let (west, ring) = (wrap.west(row), wrap.ring(row).expect("a ring"));
+        assert!(west <= 0 && 0 < west + ring, "{latitude} degrees: home is outside its row's range from {west}");
+        for step in 0..64 {
+            let x = west + ring * step / 63 - i32::from(step == 63);
+            assert_eq!(gen.round_from_cut(x + ox, pz), x + ox, "{latitude} degrees: the server keeps {x}, the generator draws a ring off");
+        }
+    }
+    // Land as a chunk draws it at a world column the server keeps.
+    let land = |x: i32, z: i32| {
+        let kept = wrap.wrap_block(x, crate::wrap::Row::of_block(z - oz));
+        drawn_ground(&gen, kept + ox, z) > f64::from(SEA_LEVEL)
+    };
+    let rows = 8 * CHUNK_SIZE_Z as i32;
+    let mut found = None;
+    'search: for latitude in [50.0, 45.0, 40.0, 55.0, 35.0, -40.0, -50.0, 30.0] {
+        let (_, pz) = gen.column_at(lap, latitude, 0.0);
+        let pz = pz.div_euclid(CHUNK_SIZE_Z as i32) * CHUNK_SIZE_Z as i32;
+        let row = crate::wrap::Row::of_block(pz - oz);
+        let (west, ring) = (wrap.west(row), wrap.ring(row).expect("a ring"));
+        // West of home, between the cut and home: what a range centred on
+        // home kept a ring east of where the generator drew it.
+        for share in [0.15, 0.25, 0.35, 0.2, 0.3, 0.1] {
+            let x = west + (f64::from(ring) * share) as i32;
+            if let Some(coast) = coast_by_row_on(land, x, pz, rows) {
+                found = Some((latitude, share, pz, coast));
+                break 'search;
+            }
+        }
+    }
+    let (latitude, share, pz, coast) = found.expect("a coast past the cut");
+    let step = step_at_chunk_rows(&coast, pz);
+    println!("{latitude} degrees, {share} of the ring east of the cut: the coast steps {step:.1} blocks at a chunk row; {coast:?}");
+    assert!(step <= 2.0, "{latitude} degrees, {share} of the ring east of the cut: the coast steps {step:.1} blocks at every chunk row");
 }

@@ -577,6 +577,9 @@ impl WorldGen {
 
     fn slow_uncached(&self, gx: i32, gz: i32) -> [f64; SLOW_FIELDS] {
         let side = SLOW_STEP * SLOW_CELLS;
+        if self.globe() {
+            return self.slow_in_longitude(gx, gz);
+        }
         let (tx, tz) = (gx.div_euclid(side), gz.div_euclid(side));
         let (lx, lz) = (gx.rem_euclid(side), gz.rem_euclid(side));
         let (cx, cz) = (lx / SLOW_STEP, lz / SLOW_STEP);
@@ -591,6 +594,61 @@ impl WorldGen {
                 for pz in 0..SLOW_POINTS {
                     for px in 0..SLOW_POINTS {
                         points.push(self.slow_exact(tx * side + px * SLOW_STEP, tz * side + pz * SLOW_STEP));
+                    }
+                }
+                SlowTile { points: points.into_boxed_slice() }
+            });
+            let at = |px: i32, pz: i32| tile.points[(pz * SLOW_POINTS + px) as usize];
+            let (a, b, c, d) = (at(cx, cz), at(cx + 1, cz), at(cx, cz + 1), at(cx + 1, cz + 1));
+            std::array::from_fn(|i| {
+                let near = a[i] + (b[i] - a[i]) * fx;
+                let far_row = c[i] + (d[i] - c[i]) * fx;
+                near + (far_row - near) * fz
+            })
+        })
+    }
+
+    /// **A globe's slow lattice, laid in longitude**: its points at
+    /// `SLOW_STEP` blocks of the *equator* apart east-west, every row the
+    /// same number of them round (the frame of the great rivers' lattice,
+    /// `trunks`, "On a globe"), each point the fields at its own row's
+    /// column of that longitude.
+    ///
+    /// The lattice used to lie on the walked grid, as a cylinder's does.
+    /// There, a point sixty-four rows north of another at the same x is
+    /// `x · (1/ring(z1) - 1/ring(z2))` laps further round -- the shear --
+    /// and a column between them read a blend of two longitudes thirty
+    /// blocks of the equator apart at half a ring from home: a sea node of
+    /// the great rivers read as land at 76.8 against its exact 36.9 (step
+    /// 2c), and a great river laid on the exact fields ran beside its own
+    /// valley. In longitude the blend is the fields' own at every distance
+    /// from home, and the lattice closes round the ball exactly (the lap is
+    /// whole tiles, `LAP_UNIT`): the slow fields have no cut at all.
+    ///
+    /// A point's column is rounded to the block, half a block of longitude
+    /// at most: a slow field turns over in kilometres.
+    fn slow_in_longitude(&self, gx: i32, gz: i32) -> [f64; SLOW_FIELDS] {
+        let side = SLOW_STEP * SLOW_CELLS;
+        let lap = f64::from(self.circumference().unwrap_or(side));
+        let frame = self.longitude_lap(f64::from(gx), gz) * lap;
+        let tx = (frame / f64::from(side)).floor() as i32;
+        let along = frame - f64::from(tx * side);
+        let cx = ((along / f64::from(SLOW_STEP)).floor() as i32).clamp(0, SLOW_CELLS - 1);
+        let fx = ((along - f64::from(cx * SLOW_STEP)) / f64::from(SLOW_STEP)).clamp(0.0, 1.0);
+        let tz = gz.div_euclid(side);
+        let lz = gz.rem_euclid(side);
+        let cz = lz / SLOW_STEP;
+        let fz = f64::from(lz % SLOW_STEP) / f64::from(SLOW_STEP);
+        SLOW_TILES.with(|store| {
+            let mut store = store.borrow_mut();
+            let tile = store.get_or_insert((self.key(), tx, tz), || {
+                let mut points = Vec::with_capacity((SLOW_POINTS * SLOW_POINTS) as usize);
+                for pz in 0..SLOW_POINTS {
+                    let row = tz * side + pz * SLOW_STEP;
+                    for px in 0..SLOW_POINTS {
+                        let longitude = f64::from(tx * side + px * SLOW_STEP) / lap;
+                        let column = self.column_of_longitude(longitude, row).round() as i32;
+                        points.push(self.slow_exact(column, row));
                     }
                 }
                 SlowTile { points: points.into_boxed_slice() }

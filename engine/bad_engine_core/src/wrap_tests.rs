@@ -206,6 +206,52 @@ fn a_rings_length_is_the_same_number_on_every_target() {
     assert_eq!(Wrap::rings(LAP, 0, 4_096).ring(Row(341 + 256)), Some(56_752));
 }
 
+/// **A row's ring is its parallel rounded to a chunk** (`parallel_blocks`,
+/// the length a globe's longitude is read by): the two never part by more
+/// than half a chunk at a row's middle, and the parallel itself changes by
+/// a few blocks from one row of blocks to the next -- never by the chunk or
+/// more that the ring jumps at a chunk row's edge, which is what drew a far
+/// coast as a staircase.
+#[test]
+fn a_rows_ring_is_its_smooth_parallel_rounded_to_a_chunk() {
+    for lap in [LAP, 524_288, 40_075_008] {
+        for cz in (0..lap / 64).step_by(37) {
+            let middle = f64::from(cz) * 16.0 + 8.0;
+            let ring = f64::from(ring_blocks(lap, middle));
+            let parallel = parallel_blocks(lap, middle);
+            assert!((ring - parallel).abs() <= 8.0, "row {cz} of a {lap} lap: ring {ring}, parallel {parallel}");
+            assert_eq!(parallel_blocks(lap, -middle), parallel);
+            let step = (parallel_blocks(lap, middle + 1.0) - parallel).abs();
+            assert!(step <= std::f64::consts::TAU + 1e-9, "row {cz} of a {lap} lap: {step} blocks between two block rows");
+        }
+    }
+    assert_eq!(parallel_blocks(LAP, 0.0), f64::from(LAP));
+    assert_eq!(parallel_blocks(LAP, f64::from(LAP) / 4.0), f64::from(P_MIN));
+}
+
+/// **A world's globe keeps every row's x in the ring centred on home**
+/// (`Wrap::rings_about_home`): home is inside every row's range with half a
+/// ring either side of it, to the chunk, and the range begins on a chunk
+/// edge -- so a landing half a lap from the old fixed line is no longer
+/// outside the range of a row whose ring is half the lap.
+#[test]
+fn a_globes_every_row_is_kept_in_the_ring_centred_on_home() {
+    let home = 5_000;
+    let w = Wrap::rings_about_home(LAP, home, 0);
+    let quarter = LAP / 4 / 16;
+    for cz in (-quarter - 8..quarter + 8).step_by(29) {
+        let row = Row(cz);
+        let ring = w.ring(row).expect("a planet");
+        let west = w.west(row);
+        assert_eq!(west.rem_euclid(16), 0, "{row:?}: the range begins in a chunk");
+        assert!(home - west >= ring / 2 && home - west < ring / 2 + 16, "{row:?}: home {home} is not in the middle of {west}..+{ring}");
+        for x in [home, home - ring / 2 + 16, home + ring / 2 - 16] {
+            assert_eq!(w.wrap_block(x, row), x, "{row:?}: {x} near home is moved");
+            assert_eq!(w.wrap_block(x + 3 * ring, row), x, "{row:?}: {x} three rings round is not {x}");
+        }
+    }
+}
+
 #[test]
 fn a_block_and_the_same_block_a_ring_over_are_one_block_in_every_row() {
     let w = globe();
@@ -331,4 +377,87 @@ fn a_plane_and_a_cylinder_wrap_exactly_as_they_did() {
         assert_eq!(w.circumference(), lap);
         assert!(!w.is_globe());
     }
+}
+
+/// **Two positions in different rows by the range's edge are as far apart
+/// as they are** (`Wrap::kept_east_of`, `Wrap::beside`): a body walked east
+/// past the end of a short ring is kept a ring west, and its next step,
+/// north into a longer ring, is kept where it was walked. The two are a
+/// stride apart, not the two rings' difference -- and a cylinder measures
+/// exactly as it did.
+#[test]
+fn two_positions_in_different_rows_by_the_range_edge_are_as_far_apart_as_they_are() {
+    let w = Wrap::rings_about_home(65_536, 0, 0);
+    // Rows north of the equator, each pair a short ring north of a longer.
+    let mut checked = 0;
+    for r in -700..-100 {
+        let (short, long) = (Row(r), Row(r + 1));
+        let (a, b) = (w.ring(short).unwrap(), w.ring(long).unwrap());
+        if a >= b {
+            continue;
+        }
+        // Walked to three short of the long ring's east end: past the short
+        // ring's, so kept a ring west there, and inside the long one.
+        let walked = f64::from(w.west(long) + b) - 3.0;
+        if walked < f64::from(w.west(short) + a) {
+            // The two ends a chunk apart or less: no ground between them.
+            continue;
+        }
+        let from = w.wrap(walked, short);
+        let to = w.wrap(walked + 0.25, long);
+        assert!((from - walked).abs() > 1.0 && (to - walked - 0.25).abs() < 1e-9, "row {r}: walked {walked} kept {from} and {to}");
+        let east = w.kept_east_of(from, short, to, long);
+        assert!((east - 0.25).abs() < 1e-9, "row {r}: a quarter-block step north measured {east} (rings {a} and {b})");
+        let back = w.kept_east_of(to, long, from, short);
+        assert!((back + 0.25).abs() < 1e-9, "row {r}: the step back measured {back}");
+        let moved = w.beside((from, 0.0, f64::from(r) * 16.0 + 8.0), (to, 0.0, f64::from(r + 1) * 16.0 + 8.0));
+        assert!((moved.0 - (to - 0.25)).abs() < 1e-9, "row {r}: beside put it at {} for {to}", moved.0);
+        checked += 1;
+    }
+    assert!(checked > 20, "only {checked} pairs of rows of different rings");
+    // A cylinder is untouched.
+    let c = Wrap::round(65_536, -32_768);
+    for (from, to) in [(32_000.0, -32_700.0), (-5.0, 7.5), (32_767.0, -32_768.0)] {
+        assert_eq!(c.kept_east_of(from, Row(4), to, Row(9)).to_bits(), c.east_of(from, to, Row(9)).to_bits());
+        let p = (to, 1.0, 9.0 * 16.0);
+        assert_eq!(c.beside(p, (from, 0.0, 64.0)).0.to_bits(), c.near(to, Row(9), from).to_bits());
+    }
+}
+
+/// **A chunk a row south of a player kept at the end of a short ring is
+/// as near as it is** (`Wrap::chunk_distance`): numbered as the client
+/// walked to it, past that end, it was the two rings' difference away --
+/// six chunks a row at eighty degrees on Small -- and a teleport near the
+/// end of a row's range never had the world round it sent.
+#[test]
+fn a_chunk_a_row_away_from_a_player_at_the_end_of_a_short_ring_is_as_near_as_it_is() {
+    let w = Wrap::rings_about_home(65_536, 0, 0);
+    let mut checked = 0;
+    for r in -1_400..-100 {
+        let (short, long) = (Row::chunk(r), Row::chunk(r + 3));
+        let (a, b) = (w.ring(short).unwrap() / 16, w.ring(long).unwrap() / 16);
+        if b - a < 2 {
+            continue;
+        }
+        // The player walked past the east end of the short row, so kept a
+        // ring west; the chunk three rows south, one east, as the client
+        // numbers it -- inside the long row's range, kept where it is.
+        let walked = w.west(long) / 16 + b - 2;
+        if walked < w.west(short) / 16 + a {
+            continue;
+        }
+        let player = crate::ChunkPos::new(w.wrap_chunk(walked, short), r);
+        assert_ne!(player.x, walked);
+        let asked = crate::ChunkPos::new(walked + 1, r + 3);
+        assert_eq!(w.chunk_distance(player, asked), 3, "row {r}: rings of {a} and {b} chunks");
+        // ...and the same chunk as the server keeps it.
+        let kept = crate::ChunkPos::new(w.wrap_chunk(asked.x, long), asked.z);
+        assert_eq!(w.chunk_distance(player, kept), 3, "row {r}: the kept copy");
+        checked += 1;
+    }
+    assert!(checked > 20, "only {checked} rows checked");
+    let c = Wrap::round(65_536, -32_768);
+    let (p, q) = (crate::ChunkPos::new(2_047, 3), crate::ChunkPos::new(-2_048, 9));
+    assert_eq!(c.chunk_distance(p, q), p.chebyshev_distance(crate::ChunkPos::new(c.near_chunk(q.x, Row::chunk(9), p.x), 9)));
+    assert_eq!(c.chunk_distance(p, crate::ChunkPos::new(i32::MAX, i32::MIN)), i32::MAX);
 }

@@ -9,34 +9,56 @@
 //! Every world before this one was a plane that went on for ever, cut from a
 //! globe that existed only as a latitude (`BLOCKS_PER_DEGREE`).
 //!
-//! ## A cylinder, not a ball
+//! ## A ball, on a grid
 //!
-//! **Chosen: x is read round a circle and z runs from pole to pole.** Walk
-//! east for long enough and you come back from the west; walk north and the
-//! country turns to taiga, tundra and then ice that does not end -- the
-//! polar cap is the edge of the world, and it is a place with weather in it
-//! rather than a wall nobody can see. A meridian is half the circumference
-//! long, as it is on a sphere, so the climate bands are where a player who
-//! knows the Earth expects them.
+//! **Chosen: each chunk row is a ring as long as its parallel, on a flat
+//! grid** -- a sinusoidal projection (`docs/world/sphere_plan.md`, option
+//! (a); the `Globe` edition, see "The globe" below). Walk east for long
+//! enough and you come back from the west, sooner the further north you
+//! are: the seventieth parallel is a third of the equator's walk, as on the
+//! Earth. Walk north and the country turns to taiga, tundra and then ice
+//! that does not end -- the polar cap is the edge of the world, a place
+//! with weather in it rather than a wall nobody can see. A meridian is half
+//! the circumference long, so the climate bands are where a player who
+//! knows the Earth expects them, and **the share of the planet poleward of
+//! sixty-six degrees is the sphere's 8.6%**. Up is +y in every column,
+//! every block is a block and grid north is north, as before: the one
+//! place the rows meet out of step is a seam laid under open sea
+//! (`worldgen::seam`), and the poles end in a tube of ice no narrower than
+//! twice the widest view (`bad_engine_core::wrap::P_MIN`).
 //!
-//! Rejected: **a true sphere.** "Up" is +y in every line of this game -- the
-//! physics, the light, the water, the generator, the anticheat, the mesher
-//! and the wire all mean the same thing by it, and on a ball it would mean
-//! something different at every column. A sphere also has no grid of square
-//! chunks on it: something has to pinch at the poles, and every scheme that
-//! hides the pinch (a cube with its faces bent, six charts stitched together)
-//! puts a seam where a block is not a block. The cylinder's one lie is that
-//! a parallel near the pole is as long as the equator; it is a lie told in
-//! country nobody can live in (`POLAR_CAP`), and it is the price of keeping
-//! every other line of the game true.
+//! Rejected, and **kept as the older editions**: **a cylinder** -- x read
+//! round the equator's lap in every row and z from pole to pole. It was the
+//! first planet and every world made before the ball is still one, to the
+//! block. Its lie is that a parallel near the pole is as long as the
+//! equator: poleward of sixty-six degrees was 26.7% of the planet where a
+//! sphere has 8.6%, and walking round the seventieth parallel took as long
+//! as round the equator. That was meant to be a lie told in country nobody
+//! lives in (`POLAR_CAP`); once the ice and the tundra were drawn, it was a
+//! quarter of the world.
 //!
-//! Rejected too: **a torus** -- z wrapping as x does. It is the same amount
-//! of work and a worse planet: a player walking north would come back from
-//! the south through the other pole without ever having been cold.
+//! Rejected: **a cube-sphere** -- six flat faces glued at their edges, and
+//! with it every other true sphere. "Up" is +y in every line of this game --
+//! the physics, the light, the water, the generator, the anticheat, the
+//! mesher and the wire all mean the same thing by it -- and a cube turns the
+//! horizontal frame by a quarter at each of twelve edges, with eight corners
+//! where only three quarters of a turn of ground meet, in temperate country
+//! at about thirty-five degrees. Every oriented block, every yaw on the wire
+//! and every neighbour lookup would be rotated across faces: more than a
+//! hundred files, for seams where a block is not a block in the middle of
+//! the land. The ball on a grid keeps its one seam in the sea.
+//!
+//! Rejected too: **an equal-area cylinder** (z as the sine of latitude),
+//! which swaps a lie about area for a lie about shape -- eight to one at
+//! seventy degrees -- and **a torus**, z wrapping as x does, which would
+//! bring a player walking north back from the south through the other pole
+//! without ever having been cold.
 //!
 //! ## Where the seam is, and why nothing sees it
 //!
-//! The planet is `circumference` blocks round. Its own x runs from nought to
+//! *On a cylinder* -- every older edition; a globe's seam is a path under
+//! the sea (`worldgen::seam`) and "The globe" below says how its fields
+//! close. The planet is `circumference` blocks round. Its own x runs from nought to
 //! one short of that, and the line where it closes is the planet's date
 //! line: a world's origin is laid half a lap away from it
 //! (`meridian_with_land`), so a new player starts on the far side of the
@@ -129,8 +151,10 @@
 //! round its own parallel** (`bad_engine_core::wrap::Wrap::rings`), so the
 //! seventieth parallel is a third of the equator's walk.
 //!
-//! * **x is longitude scaled by the row's ring**, measured from the landing
-//!   meridian (`longitude_lap`): the projection is centred on the world's
+//! * **x is longitude scaled by the parallel through the block's row**,
+//!   measured from the landing meridian (`longitude_lap`, `parallel_of`):
+//!   the ring closes the row, the parallel says how far round it a column
+//!   is, and only the second is smooth from row to row. The projection is centred on the world's
 //!   origin, so home is never sheared, and the lean of a far continent on
 //!   the walked map is λ·sin φ, which on a Small planet shows a few
 //!   kilometres out.
@@ -147,11 +171,12 @@
 //!   ground underfoot is the plane's ground and nothing a player stands on
 //!   is distorted.
 //!
-//! Not yet: the plates as a spherical tiling, the great rivers' and the
-//! gyres' lattices in degrees, the polar tube, and the seam under the sea --
-//! the plan's steps 2b and 3. Until the seam is laid, the rows either side
-//! of the date line meet out of step, which is why no player can make a
-//! globe yet (`Edition::for_new_worlds`).
+//! * **The plates, the great rivers, the gyres and the cap are on the
+//!   ball** (steps 2b and 2c of the plan), and **the seam** where a ring's
+//!   local fields meet themselves runs from ice to ice under open sea
+//!   (`worldgen::seam`, step 3). A globe is still made only through
+//!   `PRIMITIVE_EDITION=globe` (`Edition::for_new_worlds`) until it is the
+//!   newest edition.
 //!
 //! ## What the client draws
 //!
@@ -692,13 +717,32 @@ impl WorldGen {
     /// planet's own latitude zero, in this world's z.
     pub fn wrap(&self) -> crate::wrap::Wrap {
         match self.lap {
-            Some(lap) if self.globe() => crate::wrap::Wrap::rings(
-                lap.circumference(),
-                -self.planet_origin.0,
-                equator_row(lap) - self.planet_origin.1,
-            ),
+            // **Every row kept from its own cut** (`Wrap::rings_from_cuts`):
+            // the column the server names is the column the generator draws.
+            // It was centred on home (`rings_about_home`), "bookkeeping, not
+            // the cut" -- until longitude was read over the smooth parallel
+            // (step 5b), and every column between the cut and the end of the
+            // centred range was drawn from a copy a ring away, a different
+            // number in every chunk row: a coast there stepped 77 blocks at
+            // each.
+            Some(lap) if self.globe() => {
+                let rings = self.rings();
+                crate::wrap::Wrap::rings_from_cuts(lap.circumference(), 0, equator_row(lap) - self.planet_origin.1, self.cuts(lap, rings))
+            }
             Some(lap) => crate::wrap::Wrap::round(lap.circumference(), -self.planet_origin.0),
             None => crate::wrap::Wrap::PLANE,
+        }
+    }
+
+    /// `wrap` without the cuts: each globe row's ring, its range centred on
+    /// home. For `ring_of`, which the cuts are made from, and which does not
+    /// depend on where a range begins.
+    pub(super) fn rings(&self) -> crate::wrap::Wrap {
+        match self.lap {
+            Some(lap) if self.globe() => {
+                crate::wrap::Wrap::rings_about_home(lap.circumference(), 0, equator_row(lap) - self.planet_origin.1)
+            }
+            _ => self.wrap(),
         }
     }
 
@@ -706,18 +750,57 @@ impl WorldGen {
     /// cylinder, the row's parallel on a globe (`Wrap::ring`).
     pub(super) fn ring_of(&self, pz: i32) -> f64 {
         let row = crate::wrap::Row::of_block(pz.wrapping_sub(self.planet_origin.1));
-        f64::from(self.wrap().ring(row).unwrap_or(1))
+        f64::from(self.rings().ring(row).unwrap_or(1))
+    }
+
+    /// **How many blocks round a planet row of blocks the ground is**, for
+    /// reading longitude: on a globe the parallel through the block's
+    /// middle, smooth from one row of blocks to the next and not rounded to
+    /// a chunk (`wrap::parallel_blocks`); the ring on a cylinder, which is
+    /// the lap.
+    ///
+    /// **The ring is where a row closes; this is how far round it a column
+    /// is.** Longitude used to be read over the ring (`ring_of`), which is
+    /// one number for a chunk row and jumps by a chunk or more at the next:
+    /// at `x` from home every chunk row read its slow fields `x · Δring /
+    /// ring` further round than the row beside it, and a coast 16.7 km east
+    /// of home at fifty degrees north stood as a staircase of 32-block
+    /// steps, one a chunk row (`a_coast_half_a_ring_from_home_runs_without_a_step_at_a_chunk_row`).
+    /// Over the parallel the rows lean into one another a few blocks at a
+    /// time. Where the ring and the parallel disagree -- up to half a chunk
+    /// and half a chunk row's change of the parallel -- is met once round
+    /// the row, at the cut (`seam`), under open sea.
+    ///
+    /// Rejected: **blending the slow lattice across each chunk row's edge.**
+    /// It would smooth the slow fields and leave every other reader of
+    /// longitude -- the plates, the gyres, the cap, the great rivers' frame --
+    /// stepping at the same edges.
+    pub(super) fn parallel_of(&self, pz: i32) -> f64 {
+        match self.lap {
+            Some(lap) if self.globe() => {
+                crate::wrap::parallel_blocks(lap.circumference(), f64::from(pz) + 0.5 - f64::from(equator_row(lap)))
+            }
+            _ => self.ring_of(pz),
+        }
+    }
+
+    /// The landing meridian's own longitude on a globe, in laps east of the
+    /// date line: the origin's column over the origin row's parallel. See
+    /// `longitude_lap`.
+    pub(super) fn home_longitude(&self) -> f64 {
+        f64::from(self.planet_origin.0) / self.parallel_of(self.planet_origin.1)
     }
 
     /// **Where round its parallel a planet column is**, in laps east of the
     /// date line, 0 .. 1: the column over the lap on a cylinder.
     ///
     /// On a globe, the column's offset from the landing meridian over its
-    /// own row's ring, added to the landing meridian's own longitude -- the
-    /// origin's column over the origin row's ring. **That last is what
-    /// keeps a landing where the search found it**: the search
-    /// (`landed_near`) reads the planet with the origin at column nought,
-    /// where a column `px` of row `pz` lies `px / ring(pz)` laps round; the
+    /// own row's parallel (`parallel_of`), added to the landing meridian's
+    /// own longitude -- the origin's column over the origin row's
+    /// parallel. **That last is what keeps a landing where the search
+    /// found it**: the search (`landed_near`) reads the planet with the
+    /// origin at column nought, where a column `px` of row `pz` lies
+    /// `px / parallel(pz)` laps round; the
     /// world it lands is laid with its origin at that `px`, and this puts
     /// the origin back at the same longitude, so the slow fields under the
     /// first footstep are the ones the search judged. Rejected: the
@@ -730,9 +813,8 @@ impl WorldGen {
             return px.rem_euclid(lap) / lap;
         }
         let origin = f64::from(self.planet_origin.0);
-        let home = origin / self.ring_of(self.planet_origin.1);
-        let east = ((px - origin) / self.ring_of(pz) + 0.5).rem_euclid(1.0) - 0.5;
-        (home + east).rem_euclid(1.0)
+        let east = ((px - origin) / self.parallel_of(pz) + 0.5).rem_euclid(1.0) - 0.5;
+        (self.home_longitude() + east).rem_euclid(1.0)
     }
 
     /// The point of the ball under a planet column: longitude and latitude in
@@ -744,9 +826,9 @@ impl WorldGen {
 
     /// The x a landing search's column is laid at: taken round the lap on a
     /// cylinder, as it always was, and **left as found on a globe**. There
-    /// the origin's own longitude is its column over its row's ring
+    /// the origin's own longitude is its column over its row's parallel
     /// (`longitude_lap`), and a lap of the equator is not a whole number of
-    /// that ring: the column taken round it would be another longitude, and
+    /// that parallel: the column taken round it would be another longitude, and
     /// the world would wake its player in country the search never read.
     pub(super) fn landed_x(&self, lap: Lap, x: i32) -> i32 {
         if self.globe() {
@@ -915,8 +997,15 @@ impl WorldGen {
         };
         // Short of the ice sheet's edge, as `landed_at` is.
         let latitude = latitude.clamp(-72.0, 72.0);
-        let (px, pz) = planet_column(lap, latitude, longitude);
-        let dry = |x: i32, z: i32| self.coarse_ground(lap.wrap(x), z) > super::SEA_LEVEL + 1;
+        // **On a globe the mark is read on the ball** (`column_at`): the
+        // column of the mark's own row's ring at its longitude, and every
+        // column the search reads after it kept as found (`landed_x`) --
+        // `longitude_lap` closes a globe's row round its ring by itself.
+        // Taken round the equator's lap, as a cylinder's are, a mark at sixty
+        // degrees was read at twice its longitude from the search's
+        // meridian, and the world woke its player in country nobody chose.
+        let (px, pz) = self.column_at(lap, latitude, longitude);
+        let dry = |x: i32, z: i32| self.coarse_ground(self.landed_x(lap, x), z) > super::SEA_LEVEL + 1;
         let band = (planet_column(lap, -72.0, 0.0).1, planet_column(lap, 72.0, 0.0).1);
         let mut found = near_first(lap, (px, pz), band, |x, z| dry(x, z).then_some(())).map_or((px, pz), |(at, ())| at);
         // **And then off the ice, toward the equator.** The clamp to
@@ -946,7 +1035,7 @@ impl WorldGen {
         // is, the meridian finds only water, and only then is the search's
         // own circles asked for dry ground off the ice -- far, perhaps, but
         // ground; a floe at the origin is no start at all.
-        let on_ice = |x: i32, z: i32| self.polar_cap(lap.wrap(x), z) > 0.0;
+        let on_ice = |x: i32, z: i32| self.polar_cap(self.landed_x(lap, x), z) > 0.0;
         if on_ice(found.0, found.1) {
             let equator = planet_column(lap, 0.0, 0.0).1;
             let toward = (equator - found.1).signum();
@@ -991,7 +1080,11 @@ impl WorldGen {
             self.planet_origin = self.landing();
             return self;
         }
-        let home = (lap.circumference() / 2, self.planet_origin.1);
+        // The meridian half a lap from the date line, as it always was --
+        // on a globe the column of its own row's ring there (`column_at`),
+        // and every column after it kept as found (`landed_x`; see
+        // `landed_near`).
+        let home = (self.column_at(lap, self.degrees_north(self.planet_origin.1), 0.0).0, self.planet_origin.1);
         let band = (row_of(lap, self.origin_degrees - 8), row_of(lap, self.origin_degrees + 8));
         const LOWLAND: std::ops::RangeInclusive<i32> = 3..=24;
         let mut first_dry: Option<(i32, i32)> = None;
@@ -1001,11 +1094,11 @@ impl WorldGen {
             (0..8).any(|k| {
                 let angle = f64::from(k) * std::f64::consts::TAU / 8.0;
                 let (dx, dz) = ((SHORE * angle.cos()) as i32, (SHORE * angle.sin()) as i32);
-                self.coarse_ground(lap.wrap(x + dx), z + dz) <= super::SEA_LEVEL
+                self.coarse_ground(self.landed_x(lap, x + dx), z + dz) <= super::SEA_LEVEL
             })
         };
         let coast = near_first(lap, home, band, |x, z| {
-            let x = lap.wrap(x);
+            let x = self.landed_x(lap, x);
             let rise = self.coarse_ground(x, z) - super::SEA_LEVEL;
             if rise > 1 && first_dry.is_none() {
                 first_dry = Some((x, z));
@@ -1032,7 +1125,11 @@ impl WorldGen {
         let wider = || {
             let circumference = f64::from(lap.circumference());
             let home_latitude = f64::from(super::PLANET_ORIGIN_DEGREES) + f64::from(home.1) / lap.blocks_per_degree();
-            let home_longitude = f64::from(home.0) / circumference * 360.0 - 180.0;
+            let home_longitude = if self.globe() {
+                self.longitude_lap(f64::from(home.0), home.1) * 360.0 - 180.0
+            } else {
+                f64::from(home.0) / circumference * 360.0 - 180.0
+            };
             let mut grid: Vec<(f64, f64, f64)> = (-LIVED_IN / 2..=LIVED_IN / 2)
                 .flat_map(|lat| (-90..90).map(move |lon| (f64::from(lat * 2), f64::from(lon * 2))))
                 .map(|(latitude, longitude)| {
@@ -1051,12 +1148,12 @@ impl WorldGen {
             let low = grid
                 .iter()
                 .filter(|&&(_, latitude, _)| (latitude - zone).abs() <= 8.0)
-                .map(|&(_, latitude, longitude)| planet_column(lap, latitude, longitude))
-                .find(|&(x, z)| LOWLAND.contains(&(self.coarse_ground(lap.wrap(x), z) - super::SEA_LEVEL)));
+                .map(|&(_, latitude, longitude)| self.column_at(lap, latitude, longitude))
+                .find(|&(x, z)| LOWLAND.contains(&(self.coarse_ground(self.landed_x(lap, x), z) - super::SEA_LEVEL)));
             low.or_else(|| {
                 grid.iter()
-                    .map(|&(_, latitude, longitude)| planet_column(lap, latitude, longitude))
-                    .find(|&(x, z)| self.coarse_ground(lap.wrap(x), z) > super::SEA_LEVEL + 1)
+                    .map(|&(_, latitude, longitude)| self.column_at(lap, latitude, longitude))
+                    .find(|&(x, z)| self.coarse_ground(self.landed_x(lap, x), z) > super::SEA_LEVEL + 1)
             })
         };
         let (found, moved) = match coast.or(first_dry) {
@@ -1251,7 +1348,7 @@ impl WorldGen {
         let reach = SHADOW_REACH.min(f64::from(lap.circumference()) / 12.0);
         let mut upwind = 0.0f64;
         // **On a globe the walk upwind is a walk on the ball**: so many
-        // blocks of the row's own ring west, then the column of the row
+        // blocks of the row's own parallel west, then the column of the row
         // upwind at that longitude. Walked on the grid instead, a row a
         // few thousand blocks north lies at another longitude the further
         // the column is from the landing meridian (the projection's shear),
@@ -1262,7 +1359,7 @@ impl WorldGen {
             let d = reach * f64::from(step) / 3.0;
             let uz = (f64::from(gz) - north * d) as i32;
             let ux = match along {
-                Some(longitude) => self.column_of_longitude(longitude - east * d / self.ring_of(gz), uz) as i32,
+                Some(longitude) => self.column_of_longitude(longitude - east * d / self.parallel_of(gz), uz) as i32,
                 None => (f64::from(gx) - east * d) as i32,
             };
             upwind = upwind.max(self.highland_exact(ux, uz));
@@ -2108,9 +2205,18 @@ impl WorldGen {
 
     /// The world column at a latitude and longitude of this planet, or
     /// `None` for a world that is not one. The inverse of `coordinates_of`.
+    ///
+    /// On a globe, the column the chunks draw that longitude at
+    /// (`drawn_column_of_longitude`), which asks for the seam: the copy
+    /// nearest home is another longitude past the cut.
     pub fn world_column_at(&self, latitude: f64, longitude: f64) -> Option<(i32, i32)> {
         let lap = self.lap()?;
         let (px, pz) = self.column_at(lap, latitude, longitude);
+        let px = if self.globe() {
+            self.drawn_column_of_longitude((longitude + 180.0) / 360.0, pz).floor() as i32
+        } else {
+            px
+        };
         Some(self.wrap_off_planet(px, pz))
     }
 
@@ -2145,9 +2251,8 @@ impl WorldGen {
     /// landing meridian.
     pub(super) fn column_of_longitude(&self, longitude_lap: f64, pz: i32) -> f64 {
         let origin = f64::from(self.planet_origin.0);
-        let home = origin / self.ring_of(self.planet_origin.1);
-        let east = (longitude_lap - home + 0.5).rem_euclid(1.0) - 0.5;
-        origin + east * self.ring_of(pz)
+        let east = (longitude_lap - self.home_longitude() + 0.5).rem_euclid(1.0) - 0.5;
+        origin + east * self.parallel_of(pz)
     }
 
     /// A planet column back in this world's coordinates, taken round the lap

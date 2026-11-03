@@ -1730,6 +1730,10 @@ mod globe_measure_tests;
 /// on the ball, and the editions before it kept to the block.
 #[cfg(test)]
 mod globe_tests;
+/// A globe's seam: the one line, under open sea from ice to ice, where its
+/// rings are cut. See its module note.
+mod seam;
+pub use seam::{Seam, SeamPath};
 /// The planet's relief: ranges in chains, foothills, plains. See its module
 /// note.
 mod ranges;
@@ -1833,6 +1837,11 @@ pub struct WorldOrigin {
     /// Which edition of the planet's generator the world was made by. See
     /// [`Edition`].
     pub edition: Edition,
+    /// **A globe's seam**, found when the world was made and kept from then
+    /// on (`SeamPath`); `None` off a globe. Asking `WorldGen::origin` of a
+    /// globe finds it if it has not been, which is the one time a world
+    /// pays for it.
+    pub seam: Option<SeamPath>,
 }
 
 /// **Which edition of a planet's generator drew a world**: the rivers as the
@@ -2002,6 +2011,10 @@ pub struct WorldGen {
     /// (`meadow::Density`). `Thick` is what every generator before it grew,
     /// and is the default. See `WorldGen::grow_meadow`.
     meadow: crate::meadow::Density,
+    /// The seam this world keeps, read back from its origin
+    /// (`with_origin`); `None` for a world whose seam is found when first
+    /// asked (`seam`). See `SeamPath`.
+    kept_seam: Option<std::sync::Arc<Seam>>,
     /// Which edition of the planet's generator draws this world: read only
     /// on a planet. See [`Edition`].
     edition: Edition,
@@ -3737,16 +3750,22 @@ impl WorldGen {
         // second search whenever the two disagree -- and a rift coast is
         // exactly where they do.
         let unlaid = Self::laid_at(seed, preset, zone, zone.degrees(), scale, size, false).in_edition(edition);
-        let mut laid = match landing {
-            Some((latitude, longitude)) => unlaid.landed_near(latitude, longitude),
-            None => unlaid.settled_near_zone(),
-        };
-        // ...and kept off the drainage regions' borders, so the spawn search
-        // round it builds one region and not four (`clear_of_region_borders`).
-        if laid.catchments() && preset != Preset::Test {
-            laid.planet_origin = laid.clear_of_region_borders(laid.planet_origin);
-        }
-        laid
+        // No seam is asked for while the origin is being placed
+        // (`without_seam`): it is the world's, and found for where the
+        // world ends up.
+        Self::without_seam(|| {
+            let mut laid = match landing {
+                Some((latitude, longitude)) => unlaid.landed_near(latitude, longitude),
+                None => unlaid.settled_near_zone(),
+            };
+            // ...and kept off the drainage regions' borders, so the spawn
+            // search round it builds one region and not four
+            // (`clear_of_region_borders`).
+            if laid.catchments() && preset != Preset::Test {
+                laid.planet_origin = laid.clear_of_region_borders(laid.planet_origin);
+            }
+            laid
+        })
     }
 
     /// **The generator of a world whose origin is already known** -- read
@@ -3766,6 +3785,7 @@ impl WorldGen {
         laid.origin_degrees = origin.origin_degrees;
         laid.landed = origin.landed;
         laid.edition = origin.edition;
+        laid.kept_seam = origin.seam.map(|path| std::sync::Arc::new(Seam::of(path)));
         laid
     }
 
@@ -3790,7 +3810,13 @@ impl WorldGen {
 
     /// Where this world is cut from its planet: see [`WorldOrigin`].
     pub fn origin(&self) -> WorldOrigin {
-        WorldOrigin { planet_origin: self.planet_origin, origin_degrees: self.origin_degrees, landed: self.landed, edition: self.edition }
+        WorldOrigin {
+            planet_origin: self.planet_origin,
+            origin_degrees: self.origin_degrees,
+            landed: self.landed,
+            edition: self.edition,
+            seam: self.seam().map(|seam| seam.path()),
+        }
     }
 
     /// This generator drawing in another edition (`Edition`): for the tests
@@ -3882,6 +3908,7 @@ impl WorldGen {
             strata_noise: Field::new(seed.wrapping_add(43)),
             drain: [(0.0, (0.0, 1.0)); 3],
             meadow: crate::meadow::Density::Thick,
+            kept_seam: None,
             // The first edition, unless the caller is making a world now
             // (`laid_new`) or rebuilding one from its origin (`with_origin`):
             // every other way in is an old save's, a test's or a picture's.
@@ -4108,10 +4135,11 @@ impl WorldGen {
     /// that do -- the palm sweeps, the spawn table, the ice -- say so at
     /// the line where they cross.
     fn on_planet(&self, gx: i32, gz: i32) -> (i32, i32) {
-        (
-            gx.wrapping_add(self.planet_origin.0),
-            gz.wrapping_add(self.planet_origin.1),
-        )
+        let (px, pz) = (gx.wrapping_add(self.planet_origin.0), gz.wrapping_add(self.planet_origin.1));
+        // A globe's column in the copy of its ring the chunks are drawn
+        // from (`seam`): a column asked a ring away is the same block, and
+        // must read the same ground as the chunk that holds it.
+        (self.round_from_cut(px, pz), pz)
     }
 
     /// A planet column, back in this world's own coordinates. The inverse
@@ -7646,8 +7674,19 @@ impl WorldGen {
         // anyway (`planet`), so this is not what closes the world; it is
         // what makes two copies of one chunk the same bytes rather than the
         // same ground to within the last bit of a float.
+        //
+        // **On a globe, the copy that begins at the cut** (`seam`): its
+        // rings are not the lap its local fields close round, so the two
+        // copies of a column are two grounds, and the chunk is drawn from
+        // the one read round the ring from the cut, which holds home. The
+        // cut is on a chunk edge, so a chunk is never split by it.
         if let Some(lap) = self.lap {
-            on_planet.x = on_planet.x.rem_euclid(lap.circumference() / CHUNK_SIZE_X as i32);
+            on_planet.x = if self.globe() {
+                let size = CHUNK_SIZE_X as i32;
+                self.round_from_cut(on_planet.x * size, on_planet.z * CHUNK_SIZE_Z as i32).div_euclid(size)
+            } else {
+                on_planet.x.rem_euclid(lap.circumference() / CHUNK_SIZE_X as i32)
+            };
         }
         let mut chunk = self.generate_on_planet(on_planet);
         // On the planet's own columns, so the two copies of a chunk a lap

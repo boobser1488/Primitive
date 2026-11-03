@@ -751,3 +751,22 @@ fn autostart_finds_a_copied_world_by_its_folder_and_a_world_by_its_name() {
     assert!(found("my world").is_some(), "a world by the name the list shows");
     assert_eq!(found("no such world"), None);
 }
+
+/// **The globe that forms behind a load is drawn in the world's own
+/// edition**, read off the server's origin file: a third line naming it,
+/// none for the first edition, and a line further down still found -- the
+/// file is to grow a seam.
+#[test]
+fn a_saved_planets_edition_is_read_off_its_origin_file_whatever_follows_it() {
+    use primitive_shared::worldgen::Edition;
+    let dir = TempDir::new("edition");
+    let origin = dir.path().join(primitive_server::logic::world::ORIGIN_FILE);
+    std::fs::write(&origin, "0 -1024 45\n").unwrap();
+    assert_eq!(edition_of(dir.path()), Edition::Waves, "no edition line is the first edition");
+    std::fs::write(&origin, "0 -1024 45\n12.5 -40.25\nedition globe\n").unwrap();
+    assert_eq!(edition_of(dir.path()), Edition::Globe);
+    std::fs::write(&origin, "0 -1024 45\n\nedition catchments\nseam 1 2 3\n").unwrap();
+    assert_eq!(edition_of(dir.path()), Edition::Catchments);
+    std::fs::remove_file(&origin).unwrap();
+    assert_eq!(edition_of(dir.path()), Edition::for_new_worlds(), "a world never started is made now");
+}

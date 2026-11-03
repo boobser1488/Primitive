@@ -886,6 +886,30 @@ fn copy_tree(from: &Path, to: &Path) -> Result<(), String> {
     Ok(())
 }
 
+/// **Which edition a saved planet is drawn in** (`worldgen::Edition`), for
+/// the view from orbit that forms behind its load: the `edition <name>`
+/// line of the server's origin file, read and never written here.
+///
+/// A world with no origin file has never been started, and the server that
+/// starts it now lays it in `Edition::for_new_worlds` -- the same process,
+/// so the same answer. A file with no such line is the first edition, as
+/// the server reads it (`an_origin_file_without_an_edition_is_still_waves`).
+///
+/// **Any line beginning `edition`, not the third**: the server's file
+/// grows (the seam is to be kept in it), and a reader that counted lines
+/// would be the first thing a new line broke. Rejected: asking the server,
+/// which has not started yet when the load's globe is first drawn.
+pub fn edition_of(directory: &Path) -> primitive_shared::worldgen::Edition {
+    use primitive_shared::worldgen::Edition;
+    let Ok(text) = std::fs::read_to_string(directory.join(primitive_server::logic::world::ORIGIN_FILE)) else {
+        return Edition::for_new_worlds();
+    };
+    text.lines()
+        .filter_map(|line| line.trim().strip_prefix("edition"))
+        .find_map(|name| Edition::parse(name.trim()))
+        .unwrap_or(Edition::Waves)
+}
+
 fn read_meta(directory: &Path) -> Option<WorldMeta> {
     let text = std::fs::read_to_string(directory.join(META)).ok()?;
     toml::from_str(&text).ok()

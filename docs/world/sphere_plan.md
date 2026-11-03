@@ -326,6 +326,607 @@ meridian.
   origin's z clearing.
 - Step 3's seam and step 4's landing search on the sphere.
 
+### Step 2c, 2026-11-03 (`globe-rivers`)
+
+What 2c did:
+
+- **The great rivers' lattice in longitude** (`trunks.rs`, "On a globe").
+  A node's x is its longitude in blocks of the equator (the *frame*), the
+  same number of columns round every row.
+  - The country under a node is read at its own row's column of that
+    longitude (`trunk_column`, the one way out).
+  - A column enters the frame once, through `longitude_lap`
+    (`trunk_frame`, called only by `trunk_reach` and `delta_at`). A globe's
+    column is not taken round the equator's lap first.
+  - Every east-west distance is the frame's times the row's parallel over
+    the equator (`trunk_squash`): a link's fall, the strait check, a
+    mouth's fetch and bay, the near and delta marks, and a column's
+    distance to a link. A column measures in a chart of the ground round
+    itself, so `Reach::toward` is in walked blocks and `trunk_mouth` steps
+    by it unchanged.
+  - A node counts its row's share of an equator cell (`GLOBE_UNIT` = 1024
+    a cell). `reach_of_sea` weighs its ocean the same way.
+  - The bend is 3D noise on the ball (`noise_on_ball`), so a meander is as
+    long across as along at every latitude.
+  - On a cylinder the squash and the unit are 1 and the frame is the
+    column: the Catchments prints hold
+    (`every_older_edition_draws_its_chunks_to_the_block_as_before`).
+- **The plates' chart is shortened on the ball** (`plates::BALL_REACH`,
+  0.85). See below.
+
+**Tests.** `the_great_rivers_on_the_sphere_lattice_all_reach_the_sea`
+(seeds 1, 2) checks four things:
+
+- every drawn river walks down to the sea, its basin only growing;
+- every node reads within half its ring of home;
+- the cells together count 2/π of the cylinder's ground, to 1%;
+- a walked column at the middle of a drawn link is told it stands in the
+  river: the farthest of about 90 a seed was 0.7 blocks off.
+
+`every_great_river_runs_to_the_sea_of_its_own_land_and_never_across_one`
+runs on two globes as well as two cylinders and is green.
+
+**The strait test is red on one globe.**
+`no_great_river_on_a_globe_lies_in_the_sea_between_two_lands` is ignored,
+with the reason. Two things were found:
+
+1. Read through the blended slow fields, it failed far from home: a sea node
+   (36.9 exact) read as land at 76.8. The blend lies on the walked grid,
+   whose rows 64 blocks apart are about 30 blocks of longitude apart at
+   0.45 of a lap from home. The test now reads the slow fields exactly on a
+   globe, as the lattice does. **The chunks still read the blend, so far
+   from home a great river can lie up to the shear off its valley.** That
+   is the slow lattice across the far meridian, already listed for step 3.
+2. Read exactly, it still fails on seed 1337. One link ends at a land node
+   on a speck of land, with deep sea within 30 blocks of the node on the
+   link's line. The lattice's strait check reads at most 12 points a link,
+   snapped to 64 blocks. A first guess is that the snap puts the last point
+   on the speck. Not looked into further.
+
+**Land share and sutures, explained and tuned** (4 seeds, Small,
+`a_globes_plates_still_have_margins_sutures_ranges_and_rift_coasts`):
+
+| | cylinder | globe, 2b | globe, 2c |
+|---|---|---|---|
+| active margin | 3.77% | 3.55% | 2.93% |
+| suture | 0.21% | 0.73% | 0.42% |
+| ranges | 2.00% | 2.39% | 1.80% |
+| rift-coast land | 16.77% | 22.73% | 17.08% |
+| land | 31.99% | 40.00% | 30.97% |
+| land poleward of 60 | 4.98% | 2.39% | 0.94% |
+
+Why the globe had 40% land:
+
+- The ball has 2/π of the cylinder's ground, and `PANGAEA` is in fractions
+  of the lap.
+- Its ellipse is 6.3 sr of chart. On the ball that is a cap of 5.3 sr out of
+  4π: 42%, against the cylinder's 32%. The azimuthal chart overstates area
+  away from its middle, which is why it is 5.3 and not 6.3. 2b measured 40%.
+- Shortening the chart by 0.85 makes the cap 4.0 sr, which is 32%.
+
+Why the globe had 3.5 times the sutures:
+
+- A piece's drift reached 0.47 of the lap east or west of the middle, 170°
+  round the ball.
+- Great circles out of the middle all meet again at its antipode. So pieces
+  that drift apart east and west converge behind it and collide.
+- On the cylinder's flat lap such pieces stayed their north-south distance
+  apart.
+- At 0.85 the farthest drift is 145°.
+
+After the change the sutures are twice the cylinder's (0.42% against 0.21%),
+inside the old bound of 0.4 to 2.5. The rest of the excess is not
+explained. Land poleward of 60° fell to 0.94%, against the cylinder's
+4.98%, which overstated it. On a sphere that band is 13.4% of the ground.
+
+`the_sphere_read_slow_fields_keep_the_planes_distribution` no longer holds
+the basin's row. The basin is the plates' field, not a noise field with a
+gain. Between 70° S and 70° N it is now 29.2% on the ball against the
+cylinder's 37.7%, because the cylinder's flat supercontinent crowds those
+latitudes. The plates test above holds the land share over the whole
+planet. The other eight rows are unchanged.
+
+Rejected: a smaller `PANGAEA` on the globe. It does not shrink the
+outline's reach or the rift fringe, which are lap fractions too, so the
+continent would be more ragged edge for its size.
+
+**Cost, measured but not settled.** `globe_trunk_lattice_costs` (ignored)
+builds the lattice twice in each of four configurations, seed 1337, in a
+debug build with other agents building beside it:
+
+| | first | second |
+|---|---|---|
+| Small, cylinder | 1.97 s | 5.95 s |
+| Small, globe | 3.53 s | 13.55 s |
+| Earth, cylinder | 93.5 s | 64.3 s |
+| Earth, globe | 18.9 s | 94.1 s |
+
+The same build varies by up to five times, so these figures settle
+nothing. The next step should run the comparison with `--profile quick`
+on a quiet machine. Two things in the code may cost something:
+
+- `ring_of` is called once per question (`trunk_squash`), and
+  `longitude_lap` once per column, 85-90 ns.
+- Near the poles a column looks `1/squash` times more cells east-west. This
+  is capped at half a row and reached only where a near mark is set.
+
+**Maps** (seed 1, Small, `target/globe/step2c/`): `before_*` is the river
+lattice of 2c with the plates as 2b left them; `after_*` has the shortened
+chart. The great rivers are drawn in blue over the overview. Looked at: the rivers lie on land and end at coasts at every longitude,
+the far side from home included. After the change the continents are
+smaller, and less of them stands in the high latitudes. The overview's
+white arcs are the dune aliasing noted in 2a.
+
+**Left for after 2c:**
+
+- The strait test's speck on seed 1337 (above).
+- The slow lattice's blend across the walked grid's shear (step 3). The
+  great rivers are laid on the exact fields and the chunks read the blend.
+- The drainage regions (`catchments`) on the ball. The networks' nodes are
+  still at columns of the equator's lap, though each of them asks the great
+  rivers through its own column.
+- `PANGAEA`'s outline and rift widths in kilometres: they are 15% smaller on
+  a globe than on the cylinder of the same seed.
+
+### Step 3, 2026-11-03 (`globe-seam`)
+
+What 3 did:
+
+- **The seam** (`worldgen/seam.rs`, `WorldGen::seam()`). It is found on
+  a grid of whole degrees. A cell is land where the overview's ground
+  (`land_before_rivers`, the slow fields exact) stands over the sea and
+  is not polar ice. The ice is read on the ball and is the same either
+  side of a cut. The land is read in **both copies of the column**: the
+  one nearest home and the one a ring away. Which copy a chunk draws
+  depends on the cut, and judged in one copy the cut of seed 1337 stood
+  beside a hill of the other. A cell is open where no land stands within
+  a kilometre and two cells. The land is sampled at a cell's middle, and
+  with only one cell of margin seed 1337 still had land 900 blocks off.
+  The search goes row by row from cap to cap and crosses each row once,
+  leaning at most four cells a row. It is the shortest path through open
+  cells, measured on the ball. Kept per world and landing for the process
+  (`SEAMS`).
+- **The cut.** Every planet column of a globe is read in the copy of its
+  ring that begins at the cut and holds home (`round_from_cut`). This
+  happens in `on_planet` and in `generate_chunk`, which until now took a
+  globe's chunk round the *equator's* lap. The cut is on a chunk edge, so
+  no chunk is split.
+  - Today's cut, before the seam, was the server's date line. Its range
+    began at one meridian for every row, so a landing half a lap from it
+    lay outside its own row's range at sixty degrees.
+- **The server's range is centred on home** (`Wrap::rings_about_home`).
+  The cut is not in it: the range is bookkeeping, the cut is the
+  generator's.
+- **The slow lattice lies in longitude on a globe**
+  (`scale::slow_in_longitude`). Its points are `SLOW_STEP` blocks of the
+  equator apart, the same number round every row, each read at its own
+  row's column. So the slow fields close round the ball with no cut, and
+  the blend a chunk reads is the field's own at every distance from home.
+- **The strait check snaps in the frame** (`trunks`). Seed 1337's speck
+  was a point snapped as a walked column, between the lattice's points.
+  `no_great_river_on_a_globe_lies_in_the_sea_between_two_lands` is no
+  longer ignored, and it reads the blend as a chunk does.
+
+Rejected, written at `seam.rs`: the antimeridian of home as the cut (it
+crossed seed 1's northern continent), and closing each local field round
+its own ring (neighbouring rows would be different lattices, a step at
+every chunk row far from home). The site grids, caves and catchment
+regions need no per-ring cell counts for the same reason: they read the
+column in the copy from the cut, and the one place their cells are cut
+is under open sea.
+
+**Tests.** `the_seam_runs_from_ice_to_ice_under_open_water` and
+`no_land_stands_within_a_kilometre_of_the_seam` (seeds 1, 2 and 1337:
+every half degree between the caps, every 50 blocks across ±1 km, as the
+chunks draw it), `a_great_river_half_a_ring_from_home_lies_in_its_valley`,
+and `a_globes_every_row_is_kept_in_the_ring_centred_on_home` (in
+`bad_engine_core`). No seed needed a drowned strait, so
+`a_drowned_strait_is_on_the_globe_before_the_landing` was not written.
+
+**The blend against the exact country** under the great rivers'
+links (`a_great_river_half_a_ring_from_home_lies_in_its_valley`): seed 1,
+18.1 blocks at most near home and 4.0 more than 0.35 of a ring away; seed
+2, 36.3 and 36.5. Far from home is now no worse than at home. The test
+holds far to twice near. What is left is the blend's own error at a
+coast, the same as on a cylinder.
+
+**Cost, not settled.** In a debug build with other agents building, the
+seam takes 17-23 s a Small seed with one copy of each column and 46 s
+with two. That is about 130 000 reads of the overview's ground. A
+release build is about a tenth of that, and it is paid once a world, but
+it is paid by every test that draws a globe's chunk. Step 4 stores the
+seam in the origin file, so a server pays it once a world's life.
+
+**Left for step 4 and after:**
+
+- **The drowned strait is not built.** The search takes the path through
+  the fewest closed cells and counts them (`Seam::drowned`), but nothing
+  drowns them in the slow fields yet. No seed has needed it.
+- **The seam depends on the landing as well as the seed.** The land is
+  read in the copies nearest home, so two landings of one seed may draw
+  two seams through one ocean. Both are open. Step 4 stores it.
+- The seam into the origin file and `Welcome`, and the client and the
+  anticheat told of the cut.
+- The cost above, measured with `--profile quick`. A coarser grid or the
+  slow fields alone as a first screen are the two ways in.
+- Seed 2 is not drawn in `target/globe/step3/`; only seeds 1 and 1337
+  fitted in the time.
+
+**Maps** (`target/globe/step3/`, `globe_seam_maps`, seeds 1 and 1337):
+`overview_seam_*` is the latitude-longitude overview with the seam in
+red, and `walked_seam_*` is the walked map centred on home with each
+row's cut in red. Looked at: on both seeds the seam runs through open
+ocean from cap to cap. It leans with the ocean, crosses no coast, and
+keeps well clear of the continents. On the walked map the continents
+are whole on home's side of the cut. The walked map's own left and
+right edges are the picture's, not a cut.
+
+### Step 4, 2026-11-03 (`globe-server`)
+
+What 4 did:
+
+- **The seam is kept** (`SeamPath`, `WorldOrigin::seam`). The search's
+  path is whole cells that lean at most four a row, so it is kept exactly
+  as the first row's column and a lean of four bits a row: 98 bytes, and
+  `Seam::of` rebuilds every longitude to the bit. It is the fourth line of
+  `origin.txt` (`seam <north> <drowned> <179 digits>`, after `edition
+  globe`), and `WorldGen::with_origin` takes it. A generator built from a
+  file or a `Welcome` never searches (`seam()` answers the kept one first).
+  A globe file without the line finds the seam once and writes it back.
+  A seam line that does not parse is no origin, as an unknown edition is.
+  `a_globe_world_reads_its_seam_back_from_its_origin_file` uses a seam
+  straight down a meridian, which no search would lay, so a search would
+  be seen.
+- **Protocol 89**: `WorldOrigin::seam` appended. `Welcome::origin` is now
+  boxed: inline, the seam made every queued `ServerMessage` 272 bytes, and
+  clippy said so (`large_enum_variant`). The bytes on the wire are the
+  same either way. The edition already rode in `WorldOrigin` (88).
+- **The anticheat stops a body at the poles** (`Wrap::poles`, a quarter of
+  the equator's lap either side of it). It is a wall, not a kick: the move
+  is refused with the last place as the correction and nothing on the
+  score. The per-row x was already judged in the row's ring
+  (`rings_about_home` through `World::wrap`). A walk over a globe's date
+  line at sixty degrees is checked
+  (`walking_over_a_globes_date_line_at_sixty_degrees_is_never_flagged`).
+- **The landing searches read the ball** on a globe: the mark through
+  `column_at`, every column kept as found (`landed_x`), `settled_near_zone`
+  starting from longitude nought's column of its row. Under the search no
+  seam is asked for (`without_seam`): every origin the search looks from is
+  another seam key, and each would have paid a whole search.
+- `ServerSettings::world_edition`, so a scenario's server can make a globe
+  while `PRIMITIVE_EDITION` (one value a process) stays unset.
+- `WorldGen::seam_x`: the cut of a row in world x, for the raft scenario.
+
+**Seam cost, measured, not cut.** `--profile quick`, Small: 8.9, 12.7 and
+12.2 s for seeds 1, 2 and 1337 on a quiet run; 15.9 s for seed 1 with
+another agent building. It is now paid once in a world's life, when the
+server writes the new world's origin, and never by a client or a reopened
+world. Two ways to make the search itself cheaper were weighed (written at
+`seam_land`):
+
+- a deep-sea screen (the coast spline's base 12 under the sea read as sea
+  without laying the ground) halved it, 15.9 to 7.7 s, but drew 66 cells
+  of land as sea on seed 1, and on seed 2 a column it called deep stands at
+  81. Rejected: a seam that can miss an island is no seam.
+- a coarser grid widens the kilometre's margin by two cells and saves
+  nothing on the large planets, where a degree is already 111 km.
+
+**Left for after 4:**
+
+- The search itself is still 9-16 s of quick on Small; on the Earth it is
+  unmeasured. A screen that is safe would need the volcanoes' and the ice's
+  bounds as well as the coast's.
+- The client draws no wall at the poles; the server's correction is the
+  only one (step 5).
+
+**Distances across rows by the range's edge** (`Wrap::kept_east_of`). The
+step 5 agent found that `east_of` and `beside` were off by the difference
+of two rings for two kept positions in different rows near the range's
+edge. For example, a body walked past a short ring's end is kept a ring
+west, but its step north into a longer ring is kept where it was walked.
+`kept_east_of` also tries each end a ring of its own row either way and
+keeps the nearest pair, as the client's own fix does. `beside` goes through
+it on a globe. The six server callers now use it: the anticheat's move,
+fence and reach, the whistle, the horse's carry and the raft's carry.
+`two_positions_in_different_rows_by_the_range_edge_are_as_far_apart_as_they_are`
+checks this. Cylinders are bit for bit as before.
+
+**Scenarios** (`primitive_client/src/scenario/globe_tests.rs`, Small
+globe, seed 4242, `ServerSettings::world_edition`), debug build, three at
+once, with a `cargo` build running beside them for most of the runs:
+
+| scenario | runs | green |
+|---|---|---|
+| `a_raft_crosses_the_seam_and_its_rider_never_jumps` | 9 | 9 (largest step in a frame 0.03 blocks; the seam at x = -15 920) |
+| `two_players_either_side_of_a_globes_date_line_see_each_other_and_the_same_ground` (45°) | 9 | 7 |
+| the cylinder's own two-player scenario, alongside | 9 | 9 |
+| `walking_east_round_the_eightieth_parallel_comes_home_in_a_fifth_of_the_equators_walk` | ignored | red |
+
+The 20 runs were stopped at 9 when the time box ran out. The globe
+two-player scenario failed 2 of 9 under that load. Its failure message was
+not kept, and the cause has not been looked into.
+
+The eightieth parallel's ring is right: 11 360 blocks, 0.173 of the
+equator, cos φ to a chunk at the row's middle. The leg that teleports past
+the date line (x = 5 720 on a ring of 11 360) never comes back to the
+harness: `stand_at` waits for `expected_move` and `world_ready` and times
+out. A teleport a quarter of a ring that does not cross the line works.
+This is either the harness's unwrap of a teleport past a globe's line or
+chunk streaming there. It is ignored with that reason.
+
+**Not run in the time box:** `a_new_globe_on_every_size_of_planet_wakes_its_player_on_dry_ground_with_nothing_floating_round_them`.
+It finds an Earth globe's seam in a debug build, an unmeasured cost. The
+shared crate's tests were not rerun after the landing change either.
+Clippy over the workspace is silent, and the wire gate, `primitive_server`'s
+origin, anticheat, horse and raft tests and `bad_engine_core`'s wrap tests
+are green.
+
+### Step 5, 2026-11-03 (`globe-client`, off `globe-seam`)
+
+Done beside step 4, which owns the server, the wire, the origin file and
+the landing search; nothing here touches them.
+
+What 5 did:
+
+- **The orbit globe draws a globe as a ball.** `Orbit::new` takes the
+  world's edition. A globe's overview is read in the Globe edition, which
+  is already a map of the sphere (`column_at`, step 2a), so wrapped on the
+  orbit's sphere it is in true areas. Every cylinder is still read in the
+  first edition, as before. That is not quite true of a Catchments world:
+  its chart draws the first edition's great rivers, which such a world
+  does not have. It is left as it was, for the owner.
+  - The loading screen's globe reads a saved world's edition off the
+    origin file (`worlds::edition_of`): any line beginning `edition`, so
+    step 4's seam line cannot break it. A world never started is
+    `Edition::for_new_worlds`. The new-world form keeps that edition on the
+    menu (`Menu::new_world_edition`).
+  - `the_orbit_globe_picks_the_column_it_draws` (seed 1, Small): a place
+    picked off the screen at the equator and at 70° is a world column
+    whose own coordinates are that place, to two blocks of its ring;
+    twenty degrees of longitude at 60° N is half the columns it is at the
+    equator; and every orbit cell over the seam between ±70° is sea.
+- **The map.** It draws the walked grid, and on a globe the walked grid
+  *is* the sinusoidal projection centred on home (`map_screen`'s module
+  note says why nothing reprojects it). Every row was already wrapped by
+  its own ring, except `ExploredMap::walked_any`, which wrapped a whole
+  tile's band by the ring of its north row. It now asks a globe's band a
+  chunk row at a time. A trail cell (8 blocks) never straddles two rows
+  (16), and the range's west end is on a chunk edge, so no cell straddles
+  the range edge either.
+  `a_map_square_across_the_globes_range_edge_finds_the_cells_walked_in_every_row`.
+  The cylinder keeps its one pass.
+- **The walk's pen lifted at every row crossed near the range edge.** The
+  first globe map showed it: `walked_to` measured a step with
+  `near_block` of the new point beside the last, but the two are kept in
+  two rows' ranges, and near the range's edge both are a ring ahead of
+  the player -- two different rings. The step read as the rings'
+  difference (about 64 blocks at 45°, over `WALK_JUMP`). `kept_east_of`
+  takes each a ring either way and keeps the nearest pair.
+  `a_walk_across_the_globes_range_edge_is_one_unbroken_line`.
+  **The same arithmetic is in `Wrap::east_of` and `Wrap::beside`**, which
+  the server measures kept positions with: between two kept positions in
+  different rows near the range edge they are off by the rings'
+  difference. That is step 4's ground (the anticheat, animals near a
+  player out there); it is flagged, not changed, here.
+- **Sky, stars, compass, seasons:** all read `latitude_degrees(z)`, which
+  depends on z alone and is the same on a globe. No change.
+- **The new-world form.** Under a planet's size, in the Globe edition only,
+  the line adds «планета — шар: круг на 60° вдвое короче экватора» (en,
+  simple, ru, pl). It is a sentence in the help card, not a row, so the
+  form's layout is unchanged, and `not_one_vertex_of_the_desktop_menu_moved`
+  (default edition) holds without a new fingerprint.
+  `the_line_about_the_ball_is_under_a_globes_size_and_nowhere_else` also
+  checks that the rings say it: the ring at 60° is half the equator, to
+  1%, on every size. Rejected: an edition row on the form, because a new
+  world is always the newest edition.
+- **Docs.** `planet.rs` now leads with "A ball, on a grid", with the
+  cylinder (the older editions) and the cube-sphere written down as the
+  rejected options. `orbit.rs` leads with the same.
+
+**Pictures:** `target/globe/step5/` (`globe_snapshot`, seed 1, Small;
+desktop 1920x1080 and phone 2712x1220, en and ru). Looked at:
+
+- `orbit_cylinder_*` against `orbit_globe_*`: from 60° N the cylinder's
+  ice is a sprawl reaching half the disc; the globe's is a small round cap,
+  and the continents keep their shape toward the pole.
+- `form_globe_*` carries the line under the size, wrapped in the help card;
+  `form_catchments_*` does not.
+- `map_globe_range_edge_*`: open sea, and the walk one unbroken line across
+  the range edge (before the fix it had a gap at the row boundary).
+- **`map_globe_coast_*` shows a staircase coast**, 16.7 km east of home at
+  50° N: the coast steps about 32 blocks sideways at every chunk row. That
+  is not the map. It is the generator's ground in those chunks. A row's
+  slow fields are read at the longitude `x / ring(row)`, and the ring
+  changes by a whole chunk between rows (about 77 blocks at 50°), so at
+  `x` from home a row's whole slow-field country is shifted by
+  `x · Δring / ring` against the row beside it: 32 blocks here, about 70
+  half a ring out (step 1's figure). The local fields stay continuous, so
+  the coast is a cliff of slow-field land and sea every 16 blocks. Near
+  home the shift is under a block. **This is the plan's "lean" in
+  practice, and it is a staircase, not a lean.** It has to be settled in
+  the generator, not the client. Two ways in, neither tried: read a slow
+  field's longitude through a ring interpolated per block row (the field
+  then leans smoothly; the local fields and the wrap keep the chunk-row
+  ring), or blend the slow lattice across the row boundary.
+
+### Step 5b, 2026-11-03 (`globe-smooth`, off `globe-client`)
+
+The staircase coast, settled in the generator.
+
+- **Longitude is read over the parallel, not the ring.**
+  `wrap::parallel_blocks` is `ring_blocks` before its rounding: the same
+  cosine series, the same floor (`P_MIN`) and ceiling, at the block's own
+  z. `WorldGen::parallel_of` gives it for a planet row of blocks.
+  `longitude_lap`, `column_of_longitude`, home's own longitude
+  (`home_longitude`), the rain shadow's walk upwind and the great rivers'
+  `trunk_squash` all read it. Between two rows of blocks the parallel
+  changes by at most 2π blocks, so a column half a parallel from home
+  moves at most π blocks a row: a lean, as the plan meant. The ring stays
+  where a row closes: the server's range, the cut (`cut_column`,
+  `round_from_cut`).
+- **The ring and the parallel differ by half a chunk plus half a chunk
+  row's change of the parallel**, at most about 58 blocks at seventy
+  degrees on Small. A drawn copy from the cut is a ring long and a lap of
+  longitude is a parallel long, so the difference is met once a row, at
+  the cut, under the open sea (step 3).
+- **The slow lattice** (`slow_in_longitude`) is unchanged and still
+  consistent: its points are longitudes, each read at
+  `column_of_longitude`, and the blend reads `longitude_lap`. Both now go
+  through the parallel.
+- **A longitude's drawn column** (`drawn_column_of_longitude`): the copy
+  nearest home taken round the *parallel* into the copy from the cut.
+  Taken round the ring, a longitude between the cut and the meridian
+  opposite home came back as many blocks off as the two lengths differ.
+  `world_column_at` uses it on a globe, so it now asks for the seam, as
+  `coordinates_of` already did. The seam search's second copy of a column
+  is a parallel away for the same reason.
+- **Rejected:** blending the slow lattice across each chunk row's edge.
+  It smooths the slow fields only. The plates, the gyres, the cap and the
+  great rivers' frame read longitude too, and they would still step.
+
+**Tests.** `a_coast_half_a_ring_from_home_runs_without_a_step_at_a_chunk_row`
+(seed 1, Small) follows a coast row by row over eight chunk rows. It takes
+the median, over chunk-row edges, of the jump across the edge less the
+mean of the jumps either side. Near home (45°, 0.06 of the parallel west)
+that is 0.0 blocks. Far from home (45°, 0.45 of the parallel west) it is
+also 0.0, where the coast leans about 2 blocks a row. The step was not
+measured on the old code in this run; step 5's map shows it.
+`a_globes_column_and_its_longitude_take_each_other_back_to_the_block`:
+200 columns a row at 15 latitudes, across the whole copy from the cut
+except a margin of the two lengths' difference. Each comes back to the
+block through `longitude_lap` and `drawn_column_of_longitude`, and to a
+block through `coordinates_of` and `world_column_at`.
+`a_rows_ring_is_its_smooth_parallel_rounded_to_a_chunk` is in
+`bad_engine_core`. The seam tests, the great river far from home, the
+other globe tests and
+`every_older_edition_draws_its_chunks_to_the_block_as_before` are green.
+
+**Pictures:** `target/globe/smooth/` holds `before_map_globe_coast_*`
+(step 5's) and `map_globe_coast_*` (redrawn). **The redrawn map is still
+not smooth.** It is a sawtooth: each chunk row leans about 2.6 blocks a
+row, then jumps back 77 blocks at the next chunk row. That is worse than
+the 32-block steps before. The cause, probed: for seed 1 `planet_only`,
+the cut at 50° N is at -38 016, so the copy drawn from it runs to +4 144,
+just east of home. The map's coast at world x 16 696 is **past the cut**.
+The generator draws it from the copy a ring west (-25 464), and the ring
+is a different number in every chunk row. At a fixed world x, two
+neighbouring chunk rows are drawn from columns `ΔRing` (77) blocks apart.
+Before this step longitude was ring-periodic, so that did not show
+beyond the 32-block shear. Read over the parallel, it is no longer
+ring-periodic, and the stagger shows in full. Inside the copy from the
+cut, which the test walks, the coast is smooth.
+
+**What is left (step 4's ground, not touched here):** the server's
+range (`Wrap::rings_about_home`, centred on home) and the generator's
+cut must be the same line in every row. Either the range of each row
+begins at that row's cut, or the generator cuts where the range ends.
+Otherwise every column between the cut and the edge of the range is
+drawn staggered by the change in the ring at each chunk row: here a strip
+17 km wide east of home. Step 3 kept the two apart on purpose ("the range
+is bookkeeping, the cut is the generator's"). With longitude read over
+the parallel, that no longer holds. The range edge has to sit at the cut,
+and so under the sea. A test for this, as a player walks it:
+`a_coast_past_the_cut_runs_without_a_step_at_a_chunk_row`, the coast read
+at world columns kept in the server's range.
+
+### Step 4b, 2026-11-03 (`globe-server`, `globe-smooth` merged)
+
+What 4b did:
+
+- **Each globe row's range begins at its cut** (`Wrap::rings_from_cuts`).
+  It no longer centres on home (`rings_about_home`). The generator makes
+  the table of every chunk row's cut once per world, landing and seam
+  (`WorldGen::cuts`): 4 096 rows on Small, 1.25 million on the Earth,
+  kept for the process. So `Wrap` is still `Copy`, and the column the
+  server names is the column the generator draws.
+  - `a_coast_past_the_cut_runs_without_a_step_at_a_chunk_row` checks 64
+    columns of every tenth degree's range against `round_from_cut`. It also
+    checks a coast 0.35 of the ring east of the cut at 50°, which steps
+    1.0 block at a chunk row.
+  - The server's date line is now the seam, under the sea.
+- **Chunk distances across rows** (`Wrap::kept_chunk_east_of`;
+  `chunk_distance` and the pump's order go through it), for the reason
+  `kept_east_of` has.
+  `a_chunk_a_row_away_from_a_player_at_the_end_of_a_short_ring_is_as_near_as_it_is`
+  checks it.
+- **The generator's queue takes a nearer ask and forgets what nobody
+  wants** (`chunkgen::Queue::queued` is now a map of distances, and there
+  is `ChunkService::forget`). This was the real cause of the 80th
+  parallel's hang. It was neither the harness's nearest-copy rule nor the
+  anticheat: the chunks under the teleported player were asked for and
+  allowed, then sat behind 83 chunks of where the player had stood. Those
+  had been queued at distance nought and kept after nobody wanted them.
+  With two workers of a debug build, that was most of a minute. A player
+  teleporting would have waited the same.
+- `Server::launch_raft` wraps its aim into the range. A raft put a ring
+  outside the range never moved.
+- `Scenario::stand_at` now says, when a teleport never comes back, whether
+  the move was answered, whether the world is ready, and which chunks
+  round the player are missing.
+
+**Scenarios**, debug, three at once, with `cargo clippy` running beside
+them:
+
+| scenario | runs | green |
+|---|---|---|
+| `a_raft_crosses_the_seam_and_its_rider_never_jumps` (now rowed west over the cut, which is the range's west end) | 8 | 8 |
+| `two_players_either_side_of_a_globes_date_line_see_each_other_and_the_same_ground` | 8 | 8 |
+| `walking_east_round_the_eightieth_parallel_comes_home_in_a_fifth_of_the_equators_walk` | 8 | 4 |
+
+The loop was stopped at 8 when the time box ran out. The 80th-parallel
+failures under load are a few chunks still missing after `stand_at`'s
+10 s: one to five of the nine round the player, at x 534..536. A chunk at
+eighty degrees takes 0.1 to 1.2 s in a debug build, and there are two
+workers. Alone, before the loop, it passed. The cause is not looked into
+further: whether the harness wait or the generation cost there.
+
+**Not run:** `a_new_globe_on_every_size_of_planet_wakes_its_player_on_dry_ground_with_nothing_floating_round_them`
+in `--profile quick`, and so the Earth's seam cost.
+
+### Step 4c, 2026-11-03 (`globe-server`)
+
+- **`stand_at` waits as long as the ground keeps coming.** It waits ten
+  seconds after the last chunk round the feet arrived, not a fixed ten in
+  all, and keeps the diagnostic. At eighty degrees a fresh chunk took
+  0.14 to 1.2 s of a debug build with two workers. That was measured with
+  the generator instrumented, during 4b. No globe-only slowness was found
+  in the timings. The first chunk at a new place is the slow one (cold
+  tiles), which is no different from a cylinder.
+- `every_setting_has_a_note_and_a_box` holds `world_edition` as it holds
+  `world_landing`: both are unset by default, so neither is in the file.
+- `content-1.5` was already an ancestor, so there was nothing to merge.
+
+**Checks:** workspace clippy is silent. `-p primitive_server` is green
+(1 599 tests, the settings one fixed after the run). `-p engine_gates` is
+green, with the wire bytes unchanged since step 4. The shared subset
+`globe`, `seam`, `every_older_edition` and `wire::` is green in quick (70
+tests).
+
+**The three globe scenarios, 20 runs at two threads, debug, beside other
+builds:** all 20 of 20 green.
+
+| scenario | runs | green |
+|---|---|---|
+| `a_raft_crosses_the_seam_and_its_rider_never_jumps` | 20 | 20 |
+| `two_players_either_side_of_a_globes_date_line_see_each_other_and_the_same_ground` | 20 | 20 |
+| `walking_east_round_the_eightieth_parallel_comes_home_in_a_fifth_of_the_equators_walk` | 20 | 20 |
+
+**The Globe sweep in `--profile quick`**
+(`a_new_globe_on_every_size_of_planet_wakes_its_player_on_dry_ground_with_nothing_floating_round_them`,
+seed 4242, beside the scenario loop), green, 0 faults:
+
+| size | landing | cut | seam | rivers | spawn search | chunk | spawn |
+|---|---|---|---|---|---|---|---|
+| Small | none | 17 ms | 15.2 s | 3.2 s | 2.2 s | 77 ms | 43.6°, birch forest |
+| Medium | (0, 20) | 5 ms | 27.7 s | 12.7 s | 3.0 s | 76 ms | 0.2°, savanna |
+| Large | (85, 0) | 35 ms | 81.2 s | 19.3 s | 5.1 s | 652 ms | 71.9°, taiga |
+| Earth | (-30, -179.95) | 292 ms | 92.9 s | 10.5 s | 2.1 s | 50 ms | -12.6°, forest |
+
+On the larger planets the seam is the cost of making a new world: a
+minute and a half on the Earth, paid once and kept. The Earth's landing
+at 30° S came down at 12.6° S. That is 17° of moving for a mark in the
+sea, and it is not looked into.
+
 ### Step 1, 2026-11-03 (`globe-rings`)
 
 `Wrap::rings` and `Row` are in `bad_engine_core::wrap`; every call site takes

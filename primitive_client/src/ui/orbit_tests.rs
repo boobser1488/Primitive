@@ -222,3 +222,65 @@ fn the_walk_from_the_equator_is_reckoned_from_the_planet() {
     let (_, walk) = from_the_equator(40.0, PlanetSize::Medium, Language::Russian);
     assert!(walk.as_deref().is_some_and(|w| w.contains("4 часа")), "{walk:?}");
 }
+
+/// **On a globe, a tap lands on the ground the globe drew there, and the
+/// globe is the ball.** Three things, one planet (seed 1, Small, the
+/// `Globe` edition), because the seam is a second or more to find and is
+/// found once:
+///
+/// * a place picked off the screen is a world column whose own latitude
+///   and longitude are that place, to a block -- at the equator and at
+///   seventy degrees, where a ring is a third of the equator and a column
+///   read as the equator's lap would be two thousand blocks off;
+/// * twenty degrees of longitude at sixty degrees north is half the
+///   columns it is at the equator: the parallels the globe draws short
+///   are short underfoot;
+/// * every cell the seam runs under, between the caps, is drawn as sea:
+///   the one cut in the world is not a line on the globe.
+#[test]
+fn the_orbit_globe_picks_the_column_it_draws() {
+    use primitive_shared::worldgen::Edition;
+    use primitive_shared::wrap::Row;
+    let seed = 1;
+    let gen = WorldGen::planet_only(seed, Preset::Normal, Zone::Temperate, PlanetSize::Small).in_edition(Edition::Globe);
+    let map = gen.planet_overview(COLUMNS, ROWS).expect("a planet");
+    let orbit = Orbit::from_map(0, seed, PlanetSize::Small, &map);
+    let disc = Disc { cx: 0.0, cy: 0.0, r: 0.8 };
+    let ring = |z: i32| f64::from(gen.wrap().ring(Row::of_block(z)).expect("a planet"));
+    for view in [View { longitude: 0.0, latitude: 0.0, zoom: 1.0 }, View { longitude: 120.0, latitude: 70.0, zoom: 1.0 }] {
+        for at in [(0.0, 0.0), (0.31, -0.22), (-0.4, 0.37), (0.05, 0.6)] {
+            let (latitude, longitude) = pick(disc, view, at).expect("on the disc");
+            let drawn = orbit.cell_at(latitude, longitude).expect("a read planet");
+            assert!((drawn.latitude - latitude).abs() <= 180.0 / ROWS as f32 && wrap_degrees(drawn.longitude - longitude).abs() <= 360.0 / COLUMNS as f32);
+            let (x, z) = gen.world_column_at(f64::from(latitude), f64::from(longitude)).expect("a planet");
+            let (back_lat, back_lon) = gen.coordinates_of(x, z).expect("a planet");
+            let block = 360.0 / ring(z);
+            assert!(
+                (back_lat - f64::from(latitude)).abs() < 2.0 * 360.0 / f64::from(PlanetSize::Small.circumference()),
+                "{view:?} {at:?}: picked latitude {latitude}, the column is at {back_lat}"
+            );
+            assert!(
+                f64::from(wrap_degrees((back_lon - f64::from(longitude)) as f32)).abs() < 2.0 * block,
+                "{view:?} {at:?}: picked longitude {longitude} at {latitude}, the column is at {back_lon} -- {} blocks of its ring off",
+                (back_lon - f64::from(longitude)) / block
+            );
+        }
+    }
+    let columns = |latitude: f64| {
+        let (xa, z) = gen.world_column_at(latitude, 10.0).expect("a planet");
+        let (xb, _) = gen.world_column_at(latitude, 30.0).expect("a planet");
+        f64::from(xb - xa).rem_euclid(ring(z))
+    };
+    let (equator, sixty) = (columns(0.0), columns(60.0));
+    assert!((sixty / equator - 0.5).abs() < 0.02, "twenty degrees is {equator} columns at the equator and {sixty} at sixty north");
+    let seam = gen.seam().expect("a globe has a seam");
+    for row in 0..ROWS {
+        let latitude = 90.0 - (row as f32 + 0.5) * 180.0 / ROWS as f32;
+        if latitude.abs() > 70.0 {
+            continue;
+        }
+        let longitude = (seam.longitude_at(f64::from(latitude)) * 360.0 - 180.0) as f32;
+        let cell = orbit.cell_at(latitude, longitude).expect("a read planet");
+        assert!(!cell.land || cell.biome == Biome::IceSheet, "the seam runs under land at {latitude},{longitude}: {:?}", cell.biome);
+    }
+}

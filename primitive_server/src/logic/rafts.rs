@@ -552,7 +552,7 @@ pub(crate) fn tick(ctx: &std::sync::Arc<crate::Context>, handles: &[std::sync::A
         // East the short way round: a deck that floated over the date line
         // carried its crew a stride, not minus a lap -- which read as a
         // `/tp` below and put them off it in the middle of the sea.
-        let carried = (ctx.world.wrap().east_of(before.0, world[0], Row::of(world[2])), world[1] - before.1, world[2] - before.2);
+        let carried = (ctx.world.wrap().kept_east_of(before.0, Row::of(before.2), world[0], Row::of(world[2])), world[1] - before.1, world[2] - before.2);
         // **Something other than the raft moved them** -- a respawn, a
         // `/tp` -- and a deck that dragged them back across the map would be
         // undoing it every tick. A raft moves a fraction of a block in one.

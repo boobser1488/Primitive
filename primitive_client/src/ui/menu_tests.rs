@@ -2750,6 +2750,36 @@ fn every_planet_says_how_long_the_walk_round_it_is() {
     }
 }
 
+/// **The ball's line is said under a globe's size and nowhere else, and
+/// it is true**: on a planet of the `Globe` edition, while the size row is
+/// the one explained, every language says the circle at sixty degrees is
+/// half the equator -- and the rings the world is built of
+/// (`wrap::ring_blocks`) say so too, on every size. A cylinder's sixtieth
+/// parallel is its equator's length, and another row's line is about that
+/// row.
+#[test]
+fn the_line_about_the_ball_is_under_a_globes_size_and_nowhere_else() {
+    use crate::ui::lang::Language;
+    use primitive_shared::worldgen::Edition;
+    assert_eq!(globe_help(FormRow::Scale, Scale::Planet, Edition::Globe), Some(Msg::PlanetGlobeHelp));
+    for edition in [Edition::Waves, Edition::Catchments] {
+        assert_eq!(globe_help(FormRow::Scale, Scale::Planet, edition), None, "a cylinder of {edition:?} told it is a ball");
+    }
+    for row in [FormRow::Name, FormRow::Seed, FormRow::Preset, FormRow::Zone, FormRow::Events, FormRow::Grass, FormRow::Commands] {
+        assert_eq!(globe_help(row, Scale::Planet, Edition::Globe), None, "the line under {row:?} was about the ball");
+    }
+    assert_eq!(globe_help(FormRow::Scale, Scale::Landforms, Edition::Globe), None, "an endless world told it is a ball");
+    for &language in Language::ALL {
+        assert!(language.text(Msg::PlanetGlobeHelp).contains("60°"), "{language:?} does not name the sixtieth parallel");
+    }
+    for &size in PlanetSize::ALL {
+        let lap = size.circumference();
+        let sixty = primitive_shared::wrap::ring_blocks(lap, f64::from(lap) / 4.0 * 60.0 / 90.0);
+        let share = f64::from(sixty) / f64::from(lap);
+        assert!((share - 0.5).abs() < 0.01, "{size:?}: the ring at sixty degrees is {share:.3} of the equator");
+    }
+}
+
 #[test]
 fn a_new_form_forgets_the_last_worlds_choices() {
     // A player who once made an archipelago in the tropics should

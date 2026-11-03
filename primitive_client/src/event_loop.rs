@@ -888,6 +888,7 @@ pub(crate) fn run(
             primitive_shared::worldgen::Preset::Normal,
             primitive_shared::worldgen::Zone::Temperate,
             size,
+            primitive_shared::worldgen::Edition::for_new_worlds(),
         );
         if let (Some(lat), Some(lon)) =
             (parts.get(2).and_then(|s| s.parse::<f32>().ok()), parts.get(3).and_then(|s| s.parse::<f32>().ok()))
@@ -1123,6 +1124,7 @@ pub(crate) fn run(
                                         world.preset,
                                         world.zone,
                                         world.planet,
+                                        crate::logic::worlds::edition_of(&world.directory),
                                     );
                                     orbit.picked = world.landing.map(|(lat, lon)| (lat as f32, lon as f32));
                                     menu.orbit = Some(orbit);
@@ -1222,6 +1224,7 @@ pub(crate) fn run(
                                         menu.world_preset,
                                         menu.world_zone,
                                         menu.world_planet,
+                                        menu.new_world_edition,
                                     ));
                                     menu.open(Screen::Orbit);
                                 }

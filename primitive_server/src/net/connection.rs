@@ -484,7 +484,7 @@ async fn run_connection(
         day_length_seconds: ctx.settings.day_length_seconds,
         planet: ctx.world.planet_size(),
         landing: ctx.world.landing(),
-        origin: ctx.world.origin(),
+        origin: ctx.world.origin().map(Box::new),
         grass: ctx.settings.grass_density,
         clock_jumps: ctx.clock.jumps(),
     });
@@ -3877,7 +3877,7 @@ async fn chunk_pump(
                 // the chunk just over the date line is next to the player,
                 // not a lap from them at the back of the queue.
                 let (dx, dz) = (
-                    wrap.near_chunk(pos.x, primitive_shared::wrap::Row::chunk(pos.z), at.x) as i64 - at.x as i64,
+                    i64::from(wrap.kept_chunk_east_of(at, pos)),
                     pos.z as i64 - at.z as i64,
                 );
                 (pos, dx * dx + dz * dz)
@@ -4026,7 +4026,16 @@ async fn chunk_pump(
             // them the moment they left its own radius, and a pump that
             // kept a walking player's whole trail on its list would
             // spend every tick sending chunks nobody is going to draw.
-            waiting.retain(|pos| wrap.chunk_distance(player_chunk, *pos) <= keep);
+            // ...and taken off the generators' queue, or a teleported
+            // player waits behind the chunks of where they were
+            // (`ChunkService::forget`).
+            waiting.retain(|pos| {
+                let wanted = wrap.chunk_distance(player_chunk, *pos) <= keep;
+                if !wanted {
+                    ctx.chunks.forget(*pos);
+                }
+                wanted
+            });
             let stale: Vec<ChunkPos> = {
                 let state = handle.state.lock().unwrap_or_else(|e| e.into_inner());
                 state

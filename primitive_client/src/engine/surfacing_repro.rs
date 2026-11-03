@@ -37,7 +37,7 @@ const FEET: (f32, f32, f32) = (-3.2, 66.3, 26.0);
 /// The owner's world as its `world.toml` and `origin.txt` say: the test
 /// field cut from the Earth-sized planet where it was laid.
 fn owners_world() -> WorldGen {
-    let origin = WorldOrigin { planet_origin: (20037632, 0), origin_degrees: 45, landed: None, edition: Edition::Waves };
+    let origin = WorldOrigin { planet_origin: (20037632, 0), origin_degrees: 45, landed: None, edition: Edition::Waves, seam: None };
     WorldGen::with_origin(SEED, Preset::Test, Zone::Temperate, Scale::Planet, PlanetSize::Earth, origin)
 }
 

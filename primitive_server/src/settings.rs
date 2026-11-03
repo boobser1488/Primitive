@@ -65,6 +65,15 @@ pub struct ServerSettings {
     /// the planet (`WorldGen::landed_at`), so moving it moves every chunk.
     #[serde(default)]
     pub world_landing: Option<(f64, f64)>,
+    /// Which edition of the planet's generator a *new* world is drawn by
+    /// (`worldgen::Edition`), or nothing for the newest. Read only when the
+    /// world is made: after that the edition is the origin file's, as the
+    /// cut is. For the scenarios that play a globe beside the cylinder the
+    /// game ships (`PRIMITIVE_EDITION` is one value a process, and a test
+    /// binary is one process), and for a dedicated server's owner who
+    /// wants one before it is the newest.
+    #[serde(default)]
+    pub world_edition: Option<primitive_shared::worldgen::Edition>,
     /// How often the ground moves on its own -- slides, sagging roofs,
     /// quakes (`upheaval::Frequency`). Unlike the four above, a thing that
     /// may be changed under a world with edits in it: it decides what
@@ -333,6 +342,7 @@ impl Default for ServerSettings {
             world_scale: primitive_shared::worldgen::Scale::Landforms,
             world_planet: primitive_shared::worldgen::PlanetSize::default(),
             world_landing: None,
+            world_edition: None,
             ground_events: primitive_shared::upheaval::Frequency::Rare,
             grass_density: primitive_shared::meadow::Density::Thick,
             max_players: 256,
@@ -472,6 +482,7 @@ const KEY_NOTES: &[(&str, &str)] = &[
     ("world_scale", "Planet -- мир-планета с линией перемены дат; Landforms -- бесконечная плоскость."),
     ("world_planet", "Размер планеты, если world_scale = Planet."),
     ("world_landing", "Где на планете появляются новые игроки, [x, z]; без строки -- выбирается само."),
+    ("world_edition", "Каким изданием генератора рисуется новый мир (catchments, globe); без строки -- новейшим. Только при создании."),
     ("ground_events", "Как часто случаются оползни и провалы (Never, Rare, ...)."),
     ("grass_density", "Густота травы мира: off, sparse, thick, lush. Видят все игроки; дальность -- в их графике."),
     ("max_players", "Сколько игроков может быть на сервере одновременно."),

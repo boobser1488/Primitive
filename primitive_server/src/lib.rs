@@ -1957,8 +1957,18 @@ impl Server {
     /// along the look rather than refuse it against a bank), without a
     /// player holding one. `None` where there is no water a raft fits on.
     pub fn launch_raft(&self, aim: [f64; 3], yaw: f32) -> Option<primitive_shared::protocol::EntityId> {
+        // In the server's range, as a player's own launch arrives: a raft
+        // put down a ring outside it never moved (the globe's seam
+        // scenario, launched west of the cut that begins the range).
+        let aim = [self.ctx.world.wrap().wrap(aim[0], primitive_shared::wrap::Row::of(aim[2])), aim[1], aim[2]];
         let body = primitive_shared::raft::launch(aim, yaw, &|x, y, z| self.ctx.world.cached_block(x, y, z))?;
         self.ctx.rafts.lock().unwrap_or_else(|e| e.into_inner()).launch(body)
+    }
+
+    /// Where the server has a raft: its body, or `None` for no such raft.
+    /// For the scenarios that hold a client's raft to the server's.
+    pub fn raft_body(&self, id: primitive_shared::protocol::EntityId) -> Option<primitive_shared::raft::Body> {
+        self.ctx.rafts.lock().unwrap_or_else(|e| e.into_inner()).get(id).map(|raft| raft.body)
     }
 
     /// One step of the rot clock over every trap, snare and salt pan, now,
@@ -2431,6 +2441,7 @@ fn build_context_keyed(
         settings.world_scale,
         settings.world_planet,
         settings.world_landing,
+        settings.world_edition,
         settings.max_cached_chunks,
         world_dir.as_deref().filter(|_| keep_key),
     );
