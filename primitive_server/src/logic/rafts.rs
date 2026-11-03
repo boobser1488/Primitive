@@ -16,6 +16,7 @@
 //! onto its deck by their own client (`physics::Player::decks`).
 
 use std::path::{Path, PathBuf};
+use primitive_shared::wrap::Row;
 use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
@@ -366,7 +367,7 @@ impl Rafts {
             // (`primitive_shared::wrap`): a raft sailed over the date line is
             // at the west end of it, and so is everyone standing on it, who
             // is carried from where the raft is.
-            raft.body.x = world.wrap().wrap(raft.body.x);
+            raft.body.x = world.wrap().wrap(raft.body.x, Row::of(raft.body.z));
             moved |= raft.body != before;
         }
         self.dirty |= moved;
@@ -522,7 +523,7 @@ pub(crate) fn tick(ctx: &std::sync::Arc<crate::Context>, handles: &[std::sync::A
     // A raft over the date line from its crew is beside a copy of them
     // (`Wrap::with_copies_over_the_line`), or it is a raft nobody is near
     // and stops dead under the oars.
-    let feet = ctx.world.wrap().with_copies_over_the_line(&feet, f64::from(STILL_BEYOND), |p| f64::from(p.0), |p, x| (x as f32, p.1, p.2));
+    let feet = ctx.world.wrap().with_copies_over_the_line(&feet, f64::from(STILL_BEYOND), |p| (f64::from(p.0), Row::of(p.2)), |p, x| (x as f32, p.1, p.2));
     let mut rafts = lock(&ctx.rafts);
     let wrecked = if rafts.is_empty() { Vec::new() } else { rafts.step(&ctx.world, wind, ctx.clock.world_days(), &feet, now, dt) };
     let mut stood = Vec::new();
@@ -551,7 +552,7 @@ pub(crate) fn tick(ctx: &std::sync::Arc<crate::Context>, handles: &[std::sync::A
         // East the short way round: a deck that floated over the date line
         // carried its crew a stride, not minus a lap -- which read as a
         // `/tp` below and put them off it in the middle of the sea.
-        let carried = (ctx.world.wrap().east_of(before.0, world[0]), world[1] - before.1, world[2] - before.2);
+        let carried = (ctx.world.wrap().east_of(before.0, world[0], Row::of(world[2])), world[1] - before.1, world[2] - before.2);
         // **Something other than the raft moved them** -- a respawn, a
         // `/tp` -- and a deck that dragged them back across the map would be
         // undoing it every tick. A raft moves a fraction of a block in one.

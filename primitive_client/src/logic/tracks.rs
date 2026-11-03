@@ -157,7 +157,7 @@ impl Prints {
             .iter()
             .filter_map(|held| {
                 let (x, z) = held.print.centre();
-                let x = wrap.near(x, eye.0);
+                let x = wrap.near(x, primitive_shared::wrap::Row::of(z), eye.0);
                 let (dx, dz) = (x - eye.0, z - eye.1);
                 let age = (self.wear - held.born) as f32;
                 (dx * dx + dz * dz <= reach2 && strength(age) > 0.0).then_some((held.print, age))

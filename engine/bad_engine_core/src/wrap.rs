@@ -40,18 +40,146 @@
 //!
 //! A plane: every world but a planet's is `Wrap::PLANE`, whose every method
 //! is the identity, so no older world moves a block.
+//!
+//! ## Rings: a lap for every chunk row
+//!
+//! A planet is a cylinder (`Wrap::round`): every row is the equator's
+//! length, so there is as much ground round the seventieth parallel as round
+//! the equator. A globe (`Wrap::rings`, `docs/world/sphere_plan.md`, option
+//! (a)) closes **each chunk row round its own parallel**: `ring(row)` blocks,
+//! the equator's length times the cosine of the row's latitude, rounded to a
+//! chunk and never under `P_MIN`. Up stays up, a block stays a block and
+//! grid north stays grid north; what changes is that a block x and the same
+//! x plus a lap are one block only if the lap is *that row's*. So every
+//! question this type answers names the row it is asked in (`Row`), and on a
+//! plane or a cylinder the row is read by nothing.
+//!
+//! **Why a `Row` and not a bare z.** Every method here already takes an x,
+//! and most of them a second x to be near; a third plain number is a slot a
+//! z, a y or the other x could be passed into without the compiler noticing
+//! -- and on a cylinder, where the row is never read, without a test
+//! noticing either, until the first globe drew a chest in the wrong ring.
+//! `Row::of` (a position's z), `Row::of_block` (a block's) and `Row::chunk`
+//! (a chunk's) say at the call which z it was.
+//!
+//! **The lengths are arithmetic, not `cos`** (`ring_blocks`): a Windows
+//! server and an Android client must agree on a ring to the block, or a
+//! chunk the server keeps in one place is asked for by the client in
+//! another. The platform's `cos` is the C library's and is allowed to differ
+//! in the last bit between them; a sum of products in IEEE doubles is not,
+//! and Rust never fuses a multiply and an add on its own.
 
 /// The east-west closure of a world: its circumference and where its x range
-/// begins, or nothing for a plane.
+/// begins, or nothing for a plane -- and for a globe, which rings its rows
+/// are.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Wrap {
-    /// The circumference in blocks, as a float for positions.
+    /// The circumference in blocks, as a float for positions. The
+    /// equator's on a globe; every row's on a cylinder.
     lap: Option<f64>,
     /// The circumference in blocks.
     blocks: i32,
     /// The west end of the range every x is kept in: the date line in the
     /// world's own coordinates (`WorldGen::wrap_world_x`).
     west: i32,
+    /// On a globe, the block z of the equator: each row is then a ring of
+    /// its own parallel's length (`ring`). `None` on a plane and a cylinder,
+    /// whose every row is `blocks` round.
+    equator: Option<i32>,
+}
+
+/// The chunk row a question is asked in: which ring the x lies on. See the
+/// module note for why it is a type and not a bare z.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct Row(pub i32);
+
+impl Row {
+    /// The row a position's z lies in. Either float: a position is an `f64`
+    /// where it is kept and an `f32` where it has been measured.
+    pub fn of(z: impl Into<f64>) -> Row {
+        Row::of_block(z.into().floor() as i32)
+    }
+
+    /// The row a block's z lies in.
+    pub fn of_block(z: i32) -> Row {
+        Row(z.div_euclid(crate::CHUNK_SIZE_Z as i32))
+    }
+
+    /// A chunk's row: its z.
+    pub fn chunk(cz: i32) -> Row {
+        Row(cz)
+    }
+}
+
+/// The least ring a globe draws, in blocks: no row is shorter, however near
+/// a pole it lies.
+///
+/// **Why there is a floor at all.** A parallel's true length goes to nothing
+/// at the pole, and a ring shorter than the view is a ring a player sees
+/// round: the same column twice in one picture, and their own back across
+/// the ice. Four thousand and ninety-six is more than twice the widest view
+/// the server allows, side to side (a test beside the server's clamp says
+/// so), and on a Small planet it is reached 652 blocks short of the pole,
+/// which leaves a tube of ice there rather than a point.
+///
+/// Rejected: **letting the rings run down to a chunk at the pole.** A row a
+/// few chunks round holds a chunk the client draws on both sides of the
+/// player while the server keeps one copy of it: an edit seen twice, a
+/// light that disagrees with itself, an animal standing next to itself.
+pub const P_MIN: i32 = 4_096;
+
+/// The Taylor series of the cosine, `(-1)^k / (2k)!` for k from nought to
+/// eleven, each the double nearest the true value: what `ring_blocks`
+/// evaluates by Horner's rule in the square of the angle. Twelve terms put
+/// the series' own error at the pole, the worst place, near 1e-19 -- a
+/// thousand times under the last bit of the answer -- so it is the cosine
+/// for every purpose here, and the same number on every machine.
+///
+/// Rejected: **a shorter minimax polynomial.** Faster by a few multiplies in
+/// a function called once a row, and its coefficients would be numbers
+/// nobody can check by eye; these are one over a factorial.
+const COS_SERIES: [f64; 12] = [
+    1.0,
+    -0.5,
+    0.041666666666666664,
+    -0.001388888888888889,
+    2.48015873015873e-05,
+    -2.755731922398589e-07,
+    2.08767569878681e-09,
+    -1.1470745597729725e-11,
+    4.779477332387385e-14,
+    -1.5619206968586225e-16,
+    4.110317623312165e-19,
+    -8.896791392450574e-22,
+];
+
+/// The cosine of a quarter turn times `t`, for `t` in nought to one, in
+/// nothing but IEEE multiplies and adds (see `COS_SERIES`).
+fn cos_quarter(t: f64) -> f64 {
+    let angle = t * std::f64::consts::FRAC_PI_2;
+    let square = angle * angle;
+    COS_SERIES.iter().rev().fold(0.0, |sum, term| sum * square + term)
+}
+
+/// How many blocks round a globe whose equator is `circumference` the ring
+/// of a chunk row is, its middle `from_equator` blocks north or south of
+/// the equator: the parallel's length, rounded to a whole chunk, never
+/// under `P_MIN` and never over the equator.
+///
+/// **The parallel through the row's middle**, so a row is as long as the
+/// ground it covers is on average, and the rows north and south of the
+/// equator pair up exactly.
+pub fn ring_blocks(circumference: i32, from_equator: f64) -> i32 {
+    let size = crate::CHUNK_SIZE_X as i32;
+    let least = P_MIN.min(circumference);
+    // A meridian is half the lap, so the pole is a quarter of it away.
+    let t = from_equator.abs() / (f64::from(circumference) / 4.0);
+    if t >= 1.0 {
+        return least;
+    }
+    let parallel = f64::from(circumference) * cos_quarter(t);
+    let chunks = (parallel / f64::from(size)).round() as i32;
+    (chunks * size).clamp(least, circumference)
 }
 
 impl Default for Wrap {
@@ -62,7 +190,7 @@ impl Default for Wrap {
 
 impl Wrap {
     /// A world that does not close: every method answers its input.
-    pub const PLANE: Wrap = Wrap { lap: None, blocks: 0, west: 0 };
+    pub const PLANE: Wrap = Wrap { lap: None, blocks: 0, west: 0, equator: None };
 
     /// A world closed round `circumference` blocks, whose range runs from
     /// `west` -- moved west to the nearest chunk edge -- to one short of a lap
@@ -79,12 +207,32 @@ impl Wrap {
     pub fn round(circumference: i32, west: i32) -> Wrap {
         let size = crate::CHUNK_SIZE_X as i32;
         debug_assert!(circumference > 0 && circumference % size == 0);
-        Wrap { lap: Some(f64::from(circumference)), blocks: circumference, west: west.div_euclid(size) * size }
+        Wrap { lap: Some(f64::from(circumference)), blocks: circumference, west: west.div_euclid(size) * size, equator: None }
     }
 
-    /// The west end of the range every x is kept in: the date line, in the
-    /// world's own coordinates. Nought on a plane, which has none.
-    pub fn west(self) -> i32 {
+    /// A globe: `round`, with every chunk row closed round its own parallel
+    /// (`ring`) rather than the equator's `circumference`. `equator` is the
+    /// block z where the latitude is nought.
+    ///
+    /// Nothing builds one yet (`docs/world/sphere_plan.md`: step 1 ships the
+    /// rings unused). The generator has to read its fields on the sphere and
+    /// lay its seam under the sea before a world can stand on one: on land,
+    /// the rows either side of the date line meet a different number of
+    /// blocks round, and the ground there does not line up.
+    pub fn rings(circumference: i32, west: i32, equator: i32) -> Wrap {
+        Wrap { equator: Some(equator), ..Wrap::round(circumference, west) }
+    }
+
+    /// The west end of the range every x in `row` is kept in: the date
+    /// line, in the world's own coordinates. Nought on a plane, which has
+    /// none.
+    ///
+    /// **One meridian for every row today**, and it takes the row anyway:
+    /// on a globe the seam has to run under the sea (`sphere_plan.md`,
+    /// "the seam"), which is a path and not a straight line, and every
+    /// caller that asks where the line is will then have to say where.
+    pub fn west(self, row: Row) -> i32 {
+        let _ = row;
         self.west
     }
 
@@ -93,60 +241,103 @@ impl Wrap {
         self.lap.is_some()
     }
 
-    /// The circumference in blocks, or `None` for a plane.
+    /// Whether the rows are rings of their own parallels (`rings`).
+    pub fn is_globe(self) -> bool {
+        self.equator.is_some()
+    }
+
+    /// The equator's length in blocks, or `None` for a plane; every row's on
+    /// a cylinder. What the planet *is* -- a size to show, a radius for the
+    /// horizon's curve. How far round a row closes is `ring`.
     pub fn circumference(self) -> Option<i32> {
         self.lap.map(|_| self.blocks)
     }
 
-    /// A position's x taken into the range.
-    pub fn wrap(self, x: f64) -> f64 {
+    /// How many blocks round `row` closes, or `None` for a plane: the
+    /// circumference on a cylinder, the row's parallel on a globe.
+    pub fn ring(self, row: Row) -> Option<i32> {
+        self.lap.map(|_| self.row_lap(row).1)
+    }
+
+    /// The lap of `row`, as a float and in blocks. **On a cylinder exactly
+    /// the two numbers it always kept**, not worked out again: every method
+    /// below goes through here, and a cylinder's world must wrap to the bit
+    /// as it did before rows had rings
+    /// (`a_plane_and_a_cylinder_wrap_exactly_as_they_did`).
+    fn row_lap(self, row: Row) -> (f64, i32) {
+        let lap = self.lap.unwrap_or(0.0);
+        match self.equator {
+            None => (lap, self.blocks),
+            Some(equator) => {
+                let size = crate::CHUNK_SIZE_Z as i64;
+                let middle = i64::from(row.0) * size + size / 2 - i64::from(equator);
+                let blocks = ring_blocks(self.blocks, middle as f64);
+                (f64::from(blocks), blocks)
+            }
+        }
+    }
+
+    /// A position's x taken into the range of its row.
+    pub fn wrap(self, x: f64, row: Row) -> f64 {
         match self.lap {
-            Some(lap) => {
-                let west = f64::from(self.west);
+            Some(_) => {
+                let (lap, _) = self.row_lap(row);
+                let west = f64::from(self.west(row));
                 (x - west).rem_euclid(lap) + west
             }
             None => x,
         }
     }
 
-    /// A block column's x taken into the range. In `i64` on the way, so a
-    /// column a few laps out is not an overflow.
-    pub fn wrap_block(self, x: i32) -> i32 {
+    /// A block column's x taken into the range of its row. In `i64` on the
+    /// way, so a column a few laps out is not an overflow.
+    pub fn wrap_block(self, x: i32, row: Row) -> i32 {
         match self.lap {
             Some(_) => {
-                let west = i64::from(self.west);
-                ((i64::from(x) - west).rem_euclid(i64::from(self.blocks)) + west) as i32
+                let (_, blocks) = self.row_lap(row);
+                let west = i64::from(self.west(row));
+                ((i64::from(x) - west).rem_euclid(i64::from(blocks)) + west) as i32
             }
             None => x,
         }
     }
 
-    /// A chunk's x taken into the range.
-    pub fn wrap_chunk(self, cx: i32) -> i32 {
+    /// A chunk's x taken into the range of its row.
+    pub fn wrap_chunk(self, cx: i32, row: Row) -> i32 {
         match self.lap {
             Some(_) => {
                 let size = crate::CHUNK_SIZE_X as i32;
-                let (west, round) = (i64::from(self.west.div_euclid(size)), i64::from(self.blocks / size));
+                let (_, blocks) = self.row_lap(row);
+                let (west, round) = (i64::from(self.west(row).div_euclid(size)), i64::from(blocks / size));
                 ((i64::from(cx) - west).rem_euclid(round) + west) as i32
             }
             None => cx,
         }
     }
 
-    /// The copy of `x` nearest `to`: `x` plus whole laps. What the client
-    /// does to every x the server sends it, with its own player's x for `to`.
-    pub fn near(self, x: f64, to: f64) -> f64 {
+    /// The copy of `x` nearest `to`: `x` plus whole laps of its own row.
+    /// What the client does to every x the server sends it, with its own
+    /// player's x for `to`.
+    ///
+    /// **The row is the position's, not the player's.** On a globe a thing
+    /// a ring further north moves by *its* ring: the copies of a chest stand
+    /// a ring of the chest's row apart, and moving it by the player's ring
+    /// would put it where it has no copy at all.
+    pub fn near(self, x: f64, row: Row, to: f64) -> f64 {
         match self.lap {
-            Some(lap) => x + ((to - x) / lap).round() * lap,
+            Some(_) => {
+                let (lap, _) = self.row_lap(row);
+                x + ((to - x) / lap).round() * lap
+            }
             None => x,
         }
     }
 
     /// `near` for a block column.
-    pub fn near_block(self, x: i32, to: i32) -> i32 {
+    pub fn near_block(self, x: i32, row: Row, to: i32) -> i32 {
         match self.lap {
             Some(_) => {
-                let lap = i64::from(self.blocks);
+                let lap = i64::from(self.row_lap(row).1);
                 let (x, to) = (i64::from(x), i64::from(to));
                 let laps = (to - x + lap / 2).div_euclid(lap);
                 (x + laps * lap) as i32
@@ -156,10 +347,10 @@ impl Wrap {
     }
 
     /// `near` for a chunk's x.
-    pub fn near_chunk(self, cx: i32, to: i32) -> i32 {
+    pub fn near_chunk(self, cx: i32, row: Row, to: i32) -> i32 {
         match self.lap {
             Some(_) => {
-                let round = i64::from(self.blocks / crate::CHUNK_SIZE_X as i32);
+                let round = i64::from(self.row_lap(row).1 / crate::CHUNK_SIZE_X as i32);
                 let (cx, to) = (i64::from(cx), i64::from(to));
                 let laps = (to - cx + round / 2).div_euclid(round);
                 (cx + laps * round) as i32
@@ -168,23 +359,23 @@ impl Wrap {
         }
     }
 
-    /// How far east `to` is of `from`, the short way round: what a distance
-    /// between two kept positions is measured with. Between minus and plus
-    /// half a lap on a planet.
-    pub fn east_of(self, from: f64, to: f64) -> f64 {
-        self.near(to, from) - from
+    /// How far east `to` is of `from`, the short way round `row` -- `to`'s
+    /// row: what a distance between two kept positions is measured with.
+    /// Between minus and plus half a lap on a planet.
+    pub fn east_of(self, from: f64, to: f64, row: Row) -> f64 {
+        self.near(to, row, from) - from
     }
 
-    /// A whole position moved to the copy nearest another: x through `near`,
-    /// y and z as they are.
+    /// A whole position moved to the copy nearest another: x through `near`
+    /// in the position's own row, y and z as they are.
     pub fn beside(self, p: (f64, f64, f64), to: (f64, f64, f64)) -> (f64, f64, f64) {
-        (self.near(p.0, to.0), p.1, p.2)
+        (self.near(p.0, Row::of(p.2), to.0), p.1, p.2)
     }
 
     /// `list`, and beside it a copy a lap over of everything in it within
-    /// `reach` of either end of the range: what a system that measures
-    /// every one of its things against every player is handed instead of the
-    /// players.
+    /// `reach` of either end of its row's range: what a system that
+    /// measures every one of its things against every player is handed
+    /// instead of the players. `at` reads a thing's x and its row.
     ///
     /// **Why copies and not a short-way-round distance at every site.** The
     /// animals alone measure a player from fifty places -- to flee, to
@@ -201,28 +392,38 @@ impl Wrap {
         self,
         list: &'a [T],
         reach: f64,
-        x: impl Fn(&T) -> f64,
+        at: impl Fn(&T) -> (f64, Row),
         moved: impl Fn(&T, f64) -> T,
     ) -> std::borrow::Cow<'a, [T]> {
-        let Some(lap) = self.lap else {
+        if self.lap.is_none() {
             return std::borrow::Cow::Borrowed(list);
+        }
+        // A thing's x, and the two ends and the lap of the range of its row.
+        let ends = |item: &T| {
+            let (x, row) = at(item);
+            let (lap, _) = self.row_lap(row);
+            let west = f64::from(self.west(row));
+            (x, west, west + lap, lap)
         };
-        let (west, east) = (f64::from(self.west), f64::from(self.west) + lap);
-        let near_line = |item: &T| x(item) < west + reach || x(item) > east - reach;
+        let near_line = |item: &T| {
+            let (x, west, east, _) = ends(item);
+            x < west + reach || x > east - reach
+        };
         if !list.iter().any(near_line) {
             return std::borrow::Cow::Borrowed(list);
         }
         let mut all = list.to_vec();
         for item in list.iter().filter(|item| near_line(item)) {
-            let at = x(item);
-            all.push(moved(item, if at < west + reach { at + lap } else { at - lap }));
+            let (x, west, _, lap) = ends(item);
+            all.push(moved(item, if x < west + reach { x + lap } else { x - lap }));
         }
         std::borrow::Cow::Owned(all)
     }
 
-    /// The Chebyshev distance between two chunks, the short way round.
+    /// The Chebyshev distance between two chunks, the short way round `b`'s
+    /// row.
     pub fn chunk_distance(self, a: crate::ChunkPos, b: crate::ChunkPos) -> i32 {
-        let near = crate::ChunkPos::new(self.near_chunk(b.x, a.x), b.z);
+        let near = crate::ChunkPos::new(self.near_chunk(b.x, Row::chunk(b.z), a.x), b.z);
         a.chebyshev_distance(near)
     }
 }

@@ -4028,30 +4028,33 @@ impl ClientMessage {
     /// `Deck` is in the raft's own frame, not the world's, and stays as it
     /// came; an `aim` is a direction.
     pub fn wrap_into(&mut self, wrap: crate::wrap::Wrap) {
+        use crate::wrap::Row;
         if !wrap.is_planet() {
             return;
         }
         match self {
-            ClientMessage::RequestChunk(pos) => pos.x = wrap.wrap_chunk(pos.x),
+            ClientMessage::RequestChunk(pos) => pos.x = wrap.wrap_chunk(pos.x, Row::chunk(pos.z)),
             ClientMessage::RequestChunks(positions) => {
                 for pos in positions {
-                    pos.x = wrap.wrap_chunk(pos.x);
+                    pos.x = wrap.wrap_chunk(pos.x, Row::chunk(pos.z));
                 }
             }
-            ClientMessage::UpdateTransform { x, .. } => *x = wrap.wrap(*x),
-            ClientMessage::SetBlock { global_x, .. }
-            | ClientMessage::OpenChest { global_x, .. }
-            | ClientMessage::UseBlock { global_x, .. }
-            | ClientMessage::PileLog { global_x, .. }
-            | ClientMessage::SetDown { global_x, .. }
-            | ClientMessage::OpenStation { global_x, .. }
-            | ClientMessage::Dig { global_x, .. }
-            | ClientMessage::Build { global_x, .. }
-            | ClientMessage::Blaze { global_x, .. }
-            | ClientMessage::NameMark { global_x, .. }
-            | ClientMessage::ForgetMark { global_x, .. }
-            | ClientMessage::Uproot { global_x, .. }
-            | ClientMessage::Cleaver { global_x, .. } => *global_x = wrap.wrap_block(*global_x),
+            ClientMessage::UpdateTransform { x, z, .. } => *x = wrap.wrap(*x, Row::of(*z)),
+            ClientMessage::SetBlock { global_x, global_z, .. }
+            | ClientMessage::OpenChest { global_x, global_z, .. }
+            | ClientMessage::UseBlock { global_x, global_z, .. }
+            | ClientMessage::PileLog { global_x, global_z, .. }
+            | ClientMessage::SetDown { global_x, global_z, .. }
+            | ClientMessage::OpenStation { global_x, global_z, .. }
+            | ClientMessage::Dig { global_x, global_z, .. }
+            | ClientMessage::Build { global_x, global_z, .. }
+            | ClientMessage::Blaze { global_x, global_z, .. }
+            | ClientMessage::NameMark { global_x, global_z, .. }
+            | ClientMessage::ForgetMark { global_x, global_z, .. }
+            | ClientMessage::Uproot { global_x, global_z, .. }
+            | ClientMessage::Cleaver { global_x, global_z, .. } => {
+                *global_x = wrap.wrap_block(*global_x, Row::of_block(*global_z))
+            }
             ClientMessage::Hello { .. }
             | ClientMessage::Chat(_)
             | ClientMessage::AmIAnOperator
@@ -4150,26 +4153,29 @@ impl ServerMessage {
     /// where two blocks of rounding at the far side of an Earth-sized lap
     /// are nothing a player could place; they are moved as the rest are.
     pub fn unwrap_near(&mut self, wrap: crate::wrap::Wrap, x: f64) {
+        use crate::wrap::Row;
         if !wrap.is_planet() {
             return;
         }
         let block = x.floor() as i32;
         let chunk = block.div_euclid(crate::types::CHUNK_SIZE_X as i32);
-        let near_block = |global_x: &mut i32| *global_x = wrap.near_block(*global_x, block);
-        let near = |at: &mut f64| *at = wrap.near(*at, x);
+        // Every one of these is handed the z of the thing it moves: its
+        // copies stand a ring of *its* row apart (`Wrap::near`).
+        let near_block = |global_x: &mut i32, z: i32| *global_x = wrap.near_block(*global_x, Row::of_block(z), block);
+        let near = |at: &mut f64, z: f64| *at = wrap.near(*at, Row::of(z), x);
         match self {
             ServerMessage::ChunkData(data) => {
-                let pos = wrap.near_chunk(data.pos.x, chunk);
+                let pos = wrap.near_chunk(data.pos.x, Row::chunk(data.pos.z), chunk);
                 if pos != data.pos.x {
                     std::sync::Arc::make_mut(data).pos.x = pos;
                 }
             }
             // ...and the water its cells hold, with it (`held`).
-            ServerMessage::HeldWater { chunk: pos, .. } => pos.x = wrap.near_chunk(pos.x, chunk),
-            ServerMessage::BlockUpdate(change) => near_block(&mut change.global_x),
+            ServerMessage::HeldWater { chunk: pos, .. } => pos.x = wrap.near_chunk(pos.x, Row::chunk(pos.z), chunk),
+            ServerMessage::BlockUpdate(change) => near_block(&mut change.global_x, change.global_z),
             ServerMessage::BlockUpdates(changes) => {
                 for change in changes {
-                    near_block(&mut change.global_x);
+                    near_block(&mut change.global_x, change.global_z);
                 }
             }
             ServerMessage::TreeFall(fall) => fall.move_cells(near_block),
@@ -4177,22 +4183,22 @@ impl ServerMessage {
             // fraction of the block and does not move with it.
             ServerMessage::Tracks(prints) => {
                 for print in prints {
-                    near_block(&mut print.x);
+                    near_block(&mut print.x, print.z);
                 }
             }
             ServerMessage::Snapshot { states, .. } => {
                 for state in states {
-                    near(&mut state.x);
+                    near(&mut state.x, state.z);
                 }
             }
-            ServerMessage::YourFigure(state) => near(&mut state.x),
+            ServerMessage::YourFigure(state) => near(&mut state.x, state.z),
             ServerMessage::Entities { states, .. } => {
                 for state in states {
-                    near(&mut state.x);
+                    near(&mut state.x, state.z);
                 }
             }
-            ServerMessage::PositionCorrection { x: at, .. } | ServerMessage::Respawned { x: at, .. } => near(at),
-            ServerMessage::Held { at: Some(at), .. } => near(&mut at.0),
+            ServerMessage::PositionCorrection { x: at, z, .. } | ServerMessage::Respawned { x: at, z, .. } => near(at, *z),
+            ServerMessage::Held { at: Some(at), .. } => near(&mut at.0, at.2),
             ServerMessage::Held { at: None, .. } => {}
             ServerMessage::Blood { at, .. }
             | ServerMessage::Staked { at, .. }
@@ -4200,37 +4206,37 @@ impl ServerMessage {
             | ServerMessage::Mounted { at, .. }
             | ServerMessage::PickedUp { at, .. }
             | ServerMessage::Whistled { at, .. }
-            | ServerMessage::Lightning { at, .. } => near(&mut at.0),
+            | ServerMessage::Lightning { at, .. } => near(&mut at.0, at.2),
             ServerMessage::Posture { at, .. } => {
                 if let Some(at) = at {
-                    near(&mut at.0);
+                    near(&mut at.0, at.2);
                 }
             }
-            ServerMessage::ChestState { global_x, .. } => near_block(global_x),
-            ServerMessage::BodyWorn { x: at, .. }
-            | ServerMessage::PitPottery { x: at, .. }
-            | ServerMessage::SetDownItem { x: at, .. }
-            | ServerMessage::ChestLid { x: at, .. } => near_block(at),
+            ServerMessage::ChestState { global_x, global_z, .. } => near_block(global_x, *global_z),
+            ServerMessage::BodyWorn { x: at, z, .. }
+            | ServerMessage::PitPottery { x: at, z, .. }
+            | ServerMessage::SetDownItem { x: at, z, .. }
+            | ServerMessage::ChestLid { x: at, z, .. } => near_block(at, *z),
             ServerMessage::Line { float, .. } => {
                 if let Some(float) = float {
-                    near_block(&mut float.0);
+                    near_block(&mut float.0, float.2);
                 }
             }
             ServerMessage::Landmarks { spawn, bags } => {
-                near_block(&mut spawn.0);
+                near_block(&mut spawn.0, spawn.2);
                 for bag in bags {
-                    near_block(&mut bag.0);
+                    near_block(&mut bag.0, bag.2);
                 }
             }
-            ServerMessage::FishRise { x: at, .. } | ServerMessage::ArrowStruck { x: at, .. } => {
-                *at = wrap.near(f64::from(*at), x) as f32;
+            ServerMessage::FishRise { x: at, z, .. } | ServerMessage::ArrowStruck { x: at, z, .. } => {
+                *at = wrap.near(f64::from(*at), Row::of(*z), x) as f32;
             }
             // The ground moving: where the slide, the sag or the quake is,
             // for the dust, the pebbles and the sound -- beside the listener
             // over the date line, or a quake a stride east of them shakes
             // nothing because its dust is drawn a lap off.
             ServerMessage::Upheaval { told } => {
-                told.at.0 = wrap.near(f64::from(told.at.0), x) as f32;
+                told.at.0 = wrap.near(f64::from(told.at.0), Row::of(told.at.2), x) as f32;
             }
             ServerMessage::Welcome { .. }
             | ServerMessage::Trail { .. }

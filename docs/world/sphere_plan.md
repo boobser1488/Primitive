@@ -147,3 +147,255 @@ All before and after, on the same machine, with the load written down:
 - the seam census;
 - the shear at the farthest land on Small;
 - golden shots standing on the seam and in the tube.
+
+### Step 2a, 2026-11-03 (`globe-generator`)
+
+Step 2 split in two. **2a is the geometry and the slow fields**; 2b is the
+rest of the generator's planet-scale structure.
+
+What 2a did:
+
+- `Edition` is ordered (`Waves < Catchments < Globe`); `catchments()` is
+  `>=`, `globe()` is new, the tile caches key the globe apart (`lap_key`),
+  `Edition::for_new_worlds` reads `PRIMITIVE_EDITION`, and the origin file
+  names `globe`. `Edition::NEWEST` is still `Catchments`.
+- In the Globe edition `WorldGen::wrap()` is `Wrap::rings`, and x is
+  longitude scaled by the row's ring from the landing meridian
+  (`planet::longitude_lap`). The landing meridian's own longitude is its
+  column over its row's ring, so a landing found with the origin at nought
+  wakes the player in the country the search read; a found x is not taken
+  round the equator's lap on a globe (`landed_x`). For the same reason
+  `clear_of_region_borders` moves a globe's origin along its row only.
+  Moving it to another row would move the slow fields under it, by
+  kilometres on Small. A z border under the origin costs the spawn search
+  a second region.
+- Every `far_field` (weather, rain, rolling, landform, range country,
+  upland, belts, branches) is three-dimensional noise on the ball
+  (`Lap::far_on_ball`), times `BALL_GAIN = 1.361`: a slice of 3D Perlin
+  noise has 0.73 of the 2D field's spread (0.3132 against 0.4263, 300 000
+  samples each). The plates and the gyres take their longitude from
+  `longitude_lap`; the rain shadow walks upwind on the ball.
+- Local fields stay on the grid.
+
+Old worlds: the first edition's prints and the Catchments edition's prints
+(taken at 90a0a0e2, before the change) both hold
+(`every_older_edition_draws_its_chunks_to_the_block_as_before`).
+
+**Distribution, cylinder against ball** (10 seeds, Small, 1 500 samples a
+seed, latitudes -70..70, `the_sphere_read_slow_fields_keep_the_planes_distribution`):
+
+| threshold | cylinder | ball |
+|---|---|---|
+| basin > 0 (land) | 37.69% | 37.69% |
+| highland > 0.5 | 43.77% | 40.59% |
+| highland > 0.62 | 18.31% | 15.73% |
+| weather < 0 | 52.22% | 53.45% |
+| rain < -0.34 (`SAND_SEA.0`) | 11.08% | 10.07% |
+| rain < 0 | 50.45% | 50.35% |
+| rain > 0.35 | 9.92% | 11.13% |
+| sand > 0.05 (`SAND_DESERT`) | 2.84% | 2.98% |
+| sand > 0.35 (`SAND_BARE`) | 2.02% | 2.13% |
+
+The basin is the plates' and reads the same longitudes, so it matches
+exactly. The highland is three points under. It is the one field built
+from bands round a contour (the belts and branches), and the gain matches
+spread, not the shape of the tails. That is inside the test's allowance (a
+fifth of the share). Not yet looked into.
+
+**The share poleward of 66 degrees** (seed 1, Small): 8.6% of the globe's
+ground, as on a sphere. Of the land (the ice counted), 13.4% on the globe
+against 37.4% on the cylinder.
+
+**Maps** (seed 1, Small): `target/globe/step2a/overview_catchments_seed1.png`,
+`overview_globe_seed1.png` (both latitude-longitude), and
+`walked_globe_seed1.png` (the globe as the walked grid lays it, the
+landing meridian in the middle). What they show:
+
+- the continents in the same places, since the plates still lie in the
+  lap's flat coordinates;
+- the climate and the ranges reshaped on the ball;
+- the sinusoidal outline of the walked map;
+- **a step in the polar cap's edge at the meridian opposite home**. The
+  cap's wander and every local field are still periodic in the equator's
+  lap and not the row's ring. That is the seam (step 3).
+
+The arcs in the globe's deserts are the overview sampling the dunes (160
+blocks) every 91·cos φ blocks: aliasing in the picture, not ground.
+
+**Cost, not settled.** Eight home chunks of `planet_only` seed 11, timed
+on a second pass with the tables built, in a debug build: 3.4 ms a chunk
+on the globe against 1.6 on the cylinder (an earlier run gave 10.3 against
+7.5 at the two worlds' own landings). The same chunks carry different
+ground once the slow fields move, so this is not yet a like-for-like
+figure. The first 2b task is a `--profile quick` measurement of the same
+ground: the globe adds a `longitude_lap` to every `planet_continents`
+call, which `trunks` and `volcanoes` make for each column.
+
+**Left for 2b:** see step 2b below.
+
+### Step 2b, 2026-11-03 (`globe-generator`)
+
+What 2b did:
+
+- **The plates on the ball** (`plates.rs`, "On a globe"). The
+  supercontinent's flat coordinates are read as an azimuthal equidistant
+  chart about its middle, so it is a cap of the sphere. The rift walls and
+  the warp are the flat ones read through the chart: one field for every
+  piece, so the coasts still fit. Each piece drifts by the rotation about
+  its own Euler pole that carries its seed to where the flat drift put it,
+  and its turn is a rotation about its seed. The cylinder's path is
+  unchanged, and its prints hold.
+- **The polar cap on the ball.** Every cap noise (wander, ragged edge, pack
+  fields, floes) is 3D noise on the ball (`Lap::noise_on_ball`). On a globe
+  the cap's land share reads the plates' basin at the column, not the slow
+  lattice's blend: the lattice lies on the walked grid, its shear flips
+  sign at the meridian opposite home, and the blend stepped there. **The
+  tube** past the least ring is ice from wall to wall, ramped in over the
+  degree before it.
+- **The gyres** measure their shores' distances and widths in degrees of
+  the equator (times cos φ). That is the same as columns ∝ cos φ without
+  changing the grid. Their land mask now reads the ring's column at each
+  cell's longitude (a 2a bug: it read a column of the equator's lap).
+
+**Plates, cylinder against globe** (4 seeds, Small, share of the ground,
+`a_globes_plates_still_have_margins_sutures_ranges_and_rift_coasts`):
+
+| | cylinder | globe |
+|---|---|---|
+| active margin | 3.77% | 3.55% |
+| suture | 0.21% | 0.73% |
+| ranges | 2.00% | 2.39% |
+| rift-coast land | 16.77% | 22.73% |
+| land | 31.99% | 40.00% |
+| land poleward of 60 | 4.98% | 2.39% |
+
+The extra land and sutures are not at the poles: poleward of 60 the globe
+has less land, and no sutures in either. In -70..70 the basin's share is
+37.7% against 39.1% (the distribution test). Not yet explained. A first
+guess is that pieces drifting outward along great circles converge again
+past 90° from the middle, where the flat lap spread them apart. Tuning
+`PANGAEA` for the ball is open.
+
+**Cost** (`globe_costs_side_by_side`, `--profile quick`, 48 chunks
+scattered over ±60°, second pass):
+
+| | trunk lattice | a chunk |
+|---|---|---|
+| Small, cylinder | 0.71 s | 128 ms |
+| Small, globe | 0.66 s | 103 ms |
+| Earth, cylinder | 4.84 s | 894 ms |
+| Earth, globe | 4.60 s | 988 ms |
+
+Most of a scattered Earth chunk is cold tiles even on the second pass:
+48 places are more than the thread's tile stores keep. So the chunk
+figures compare like with like, but they are not the steady-state cost.
+On 64 chunks round one place the globe was twice the cylinder (40 against
+22 ms) and its heights only 2.2 against 1.5 ms. The rest is the different
+country in those chunks, not the globe's arithmetic. A `longitude_lap`
+costs 85-90 ns against 10 on the cylinder; a plates read costs 5-9 µs in
+both. The trunk lattice is not slower. Step 0's 19 s for Earth was
+measured on `with_planet`, beside other agents' builds, so it is not
+comparable with the 4.8 s here. The comparison is the two editions in the
+one test.
+
+**Maps:** `target/globe/step2b/` (`before_*` is step 2a). The continents
+now lie on the ball: the northern one widens toward the pole on the
+latitude-longitude map, as the Earth's do. The cap has no step at the far
+meridian.
+
+**Left for after 2b:**
+
+- **The trunk lattice on a latitude-longitude lattice.** It is still
+  `columns` nodes round the equator's lap, laid at columns of the lap.
+  On a globe a node's column is read as a column of its row's ring, so
+  past half a ring the lattice reads country at other longitudes twice.
+  The way in:
+  - the lattice in longitude (node X → `column_of_longitude`);
+  - queries entering through `longitude_lap`;
+  - each node's area times cos φ in the counts;
+  - distances to a link scaled by cos φ east-west.
+
+  It is about 1 500 lines with the geometry of a link in lap columns
+  throughout, and it needs its own step, with
+  `the_great_rivers_on_the_sphere_lattice_all_reach_the_sea`.
+- `PANGAEA` and the drift factors tuned on the ball for the land share.
+- The slow lattice itself across the far meridian. It is blended on the
+  walked grid, so every slow field steps there by the shear. The cap is
+  mended by reading the plates directly. The rest is the seam's (step 3).
+- The drainage regions (`catchments`) on the ball, and with them the
+  origin's z clearing.
+- Step 3's seam and step 4's landing search on the sphere.
+
+### Step 1, 2026-11-03 (`globe-rings`)
+
+`Wrap::rings` and `Row` are in `bad_engine_core::wrap`; every call site takes
+the row of the thing it moves. Nothing builds a globe yet. What the numbers
+came to:
+
+- The tube on Small is 41 rows, 656 blocks round each pole, once the rings
+  are rounded to a chunk (the plan's 652 is the unrounded parallel).
+- Adjacent rows differ by up to about `2π·16·sin φ` blocks: 70 at 45° on
+  Small, so at the date line two neighbouring rows meet seventy blocks out
+  of step. That is the seam's shear, and why it must lie under the sea.
+- Pinned rings (Small): row 341 is 56 752, row 512 is 46 304, row 682 is
+  32 784, row 921 is 10 256; Earth row 563 558 is 6 269 136.
+
+### Step 0, 2026-11-03 (`globe-measure`, off `tfc-worldgen-2`)
+
+`globe_measure_tests.rs`, every test ignored, run with `--profile quick` on
+the 1050 Ti machine with two or three other agents building beside it, so
+the times are good to a fifth at best. The text and the picture are in
+`target/globe/`.
+
+**Land share by band, cylinder** (seeds 1-3, 360 x 180 overview). The ice
+cap counts as land, which is why 80-90 is 86-92%.
+
+| band | Small: land in band | Small: share of all land, cylinder / ball | Earth: share, cylinder / ball |
+|---|---|---|---|
+| 80..90 N | 86% | 10.5% / 1.5% | 10.7% / 1.5% |
+| 70..80 N | 51% | 6.3% / 2.8% | 6.0% / 2.7% |
+| 60..70 N | 32% | 3.8% / 2.8% | 3.8% / 2.8% |
+| 40..50 N | 44% | 5.4% / 6.6% | 5.1% / 6.4% |
+| 0..10 N | 46% | 5.7% / 9.8% | 5.8% / 10.2% |
+| 60..70 S | 21% | 2.5% / 1.8% | 3.2% / 2.4% |
+| 70..80 S | 50% | 6.1% / 2.6% | 8.1% / 3.6% |
+| 80..90 S | 92% | 11.3% / 1.6% | 11.2% / 1.7% |
+
+Land poleward of 66 degrees (seed 1): **37.5% of the land on the cylinder,
+10.9% as the same land would weigh on a ball**. The planet as a whole is
+26.7% against 8.6% (above); the land is worse, because the polar ice is
+counted as land.
+
+**Shear of option (a) on Small** (seed 1, home at 33.8 E,
+`shear_small.png`, a dark line every 15 degrees of lean): the farthest land
+leans 179 degrees; of the land 70% leans over 15 degrees, 49% over 30 and
+33% over 45. At 45 N a lean of 10 degrees is reached 1.8 km from home. The
+ground a player walks in an evening is true; a continent on the far side of
+the planet is drawn on its side.
+
+**Seam census** (5 seeds a size; the sea eroded so that every cell of the
+path has 1 km of sea round it, or one whole cell where a cell is wider than
+a kilometre; 4-connected, x closed round the lap, free in the caps
+poleward of 76 degrees):
+
+| size | cell | open seam without a drowned strait |
+|---|---|---|
+| Small | 0.18 km | 5 of 5 |
+| Medium | 1.46 km | 5 of 5 |
+| Large | 11.7 km | 5 of 5 |
+| Earth | 111 km | 5 of 5 |
+
+No seed needed a strait. On Large and Earth the grid is coarse, so a
+channel narrower than a cell is missed and one cell either side is stricter
+than a kilometre. The answer holds in both directions. The drowned strait
+remains a fallback that the census has not yet needed. Ten seeds a size did
+not fit in fifteen minutes: the Earth's overviews and lattice are slow.
+
+**Baselines** (seed 1337, quick profile):
+
+| | Small | Earth |
+|---|---|---|
+| `landed_near` | 0.00 s | 0.07 s |
+| trunk lattice (`drainage_fresh`) | 1.34 s | 19.2 s |
+| a chunk, 16 round the spawn | 19 ms | 39 ms |
+| overview 360 x 180 | 1.4-1.6 s | 3.5-4.6 s |

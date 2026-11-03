@@ -27,6 +27,7 @@
 //!    `connection::chunk_pump`.
 
 use std::collections::HashMap;
+use primitive_shared::wrap::Row;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, RwLock};
@@ -858,7 +859,7 @@ impl World {
         if gy < 0 || gy as usize >= CHUNK_SIZE_Y {
             return BLOCK_AIR;
         }
-        let (pos, lx, lz) = ChunkPos::from_global(self.gen.wrap().wrap_block(gx), gz);
+        let (pos, lx, lz) = ChunkPos::from_global(self.gen.wrap().wrap_block(gx, Row::of_block(gz)), gz);
         let chunk = self.insert(self.generate(pos));
         chunk.get(lx, gy as usize, lz)
     }
@@ -1188,7 +1189,7 @@ impl World {
         // x one past the range -- and an edit stored there, or a chunk
         // cached there, would be a second copy of the block the rest of the
         // world never sees. The identity on a plane.
-        let gx = self.gen.wrap().wrap_block(gx);
+        let gx = self.gen.wrap().wrap_block(gx, Row::of_block(gz));
         let block = self.left_in_the_snow(gx, gy, gz, block);
         let (pos, lx, lz) = ChunkPos::from_global(gx, gz);
         let index = Chunk::index(lx, gy as usize, lz) as u32;
@@ -1272,7 +1273,7 @@ impl World {
         if gy < 0 || gy as usize >= CHUNK_SIZE_Y {
             return Some(0);
         }
-        let gx = self.gen.wrap().wrap_block(gx);
+        let gx = self.gen.wrap().wrap_block(gx, Row::of_block(gz));
         let (pos, lx, lz) = ChunkPos::from_global(gx, gz);
         let shard = &self.shards[Self::shard_index(pos)];
         let guard = shard.read().unwrap_or_else(|e| e.into_inner());
@@ -1301,7 +1302,7 @@ impl World {
         if gy < 0 || gy as usize >= CHUNK_SIZE_Y {
             return false;
         }
-        let gx = self.gen.wrap().wrap_block(gx);
+        let gx = self.gen.wrap().wrap_block(gx, Row::of_block(gz));
         let Some(holder) = self.cached_block(gx, gy, gz).filter(|&b| primitive_shared::held::holds(b)) else {
             return false;
         };
@@ -1391,7 +1392,7 @@ impl World {
         if gy < 0 || gy as usize >= CHUNK_SIZE_Y {
             return false;
         }
-        let (pos, lx, lz) = ChunkPos::from_global(self.gen.wrap().wrap_block(gx), gz);
+        let (pos, lx, lz) = ChunkPos::from_global(self.gen.wrap().wrap_block(gx, Row::of_block(gz)), gz);
         let index = Chunk::index(lx, gy as usize, lz) as u32;
         let edits = self.edits.read().unwrap_or_else(|e| e.into_inner());
         edits.get(&pos).is_some_and(|chunk| chunk.contains_key(&index))
@@ -1408,7 +1409,7 @@ impl World {
     /// One column of a cached chunk, for the sweep (`Cells`): the chunk is
     /// asked for once and read down, as the client's store does.
     pub fn cached_column(&self, gx: i32, gz: i32) -> Option<WorldColumn> {
-        let (pos, lx, lz) = ChunkPos::from_global(self.gen.wrap().wrap_block(gx), gz);
+        let (pos, lx, lz) = ChunkPos::from_global(self.gen.wrap().wrap_block(gx, Row::of_block(gz)), gz);
         Some(WorldColumn { chunk: self.cached(pos)?, lx, lz })
     }
 
@@ -1416,7 +1417,7 @@ impl World {
         if gy < 0 || gy as usize >= CHUNK_SIZE_Y {
             return None;
         }
-        let (pos, lx, lz) = ChunkPos::from_global(self.gen.wrap().wrap_block(gx), gz);
+        let (pos, lx, lz) = ChunkPos::from_global(self.gen.wrap().wrap_block(gx, Row::of_block(gz)), gz);
         let chunk = self.cached(pos)?;
         Some(chunk.get(lx, gy as usize, lz))
     }
@@ -2037,20 +2038,20 @@ mod origin_tests {
         let unlanded = primitive_shared::worldgen::WorldOrigin { landed: None, ..origin };
         write_origin(&dir.join(ORIGIN_FILE), unlanded).unwrap();
         assert_eq!(read_origin(&dir.join(ORIGIN_FILE)), Some(unlanded));
-        for landed in [None, origin.landed] {
-            let drained = primitive_shared::worldgen::WorldOrigin {
-                landed,
-                edition: primitive_shared::worldgen::Edition::Catchments,
-                ..origin
-            };
-            write_origin(&dir.join(ORIGIN_FILE), drained).unwrap();
-            assert_eq!(read_origin(&dir.join(ORIGIN_FILE)), Some(drained));
+        // Every later edition by its name, the globe among them: a globe
+        // read back as anything else is a cylinder drawn under its edits.
+        for edition in [primitive_shared::worldgen::Edition::Catchments, primitive_shared::worldgen::Edition::Globe] {
+            for landed in [None, origin.landed] {
+                let drained = primitive_shared::worldgen::WorldOrigin { landed, edition, ..origin };
+                write_origin(&dir.join(ORIGIN_FILE), drained).unwrap();
+                assert_eq!(read_origin(&dir.join(ORIGIN_FILE)), Some(drained));
+            }
         }
         let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
-    fn an_origin_written_before_the_editions_reads_back_as_the_first_edition() {
+    fn an_origin_file_without_an_edition_is_still_waves() {
         // What every planet already on a disk has: the cut and no edition.
         // Its unexplored chunks must come out of the generator its explored
         // ones did, or its rivers stop dead at the edge of the explored map.
@@ -2067,7 +2068,8 @@ mod origin_tests {
     #[test]
     fn a_new_planet_is_drawn_by_the_newest_edition_and_an_old_save_by_the_first() {
         let (new, _) = laid_planet(7, Preset::Normal, Zone::Temperate, PlanetSize::Small, None, None);
-        assert_eq!(new.edition(), primitive_shared::worldgen::Edition::NEWEST);
+        // The newest, or what `PRIMITIVE_EDITION` names for a run that set it.
+        assert_eq!(new.edition(), primitive_shared::worldgen::Edition::for_new_worlds());
         let dir = scratch("old_edition");
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(dir.join("edits.bin"), b"").unwrap();

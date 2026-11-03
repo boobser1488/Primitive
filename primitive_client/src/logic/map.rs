@@ -102,6 +102,7 @@ use primitive_shared::types::{
 };
 
 use primitive_shared::trail::{Mark, Trail};
+use primitive_shared::wrap::Row;
 
 use crate::logic::chunk_manager::ChunkManager;
 
@@ -580,7 +581,7 @@ impl ExploredMap {
                 // column -- roofed over, buried in snow -- is still a
                 // cairn, and its name is still the player's. One that is
                 // not there at all is reported and rubbed off.
-                let filed = ChunkPos::new(self.wrap.wrap_chunk(pos.x), pos.z);
+                let filed = ChunkPos::new(self.wrap.wrap_chunk(pos.x, Row::chunk(pos.z)), pos.z);
                 self.forget_fallen(filed, |(x, y, z)| {
                     let (_, lx, lz) = ChunkPos::from_global(x, z);
                     (0..CHUNK_SIZE_Y as i32).contains(&y)
@@ -600,7 +601,7 @@ impl ExploredMap {
     /// nothing, so a chunk streamed again on the way back past it does not
     /// rebuild an open map or dirty the file.
     pub fn insert(&mut self, pos: ChunkPos, tile: Tile) {
-        let pos = ChunkPos::new(self.wrap.wrap_chunk(pos.x), pos.z);
+        let pos = ChunkPos::new(self.wrap.wrap_chunk(pos.x, Row::chunk(pos.z)), pos.z);
         if self.tiles.get(&pos).is_some_and(|old| **old == tile) {
             return;
         }
@@ -641,7 +642,7 @@ impl ExploredMap {
             let mut chunk: Option<(ChunkPos, Option<&Tile>)> = None;
             let mut cell: Option<((i32, i32), bool)> = None;
             for i in 0..w {
-                let gx = self.wrap.wrap_block(x0 + i as i32 * stride);
+                let gx = self.wrap.wrap_block(x0 + i as i32 * stride, Row::of_block(gz));
                 let here = primitive_shared::trail::cell_of(gx, gz);
                 let known = match cell {
                     Some((c, k)) if c == here => k,
@@ -681,8 +682,15 @@ impl ExploredMap {
         let cell = primitive_shared::trail::CELL;
         let (cz0, cz1) = (z0.div_euclid(cell), (z1 - 1).div_euclid(cell));
         let mut x = x0.div_euclid(cell) * cell;
+        // **The ring of the band's north edge**, for the whole band. On a
+        // cylinder every row is one ring; on a globe a band of trail cells
+        // can straddle two rings and is wrapped by the first -- a few
+        // blocks of difference at the date line, which the globe's client
+        // (`sphere_plan.md`, step 5) has to take up before the map is drawn
+        // on one.
+        let row = Row::of_block(z0);
         while x < x1 {
-            let cx = self.wrap.wrap_block(x).div_euclid(cell);
+            let cx = self.wrap.wrap_block(x, row).div_euclid(cell);
             if self.trail.knows_any_in_column(cx, cz0, cz1) {
                 return true;
             }
@@ -697,12 +705,12 @@ impl ExploredMap {
     /// is drawn inside the trail like everything else on the paper. A
     /// step longer than [`WALK_JUMP`] lifts the pen first.
     pub fn walked_to(&mut self, x: i32, z: i32) {
-        let x = self.wrap.wrap_block(x);
+        let x = self.wrap.wrap_block(x, Row::of_block(z));
         if !self.trail.knows(x, z) {
             return;
         }
         if let Some(&last) = self.walk.last().filter(|&&p| p != WALK_BREAK) {
-            let dx = self.wrap.near_block(x, last.0) - last.0;
+            let dx = self.wrap.near_block(x, Row::of_block(z), last.0) - last.0;
             let d = dx.abs().max((z - last.1).abs());
             if d < WALK_STEP {
                 return;
@@ -736,7 +744,7 @@ impl ExploredMap {
     /// the two to each other.
     #[cfg(test)]
     pub fn at(&self, gx: i32, gz: i32) -> Option<(Ground, u8)> {
-        let gx = self.wrap.wrap_block(gx);
+        let gx = self.wrap.wrap_block(gx, Row::of_block(gz));
         if !self.trail.knows(gx, gz) {
             return None;
         }

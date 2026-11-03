@@ -1722,6 +1722,14 @@ pub use planet::{overview_colour, PlanetCell, PlanetMap, PlanetSize, NEAR_BUDGET
 /// Its tests, apart for `surface_metal_tests`' reason.
 #[cfg(test)]
 mod planet_tests;
+/// Measurements for the planet as a ball (`docs/world/sphere_plan.md`,
+/// step 0): tools, every one ignored.
+#[cfg(test)]
+mod globe_measure_tests;
+/// The globe edition (`planet`, "The globe"): its rings, its slow fields
+/// on the ball, and the editions before it kept to the block.
+#[cfg(test)]
+mod globe_tests;
 /// The planet's relief: ranges in chains, foothills, plains. See its module
 /// note.
 mod ranges;
@@ -1857,7 +1865,19 @@ pub struct WorldOrigin {
 ///   border of where the player has been.
 ///
 /// Every older scale ignores it, as it ignores the origin.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
+///
+/// ## Ordered, because each edition is the one before and more
+///
+/// `Waves < Catchments < Globe`, and every gate asks `>=` of the edition that
+/// brought its feature in (`WorldGen::catchments`, `WorldGen::globe`): a
+/// globe has the drainage networks, the provinces, the ice and the fire,
+/// and its own one thing on top -- rows that are rings of their parallels
+/// (`docs/world/sphere_plan.md`). Rejected: **`edition == Catchments` at
+/// each gate**, which is what there was while there were two. The third
+/// edition would then have had to be added beside every one of them by
+/// hand, and a gate forgotten is a globe drawn with the wave rivers in one
+/// feature and no test to say so, because every older world is still right.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Hash, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Edition {
     /// Every planet made before the drainage networks.
@@ -1865,6 +1885,11 @@ pub enum Edition {
     Waves,
     /// Every planet made since: rivers in catchments, rock by province.
     Catchments,
+    /// The planet as a ball (`docs/world/sphere_plan.md`, option (a)): each
+    /// chunk row a ring of its parallel's length, the slow fields read on
+    /// the sphere. **Not yet for players**: only `PRIMITIVE_EDITION=globe`
+    /// and the tests make one, until the seam lies under the sea (step 3).
+    Globe,
 }
 
 impl Edition {
@@ -1876,12 +1901,31 @@ impl Edition {
         match self {
             Edition::Waves => "waves",
             Edition::Catchments => "catchments",
+            Edition::Globe => "globe",
         }
     }
 
     /// The edition an origin file names, or `None`.
     pub fn parse(name: &str) -> Option<Edition> {
-        [Edition::Waves, Edition::Catchments].into_iter().find(|e| name.eq_ignore_ascii_case(e.name()))
+        [Edition::Waves, Edition::Catchments, Edition::Globe].into_iter().find(|e| name.eq_ignore_ascii_case(e.name()))
+    }
+
+    /// The edition a world made now is drawn in: `NEWEST`, unless
+    /// **`PRIMITIVE_EDITION=<name>`** names another. Read once a process, as
+    /// `glacial::ice_and_fire` is, so no two worlds of one run are made in
+    /// two editions by a variable changed under it.
+    ///
+    /// It is how a globe is made before it is the newest (`Edition::Globe`):
+    /// an edition only the tests could reach could never be walked, and a
+    /// phone cannot be driven (`CLAUDE.md`, "Measuring, not guessing"). The
+    /// edition is written into the origin file with the world, so the
+    /// variable decides only what a *new* world is; an old one is read back
+    /// in whatever its file says.
+    pub fn for_new_worlds() -> Edition {
+        static CHOSEN: std::sync::OnceLock<Edition> = std::sync::OnceLock::new();
+        *CHOSEN.get_or_init(|| {
+            std::env::var("PRIMITIVE_EDITION").ok().and_then(|name| Edition::parse(name.trim())).unwrap_or(Edition::NEWEST)
+        })
     }
 }
 
@@ -3654,7 +3698,7 @@ impl WorldGen {
         size: PlanetSize,
         landing: Option<(f64, f64)>,
     ) -> Self {
-        Self::laid_new_in(Edition::NEWEST, seed, preset, zone, scale, size, landing)
+        Self::laid_new_in(Edition::for_new_worlds(), seed, preset, zone, scale, size, landing)
     }
 
     /// `laid_new` in an `edition` other than the newest: how a world made
@@ -3765,7 +3809,14 @@ impl WorldGen {
     /// is laid by province: a planet in the `Catchments` edition, and no
     /// other world.
     pub(super) fn catchments(&self) -> bool {
-        self.edition == Edition::Catchments && self.lap.is_some()
+        self.edition >= Edition::Catchments && self.lap.is_some()
+    }
+
+    /// Whether this world's rows are rings of their parallels and its slow
+    /// fields are read on the sphere: a planet in the `Globe` edition, and
+    /// no other world. See `planet`, "The globe".
+    pub(super) fn globe(&self) -> bool {
+        self.edition >= Edition::Globe && self.lap.is_some()
     }
 
     /// **The planet with no world cut from it yet**, for questions asked in
@@ -4118,7 +4169,13 @@ impl WorldGen {
         // The edition in the top bit: two editions of one planet are two
         // worlds to every cache, and a thread that drew one must not hand its
         // tiles to the other (the tests draw both in one process).
-        let edition = if self.catchments() { 0x80 } else { 0 };
+        let edition = if self.globe() {
+            0xC0
+        } else if self.catchments() {
+            0x80
+        } else {
+            0
+        };
         self.lap.map_or(0, |lap| 1 + lap.size().index()) | edition
     }
 

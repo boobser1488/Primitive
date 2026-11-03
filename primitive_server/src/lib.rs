@@ -1098,7 +1098,7 @@ impl Server {
         // block placed a stride past the date line was cached a lap away
         // from where `set_block` then looked -- the edit refused, and the
         // scenario waiting for it waited twenty seconds for nothing.
-        let x = self.ctx.world.wrap().wrap_block(x);
+        let x = self.ctx.world.wrap().wrap_block(x, primitive_shared::wrap::Row::of_block(z));
         let (chunk_pos, _, _) = ChunkPos::from_global(x, z);
         // Loaded first, because `set_block` only updates a chunk that is
         // already cached -- and everything that *reads* a block outside

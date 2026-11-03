@@ -410,6 +410,12 @@ impl Default for AntiCheatSettings {
     }
 }
 
+/// The farthest a server will stream chunks, whatever its settings file
+/// says. Named because a globe's least ring (`wrap::P_MIN`) is measured
+/// against it: a ring narrower than the view is a ring a player sees round
+/// (`the_least_ring_is_wider_than_twice_the_farthest_view`).
+pub const MAX_VIEW_DISTANCE_CHUNKS: i32 = 32;
+
 const SETTINGS_PATH: &str = "server_settings.toml";
 /// What the file was called until it had the server's name in it.
 const LEGACY_SETTINGS_PATH: &str = "settings.toml";
@@ -642,7 +648,7 @@ impl ServerSettings {
     /// than trust.
     fn clamp(&mut self) {
         self.tick_rate_hz = self.tick_rate_hz.clamp(1.0, 120.0);
-        self.view_distance_chunks = self.view_distance_chunks.clamp(1, 32);
+        self.view_distance_chunks = self.view_distance_chunks.clamp(1, MAX_VIEW_DISTANCE_CHUNKS);
         self.interest_radius_blocks = self.interest_radius_blocks.clamp(16.0, 4096.0);
         self.day_length_seconds = self.day_length_seconds.max(10.0);
         self.start_time_of_day = self.start_time_of_day.rem_euclid(1.0);

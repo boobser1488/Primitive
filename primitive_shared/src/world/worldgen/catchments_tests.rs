@@ -229,6 +229,35 @@ const FIRST_EDITION_PRINTS: [u64; 6] = [
     0xa49a_5da2_b570_eb04,
 ];
 
+/// **Every edition before the newest draws its chunks to the block as it
+/// did**: the first edition to the prints taken before the drainage
+/// networks, and the `Catchments` edition to the prints taken off the
+/// generator the commit before the `Globe` edition was added (`Edition`,
+/// ordered). The globe changed the gates from `==` to `>=` and gave the
+/// caches a third key; either done wrong is a world with edits in it whose
+/// unexplored chunks no longer meet its explored ones.
+#[test]
+fn every_older_edition_draws_its_chunks_to_the_block_as_before() {
+    let first = WorldGen::planet_only(1337, Preset::Normal, Zone::Temperate, PlanetSize::Small).with_cave_forms(false);
+    let second = first.clone().in_edition(Edition::Catchments);
+    let prints = |gen: &WorldGen| HELD_CHUNKS.iter().map(|&(x, z)| print(gen, ChunkPos::new(x, z))).collect::<Vec<u64>>();
+    let (first, second) = (prints(&first), prints(&second));
+    assert_eq!(first, FIRST_EDITION_PRINTS, "a first-edition planet's chunks moved");
+    assert_eq!(second, CATCHMENTS_EDITION_PRINTS, "a Catchments planet's chunks moved");
+}
+
+/// Taken off `globe-measure` merged into `worldgen-all-fix` (90a0a0e2), the
+/// last commit with two editions. The first, second, fourth and sixth are
+/// the first edition's own prints: the networks moved nothing in them.
+const CATCHMENTS_EDITION_PRINTS: [u64; 6] = [
+    0xdc44_c348_64a9_c790,
+    0x0e9b_4791_6f43_268d,
+    0xfe6c_bb06_5913_bbe6,
+    0xadd1_c781_cda2_0cf1,
+    0x1f9a_200b_7bbb_58ce,
+    0xa49a_5da2_b570_eb04,
+];
+
 #[test]
 fn the_newest_edition_moves_the_ground_and_the_first_does_not_know_it_exists() {
     let old = WorldGen::planet_only(1337, Preset::Normal, Zone::Temperate, PlanetSize::Small);

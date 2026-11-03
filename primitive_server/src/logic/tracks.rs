@@ -16,6 +16,7 @@
 //! four minutes after the deer is a four-minute trail.
 
 use std::collections::{HashMap, VecDeque};
+use primitive_shared::wrap::Row;
 
 use primitive_shared::protocol::{EntityId, PlayerId};
 use primitive_shared::tracks::{surface_under, Gait, Print, Walker, LIFETIME};
@@ -132,10 +133,10 @@ impl Tracks {
         // The near way round a planet from where it last was, so a step over
         // the date line is a step and not a lap.
         let last = walker.last();
-        let x = wrap.near(feet.0, last.0);
+        let x = wrap.near(feet.0, Row::of(feet.2), last.0);
         walker.step((x, feet.2), dt, grounded, &gait, |fall| falls.push(fall));
         for fall in falls {
-            let at = (wrap.wrap(fall.x), feet.1, fall.z);
+            let at = (wrap.wrap(fall.x, Row::of(fall.z)), feet.1, fall.z);
             let Some((cell, _, _)) = surface_under(at, &block_at) else {
                 continue;
             };
@@ -210,7 +211,7 @@ impl Tracks {
         let total = laid.len().max(1);
         let mut kept = 0;
         for (index, (fall, gait)) in laid.into_iter().enumerate() {
-            let x = wrap.wrap(fall.x);
+            let x = wrap.wrap(fall.x, Row::of(fall.z));
             let column = (x.floor() as i32, fall.z.floor() as i32);
             let Some(feet) = (-8..=4).rev().find_map(|dy| {
                 let y = around.1.floor() as i32 + dy;

@@ -79,6 +79,7 @@
 //! and the call does nothing.
 
 use std::sync::Arc;
+use primitive_shared::wrap::Row;
 
 use primitive_shared::protocol::{PlayerId, ServerMessage};
 use primitive_shared::types::{self, BlockId, BLOCK_AIR};
@@ -539,7 +540,7 @@ impl World<'_> {
             // Above the world is open sky; below it is nothing at all.
             return if y < 0 { (0, 0) } else { (types::MAX_LIGHT, 0) };
         }
-        let (pos, lx, lz) = types::ChunkPos::from_global(self.ctx.world.wrap().wrap_block(x), z);
+        let (pos, lx, lz) = types::ChunkPos::from_global(self.ctx.world.wrap().wrap_block(x, Row::of_block(z)), z);
         let Some(chunk) = self.ctx.world.cached(pos) else { return (0, 0) };
         let light = primitive_shared::lighting::compute_isolated(&chunk.to_blocks());
         // Low nibble is sky, high is block light (`lighting::LightMap`).
@@ -556,7 +557,7 @@ impl World<'_> {
         if y < 0 {
             return false;
         }
-        let (pos, lx, lz) = types::ChunkPos::from_global(self.ctx.world.wrap().wrap_block(x), z);
+        let (pos, lx, lz) = types::ChunkPos::from_global(self.ctx.world.wrap().wrap_block(x, Row::of_block(z)), z);
         // Unloaded reads as roofed: a rule that rains on a player whose
         // chunk has not arrived would be raining on somebody indoors.
         let Some(chunk) = self.ctx.world.cached(pos) else { return false };
