@@ -487,7 +487,8 @@ fn on_sphere(centre: Vec3, e1: Vec3, e2: Vec3, offset: (f32, f32)) -> Vec3 {
 }
 
 /// The face, column and row of the cell a direction falls in -- the same
-/// arithmetic as `star_cell` in `sky.wgsl`, including which face wins a tie.
+/// arithmetic as `star_face` in `sky.wgsl` and the cell the shader takes
+/// of it, including which face wins a tie.
 pub fn cell_of(dir: Vec3) -> (u32, u32, u32) {
     let a = dir.abs();
     let (u, v, face) = if a.x >= a.y && a.x >= a.z {
@@ -759,7 +760,7 @@ fn paint(stars: &[Star], band: &Band) -> Vec<u8> {
                 // or the half cell over an edge that is the same place.
                 let own = du == 0 && dv == 0 && (face == home || ou.abs() <= 0.5 && ov.abs() <= 0.5);
                 let this = Held { own, bright, colour: [bytes[0], bytes[1], bytes[2], alpha], place: [offset_byte(ou), offset_byte(ov)] };
-                let beats = |other: &Option<Held>| other.map_or(true, |o| (own, bright) > (o.own, o.bright));
+                let beats = |other: &Option<Held>| other.is_none_or(|o| (own, bright) > (o.own, o.bright));
                 let slots = &mut held[(face as usize * side + row as usize) * side + column as usize];
                 if beats(&slots[0]) {
                     slots[1] = slots[0];
