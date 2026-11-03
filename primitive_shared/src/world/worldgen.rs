@@ -3654,6 +3654,22 @@ impl WorldGen {
         size: PlanetSize,
         landing: Option<(f64, f64)>,
     ) -> Self {
+        Self::laid_new_in(Edition::NEWEST, seed, preset, zone, scale, size, landing)
+    }
+
+    /// `laid_new` in an `edition` other than the newest: how a world made
+    /// before the newest edition was laid -- what a scenario of an owner's
+    /// old world has to stand in (`scenario::stones_tests`), since a world
+    /// with no folder is otherwise made now, in the newest.
+    pub fn laid_new_in(
+        edition: Edition,
+        seed: u32,
+        preset: Preset,
+        zone: Zone,
+        scale: Scale,
+        size: PlanetSize,
+        landing: Option<(f64, f64)>,
+    ) -> Self {
         if scale != Scale::Planet {
             return Self::with_planet(seed, preset, zone, scale, size);
         }
@@ -3676,7 +3692,7 @@ impl WorldGen {
         // first edition and checking the answer in the newest, which is a
         // second search whenever the two disagree -- and a rift coast is
         // exactly where they do.
-        let unlaid = Self::laid_at(seed, preset, zone, zone.degrees(), scale, size, false).in_edition(Edition::NEWEST);
+        let unlaid = Self::laid_at(seed, preset, zone, zone.degrees(), scale, size, false).in_edition(edition);
         let mut laid = match landing {
             Some((latitude, longitude)) => unlaid.landed_near(latitude, longitude),
             None => unlaid.settled_near_zone(),
