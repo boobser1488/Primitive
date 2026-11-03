@@ -255,6 +255,10 @@ pub use wounds::{Pose, Wounds};
 mod hoard;
 mod ostrich;
 mod snakes;
+// **A fright from outside its own senses**: a shot herd-mate, an arrow
+// landing beside it. See `fright`.
+mod fright;
+pub use fright::Startle;
 pub(crate) use snakes::{Held, GRIP_HOLD};
 use primitive_shared::horse;
 use primitive_shared::husbandry;
@@ -2178,6 +2182,16 @@ pub struct Animal {
     /// Seconds of nobody near before a turtle in its shell comes out: see
     /// `hoard::PEEK_SECONDS`.
     peek_for: f32,
+    /// A fright it has been told of and has not reacted to yet: see
+    /// `fright`, where the reaction delay is argued.
+    fright: Option<fright::Fright>,
+    /// Seconds of having been shot at, or of a herd that was: see
+    /// `fright::ALARMED_SECONDS`. While it lasts the eyes reach
+    /// `fright::ALARMED_SIGHT` further and a flight runs to `safe_at`.
+    alarmed_for: f32,
+    /// How far from `threat_at` a frightened animal means to be before it
+    /// stops running, in blocks: see `fright::flight_distance`.
+    safe_at: f32,
 }
 
 /// A horse with a rider: the body `horse::step` moves, and what the reins
@@ -2868,6 +2882,10 @@ pub struct Death {
     /// the quarter nearest it (`carcass::choose`), so the body the client
     /// rolls over is already lying where the block will draw it.
     pub yaw: f32,
+    /// Which animal it was, for the arrows still in it: they go into the
+    /// carcass where they went into the animal (`Arrows::into_carcass`).
+    /// `None` for a body nobody had an id for -- a fox's kill, dropped.
+    pub body: Option<EntityId>,
 }
 
 #[cfg(test)]

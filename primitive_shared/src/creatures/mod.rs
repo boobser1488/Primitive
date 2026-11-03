@@ -12,6 +12,7 @@
 //! | `pitfall`   | a pit trap dug on a game trail |
 //! | `fishing`   | the fish trap and the rod |
 //! | `carcass`   | how a carcass lies, and the box it is walked into |
+//! | `flesh`     | the boxes of an animal an arrow goes into: its drawn model, standing |
 
 pub mod animals;
 pub mod youth;
@@ -23,3 +24,4 @@ pub mod snare;
 pub mod pitfall;
 pub mod fishing;
 pub mod carcass;
+pub mod flesh;

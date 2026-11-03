@@ -680,7 +680,7 @@ pub(crate) fn carcass_cell(
 /// version of this lived in `attack_animal` alone and a mod that killed
 /// a deer got a heap while a player got a carcass.
 pub(crate) fn lay_carcass(ctx: &Arc<Context>, death: animals::Death) {
-    let animals::Death { species, at, growth, shorn, yaw } = death;
+    let animals::Death { species, at, growth, shorn, yaw, body } = death;
     // The owner's rules hear the death here because every death comes
     // here -- the spear's, the fall's, the fire's -- and nowhere else
     // knows them all. First, because what follows has three ways out.
@@ -726,6 +726,17 @@ pub(crate) fn lay_carcass(ctx: &Arc<Context>, death: animals::Death) {
             ctx.metrics.block_edits.fetch_add(1, Ordering::Relaxed);
             notify_mechanics(ctx, cell.0, cell.1, cell.2);
             broadcast_block(ctx, cell, carcass);
+            // The arrows still in it, into it where they went in -- see
+            // `Arrows::into_carcass`. Those on the side it lies on are under
+            // it, and go on the grass beside it.
+            if let Some(body) = body {
+                let quarter = primitive_shared::carcass::quarter_of(carcass);
+                let under = ctx.arrows.lock().unwrap_or_else(|e| e.into_inner()).into_carcass(body, species, usize::from(shorn), cell, quarter);
+                let mut items = ctx.items.lock().unwrap_or_else(|e| e.into_inner());
+                for (block, wear, at) in under {
+                    items.spawn_worn(block, 1, wear, at, (0.0, 0.0, 0.0), None, Instant::now());
+                }
+            }
             return;
         }
     }

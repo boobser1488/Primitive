@@ -119,6 +119,12 @@ pub struct Arrow {
 }
 
 impl Arrow {
+    /// Whether its point is in a block -- a log, the ground, a carcass.
+    #[cfg(test)]
+    pub fn is_stuck(&self) -> bool {
+        matches!(self.place, Where::Stuck { .. })
+    }
+
     pub fn position(&self) -> (f64, f64, f64) {
         match self.place {
             Where::Flying(flight) => flight.at,
@@ -175,7 +181,9 @@ pub enum Event {
     /// Into an animal.
     Animal { arrow: EntityId, block: BlockId, shooter: PlayerId, animal: EntityId, at: (f64, f64, f64), velocity: (f32, f32, f32) },
     /// Into the world: `into` as `ServerMessage::ArrowStruck` counts it.
-    Landed { at: (f64, f64, f64), into: u8 },
+    /// `shooter` is who loosed it, for the animals that hear it come down
+    /// (`Animals::startle_near`).
+    Landed { at: (f64, f64, f64), into: u8, shooter: PlayerId },
     /// Something that was holding an arrow let it go, and it is lying here now.
     /// `wear` is nought for an arrow and a blade's own for a thrown knife.
     Fell { block: BlockId, wear: u32, at: (f64, f64, f64) },
@@ -353,7 +361,7 @@ impl Arrows {
                                     // pulled out as it went in, wear and all.
                                     let speed = flight.speed().max(1e-3);
                                     let v = flight.velocity;
-                                    events.push(Event::Landed { at, into });
+                                    events.push(Event::Landed { at, into, shooter });
                                     self.arrows[index].place =
                                         Where::Stuck { at, heading: (v.0 / speed, v.1 / speed, v.2 / speed), cell };
                                     self.arrows[index].still_for = 0.0;
@@ -398,7 +406,7 @@ impl Arrows {
                             let block = world.block(cell.0, cell.1, cell.2).unwrap_or(primitive_shared::types::BLOCK_AIR);
                             let into = into_what(block);
                             let breaks = self.breaks(arrow.block, into);
-                            events.push(Event::Landed { at, into: if breaks { BROKE } else { into } });
+                            events.push(Event::Landed { at, into: if breaks { BROKE } else { into }, shooter });
                             if breaks {
                                 gone.push(index);
                             } else {
@@ -442,7 +450,12 @@ impl Arrows {
                                 world_heading: turn(heading),
                             };
                         }
-                        // Dead, or gone: it falls where the animal was.
+                        // **Going down: it goes down with it**, to be laid
+                        // into the carcass where it went in (`into_carcass`).
+                        // It used to fall out onto the grass at the kill.
+                        None if animals.is_falling(animal) => {}
+                        // Dead with no carcass to lie in, or gone: it falls
+                        // where the animal was.
                         None => {
                             events.push(Event::Fell { block: arrow.block, wear: arrow.wear, at });
                             gone.push(index);
@@ -470,9 +483,22 @@ impl Arrows {
     /// The arrow that hit an animal goes into it, turned into its frame --
     /// or breaks, on the head's roll. Answers whether it lodged.
     pub fn lodge(&mut self, arrow: EntityId, animal: EntityId, animals: &Animals) -> bool {
+        match animals.pose(animal) {
+            Some(pose) => self.lodge_in(arrow, animal, pose),
+            None => {
+                self.remove(arrow);
+                false
+            }
+        }
+    }
+
+    /// `lodge`, into an animal standing as `pose` -- which for the arrow that
+    /// killed it is where it stood when the arrow arrived: it is already out
+    /// of the living (`Animals::fell`), and goes down with this arrow in it.
+    pub fn lodge_in(&mut self, arrow: EntityId, animal: EntityId, pose: crate::logic::animals::Pose) -> bool {
         let Some(index) = self.arrows.iter().position(|a| a.id == arrow) else { return false };
         let block = self.arrows[index].block;
-        let (Some(pose), Where::Flying(flight)) = (animals.pose(animal), self.arrows[index].place) else {
+        let Where::Flying(flight) = self.arrows[index].place else {
             self.arrows.swap_remove(index);
             return false;
         };
@@ -484,22 +510,14 @@ impl Arrows {
         let turn = |v: (f32, f32, f32)| (v.0 * cos - v.2 * sin, v.1, v.0 * sin + v.2 * cos);
         let speed = flight.speed().max(1e-3);
         let heading = (flight.velocity.0 / speed, flight.velocity.1 / speed, flight.velocity.2 / speed);
-        let at = flight.at;
+        // The point goes in, as it goes into a log (`flesh::bitten`): it
+        // used to stop on the hide, and the whole shaft was drawn outside.
+        let at = primitive_shared::flesh::bitten(flight.at, flight.velocity);
         let offset = ((at.0 - pose.centre.0) as f32, (at.1 - pose.centre.1) as f32, (at.2 - pose.centre.2) as f32);
         self.arrows[index].place =
             Where::InAnimal { animal, offset: turn(offset), heading: turn(heading), at, world_heading: heading };
         self.arrows[index].still_for = 0.0;
         true
-    }
-
-    /// The arrow that has just killed what it struck, out of the air: it
-    /// cannot lodge in a body that is already going down (`Animals::fell`
-    /// takes it out of the living at once), so it falls out where it went
-    /// in -- or breaks, on the roll it would have had going in. Answers what
-    /// falls.
-    pub fn fall_out_of_the_dead(&mut self, arrow: EntityId) -> Option<BlockId> {
-        let block = self.take(arrow)?;
-        (!self.breaks(block, INTO_FLESH)).then_some(block)
     }
 
     /// An arrow out of the world, whole: what it was, for the caller to lay
@@ -515,6 +533,49 @@ impl Arrows {
         if let Some(a) = self.arrows.iter_mut().find(|a| a.id == arrow) {
             a.block = block;
         }
+    }
+
+    /// **The arrows in a body that has come to rest go into its carcass**,
+    /// where they went into the animal (`flesh::in_carcass`): stuck in the
+    /// carcass's cell like a shaft in a log, pulled out the same way, and
+    /// falling out when the cell no longer holds a body to hold them
+    /// (`Where::Stuck`'s `holds`). Answers the ones on the side it lies on,
+    /// pressed into the ground under it, with where to lay them -- the
+    /// caller puts those on the grass beside it, as every arrow in a kill
+    /// used to be.
+    ///
+    /// Rejected: **keeping them `InAnimal` on a carcass**. A carcass is a
+    /// block, not an animal: it has no id an arrow could follow, is cut and
+    /// rots by block changes, and a shaft stuck in a cell is already a thing
+    /// the world knows how to keep, save, send and pull out.
+    pub fn into_carcass(
+        &mut self,
+        animal: EntityId,
+        species: primitive_shared::animals::Species,
+        stage: usize,
+        cell: (i32, i32, i32),
+        quarter: u8,
+    ) -> Vec<(BlockId, u32, (f64, f64, f64))> {
+        let mut under = Vec::new();
+        let floor = (f64::from(cell.0) + 0.5, f64::from(cell.1) + 0.3, f64::from(cell.2) + 0.5);
+        self.arrows.retain_mut(|arrow| {
+            let Where::InAnimal { animal: id, offset, heading, .. } = arrow.place else { return true };
+            if id != animal {
+                return true;
+            }
+            match primitive_shared::flesh::in_carcass(species, stage, offset, heading, cell, quarter) {
+                Some((at, heading)) => {
+                    arrow.place = Where::Stuck { at, heading, cell };
+                    arrow.still_for = 0.0;
+                    true
+                }
+                None => {
+                    under.push((arrow.block, arrow.wear, floor));
+                    false
+                }
+            }
+        });
+        under
     }
 
     /// Takes an arrow out of the world without a trace: spent on a person.
