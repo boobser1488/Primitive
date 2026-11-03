@@ -1730,6 +1730,10 @@ mod globe_measure_tests;
 /// on the ball, and the editions before it kept to the block.
 #[cfg(test)]
 mod globe_tests;
+/// A globe's seam: the one line, under open sea from ice to ice, where its
+/// rings are cut. See its module note.
+mod seam;
+pub use seam::Seam;
 /// The planet's relief: ranges in chains, foothills, plains. See its module
 /// note.
 mod ranges;
@@ -4108,10 +4112,11 @@ impl WorldGen {
     /// that do -- the palm sweeps, the spawn table, the ice -- say so at
     /// the line where they cross.
     fn on_planet(&self, gx: i32, gz: i32) -> (i32, i32) {
-        (
-            gx.wrapping_add(self.planet_origin.0),
-            gz.wrapping_add(self.planet_origin.1),
-        )
+        let (px, pz) = (gx.wrapping_add(self.planet_origin.0), gz.wrapping_add(self.planet_origin.1));
+        // A globe's column in the copy of its ring the chunks are drawn
+        // from (`seam`): a column asked a ring away is the same block, and
+        // must read the same ground as the chunk that holds it.
+        (self.round_from_cut(px, pz), pz)
     }
 
     /// A planet column, back in this world's own coordinates. The inverse
@@ -7646,8 +7651,19 @@ impl WorldGen {
         // anyway (`planet`), so this is not what closes the world; it is
         // what makes two copies of one chunk the same bytes rather than the
         // same ground to within the last bit of a float.
+        //
+        // **On a globe, the copy that begins at the cut** (`seam`): its
+        // rings are not the lap its local fields close round, so the two
+        // copies of a column are two grounds, and the chunk is drawn from
+        // the one read round the ring from the cut, which holds home. The
+        // cut is on a chunk edge, so a chunk is never split by it.
         if let Some(lap) = self.lap {
-            on_planet.x = on_planet.x.rem_euclid(lap.circumference() / CHUNK_SIZE_X as i32);
+            on_planet.x = if self.globe() {
+                let size = CHUNK_SIZE_X as i32;
+                self.round_from_cut(on_planet.x * size, on_planet.z * CHUNK_SIZE_Z as i32).div_euclid(size)
+            } else {
+                on_planet.x.rem_euclid(lap.circumference() / CHUNK_SIZE_X as i32)
+            };
         }
         let mut chunk = self.generate_on_planet(on_planet);
         // On the planet's own columns, so the two copies of a chunk a lap

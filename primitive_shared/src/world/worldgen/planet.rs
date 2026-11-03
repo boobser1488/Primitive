@@ -692,11 +692,12 @@ impl WorldGen {
     /// planet's own latitude zero, in this world's z.
     pub fn wrap(&self) -> crate::wrap::Wrap {
         match self.lap {
-            Some(lap) if self.globe() => crate::wrap::Wrap::rings(
-                lap.circumference(),
-                -self.planet_origin.0,
-                equator_row(lap) - self.planet_origin.1,
-            ),
+            // Home is the world's x nought: every row's range is centred on
+            // it, and the seam is the generator's own business
+            // (`Wrap::rings_about_home`).
+            Some(lap) if self.globe() => {
+                crate::wrap::Wrap::rings_about_home(lap.circumference(), 0, equator_row(lap) - self.planet_origin.1)
+            }
             Some(lap) => crate::wrap::Wrap::round(lap.circumference(), -self.planet_origin.0),
             None => crate::wrap::Wrap::PLANE,
         }

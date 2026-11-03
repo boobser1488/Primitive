@@ -86,6 +86,10 @@ pub struct Wrap {
     /// its own parallel's length (`ring`). `None` on a plane and a cylinder,
     /// whose every row is `blocks` round.
     equator: Option<i32>,
+    /// On a globe laid by `rings_about_home`, the world x of the landing
+    /// meridian: every row's range is then centred on it (`west`), and
+    /// `west` above is not read.
+    home: Option<i32>,
 }
 
 /// The chunk row a question is asked in: which ring the x lies on. See the
@@ -190,7 +194,7 @@ impl Default for Wrap {
 
 impl Wrap {
     /// A world that does not close: every method answers its input.
-    pub const PLANE: Wrap = Wrap { lap: None, blocks: 0, west: 0, equator: None };
+    pub const PLANE: Wrap = Wrap { lap: None, blocks: 0, west: 0, equator: None, home: None };
 
     /// A world closed round `circumference` blocks, whose range runs from
     /// `west` -- moved west to the nearest chunk edge -- to one short of a lap
@@ -207,7 +211,7 @@ impl Wrap {
     pub fn round(circumference: i32, west: i32) -> Wrap {
         let size = crate::CHUNK_SIZE_X as i32;
         debug_assert!(circumference > 0 && circumference % size == 0);
-        Wrap { lap: Some(f64::from(circumference)), blocks: circumference, west: west.div_euclid(size) * size, equator: None }
+        Wrap { lap: Some(f64::from(circumference)), blocks: circumference, west: west.div_euclid(size) * size, equator: None, home: None }
     }
 
     /// A globe: `round`, with every chunk row closed round its own parallel
@@ -223,17 +227,46 @@ impl Wrap {
         Wrap { equator: Some(equator), ..Wrap::round(circumference, west) }
     }
 
+    /// A globe whose every row keeps its x in the ring **centred on
+    /// `home`**, the landing meridian in the world's own coordinates: from
+    /// half the row's ring west of it, on a chunk edge, to one short of half
+    /// a ring east. What a world's generator builds (`WorldGen::wrap`).
+    ///
+    /// **Why not one meridian for every row** (`rings`): a row's ring is
+    /// its parallel, so a range that begins at one x for every row ends at
+    /// that x plus the row's own ring -- at sixty degrees half the
+    /// equator's lap -- and a landing half a lap from the line, where every
+    /// cylinder put it, then fell *outside* its own row's range. The server
+    /// kept home a ring west of where the generator laid it, and the copy
+    /// of the chunk the generator drew there was the far side of the ring's
+    /// local fields. Centred, home is in the middle of every row's range.
+    ///
+    /// **This is bookkeeping, not the cut.** Where the generator's local
+    /// fields meet themselves round a ring is the seam, under the sea
+    /// (`WorldGen::seam`), and it is a path rather than a meridian. The
+    /// range here only says which copy of a block the server keys it by;
+    /// a block is the same block at either end of it. Keeping the two apart
+    /// is what lets the seam move with the sea without moving a single
+    /// chest in anybody's save.
+    pub fn rings_about_home(circumference: i32, home: i32, equator: i32) -> Wrap {
+        Wrap { home: Some(home), ..Wrap::rings(circumference, home, equator) }
+    }
+
     /// The west end of the range every x in `row` is kept in: the date
     /// line, in the world's own coordinates. Nought on a plane, which has
     /// none.
     ///
-    /// **One meridian for every row today**, and it takes the row anyway:
-    /// on a globe the seam has to run under the sea (`sphere_plan.md`,
-    /// "the seam"), which is a path and not a straight line, and every
-    /// caller that asks where the line is will then have to say where.
+    /// **One meridian for every row** on a cylinder and a globe laid by
+    /// `rings`; on a globe laid by `rings_about_home`, half the row's ring
+    /// west of home, so it moves from row to row.
     pub fn west(self, row: Row) -> i32 {
-        let _ = row;
-        self.west
+        match self.home {
+            Some(home) => {
+                let size = crate::CHUNK_SIZE_X as i32;
+                (home - self.row_lap(row).1 / 2).div_euclid(size) * size
+            }
+            None => self.west,
+        }
     }
 
     /// Whether the world closes at all.

@@ -655,3 +655,131 @@ fn globe_costs_side_by_side() {
     }
     println!("{report}");
 }
+
+/// The seeds the seam is held to: two of the maps' and the strait test's.
+const SEAM_SEEDS: [u32; 3] = [1, 2, 1337];
+
+/// The rows of a globe the seam tests cross: every half degree between the
+/// caps, as planet rows.
+fn seam_rows(gen: &WorldGen) -> Vec<i32> {
+    let lap = gen.lap().expect("a planet");
+    let cap = super::planet::POLAR_CAP.0;
+    (0..(4.0 * cap) as i32)
+        .map(|i| f64::from(i) * 0.5 - cap + 0.25)
+        .map(|latitude| super::planet::planet_column_for_tests(lap, latitude, 0.0).1)
+        .collect()
+}
+
+/// The ground a chunk draws at a planet column, before its rivers: read in
+/// the copy of the ring the chunks are drawn from (`round_from_cut`), off
+/// the slow lattice as a chunk reads it.
+fn drawn_ground(gen: &WorldGen, px: i32, pz: i32) -> f64 {
+    gen.land_before_rivers(gen.round_from_cut(px, pz), pz).0
+}
+
+/// Whether a chunk draws land there, the polar ice not counted: the cap,
+/// the pack and the floes are read on the ball, the same on either side
+/// of a cut (`WorldGen::ground_for_the_seam`).
+fn drawn_land(gen: &WorldGen, px: i32, pz: i32) -> bool {
+    let px = gen.round_from_cut(px, pz);
+    drawn_ground(gen, px, pz) > f64::from(SEA_LEVEL) && gen.polar_cap(px, pz) <= 0.0
+}
+
+/// **The seam runs from ice to ice under open water** (`seam`): found
+/// without a drowned cell, and at every half degree between the caps the
+/// columns either side of the cut -- the last of the ring and the first --
+/// are sea, as the chunks draw them.
+#[test]
+fn the_seam_runs_from_ice_to_ice_under_open_water() {
+    for seed in SEAM_SEEDS {
+        let gen = planet(seed, Edition::Globe);
+        let started = std::time::Instant::now();
+        let seam = gen.seam().expect("a globe has a seam");
+        println!("seed {seed}: the seam found in {:.2} s", started.elapsed().as_secs_f64());
+        assert_eq!(seam.drowned(), 0, "seed {seed}: the seam had to cross {} cells of land", seam.drowned());
+        assert!(gen.seam() == Some(seam.clone()), "seed {seed}: a second ask found another seam");
+        let origin = gen.planet_origin().0;
+        for pz in seam_rows(&gen) {
+            let cut = gen.cut_column(pz);
+            assert_eq!(cut.rem_euclid(CHUNK_SIZE_X as i32), 0, "seed {seed}: row {pz}'s cut {cut} is not on a chunk edge");
+            let ring = gen.ring_of(pz) as i32;
+            assert!(cut <= origin && origin < cut + ring, "seed {seed}: row {pz}'s ring from {cut} does not hold home {origin}");
+            for px in [cut - 1, cut] {
+                assert!(
+                    !drawn_land(&gen, px, pz),
+                    "seed {seed}: the ground at {px},{pz} beside the cut stands at {:.1}, over the sea",
+                    drawn_ground(&gen, px, pz)
+                );
+            }
+        }
+    }
+}
+
+/// **No land stands within a kilometre of the seam**, either side, along
+/// its parallel, as the chunks draw it -- the copy east of the cut and the
+/// copy a ring round on its west.
+#[test]
+fn no_land_stands_within_a_kilometre_of_the_seam() {
+    for seed in SEAM_SEEDS {
+        let gen = planet(seed, Edition::Globe);
+        let seam = gen.seam().expect("a globe has a seam");
+        let (mut asked, mut nearest) = (0, f64::INFINITY);
+        for pz in seam_rows(&gen) {
+            // The seam's own line, not the chunk edge the cut is moved to.
+            let line = gen.column_of_longitude(seam.longitude_at(gen.degrees_north(pz)), pz).floor() as i32;
+            for step in -20..=20 {
+                asked += 1;
+                if drawn_land(&gen, line + step * 50, pz) {
+                    nearest = nearest.min(f64::from(step.abs() * 50));
+                }
+            }
+        }
+        println!("seed {seed}: {asked} columns asked, the nearest land {nearest} blocks from the seam");
+        assert!(nearest.is_infinite(), "seed {seed}: land stands {nearest} blocks from the seam");
+    }
+}
+
+/// **A great river half a ring from home lies in its valley**: the country
+/// the chunks read under a link far from home -- the slow lattice's blend
+/// -- is the country the lattice laid the river on, the slow fields exact.
+/// On the walked grid the blend read the far side of the planet through
+/// the shear, and a sea node there read forty blocks of land (step 2c); in
+/// longitude (`scale::slow_in_longitude`) the two agree at every distance
+/// from home.
+#[test]
+fn a_great_river_half_a_ring_from_home_lies_in_its_valley() {
+    for seed in [1, 2] {
+        let gen = planet(seed, Edition::Globe);
+        let origin = gen.planet_origin().0;
+        // Near home and far from it: the blend is a blend at home too, and
+        // what the shear did was make it worse with distance.
+        let (mut near, mut far) = ((0, 0.0f64), (0, 0.0f64));
+        for (from, to, _) in gen.trunk_links() {
+            let middle = (0.5 * (from.0 + to.0), 0.5 * (from.1 + to.1));
+            let (gx, gz) = (gen.trunk_column(middle.0, middle.1), middle.1.round() as i32);
+            let away = f64::from(gx - origin).abs() / gen.ring_of(gz);
+            let blended = gen.broad_ground(gx, gz);
+            let exact = gen.with_exact_slow_forgotten(gx, gz, || gen.broad_ground(gx, gz));
+            let off = (blended - exact).abs();
+            let side = if away >= 0.35 {
+                &mut far
+            } else if away < 0.15 {
+                &mut near
+            } else {
+                continue;
+            };
+            *side = (side.0 + 1, side.1.max(off));
+        }
+        println!(
+            "seed {seed}: the blend at most {:.2} blocks off the exact ground at {} links near home, {:.2} at {} far from it",
+            near.1, near.0, far.1, far.0
+        );
+        assert!(far.0 >= 20 && near.0 >= 5, "seed {seed}: only {} links far from home, {} near", far.0, near.0);
+        assert!(
+            far.1 <= 2.0 * near.1.max(2.0),
+            "seed {seed}: far from home the chunks read a great river's country {:.1} blocks off, at home {:.1}",
+            far.1,
+            near.1
+        );
+    }
+}
