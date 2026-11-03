@@ -1289,6 +1289,7 @@ pub(super) fn nest_near(world: &dyn BlockWorld, animal: &Animal) -> Option<(f32,
                     // An acacia is the only tree on a plain, and a bird
                     // on a plain nests in the only tree.
                     | BLOCK_ACACIA_LEAVES
+                    | primitive_shared::types::BLOCK_POPLAR_LEAVES
                     | primitive_shared::types::BLOCK_MAPLE_LEAVES => 1,
                     // Rock, turf, a wall: not a tree, and a bird that
                     // nested on the ground would be a bird a player

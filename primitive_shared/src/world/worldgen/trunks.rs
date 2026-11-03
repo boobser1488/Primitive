@@ -659,18 +659,28 @@ impl WorldGen {
             let along = (dx / length, dz / length);
             // **The fetch**: open water along each heading out to sea, in
             // links, to `FETCH` -- read from the river's last node of land.
+            // **Past an island, not stopped by one**: a swell bends round a
+            // skerry a link across and comes on, and only a shore two links
+            // deep is a lee. Stopped at the first node of land, every mouth
+            // of a small planet's island-strewn coasts read as a millpond --
+            // waves of nought to a quarter, and every delta a bird's foot.
             let fetch = |turn: f64| {
                 let (sin, cos) = f64::sin_cos(turn);
                 let way = (along.0 * cos - along.1 * sin, along.0 * sin + along.1 * cos);
-                let mut run = 0;
+                let (mut open, mut ashore) = (0, 0);
                 for step in 1..=FETCH {
                     let r = f64::from(step) * spacing;
-                    match cell_at(ax + way.0 * r, az + way.1 * r) {
-                        Some(n) if open_sea(n) => run = step,
-                        _ => break,
+                    if cell_at(ax + way.0 * r, az + way.1 * r).is_some_and(open_sea) {
+                        open += 1;
+                        ashore = 0;
+                    } else {
+                        ashore += 1;
+                        if ashore >= 2 {
+                            break;
+                        }
                     }
                 }
-                (f64::from(run) / f64::from(FETCH), way)
+                (f64::from(open) / f64::from(FETCH), way)
             };
             let degrees = self.degrees_north(az.round() as i32);
             let (we, wn) = super::planet::prevailing_wind(degrees);
@@ -696,12 +706,32 @@ impl WorldGen {
             // and over a broad shallow shelf; an amphidromic point (a place
             // the tide wheels round and hardly rises) is the roll.
             let ocean = smoothstep(0.15, 0.8, self.reach_of_sea(down, nodes, columns, rows));
+            //
+            // **The funnel is a bay's widths**, read across the river's way
+            // out at one and at four links: open water to either hand until
+            // land, to `BAY_SIDE` each way. Narrow at the mouth and wider out,
+            // with the sea open ahead, is the Severn's and the Fundy's shape,
+            // which piles the tide up as it narrows. Rejected first: the
+            // fetch along the shore either side, which on any straight coast
+            // is land at once -- and read every straight coast as a funnel.
             let ahead = fetch(0.0).0;
-            let hands = 0.5 * (fetch(1.35).0 + fetch(-1.35).0);
-            let funnel = (ahead * (1.0 - hands * 2.5)).clamp(0.0, 1.0);
+            let width = |out: f64| {
+                let centre = (ax + along.0 * out * spacing, az + along.1 * out * spacing);
+                let side = |hand: f64| {
+                    (1..=BAY_SIDE)
+                        .take_while(|&step| {
+                            let r = f64::from(step) * spacing * hand;
+                            cell_at(centre.0 - along.1 * r, centre.1 + along.0 * r).is_some_and(open_sea)
+                        })
+                        .count() as f64
+                };
+                (side(1.0) + side(-1.0)) / f64::from(2 * BAY_SIDE)
+            };
+            let (narrows, opens) = (width(1.0), width(4.0));
+            let funnel = (ahead * (1.0 - narrows) * (0.4 + 0.6 * ((opens - narrows) * 3.0).clamp(0.0, 1.0))).clamp(0.0, 1.0);
             let shelf = smoothstep(-40.0, -12.0, raw[down] - sea);
             let wheel = f64::from(hash2(wrap(ax), az.round() as i32, self.seed.wrapping_add(0x71DE)) % 1000) / 1000.0;
-            let tide = (ocean * (0.15 + 0.5 * funnel + 0.25 * shelf + 0.3 * wheel)).clamp(0.0, 1.0);
+            let tide = (ocean * (0.1 + 0.55 * funnel + 0.2 * shelf + 0.3 * wheel)).clamp(0.0, 1.0);
             let flow = share(node.area);
             let (rain, top) = basin[index];
             let wet = rain / f64::from(node.area.max(1));
@@ -1410,7 +1440,9 @@ const CUSP_WAVES: f64 = 0.5;
 const STRAIGHT_WAVES: f64 = 0.45;
 /// The shares of its full reach a delta's fan is tried at, longest first:
 /// see `great_mouths`, "A bay's head".
-const BAY_HEAD: [f64; 6] = [1.0, 0.7, 0.5, 0.35, 0.25, 0.18];
+const BAY_HEAD: [f64; 7] = [1.0, 0.7, 0.5, 0.35, 0.25, 0.18, 0.12];
+/// How far to either hand a bay's width is read, in links.
+const BAY_SIDE: i32 = 6;
 /// How far out along a heading the fetch is read, in links of the lattice.
 const FETCH: i32 = 10;
 /// How much of the planet's lattice open sea has to reach for its tide to
@@ -1487,13 +1519,18 @@ pub(super) fn delta_column(mouth: &Mouth, r: f64, angle: f64, noise: impl Fn(f64
         let wander = if k == 0 { 0.0 } else { 0.12 * noise(reach * 0.45, 91.0 * k as f64) * smoothstep(0.0, 0.3 * reach, r) };
         let heading = start * smoothstep(0.0, 0.6 * reach, r) + wander;
         let off = angle - heading;
+        let narrows = 1.0 - 0.35 * (r / reach).min(1.0);
+        let half = (mouth.half_width * if k == 0 { 0.55 } else { 0.38 } * narrows).max(4.0);
+        // **A finger is wider than its channel**: its levees stand either
+        // side of the water. A lobe of a fixed angle was narrower than the
+        // channel it carries on a bay-head fan of a few hundred blocks, and
+        // the bird's foot there was its channels alone, cut in the open sea.
+        let spread = spread.max(2.5 * half / r.max(1.0));
         lobe = lobe.max((-(off / spread).powi(2)).exp() * smoothstep(1.2 * length, 0.8 * length, r).max(0.4));
         if r > length {
             continue;
         }
         let across = 2.0 * r * (off.abs().min(std::f64::consts::PI) / 2.0).sin();
-        let narrows = 1.0 - 0.35 * (r / reach).min(1.0);
-        let half = (mouth.half_width * if k == 0 { 0.55 } else { 0.38 } * narrows).max(4.0);
         channel = channel.max(1.0 - smoothstep(0.55 * half, half, across));
     }
     let rim = reach * (between + (1.0 - between) * lobe + 0.1 * noise(reach * 0.3, 17.0));

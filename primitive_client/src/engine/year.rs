@@ -398,7 +398,9 @@ pub fn litter_of(id: BlockId) -> Option<Turn> {
     Some(match types::block_kind(id) {
         types::BLOCK_BIRCH_LEAVES => Turn::LitterBirch,
         types::BLOCK_MAPLE_LEAVES => Turn::LitterMaple,
-        types::BLOCK_WILLOW_LEAVES => Turn::LitterWillow,
+        // A poplar's leaf on the ground is a willow's: one family, the
+        // same narrow yellow leaf.
+        types::BLOCK_WILLOW_LEAVES | types::BLOCK_POPLAR_LEAVES => Turn::LitterWillow,
         _ if deciduous(id) => Turn::LitterOak,
         _ => return None,
     })

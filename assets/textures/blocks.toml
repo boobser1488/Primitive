@@ -92,6 +92,9 @@ birch_leaves = "plants/birch_leaves.png"
 # untinted -- see `types::BLOCK_ACACIA_LEAVES`. The termite mound: dirt
 # recoloured to red ochre -- see `types::BLOCK_TERMITE_MOUND`.
 acacia_leaves = "plants/acacia_leaves.png"
+# The desert poplar's crown: the willow's leaf recoloured grey-green, on the
+# willow's bark -- see `types::BLOCK_POPLAR_LEAVES`.
+poplar_leaves = "plants/poplar_leaves.png"
 termite_mound = "terrain/termite_mound.png"
 # The maple: the oak leaf recoloured red-orange, untinted -- see
 # `types::BLOCK_MAPLE_LEAVES`.

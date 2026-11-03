@@ -1407,10 +1407,12 @@ fn the_great_rivers_build_in_under_two_seconds_on_the_small_planet() {
 
 /// **Deltas only where a delta is built**: every one at a great river's
 /// mouth with the water for it, on a low coast off an active margin, whose
-/// silt outweighs the sea's waves and tide -- and on two small planets
-/// about half the great rivers that reach a low passive coast build one,
-/// as about half the Earth's do (the Nile, the Volga, the Lena, the Danube
-/// against the Thames, the Elbe, the Seine, the Plate).
+/// silt outweighs the sea's waves and tide -- and some on two small
+/// planets. Measured when this was written: of thirty-six great mouths the
+/// river outbuilt the sea at sixteen, as about half the Earth's do (the
+/// Nile, the Volga, the Lena, the Danube against the Thames, the Elbe, the
+/// Plate), and eight of those had open water off them for a fan; the rest
+/// open into an inlet or onto a skerry a link out, and stay estuaries.
 #[test]
 fn deltas_lie_only_where_the_river_outbuilds_the_sea() {
     use super::super::trunks::{DeltaForm, MouthKind};
