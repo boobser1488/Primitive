@@ -7273,6 +7273,19 @@ fn neighbour_surface(cache: &Neighbourhood, cell: usize, y: i32, dx: i32, dz: i3
     }
     if over_water && !is_lid(near) {
         let under = cache.block_near(cell, y, dx, -1, dz);
+        // **...and so does the cell under it**, asked the same way. A film
+        // still levelling on a pool that holds a flooded campfire (`held::
+        // stands_in`) slopes down to the pool under the air beside it -- and
+        // on the fire's row the cell under that air is the ring, not water by
+        // its id: the film's corners stood over the ring's surface and the
+        // side under them was drawn, a pane of water on the ring's edge seen
+        // through the surface as a dark bar a cell wide across the pond
+        // («че за полоска»).
+        let under = match cache.floor_water((near_cell as isize - STRIDE_Y) as usize, y - 1, under) {
+            Some(0) => return None,
+            Some(held) => primitive_shared::fluid::with_depth(primitive_shared::held::level(under, held)),
+            None => under,
+        };
         if is_liquid(under) && !is_falling(under, cache.block_near(cell, y, dx, -2, dz)) {
             return Some((surface_height(under) - 1.0, -1, false));
         }
