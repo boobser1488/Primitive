@@ -246,7 +246,7 @@ fn a_globes_landing_keeps_the_longitude_the_search_read() {
         // ...and home is not sheared: a column a hundred blocks east of the
         // origin is a hundred blocks of its own ring east of it.
         let east = laid.longitude_lap(f64::from(px + 100), pz) - found;
-        assert!((east.rem_euclid(1.0) - 100.0 / laid.ring_of(pz)).abs() < 1e-9);
+        assert!((east.rem_euclid(1.0) - 100.0 / laid.parallel_of(pz)).abs() < 1e-9);
     }
 }
 
@@ -426,7 +426,7 @@ fn globe_maps_of_one_seed() {
             for row in 0..rows {
                 let latitude = 90.0 - (row as f64 + 0.5) * 180.0 / rows as f64;
                 let (_, pz) = gen.column_at(lap, latitude, 0.0);
-                let ring = gen.ring_of(pz) / f64::from(lap.circumference());
+                let ring = gen.parallel_of(pz) / f64::from(lap.circumference());
                 for column in 0..columns {
                     let x = (column as f64 + 0.5) / columns as f64 - 0.5;
                     if x.abs() > ring / 2.0 {
@@ -479,7 +479,7 @@ fn globe_seam_maps() {
         for row in 0..rows {
             let latitude = 90.0 - (row as f64 + 0.5) * 180.0 / rows as f64;
             let (_, pz) = gen.column_at(lap, latitude, 0.0);
-            let ring = gen.ring_of(pz);
+            let ring = gen.parallel_of(pz);
             let share = ring / f64::from(lap.circumference());
             for column in 0..columns {
                 let x = (column as f64 + 0.5) / columns as f64 - 0.5;
@@ -535,9 +535,10 @@ fn the_polar_caps_edge_has_no_step_at_the_meridian_opposite_home() {
     for tenth in 600..880 {
         let latitude = f64::from(tenth) / 10.0;
         let (_, pz) = globe.column_at(lap, latitude, 0.0);
-        let ring = globe.ring_of(pz);
         // The far meridian of `planet_only`'s origin at column nought: half
-        // a ring either way, a block apart on the ball.
+        // the parallel either way (`parallel_of`, what longitude is read
+        // over), a block apart on the ball.
+        let ring = globe.parallel_of(pz);
         let (east, west) = ((ring / 2.0).floor() as i32 - 1, -((ring / 2.0).floor() as i32));
         let (a, b) = (globe.polar_cap(east, pz), globe.polar_cap(west, pz));
         worst = worst.max((a - b).abs());
@@ -595,7 +596,7 @@ fn the_great_rivers_on_the_sphere_lattice_all_reach_the_sea() {
         let origin = globe.planet_origin().0;
         for &(from, _, _) in &links {
             let column = globe.trunk_column(from.0, from.1);
-            let half = globe.ring_of(from.1.round() as i32) / 2.0;
+            let half = globe.parallel_of(from.1.round() as i32) / 2.0;
             assert!(
                 f64::from(column - origin).abs() <= half + 1.0,
                 "seed {seed}: a node at {from:?} reads column {column}, past half its ring ({half:.0}) from home"
@@ -843,3 +844,186 @@ fn a_great_river_half_a_ring_from_home_lies_in_its_valley() {
     }
 }
 
+/// Where a coast crosses each row of blocks from `pz` to `pz + rows`,
+/// followed from a crossing found near column `px` on the first row: the
+/// column at which the drawn ground goes from one side of the sea to the
+/// other the same way as at the start, nearest the row before's. `None`
+/// when there is no crossing near `px`, or the coast is lost (it turned
+/// along the rows, or ran into an inlet wider than the window).
+fn coast_by_row(gen: &WorldGen, px: i32, pz: i32, rows: i32) -> Option<Vec<i32>> {
+    coast_by_row_on(|x, z| drawn_ground(gen, x, z) > f64::from(SEA_LEVEL), px, pz, rows)
+}
+
+/// `coast_by_row` over any reading of the land at a column and a row.
+fn coast_by_row_on(land: impl Fn(i32, i32) -> bool, px: i32, pz: i32, rows: i32) -> Option<Vec<i32>> {
+    const WINDOW: i32 = 96;
+    // The first crossing east of `px - 2000`, every 16 blocks, then to the
+    // block row by row.
+    let mut at = None;
+    let mut last = land(px - 2_000, pz);
+    for x in ((px - 2_000)..(px + 2_000)).step_by(16) {
+        let here = land(x + 16, pz);
+        if here != last {
+            at = Some((x, here));
+            break;
+        }
+        last = here;
+    }
+    let (mut x, east_is_land) = at?;
+    let mut coast = Vec::with_capacity(rows as usize);
+    for z in pz..pz + rows {
+        let crossing = ((x - WINDOW)..(x + WINDOW))
+            .filter(|&c| land(c, z) != east_is_land && land(c + 1, z) == east_is_land)
+            .min_by_key(|&c| (c - x).abs())?;
+        coast.push(crossing);
+        x = crossing;
+    }
+    Some(coast)
+}
+
+/// **How far a coast steps sideways at a chunk row's edge, beyond its own
+/// slope**: for each edge between two rows of blocks that lie in two chunk
+/// rows, the jump across it less the mean of the jumps one row either side;
+/// the median of those over the edges. A staircase is a step at every edge
+/// and none between; a lean is the same jump at both.
+fn step_at_chunk_rows(coast: &[i32], first_row: i32) -> f64 {
+    let jump = |i: usize| f64::from(coast[i + 1] - coast[i]);
+    let mut steps: Vec<f64> = (1..coast.len() - 2)
+        .filter(|&i| (first_row + i as i32 + 1).rem_euclid(CHUNK_SIZE_Z as i32) == 0)
+        .map(|i| (jump(i) - 0.5 * (jump(i - 1) + jump(i + 1))).abs())
+        .collect();
+    steps.sort_by(f64::total_cmp);
+    steps[steps.len() / 2]
+}
+
+/// **A coast half a ring from home runs without a step at a chunk row**
+/// (`planet::parallel_of`). A row's longitude used to be its column over
+/// the chunk row's ring, which jumps by a chunk or more from one chunk row
+/// to the next, and a coast 16.7 km east of home at fifty degrees north
+/// stood as a staircase of 32-block steps, one every sixteen rows (step 5's
+/// map). Read over the parallel through each row of blocks, the coast far
+/// from home steps at a chunk row's edge no more than one at home does, to
+/// two blocks.
+#[test]
+fn a_coast_half_a_ring_from_home_runs_without_a_step_at_a_chunk_row() {
+    let gen = planet(1, Edition::Globe);
+    let lap = gen.lap().expect("a planet");
+    let origin = gen.planet_origin().0;
+    // Eight chunk rows of coast, the first row a chunk row's first.
+    let rows = 8 * CHUNK_SIZE_Z as i32;
+    let find = |shares: &[f64]| {
+        for latitude in [50.0, 45.0, 40.0, 55.0, 35.0, -40.0, -50.0, 30.0, 60.0] {
+            for &share in shares {
+                let (_, pz) = gen.column_at(lap, latitude, 0.0);
+                let pz = pz.div_euclid(CHUNK_SIZE_Z as i32) * CHUNK_SIZE_Z as i32;
+                let px = origin + (share * gen.parallel_of(pz)) as i32;
+                // On home's side of the cut: the copy the chunks draw.
+                if gen.round_from_cut(px - 2_100, pz) != px - 2_100 || gen.round_from_cut(px + 2_100, pz) != px + 2_100 {
+                    continue;
+                }
+                if let Some(coast) = coast_by_row(&gen, px, pz, rows) {
+                    return Some((latitude, share, pz, coast));
+                }
+            }
+        }
+        None
+    };
+    let (latitude, share, pz, near) = find(&[0.0, 0.03, -0.03, 0.06, -0.06]).expect("a coast near home");
+    let near_step = step_at_chunk_rows(&near, pz);
+    println!("near home: {latitude} degrees, {share} of the parallel out: the coast steps {near_step:.1} blocks at a chunk row");
+    let (latitude, share, pz, far) = find(&[0.45, -0.45, 0.4, -0.4, 0.35, -0.35]).expect("a coast far from home");
+    let far_step = step_at_chunk_rows(&far, pz);
+    println!("far from home: {latitude} degrees, {share} of the parallel out: the coast steps {far_step:.1} blocks at a chunk row");
+    println!("the far coast, row by row: {far:?}");
+    assert!(
+        far_step <= near_step + 2.0,
+        "{share} of the parallel from home at {latitude} degrees the coast steps {far_step:.1} blocks at every chunk row, at home {near_step:.1}"
+    );
+}
+
+/// **A drawn column's longitude takes it back to the same column**: every
+/// block of a row read at its longitude (`round_from_cut`, then
+/// `longitude_lap`) and that longitude's drawn column
+/// (`drawn_column_of_longitude`) are one column, across the whole ring
+/// from the cut but for the blocks at the cut where the ring and the
+/// parallel disagree; and `coordinates_of` and `world_column_at` are each
+/// other's inverse there to a block, as the orbit's picker needs.
+#[test]
+fn a_globes_column_and_its_longitude_take_each_other_back_to_the_block() {
+    let gen = planet(1, Edition::Globe);
+    let wrap = gen.wrap();
+    let mut asked = 0;
+    for latitude in (-7..=7).map(|i| f64::from(i) * 10.0 + 3.0) {
+        let (_, pz) = gen.column_at(gen.lap().unwrap(), latitude, 0.0);
+        let cut = gen.cut_column(pz);
+        let ring = gen.ring_of(pz) as i32;
+        let margin = (gen.ring_of(pz) - gen.parallel_of(pz)).abs().ceil() as i32 + 2;
+        for step in 0..200 {
+            let px = cut + margin + (ring - 2 * margin) * step / 199;
+            let longitude = gen.longitude_lap(f64::from(px), pz);
+            let back = gen.drawn_column_of_longitude(longitude, pz).round() as i32;
+            assert_eq!(back, px, "row {pz} ({latitude} degrees): column {px} came back as {back}");
+            let (x, z) = gen.off_planet(px, pz);
+            let (lat, lon) = gen.coordinates_of(x, z).expect("a planet");
+            let (bx, bz) = gen.world_column_at(lat, lon).expect("a planet");
+            assert_eq!(bz, z, "row {pz} ({latitude} degrees): came back in another row");
+            let off = wrap.east_of(f64::from(x), f64::from(bx), crate::wrap::Row::of_block(z)).abs();
+            assert!(off <= 1.0, "row {pz} ({latitude} degrees): world column {x} came back {off} blocks off, at {bx}");
+            asked += 1;
+        }
+    }
+    assert!(asked > 2_000);
+}
+
+/// **A coast past the cut runs without a step at a chunk row**, read at the
+/// world columns the server keeps (`Wrap::rings_from_cuts`). Each row's
+/// range used to be centred on home while the generator drew from the cut,
+/// so a column between the cut and the end of the range was drawn from the
+/// copy a ring away -- a different number in every chunk row -- and the
+/// coast there stood as a sawtooth of 77-block steps (step 5b's map). Kept
+/// from the cut, every column the server names is the column the generator
+/// draws (checked across every row's whole range), and a coast anywhere in
+/// it steps at a chunk row's edge no more than it leans.
+#[test]
+fn a_coast_past_the_cut_runs_without_a_step_at_a_chunk_row() {
+    let gen = planet(1, Edition::Globe);
+    let lap = gen.lap().expect("a planet");
+    let wrap = gen.wrap();
+    let (ox, oz) = gen.planet_origin();
+    for latitude in (-7..=7).map(|i| f64::from(i) * 10.0 + 3.0) {
+        let (_, pz) = gen.column_at(lap, latitude, 0.0);
+        let row = crate::wrap::Row::of_block(pz - oz);
+        let (west, ring) = (wrap.west(row), wrap.ring(row).expect("a ring"));
+        assert!(west <= 0 && 0 < west + ring, "{latitude} degrees: home is outside its row's range from {west}");
+        for step in 0..64 {
+            let x = west + ring * step / 63 - i32::from(step == 63);
+            assert_eq!(gen.round_from_cut(x + ox, pz), x + ox, "{latitude} degrees: the server keeps {x}, the generator draws a ring off");
+        }
+    }
+    // Land as a chunk draws it at a world column the server keeps.
+    let land = |x: i32, z: i32| {
+        let kept = wrap.wrap_block(x, crate::wrap::Row::of_block(z - oz));
+        drawn_ground(&gen, kept + ox, z) > f64::from(SEA_LEVEL)
+    };
+    let rows = 8 * CHUNK_SIZE_Z as i32;
+    let mut found = None;
+    'search: for latitude in [50.0, 45.0, 40.0, 55.0, 35.0, -40.0, -50.0, 30.0] {
+        let (_, pz) = gen.column_at(lap, latitude, 0.0);
+        let pz = pz.div_euclid(CHUNK_SIZE_Z as i32) * CHUNK_SIZE_Z as i32;
+        let row = crate::wrap::Row::of_block(pz - oz);
+        let (west, ring) = (wrap.west(row), wrap.ring(row).expect("a ring"));
+        // West of home, between the cut and home: what a range centred on
+        // home kept a ring east of where the generator drew it.
+        for share in [0.15, 0.25, 0.35, 0.2, 0.3, 0.1] {
+            let x = west + (f64::from(ring) * share) as i32;
+            if let Some(coast) = coast_by_row_on(&land, x, pz, rows) {
+                found = Some((latitude, share, pz, coast));
+                break 'search;
+            }
+        }
+    }
+    let (latitude, share, pz, coast) = found.expect("a coast past the cut");
+    let step = step_at_chunk_rows(&coast, pz);
+    println!("{latitude} degrees, {share} of the ring east of the cut: the coast steps {step:.1} blocks at a chunk row; {coast:?}");
+    assert!(step <= 2.0, "{latitude} degrees, {share} of the ring east of the cut: the coast steps {step:.1} blocks at every chunk row");
+}

@@ -206,6 +206,29 @@ fn a_rings_length_is_the_same_number_on_every_target() {
     assert_eq!(Wrap::rings(LAP, 0, 4_096).ring(Row(341 + 256)), Some(56_752));
 }
 
+/// **A row's ring is its parallel rounded to a chunk** (`parallel_blocks`,
+/// the length a globe's longitude is read by): the two never part by more
+/// than half a chunk at a row's middle, and the parallel itself changes by
+/// a few blocks from one row of blocks to the next -- never by the chunk or
+/// more that the ring jumps at a chunk row's edge, which is what drew a far
+/// coast as a staircase.
+#[test]
+fn a_rows_ring_is_its_smooth_parallel_rounded_to_a_chunk() {
+    for lap in [LAP, 524_288, 40_075_008] {
+        for cz in (0..lap / 64).step_by(37) {
+            let middle = f64::from(cz) * 16.0 + 8.0;
+            let ring = f64::from(ring_blocks(lap, middle));
+            let parallel = parallel_blocks(lap, middle);
+            assert!((ring - parallel).abs() <= 8.0, "row {cz} of a {lap} lap: ring {ring}, parallel {parallel}");
+            assert_eq!(parallel_blocks(lap, -middle), parallel);
+            let step = (parallel_blocks(lap, middle + 1.0) - parallel).abs();
+            assert!(step <= std::f64::consts::TAU + 1e-9, "row {cz} of a {lap} lap: {step} blocks between two block rows");
+        }
+    }
+    assert_eq!(parallel_blocks(LAP, 0.0), f64::from(LAP));
+    assert_eq!(parallel_blocks(LAP, f64::from(LAP) / 4.0), f64::from(P_MIN));
+}
+
 /// **A world's globe keeps every row's x in the ring centred on home**
 /// (`Wrap::rings_about_home`): home is inside every row's range with half a
 /// ring either side of it, to the chunk, and the range begins on a chunk

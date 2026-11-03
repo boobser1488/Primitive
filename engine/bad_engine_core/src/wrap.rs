@@ -90,6 +90,33 @@ pub struct Wrap {
     /// meridian: every row's range is then centred on it (`west`), and
     /// `west` above is not read.
     home: Option<i32>,
+    /// On a globe laid by `rings_from_cuts`, where every row's range
+    /// begins: the generator's cut of that row (`Cuts`). Read before `home`.
+    cuts: Option<Cuts>,
+}
+
+/// **Where each row of a globe is cut, as the range it is kept in**: the
+/// west end of every chunk row's range from `first`, pole to pole, in the
+/// world's own x. Made once a world by its generator (`WorldGen::wrap`),
+/// from the seam, and kept for the process, so a `Wrap` stays `Copy`.
+#[derive(Clone, Copy)]
+pub struct Cuts {
+    /// The chunk row of `west[0]`; rows past either end read the end's.
+    pub first: i32,
+    /// Each row's west end, on a chunk edge.
+    pub west: &'static [i32],
+}
+
+impl PartialEq for Cuts {
+    fn eq(&self, other: &Self) -> bool {
+        self.first == other.first && (std::ptr::eq(self.west, other.west) || self.west == other.west)
+    }
+}
+
+impl std::fmt::Debug for Cuts {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "Cuts {{ first: {}, rows: {} }}", self.first, self.west.len())
+    }
 }
 
 /// The chunk row a question is asked in: which ring the x lies on. See the
@@ -186,6 +213,37 @@ pub fn ring_blocks(circumference: i32, from_equator: f64) -> i32 {
     (chunks * size).clamp(least, circumference)
 }
 
+/// The parallel `from_equator` blocks north or south of the equator **as it
+/// is, not rounded to a chunk**: `ring_blocks` before its rounding, in the
+/// same arithmetic, between the same floor and ceiling. What a globe's
+/// generator measures longitude by (`WorldGen::parallel_of`).
+///
+/// **Why a second length beside the ring.** The ring is where a row closes,
+/// and it has to be whole chunks; but it is one number for sixteen rows of
+/// blocks and then jumps by a chunk or more (77 blocks at 50 degrees on
+/// Small). A column read at `x / ring` was so many laps round, and at `x`
+/// blocks from home the row beside it read its whole country
+/// `x · Δring / ring` further over: a coast 16.7 km east of home stepped 32
+/// blocks sideways at every chunk row, and half a ring out it would step
+/// seventy. Read at `x / parallel`, the shift between two rows of blocks is
+/// half a lap times the parallel's change over one block -- three blocks at
+/// most, everywhere -- a lean, which is what the projection is. The two
+/// lengths differ by at most half a chunk plus half a chunk row's change
+/// of the parallel, and that difference is met at the generator's cut,
+/// under the sea.
+///
+/// Rejected: **rounding the ring to a block instead of a chunk.** Then the
+/// rows would be smooth and every chunk on the cut would be split, which is
+/// what `Wrap::round`'s note says a cut through a chunk does to the server.
+pub fn parallel_blocks(circumference: i32, from_equator: f64) -> f64 {
+    let least = f64::from(P_MIN.min(circumference));
+    let t = from_equator.abs() / (f64::from(circumference) / 4.0);
+    if t >= 1.0 {
+        return least;
+    }
+    (f64::from(circumference) * cos_quarter(t)).clamp(least, f64::from(circumference))
+}
+
 impl Default for Wrap {
     fn default() -> Self {
         Wrap::PLANE
@@ -194,7 +252,7 @@ impl Default for Wrap {
 
 impl Wrap {
     /// A world that does not close: every method answers its input.
-    pub const PLANE: Wrap = Wrap { lap: None, blocks: 0, west: 0, equator: None, home: None };
+    pub const PLANE: Wrap = Wrap { lap: None, blocks: 0, west: 0, equator: None, home: None, cuts: None };
 
     /// A world closed round `circumference` blocks, whose range runs from
     /// `west` -- moved west to the nearest chunk edge -- to one short of a lap
@@ -211,7 +269,7 @@ impl Wrap {
     pub fn round(circumference: i32, west: i32) -> Wrap {
         let size = crate::CHUNK_SIZE_X as i32;
         debug_assert!(circumference > 0 && circumference % size == 0);
-        Wrap { lap: Some(f64::from(circumference)), blocks: circumference, west: west.div_euclid(size) * size, equator: None, home: None }
+        Wrap { lap: Some(f64::from(circumference)), blocks: circumference, west: west.div_euclid(size) * size, equator: None, home: None, cuts: None }
     }
 
     /// A globe: `round`, with every chunk row closed round its own parallel
@@ -252,6 +310,32 @@ impl Wrap {
         Wrap { home: Some(home), ..Wrap::rings(circumference, home, equator) }
     }
 
+    /// **A globe whose every row is kept from its own cut**: the range of a
+    /// row begins at the generator's cut of it (`cuts`) and runs its ring
+    /// east. What a world's generator builds once it knows its seam
+    /// (`WorldGen::wrap`).
+    ///
+    /// **Why the range is the cut, and not centred on home**
+    /// (`rings_about_home`, which this replaces for a world): a column
+    /// between the cut and the end of a centred range was drawn from the
+    /// copy a ring away from where the server kept it, and the ring is a
+    /// different number in every chunk row -- a coast there stepped 77
+    /// blocks at every chunk row (`docs/world/sphere_plan.md`, step 5b).
+    /// Kept from the cut, the column the server names is the column the
+    /// generator draws, in every row. The cut is under open sea, so home
+    /// and every coast are inside every row's range, and the line where a
+    /// position's number jumps by a ring is the seam a player rows over.
+    pub fn rings_from_cuts(circumference: i32, home: i32, equator: i32, cuts: Cuts) -> Wrap {
+        Wrap { cuts: Some(cuts), ..Wrap::rings_about_home(circumference, home, equator) }
+    }
+
+    /// The same globe with its rows centred on home: what `rings_from_cuts`
+    /// is before it knows its cuts. For the ring of a row, which does not
+    /// depend on where the row's range begins.
+    pub fn without_cuts(self) -> Wrap {
+        Wrap { cuts: None, ..self }
+    }
+
     /// The west end of the range every x in `row` is kept in: the date
     /// line, in the world's own coordinates. Nought on a plane, which has
     /// none.
@@ -260,6 +344,12 @@ impl Wrap {
     /// `rings`; on a globe laid by `rings_about_home`, half the row's ring
     /// west of home, so it moves from row to row.
     pub fn west(self, row: Row) -> i32 {
+        if let Some(cuts) = self.cuts {
+            if let Some(last) = cuts.west.len().checked_sub(1) {
+                let at = (i64::from(row.0) - i64::from(cuts.first)).clamp(0, last as i64) as usize;
+                return cuts.west[at];
+            }
+        }
         match self.home {
             Some(home) => {
                 let size = crate::CHUNK_SIZE_X as i32;

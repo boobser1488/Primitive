@@ -116,7 +116,7 @@ pub struct Seam {
 /// `Welcome` against ninety-eight, and a `WorldOrigin` that is no longer
 /// `Copy` -- every place a client holds the welcome would have to clone it
 /// -- to carry a path that was never anything but whole cells.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 pub struct SeamPath {
     /// The grid column the seam crosses the northernmost row at, unwrapped
     /// (it may stand a little outside 0 .. 360).
@@ -223,7 +223,14 @@ impl Seam {
 type SeamKey = (super::WorldKey, (i32, i32));
 static SEAMS: OnceLock<Mutex<HashMap<SeamKey, Arc<Seam>>>> = OnceLock::new();
 
+/// Every world's cuts made in this process (`WorldGen::cuts`), by world,
+/// landing and seam.
+type CutsKey = (super::WorldKey, (i32, i32), Option<SeamPath>);
+static CUTS: OnceLock<Mutex<HashMap<CutsKey, crate::wrap::Cuts>>> = OnceLock::new();
+
 thread_local! {
+    /// The last cuts this thread asked for, so a `wrap` takes no lock.
+    static LAST_CUTS: std::cell::RefCell<Option<(CutsKey, crate::wrap::Cuts)>> = const { std::cell::RefCell::new(None) };
     /// Set while this thread finds a seam: the ground it reads must not ask
     /// for the seam it is finding (`WorldGen::seam` answers `None`, and the
     /// cut falls back to the meridian opposite home).
@@ -284,6 +291,40 @@ impl WorldGen {
         Some(self.wrap().wrap_block(x, crate::wrap::Row::of_block(gz)))
     }
 
+    /// **Every chunk row's cut in the world's own x, pole to pole**: the
+    /// west end of the row's range in `wrap` (`Wrap::rings_from_cuts`).
+    /// Made once for a world, its landing and its seam -- a Small globe's
+    /// four thousand rows, the Earth's 1.25 million (five megabytes, made
+    /// in a fraction of a second) -- and kept for the process, so `wrap`
+    /// stays a `Copy` and a server's hundred calls a tick cost a look in a
+    /// thread's last answer. Without a seam yet (while one is being found,
+    /// or a landing searched: `without_seam`) the cuts are the meridian
+    /// opposite home, kept apart from the seam's by the key.
+    pub(super) fn cuts(&self, lap: super::planet::Lap, rings: crate::wrap::Wrap) -> crate::wrap::Cuts {
+        let seam = self.seam().map(|seam| seam.path());
+        let key = (self.key(), self.planet_origin, seam);
+        if let Some(cuts) = LAST_CUTS.with(|last| last.borrow().as_ref().filter(|(at, _)| *at == key).map(|(_, c)| *c)) {
+            return cuts;
+        }
+        let table = CUTS.get_or_init(Default::default);
+        let kept = table.lock().map(|t| t.get(&key).copied()).unwrap_or(None);
+        let cuts = kept.unwrap_or_else(|| {
+            let (size, quarter) = (CHUNK_SIZE_Z as i32, lap.circumference() / 4);
+            let equator = rings.poles().map_or(0.0, |(north, south)| (north + south) / 2.0) as i32;
+            let first = (equator - quarter).div_euclid(size);
+            let last = (equator + quarter).div_euclid(size);
+            let west: Vec<i32> =
+                (first..=last).map(|row| self.cut_column(row * size + self.planet_origin.1) - self.planet_origin.0).collect();
+            let cuts = crate::wrap::Cuts { first, west: Box::leak(west.into_boxed_slice()) };
+            match table.lock() {
+                Ok(mut t) => *t.entry(key).or_insert(cuts),
+                Err(_) => cuts,
+            }
+        });
+        LAST_CUTS.with(|last| *last.borrow_mut() = Some((key, cuts)));
+        cuts
+    }
+
     /// **`ask`, with no seam asked for**: the cut falls back to the
     /// meridian opposite home, as while a seam is being found. For the
     /// landing searches (`WorldGen::laid_new_in`), which read a globe with
@@ -309,10 +350,7 @@ impl WorldGen {
         let origin = self.planet_origin.0;
         let longitude = match self.seam() {
             Some(seam) => seam.longitude_at(self.degrees_north(middle)),
-            None => {
-                let home = f64::from(origin) / self.ring_of(self.planet_origin.1);
-                (home + 0.5).rem_euclid(1.0)
-            }
+            None => (self.home_longitude() + 0.5).rem_euclid(1.0),
         };
         let column = (self.column_of_longitude(longitude, middle).floor() as i32).div_euclid(size) * size;
         if column > origin {
@@ -333,6 +371,26 @@ impl WorldGen {
         let ring = self.ring_of(middle) as i32;
         let cut = self.cut_column(pz);
         cut + (px - cut).rem_euclid(ring)
+    }
+
+    /// **The column a globe draws a longitude at**, in planet row `pz`: the
+    /// column of that longitude (`column_of_longitude`) taken round the
+    /// row's *parallel* into the copy from the cut. The inverse of reading a
+    /// drawn column's longitude (`round_from_cut`, then `longitude_lap`) to
+    /// the block, everywhere but the few dozen blocks at the cut where the
+    /// ring and the parallel disagree.
+    ///
+    /// **Round the parallel, not the ring.** A column and the same column a
+    /// ring over are one block, but they are not one longitude: longitude
+    /// is read over the parallel (`parallel_of`). Taken round the ring, a
+    /// longitude between the cut and the meridian opposite home came back
+    /// as many blocks off as the ring and the parallel differ -- up to half
+    /// a chunk and half a chunk row's change of the parallel, fifty blocks
+    /// at seventy degrees on Small.
+    pub(super) fn drawn_column_of_longitude(&self, longitude_lap: f64, pz: i32) -> f64 {
+        let near = self.column_of_longitude(longitude_lap, pz);
+        let cut = f64::from(self.cut_column(pz));
+        cut + (near - cut).rem_euclid(self.parallel_of(pz))
     }
 
     /// **Whether a column is ground the seam must keep a kilometre from**:
@@ -387,16 +445,16 @@ impl WorldGen {
                         let (px, pz) = self.column_at(lap, latitude(row), longitude(at % COLUMNS));
                         // **Both copies of the column** that a ring cut
                         // anywhere can draw: the one nearest home and the
-                        // one a ring away on the far side of it. The local
+                        // one a parallel away on the far side of it. The local
                         // fields are not the same in the two, and which one
                         // a chunk reads depends on the cut being found --
                         // judged in one copy only, seed 1337 drew a seam
                         // whose cut stood beside a hill of the other.
-                        let ring = self.ring_of(pz) as i32;
-                        let other = if px > self.planet_origin.0 { px - ring } else { px + ring };
-                        *slot = [px, other]
-                            .into_iter()
-                            .any(|px| self.ground_for_the_seam(px, pz));
+                        // The other copy is a *parallel* away, which is
+                        // the same longitude (`drawn_column_of_longitude`).
+                        let parallel = self.parallel_of(pz).round() as i32;
+                        let other = if px > self.planet_origin.0 { px - parallel } else { px + parallel };
+                        *slot = [px, other].into_iter().any(|px| self.ground_for_the_seam(px, pz));
                     }
                     FINDING.with(|f| f.set(false));
                 });

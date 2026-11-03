@@ -31,6 +31,22 @@
 //! than a texel, for the reason they were then: any other sampling makes
 //! the coast boil as the map is dragged.
 //!
+//! ## On a globe the map is the walked grid, and that is the projection
+//!
+//! A planet of the `Globe` edition closes each chunk row round its own
+//! parallel (`wrap::Wrap::rings_about_home`), so the paper laid flat under
+//! a block a column is **a sinusoidal projection centred on home**: true
+//! underfoot, true north-south everywhere, and leaning by λ·sin φ the
+//! further east or west of home the ground is. Nothing here reprojects it.
+//! The map is for the walk back, and a walk is made in blocks: a chart
+//! bent to some other projection would draw a lake beside the path where
+//! the path does not pass it. Every row is wrapped by its own ring --
+//! the tiles' columns (`ExploredMap::sample`), the walk, the marks and the
+//! question whether a tile was walked at all (`ExploredMap::walked_any`) --
+//! so across the server's range edge, half a ring from home, the ground
+//! runs on as it does underfoot. The one line where neighbouring rows meet
+//! out of step is the seam, and it is under open sea (`worldgen::seam`).
+//!
 //! ## Buttons *and* a pinch, and why the old argument stopped holding
 //!
 //! This used to say "buttons and not a pinch", and the reason given was
