@@ -7501,6 +7501,12 @@ mod fire_repro;
 #[path = "dripstone_repro.rs"]
 mod dripstone_repro;
 
+/// The cave's forms past the spikes, a tufa spring, a sea grotto, bare
+/// karst and icicles under an eave, before and after.
+#[cfg(test)]
+#[path = "cave_forms_repro.rs"]
+mod cave_forms_repro;
+
 /// The forest floor, the birch wood and the wild plants, before and after
 /// the floor and the crowns changed. A child for the reason `lod_repro` is.
 #[cfg(test)]

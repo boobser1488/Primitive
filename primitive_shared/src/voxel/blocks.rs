@@ -5831,9 +5831,11 @@ pub const BLOCKS: &[BlockDef] = &[
     // **Hands snap one off**, in a second of the table's time: a spike of
     // calcite is brittle, and a cave a player without a pick cannot walk
     // through is a cave behind a wall. A pick is quicker (`Work::Stone`).
-    // What comes off is a pebble -- rubble, not a quarried stone, or the
-    // spike would be limestone for a player who never made the pick
-    // limestone asks for.
+    // What comes off is calcite -- not a quarried stone, or the spike would
+    // be limestone for a player who never made the pick limestone asks for,
+    // but the kiln's best lime (`dripstone`'s module note). It used to be a
+    // pebble, rubble with no use, and that was the "rare and unused" a
+    // player noticed.
     //
     // **Propped**, so it goes when the rock it grows from does
     // (`types::support_at`), and **not placeable**: one is grown by water
@@ -5854,7 +5856,7 @@ pub const BLOCKS: &[BlockDef] = &[
         needs: Tier::Hand,
         work: Work::Stone,
         tool: None,
-        drop: Some(crate::types::BLOCK_PEBBLE),
+        drop: Some(crate::types::BLOCK_CALCITE),
         leaves_behind: None,
         weight: 1.0,
         stack: crate::inventory::MAX_STACK,
@@ -5883,9 +5885,41 @@ pub const BLOCKS: &[BlockDef] = &[
         needs: Tier::Hand,
         work: Work::Stone,
         tool: None,
-        drop: Some(crate::types::BLOCK_PEBBLE),
+        drop: Some(crate::types::BLOCK_CALCITE),
         leaves_behind: None,
         weight: 1.0,
+        stack: crate::inventory::MAX_STACK,
+        durability: None,
+        drag: 1.0,
+        grip: 1.0,
+        placeable: false,
+        foliage: false,
+        orientable: false,
+        faces: false,
+        falls: false,
+        container: false,
+        turns: false,
+        propped: true,
+    },
+    // **An icicle**: snapped off by hand in a moment and gone in the hand --
+    // ice, which keeps nothing a pack could carry back to a fire. The
+    // stalactite's row otherwise, for its reason (`types::BLOCK_ICICLE`).
+    BlockDef {
+        id: crate::types::BLOCK_ICICLE,
+        name: "icicle",
+        shape: Shape::Cube,
+        thickness: LAYERS_PER_BLOCK,
+        matter: Matter::Solid,
+        opacity: 0,
+        emission: 0,
+        hardness: Some(0.3),
+        felled: None,
+        needs: Tier::Hand,
+        work: Work::Any,
+        tool: None,
+        drop: None,
+        leaves_behind: None,
+        weight: 0.5,
         stack: crate::inventory::MAX_STACK,
         durability: None,
         drag: 1.0,
@@ -13485,6 +13519,9 @@ pub const BLOCKS: &[BlockDef] = &[
     BlockDef { id: BLOCK_SHALE_GRAVEL, name: "shale_gravel", drop: Some(BLOCK_SHALE_GRAVEL), weight: 1.66, ..GRAVEL_ROW },
     BlockDef { id: BLOCK_SHALE_SAND, name: "shale_sand", drop: Some(BLOCK_SHALE_SAND), weight: 1.4, ..SAND_ROW },
     BlockDef { id: BLOCK_SHALE_PEBBLE, name: "shale_pebble", drop: Some(BLOCK_SHALE_PEBBLE), weight: 0.13, ..PEBBLE_ROW },
+    // The spring's rock: limestone's numbers, for it is limestone laid down
+    // again, a little softer. See `types::BLOCK_TRAVERTINE`.
+    BlockDef { id: crate::types::BLOCK_TRAVERTINE, name: "travertine", hardness: Some(4.5), drop: Some(crate::types::BLOCK_TRAVERTINE), weight: 2.2, ..ROCK_ROW },
     BlockDef { id: BLOCK_CHALK, name: "chalk", hardness: Some(2.5), needs: Tier::Flint, drop: Some(BLOCK_CHALK), weight: 1.9, ..ROCK_ROW },
     BlockDef { id: BLOCK_CHALK_COBBLE, name: "chalk_cobble", drop: Some(BLOCK_CHALK_COBBLE), weight: 1.9, ..COBBLE_ROW },
     BlockDef { id: BLOCK_CHALK_GRAVEL, name: "chalk_gravel", drop: Some(BLOCK_CHALK_GRAVEL), weight: 1.5, ..GRAVEL_ROW },
@@ -13726,6 +13763,8 @@ pub const BLOCKS: &[BlockDef] = &[
     BlockDef { id: BLOCK_HANDFUL_CLAY, name: "handful_clay", drop: Some(BLOCK_HANDFUL_CLAY), weight: 0.43, ..HANDFUL_ROW },
     BlockDef { id: BLOCK_STONE_CHIPS, name: "stone_chips", drop: Some(BLOCK_STONE_CHIPS), weight: 0.6, ..HANDFUL_ROW },
     BlockDef { id: BLOCK_QUICKLIME, name: "quicklime", drop: Some(BLOCK_QUICKLIME), weight: 0.5, ..HANDFUL_ROW },
+    // A piece of dripstone, snapped off: the kiln's lime. See `dripstone`.
+    BlockDef { id: crate::types::BLOCK_CALCITE, name: "calcite", drop: Some(crate::types::BLOCK_CALCITE), weight: 0.4, ..HANDFUL_ROW },
     BlockDef { id: BLOCK_MORTAR, name: "mortar", drop: Some(BLOCK_MORTAR), weight: 0.5, ..HANDFUL_ROW },
     BlockDef { id: BLOCK_DAUB, name: "daub", drop: Some(BLOCK_DAUB), weight: 0.45, ..HANDFUL_ROW },
     BlockDef { id: BLOCK_COB, name: "cob", drop: Some(BLOCK_COB), weight: 0.5, ..HANDFUL_ROW },

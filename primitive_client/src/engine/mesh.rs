@@ -2601,7 +2601,7 @@ pub(crate) fn drawn_as_model(id: BlockId) -> bool {
         // A spike of dripstone is half a cell across at its widest
         // (`dripstone_block`), and a stalactite covers nothing under it at
         // all.
-        || primitive_shared::dripstone::is_dripstone(id)
+        || primitive_shared::dripstone::in_tiers(id)
         // ...and a prickly pear is its pads (`opuntia_block`), a clump in
         // the air of its cell with the sand showing round its foot.
         || t::block_kind(id) == t::BLOCK_CACTUS
@@ -4772,7 +4772,7 @@ pub fn build_mesh(
 
                     // **A spike of dripstone is its tiers**, instead of the cube
                     // its row describes. See `dripstone_block`.
-                    if primitive_shared::dripstone::is_dripstone(id) {
+                    if primitive_shared::dripstone::in_tiers(id) {
                         dripstone_block(
                             [x as f32, y as f32, z as f32],
                             id,

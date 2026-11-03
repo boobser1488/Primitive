@@ -1765,6 +1765,14 @@ mod coasts;
 /// Its tests, apart for `surface_metal_tests`' reason.
 #[cfg(test)]
 mod coasts_tests;
+/// What the water builds out of limestone besides the spikes: the cave's
+/// straws, curtains, flowstone, gours and massive columns, the sea grotto,
+/// the spring's travertine terraces and the pinnacles of bare karst. See
+/// its module note.
+mod cave_forms;
+/// Its tests, apart for `surface_metal_tests`' reason.
+#[cfg(test)]
+mod cave_forms_tests;
 
 /// **Where a planet's world is cut from its planet**: the planet column
 /// that is the world's (0, 0), the latitude the world reckons from, and the
@@ -1858,6 +1866,11 @@ pub struct WorldGen {
     /// (`meadow::Density`). `Thick` is what every generator before it grew,
     /// and is the default. See `WorldGen::grow_meadow`.
     meadow: crate::meadow::Density,
+    /// Whether the caves grow the forms past the spikes, the springs their
+    /// terraces, the coasts their grottoes and the limestone its pinnacles
+    /// (`cave_forms`). On a planet unless `PRIMITIVE_CAVE_FORMS=0`; never on
+    /// an older scale. A field so a test can ask one world both ways.
+    cave_forms: bool,
 }
 
 /// What lives on top of a column, and what the soil under it is made of.
@@ -3662,6 +3675,7 @@ impl WorldGen {
             strata_noise: Field::new(seed.wrapping_add(43)),
             drain: [(0.0, (0.0, 1.0)); 3],
             meadow: crate::meadow::Density::Thick,
+            cave_forms: scale == Scale::Planet && cave_forms::switched_on(),
         };
         laid.drain = laid.drain_courses();
         // **The landforms change the ground, not where a world is cut from.**
@@ -7294,6 +7308,12 @@ impl WorldGen {
         // stays where it lay, and a stalagmite goes up beside it. See
         // `grow_dripstone`.
         self.grow_dripstone(&mut blocks, origin_x, origin_z, &columns);
+        // **The forms past the spikes**, into the air the spikes left, and
+        // the bare karst's pinnacles: a planet's alone, and after every
+        // other pass so the ones before it are what they were. See
+        // `cave_forms`.
+        self.grow_cave_forms(&mut blocks, origin_x, origin_z, &columns);
+        self.raise_karst(&mut blocks, origin_x, origin_z, &columns);
 
         Chunk { pos, blocks }
     }

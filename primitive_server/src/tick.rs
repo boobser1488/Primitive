@@ -194,6 +194,9 @@ pub(crate) async fn tick_loop(ctx: Arc<Context>) {
     frost.reach_view(ctx.settings.view_distance_chunks);
     let mut snowfall = crate::logic::snowfall::Snowfall::new();
     snowfall.reach_view(ctx.settings.view_distance_chunks);
+    // The ice under the eaves, a local for the snow's reason. See
+    // `logic::icicles`.
+    let mut icicles = crate::logic::icicles::Icicles::new();
     // Whether the sky is held wet for `PRIMITIVE_SNOW_LAYERS`' snowfall, so
     // it is handed back once, when the snow has grown (`hook_sky`).
     let mut hook_snowing = false;
@@ -581,6 +584,39 @@ pub(crate) async fn tick_loop(ctx: Arc<Context>) {
                 |x, y, z| world.climate_at(x, y, z).0,
                 |z| world.latitude_degrees(z),
                 |x, z| primitive_shared::season::deepest_snow(world.biome_at(x, z)),
+            );
+            for change in &changes {
+                notify_mechanics(&ctx, change.global_x, change.global_y, change.global_z);
+            }
+            broadcast_changes(&ctx, changes);
+        }
+
+        // --- the ice under the eaves ---
+        //
+        // Icicles grown where meltwater or spray freezes and melted by the
+        // thaw; see `logic::icicles`. The snowfall's questions of the
+        // world, asked the same way.
+        if icicles.due(tick_duration.as_secs_f32()) && !handles.is_empty() {
+            let around: Vec<(i32, i32, i32)> = handles
+                .iter()
+                .map(|handle| {
+                    let (x, y, z) = handle.state.lock().unwrap_or_else(|e| e.into_inner()).position;
+                    (
+                        x.floor() as i32,
+                        (y.floor() as i32).clamp(0, primitive_shared::types::CHUNK_SIZE_Y as i32 - 1),
+                        z.floor() as i32,
+                    )
+                })
+                .collect();
+            let world = Arc::clone(&ctx.world);
+            let sunny = !raining && !crate::logic::animals::is_night(ctx.clock.time_of_day());
+            let changes = icicles.pass(
+                &*ctx.world,
+                &around,
+                sunny,
+                ctx.clock.world_days(),
+                |x, y, z| world.climate_at(x, y, z).0,
+                |z| world.latitude_degrees(z),
             );
             for change in &changes {
                 notify_mechanics(&ctx, change.global_x, change.global_y, change.global_z);

@@ -994,6 +994,26 @@ pub const BLOCK_STALAGMITE: BlockId = 223;
 /// above (`support_at`), so taking the rock it hangs from takes it down.
 pub const BLOCK_STALACTITE: BlockId = 224;
 
+// Three ids at 905, after the cache and the seals (900-904): the cave's
+// lime, the spring's rock and the winter's ice. The cave's six new forms
+// are not here -- they are variants of the two above (`dripstone::Form`).
+
+/// **An icicle**: a spike of ice hung under the edge of a roof, an
+/// overhang or beside falling water, three sizes in the variant
+/// (`dripstone::sized`). Not generated: the server grows them in a frost
+/// and the spring melts them (its `icicles`). An id and not a form of the
+/// stalactite because every rule that reads the row is ice's: it hangs from
+/// any roof, gives nothing when snapped, and goes when the air warms.
+pub const BLOCK_ICICLE: BlockId = 905;
+/// **Calcite**: what a piece of dripstone breaks into, and what the kiln
+/// burns to more quicklime than a block of limestone gives -- the reason
+/// to go into a cave before there is ore in one. See `dripstone`.
+pub const BLOCK_CALCITE: BlockId = 906;
+/// **Travertine**: the banded cream rock a limestone spring lays down in
+/// terraces as it comes out of the hill (`worldgen::features`, the tufa
+/// spring). Quarried like limestone and burnt like it.
+pub const BLOCK_TRAVERTINE: BlockId = 907;
+
 // ---- the bog's fuel ----
 
 /// Peat, as it lies in a bog: sodden, dark, dug by hand. Worthless as
@@ -5504,6 +5524,9 @@ pub const ALL_BLOCK_IDS: &[(BlockId, &str)] = &[
     // What water leaves in a cave. See `dripstone`.
     (BLOCK_STALAGMITE, "stalagmite"),
     (BLOCK_STALACTITE, "stalactite"),
+    (BLOCK_ICICLE, "icicle"),
+    (BLOCK_CALCITE, "calcite"),
+    (BLOCK_TRAVERTINE, "travertine"),
     (BLOCK_PEAT, "peat"),
     (BLOCK_DRIED_PEAT, "dried_peat"),
     (BLOCK_SINEW, "sinew"),
@@ -9690,7 +9713,8 @@ pub fn support_at(id: BlockId) -> (i32, i32, i32) {
     // generator, placing, breaking and the collapse pass all agree.
     // ...and so is a stalactite, by the rock of the roof it grew out of.
     // ...and so is a bine of hop, by the crown or the length of bine over it.
-    if matches!(block_kind(id), BLOCK_HANGING_MOSS | BLOCK_STALACTITE | BLOCK_HOP) {
+    // ...and an icicle, by whatever roof it froze under.
+    if matches!(block_kind(id), BLOCK_HANGING_MOSS | BLOCK_STALACTITE | BLOCK_HOP | BLOCK_ICICLE) {
         return (0, 1, 0);
     }
     // **A stake driven into a wall is held by that wall**, and one stood on
@@ -10099,6 +10123,11 @@ pub fn can_grow_on(plant: BlockId, ground: BlockId) -> bool {
         // the second cell of every column was a block held by nothing and
         // the support pass took it off again the moment the chunk loaded.
         BLOCK_STALAGMITE | BLOCK_STALACTITE => crate::dripstone::stands_on(plant, ground),
+        // **An icicle hangs from any whole roof** -- rock, a roof of planks,
+        // the eaves of a hut, a ledge by a waterfall: the water froze where
+        // it dripped off, whatever it dripped off. Not from leaves, a plant
+        // or another thing hung in the air, which hold no meltwater's edge.
+        BLOCK_ICICLE => has_full_top(ground) && !is_leafy(ground) && !is_liquid(ground),
         // **Wild wheat wants the meadow, not the field.** Turf and bare
         // earth, like every other wild plant -- emphatically *not*
         // tilled earth, because a stand of wild cereal that could be
@@ -10269,8 +10298,9 @@ pub fn is_collidable(id: BlockId) -> bool {
         // its box (`dripstone::body`, through `geometry::block_box`), and
         // the cell is not a floor to lay anything on or a full cube of
         // height for the rules that read one -- a stalactite's box is at the
-        // *top* of its cell, which a height from the floor cannot say.
-        && !crate::dripstone::is_dripstone(id)
+        // *top* of its cell, which a height from the floor cannot say. An
+        // icicle is drawn in the same tiers and met the same way.
+        && !crate::dripstone::in_tiers(id)
         // **A thing set down by hand is walked through** (`BLOCK_SET_DOWN`):
         // an eighth of a cell of collider under a knife lifted a player
         // stepping on it, and a floor laid out with tools was a floor of
@@ -10690,11 +10720,15 @@ pub fn is_known_block(id: BlockId) -> bool {
                 _ => 4,
             };
     }
-    // ...and dripstone spends it on its size, four of them -- three tips
-    // and the shaft a column is made of (`dripstone::SIZES`); the rest
-    // would read back as the largest.
+    // ...and dripstone spends all eight: three tips, the shaft a column is
+    // made of, and four forms a kind (`dripstone::Form`)...
     if crate::dripstone::is_dripstone(kind) {
-        return (id & VARIANT_MASK) >> VARIANT_SHIFT < BlockId::from(crate::dripstone::SIZES);
+        return (id & VARIANT_MASK) >> VARIANT_SHIFT < BlockId::from(crate::dripstone::VARIANTS);
+    }
+    // ...and an icicle its three tips, and no shaft: it never builds a
+    // column (`dripstone::sized`).
+    if kind == BLOCK_ICICLE {
+        return (id & VARIANT_MASK) >> VARIANT_SHIFT < BlockId::from(crate::dripstone::SIZES - 1);
     }
     // ...and a prickly pear spends it on its stage, six of the eight
     // (`opuntia::Stage`); the other two are a client's invention.
