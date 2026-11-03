@@ -6,6 +6,7 @@
 //! is the opposite, a body made small and quiet.
 
 use crate::*;
+use primitive_shared::wrap::Row;
 
 /// **A whistle, judged and passed on.** Refused inside the cooldown, and
 /// silently: the whistler's own client keeps the same clock
@@ -41,7 +42,7 @@ pub(crate) fn whistle(ctx: &Arc<Context>, handle: &Arc<players::PlayerHandle>, n
             let state = other.state.lock().unwrap_or_else(|e| e.into_inner());
             // East the short way round on a planet, as the anticheat
             // measures it: a friend over the date line is a stride away.
-            let dx = wrap.east_of(at.0, state.position.0);
+            let dx = wrap.east_of(at.0, state.position.0, Row::of(state.position.2));
             let (dy, dz) = (state.position.1 - at.1, state.position.2 - at.2);
             dx * dx + dy * dy + dz * dz <= reach * reach
         };

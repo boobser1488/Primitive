@@ -363,11 +363,13 @@ impl TreeFall {
         pose
     }
 
-    /// Every cell named, moved by `f` -- for the wrap of a planet's x.
-    pub fn move_cells(&mut self, mut f: impl FnMut(&mut i32)) {
-        f(&mut self.stump.0);
+    /// Every cell's x named, moved by `f` -- for the wrap of a planet's x --
+    /// with the cell's z beside it, the row whose ring the x closes round
+    /// (`crate::wrap::Row`).
+    pub fn move_cells(&mut self, mut f: impl FnMut(&mut i32, i32)) {
+        f(&mut self.stump.0, self.stump.2);
         for (cell, _) in self.laid.iter_mut().chain(self.falling.iter_mut()) {
-            f(&mut cell.0);
+            f(&mut cell.0, cell.2);
         }
     }
 }

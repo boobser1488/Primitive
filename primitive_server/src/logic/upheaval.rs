@@ -44,6 +44,7 @@
 //! the shape every cell-watching mechanic here is written to.
 
 use std::collections::HashSet;
+use primitive_shared::wrap::Row;
 use std::path::{Path, PathBuf};
 
 use primitive_shared::protocol::BlockChange;
@@ -929,7 +930,7 @@ fn chunks_round(around: &[Cell], view_chunks: i32, wrap: primitive_shared::wrap:
         let (cx, cz) = (x.div_euclid(CHUNK_SIZE_X as i32), z.div_euclid(CHUNK_SIZE_Z as i32));
         for dx in -reach..=reach {
             for dz in -reach..=reach {
-                chunks.push((wrap.wrap_chunk(cx + dx), cz + dz));
+                chunks.push((wrap.wrap_chunk(cx + dx, Row::chunk(cz + dz)), cz + dz));
             }
         }
     }

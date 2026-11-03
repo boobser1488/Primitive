@@ -178,7 +178,7 @@ fn sweep_one(seed: u32, size: PlanetSize, landing: Option<(f64, f64)>) -> (Vec<S
     // Made the way the server makes them: a chunk asked for past the date
     // line is the chunk a lap round.
     let make = |pos: ChunkPos| {
-        let wrapped = ChunkPos::new(wrap.wrap_block(pos.x * size_x).div_euclid(size_x), pos.z);
+        let wrapped = ChunkPos::new(wrap.wrap_block(pos.x * size_x, crate::wrap::Row::chunk(pos.z)).div_euclid(size_x), pos.z);
         let mut chunk = gen.generate_chunk(wrapped);
         chunk.pos = pos;
         chunk
@@ -236,7 +236,7 @@ fn sweep_one(seed: u32, size: PlanetSize, landing: Option<(f64, f64)>) -> (Vec<S
 
     // The date line in this world's row: the chunk on it, with its
     // neighbours either side of the line.
-    let line = ChunkPos::new(wrap.west().div_euclid(size_x), centre.z);
+    let line = ChunkPos::new(wrap.west(crate::wrap::Row::chunk(centre.z)).div_euclid(size_x), centre.z);
     let over = Patch::made(line, make);
     for fault in faults(&over).into_iter().chain(lone_blocks(&over)).chain(seam_cliffs(&over)) {
         wrong.push(format!("at the date line: {fault}"));

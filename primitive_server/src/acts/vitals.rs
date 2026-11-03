@@ -9,6 +9,7 @@
 //! player alive who is lying on the ground.
 
 use crate::*;
+use primitive_shared::wrap::Row;
 
 /// A blow landing on somebody, with what they are wearing taken off it.
 ///
@@ -995,7 +996,7 @@ pub(crate) fn beside_other_players(
         for i in -r..=r {
             for (x, z) in [(gx + i, gz - r), (gx + i, gz + r), (gx - r, gz + i), (gx + r, gz + i)] {
                 let y = f64::from(ctx.world.standing_height(x, z));
-                let at = (ctx.world.wrap().wrap(f64::from(x) + 0.5), y, f64::from(z) + 0.5);
+                let at = (ctx.world.wrap().wrap(f64::from(x) + 0.5, Row::of_block(z)), y, f64::from(z) + 0.5);
                 if (y - wanted.1).abs() <= STEP_BESIDE && !taken(at) {
                     return at;
                 }

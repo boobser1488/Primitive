@@ -178,27 +178,29 @@ fn walking_over_the_date_line_is_never_flagged() {
     use primitive_shared::worldgen::{PlanetSize, Preset, Scale, Zone};
     let world = World::with_planet(5, Preset::Normal, Zone::Temperate, Scale::Planet, PlanetSize::Small, 64);
     let wrap = world.wrap();
+    // The walk is along z nought.
+    let row = primitive_shared::wrap::Row(0);
     let lap = f64::from(wrap.circumference().expect("a planet"));
-    let east = wrap.wrap(-1.0) + lap / 2.0;
-    let east = wrap.wrap(east.floor() - 0.5);
+    let east = wrap.wrap(-1.0, row) + lap / 2.0;
+    let east = wrap.wrap(east.floor() - 0.5, row);
     let west_end = (east - lap / 2.0).floor();
-    let start = wrap.wrap(west_end - 1.0);
+    let start = wrap.wrap(west_end - 1.0, row);
     let mut ac = AntiCheat::new(cfg(), 8, (start, 80.0, 0.0)).with_wrap(wrap);
     let mut x = start;
     for seq in 1..40u32 {
         std::thread::sleep(Duration::from_millis(20));
-        x = wrap.wrap(x + 0.11);
+        x = wrap.wrap(x + 0.11, row);
         let verdict = ac.check_transform(x, 80.0, 0.0, true, seq, &world);
         assert!(verdict.is_allowed(), "a step over the date line at {x} was flagged: {verdict:?}");
     }
     assert_eq!(ac.total_violations, 0);
     // The block a stride east of the line, named by its own x, is in reach
     // of a player a stride west of it...
-    let block_x = wrap.wrap_block(x.floor() as i32 + 2);
+    let block_x = wrap.wrap_block(x.floor() as i32 + 2, row);
     assert!(ac.check_reach(block_x, 81, 0).is_allowed(), "a block over the date line was out of reach");
     // ...and the chunk over the line is in view.
     let here = ChunkPos::from_world(x, 0.0);
-    let over = ChunkPos::new(wrap.wrap_chunk(here.x - 3), 0);
+    let over = ChunkPos::new(wrap.wrap_chunk(here.x - 3, row), 0);
     assert!(ac.check_chunk_request(over).is_allowed(), "a chunk over the date line was out of view");
 }
 

@@ -230,7 +230,7 @@ pub fn build_into(
         let axis_v = (-f.0, -f.1);
         let side = print.side();
         let (cx, cz) = on_its_ground(print, top, side, axis_u, axis_v, &block_at);
-        let cx = wrap.near(cx, f64::from(origin.x));
+        let cx = wrap.near(cx, primitive_shared::wrap::Row::of(cz), f64::from(origin.x));
         let centre = [
             (cx - f64::from(origin.x)) as f32,
             top - origin.y,

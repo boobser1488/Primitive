@@ -1228,7 +1228,9 @@ impl Sketchbook {
             let b = blocks_across(key.level);
             let margin = (MARGIN_PX / texels_per_block(key.level)).ceil() as i32 + 1;
             let (x0, z0) = key.origin();
-            let shift = wrap.near_block(change.0, x0) - change.0;
+            // The ring of the change's north edge: a change is a few blocks
+            // across, inside one or two rows.
+            let shift = wrap.near_block(change.0, primitive_shared::wrap::Row::of_block(change.1), x0) - change.0;
             let (cx0, cx1) = (change.0.saturating_add(shift), change.2.saturating_add(shift));
             cx1 > x0 - margin && cx0 < x0 + b + margin && change.3 > z0 - margin && change.1 < z0 + b + margin
         };

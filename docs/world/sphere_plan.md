@@ -147,3 +147,21 @@ All before and after, on the same machine, with the load written down:
 - the seam census;
 - the shear at the farthest land on Small;
 - golden shots standing on the seam and in the tube.
+
+### Step 1, 2026-11-03 (`globe-rings`)
+
+`Wrap::rings` and `Row` are in `bad_engine_core::wrap`; every call site takes
+the row of the thing it moves. Nothing builds a globe yet. What the numbers
+came to:
+
+- The tube on Small is 41 rows, 656 blocks round each pole, once the rings
+  are rounded to a chunk (the plan's 652 is the unrounded parallel).
+- Adjacent rows differ by up to about `2π·16·sin φ` blocks: 70 at 45° on
+  Small, so at the date line two neighbouring rows meet seventy blocks out
+  of step. That is the seam's shear, and why it must lie under the sea.
+- Pinned rings (Small): row 341 is 56 752, row 512 is 46 304, row 682 is
+  32 784, row 921 is 10 256; Earth row 563 558 is 6 269 136.
+
+Step 0's tools (`globe_measure_tests.rs` on `globe-measure`, off
+`tfc-worldgen-2`) are written and not yet run: the land share by band, the
+seam census and the baselines are still to be measured.

@@ -11,6 +11,7 @@
 //! readable.
 
 use crate::*;
+use primitive_shared::wrap::Row;
 
 /// **Everything a client is owed, sent again.** Once a tick, for every
 /// player whose queue has room: what a full queue refused (`net::owed`), and
@@ -539,7 +540,7 @@ pub(crate) fn announce_upheaval(
         for told in &outcome.told {
             // The listener's copy beside what moved, on a planet: a quake a
             // stride over the date line is felt as a stride, not a lap.
-            let x = ctx.world.wrap().near(x, f64::from(told.at.0));
+            let x = ctx.world.wrap().near(x, Row::of(z), f64::from(told.at.0));
             let listener = (x as f32, y as f32, z as f32);
             if let Some(felt) = crate::logic::upheaval::for_listener(told, listener) {
                 handle.send(ServerMessage::Upheaval { told: felt });

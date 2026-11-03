@@ -1384,12 +1384,14 @@ pub struct InterestGrid {
     states: Vec<(PlayerId, PlayerState)>,
     cells: HashMap<(i32, i32), Vec<u32>>,
     cell_size: f32,
-    /// How the world closes east to west. See `laps`.
+    /// How the world closes east to west. See `each_lap`.
     wrap: primitive_shared::wrap::Wrap,
 }
 
-/// The copies of an origin a grid query has to look round on a planet: the
-/// origin itself, and the origin a lap east and a lap west.
+/// The copies of an origin a grid query has to look round on a planet, as
+/// `look(offset, ring)`: the origin itself, and the origin a lap east and a
+/// lap west. `ring`, where it is `Some`, is the only ring a thing found
+/// round that copy may be on to count.
 ///
 /// **Every position the server keeps is in one range** (`primitive_shared::
 /// wrap`), so two players a stride apart over the date line are a lap apart
@@ -1399,11 +1401,47 @@ pub struct InterestGrid {
 /// costs eighteen more cell look-ups on a planet and none on a plane. The
 /// cells need not tile the lap: a copy of the origin carries its own cells
 /// with it.
-fn laps(wrap: primitive_shared::wrap::Wrap) -> &'static [f64] {
-    match wrap.circumference() {
-        Some(_) => &[0.0, 1.0, -1.0],
-        None => &[0.0],
+///
+/// **On a globe a lap is a row's** (`Wrap::ring`), and the rows within
+/// `radius` of the origin are rings of different lengths: a player two rows
+/// north and over the date line stands a ring of *their* row away in the
+/// numbers, not one of the origin's. So the copies are one pair for every
+/// ring among those rows, each counting only what stands on that ring --
+/// without the check, a player on the origin's own row would also be found
+/// beside a copy a neighbouring ring away, a few blocks from where they
+/// stand. A ring met twice (the rows either side of the equator) is looked
+/// round once, or what is found there would be told twice. On a cylinder,
+/// exactly the three copies and the arithmetic it always had.
+fn each_lap(wrap: primitive_shared::wrap::Wrap, origin_z: f64, radius: f32, mut look: impl FnMut(f64, Option<i32>)) {
+    use primitive_shared::wrap::Row;
+    let Some(lap) = wrap.circumference() else {
+        look(0.0, None);
+        return;
+    };
+    if !wrap.is_globe() {
+        for laps in [0.0, 1.0, -1.0] {
+            look(laps * f64::from(lap), None);
+        }
+        return;
     }
+    look(0.0, None);
+    let reach = f64::from(radius);
+    let (first, last) = (Row::of(origin_z - reach).0, Row::of(origin_z + reach).0);
+    for row in first..=last {
+        let ring = wrap.ring(Row(row)).unwrap_or(lap);
+        if (first..row).any(|earlier| wrap.ring(Row(earlier)) == Some(ring)) {
+            continue;
+        }
+        for sign in [1.0, -1.0] {
+            look(sign * f64::from(ring), Some(ring));
+        }
+    }
+}
+
+/// Whether a thing at `z`, found round a copy of an origin that counts only
+/// `ring`, stands on that ring (`each_lap`).
+fn on_ring(wrap: primitive_shared::wrap::Wrap, z: f64, ring: Option<i32>) -> bool {
+    ring.is_none_or(|ring| wrap.ring(primitive_shared::wrap::Row::of(z)) == Some(ring))
 }
 
 impl InterestGrid {
@@ -1427,7 +1465,7 @@ impl InterestGrid {
         }
     }
 
-    /// The same grid over a world that closes round a lap. See `laps`.
+    /// The same grid over a world that closes round a lap. See `each_lap`.
     pub fn with_wrap(mut self, wrap: primitive_shared::wrap::Wrap) -> Self {
         self.wrap = wrap;
         self
@@ -1455,9 +1493,8 @@ impl InterestGrid {
     ) {
         out.clear();
         let radius_sq = radius * radius;
-        let lap = f64::from(self.wrap.circumference().unwrap_or(0));
-        for &laps in laps(self.wrap) {
-            let origin = (origin.0 + laps * lap, origin.1, origin.2);
+        each_lap(self.wrap, origin.2, radius, |offset, ring| {
+            let origin = (origin.0 + offset, origin.1, origin.2);
             let (cx, cz) = cell_of(origin.0, origin.2, self.cell_size);
             // 3x3 is exact as long as the cell is at least the radius: a
             // player further than one cell away is further than the radius.
@@ -1471,13 +1508,13 @@ impl InterestGrid {
                         if *id == exclude {
                             continue;
                         }
-                        if distance_sq(state, origin) <= radius_sq {
+                        if distance_sq(state, origin) <= radius_sq && on_ring(self.wrap, state.z, ring) {
                             out.push(*state);
                         }
                     }
                 }
             }
-        }
+        });
     }
 }
 
@@ -1499,7 +1536,7 @@ pub struct EntityGrid {
     states: Vec<EntityState>,
     cells: HashMap<(i32, i32), Vec<u32>>,
     cell_size: f32,
-    /// How the world closes east to west. See `laps`.
+    /// How the world closes east to west. See `each_lap`.
     wrap: primitive_shared::wrap::Wrap,
 }
 
@@ -1521,7 +1558,7 @@ impl EntityGrid {
         }
     }
 
-    /// The same grid over a world that closes round a lap. See `laps`.
+    /// The same grid over a world that closes round a lap. See `each_lap`.
     pub fn with_wrap(mut self, wrap: primitive_shared::wrap::Wrap) -> Self {
         self.wrap = wrap;
         self
@@ -1536,9 +1573,8 @@ impl EntityGrid {
     pub fn nearby(&self, origin: (f64, f64, f64), radius: f32, out: &mut Vec<EntityState>) {
         out.clear();
         let radius_sq = radius * radius;
-        let lap = f64::from(self.wrap.circumference().unwrap_or(0));
-        for &laps in laps(self.wrap) {
-            let origin = (origin.0 + laps * lap, origin.1, origin.2);
+        each_lap(self.wrap, origin.2, radius, |offset, ring| {
+            let origin = (origin.0 + offset, origin.1, origin.2);
             let (cx, cz) = cell_of(origin.0, origin.2, self.cell_size);
             for dz in -1..=1 {
                 for dx in -1..=1 {
@@ -1552,13 +1588,13 @@ impl EntityGrid {
                             (state.y - origin.1) as f32,
                             (state.z - origin.2) as f32,
                         );
-                        if dx * dx + dy * dy + dz * dz <= radius_sq {
+                        if dx * dx + dy * dy + dz * dz <= radius_sq && on_ring(self.wrap, state.z, ring) {
                             out.push(*state);
                         }
                     }
                 }
             }
-        }
+        });
     }
 
 }
