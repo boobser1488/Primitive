@@ -73,6 +73,9 @@
 //!   seed. A piece is moved whole, so nothing in it stretches as it goes
 //!   poleward, and a piece that drifts past a pole comes down the other side
 //!   rather than off the edge of a chart.
+//! * **The chart is shortened on the ball** (`BALL_REACH`), so the
+//!   supercontinent is the cylinder's share of the smaller planet and its
+//!   pieces do not drift round into each other behind its antipode.
 //!
 //! Rejected: **a spherical Voronoi of its own** (the seeds as points of the
 //! ball, the walls great circles). The cells would be right far from the
@@ -163,6 +166,34 @@ const RIFT_FRINGE_FROM: u32 = 4;
 /// apart would grow into each other and buckle a range where they touched
 /// (`SUTURE`).
 const RIFT_FRINGE_OPEN: (f64, f64) = (0.01, 0.04);
+
+/// **How far along the ball a fraction of the lap in the chart reaches, on
+/// a globe** (`Ball`): the supercontinent, its outline, its rifts and its
+/// drift all shortened alike, so the pieces still fit and still part.
+///
+/// **Why not one**: the ball has 2/π of the cylinder's ground -- the
+/// cylinder's high latitudes are as wide as its equator -- and `PANGAEA` is
+/// fractions of the lap, so the same chart laid on the ball was a bigger
+/// share of a smaller planet. Its ellipse is 6.3 steradians of chart, a cap
+/// of 5.3 on the ball (the azimuthal chart overstates area away from its
+/// middle) out of 4π: 42%, where the cylinder's land is 32% -- and the globe
+/// measured 40% (step 2b). Shortened to 0.85, the cap is 4.0 steradians,
+/// 32%.
+///
+/// **And the sutures**: a piece's drift reached 0.47 of the lap east or
+/// west of the middle (0.85 of `PANGAEA`'s 0.3, times 1.85), 170 degrees
+/// round the ball. Every great circle out of the middle meets every other
+/// at its antipode, so pieces drifting apart east and west converged again
+/// behind it and ran into each other, where on the cylinder's flat lap they
+/// stayed their north-south distance apart: 3.5 times the cylinder's
+/// sutures. At 0.85 the farthest drift is 145 degrees.
+///
+/// Rejected: **`PANGAEA` itself smaller on a globe.** It shrinks the
+/// pieces and their drift, but not the outline's reach or the rifts'
+/// fringe (`OUTLINE_REACH`, `RIFT_FRINGE_OPEN`), which are fractions of the
+/// lap too: a smaller continent with the same ragged edge is more edge and
+/// more islands, not the same continent on a smaller ball.
+const BALL_REACH: f64 = 0.85;
 
 /// How much each piece moves out from the middle: east-west between the
 /// first two numbers, north-south between the last two.
@@ -277,13 +308,14 @@ impl Ball {
     }
 
     /// The point of the ball at chart coordinates, in fractions of the lap
-    /// east and north of the middle along the great circle of that bearing.
+    /// east and north of the middle along the great circle of that bearing,
+    /// shortened by `BALL_REACH`.
     fn unchart(&self, (u, v): (f64, f64)) -> [f64; 3] {
         let reach = u.hypot(v);
         if reach < 1e-15 {
             return self.middle;
         }
-        let (sin, cos) = (reach * std::f64::consts::TAU).sin_cos();
+        let (sin, cos) = (reach * std::f64::consts::TAU * BALL_REACH).sin_cos();
         std::array::from_fn(|i| self.middle[i] * cos + (self.east[i] * u + self.north[i] * v) / reach * sin)
     }
 
@@ -294,7 +326,7 @@ impl Ball {
         if across < 1e-15 {
             return (0.0, 0.0);
         }
-        let reach = across.atan2(dot(p, self.middle)) / std::f64::consts::TAU;
+        let reach = across.atan2(dot(p, self.middle)) / std::f64::consts::TAU / BALL_REACH;
         (e / across * reach, n / across * reach)
     }
 }

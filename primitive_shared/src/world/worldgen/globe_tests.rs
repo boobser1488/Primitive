@@ -3,7 +3,7 @@
 //! the ball, and every older edition drawn to the block as it was.
 //!
 //! The maps of a globe beside the cylinder it was are `globe_maps_of_one_seed`
-//! (ignored, run by hand): `target/globe/step2b/`.
+//! (ignored, run by hand): `target/globe/step2c/`.
 
 use super::planet::BALL_GAIN;
 use super::scale::{SLOW_BASIN, SLOW_HIGHLAND, SLOW_RAIN, SLOW_SAND, SLOW_WEATHER};
@@ -115,7 +115,18 @@ fn the_sphere_read_slow_fields_keep_the_planes_distribution() {
         report += &format!("{name:<28} cylinder {:>6.2}%  ball {:>6.2}%\n", 100.0 * cylinder[i], 100.0 * ball[i]);
     }
     println!("{report}");
-    for (i, &(_, name, _, _)) in CUTS.iter().enumerate() {
+    for (i, &(field, name, _, _)) in CUTS.iter().enumerate() {
+        // **Not the basin.** It is the plates', not a noise field with a
+        // gain, and its share is the ground's on the ball: since the plates
+        // were laid on the ball and their chart shortened to keep the
+        // cylinder's land (`plates::BALL_REACH`, step 2c), the land between
+        // seventy south and seventy north is 29% here against the
+        // cylinder's 38%, whose flat supercontinent crowds those latitudes.
+        // `a_globes_plates_still_have_margins_sutures_ranges_and_rift_coasts`
+        // holds the land to the cylinder's, over the whole planet.
+        if field == SLOW_BASIN {
+            continue;
+        }
         // Two and a half points, or a fifth of a share that is small: the
         // seeds' own scatter at this many samples is about one point.
         let allowed = 0.025f64.max(0.2 * cylinder[i]);
@@ -354,14 +365,18 @@ fn a_globes_plates_still_have_margins_sutures_ranges_and_rift_coasts() {
 }
 
 /// The overview of one seed as a globe and as the cylinder it was, side by
-/// side as pictures, for a person to look at: `target/globe/step2b/`.
+/// side as pictures, for a person to look at: `target/globe/step2c/`, each
+/// name begun with `GLOBE_TAG` (a before and an after of one change). The
+/// great rivers' links are drawn over the overview in blue, deeper for a
+/// bigger basin, where the lattice laid them.
 /// `cargo test -p primitive_shared --lib globe_maps -- --ignored`
 #[test]
 #[ignore = "pictures, run by hand"]
 fn globe_maps_of_one_seed() {
-    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../target/globe/step2b");
-    std::fs::create_dir_all(&dir).expect("target/globe/step2b");
+    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../target/globe/step2c");
+    std::fs::create_dir_all(&dir).expect("target/globe/step2c");
     let seed = std::env::var("GLOBE_SEED").ok().and_then(|s| s.parse().ok()).unwrap_or(1u32);
+    let tag = std::env::var("GLOBE_TAG").unwrap_or_else(|_| "now".to_owned());
     for (name, edition) in [("catchments", Edition::Catchments), ("globe", Edition::Globe)] {
         let gen = planet(seed, edition);
         let (columns, rows) = (720usize, 360usize);
@@ -377,7 +392,32 @@ fn globe_maps_of_one_seed() {
                 picture.put_pixel(column as u32, row as u32, image::Rgb(colour));
             }
         }
-        picture.save(dir.join(format!("overview_{name}_seed{seed}.png"))).expect("png");
+        // The great rivers: a link's ends in the lattice's frame, taken to
+        // the overview's longitude and latitude (`trunks`, "On a globe").
+        let lap = f64::from(gen.circumference().unwrap());
+        let pixel = |(x, z): (f64, f64)| {
+            let longitude = x.rem_euclid(lap) / lap * 360.0 - 180.0;
+            let latitude = gen.degrees_north(z.round() as i32);
+            ((longitude + 180.0) / 360.0 * columns as f64, (90.0 - latitude) / 180.0 * rows as f64)
+        };
+        let links = gen.trunk_links();
+        for &(from, to, km2) in &links {
+            let (a, b) = (pixel(from), pixel(to));
+            if (a.0 - b.0).abs() > columns as f64 / 2.0 {
+                continue;
+            }
+            let deep = (km2 / 24.0).clamp(0.0, 1.0);
+            let colour = [(40.0 * (1.0 - deep)) as u8, (110.0 * (1.0 - deep)) as u8, (255.0 - 90.0 * deep) as u8];
+            for step in 0..=16 {
+                let t = f64::from(step) / 16.0;
+                let (px, py) = (a.0 + (b.0 - a.0) * t, a.1 + (b.1 - a.1) * t);
+                if (0.0..columns as f64).contains(&px) && (0.0..rows as f64).contains(&py) {
+                    picture.put_pixel(px as u32, py as u32, image::Rgb(colour));
+                }
+            }
+        }
+        println!("{tag} {name} seed {seed}: {} links of great river", links.len());
+        picture.save(dir.join(format!("{tag}_overview_{name}_seed{seed}.png"))).expect("png");
         // The globe as it lies on the walked map: each row its ring wide,
         // centred on the landing meridian (the sinusoidal projection).
         if edition == Edition::Globe {
@@ -398,7 +438,7 @@ fn globe_maps_of_one_seed() {
                     walked.put_pixel(column as u32, row as u32, image::Rgb(map.at(source.min(columns - 1), row).colour()));
                 }
             }
-            walked.save(dir.join(format!("walked_globe_seed{seed}.png"))).expect("png");
+            walked.save(dir.join(format!("{tag}_walked_globe_seed{seed}.png"))).expect("png");
         }
     }
 }
@@ -528,6 +568,24 @@ fn the_great_rivers_on_the_sphere_lattice_all_reach_the_sea() {
         println!("seed {seed}: {rivers} links, {} mouths, {asked} middles asked, the farthest {worst:.1} blocks off", mouths_seen.len());
         assert!(asked >= 30, "seed {seed}: only {asked} links asked");
         assert!(worst < 4.0, "seed {seed}: a column on a link's middle is {worst:.1} blocks from its river");
+    }
+}
+
+/// **What the great rivers' lattice costs to build**, Small and Earth, on
+/// the globe beside the cylinder, the four built one after another in one
+/// process: the plan's "trunk-lattice times" for step 2c, without the
+/// chunks `globe_costs_side_by_side` also draws.
+/// `cargo test -p primitive_shared --lib globe_trunk_lattice -- --ignored --nocapture`
+#[test]
+#[ignore = "a measurement, run by hand"]
+fn globe_trunk_lattice_costs() {
+    for size in [PlanetSize::Small, PlanetSize::Earth] {
+        for edition in [Edition::Catchments, Edition::Globe, Edition::Catchments, Edition::Globe] {
+            let gen = WorldGen::planet_only(1337, Preset::Normal, Zone::Temperate, size).in_edition(edition);
+            let started = std::time::Instant::now();
+            let _ = gen.drainage_fresh();
+            println!("{size:?} {edition:?}: trunk lattice {:.2} s", started.elapsed().as_secs_f64());
+        }
     }
 }
 

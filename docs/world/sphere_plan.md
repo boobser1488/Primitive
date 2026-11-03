@@ -326,6 +326,139 @@ meridian.
   origin's z clearing.
 - Step 3's seam and step 4's landing search on the sphere.
 
+### Step 2c, 2026-11-03 (`globe-rivers`)
+
+What 2c did:
+
+- **The great rivers' lattice in longitude** (`trunks.rs`, "On a globe").
+  A node's x is its longitude in blocks of the equator (the *frame*), the
+  same number of columns round every row.
+  - The country under a node is read at its own row's column of that
+    longitude (`trunk_column`, the one way out).
+  - A column enters the frame once, through `longitude_lap`
+    (`trunk_frame`, called only by `trunk_reach` and `delta_at`). A globe's
+    column is not taken round the equator's lap first.
+  - Every east-west distance is the frame's times the row's parallel over
+    the equator (`trunk_squash`): a link's fall, the strait check, a
+    mouth's fetch and bay, the near and delta marks, and a column's
+    distance to a link. A column measures in a chart of the ground round
+    itself, so `Reach::toward` is in walked blocks and `trunk_mouth` steps
+    by it unchanged.
+  - A node counts its row's share of an equator cell (`GLOBE_UNIT` = 1024
+    a cell). `reach_of_sea` weighs its ocean the same way.
+  - The bend is 3D noise on the ball (`noise_on_ball`), so a meander is as
+    long across as along at every latitude.
+  - On a cylinder the squash and the unit are 1 and the frame is the
+    column: the Catchments prints hold
+    (`every_older_edition_draws_its_chunks_to_the_block_as_before`).
+- **The plates' chart is shortened on the ball** (`plates::BALL_REACH`,
+  0.85). See below.
+
+**Tests.** `the_great_rivers_on_the_sphere_lattice_all_reach_the_sea`
+(seeds 1, 2) checks four things:
+
+- every drawn river walks down to the sea, its basin only growing;
+- every node reads within half its ring of home;
+- the cells together count 2/π of the cylinder's ground, to 1%;
+- a walked column at the middle of a drawn link is told it stands in the
+  river: the farthest of about 90 a seed was 0.7 blocks off.
+
+`every_great_river_runs_to_the_sea_of_its_own_land_and_never_across_one`
+runs on two globes as well as two cylinders and is green.
+
+**The strait test is red on one globe.**
+`no_great_river_on_a_globe_lies_in_the_sea_between_two_lands` is ignored,
+with the reason. Two things were found:
+
+1. Read through the blended slow fields, it failed far from home: a sea node
+   (36.9 exact) read as land at 76.8. The blend lies on the walked grid,
+   whose rows 64 blocks apart are about 30 blocks of longitude apart at
+   0.45 of a lap from home. The test now reads the slow fields exactly on a
+   globe, as the lattice does. **The chunks still read the blend, so far
+   from home a great river can lie up to the shear off its valley.** That
+   is the slow lattice across the far meridian, already listed for step 3.
+2. Read exactly, it still fails on seed 1337. One link ends at a land node
+   on a speck of land, with deep sea within 30 blocks of the node on the
+   link's line. The lattice's strait check reads at most 12 points a link,
+   snapped to 64 blocks. A first guess is that the snap puts the last point
+   on the speck. Not looked into further.
+
+**Land share and sutures, explained and tuned** (4 seeds, Small,
+`a_globes_plates_still_have_margins_sutures_ranges_and_rift_coasts`):
+
+| | cylinder | globe, 2b | globe, 2c |
+|---|---|---|---|
+| active margin | 3.77% | 3.55% | 2.93% |
+| suture | 0.21% | 0.73% | 0.42% |
+| ranges | 2.00% | 2.39% | 1.80% |
+| rift-coast land | 16.77% | 22.73% | 17.08% |
+| land | 31.99% | 40.00% | 30.97% |
+| land poleward of 60 | 4.98% | 2.39% | 0.94% |
+
+Why the globe had 40% land:
+
+- The ball has 2/π of the cylinder's ground, and `PANGAEA` is in fractions
+  of the lap.
+- Its ellipse is 6.3 sr of chart. On the ball that is a cap of 5.3 sr out of
+  4π: 42%, against the cylinder's 32%. The azimuthal chart overstates area
+  away from its middle, which is why it is 5.3 and not 6.3. 2b measured 40%.
+- Shortening the chart by 0.85 makes the cap 4.0 sr, which is 32%.
+
+Why the globe had 3.5 times the sutures:
+
+- A piece's drift reached 0.47 of the lap east or west of the middle, 170°
+  round the ball.
+- Great circles out of the middle all meet again at its antipode. So pieces
+  that drift apart east and west converge behind it and collide.
+- On the cylinder's flat lap such pieces stayed their north-south distance
+  apart.
+- At 0.85 the farthest drift is 145°.
+
+After the change the sutures are twice the cylinder's (0.42% against 0.21%),
+inside the old bound of 0.4 to 2.5. The rest of the excess is not
+explained. Land poleward of 60° fell to 0.94%, against the cylinder's
+4.98%, which overstated it. On a sphere that band is 13.4% of the ground.
+
+`the_sphere_read_slow_fields_keep_the_planes_distribution` no longer holds
+the basin's row. The basin is the plates' field, not a noise field with a
+gain. Between 70° S and 70° N it is now 29.2% on the ball against the
+cylinder's 37.7%, because the cylinder's flat supercontinent crowds those
+latitudes. The plates test above holds the land share over the whole
+planet. The other eight rows are unchanged.
+
+Rejected: a smaller `PANGAEA` on the globe. It does not shrink the
+outline's reach or the rift fringe, which are lap fractions too, so the
+continent would be more ragged edge for its size.
+
+**Cost not measured.** `globe_trunk_lattice_costs` (ignored) times
+Small and Earth, Catchments against Globe, twice each. It did not fit in
+the time box. A debug build of the test binary took 10-15 minutes here,
+with other agents building beside it. Two things in the code may cost
+something:
+
+- `ring_of` is called once per question (`trunk_squash`), and
+  `longitude_lap` once per column, 85-90 ns.
+- Near the poles a column looks `1/squash` times more cells east-west. This
+  is capped at half a row and reached only where a near mark is set.
+
+**Maps** (seed 1, Small, `target/globe/step2c/`): `before_*` is the river
+lattice of 2c with the plates as 2b left them; `after_*` has the shortened
+chart. The great rivers are drawn in blue over the overview. Looked at: the rivers lie on land and end at coasts at every longitude,
+the far side from home included. After the change the continents are
+smaller, and less of them stands in the high latitudes. The overview's
+white arcs are the dune aliasing noted in 2a.
+
+**Left for after 2c:**
+
+- The strait test's speck on seed 1337 (above).
+- The slow lattice's blend across the walked grid's shear (step 3). The
+  great rivers are laid on the exact fields and the chunks read the blend.
+- The drainage regions (`catchments`) on the ball. The networks' nodes are
+  still at columns of the equator's lap, though each of them asks the great
+  rivers through its own column.
+- `PANGAEA`'s outline and rift widths in kilometres: they are 15% smaller on
+  a globe than on the cylinder of the same seed.
+
 ### Step 1, 2026-11-03 (`globe-rings`)
 
 `Wrap::rings` and `Row` are in `bad_engine_core::wrap`; every call site takes
