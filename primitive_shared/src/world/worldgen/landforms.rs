@@ -56,7 +56,11 @@
 //!   its neighbours), and routing is a question about a whole basin. Every
 //!   channel here holds water at the sea's level anyway (`EARTH_RIVERS`), so
 //!   what the player can see of "does this drain" is whether the channel is
-//!   open to the sea, and an open line is.
+//!   open to the sea, and an open line is. **Taken since, for planets of the
+//!   `Catchments` edition** (`catchments`): routing over the broad country on
+//!   a lattice, with a count of country capped so a region knows it without
+//!   its neighbours -- the objection here was to routing that needs the whole
+//!   basin, and a cap is what removes that need.
 //! * *More octaves on the old river field.* Loops are a property of every
 //!   smooth field's zero set; no amount of detail opens them.
 //!

@@ -55,14 +55,15 @@ fn partial_blocks() -> Vec<primitive_shared::types::BlockId> {
         // five new ids strew a different world after them. Their boxes are
         // the garments' one shape, already in this list many times over.
         // ...nor what the caves and the frost added (`dripstone`): the four
-        // new forms of each spike (anything that is not a `Form::Spike`), the icicle and a
-        // lump of calcite -- new ids again, a different walk. Their boxes are
+        // new forms of each spike (anything that is not a `Form::Spike`), the icicle, a
+        // lump of calcite and the desert poplar's leaves -- new ids again, a
+        // different walk. Their boxes are
         // held where they are made (`dripstone`'s and `cave_forms`' tests).
         .filter(|&id| {
             use primitive_shared::types as t;
             !(primitive_shared::dripstone::is_dripstone(id)
                 && !matches!(primitive_shared::dripstone::form(id), primitive_shared::dripstone::Form::Spike(_)))
-                && !matches!(t::block_kind(id), t::BLOCK_ICICLE | t::BLOCK_CALCITE)
+                && !matches!(t::block_kind(id), t::BLOCK_ICICLE | t::BLOCK_CALCITE | t::BLOCK_POPLAR_LEAVES)
         })
         .filter(|&id| {
             use primitive_shared::types as t;

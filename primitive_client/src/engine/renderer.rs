@@ -7461,6 +7461,24 @@ mod planet_repro;
 #[path = "gen_repro.rs"]
 mod gen_repro;
 
+/// A planet's drainage networks photographed from the ground, in both
+/// editions (`worldgen::Edition`). A child for the reason `lod_repro` is.
+#[cfg(test)]
+#[path = "catchment_repro.rs"]
+mod catchment_repro;
+/// A fjord and a volcano photographed from the ground (`worldgen::glacial`,
+/// `worldgen::volcanoes`). A child for the reason `lod_repro` is.
+#[cfg(test)]
+#[path = "icefire_repro.rs"]
+mod icefire_repro;
+
+/// The ground's say over a planet's cover photographed from the ground: a
+/// river's gallery through steppe, a bog in a closed hollow
+/// (`worldgen::lie`). A child for the reason `lod_repro` is.
+#[cfg(test)]
+#[path = "ground_cover_repro.rs"]
+mod ground_cover_repro;
+
 /// The heat haze photographed over a desert at noon and over a campfire,
 /// before and after the haze pass. A child for the reason `lod_repro` is.
 #[cfg(test)]

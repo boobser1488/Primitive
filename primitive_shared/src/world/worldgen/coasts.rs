@@ -181,6 +181,11 @@ pub(super) struct Coast {
     pub width: f64,
     /// How far from the waterline, in blocks: positive inland.
     pub distance: f64,
+    /// The coast spline over the sea's level, read between the corners:
+    /// how far up out of the sea the country has started. Continuous where
+    /// `distance` is not -- a flat spline is an infinite distance -- which
+    /// is why the fjords measure inland by it (`glacial::fjord_ground`).
+    pub base: f64,
 }
 
 thread_local! {
@@ -237,7 +242,7 @@ impl WorldGen {
     /// (`probe_coasts`).
     pub(super) fn coast_at(&self, gx: i32, gz: i32) -> Coast {
         if self.lap.is_none() || !rocky_coasts() {
-            return Coast { rock: 0.0, cliff: 0.0, width: 0.0, distance: f64::INFINITY };
+            return Coast { rock: 0.0, cliff: 0.0, width: 0.0, distance: f64::INFINITY, base: f64::INFINITY };
         }
         let (cx, cz) = (gx.div_euclid(COAST_LATTICE), gz.div_euclid(COAST_LATTICE));
         let side = f64::from(COAST_LATTICE);
@@ -298,7 +303,7 @@ impl WorldGen {
         } else {
             f64::NEG_INFINITY
         };
-        Coast { rock: between(|c| c.rock), cliff: between(|c| c.cliff), width: between(|c| c.width), distance }
+        Coast { rock: between(|c| c.rock), cliff: between(|c| c.cliff), width: between(|c| c.width), distance, base }
     }
 
     /// The three numbers at one corner of the lattice, worked out exactly.
@@ -388,6 +393,11 @@ impl WorldGen {
         };
         let (x, z) = (f64::from(gx), f64::from(gz));
         self.river_orders().iter().any(|order| {
+            if let Some(network) = order.catchment {
+                return self
+                    .network_reach(network, gx, gz)
+                    .is_some_and(|r| r.fade > 0.0 && r.distance < super::scale::RiverOrder::of_network(network, r.share).half_width * MOUTH_REACH);
+            }
             let reach = order.half_width * MOUTH_REACH;
             let field = self.river_field(order, x, z);
             if field.abs() > super::scale::RIVER_SLOPE_BOUND * lap.steepest_frequency(order.frequency) * reach {

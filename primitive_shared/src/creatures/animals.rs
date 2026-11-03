@@ -4074,6 +4074,7 @@ pub fn is_cover(block: BlockId) -> bool {
                 | BLOCK_BIRCH_LEAVES
                 | BLOCK_ACACIA_LEAVES
                 | crate::types::BLOCK_MAPLE_LEAVES
+                | crate::types::BLOCK_POPLAR_LEAVES
                 | BLOCK_LOG
                 | BLOCK_BIRCH_LOG
                 | BLOCK_TALL_GRASS

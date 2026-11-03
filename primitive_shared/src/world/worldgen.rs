@@ -1687,6 +1687,12 @@ mod lode_tests;
 #[cfg(test)]
 mod hive_tests;
 
+/// How far into a province of the plates (`WorldGen::province_rock`) a
+/// column has to be for its rock to be the province's: a little under half,
+/// so the edge of a province wanders with the slow field and the rock of the
+/// country between takes over over a few kilometres, not at a line.
+const PROVINCE_LINE: f64 = 0.45;
+
 /// The third round of the ground cover: high grass, the thicker meadow, the
 /// forest floor's litter and moss, the five plants of the empty countries,
 /// and hop. See its module note.
@@ -1729,6 +1735,24 @@ mod ranges_tests;
 /// follows the rock: what `Scale::Landforms` adds over `Scale::Earth`. See
 /// its module note.
 mod landforms;
+/// Rivers as a drainage network -- brooks that join, rivers that widen below
+/// every confluence, every channel to the sea -- for a planet of the
+/// `Catchments` edition. See its module note.
+mod catchments;
+mod valleys;
+/// The great rivers of the `Catchments` edition: a continent's drainage,
+/// counted uncapped on a lattice over the whole planet, that the networks of
+/// `catchments` fall into. See its module note.
+mod trunks;
+pub use catchments::take_drainage_wait;
+/// The ocean's circulation in a `Catchments` planet's climate: warm east
+/// coasts, cold west coasts and fog deserts in the dry belt, mild west
+/// coasts in the westerlies. See its module note.
+mod gyres;
+/// The land cover of a `Catchments` planet following its ground: woods along
+/// the rivers, dry ridges, bogs in closed hollows, shaded slopes. See its
+/// module note.
+mod lie;
 /// Its tests, apart for `surface_metal_tests`' reason.
 #[cfg(test)]
 mod landforms_tests;
@@ -1765,6 +1789,13 @@ mod coasts;
 /// Its tests, apart for `surface_metal_tests`' reason.
 #[cfg(test)]
 mod coasts_tests;
+/// The country the ice made -- troughs, cirques and their tarns, fjords,
+/// moraines, erratics, the scoured lake country -- on a planet of the
+/// `Catchments` edition. See its module note.
+mod glacial;
+/// Stratovolcanoes on the arcs, shields on the ocean islands, lava fields and
+/// cinder cones, on a planet of the `Catchments` edition. See its module note.
+mod volcanoes;
 /// What the water builds out of limestone besides the spikes: the cave's
 /// straws, curtains, flowstone, gours and massive columns, the sea grotto,
 /// the spring's travertine terraces and the pinnacles of bare karst. See
@@ -1791,6 +1822,67 @@ pub struct WorldOrigin {
     pub planet_origin: (i32, i32),
     pub origin_degrees: i32,
     pub landed: Option<(f64, f64)>,
+    /// Which edition of the planet's generator the world was made by. See
+    /// [`Edition`].
+    pub edition: Edition,
+}
+
+/// **Which edition of a planet's generator drew a world**: the rivers as the
+/// open lines of a wave field and the rock by the biome over it (`Waves`), or
+/// the rivers as a drainage network and the rock by the plates' history as
+/// well (`Catchments`; see `catchments` and `WorldGen::province`).
+///
+/// ## Why it rides on the origin, and not on the scale
+///
+/// `Scale` says that it is the generator's version, and that a second field
+/// beside it was rejected because every place a scale goes is a place a
+/// version would have to go too and could be forgotten. That was the right
+/// call for a whole new generator; it is the wrong one for this:
+///
+/// * **A fifth scale** is a fifth world on the new-world form, a fifth answer
+///   to every `scale == Scale::Planet` in three crates (the lap, the top of
+///   the world, the ice, the coasts -- forty-odd of them), and a fifth key to
+///   every tile cache. All of that for a world that *is* a planet, with the
+///   planet's lap, ground and sky, whose only difference is how its water
+///   finds the sea and what its rock is.
+/// * **A switch in the settings** is a choice a player could flip under a
+///   world with edits in it, which is the accident `Scale` exists to make
+///   impossible.
+/// * **The origin** (chosen) is the one record that is already the planet's
+///   alone, written once in a world's life beside its save, read back
+///   instead of searched for, and sent to every client in `Welcome`. A world
+///   whose origin file was written before this has no edition in it and
+///   reads as `Waves`, so its unexplored chunks keep coming out of the
+///   generator its explored ones did -- a river does not stop dead at the
+///   border of where the player has been.
+///
+/// Every older scale ignores it, as it ignores the origin.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Edition {
+    /// Every planet made before the drainage networks.
+    #[default]
+    Waves,
+    /// Every planet made since: rivers in catchments, rock by province.
+    Catchments,
+}
+
+impl Edition {
+    /// The newest edition: what a world made now is drawn with.
+    pub const NEWEST: Edition = Edition::Catchments;
+
+    /// What the origin file calls it.
+    pub fn name(self) -> &'static str {
+        match self {
+            Edition::Waves => "waves",
+            Edition::Catchments => "catchments",
+        }
+    }
+
+    /// The edition an origin file names, or `None`.
+    pub fn parse(name: &str) -> Option<Edition> {
+        [Edition::Waves, Edition::Catchments].into_iter().find(|e| name.eq_ignore_ascii_case(e.name()))
+    }
 }
 
 #[derive(Clone)]
@@ -1866,6 +1958,9 @@ pub struct WorldGen {
     /// (`meadow::Density`). `Thick` is what every generator before it grew,
     /// and is the default. See `WorldGen::grow_meadow`.
     meadow: crate::meadow::Density,
+    /// Which edition of the planet's generator draws this world: read only
+    /// on a planet. See [`Edition`].
+    edition: Edition,
     /// Whether the caves grow the forms past the spikes, the springs their
     /// terraces, the coasts their grottoes and the limestone its pinnacles
     /// (`cave_forms`). On a planet unless `PRIMITIVE_CAVE_FORMS=0`; never on
@@ -3559,14 +3654,55 @@ impl WorldGen {
         size: PlanetSize,
         landing: Option<(f64, f64)>,
     ) -> Self {
+        Self::laid_new_in(Edition::NEWEST, seed, preset, zone, scale, size, landing)
+    }
+
+    /// `laid_new` in an `edition` other than the newest: how a world made
+    /// before the newest edition was laid -- what a scenario of an owner's
+    /// old world has to stand in (`scenario::stones_tests`), since a world
+    /// with no folder is otherwise made now, in the newest.
+    pub fn laid_new_in(
+        edition: Edition,
+        seed: u32,
+        preset: Preset,
+        zone: Zone,
+        scale: Scale,
+        size: PlanetSize,
+        landing: Option<(f64, f64)>,
+    ) -> Self {
         if scale != Scale::Planet {
             return Self::with_planet(seed, preset, zone, scale, size);
         }
-        let unlaid = Self::laid_at(seed, preset, zone, zone.degrees(), scale, size, false);
-        match landing {
+        // **The cut is searched in the edition the world is drawn in.** It
+        // was searched in the first, on the grounds that the search asks of
+        // the coast and the zone and the networks move neither -- but the
+        // newest edition moves the coast itself: its rifts fray a continent's
+        // edge (`plates::rift_fringe`) and its ice and volcanoes lay ground
+        // on the country (`land_before_rivers`). Measured on seed 4242, the
+        // Large planet landed at (0, 20): the first edition's ground at the
+        // landing 98, the newest's 18 -- open sea, and the spawn search read
+        // its three kilometres of water for a minute and a half of a debug
+        // build and woke the player at the origin with no room for a body.
+        //
+        // The search's own question is still cheap in the newest edition:
+        // `coarse_ground` is the slow fields and the coast spline before any
+        // river, and no drainage region is built for it (the regions are
+        // what made a sample of the networks seconds apiece,
+        // `catchments::what_one_region_costs`). Rejected: searching in the
+        // first edition and checking the answer in the newest, which is a
+        // second search whenever the two disagree -- and a rift coast is
+        // exactly where they do.
+        let unlaid = Self::laid_at(seed, preset, zone, zone.degrees(), scale, size, false).in_edition(edition);
+        let mut laid = match landing {
             Some((latitude, longitude)) => unlaid.landed_near(latitude, longitude),
             None => unlaid.settled_near_zone(),
+        };
+        // ...and kept off the drainage regions' borders, so the spawn search
+        // round it builds one region and not four (`clear_of_region_borders`).
+        if laid.catchments() && preset != Preset::Test {
+            laid.planet_origin = laid.clear_of_region_borders(laid.planet_origin);
         }
+        laid
     }
 
     /// **The generator of a world whose origin is already known** -- read
@@ -3585,6 +3721,7 @@ impl WorldGen {
         laid.planet_origin = origin.planet_origin;
         laid.origin_degrees = origin.origin_degrees;
         laid.landed = origin.landed;
+        laid.edition = origin.edition;
         laid
     }
 
@@ -3609,7 +3746,26 @@ impl WorldGen {
 
     /// Where this world is cut from its planet: see [`WorldOrigin`].
     pub fn origin(&self) -> WorldOrigin {
-        WorldOrigin { planet_origin: self.planet_origin, origin_degrees: self.origin_degrees, landed: self.landed }
+        WorldOrigin { planet_origin: self.planet_origin, origin_degrees: self.origin_degrees, landed: self.landed, edition: self.edition }
+    }
+
+    /// This generator drawing in another edition (`Edition`): for the tests
+    /// and pictures that hold the two side by side, and for `laid_new`.
+    pub fn in_edition(mut self, edition: Edition) -> Self {
+        self.edition = edition;
+        self
+    }
+
+    /// Which edition draws this world. See [`Edition`].
+    pub fn edition(&self) -> Edition {
+        self.edition
+    }
+
+    /// Whether this world's rivers are the drainage networks and its rock
+    /// is laid by province: a planet in the `Catchments` edition, and no
+    /// other world.
+    pub(super) fn catchments(&self) -> bool {
+        self.edition == Edition::Catchments && self.lap.is_some()
     }
 
     /// **The planet with no world cut from it yet**, for questions asked in
@@ -3675,6 +3831,10 @@ impl WorldGen {
             strata_noise: Field::new(seed.wrapping_add(43)),
             drain: [(0.0, (0.0, 1.0)); 3],
             meadow: crate::meadow::Density::Thick,
+            // The first edition, unless the caller is making a world now
+            // (`laid_new`) or rebuilding one from its origin (`with_origin`):
+            // every other way in is an old save's, a test's or a picture's.
+            edition: Edition::Waves,
             cave_forms: scale == Scale::Planet && cave_forms::switched_on(),
         };
         laid.drain = laid.drain_courses();
@@ -3955,7 +4115,11 @@ impl WorldGen {
     /// The planet's size as a key: nought on a plane, so an older world's
     /// key is the one it always had with one more field that never moves.
     fn lap_key(&self) -> u8 {
-        self.lap.map_or(0, |lap| 1 + lap.size().index())
+        // The edition in the top bit: two editions of one planet are two
+        // worlds to every cache, and a thread that drew one must not hand its
+        // tiles to the other (the tests draw both in one process).
+        let edition = if self.catchments() { 0x80 } else { 0 };
+        self.lap.map_or(0, |lap| 1 + lap.size().index()) | edition
     }
 
     // ---- the climate fields ----
@@ -4119,6 +4283,9 @@ impl WorldGen {
         // The polar cap's own cold on a planet, which no weather lifts it out
         // of (`planet::POLAR_CHILL`); nought on a plane, so an older world's
         // temperature is the sum it always was.
+        // ...and on a planet of the `Catchments` edition, what the sea's
+        // currents do to its coasts (`gyres`).
+        let warmth = if self.catchments() { warmth + self.slow_field(gx, gz, scale::SLOW_SEA_WARMTH) } else { warmth };
         match self.lap {
             Some(_) => (warmth - self.polar_chill(gx, gz)).clamp(-1.0, 1.0),
             None => warmth.clamp(-1.0, 1.0),
@@ -4257,7 +4424,12 @@ impl WorldGen {
         // **...and the rain shadow on a planet** (`planet::rain_shadow`): the
         // country behind a range from the prevailing wind is drier, its
         // windward slope wetter. Nought on a plane, and not asked there.
+        // **...and the sea's currents** in the `Catchments` edition (`gyres`):
+        // a cold current's coast is a fog desert, a warm one's wet.
         match self.lap {
+            Some(_) if self.catchments() => {
+                (rain + belt - continentality * inland - self.shadow_at(gx, gz) + self.slow_field(gx, gz, scale::SLOW_SEA_WET)).clamp(-1.0, 1.0)
+            }
             Some(_) => (rain + belt - continentality * inland - self.shadow_at(gx, gz)).clamp(-1.0, 1.0),
             None => (rain + belt - continentality * inland).clamp(-1.0, 1.0),
         }
@@ -4719,6 +4891,11 @@ impl WorldGen {
     /// Earth's scale, the one river of a regional world (`scale::RiverOrder`)
     /// -- each with its own field, width, valley and bed.
     fn river(&self, order: &scale::RiverOrder, gx: i32, gz: i32, land_height: f64) -> banks::RiverCut {
+        // A network is read off its graph (`catchments`); a caller that also
+        // needs the width it was cut with asks `river_and_order`.
+        if let Some(network) = order.catchment {
+            return self.network_cut(network, gx, gz, land_height).1;
+        }
         // Cheapest test first. The two masks below decide most of the
         // world on the height alone -- open sea has nothing to cut, high
         // ground is not river country -- and everything after this point
@@ -4831,7 +5008,20 @@ impl WorldGen {
         );
         let mask = on_land * lowland;
         let mask = if order.feeds.is_some() { mask * feeding } else { mask };
-        banks::RiverCut { channel: channel * mask, valley: valley * mask, mask, bank }
+        banks::RiverCut { channel: channel * mask, valley: valley * mask, mask, bank, ..banks::RiverCut::NONE }
+    }
+
+    /// `river`, and the order the column is cut with: the order itself, or
+    /// for a drainage network the brook-to-river its count of country makes
+    /// it here (`catchments::RiverOrder::between`). What every walk over the
+    /// orders calls, so a network's width is the same to the cut, the current
+    /// and the coast.
+    fn river_and_order(&self, order: &scale::RiverOrder, gx: i32, gz: i32, land_height: f64) -> (scale::RiverOrder, banks::RiverCut) {
+        if let Some(network) = order.catchment {
+            self.network_cut(network, gx, gz, land_height)
+        } else {
+            (*order, self.river(order, gx, gz, land_height))
+        }
     }
 
     /// Where a river's cut fades out toward the sea, over the sea's level.
@@ -4906,12 +5096,60 @@ impl WorldGen {
         // channel thirty metres wide through a cay eighty across, its middle
         // under water. The island field is only ever over the open sea's out
         // past the shelf, where no river reaches either, so there is no seam.
+        // **A great river's delta** (`trunks::Mouth`), in the `Catchments`
+        // edition: its fan raises the sea floor to low wet land before the
+        // rivers are cut, so the great river runs out across it, and its
+        // distributaries are cut into the fan after. Never lowers the land.
+        let delta = if self.catchments() && !island { self.delta_at(gx, gz) } else { None };
+        let land_height = delta.map_or(land_height, |d| land_height.max(d.land));
         let (height, valley) = if island { (land_height, 0.0) } else { self.cut_rivers(gx, gz, land_height) };
+        let (height, valley) = match delta {
+            Some(d) => {
+                let height = if d.channel > 0.0 && height > d.bed { height + (d.bed - height) * d.channel } else { height };
+                // A delta's land is a river's, not a coast for the cliffs.
+                (height, valley.max(d.inside).max(d.channel))
+            }
+            None => (height, valley),
+        };
+        // **No river through a volcano** (`volcanoes::volcanic_cover`): the
+        // network's ground does not know the cone is there, and a channel
+        // cut to the sea's level through a cone two hundred blocks high is a
+        // slot no river made. It ends at the foot, as at the ice below.
+        //
+        // ...and no cliff lifted onto one: a cone standing out of the sea is
+        // inside the coast's rocky country by the spline, and the lift
+        // (`rocky_coast_height`) stood its crater floor up a dozen blocks
+        // toward its rim and left a slot down its flank along the line of the
+        // river it had faded -- the lift takes itself out of a valley, and the
+        // faded river's valley was still a valley to it. The coast is told
+        // the cone is a valley it keeps out of.
+        let (height, valley) = match self.volcanic_cover(gx, gz) {
+            cover if cover > 0.0 => (height + (land_height - height) * cover, valley.max(cover)),
+            _ => (height, valley),
+        };
+        // ...nor onto a cirque, whose floor is cut level for its tarn
+        // (`glacial::cirque_cover`).
+        let valley = if self.ice_and_fire() { valley.max(self.cirque_cover(gx, gz)) } else { valley };
         // **A planet's rocky coasts** (`coasts`): the cliff's lift and the
         // platform at its foot, after the rivers so a river comes out through
         // the cliffs rather than being cut down into a plateau the masks
         // would have read as high ground. The ground as it was anywhere else.
         let height = self.rocky_coast_height(gx, gz, land_height, height, valley, island);
+        // **The fjords** (`glacial::fjord_ground`), after the cliffs, which
+        // would otherwise stand across their mouths: a drowned trough is cut
+        // through the coast, not lifted with it.
+        //
+        // ...and not into a volcano: a trough's walls climb at a slope until
+        // they meet the country, and a cone two hundred blocks over it is a
+        // great deal of country -- a fjord beside a cone took its flank and its
+        // crater rim with it. The ice was before the cone.
+        let height = if island {
+            height
+        } else {
+            let cover = if self.ice_and_fire() { self.volcanic_cover(gx, gz) } else { 0.0 };
+            let fjord = self.fjord_ground(gx, gz, height);
+            fjord + (height - fjord) * cover
+        };
         // **The rivers end at the ice.** A channel is cut down to the sea's
         // level, and the ice sheet stands only a few blocks over it, so a
         // river followed north would have cut a frozen trench across the cap
@@ -4977,6 +5215,23 @@ impl WorldGen {
     /// the country the river runs through, not the channel it cut, whose
     /// floor is level at the sea.
     fn land_before_rivers(&self, gx: i32, gz: i32) -> (f64, bool) {
+        let (ground, island) = self.laid_land(gx, gz);
+        // **The ice's work and the volcanoes'**, on the country as it was laid
+        // and before the rivers, so a river crosses a moraine through a gap
+        // and runs on a trough's floor (`glacial`, `volcanoes`). Nothing in
+        // any world but the newest edition's.
+        if !self.ice_and_fire() {
+            return (ground, island);
+        }
+        (self.volcanic_ground(gx, gz, self.glacial_ground(gx, gz, ground)), island)
+    }
+
+    /// The ground before the rivers, as the relief, the ranges, the tables,
+    /// the dunes and the ice sheet lay it: `land_before_rivers` without the
+    /// ice's landforms and the volcanoes, which are judged against it -- a
+    /// cirque's floor is cut below the flank it was there, and a cone stands
+    /// on the country it was built on.
+    fn laid_land(&self, gx: i32, gz: i32) -> (f64, bool) {
         let basin = self.basin(gx, gz);
         // The continent field, and an island's where one raises it: what
         // `continent_on` answers, taken apart so the rivers can be told.
@@ -5063,6 +5318,28 @@ impl WorldGen {
             Some(r) => (r.height + self.belt_uplift(highland) * (1.0 - r.gap)) * land,
             None => self.ridges(gx, gz).powi(2) * self.relief_amplitude(highland) * land * unworn,
         };
+        // **Under the polar cap the ice buries the ranges**, in the newest
+        // edition: the sheet (`planet::under_the_ice`) is a lid a few blocks
+        // over the sea at its front, and it flattened all of the country
+        // under it but what stood higher -- which is a range's crest and
+        // nothing else. A crest is the one line of a range that runs ruler
+        // straight for kilometres (the wave's strike, `ranges::range_system`;
+        // the flanks, ravines and passes that break it up were all under the
+        // lid), so the cap was crossed by long straight walls sixty blocks
+        // tall: the "ridges under the ice" of the first `whole_region.png`.
+        // The first edition has the same crests and showed fewer only by
+        // chance -- its great river's water gap (`ranges::water_gap`) let two
+        // of them down across the region the map draws, and the networks
+        // run no river there.
+        //
+        // Let down by the cap, so a range running into the ice front sinks
+        // under it over the front's width, as a range under an ice sheet
+        // does. Rejected: a sheet whose surface rides over the range at a
+        // thickness, which is what an ice sheet does over mountains and needs
+        // the ground smoothed under it -- tens of samples a column on every
+        // polar chunk -- for a few nunataks; and burying only part of the
+        // range, which left the same straight crests standing lower.
+        let relief = if self.ice_and_fire() { relief * (1.0 - self.polar_cap(gx, gz)) } else { relief };
 
         // Small-scale roughness, so a plain is not a plane -- but not at
         // the waterline, where ±2 blocks of noise is the difference
@@ -5310,19 +5587,46 @@ impl WorldGen {
     fn cut_rivers(&self, gx: i32, gz: i32, land_height: f64) -> (f64, f64) {
         let mut height = land_height;
         let mut valley: f64 = 0.0;
+        // **A network's channel is judged against the country, not against
+        // the great river's cut** (the `Catchments` edition): where a river
+        // crossed a great river's floodplain, the great river's half-faded
+        // groove had already let the ground down under the sea's line, the
+        // river read itself as in the sea and cut nothing -- and the coast
+        // then lifted the column back to the bank's height, so the river
+        // stopped dead a stone's throw from the great river with a dry bank
+        // level with the water beside it
+        // (`every_river_cell_lies_below_its_valley_sides`, at 51307,3951 of
+        // seed 1337's small planet). The first order is the great river, and
+        // reads the same number either way.
         for order in self.river_orders() {
-            let cut = self.river(order, gx, gz, height);
+            let judged = if self.catchments() { land_height } else { height };
+            let (order, cut) = self.river_and_order(order, gx, gz, judged);
             if cut.valley > 0.0 {
                 let on_land = self.river_on_land(height);
                 valley = valley.max((cut.valley / on_land.max(1e-3)).min(1.0));
             }
-            height = self.cut_order(order, gx, gz, height, &cut);
+            height = self.cut_order(&order, gx, gz, height, &cut);
         }
         (height, valley)
     }
 
+    /// Whether a column is a delta's land or one of its channels, in the
+    /// `Catchments` edition. See `trunks::Mouth`.
+    pub(super) fn in_delta(&self, gx: i32, gz: i32) -> bool {
+        self.catchments() && self.delta_at(gx, gz).is_some_and(|d| d.inside > 0.5 || d.channel > 0.5)
+    }
+
     /// One order's valley and channel cut into `height`.
     fn cut_order(&self, order: &scale::RiverOrder, gx: i32, gz: i32, mut height: f64, cut: &banks::RiverCut) -> f64 {
+        // **A drainage graph's valley is the water's own** (`valleys`): the
+        // ground cut down to it, a floodplain in the lowland and a gorge in
+        // the mountains, and the channel cut into its floor -- wet to the
+        // sea's level where the country lets it be, a dry bed above. Only
+        // the `Catchments` edition's orders carry one; every older one keeps
+        // the blend below, to the block.
+        if order.catchment.is_some() {
+            return self.cut_graph_order(order, gx, gz, height, cut);
+        }
         // The valley first: a wide, shallow hollow easing the country
         // down toward the water. Only ever *downward* -- `min` -- so a
         // river running along a low place does not get a rampart built
@@ -5354,6 +5658,79 @@ impl WorldGen {
         // pulled toward a wall. See `banks::cut_bank`.
         if cut.channel > 0.0 && cut.bank.steep > 0.0 {
             height = banks::cut_bank(order, before, height, cut);
+        }
+        height
+    }
+
+    /// How much of the ice's greatest extent a column must have lain under for
+    /// the range's trough to be its valley (`cut_graph_order`): a column on
+    /// the fringe of a valley glacier's reach kept the river's valley.
+    const ICE_TROUGH: (f64, f64) = (0.3, 0.7);
+
+    /// How much a column's valley is the range's trough rather than the
+    /// river's (`cut_graph_order`): under the ice, and in a range's country.
+    /// **Not the ice alone**: `glaciation`'s valley glaciers are read off the
+    /// crest a province's highland would carry, which the plains of the
+    /// middle latitudes carry too, and the whole wettest region of the small
+    /// planet came out glaciated -- every dry valley of its plain given up to
+    /// a trough the plain has no ravine for.
+    pub(super) fn trough_ice(&self, gx: i32, gz: i32) -> f64 {
+        smoothstep(Self::ICE_TROUGH.0, Self::ICE_TROUGH.1, self.glaciation(gx, gz))
+            * smoothstep(Self::TROUGH_HIGHLAND.0, Self::TROUGH_HIGHLAND.1, self.highland(gx, gz))
+    }
+
+    /// The highland over which a country has a range's ravines to be troughs.
+    const TROUGH_HIGHLAND: (f64, f64) = (0.45, 0.6);
+
+    /// `cut_order` for an order read off a drainage graph. See `valleys`.
+    fn cut_graph_order(&self, order: &scale::RiverOrder, gx: i32, gz: i32, mut height: f64, cut: &banks::RiverCut) -> f64 {
+        if !cut.carve.is_finite() {
+            return height;
+        }
+        // **Where the ice was, the ice cut the valley** (`glacial`): a dry
+        // valley of the graph is a gorge with a stream bed in it, and in a
+        // glaciated range that gorge went down the floor of the ravine the
+        // ice had already made a trough of, and across the spurs between --
+        // a V in every U, and a second set of valleys at the graph's angle
+        // to the ranges'. The dry valley gives way to the trough by as much
+        // as the column was under ice; the wet river, which carries the water
+        // to the sea and is no older than the ice, is cut as it always was.
+        // On the scoured lowland that leaves the network's lines without
+        // their dry valleys, which is the deranged drainage of a shield: a
+        // country of lakes and hummocks the ice left no time to be channelled.
+        //
+        // Rejected: a U for the graph's own valley under ice. It would still
+        // be a second trough, at the graph's angle, beside the range's own.
+        //
+        // **The wet share is the fade, not the mask**: the mask carries the
+        // fade toward the sea too (`river_on_land`), and read as dryness it
+        // took the valley off every wet river's last reach to the coast.
+        let ice = if self.ice_and_fire() {
+            let on_land = self.river_on_land(height);
+            let wet = if on_land > 1e-3 { (cut.mask / on_land).min(1.0) } else { 1.0 };
+            self.trough_ice(gx, gz) * (1.0 - wet)
+        } else {
+            0.0
+        };
+        let uncut = height;
+        // The floodplain's own rise and fall (`banks::FLOODPLAIN_SWING`),
+        // where the river is wet: a dry valley's floor is the country's.
+        let floodplain = self.floodplain_at(order, gx, gz, cut.bank.distance);
+        let carve = cut.carve + (floodplain - Self::FLOODPLAIN) * cut.mask;
+        height = valleys::soft_min(height, carve);
+        // ...a river's terrace on its valley wall, as before.
+        if order.feeds.is_none() && cut.valley > 0.0 && height > floodplain {
+            height = self.river_terrace(gx, gz, height, cut.valley, floodplain);
+        }
+        let before = height;
+        if cut.groove > 0.0 && height > cut.bed {
+            height = height * (1.0 - cut.groove) + cut.bed * cut.groove;
+        }
+        if cut.channel > 0.0 && cut.bank.steep > 0.0 {
+            height = banks::cut_bank(order, before, height, cut);
+        }
+        if ice > 0.0 {
+            height += (uncut - height) * ice;
         }
         height
     }
@@ -5437,8 +5814,19 @@ impl WorldGen {
             return None;
         }
         let (cx, cz, radius, depth) = self.lake_candidate(cell_x, cell_z);
+        // Nor a pond on the polar cap, for the wide lakes' reason
+        // (`scale::judge_wide_lake`): the sheet's flat top is a basin to the
+        // judge and no lake to anyone.
+        if self.ice_and_fire() && self.polar_cap(cx, cz) > 0.0 {
+            return None;
+        }
         let centre = self.terrain_height(cx, cz);
-        if !(LAKE_MIN_WATER..=SEA_LEVEL + 75).contains(&centre) {
+        // **A tarn and a crater lake stand high**: a pond of the lowland is
+        // refused over seventy-five blocks, and these are the two lakes that
+        // are only ever up there. Everything else about the proof is the
+        // same -- the rim read, its lowest the water.
+        let highest = if self.ice_fire_pond(cell_x, cell_z).is_some() { MAX_HEIGHT } else { SEA_LEVEL + 75 };
+        if !(LAKE_MIN_WATER..=highest).contains(&centre) {
             return None;
         }
         // The rim is judged from the furthest the shore can wander to,
@@ -5621,10 +6009,30 @@ impl WorldGen {
         // are the roots of mountains, andesite the lava of high peaks, tuff
         // the ash under a dead forest.
         let region = if ground_on() { self.fbm(&self.strata_noise, gx as f64 - 3301.0, gz as f64 + 4409.0, 0.0045, 1) } else { -0.2 };
+        // **A volcano is its own rock to its summit** (`volcanoes`): no granite
+        // line is asked of a cone, a cinder cone or a flow, and the rock goes
+        // down through all of what the volcano built.
+        if let Some((rock, thickness)) = self.volcanic_rock(gx, gz) {
+            return (rock, thickness + swing(3.0), i32::MAX);
+        }
         use crate::types::{
             BLOCK_ANDESITE, BLOCK_CHALK, BLOCK_DIORITE, BLOCK_DOLOMITE, BLOCK_GNEISS, BLOCK_MARBLE, BLOCK_QUARTZITE,
             BLOCK_SHALE, BLOCK_TUFF,
         };
+        // **The rock of the plates' history**, in the `Catchments` edition,
+        // over the biome's: see `province`. A desert's sand is still laid on
+        // sandstone -- a dune sea is what lies on a basin, whatever is under.
+        if self.catchments() && biome != Biome::Desert {
+            if let Some(rock) = self.province_rock(gx, gz, biome, region) {
+                // **And an arc's peaks and an island's are lava, not
+                // granite**: a granite line over an andesite range put granite
+                // on every summit of the arc, the one rock its summits are not.
+                // A collision belt keeps the line -- granite is what rises in
+                // the roots of one.
+                let volcanic = self.ice_and_fire() && matches!(rock, BLOCK_ANDESITE | BLOCK_BASALT);
+                return (rock, 12 + swing(3.0), if volcanic { i32::MAX } else { granite_from });
+            }
+        }
         if sandy {
             let rock = if biome == Biome::Desert && region > 0.2 { BLOCK_QUARTZITE } else { BLOCK_SANDSTONE };
             return (rock, 8 + swing(2.0), granite_from);
@@ -5666,6 +6074,57 @@ impl WorldGen {
             Biome::DeadForest => (BLOCK_TUFF, 8 + swing(2.0), granite_from),
             _ => (BLOCK_STONE, 0, granite_from),
         }
+    }
+
+    /// **Which province of the plates a column is in**: an ocean island, an
+    /// active margin, a collision, or the country between, which keeps the
+    /// rock its biome lays. In the `Catchments` edition, on a planet.
+    ///
+    /// TFC sorts its regions into ocean, volcanic, land and uplift, each with
+    /// its own rocks from the top down; its regions are a noise. Ours have a
+    /// history (`plates`): a continent rifted from one, drifted, rode over the
+    /// ocean on the edge it drifted toward and ran into its neighbour. So the
+    /// province is read off that history rather than rolled:
+    ///
+    /// * **An ocean island is lava**: basalt to its roots, the hot spot's
+    ///   rock (`scale::island_field`).
+    /// * **An active margin** -- trench, coast and cordillera on the edge a
+    ///   piece drifted toward -- is the arc's: andesite on its ranges (the
+    ///   rock is named for the Andes) and basalt on its coast and plain,
+    ///   where the flows ran down to the sea.
+    /// * **A collision belt** is metamorphic: the rock of two continents
+    ///   buried and baked between them -- marble where the region field
+    ///   says the beds were limestone, gneiss where they were anything else.
+    ///
+    /// Everything else -- the passive coasts, the interiors, the worn old
+    /// belts -- is the sedimentary country `stratum` always laid, so the
+    /// hardness that stands a ridge up (`landforms::hardness`) and the flint
+    /// in the chalk are where they were.
+    ///
+    /// Rejected: **TFC's whole column of rock by depth per province.** The
+    /// beds under the upper rock are laid by depth already (`beds_at`), and
+    /// the ores are keyed to the host they sit in (`lode::host`): a province
+    /// that changed the deep beds would move every lode in it. The upper rock
+    /// is what a player sees and digs, and what a province changes. Rejected
+    /// too: **schist, rhyolite and the rest of a geologist's list** -- the
+    /// rocks here are the ones with a block, a texture and a tier.
+    pub(super) fn province_rock(&self, gx: i32, gz: i32, biome: Biome, region: f64) -> Option<BlockId> {
+        use crate::types::{BLOCK_ANDESITE, BLOCK_GNEISS, BLOCK_MARBLE};
+        if self.island_field(gx, gz).is_some() {
+            return Some(BLOCK_BASALT);
+        }
+        let slow = self.slow_field_pair(gx, gz);
+        let (arc, suture) = slow;
+        if arc > PROVINCE_LINE && arc >= suture {
+            return Some(match biome {
+                Biome::Mountains | Biome::SnowyPeaks | Biome::Hills => BLOCK_ANDESITE,
+                _ => BLOCK_BASALT,
+            });
+        }
+        if suture > PROVINCE_LINE {
+            return Some(if region > 0.0 { BLOCK_MARBLE } else { BLOCK_GNEISS });
+        }
+        None
     }
 
     /// The deep rock at `y`, in a column whose granite line is
@@ -5848,8 +6307,11 @@ impl WorldGen {
         if height >= SEA_LEVEL && self.lap.is_some() && ranges::reworked() && self.polar_cap(gx, gz) > 0.5 {
             return Biome::IceSheet;
         }
+        // **A delta's land and channels are the river's**, though the coast
+        // field under them is the sea's: mud and reeds, not a beach, and its
+        // channels a river's water (`trunks::Mouth`).
         let by_the_sea =
-            spline(CONTINENT_SPLINE, self.continent(gx, gz)) <= SEA_LEVEL as f64 + 2.5;
+            spline(CONTINENT_SPLINE, self.continent(gx, gz)) <= SEA_LEVEL as f64 + 2.5 && !self.in_delta(gx, gz);
 
         if height < SEA_LEVEL {
             return if by_the_sea { Biome::Ocean } else { Biome::River };
@@ -5897,6 +6359,17 @@ impl WorldGen {
         // Hill or plain country: (0, 0) in any world without landforms, so
         // every test below reads as it always did there.
         let (plain, hill) = if self.scale.landformed() { self.landform(gx, gz, self.highland(gx, gz)) } else { (0.0, 0.0) };
+        // **The ground's own say** on a planet of the `Catchments` edition
+        // (`lie`): a ridge drier and a fold wetter, the floor of a closed
+        // hollow wet and low, a shaded slope cooler and wetter, the tree line
+        // lower where the wind has it -- and the river's gallery, which is
+        // read below by the woods and not by the marsh. `None` in every other
+        // world, which chooses its biomes exactly as it did.
+        let lay = self.lay(gx, gz, height);
+        let (temperature, humidity) = match lay {
+            Some(lay) => (temperature - lay.chill, lay.soaked(humidity)),
+            None => (temperature, humidity),
+        };
 
         // High ground. Snow line follows temperature rather than a fixed
         // altitude, so a peak in the tropics can still be bare rock
@@ -5929,6 +6402,10 @@ impl WorldGen {
         // world went to 384, and a line left at forty-two bared their whole
         // new flank of its woods.
         let mountain_line = SEA_LEVEL + (42.0 * self.lapse_stretch()) as i32 + (hill * 20.0) as i32;
+        let mountain_line = match lay {
+            Some(lay) => mountain_line + lay.tree_line.round() as i32,
+            None => mountain_line,
+        };
         if height > mountain_line {
             return if temperature < -0.60 {
                 Biome::SnowyPeaks
@@ -5968,6 +6445,16 @@ impl WorldGen {
             ),
             None => (temperature, humidity, plain, hill),
         };
+        // **What the marsh and the bog read, and what the woods read**, two
+        // numbers only where the ground has its say (`lie`). The bog and the
+        // marsh are wet *ground*: the rain, and low land -- the sea's level,
+        // or the floor of a hollow nothing drains. The woods are wet *roots*:
+        // the rain, or a river's water under a gallery. A river bank drains
+        // toward the river and is no marsh for having one beside it.
+        let (soaked, low, humidity) = match lay {
+            Some(lay) => (humidity, height <= SEA_LEVEL + 4 || lay.sodden > 0.5, lay.wooded(humidity)),
+            None => (humidity, height <= SEA_LEVEL + 4, humidity),
+        };
 
         if temperature < FREEZING {
             // Cold, and split three ways rather than two.
@@ -5992,7 +6479,7 @@ impl WorldGen {
             //
             // Then conifers where it is merely damp, and bare tundra
             // where it is not.
-            if humidity > WET && height <= SEA_LEVEL + 4 {
+            if soaked > WET && low {
                 return Biome::Bog;
             }
             return if humidity > -0.10 {
@@ -6010,7 +6497,7 @@ impl WorldGen {
         // marshes there with it, and seed 4242 had none left on a
         // four-thousand-block transect. A savanna on waterlogged ground is
         // not a savanna.
-        if humidity > 0.34 && height <= SEA_LEVEL + 4 {
+        if soaked > 0.34 && low {
             return Biome::Swamp;
         }
 
@@ -8691,6 +9178,7 @@ impl WorldGen {
                             // nothing else for a mile.
                             | crate::types::BLOCK_ACACIA_LEAVES
                             | BLOCK_MAPLE_LEAVES
+                            | crate::types::BLOCK_POPLAR_LEAVES
                     );
                     if leafy && sky {
                         put_block(
@@ -10131,11 +10619,20 @@ fn broken_course(hash: u32) -> i32 {
                     let column = columns.at(lx, lz);
                     column.rocky_shore && column.height >= column.water
                 };
-                if !on_shore && (!roll.is_multiple_of(self.boulder_spacing()) || !self.boulder_ground_here(columns, lx, lz)) {
+                // **An erratic** (`glacial::erratic_here`): granite the ice
+                // carried out onto the plain, lying on whatever the plain is
+                // -- a boulder in the middle of a meadow, which everywhere
+                // else is the one thing a boulder must not be, and here is
+                // the sign of where the ice has been.
+                let erratic = !on_shore && self.erratic_here(gx, gz) && {
+                    let column = columns.at(lx, lz);
+                    column.height > SEA_LEVEL + 2 && column.height >= column.water && column.slope < BANK_SLOPE
+                };
+                if !on_shore && !erratic && (!roll.is_multiple_of(self.boulder_spacing()) || !self.boulder_ground_here(columns, lx, lz)) {
                     continue;
                 }
                 let root = columns.at(lx, lz);
-                let stone = if root.rock == BLOCK_GRANITE {
+                let stone = if erratic || root.rock == BLOCK_GRANITE {
                     BLOCK_GRANITE
                 } else {
                     crate::ground::rubble_of(root.rock, crate::ground::Form::Cobble)
@@ -10164,6 +10661,11 @@ fn broken_course(hash: u32) -> i32 {
                         continue;
                     }
                     put_block(blocks, lx + dx, column.height + 1, lz + dz, stone, false);
+                    // An erratic stands a head high at its middle: a block the
+                    // size of a hut, not a stone in the grass.
+                    if erratic && (dx, dz) == (0, 0) {
+                        put_block(blocks, lx, column.height + 2, lz, stone, false);
+                    }
                 }
             }
         }
@@ -10561,10 +11063,20 @@ fn broken_course(hash: u32) -> i32 {
                 // wood; a maple wood would be another biome to walk
                 // between. Only over plain oak leaves, so an apple tree
                 // stays an apple tree.
+                //
+                // **A desert poplar by the water in dry country**, where the
+                // gallery would otherwise be an oak wood (`lie::poplar_at`):
+                // only over plain oak leaves, so an apple tree stays one, and
+                // only a broadleaf's shape, in the willow's bark. Asked before
+                // the maple, which a desert gallery -- a forest to the biome --
+                // grew one crown in five of: red crowns along the Tarim.
+                let poplar = kind == TreeKind::Broadleaf && wood.1 == BLOCK_LEAVES && self.poplar_at(gx, gz, ground);
                 let maple = biome == Biome::Forest
+                    && !poplar
                     && wood.1 == BLOCK_LEAVES
                     && hash2(self.wrap_x(gx), gz, self.seed.wrapping_add(0x3A91E)).is_multiple_of(MAPLE_SHARE);
                 let wood = if maple { (BLOCK_LOG, BLOCK_MAPLE_LEAVES) } else { wood };
+                let wood = if poplar { (crate::types::BLOCK_WILLOW_LOG, crate::types::BLOCK_POPLAR_LEAVES) } else { wood };
                 // **An apple tree is an orchard tree**: a short trunk and a
                 // low, wide, round crown, whatever wood it stands in. "яблони
                 // сделай нормального размера": it was drawn as the wood's own
@@ -10583,6 +11095,9 @@ fn broken_course(hash: u32) -> i32 {
                     ((shortest, tallest), canopy)
                 };
                 let variant = hash2(self.wrap_x(gx), gz, self.seed.wrapping_add(0x7A11));
+                // A turanga stands eight to fourteen blocks, whatever the
+                // country's own trees are (`lie::POPLAR_TRUNK`).
+                let trunk_range = if poplar { lie::POPLAR_TRUNK } else { trunk_range };
                 let (shortest, tallest) = trunk_range;
                 let span = (tallest - shortest + 1).max(1) as u32;
                 let trunk = shortest + (variant % span) as i32;
@@ -12078,6 +12593,15 @@ fn build_column_tile(gen: &WorldGen, tx: i32, tz: i32) -> ColumnTile {
             let tor = height > water && gen.on_a_tor(gx, gz);
             if tor {
                 surface = Surface { top: BLOCK_COBBLESTONE, filler: BLOCK_STONE, soil: 1 };
+            }
+            // **A moraine, a lava flow, a cinder cone, a black beach**
+            // (`glacial`, `volcanoes`): what the ice and the volcanoes laid
+            // there, over the biome's own ground. Dry ground and the beach
+            // only; the bed of the water is the water's.
+            if height >= water.min(SEA_LEVEL) && gen.ice_and_fire() {
+                if let Some(laid) = gen.volcanic_surface(gx, gz, surface).or_else(|| gen.glacial_surface(gx, gz)) {
+                    surface = laid;
+                }
             }
             let clay_bed = if tor { 0 } else { gen.clay_bed(gx, gz, height, water, uphill, biome) };
             // The soil over it cut back to a skin, so the band is within

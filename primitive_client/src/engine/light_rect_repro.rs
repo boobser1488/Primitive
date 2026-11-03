@@ -23,7 +23,7 @@
 //! `OWNER_SAVE` names), not the seed's.
 
 use super::*;
-use primitive_shared::worldgen::{PlanetSize, Preset, Scale, WorldOrigin, Zone};
+use primitive_shared::worldgen::{Edition, PlanetSize, Preset, Scale, WorldOrigin, Zone};
 
 const SEED: u32 = 424833833;
 /// The owner's feet, as F3 printed them.
@@ -32,7 +32,7 @@ const FEET: (f32, f32, f32) = (-5.5, 72.5, -1.2);
 /// The owner's world as its `world.toml` and `origin.txt` say -- see
 /// `surfacing_repro::owners_world`.
 fn owners_world() -> WorldGen {
-    let origin = WorldOrigin { planet_origin: (20037632, 0), origin_degrees: 45, landed: None };
+    let origin = WorldOrigin { planet_origin: (20037632, 0), origin_degrees: 45, landed: None, edition: Edition::Waves };
     WorldGen::with_origin(SEED, Preset::Test, Zone::Temperate, Scale::Planet, PlanetSize::Earth, origin)
 }
 

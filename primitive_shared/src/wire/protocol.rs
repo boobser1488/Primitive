@@ -812,7 +812,15 @@ pub type PlayerId = u64;
 /// message reads a variant it has never heard of; an 86 client draws a
 /// crouched player standing, which is wrong and harmless, and never hears a
 /// whistle.
-pub const PROTOCOL_VERSION: u32 = 87;
+///
+/// **88: the planet's edition** -- `WorldOrigin::edition` appended, so
+/// `Welcome::origin` says whether the world's rivers are the drainage
+/// networks and its rock laid by province (`worldgen::Edition`). An 87 client
+/// would read the edition's byte as the end of the message and draw the
+/// first edition's rivers under the server's, every new world's water a
+/// block off where the server says it is. It was 87 on its own branch; 87
+/// went to the whistle, which reached the main line first.
+pub const PROTOCOL_VERSION: u32 = 88;
 
 /// The longest frame a server reads from a client once the line is sealed.
 ///

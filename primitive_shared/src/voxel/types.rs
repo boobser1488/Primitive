@@ -1746,6 +1746,28 @@ pub const BLOCK_BUSH_LEAVES: BlockId = 180;
 /// rather than walked into (`is_canopy`), broken by hand and given back.
 pub const BLOCK_ACACIA_LEAVES: BlockId = 195;
 
+/// **A desert poplar's crown** (Populus euphratica, the turanga): small
+/// grey-green leaves, the gallery tree of dry country's rivers -- the Tarim's,
+/// the Amu Darya's, the Euphrates' -- where the steppe and the desert grew
+/// an oak along every watercourse (`worldgen::lie`, `WorldGen::poplar_at`).
+///
+/// **One id, on the willow's timber.** The poplar and the willow are one
+/// family, soft pale wood split from the same kind of furrowed grey bark,
+/// and its trunk and boughs are the willow's (`branches::bark_for`). A wood of
+/// its own -- a log, planks, pegged planks, a twig and a bough -- would be
+/// five ids more of a ten-bit space with about a hundred left, for timber no
+/// one builds with differently. Its crown has to be its own for the
+/// acacia's reason: the oak's leaf is foliage, tinted to straw in the dry
+/// corner of the climate, and a gallery the colour of the desert round it
+/// is no gallery.
+///
+/// **Deciduous**: it turns gold in autumn, which is what a turanga wood is
+/// known for, and stands bare in winter.
+///
+/// Numbered in the planet generator's room (940..959, `BLOCK_CRACKED_TURF`'s
+/// note), as the tree belongs to its river galleries.
+pub const BLOCK_POPLAR_LEAVES: BlockId = 940;
+
 /// **A termite mound: a spire of sun-baked red earth on the savanna.**
 ///
 /// A block of its own because no block in the game reads as one.
@@ -5668,6 +5690,8 @@ pub const ALL_BLOCK_IDS: &[(BlockId, &str)] = &[
     // `BLOCK_ACACIA_LEAVES` and `BLOCK_TERMITE_MOUND`.
     (BLOCK_ACACIA_LEAVES, "acacia_leaves"),
     (BLOCK_TERMITE_MOUND, "termite_mound"),
+    // The desert poplar's crown. See `BLOCK_POPLAR_LEAVES`.
+    (BLOCK_POPLAR_LEAVES, "poplar_leaves"),
     // The forest's maple. See `BLOCK_MAPLE_LEAVES`.
     (BLOCK_MAPLE_LEAVES, "maple_leaves"),
     // The savanna's bare ground. See `BLOCK_SANDY_SOIL`.
@@ -6191,8 +6215,9 @@ pub const PLACEABLE_BLOCKS: &[BlockId] = &[
     // mound is absent on the grass block's terms: breaking one gives
     // clay, so there is never a mound in a pack to put down.
     BLOCK_ACACIA_LEAVES,
-    // ...and the maple's, on the same terms.
+    // ...and the maple's and the desert poplar's, on the same terms.
     BLOCK_MAPLE_LEAVES,
+    BLOCK_POPLAR_LEAVES,
     // Sandy soil, on dirt's terms: ground you dug up and can put back.
     BLOCK_SANDY_SOIL,
     // Dry grass, on the tuft's terms: pulled up and put back, on dry ground.
@@ -8427,7 +8452,7 @@ pub fn density(id: BlockId) -> f32 {
         BLOCK_FIBER | BLOCK_LEAF_HANDFUL | BLOCK_CORD | BLOCK_TALL_GRASS | BLOCK_DRY_GRASS | BLOCK_WOOL | BLOCK_FEATHER
         | BLOCK_STRAW_BED | BLOCK_LEAN_TO | BLOCK_LEAVES | BLOCK_BIRCH_LEAVES | BLOCK_APPLE_LEAVES
         | BLOCK_FIR_NEEDLES | BLOCK_SAXAUL_LEAVES | BLOCK_PINE_NEEDLES | BLOCK_WILLOW_LEAVES
-        | BLOCK_BUSH_LEAVES | BLOCK_ACACIA_LEAVES | BLOCK_MAPLE_LEAVES | BLOCK_NEST | BLOCK_NEST_EGGS
+        | BLOCK_BUSH_LEAVES | BLOCK_ACACIA_LEAVES | BLOCK_MAPLE_LEAVES | BLOCK_POPLAR_LEAVES | BLOCK_NEST | BLOCK_NEST_EGGS
         // Cotton is the most air-in-a-shape thing there is, and a bolt of
         // dry cloth floats until it soaks -- which `items` does not model.
         | BLOCK_WILD_COTTON | BLOCK_COTTON_PLANT | BLOCK_COTTON_RIPE | BLOCK_COTTON
@@ -9636,6 +9661,7 @@ pub fn is_canopy(id: BlockId) -> bool {
             | BLOCK_APPLE_LEAVES_FRUIT
             | BLOCK_ACACIA_LEAVES
             | BLOCK_MAPLE_LEAVES
+            | BLOCK_POPLAR_LEAVES
             | BLOCK_PALM_FRONDS
             | BLOCK_PALM_COCONUTS
     )
@@ -9654,6 +9680,7 @@ pub fn deciduous(id: BlockId) -> bool {
             | BLOCK_BIRCH_LEAVES
             | BLOCK_MAPLE_LEAVES
             | BLOCK_WILLOW_LEAVES
+            | BLOCK_POPLAR_LEAVES
             | BLOCK_APPLE_LEAVES
             | BLOCK_APPLE_LEAVES_FRUIT
             | BLOCK_BUSH_LEAVES

@@ -1895,6 +1895,7 @@ pub(super) fn wooded(world: &dyn BlockWorld, x: f32, ground: i32, z: f32) -> boo
                         | BLOCK_APPLE_LEAVES_FRUIT
                         | BLOCK_ACACIA_LEAVES
                         | primitive_shared::types::BLOCK_MAPLE_LEAVES
+                        | primitive_shared::types::BLOCK_POPLAR_LEAVES
                         // **...and a palm**, whose trunk is a *branch* to
                         // every rule in the game (`types::is_branch`) and
                         // whose crown is fronds rather than leaves -- so

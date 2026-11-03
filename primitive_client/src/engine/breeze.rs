@@ -507,11 +507,14 @@ impl Breeze {
             (types::BLOCK_BIRCH_LEAVES, true) => [0.86, 0.70, 0.20],
             (types::BLOCK_MAPLE_LEAVES, true) if pick < 0.6 => [0.80, 0.26, 0.10],
             (types::BLOCK_MAPLE_LEAVES, true) => [0.90, 0.52, 0.12],
+            // A turanga wood in autumn is gold from end to end.
+            (types::BLOCK_POPLAR_LEAVES, true) => [0.90, 0.72, 0.18],
             (_, true) if pick < 0.4 => [0.62, 0.42, 0.14],
             (_, true) if pick < 0.75 => [0.74, 0.58, 0.18],
             (_, true) => [0.48, 0.32, 0.13],
             (types::BLOCK_BIRCH_LEAVES, false) => [0.46, 0.60, 0.22],
             (types::BLOCK_WILLOW_LEAVES, false) => [0.44, 0.56, 0.26],
+            (types::BLOCK_POPLAR_LEAVES, false) => [0.50, 0.58, 0.42],
             (_, false) => [0.33, 0.50, 0.18],
         };
         [base[0] * tone, base[1] * tone, base[2] * tone]
@@ -598,6 +601,7 @@ pub fn sheds(block: BlockId) -> bool {
             | types::BLOCK_APPLE_LEAVES
             | types::BLOCK_APPLE_LEAVES_FRUIT
             | types::BLOCK_ACACIA_LEAVES
+            | types::BLOCK_POPLAR_LEAVES
     )
 }
 

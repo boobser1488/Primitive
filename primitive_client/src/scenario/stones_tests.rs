@@ -19,14 +19,39 @@ use primitive_shared::types as t;
 
 /// The owner's world, as its `world.toml` names it: the seed, the Earth and
 /// the place he landed.
+///
+/// **In the edition it was made in.** A world with no folder is made now,
+/// in the newest edition (`world::planet_gen`), and the newest moves the
+/// coast and lays ice and fire on the country -- the outcrop was not where
+/// the owner stood, and this found 0 stones. His world was laid before
+/// there were editions, so its origin file says nothing of one and it is
+/// drawn in the first: a folder is given here with exactly that file, laid
+/// the way his was (`WorldGen::laid_new_in`).
 fn owners_world() -> Scenario {
+    use primitive_shared::worldgen::{Edition, PlanetSize, Preset, Scale, WorldGen, Zone};
+    let (seed, landing) = (3_140_039_379, (45.53168487548828, 72.18487548828125));
+    let origin = WorldGen::laid_new_in(Edition::Waves, seed, Preset::Normal, Zone::Temperate, Scale::Planet, PlanetSize::Earth, Some(landing))
+        .origin();
+    let dir = std::env::temp_dir().join(format!("primitive-owners-outcrop-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("a scratch world folder");
+    let (x, z) = origin.planet_origin;
+    let (latitude, longitude) = origin.landed.expect("a landed world");
+    std::fs::write(
+        dir.join("origin.txt"),
+        format!("{x} {z} {}
+{latitude:?} {longitude:?}
+", origin.origin_degrees),
+    )
+    .expect("the origin written");
     let mut s = Scenario::with(primitive_server::settings::ServerSettings {
-        world_seed: 3_140_039_379,
-        world_preset: primitive_shared::worldgen::Preset::Normal,
-        world_zone: primitive_shared::worldgen::Zone::Temperate,
-        world_scale: primitive_shared::worldgen::Scale::Planet,
-        world_planet: primitive_shared::worldgen::PlanetSize::Earth,
-        world_landing: Some((45.53168487548828, 72.18487548828125)),
+        world_seed: seed,
+        world_preset: Preset::Normal,
+        world_zone: Zone::Temperate,
+        world_scale: Scale::Planet,
+        world_planet: PlanetSize::Earth,
+        world_landing: Some(landing),
+        world_dir: dir.to_string_lossy().into_owned(),
         ..scenario_settings()
     });
     s.seconds(1.0);

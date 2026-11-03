@@ -918,8 +918,19 @@ impl WorldGen {
     /// a river is not a reason to land somewhere else. Measured in a test
     /// build: a polar landing of a few hundred columns took 3.3 s through
     /// `height_on_planet`.
+    ///
+    /// **The ground as it was laid, without the ice's work and the
+    /// volcanoes'** (`laid_land`, not `land_before_rivers`): since the
+    /// searches ask in the edition the world is drawn in, every column read
+    /// also judged a cirque's site, a moraine's three samples of the ice and
+    /// the cones round it -- and the Earth-sized planet's landing at 72°
+    /// south went from inside its second to 1.1 s. None of them moves a
+    /// coast, which is all a search asks: a moraine lies on land, a cirque
+    /// is cut into a range forty blocks up, and a cone out of the sea is an
+    /// island, which no search lands on. The same number in every older
+    /// edition, where the two are one.
     pub(super) fn coarse_ground(&self, x: i32, z: i32) -> i32 {
-        self.with_exact_slow(x, z, || self.land_before_rivers(x, z).0.round() as i32)
+        self.with_exact_slow(x, z, || self.laid_land(x, z).0.round() as i32)
     }
 }
 
@@ -1110,7 +1121,7 @@ pub(super) const POLAR_CAP: (f64, f64) = (76.0, 80.0);
 /// How high the ice stands over the sea at the pole, in blocks. The sheet
 /// rises from the cap's edge to the pole, so walking toward it is a long
 /// climb into wind, not a wall.
-const ICE_DOME: f64 = 36.0;
+pub(super) const ICE_DOME: f64 = 36.0;
 
 /// How deep the ice of the sheet goes under its snow, in blocks
 /// (`Biome::IceSheet`'s soil). Deep enough that a hole dug for shelter is a
@@ -1475,8 +1486,8 @@ impl WorldGen {
     /// (`land_biome`), so a ridge of sand never stands in a savanna.
     pub(super) fn sand_sea_exact(&self, gz: i32, fields: &[f64; super::scale::SLOW_FIELDS]) -> f64 {
         use super::scale::{
-            COAST_SHARE, INTERIOR_SHARE, INTERIOR_SPAN, RAIN_REGIONAL, SLOW_BASIN, SLOW_HIGHLAND, SLOW_RAIN, SLOW_SHADOW,
-            SLOW_WEATHER, WEATHER_REGIONAL,
+            COAST_SHARE, INTERIOR_SHARE, INTERIOR_SPAN, RAIN_REGIONAL, SLOW_BASIN, SLOW_HIGHLAND, SLOW_RAIN, SLOW_SEA_WARMTH,
+            SLOW_SEA_WET, SLOW_SHADOW, SLOW_WEATHER, WEATHER_REGIONAL,
         };
         let degrees = self.degrees_north(gz);
         // The rain, as `humidity` reads it with the local lobes at their mean
@@ -1488,6 +1499,16 @@ impl WorldGen {
             - fields[SLOW_SHADOW];
         let warmth = super::LATITUDE_WEIGHT * super::along_latitude(&super::WARMTH_BY_LATITUDE, degrees)
             + (1.0 - super::LATITUDE_WEIGHT) * WEATHER_REGIONAL * fields[SLOW_WEATHER];
+        // **And the sea's currents**, in the `Catchments` edition only
+        // (`gyres`): the fog desert of a cold current is a sand sea's country
+        // -- the Namib's dunes run down to the surf. Not added in any other
+        // edition, where both fields are nought and the sum would be the
+        // same number by luck rather than by construction.
+        let (rain, warmth) = if self.catchments() {
+            (rain + fields[SLOW_SEA_WET], warmth + fields[SLOW_SEA_WARMTH])
+        } else {
+            (rain, warmth)
+        };
         // Drier still where it is not hot (`SAND_COOL`).
         let cool = 1.0 - smoothstep(SAND_HEAT.0, SAND_HEAT.1, warmth);
         let dry = smoothstep(SAND_SEA.0, SAND_SEA.1, rain + SAND_COOL * cool);
@@ -1807,6 +1828,13 @@ impl WorldGen {
     /// to hold its lines to it.
     pub fn planet_great_river_rows(&self, columns: usize, rows: usize, which: &[usize]) -> Option<Vec<f32>> {
         let lap = self.lap()?;
+        // **A planet of the `Catchments` edition has no field to trace**: its
+        // great rivers are a graph's links (`trunks`), and a field read off
+        // them would be a promise of lines the chart cannot keep. No lines,
+        // as for a planet whose waves are too close to draw.
+        if self.catchments() {
+            return None;
+        }
         let (columns, rows) = (columns.max(1), rows.max(1));
         let order = self.river_orders().first()?;
         let blocks_per_cell = f64::from(lap.circumference()) / columns as f64;

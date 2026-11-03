@@ -278,12 +278,15 @@ impl WorldGen {
         }
         let tall = RANGE_LOW + RANGE_SPAN * highland;
         let strike = self.range_strike();
+        // How much of the range lay under the ice (`glacial`): its ravines
+        // are troughs by as much. Nought in every older edition.
+        let ice = self.glaciation_at(gx, gz, highland);
         let mut relief = Relief::default();
         for (strength, angle, salt) in [(first, strike, 0.0), (second, strike + SECOND_STRIKE, 5_011.0)] {
             if strength <= 0.0 {
                 continue;
             }
-            let one = self.range_system(lap, gx, gz, angle, salt);
+            let one = self.range_system(lap, gx, gz, angle, salt, ice);
             relief.height = relief.height.max(one.height * strength * tall);
             relief.massif = relief.massif.max(one.massif * strength);
             relief.piedmont = relief.piedmont.max(one.piedmont * strength);
@@ -292,7 +295,7 @@ impl WorldGen {
     }
 
     /// One system of ranges at one strike, 0 .. 1 of its height.
-    fn range_system(&self, lap: Lap, gx: i32, gz: i32, angle: f64, salt: f64) -> Relief {
+    pub(super) fn range_system(&self, lap: Lap, gx: i32, gz: i32, angle: f64, salt: f64, ice: f64) -> Relief {
         let (sin, cos) = angle.sin_cos();
         let circumference = f64::from(lap.circumference());
         let (x, z) = (f64::from(gx).rem_euclid(circumference), f64::from(gz));
@@ -333,7 +336,16 @@ impl WorldGen {
         let along = lap.closed_wavenumber(cos / SPUR_SPACING) * x - z * sin / SPUR_SPACING + SPUR_WANDER * wander;
         let ravine = 0.5 - 0.5 * (TAU * along).cos();
         let flank = smoothstep(0.04, 0.35, u) * smoothstep(1.0, 0.7, u);
-        let cut = 1.0 - RAVINE_DEPTH * flank * ravine * ravine;
+        // **Under ice a ravine is a trough** (`glacial::trough`): the squared
+        // wave is a rounded V, the ramp a flat floor across a third of the
+        // spacing between walls a tenth wide, the spurs between truncated --
+        // and cut deeper, as a glacier overdeepens what it fills. Rejected: a
+        // power of the wave instead of the ramp, which flattens the floor only
+        // by flattening the walls with it, and a U is the walls.
+        let fold = ravine * ravine;
+        let profile = fold + (super::glacial::trough(ravine) - fold) * ice;
+        let depth = RAVINE_DEPTH * (1.0 + super::glacial::TROUGH_DEEPER * ice);
+        let cut = 1.0 - depth * flank * profile;
         // The rock of the crest: the old crease field, on the massif only,
         // where its knolls are peaks on a line and not a net on a plain.
         let rock = 0.78 + 0.32 * self.ridges(gx, gz).powi(2);
@@ -496,7 +508,11 @@ impl WorldGen {
         // The rivers and the great rivers: the orders that have to reach the
         // sea. A brook runs only near the river it feeds and rises in the hills
         // like a brook (`landforms::tributary_reach`).
-        for order in self.river_orders().iter().filter(|order| order.feeds.is_none()) {
+        // **Not the drainage networks** (`catchments`): their links fall with
+        // the broad country, ranges and all, so a network never has a range to
+        // cross -- and its graph is laid on this very ground, which a gap read
+        // off the graph would be a circle.
+        for order in self.river_orders().iter().filter(|order| order.feeds.is_none() && order.catchment.is_none()) {
             let floor = order.half_width * GAP_FLOOR;
             let reach = floor + order.half_width * GAP_WALL;
             let field = self.river_field(order, x, z);
@@ -512,6 +528,13 @@ impl WorldGen {
             gap = gap.max(smoothstep(reach, floor, field.abs() / slope));
         }
         gap
+    }
+
+    /// How high a range's crest stands over the country at a highland, the
+    /// belt's uplift under it: what the ice line is read against
+    /// (`glacial::ICE_LINE`).
+    pub(super) fn range_crest(&self, highland: f64) -> f64 {
+        RANGE_LOW + RANGE_SPAN * highland + self.belt_uplift(highland)
     }
 
     /// How much a mountain belt lifts its country. See `BELT_UPLIFT`.
