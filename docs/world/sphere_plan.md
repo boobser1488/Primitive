@@ -561,6 +561,106 @@ keeps well clear of the continents. On the walked map the continents
 are whole on home's side of the cut. The walked map's own left and
 right edges are the picture's, not a cut.
 
+### Step 4, 2026-11-03 (`globe-server`)
+
+What 4 did:
+
+- **The seam is kept** (`SeamPath`, `WorldOrigin::seam`). The search's
+  path is whole cells that lean at most four a row, so it is kept exactly
+  as the first row's column and a lean of four bits a row: 98 bytes, and
+  `Seam::of` rebuilds every longitude to the bit. It is the fourth line of
+  `origin.txt` (`seam <north> <drowned> <179 digits>`, after `edition
+  globe`), and `WorldGen::with_origin` takes it. A generator built from a
+  file or a `Welcome` never searches (`seam()` answers the kept one first).
+  A globe file without the line finds the seam once and writes it back.
+  A seam line that does not parse is no origin, as an unknown edition is.
+  `a_globe_world_reads_its_seam_back_from_its_origin_file` uses a seam
+  straight down a meridian, which no search would lay, so a search would
+  be seen.
+- **Protocol 89**: `WorldOrigin::seam` appended. `Welcome::origin` is now
+  boxed: inline, the seam made every queued `ServerMessage` 272 bytes, and
+  clippy said so (`large_enum_variant`). The bytes on the wire are the
+  same either way. The edition already rode in `WorldOrigin` (88).
+- **The anticheat stops a body at the poles** (`Wrap::poles`, a quarter of
+  the equator's lap either side of it). It is a wall, not a kick: the move
+  is refused with the last place as the correction and nothing on the
+  score. The per-row x was already judged in the row's ring
+  (`rings_about_home` through `World::wrap`). A walk over a globe's date
+  line at sixty degrees is checked
+  (`walking_over_a_globes_date_line_at_sixty_degrees_is_never_flagged`).
+- **The landing searches read the ball** on a globe: the mark through
+  `column_at`, every column kept as found (`landed_x`), `settled_near_zone`
+  starting from longitude nought's column of its row. Under the search no
+  seam is asked for (`without_seam`): every origin the search looks from is
+  another seam key, and each would have paid a whole search.
+- `ServerSettings::world_edition`, so a scenario's server can make a globe
+  while `PRIMITIVE_EDITION` (one value a process) stays unset.
+- `WorldGen::seam_x`: the cut of a row in world x, for the raft scenario.
+
+**Seam cost, measured, not cut.** `--profile quick`, Small: 8.9, 12.7 and
+12.2 s for seeds 1, 2 and 1337 on a quiet run; 15.9 s for seed 1 with
+another agent building. It is now paid once in a world's life, when the
+server writes the new world's origin, and never by a client or a reopened
+world. Two ways to make the search itself cheaper were weighed (written at
+`seam_land`):
+
+- a deep-sea screen (the coast spline's base 12 under the sea read as sea
+  without laying the ground) halved it, 15.9 to 7.7 s, but drew 66 cells
+  of land as sea on seed 1, and on seed 2 a column it called deep stands at
+  81. Rejected: a seam that can miss an island is no seam.
+- a coarser grid widens the kilometre's margin by two cells and saves
+  nothing on the large planets, where a degree is already 111 km.
+
+**Left for after 4:**
+
+- The search itself is still 9-16 s of quick on Small; on the Earth it is
+  unmeasured. A screen that is safe would need the volcanoes' and the ice's
+  bounds as well as the coast's.
+- The client draws no wall at the poles; the server's correction is the
+  only one (step 5).
+
+**Distances across rows by the range's edge** (`Wrap::kept_east_of`). The
+step 5 agent found that `east_of` and `beside` were off by the difference
+of two rings for two kept positions in different rows near the range's
+edge. For example, a body walked past a short ring's end is kept a ring
+west, but its step north into a longer ring is kept where it was walked.
+`kept_east_of` also tries each end a ring of its own row either way and
+keeps the nearest pair, as the client's own fix does. `beside` goes through
+it on a globe. The six server callers now use it: the anticheat's move,
+fence and reach, the whistle, the horse's carry and the raft's carry.
+`two_positions_in_different_rows_by_the_range_edge_are_as_far_apart_as_they_are`
+checks this. Cylinders are bit for bit as before.
+
+**Scenarios** (`primitive_client/src/scenario/globe_tests.rs`, Small
+globe, seed 4242, `ServerSettings::world_edition`), debug build, three at
+once, with a `cargo` build running beside them for most of the runs:
+
+| scenario | runs | green |
+|---|---|---|
+| `a_raft_crosses_the_seam_and_its_rider_never_jumps` | 9 | 9 (largest step in a frame 0.03 blocks; the seam at x = -15 920) |
+| `two_players_either_side_of_a_globes_date_line_see_each_other_and_the_same_ground` (45°) | 9 | 7 |
+| the cylinder's own two-player scenario, alongside | 9 | 9 |
+| `walking_east_round_the_eightieth_parallel_comes_home_in_a_fifth_of_the_equators_walk` | ignored | red |
+
+The 20 runs were stopped at 9 when the time box ran out. The globe
+two-player scenario failed 2 of 9 under that load. Its failure message was
+not kept, and the cause has not been looked into.
+
+The eightieth parallel's ring is right: 11 360 blocks, 0.173 of the
+equator, cos φ to a chunk at the row's middle. The leg that teleports past
+the date line (x = 5 720 on a ring of 11 360) never comes back to the
+harness: `stand_at` waits for `expected_move` and `world_ready` and times
+out. A teleport a quarter of a ring that does not cross the line works.
+This is either the harness's unwrap of a teleport past a globe's line or
+chunk streaming there. It is ignored with that reason.
+
+**Not run in the time box:** `a_new_globe_on_every_size_of_planet_wakes_its_player_on_dry_ground_with_nothing_floating_round_them`.
+It finds an Earth globe's seam in a debug build, an unmeasured cost. The
+shared crate's tests were not rerun after the landing change either.
+Clippy over the workspace is silent, and the wire gate, `primitive_server`'s
+origin, anticheat, horse and raft tests and `bad_engine_core`'s wrap tests
+are green.
+
 ### Step 1, 2026-11-03 (`globe-rings`)
 
 `Wrap::rings` and `Row` are in `bad_engine_core::wrap`; every call site takes

@@ -593,7 +593,7 @@ impl AntiCheat {
         // a correction, and nothing added to the score -- the client was
         // honest, only late.
         if let Some(fence) = self.fence {
-            if (wrap.east_of(fence.0, x, Row::of(z)) as f32).hypot((z - fence.2) as f32) > TELEPORT_FENCE {
+            if (wrap.kept_east_of(fence.0, Row::of(fence.2), x, Row::of(z)) as f32).hypot((z - fence.2) as f32) > TELEPORT_FENCE {
                 return Verdict::Reject {
                     reason: "sent from before the teleport".to_string(),
                     correction: Some(fence),
@@ -633,7 +633,7 @@ impl AntiCheat {
         // is from the east end of the range to the west end, a lap in the
         // numbers and a stride on the ground. Measured the long way it was
         // a teleport of forty million blocks and a kick at the seam.
-        let dx = wrap.east_of(px, x, Row::of(z)) as f32;
+        let dx = wrap.kept_east_of(px, Row::of(pz), x, Row::of(z)) as f32;
         let dy = (y - py) as f32;
         let dz = (z - pz) as f32;
         let horizontal = (dx * dx + dz * dz).sqrt();
@@ -1017,7 +1017,7 @@ impl AntiCheat {
             let ex = px;
             let ey = py + f64::from(EYE_HEIGHT);
             let ez = pz;
-            let dx = self.wrap.east_of(ex, f64::from(gx) + 0.5, Row::of_block(gz)) as f32;
+            let dx = self.wrap.kept_east_of(ex, Row::of(ez), f64::from(gx) + 0.5, Row::of_block(gz)) as f32;
             let dy = (f64::from(gy) + 0.5 - ey) as f32;
             let dz = (f64::from(gz) + 0.5 - ez) as f32;
             let distance = (dx * dx + dy * dy + dz * dz).sqrt();

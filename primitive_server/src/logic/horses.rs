@@ -553,7 +553,7 @@ pub(crate) fn tick(
                 // and a lap taken off what the walk is billed for would
                 // be a free lap of walking for the anticheat to miss.
                 primitive_shared::geometry::narrow((
-                    ctx.world.wrap().east_of(before.0, saddle[0], primitive_shared::wrap::Row::of(saddle[2])),
+                    ctx.world.wrap().kept_east_of(before.0, primitive_shared::wrap::Row::of(before.2), saddle[0], primitive_shared::wrap::Row::of(saddle[2])),
                     saddle[1] - before.1,
                     saddle[2] - before.2,
                 )),

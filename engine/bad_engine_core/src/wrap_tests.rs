@@ -355,3 +355,48 @@ fn a_plane_and_a_cylinder_wrap_exactly_as_they_did() {
         assert!(!w.is_globe());
     }
 }
+
+/// **Two positions in different rows by the range's edge are as far apart
+/// as they are** (`Wrap::kept_east_of`, `Wrap::beside`): a body walked east
+/// past the end of a short ring is kept a ring west, and its next step,
+/// north into a longer ring, is kept where it was walked. The two are a
+/// stride apart, not the two rings' difference -- and a cylinder measures
+/// exactly as it did.
+#[test]
+fn two_positions_in_different_rows_by_the_range_edge_are_as_far_apart_as_they_are() {
+    let w = Wrap::rings_about_home(65_536, 0, 0);
+    // Rows north of the equator, each pair a short ring north of a longer.
+    let mut checked = 0;
+    for r in -700..-100 {
+        let (short, long) = (Row(r), Row(r + 1));
+        let (a, b) = (w.ring(short).unwrap(), w.ring(long).unwrap());
+        if a >= b {
+            continue;
+        }
+        // Walked to three short of the long ring's east end: past the short
+        // ring's, so kept a ring west there, and inside the long one.
+        let walked = f64::from(w.west(long) + b) - 3.0;
+        if walked < f64::from(w.west(short) + a) {
+            // The two ends a chunk apart or less: no ground between them.
+            continue;
+        }
+        let from = w.wrap(walked, short);
+        let to = w.wrap(walked + 0.25, long);
+        assert!((from - walked).abs() > 1.0 && (to - walked - 0.25).abs() < 1e-9, "row {r}: walked {walked} kept {from} and {to}");
+        let east = w.kept_east_of(from, short, to, long);
+        assert!((east - 0.25).abs() < 1e-9, "row {r}: a quarter-block step north measured {east} (rings {a} and {b})");
+        let back = w.kept_east_of(to, long, from, short);
+        assert!((back + 0.25).abs() < 1e-9, "row {r}: the step back measured {back}");
+        let moved = w.beside((from, 0.0, f64::from(r) * 16.0 + 8.0), (to, 0.0, f64::from(r + 1) * 16.0 + 8.0));
+        assert!((moved.0 - (to - 0.25)).abs() < 1e-9, "row {r}: beside put it at {} for {to}", moved.0);
+        checked += 1;
+    }
+    assert!(checked > 20, "only {checked} pairs of rows of different rings");
+    // A cylinder is untouched.
+    let c = Wrap::round(65_536, -32_768);
+    for (from, to) in [(32_000.0, -32_700.0), (-5.0, 7.5), (32_767.0, -32_768.0)] {
+        assert_eq!(c.kept_east_of(from, Row(4), to, Row(9)).to_bits(), c.east_of(from, to, Row(9)).to_bits());
+        let p = (to, 1.0, 9.0 * 16.0);
+        assert_eq!(c.beside(p, (from, 0.0, 64.0)).0.to_bits(), c.near(to, Row(9), from).to_bits());
+    }
+}

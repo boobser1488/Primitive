@@ -409,10 +409,43 @@ impl Wrap {
         self.near(to, row, from) - from
     }
 
+    /// **How far east `to` is of `from`, each kept in its own row**: the
+    /// distance between two positions the server keeps, from a mover's last
+    /// place to its next, or from a player to what they reach for.
+    ///
+    /// `east_of` moves `to` by `to`'s ring and leaves `from` as it is kept.
+    /// On a globe that is wrong by the difference of the two rings when they
+    /// sit at opposite ends of their ranges: a body walked east past the end
+    /// of a short ring is kept a ring west, and a step north from there into
+    /// a longer ring is still inside *that* range and kept where it was
+    /// walked -- `east_of` measured the step as the two rings' difference,
+    /// forty-eight blocks at a chunk row in the temperate latitudes, and the
+    /// anticheat billed it as a teleport. So each end is also tried a ring
+    /// of its own row either way, and the nearest pair is the distance, as
+    /// the client measures its own (`kept_east_of` on the client's side).
+    /// Exactly `east_of` on a plane and a cylinder, where every ring is one.
+    pub fn kept_east_of(self, from: f64, from_row: Row, to: f64, row: Row) -> f64 {
+        let direct = self.east_of(from, to, row);
+        if self.equator.is_none() {
+            return direct;
+        }
+        let (ring, _) = self.row_lap(from_row);
+        [from - ring, from + ring].into_iter().map(|from| self.east_of(from, to, row)).fold(direct, |best, d| if d.abs() < best.abs() { d } else { best })
+    }
+
     /// A whole position moved to the copy nearest another: x through `near`
     /// in the position's own row, y and z as they are.
+    ///
+    /// **On a globe, the nearest of the pairs** (`kept_east_of`'s reason):
+    /// `to` is tried a ring of its own row either way too, and `p` is put
+    /// as far from `to` as the nearest pair is apart. Exactly `near` on a
+    /// plane and a cylinder.
     pub fn beside(self, p: (f64, f64, f64), to: (f64, f64, f64)) -> (f64, f64, f64) {
-        (self.near(p.0, Row::of(p.2), to.0), p.1, p.2)
+        let east = self.kept_east_of(to.0, Row::of(to.2), p.0, Row::of(p.2));
+        if self.equator.is_none() {
+            return (self.near(p.0, Row::of(p.2), to.0), p.1, p.2);
+        }
+        (to.0 + east, p.1, p.2)
     }
 
     /// `list`, and beside it a copy a lap over of everything in it within
