@@ -39,7 +39,7 @@ fn globe_measure_land_share_by_band() {
         let (mut land, mut cells) = ([0usize; 18], [0usize; 18]);
         let mut sphere_land = [0f64; 18];
         let mut took = Vec::new();
-        for seed in 1..=5u32 {
+        for seed in 1..=3u32 {
             let gen = planet(seed, size);
             let started = std::time::Instant::now();
             let map = gen.planet_overview(COLUMNS, ROWS).expect("a planet");
@@ -59,7 +59,7 @@ fn globe_measure_land_share_by_band() {
         let all_land: usize = land.iter().sum();
         let all_sphere: f64 = sphere_land.iter().sum();
         report += &format!(
-            "{size:?}, seeds 1-5, {COLUMNS}x{ROWS}; overview {:.2} s a seed (debug)\n band       land share   of all land: cylinder   on a ball\n",
+            "{size:?}, seeds 1-3, {COLUMNS}x{ROWS}; overview {:.2} s a seed (quick profile)\n band       land share   of all land: cylinder   on a ball\n",
             took.iter().sum::<f64>() / took.len() as f64
         );
         for band in 0..18 {
@@ -182,7 +182,7 @@ fn globe_measure_seam_census() {
         let km = |cells: u32| f64::from(cells) * cell / 1_000.0;
         report += &format!(
             "{size:?} ({} km a cell, sea eroded by {reach} cells): {free} of {} seeds have an open seam; \
-             the rest need a strait of {} cells (median {:.1} km, worst {:.1} km); overview {:.2} s a seed (debug)\n",
+             the rest need a strait of {} cells (median {:.1} km, worst {:.1} km); overview {:.2} s a seed (quick profile)\n",
             cell / 1_000.0,
             seeds(),
             if straits.is_empty() { "-".to_string() } else { format!("{:?}", straits) },
@@ -190,13 +190,16 @@ fn globe_measure_seam_census() {
             straits.last().map_or(0.0, |&s| km(s)),
             took / f64::from(seeds()),
         );
+        // As each size is done: the Earth alone is minutes of overviews.
+        println!("{}", report.lines().last().unwrap_or_default());
+        let _ = std::fs::write(out_dir().join("seam_census.txt"), &report);
     }
     println!("{report}");
     std::fs::write(out_dir().join("seam_census.txt"), &report).expect("write");
 }
 
 /// The baseline costs the globe will be measured against: a chunk, the
-/// overview, `landed_near` and the trunk lattice, in a debug build with
+/// overview, `landed_near` and the trunk lattice, in the quick profile, with
 /// the load written beside them in the plan.
 #[test]
 #[ignore = "a measurement, run by hand"]
@@ -223,9 +226,82 @@ fn globe_measure_baseline_costs() {
         let chunk = started.elapsed().as_secs_f64() * 1_000.0 / f64::from(made);
         report += &format!(
             "{size:?}: landed_near {landing:.2} s (with the generator built), trunk lattice {lattice:.2} s, \
-             {chunk:.0} ms a chunk ({made} chunks round the spawn), all debug\n"
+             {chunk:.0} ms a chunk ({made} chunks round the spawn), quick profile\n"
         );
     }
     println!("{report}");
     std::fs::write(out_dir().join("baselines.txt"), &report).expect("write");
+}
+
+/// **The shear of option (a) on Small, as a picture**: the planet drawn as
+/// a player would walk it on rings of their true length -- the sinusoidal
+/// projection, centred on the landing meridian -- with a dark line every
+/// fifteen degrees of shear (`λ·sin φ`, how far a meridian leans on the
+/// walked grid) and the home meridian in white. Home is never sheared; the
+/// further east or west and the further from the equator, the more a
+/// continent leans. And the numbers: how far the farthest land leans, and
+/// how far from home at 45° the lean passes ten degrees.
+#[test]
+#[ignore = "a measurement, run by hand"]
+fn globe_measure_shear_map_on_small() {
+    let (width, height) = (720usize, 360usize);
+    let gen = planet(1, PlanetSize::Small);
+    let lap = f64::from(PlanetSize::Small.circumference());
+    let (sx, sz) = gen.spawn_column();
+    let (_, home) = gen.coordinates_of(sx, sz).expect("a planet");
+    let map = gen.planet_overview(width, height).expect("a planet");
+    let mut picture = image::RgbImage::new(width as u32, height as u32);
+    let (mut worst, mut land, mut leaning) = (0f64, 0usize, [0usize; 3]);
+    for py in 0..height {
+        let latitude = 90.0 - (py as f64 + 0.5) * 180.0 / height as f64;
+        let (ring, sin) = (latitude.to_radians().cos(), latitude.to_radians().sin());
+        // A pixel's width in degrees of longitude on this ring.
+        let pixel = 360.0 / width as f64 / ring;
+        for px in 0..width {
+            // The walked x, as a share of the equator, from home.
+            let u = (px as f64 + 0.5) / width as f64 - 0.5;
+            let lambda = u / ring * 360.0;
+            if lambda.abs() > 180.0 {
+                continue;
+            }
+            let longitude = (home + lambda + 180.0).rem_euclid(360.0) - 180.0;
+            let column = (((longitude + 180.0) / 360.0 * width as f64) as usize).min(width - 1);
+            let cell = map.at(column, py);
+            let shear = (lambda * sin).abs();
+            let mut colour = cell.colour();
+            if cell.land {
+                land += 1;
+                worst = worst.max(shear);
+                for (at, limit) in [15.0, 30.0, 45.0].iter().enumerate() {
+                    if shear > *limit {
+                        leaning[at] += 1;
+                    }
+                }
+            }
+            if ((lambda * sin) / 15.0).floor() != (((lambda + pixel) * sin) / 15.0).floor() {
+                colour = [20, 20, 20];
+            }
+            if lambda.abs() < pixel / 2.0 {
+                colour = [255, 255, 255];
+            }
+            picture.put_pixel(px as u32, py as u32, image::Rgb(colour));
+        }
+    }
+    let path = out_dir().join("shear_small.png");
+    picture.save(&path).expect("png");
+    // At 45 degrees a lean of ten degrees is λ = 10 / sin 45 degrees of
+    // longitude, walked at cos 45 of the equator's pace.
+    let ten_at_45 = (10.0 / 45f64.to_radians().sin()) / 360.0 * lap * 45f64.to_radians().cos();
+    let share = |n: usize| 100.0 * n as f64 / land.max(1) as f64;
+    let report = format!(
+        "Small, seed 1, home at {home:.1} E: the farthest land leans {worst:.0} deg; of the land {:.0}% leans over 15 deg, \
+         {:.0}% over 30, {:.0}% over 45; at 45 N a lean of 10 deg is {:.1} km from home. Picture: {}\n",
+        share(leaning[0]),
+        share(leaning[1]),
+        share(leaning[2]),
+        ten_at_45 / 1_000.0,
+        path.display()
+    );
+    println!("{report}");
+    std::fs::write(out_dir().join("shear.txt"), &report).expect("write");
 }
