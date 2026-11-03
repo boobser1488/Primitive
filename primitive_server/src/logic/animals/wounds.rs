@@ -213,6 +213,9 @@ pub struct Pose {
     pub yaw: f32,
     /// `Species::half_extents` at its size: (across, up, along).
     pub half: (f32, f32, f32),
+    /// A bird with its wings out (`Attitude::Flying`): an arrow meets its
+    /// spread wings, not its folded ones (`flesh::lumps_aloft`).
+    pub aloft: bool,
 }
 
 impl Animal {
@@ -225,7 +228,7 @@ impl Animal {
         // put half the deer under the meadow and every arrow at its legs
         // into the turf.
         let centre = (self.position.0, self.position.1 + f64::from(self.frame().height * 0.5), self.position.2);
-        Pose { species: self.species, centre, yaw: self.yaw, half: (a * size, u * size, l * size) }
+        Pose { species: self.species, centre, yaw: self.yaw, half: (a * size, u * size, l * size), aloft: self.wings_open() }
     }
 }
 
@@ -277,15 +280,19 @@ impl Animals {
     /// is nine tenths air on a deer, and an arrow that stopped there hung in
     /// the air beside it for as long as it lived. The hit box is asked first
     /// only because it is one box and the body is a dozen, and the body is
-    /// inside it.
+    /// inside it -- standing. A bird on the wing is two blocks across its
+    /// spread wings and its hit box is the bird standing, so it is asked of
+    /// its body alone.
     pub fn arrow_meets(&self, from: (f64, f64, f64), to: (f64, f64, f64), except: Option<EntityId>) -> Option<(EntityId, f32)> {
         self.animals
             .iter()
             .filter(|a| a.health > 0.0 && Some(a.id) != except)
             .filter_map(|a| {
                 let pose = a.pose();
-                primitive_shared::archery::segment_meets_turned_box(from, to, pose.centre, pose.yaw, pose.half)?;
-                primitive_shared::flesh::meets(pose.species, from, to, pose.centre, pose.yaw, pose.half).map(|t| (a.id, t))
+                if !pose.aloft {
+                    primitive_shared::archery::segment_meets_turned_box(from, to, pose.centre, pose.yaw, pose.half)?;
+                }
+                primitive_shared::flesh::meets_posed(pose.species, from, to, pose.centre, pose.yaw, pose.half, pose.aloft).map(|t| (a.id, t))
             })
             .min_by(|a, b| a.1.total_cmp(&b.1))
     }

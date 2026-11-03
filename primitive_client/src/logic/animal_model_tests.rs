@@ -2950,12 +2950,14 @@ fn every_carcass_lies_on_its_torso_and_nothing_goes_under_the_floor() {
 /// model as it stands: every part drawn standing (`Gait::shown`), in the
 /// shared frame -- `(along, up, across)`, along toward the head, which is
 /// the model's -z (`posed_quads` turns `-z` to the facing) -- less any box
-/// wholly inside another, which no flight could meet first.
-fn flesh_of(species: Species) -> Vec<(primitive_shared::flesh::Lump, &'static str)> {
+/// wholly inside another, which no flight could meet first. `aloft` is the
+/// parts drawn on the wing instead: a bird's spread wings for its folded
+/// ones.
+fn flesh_of(species: Species, aloft: bool) -> Vec<(primitive_shared::flesh::Lump, &'static str)> {
     use primitive_shared::flesh::Lump;
     let lumps: Vec<_> = parts(species)
         .iter()
-        .filter(|part| part.gait.shown(false))
+        .filter(|part| part.gait.shown(aloft))
         .map(|part| {
             // `0.0 -` rather than `-`, so a part on the middle line is
             // written `0.0` and not `-0.0`.
@@ -2998,8 +3000,19 @@ fn flesh_table() -> String {
     );
     for &species in Species::ALL {
         text.push_str(&format!("    // {}\n    &[\n", species.name()));
-        for (lump, name) in flesh_of(species) {
+        for (lump, name) in flesh_of(species, false) {
             text.push_str(&format!("        l({:?}, {:?}), // {name}\n", lump.at, lump.half));
+        }
+        text.push_str("    ],\n");
+    }
+    text.push_str("];\n\n/// On the wing, where that is another shape (`flesh::lumps_aloft`): empty\n/// for every species that is the same in the air.\npub(super) const LUMPS_ALOFT: &[&[Lump]] = &[\n");
+    for &species in Species::ALL {
+        let aloft = flesh_of(species, true);
+        text.push_str(&format!("    // {}\n    &[\n", species.name()));
+        if aloft != flesh_of(species, false) {
+            for (lump, name) in aloft {
+                text.push_str(&format!("        l({:?}, {:?}), // {name}\n", lump.at, lump.half));
+            }
         }
         text.push_str("    ],\n");
     }
@@ -3076,7 +3089,7 @@ fn the_shared_flesh_is_the_model_that_is_drawn() {
     // order, every species with a body.
     for &species in Species::ALL {
         let lumps = primitive_shared::flesh::lumps(species).expect("a species with no body in the table");
-        assert_eq!(lumps.len(), flesh_of(species).len(), "{}", species.name());
+        assert_eq!(lumps.len(), flesh_of(species, false).len(), "{}", species.name());
     }
 }
 
