@@ -280,7 +280,12 @@ impl WorldGen {
     /// The continents at a planet column. See the module note.
     pub(super) fn continents(&self, layout: &Layout, gx: i32, gz: i32) -> Continents {
         let lap = f64::from(self.circumference().unwrap_or(1));
-        let (pu, pv) = (f64::from(gx).rem_euclid(lap) / lap, f64::from(gz) / lap);
+        // On a globe the column's longitude (`planet::longitude_lap`), so the
+        // supercontinent lies on the ball and not on the walked map; the
+        // pieces themselves are still drawn in the lap's flat coordinates,
+        // which is the plan's step 2b (`docs/world/sphere_plan.md`).
+        let pu = if self.globe() { self.longitude_lap(f64::from(gx), gz) } else { f64::from(gx).rem_euclid(lap) / lap };
+        let pv = f64::from(gz) / lap;
         let (mut best, mut second, mut ranges, mut arc) = (f64::MIN, f64::MIN, 0.0f64, 0.0f64);
         for (i, piece) in layout.pieces.iter().enumerate() {
             // The column in the supercontinent's coordinates, as this piece
@@ -395,7 +400,8 @@ impl WorldGen {
     #[cfg(test)]
     pub(super) fn coast_kind(&self, layout: &Layout, gx: i32, gz: i32) -> (f64, bool) {
         let lap = f64::from(self.circumference().unwrap_or(1));
-        let (pu, pv) = (f64::from(gx).rem_euclid(lap) / lap, f64::from(gz) / lap);
+        let pu = if self.globe() { self.longitude_lap(f64::from(gx), gz) } else { f64::from(gx).rem_euclid(lap) / lap };
+        let pv = f64::from(gz) / lap;
         let mut best = (f64::MIN, false);
         for (i, piece) in layout.pieces.iter().enumerate() {
             let du = (pu - piece.offset.0 - layout.middle.0 + 0.5).rem_euclid(1.0) - 0.5;

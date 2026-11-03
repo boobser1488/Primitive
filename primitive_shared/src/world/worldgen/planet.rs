@@ -119,6 +119,40 @@
 //! has. It is meant to kill an unprepared player, because it is the edge of
 //! the world and an edge that does not is a wall with a picture on it.
 //!
+//! ## The globe
+//!
+//! The cylinder's lie stopped being told in country nobody lives in once
+//! the ice and the tundra were drawn: poleward of 66 degrees was 26.7% of
+//! the planet where the Earth has 8.6%. A planet of the `Globe` edition
+//! (`docs/world/sphere_plan.md`, option (a)) keeps every line above -- up is
+//! +y, a block is a block, grid north is north -- and closes **each chunk row
+//! round its own parallel** (`bad_engine_core::wrap::Wrap::rings`), so the
+//! seventieth parallel is a third of the equator's walk.
+//!
+//! * **x is longitude scaled by the row's ring**, measured from the landing
+//!   meridian (`longitude_lap`): the projection is centred on the world's
+//!   origin, so home is never sheared, and the lean of a far continent on
+//!   the walked map is λ·sin φ, which on a Small planet shows a few
+//!   kilometres out.
+//! * **The slow fields are read on the sphere** (`Lap::far_on_ball`): three
+//!   dimensional noise at the point of the unit ball under (λ, φ), scaled by
+//!   the planet's radius, so a lobe of ocean is as round at sixty degrees as
+//!   at the equator. Rescaled (`BALL_GAIN`) so that a field read there has
+//!   the spread the plane's field had, which is what every threshold in
+//!   this generator was tuned on; `the_sphere_read_slow_fields_keep_the_
+//!   planes_distribution` holds that. The plates and the sea's gyres take
+//!   their longitude from the same place (`longitude_lap`).
+//! * **The local fields stay on the grid**: a hill, a tree, a cave and the
+//!   coast's fine wander are read at the block as they always were, so the
+//!   ground underfoot is the plane's ground and nothing a player stands on
+//!   is distorted.
+//!
+//! Not yet: the plates as a spherical tiling, the great rivers' and the
+//! gyres' lattices in degrees, the polar tube, and the seam under the sea --
+//! the plan's steps 2b and 3. Until the seam is laid, the rows either side
+//! of the date line meet out of step, which is why no player can make a
+//! globe yet (`Edition::for_new_worlds`).
+//!
 //! ## What the client draws
 //!
 //! The horizon falls away by the square of the distance
@@ -319,6 +353,12 @@ pub(super) const PLANET_SEA_BOULDER_GRID: i32 = 8;
 /// and the slowest field the generator has is half that.
 const MIN_CELLS: f64 = 6.0;
 
+/// What one octave of the slow fields read on the ball (`Lap::far_on_ball`)
+/// is multiplied by, so that its spread is the plane's: the plane's standard
+/// deviation over the ball's, measured over a million samples of each
+/// (`the_balls_gain_is_the_ratio_of_the_two_spreads`).
+pub(super) const BALL_GAIN: f64 = 1.361;
+
 /// The planet's lap, and the arithmetic that closes a field round it.
 ///
 /// `Copy` and a few bytes, so a `WorldGen` carries it by value and every
@@ -494,6 +534,62 @@ impl Lap {
         (sum / total).clamp(-1.0, 1.0)
     }
 
+    /// **A slow field read on the ball** (`WorldGen::far_field` on a globe):
+    /// `far`, octave for octave, but each octave three-dimensional noise at
+    /// the point of a sphere the planet's radius round, under `(longitude,
+    /// latitude)` in radians.
+    ///
+    /// **The sphere closes itself**, so nothing here is lapped: the lattice
+    /// is the plain one, and the date line is not a line of this field. The
+    /// fold to `MIN_CELLS` a lap is kept, for its reason -- a small planet
+    /// with two oceans rather than one.
+    ///
+    /// **Each octave rescaled by `BALL_GAIN`.** A two-dimensional slice
+    /// through three-dimensional Perlin noise is not the two-dimensional
+    /// field: it is narrower (measured: a standard deviation 0.73 of
+    /// the plane's), so a threshold tuned on the plane -- the basin's zero,
+    /// a sand sea at -0.34 -- would fall at another share of the planet.
+    /// The gain puts the spread back; the shape of the two is close enough
+    /// that the shares at every threshold that matters land within a
+    /// percent or two (`the_sphere_read_slow_fields_keep_the_planes_
+    /// distribution`). Rejected: **a quantile table** mapping one
+    /// distribution onto the other exactly. It is more numbers to keep, and
+    /// the fbm's sum of octaves is near enough to normal either way that the
+    /// tails the gain leaves were inside the seeds' own scatter.
+    ///
+    /// The sine and the cosine are the platform's, as the plates' turns
+    /// are: the server draws every chunk a client stands in, and a field
+    /// that moves in its last bit moves a threshold's crossing by a
+    /// millionth of a block.
+    // `far`'s own arguments, and the point in place of the column.
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn far_on_ball(
+        self,
+        field: &Field,
+        (longitude, latitude): (f64, f64),
+        spacing: f64,
+        octaves: u32,
+        persistence: f64,
+        lattice: f64,
+    ) -> f64 {
+        const FRACTIONS: [f64; 6] = [0.37, 0.71, 0.13, 0.53, 0.89, 0.29];
+        let radius = f64::from(self.circumference) / std::f64::consts::TAU;
+        let (sin_lat, cos_lat) = latitude.sin_cos();
+        let (sin_lon, cos_lon) = longitude.sin_cos();
+        let point = (radius * cos_lat * cos_lon, radius * cos_lat * sin_lon, radius * sin_lat);
+        let (mut sum, mut amplitude, mut total, mut stretch) = (0.0, 1.0, 0.0, 1.0);
+        for octave in 0..octaves {
+            let shift = lattice + f64::from(octave) * 31.0 + FRACTIONS[octave as usize % FRACTIONS.len()];
+            let frequency = self.frequency(stretch / spacing);
+            let at = [point.0 * frequency + shift, point.1 * frequency - shift, point.2 * frequency + 0.5 * shift];
+            sum += perlin_3d(at, &field.table) * BALL_GAIN * amplitude;
+            total += amplitude;
+            amplitude *= persistence;
+            stretch *= 2.0;
+        }
+        (sum / total).clamp(-1.0, 1.0)
+    }
+
     /// The x part of a wave's direction closed round the lap: the nearest
     /// direction whose crests meet themselves after one lap.
     ///
@@ -581,10 +677,72 @@ impl WorldGen {
     /// The closure of this world for the server and the client: the lap and
     /// the range they keep positions in, or `Wrap::PLANE` for a world that is
     /// not a planet. See `crate::wrap`.
+    ///
+    /// **A globe's rows are rings** (`Wrap::rings`): the equator is at the
+    /// planet's own latitude zero, in this world's z.
     pub fn wrap(&self) -> crate::wrap::Wrap {
         match self.lap {
+            Some(lap) if self.globe() => crate::wrap::Wrap::rings(
+                lap.circumference(),
+                -self.planet_origin.0,
+                equator_row(lap) - self.planet_origin.1,
+            ),
             Some(lap) => crate::wrap::Wrap::round(lap.circumference(), -self.planet_origin.0),
             None => crate::wrap::Wrap::PLANE,
+        }
+    }
+
+    /// How many blocks round the ring of a planet row is: the lap on a
+    /// cylinder, the row's parallel on a globe (`Wrap::ring`).
+    pub(super) fn ring_of(&self, pz: i32) -> f64 {
+        let row = crate::wrap::Row::of_block(pz.wrapping_sub(self.planet_origin.1));
+        f64::from(self.wrap().ring(row).unwrap_or(1))
+    }
+
+    /// **Where round its parallel a planet column is**, in laps east of the
+    /// date line, 0 .. 1: the column over the lap on a cylinder.
+    ///
+    /// On a globe, the column's offset from the landing meridian over its
+    /// own row's ring, added to the landing meridian's own longitude -- the
+    /// origin's column over the origin row's ring. **That last is what
+    /// keeps a landing where the search found it**: the search
+    /// (`landed_near`) reads the planet with the origin at column nought,
+    /// where a column `px` of row `pz` lies `px / ring(pz)` laps round; the
+    /// world it lands is laid with its origin at that `px`, and this puts
+    /// the origin back at the same longitude, so the slow fields under the
+    /// first footstep are the ones the search judged. Rejected: the
+    /// origin's column over the *equator's* lap, which is the cylinder's
+    /// longitude of it -- a landing at sixty degrees then woke the player
+    /// half as far round the planet again as the country the search chose.
+    pub(super) fn longitude_lap(&self, px: f64, pz: i32) -> f64 {
+        let lap = f64::from(self.circumference().unwrap_or(1));
+        if !self.globe() {
+            return px.rem_euclid(lap) / lap;
+        }
+        let origin = f64::from(self.planet_origin.0);
+        let home = origin / self.ring_of(self.planet_origin.1);
+        let east = ((px - origin) / self.ring_of(pz) + 0.5).rem_euclid(1.0) - 0.5;
+        (home + east).rem_euclid(1.0)
+    }
+
+    /// The point of the ball under a planet column: longitude and latitude in
+    /// radians. For the slow fields of a globe (`Lap::far_on_ball`).
+    pub(super) fn on_the_ball(&self, gx: i32, gz: i32) -> (f64, f64) {
+        let longitude = self.longitude_lap(f64::from(gx), gz) * std::f64::consts::TAU;
+        (longitude, self.degrees_north(gz).to_radians())
+    }
+
+    /// The x a landing search's column is laid at: taken round the lap on a
+    /// cylinder, as it always was, and **left as found on a globe**. There
+    /// the origin's own longitude is its column over its row's ring
+    /// (`longitude_lap`), and a lap of the equator is not a whole number of
+    /// that ring: the column taken round it would be another longitude, and
+    /// the world would wake its player in country the search never read.
+    pub(super) fn landed_x(&self, lap: Lap, x: i32) -> i32 {
+        if self.globe() {
+            x
+        } else {
+            lap.wrap(x)
         }
     }
 
@@ -689,7 +847,7 @@ impl WorldGen {
         let chunk_x = crate::types::CHUNK_SIZE_X as i32;
         let chunk_z = crate::types::CHUNK_SIZE_Z as i32;
         // Whole chunks, for `planet_origin_z`'s reason.
-        self.planet_origin = (lap.wrap(found.0).div_euclid(chunk_x) * chunk_x, found.1.div_euclid(chunk_z) * chunk_z);
+        self.planet_origin = (self.landed_x(lap, found.0).div_euclid(chunk_x) * chunk_x, found.1.div_euclid(chunk_z) * chunk_z);
         self.origin_degrees = latitude.round() as i32;
         self.landed = Some((latitude, longitude));
         self
@@ -800,7 +958,7 @@ impl WorldGen {
         }
         let chunk_x = crate::types::CHUNK_SIZE_X as i32;
         let chunk_z = crate::types::CHUNK_SIZE_Z as i32;
-        self.planet_origin = (lap.wrap(found.0).div_euclid(chunk_x) * chunk_x, found.1.div_euclid(chunk_z) * chunk_z);
+        self.planet_origin = (self.landed_x(lap, found.0).div_euclid(chunk_x) * chunk_x, found.1.div_euclid(chunk_z) * chunk_z);
         self.origin_degrees = latitude.round() as i32;
         self.landed = Some((latitude, longitude));
         self
@@ -897,7 +1055,7 @@ impl WorldGen {
         };
         let chunk_x = crate::types::CHUNK_SIZE_X as i32;
         let chunk_z = crate::types::CHUNK_SIZE_Z as i32;
-        self.planet_origin = (lap.wrap(found.0).div_euclid(chunk_x) * chunk_x, found.1.div_euclid(chunk_z) * chunk_z);
+        self.planet_origin = (self.landed_x(lap, found.0).div_euclid(chunk_x) * chunk_x, found.1.div_euclid(chunk_z) * chunk_z);
         if moved {
             let latitude = f64::from(super::PLANET_ORIGIN_DEGREES) + f64::from(self.planet_origin.1) / lap.blocks_per_degree();
             self.origin_degrees = latitude.round() as i32;
@@ -1082,9 +1240,21 @@ impl WorldGen {
         let (east, north) = (east / length, north / length);
         let reach = SHADOW_REACH.min(f64::from(lap.circumference()) / 12.0);
         let mut upwind = 0.0f64;
+        // **On a globe the walk upwind is a walk on the ball**: so many
+        // blocks of the row's own ring west, then the column of the row
+        // upwind at that longitude. Walked on the grid instead, a row a
+        // few thousand blocks north lies at another longitude the further
+        // the column is from the landing meridian (the projection's shear),
+        // and the same column's lee was one thing in the landing search and
+        // another in the world laid from it.
+        let along = self.globe().then(|| self.longitude_lap(f64::from(gx), gz));
         for step in 1..=3 {
             let d = reach * f64::from(step) / 3.0;
-            let (ux, uz) = ((f64::from(gx) - east * d) as i32, (f64::from(gz) - north * d) as i32);
+            let uz = (f64::from(gz) - north * d) as i32;
+            let ux = match along {
+                Some(longitude) => self.column_of_longitude(longitude - east * d / self.ring_of(gz), uz) as i32,
+                None => (f64::from(gx) - east * d) as i32,
+            };
             upwind = upwind.max(self.highland_exact(ux, uz));
         }
         // **Scaled by how strong the wind is**: in a calm belt there is no
@@ -1862,7 +2032,7 @@ impl WorldGen {
 
     /// One cell of the overview. See `planet_overview`.
     fn overview_cell(&self, lap: Lap, latitude: f64, longitude: f64) -> PlanetCell {
-        let (px, pz) = planet_column(lap, latitude, longitude);
+        let (px, pz) = self.column_at(lap, latitude, longitude);
         let normalise = |v: f64| (((v + 1.0) * 0.5).clamp(0.0, 1.0)) as f32;
         let (height, temperature, rainfall) = self.with_exact_slow(px, pz, || {
             let (ground, _) = self.land_before_rivers(px, pz);
@@ -1886,7 +2056,7 @@ impl WorldGen {
     /// `None` for a world that is not one. The inverse of `coordinates_of`.
     pub fn world_column_at(&self, latitude: f64, longitude: f64) -> Option<(i32, i32)> {
         let lap = self.lap()?;
-        let (px, pz) = planet_column(lap, latitude, longitude);
+        let (px, pz) = self.column_at(lap, latitude, longitude);
         Some(self.wrap_off_planet(px, pz))
     }
 
@@ -1896,8 +2066,34 @@ impl WorldGen {
     pub fn coordinates_of(&self, gx: i32, gz: i32) -> Option<(f64, f64)> {
         let lap = self.lap()?;
         let (px, pz) = self.on_planet(gx, gz);
-        let longitude = f64::from(lap.wrap(px)) / f64::from(lap.circumference()) * 360.0 - 180.0;
+        let longitude = if self.globe() {
+            self.longitude_lap(f64::from(px), pz) * 360.0 - 180.0
+        } else {
+            f64::from(lap.wrap(px)) / f64::from(lap.circumference()) * 360.0 - 180.0
+        };
         Some((self.degrees_north(pz), longitude))
+    }
+
+    /// `planet_column` for this world: on a globe, the column of the row's
+    /// ring that `longitude_lap` puts at that longitude, nearest the landing
+    /// meridian -- so the overview of a globe is a map of the ball, every
+    /// cell where the sphere has it.
+    pub(super) fn column_at(&self, lap: Lap, latitude: f64, longitude: f64) -> (i32, i32) {
+        let (px, pz) = planet_column(lap, latitude, longitude);
+        if !self.globe() {
+            return (px, pz);
+        }
+        (self.column_of_longitude((longitude + 180.0) / 360.0, pz).floor() as i32, pz)
+    }
+
+    /// The column of a globe's row `pz` at a longitude given in laps east of
+    /// the date line: the inverse of `longitude_lap`, the copy nearest the
+    /// landing meridian.
+    pub(super) fn column_of_longitude(&self, longitude_lap: f64, pz: i32) -> f64 {
+        let origin = f64::from(self.planet_origin.0);
+        let home = origin / self.ring_of(self.planet_origin.1);
+        let east = (longitude_lap - home + 0.5).rem_euclid(1.0) - 0.5;
+        origin + east * self.ring_of(pz)
     }
 
     /// A planet column back in this world's coordinates, taken round the lap
@@ -1911,6 +2107,12 @@ impl WorldGen {
 #[cfg(test)]
 pub(super) fn planet_column_for_tests(lap: Lap, latitude: f64, longitude: f64) -> (i32, i32) {
     planet_column(lap, latitude, longitude)
+}
+
+/// The planet z of the equator: the planet's row zero is at
+/// `PLANET_ORIGIN_DEGREES`, so the equator lies that many degrees south.
+pub(super) fn equator_row(lap: Lap) -> i32 {
+    (-f64::from(super::PLANET_ORIGIN_DEGREES) * lap.blocks_per_degree()).round() as i32
 }
 
 /// The planet column at a latitude and longitude: x from the date line,

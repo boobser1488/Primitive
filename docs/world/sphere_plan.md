@@ -148,6 +148,88 @@ All before and after, on the same machine, with the load written down:
 - the shear at the farthest land on Small;
 - golden shots standing on the seam and in the tube.
 
+### Step 2a, 2026-11-03 (`globe-generator`)
+
+Step 2 split in two. **2a is the geometry and the slow fields**; 2b is the
+rest of the generator's planet-scale structure.
+
+What 2a did:
+
+- `Edition` is ordered (`Waves < Catchments < Globe`); `catchments()` is
+  `>=`, `globe()` is new, the tile caches key the globe apart (`lap_key`),
+  `Edition::for_new_worlds` reads `PRIMITIVE_EDITION`, and the origin file
+  names `globe`. `Edition::NEWEST` is still `Catchments`.
+- In the Globe edition `WorldGen::wrap()` is `Wrap::rings`, and x is
+  longitude scaled by the row's ring from the landing meridian
+  (`planet::longitude_lap`). The landing meridian's own longitude is its
+  column over its row's ring, so a landing found with the origin at nought
+  wakes the player in the country the search read; a found x is not taken
+  round the equator's lap on a globe (`landed_x`).
+- Every `far_field` (weather, rain, rolling, landform, range country,
+  upland, belts, branches) is three-dimensional noise on the ball
+  (`Lap::far_on_ball`), times `BALL_GAIN = 1.361`: a slice of 3D Perlin
+  noise has 0.73 of the 2D field's spread (0.3132 against 0.4263, 300 000
+  samples each). The plates and the gyres take their longitude from
+  `longitude_lap`; the rain shadow walks upwind on the ball.
+- Local fields stay on the grid.
+
+Old worlds: the first edition's prints and the Catchments edition's prints
+(taken at 90a0a0e2, before the change) both hold
+(`every_older_edition_draws_its_chunks_to_the_block_as_before`).
+
+**Distribution, cylinder against ball** (10 seeds, Small, 1 500 samples a
+seed, latitudes -70..70, `the_sphere_read_slow_fields_keep_the_planes_distribution`):
+
+| threshold | cylinder | ball |
+|---|---|---|
+| basin > 0 (land) | 37.69% | 37.69% |
+| highland > 0.5 | 43.77% | 40.59% |
+| highland > 0.62 | 18.31% | 15.73% |
+| weather < 0 | 52.22% | 53.45% |
+| rain < -0.34 (`SAND_SEA.0`) | 11.08% | 10.07% |
+| rain < 0 | 50.45% | 50.35% |
+| rain > 0.35 | 9.92% | 11.13% |
+| sand > 0.05 (`SAND_DESERT`) | 2.84% | 2.98% |
+| sand > 0.35 (`SAND_BARE`) | 2.02% | 2.13% |
+
+The basin is the plates' and reads the same longitudes, so it matches
+exactly. The highland is three points under. It is the one field built
+from bands round a contour (the belts and branches), and the gain matches
+spread, not the shape of the tails. That is inside the test's allowance (a
+fifth of the share). Not yet looked into.
+
+**The share poleward of 66 degrees** (seed 1, Small): 8.6% of the globe's
+ground, as on a sphere. Of the land (the ice counted), 13.4% on the globe
+against 37.4% on the cylinder.
+
+**Maps** (seed 1, Small): `target/globe/step2a/overview_catchments_seed1.png`,
+`overview_globe_seed1.png` (both latitude-longitude), and
+`walked_globe_seed1.png` (the globe as the walked grid lays it, the
+landing meridian in the middle). What they show:
+
+- the continents in the same places, since the plates still lie in the
+  lap's flat coordinates;
+- the climate and the ranges reshaped on the ball;
+- the sinusoidal outline of the walked map;
+- **a step in the polar cap's edge at the meridian opposite home**. The
+  cap's wander and every local field are still periodic in the equator's
+  lap and not the row's ring. That is the seam (step 3).
+
+The arcs in the globe's deserts are the overview sampling the dunes (160
+blocks) every 91·cos φ blocks: aliasing in the picture, not ground.
+
+**Left for 2b:**
+
+- plates on the sphere: spherical Voronoi rifts, and drift as rotation
+  about Euler poles (the pieces are still ellipses in lap fractions);
+- the great rivers' trunk lattice (`trunks.rs`) and the gyres' grid
+  (`gyres.rs`) on a latitude-longitude lattice: the gyres read the
+  longitude now, but their cells are still `CELL_DEGREES` of the
+  cylinder's lap;
+- the polar cap and the tube: the cap's edge wander (`cap_edge`) on the
+  ball, and ice from wall to wall past `P_MIN`;
+- the landing search on the sphere (step 4 lists it), and step 3's seam.
+
 ### Step 1, 2026-11-03 (`globe-rings`)
 
 `Wrap::rings` and `Row` are in `bad_engine_core::wrap`; every call site takes

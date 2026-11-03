@@ -1,0 +1,290 @@
+//! The `Globe` edition (`planet`, "The globe"; `docs/world/sphere_plan.md`,
+//! step 2a): rows that are rings of their parallels, the slow fields read on
+//! the ball, and every older edition drawn to the block as it was.
+//!
+//! The maps of a globe beside the cylinder it was are `globe_maps_of_one_seed`
+//! (ignored, run by hand): `target/globe/step2a/`.
+
+use super::planet::BALL_GAIN;
+use super::scale::{SLOW_BASIN, SLOW_HIGHLAND, SLOW_RAIN, SLOW_SAND, SLOW_WEATHER};
+use super::*;
+
+fn planet(seed: u32, edition: Edition) -> WorldGen {
+    WorldGen::planet_only(seed, Preset::Normal, Zone::Temperate, PlanetSize::Small).in_edition(edition)
+}
+
+/// A small deterministic stream of numbers in 0 .. 1, so a sample is the
+/// same sample every run and on every machine.
+struct Stream(u64);
+
+impl Stream {
+    fn next(&mut self) -> f64 {
+        self.0 = self.0.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1_442_695_040_888_963_407);
+        ((self.0 >> 11) as f64) / ((1u64 << 53) as f64)
+    }
+}
+
+fn spread(values: &[f64]) -> f64 {
+    let mean = values.iter().sum::<f64>() / values.len() as f64;
+    (values.iter().map(|v| (v - mean).powi(2)).sum::<f64>() / values.len() as f64).sqrt()
+}
+
+/// **The gain is what it says it is**: the plane's two-dimensional Perlin
+/// noise over the three-dimensional noise read on the surface of a ball,
+/// standard deviation over standard deviation, a few hundred thousand
+/// samples of each. If the noise crate's scaling ever moved, every
+/// threshold on a globe would move with it, and this says so first.
+#[test]
+fn the_balls_gain_is_the_ratio_of_the_two_spreads() {
+    use noise::core::perlin::{perlin_2d, perlin_3d};
+    let table = noise::permutationtable::PermutationTable::new(1337);
+    let mut stream = Stream(7);
+    let (mut plane, mut ball) = (Vec::new(), Vec::new());
+    for _ in 0..300_000 {
+        plane.push(perlin_2d([stream.next() * 256.0, stream.next() * 256.0], &table));
+        // A point of a sphere a thousand cells round, as the slow fields
+        // read it: uniform over its surface.
+        let (z, angle) = (2.0 * stream.next() - 1.0, stream.next() * std::f64::consts::TAU);
+        let r = (1.0 - z * z).sqrt() * 160.0;
+        ball.push(perlin_3d([r * angle.cos() + 0.37, r * angle.sin() - 0.37, z * 160.0 + 0.18], &table));
+    }
+    let ratio = spread(&plane) / spread(&ball);
+    println!("plane {:.4}, ball {:.4}, ratio {ratio:.4}", spread(&plane), spread(&ball));
+    assert!((ratio - BALL_GAIN).abs() < 0.01, "the plane's spread over the ball's is {ratio:.4}, the gain {BALL_GAIN}");
+}
+
+/// The thresholds the slow fields are cut at, as `(field, name, threshold,
+/// above)`: the basin's zero is the coast of the continents, the highland's
+/// two the foothills and the ranges where the sand stops, the rain's two
+/// the sand sea's ramp (`SAND_SEA`), and the sand's two the desert line and
+/// the bare dunes (`SAND_DESERT`, `SAND_BARE`).
+const CUTS: [(usize, &str, f64, bool); 9] = [
+    (SLOW_BASIN, "basin > 0 (land)", 0.0, true),
+    (SLOW_HIGHLAND, "highland > 0.5", 0.5, true),
+    (SLOW_HIGHLAND, "highland > 0.62", 0.62, true),
+    (SLOW_WEATHER, "weather < 0", 0.0, false),
+    (SLOW_RAIN, "rain < -0.34 (SAND_SEA.0)", -0.34, false),
+    (SLOW_RAIN, "rain < 0", 0.0, false),
+    (SLOW_RAIN, "rain > 0.35", 0.35, true),
+    (SLOW_SAND, "sand > 0.05 (SAND_DESERT)", 0.05, true),
+    (SLOW_SAND, "sand > 0.35 (SAND_BARE)", 0.35, true),
+];
+
+/// The share of samples past each of `CUTS`, at `samples` points uniform in
+/// longitude and in latitude over the inhabited bands: the same latitudes
+/// for both editions, so what differs is how the fields are read.
+fn shares(gen: &WorldGen, seed: u32, samples: usize) -> [f64; CUTS.len()] {
+    let lap = gen.lap().expect("a planet");
+    let mut stream = Stream(u64::from(seed) * 7_919 + 1);
+    let mut past = [0usize; CUTS.len()];
+    for _ in 0..samples {
+        let latitude = -70.0 + 140.0 * stream.next();
+        let longitude = -180.0 + 360.0 * stream.next();
+        let (px, pz) = gen.column_at(lap, latitude, longitude);
+        let fields = gen.slow_exact(px, pz);
+        for (count, &(field, _, threshold, above)) in past.iter_mut().zip(CUTS.iter()) {
+            if (fields[field] > threshold) == above {
+                *count += 1;
+            }
+        }
+    }
+    past.map(|count| count as f64 / samples as f64)
+}
+
+/// **A slow field read on the ball falls past every threshold at the share
+/// the plane's did**, over ten seeds: the basin's zero, the highland's two,
+/// the rain where the sand seas begin, the desert line and the bare dunes.
+/// Every one of those numbers was tuned on the plane's field, over years;
+/// a globe that drew them at another share would be another planet in
+/// every province, not the same planet the right shape.
+#[test]
+fn the_sphere_read_slow_fields_keep_the_planes_distribution() {
+    const SEEDS: u32 = 10;
+    const SAMPLES: usize = 1_500;
+    let (mut cylinder, mut ball) = ([0.0; CUTS.len()], [0.0; CUTS.len()]);
+    for seed in 1..=SEEDS {
+        for (sum, edition) in [(&mut cylinder, Edition::Catchments), (&mut ball, Edition::Globe)] {
+            let gen = planet(seed, edition);
+            for (s, share) in sum.iter_mut().zip(shares(&gen, seed, SAMPLES)) {
+                *s += share / f64::from(SEEDS);
+            }
+        }
+    }
+    let mut report = String::new();
+    for (i, &(_, name, _, _)) in CUTS.iter().enumerate() {
+        report += &format!("{name:<28} cylinder {:>6.2}%  ball {:>6.2}%\n", 100.0 * cylinder[i], 100.0 * ball[i]);
+    }
+    println!("{report}");
+    for (i, &(_, name, _, _)) in CUTS.iter().enumerate() {
+        // Two and a half points, or a fifth of a share that is small: the
+        // seeds' own scatter at this many samples is about one point.
+        let allowed = 0.025f64.max(0.2 * cylinder[i]);
+        assert!(
+            (cylinder[i] - ball[i]).abs() <= allowed,
+            "{name}: {:.2}% on the cylinder, {:.2}% on the ball\n{report}",
+            100.0 * cylinder[i],
+            100.0 * ball[i]
+        );
+    }
+}
+
+/// **A globe's ground poleward of sixty-six degrees is the sphere's share
+/// of it, 8.6%**, where the cylinder had 26.7%: the rows' rings summed,
+/// pole to pole. And its land there, which on the cylinder was more than a
+/// third of all the land (the ice counted), weighs what the same ground
+/// weighs on a ball.
+#[test]
+fn the_share_of_the_planet_poleward_of_sixty_six_degrees_is_the_spheres() {
+    let globe = planet(1, Edition::Globe);
+    let cylinder = planet(1, Edition::Catchments);
+    let lap = globe.lap().expect("a planet");
+    let quarter = lap.circumference() / 4;
+    let equator = super::planet::equator_row(lap);
+    let (mut polar, mut all) = (0.0, 0.0);
+    for pz in ((equator - quarter)..(equator + quarter)).step_by(CHUNK_SIZE_Z) {
+        let ring = globe.ring_of(pz);
+        all += ring;
+        if globe.degrees_north(pz + CHUNK_SIZE_Z as i32 / 2).abs() >= 66.0 {
+            polar += ring;
+        }
+    }
+    let share = polar / all;
+    assert!((share - 0.086).abs() < 0.005, "poleward of 66 degrees is {:.1}% of the globe", 100.0 * share);
+
+    // The land, by the overview's cells weighed by the ground each stands
+    // for: its row's ring on the globe, the lap on the cylinder.
+    let land_poleward = |gen: &WorldGen| {
+        let map = gen.planet_overview(180, 90).expect("a planet");
+        let (mut polar, mut all) = (0.0, 0.0);
+        for row in 0..90 {
+            let latitude = 90.0 - (row as f64 + 0.5) * 2.0;
+            let (_, pz) = gen.column_at(lap, latitude, 0.0);
+            let weight = gen.ring_of(pz);
+            for column in 0..180 {
+                if map.at(column, row).land {
+                    all += weight;
+                    if latitude.abs() >= 66.0 {
+                        polar += weight;
+                    }
+                }
+            }
+        }
+        polar / all
+    };
+    let (on_globe, on_cylinder) = (land_poleward(&globe), land_poleward(&cylinder));
+    println!("land poleward of 66: globe {:.1}%, cylinder {:.1}%", 100.0 * on_globe, 100.0 * on_cylinder);
+    assert!(on_cylinder > 0.25, "the cylinder's polar land was {:.1}%", 100.0 * on_cylinder);
+    assert!(on_globe < 0.16, "the globe's land poleward of 66 degrees is {:.1}% of its land", 100.0 * on_globe);
+}
+
+/// **A globe's rows close round their parallels, and the world's own row is
+/// the landing's**: the ring at the origin is the parallel there, the ring
+/// at seventy degrees about a third of the equator's, and an older
+/// edition's every row is the equator's lap.
+#[test]
+fn a_globes_rows_are_rings_of_their_parallels_and_an_older_editions_are_the_lap() {
+    let globe = planet(3, Edition::Globe);
+    let lap = f64::from(globe.circumference().unwrap());
+    let at = |gen: &WorldGen, degrees: f64| {
+        let (_, pz) = gen.column_at(gen.lap().unwrap(), degrees, 0.0);
+        gen.ring_of(pz) / lap
+    };
+    assert!((at(&globe, 0.0) - 1.0).abs() < 0.01);
+    assert!((at(&globe, 70.0) - 70f64.to_radians().cos()).abs() < 0.01, "{}", at(&globe, 70.0));
+    assert!((at(&globe, -45.0) - 45f64.to_radians().cos()).abs() < 0.01);
+    for edition in [Edition::Waves, Edition::Catchments] {
+        let gen = planet(3, edition);
+        assert!(!gen.wrap().is_globe());
+        assert_eq!(at(&gen, 70.0), 1.0);
+    }
+    assert!(globe.wrap().is_globe());
+}
+
+/// **A landing found with the origin at column nought wakes the player in
+/// the same country**: the search reads the planet before the origin is
+/// moved (`landed_near`), and a world laid with its origin at the column
+/// the search found must put the same longitude under it, or the slow
+/// fields the search judged are not the ones the player wakes in.
+#[test]
+fn a_globes_landing_keeps_the_longitude_the_search_read() {
+    let search = planet(5, Edition::Globe);
+    let lap = search.lap().unwrap();
+    for (latitude, longitude) in [(10.0, 40.0), (55.0, -120.0), (-62.0, 170.0)] {
+        // On whole chunks, as every search lays an origin (`landed_near`):
+        // a ring is a chunk row's, and an origin inside a row would read
+        // its rings off rows a few blocks out of step with the search's.
+        let (px, pz) = search.column_at(lap, latitude, longitude);
+        let (px, pz) = (px.div_euclid(16) * 16, pz.div_euclid(16) * 16);
+        let found = search.longitude_lap(f64::from(px), pz);
+        let laid = WorldGen::with_origin(
+            5,
+            Preset::Normal,
+            Zone::Temperate,
+            Scale::Planet,
+            PlanetSize::Small,
+            WorldOrigin { planet_origin: (px, pz), origin_degrees: 45, landed: None, edition: Edition::Globe },
+        );
+        assert!((laid.longitude_lap(f64::from(px), pz) - found).abs() < 1e-9, "at {latitude}, {longitude}");
+        // To a hair, not to the bit: the rain shadow's walk upwind lands on
+        // whole columns, and a column of a ring far from the search's
+        // meridian rounds to its neighbour a block away.
+        let (laid_fields, searched) = (laid.slow_exact(px, pz), search.slow_exact(px, pz));
+        for (field, (a, b)) in laid_fields.iter().zip(searched).enumerate() {
+            assert!((a - b).abs() < 0.01, "slow field {field} under the landing moved: {a} against {b} at {latitude}, {longitude}");
+        }
+        // ...and home is not sheared: a column a hundred blocks east of the
+        // origin is a hundred blocks of its own ring east of it.
+        let east = laid.longitude_lap(f64::from(px + 100), pz) - found;
+        assert!((east.rem_euclid(1.0) - 100.0 / laid.ring_of(pz)).abs() < 1e-9);
+    }
+}
+
+/// The overview of one seed as a globe and as the cylinder it was, side by
+/// side as pictures, for a person to look at: `target/globe/step2a/`.
+/// `cargo test -p primitive_shared --lib globe_maps -- --ignored`
+#[test]
+#[ignore = "pictures, run by hand"]
+fn globe_maps_of_one_seed() {
+    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../target/globe/step2a");
+    std::fs::create_dir_all(&dir).expect("target/globe/step2a");
+    let seed = std::env::var("GLOBE_SEED").ok().and_then(|s| s.parse().ok()).unwrap_or(1u32);
+    for (name, edition) in [("catchments", Edition::Catchments), ("globe", Edition::Globe)] {
+        let gen = planet(seed, edition);
+        let (columns, rows) = (720usize, 360usize);
+        let map = gen.planet_overview(columns, rows).expect("a planet");
+        let mut picture = image::RgbImage::new(columns as u32, rows as u32);
+        for row in 0..rows {
+            for column in 0..columns {
+                let mut colour = map.at(column, row).colour();
+                // A grey line every thirty degrees of latitude.
+                if (row * 6) % rows == 0 {
+                    colour = [128, 128, 128];
+                }
+                picture.put_pixel(column as u32, row as u32, image::Rgb(colour));
+            }
+        }
+        picture.save(dir.join(format!("overview_{name}_seed{seed}.png"))).expect("png");
+        // The globe as it lies on the walked map: each row its ring wide,
+        // centred on the landing meridian (the sinusoidal projection).
+        if edition == Edition::Globe {
+            let lap = gen.lap().unwrap();
+            let mut walked = image::RgbImage::from_pixel(columns as u32, rows as u32, image::Rgb([0, 0, 0]));
+            for row in 0..rows {
+                let latitude = 90.0 - (row as f64 + 0.5) * 180.0 / rows as f64;
+                let (_, pz) = gen.column_at(lap, latitude, 0.0);
+                let ring = gen.ring_of(pz) / f64::from(lap.circumference());
+                for column in 0..columns {
+                    let x = (column as f64 + 0.5) / columns as f64 - 0.5;
+                    if x.abs() > ring / 2.0 {
+                        continue;
+                    }
+                    // The landing meridian is at column nought of the
+                    // overview here: `planet_only` lays its origin there.
+                    let source = ((x / ring).rem_euclid(1.0) * columns as f64).floor() as usize;
+                    walked.put_pixel(column as u32, row as u32, image::Rgb(map.at(source.min(columns - 1), row).colour()));
+                }
+            }
+            walked.save(dir.join(format!("walked_globe_seed{seed}.png"))).expect("png");
+        }
+    }
+}

@@ -2038,20 +2038,20 @@ mod origin_tests {
         let unlanded = primitive_shared::worldgen::WorldOrigin { landed: None, ..origin };
         write_origin(&dir.join(ORIGIN_FILE), unlanded).unwrap();
         assert_eq!(read_origin(&dir.join(ORIGIN_FILE)), Some(unlanded));
-        for landed in [None, origin.landed] {
-            let drained = primitive_shared::worldgen::WorldOrigin {
-                landed,
-                edition: primitive_shared::worldgen::Edition::Catchments,
-                ..origin
-            };
-            write_origin(&dir.join(ORIGIN_FILE), drained).unwrap();
-            assert_eq!(read_origin(&dir.join(ORIGIN_FILE)), Some(drained));
+        // Every later edition by its name, the globe among them: a globe
+        // read back as anything else is a cylinder drawn under its edits.
+        for edition in [primitive_shared::worldgen::Edition::Catchments, primitive_shared::worldgen::Edition::Globe] {
+            for landed in [None, origin.landed] {
+                let drained = primitive_shared::worldgen::WorldOrigin { landed, edition, ..origin };
+                write_origin(&dir.join(ORIGIN_FILE), drained).unwrap();
+                assert_eq!(read_origin(&dir.join(ORIGIN_FILE)), Some(drained));
+            }
         }
         let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
-    fn an_origin_written_before_the_editions_reads_back_as_the_first_edition() {
+    fn an_origin_file_without_an_edition_is_still_waves() {
         // What every planet already on a disk has: the cut and no edition.
         // Its unexplored chunks must come out of the generator its explored
         // ones did, or its rivers stop dead at the edge of the explored map.
@@ -2068,7 +2068,8 @@ mod origin_tests {
     #[test]
     fn a_new_planet_is_drawn_by_the_newest_edition_and_an_old_save_by_the_first() {
         let (new, _) = laid_planet(7, Preset::Normal, Zone::Temperate, PlanetSize::Small, None, None);
-        assert_eq!(new.edition(), primitive_shared::worldgen::Edition::NEWEST);
+        // The newest, or what `PRIMITIVE_EDITION` names for a run that set it.
+        assert_eq!(new.edition(), primitive_shared::worldgen::Edition::for_new_worlds());
         let dir = scratch("old_edition");
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(dir.join("edits.bin"), b"").unwrap();

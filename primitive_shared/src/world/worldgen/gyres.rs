@@ -295,7 +295,13 @@ impl WorldGen {
         };
         // The column in degrees, east of the lap's start and north of the
         // south pole.
-        let east = f64::from(lap.wrap(gx)) / lap.blocks_per_degree();
+        // On a globe, the column's longitude: the gyres' grid is in degrees
+        // (`CELL_DEGREES`) and a ring's column is not one.
+        let east = if self.globe() {
+            self.longitude_lap(f64::from(gx), gz) * 360.0
+        } else {
+            f64::from(lap.wrap(gx)) / lap.blocks_per_degree()
+        };
         let north = self.degrees_north(gz) + 90.0;
         let (fx, fz) = (east / CELL_DEGREES - 0.5, north / CELL_DEGREES - 0.5);
         let (i, r) = (fx.floor() as i32, fz.floor() as i32);
