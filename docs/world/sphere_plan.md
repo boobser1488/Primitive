@@ -1139,6 +1139,15 @@ avoidable found. The globe sweep alone (debug, four cores, idle): that
 world 1.2 s cut and 1.2 s search, 2.4 s. The release run's 6.3 s is 2.6
 times it, so `CUT_BUDGET` is 8 s, with the measurement beside it.
 
+**Checks:** both sweeps green in debug at four test threads, run
+together; in quick the shared subset `globe`, `every_older_edition`,
+`landed`, `seam` and both sweeps (33) and `planet_tests`,
+`every_zone_wakes`, `a_player_is_put_down_on_dry_land` (25) green; the
+client's `scenario::planet_tests` (3) green in debug; workspace clippy
+silent. Every landing of the two sweeps woke where it did before; only
+the yardstick moved (Earth (85, 0): 23 km; Large (-30, -179.95): 48 km).
+Cylinders do not reach `nearest_on_ball`.
+
 **Also seen, not touched:** `WorldGen::key` leaves out `planet_origin`,
 and on a globe a planet column's slow fields depend on it
 (`longitude_lap`): the per-thread tiles (`HEIGHT_TILES`, the coast
