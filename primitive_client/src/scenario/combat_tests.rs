@@ -307,7 +307,24 @@ fn a_deer_shot_from_out_of_its_sight_takes_its_herd_away_and_the_arrow_stands_in
     // Its flank to the bow: an arrow into a deer that has turned to face the
     // archer goes into its head, and a deer struck on the head stands dazed
     // (`wounds::DAZED_SECONDS`) -- which is a deer, and not this case.
+    //
+    // **And the rest of the herd grazing with their backs to the archer,
+    // not facing wherever the server's dice put them.** A deer is spawned
+    // at a heading drawn from the server's own generator, which is seeded
+    // from the clock (`rng::Rng::from_clock`): one run in a dozen or so a
+    // herd-mate stood nose to the archer, spent its first second coming
+    // round (`GROUND_TURN_ACCEL`) and carrying on a step toward him while it
+    // did, and was 1.9 blocks further off a second and a half after the shot
+    // where the others were four. Broadside like the shot one was not enough
+    // either: the quarter turn left one herd-mate, now and then, exactly
+    // the two blocks off it had to beat. That is how a deer turns, and it is
+    // not what this is about -- whether the alarm reaches the herd and sends
+    // it off -- so the rest of the herd is already facing the way it will
+    // run, as deer grazing away from a hunter they have not seen are.
     s.server().face_animal(shot, std::f32::consts::FRAC_PI_2);
+    for &deer in &herd[1..] {
+        s.server().face_animal(deer, 0.0);
+    }
     s.frames(2);
     let pose = s.server().animal_pose(shot).expect("the deer stands");
     // The biggest box of it: the body.
