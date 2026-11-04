@@ -85,6 +85,8 @@
 - `primitive_win64.zip` — Windows, 64 бита.
 - `primitive_server_win64.zip` — выделенный сервер для Windows отдельно,
   с ServerGui+.
+- `primitive_linux64.tar.gz` — Linux, 64 бита.
+- `primitive_macos.zip` — macOS, один архив для Intel и Apple Silicon.
 - `primitive-1.5.2-android-arm64.apk` — Android 64 бита (arm64). Ставится
   поверх прошлой версии без потери миров.
 
@@ -185,6 +187,8 @@ name.
 - `primitive_win64.zip` — Windows, 64-bit.
 - `primitive_server_win64.zip` — the dedicated server for Windows on its
   own, with ServerGui+.
+- `primitive_linux64.tar.gz` — Linux, 64-bit.
+- `primitive_macos.zip` — macOS, one archive for Intel and Apple Silicon.
 - `primitive-1.5.2-android-arm64.apk` — Android 64-bit (arm64). Installs
   over the previous version without losing worlds.
 
