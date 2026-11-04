@@ -16,8 +16,21 @@ use primitive_shared::worldgen::{Edition, PlanetSize, Preset, Scale, WorldGen, Z
 
 const SEED: u32 = 4242;
 
+/// A new planet world, made the way one is made now: in the newest edition.
 fn planet_settings() -> primitive_server::settings::ServerSettings {
     planet_settings_in(None)
+}
+
+/// **The cylinder**, which every planet world made before the globe still
+/// is, and which those worlds' players still walk over the date line of.
+/// The date-line scenarios here are pinned to it rather than left to the
+/// newest edition: when the globe became the newest (step 6 of
+/// `docs/world/sphere_plan.md`) they would otherwise all have moved to it,
+/// and the cylinder's line -- one lap for every row -- would have been
+/// played by nothing, while its worlds are on players' disks. The globe's
+/// line is played by the same bodies in `globe_tests`.
+fn cylinder_settings() -> primitive_server::settings::ServerSettings {
+    planet_settings_in(Some(Edition::Catchments))
 }
 
 /// `planet_settings`, a new world drawn in `edition` (`globe_tests`).
@@ -54,8 +67,9 @@ pub(super) struct Line {
 const REACH: i32 = 40;
 
 impl Line {
+    /// The line on row nought of the cylinder (`cylinder_settings`).
     fn find() -> Line {
-        Line::find_in(Edition::for_new_worlds(), 0)
+        Line::find_in(Edition::Catchments, 0)
     }
 
     /// The line on the row of world z `z` of a world drawn in `edition`.
@@ -123,8 +137,14 @@ impl Line {
 /// server's horse beside the client's.
 #[test]
 fn a_walk_a_throw_and_a_ride_over_the_date_line_are_never_corrected() {
-    let line = Line::find();
-    let mut s = Scenario::with(planet_settings());
+    over_the_line(Line::find(), cylinder_settings());
+}
+
+/// The walk, the throw and the ride of `a_walk_a_throw_and_a_ride_over_the_
+/// date_line_are_never_corrected`, at `line` of a world made with
+/// `settings`: the cylinder's above, a globe's in `globe_tests`.
+pub(super) fn over_the_line(line: Line, settings: primitive_server::settings::ServerSettings) {
+    let mut s = Scenario::with(settings);
     assert!(s.net.wrap.is_planet(), "the client was never told it is on a planet");
     assert_eq!(s.net.wrap, line.wrap, "the client's date line is not the server's");
     line.lay_walkway(&mut s, 2);
@@ -240,7 +260,7 @@ fn saddled_horse(s: &mut Scenario, x: i32, z: i32, floor: i32) -> primitive_shar
 /// both.
 #[test]
 fn two_players_either_side_of_the_date_line_see_each_other_and_the_same_ground() {
-    either_side_of_the_line(Line::find(), planet_settings());
+    either_side_of_the_line(Line::find(), cylinder_settings());
 }
 
 /// The two players of `two_players_either_side_of_the_date_line_see_each_

@@ -283,6 +283,11 @@ PRIMITIVE_SNOW_LAYERS=<0..8>            snow round the players up to that many
                                         budget a tick, and saved with the
                                         world like any snow. 0 clears it at
                                         once
+PRIMITIVE_EDITION=<waves|catchments|globe>  the generator a *new* planet world
+                                        is made in; the ball (globe) without
+                                        it, `catchments` for the cylinder
+                                        beside it. An old world keeps its
+                                        origin file's
 PRIMITIVE_SHOT_EVERY=<seconds>          with PRIMITIVE_LOOK_SWEEP="<n>x0", a
                                         shot every so many seconds rather
                                         than every frame: a time-lapse for

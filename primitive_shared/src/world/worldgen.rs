@@ -1899,14 +1899,31 @@ pub enum Edition {
     Catchments,
     /// The planet as a ball (`docs/world/sphere_plan.md`, option (a)): each
     /// chunk row a ring of its parallel's length, the slow fields read on
-    /// the sphere. **Not yet for players**: only `PRIMITIVE_EDITION=globe`
-    /// and the tests make one, until the seam lies under the sea (step 3).
+    /// the sphere. Every new world since step 6 of the plan;
+    /// `PRIMITIVE_EDITION=catchments` still makes a cylinder.
     Globe,
 }
 
 impl Edition {
     /// The newest edition: what a world made now is drawn with.
-    pub const NEWEST: Edition = Edition::Catchments;
+    ///
+    /// **The ball, since 2026-11-04** (step 6 of the plan). It waited on
+    /// three things, each settled before the flip and not by it: the seam
+    /// under the open sea (step 3), the seam's search short enough to sit
+    /// through on the Earth (6a, about ten seconds of a release build,
+    /// paid once and kept in the origin file), and a loading screen that
+    /// says which stage the making is in, so those seconds are not a frozen
+    /// window. Every world made before keeps its own edition in its origin
+    /// file and draws to the block as it did
+    /// (`every_older_edition_draws_its_chunks_to_the_block_as_before`).
+    ///
+    /// Rejected: **asking the player** on the new-world form, cylinder or
+    /// ball. The cylinder's only advantage is that it is what the older
+    /// worlds are; a choice with one right answer is not a choice
+    /// (`CLAUDE.md`, "a mechanic should create a decision"), and the
+    /// cylinder stays reachable for a before-and-after through
+    /// `PRIMITIVE_EDITION=catchments`.
+    pub const NEWEST: Edition = Edition::Globe;
 
     /// What the origin file calls it.
     pub fn name(self) -> &'static str {
@@ -1927,9 +1944,11 @@ impl Edition {
     /// `glacial::ice_and_fire` is, so no two worlds of one run are made in
     /// two editions by a variable changed under it.
     ///
-    /// It is how a globe is made before it is the newest (`Edition::Globe`):
-    /// an edition only the tests could reach could never be walked, and a
-    /// phone cannot be driven (`CLAUDE.md`, "Measuring, not guessing"). The
+    /// It was how a globe was made before it was the newest, and it is now
+    /// how a cylinder is (`=catchments`) -- for a before-and-after of one
+    /// seed on a device: an edition only the tests could reach could never
+    /// be walked, and a phone cannot be driven (`CLAUDE.md`, "Measuring,
+    /// not guessing"). The
     /// edition is written into the origin file with the world, so the
     /// variable decides only what a *new* world is; an old one is read back
     /// in whatever its file says.

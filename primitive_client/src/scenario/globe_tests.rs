@@ -9,7 +9,7 @@
 //! generator cuts each ring at the seam, under the sea (`WorldGen::seam`).
 //! These are the two lines a player can cross that a cylinder does not have.
 
-use super::planet_tests::{either_side_of_the_line, no_corrections, planet_settings_in, Line};
+use super::planet_tests::{either_side_of_the_line, no_corrections, over_the_line, planet_settings_in, Line};
 use super::*;
 use primitive_shared::types as t;
 use primitive_shared::worldgen::Edition;
@@ -178,4 +178,14 @@ fn a_raft_crosses_the_seam_and_its_rider_never_jumps() {
 fn two_players_either_side_of_a_globes_date_line_see_each_other_and_the_same_ground() {
     let z = z_of(Line::find_in(Edition::Globe, 0).wrap, 45.0);
     either_side_of_the_line(Line::find_in(Edition::Globe, z), globe_settings());
+}
+
+/// **A walk, a throw and a ride over a globe's date line are never
+/// corrected**: the cylinder's scenario of the same name, on home's own
+/// row of the globe every new world is. Here the line is the seam,
+/// so the walkway runs out over open sea; the two ends of the range are
+/// one ring apart, not one lap.
+#[test]
+fn a_walk_a_throw_and_a_ride_over_a_globes_date_line_are_never_corrected() {
+    over_the_line(Line::find_in(Edition::Globe, 0), globe_settings());
 }
