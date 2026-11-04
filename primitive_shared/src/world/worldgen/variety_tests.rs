@@ -19,7 +19,14 @@ fn worlds(seed: u32) -> Vec<(String, WorldGen)> {
     for &size in planet::PlanetSize::ALL {
         out.push((
             format!("{size:?}"),
-            WorldGen::laid_new(seed, Preset::Normal, Zone::default(), Scale::Planet, size, None),
+            // On the cylinder, pinned: a census of the country round one
+            // seed's home, and the globe lays home elsewhere. Left to the
+            // newest when the globe became it, seed 1337's three homes were
+            // mountain and desert country with no steppe sampled at all
+            // (0 of 4 620) -- whether a globe has less steppe overall is
+            // not measured by a census of three homes, and is open
+            // (`docs/world/sphere_plan.md`, step 6).
+            WorldGen::laid_new_in(Edition::Catchments, seed, Preset::Normal, Zone::default(), Scale::Planet, size, None),
         ));
     }
     out
@@ -177,7 +184,9 @@ fn a_large_stretch_of_country_is_mostly_open_and_has_open_meadow_parkland_steppe
 
 #[test]
 fn a_plateau_is_a_flat_table_with_a_steep_rim() {
-    let gen = WorldGen::laid_new(1337, Preset::Normal, Zone::default(), Scale::Planet, planet::PlanetSize::Medium, None);
+    // On the cylinder, as `worlds`: the globe's Medium home of seed 1337
+    // is mountain country with 2 tables in the twelve kilometres read.
+    let gen = WorldGen::laid_new_in(Edition::Catchments, 1337, Preset::Normal, Zone::default(), Scale::Planet, planet::PlanetSize::Medium, None);
     let mut tables = 0;
     let mut steep = 0;
     'search: for gz in (-6_000..6_000).step_by(96) {

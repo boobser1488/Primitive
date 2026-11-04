@@ -927,6 +927,80 @@ minute and a half on the Earth, paid once and kept. The Earth's landing
 at 30° S came down at 12.6° S. That is 17° of moving for a mark in the
 sea, and it is not looked into.
 
+### Step 6, 2026-11-04 (`globe-default`, off `content-1.5`)
+
+**`Edition::NEWEST` is `Globe`.** Every new planet world -- the menu's,
+a dedicated server's without `world_edition`, and a test's or a
+scenario's server with no folder (`world::laid_planet`) -- is a ball.
+`PRIMITIVE_EDITION=catchments` (or `world_edition = "catchments"` in
+`server_settings.toml`) still makes a cylinder. An origin file keeps its
+edition, so every world made before draws as it did
+(`every_older_edition_draws_its_chunks_to_the_block_as_before`).
+Rejected, written at `Edition::NEWEST`: an edition row on the new-world
+form. Nothing launches a cylinder by default any more; no launcher
+was ever added for the globe, so there was none to take out.
+
+**What moved, and what was decided:**
+
+Only a planet world is drawn by an edition (`laid_new_in` hands every
+other scale to `with_planet`), and a scenario's server is `Landforms`
+unless it says otherwise, so the flip reached few tests. Each that moved
+was read for what it is about:
+
+- **Pinned to the cylinder, because the cylinder's own line is what they
+  play** (older worlds on players' disks are cylinders):
+  `planet_tests`' two date-line scenarios (`cylinder_settings`), and
+  `a_new_worlds_date_line_is_on_a_chunk_edge_and_...` (it holds the line
+  at `-ox` in every row and a lap of `circumference`; a globe's range is
+  held by step 4b's tests).
+- **Played on the globe as well**: the walk, the throw and the ride over
+  the line, as `a_walk_a_throw_and_a_ride_over_a_globes_date_line_are_never_corrected`
+  (home's own row, the line the seam). Green. The landing from orbit
+  (`a_world_landed_from_orbit_wakes_both_players_where_the_mark_was`) was
+  left to the newest edition and is green on the ball.
+- **Pinned, because what they time or sample is the cylinder's**:
+  `every_latitude_band_lands_within_its_budget_on_the_earth_sized_planet`
+  budgets `near_first`, which only a cylinder lands through (the ball's
+  `nearest_on_ball` took 3.1 s of a debug build at 72° S, 150° W -- not a
+  budget anyone set; the globe sweep times it in quick). The two
+  `stone_tests` (the stones and the borders are local fields, the same on
+  a globe; the globe laid seed 1337's home where only 855 open columns
+  stood round the spawn, and the border test's origin is settled on the
+  cylinder, which on a ball is a place no world is laid at) and the two
+  `variety_tests` censuses of seed 1337's homes.
+- **A test's read was a cylinder's**:
+  `a_new_earth_world_laid_anywhere_wakes_its_player_on_dry_land` read the
+  origin through `Lap::wrap` (round the equator's lap, into `[0, lap)`),
+  which on a globe is another longitude: 16-19 (sea) at all three
+  origins, with every player waking on dry ground 68-96 high beside it.
+  It reads through `landed_x` now, as the search does. Not a fault of the
+  game.
+
+**Open, not settled:** round seed 1337's three globe homes (Small, Medium,
+Large) the census sampled **no steppe at all** (0 of 4 620 land samples;
+the cylinder's homes had over 3%): the homes are mountain, plain and
+desert country. A census of three homes does not say whether the globe
+has less steppe; a planet-wide share by edition would.
+
+**Checks**, debug unless said, six threads, nothing else of mine
+building beside them:
+
+| what | result |
+|---|---|
+| `cargo test -p primitive_server` | 1 599 passed, 11 ignored, doctests green (8.6 min) |
+| `cargo test -p primitive_client --lib scenario::` | 332 passed, 15 ignored (18.4 min) |
+| shared `worldgen::planet_tests`, `stone_tests`, `variety_tests`, `every_older_edition` | 7 red on the flip, all green after the above |
+| `golden_frames.ps1 --check` (quick) | all 834 frames match: no golden frame draws a new planet world |
+| client `ui::menu`, `ui::orbit`, `ui::lang`, `logic::worlds` (the new-world form's edition, `edition_of`) | 260 passed, 2 ignored |
+| `cargo clippy --workspace --all-targets` | silent |
+
+Not run: the rest of `primitive_shared`'s tests and of the client's
+library (the golden frames' snapshots aside).
+
+**Docs:** CHANGELOG `[новое] Планета — шар`, the GUIDE's planet
+section, `wiki/{en,es,pl,ru}/world.html`, and `PRIMITIVE_EDITION` in
+`CLAUDE.md`'s switches.
+
 ### Step 6a, 2026-11-04 (`globe-ready`, off `content-1.5`)
 
 The three things that kept the globe from being the default for new
