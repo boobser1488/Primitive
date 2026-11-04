@@ -1734,6 +1734,9 @@ mod globe_tests;
 /// rings are cut. See its module note.
 mod seam;
 pub use seam::{Seam, SeamPath};
+/// How far the making of a new world has got, for the loading screen and a
+/// dedicated server's log. See its module note.
+pub mod making;
 /// The planet's relief: ranges in chains, foothills, plains. See its module
 /// note.
 mod ranges;

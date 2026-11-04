@@ -221,6 +221,20 @@ fn sweep_one(edition: Edition, seed: u32, size: PlanetSize, landing: Option<(f64
     }
     let biome = gen.biome_at(sx, sz);
     let latitude = gen.coordinates_of(sx, sz).map_or(f64::NAN, |(lat, _)| lat);
+    let off_the_mark = match (edition, landing) {
+        (Edition::Globe, Some(mark)) => {
+            let (off, nearest) = woken_off_the_mark(&gen, mark, (sx, sz));
+            if off > nearest * 1.25 + 4_000.0 {
+                wrong.push(format!(
+                    "the landing at {mark:?} woke the player {:.0} km off the mark, where dry ground stands {:.0} km off it",
+                    off / 1000.0,
+                    nearest / 1000.0
+                ));
+            }
+            format!(" {:.0} km off the mark (dry ground {:.0} km)", off / 1000.0, nearest / 1000.0)
+        }
+        _ => String::new(),
+    };
 
     // What stands, and what hangs.
     let mut top = 0;
@@ -251,7 +265,7 @@ fn sweep_one(edition: Edition, seed: u32, size: PlanetSize, landing: Option<(f64
     }
 
     let record = format!(
-        "seed {seed:>10} {size:<6?} {edition:?} landing {landing:<22} cut {cut:>8.1?} seam {seamed:>8.1?} rivers {drained:>8.1?} search {searched:>8.1?} chunk {per_chunk:>7.1?}  spawn ({sx},{sz}) at {:>5.1} deg, {:<12} ground top {ground_high} ({} over the sea), {} faults",
+        "seed {seed:>10} {size:<6?} {edition:?} landing {landing:<22} cut {cut:>8.1?} seam {seamed:>8.1?} rivers {drained:>8.1?} search {searched:>8.1?} chunk {per_chunk:>7.1?}  spawn ({sx},{sz}) at {:>5.1} deg, {:<12} ground top {ground_high} ({} over the sea), {} faults{off_the_mark}",
         latitude,
         biome.name(),
         ground_high - SEA_LEVEL,
@@ -259,6 +273,47 @@ fn sweep_one(edition: Edition, seed: u32, size: PlanetSize, landing: Option<(f64
         landing = format!("{landing:?}"),
     );
     (wrong.into_iter().map(|w| format!("seed {seed} {size:?} {landing:?}: {w}")).collect(), record)
+}
+
+/// **How far a globe's landing woke its player from the mark**, on the
+/// ball, in blocks, and how far from the mark the nearest dry ground off
+/// the ice stands, found by a scan of its own: rings a fortieth of the
+/// waking distance apart, each sampled as finely. The mark is taken as the
+/// landing search takes it, short of the ice at seventy-two degrees.
+///
+/// A landing in the sea has to move, and how far is the sea's business;
+/// what it must not do is pass over the nearest land to wake on land twice
+/// as far. The Earth's mark at thirty south woke the player 17 degrees off
+/// it (step 4c's sweep), past ground the scan here finds far nearer.
+fn woken_off_the_mark(gen: &WorldGen, mark: (f64, f64), spawn: (i32, i32)) -> (f64, f64) {
+    let lap = gen.lap().expect("a planet");
+    let radius = f64::from(lap.circumference()) / std::f64::consts::TAU;
+    let (lat0, lon0) = (mark.0.clamp(-72.0, 72.0).to_radians(), mark.1.to_radians());
+    let (lat1, lon1) = gen.coordinates_of(spawn.0, spawn.1).expect("a planet's coordinates");
+    let (lat1, lon1) = (lat1.to_radians(), lon1.to_radians());
+    let arc = ((lat1 - lat0) / 2.0).sin().powi(2) + lat0.cos() * lat1.cos() * ((lon1 - lon0) / 2.0).sin().powi(2);
+    let off = 2.0 * radius * arc.sqrt().min(1.0).asin();
+    // The point `distance` blocks from the mark on bearing `bearing`.
+    let at = |distance: f64, bearing: f64| -> (f64, f64) {
+        let d = distance / radius;
+        let lat = (lat0.sin() * d.cos() + lat0.cos() * d.sin() * bearing.cos()).asin();
+        let lon = lon0 + (bearing.sin() * d.sin() * lat0.cos()).atan2(d.cos() - lat0.sin() * lat.sin());
+        (lat.to_degrees(), (lon.to_degrees() + 540.0).rem_euclid(360.0) - 180.0)
+    };
+    let dry = |(lat, lon): (f64, f64)| {
+        let (px, pz) = gen.column_at(lap, lat, lon);
+        gen.coarse_ground(px, pz) > SEA_LEVEL + 1 && gen.polar_cap(px, pz) <= 0.0
+    };
+    let step = (off / 40.0).max(256.0);
+    let nearest = (0..=40)
+        .map(|i| f64::from(i) * step)
+        .take_while(|&d| d <= off)
+        .find(|&d| {
+            let bearings = ((std::f64::consts::TAU * d / step).ceil() as u32).max(1);
+            (0..bearings).any(|b| dry(at(d, f64::from(b) * std::f64::consts::TAU / f64::from(bearings))))
+        })
+        .unwrap_or(off);
+    (off, nearest)
 }
 
 fn sweep(cases: impl IntoIterator<Item = (u32, PlanetSize, Option<(f64, f64)>)>) {

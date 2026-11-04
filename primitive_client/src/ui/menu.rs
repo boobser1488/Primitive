@@ -32,6 +32,7 @@ use crate::logic::worlds::{self, Worlds};
 use crate::ui::lang::{Language, Msg};
 use primitive_shared::meadow::Density;
 use primitive_shared::upheaval::Frequency;
+use primitive_shared::worldgen::making::Stage;
 use primitive_shared::worldgen::{Edition, PlanetSize, Preset, Scale, Zone};
 
 
@@ -2111,6 +2112,10 @@ pub struct Menu {
     /// and kept after, for the loading screen to show it turning. See
     /// `ui::orbit`.
     pub orbit: Option<crate::ui::orbit::Orbit>,
+    /// How far the making of a new world has got while the connecting
+    /// screen waits on it (`worldgen::making`): set by the event loop every
+    /// frame from the generator's own record, and by a snapshot by hand.
+    pub making: Option<(Stage, f64)>,
     /// How often the new world's ground moves on its own: off, rare (the
     /// default) or as in life. See `upheaval::Frequency` -- and
     /// `Worlds::set_ground_events`, which writes it beside the seed.
@@ -2334,6 +2339,41 @@ pub fn random_seed() -> u32 {
     hasher.write_u128(now);
     let mixed = hasher.finish();
     (mixed ^ (mixed >> 32)) as u32
+}
+
+/// How much of a new world's making is done, 0 ..= 1, for the bar under
+/// the connecting screen (`Menu::paint_making`): the server's four stages
+/// a quarter each. The first chunks have the in-world loading bar of their
+/// own and read as the whole.
+fn making_share(stage: Stage, share: f64) -> f32 {
+    let index = match stage {
+        Stage::Landing => 0.0,
+        Stage::Seam => 1.0,
+        Stage::Rivers => 2.0,
+        Stage::Spawn => 3.0,
+        Stage::Chunks => return 1.0,
+    };
+    ((index + share.clamp(0.0, 1.0)) / 4.0) as f32
+}
+
+#[cfg(test)]
+mod making_tests {
+    use super::*;
+
+    /// **The bar under a new world only ever grows**: through every stage
+    /// in order, each from nothing to all of it, and never past the end.
+    #[test]
+    fn the_making_bar_grows_through_every_stage_and_never_runs_back() {
+        let mut was = -1.0f32;
+        for stage in Stage::ALL {
+            for share in [0.0, 0.25, 0.5, 1.0] {
+                let now = making_share(stage, share);
+                assert!(now >= was, "{stage:?} at {share} drew the bar at {now}, back from {was}");
+                assert!((0.0..=1.0).contains(&now), "{stage:?} at {share} drew the bar at {now}");
+                was = now;
+            }
+        }
+    }
 }
 
 /// What to say, in the language the player has chosen.
@@ -2685,6 +2725,7 @@ impl Menu {
             world_planet: PlanetSize::default(),
             new_world_edition: Edition::for_new_worlds(),
             orbit: None,
+            making: None,
             world_events: Frequency::default(),
             world_grass: Density::default(),
             world_commands: false,
@@ -4602,6 +4643,13 @@ impl Menu {
                     orbit.progress().to_bits().hash(&mut h);
                 }
                 crate::ui::tips::index_at(crate::ui::tips::clock()).hash(&mut h);
+                // The making's line and bar, and the light running along
+                // it, which moves on the clock alone (`paint_making`).
+                if let Some((stage, share)) = self.making {
+                    (stage as u8).hash(&mut h);
+                    share.to_bits().hash(&mut h);
+                    ((crate::ui::tips::clock() / 1.5).fract() * 60.0).floor().to_bits().hash(&mut h);
+                }
             }
             Screen::Orbit => {
                 // **The globe is the screen**, the arrangement editor's
@@ -6605,7 +6653,9 @@ impl Menu {
             crate::ui::orbit::paint_loading(p, orbit, Rect::new(-aspect, -0.30, aspect, 0.98), orbit.clock);
             let (label, scale) = widgets::fit_line(label, layout.at(1.0), frame.body.width());
             p.text_centred(&label, 0.0, -0.32, scale, widgets::ink::text());
-            crate::ui::tips::paint(p, tip, ctx.settings.language, 0.0, -0.46, frame.body.width().min(2.4), layout.at(0.85));
+            let below = -0.32 - widgets::line_height(scale) - layout.at(STEP);
+            let tip_top = self.paint_making(p, ctx, below, frame.body.width(), seconds).unwrap_or(-0.46);
+            crate::ui::tips::paint(p, tip, ctx.settings.language, 0.0, tip_top, frame.body.width().min(2.4), layout.at(0.85));
             self.action_bar(p, cursor, ctx, &frame, actions.to_vec(), "", None);
             return;
         }
@@ -6613,9 +6663,61 @@ impl Menu {
         self.title(p, layout, say(ctx, Msg::Connecting));
         let (label, scale) = widgets::fit_line(label, layout.at(1.2), frame.body.width());
         p.text_centred(&label, 0.0, frame.body.y1, scale, widgets::ink::text());
-        let tip_top = frame.body.y1 - widgets::line_height(scale) - layout.at(STEP * 2.0);
+        let below = frame.body.y1 - widgets::line_height(scale) - layout.at(STEP * 2.0);
+        let tip_top = self.paint_making(p, ctx, below, frame.body.width(), seconds).unwrap_or(below);
         crate::ui::tips::paint(p, tip, ctx.settings.language, 0.0, tip_top, frame.body.width().min(2.4), layout.at(0.85));
         self.action_bar(p, cursor, ctx, &frame, actions.to_vec(), "", None);
+    }
+
+    /// **What the new world's making is doing**, under the connecting
+    /// screen's name, while the server inside the game lays it
+    /// (`worldgen::making`): the stage in a line and a bar under it, from
+    /// `top` down. Returns where the next thing goes, or `None` -- nothing
+    /// drawn -- while no world is being made (an old world opening, a
+    /// server joined).
+    ///
+    /// **The bar is the four stages together**, each a quarter, the share
+    /// of the one under way filled into its quarter: a bar that ran to the
+    /// end once a stage and started again read as a world that kept
+    /// starting over. A world that has no seam (a cylinder) passes that
+    /// quarter at a stride. And a short light runs along the filled part
+    /// on the clock, so a stage that reports nothing between its start and
+    /// its end -- the rivers -- is still visibly a game at work, not a
+    /// window that hung.
+    fn paint_making(&self, p: &mut Painter, ctx: &MenuContext, top: f32, width: f32, seconds: f64) -> Option<f32> {
+        let (stage, share) = self.making?;
+        let layout = ctx.layout;
+        let msg = match stage {
+            Stage::Landing => Msg::MakingLanding,
+            Stage::Seam => Msg::MakingSeam,
+            Stage::Rivers => Msg::MakingRivers,
+            Stage::Spawn => Msg::MakingSpawn,
+            Stage::Chunks => Msg::MakingChunks,
+        };
+        let (line, scale) = widgets::fit_line(say(ctx, msg), layout.at(0.9), width);
+        p.text_centred(&line, 0.0, top, scale, widgets::ink::faded());
+        let made = making_share(stage, share);
+        let half = (width * 0.5).min(0.6);
+        let bar_top = top - widgets::line_height(scale) - layout.at(STEP * 0.5);
+        let thick = layout.at(0.022);
+        let bar = Rect::new(-half, bar_top - thick, half, bar_top);
+        let rim = layout.at(0.005);
+        p.quad(Rect::new(bar.x0 - rim, bar.y0 - rim, bar.x1 + rim, bar.y1 + rim), [0.85, 0.88, 0.92, 0.85]);
+        p.quad(bar, [0.06, 0.08, 0.11, 0.95]);
+        let filled = bar.x0 + bar.width() * made;
+        if made > 0.0 {
+            p.quad(Rect::new(bar.x0, bar.y0, filled, bar.y1), [0.42, 0.78, 0.45, 1.0]);
+            // The light along the fill, a tenth of the bar, a pass every
+            // second and a half.
+            let run = (seconds / 1.5).fract() as f32;
+            let glint = bar.width() * 0.1;
+            let from = (bar.x0 + (filled - bar.x0 + glint) * run - glint).max(bar.x0);
+            let to = (from + glint).min(filled);
+            if to > from {
+                p.quad(Rect::new(from, bar.y0, to, bar.y1), [0.70, 0.92, 0.70, 1.0]);
+            }
+        }
+        Some(bar.y0 - layout.at(STEP * 2.0))
     }
 
     /// Whether the orbit's mark is somewhere a player can be put down:

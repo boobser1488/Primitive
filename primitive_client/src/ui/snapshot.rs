@@ -3388,6 +3388,66 @@ fn orbit_snapshot() {
     let _ = std::fs::remove_dir_all(&saves);
 }
 
+/// **A new world being made**: the connecting screen with the making's
+/// line and bar under the name (`Menu::paint_making`), at each of the
+/// server's four stages, over a planet turning and over the plain
+/// backdrop, in English and Russian. A phone and a desktop are two runs,
+/// as `orbit_snapshot`'s are:
+///
+/// ```text
+/// UI_SNAPSHOT_SIZE=2400x1080 UI_SNAPSHOT_SCALE=1.5 PRIMITIVE_TOUCH_UI=1 \
+///   UI_SNAPSHOT_DIR=shots cargo test -p primitive_client --lib making_snapshot -- --ignored --nocapture
+/// ```
+#[test]
+#[ignore = "a tool: writes PNGs of the making of a new world"]
+fn making_snapshot() {
+    use crate::ui::orbit::{Orbit, COLUMNS, ROWS};
+    use primitive_shared::worldgen::making::Stage;
+    use primitive_shared::worldgen::{PlanetSize, Preset, Scale, WorldGen, Zone};
+    wear_the_skin();
+    let out = std::env::var("UI_SNAPSHOT_DIR").unwrap_or_else(|_| ".".to_string());
+    std::fs::create_dir_all(&out).expect("output directory");
+    let font = FontAtlas::for_size(32, 1_000);
+    let size = PlanetSize::Small;
+    let map = WorldGen::with_planet(1337, Preset::Normal, Zone::Temperate, Scale::Planet, size)
+        .planet_overview(COLUMNS, ROWS)
+        .expect("a planet");
+    let (saves, worlds) = a_few_worlds();
+    let mut settings = crate::settings::ClientSettings::default();
+    let touch = if crate::ui::widgets::touch_layout() { "_touch" } else { "" };
+    let tag = format!("{}x{}{touch}", width(), height());
+    let mut menu = crate::ui::menu::Menu::new(Default::default());
+    menu.screen = crate::ui::menu::Screen::Connecting { label: "Ilmara Torkun".to_string() };
+    for (backdrop_name, planet) in [("planet", true), ("plain", false)] {
+        for (stage, share) in [(Stage::Landing, 0.3), (Stage::Seam, 0.45), (Stage::Rivers, 0.0), (Stage::Spawn, 0.6)] {
+            menu.orbit = planet.then(|| {
+                let mut o = Orbit::part_formed(0, size, &map, ROWS);
+                o.clock = 4.0;
+                o
+            });
+            menu.making = Some((stage, share));
+            for &language in &[Language::English, Language::Russian] {
+                settings.language = language;
+                let context = crate::ui::menu::MenuContext {
+                    version: "1.5.0",
+                    font,
+                    settings: &settings,
+                    worlds: &worlds,
+                    background: backdrop(),
+                    layout: snapshot_layout(),
+                };
+                let mut vertices = Vec::new();
+                menu.build_into(&context, &mut vertices);
+                let lang = if language == Language::Russian { "_ru" } else { "_en" };
+                let path = format!("{out}/making_{backdrop_name}_{}_{tag}{lang}.png", stage.name().replace(' ', "_").replace('\'', ""));
+                write(&path, &vertices, font);
+                println!("[making] {path}");
+            }
+        }
+    }
+    let _ = std::fs::remove_dir_all(&saves);
+}
+
 /// **The four ways of drawing the planet, side by side**: one seed, one
 /// view, each style by day and at dusk, and the honeycomb with a hexagon
 /// under the pointer and another picked -- the pictures the owner chooses

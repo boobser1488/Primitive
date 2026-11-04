@@ -2059,6 +2059,11 @@ pub(crate) fn run(
                             },
                         );
 
+                        // How far the world inside the game has got with
+                        // being made, for the connecting screen's line and
+                        // bar (`worldgen::making`): the server writes it
+                        // on its own thread, the screen reads it here.
+                        menu.making = if pending_connect.is_some() { primitive_shared::worldgen::making::now() } else { None };
                         // Has the connection attempt finished?
                         if let Some(receiver) = pending_connect.as_mut() {
                             match receiver.try_recv() {

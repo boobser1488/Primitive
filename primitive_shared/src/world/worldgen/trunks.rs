@@ -1350,6 +1350,17 @@ impl WorldGen {
         out
     }
 
+    /// **The planet's great rivers made now**, if they are not yet: for a
+    /// server laying a new world, so the making's screen can say "rivers"
+    /// while they are made and not "a place to wake" (`making`), which is
+    /// the search that would otherwise ask for them first. Nothing on a
+    /// world that has none.
+    pub fn lay_rivers(&self) {
+        if self.lap().is_some() {
+            let _ = self.drainage();
+        }
+    }
+
     /// The great rivers' lattice as the tests walk it: for every node, the
     /// node it drains to, whether it is the sea, whether a great river is
     /// drawn down its link, and its count of country.

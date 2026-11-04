@@ -1007,7 +1007,20 @@ impl WorldGen {
         let (px, pz) = self.column_at(lap, latitude, longitude);
         let dry = |x: i32, z: i32| self.coarse_ground(self.landed_x(lap, x), z) > super::SEA_LEVEL + 1;
         let band = (planet_column(lap, -72.0, 0.0).1, planet_column(lap, 72.0, 0.0).1);
-        let mut found = near_first(lap, (px, pz), band, |x, z| dry(x, z).then_some(())).map_or((px, pz), |(at, ())| at);
+        // **On a globe the search walks the ball, not the walked grid**
+        // (`nearest_on_ball`). The grid's circles are circles only on home's
+        // meridian: a column of another row is another longitude there by
+        // the shear, λ·sin φ, and a mark half a lap from the unlaid world's
+        // meridian -- the date line, where a landing at -179.95 is -- read
+        // its "circle" of a few hundred kilometres as a smear across a
+        // quarter of the ocean. With the grid's doubling radii on top, the
+        // Earth's mark at thirty south woke its player at 12.6 south, 17
+        // degrees off, past dry ground far nearer (step 4c's sweep).
+        let on_ball = if self.globe() { self.nearest_on_ball(lap, (latitude, longitude), |x, z| dry(x, z)) } else { None };
+        let mut found = match on_ball {
+            Some(at) => at,
+            None => near_first(lap, (px, pz), band, |x, z| dry(x, z).then_some(())).map_or((px, pz), |(at, ())| at),
+        };
         // **And then off the ice, toward the equator.** The clamp to
         // seventy-two above was the whole of keeping a landing off the cap
         // when the cap was a parallel at seventy-six; since the cap follows
@@ -1061,6 +1074,44 @@ impl WorldGen {
         self.origin_degrees = latitude.round() as i32;
         self.landed = Some((latitude, longitude));
         self
+    }
+
+    /// **The column nearest a mark on the ball that `accept` takes**, on a
+    /// globe: rings round the mark at true distances and bearings, each a
+    /// sixteenth of its radius (and never under 256 blocks) beyond the last
+    /// and sampled as finely, out to a quarter of the lap, every point read
+    /// at its own row's column (`column_at`) and kept off the ice's
+    /// latitudes as `landed_near`'s mark is. The first answer is within a
+    /// sixteenth again of the nearest ground the sampling can see, wherever
+    /// the mark is -- which `near_first`'s doubling radii are not: there the
+    /// first answer could be twice as far as the nearest.
+    ///
+    /// Rejected: `near_first` with finer radii. Its offsets are blocks of
+    /// the walked grid, which away from home's meridian are not the ball's:
+    /// see `landed_near`.
+    fn nearest_on_ball(&self, lap: Lap, mark: (f64, f64), accept: impl Fn(i32, i32) -> bool) -> Option<(i32, i32)> {
+        use std::f64::consts::TAU;
+        let radius = f64::from(lap.circumference()) / TAU;
+        let reach = f64::from(lap.circumference()) / 4.0;
+        let (lat0, lon0) = (mark.0.to_radians(), mark.1.to_radians());
+        let mut distance = 0.0f64;
+        while distance <= reach {
+            let step = (distance / 16.0).max(256.0);
+            let bearings = ((TAU * distance / step).ceil() as u32).max(1);
+            let arc = distance / radius;
+            for b in 0..bearings {
+                let bearing = f64::from(b) * TAU / f64::from(bearings);
+                let lat = (lat0.sin() * arc.cos() + lat0.cos() * arc.sin() * bearing.cos()).asin();
+                let lon = lon0 + (bearing.sin() * arc.sin() * lat0.cos()).atan2(arc.cos() - lat0.sin() * lat.sin());
+                let lon = (lon.to_degrees() + 540.0).rem_euclid(360.0) - 180.0;
+                let (x, z) = self.column_at(lap, lat.to_degrees().clamp(-72.0, 72.0), lon);
+                if accept(x, z) {
+                    return Some((x, z));
+                }
+            }
+            distance += step;
+        }
+        None
     }
 
     /// **`landing`, bounded**: where a planet's world is laid when nobody
