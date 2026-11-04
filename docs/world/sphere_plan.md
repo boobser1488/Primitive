@@ -1098,7 +1098,63 @@ loading tests (199) green. The shared subset in quick (`globe`, `seam`, `every_o
 base's `renderer.rs`, and the client did not build; it is the clouds
 branch's again (`58b1c547`).
 
-### Step 1, 2026-11-03 (`globe-rings`)
+### Step 6c, 2026-11-04 (`globe-landing`, off `content-1.5`)
+
+The release run's two red sweeps (seed 4242, debug, four test threads).
+
+**Earth (85, 0): woke 25 km off, "dry ground 3 km".** Not the search.
+A globe's local fields are read on the walked grid, centred on the
+world's own origin (`longitude_lap`), so a point of the ball off the
+origin's row is another column of them in each world laid elsewhere --
+by the origin's longitude times the change of the parallel, three
+blocks east a block north at 72° half a lap from the date line. The
+sweep's scan read the coast round the mark on the world laid 25 km away;
+in the world laid on that ground it is sea. Scanned on the unlaid world
+(origin column nought, where every candidate is read as the ground under
+its own world's first footstep, `landed_near`): first dry ground off the
+ice 25 km, bearing 223°, where the player woke; on the laid world 4 km,
+bearing 28°. So `woken_off_the_mark` reads dry ground on the unlaid
+world. Rejected: anything in the search -- no origin nearer than 25 km
+stands on dry ground in its own world, so no landing could pass the old
+yardstick; and a projection not centred on the origin, which shears home.
+
+**Large (-30, -179.95): woke 49 km off, "dry ground 33 km".** By the
+date line the two maps agree (both scans: 47-48 km at a 1 km spacing).
+The yardstick's own rings (a fortieth of 49 km) fell on an island three
+hundred blocks across, 36 over the sea, 33 km off; the search's (a
+sixteenth of 33 km) did not. A second, finer read of the disc
+(`nearest_on_ball`, tried) found it, and the spawn search then read
+30.3 s of sea round it and woke the player at the origin: `spawn_quality`
+never takes an island (`on_island`). So the landing passes islands by
+(`landed_near`'s `ashore`, the ball's rings only) and the yardstick does
+not count them; the finer read was taken back.
+
+**The globe sweep's Earth (-30, -179.95) over its 6 s**: 2.54 s cut and
+3.74 s spawn search in the release run, 0.93 s and 1.3 s in this
+branch's run of the two sweeps side by side (the release run had the
+workspace's other tests beside it). Every world's spawn search is 1-2 s
+here, Small's included -- the one drainage region round the origin; the
+Earth's spawn search reads no more than the Small planet's. Nothing
+avoidable found. The globe sweep alone (debug, four cores, idle): that
+world 1.2 s cut and 1.2 s search, 2.4 s. The release run's 6.3 s is 2.6
+times it, so `CUT_BUDGET` is 8 s, with the measurement beside it.
+
+**Checks:** both sweeps green in debug at four test threads, run
+together; in quick the shared subset `globe`, `every_older_edition`,
+`landed`, `seam` and both sweeps (33) and `planet_tests`,
+`every_zone_wakes`, `a_player_is_put_down_on_dry_land` (25) green; the
+client's `scenario::planet_tests` (3) green in debug; workspace clippy
+silent. Every landing of the two sweeps woke where it did before; only
+the yardstick moved (Earth (85, 0): 23 km; Large (-30, -179.95): 48 km).
+Cylinders do not reach `nearest_on_ball`.
+
+**Also seen, not touched:** `WorldGen::key` leaves out `planet_origin`,
+and on a globe a planet column's slow fields depend on it
+(`longitude_lap`): the per-thread tiles (`HEIGHT_TILES`, the coast
+corners, the gyres' rows) and the process's regions are keyed by it. A
+world landed with no mark keeps the zone's `origin_degrees`, the same key
+as the unlaid world its search read, with another origin.
+
 
 `Wrap::rings` and `Row` are in `bad_engine_core::wrap`; every call site takes
 the row of the thing it moves. Nothing builds a globe yet. What the numbers

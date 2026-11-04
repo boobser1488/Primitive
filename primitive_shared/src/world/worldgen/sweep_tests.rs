@@ -46,7 +46,21 @@ const LANDINGS: [Option<(f64, f64)>; 9] = [
 /// How long a cut and a spawn search may take, in debug, on a machine with
 /// other builds on it. The release game is many times faster; this is the
 /// line past which a loading bar would be a hang.
-const CUT_BUDGET: std::time::Duration = std::time::Duration::from_secs(6);
+///
+/// **Eight seconds, not six, for the workspace's run beside it.** The
+/// dearest world of both sweeps is the Earth-sized globe landed at
+/// (-30, -179.95), a mark 450 km out to sea: 1.2 s of landing search (the
+/// ball's rings out to the coast, some eight thousand columns) and 1.2 s of
+/// spawn search (one drainage region, what every world's search costs, the
+/// Small planet's included), 2.4 s with this sweep alone in a debug build
+/// on four cores (2026-11-04). In the release gate's `cargo test
+/// --workspace`, four test threads with the crate's other tests beside the
+/// two sweeps, the same world took 2.54 s and 3.74 s: 6.3 s, 2.6 times its
+/// idle cost, and red at six. Eight is 3.3 times the idle worst, and the
+/// island the landing used to take (a spawn search reading 30 s of sea) is
+/// still four times past it. Rejected: billing the landing search apart,
+/// which would hide a landing that searched the whole quarter lap.
+const CUT_BUDGET: std::time::Duration = std::time::Duration::from_secs(8);
 
 /// The cell a body stands in at this column, searched up from the ground the
 /// way `World::standing_height` searches, and what it stands on.
@@ -223,7 +237,9 @@ fn sweep_one(edition: Edition, seed: u32, size: PlanetSize, landing: Option<(f64
     let latitude = gen.coordinates_of(sx, sz).map_or(f64::NAN, |(lat, _)| lat);
     let off_the_mark = match (edition, landing) {
         (Edition::Globe, Some(mark)) => {
-            let (off, nearest) = woken_off_the_mark(&gen, mark, (sx, sz));
+            // The planet as the landing reads it: see `woken_off_the_mark`.
+            let judged = WorldGen::laid_at(seed, Preset::Normal, Zone::Temperate, Zone::Temperate.degrees(), Scale::Planet, size, false).in_edition(edition);
+            let (off, nearest) = woken_off_the_mark(&gen, &judged, mark, (sx, sz));
             if off > nearest * 1.25 + 4_000.0 {
                 wrong.push(format!(
                     "the landing at {mark:?} woke the player {:.0} km off the mark, where dry ground stands {:.0} km off it",
@@ -285,7 +301,31 @@ fn sweep_one(edition: Edition, seed: u32, size: PlanetSize, landing: Option<(f64
 /// what it must not do is pass over the nearest land to wake on land twice
 /// as far. The Earth's mark at thirty south woke the player 17 degrees off
 /// it (step 4c's sweep), past ground the scan here finds far nearer.
-fn woken_off_the_mark(gen: &WorldGen, mark: (f64, f64), spawn: (i32, i32)) -> (f64, f64) {
+///
+/// **The dry ground is read on `judged`, the planet as the landing reads
+/// it** -- the unlaid world, its origin at column nought -- and not on the
+/// world that was laid. A globe's local fields (a hill, the coast's fine
+/// wander) are read on the walked grid, and the grid is centred on the
+/// world's own origin (`planet::longitude_lap`): a point of the ball off
+/// the origin's row is another column of those fields in every world laid
+/// somewhere else, by the origin's longitude times the change of the
+/// parallel -- at the Earth's seventy-second parallel half a lap from the
+/// date line, three blocks east for every block north. So the coast round
+/// a mark is not one coast: in each world it is the coast that world's
+/// origin makes it. What a landing can be held to is the ground under its
+/// own first footstep in the world laid there, which is the unlaid world's
+/// column at the same point (`landed_near`; it is why a landing keeps its
+/// place). Read on the laid world, the Earth's mark at (85, 0), clamped to
+/// 72, had dry ground 3-4 km off it -- ground that is the sea in a world
+/// laid on it: no landing nearer than 25 km had a dry first footstep, and
+/// the scan on the unlaid world says so, 25 km (seed 4242).
+///
+/// **Nor is an ocean island dry ground here**, for the reason the landing
+/// passes them by: the spawn search never wakes a player on one
+/// (`spawn_quality`). Counted, the scan found an island three hundred
+/// blocks across 33 km off the Large planet's mark at thirty south, and a
+/// landing that took it read 30 s of sea round it for somewhere to wake.
+fn woken_off_the_mark(gen: &WorldGen, judged: &WorldGen, mark: (f64, f64), spawn: (i32, i32)) -> (f64, f64) {
     let lap = gen.lap().expect("a planet");
     let radius = f64::from(lap.circumference()) / std::f64::consts::TAU;
     let (lat0, lon0) = (mark.0.clamp(-72.0, 72.0).to_radians(), mark.1.to_radians());
@@ -301,8 +341,10 @@ fn woken_off_the_mark(gen: &WorldGen, mark: (f64, f64), spawn: (i32, i32)) -> (f
         (lat.to_degrees(), (lon.to_degrees() + 540.0).rem_euclid(360.0) - 180.0)
     };
     let dry = |(lat, lon): (f64, f64)| {
-        let (px, pz) = gen.column_at(lap, lat, lon);
-        gen.coarse_ground(px, pz) > SEA_LEVEL + 1 && gen.polar_cap(px, pz) <= 0.0
+        let (px, pz) = judged.column_at(lap, lat, lon);
+        judged.coarse_ground(px, pz) > SEA_LEVEL + 1
+            && judged.polar_cap(px, pz) <= 0.0
+            && !judged.with_exact_slow(px, pz, || judged.on_island(px, pz))
     };
     let step = (off / 40.0).max(256.0);
     let nearest = (0..=40)
