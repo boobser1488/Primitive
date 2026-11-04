@@ -1016,7 +1016,19 @@ impl WorldGen {
         // quarter of the ocean. With the grid's doubling radii on top, the
         // Earth's mark at thirty south woke its player at 12.6 south, 17
         // degrees off, past dry ground far nearer (step 4c's sweep).
-        let on_ball = if self.globe() { self.nearest_on_ball(lap, (latitude, longitude), dry) } else { None };
+        //
+        // **And never on an ocean island**, which the spawn search will not
+        // wake a player on (`spawn_quality`): it reads its three kilometres
+        // round the origin for ground that is not an island, finds none,
+        // and puts the player down at the origin anyway. Measured on seed
+        // 4242: the Large planet's mark at thirty south, read finely enough,
+        // came down on an island three hundred blocks across 33 km off, and
+        // the spawn search spent 30 s of a debug build reading the sea round
+        // it. Asked of the ball's rings only (a cylinder lands as it always
+        // did), and only of dry ground, so a read of the sea costs what it
+        // did.
+        let ashore = |x: i32, z: i32| dry(x, z) && !self.with_exact_slow(x, z, || self.on_island(x, z));
+        let on_ball = if self.globe() { self.nearest_on_ball(lap, (latitude, longitude), ashore) } else { None };
         let mut found = match on_ball {
             Some(at) => at,
             None => near_first(lap, (px, pz), band, |x, z| dry(x, z).then_some(())).map_or((px, pz), |(at, ())| at),
@@ -1089,6 +1101,14 @@ impl WorldGen {
     /// Rejected: `near_first` with finer radii. Its offsets are blocks of
     /// the walked grid, which away from home's meridian are not the ball's:
     /// see `landed_near`.
+    ///
+    /// Tried and taken back (step 6c): a second read of the middle of the
+    /// disc at a fortieth of the answer's distance, which is how finely the
+    /// globe sweep's own scan reads it (`woken_off_the_mark`). It found the
+    /// island 33 km off the Large planet's mark at thirty south, and the
+    /// island was the trouble rather than the cure (`landed_near`); with
+    /// islands passed by, no landing of the sweep needed it, and it cost a
+    /// third more columns.
     fn nearest_on_ball(&self, lap: Lap, mark: (f64, f64), accept: impl Fn(i32, i32) -> bool) -> Option<(i32, i32)> {
         use std::f64::consts::TAU;
         let radius = f64::from(lap.circumference()) / TAU;
