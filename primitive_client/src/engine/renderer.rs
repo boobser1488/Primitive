@@ -532,7 +532,7 @@ struct LookPipelines {
     mirror_pipelines: Option<(wgpu::RenderPipeline, wgpu::RenderPipeline)>,
     /// The clouds marched into their small picture (`engine::clouds`),
     /// from the sky's module: where the volume is drawn.
-    cloud_march: Option<wgpu::RenderPipeline>,
+    cloud_march: Option<crate::engine::clouds::CloudPipelines>,
 }
 
 impl LookPipelines {
@@ -548,7 +548,7 @@ impl LookPipelines {
         atlas: crate::engine::texture::AtlasSplit,
         // The sky's layout with the volume's picture in group 2, where the
         // volume is drawn (`engine::clouds`); `None` draws the deck.
-        clouds: Option<&wgpu::PipelineLayout>,
+        clouds: Option<&crate::engine::clouds::CloudLayouts>,
     ) -> Self {
         let reflections = crate::engine::opt::water_reflections();
         // Compiled for the step. At Simple `specialise` hands back the
@@ -825,7 +825,7 @@ impl LookPipelines {
         // deck's pipeline never names group 2 and every tool that builds it
         // with the sky's two groups still can.
         let (sky_layout, sky_entry) = match clouds {
-            Some(layout) => (layout, "fs_sky_volume"),
+            Some(layouts) => (&layouts.sky, "fs_sky_volume"),
             None => (sky_pipeline_layout, "fs_sky"),
         };
         let sky_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
@@ -968,8 +968,7 @@ impl LookPipelines {
         let mirror_pipelines = reflections
             .draws_the_mirror()
             .then(|| crate::engine::reflection::mirror_pipelines(device, &chunk_shader, chunk_pipeline_layout, config.format));
-        let cloud_march = clouds
-            .map(|_| crate::engine::clouds::CloudVolume::march_pipeline(device, &sky_shader, sky_pipeline_layout));
+        let cloud_march = clouds.map(|layouts| layouts.pipelines(device, &sky_shader));
 
         Self {
             chunk_pipeline,
@@ -1806,9 +1805,8 @@ pub struct GraphicsState {
     /// volume is drawn; made again with the frame's size.
     cloud_volume: Option<crate::engine::clouds::CloudVolume>,
     /// The march into it, compiled with the sky for the lighting step.
-    cloud_march_pipeline: Option<wgpu::RenderPipeline>,
-    cloud_volume_layout: wgpu::BindGroupLayout,
-    sky_volume_layout: wgpu::PipelineLayout,
+    cloud_march_pipeline: Option<crate::engine::clouds::CloudPipelines>,
+    cloud_layouts: crate::engine::clouds::CloudLayouts,
     /// The adapter's backend, which (with the lighting step) decides the
     /// cloud path: GLES draws the deck (`clouds::path_for`).
     backend: wgpu::Backend,
@@ -2972,16 +2970,16 @@ impl GraphicsState {
             push_constant_ranges: &[],
         });
         let backend = info.backend;
-        let cloud_volume_layout = crate::engine::clouds::CloudVolume::layout(&device);
-        let sky_volume_layout = crate::engine::clouds::CloudVolume::sky_layout(
-            &device,
-            &globals_bind_group_layout,
-            &cloud_layout,
-            &cloud_volume_layout,
-        );
+        let cloud_layouts = crate::engine::clouds::CloudLayouts::new(&device, &globals_bind_group_layout, &cloud_layout);
         let volume = crate::engine::clouds::path_for(lighting, backend) == crate::engine::clouds::CloudPath::Volume;
         let cloud_volume = volume.then(|| {
-            crate::engine::clouds::CloudVolume::new(&device, &cloud_volume_layout, (config.width, config.height))
+            crate::engine::clouds::CloudVolume::new(
+                &device,
+                &cloud_layouts,
+                (config.width, config.height),
+                crate::engine::clouds::CloudVolume::gathers(),
+                lighting,
+            )
         });
         // The atlas as the split lays it out, as every pipeline over it.
         let water_layout = crate::engine::reflection::water_pipeline_layout(
@@ -3030,7 +3028,7 @@ impl GraphicsState {
             multisample,
             lighting,
             textures.split,
-            volume.then_some(&sky_volume_layout),
+            volume.then_some(&cloud_layouts),
         );
 
         let sky_blit_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
@@ -3277,8 +3275,7 @@ impl GraphicsState {
             cloud_layout,
             cloud_volume,
             cloud_march_pipeline,
-            cloud_volume_layout,
-            sky_volume_layout,
+            cloud_layouts,
             backend,
             overlay_scratch: Vec::with_capacity(MAX_OVERLAY_VERTICES),
             overlay_key: None,
@@ -3728,7 +3725,7 @@ impl GraphicsState {
             multisample,
             lighting,
             self.textures.split,
-            volume.then_some(&self.sky_volume_layout),
+            volume.then_some(&self.cloud_layouts),
         );
         self.cloud_march_pipeline = look.cloud_march;
         self.sky_dome_pipeline = look.sky_dome_pipeline;
@@ -4430,8 +4427,10 @@ impl GraphicsState {
         self.cloud_volume = volume.then(|| {
             crate::engine::clouds::CloudVolume::new(
                 &self.device,
-                &self.cloud_volume_layout,
+                &self.cloud_layouts,
                 (self.config.width, self.config.height),
+                crate::engine::clouds::CloudVolume::gathers(),
+                self.lighting,
             )
         });
     }
@@ -5331,8 +5330,16 @@ impl GraphicsState {
         // that reads it (`engine::clouds`).
         // Timed in a slot of its own on the F3 line (`gpu_timing::STAGES`).
         let clouds_marched = self.cloud_volume.is_some() && self.cloud_march_pipeline.is_some();
-        if let (Some(volume), Some(pipeline)) = (&self.cloud_volume, &self.cloud_march_pipeline) {
-            volume.march(&mut encoder, pipeline, &self.globals_bind_group, &self.cloud_bind_group, cloud_timestamps);
+        if let (Some(volume), Some(pipelines)) = (&mut self.cloud_volume, &self.cloud_march_pipeline) {
+            volume.march(
+                &mut encoder,
+                &self.queue,
+                pipelines,
+                &self.globals_bind_group,
+                &self.cloud_bind_group,
+                view_proj,
+                cloud_timestamps,
+            );
             draw_calls += 1;
         }
 
@@ -5361,7 +5368,7 @@ impl GraphicsState {
             pass.set_bind_group(0, &self.globals_bind_group, &[]);
             pass.set_bind_group(1, &self.cloud_bind_group, &[]);
             if let Some(volume) = &self.cloud_volume {
-                pass.set_bind_group(2, &volume.bind_group, &[]);
+                pass.set_bind_group(2, volume.bind_group(), &[]);
             }
             pass.draw(0..3, 0..1);
             draw_calls += 1;
@@ -6017,7 +6024,7 @@ impl GraphicsState {
                     pass.set_bind_group(0, &self.globals_bind_group, &[]);
                     pass.set_bind_group(1, &self.cloud_bind_group, &[]);
                     if let Some(volume) = &self.cloud_volume {
-                        pass.set_bind_group(2, &volume.bind_group, &[]);
+                        pass.set_bind_group(2, volume.bind_group(), &[]);
                     }
                 }
             }
