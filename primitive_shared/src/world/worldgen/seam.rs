@@ -217,9 +217,9 @@ impl Seam {
 }
 
 /// Every seam found in this process, by world and landing. A seam costs a
-/// degree grid of the overview's ground -- about a second in release on a
-/// Small globe -- so a server asks once, and so does a test that draws a
-/// hundred chunks of one globe.
+/// few thousand reads of the overview's ground -- 3 to 10 s of `--profile
+/// quick` from a Small globe to the Earth (`find_seam`) -- so a server asks
+/// once, and so does a test that draws a hundred chunks of one globe.
 type SeamKey = (super::WorldKey, (i32, i32));
 static SEAMS: OnceLock<Mutex<HashMap<SeamKey, Arc<Seam>>>> = OnceLock::new();
 
@@ -424,33 +424,38 @@ impl WorldGen {
     /// has, into `known`; `progress` told how many are done while they are
     /// read.
     ///
-    /// Each thread takes every n-th cell rather than a run of them: a cell
-    /// of land answers after one copy and a cell of sea after two, and a run
-    /// of ocean on one thread beside a run of continent on another leaves
-    /// the one working while the rest wait.
+    /// The cells are taken by the threads a run of `RUN` at a time, the
+    /// next run to whichever thread is free. A run, because the cells come
+    /// sorted and a run is neighbours along a row, which share the ground's
+    /// memories of the last column and tile; whichever is free, because a
+    /// cell of land answers after one copy and a cell of sea after two, and
+    /// a fixed share of ocean on one thread beside one of continent on
+    /// another left the one working while the rest waited.
     fn read_seam_cells(&self, lap: super::planet::Lap, cells: &[usize], known: &mut [u8], progress: &dyn Fn(usize)) {
         use std::sync::atomic::{AtomicUsize, Ordering};
+        const RUN: usize = 24;
         if cells.is_empty() {
             return;
         }
-        let threads = std::thread::available_parallelism().map_or(1, |n| n.get()).min(cells.len());
-        let done = AtomicUsize::new(0);
+        let threads = std::thread::available_parallelism().map_or(1, |n| n.get()).min(cells.len().div_ceil(RUN));
+        let (done, next) = (AtomicUsize::new(0), AtomicUsize::new(0));
         let answers: Vec<Vec<(usize, bool)>> = std::thread::scope(|scope| {
-            let done = &done;
+            let (done, next) = (&done, &next);
             let reads: Vec<_> = (0..threads)
-                .map(|t| {
+                .map(|_| {
                     scope.spawn(move || {
                         FINDING.with(|f| f.set(true));
-                        let mine: Vec<(usize, bool)> = cells
-                            .iter()
-                            .skip(t)
-                            .step_by(threads)
-                            .map(|&cell| {
-                                let land = self.seam_cell_is_land(lap, cell);
+                        let mut mine = Vec::new();
+                        loop {
+                            let from = next.fetch_add(RUN, Ordering::Relaxed);
+                            if from >= cells.len() {
+                                break;
+                            }
+                            for &cell in &cells[from..(from + RUN).min(cells.len())] {
+                                mine.push((cell, self.seam_cell_is_land(lap, cell)));
                                 done.fetch_add(1, Ordering::Relaxed);
-                                (cell, land)
-                            })
-                            .collect();
+                            }
+                        }
                         FINDING.with(|f| f.set(false));
                         mine
                     })
@@ -561,6 +566,8 @@ impl WorldGen {
             }
             if needed.is_empty() {
                 super::making::report(super::making::Stage::Seam, 1.0);
+                // `PRIMITIVE_SEAM_TRACE=1`: how the search went, for the
+                // measurements in `docs/world/sphere_plan.md` (step 6a).
                 if std::env::var_os("PRIMITIVE_SEAM_TRACE").is_some() {
                     let read = known.iter().filter(|&&k| k != UNKNOWN).count() - (ROWS - (last - first + 1)) * COLUMNS;
                     println!("[seam] {rounds} rounds, {read} of {} cells read", (last - first + 1) * COLUMNS);

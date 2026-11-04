@@ -1016,7 +1016,7 @@ impl WorldGen {
         // quarter of the ocean. With the grid's doubling radii on top, the
         // Earth's mark at thirty south woke its player at 12.6 south, 17
         // degrees off, past dry ground far nearer (step 4c's sweep).
-        let on_ball = if self.globe() { self.nearest_on_ball(lap, (latitude, longitude), |x, z| dry(x, z)) } else { None };
+        let on_ball = if self.globe() { self.nearest_on_ball(lap, (latitude, longitude), dry) } else { None };
         let mut found = match on_ball {
             Some(at) => at,
             None => near_first(lap, (px, pz), band, |x, z| dry(x, z).then_some(())).map_or((px, pz), |(at, ())| at),
