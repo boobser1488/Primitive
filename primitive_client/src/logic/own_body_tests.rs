@@ -2862,7 +2862,13 @@ fn feet_frame_faults(body: &OwnBody, eye: Vec3, pitch: f32, fov: f32, held: prim
         let seen = view.transform_vector3(far.1);
         let held_as = to_world.transform_vector3(Vec3::new(seen.x / wide, seen.y / wide, seen.z)).normalize();
         let steep = (-held_as.y).asin().to_degrees();
-        if steep > 30.0 {
+        // Thirty degrees is a line drawn by hand, and the walking look at 44.5
+        // down sits on it: Windows reads 30.0 and under, Linux's libm a
+        // hair over (the release build of 2026-11-04 failed on that alone,
+        // printing "30 degrees"). A pillar is far past it, so half a degree
+        // of slack keeps the property and stops the platforms' last bits of
+        // `asin` from deciding a release.
+        if steep > 30.5 {
             faults.push(format!("{down:.1} down: the screen's arm points {steep:.0} degrees under the level"));
         }
         let fist_end = corners.iter().copied().max_by(|a, b| (*a - eye).dot(look).total_cmp(&(*b - eye).dot(look)));

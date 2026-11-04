@@ -236,7 +236,7 @@ fn a_fixed_walk_through_terrain_strewn_with_partial_blocks_lands_where_it_did_be
     assert_eq!(
         now, BEFORE_STEP_7,
         "the collider no longer gives the numbers it gave before step 7 \
-         (walk, boxes, sweeps as hashed now: {now:#018x?})"
+         (walk, boxes, sweeps as hashed now, on one line so a CI annotation carries it whole: {now:x?})"
     );
 }
 
