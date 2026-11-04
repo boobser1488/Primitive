@@ -1,4 +1,4 @@
-# Primitive: Stone to Iron — ВЕРСИЯ
+# Primitive: Stone to Iron — 1.5.2
 
 Выпуск о земле. Планета стала шаром, и всё, что на ней лежит, теперь
 сделано тем, что делает землю на самом деле: вода прорезает долины и
@@ -69,7 +69,7 @@
 
 ## Совместимость
 
-- Протокол изменился: теперь он **89** (в 1.5.2 был 58). Новый клиент не
+- Протокол изменился: теперь он **89** (в выпуске 30 сентября был 58). Новый клиент не
   подключается к серверу 1.5.x, и наоборот.
 - **Старые миры не меняются.** Издание генератора записано в файле
   происхождения мира, и мир, начатый раньше, дорисовывает неразведанные
@@ -85,7 +85,7 @@
 - `primitive_win64.zip` — Windows, 64 бита.
 - `primitive_server_win64.zip` — выделенный сервер для Windows отдельно,
   с ServerGui+.
-- `primitive-ВЕРСИЯ-android-arm64.apk` — Android 64 бита (arm64). Ставится
+- `primitive-1.5.2-android-arm64.apk` — Android 64 бита (arm64). Ставится
   поверх прошлой версии без потери миров.
 
 На компьютере распакуйте и запустите `primitive_client`. Руководство игрока —
@@ -94,7 +94,7 @@
 
 ---
 
-# Primitive: Stone to Iron — VERSION
+# Primitive: Stone to Iron — 1.5.2
 
 A release about the land. The planet is now a globe, and what lies on it is
 made by what makes land in earnest: water cuts valleys and gathers into
@@ -169,7 +169,7 @@ name.
 
 ## Compatibility
 
-- The protocol changed: it is now **89** (1.5.2 shipped 58). The new client
+- The protocol changed: it is now **89** (the September 30 release shipped 58). The new client
   does not connect to a 1.5.x server, nor the other way round.
 - **Old worlds do not change.** The generator's edition is written in each
   world's origin file, and a world begun earlier draws its unexplored
@@ -185,7 +185,7 @@ name.
 - `primitive_win64.zip` — Windows, 64-bit.
 - `primitive_server_win64.zip` — the dedicated server for Windows on its
   own, with ServerGui+.
-- `primitive-VERSION-android-arm64.apk` — Android 64-bit (arm64). Installs
+- `primitive-1.5.2-android-arm64.apk` — Android 64-bit (arm64). Installs
   over the previous version without losing worlds.
 
 On a computer, unpack and run `primitive_client`. The player's guide is
