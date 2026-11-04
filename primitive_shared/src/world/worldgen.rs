@@ -4200,7 +4200,34 @@ impl WorldGen {
     /// **...and the planet's size**, for the scale's reason a third time: two
     /// planets of one seed at two sizes are two laps, and a tile of one read
     /// for the other is a coast of one under the latitude of the other.
+    ///
+    /// **...and a globe's origin, a fourth time.** A globe's slow fields at a
+    /// planet column are read from the landing meridian (`longitude_lap`):
+    /// off the origin's row the same column is another longitude in a world
+    /// laid elsewhere -- kilometres of country a kilometre north, half a lap
+    /// round. Left out, the unlaid world the landing search reads and the
+    /// world laid where it landed (or the orbit's map and the server's world
+    /// in one singleplayer process) were one world to the height, coast and
+    /// gyre tiles and to the process's drainage regions and great rivers,
+    /// and a column's ground hung on what its thread had drawn before.
+    /// Nought on every other world, cylinders included: there the column is
+    /// the longitude whatever the origin, so their keys are the ones they
+    /// always were and two of their worlds laid apart still share a tile.
+    /// The seam is not in it: it moves only which copy of a ring a world
+    /// column is read from (`on_planet`), before any cache is asked, and a
+    /// world's seam is found from this key and the origin.
+    ///
+    /// What it costs: two globes of one seed laid apart in one process now
+    /// make their drainage twice -- the unlaid world's search and the laid
+    /// world each build their own great rivers and regions round home --
+    /// where before the second read the first's. Rejected: keying the great
+    /// rivers alone without the origin because their lattice is laid in
+    /// longitude (`trunks`, "On a globe"): its nodes are read at whole
+    /// columns (`trunk_column`), and which column a longitude rounds to
+    /// hangs on the origin, so the rivers would hang on which world of the
+    /// two the process drew first.
     fn key(&self) -> WorldKey {
+        let origin = if self.globe() { self.planet_origin } else { (0, 0) };
         // **A test that turns the places off is another world to the tile
         // caches** (`PLACES_OFF`): the switch moves the heights, and a
         // thread that remembered a tile from before it was flipped handed
@@ -4208,9 +4235,9 @@ impl WorldGen {
         // picture. Far past any real latitude, so no world is keyed there.
         #[cfg(test)]
         if PLACES_OFF.with(std::cell::Cell::get) {
-            return (self.seed, self.preset, self.origin_degrees + 1_000_000, self.scale, self.lap_key());
+            return (self.seed, self.preset, self.origin_degrees + 1_000_000, self.scale, self.lap_key(), origin);
         }
-        (self.seed, self.preset, self.origin_degrees, self.scale, self.lap_key())
+        (self.seed, self.preset, self.origin_degrees, self.scale, self.lap_key(), origin)
     }
 
     /// The planet's size as a key: nought on a plane, so an older world's
@@ -12219,7 +12246,10 @@ const COLUMN_TILES_KEPT: usize = 64;
 /// object would mean the client's copy of the generator could not read
 /// tiles the server's copy had already worked out in the same process,
 /// which is exactly the singleplayer case.
-type WorldKey = (u32, Preset, i32, Scale, u8);
+///
+/// The last field is a globe's origin on the planet, and nought on every
+/// other world (`WorldGen::key` says why).
+type WorldKey = (u32, Preset, i32, Scale, u8, (i32, i32));
 
 /// Per-thread tile store.
 ///

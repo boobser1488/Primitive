@@ -1043,3 +1043,56 @@ fn probe_the_seams_cost_on_every_size() {
         println!("{size:?}: the seam in {:.2} s, {} drowned", started.elapsed().as_secs_f64(), seam.drowned());
     }
 }
+
+/// **Two globes of one seed laid at two places are two worlds to every
+/// cache.** On a globe a planet column's slow fields hang on the landing
+/// meridian (`longitude_lap`), so the same column of the unlaid world the
+/// landing search reads and of a world laid half a lap away is two
+/// countries off the origin's row. `WorldGen::key` used to leave the origin
+/// out: the two shared the per-thread height, coast and gyre tiles and the
+/// process's drainage regions, and a thread that had drawn the one handed
+/// its tiles to the other -- the ground at a chunk's border hung on what
+/// that thread had drawn before. Read one after the other, column by
+/// column, each must still be the ground it is alone on a thread of its own.
+#[test]
+fn two_globes_of_one_seed_laid_apart_never_read_each_others_tiles() {
+    // A seed no other test draws, so the process's shared stores hold
+    // nothing of it before this test does.
+    const SEED: u32 = 0x0CAC_E0F1;
+    let unlaid = || WorldGen::planet_only(SEED, Preset::Normal, Zone::Temperate, PlanetSize::Small).in_edition(Edition::Globe);
+    let lap = unlaid().lap().unwrap();
+    // Near a whole lap east of the unlaid world's meridian: the farther
+    // round the origin, the more country a row north moves the slow
+    // fields between the two.
+    let (px, pz) = unlaid().column_at(lap, 40.0, 170.0);
+    let (px, pz) = (px.div_euclid(16) * 16, pz.div_euclid(16) * 16);
+    let laid = move || {
+        WorldGen::with_origin(
+            SEED,
+            Preset::Normal,
+            Zone::Temperate,
+            Scale::Planet,
+            PlanetSize::Small,
+            WorldOrigin { planet_origin: (px, pz), origin_degrees: 45, landed: None, edition: Edition::Globe, seam: None },
+        )
+    };
+    assert_eq!(unlaid().origin_degrees, laid().origin_degrees, "the two must differ by the origin alone");
+    let columns: Vec<(i32, i32)> = (-6..=6).flat_map(|i| (-2..=2).map(move |j| (px + j * 97, pz + i * 600))).collect();
+    let read_alone = |gen: WorldGen, columns: Vec<(i32, i32)>| {
+        std::thread::spawn(move || columns.iter().map(|&(x, z)| gen.height_on_planet(x, z)).collect::<Vec<i32>>())
+            .join()
+            .unwrap()
+    };
+    let laid_alone = read_alone(laid(), columns.clone());
+    let unlaid_alone = read_alone(unlaid(), columns.clone());
+    let (a, b) = (unlaid(), laid());
+    for (i, &(x, z)) in columns.iter().enumerate() {
+        let (u, l) = (a.height_on_planet(x, z), b.height_on_planet(x, z));
+        assert_eq!(l, laid_alone[i], "the laid world at ({x}, {z}) read the unlaid world's ground");
+        assert_eq!(u, unlaid_alone[i], "the unlaid world at ({x}, {z}) read the laid world's ground");
+    }
+    // ...and the two are two countries there, or a borrowed tile would
+    // pass unseen.
+    let differ = laid_alone.iter().zip(&unlaid_alone).filter(|(l, u)| l != u).count();
+    assert!(differ > columns.len() / 4, "the two places are too alike to show a borrowed tile: {differ} of {} differ", columns.len());
+}
