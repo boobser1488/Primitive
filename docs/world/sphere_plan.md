@@ -1154,6 +1154,10 @@ and on a globe a planet column's slow fields depend on it
 corners, the gyres' rows) and the process's regions are keyed by it. A
 world landed with no mark keeps the zone's `origin_degrees`, the same key
 as the unlaid world its search read, with another origin.
+Fixed on `globe-cache-key`: a globe's key carries its origin (zero on
+every other world, so theirs did not move), and
+`two_globes_of_one_seed_laid_apart_never_read_each_others_tiles` was
+red before it -- the laid world read 67 where it stands at 88.
 
 
 `Wrap::rings` and `Row` are in `bad_engine_core::wrap`; every call site takes
