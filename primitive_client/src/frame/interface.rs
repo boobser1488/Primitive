@@ -767,6 +767,15 @@ pub fn build(
                 seconds as f32,
             );
         }
+        // The last stage of a new world's making, named as the ones
+        // before it were on the connecting screen (`Msg::MakingChunks`):
+        // just under the overlay's bar, which is its share.
+        let (line, scale) = widgets::fit_line(
+            settings.language.text(ui::lang::Msg::MakingChunks),
+            layout.at(0.75),
+            (ui_aspect * 1.6).min(2.4),
+        );
+        painter.text_centred(&line, 0.0, -0.036, scale, widgets::ink::faded());
         let tip = ui::tips::tip_at(seconds, 0);
         ui::tips::paint(
             &mut painter,

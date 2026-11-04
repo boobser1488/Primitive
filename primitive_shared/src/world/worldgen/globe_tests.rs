@@ -1027,3 +1027,19 @@ fn a_coast_past_the_cut_runs_without_a_step_at_a_chunk_row() {
     println!("{latitude} degrees, {share} of the ring east of the cut: the coast steps {step:.1} blocks at a chunk row; {coast:?}");
     assert!(step <= 2.0, "{latitude} degrees, {share} of the ring east of the cut: the coast steps {step:.1} blocks at every chunk row");
 }
+
+/// **What a new globe's seam costs on every size of planet**, one world at
+/// a time so nothing else is on the machine's threads: the number the
+/// making of a new world waits on (`docs/world/sphere_plan.md`, step 6a).
+/// Seed 4242, laid where ANYWHERE lays it. Run with `PRIMITIVE_SEAM_TRACE=1`
+/// to see the rounds and the cells read.
+#[test]
+#[ignore = "a measurement: the seam's cost on every size"]
+fn probe_the_seams_cost_on_every_size() {
+    for &size in PlanetSize::ALL {
+        let gen = WorldGen::laid_new_in(Edition::Globe, 4242, Preset::Normal, Zone::Temperate, Scale::Planet, size, None);
+        let started = std::time::Instant::now();
+        let seam = gen.seam().expect("a globe has a seam");
+        println!("{size:?}: the seam in {:.2} s, {} drowned", started.elapsed().as_secs_f64(), seam.drowned());
+    }
+}

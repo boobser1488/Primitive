@@ -927,6 +927,103 @@ minute and a half on the Earth, paid once and kept. The Earth's landing
 at 30° S came down at 12.6° S. That is 17° of moving for a mark in the
 sea, and it is not looked into.
 
+### Step 6a, 2026-11-04 (`globe-ready`, off `content-1.5`)
+
+The three things that kept the globe from being the default for new
+worlds. The default itself is not flipped (6b).
+
+**1. The seam, coarse first and exact round the path** (`find_seam`).
+A sixteenth of the degree grid is read exactly (`COARSE` = 4, every
+fourth cell both ways). A path is laid through it with every cell within
+four of a coarse cell of land guessed as land. Then only the cells the
+path's openness rests on are read: every cell within the reach of every
+cell the path crosses or passes over between two rows (`needed_round`).
+Where one is land, the path is laid again and the new cells round it
+read, until a path rests on exact reads alone. The guess never stays in
+the answer, so the seam is as clear of land as the whole grid read would
+have made it; where the path still crosses land, the rest of the grid is
+read and the search is the whole one's. The cells are shared out on the
+machine's threads every n-th, not in runs.
+
+Cells read, seed 4242: 4 948 to 8 359 of 54 720 (9-15%), in 3-4 rounds.
+Seeds 1, 2, 1337 (Small): 10 634, 7 075, 7 078.
+
+| size | seam before (4c sweep) | seam in the sweep now | seam alone |
+|---|---|---|---|
+| Small | 15.2 s | 9.6 s | 4.5 s, 3.3 s |
+| Medium | 27.7 s | 15.6 s | 5.3 s, 5.1 s |
+| Large | 81.2 s | 16.9 s | 7.9 s, 8.0 s |
+| Earth | 92.9 s | 13.6 s | 8.5 s, 10.5 s |
+
+All `--profile quick`, other agents' builds on the machine (load not
+known). The sweep makes its four worlds at once, each seam on all the
+threads and the other worlds' rivers beside it, so its column is the
+crowded number; "alone" is `probe_the_seams_cost_on_every_size`, one
+world at a time, run twice: first with the cells shared out every n-th,
+then in runs of 24 to whichever thread is free (`read_seam_cells`). The
+pair is one run each and inside the noise -- the runs are kept for the
+balance they give, not for a measured gain.
+
+**Not reached:** Small under 2 s. Earth is about the 10 s asked. A
+read now costs about three times what it did when the whole grid was
+read in rows (some 300 µs against 100): the cells read are scattered
+along a path, and the ground's per-thread memories of the last column
+and tile are cold for nearly every one. Ways in, not tried: the slow
+fields read once for both copies of a cell (they are the same longitude
+to a ten-millionth of a lap), and a coarser first picture (`COARSE` 6
+reads 1 520 cells first, not 3 420).
+
+The two seam tests are green on their seeds (1, 2, 1337), every half
+degree, every 50 blocks across ±1 km.
+
+**2. The making's stages** (`worldgen::making`). A process-wide record of
+the stage and its share: `laid_planet` begins the landing, the seam, the
+rivers (`WorldGen::lay_rivers`, made before the spawn search so the line
+says so) and the search for a place to wake; the seam reports its share
+cell by cell from the reading threads. The client's connecting screen
+reads it every frame (`Menu::making`, `paint_making`): a line and a bar,
+the four stages a quarter each, with a light running along the fill so a
+stage with no count of its own (the rivers) is not a still bar. The
+in-world loading bar carries "the first chunks" under it. A dedicated
+server prints each stage as it begins (`making::listen` in `main.rs`).
+A world with its origin and spawn on disk reports nothing. No protocol
+change: a dedicated server makes its world before it listens. Snapshots:
+`making_snapshot`, `target/globe/ready/`.
+
+**3. The Earth's landing at 30° S** (`nearest_on_ball`). Two causes, both
+in `near_first` on a globe. Its circles are offsets of the walked grid,
+and away from home's meridian a column of another row is another
+longitude by the shear: the mark at -179.95 is half a lap from the
+unlaid world's meridian, where the "circle" smeared across the ocean.
+And its radii double, so the first land met can be twice as far as the
+nearest. A globe now searches on the ball: rings at true distances and
+bearings, a sixteenth of the radius apart and as finely sampled, out to
+a quarter of the lap. Cylinders keep `near_first`. The globe sweep now
+checks every landing against a scan of its own
+(`woken_off_the_mark`): the player wakes no further than 1.25 times the
+nearest dry ground plus 4 km.
+
+| size | landing | woke (4c) | woke now | off the mark | nearest dry ground |
+|---|---|---|---|---|---|
+| Medium | (0, 20) | 0.2° | 0.2° | 0 km | 0 km |
+| Large | (85, 0) | 71.9° | 72.0° | 6 km | 5 km |
+| Earth | (-30, -179.95) | -12.6° | -25.8° | 463 km | 452 km |
+
+**Snapshots** (`target/globe/ready/`, 1280x720 and 2400x1080 touch, en
+and ru, each stage, over the planet and over the plain backdrop),
+looked at: the stage line sits under the world's name, the bar under it
+and the tip below; nothing overlaps CANCEL on either. The in-world
+"first chunks" line is not in a snapshot (the overlay bar is the
+renderer's).
+
+**Checks:** workspace clippy silent. `primitive_server` origin and
+`logic::world::` (29) green; the client's menu, lang, snapshot and
+loading tests (199) green. The shared subset in quick (`globe`, `seam`, `every_older_edition`, `making`, `wire::`, `landed`): 75 green, the globe sweep among them.
+
+**Also:** the merge `3f9c4fc5` (HUD bars into the clouds) had taken the
+base's `renderer.rs`, and the client did not build; it is the clouds
+branch's again (`58b1c547`).
+
 ### Step 1, 2026-11-03 (`globe-rings`)
 
 `Wrap::rings` and `Row` are in `bad_engine_core::wrap`; every call site takes

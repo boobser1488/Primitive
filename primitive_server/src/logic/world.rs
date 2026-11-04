@@ -1863,8 +1863,20 @@ fn laid_planet(
     edition: Option<primitive_shared::worldgen::Edition>,
     dir: Option<&std::path::Path>,
 ) -> (WorldGen, (i32, i32)) {
+    use primitive_shared::worldgen::making::{self, Stage};
     use primitive_shared::worldgen::Scale;
     let stored = dir.and_then(|d| read_origin(&d.join(ORIGIN_FILE)));
+    // **Where the making is, for the screen waiting on it** (`making`):
+    // each stage begun here, and the seam's own share told by its search.
+    // A world whose origin and spawn are both read back reports nothing,
+    // so opening an old world shows no stages it is not going through.
+    let reports = stored.is_none() || dir.is_none_or(|d| !d.join(SPAWN_FILE).exists());
+    let report = |stage: Stage| {
+        if reports {
+            making::report(stage, 0.0);
+        }
+    };
+    report(Stage::Landing);
     let gen = match stored {
         Some(origin) => {
             let gen = WorldGen::with_origin(seed, preset, zone, Scale::Planet, size, origin);
@@ -1911,6 +1923,15 @@ fn laid_planet(
     let spawn = match spawn_file.as_deref().and_then(read_spawn) {
         Some(spawn) => spawn,
         None => {
+            // The seam first, if this is a globe whose seam is not kept
+            // yet, then the planet's rivers, each a stage of its own: the
+            // spawn search would ask for both on its first column, and
+            // the screen would say "a place to wake" through all three.
+            report(Stage::Seam);
+            let _ = gen.seam();
+            report(Stage::Rivers);
+            gen.lay_rivers();
+            report(Stage::Spawn);
             let spawn = gen.spawn_column();
             if let Some(path) = &spawn_file {
                 if let Err(e) = write_text(path, format!("{} {}\n", spawn.0, spawn.1)) {
@@ -1920,6 +1941,9 @@ fn laid_planet(
             spawn
         }
     };
+    if reports {
+        making::finish();
+    }
     (gen, spawn)
 }
 
