@@ -68,10 +68,10 @@ pub struct ServerSettings {
     /// Which edition of the planet's generator a *new* world is drawn by
     /// (`worldgen::Edition`), or nothing for the newest. Read only when the
     /// world is made: after that the edition is the origin file's, as the
-    /// cut is. For the scenarios that play a globe beside the cylinder the
-    /// game ships (`PRIMITIVE_EDITION` is one value a process, and a test
-    /// binary is one process), and for a dedicated server's owner who
-    /// wants one before it is the newest.
+    /// cut is. For the scenarios that play the cylinder the older worlds
+    /// still are beside the globe every new one is (`PRIMITIVE_EDITION` is
+    /// one value a process, and a test binary is one process), and for a
+    /// dedicated server's owner who wants a new world on the cylinder.
     #[serde(default)]
     pub world_edition: Option<primitive_shared::worldgen::Edition>,
     /// How often the ground moves on its own -- slides, sagging roofs,

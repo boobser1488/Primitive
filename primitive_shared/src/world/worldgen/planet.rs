@@ -174,9 +174,9 @@
 //! * **The plates, the great rivers, the gyres and the cap are on the
 //!   ball** (steps 2b and 2c of the plan), and **the seam** where a ring's
 //!   local fields meet themselves runs from ice to ice under open sea
-//!   (`worldgen::seam`, step 3). A globe is still made only through
-//!   `PRIMITIVE_EDITION=globe` (`Edition::for_new_worlds`) until it is the
-//!   newest edition.
+//!   (`worldgen::seam`, step 3). Every new world is a globe since step 6
+//!   (`Edition::NEWEST`); `PRIMITIVE_EDITION=catchments`
+//!   (`Edition::for_new_worlds`) still makes a cylinder.
 //!
 //! ## What the client draws
 //!

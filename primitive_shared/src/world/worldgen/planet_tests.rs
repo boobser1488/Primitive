@@ -688,7 +688,15 @@ fn every_latitude_band_lands_within_its_budget_on_the_earth_sized_planet() {
             });
             assert!(read <= NEAR_BUDGET, "{latitude},{longitude}: {read} columns read");
             let started = std::time::Instant::now();
-            let landed = WorldGen::laid_new(
+            // **The cylinder's landing**, pinned: what is budgeted here is
+            // `near_first`, which only a cylinder lands through; a globe
+            // lands through `nearest_on_ball` (rings at true distances out
+            // to a quarter of the lap), which the globe sweep times
+            // (`sweep_tests`). Left to the newest edition when the globe
+            // became it, this timed the ball's search against the
+            // cylinder's budget: 3.1 s of a debug build at 72 S, 150 W.
+            let landed = WorldGen::laid_new_in(
+                Edition::Catchments,
                 2126954344,
                 Preset::Normal,
                 Zone::Temperate,
@@ -767,7 +775,15 @@ fn a_new_worlds_date_line_is_on_a_chunk_edge_and_every_chunk_over_it_comes_back_
     let small = [1, 7, 4242, 2126954344].into_iter().flat_map(|seed| landings.map(|landing| (seed, PlanetSize::Small, landing)));
     let cuts = small.chain([(2126954344, PlanetSize::Earth, Some((70.4, 81.4))), (2126954344, PlanetSize::Medium, None)]);
     for (seed, size, landing) in cuts {
-        let gen = WorldGen::laid_new(seed, Preset::Normal, Zone::Temperate, Scale::Planet, size, landing);
+        // **The cylinder**, pinned: its line is one meridian, `-ox` in
+        // every row, a lap of `circumference` long. A globe's range begins
+        // at each row's own cut under the sea and is its ring long
+        // (`Wrap::rings_from_cuts`); that is held by
+        // `a_coast_past_the_cut_runs_without_a_step_at_a_chunk_row`, by
+        // `a_chunk_a_row_away_from_a_player_at_the_end_of_a_short_ring_is_
+        // as_near_as_it_is` and by the globe scenarios. Older worlds are
+        // still cylinders on players' disks, so this stays theirs.
+        let gen = WorldGen::laid_new_in(Edition::Catchments, seed, Preset::Normal, Zone::Temperate, Scale::Planet, size, landing);
         let (ox, oz) = gen.planet_origin();
         let what = format!("seed {seed}, {size:?}, landing {landing:?}, cut at {ox},{oz}");
         assert_eq!(ox.rem_euclid(size_x), 0, "{what}: the cut's column is not on a chunk edge");
@@ -826,7 +842,13 @@ fn a_new_earth_world_laid_anywhere_wakes_its_player_on_dry_land() {
         let gen = WorldGen::laid_new(seed, Preset::Normal, Zone::Temperate, Scale::Planet, PlanetSize::Earth, None);
         let lap = gen.lap().expect("a planet");
         let at = gen.planet_origin();
-        let ground = gen.coarse_ground(lap.wrap(at.0), at.1);
+        // Read where the search read it (`landed_x`), not taken round the
+        // equator's lap: on a globe a lap of the equator is not a whole
+        // number of the origin's ring, so the wrapped column is another
+        // longitude. When the globe became the newest edition this read
+        // 16-19 (sea) at all three origins, while each player woke on dry
+        // ground 68-96 high beside it -- seed 777 at the origin itself.
+        let ground = gen.coarse_ground(gen.landed_x(lap, at.0), at.1);
         assert!(ground > SEA_LEVEL, "seed {seed}: laid at {at:?}, whose ground is {ground} under a sea at {SEA_LEVEL}");
     }
     let gen = WorldGen::laid_new(2969700, Preset::Normal, Zone::Temperate, Scale::Planet, PlanetSize::Earth, None);

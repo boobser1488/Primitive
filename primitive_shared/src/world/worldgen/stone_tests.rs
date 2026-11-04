@@ -6,8 +6,15 @@
 use super::*;
 use crate::types::{is_branch, is_cross, is_flat, is_leafy, is_liquid, BLOCK_AIR, CHUNK_SIZE_Y};
 
+/// **On the cylinder**, pinned. What is judged is the stones and the
+/// borders, which are local fields read on the grid, the same on a globe;
+/// what the edition moves is *where* the world is laid, and so how much
+/// open country lies round the spawn to judge by. Left to the newest when
+/// the globe became it, seed 1337's spawn came down where only 855
+/// columns round it were plain or steppe (0 stones on them), short of the
+/// 2 000 the test asks to judge by.
 fn planet(seed: u32) -> WorldGen {
-    WorldGen::laid_new(seed, Preset::Normal, Zone::default(), Scale::Planet, planet::PlanetSize::Earth, None)
+    WorldGen::laid_new_in(Edition::Catchments, seed, Preset::Normal, Zone::default(), Scale::Planet, planet::PlanetSize::Earth, None)
 }
 
 /// The share of a planet's plain and steppe columns whose top is a block of
@@ -100,7 +107,13 @@ fn a_planets_countries_meet_in_a_band_and_not_along_a_line() {
     // times. Pinned, the test asks the blend again, and not the landing.
     let gen = WorldGen::laid_at(1337, Preset::Normal, Zone::default(), Zone::default().degrees(), Scale::Planet, planet::PlanetSize::Earth, false)
         .settled_near_zone()
-        .in_edition(Edition::NEWEST);
+        // The edition it was pinned in, not `Edition::NEWEST`: the origin
+        // above is settled on the cylinder, and a globe's origin is a
+        // column of its own row's ring (`landed_x`), so the newest read at
+        // it is a place no globe world is laid at. When the globe became
+        // the newest, this read 60 of 109 borders banded by chance and the
+        // blend could not be two and a half times that.
+        .in_edition(Edition::Catchments);
     // **The climate's borders, without the ground's say** (`lie`): a river's
     // gallery, a crest's turf and a shaded slope are borders of their own,
     // drawn by the ground and not by the blend, and they are in both runs
