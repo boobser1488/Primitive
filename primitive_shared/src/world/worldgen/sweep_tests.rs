@@ -46,7 +46,21 @@ const LANDINGS: [Option<(f64, f64)>; 9] = [
 /// How long a cut and a spawn search may take, in debug, on a machine with
 /// other builds on it. The release game is many times faster; this is the
 /// line past which a loading bar would be a hang.
-const CUT_BUDGET: std::time::Duration = std::time::Duration::from_secs(6);
+///
+/// **Eight seconds, not six, for the workspace's run beside it.** The
+/// dearest world of both sweeps is the Earth-sized globe landed at
+/// (-30, -179.95), a mark 450 km out to sea: 1.2 s of landing search (the
+/// ball's rings out to the coast, some eight thousand columns) and 1.2 s of
+/// spawn search (one drainage region, what every world's search costs, the
+/// Small planet's included), 2.4 s with this sweep alone in a debug build
+/// on four cores (2026-11-04). In the release gate's `cargo test
+/// --workspace`, four test threads with the crate's other tests beside the
+/// two sweeps, the same world took 2.54 s and 3.74 s: 6.3 s, 2.6 times its
+/// idle cost, and red at six. Eight is 3.3 times the idle worst, and the
+/// island the landing used to take (a spawn search reading 30 s of sea) is
+/// still four times past it. Rejected: billing the landing search apart,
+/// which would hide a landing that searched the whole quarter lap.
+const CUT_BUDGET: std::time::Duration = std::time::Duration::from_secs(8);
 
 /// The cell a body stands in at this column, searched up from the ground the
 /// way `World::standing_height` searches, and what it stands on.

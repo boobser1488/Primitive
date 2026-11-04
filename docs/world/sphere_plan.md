@@ -1134,8 +1134,10 @@ not count them; the finer read was taken back.
 branch's run of the two sweeps side by side (the release run had the
 workspace's other tests beside it). Every world's spawn search is 1-2 s
 here, Small's included -- the one drainage region round the origin; the
-Earth's origin is clear of the regions' borders in x, and its spawn
-search reads no more than the Small planet's. Nothing avoidable found.
+Earth's spawn search reads no more than the Small planet's. Nothing
+avoidable found. The globe sweep alone (debug, four cores, idle): that
+world 1.2 s cut and 1.2 s search, 2.4 s. The release run's 6.3 s is 2.6
+times it, so `CUT_BUDGET` is 8 s, with the measurement beside it.
 
 **Also seen, not touched:** `WorldGen::key` leaves out `planet_origin`,
 and on a globe a planet column's slow fields depend on it
