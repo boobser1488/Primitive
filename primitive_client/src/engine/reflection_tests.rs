@@ -344,3 +344,124 @@ fn the_max_reflection_resolution_is_the_full_frame_and_reads_every_texel_at_its_
     assert_eq!(MirrorResolution::Quarter.step(-1), MirrorResolution::Quarter);
     assert_eq!(MirrorResolution::Quarter.step(2), MirrorResolution::Full);
 }
+
+/// **What the water mirrors is taken back out of the grade before the lid
+/// grades it** (`ungrade` in shader.wgsl): the mirrored world and the
+/// frame's own sky are both drawn through `grade`, and the lid grades what
+/// it mirrors with itself. Graded twice, the trees in a still lake came out
+/// a tenth less saturated and paler than the trees over it -- a milky film
+/// that was half of "максимальные ... такая же мыльная каша".
+///
+/// Run through the shader's own two functions on the GPU, over colours a
+/// bank and a sky are made of: grade then ungrade must give back the light
+/// it started from, within two levels of 255 on the screen. Greens are
+/// held looser, by what the foliage's own saturation leaves in (see there).
+#[test]
+fn what_the_water_mirrors_is_ungraded_before_the_lid_grades_it_again() {
+    let Some((device, queue)) = crate::engine::test_gpu() else {
+        println!("no GPU adapter on this machine; skipping");
+        return;
+    };
+    // (linear colour, how many screen levels it may come back off by)
+    let colours: [([f32; 3], f32); 8] = [
+        ([0.45, 0.60, 0.85], 2.0), // the sky overhead
+        ([0.80, 0.82, 0.86], 2.0), // a cloud
+        ([0.25, 0.17, 0.10], 2.0), // bark
+        ([0.40, 0.38, 0.35], 2.0), // stone
+        ([0.70, 0.62, 0.40], 2.0), // sand
+        ([0.05, 0.05, 0.06], 2.0), // the dark under a crown
+        ([0.20, 0.35, 0.12], 6.0), // leaves
+        ([0.92, 0.90, 0.85], 3.0), // a sunlit cloud, near the curve's top
+    ];
+    let mut source = include_str!("shader.wgsl").to_string();
+    let mut table = String::new();
+    for (i, (c, _)) in colours.iter().enumerate() {
+        table.push_str(&format!("    if (i == {i}u) {{ return vec3<f32>({:?}, {:?}, {:?}); }}\n", c[0], c[1], c[2]));
+    }
+    source.push_str(&format!(
+        "\nfn probe_colour(i: u32) -> vec3<f32> {{\n{table}    return vec3<f32>(0.0);\n}}\n\
+         @vertex fn vs_ungrade_probe(@builtin(vertex_index) v: u32) -> @builtin(position) vec4<f32> {{\n\
+             return vec4<f32>(f32((v << 1u) & 2u) * 2.0 - 1.0, f32(v & 2u) * 2.0 - 1.0, 0.0, 1.0);\n}}\n\
+         @fragment fn fs_ungrade_probe(@builtin(position) at: vec4<f32>) -> @location(0) vec4<f32> {{\n\
+             return vec4<f32>(ungrade(grade(probe_colour(u32(at.x)))), 1.0);\n}}\n"
+    ));
+    let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+        label: Some("ungrade probe"),
+        source: wgpu::ShaderSource::Wgsl(source.into()),
+    });
+    let format = wgpu::TextureFormat::Rgba32Float;
+    // No layout: the two entry points bind nothing, so wgpu derives an empty one.
+    let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        label: Some("ungrade probe"),
+        layout: None,
+        vertex: wgpu::VertexState { module: &module, entry_point: "vs_ungrade_probe", buffers: &[] },
+        fragment: Some(wgpu::FragmentState {
+            module: &module,
+            entry_point: "fs_ungrade_probe",
+            targets: &[Some(wgpu::ColorTargetState { format, blend: None, write_mask: wgpu::ColorWrites::ALL })],
+        }),
+        primitive: wgpu::PrimitiveState::default(),
+        depth_stencil: None,
+        multisample: wgpu::MultisampleState::default(),
+        multiview: None,
+    });
+    let width = colours.len() as u32;
+    let target = device.create_texture(&wgpu::TextureDescriptor {
+        label: Some("ungrade probe"),
+        size: wgpu::Extent3d { width, height: 1, depth_or_array_layers: 1 },
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format,
+        usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+        view_formats: &[],
+    });
+    let view = target.create_view(&Default::default());
+    let read = device.create_buffer(&wgpu::BufferDescriptor {
+        label: Some("ungrade probe read"),
+        size: 256,
+        usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+        mapped_at_creation: false,
+    });
+    let mut encoder = device.create_command_encoder(&Default::default());
+    {
+        let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            label: Some("ungrade probe"),
+            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                view: &view,
+                resolve_target: None,
+                ops: wgpu::Operations { load: wgpu::LoadOp::Clear(wgpu::Color::BLACK), store: wgpu::StoreOp::Store },
+            })],
+            depth_stencil_attachment: None,
+            timestamp_writes: None,
+            occlusion_query_set: None,
+        });
+        pass.set_pipeline(&pipeline);
+        pass.draw(0..3, 0..1);
+    }
+    encoder.copy_texture_to_buffer(
+        target.as_image_copy(),
+        wgpu::ImageCopyBuffer {
+            buffer: &read,
+            layout: wgpu::ImageDataLayout { offset: 0, bytes_per_row: Some(256), rows_per_image: Some(1) },
+        },
+        wgpu::Extent3d { width, height: 1, depth_or_array_layers: 1 },
+    );
+    queue.submit([encoder.finish()]);
+    read.slice(..).map_async(wgpu::MapMode::Read, |_| {});
+    device.poll(wgpu::Maintain::Wait);
+    let back: Vec<f32> = bytemuck::cast_slice(&read.slice(..).get_mapped_range()).to_vec();
+    // A level of 255 on the screen, in linear light, where the colour is.
+    let screen = |linear: f32| 255.0 * linear.max(0.0).powf(1.0 / 2.2);
+    for (i, (c, levels)) in colours.iter().enumerate() {
+        for (channel, wanted) in c.iter().enumerate() {
+            let got = back[i * 4 + channel];
+            let off = (screen(got) - screen(*wanted)).abs();
+            assert!(
+                off <= *levels,
+                "{c:?} came back {:?}: channel {channel} is {off:.1} levels off -- the water mirrors a graded picture graded twice",
+                &back[i * 4..i * 4 + 3]
+            );
+        }
+    }
+}

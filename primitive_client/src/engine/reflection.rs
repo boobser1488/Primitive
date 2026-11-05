@@ -8,8 +8,13 @@
 //! * **The sky** (`Sky` and up): its upper half, taken each frame by the
 //!   sky's own shader into a picture `DOME_SIZE` big (`fs_sky_dome`), so the
 //!   clouds and the sun the player sees are the ones the lake shows. The
-//!   screen's own sky could not be used: a lake looked down into mirrors the
-//!   sky behind and above the camera, which no pixel of the frame holds.
+//!   screen's own sky could not be used *alone*: a lake looked down into
+//!   mirrors the sky behind and above the camera, which no pixel of the
+//!   frame holds. At the Full step the frame's sky is read first wherever
+//!   it holds the direction, and the dome is the fallback (`water_frame_sky`
+//!   in shader.wgsl): the dome is drawn by the flat deck (`sky_in`) while
+//!   the High sky is the marched volume, so its clouds were soft *and* not
+//!   the clouds over the lake.
 //! * **The screen** (`Screen` and up): the main pass is broken before the
 //!   water, and one full-screen triangle copies the world drawn so far, with
 //!   each pixel's distance from the eye (`reflection.wgsl`). The water's ray
@@ -67,8 +72,19 @@ pub const MIRROR_SHRINK: u32 = 2;
 ///   the mirror at `clip_position / size` (`fs_water`), which at the
 ///   frame's own size is the middle of a texel to the last bit, so the
 ///   linear filter that softened the half picture hands back one texel
-///   untouched. Nothing else in the read blurs -- the uv carries no ripple
-///   -- so a calm lake's shore is the shore's own pixels, mirrored.
+///   untouched. The uv carries no ripple, so a calm lake's shore is the
+///   shore's own pixels, mirrored.
+///
+///   **That was not the whole of "без размытий"**, and the owner said so:
+///   "включил максимальные по итогу такая же мыльная каша". What most of a
+///   lake mirrors is the sky, and the sky came from the dome -- the flat
+///   deck's soft clouds, not the volume over the lake (ablated: the dome
+///   at four times the texels moved no pixel of a lake from a hill by more
+///   than two levels; reading the frame's own sky drew the clouds
+///   overhead, edge for edge). And what the mirror read was graded twice,
+///   once by its own pipeline and once by the lid, a tenth of the colour
+///   taken out of every tree in the water. Both are `fs_water`'s now, at
+///   this step only: `water_frame_sky` and `ungrade` in shader.wgsl.
 ///
 /// **Priced on the GTX 1050 Ti** (`what_reflections_look_like` with
 /// `DRAW_SCENE_REFLECTION_TIMING=40`, `REFLECT_ONLY=marsh_standing`,
