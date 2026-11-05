@@ -1239,6 +1239,107 @@ fn what_the_lighting_looks_like() {
     println!("pictures in {out}");
 }
 
+/// **HIGH's light and shadows at four hours, as they were and as they are.**
+///
+/// ```text
+/// HIGH_LIGHT_TAG=after GPU_REPRO_DIR=C:/absolute/dir \
+///     cargo test -p primitive_client --profile quick --lib what_high_looks_like -- --ignored --nocapture
+/// ```
+///
+/// The forest (crowns and their shadows) and the snow (the palest ground
+/// there is) at noon, late afternoon with the sun at the camera's back,
+/// sunset and midnight, and the campfire of `what_a_fire_casts_at_night`
+/// with a torch beside it at midnight -- all with the shadows on the Hard
+/// step, HIGH's, in Balanced light (HIGH's until Vivid) and in Vivid. Run
+/// on a build of the shader from before and on this one, with
+/// `HIGH_LIGHT_TAG` naming which: the old build's Balanced pictures are
+/// HIGH as it was, this build's Vivid ones HIGH as it is, and this build's
+/// Balanced ones the shadows' change alone.
+#[test]
+#[ignore = "a tool: needs a GPU; photographs HIGH's light at four hours to GPU_REPRO_DIR"]
+fn what_high_looks_like() {
+    use primitive_shared::types::{Chunk, BLOCK_CAMPFIRE_LIT, BLOCK_STONE, BLOCK_TORCH, CHUNK_VOLUME};
+    let Some((device, queue)) = crate::engine::test_gpu() else {
+        println!("no GPU adapter on this machine; skipping");
+        return;
+    };
+    let out = std::env::var("GPU_REPRO_DIR").unwrap_or_else(|_| ".".to_string());
+    let tag = std::env::var("HIGH_LIGHT_TAG").unwrap_or_else(|_| "this".to_string());
+    std::fs::create_dir_all(&out).expect("output directory");
+    let assets = std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets"));
+    let textures = TextureManager::load(device, queue, assets, 4).expect("textures load");
+    let generator = WorldGen::new(1337);
+    let rig = Rig::new(device, queue, &textures, 1280, 720, 4);
+    rig.knobs.hard_shadows.set(true);
+    let modes = [Mode::Step(Quality::Balanced, true), Mode::Step(Quality::Vivid, true)];
+    if std::env::var("LIGHTING_SCENES").is_err() {
+        std::env::set_var("LIGHTING_SCENES", "forest,snow");
+    }
+    for (name, at) in places(&generator) {
+        let Some(scene) = build(device, queue, &textures, &generator, name, at) else {
+            continue;
+        };
+        for (when, t, west) in [("1_noon", 0.5f32, true), ("2_afternoon", 0.66, false), ("3_sunset", 0.745, true), ("4_night", 0.0, true)] {
+            let camera = if west { scene.west } else { scene.east };
+            for mode in modes {
+                rig.frame(mode, &scene, camera, t);
+                let shot = rig.read();
+                let (luma, warmth) = tone(&shot);
+                println!("{tag} {} {when} {}: luma {luma:.1} warmth {warmth:+.1}", scene.name, mode.name());
+                shot.save(format!("{out}/{tag}_{}_{when}_{}.png", scene.name, mode.name())).expect("write png");
+            }
+        }
+    }
+    // The campfire at midnight, with a torch stood on the floor beside it.
+    let block_at = |x: i32, y: i32, z: i32| match (x, y, z) {
+        _ if y < 64 => BLOCK_STONE,
+        (24, 64, 24) => BLOCK_CAMPFIRE_LIT,
+        (19, 64, 27) => BLOCK_TORCH,
+        (26, 64..=66, 24) => BLOCK_STONE,
+        (22..=26, 64..=66, 20) => BLOCK_STONE,
+        _ => BLOCK_AIR,
+    };
+    let mut chunks = ChunkManager::new(64);
+    let mut positions = Vec::new();
+    for cz in 0..4 {
+        for cx in 0..4 {
+            let pos = ChunkPos::new(cx, cz);
+            let mut blocks = vec![BLOCK_AIR; CHUNK_VOLUME];
+            for z in 0..CHUNK_SIZE_Z {
+                for x in 0..CHUNK_SIZE_X {
+                    for y in 0..72 {
+                        let (wx, wz) = (cx * CHUNK_SIZE_X as i32 + x as i32, cz * CHUNK_SIZE_Z as i32 + z as i32);
+                        blocks[Chunk::index(x, y, z)] = block_at(wx, y as i32, wz);
+                    }
+                }
+            }
+            chunks.insert(Chunk { pos, blocks });
+            positions.push(pos);
+        }
+    }
+    let (arena, meshes) = upload_scene(device, queue, &textures, &generator, &chunks, &positions);
+    let scene = Scene { name: "campfire", arena, meshes, origin: Vec3::ZERO, west: (Vec3::ZERO, Vec3::X), east: (Vec3::ZERO, Vec3::X), underground: 0.0, chunks: None };
+    let (eye, at) = (Vec3::new(23.5, 70.0, 31.5), Vec3::new(24.5, 64.0, 22.5));
+    let corner = crate::engine::lamp_shadow::corner_for(eye.as_dvec3());
+    let volume = crate::engine::lamp_shadow::Volume::gather(corner, |gx, gz, y0, column| match chunks.column(gx, gz) {
+        Some(cells) => {
+            for (dy, slot) in column.iter_mut().enumerate() {
+                *slot = cells.block(y0 + dy as i32);
+            }
+        }
+        None => column.fill(BLOCK_AIR),
+    });
+    *rig.knobs.lamps.borrow_mut() = Some(volume);
+    for mode in modes {
+        rig.frame(mode, &scene, (eye, at), 0.0);
+        let shot = rig.read();
+        let (luma, warmth) = tone(&shot);
+        println!("{tag} campfire 4_night {}: luma {luma:.1} warmth {warmth:+.1}", mode.name());
+        shot.save(format!("{out}/{tag}_campfire_4_night_{}.png", mode.name())).expect("write png");
+    }
+    println!("pictures in {out}");
+}
+
 /// **What each step costs, measured rather than argued.**
 ///
 /// The savanna scene, two cameras (into the sunset and away from it),
@@ -1293,6 +1394,14 @@ fn what_the_lighting_costs() {
     // picture and through the turned camera it replaced
     // (`Knobs::turned_grid`), each with the shadow pass's draw calls.
     let mut turned = vec![false; modes.len()];
+    // `LIGHTING_COST_HIGH` times HIGH's light as it was against as it is,
+    // in one binary, both on the Hard step: Balanced with the shadows and
+    // Vivid with them (`what_high_looks_like`).
+    if std::env::var("LIGHTING_COST_HIGH").is_ok() {
+        rig.knobs.hard_shadows.set(true);
+        modes = vec![Mode::Step(Quality::Balanced, true), Mode::Step(Quality::Vivid, true)];
+        turned = vec![false; modes.len()];
+    }
     if std::env::var("LIGHTING_COST_TURNED").is_ok() {
         modes = vec![Mode::Step(Quality::High, false), Mode::Step(Quality::High, true), Mode::Step(Quality::High, true)];
         turned = vec![false, false, true];

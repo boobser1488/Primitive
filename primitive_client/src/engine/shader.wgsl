@@ -102,6 +102,65 @@ struct Globals {
 // it.
 const LIGHTING: u32 = 0u;
 
+// **Whether the Vivid step's touches are compiled in** -- the light of
+// the hour drawn harder, HIGH's step (`engine::lighting::Quality::Vivid`).
+// Vivid is `LIGHTING` 1, Balanced, with this on top: rewritten by the same
+// `specialise`, matched as exactly, and false in every other step, so
+// ULTRA, MEDIUM and the rest compile the text they compiled before.
+// See `only_the_vivid_step_compiles_the_vivid_touches_and_only_the_terrain_carries_them`.
+const VIVID: bool = false;
+
+// **How much sharper Vivid cuts a face's share of the sun.** Half-Lambert
+// gives a wall the sun strikes at a slant nearly the light a top gets, and
+// the cube reads as a soft lump; two and a half times the cosine, clamped,
+// puts every face the sun faces at all at or near full and leaves the
+// turned-away ones on the floor -- the lit/unlit split a block is read by.
+// 2.5 is the figure the idea came with (Miniature); see the pictures in
+// `what_the_lighting_looks_like` for what it does here.
+const VIVID_SHARPEN: f32 = 2.5;
+
+// **A plant's share of the sun under Vivid**: one number for every face.
+// A blade, a leaf or a crown is a set of crossed planes and cubes standing
+// for a mass of thin things lit from all round; sharpened like a wall,
+// half a tuft would go dark and half lit along the planes' own diagonal --
+// a pattern of the mesh, not of light. 0.84 is the share a face turned
+// half-way to the sun gets (`half_lambert` at a cosine of 0.75).
+const VIVID_THIN_LAMBERT: f32 = 0.84;
+
+// **The shade under Vivid is all sky.** Balanced hands seven tenths of the
+// half-Lambert floor to the sky's colour (`SKY_OF_FLOOR`, and its note for
+// why not all of it there); Vivid hands it all, so a shadow is blue rather
+// than a darker copy of the ground -- the owner's "shade tinted, not only
+// darker". The amount is unchanged: both colours are at luminance one.
+const VIVID_SKY_OF_FLOOR: f32 = 1.0;
+
+// **The moon's beam under Vivid, against the sun's.** Balanced's night key
+// is the moon at `Sky::sun_intensity`; Vivid keeps six tenths of it, and
+// the moon's colour bluer (`Sky::sun_color_for`). The floor the moon lifts
+// is untouched -- that is the night's darkness, asked for twice and set --
+// so what dims is the lit side of a block against its dark side, which is
+// what makes moonlight read as faint rather than as a grey afternoon.
+const VIVID_MOON_BEAM: f32 = 0.6;
+
+// **How much less the sun lifts a pale picture under Vivid**: the key is
+// scaled by `1 - VIVID_PALE * luma^3`. Snow (luma ~0.85) keeps about three
+// quarters of the beam, sand (~0.65) nine tenths, grass and bark nearly all
+// of it. The light clamps at 1.4 (`shade_lit_sky`), and with the sharper
+// split a snowfield in full sun reaches it in every channel -- white with
+// no texture. Cubed so that the middle tones the world is made of are left
+// alone and only what is near white pays.
+const VIVID_PALE: f32 = 0.35;
+
+// **A fire's light by how far it has come, under Vivid**: near-white at the
+// flame, yellow a few blocks out, orange-red at the edge of its reach --
+// each at luminance one, as `FIRE_COLOR_WARM` is, so a torch lights exactly
+// as far and as brightly as on Balanced and only its colour walks. Mixed by
+// the block light itself, which is the distance from the flame in levels;
+// the white only very near (the eighth power), as a flame's own glare is.
+const VIVID_FIRE_INNER: vec3<f32> = vec3<f32>(1.069, 0.994, 0.855);
+const VIVID_FIRE_MIDDLE: vec3<f32> = vec3<f32>(1.224, 0.979, 0.551);
+const VIVID_FIRE_OUTER: vec3<f32> = vec3<f32>(1.711, 0.855, 0.342);
+
 /// The layer to actually sample, given the one the vertex named.
 ///
 /// **The only animation in the game, and it costs a compare.** A mesh is
@@ -1847,7 +1906,12 @@ fn sample_cutout(uv: vec2<f32>, named: u32) -> vec4<f32> {
 const NIGHT_FLAT_BY: f32 = 0.1;
 
 fn half_lambert(normal: vec3<f32>) -> f32 {
-    let lit = max(dot(normal, -globals.sun.xyz), 0.0) * (1.0 - LAMBERT_FLOOR) + LAMBERT_FLOOR;
+    var facing = max(dot(normal, -globals.sun.xyz), 0.0);
+    // Vivid cuts the split sharper: see `VIVID_SHARPEN`.
+    if (VIVID) {
+        facing = min(facing * VIVID_SHARPEN, 1.0);
+    }
+    let lit = facing * (1.0 - LAMBERT_FLOOR) + LAMBERT_FLOOR;
     // `sun.y` turns positive as the light starts travelling upward: the sun
     // is under the world.
     return mix(lit, LAMBERT_FLOOR, smoothstep(0.0, NIGHT_FLAT_BY, globals.sun.y));
@@ -1996,6 +2060,12 @@ fn terrain_vertex(in: VertexInput) -> VertexOutput {
     // why it has no direction at night.
     let normal = face_normal((light >> 10u) & 7u);
     out.lambert = half_lambert(normal);
+    // Vivid lights a plant flat: see `VIVID_THIN_LAMBERT`. Through the same
+    // night fade `half_lambert` ends in, so a meadow has no direction at
+    // night either.
+    if (VIVID && foliage) {
+        out.lambert = mix(VIVID_THIN_LAMBERT, LAMBERT_FLOOR, smoothstep(0.0, NIGHT_FLAT_BY, globals.sun.y));
+    }
     // Under the speck hunt the flat slot carries the *face index*
     // instead, so the fragment can paint each direction its own colour.
     // See `speck_colour`.
@@ -3678,7 +3748,8 @@ fn shade_lit_sky(in: VertexOutput, drawn: vec4<f32>, lambert: f32, sky_for_sun: 
     // light rather than added after it -- see `carried_level`. It is a
     // lamp, so it goes where the lamps go, and the `max` two lines down
     // is then doing its job for a torch as well as for a hearth.
-    let block_term = max(block_level, carried_level(in.view_distance)) * globals.extra.x;
+    let fire_reach = max(block_level, carried_level(in.view_distance));
+    let block_term = fire_reach * globals.extra.x;
 
     // The brightest source wins rather than the two adding -- the
     // standard voxel approximation, and the reason a torch in daylight
@@ -3735,9 +3806,20 @@ fn shade_lit_sky(in: VertexOutput, drawn: vec4<f32>, lambert: f32, sky_for_sun: 
         // the beam there is would push the sun's colour negative -- black
         // shade with a coloured fringe. Everywhere else `lambert` is at or
         // over the floor and this is the constant it always was.
-        let handed = SKY_OF_FLOOR * min(lambert, LAMBERT_FLOOR);
-        let key_light = skylit * (lambert * globals.sun_color.rgb - handed * (globals.sun_color.rgb - globals.fill_color.rgb));
-        direct = max(key_light, block_term * FIRE_COLOR_WARM);
+        let handed = select(SKY_OF_FLOOR, VIVID_SKY_OF_FLOOR, VIVID) * min(lambert, LAMBERT_FLOOR);
+        var key_light = skylit * (lambert * globals.sun_color.rgb - handed * (globals.sun_color.rgb - globals.fill_color.rgb));
+        var fire = FIRE_COLOR_WARM;
+        if (VIVID) {
+            // The moon dimmer (`VIVID_MOON_BEAM`), a pale picture lifted
+            // less (`VIVID_PALE`), and the fire's colour by its reach
+            // (`VIVID_FIRE_INNER`).
+            let pale = dot(sampled.rgb, GROUND_LUMA);
+            key_light = key_light * mix(1.0, VIVID_MOON_BEAM, night) * (1.0 - VIVID_PALE * pale * pale * pale);
+            let near = fire_reach * fire_reach;
+            let glare = near * near * near * near;
+            fire = mix(mix(VIVID_FIRE_OUTER, VIVID_FIRE_MIDDLE, fire_reach), VIVID_FIRE_INNER, glare);
+        }
+        direct = max(key_light, block_term * fire);
         light_floor = mix(AMBIENT_COLOR, MOONLIT_FLOOR, sky_level);
     }
 
@@ -4540,12 +4622,15 @@ fn sunlit_share(coord: vec3<f32>, view_distance: f32, open_sky: bool) -> f32 {
         return 1.0;
     }
     let near = near_place(coord);
+    // The Hard step reads every caster at the texel's middle, figures too:
+    // see `TEXEL_SHADOW_FROM`.
+    let hard = globals.shadow_bias.w > 0.5;
     var seen = 1.0;
     if (near.z > 0.0) {
         var near_uv = near.xy;
         var near_depth = depth;
         if (texel_lookup.w > 0.5) {
-            // Four compares at the corners of the receiver's texel, against a
+            // On Soft: four compares at the corners of the receiver's texel, against a
             // reference lifted `TEXEL_SHADOW_FROM` blocks toward the sun:
             // anything still in shade there has a caster higher than that
             // within the texel, and the whole texel takes the answer at its
@@ -4556,16 +4641,22 @@ fn sunlit_share(coord: vec3<f32>, view_distance: f32, open_sky: bool) -> f32 {
             // came out in texels (`desert_palm_0819`, first try). Asked
             // where every fragment of the texel asks it, the texel decides
             // once.
-            let range = DEPTH_BIAS_BLOCKS_SHADER / max(globals.shadow_bias.y, 1e-9);
             let centre = near_place(texel_lookup.xyz).xy;
             let centre_depth = texel_lookup.z - globals.shadow_bias.y;
-            let lifted = centre_depth - TEXEL_SHADOW_FROM / range;
-            let r = 0.5 / (texel_lookup.w * lamps.near_soft.y);
-            let high = sample_compare(true, centre + vec2<f32>(-r, -r), lifted)
-                + sample_compare(true, centre + vec2<f32>(r, -r), lifted)
-                + sample_compare(true, centre + vec2<f32>(-r, r), lifted)
-                + sample_compare(true, centre + vec2<f32>(r, r), lifted);
-            if (high < 3.99) {
+            // On Hard nothing is asked: every texel takes its middle's
+            // answer, and the four compares are not paid for.
+            var snap = hard;
+            if (!hard) {
+                let range = DEPTH_BIAS_BLOCKS_SHADER / max(globals.shadow_bias.y, 1e-9);
+                let lifted = centre_depth - TEXEL_SHADOW_FROM / range;
+                let r = 0.5 / (texel_lookup.w * lamps.near_soft.y);
+                let high = sample_compare(true, centre + vec2<f32>(-r, -r), lifted)
+                    + sample_compare(true, centre + vec2<f32>(r, -r), lifted)
+                    + sample_compare(true, centre + vec2<f32>(-r, r), lifted)
+                    + sample_compare(true, centre + vec2<f32>(r, r), lifted);
+                snap = high < 3.99;
+            }
+            if (snap) {
                 near_uv = centre;
                 near_depth = centre_depth;
             }
@@ -4575,8 +4666,17 @@ fn sunlit_share(coord: vec3<f32>, view_distance: f32, open_sky: bool) -> f32 {
     if (near.z < 1.0) {
         var far = 1.0;
         if (!open_sky) {
+            // On Hard the main picture is read at the texel's middle as
+            // well, so the line where the near picture hands over is not
+            // a line where the ground's pixels stop.
+            var far_uv = uv;
+            var far_depth = depth;
+            if (hard && texel_lookup.w > 0.5) {
+                far_uv = texel_lookup.xy * vec2<f32>(0.5, -0.5) + vec2<f32>(0.5);
+                far_depth = texel_lookup.z - globals.shadow_bias.y;
+            }
             // The map is `2 * (radius + MARGIN)` blocks across.
-            far = filtered_share(false, uv, depth, globals.shadow_params.w, 2.0 * (globals.shadow_params.z + 8.0));
+            far = filtered_share(false, far_uv, far_depth, globals.shadow_params.w, 2.0 * (globals.shadow_params.z + 8.0));
         }
         seen = mix(far, seen, near.z);
     }
@@ -5158,10 +5258,22 @@ fn lamp_lit(in: VertexOutput, at: vec3<f32>, normal: vec3<f32>) -> VertexOutput 
 var<private> texel_lookup: vec4<f32> = vec4<f32>(0.0);
 
 // How far above a receiver, in blocks of height, a caster has to stand
-// before its shadow is read texel by texel: `shadow::FIGURE_HEIGHT`, a
-// standing figure with a tool raised over its head.
+// before its shadow is read texel by texel **on the Soft step**:
+// `shadow::FIGURE_HEIGHT`, a standing figure with a tool raised over its
+// head.
 //
-// **Not every shadow, because a figure's is not.** "Резкие тени от модели
+// **On the Hard step there is no such height: every shadow is read at the
+// receiving texel's middle, a figure's included.** The owner, shown the
+// figure's smooth shadow on pixel ground beside the crowns' pixel dapple,
+// said «режь» -- cut it to the grid. So Hard (HIGH's step) draws every
+// shadow in the ground's own pixels, and the staircase along a figure's
+// shadow that the paragraph below was written to avoid is accepted there:
+// it is the same staircase every block edge on that ground already has,
+// and it is what the step is now for. Soft (ULTRA's) keeps the line drawn
+// here and everything below, unchanged. It also skips the four probe
+// compares on Hard, which is the one place the step got cheaper.
+//
+// **On Soft, not every shadow, because a figure's is not.** "Резкие тени от модели
 // игрока ... превращаются в лесенку, а не чёткие векторные линии" is why the
 // near picture exists: a figure's shadow at its own feet, two blocks from the
 // eye, drawn in sixteenths of a block would be that staircase again -- a step
@@ -5208,8 +5320,10 @@ const TEXEL_SHADOWS: bool = true;
 //
 // Rejected:
 //
-// * **Snapping every shadow** -- the figure's staircase above.
-// * **Snapping in the shadow picture** to a sixteenth of a block -- the
+// * **Snapping every shadow** on Soft -- the figure's staircase above. On
+//   Hard it is what was asked for, and done (`sunlit_share`).
+// * **Snapping in the shadow picture** to a sixteenth of a block (the way
+//   Miniature does it, looked at again when Hard took this on) -- the
 //   picture's grid is the ground's only on ground of one height and only at
 //   one hour's shear; on a slope or a wall it is not the texel the eye sees.
 // * **A wider filter** -- turns the ripple into a smudge, still not pixels.

@@ -17,3 +17,9 @@ The sound recordings under assets/sounds/ are Creative Commons Zero
 android/games-activity-2.0.2-classes.jar is Google's GameActivity,
 Copyright 2022 The Android Open Source Project, under the Apache License
 2.0, shipped unmodified.
+
+Some lighting ideas (the light's colour by the sun's height, blue-tinted
+shade, shadows drawn in the receiving block's pixels) were inspired by
+Miniature Shader by mateuskreuch
+(https://github.com/mateuskreuch/minecraft-miniature-shader, MIT). No
+code was copied.

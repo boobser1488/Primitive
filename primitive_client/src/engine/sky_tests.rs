@@ -323,7 +323,7 @@ fn the_noon_sun_is_warm_and_not_a_filter_at_every_step() {
     }
     // ...and past Simple the fill is cooler than the key, which is
     // the whole of what makes a shaded face read as shade.
-    for quality in [Quality::Balanced, Quality::High] {
+    for quality in [Quality::Balanced, Quality::Vivid, Quality::High] {
         let (sun, fill) = (noon.sun_color_for(quality), noon.fill_color_for(quality));
         assert!(fill.z - fill.x > sun.z - sun.x + 0.2, "{quality:?}: the shade is not cooler than the sun");
     }
@@ -860,4 +860,24 @@ fn shooting_stars_fall_only_in_a_dark_clear_sky() {
         }
     }
     assert!(dark_seconds > 0.0 && night > 0, "no shooting star in {dark_seconds:.0} s of dark");
+}
+
+/// Vivid's sun reddens further than Balanced's as it sinks, is the same
+/// noon, and its moon and its shade are bluer: the light of the hour drawn
+/// harder.
+#[test]
+fn the_vivid_sun_reddens_further_as_it_sinks_and_its_moon_is_bluer() {
+    use crate::engine::lighting::Quality;
+    let red = |c: Vec3| c.x - c.z;
+    for hour in [0.62, 0.66, 0.70, 0.73] {
+        let sky = at(hour);
+        let (balanced, vivid) = (sky.sun_color_for(Quality::Balanced), sky.sun_color_for(Quality::Vivid));
+        assert!(red(vivid) > red(balanced) + 0.02, "at {hour} Vivid's sun {vivid} is not redder than {balanced}");
+    }
+    assert_eq!(at(0.5).sun_color_for(Quality::Vivid), at(0.5).sun_color_for(Quality::Balanced), "noon moved");
+    let blue = |c: Vec3| c.z - c.x;
+    let night = at(0.0);
+    assert!(blue(night.sun_color_for(Quality::Vivid)) > blue(night.sun_color_for(Quality::Balanced)), "the moon is not bluer");
+    let shade = |q| blue(at(0.5).fill_color_for(q));
+    assert!(shade(Quality::Vivid) > shade(Quality::Balanced), "Vivid's shade is not bluer than Balanced's");
 }

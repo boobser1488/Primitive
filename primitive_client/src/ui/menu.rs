@@ -1304,6 +1304,7 @@ impl Setting {
                 .text(match settings.lighting {
                     crate::engine::lighting::Quality::Simple => Msg::QualityLow,
                     crate::engine::lighting::Quality::Balanced => Msg::QualityMedium,
+                    crate::engine::lighting::Quality::Vivid => Msg::QualityVivid,
                     crate::engine::lighting::Quality::High => Msg::QualityHigh,
                 })
                 .to_string(),

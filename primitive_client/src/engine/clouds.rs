@@ -173,7 +173,9 @@ pub const HIGH_MARCH_SCALE: u32 = 3;
 pub fn march_scale_for(lighting: crate::engine::lighting::Quality) -> u32 {
     use crate::engine::lighting::Quality;
     match lighting {
-        Quality::Simple | Quality::Balanced => MARCH_SCALE,
+        // Vivid is HIGH's light and HIGH's clouds were Balanced's: the
+        // finer march stays ULTRA's, and so does what it costs.
+        Quality::Simple | Quality::Balanced | Quality::Vivid => MARCH_SCALE,
         Quality::High => HIGH_MARCH_SCALE,
     }
 }

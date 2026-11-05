@@ -2485,7 +2485,13 @@ impl Preset {
             // Twice the world MEDIUM draws, with the hard shadows on. Hard
             // rather than Soft because it is the cheaper step and the one
             // whose edge is the edge of a block, which is the look this
-            // game's shadows were asked for.
+            // game's shadows were asked for -- and, since the owner said
+            // «режь», every shadow on it is drawn in the ground's own
+            // pixels (`texel_snapped`). The light is Vivid, the light of
+            // the hour drawn harder (`lighting::Quality::Vivid`); it was
+            // Balanced, and a file written then reads as СВОЙ until the
+            // preset row is pressed again: a file HIGH field for field but
+            // for the light cannot say whether the light was chosen.
             Preset::High => Graphics {
                 render_distance_chunks: 12,
                 resolution_scale: Some(1.0),
@@ -2496,7 +2502,7 @@ impl Preset {
                 shadow_resolution: crate::engine::shadow::RESOLUTION,
                 plant_shadows: PlantShadows::Trees,
                 fire_shadows: FireShadows::Few,
-                lighting: Light::Balanced,
+                lighting: Light::Vivid,
                 block_shade: true,
                 ground_variation: true,
                 heat_haze: true,
