@@ -862,6 +862,7 @@ impl<'a> Rig<'a> {
                             LightView::new(sun, eye_world, origin_world, radius, step.map.resolution, strength)
                         },
                         redraw: true,
+                        patches: Vec::new(),
                     }
                 }
             });

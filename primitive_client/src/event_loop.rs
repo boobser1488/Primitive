@@ -4236,6 +4236,8 @@ pub(crate) fn run(
                             own_figure_shift: dynamic.own_figure_shift,
                             own_figure_casts: dynamic.own_figure_casts,
                             entities_moved: dynamic.entities_moved,
+                            mover_boxes: Some(&dynamic.mover_boxes),
+                            own_figure_boxes: Some(&dynamic.own_figure_boxes),
                             entity_mesh: Some(&dynamic.entity_mesh),
                             item_mesh: Some(&dynamic.item_mesh),
                             break_mesh: Some(&dynamic.break_mesh),
