@@ -1129,3 +1129,175 @@ fn a_shadow_is_read_in_texels_only_above_the_tallest_figure() {
         assert!(set < read, "{entry} reads the sun before it says where");
     }
 }
+
+/// A cache as `render` keeps it on ULTRA: a spare texture to take the next
+/// step into, and the moving casters told -- none.
+fn spare_cache() -> ShadowCache {
+    let mut cache = ShadowCache::default();
+    cache.set_spare(true);
+    cache.movers(&[]);
+    cache
+}
+
+/// The sun at the default day, `frame` frames of `fps` after 0.4.
+fn sun_after(frame: u32, fps: f32) -> Vec3 {
+    sun_at(0.4 + frame as f32 / (DAY_SECONDS * fps))
+}
+
+#[test]
+fn with_a_spare_the_sun_s_step_is_a_swap_and_never_a_whole_picture_after_the_first() {
+    // **"4 кадра в секунду по 24 мс."** At ULTRA the whole picture was
+    // retaken on the frame the sun stepped, four times a second; with the
+    // spare it is assembled a strip at a time between the steps and only
+    // swapped in on the step. The first picture and the first step -- which
+    // is what says which way the sun goes -- are whole, and nothing after.
+    let (origin, eye) = (Vec3::ZERO, DVec3::new(8.0, 70.0, 8.0));
+    let mut cache = spare_cache();
+    let (mut whole, mut swaps, mut most, mut strips) = (0, 0, 0, 0u32);
+    for frame in 0..1200 {
+        let plan = cache.plan(sun_after(frame, 60.0), eye, origin, 192.0, 8192, 1.0, false, f64::from(frame) / 60.0);
+        whole += u32::from(plan.redraw);
+        if plan.swapped {
+            swaps += 1;
+            assert_eq!(strips, SPARE_PIECES, "frame {frame}: a spare of {strips} strips was swapped in");
+            assert!(plan.patches.is_empty(), "frame {frame}: nothing changed, and the swap patched {:?}", plan.patches);
+            strips = 0;
+        }
+        if plan.redraw {
+            strips = 0;
+        }
+        if let Some(spare) = &plan.spare {
+            most = most.max(spare.pieces.len());
+            strips += spare.pieces.len() as u32;
+        }
+    }
+    assert!(whole <= 2, "twenty seconds of sun took {whole} whole pictures");
+    assert!(swaps >= 75, "twenty seconds of sun -- eighty steps -- swapped in {swaps} spares");
+    assert_eq!(most, 1, "at sixty frames a second a frame drew {most} strips");
+}
+
+#[test]
+fn a_spare_swapped_in_is_the_picture_a_whole_retake_would_have_taken() {
+    // **The picture must not change**: the same step, the same centre, the
+    // same camera to the last bit, on every frame -- a cache with a spare
+    // beside one without, the player standing.
+    let (origin, eye) = (Vec3::new(1_000_000.0, 0.0, 1_000_000.0), DVec3::new(1_000_008.5, 72.0, 1_000_008.5));
+    let (mut with, mut without) = (spare_cache(), ShadowCache::default());
+    without.movers(&[]);
+    for frame in 0..600 {
+        let (sun, now) = (sun_after(frame, 60.0), f64::from(frame) / 60.0);
+        let a = with.plan(sun, eye, origin, 192.0, 8192, 1.0, false, now);
+        let b = without.plan(sun, eye, origin, 192.0, 8192, 1.0, false, now);
+        assert_eq!(a.view.view_proj, b.view.view_proj, "frame {frame}: the spare's picture is not the whole retake's");
+        assert_eq!(a.swapped || a.redraw, b.redraw, "frame {frame}: the step came on a different frame");
+    }
+}
+
+#[test]
+fn a_chunk_changed_in_a_strip_already_drawn_comes_in_again_with_the_swap_and_one_in_a_strip_to_come_does_not() {
+    let (origin, eye) = (Vec3::ZERO, DVec3::new(8.0, 70.0, 8.0));
+    let mut cache = spare_cache();
+    let mut frame = 0;
+    let plan_at = |cache: &mut ShadowCache, frame: u32| {
+        cache.plan(sun_after(frame, 60.0), eye, origin, 192.0, 8192, 1.0, false, f64::from(frame) / 60.0)
+    };
+    // Until a spare is part drawn.
+    while cache.spare.as_ref().is_none_or(|spare| spare.pieces < 3 || spare.pieces >= SPARE_PIECES) {
+        plan_at(&mut cache, frame);
+        frame += 1;
+        assert!(frame < 600, "no spare was ever part drawn");
+    }
+    // Clip y is the picture's z negated, so the top strips -- drawn first --
+    // are north of the eye, and the bottom ones south.
+    let north = (DVec3::new(0.0, 0.0, -160.0), DVec3::new(16.0, 90.0, -144.0));
+    let south = (DVec3::new(0.0, 0.0, 144.0), DVec3::new(16.0, 90.0, 160.0));
+    cache.touch(north.0, north.1);
+    cache.touch(south.0, south.1);
+    let north_rect = cache.spare.as_ref().and_then(|spare| spare.drawn.rect(north.0, north.1)).expect("the north chunk casts into the spare");
+    loop {
+        let plan = plan_at(&mut cache, frame);
+        frame += 1;
+        assert!(!plan.redraw, "frame {frame}: two chunks retook the whole picture");
+        if plan.swapped {
+            assert_eq!(plan.patches.len(), 1, "the swap patched {:?}", plan.patches);
+            let got = plan.patches[0];
+            assert!(
+                patches_meet(got, north_rect.map(|v| v as f32)) && (got[0] - north_rect[0] as f32).abs() < 1e-6,
+                "the swap patched {got:?}, not the north chunk at {north_rect:?}"
+            );
+            break;
+        }
+        assert!(frame < 600, "the spare never came in");
+    }
+}
+
+#[test]
+fn walking_past_the_margin_starts_the_spare_again_and_the_picture_always_holds_the_eye() {
+    // The spare is placed from the picture's centre; a walk that retakes
+    // the picture whole moves that centre, and a spare placed from the old
+    // one would be refused at the swap. Started again, and whatever the
+    // frame, the eye is inside the picture it reads.
+    let origin = Vec3::ZERO;
+    let mut cache = spare_cache();
+    let (mut whole, mut swaps) = (0, 0);
+    for frame in 0..1200u32 {
+        // 4.3 blocks a second, east.
+        let eye = DVec3::new(8.0 + 4.3 * f64::from(frame) / 60.0, 70.0, 8.0);
+        let plan = cache.plan(sun_after(frame, 60.0), eye, origin, 192.0, 8192, 1.0, false, f64::from(frame) / 60.0);
+        whole += u32::from(plan.redraw);
+        swaps += u32::from(plan.swapped);
+        let drawn = cache.drawn.expect("a picture");
+        assert!(drawn.slid(eye) <= f64::from(MARGIN), "frame {frame}: the eye is {} from the picture's centre", drawn.slid(eye));
+    }
+    // 86 blocks: about ten walks past the margin, and the other seventy-odd
+    // steps swapped.
+    assert!(whole <= 14, "twenty seconds of walking took {whole} whole pictures");
+    assert!(swaps >= 55, "twenty seconds of walking swapped in only {swaps} spares");
+}
+
+#[test]
+fn at_twelve_frames_a_second_the_step_waits_for_its_spare_rather_than_taking_the_whole_picture() {
+    let (origin, eye) = (Vec3::ZERO, DVec3::new(8.0, 70.0, 8.0));
+    let mut cache = spare_cache();
+    let (mut whole, mut swaps) = (0, 0);
+    for frame in 0..240 {
+        let plan = cache.plan(sun_after(frame, 12.0), eye, origin, 192.0, 8192, 1.0, false, f64::from(frame) / 12.0);
+        whole += u32::from(plan.redraw);
+        swaps += u32::from(plan.swapped);
+        // The shadows' sun is never more than a step and a half from the sun.
+        let apart = cache.drawn.expect("a picture").sun.turned(sun_after(frame, 12.0)).abs();
+        assert!(apart < 1.5, "frame {frame}: the shadows are {apart} steps behind the sun");
+    }
+    assert!(whole <= 2, "twenty seconds at twelve frames a second took {whole} whole pictures");
+    assert!(swaps >= 75, "and swapped in {swaps} spares");
+}
+
+#[test]
+fn a_cache_with_no_spare_texture_or_no_word_of_the_movers_plans_no_strips() {
+    let (origin, eye) = (Vec3::ZERO, DVec3::new(8.0, 70.0, 8.0));
+    let mut untold = ShadowCache::default();
+    untold.set_spare(true);
+    let mut plain = ShadowCache::default();
+    plain.movers(&[]);
+    for frame in 0..600 {
+        let (sun, now) = (sun_after(frame, 60.0), f64::from(frame) / 60.0);
+        for cache in [&mut untold, &mut plain] {
+            let plan = cache.plan(sun, eye, origin, 192.0, 8192, 1.0, false, now);
+            assert!(plan.spare.is_none() && !plan.swapped, "frame {frame}: a cache that cannot swap planned a spare");
+        }
+    }
+}
+
+#[test]
+fn the_spare_s_strips_cover_the_picture_row_for_row_with_no_gap_and_no_overlap() {
+    for resolution in [4096, 8192] {
+        let mut next_row = 0;
+        for k in 0..SPARE_PIECES {
+            let [x, y, width, height] = patch_scissor(spare_strip(k), resolution).expect("a strip holds texels");
+            assert_eq!((x, width), (0, resolution), "strip {k} at {resolution} is not the picture's width");
+            assert_eq!(y, next_row, "strip {k} at {resolution} starts at row {y}, not {next_row}");
+            next_row = y + height;
+        }
+        assert_eq!(next_row, resolution, "the strips at {resolution} stop at row {next_row}");
+    }
+}

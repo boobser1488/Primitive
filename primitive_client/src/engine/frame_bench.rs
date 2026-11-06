@@ -305,7 +305,9 @@ fn frame_bench() {
                 own_figure_casts: false,
                 entity_mesh: None,
                 entities_moved: animal,
-                mover_boxes: animal.then_some(&mover[..]),
+                // Told every frame, as the game tells it (`frame::scene`): a
+                // cache never told where the movers are takes no spare.
+                mover_boxes: Some(if animal { &mover[..] } else { &[] }),
                 own_figure_boxes: None,
                 item_mesh: None,
                 break_mesh: None,
@@ -348,7 +350,7 @@ fn frame_bench() {
         // rest, so a median over every frame is the median of the frames
         // that did not draw them: their price is the frames that did.
         let mut taken: Vec<f32> = values.iter().copied().filter(|ms| *ms > 0.0).collect();
-        let retaken = if matches!(*name, "shadow" | "near") {
+        let retaken = if matches!(*name, "shadow" | "near" | "spare") {
             format!("   {} ms a retake, on {} of {} frames", summary(&mut taken), taken.len(), values.len())
         } else {
             String::new()
@@ -356,6 +358,10 @@ fn frame_bench() {
         println!("[gpu]   {name:7} {} ms{retaken}", summary(values));
     }
     let worst = gpu_total.iter().copied().fold(0.0f32, f32::max);
-    println!("[gpu] worst {worst:.3} ms");
+    // Sorted by `summary` above. Four slow frames a second -- the sun's
+    // steps at sixty -- are one frame in fifteen: the p95 sees them where
+    // the median cannot, and the worst may be one frame of anything.
+    let at = |share: f32| gpu_total.get(((gpu_total.len().max(1) - 1) as f32 * share).round() as usize).copied().unwrap_or(0.0);
+    println!("[gpu] p95 {:.3} ms, p99 {:.3} ms, worst {worst:.3} ms", at(0.95), at(0.99));
     println!("[cpu] encode {} ms, whole frame (wall, GPU-bound) {} ms", summary(&mut encode), summary(&mut wall));
 }

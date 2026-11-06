@@ -86,6 +86,17 @@ use glam::{DMat4, DVec3, Mat4, Vec3};
 /// this game runs on renders and compares.
 pub const FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
 
+/// What the sun's picture and its spare are made for: drawn into and read.
+/// **And copied out, in tests only**, so that a spare taken in strips can
+/// be held texel for texel against the picture taken whole
+/// (`the_next_step_taken_in_strips_is_the_picture_taken_whole`); the
+/// game's texture carries no usage it has no use for.
+const PICTURE_USAGE: wgpu::TextureUsages = if cfg!(test) {
+    wgpu::TextureUsages::RENDER_ATTACHMENT.union(wgpu::TextureUsages::TEXTURE_BINDING).union(wgpu::TextureUsages::COPY_SRC)
+} else {
+    wgpu::TextureUsages::RENDER_ATTACHMENT.union(wgpu::TextureUsages::TEXTURE_BINDING)
+};
+
 /// Which shadows the player asked for (`ClientSettings::shadows`): none,
 /// hard-edged, or softened.
 ///
@@ -675,17 +686,23 @@ impl SunKey {
     /// gone [`SUN_STEP_GIVE`] past the halfway line.
     fn follow(self, sun_direction: Vec3) -> Self {
         let beam = sun_direction.as_dvec3().normalize_or(DVec3::NEG_Y);
-        let steps_round = (std::f64::consts::TAU / SUN_STEP).round();
-        let turned = beam.y.atan2(beam.x) / SUN_STEP - self.turn as f64;
-        // The short way round, so midnight's wrap from +pi to -pi is a
-        // step and not a whole turn.
-        let turned = turned - (turned / steps_round).round() * steps_round;
         let tilt = (beam.z * TILT_UNITS).round() as i64;
-        if turned.abs() <= 0.5 + SUN_STEP_GIVE && tilt == self.tilt {
+        if self.turned(sun_direction).abs() <= 0.5 + SUN_STEP_GIVE && tilt == self.tilt {
             self
         } else {
             Self::of(sun_direction)
         }
+    }
+
+    /// How many steps, and what share of one, the sun has gone from this
+    /// step: signed, the short way round.
+    fn turned(self, sun_direction: Vec3) -> f64 {
+        let beam = sun_direction.as_dvec3().normalize_or(DVec3::NEG_Y);
+        let steps_round = (std::f64::consts::TAU / SUN_STEP).round();
+        let turned = beam.y.atan2(beam.x) / SUN_STEP - self.turn as f64;
+        // The short way round, so midnight's wrap from +pi to -pi is a
+        // step and not a whole turn.
+        turned - (turned / steps_round).round() * steps_round
     }
 
     /// The direction the light travels at this step, unit length.
@@ -968,6 +985,52 @@ impl LightView {
 /// The alternative was a pass every frame at the texel-snapped eye, which
 /// is what this replaced, and what `what_the_shadows_cost_while_the_world_moves`
 /// times it against.
+///
+/// **The next step, taken ahead** (the spare, [`ShadowCache::set_spare`]).
+/// Everything above made the frames between two steps cheap, and left the
+/// step itself: at ULTRA the whole picture, 10.5 ms on the owner's GTX 1050
+/// Ti in a forest, and the near one after it, four times a second at the
+/// default day -- a median frame of 9 ms with every fifteenth at 24. But the
+/// sun only goes one way, so the step it will need next is known as soon as
+/// this one is taken. Where the picture is big enough to pay
+/// ([`spare_wanted`]), that step is drawn into a second texture in
+/// [`SPARE_PIECES`] strips, one or two a frame, spread by how far the sun
+/// has gone ([`SPARE_FINISH`]) rather than by frames, so a short day or a
+/// slow frame rate spreads them the same; the receivers go on reading the
+/// old picture meanwhile. When `follow` turns to that step the two
+/// textures change places (`Plan::swapped`) and only the parts that
+/// changed since their strip was drawn are taken again in it, as any
+/// patch is: a chunk's new mesh ([`touch`](Self::touch) notes it in both
+/// pictures), and every moving caster where it stands now -- the strips
+/// are drawn **without** the moving casters, so a boar that crossed the
+/// picture while it was being assembled is not in it in three places.
+/// The near picture is placed in the main one's axes and is retaken whole
+/// on that frame, as on any step.
+///
+/// What it does when it cannot help:
+///
+/// * *The strips are not all drawn when the sun gets there* (a frame rate
+///   too low for the day): the step waits a frame and the rest of the
+///   strips are drawn on it -- never more than the whole picture, and a
+///   frame late is a fraction of a twentieth of a degree.
+/// * *The picture is retaken whole for any other reason* -- the walk past
+///   [`MARGIN`], a resolution, too many changes -- **the spare is started
+///   again**, because its centre is placed from the picture's own centre
+///   (the texel anchor above), and a spare placed from the old one would be
+///   a spare whose walk the swap then refuses: strips spent for nothing.
+/// * *Too many changes land in strips already drawn* ([`MAX_PATCHES`]): the
+///   spare starts again rather than become a whole picture's worth of
+///   patches on the swap frame.
+///
+/// Rejected: **a coarser step on the big pictures**, which is fewer hops
+/// and every hop bigger -- the shimmer [`SUN_STEP`] exists to keep under a
+/// sixth of a texel comes back at the size of the step, and the frame that
+/// pays is still whole. **Two pictures blended across the step**, the old
+/// and the new read together with a weight, which hides the hop but
+/// doubles every receiver's lookups on every frame to save one pass in
+/// fifteen. **Copying the spare over the picture** instead of swapping
+/// the two: 256 MB read and written on the frame of the step, which is a
+/// pass's worth of bandwidth on the frame meant to be cheap.
 #[derive(Debug, Default)]
 pub struct ShadowCache {
     drawn: Option<Drawn>,
@@ -986,6 +1049,97 @@ pub struct ShadowCache {
     /// World boxes, because a picture taken whole moves the clip space.
     movers_drawn: Option<Vec<[DVec3; 2]>>,
     movers_now: Option<Vec<[DVec3; 2]>>,
+    /// Whether the map has a spare texture to take the next step into
+    /// ([`set_spare`](Self::set_spare)). Off in a cache nobody told -- every
+    /// tool and test -- which is the cache as it was before.
+    spare_on: bool,
+    /// The next step as far as it has been taken.
+    spare: Option<Spare>,
+    /// Which way the sun's steps go, +1 or -1, learned from the last step it
+    /// took one at a time; 0 until it has, and then there is no spare.
+    heading: i64,
+}
+
+/// **How many strips the next step's picture is taken in**, and by what
+/// share of the step the last of them is due: the strips are drawn as the
+/// sun goes from where the last step was taken -- [`SUN_STEP_GIVE`] past
+/// halfway, a quarter-step short of the step's own key -- to where the
+/// next is, the last of them three quarters of the way, and the quarter
+/// left over is for a frame that came late. Eight, because at ULTRA a strip is then about a millisecond and a
+/// half and at sixty frames a second a step is fifteen frames: about one
+/// strip every other frame, never the whole picture on one.
+pub const SPARE_PIECES: u32 = 8;
+const SPARE_FINISH: f64 = 0.75;
+
+/// **The most strips drawn on one frame**, when they have fallen behind --
+/// a spare started late, a slow frame -- so that catching up is never the
+/// whole picture on one frame again.
+const SPARE_PIECES_A_FRAME: u32 = 2;
+
+/// **The smallest picture that gets a spare**, in texels a side: the
+/// spare is a second texture as big as the picture, 256 MB at ULTRA's 8192
+/// and 64 MB at 4096, and below 4096 the whole picture costs less than the
+/// hop is worth -- 2.6 ms at 4096 is already a quarter of ULTRA's.
+pub const SPARE_FROM_RESOLUTION: u32 = 4096;
+
+/// Whether a picture of `resolution` texels a side is taken ahead into a
+/// spare: big enough, not on a phone (whose memory a quarter of a gigabyte
+/// does not fit, and whose pictures are small anyway), and not switched off
+/// (`PRIMITIVE_OPT_SUN_SPARE=0`).
+pub fn spare_wanted(resolution: u32) -> bool {
+    !cfg!(target_os = "android") && resolution >= SPARE_FROM_RESOLUTION && crate::engine::opt::sun_spare()
+}
+
+/// The next step's picture, as far as it has been taken.
+#[derive(Debug, Clone)]
+struct Spare {
+    /// The picture it will be: the next step's sun, its centre placed from
+    /// the current picture's centre as a whole retake would place it.
+    drawn: Drawn,
+    /// How many strips are in it, from the top.
+    pieces: u32,
+    /// What changed in strips already drawn, in its own clip rectangles:
+    /// taken again on the frame it becomes the picture.
+    dirty: Vec<[f64; 4]>,
+}
+
+/// Strip `k` of the spare (of [`SPARE_PIECES`]), from the top, as a clip
+/// rectangle. Exact multiples of the picture's side for every power of two,
+/// so neighbours share their edge row and neither gap nor overlap
+/// (`patch_scissor`).
+pub fn spare_strip(k: u32) -> [f32; 4] {
+    let step = 2.0 / SPARE_PIECES as f32;
+    [-1.0, 1.0 - step * (k + 1) as f32, 1.0, 1.0 - step * k as f32]
+}
+
+impl Spare {
+    /// Something changed under `rect` (its own clip): kept for the swap if
+    /// a strip already drawn holds any of it. Too many, and the strips start
+    /// again.
+    fn note(&mut self, rect: [f64; 4]) {
+        let edge = 1.0 - 2.0 * f64::from(self.pieces) / f64::from(SPARE_PIECES);
+        if rect[3] < edge {
+            return;
+        }
+        self.dirty.push([rect[0], rect[1].max(edge), rect[2], rect[3]]);
+        if self.dirty.len() > MAX_PATCHES {
+            self.pieces = 0;
+            self.dirty.clear();
+        }
+    }
+}
+
+/// The strips of the next step's picture this frame draws: see
+/// `ShadowCache`, "The next step, taken ahead".
+#[derive(Debug, Clone)]
+pub struct SparePlan {
+    /// The next step's camera.
+    pub view: LightView,
+    /// Its strips to draw, as clip rectangles of it.
+    pub pieces: Vec<[f32; 4]>,
+    /// Its centre, world coordinates: what the pass culls the casters
+    /// below by, as the eye is for the picture itself.
+    pub centre: DVec3,
 }
 
 /// **The most parts of the picture retaken alone in one frame**, and the
@@ -1068,6 +1222,25 @@ impl Drawn {
     }
 }
 
+/// **Where a new picture's centre goes**: at the eye's height, moved
+/// across from `anchor` -- the last picture's centre -- by whatever keeps
+/// every still point on the texel it had: a point lands at
+/// `x - cx - sx (y - cy)`, so raising `cy` by `rise` is made good by moving
+/// `cx` by `sx * rise`, and the rest of the way to the eye goes in whole
+/// texels. The spare is placed by the same rule from the same anchor, so a
+/// spare swapped in is the picture a whole retake would have taken.
+fn placed(sun: SunKey, anchor: DVec3, eye: DVec3, half: f64, resolution: u32) -> DVec3 {
+    let (sx, sz) = shear(sun.beam());
+    let texel = 2.0 * half / f64::from(resolution.max(1));
+    let rise = eye.y - anchor.y;
+    let whole = |d: f64| (d / texel).round() * texel;
+    DVec3::new(
+        anchor.x + sx * rise + whole(eye.x - anchor.x - sx * rise),
+        eye.y,
+        anchor.z + sz * rise + whole(eye.z - anchor.z - sz * rise),
+    )
+}
+
 /// One frame's shadow camera, and whether the pass has to run to fill it.
 #[derive(Debug, Clone)]
 pub struct Plan {
@@ -1079,6 +1252,14 @@ pub struct Plan {
     /// moving caster was and is. Empty when `redraw` is set, and when
     /// nothing is to be drawn. See [`ShadowCache::movers`].
     pub patches: Vec<[f32; 4]>,
+    /// **The spare is the picture from this frame on**: the map's two
+    /// textures change places before anything draws or reads
+    /// (`ShadowMap::swap_spare`), and `patches` are then parts of the new
+    /// one. The near picture is retaken whole with it.
+    pub swapped: bool,
+    /// The next step's strips to draw this frame, after the picture's own
+    /// pass, into the spare texture.
+    pub spare: Option<SparePlan>,
 }
 
 impl Plan {
@@ -1109,28 +1290,77 @@ impl ShadowCache {
         now: f64,
     ) -> Plan {
         let half = f64::from(radius + MARGIN);
-        let sun = match self.drawn {
+        let followed = match self.drawn {
             Some(drawn) => drawn.sun.follow(sun_direction),
             None => SunKey::of(sun_direction),
         };
         // Which thirtieth of the clock a moment falls in. See
         // `MOVING_CASTERS_EVERY` for why a tick and not an interval.
         let tick = |seconds: f64| (seconds / MOVING_CASTERS_EVERY).floor();
+        // Whether the picture as it stands has to be taken whole for a
+        // reason that is not the sun's step.
+        let stale = self.stale;
+        let front_whole = |drawn: &Drawn| {
+            stale
+                || drawn.half != half
+                || drawn.resolution != resolution
+                // **The walk measured the way the picture sees it.** A
+                // camera that drops a block lands `shear` blocks across the
+                // picture -- nearly six at dawn -- so a player falling off
+                // a ledge under a low sun had left the square long before
+                // they were eight blocks from its centre.
+                || drawn.slid(eye) > f64::from(MARGIN)
+                || now < drawn.at
+        };
+        // **The spare, when the sun has come to its step**: swapped in if it
+        // is whole, waited for if it is not (see the type's note).
+        let mut sun = followed;
+        let mut swap = false;
+        if let (Some(drawn), Some(spare)) = (self.drawn, &self.spare) {
+            let fits = followed != drawn.sun
+                && spare.drawn.sun == followed
+                && spare.drawn.half == half
+                && spare.drawn.resolution == resolution
+                && spare.drawn.slid(eye) <= f64::from(MARGIN)
+                && now >= drawn.at
+                && self.movers_now.is_some();
+            if fits && spare.pieces >= SPARE_PIECES {
+                swap = true;
+            } else if fits && !front_whole(&drawn) {
+                sun = drawn.sun;
+            }
+        }
+        let holding = sun != followed;
         let mut patches: Vec<[f32; 4]> = Vec::new();
+        let mut swapped = false;
+        if let (Some(drawn), Some(spare)) = (self.drawn.filter(|_| swap), self.spare.take_if(|_| swap)) {
+            // The new picture has no moving casters in it (the strips are
+            // drawn without them), so each one goes in where it stands now,
+            // and the changes that landed in strips already drawn go in
+            // again. Too many of either, and it is the whole picture after
+            // all, as it would have been without a spare.
+            let mut next = spare.drawn;
+            next.at = now;
+            let mut rects = spare.dirty;
+            if let Some(is) = &self.movers_now {
+                rects.extend(is.iter().filter_map(|[min, max]| next.rect(*min, *max)));
+            }
+            let area: f64 = rects.iter().map(|r| (r[2] - r[0]) * (r[3] - r[1])).sum();
+            if rects.len() <= MAX_PATCHES && area <= MAX_PATCH_SHARE * 4.0 {
+                self.learn_heading(drawn.sun, next.sun);
+                self.drawn = Some(next);
+                self.dirty.clear();
+                self.stale = false;
+                self.movers_drawn.clone_from(&self.movers_now);
+                patches = rects.iter().map(|r| r.map(|v| v as f32)).collect();
+                swapped = true;
+            }
+        }
         let redraw = match self.drawn {
+            _ if swapped => false,
             None => true,
             Some(drawn) => {
-                let whole = self.stale
-                    || drawn.sun != sun
-                    || drawn.half != half
-                    || drawn.resolution != resolution
-                    // **The walk measured the way the picture sees it.** A
-                    // camera that drops a block lands `shear` blocks across the
-                    // picture -- nearly six at dawn -- so a player falling off
-                    // a ledge under a low sun had left the square long before
-                    // they were eight blocks from its centre.
-                    || drawn.slid(eye) > f64::from(MARGIN)
-                    || now < drawn.at;
+                let whole = drawn.sun != sun || front_whole(&drawn);
                 let movers_due = moving_casters && tick(now) > tick(drawn.at);
                 // **Where something changed, and only there.** A chunk's new
                 // mesh, or an animal that took a step, changes a few dozen
@@ -1167,29 +1397,110 @@ impl ShadowCache {
         if redraw {
             self.dirty.clear();
             self.movers_drawn.clone_from(&self.movers_now);
-            let (sx, sz) = shear(sun.beam());
-            let texel = 2.0 * half / f64::from(resolution.max(1));
             let anchor = self.drawn.map_or(eye, |drawn| drawn.centre);
-            // The new centre stands at the eye's height, and moves across by
-            // whatever keeps every still point on the texel it had: a point
-            // lands at `x - cx - sx (y - cy)`, so raising `cy` by `rise` is
-            // made good by moving `cx` by `sx * rise`, and the rest of the way
-            // to the eye goes in whole texels.
-            let rise = eye.y - anchor.y;
-            let whole = |d: f64| (d / texel).round() * texel;
-            let centre = DVec3::new(
-                anchor.x + sx * rise + whole(eye.x - anchor.x - sx * rise),
-                eye.y,
-                anchor.z + sz * rise + whole(eye.z - anchor.z - sz * rise),
-            );
-            self.drawn = Some(Drawn { sun, centre, half, resolution, at: now });
+            if let Some(drawn) = self.drawn {
+                self.learn_heading(drawn.sun, sun);
+            }
+            self.drawn = Some(Drawn { sun, centre: placed(sun, anchor, eye, half, resolution), half, resolution, at: now });
             self.stale = false;
+            // Started again from the new centre: see the type's note.
+            self.spare = None;
         }
         let drawn = self.drawn.expect("a picture was just planned if there was none");
+        let spare = self.spare_pieces(drawn, sun_direction, eye, render_origin, radius, strength, holding, now);
         Plan {
             view: LightView::around(drawn.sun.beam(), drawn.centre, render_origin, radius, resolution, strength),
             redraw,
             patches,
+            swapped,
+            spare,
+        }
+    }
+
+    /// **The strips of the next step this frame draws**, if any: the spare
+    /// made for the step after `drawn`'s if there is none, and as many of
+    /// its strips as the sun's way to that step says are due
+    /// ([`SPARE_FINISH`]) -- all of them while the step waits (`holding`),
+    /// never more than [`SPARE_PIECES_A_FRAME`] at once.
+    #[allow(clippy::too_many_arguments)]
+    fn spare_pieces(
+        &mut self,
+        drawn: Drawn,
+        sun_direction: Vec3,
+        eye: DVec3,
+        render_origin: Vec3,
+        radius: f32,
+        strength: f32,
+        holding: bool,
+        now: f64,
+    ) -> Option<SparePlan> {
+        // A tool that never says where the moving casters are cannot have
+        // them put back on the swap, and the strips leave them out.
+        if !self.spare_on || self.heading == 0 || self.movers_now.is_none() {
+            self.spare = None;
+            return None;
+        }
+        let next = SunKey { turn: drawn.sun.turn + self.heading, tilt: drawn.sun.tilt };
+        let current =
+            |spare: &Spare| spare.drawn.sun == next && spare.drawn.half == drawn.half && spare.drawn.resolution == drawn.resolution;
+        if !self.spare.as_ref().is_some_and(current) {
+            let centre = placed(next, drawn.centre, eye, drawn.half, drawn.resolution);
+            self.spare = Some(Spare {
+                drawn: Drawn { sun: next, centre, half: drawn.half, resolution: drawn.resolution, at: now },
+                pieces: 0,
+                dirty: Vec::new(),
+            });
+        }
+        let spare = self.spare.as_mut().expect("made just above");
+        // How far the sun has gone toward the next step since this one was
+        // taken, in steps: 0 on the frame it was taken, 1 on the frame the
+        // next is due.
+        let taken_at = 0.5 + SUN_STEP_GIVE - 1.0;
+        let gone = drawn.sun.turned(sun_direction) * self.heading as f64 - taken_at;
+        // **While the step waits, the rest at once.** Two a frame there too
+        // would never catch up at twelve frames a second: three frames a
+        // step at the default day, and eight strips at two a frame are four,
+        // so every step would come a frame later than the last until the
+        // sun had gone two steps and the picture was taken whole after all.
+        // The rest of a spare is never more than the whole picture, and it
+        // is drawn on a frame that is already late.
+        let (due, most) = if holding {
+            (SPARE_PIECES, SPARE_PIECES)
+        } else {
+            let due = (gone / SPARE_FINISH * f64::from(SPARE_PIECES)).floor().clamp(0.0, f64::from(SPARE_PIECES)) as u32;
+            (due, spare.pieces + SPARE_PIECES_A_FRAME)
+        };
+        let to = due.min(most);
+        if to <= spare.pieces {
+            return None;
+        }
+        let pieces = (spare.pieces..to).map(spare_strip).collect();
+        spare.pieces = to;
+        Some(SparePlan {
+            view: LightView::around(next.beam(), spare.drawn.centre, render_origin, radius, drawn.resolution, strength),
+            pieces,
+            centre: spare.drawn.centre,
+        })
+    }
+
+    /// Which way the sun steps, from a step it took: one step exactly, at
+    /// one tilt. A jump -- the clock set, the first picture of a morning --
+    /// says nothing about the next step and leaves what was known.
+    fn learn_heading(&mut self, from: SunKey, to: SunKey) {
+        let turn = to.turn - from.turn;
+        if to.tilt == from.tilt && turn.abs() == 1 {
+            self.heading = turn;
+        }
+    }
+
+    /// **Whether the map has a spare texture** to take the next step into
+    /// (`ShadowMap::spare`), told before `plan` on every frame. Off, and
+    /// whatever was taken ahead is dropped: the cache is the one it was
+    /// before there were spares.
+    pub fn set_spare(&mut self, on: bool) {
+        self.spare_on = on;
+        if !on {
+            self.spare = None;
         }
     }
 
@@ -1234,6 +1545,13 @@ impl ShadowCache {
     /// chunk streamed in at the edge of a render distance of twenty-four
     /// does not cost a picture.
     pub fn touch(&mut self, min: DVec3, max: DVec3) {
+        // The next step's picture too, where its strips already hold the
+        // box: the change goes in again on the frame it is swapped in.
+        if let Some(spare) = &mut self.spare {
+            if let Some(rect) = spare.drawn.rect(min, max) {
+                spare.note(rect);
+            }
+        }
         let Some(drawn) = self.drawn else {
             return;
         };
@@ -1678,6 +1996,34 @@ pub struct ShadowMap {
     pub lamp_cells: wgpu::Texture,
     pub lamp_heights: wgpu::Texture,
     pub lamp_buffer: wgpu::Buffer,
+    /// The texture the sun's next step is taken into, where the picture is
+    /// big enough for that to pay ([`spare_wanted`]); `None` elsewhere, and
+    /// then the step is the whole picture on one frame, as it always was.
+    pub spare: Option<SparePicture>,
+}
+
+/// The second sun picture: see `ShadowCache`, "The next step, taken ahead".
+pub struct SparePicture {
+    /// Kept alive for `view`.
+    _texture: wgpu::Texture,
+    pub view: wgpu::TextureView,
+    /// Group 2 with this texture for the sun's picture, for the frame it
+    /// becomes the picture ([`ShadowMap::swap_spare`]).
+    bind_group: wgpu::BindGroup,
+    /// Where each caster chunk of a strip is: `ShadowMap::offsets` for the
+    /// spare.
+    pub offsets: wgpu::Buffer,
+}
+
+/// Which of the map's pictures a pass draws into.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Target {
+    /// The sun's picture the receivers read.
+    Main,
+    /// The near picture ([`NearCache`]).
+    Near,
+    /// The next step's, taken ahead ([`ShadowMap::spare`]).
+    Spare,
 }
 
 impl ShadowMap {
@@ -1722,7 +2068,7 @@ impl ShadowMap {
             sample_count: 1,
             dimension: wgpu::TextureDimension::D2,
             format: FORMAT,
-            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
+            usage: PICTURE_USAGE,
             view_formats: &[],
         });
         let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
@@ -1855,13 +2201,13 @@ impl ShadowMap {
                 },
             ],
         });
-        let bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+        let bind = |view: &wgpu::TextureView| device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("shadow bind group"),
             layout: &layout,
             entries: &[
                 wgpu::BindGroupEntry {
                     binding: 0,
-                    resource: wgpu::BindingResource::TextureView(&view),
+                    resource: wgpu::BindingResource::TextureView(view),
                 },
                 wgpu::BindGroupEntry {
                     binding: 1,
@@ -1884,6 +2230,34 @@ impl ShadowMap {
                     resource: wgpu::BindingResource::TextureView(&near_view),
                 },
             ],
+        });
+        let bind_group = bind(&view);
+        // The next step's picture (`ShadowCache`, "The next step, taken
+        // ahead"): the same texture again, its own bind group so that the
+        // swap is two handles changing places, and its own caster offsets
+        // because its strips are drawn in the frame the picture's patches
+        // are, and a buffer written twice before a submit holds only the
+        // second writing.
+        let spare = spare_wanted(resolution).then(|| {
+            let texture = device.create_texture(&wgpu::TextureDescriptor {
+                label: Some("shadow map spare"),
+                size: wgpu::Extent3d { width: resolution, height: resolution, depth_or_array_layers: 1 },
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format: FORMAT,
+                usage: PICTURE_USAGE,
+                view_formats: &[],
+            });
+            let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
+            let bind_group = bind(&view);
+            let offsets = device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("shadow spare caster offsets"),
+                size: offsets_bytes,
+                usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            });
+            SparePicture { _texture: texture, view, bind_group, offsets }
         });
 
         // **An older shader, for a before-and-after from one binary**: the
@@ -2196,6 +2570,25 @@ impl ShadowMap {
             lamp_cells,
             lamp_heights,
             lamp_buffer,
+            spare,
+        }
+    }
+
+    /// The picture's texture and the spare's, for a test to read back.
+    #[cfg(test)]
+    pub fn pictures(&self) -> (&wgpu::Texture, Option<&wgpu::Texture>) {
+        (&self._texture, self.spare.as_ref().map(|spare| &spare._texture))
+    }
+
+    /// **The spare becomes the picture** (`shadow::Plan::swapped`): the two
+    /// textures, their views and their bind groups change places, so every
+    /// receiver bound after this reads the step taken ahead, and the old
+    /// picture is the one the next step is taken into. Nothing is copied.
+    pub fn swap_spare(&mut self) {
+        if let Some(spare) = &mut self.spare {
+            std::mem::swap(&mut self._texture, &mut spare._texture);
+            std::mem::swap(&mut self.view, &mut spare.view);
+            std::mem::swap(&mut self.bind_group, &mut spare.bind_group);
         }
     }
 
@@ -2233,23 +2626,30 @@ impl ShadowMap {
         );
     }
 
-    /// Opens the depth-only pass into the map -- the near one when `near`
-    /// -- cleared to "nothing in the way".
-    /// The pass that takes a picture: cleared to nothing when it is taken
-    /// whole, and kept when only parts of it are (`whole` false), which
+    /// Opens the depth-only pass into one of the map's pictures (`target`)
+    /// -- cleared to nothing when it is taken whole, and kept when only
+    /// parts of it are (`whole` false), which
     /// [`patch_clear`](Self::patch_clear) clears a part at a time.
+    ///
+    /// A spare the map does not have is the main picture: never asked for,
+    /// since the cache plans no strips without one (`ShadowCache::set_spare`).
     pub fn begin_pass<'a>(
         &'a self,
         encoder: &'a mut wgpu::CommandEncoder,
         timestamp_writes: Option<wgpu::RenderPassTimestampWrites<'a>>,
-        near: bool,
+        target: Target,
         whole: bool,
     ) -> wgpu::RenderPass<'a> {
+        let (label, view) = match (target, &self.spare) {
+            (Target::Near, _) => ("near shadow pass", &self.near_view),
+            (Target::Spare, Some(spare)) => ("spare shadow pass", &spare.view),
+            _ => ("shadow pass", &self.view),
+        };
         encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-            label: Some(if near { "near shadow pass" } else { "shadow pass" }),
+            label: Some(label),
             color_attachments: &[],
             depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
-                view: if near { &self.near_view } else { &self.view },
+                view,
                 depth_ops: Some(wgpu::Operations {
                     load: if whole { wgpu::LoadOp::Clear(1.0) } else { wgpu::LoadOp::Load },
                     store: wgpu::StoreOp::Store,

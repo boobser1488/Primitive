@@ -863,6 +863,8 @@ impl<'a> Rig<'a> {
                         },
                         redraw: true,
                         patches: Vec::new(),
+                        swapped: false,
+                        spare: None,
                     }
                 }
             });

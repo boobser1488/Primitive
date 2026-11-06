@@ -405,6 +405,12 @@ PRIMITIVE_OPT_MIRROR=full         the water's mirror at quarter, half or
                                   whatever the setting says: the mirror
                                   step of the reflections priced on a
                                   phone (`reflection::MirrorResolution`)
+PRIMITIVE_OPT_SUN_SPARE=0         the sun's step retaken whole on the frame
+                                  it comes, as before, and no spare texture
+                                  made: the step taken ahead in strips
+                                  (`shadow::ShadowCache`) is for pictures
+                                  of 4096 and up, never on Android, and
+                                  costs a second picture (256 MB at 8192)
 ```
 
 **With shadows on, the four `NO_` switches measure nothing.** The terrain is
