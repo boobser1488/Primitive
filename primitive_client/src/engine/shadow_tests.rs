@@ -374,18 +374,93 @@ fn a_mesh_change_in_the_shadows_retakes_the_picture_and_one_far_away_does_not() 
 
     let (far_min, far_max) = chunk(4000.0, 4000.0, 90.0);
     cache.touch(far_min, far_max);
-    assert!(!cache.plan(sun, eye.as_dvec3(), origin, RADIUS, RESOLUTION, 1.0, false, 0.1).redraw, "a chunk four kilometres off retook the picture");
+    assert!(!cache.plan(sun, eye.as_dvec3(), origin, RADIUS, RESOLUTION, 1.0, false, 0.1).draws(), "a chunk four kilometres off retook the picture");
 
     let (min, max) = chunk(0.0, 0.0, 90.0);
     cache.touch(min, max);
-    assert!(cache.plan(sun, eye.as_dvec3(), origin, RADIUS, RESOLUTION, 1.0, false, 0.2).redraw, "a block broken under the player did not");
+    assert!(cache.plan(sun, eye.as_dvec3(), origin, RADIUS, RESOLUTION, 1.0, false, 0.2).draws(), "a block broken under the player did not");
 
     // A hill 150 blocks toward a morning sun, out of the picture's
     // square but on the line its shadow comes down.
     let toward_sun = -Vec3::new(sun.x, 0.0, sun.z).normalize() * 150.0;
     let (hill_min, hill_max) = chunk(f64::from(toward_sun.x), f64::from(toward_sun.z), 250.0);
     cache.touch(hill_min, hill_max);
-    assert!(cache.plan(sun, eye.as_dvec3(), origin, RADIUS, RESOLUTION, 1.0, false, 0.3).redraw, "a tall chunk toward a low sun did not");
+    assert!(cache.plan(sun, eye.as_dvec3(), origin, RADIUS, RESOLUTION, 1.0, false, 0.3).draws(), "a tall chunk toward a low sun did not");
+}
+
+/// The clip area of a plan's parts, as a share of the picture's.
+fn patched_share(plan: &Plan) -> f32 {
+    plan.patches.iter().map(|p| (p[2] - p[0]) * (p[3] - p[1])).sum::<f32>() / 4.0
+}
+
+#[test]
+fn a_chunk_s_new_mesh_retakes_only_the_part_of_the_picture_it_casts_into() {
+    // ULTRA's picture is 400 blocks across; a chunk at noon casts into a
+    // sliver of it, and the whole picture was 23.6 ms on the owner's card.
+    let origin = Vec3::ZERO;
+    let eye = DVec3::new(8.0, 70.0, 8.0);
+    let sun = sun_at(0.5);
+    let mut cache = ShadowCache::default();
+    assert!(cache.plan(sun, eye, origin, 192.0, 8192, 1.0, false, 0.0).redraw);
+    cache.touch(DVec3::new(32.0, 0.0, 48.0), DVec3::new(48.0, 90.0, 64.0));
+    let plan = cache.plan(sun, eye, origin, 192.0, 8192, 1.0, false, 0.1);
+    assert!(!plan.redraw, "a chunk's new mesh retook the whole picture");
+    assert_eq!(plan.patches.len(), 1);
+    let share = patched_share(&plan);
+    assert!(share > 0.0 && share < 0.01, "a chunk's part is {share} of the picture");
+    // ...and once taken, the part is not taken again.
+    assert!(!cache.plan(sun, eye, origin, 192.0, 8192, 1.0, false, 0.2).draws());
+}
+
+#[test]
+fn an_animal_s_step_retakes_where_it_was_and_where_it_is_and_nothing_else() {
+    let origin = Vec3::ZERO;
+    let eye = DVec3::new(8.0, 70.0, 8.0);
+    let sun = sun_at(0.5);
+    let boar = |x: f64| [DVec3::new(x, 68.0, 20.0), DVec3::new(x + 1.2, 69.0, 20.8)];
+    let mut cache = ShadowCache::default();
+    cache.movers(&[boar(30.0)]);
+    assert!(cache.plan(sun, eye, origin, 192.0, 8192, 1.0, true, 0.0).redraw, "the first picture is whole");
+    // Ten blocks in a frame: the two places are two parts, far apart.
+    cache.movers(&[boar(40.0)]);
+    let plan = cache.plan(sun, eye, origin, 192.0, 8192, 1.0, true, 0.04);
+    assert!(!plan.redraw, "a step retook the whole picture");
+    assert_eq!(plan.patches.len(), 2, "{:?}", plan.patches);
+    // Across the picture, near enough: the beam's slant over the boar's two
+    // blocks below the centre moves it a few hundredths of a block.
+    let across = |x: f64| (x - eye.x) / 200.0;
+    for (patch, x) in plan.patches.iter().zip([30.0, 40.0]) {
+        let (from, to) = (f64::from(patch[0]), f64::from(patch[2]));
+        assert!((from - across(x)).abs() < 0.005 && (to - across(x + 1.2)).abs() < 0.005, "{patch:?} is not the boar at {x}");
+    }
+    assert!(patched_share(&plan) < 1e-3);
+    // The step is in the picture now: standing still, nothing is retaken.
+    assert!(!cache.plan(sun, eye, origin, 192.0, 8192, 1.0, false, 0.08).draws());
+}
+
+#[test]
+fn a_cache_never_told_where_the_movers_are_retakes_the_whole_picture_for_them() {
+    let (origin, eye, sun) = (Vec3::ZERO, DVec3::new(8.0, 70.0, 8.0), sun_at(0.5));
+    let mut cache = ShadowCache::default();
+    cache.plan(sun, eye, origin, 192.0, 8192, 1.0, true, 0.0);
+    assert!(cache.plan(sun, eye, origin, 192.0, 8192, 1.0, true, 0.04).redraw);
+}
+
+#[test]
+fn a_part_s_scissor_holds_the_texels_its_rectangle_covers() {
+    assert_eq!(patch_scissor([-1.0, -1.0, 1.0, 1.0], 8192), Some([0, 0, 8192, 8192]));
+    // Clip y is up, a target's rows go down: the top-left quarter.
+    assert_eq!(patch_scissor([-1.0, 0.0, 0.0, 1.0], 1024), Some([0, 0, 512, 512]));
+    assert_eq!(patch_scissor([2.0, 2.0, 3.0, 3.0], 1024), None);
+}
+
+#[test]
+fn every_figure_gets_a_box_and_two_apart_get_two() {
+    let mut boxes = Vec::new();
+    let boar = [Vec3::new(0.0, 0.0, 0.0), Vec3::new(1.2, 1.0, 0.8), Vec3::new(0.6, 0.5, 0.4)];
+    let deer = [Vec3::new(20.0, 0.0, 0.0), Vec3::new(21.0, 1.8, 0.6)];
+    caster_boxes(boar.into_iter().chain(deer), &mut boxes);
+    assert_eq!(boxes, vec![[Vec3::ZERO, Vec3::new(1.2, 1.0, 0.8)], [Vec3::new(20.0, 0.0, 0.0), Vec3::new(21.0, 1.8, 0.6)]]);
 }
 
 #[test]

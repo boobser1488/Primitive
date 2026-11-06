@@ -1731,6 +1731,10 @@ pub struct GraphicsState {
     /// (`shadow::NearCache`), and the globals its casters are drawn
     /// through: the frame's own with the near camera in `shadow_view_proj`.
     near_cache: crate::engine::shadow::NearCache,
+    /// Where the player's own figure stood when the near picture last had
+    /// it, world boxes: the part a stride clears it from
+    /// (`Scene::own_figure_boxes`).
+    own_figure_drawn: Vec<[glam::DVec3; 2]>,
     near_globals_buffer: wgpu::Buffer,
     near_globals_bind_group: wgpu::BindGroup,
     /// Which shadows the player asked for. Off, Hard and Soft share one map
@@ -1937,6 +1941,14 @@ pub struct Scene<'a> {
     /// question `figures_moved` asks of the figures, and for the same
     /// picture. See `frame::scene::FigureWatch`.
     pub entities_moved: bool,
+    /// **Where the moving casters stand**, a box each (`shadow::caster_boxes`),
+    /// frame-relative as the meshes are built: the animals, the falling
+    /// blocks and the figures, everyone's. `None` where nobody worked them
+    /// out -- a tool -- and then a moving caster retakes the whole picture.
+    pub mover_boxes: Option<&'a [[Vec3; 2]]>,
+    /// The same for the player's own figure alone: what the near picture
+    /// retakes for its stride (`shadow::NearCache::figure_due`).
+    pub own_figure_boxes: Option<&'a [[Vec3; 2]]>,
     pub item_mesh: Option<&'a DynamicMesh>,
     pub break_mesh: Option<&'a DynamicMesh>,
     /// The prints in the ground (`engine::tracks`), in their own vertex
@@ -3240,6 +3252,7 @@ impl GraphicsState {
             model_receivers: None,
             shadow_cache: Default::default(),
             near_cache: Default::default(),
+            own_figure_drawn: Vec::new(),
             near_globals_buffer,
             near_globals_bind_group,
             shadow_mode: Default::default(),
@@ -3877,7 +3890,24 @@ impl ShadowPass<'_> {
         figures: Option<&DynamicMesh>,
         timestamps: Option<wgpu::RenderPassTimestampWrites<'_>>,
     ) -> u32 {
-        self.draw_into(encoder, light, None, eye, origin, entities, figures, timestamps)
+        self.draw_into(encoder, light, None, &[], eye, origin, entities, figures, timestamps)
+    }
+
+    /// Only `patches` of the main picture, kept everywhere else: see
+    /// `shadow::Plan::patches`, and the note on `draw_into`.
+    #[allow(clippy::too_many_arguments)]
+    pub fn draw_patches(
+        &self,
+        encoder: &mut wgpu::CommandEncoder,
+        light: &crate::engine::shadow::LightView,
+        patches: &[[f32; 4]],
+        eye: Vec3,
+        origin: Vec3,
+        entities: Option<&DynamicMesh>,
+        figures: Option<&DynamicMesh>,
+        timestamps: Option<wgpu::RenderPassTimestampWrites<'_>>,
+    ) -> u32 {
+        self.draw_into(encoder, light, None, patches, eye, origin, entities, figures, timestamps)
     }
 
     /// The same world into the near picture (`shadow::NearCache`), through
@@ -3895,7 +3925,25 @@ impl ShadowPass<'_> {
         figures: Option<&DynamicMesh>,
         timestamps: Option<wgpu::RenderPassTimestampWrites<'_>>,
     ) -> u32 {
-        self.draw_into(encoder, near, Some(near_globals), eye, origin, entities, figures, timestamps)
+        self.draw_into(encoder, near, Some(near_globals), &[], eye, origin, entities, figures, timestamps)
+    }
+
+    /// Only `patches` of the near picture: [`draw_patches`](Self::draw_patches)
+    /// for the near one.
+    #[allow(clippy::too_many_arguments)]
+    pub fn draw_near_patches(
+        &self,
+        encoder: &mut wgpu::CommandEncoder,
+        near: &crate::engine::shadow::LightView,
+        near_globals: &wgpu::BindGroup,
+        patches: &[[f32; 4]],
+        eye: Vec3,
+        origin: Vec3,
+        entities: Option<&DynamicMesh>,
+        figures: Option<&DynamicMesh>,
+        timestamps: Option<wgpu::RenderPassTimestampWrites<'_>>,
+    ) -> u32 {
+        self.draw_into(encoder, near, Some(near_globals), patches, eye, origin, entities, figures, timestamps)
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -3904,6 +3952,7 @@ impl ShadowPass<'_> {
         encoder: &mut wgpu::CommandEncoder,
         light: &crate::engine::shadow::LightView,
         near_globals: Option<&wgpu::BindGroup>,
+        patches: &[[f32; 4]],
         eye: Vec3,
         origin: Vec3,
         entities: Option<&DynamicMesh>,
@@ -3922,7 +3971,14 @@ impl ShadowPass<'_> {
         // was taken, and a camera that has since walked down a slope sees
         // receivers this one cannot.
         let lowest = eye.y - light.radius - crate::engine::shadow::MARGIN;
-        let mut casters: Vec<([f32; 4], &GpuMesh)> = Vec::new();
+        // **Taken in parts** (`shadow::Plan::patches`): only the chunks whose
+        // footprint in the picture meets a part are drawn, and each part is
+        // drawn inside its own scissor. Every texel of a part then holds what
+        // a whole picture would hold there -- the same casters, the same
+        // depths, and a depth test does not care in what order -- so a
+        // picture kept and patched is the picture taken again.
+        let whole = patches.is_empty();
+        let mut casters: Vec<([f32; 4], &GpuMesh, [f32; 4])> = Vec::new();
         for (pos, mesh) in self.chunks.iter() {
             if mesh.leaf_end == 0 || mesh.top < lowest || casters.len() >= MAX_CHUNK_DRAWS {
                 continue;
@@ -3935,11 +3991,25 @@ impl ShadowPass<'_> {
                 mesh.top - origin.y,
                 z + CHUNK_SIZE_Z as f32,
             );
-            if light.might_shade(low, high) {
-                casters.push(([x, -origin.y, z, 0.0], mesh));
+            if let Some(footprint) = light.footprint(low, high) {
+                if whole || patches.iter().any(|patch| crate::engine::shadow::patches_meet(*patch, footprint)) {
+                    casters.push(([x, -origin.y, z, 0.0], mesh, footprint));
+                }
             }
         }
-        let offsets: Vec<[f32; 4]> = casters.iter().map(|(offset, _)| *offset).collect();
+        if std::env::var("TMP_CASTERS").is_ok() {
+            let (mut solid, mut leaf, mut sprite, mut shells) = (0u64, 0u64, 0u64, 0u64);
+            for (_, mesh, _) in &casters {
+                solid += u64::from(mesh.solid_indices);
+                leaf += u64::from(mesh.leaf_end.saturating_sub(mesh.solid_indices));
+                sprite += u64::from(mesh.sprite_end.saturating_sub(mesh.leaf_end));
+                if mesh.leaves_solid {
+                    shells += u64::from(mesh.leaf_end.saturating_sub(mesh.solid_indices));
+                }
+            }
+            eprintln!("[casters] near={near} whole={whole} chunks={} of {} solid_tri={} leaf_tri={} (shell {}) sprite_tri={}", casters.len(), self.chunks.len(), solid / 3, leaf / 3, shells / 3, sprite / 3);
+        }
+        let offsets: Vec<[f32; 4]> = casters.iter().map(|(offset, _, _)| *offset).collect();
         if !offsets.is_empty() {
             self.queue.write_buffer(offsets_buffer, 0, bytemuck::cast_slice(&offsets));
         }
@@ -3965,9 +4035,12 @@ impl ShadowPass<'_> {
             all.push(0, mesh.solid_groups[6]);
             all
         };
+        // The indirect list is for the whole picture; a part draws its few
+        // chunks a call at a time.
+        let multi_draw = self.multi_draw && whole;
         let mut sub_draws: Vec<IndirectDraw> = Vec::new();
-        if self.multi_draw {
-            for (slot, (offset, mesh)) in casters.iter().enumerate() {
+        if multi_draw {
+            for (slot, (offset, mesh, _)) in casters.iter().enumerate() {
                 for (from, to) in ranges_of(offset, mesh).iter() {
                     let range = mesh.indices(from, to);
                     sub_draws.push(IndirectDraw {
@@ -3984,94 +4057,137 @@ impl ShadowPass<'_> {
             }
         }
 
+        let resolution = if near { crate::engine::shadow::near_resolution(map.resolution) } else { map.resolution };
+        let regions: Vec<Option<([f32; 4], [u32; 4])>> = if whole {
+            vec![None]
+        } else {
+            patches
+                .iter()
+                .filter_map(|patch| crate::engine::shadow::patch_scissor(*patch, resolution).map(|scissor| Some((*patch, scissor))))
+                .collect()
+        };
+        let cut_out_leaves = crate::engine::shadow::leaf_caster_is_cut_out(self.mode);
         let mut draws = 0u32;
-        let mut pass = map.begin_pass(encoder, timestamps, near);
-        pass.set_pipeline(if near { &map.near_solid_caster } else { &map.solid_caster });
-        pass.set_bind_group(0, globals, &[]);
-        pass.set_vertex_buffer(0, self.arena.vertex_buffer.slice(..));
-        pass.set_vertex_buffer(1, offsets_buffer.slice(..));
-        pass.set_index_buffer(self.arena.index_buffer.slice(..), wgpu::IndexFormat::Uint32);
-        if self.multi_draw {
-            if !sub_draws.is_empty() {
-                pass.multi_draw_indexed_indirect(indirect_buffer, 0, sub_draws.len() as u32);
+        let mut pass = map.begin_pass(encoder, timestamps, near, whole);
+        for region in regions {
+            // Which chunks this part draws: all of them for the whole
+            // picture, those whose footprint meets the part otherwise.
+            let wanted =
+                |footprint: &[f32; 4]| region.is_none_or(|(patch, _)| crate::engine::shadow::patches_meet(patch, *footprint));
+            if let Some((_, [x, y, width, height])) = region {
+                pass.set_scissor_rect(x, y, width, height);
+                pass.set_pipeline(&map.patch_clear);
+                pass.draw(0..3, 0..1);
                 draws += 1;
             }
-        } else {
-            for (slot, (offset, mesh)) in casters.iter().enumerate() {
-                for (from, to) in ranges_of(offset, mesh).iter() {
-                    pass.draw_indexed(mesh.indices(from, to), mesh.base_vertex(), instance(slot));
+            pass.set_pipeline(if near { &map.near_solid_caster } else { &map.solid_caster });
+            pass.set_bind_group(0, globals, &[]);
+            pass.set_vertex_buffer(0, self.arena.vertex_buffer.slice(..));
+            pass.set_vertex_buffer(1, offsets_buffer.slice(..));
+            pass.set_index_buffer(self.arena.index_buffer.slice(..), wgpu::IndexFormat::Uint32);
+            if multi_draw {
+                if !sub_draws.is_empty() {
+                    pass.multi_draw_indexed_indirect(indirect_buffer, 0, sub_draws.len() as u32);
+                    draws += 1;
+                }
+            } else {
+                for (slot, (offset, mesh, footprint)) in casters.iter().enumerate() {
+                    if !wanted(footprint) {
+                        continue;
+                    }
+                    for (from, to) in ranges_of(offset, mesh).iter() {
+                        pass.draw_indexed(mesh.indices(from, to), mesh.base_vertex(), instance(slot));
+                        draws += 1;
+                    }
+                }
+            }
+
+            // Leaves: cut out at the Soft step, so a canopy's shadow has its
+            // holes, and whole cells at the Hard one, so the map says what the
+            // voxel walk says. `shadow::leaf_caster_is_cut_out`.
+            //
+            // **A crown built as a shell casts whole**, at either step: past
+            // the see-through line (`lod::leaves_see_through_at`, eight chunks
+            // at ULTRA) the crown is drawn as an opaque shell with nothing
+            // inside, and cut out it cast the lace of two leaves -- the top of
+            // the shell and the bottom -- where the solid it is drawn as
+            // casts a solid shadow. Cut out it was also the dearer half of
+            // the picture: those chunks are most of a 192-block square, and a
+            // cut-out has a fragment stage where the whole leaf has none.
+            // `PRIMITIVE_OPT_SHELL_SHADOWS=0` is the cut-out, as before.
+            let shells_whole = cut_out_leaves && crate::engine::opt::shell_shadows();
+            let mut bound_leaves = false;
+            for shells in [false, true] {
+                let mut bound = false;
+                for (slot, (_, mesh, footprint)) in casters.iter().enumerate() {
+                    if !self.cast_leaves || !self.plants.crowns_cast() || mesh.leaf_end <= mesh.solid_indices || !wanted(footprint) {
+                        continue;
+                    }
+                    if (mesh.leaves_solid && shells_whole) != shells {
+                        continue;
+                    }
+                    if !bound {
+                        pass.set_pipeline(if cut_out_leaves && !shells { &map.cutout_caster } else { &map.whole_leaf_caster });
+                        pass.set_bind_group(0, globals, &[]);
+                        pass.set_bind_group(1, self.textures, &[]);
+                        bound = true;
+                        bound_leaves = true;
+                    }
+                    pass.draw_indexed(mesh.indices(mesh.solid_indices, mesh.leaf_end), mesh.base_vertex(), instance(slot));
                     draws += 1;
                 }
             }
-        }
 
-        // Leaves: cut out at the Soft step, so a canopy's shadow has its
-        // holes, and whole cells at the Hard one, so the map says what the
-        // voxel walk says. `shadow::leaf_caster_is_cut_out`.
-        let cut_out_leaves = crate::engine::shadow::leaf_caster_is_cut_out(self.mode);
-        let mut bound_leaves = false;
-        for (slot, (_, mesh)) in casters.iter().enumerate() {
-            if !self.cast_leaves || !self.plants.crowns_cast() || mesh.leaf_end <= mesh.solid_indices {
-                continue;
+            // Grass, flowers, ferns and crops, when asked for. The sprite range
+            // holds the flames too; `fs_shadow_plant` leaves them out.
+            if self.plants.sprites_cast() {
+                let mut bound_plants = false;
+                for (slot, (_, mesh, footprint)) in casters.iter().enumerate() {
+                    if mesh.sprite_end <= mesh.leaf_end || !wanted(footprint) {
+                        continue;
+                    }
+                    if !bound_plants {
+                        pass.set_pipeline(&map.plant_caster);
+                        pass.set_bind_group(0, globals, &[]);
+                        pass.set_bind_group(1, self.textures, &[]);
+                        bound_plants = true;
+                        bound_leaves = true;
+                    }
+                    pass.draw_indexed(mesh.indices(mesh.leaf_end, mesh.sprite_end), mesh.base_vertex(), instance(slot));
+                    draws += 1;
+                }
             }
-            if !bound_leaves {
-                pass.set_pipeline(if cut_out_leaves { &map.cutout_caster } else { &map.whole_leaf_caster });
+
+            // The animals and the falling blocks, through the cut-out for the
+            // reason the main pass gives: the hoof tile has a silhouette, and
+            // no step turns an animal into a box. Whole into every part: the
+            // scissor keeps them to it.
+            if let Some(mesh) = entities.filter(|mesh| !mesh.is_empty()) {
+                pass.set_pipeline(&map.entity_caster);
                 pass.set_bind_group(0, globals, &[]);
-                pass.set_bind_group(1, self.textures, &[]);
-                bound_leaves = true;
-            }
-            pass.draw_indexed(mesh.indices(mesh.solid_indices, mesh.leaf_end), mesh.base_vertex(), instance(slot));
-            draws += 1;
-        }
-
-        // Grass, flowers, ferns and crops, when asked for. The sprite range
-        // holds the flames too; `fs_shadow_plant` leaves them out.
-        if self.plants.sprites_cast() {
-            let mut bound_plants = false;
-            for (slot, (_, mesh)) in casters.iter().enumerate() {
-                if mesh.sprite_end <= mesh.leaf_end {
-                    continue;
-                }
-                if !bound_plants {
-                    pass.set_pipeline(&map.plant_caster);
-                    pass.set_bind_group(0, globals, &[]);
+                if !bound_leaves {
                     pass.set_bind_group(1, self.textures, &[]);
-                    bound_plants = true;
-                    bound_leaves = true;
                 }
-                pass.draw_indexed(mesh.indices(mesh.leaf_end, mesh.sprite_end), mesh.base_vertex(), instance(slot));
+                pass.set_vertex_buffer(0, mesh.vertex_buffer.slice(..));
+                pass.set_vertex_buffer(1, self.zero_offset.slice(..));
+                pass.set_index_buffer(mesh.index_buffer.slice(..), wgpu::IndexFormat::Uint32);
+                pass.draw_indexed(0..mesh.index_count, 0, 0..1);
                 draws += 1;
             }
-        }
 
-        // The animals and the falling blocks, through the cut-out for the
-        // reason the main pass gives: the hoof tile has a silhouette, and
-        // no step turns an animal into a box.
-        if let Some(mesh) = entities.filter(|mesh| !mesh.is_empty()) {
-            pass.set_pipeline(&map.entity_caster);
-            pass.set_bind_group(0, globals, &[]);
-            if !bound_leaves {
-                pass.set_bind_group(1, self.textures, &[]);
+            // The players, whole -- the player's own figure with its head,
+            // which the eye never sees (`player_model::append_first_person`) and
+            // the sun always does. Not the actor mesh the main pass draws: that
+            // carries the block outline and the cracks, and the player's own
+            // figure without its head.
+            if let Some(mesh) = figures.filter(|mesh| !mesh.is_empty()) {
+                pass.set_pipeline(&map.actor_caster);
+                pass.set_bind_group(0, globals, &[]);
+                pass.set_vertex_buffer(0, mesh.vertex_buffer.slice(..));
+                pass.set_index_buffer(mesh.index_buffer.slice(..), wgpu::IndexFormat::Uint32);
+                pass.draw_indexed(0..mesh.index_count, 0, 0..1);
+                draws += 1;
             }
-            pass.set_vertex_buffer(0, mesh.vertex_buffer.slice(..));
-            pass.set_vertex_buffer(1, self.zero_offset.slice(..));
-            pass.set_index_buffer(mesh.index_buffer.slice(..), wgpu::IndexFormat::Uint32);
-            pass.draw_indexed(0..mesh.index_count, 0, 0..1);
-            draws += 1;
-        }
-
-        // The players, whole -- the player's own figure with its head,
-        // which the eye never sees (`player_model::append_first_person`) and
-        // the sun always does. Not the actor mesh the main pass draws: that
-        // carries the block outline and the cracks, and the player's own
-        // figure without its head.
-        if let Some(mesh) = figures.filter(|mesh| !mesh.is_empty()) {
-            pass.set_pipeline(&map.actor_caster);
-            pass.set_bind_group(0, globals, &[]);
-            pass.set_vertex_buffer(0, mesh.vertex_buffer.slice(..));
-            pass.set_index_buffer(mesh.index_buffer.slice(..), wgpu::IndexFormat::Uint32);
-            pass.draw_indexed(0..mesh.index_count, 0, 0..1);
-            draws += 1;
         }
         draws
     }
@@ -4806,6 +4922,8 @@ impl GraphicsState {
             own_figure_casts,
             entity_mesh,
             entities_moved,
+            mover_boxes,
+            own_figure_boxes,
             item_mesh,
             break_mesh,
             track_mesh,
@@ -4910,6 +5028,13 @@ impl GraphicsState {
             && resolution.is_some_and(|resolution| {
                 !self.shadow_cache.figure_needs_main(camera.position, self.shadow_radius, resolution)
             });
+        let patches_on = crate::engine::opt::shadow_patches();
+        if let (true, Some(boxes)) = (patches_on && resolution.is_some(), mover_boxes) {
+            let origin = origin.as_dvec3();
+            let world: Vec<[glam::DVec3; 2]> =
+                boxes.iter().map(|[low, high]| [low.as_dvec3() + origin, high.as_dvec3() + origin]).collect();
+            self.shadow_cache.movers(&world);
+        }
         let shadow_plan = match resolution {
             Some(resolution) if strength > 0.0 => Some(self.shadow_cache.plan(
                 params.sun_direction,
@@ -4947,11 +5072,28 @@ impl GraphicsState {
             )),
             _ => None,
         };
-        let light = shadow_plan.map(|plan| plan.view);
-        let shadow_drawn = shadow_plan.is_some_and(|plan| plan.redraw);
+        let mut shadow_plan = shadow_plan;
+        // `PRIMITIVE_OPT_SHADOW_PATCHES=0`: a part is the whole picture, as
+        // it was before there were parts.
+        if let Some(plan) = shadow_plan.as_mut().filter(|plan| !patches_on && !plan.patches.is_empty()) {
+            plan.redraw = true;
+            plan.patches.clear();
+        }
+        let light = shadow_plan.as_ref().map(|plan| plan.view);
+        let shadow_whole = shadow_plan.as_ref().is_some_and(|plan| plan.redraw);
+        let shadow_patches: Vec<[f32; 4]> = shadow_plan.map(|plan| plan.patches).unwrap_or_default();
+        let shadow_drawn = shadow_whole || !shadow_patches.is_empty();
         // The near picture round the eye, at several times the density
         // (`shadow::NearCache`): retaken with the main one, and when the eye
         // has walked off its centre.
+        //
+        // **In parts, as the main one is**: where the main picture took a
+        // part, and where the player's own figure was and is. A stride
+        // retook the whole near picture on every frame of a walk -- in a
+        // forest on the owner's GTX 1050 Ti, 4.8 ms of every frame. The
+        // figure's part goes in whenever the picture is patched at all, so
+        // the place it last had the figure is always the place it clears.
+        let mut near_patches: Vec<[f32; 4]> = Vec::new();
         let near_plan = match (&light, &self.shadows) {
             (Some(light), Some(map)) => {
                 let for_figure = own_figure_near_only
@@ -4961,7 +5103,40 @@ impl GraphicsState {
                         own_figure_shift,
                         crate::engine::shadow::near_texel(self.shadow_radius, map.resolution),
                     );
-                self.near_cache.plan(light, shadow_drawn || for_figure, camera_rel, map.resolution)
+                let in_parts = patches_on && own_figure_boxes.is_some();
+                let plan = self.near_cache.plan(
+                    light,
+                    shadow_whole || ((for_figure || shadow_drawn) && !in_parts),
+                    camera_rel,
+                    map.resolution,
+                );
+                if let (Some(near), Some(own)) = (plan.as_ref().filter(|near| !near.redraw), own_figure_boxes) {
+                    if in_parts && (for_figure || shadow_drawn) {
+                        let [scale, x, y, _] = near.uniform[0];
+                        near_patches.extend(
+                            shadow_patches
+                                .iter()
+                                .map(|p| [p[0] * scale + x, p[1] * scale + y, p[2] * scale + x, p[3] * scale + y])
+                                .filter(|p| crate::engine::shadow::patches_meet(*p, [-1.0, -1.0, 1.0, 1.0])),
+                        );
+                        let pad = 4.0 / crate::engine::shadow::near_resolution(map.resolution) as f32;
+                        let at = origin.as_dvec3();
+                        let was = self.own_figure_drawn.iter().map(|[low, high]| [(*low - at).as_vec3(), (*high - at).as_vec3()]);
+                        for [low, high] in was.chain(own.iter().copied()) {
+                            if let Some(r) = near.view.footprint(low, high) {
+                                near_patches.push([r[0] - pad, r[1] - pad, r[2] + pad, r[3] + pad]);
+                            }
+                        }
+                    }
+                }
+                if let (Some(near), Some(own)) = (&plan, own_figure_boxes) {
+                    if near.redraw || !near_patches.is_empty() {
+                        let at = origin.as_dvec3();
+                        self.own_figure_drawn.clear();
+                        self.own_figure_drawn.extend(own.iter().map(|[low, high]| [low.as_dvec3() + at, high.as_dvec3() + at]));
+                    }
+                }
+                plan
             }
             _ => None,
         };
@@ -5140,10 +5315,12 @@ impl GraphicsState {
         );
         // The near picture's casters read the same globals through its own
         // camera: a copy, written only on a frame that takes the picture.
-        self.shadow_pictures.0 += u32::from(shadow_drawn);
+        // Whole pictures: the `[F3]` line's count means what it always
+        // meant, and a part is not a picture.
+        self.shadow_pictures.0 += u32::from(shadow_whole);
         self.shadow_pictures.1 += u32::from(near_plan.as_ref().is_some_and(|near| near.redraw));
         let near_drawn = match (&near_plan, self.shadows.is_some()) {
-            (Some(near), true) if near.redraw => {
+            (Some(near), true) if near.redraw || !near_patches.is_empty() => {
                 let mut weather = globals.weather;
                 weather[2] = crate::engine::shadow::leaf_shadow_uniform(near.view.texel, self.textures.resolution);
                 let near_globals = Globals { shadow_view_proj: near.view.view_proj.to_cols_array_2d(), weather, ..globals };
@@ -5290,9 +5467,10 @@ impl GraphicsState {
                 cast_leaves: true,
                 plants: self.plant_shadows,
             };
-            draw_calls += pass.draw(
+            draw_calls += pass.draw_patches(
                 &mut encoder,
                 light,
+                &shadow_patches,
                 camera.position.as_vec3(),
                 origin,
                 entity_mesh,
@@ -5314,10 +5492,13 @@ impl GraphicsState {
                 cast_leaves: true,
                 plants: self.plant_shadows,
             };
-            draw_calls += pass.draw_near(
+            // Whole when the plan says so, whatever parts were gathered.
+            let parts: &[[f32; 4]] = if near_plan.as_ref().is_some_and(|near| near.redraw) { &[] } else { &near_patches };
+            draw_calls += pass.draw_near_patches(
                 &mut encoder,
                 near,
                 &self.near_globals_bind_group,
+                parts,
                 camera.position.as_vec3(),
                 origin,
                 entity_mesh,

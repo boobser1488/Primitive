@@ -35,6 +35,15 @@
 //! 300, of which the first 60 are thrown away as warm-up),
 //! `FRAME_BENCH_SIZE=<w>x<h>` (default 1920x1080),
 //! `FRAME_BENCH_SHOT=<absolute png>` (the last frame, to see what was timed).
+//!
+//! **The frames a player walks through, not only the one they stand in**:
+//! `FRAME_BENCH_PRESET=ultra` (or any step's name) puts every graphics row on
+//! that step whatever the settings file says -- the owner's report is a step,
+//! not a file; `FRAME_BENCH_WALK=<blocks a second>` walks the camera east
+//! across the loaded world; `FRAME_BENCH_ANIMAL=1` has an animal moving in
+//! the world on every frame (`Scene::entities_moved`), which is what retakes
+//! the shadow picture for it. `[gpu] worst` is the slowest frame's GPU time,
+//! the one a player feels as the jump.
 
 use super::*;
 use crate::engine::mesh::{build_mesh, MeshBuffers, Neighbourhood};
@@ -67,6 +76,24 @@ fn settings() -> ClientSettings {
         .ok()
         .and_then(|text| toml::from_str::<ClientSettings>(&text).ok())
         .unwrap_or_default();
+    if let Ok(name) = std::env::var("FRAME_BENCH_PRESET") {
+        use crate::settings::Preset;
+        let preset = Preset::CHOOSABLE
+            .into_iter()
+            .find(|preset| format!("{preset:?}").eq_ignore_ascii_case(name.trim()))
+            .unwrap_or_else(|| panic!("FRAME_BENCH_PRESET={name} is none of {:?}", Preset::CHOOSABLE));
+        settings.set_graphics(preset.graphics());
+    }
+    // The shadow pass taken apart a caster at a time and a texel at a time:
+    // which plants go in, and how big the picture is.
+    if let Ok(name) = std::env::var("FRAME_BENCH_PLANTS") {
+        use crate::engine::shadow::PlantShadows;
+        settings.plant_shadows = PlantShadows::ALL
+            .into_iter()
+            .find(|plants| format!("{plants:?}").eq_ignore_ascii_case(name.trim()))
+            .unwrap_or_else(|| panic!("FRAME_BENCH_PLANTS={name} is none of {:?}", PlantShadows::ALL));
+    }
+    settings.shadow_resolution = env_or("FRAME_BENCH_SHADOW_RESOLUTION", settings.shadow_resolution);
     settings.sanitize();
     settings
 }
@@ -85,6 +112,8 @@ fn frame_bench() {
     let frames: usize = env_or("FRAME_BENCH_FRAMES", 300);
     let warm_up = 60.min(frames / 2);
     let turn: f32 = env_or("FRAME_BENCH_TURN", 0.0);
+    let walk: f64 = env_or("FRAME_BENCH_WALK", 0.0);
+    let animal = std::env::var("FRAME_BENCH_ANIMAL").is_ok_and(|v| v.trim() == "1");
     let assets = std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets"));
 
     let mut graphics = match pollster::block_on(GraphicsState::headless(
@@ -227,6 +256,11 @@ fn frame_bench() {
         let began = Instant::now();
         sky.tick(1.0 / 60.0);
         camera.yaw += turn;
+        // East across the loaded world at the walk's pace, a sixtieth of a
+        // second a frame as the sun is; level, because the bench has no
+        // physics -- which only matters to when the picture's margin is
+        // crossed, and a level walk crosses it no sooner than a real one.
+        camera.position.x += walk / 60.0;
         let mut params = crate::frame::view::frame_params(
             &settings,
             &sky,
@@ -251,6 +285,11 @@ fn frame_bench() {
                 graphics.request_shot(path.into());
             }
         }
+        // The animal: a boar's box twelve blocks ahead, trotting across the
+        // view at three blocks a second, frame-relative as a mesh is built.
+        let trot = (frame as f32 / 60.0 * 3.0) % 24.0 - 12.0;
+        let at = (camera.position - render_origin.as_dvec3()).as_vec3() + Vec3::new(trot, -1.6, 12.0);
+        let mover = [[at - Vec3::new(0.6, 0.0, 0.4), at + Vec3::new(0.6, 1.0, 0.4)]];
         let target = graphics.acquire_offscreen();
         graphics.render(
             target,
@@ -265,7 +304,9 @@ fn frame_bench() {
                 own_figure_shift: 0.0,
                 own_figure_casts: false,
                 entity_mesh: None,
-                entities_moved: false,
+                entities_moved: animal,
+                mover_boxes: animal.then_some(&mover[..]),
+                own_figure_boxes: None,
                 item_mesh: None,
                 break_mesh: None,
                 track_mesh: None,
@@ -314,5 +355,7 @@ fn frame_bench() {
         };
         println!("[gpu]   {name:7} {} ms{retaken}", summary(values));
     }
+    let worst = gpu_total.iter().copied().fold(0.0f32, f32::max);
+    println!("[gpu] worst {worst:.3} ms");
     println!("[cpu] encode {} ms, whole frame (wall, GPU-bound) {} ms", summary(&mut encode), summary(&mut wall));
 }

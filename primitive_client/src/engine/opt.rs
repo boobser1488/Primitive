@@ -284,7 +284,7 @@ pub const NAMES: &[&str] = &[
     "ANISO", "BLOCK_SHADE", "CHEAP_LIGHT", "CLOUDS", "CLOUD_SCALE", "CLOUD_TEMPORAL", "CROWN_INSIDES", "CUTOUT_PREPASS", "DEPTH16", "DRIFT_LIT",
     "ENTITY_WATCH", "GRADE", "GROUND", "HAZE", "HOLLOW_ROCK", "LOD", "MIP_BIAS", "NO_FOG", "NO_LIGHT",
     "NO_MOTTLE", "NO_TEXTURE", "OWN_FIGURE_NEAR", "READOUT_EVERY_FRAME", "RESOLUTION", "SEASONS",
-    "SECTION_CULL", "SMOOTH_LEAF_SHADOW", "SNOWED_TURF", "SUN", "SUN_CURSOR", "SUN_FORCE", "TRILINEAR",
+    "SECTION_CULL", "SHADOW_PATCHES", "SHELL_SHADOWS", "SMOOTH_LEAF_SHADOW", "SNOWED_TURF", "SUN", "SUN_CURSOR", "SUN_FORCE", "TRILINEAR",
     "TURF_LIPS", "TWIGS", "VIEW", "WATER", "WATER_LOOK",
 ];
 
@@ -302,7 +302,7 @@ pub const NAMES: &[&str] = &[
 ///
 /// `VIEW` and `LOD` are not here although they could be: they override
 /// settings, and the console has the settings themselves (`view`, `lod`).
-pub const LIVE: &[&str] = &["ANISO", "RESOLUTION", "HAZE", "READOUT_EVERY_FRAME", "ENTITY_WATCH", "OWN_FIGURE_NEAR", "GRADE"];
+pub const LIVE: &[&str] = &["ANISO", "RESOLUTION", "HAZE", "READOUT_EVERY_FRAME", "ENTITY_WATCH", "OWN_FIGURE_NEAR", "GRADE", "SHADOW_PATCHES", "SHELL_SHADOWS"];
 
 /// What the console set, over what the environment said. Empty -- the case
 /// in every run nobody typed `opt` in -- costs a switch one atomic load.
@@ -907,6 +907,23 @@ pub fn entity_watch() -> bool {
     live_flag("ENTITY_WATCH").unwrap_or_else(|| *ON.get_or_init(|| flag_or("PRIMITIVE_OPT_ENTITY_WATCH", true)))
 }
 
+/// **Whether a shadow picture is retaken only where something changed in
+/// it** (`shadow::Plan::patches`) -- a chunk's new mesh, an animal's step,
+/// the player's own stride in the near one: `PRIMITIVE_OPT_SHADOW_PATCHES=0`
+/// is the whole picture for any of them, as before.
+pub fn shadow_patches() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    live_flag("SHADOW_PATCHES").unwrap_or_else(|| *ON.get_or_init(|| flag_or("PRIMITIVE_OPT_SHADOW_PATCHES", true)))
+}
+
+/// **Whether a crown built as a shell casts as the solid it is drawn as**
+/// (`renderer::ShadowPass`): `PRIMITIVE_OPT_SHELL_SHADOWS=0` cuts its leaves
+/// out in the sun's picture as before, through its hollow inside.
+pub fn shell_shadows() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    live_flag("SHELL_SHADOWS").unwrap_or_else(|| *ON.get_or_init(|| flag_or("PRIMITIVE_OPT_SHELL_SHADOWS", true)))
+}
+
 /// **Whether the player's own figure retakes only the near shadow picture**
 /// (`shadow::NearCache::figure_due`): `PRIMITIVE_OPT_OWN_FIGURE_NEAR=0` is
 /// both pictures, as before.
@@ -1426,6 +1443,8 @@ pub fn announce() {
         (!drift_lit(), "drift-lit-flat"),
         (turf_lips(), "turf-lips"),
         (!own_figure_near(), "no-own-figure-near"),
+        (!shadow_patches(), "no-shadow-patches"),
+        (!shell_shadows(), "no-shell-shadows"),
         (hollow_rock(), "hollow-rock"),
         (smooth_leaf_shadow(), "smooth-leaf-shadow"),
         (near_raw_shadow(), "near-raw-shadow"),
