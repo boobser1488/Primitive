@@ -1225,8 +1225,9 @@ pub fn append_first_person(
 
 /// **The eight corners of the torso, posed**, for a figure stood at `feet`:
 /// the one box no stride swings, which the tests hold still under the eye
-/// through a blow and against a wall (`own_body::OwnBody::drawn_torso`).
-#[cfg(test)]
+/// through a blow and against a wall (`own_body::OwnBody::drawn_torso`) --
+/// and the one a sleeper's own figure is laid in the bed by
+/// (`own_body::lying_place`).
 pub(crate) fn torso_corners(pose: &Pose, rig: &Rig, feet: Vec3) -> [Vec3; 8] {
     let torso = &PARTS[TORSO];
     let figure = Figure::new(pose, rig, feet);
