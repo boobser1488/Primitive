@@ -483,6 +483,103 @@ pub struct Orbit {
     /// the mesh, and asking `PlanetCell::colour` for each was most of a
     /// smooth globe's frame -- 19 ms against the pixels' 3, turning.
     palette: Vec<[f32; 4]>,
+    /// Set once a world is being opened under the globe: the job reads on
+    /// one core from then on (`yield_to_load`).
+    loading: std::sync::Arc<std::sync::atomic::AtomicBool>,
+}
+
+/// **The finished overview, kept beside a world's save** (`Orbit::kept_in`).
+///
+/// A picture and nothing else: no chunk, spawn or cut is ever read from it,
+/// so a file gone, torn or from another build only means the planet is read
+/// again. Keyed by everything the overview is a function of -- and by the
+/// game's version, so a build that draws the planet otherwise reads it again
+/// rather than showing the old picture of it.
+pub mod kept {
+    use super::{COLUMNS, ROWS};
+    use primitive_shared::worldgen::{Biome, Edition, PlanetCell, PlanetSize, Preset, Zone};
+
+    pub const FILE: &str = "orbit.bin";
+    const MAGIC: &[u8; 8] = b"PRIMORB1";
+    /// latitude, longitude, height, flags, biome, temperature, rainfall, river.
+    const CELL_BYTES: usize = 4 + 4 + 4 + 1 + 1 + 4 + 4 + 4;
+
+    pub struct Kept {
+        pub cells: Vec<PlanetCell>,
+        /// The great rivers' field per cell, `NaN` where none was read.
+        pub rivers: Vec<f32>,
+        pub river_top: i32,
+    }
+
+    /// What the overview is a function of, as text.
+    pub fn key(seed: u32, preset: Preset, zone: Zone, size: PlanetSize, edition: Edition) -> String {
+        format!("{} {seed} {preset:?} {zone:?} {size:?} {edition:?} {COLUMNS}x{ROWS}", env!("CARGO_PKG_VERSION"))
+    }
+
+    pub fn encode(key: &str, kept: &Kept) -> Vec<u8> {
+        let mut out = Vec::with_capacity(16 + key.len() + kept.cells.len() * CELL_BYTES);
+        out.extend_from_slice(MAGIC);
+        out.extend_from_slice(&(key.len() as u32).to_le_bytes());
+        out.extend_from_slice(key.as_bytes());
+        out.extend_from_slice(&kept.river_top.to_le_bytes());
+        for (cell, river) in kept.cells.iter().zip(&kept.rivers) {
+            out.extend_from_slice(&cell.latitude.to_le_bytes());
+            out.extend_from_slice(&cell.longitude.to_le_bytes());
+            out.extend_from_slice(&cell.height.to_le_bytes());
+            out.push(u8::from(cell.land) | u8::from(cell.rocky) << 1);
+            out.push(Biome::ALL.iter().position(|&b| b == cell.biome).unwrap_or(0) as u8);
+            out.extend_from_slice(&cell.temperature.to_le_bytes());
+            out.extend_from_slice(&cell.rainfall.to_le_bytes());
+            out.extend_from_slice(&river.to_le_bytes());
+        }
+        out
+    }
+
+    /// `None` for anything that is not this key's whole overview.
+    pub fn decode(bytes: &[u8], key: &str) -> Option<Kept> {
+        let rest = bytes.strip_prefix(MAGIC.as_slice())?;
+        let length = u32::from_le_bytes(rest.get(..4)?.try_into().ok()?) as usize;
+        let rest = rest.get(4..)?;
+        if rest.get(..length)? != key.as_bytes() {
+            return None;
+        }
+        let rest = rest.get(length..)?;
+        let river_top = i32::from_le_bytes(rest.get(..4)?.try_into().ok()?);
+        let rest = rest.get(4..)?;
+        if rest.len() != COLUMNS * ROWS * CELL_BYTES {
+            return None;
+        }
+        let f = |b: &[u8], at: usize| f32::from_le_bytes([b[at], b[at + 1], b[at + 2], b[at + 3]]);
+        let mut cells = Vec::with_capacity(COLUMNS * ROWS);
+        let mut rivers = Vec::with_capacity(COLUMNS * ROWS);
+        for b in rest.chunks_exact(CELL_BYTES) {
+            cells.push(PlanetCell {
+                latitude: f(b, 0),
+                longitude: f(b, 4),
+                height: i32::from_le_bytes([b[8], b[9], b[10], b[11]]),
+                land: b[12] & 1 != 0,
+                rocky: b[12] & 2 != 0,
+                biome: *Biome::ALL.get(usize::from(b[13]))?,
+                temperature: f(b, 14),
+                rainfall: f(b, 18),
+            });
+            rivers.push(f(b, 22));
+        }
+        Some(Kept { cells, rivers, river_top })
+    }
+
+    pub fn read(file: &std::path::Path, key: &str) -> Option<Kept> {
+        decode(&std::fs::read(file).ok()?, key)
+    }
+
+    /// Written beside and moved into place, so a game closed halfway leaves
+    /// the old file or none -- never half of one, which `decode` would refuse
+    /// anyway.
+    pub fn write(file: &std::path::Path, key: &str, kept: &Kept) -> std::io::Result<()> {
+        let beside = file.with_extension("bin.part");
+        std::fs::write(&beside, encode(key, kept))?;
+        std::fs::rename(&beside, file)
+    }
 }
 
 /// A press on the globe, and whether it has travelled far enough to be a
@@ -515,11 +612,47 @@ impl Orbit {
     /// and it is left as it was on purpose, for the owner to decide, rather
     /// than changed in passing by the step that brought the ball.
     pub fn new(world: usize, seed: u32, preset: Preset, zone: Zone, size: PlanetSize, edition: Edition) -> Self {
+        Self::kept_in(world, seed, preset, zone, size, edition, None)
+    }
+
+    /// `new`, for a world in the list: **the overview kept in the world's
+    /// folder** (`kept::FILE`) once it has been read whole, and read back
+    /// from there rather than from the planet every later time.
+    ///
+    /// Measured on the Earth-sized globe, seed 4242, `--profile quick` on
+    /// this four-core machine: reading the overview is 27 s of every core,
+    /// and PLAY read it again on every open of a world, for the globe
+    /// turning behind the bar -- *beside* the server opening the world, which
+    /// wants the same cores for the planet's rivers and the first chunks.
+    /// Read back it is a file of under a megabyte. Rejected: keeping it in
+    /// the process only, which a game started fresh for each evening's
+    /// play -- the case complained of -- would never hit.
+    pub fn kept_in(
+        world: usize,
+        seed: u32,
+        preset: Preset,
+        zone: Zone,
+        size: PlanetSize,
+        edition: Edition,
+        folder: Option<std::path::PathBuf>,
+    ) -> Self {
         let mut orbit = Self::empty(world, size);
         let (send, receive) = std::sync::mpsc::channel();
+        let loading = std::sync::Arc::clone(&orbit.loading);
         std::thread::Builder::new()
             .name("orbit".into())
             .spawn(move || {
+                let key = kept::key(seed, preset, zone, size, edition);
+                let file = folder.map(|f| f.join(kept::FILE));
+                if let Some(kept) = file.as_deref().and_then(|f| kept::read(f, &key)) {
+                    let rows: Vec<usize> = (0..ROWS).collect();
+                    let map = primitive_shared::worldgen::PlanetMap { columns: COLUMNS, rows: ROWS, cells: kept.cells };
+                    let rivers = kept.rivers.iter().any(|r| !r.is_nan()).then_some(kept.rivers);
+                    let _ = send.send(Arrival::RiverTop(kept.river_top));
+                    let _ = send.send(Arrival::Rows(rows, map.cells.clone(), rivers));
+                    let _ = send.send(Arrival::Names(placenames::label_planet(seed, &map)));
+                    return;
+                }
                 // The planet alone: the overview is read in the planet's
                 // own coordinates, and the coast search that lays a world
                 // on it was, on the Earth-sized one, most of a minute of
@@ -528,11 +661,21 @@ impl Orbit {
                 let gen = if edition >= Edition::Globe { gen.in_edition(edition) } else { gen };
                 let order = reveal_order(ROWS);
                 let mut all = vec![None; COLUMNS * ROWS];
-                if send.send(Arrival::RiverTop(gen.river_lowland())).is_err() {
+                let mut river_field = vec![f32::NAN; COLUMNS * ROWS];
+                let river_top = gen.river_lowland();
+                if send.send(Arrival::RiverTop(river_top)).is_err() {
                     return;
                 }
                 for batch in order.chunks(BATCH) {
-                    let Some(cells) = gen.planet_overview_rows(COLUMNS, ROWS, batch) else {
+                    // **One core while a world is being opened under the
+                    // globe** (`Orbit::yield_to_load`): the server laying the
+                    // world wants every core for the seam and the rivers,
+                    // and the picture behind the bar sharpening more slowly
+                    // costs nobody anything. The cells are the same on any
+                    // number of threads.
+                    // One, or nought for a thread a core.
+                    let threads = usize::from(loading.load(std::sync::atomic::Ordering::Relaxed));
+                    let Some(cells) = gen.planet_overview_rows_on(COLUMNS, ROWS, batch, threads) else {
                         return;
                     };
                     for (i, &row) in batch.iter().enumerate() {
@@ -543,6 +686,11 @@ impl Orbit {
                     // The screen is gone: stop reading a planet nobody
                     // will see.
                     let rivers = gen.planet_great_river_rows(COLUMNS, ROWS, batch);
+                    if let Some(rivers) = &rivers {
+                        for (i, &row) in batch.iter().enumerate() {
+                            river_field[row * COLUMNS..(row + 1) * COLUMNS].copy_from_slice(&rivers[i * COLUMNS..(i + 1) * COLUMNS]);
+                        }
+                    }
                     if send.send(Arrival::Rows(batch.to_vec(), cells, rivers)).is_err() {
                         return;
                     }
@@ -552,11 +700,31 @@ impl Orbit {
                     rows: ROWS,
                     cells: all.into_iter().map(|c| c.expect("every row was read")).collect(),
                 };
+                if let Some(file) = &file {
+                    let kept = kept::Kept { cells: map.cells.clone(), rivers: river_field, river_top };
+                    if let Err(e) = kept::write(file, &key, &kept) {
+                        eprintln!("could not keep the planet's overview: {e}");
+                    }
+                }
                 let _ = send.send(Arrival::Names(placenames::label_planet(seed, &map)));
             })
             .expect("a thread for the orbit");
         orbit.job = Some(receive);
         orbit
+    }
+
+    /// **A world is being opened under this globe**: its overview read on
+    /// one core from the next batch on, rather than on all of them.
+    ///
+    /// Measured: a new Earth-sized world landed while the globe was still
+    /// forming made its seam and rivers beside a job reading the overview on
+    /// every core: the making took half as long again, or twice (the
+    /// numbers are in `CHANGELOG.md`, «Загрузка мира»). Rejected:
+    /// stopping the job, which would leave the globe behind the bar
+    /// half-formed for the length of the load -- the forming going on into
+    /// the world is the point of drawing it there (`paint_loading`).
+    pub fn yield_to_load(&self) {
+        self.loading.store(true, std::sync::atomic::Ordering::Relaxed);
     }
 
     fn empty(world: usize, size: PlanetSize) -> Self {
@@ -592,6 +760,7 @@ impl Orbit {
             names: names::Remembered::default(),
             keep_clear: Vec::new(),
             palette: vec![[UNFORMED[0], UNFORMED[1], UNFORMED[2], 1.0]; COLUMNS * ROWS],
+            loading: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
         }
     }
 
