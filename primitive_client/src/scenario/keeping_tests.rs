@@ -1016,9 +1016,25 @@ fn a_ewe_milked_into_a_jug_fills_a_barrel_that_rennet_sets_into_curd_salted_and_
 
     // ---- the rennet: the lamb's ----
     let at = server_sees(&s, lamb).expect("the lamb is gone");
-    assert!(s.server().slaughter_animal(lamb), "the lamb was not there to kill");
-    s.stand_at((at.x, f64::from(GROUND + 1), at.z));
-    assert!(s.until(10.0, |s| s.inventory.count(t::BLOCK_RENNET) == 1), "a lamb killed young left no rennet to pick up");
+    // Killed outright; what it leaves is laid when its fall is done
+    // (`Herd::fell`), a young one's heap.
+    s.server().kill_animal(lamb);
+    s.stand_at((at.x - 1.0, f64::from(GROUND + 1), at.z));
+    let heap = s.until(6.0, |s| s.in_view.iter().any(|e| matches!(e.kind, primitive_shared::protocol::EntityKind::Item { block, .. } if t::block_kind(block) == t::BLOCK_RENNET)));
+    assert!(heap, "a lamb killed young left no rennet in its heap");
+    s.pick_up_round(3.5);
+    assert!(
+        s.until(5.0, |s| s.inventory.count(t::BLOCK_RENNET) == 1),
+        "a lamb killed young left no rennet to pick up: lying in view {:?}, the lamb was at {at:?}, the feet at {:?}",
+        s.in_view
+            .iter()
+            .filter_map(|e| match e.kind {
+                primitive_shared::protocol::EntityKind::Item { block, .. } => Some((t::block_name(block), e.x, e.y, e.z)),
+                _ => None,
+            })
+            .collect::<Vec<_>>(),
+        s.feet()
+    );
     s.stand_at(feet_on(x0, z));
     s.heard.clear();
     pour(&mut s, t::BLOCK_RENNET);
