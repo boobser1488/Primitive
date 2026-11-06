@@ -488,6 +488,22 @@ fn a_tame_ewe_with_a_lamb_gives_milk_and_the_lamb_grows_slower_for_it() {
 }
 
 #[test]
+fn a_ewe_milks_into_a_jug_and_a_full_jug_is_refused_before_her_milk_is_spent() {
+    use primitive_shared::dairy::{jug_of_milk, JUG_MILKINGS};
+    use primitive_shared::types::BLOCK_JUG;
+    let mut animals = Animals::seeded(7);
+    let ewe = animals.spawn(Species::Sheep, (0.5, 21.0, 0.5)).expect("ewe");
+    animals.keep_for_test(ewe, tame_at_home());
+    animals.bear_young(ewe).expect("lamb");
+    let eye = |a: &Animals| a.position(ewe).map(|p| (p.0 + 1.5, 22.6, p.2)).unwrap();
+    assert_eq!(
+        animals.tend(ewe, eye(&animals), Some(jug_of_milk(JUG_MILKINGS))),
+        Tended::Refused(primitive_shared::notice::Notice::JugFullOfMilk)
+    );
+    assert_eq!(animals.tend(ewe, eye(&animals), Some(BLOCK_JUG)), Tended::Milked, "the full jug spent her milking");
+}
+
+#[test]
 fn two_fed_tame_sheep_breed_and_two_hungry_ones_do_not() {
     for fed in [true, false] {
         let world = meadow(30);

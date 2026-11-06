@@ -1357,9 +1357,10 @@ pub(super) const ROWS: &[Row] = &[
     // Appended, at the end, for the saddle's reason. Each row's argument is
     // at the module it serves; what is here is what it costs.
     //
-    // **A young cheese**: two bowls of milk and a handful of salt, pressed by
-    // hand, the bowls back. The salt is the price that makes it a choice --
-    // the same handful salts two haunches (`ferment`).
+    // **A young cheese**, as it was first made: two bowls of milk and a
+    // handful of salt, pressed by hand. Retired (`crafting::RETIRED`): a
+    // cheese is set in a barrel with rennet now (`dairy`). Kept for its
+    // index.
     r(281, "press cheese", &[(BLOCK_BOWL_MILK, 2), (BLOCK_SALT, 1)], (BLOCK_CURD, 1))
         .returns(&[(BLOCK_BOWL, 2)]),
 

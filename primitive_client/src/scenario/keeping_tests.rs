@@ -942,3 +942,124 @@ fn a_throw_held_to_full_strength_from_the_bank_of_a_lake_lands_and_stays_out() {
     );
     no_corrections(&s);
 }
+
+// ---------------------------------------------------------------- the dairy
+
+/// **Cheese made as cheese is made, every click the game's** (`dairy`): a
+/// tame ewe with her lamb milked four times into one jug, the jug and a
+/// bowl poured into a barrel, the lamb's stomach taken from what is left of
+/// it and put in, the milk left half a day to set, the curd lifted out with
+/// salt into young cheeses and the whey tipped away, and the young cheeses
+/// kept a week in a cellar's air until they are cheese.
+///
+/// **Her day between milkings is put back by hand** (`keep_animal`): the
+/// milking rule is a day's wait (`husbandry::MILK_EVERY_DAYS`), tested where
+/// it lives, and four calendar days here would be four days of wolves at a
+/// pen this scenario is not about.
+#[test]
+fn a_ewe_milked_into_a_jug_fills_a_barrel_that_rennet_sets_into_curd_salted_and_ripened_into_cheese() {
+    let mut s = Scenario::new();
+    let (x0, z) = FIELD;
+    let home = ((x0 + 4) as f32 + 0.5, (GROUND + 1) as f32, z as f32 + 0.5);
+    s.stand_at(feet_on(x0, z));
+    let ewe = s.server().spawn_animal(Species::Sheep, home).expect("no room for a ewe");
+    let rested = Keeping { trust: 1.0, tame: true, home: Some(home), hunger: 0.0, condition: 1.0, since_milked: 5.0, ..Keeping::wild() };
+    s.server().keep_animal(ewe, rested, None);
+    let lamb = s.server().animal_gives_birth(ewe).expect("no lamb");
+    assert!(
+        s.until(3.0, |s| s.entities.contains_key(&ewe) && s.entities.contains_key(&lamb)),
+        "the ewe and her lamb never reached the client"
+    );
+
+    // ---- four milkings into one jug ----
+    s.give(t::BLOCK_JUG, 1);
+    s.select(t::BLOCK_JUG);
+    for n in 1..=primitive_shared::dairy::JUG_MILKINGS {
+        let keep = s.server().animal_keeping(ewe).expect("she is kept");
+        s.server().keep_animal(ewe, Keeping { since_milked: 5.0, ..keep }, None);
+        beside(&mut s, ewe);
+        click_on(&mut s, ewe);
+        let filled = s.until(3.0, |s| s.inventory.count(primitive_shared::dairy::jug_of_milk(n)) == 1);
+        assert!(filled, "milking {n} did not go into the jug: {:?}", notices(&s));
+    }
+    // A fifth is refused.
+    s.heard.clear();
+    let keep = s.server().animal_keeping(ewe).expect("she is kept");
+    s.server().keep_animal(ewe, Keeping { since_milked: 5.0, ..keep }, None);
+    click_on(&mut s, ewe);
+    assert!(s.until(3.0, |s| told(s, Notice::JugFullOfMilk)), "a full jug was milked into: {:?}", notices(&s));
+
+    // ---- into the barrel: the jug, and one bowl ----
+    let barrel = (x0 + 1, GROUND + 1, z + 2);
+    s.build(&[(barrel, t::BLOCK_BARREL)]);
+    s.stand_at(feet_on(x0, z));
+    let pour = |s: &mut Scenario, held: t::BlockId| {
+        s.select(held);
+        s.look_at_face(barrel, (0, 1, 0));
+        s.use_aimed();
+        s.frames(2);
+    };
+    let in_barrel = |s: &Scenario| s.chunks.block_at(barrel.0, barrel.1, barrel.2);
+    pour(&mut s, t::BLOCK_JUG_MILK);
+    assert!(
+        s.until(3.0, |s| in_barrel(s).and_then(primitive_shared::dairy::level) == Some(4)),
+        "the jug did not pour into the barrel: {:?} {:?}",
+        s.server().block_at(barrel.0, barrel.1, barrel.2),
+        notices(&s)
+    );
+    assert_eq!(s.inventory.count(t::BLOCK_JUG), 1, "the poured jug did not come back empty");
+    s.give(t::BLOCK_BOWL_MILK, 1);
+    pour(&mut s, t::BLOCK_BOWL_MILK);
+    assert!(s.until(3.0, |s| in_barrel(s).and_then(primitive_shared::dairy::level) == Some(5)), "the bowl did not pour in: {:?}", notices(&s));
+    assert_eq!(s.inventory.count(t::BLOCK_BOWL), 1, "the bowl was not given back");
+    s.shot("dairy/barrel_of_milk");
+
+    // ---- the rennet: the lamb's ----
+    let at = server_sees(&s, lamb).expect("the lamb is gone");
+    assert!(s.server().slaughter_animal(lamb), "the lamb was not there to kill");
+    s.stand_at((at.x, f64::from(GROUND + 1), at.z));
+    assert!(s.until(10.0, |s| s.inventory.count(t::BLOCK_RENNET) == 1), "a lamb killed young left no rennet to pick up");
+    s.stand_at(feet_on(x0, z));
+    s.heard.clear();
+    pour(&mut s, t::BLOCK_RENNET);
+    let setting = s.until(3.0, |s| in_barrel(s).map(t::block_kind) == Some(t::BLOCK_BARREL_RENNET));
+    assert!(setting, "the rennet did not go in: {:?}", notices(&s));
+    assert_eq!(s.inventory.count(t::BLOCK_RENNET), 0, "the rennet was not spent");
+    // Setting: nothing comes out yet.
+    s.give(t::BLOCK_SALT, 3);
+    pour(&mut s, t::BLOCK_SALT);
+    assert!(s.until(3.0, |s| told(s, Notice::MilkSetting)), "setting milk was not said to be setting: {:?}", notices(&s));
+
+    // ---- half a day, and it has set ----
+    let half_a_day = t::DEFAULT_DAY_SECONDS * primitive_shared::dairy::SETS_IN_DAYS;
+    s.server().advance_growth(half_a_day * 1.5);
+    let set = s.until(5.0, |s| in_barrel(s).map(t::block_kind) == Some(t::BLOCK_BARREL_CURD));
+    assert!(set, "half a day did not set the milk: {:?}", s.server().block_at(barrel.0, barrel.1, barrel.2));
+    s.shot("dairy/barrel_of_curd");
+
+    // ---- the curd out with salt: five bowls is two cheeses, and whey ----
+    for cheeses in 1..=2 {
+        pour(&mut s, t::BLOCK_SALT);
+        let took = s.until(3.0, |s| s.inventory.count(t::BLOCK_CURD) == cheeses);
+        assert!(took, "the curd did not come out as young cheese {cheeses}: {:?}", notices(&s));
+    }
+    assert_eq!(s.inventory.count(t::BLOCK_SALT), 1, "a young cheese did not cost one salt");
+    assert!(s.until(3.0, |s| in_barrel(s).map(t::block_kind) == Some(t::BLOCK_BARREL_WHEY)), "the last curd out did not leave whey");
+    // A bare hand tips it, and the barrel is clean.
+    let bare = (0..crate::logic::inventory::HOTBAR_SLOTS).find(|&i| s.inventory.block_in(i).is_none()).expect("an empty square");
+    s.input.hotbar_slot = bare;
+    s.send(ClientMessage::SelectSlot { slot: bare as u8 });
+    s.frames(3);
+    s.look_at_face(barrel, (0, 1, 0));
+    s.use_aimed();
+    assert!(s.until(3.0, |s| in_barrel(s) == Some(t::BLOCK_BARREL)), "the whey was not tipped out: {:?}", notices(&s));
+
+    // ---- a week in a cellar's air, and not a step less ----
+    let week = u64::from(primitive_shared::ferment::CURD_STEPS_IN_A_CELLAR) * u64::from(primitive_shared::ferment::STAGES);
+    s.server().work_pack(week - 1, 8.0);
+    s.frames(10);
+    assert_eq!(s.inventory.count(t::BLOCK_CHEESE), 0, "a young cheese ripened before its week was out");
+    s.server().work_pack(week, 8.0);
+    assert!(s.until(3.0, |s| s.inventory.count(t::BLOCK_CHEESE) == 2), "a week in the cellar did not ripen the young cheeses");
+    no_corrections(&s);
+}

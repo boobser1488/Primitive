@@ -210,6 +210,7 @@ pub fn group(block: BlockId) -> Option<Group> {
         // Rose hips are fruit, whatever they keep like.
         crate::types::BLOCK_ROSEHIPS => Some(Group::Plant),
         crate::types::BLOCK_CLOUDBERRIES => Some(Group::Plant),
+        crate::types::BLOCK_BILBERRIES => Some(Group::Plant),
         // ...and the prickly pear's two: its fruit, and its pad off the fire.
         crate::types::BLOCK_PRICKLY_PEAR | crate::types::BLOCK_ROASTED_PAD => Some(Group::Plant),
         // ...and nuts, which are the forager's whether a hazel dropped them
@@ -326,6 +327,10 @@ pub fn nutrition(block: BlockId) -> Option<f32> {
         crate::types::BLOCK_ROSEHIPS => Some(1.5),
         // A cloudberry is a berry: the tundra's handful, the bush's worth.
         crate::types::BLOCK_CLOUDBERRIES => Some(2.0),
+        // **A bilberry is a smaller berry than the bush's**, and the forest
+        // floor is carpeted with them where the bush stands alone in the
+        // meadow: less a handful, more handfuls.
+        crate::types::BLOCK_BILBERRIES => Some(1.5),
         // **A tuna is a berry's worth of food and a mouthful of water**
         // (`water_in`): what it is for is the thirst, in the one place
         // there is no river. Fed like a fruit, not like a meal.
@@ -650,6 +655,7 @@ pub fn rot_per_step(block: BlockId) -> u8 {
         | crate::types::BLOCK_BOWL_MILK
         | BLOCK_BERRIES
         | crate::types::BLOCK_CLOUDBERRIES
+        | crate::types::BLOCK_BILBERRIES
         // ...and the prickly pear's fruit and its roast, picked fruit and a
         // roast as the rest are.
         | crate::types::BLOCK_PRICKLY_PEAR

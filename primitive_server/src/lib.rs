@@ -1597,6 +1597,21 @@ impl Server {
         let _ = self.ctx.animals.lock().unwrap_or_else(|e| e.into_inner()).hurt(id, f32::MAX);
     }
 
+    /// Kills an animal outright **and leaves what its death leaves** -- a
+    /// carcass, or a young one's heap (`lay_carcass`), which `kill_animal`
+    /// throws away. For a scenario about what is left: the rennet in a
+    /// lamb's heap. False if there was no such animal.
+    pub fn slaughter_animal(&self, id: primitive_shared::protocol::EntityId) -> bool {
+        let death = self.ctx.animals.lock().unwrap_or_else(|e| e.into_inner()).hurt(id, f32::MAX);
+        match death {
+            Some(death) => {
+                lay_carcass(&self.ctx, death);
+                true
+            }
+            None => false,
+        }
+    }
+
     /// What a horse wears and carries, as the server has it.
     pub fn horse_gear(&self, id: primitive_shared::protocol::EntityId) -> Option<primitive_shared::horse::Gear> {
         self.ctx.animals.lock().unwrap_or_else(|e| e.into_inner()).gear(id)

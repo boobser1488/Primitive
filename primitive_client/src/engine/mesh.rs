@@ -8560,8 +8560,12 @@ pub(crate) fn barrel_block(
     // are counted in the same jugs (`types::BARREL_JUGS`). Its picture is
     // the barrel's own bottom face (see `blocks.toml`), so the three grains
     // are three rows of the table and not a match on kinds here.
+    // The dairy's barrels draw their milk, curd or whey the way grain is
+    // drawn: the block's own bottom picture at the level (`dairy::level`).
+    let dairy = primitive_shared::dairy::level(block);
     let (jugs, contents) = match primitive_shared::types::barrel_goods(block) {
         Some((_, jugs)) => (jugs, textures.layer_for_face(block, 1)),
+        None if dairy.is_some() => (dairy.unwrap_or(0), textures.layer_for_face(block, 1)),
         None => (
             barrel_contents(block).map_or(0, |(_, jugs)| jugs),
             textures.layer_for_face(BLOCK_WATER, 0),

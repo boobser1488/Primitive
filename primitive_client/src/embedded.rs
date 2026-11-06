@@ -626,6 +626,13 @@ pub const TEXTURES: &[(&str, &[u8])] = &[
     ("food/curd.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/food/curd.png"))),
     ("food/cheese.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/food/cheese.png"))),
     ("food/jug_must.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/food/jug_must.png"))),
+    // The dairy and the bilberry's fruit. See `jug_milk` in `blocks.toml`.
+    ("food/jug_milk.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/food/jug_milk.png"))),
+    ("food/rennet.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/food/rennet.png"))),
+    ("food/bilberries.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/food/bilberries.png"))),
+    ("food/barrel_milk.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/food/barrel_milk.png"))),
+    ("food/barrel_curd.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/food/barrel_curd.png"))),
+    ("food/barrel_whey.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/food/barrel_whey.png"))),
     ("food/jug_mead.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/food/jug_mead.png"))),
     ("cache/bundle_side.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/cache/bundle_side.png"))),
     ("cache/bundle_top.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/cache/bundle_top.png"))),

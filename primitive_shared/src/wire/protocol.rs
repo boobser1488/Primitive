@@ -838,7 +838,14 @@ pub type PlayerId = u64;
 /// -- grazing, lying, turning, falling dead -- rather than where the server's
 /// rigid box put it. An 89 client would read the option's byte as the next
 /// entity's id.
-pub const PROTOCOL_VERSION: u32 = 90;
+///
+/// **91: the dairy** -- six `Notice` codes appended (`MilkSetting` to
+/// `RennetWantsMilk`) and seven block ids (941 to 947: the jug of milk,
+/// rennet, bilberries and the barrel of milk, of setting milk, of curd and
+/// of whey; see `dairy`). A 90 client would print `???` for a dairy
+/// refusal and draw a barrel of milk, a jug of milk or a handful of
+/// bilberries as an id it has no row for.
+pub const PROTOCOL_VERSION: u32 = 91;
 
 /// The longest frame a server reads from a client once the line is sealed.
 ///

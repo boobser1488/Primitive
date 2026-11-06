@@ -3394,20 +3394,13 @@ fn snowshoes_cross_a_drift_far_faster_than_bare_feet() {
     no_corrections(&s);
 }
 
+// The cheese that was pressed here by hand is made in a barrel now, and is
+// played whole in `keeping_tests` (the ewe, the jug, the rennet, the cellar).
 #[test]
-fn milk_pressed_with_salt_ripens_to_cheese_in_a_cellar_and_mead_warms_a_cold_drinker() {
+fn mead_warms_a_cold_drinker_and_pemmican_is_pounded_by_hand() {
     let mut s = Scenario::new();
     let (x0, z) = FIELD;
     s.stand_at(feet_on(x0, z));
-    // Cheese: two bowls and a handful of salt, the bowls back.
-    s.give(t::BLOCK_BOWL_MILK, 2);
-    s.give(t::BLOCK_SALT, 1);
-    craft(&mut s, "press cheese");
-    assert!(s.until(3.0, |s| slot_of(s, t::BLOCK_CURD).is_some()), "no young cheese was pressed");
-    assert_eq!(s.inventory.count(t::BLOCK_BOWL), 2, "the bowls were not given back");
-    // Two days in a cellar's air.
-    s.server().work_pack(8, 8.0);
-    assert!(s.until(2.0, |s| s.inventory.count(t::BLOCK_CHEESE) == 1), "two days in the cellar did not ripen it");
     // Mead: two combs in a jug of the river, a day in the warm.
     s.give(t::BLOCK_HONEY, 2);
     s.give(t::jug_of(primitive_shared::body::Water::Fresh), 1);

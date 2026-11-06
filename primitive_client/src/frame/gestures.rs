@@ -375,8 +375,13 @@ pub(crate) fn use_gesture(aimed: Option<BlockId>, held: Option<BlockId>) -> UseG
         // top of one, and that an empty hand at a barrel is the same
         // thirsty player it is at a pond. With anything else in hand the
         // barrel is a thing to build against, like a table.
+        // ...and the dairy's things at any barrel -- milk, rennet, the
+        // salt the curd is lifted with (`dairy::works_at_barrel`) -- which
+        // would otherwise be set down on the lid.
         if primitive_shared::types::is_barrel(block)
-            && held.is_none_or(primitive_shared::types::is_vessel)
+            && held.is_none_or(|held| {
+                primitive_shared::types::is_vessel(held) || primitive_shared::dairy::works_at_barrel(held)
+            })
         {
             return UseGesture::Water;
         }

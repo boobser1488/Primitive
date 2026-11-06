@@ -4076,6 +4076,41 @@ pub const BLOCK_BARREL_SEEDS: BlockId = 239;
 /// ...holding millet, which is its own seed. See `BLOCK_BARREL_GRAIN`.
 pub const BLOCK_BARREL_MILLET: BlockId = 244;
 
+// ---- the dairy: milk carried, curdled in a barrel and pressed ----
+//
+// **Numbered 941 to 947**, a run nobody else was counting through: the
+// seals took 900 to 902 and the caches 903 and 904 from the bottom of the
+// nine hundreds, and two changes counting up one gap from the same end
+// meet in a save file. What each one is for is `dairy`'s to say.
+
+/// **A jug of milk**, its fill in the variant field: one to
+/// `dairy::JUG_MILKINGS` bowls' measure. Milked into from a ewe and poured
+/// into a barrel. See `dairy`.
+pub const BLOCK_JUG_MILK: BlockId = 941;
+/// **Rennet**: the stomach of a young ruminant still on milk, what curdles
+/// milk in a barrel (`dairy`). Left in the heap a lamb, a fawn or a calf
+/// killed young leaves (`youth::drops`).
+pub const BLOCK_RENNET: BlockId = 942;
+/// **Bilberries**: what a bilberry bush gives, blue where the meadow bush's
+/// berries are red. Food as berries are, with its own numbers
+/// (`food::nutrition`).
+pub const BLOCK_BILBERRIES: BlockId = 943;
+/// A barrel of milk, the level in the variant field in bowls
+/// (`dairy::BARREL_BOWLS`). Its own id, on the water barrel's argument: the
+/// level is the variant, so what is in the barrel has to be the id.
+pub const BLOCK_BARREL_MILK: BlockId = 944;
+/// ...the same milk with the rennet in, setting: the growth clock turns it
+/// into [`BLOCK_BARREL_CURD`] in about half a day above freezing
+/// (`types::ripens_into`). The level is still the milk's.
+pub const BLOCK_BARREL_RENNET: BlockId = 945;
+/// ...the milk set: curd standing in its whey, the variant the bowls of
+/// milk it set from. Taken out with salt, two bowls to a young cheese
+/// (`dairy::take_curd`).
+pub const BLOCK_BARREL_CURD: BlockId = 946;
+/// ...and the whey left when the last curd is out. Tipped out with a bare
+/// hand (`dairy::tip_whey`).
+pub const BLOCK_BARREL_WHEY: BlockId = 947;
+
 // ---- cotton, and what is made of it ----
 //
 // **A fibre that does not come off an animal, and the first crop that is
@@ -5106,6 +5141,11 @@ pub fn is_barrel(id: BlockId) -> bool {
             | BLOCK_BARREL_GRAIN
             | BLOCK_BARREL_SEEDS
             | BLOCK_BARREL_MILLET
+            // ...and the dairy's four (`dairy`).
+            | BLOCK_BARREL_MILK
+            | BLOCK_BARREL_RENNET
+            | BLOCK_BARREL_CURD
+            | BLOCK_BARREL_WHEY
     )
 }
 
@@ -6044,6 +6084,14 @@ pub const ALL_BLOCK_IDS: &[(BlockId, &str)] = &[
     (BLOCK_CHEESE, "cheese"),
     (BLOCK_JUG_MUST, "jug_must"),
     (BLOCK_JUG_MEAD, "jug_mead"),
+    // The dairy (`dairy`), and the bilberry's own fruit.
+    (BLOCK_JUG_MILK, "jug_milk"),
+    (BLOCK_RENNET, "rennet"),
+    (BLOCK_BILBERRIES, "bilberries"),
+    (BLOCK_BARREL_MILK, "barrel_milk"),
+    (BLOCK_BARREL_RENNET, "barrel_rennet"),
+    (BLOCK_BARREL_CURD, "barrel_curd"),
+    (BLOCK_BARREL_WHEY, "barrel_whey"),
     // The three jugs stopped with a seal (`seal`).
     (BLOCK_JUG_SEALED, "jug_sealed"),
     (BLOCK_JUG_WATER_SEALED, "jug_water_sealed"),
@@ -8470,6 +8518,8 @@ pub fn density(id: BlockId) -> f32 {
         // ...and the third.
         | BLOCK_HIGH_GRASS | BLOCK_HOP | BLOCK_WORMWOOD | BLOCK_HORSETAIL | BLOCK_CLOUDBERRY | BLOCK_CLOUDBERRY_BARE
         | BLOCK_CLOUDBERRIES | BLOCK_CAMELTHORN | BLOCK_FOREST_MOSS => 250.0,
+        // ...and the dairy's light things: a berry and a dried stomach.
+        BLOCK_BILBERRIES | BLOCK_RENNET => 250.0,
         // Fat floats, and only just -- which is the whole of why tallow
         // is skimmed off the top of a pot.
         BLOCK_FAT => 900.0,
@@ -9425,6 +9475,7 @@ pub fn pours(block: BlockId) -> bool {
             // is not a meat safe, and the meat that keeps in one is the meat
             // the salt and the rack already made keep.
             | BLOCK_BERRIES
+            | BLOCK_BILBERRIES
             | BLOCK_ROSEHIPS
             | BLOCK_CLOUDBERRIES
             | BLOCK_NUTS
@@ -9507,6 +9558,14 @@ pub fn ripens_into(id: BlockId) -> Option<BlockId> {
         // ...and the dog rose, as the bush.
         BLOCK_ROSEHIP_BARE => Some(BLOCK_ROSEHIP_BUSH),
         BLOCK_CLOUDBERRY_BARE => Some(BLOCK_CLOUDBERRY),
+        // ...and milk with the rennet in it sets into curd (`dairy::set`).
+        // On this machine and not the rot clock's, because a barrel is a
+        // cell in the world and this is the machine that finds cells and
+        // saves their deadlines over a restart; the rot clock walks packs
+        // and chests and knows no cell. How long it takes is the server's
+        // `growth::ripening_seconds`, and the frost that holds it the
+        // server's `growth::fruit_sets_above_c`.
+        BLOCK_BARREL_RENNET => Some(crate::dairy::set(id)),
         // ...and a tall plant's shoot grows into the plant. This says what
         // the shoot's own cell becomes; the upper half it grows into the
         // cell over it is `growth`'s to write, because a table from one id to
@@ -10772,6 +10831,16 @@ pub fn is_known_block(id: BlockId) -> bool {
     // second kind of empty barrel that does not stack with the first.
     if barrel_goods(kind | (1 << VARIANT_SHIFT)).is_some() {
         return barrel_goods(id).is_some();
+    }
+    // ...and the dairy's barrels, for the grain's reason: a level of
+    // nought is the empty barrel's own id (`dairy::barrel`). And a jug of
+    // milk on its milkings, one to `dairy::JUG_MILKINGS`; a fifth is a claim.
+    if crate::dairy::is_dairy_barrel(kind) {
+        return id & VARIANT_MASK != 0 && id & !(VARIANT_MASK | KIND_MASK) == 0;
+    }
+    if kind == BLOCK_JUG_MILK {
+        let bowls = (id & VARIANT_MASK) >> VARIANT_SHIFT;
+        return (1..=BlockId::from(crate::dairy::JUG_MILKINGS)).contains(&bowls) && id & !(VARIANT_MASK | KIND_MASK) == 0;
     }
     if kind == BLOCK_FISH_TRAP {
         return trap_catch(id) <= crate::fishing::TRAP_HOLDS;
