@@ -256,6 +256,10 @@ fn walk_through(s: &mut Scenario, start: (f64, f64, f64), yaw: f32, key: Action,
     (through, inside)
 }
 
+/// A way through: its name, where the walk starts, the way along it, which
+/// axis it runs on (0 X, 2 Z) and where along that axis its far end is.
+type Passage = (&'static str, (f64, f64, f64), f32, usize, f64);
+
 /// **A corridor and a doorway a block wide are walked through every way**:
 /// along X and along Z, both ways along each, forwards, backwards and
 /// sideways -- facing a side wall, the body's back to the other -- on the
@@ -293,9 +297,7 @@ fn a_corridor_and_a_doorway_a_block_wide_are_walked_through_every_way_and_turned
     let y = f64::from(g + 1);
     let mid = |c: i32| f64::from(c) + 0.5;
     let mut failures = Vec::new();
-    // (name, start, the way along, which way the passage runs: 0 X, 2 Z,
-    // the far end along it)
-    let passages: [(&str, (f64, f64, f64), f32, usize, f64); 8] = [
+    let passages: [Passage; 8] = [
         ("corridor +X", (f64::from(x0 + 2), y, mid(z)), 0.0, 0, f64::from(x0 + 12)),
         ("corridor -X", (f64::from(x0 + 12), y, mid(z)), PI, 0, f64::from(x0 + 2)),
         ("corridor +Z", (mid(cx), y, f64::from(z + 2)), FRAC_PI_2, 2, f64::from(z + 12)),
