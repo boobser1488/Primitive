@@ -1096,3 +1096,102 @@ fn two_globes_of_one_seed_laid_apart_never_read_each_others_tiles() {
     let differ = laid_alone.iter().zip(&unlaid_alone).filter(|(l, u)| l != u).count();
     assert!(differ > columns.len() / 4, "the two places are too alike to show a borrowed tile: {differ} of {} differ", columns.len());
 }
+
+/// **A globe's great rivers hang on where its world was landed**, which is
+/// why their store is keyed by the whole `WorldGen::key`, origin and all,
+/// and why a world landed off the view from orbit builds them again rather
+/// than taking the orbit's (`trunks`, "On a globe"). Their lattice is laid
+/// in longitude, but each node reads the country at its row's column of
+/// that longitude (`trunk_column`), and which column that is moves with the
+/// landing meridian: the walked grid shears away from it, and the fields
+/// read on the grid rather than the ball -- the erosion, the ridges -- are
+/// another country's there. Keyed without the origin, the rivers of the
+/// world landed would have been whichever of the two the process drew
+/// first. Should this ever start to fail, the network no longer depends on
+/// the origin, and the landing's second build (4.5-5.4 s on the Earth-sized
+/// globe) can go.
+#[test]
+fn a_globes_great_rivers_hang_on_where_it_was_landed() {
+    const SEED: u32 = 0x0D17_A5E7;
+    let unlaid = planet(SEED, Edition::Globe);
+    let lap = unlaid.lap().unwrap();
+    let rivers = unlaid.drainage_fresh();
+    for (latitude, longitude) in [(40.0, 170.0), (-25.0, -60.0)] {
+        let (px, pz) = unlaid.column_at(lap, latitude, longitude);
+        let laid = WorldGen::with_origin(
+            SEED,
+            Preset::Normal,
+            Zone::Temperate,
+            Scale::Planet,
+            PlanetSize::Small,
+            WorldOrigin { planet_origin: (px, pz), origin_degrees: unlaid.origin_degrees, landed: None, edition: Edition::Globe, seam: None },
+        );
+        assert_eq!(laid.lap(), Some(lap), "the two must be one planet");
+        let theirs = laid.drainage_fresh();
+        assert!(theirs != rivers, "the great rivers of a world landed at {latitude}, {longitude} are the orbit's own");
+    }
+}
+
+/// **The overview formed before its rivers ends as the overview read with
+/// them, cell for cell** (`WorldGen::planet_overview_forming`). The rows the
+/// view from orbit read before -- every batch waiting on the rivers -- are
+/// the reference. Every batch read with its delta questions put off, as the
+/// first ones are while the rivers are still building, and settled after,
+/// must come out those cells to the bit: the coarse pass is cosmetic, the
+/// finished one is the map a landing is chosen from and the picture kept in
+/// the world's folder. And the grid has to cross a delta, or a settling that
+/// changed nothing would pass unseen.
+#[test]
+fn the_overview_formed_before_its_rivers_ends_as_the_overview_read_with_them() {
+    let gen = planet(1337, Edition::Globe);
+    let (columns, rows) = (256, 128);
+    let order: Vec<usize> = (0..rows).rev().collect();
+    let place = |all: &mut Vec<Option<PlanetCell>>, batch: &[usize], cells: &[PlanetCell]| {
+        for (i, &row) in batch.iter().enumerate() {
+            for column in 0..columns {
+                all[row * columns + column] = Some(cells[i * columns + column]);
+            }
+        }
+    };
+    let whole = |all: Vec<Option<PlanetCell>>| -> Vec<PlanetCell> { all.into_iter().map(|c| c.expect("every row came")).collect() };
+    let mut read = vec![None; columns * rows];
+    for batch in order.chunks(8) {
+        place(&mut read, batch, &gen.planet_overview_rows_on(columns, rows, batch, 0).expect("a planet"));
+    }
+    let read = whole(read);
+
+    let mut put_off = vec![None; columns * rows];
+    let mut batches = Vec::new();
+    for batch in order.chunks(8) {
+        let (cells, off) = gen.put_off_rows(columns, rows, batch, 0).expect("a planet");
+        place(&mut put_off, batch, &cells);
+        batches.push(off);
+    }
+    let asked: usize = batches.iter().map(|b| b.asked()).sum();
+    let settled = gen.settled_overview(columns, rows, batches);
+    for &(row, column, cell) in &settled {
+        put_off[row * columns + column] = Some(cell);
+    }
+    assert!(whole(put_off) == read, "the overview settled after its rivers is not the overview read with them");
+    assert!(asked > columns * rows / 4, "only {asked} delta questions put off: the sea is most of a planet");
+    assert!(!settled.is_empty(), "no cell of the grid is in a delta, so the settling was not tested");
+
+    // ...and through the forming itself, however far the rivers got before
+    // each batch, as the view from orbit reads it.
+    let mut formed = vec![None; columns * rows];
+    let whole_read = gen.planet_overview_forming(columns, rows, (&order, 8), || 0, |arrived| {
+        match arrived {
+            Forming::Rows(batch, cells) => place(&mut formed, &batch, &cells),
+            Forming::Settled(cells) => {
+                for (row, column, cell) in cells {
+                    assert!(formed[row * columns + column].is_some(), "a cell settled before its row came");
+                    formed[row * columns + column] = Some(cell);
+                }
+            }
+        }
+        true
+    });
+    assert!(whole_read);
+    assert!(whole(formed) == read, "the overview formed beside its rivers is not the overview read with them");
+    println!("{asked} delta questions put off, {} cells settled by a delta", settled.len());
+}

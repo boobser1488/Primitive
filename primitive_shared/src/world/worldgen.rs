@@ -1718,7 +1718,7 @@ pub use scale::Scale;
 /// climate the latitude and the ground make together, and the sand seas. See
 /// its module note.
 mod planet;
-pub use planet::{overview_colour, PlanetCell, PlanetMap, PlanetSize, NEAR_BUDGET, WALKING_SPEED};
+pub use planet::{overview_colour, Forming, PlanetCell, PlanetMap, PlanetSize, NEAR_BUDGET, WALKING_SPEED};
 /// Its tests, apart for `surface_metal_tests`' reason.
 #[cfg(test)]
 mod planet_tests;
@@ -5747,7 +5747,33 @@ impl WorldGen {
     /// Whether a column is a delta's land or one of its channels, in the
     /// `Catchments` edition. See `trunks::Mouth`.
     pub(super) fn in_delta(&self, gx: i32, gz: i32) -> bool {
-        self.catchments() && self.delta_at(gx, gz).is_some_and(|d| d.inside > 0.5 || d.channel > 0.5)
+        if !self.catchments() {
+            return false;
+        }
+        // Put off while the overview is read before the great rivers are
+        // (`putting_off_deltas`): noted, and answered "no" for now.
+        let put_off = DELTAS_PUT_OFF.with(|off| off.borrow_mut().as_mut().map(|asked| asked.push((gx, gz))).is_some());
+        !put_off && self.delta_at(gx, gz).is_some_and(|d| d.inside > 0.5 || d.channel > 0.5)
+    }
+
+    /// Runs `ask` with every delta question answered "no" and noted rather
+    /// than answered: the answer, and the columns `in_delta` was asked at.
+    ///
+    /// **For the overview read before the planet's great rivers are built**
+    /// (`planet::Forming`). A delta is the one thing an overview cell reads
+    /// off the river network -- a sea cell asks whether it is a delta's mud
+    /// (`biome_from`) -- and the first such cell built the whole network,
+    /// four seconds of every core on the Earth-sized globe, before the
+    /// first row of the picture could be drawn. A cell whose list comes
+    /// back empty never asked and is final; one that asked is final too
+    /// if every column it asked about is no delta, which the network
+    /// answers in one look once it is there, and is read again whole if
+    /// any is.
+    pub(super) fn putting_off_deltas<R>(&self, ask: impl FnOnce() -> R) -> (R, Vec<(i32, i32)>) {
+        DELTAS_PUT_OFF.with(|off| *off.borrow_mut() = Some(Vec::new()));
+        let answer = ask();
+        let asked = DELTAS_PUT_OFF.with(|off| off.borrow_mut().take()).unwrap_or_default();
+        (answer, asked)
     }
 
     /// One order's valley and channel cut into `height`.
@@ -12306,6 +12332,10 @@ thread_local! {
     // than the height tiles cover, for a few bytes each.
     static LAKE_SITES: std::cell::RefCell<TileStore<Option<Lake>>> =
         std::cell::RefCell::new(TileStore::<Option<Lake>>::new(LAKE_SITES_KEPT));
+    /// The columns `in_delta` was asked at while this thread puts the
+    /// deltas off (`WorldGen::putting_off_deltas`); `None` the rest of the
+    /// time, which is every thread that makes a chunk.
+    static DELTAS_PUT_OFF: std::cell::RefCell<Option<Vec<(i32, i32)>>> = const { std::cell::RefCell::new(None) };
 }
 
 /// How many lake cells one thread remembers. See `LAKE_SITES`.

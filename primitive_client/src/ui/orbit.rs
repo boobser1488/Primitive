@@ -125,7 +125,7 @@
 //! drawing run backwards in every style.
 
 use primitive_shared::placenames::{self, Kind, Label};
-use primitive_shared::worldgen::{Biome, Edition, PlanetCell, PlanetSize, Preset, WorldGen, Zone, WALKING_SPEED};
+use primitive_shared::worldgen::{Biome, Edition, Forming, PlanetCell, PlanetSize, Preset, WorldGen, Zone, WALKING_SPEED};
 
 use crate::ui::lang::{Language, Msg};
 use crate::ui::widgets::{Painter, Rect};
@@ -292,6 +292,11 @@ enum Arrival {
     /// rows where the planet's rivers are wide enough apart to draw
     /// (`WorldGen::planet_great_river_rows`).
     Rows(Vec<usize>, Vec<PlanetCell>, Option<Vec<f32>>),
+    /// Cells of rows already sent, read again once the planet's great
+    /// rivers were there because a delta changed them (`Forming::Settled`):
+    /// `(row, column, cell)`. They replace what their rows brought and are
+    /// not rows read -- the progress counts each row once.
+    Settled(Vec<(usize, usize, PlanetCell)>),
     /// How high over the sea a great river is still cut
     /// (`WorldGen::river_lowland`): sent first, from the job's own
     /// generator, so the menu's thread never builds one.
@@ -666,34 +671,42 @@ impl Orbit {
                 if send.send(Arrival::RiverTop(river_top)).is_err() {
                     return;
                 }
-                for batch in order.chunks(BATCH) {
-                    // **One core while a world is being opened under the
-                    // globe** (`Orbit::yield_to_load`): the server laying the
-                    // world wants every core for the seam and the rivers,
-                    // and the picture behind the bar sharpening more slowly
-                    // costs nobody anything. The cells are the same on any
-                    // number of threads.
-                    // One, or nought for a thread a core.
-                    let threads = usize::from(loading.load(std::sync::atomic::Ordering::Relaxed));
-                    let Some(cells) = gen.planet_overview_rows_on(COLUMNS, ROWS, batch, threads) else {
-                        return;
-                    };
-                    for (i, &row) in batch.iter().enumerate() {
-                        for column in 0..COLUMNS {
-                            all[row * COLUMNS + column] = Some(cells[i * COLUMNS + column]);
-                        }
-                    }
-                    // The screen is gone: stop reading a planet nobody
-                    // will see.
-                    let rivers = gen.planet_great_river_rows(COLUMNS, ROWS, batch);
-                    if let Some(rivers) = &rivers {
+                // **One core while a world is being opened under the globe**
+                // (`Orbit::yield_to_load`): the server laying the world wants
+                // every core for the seam and the rivers, and the picture
+                // behind the bar sharpening more slowly costs nobody
+                // anything. The cells are the same on any number of threads.
+                // One, or nought for a thread a core.
+                let threads = || usize::from(loading.load(std::sync::atomic::Ordering::Relaxed));
+                // The planet's great rivers are built beside the rows, and
+                // the cells a delta changes come again once they are there
+                // (`WorldGen::planet_overview_forming`).
+                let formed = gen.planet_overview_forming(COLUMNS, ROWS, (&order, BATCH), threads, |formed| match formed {
+                    Forming::Rows(batch, cells) => {
                         for (i, &row) in batch.iter().enumerate() {
-                            river_field[row * COLUMNS..(row + 1) * COLUMNS].copy_from_slice(&rivers[i * COLUMNS..(i + 1) * COLUMNS]);
+                            for column in 0..COLUMNS {
+                                all[row * COLUMNS + column] = Some(cells[i * COLUMNS + column]);
+                            }
                         }
+                        let rivers = gen.planet_great_river_rows(COLUMNS, ROWS, &batch);
+                        if let Some(rivers) = &rivers {
+                            for (i, &row) in batch.iter().enumerate() {
+                                river_field[row * COLUMNS..(row + 1) * COLUMNS].copy_from_slice(&rivers[i * COLUMNS..(i + 1) * COLUMNS]);
+                            }
+                        }
+                        // The screen is gone: stop reading a planet nobody
+                        // will see.
+                        send.send(Arrival::Rows(batch, cells, rivers)).is_ok()
                     }
-                    if send.send(Arrival::Rows(batch.to_vec(), cells, rivers)).is_err() {
-                        return;
+                    Forming::Settled(cells) => {
+                        for &(row, column, cell) in &cells {
+                            all[row * COLUMNS + column] = Some(cell);
+                        }
+                        send.send(Arrival::Settled(cells)).is_ok()
                     }
+                });
+                if !formed {
+                    return;
                 }
                 let map = primitive_shared::worldgen::PlanetMap {
                     columns: COLUMNS,
@@ -1055,6 +1068,12 @@ impl Orbit {
                             }
                         }
                         self.take_rows(&rows, &cells)
+                    }
+                    Arrival::Settled(cells) => {
+                        for (row, column, cell) in cells {
+                            self.cells[row * COLUMNS + column] = Some(cell);
+                        }
+                        self.redraw();
                     }
                     Arrival::RiverTop(top) => self.river_top = top,
                     Arrival::Names(labels) => {
