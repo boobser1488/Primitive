@@ -33,7 +33,9 @@
 //! was brought forward until none of it was in the wall, which with the back
 //! flat against one is the whole setback, and stood it under the eye. Now
 //! the body stays where it stands and what of it is in something is not
-//! drawn (`OwnBody::leave_out_the_buried`).
+//! drawn (`OwnBody::leave_out_the_buried`) -- and since the figure's heels
+//! became part of the collider (`primitive_shared::heels`), backing stops
+//! before any of it is in a wall at all (`heels_tests`).
 //!
 //! There is no crouch key in this game; the one crouch is the figure's at
 //! work at its feet.

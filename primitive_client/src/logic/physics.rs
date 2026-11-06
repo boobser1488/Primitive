@@ -496,6 +496,17 @@ const SWIM_UP_SPEED: f32 = 3.0;
 /// because it stops the moment the player is no longer swimming, which
 /// is to say at the surface.
 const LEDGE_CLIMB_SPEED: f32 = 3.0;
+
+/// **How fast a body is stepped forward out of its heels' way**, blocks a
+/// second (`Player::out_of_the_heels_way`): under half a walk, so a turn with
+/// the back to a wall is a shuffle forward rather than a shove -- a half turn
+/// on the spot stands a body clear in a tenth of a second on its feet and a
+/// quarter crouched, where the figure is further back. Faster read as being
+/// thrown off the wall; slower left the heels drawn over the wall for long
+/// enough to see. Well inside the anti-cheat's crouched budget
+/// (`anticheat::FASTEST_CROUCH`, three blocks a second) and forward, so
+/// never billed as backing off (`anticheat::BACKING_SPEED`).
+const HEELS_STEP_SPEED: f32 = 2.0;
 /// How fast a player walks, in blocks a second.
 ///
 /// **Five and a half was a run, and the whole game was played at it.**
@@ -996,6 +1007,20 @@ pub struct Player {
     /// to make.
     pub treading: bool,
 
+    /// **The figure behind the eye**, as the eye's own body is drawn this
+    /// frame (`OwnBody::heels`): which way it faces and whether it is
+    /// crouched, or nothing where no figure stands behind the eye -- the
+    /// body not drawn, in bed, astride, downed, seated. Set before `update`,
+    /// like `climb`.
+    ///
+    /// **Part of the player** (`primitive_shared::heels`): a move backward
+    /// stops where the figure's heels and back meet a wall
+    /// (`Heels::travel`), and a turn that puts them in one steps the body
+    /// forward out of it (`out_of_the_heels_way`). Not swimming, lying along
+    /// the water or flying, whatever is set: the figure is not stood back
+    /// behind the eye there (`own_body::PRONE_BACK`), or not on its feet.
+    pub heels: Option<primitive_shared::heels::Heels>,
+
     /// Which way the water the player is in is running, in blocks a second
     /// as (x, z): a river's current (`WorldGen::river_current`), asked of
     /// the generator by the frame before `update`, like `decks`. Nothing
@@ -1103,6 +1128,7 @@ impl Player {
             climb: 0.0,
             decks: Vec::new(),
             treading: false,
+            heels: None,
             current: (0.0, 0.0),
             coils: None,
             chain: None,
@@ -1661,6 +1687,10 @@ impl Player {
         // nonetheless inside -- a layer laid under their own feet is the
         // whole of this case -- lifts them rather than trapping them.
         self.settle_onto_step(chunks, other_players, !was_grounded);
+
+        // ...and the heels out of what a turn put them in: see
+        // `out_of_the_heels_way`.
+        self.out_of_the_heels_way(chunks, other_players, dt);
 
         // A frame that moved the player no distance downward -- standing
         // still in water, or coming to rest exactly on a surface --
@@ -2423,6 +2453,20 @@ impl Player {
         axis: usize,
         was_grounded: bool,
     ) {
+        // **Backwards, the heels first** (`Heels::travel`): a move against
+        // the way the body faces stops where the figure behind the eye meets
+        // a wall, as a wall in front stops the collider -- and the speed into
+        // it goes with it, as it does against a wall in front.
+        let mut delta = delta;
+        if axis != Y {
+            if let Some(heels) = self.heels_now() {
+                let allowed = heels.travel(chunks, self.at.into(), delta, axis);
+                if allowed != delta {
+                    delta = allowed;
+                    self.velocity[axis] = 0.0;
+                }
+            }
+        }
         if delta == 0.0 {
             return;
         }
@@ -2497,6 +2541,58 @@ impl Player {
                 self.velocity.y = self.velocity.y.max(LEDGE_CLIMB_SPEED);
             }
             self.velocity[axis] = 0.0;
+        }
+    }
+
+    /// [`Player::heels`] this step, or nothing where the figure is not stood
+    /// behind the eye whatever the caller said: swimming, lying along the
+    /// water, flying.
+    fn heels_now(&self) -> Option<primitive_shared::heels::Heels> {
+        self.heels.filter(|_| !self.swimming && !self.lying_along && !self.flying)
+    }
+
+    /// **Steps the body forward out of its heels' way** -- the figure behind
+    /// the eye, which a turn with the back to a wall puts in it
+    /// (`Heels::way_out`) -- at [`HEELS_STEP_SPEED`] at most, as a push out
+    /// of a collision.
+    ///
+    /// **Only where it can go all the way**: the collider where the push ends
+    /// has to be in nothing and, for a body on the ground, on something. In
+    /// a corridor too narrow for the figure to stand across it, or with the
+    /// back to a wall and a ledge's lip in front, it does nothing at all, and
+    /// the figure's heels are left where they were before there were heels
+    /// -- in the wall, out of the world's draw and drawn over it
+    /// (`OwnBody::leave_out_the_buried`). Rejected: going as far as there is
+    /// room for, which in a corridor a block across walked a body into the
+    /// wall it faced for a figure that still did not fit; and anything
+    /// sideways, which would be a body sliding along a wall it never walked.
+    ///
+    /// **Swept, never set**: the way is walked by the collider's own sweep,
+    /// so a post or another player between here and there stops it.
+    fn out_of_the_heels_way(&mut self, chunks: &impl Solids, other_players: &[Vec3], dt: f32) {
+        let Some(heels) = self.heels_now() else {
+            return;
+        };
+        let Some(needed) = heels.way_out(chunks, self.at.into()) else {
+            return;
+        };
+        let [fx, fz] = heels.facing();
+        let facing = Vec3::new(fx, 0.0, fz);
+        let there = self.at + facing * needed;
+        if overlaps_anything(chunks, other_players, there, self.span()) {
+            return;
+        }
+        let under = Vec3::new(0.0, 4.0 * CONTACT_SKIN, 0.0);
+        let on_ground = aabb_intersects_solid(chunks, self.at - under, self.span());
+        if on_ground && !aabb_intersects_solid(chunks, there - under, self.span()) {
+            return;
+        }
+        let step = facing * needed.min(HEELS_STEP_SPEED * dt.max(0.0));
+        for axis in [X, Z] {
+            if step[axis] != 0.0 {
+                let hit = sweep_axis(chunks, other_players, self.at, self.span(), step[axis], axis);
+                self.at[axis] += hit.allowed;
+            }
         }
     }
 

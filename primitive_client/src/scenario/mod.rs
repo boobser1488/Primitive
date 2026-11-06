@@ -314,6 +314,12 @@ mod newcomer_tests;
 // `backing_tests`.
 #[cfg(test)]
 mod backing_tests;
+// The figure behind the eye as part of the player: backing into a wall,
+// turning round at one and in a corner, a corridor and a doorway a block
+// wide every way, a ledge, and a staircase backed up and down. See
+// `heels_tests`.
+#[cfg(test)]
+mod heels_tests;
 // The Rust mods in `mods/`, compiled in from their own source and played on
 // both ends: the low jump, the column, the ping, the sepia, the door. See
 // `mods_tests`.
@@ -1956,6 +1962,11 @@ impl Scenario {
             && self.body.downed.is_none()
             && (self.jump_edge || self.input.action_pressed(&self.settings.keybinds, Action::Jump));
         let jump_held = !frozen && self.input.action_down(&self.settings.keybinds, Action::Jump);
+        // The figure behind the eye handed to the collider, as `run` hands
+        // it (`OwnBody::heels`) -- `PRIMITIVE_SCENARIO_NO_HEELS=1` leaves it
+        // out, the collider as it was before it had heels, for a "before"
+        // from the same binary.
+        self.player.heels = if std::env::var_os("PRIMITIVE_SCENARIO_NO_HEELS").is_some() { None } else { self.own_body.heels() };
         self.player.update(&self.chunks, &[], wish, self.camera.forward(), jump_pressed, jump_held, sprinting, FRAME);
         // Which deck the feet ended on, and everybody else put on the decks
         // as they are drawn, as `frame::body` puts them (`RemotePlayers::ride`).

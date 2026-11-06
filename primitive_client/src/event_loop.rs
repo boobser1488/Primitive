@@ -3217,6 +3217,13 @@ pub(crate) fn run(
                     // whether the player is really running. See
                     // `frame::body`.
                     debug_stats.split(8);
+                    // The figure behind the eye is part of the player: its
+                    // heels and back are kept out of walls by the collider
+                    // (`primitive_shared::heels`), as the body was drawn
+                    // last frame -- and only where it is drawn at all.
+                    player.heels = logic::own_body::wanted(settings.first_person_body)
+                        .then(|| own_body.heels())
+                        .flatten();
                     let really_running = frame::body::step(
                         dt,
                         frame_time.as_secs_f32(),

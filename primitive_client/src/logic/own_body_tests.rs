@@ -1065,16 +1065,237 @@ fn no_box_of_the_body_is_at_the_eye_in_any_posture() {
     }
 }
 
-/// **In bed there is no body**, as the mod draws none asleep: the eye is on
-/// the pillow and the chest under it is as high as the eye a sixth of a
-/// block down the bed -- a wall of shirt across the view.
+/// A box of the figure as `drawn_boxes` gives it: its first corner and its
+/// three edges from there (bits 0, 1 and 2 of the corner's index).
+fn box_axes(c: &[Vec3; 8]) -> (Vec3, [Vec3; 3]) {
+    (c[0], [c[1] - c[0], c[2] - c[0], c[4] - c[0]])
+}
+
+/// Whether the segment from `from` to `to` passes through the box short of
+/// its last thousandth: the slab test in the box's own frame.
+fn segment_through_box(c: &[Vec3; 8], from: Vec3, to: Vec3) -> bool {
+    let (o, edges) = box_axes(c);
+    let (mut enter, mut leave) = (0.0f32, 0.999f32);
+    for e in edges {
+        let length = e.length().max(1e-6);
+        let axis = e / length;
+        let (start, along) = ((from - o).dot(axis), (to - from).dot(axis));
+        if along.abs() < 1e-7 {
+            if start < 0.0 || start > length {
+                return false;
+            }
+            continue;
+        }
+        let (a, b) = (-start / along, (length - start) / along);
+        enter = enter.max(a.min(b));
+        leave = leave.min(a.max(b));
+    }
+    enter < leave
+}
+
+/// **Every face of the figure that faces the head of the bed and that the
+/// eye could see**: a face the eye is in front of, sampled on a grid inset
+/// from its edges, and each sample not hidden from the eye behind another
+/// box. Empty when no cut end -- the neck, the tops of the arms -- can be
+/// seen from `eye` at any look: a face is seen from its front or not at
+/// all, and through nothing.
+fn headward_faces_seen(boxes: &[(usize, [Vec3; 8])], eye: Vec3, head: Vec3) -> Vec<String> {
+    let mut seen = Vec::new();
+    for (k, (part, c)) in boxes.iter().enumerate() {
+        let (o, edges) = box_axes(c);
+        for axis in 0..3 {
+            for far in [false, true] {
+                let normal = edges[axis].normalize() * if far { 1.0 } else { -1.0 };
+                if normal.dot(head) < 0.5 {
+                    continue;
+                }
+                let corner = if far { o + edges[axis] } else { o };
+                if (eye - corner).dot(normal) <= 0.0 {
+                    continue;
+                }
+                let (u, v) = (edges[(axis + 1) % 3], edges[(axis + 2) % 3]);
+                for i in 1..8 {
+                    for j in 1..8 {
+                        let p = corner + u * (i as f32 / 8.0) + v * (j as f32 / 8.0);
+                        let hidden = boxes.iter().enumerate().any(|(other, (_, d))| other != k && segment_through_box(d, eye, p));
+                        if !hidden {
+                            seen.push(format!("part {part}'s end at {p}"));
+                        }
+                    }
+                }
+            }
+        }
+    }
+    seen
+}
+
+/// **In bed the body lies along the bed under the eye** -- "лежа на кровати
+/// какой либо не видно тело". Laid on its back toward the foot of the bed,
+/// the front of its chest under the eye and its legs on toward the feet,
+/// with its arms drawn with it in the world and nothing over it; and the
+/// figure the sun sees with it.
 #[test]
-fn in_bed_there_is_no_body() {
-    let (body, seen) = settled(Posture::Lying, Outfit::BARE, 0.0, -0.3, None);
-    assert!(body.pose().is_none() && seen.is_empty(), "a body is drawn in bed");
-    let (mut shadow, mut indices) = (Vec::new(), Vec::new());
-    body.build_shadow_into(Vec3::ZERO, &mut shadow, &mut indices);
-    assert!(shadow.is_empty());
+fn in_bed_the_body_lies_along_the_bed_under_the_eye() {
+    for head_yaw in [0.0f32, 1.1, -2.4] {
+        let own = PlayerState { yaw: head_yaw, ..me(Posture::Lying, dressed_with(primitive_shared::types::BLOCK_AIR)) };
+        let mut body = OwnBody::new();
+        for _ in 0..60 {
+            body.step(FRAME, &Moment { feet: FEET, look_yaw: head_yaw + std::f32::consts::PI, pitch: -0.3, on_ground: true, own: Some(&own), horse_yaw: None, oars_yaw: None, free_look: None, fov_y: FOV });
+            body.leave_out_the_buried(FRAME, |_| true);
+        }
+        assert!(body.pose().is_some(), "no body in bed");
+        assert_eq!(body.left_out_for_test(), 0, "something of a sleeper was left out of the world");
+        let eye = eye_over(Posture::Lying, FEET, head_yaw).as_vec3();
+        let head = Vec3::new(head_yaw.cos(), 0.0, head_yaw.sin());
+        let boxes = body.drawn_boxes(Vec3::ZERO);
+        let torso = body.drawn_torso().expect("a body");
+        let chest = torso.iter().map(|c| c.y).fold(f32::MIN, f32::max);
+        // A pack's straps stand off the chest and take it a little lower.
+        assert!((lying_clear(FOV).0 - 0.005..0.25).contains(&(eye.y - chest)), "head yaw {head_yaw}: the chest is {} under the eye", eye.y - chest);
+        let over = torso.iter().map(|c| (*c - eye).dot(head)).fold(f32::MIN, f32::max);
+        assert!(over > NECK_PAST_THE_EYE - 0.005, "head yaw {head_yaw}: the neck is {over} up the bed from the eye");
+        // ...and over a plank bed's pillow and the turn of its blanket,
+        // eight sixteenths up where its mattress is six (the eye is laid
+        // `LYING_EYE` over the mattress): under them, the straps and the
+        // arms stood up through the pillow.
+        let pillow = primitive_shared::geometry::LYING_EYE - 2.0 / 16.0;
+        assert!(eye.y - chest < pillow, "head yaw {head_yaw}: the chest is {} under the eye, under a plank bed's pillow", eye.y - chest);
+        let footmost = boxes.iter().flat_map(|(_, c)| c.iter()).map(|c| (*c - eye).dot(head)).fold(f32::MAX, f32::min);
+        assert!(footmost < -1.2, "head yaw {head_yaw}: the body ends {footmost} along the bed from the eye -- it does not lie toward the feet");
+        assert!(boxes.iter().any(|(part, _)| *part == crate::logic::player_model::ARM_LEFT), "a sleeper's arms are not drawn");
+        let (mut over, mut indices) = (Vec::new(), Vec::new());
+        body.build_arms_into(Vec3::ZERO, &LightMap::new(), &mut over, &mut indices);
+        body.build_buried_into(Vec3::ZERO, &LightMap::new(), &mut over, &mut indices);
+        assert!(over.is_empty(), "something of a sleeper is drawn over the world, through the bed");
+        let (mut shadow, mut indices) = (Vec::new(), Vec::new());
+        body.build_shadow_into(Vec3::ZERO, &mut shadow, &mut indices);
+        assert!(!shadow.is_empty(), "a sleeper casts no shadow");
+    }
+}
+
+/// **In bed no look finds a cut end, and no box comes inside the near
+/// plane**: the owner's rule for a body in bed, "без срезов". The neck,
+/// where the head is left out, and the tops of the arms beside it, end in
+/// flat faces toward the head of the bed -- the brown slabs a figure sunk
+/// under the eye showed either side of it. Through a whole breath, bare,
+/// dressed with a pack, and with the bed laid three ways: every face of the
+/// figure that faces the bed's head is behind the eye or hidden behind
+/// another box from it (`headward_faces_seen`), which is what no look can
+/// find; and at every look a sleeper can take -- all the way round, from
+/// straight down to straight up -- no corner of the near plane at the
+/// widest field the slider gives is inside a box, and no box is nearer the
+/// eye than that plane reaches.
+#[test]
+fn in_bed_no_look_finds_a_cut_end_and_no_box_comes_inside_the_near_plane() {
+    use primitive_shared::types::{BLOCK_AIR, BLOCK_STONE_AXE};
+    // `Camera::near_reach` at a hundred and twenty degrees.
+    const NEAR: f32 = 0.05;
+    let widest = 120f32.to_radians();
+    let reach = NEAR / (widest * 0.5).cos();
+    let mut wrong = Vec::new();
+    for outfit in [Outfit::BARE, dressed_with(BLOCK_AIR), dressed_with(BLOCK_STONE_AXE)] {
+        for head_yaw in [0.0f32, 1.1, -2.4] {
+            let own = PlayerState { yaw: head_yaw, ..me(Posture::Lying, outfit) };
+            let eye = eye_over(Posture::Lying, FEET, head_yaw).as_vec3();
+            let head = Vec3::new(head_yaw.cos(), 0.0, head_yaw.sin());
+            let mut body = OwnBody::new();
+            // A breath is five seconds (`player_pose::BREATHS_PER_SECOND`):
+            // looked at every half second of one, after a second to settle.
+            for frame in 0..360 {
+                let t = frame as f32 / 360.0;
+                let (look_yaw, pitch) = (t * std::f32::consts::TAU * 3.0, (t * 7.0).sin() * 1.5);
+                body.step(FRAME, &Moment { feet: FEET, look_yaw, pitch, on_ground: true, own: Some(&own), horse_yaw: None, oars_yaw: None, free_look: None, fov_y: widest });
+                body.leave_out_the_buried(FRAME, |_| false);
+                if frame < 60 || frame % 30 != 0 {
+                    continue;
+                }
+                let what = format!("{:?} head yaw {head_yaw} frame {frame}", outfit.worn);
+                let boxes = body.drawn_boxes(Vec3::ZERO);
+                assert!(!boxes.is_empty(), "{what}: no body");
+                for seen in headward_faces_seen(&boxes, eye, head).into_iter().take(3) {
+                    wrong.push(format!("{what}: {seen} is seen from the eye"));
+                }
+                for (part, c) in &boxes {
+                    let near = distance_to_box(c, eye);
+                    if near < reach + 0.01 {
+                        wrong.push(format!("{what}: part {part} is {near:.3} from the eye"));
+                    }
+                }
+                for yaw_step in 0..36 {
+                    for pitch_step in -11..=11 {
+                        let (yaw, pitch) = (yaw_step as f32 * 10f32.to_radians(), (pitch_step as f32 * 8.1).to_radians());
+                        let look = Vec3::new(yaw.cos() * pitch.cos(), pitch.sin(), yaw.sin() * pitch.cos());
+                        let right = look.cross(Vec3::Y).normalize();
+                        let up = right.cross(look);
+                        let (high, wide) = (NEAR * (widest * 0.5).tan(), NEAR * (widest * 0.5).tan() * VIEW_ASPECT);
+                        for (a, b) in [(-1.0, -1.0), (-1.0, 1.0), (1.0, -1.0), (1.0, 1.0), (0.0, 0.0)] {
+                            let corner = eye + look * NEAR + right * (wide * a) + up * (high * b);
+                            if let Some((part, _)) = boxes.iter().find(|(_, c)| distance_to_box(c, corner) == 0.0) {
+                                wrong.push(format!("{what}: looking {yaw:.2}/{pitch:.2}, the near plane is inside part {part}"));
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    wrong.dedup();
+    assert!(wrong.is_empty(), "{} faults in bed:\n{}", wrong.len(), wrong.iter().take(40).cloned().collect::<Vec<_>>().join("\n"));
+}
+
+/// **The heels the collider keeps out of walls are the figure's own back**
+/// (`primitive_shared::heels`): at the reference field, and at the default
+/// seventy, which stands the figure exactly as far back, the rearmost corner
+/// of every box but the arms is `HEELS_REACH` behind the eye on the feet and
+/// `HEELS_REACH_CROUCHED` crouched, none further across than
+/// `HEELS_HALF_SPAN`, and nothing behind the collider above `HEELS_HIGH`.
+/// The shared numbers are written down there, where the client's figure is
+/// not; this is what keeps them the figure's when the figure changes.
+#[test]
+fn the_heels_are_the_figure_s_own_back_at_the_reference_field() {
+    use primitive_shared::geometry::PLAYER_HALF_WIDTH;
+    use primitive_shared::heels::{HEELS_HALF_SPAN, HEELS_HIGH, HEELS_HIGH_CROUCHED, REFERENCE_FIELD};
+    for fov in [REFERENCE_FIELD, FOV] {
+        for (posture, crouched) in [(Posture::Standing, false), (Posture::Crouching, true)] {
+            for yaw in [0.0f32, 0.7, -2.4] {
+                let own = PlayerState { yaw, ..me(posture, Outfit::BARE) };
+                let mut body = OwnBody::new();
+                for _ in 0..60 {
+                    body.step(FRAME, &Moment { feet: FEET, look_yaw: yaw, pitch: -1.0, on_ground: true, own: Some(&own), horse_yaw: None, oars_yaw: None, free_look: None, fov_y: fov });
+                }
+                let heels = body.heels().expect("a figure on its feet has heels");
+                assert_eq!(heels.crouched, crouched);
+                assert!((heels.yaw - yaw).abs() < 1e-4, "the heels face {} where the figure faces {yaw}", heels.yaw);
+                let pose = body.pose().expect("a body");
+                let from = (body.drawn_feet().expect("a body") - FEET).as_vec3();
+                let (fx, fz) = (yaw.cos(), yaw.sin());
+                let (mut deepest, mut widest, mut highest) = (0.0f32, 0.0f32, 0.0f32);
+                for (part, corners) in crate::logic::player_model::first_person_boxes(pose, &body.seen_rig(), from) {
+                    if ARM_PARTS.contains(&part) {
+                        continue;
+                    }
+                    for c in corners {
+                        let behind = -(c.x * fx + c.z * fz);
+                        deepest = deepest.max(behind);
+                        if behind > PLAYER_HALF_WIDTH {
+                            widest = widest.max((c.x * -fz + c.z * fx).abs());
+                            highest = highest.max(c.y);
+                        }
+                    }
+                }
+                let what = format!("{posture:?} at {:.0} degrees facing {yaw}", fov.to_degrees());
+                assert!((deepest - heels.reach()).abs() < 2e-3, "{what}: the figure reaches {deepest} behind the eye, the heels {}", heels.reach());
+                assert!(widest <= HEELS_HALF_SPAN + 1e-3, "{what}: the figure is {widest} aside behind the collider");
+                let high = if crouched { HEELS_HIGH_CROUCHED } else { HEELS_HIGH };
+                assert!(highest <= high + 0.05, "{what}: the figure's back is {highest} up, the heels {high}");
+            }
+        }
+    }
+    // Off the feet, no heels: the collider is the square it always was.
+    for posture in [Posture::Sitting, Posture::Mounted, Posture::Crawling, Posture::Swimming] {
+        let (body, _) = settled(posture, Outfit::BARE, 0.0, -0.5, None);
+        assert_eq!(body.heels(), None, "{posture:?} has heels");
+    }
 }
 
 /// **Astride, the body faces the horse** however the eye looks -- a body
