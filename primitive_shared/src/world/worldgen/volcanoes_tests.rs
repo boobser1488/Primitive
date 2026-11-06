@@ -318,3 +318,205 @@ fn what_the_ice_and_the_fire_cost_a_chunk() {
         );
     }
 }
+
+/// `volcano_near` as it was before a column out of reach was refused early:
+/// every cell's volcano built (uncached here, through a map of the test's
+/// own), then the distance. Kept to hold the new one to it bit for bit.
+fn volcano_near_before(gen: &WorldGen, built: &mut std::collections::HashMap<(i32, i32), Option<Volcano>>, gx: i32, gz: i32) -> Option<(Volcano, f64)> {
+    if !gen.ice_and_fire() {
+        return None;
+    }
+    let cell = gen.volcano_cell();
+    let at = (gx.div_euclid(cell), gz.div_euclid(cell));
+    let volcano = (*built.entry(at).or_insert_with(|| place_volcano_before(gen, at.0, at.1)))?;
+    let d = (f64::from(gx) - volcano.x).hypot(f64::from(gz) - volcano.z);
+    if d >= VOLCANO_REACH {
+        return None;
+    }
+    let wobble = gen.fbm(&gen.ash_noise, f64::from(gx) + 1_103.0, f64::from(gz) + 4_409.0, 1.0 / CONE_WOBBLE_SPACING, 2);
+    let wobble = CONE_WOBBLE * wobble * smoothstep(volcano.radius * 0.1, volcano.radius * 0.35, d);
+    Some((volcano, d / (1.0 + wobble)))
+}
+
+/// `place_volcano` as it was, its tries searched inline: the new one asks
+/// `volcano_middle`, which must find the same middle.
+fn place_volcano_before(gen: &WorldGen, cell_x: i32, cell_z: i32) -> Option<Volcano> {
+    let cell = gen.volcano_cell();
+    let wrapped = gen.wrap_cell(cell_x, cell);
+    let salt = gen.seed.wrapping_add(0x7011_CA70);
+    if !hash2(wrapped, cell_z, salt).is_multiple_of(VOLCANO_SHARE) {
+        return None;
+    }
+    let pond = super::super::scale::EARTH_POND_CELL;
+    let margin = (VOLCANO_REACH.ceil() as i32).div_euclid(pond) + 1;
+    let play = (cell / pond - 2 * margin) as u32;
+    let middle = (0..VOLCANO_TRIES).find_map(|try_| {
+        let roll = hash2(wrapped, cell_z, salt ^ (0x9E37_79B9u32.wrapping_mul(try_ + 1)));
+        let px = (cell_x * cell / pond + margin + (roll % play) as i32) * pond + pond / 2;
+        let pz = (cell_z * cell / pond + margin + ((roll >> 16) % play) as i32) * pond + pond / 2;
+        (gen.margin_at(px, pz) > ARC_LINE && gen.polar_cap(px, pz) <= 0.0).then_some((px, pz))
+    });
+    assert_eq!(middle, gen.volcano_middle(cell_x, cell_z), "cell {cell_x},{cell_z}: the middle moved");
+    middle?;
+    gen.place_volcano(cell_x, cell_z)
+}
+
+/// `island_at` as it was, every candidate's group judged.
+fn island_at_before(gen: &WorldGen, gx: i32, gz: i32) -> Option<super::super::scale::Island> {
+    if !gen.ice_and_fire() {
+        return None;
+    }
+    let cell = super::super::scale::ISLAND_CELL;
+    let (cell_x, cell_z) = (gx.div_euclid(cell), gz.div_euclid(cell));
+    let candidate = gen.island_candidate(cell_x, cell_z)?;
+    let group = gen.island_group(cell_x, cell_z, candidate)?;
+    group.islands[..group.count]
+        .iter()
+        .map(|island| (*island, (f64::from(gx) - island.x).hypot(f64::from(gz) - island.z)))
+        .filter(|(island, d)| *d < island.radius * SHIELD_SPREAD)
+        .min_by(|a, b| a.1.total_cmp(&b.1))
+        .map(|(island, _)| island)
+}
+
+/// The columns the identity is held on: spread over the whole planet in an
+/// order that keeps no cell warm, and then packed round every volcano and
+/// island group the spread found -- inside, at and past the reach the early
+/// refusal is drawn at, which is where a wrong bound would show.
+fn identity_columns(gen: &WorldGen, spread: u32) -> Vec<(i32, i32)> {
+    let lap = gen.circumference().expect("a planet");
+    let unit = |i: u32, salt: u32| f64::from(hash2(i as i32, 77, salt) % 1_000_000) / 1_000_000.0;
+    let mut columns: Vec<(i32, i32)> = (0..spread)
+        .map(|i| ((unit(i, 1) * f64::from(lap)) as i32, ((unit(i, 2) - 0.5) * f64::from(lap) * 0.5) as i32))
+        .collect();
+    // Cells, so each volcano and group is met once; sorted, so the places
+    // packed round do not hang on a hash map's order.
+    let (cell, island_cell) = (gen.volcano_cell(), super::super::scale::ISLAND_CELL);
+    let mut cells: Vec<(i32, i32)> = columns.iter().map(|&(x, z)| (x.div_euclid(cell), z.div_euclid(cell))).collect();
+    let mut island_cells: Vec<(i32, i32)> =
+        columns.iter().map(|&(x, z)| (x.div_euclid(island_cell), z.div_euclid(island_cell))).collect();
+    for list in [&mut cells, &mut island_cells] {
+        list.sort_unstable();
+        list.dedup();
+    }
+    let mut around: Vec<(f64, f64, f64)> = cells
+        .iter()
+        .filter_map(|&(cx, cz)| gen.volcano_middle(cx, cz).and_then(|_| gen.place_volcano(cx, cz)))
+        .map(|v| (v.x, v.z, VOLCANO_REACH))
+        .take(20)
+        .collect();
+    // An island group: round its centre out past the reach it is refused
+    // at, and round each of its islands out past its shield.
+    for &(cx, cz) in &island_cells {
+        let Some(c) = gen.island_candidate(cx, cz) else { continue };
+        let Some(group) = gen.island_group(cx, cz, c) else { continue };
+        around.push((f64::from(c.0), f64::from(c.1), super::super::scale::island_group_reach(c.2)));
+        around.extend(group.islands[..group.count].iter().map(|i| (i.x, i.z, i.radius * SHIELD_SPREAD)));
+        if around.len() > 60 {
+            break;
+        }
+    }
+    for (n, &(x, z, reach)) in around.iter().enumerate() {
+        for i in 0..300u32 {
+            let k = n as u32 * 1_000 + i;
+            let angle = unit(k, 3) * std::f64::consts::TAU;
+            let out = reach * (0.2 + 1.0 * unit(k, 4));
+            columns.push(((x + angle.cos() * out).round() as i32, (z + angle.sin() * out).round() as i32));
+        }
+    }
+    columns
+}
+
+/// **A column refused early reads the volcanoes and the islands it read
+/// before**, bit for bit: `volcano_near` and `island_at` against their old
+/// selves on a small cylinder, a small globe and the Earth-sized globe a new
+/// world is made on. Every volcanic answer -- the ground, the cover, the
+/// rock, the surface -- is read through those two, so they are the whole
+/// of what the early refusal could have moved.
+#[test]
+fn a_column_refused_early_reads_the_volcanoes_and_islands_it_read_before() {
+    use super::super::{Edition, PlanetSize, Preset, Zone};
+    let worlds = [
+        ("a small cylinder", iced(1337), 6_000),
+        ("a small globe", WorldGen::planet_only(1337, Preset::Normal, Zone::Temperate, PlanetSize::Small).in_edition(Edition::NEWEST), 6_000),
+        ("the Earth", WorldGen::planet_only(4242, Preset::Normal, Zone::Temperate, PlanetSize::Earth).in_edition(Edition::NEWEST), 6_000),
+    ];
+    let mut all_shields = 0;
+    for (name, gen, spread) in worlds {
+        let columns = identity_columns(&gen, spread);
+        let mut built = std::collections::HashMap::new();
+        let (mut volcanic, mut shields) = (0, 0);
+        // The new answers on a fresh thread, so its caches start cold as a
+        // new world's do.
+        let new: Vec<_> = std::thread::scope(|scope| {
+            scope.spawn(|| columns.iter().map(|&(x, z)| (gen.volcano_near(x, z), gen.island_at(x, z))).collect()).join().unwrap()
+        });
+        for (&(x, z), (near, island)) in columns.iter().zip(new) {
+            let before = volcano_near_before(&gen, &mut built, x, z);
+            assert_eq!(
+                near.map(|(v, d)| (v, d.to_bits())),
+                before.map(|(v, d)| (v, d.to_bits())),
+                "{name}: the volcano near {x},{z} moved"
+            );
+            assert_eq!(island, island_at_before(&gen, x, z), "{name}: the island at {x},{z} moved");
+            volcanic += usize::from(near.is_some());
+            shields += usize::from(island.is_some());
+        }
+        println!("{name}: {} columns, {volcanic} by a volcano, {shields} on a shield", columns.len());
+        assert!(volcanic > 100, "{name}: {volcanic} columns by a volcano are too few to prove anything");
+        all_shields += shields;
+    }
+    // The small planets may have no ocean island to stand on; the Earth has.
+    assert!(all_shields > 100, "{all_shields} columns on a shield are too few to prove anything");
+}
+
+/// **What `volcanic_ground` costs a column of the overview**, piece by
+/// piece, on the Earth-sized globe a new world is made on: every eighth
+/// row of the orbit's 256 by 128 grid, each column read as
+/// `overview_cell` reads it (its slow fields exact), on one thread. The
+/// volcano and the shield are timed first, cold, as the overview meets
+/// them. Run with `--profile quick` and `--nocapture`.
+#[test]
+#[ignore = "a measurement: run it with --profile quick"]
+fn what_volcanic_ground_costs_a_column_of_the_overview() {
+    use std::time::Instant;
+    let gen = WorldGen::planet_only(4242, super::super::Preset::Normal, super::super::Zone::Temperate, super::super::PlanetSize::Earth)
+        .in_edition(super::super::Edition::for_new_worlds());
+    let lap = gen.lap().expect("a planet");
+    let (columns, rows) = (256usize, 128usize);
+    let (mut laid, mut glacial, mut shield, mut near, mut whole) = (0.0, 0.0, 0.0, 0.0, 0.0);
+    let (mut cells, mut in_reach) = (0, 0);
+    for row in (0..rows).step_by(8) {
+        for column in 0..columns {
+            let latitude = 90.0 - (row as f64 + 0.5) * 180.0 / rows as f64;
+            let longitude = -180.0 + (column as f64 + 0.5) * 360.0 / columns as f64;
+            let (px, pz) = gen.column_at(lap, latitude, longitude);
+            gen.with_exact_slow(px, pz, || {
+                let clock = Instant::now();
+                let (ground, _) = gen.laid_land(px, pz);
+                laid += clock.elapsed().as_secs_f64();
+                let clock = Instant::now();
+                let ground = gen.glacial_ground(px, pz, ground);
+                glacial += clock.elapsed().as_secs_f64();
+                let clock = Instant::now();
+                std::hint::black_box(gen.island_shield(px, pz, ground));
+                shield += clock.elapsed().as_secs_f64();
+                let clock = Instant::now();
+                in_reach += usize::from(gen.volcano_near(px, pz).is_some());
+                near += clock.elapsed().as_secs_f64();
+                let clock = Instant::now();
+                std::hint::black_box(gen.volcanic_ground(px, pz, ground));
+                whole += clock.elapsed().as_secs_f64();
+                cells += 1;
+            });
+        }
+    }
+    let per = |t: f64| t * 1000.0 / f64::from(cells);
+    println!(
+        "[volcanic] {cells} columns, {in_reach} by a volcano | ms a column: laid {:.3} glacial {:.3} | shield (cold) {:.3} volcano (cold) {:.3} | volcanic_ground (warm) {:.3}",
+        per(laid),
+        per(glacial),
+        per(shield),
+        per(near),
+        per(whole)
+    );
+}
