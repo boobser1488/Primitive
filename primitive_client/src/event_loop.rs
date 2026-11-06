@@ -1118,14 +1118,20 @@ pub(crate) fn run(
                                 if world.scale == primitive_shared::worldgen::Scale::Planet
                                     && world.preset != primitive_shared::worldgen::Preset::Test
                                 {
-                                    let mut orbit = ui::orbit::Orbit::new(
+                                    // Read back from the world's folder, not
+                                    // from the planet, after the first time
+                                    // (`Orbit::kept_in`) -- and on one core
+                                    // while it is not (`yield_to_load`).
+                                    let mut orbit = ui::orbit::Orbit::kept_in(
                                         index,
                                         world.seed.unwrap_or(settings.singleplayer_seed),
                                         world.preset,
                                         world.zone,
                                         world.planet,
                                         crate::logic::worlds::edition_of(&world.directory),
+                                        Some(world.directory.clone()),
                                     );
+                                    orbit.yield_to_load();
                                     orbit.picked = world.landing.map(|(lat, lon)| (lat as f32, lon as f32));
                                     menu.orbit = Some(orbit);
                                 }
@@ -1154,6 +1160,11 @@ pub(crate) fn run(
                         }
                         if pending_connect.is_none() {
                             if let Some(world) = worlds.get(index).cloned() {
+                                // The globe still forming gives the server
+                                // the cores it is about to lay the world on.
+                                if let Some(orbit) = &menu.orbit {
+                                    orbit.yield_to_load();
+                                }
                                 menu.begin_connecting(world.name.clone());
                                 last_attempt = Attempt::Singleplayer(index);
                                 worlds.mark_played(index);
@@ -1218,13 +1229,14 @@ pub(crate) fn run(
                                 if menu.world_scale == primitive_shared::worldgen::Scale::Planet
                                     && menu.world_preset != primitive_shared::worldgen::Preset::Test
                                 {
-                                    menu.orbit = Some(ui::orbit::Orbit::new(
+                                    menu.orbit = Some(ui::orbit::Orbit::kept_in(
                                         index,
                                         seed,
                                         menu.world_preset,
                                         menu.world_zone,
                                         menu.world_planet,
                                         menu.new_world_edition,
+                                        worlds.get(index).map(|world| world.directory.clone()),
                                     ));
                                     menu.open(Screen::Orbit);
                                 }

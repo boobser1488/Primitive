@@ -1159,6 +1159,29 @@ fn the_great_rivers_are_the_same_whoever_builds_them_and_in_any_order() {
     assert!(a == b, "two builds of one planet's great rivers differ");
 }
 
+/// **The great rivers are the same on one thread and on every core**, and
+/// on three, which shares the runs out unevenly: they are read on every
+/// core since a world reopened waited on them under its first chunk
+/// (`trunks::great_river_threads`), and handed out a run at a time to
+/// whichever thread is free (`in_parallel_on`). Neither may move a river --
+/// on the globe as well, whose lattice is read in longitude.
+#[test]
+fn the_great_rivers_are_the_same_on_one_thread_and_on_every_core() {
+    let on = |threads: usize, edition: Edition| {
+        std::thread::spawn(move || {
+            super::super::trunks::GREAT_RIVER_THREADS.with(|t| t.set(Some(threads)));
+            drained_in(77, edition).drainage_fresh()
+        })
+        .join()
+        .unwrap()
+    };
+    for edition in [Edition::Catchments, Edition::Globe] {
+        let one = on(1, edition);
+        assert!(one == on(3, edition), "three threads drew other great rivers than one ({edition:?})");
+        assert!(one == on(8, edition), "eight threads drew other great rivers than one ({edition:?})");
+    }
+}
+
 /// **The worst a chunk waits on a drainage region, riding across region
 /// borders**: a rider at ten times a horse's gallop (`horse::GALLOP`, eleven
 /// blocks a second) along the temperate row, from a kilometre short of one

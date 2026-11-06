@@ -2181,12 +2181,21 @@ impl WorldGen {
     /// they are made. The threads share the batch out as `planet_overview`
     /// shares the rows.
     pub fn planet_overview_rows(&self, columns: usize, rows: usize, which: &[usize]) -> Option<Vec<PlanetCell>> {
+        self.planet_overview_rows_on(columns, rows, which, 0)
+    }
+
+    /// `planet_overview_rows` on at most `threads` threads, nought for one a
+    /// core: for the view from orbit while a world is opened under it, which
+    /// gives the server the rest (`Orbit::yield_to_load`). The cells are the
+    /// same on any number.
+    pub fn planet_overview_rows_on(&self, columns: usize, rows: usize, which: &[usize], threads: usize) -> Option<Vec<PlanetCell>> {
         let lap = self.lap()?;
         let (columns, rows) = (columns.max(1), rows.max(1));
         if which.is_empty() {
             return Some(Vec::new());
         }
-        let threads = std::thread::available_parallelism().map_or(1, |n| n.get()).min(which.len());
+        let cores = std::thread::available_parallelism().map_or(1, |n| n.get());
+        let threads = if threads == 0 { cores } else { threads.min(cores) }.min(which.len());
         let band = which.len().div_ceil(threads);
         let mut cells = vec![None; columns * which.len()];
         std::thread::scope(|scope| {

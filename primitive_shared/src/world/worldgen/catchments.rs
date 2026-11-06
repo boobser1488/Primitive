@@ -393,26 +393,57 @@ pub(super) fn build_threads() -> usize {
         .clamp(1, 4)
 }
 
-/// `ask` of every item, on `build_threads` threads, in the items' order.
-/// What each thread's caches held changes no answer: every question asked
-/// here reads the slow fields exactly (`with_exact_slow_forgotten`).
+/// `in_parallel_on` on `build_threads` threads: the tests' maps.
+#[cfg(test)]
 pub(super) fn in_parallel<T: Sync, R: Send>(items: &[T], ask: impl Fn(&T) -> R + Sync) -> Vec<R> {
-    let threads = build_threads();
+    in_parallel_on(items, build_threads(), ask)
+}
+
+/// `ask` of every item, on `threads` threads, in the items' order. What
+/// each thread's caches held changes no answer: every question asked here
+/// reads the slow fields exactly (`with_exact_slow_forgotten`).
+///
+/// **A run of `RUN` items at a time, to whichever thread is free**, not a
+/// fixed share each. The items come in rows, pole to pole, and the share
+/// was a contiguous slice: on two threads the planet's great rivers were
+/// its northern half on one and its southern on the other, and on four the
+/// two polar quarters -- ice, a question answered at once -- finished while
+/// the two middle ones read every continent. A run is still neighbours
+/// along a row, which share a thread's memory of the last column and tile;
+/// `seam::read_seam_cells` hands out its cells the same way, for the same
+/// reason. The answers are put back in the items' order, and no answer
+/// depends on which thread asked it
+/// (`the_great_rivers_are_the_same_on_one_thread_and_on_every_core`).
+pub(super) fn in_parallel_on<T: Sync, R: Send>(items: &[T], threads: usize, ask: impl Fn(&T) -> R + Sync) -> Vec<R> {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    const RUN: usize = 32;
+    let threads = threads.min(items.len().div_ceil(RUN));
     if threads <= 1 || items.len() < 64 {
         return items.iter().map(&ask).collect();
     }
-    let share = items.len().div_ceil(threads);
-    std::thread::scope(|scope| {
-        let ask = &ask;
-        let parts: Vec<_> = items
-            .chunks(share)
-            .map(|part| scope.spawn(move || part.iter().map(ask).collect::<Vec<R>>()))
+    let next = AtomicUsize::new(0);
+    let runs: Vec<(usize, Vec<R>)> = std::thread::scope(|scope| {
+        let (ask, next) = (&ask, &next);
+        let parts: Vec<_> = (0..threads)
+            .map(|_| {
+                scope.spawn(move || {
+                    let mut mine = Vec::new();
+                    loop {
+                        let from = next.fetch_add(RUN, Ordering::Relaxed);
+                        if from >= items.len() {
+                            break;
+                        }
+                        mine.push((from, items[from..(from + RUN).min(items.len())].iter().map(ask).collect::<Vec<R>>()));
+                    }
+                    mine
+                })
+            })
             .collect();
-        parts
-            .into_iter()
-            .flat_map(|part| part.join().expect("a drainage thread"))
-            .collect()
-    })
+        parts.into_iter().flat_map(|part| part.join().expect("a drainage thread")).collect()
+    });
+    let mut runs = runs;
+    runs.sort_unstable_by_key(|(from, _)| *from);
+    runs.into_iter().flat_map(|(_, run)| run).collect()
 }
 
 /// Where a column stands to the nearest channel of the network.
@@ -739,7 +770,19 @@ impl WorldGen {
             .flat_map(|k| (0..SIDE).map(move |i| (i, k)))
             .map(|(i, k)| self.node_position(x0 + i, z0 + k))
             .collect();
-        let mut nodes = in_parallel(&places, |&(x, z)| {
+        // **The first region a process builds is read on every core**: it is
+        // the one under the spawn, which a new world's spawn search builds
+        // with nothing else running and a reopened world's first chunks all
+        // wait on, every chunk worker blocked on its slot. Half the machine
+        // (`build_threads`) is for the regions after, built ahead of a
+        // player while the chunk workers make the country already built.
+        static FIRST_BUILT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+        let threads = if FIRST_BUILT.swap(true, std::sync::atomic::Ordering::Relaxed) {
+            build_threads()
+        } else {
+            std::thread::available_parallelism().map_or(1, |n| n.get())
+        };
+        let mut nodes = in_parallel_on(&places, threads, |&(x, z)| {
             let gx = (x.round() as i64).rem_euclid(i64::from(circumference)) as i32;
             // **The slow fields read exactly at the node**, not blended
             // off their tiles: a region's window is twenty kilometres a
