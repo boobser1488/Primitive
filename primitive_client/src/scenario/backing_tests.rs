@@ -444,9 +444,20 @@ fn backing_into_a_corner_a_step_a_slab_a_shelter_and_furniture_goes_into_none_of
 /// the frames `dig` takes to break `cell` from where the player stands --
 /// a block in front at the shins, or the one under the feet -- and what
 /// share of a look straight down the body covered at its most.
+///
+/// **Aimed a hair ahead of the eye, never behind it** -- along +X, the way
+/// every case here faces. The figure's heels
+/// keep a player with the back to a wall half a block off it
+/// (`primitive_shared::heels`), so the cell underfoot there has its middle a
+/// twentieth *behind* the eye -- and a look at a point behind the plumb line
+/// is a look turned round to face back, which the body then turned to over
+/// the dig, swinging the torso round the feet: 0.02 "moved", by a turn and
+/// not by a blow. The same in the open at the same spot in its cell
+/// (`open-edge`), before and after the heels alike.
 fn torso_through_a_dig(s: &mut Scenario, cell: (i32, i32, i32)) -> (f32, usize) {
+    let across = (f64::from(cell.0) + 0.5).max(s.feet().x + 0.05).min(f64::from(cell.0) + 0.95);
     let found = [0.5f64, 0.3, 0.7].into_iter().any(|up| {
-        s.look_at(DVec3::new(f64::from(cell.0) + 0.5, f64::from(cell.1) + up, f64::from(cell.2) + 0.5));
+        s.look_at(DVec3::new(across, f64::from(cell.1) + up, f64::from(cell.2) + 0.5));
         s.frame();
         s.aimed().map(|(at, _)| at) == Some(cell)
     });
@@ -496,7 +507,7 @@ fn breaking_a_block_in_front_or_underfoot_never_moves_the_body_at_a_wall_or_in_t
     // A wall three high across the field at x0, and the open twenty blocks on.
     s.fill((x0, g + 1, z - 3), (x0, g + 3, z + 3), t::BLOCK_STONE);
     let mut failures = Vec::new();
-    for (place, feet_x) in [("open", f64::from(x0 + 20) + 0.5), ("wall", f64::from(x0 + 1) + primitive_shared::geometry::PLAYER_HALF_WIDTH as f64 + 0.01)] {
+    for (place, feet_x) in [("open", f64::from(x0 + 20) + 0.5), ("open-edge", f64::from(x0 + 20) + 0.548), ("wall", f64::from(x0 + 1) + primitive_shared::geometry::PLAYER_HALF_WIDTH as f64 + 0.01)] {
         let under = (feet_x.floor() as i32, g, z);
         let ahead = (under.0 + 1, g + 1, z);
         s.build(&[(ahead, t::BLOCK_DIRT)]);
