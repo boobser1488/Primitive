@@ -357,6 +357,19 @@ pub enum Notice {
     BarrelHoldsWhey,
     /// Refused: rennet into a barrel with no milk in it.
     RennetWantsMilk,
+    // ---- appended: the mortar (`mortar`) ----
+    /// Refused: what is in the hand is nothing a pestle makes anything of.
+    MortarWillNotGrind,
+    /// Refused: four handfuls are in the bowl, which is all it holds.
+    MortarFull,
+    /// Refused: another thing is in the bowl, and two pounded together is
+    /// a mess nobody asked for.
+    MortarHoldsOther,
+    /// Refused: what is in the bowl is paste, and comes out before anything
+    /// goes in.
+    MortarTakePasteFirst,
+    /// News: the last stroke went home and the bowl is paste.
+    MortarGround,
 }
 
 impl Notice {
@@ -542,6 +555,11 @@ impl Notice {
         Notice::JugFullOfMilk,
         Notice::BarrelHoldsWhey,
         Notice::RennetWantsMilk,
+        Notice::MortarWillNotGrind,
+        Notice::MortarFull,
+        Notice::MortarHoldsOther,
+        Notice::MortarTakePasteFirst,
+        Notice::MortarGround,
     ];
 
     /// Whether this is news rather than a refusal: said the same way, but
@@ -676,7 +694,7 @@ mod tests {
         // append one** -- that is the whole check, and a notice appended
         // to the enum and forgotten in `ALL` is a notice the client is
         // never asked to have words for.
-        assert_eq!(Notice::ALL.len(), Notice::RennetWantsMilk as usize + 1);
+        assert_eq!(Notice::ALL.len(), Notice::MortarGround as usize + 1);
         for (i, notice) in Notice::ALL.iter().enumerate() {
             assert_eq!(*notice as usize, i, "{notice:?} is out of place in `ALL`");
         }

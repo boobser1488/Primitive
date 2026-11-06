@@ -2055,6 +2055,11 @@ async fn read_loop(
                 crate::crouch(&handle, down);
             }
 
+            // A paste dropped on a garment in the pack (`acts::grinding`).
+            ClientMessage::Dye { paste, garment } => {
+                crate::dye_garment(&ctx, &handle, paste as usize, garment as usize);
+            }
+
             // A hare carried home and cut in the pack (`butcher_in_pack`).
             ClientMessage::ButcherInPack { carcass, blade } => {
                 crate::butcher_in_pack(&ctx, &handle, carcass as usize, blade as usize);
@@ -2240,6 +2245,8 @@ fn barred_while_downed(msg: &ClientMessage) -> bool {
         | ClientMessage::ButcherInPack { .. }
         // ...nor drives a cleaver into a table or wrenches one out.
         | ClientMessage::Cleaver { .. }
+        // ...nor works dye into a tunic: two hands and a bowl's worth of it.
+        | ClientMessage::Dye { .. }
         | ClientMessage::Digging { .. }
         | ClientMessage::OpenStation { .. }
         | ClientMessage::StationBegin { .. }

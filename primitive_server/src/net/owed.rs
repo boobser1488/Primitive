@@ -200,6 +200,9 @@ fn kind_of(message: &ServerMessage) -> Kind {
         // A whistle heard late is a whistle from somewhere the friend has
         // walked on from: an event, and dropped like one.
         | M::Whistled { .. }
+        // ...and a stroke of a pestle heard late is a stroke already over:
+        // the bowl's state is the block, which is resent on its own.
+        | M::Pounded { .. }
         | M::Caught { .. }
         | M::RackRefused { .. }
         | M::Lightning { .. }

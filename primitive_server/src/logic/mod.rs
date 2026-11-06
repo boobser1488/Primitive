@@ -70,6 +70,7 @@ pub mod lightning;
 #[cfg(feature = "mods")]
 #[cfg(feature = "mods")]
 pub mod mods;
+pub mod mortars;
 pub mod pits;
 pub mod plugins;
 pub mod profiles;

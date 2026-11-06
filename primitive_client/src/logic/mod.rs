@@ -53,6 +53,7 @@ pub mod inventory;
 pub mod map;
 pub mod menu_scene;
 pub mod mining;
+pub mod mortar;
 #[cfg(test)]
 mod model_overlap;
 #[cfg(test)]

@@ -3272,6 +3272,9 @@ pub(crate) fn run(
                         &mut bleed_in,
                         &mut debug_stats,
                     );
+                    // The pestles, a frame on: crumbs and a knock where one
+                    // pressed down (`logic::mortar::step`).
+                    logic::mortar::step(&mut chunks, dt, &mut particles, &audio);
                     debug_stats.split(10);
                     // The eye of a body that is sitting or lying is not at
                     // standing height: see `logic::posture`. Only the view
@@ -4066,7 +4069,11 @@ pub(crate) fn run(
                         // thirty a second tips in steps, and a picture let go
                         // on a frame that was not rebuilt stays a frame too
                         // long over the logs that replaced it.
-                        | entities.falls.step(now, |pos| chunks.mesh_on_screen(pos));
+                        | entities.falls.step(now, |pos| chunks.mesh_on_screen(pos))
+                        // ...and every frame a pestle is moving: a stroke
+                        // drawn at the clock's thirty a second goes round the
+                        // bowl in jerks (`logic::mortar`).
+                        | chunks.mortars.moving();
                     // How long the moving geometry has stood as it is. What a
                     // chest's lid swings by on the frame it is rebuilt: it is
                     // drawn on this clock, so it moves on this clock, and the

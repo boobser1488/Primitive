@@ -100,7 +100,7 @@ pub(crate) use events::*;
 pub(crate) use saving::*;
 pub use tick::*;
 pub(crate) use acts::{
-    breaking::*, burning::*, calls::*, chests::*, corpses::*, creatures::*, fishing::*, hands::*, sleep::*,
+    breaking::*, burning::*, calls::*, chests::*, corpses::*, creatures::*, fishing::*, grinding::*, hands::*, sleep::*,
     trail::*, vitals::*, wearing::*,
 };
 pub use acts::crafting::*;
@@ -427,6 +427,9 @@ pub struct Context {
     /// How far along each burning hearth is. Not saved: see
     /// `logic::smelting`.
     pub smelting: std::sync::Mutex<smelting::Smelting>,
+    /// How many strokes each mortar being pounded has had. Not saved: see
+    /// `logic::mortars`.
+    pub mortars: std::sync::Mutex<logic::mortars::Mortars>,
     /// Native mods. One mutex around the host for the reason the
     /// plugins have one: a hook is short, and two mods running
     /// concurrently would make every mod author reason about data races
@@ -3020,6 +3023,7 @@ fn build_context_keyed(
         walls: std::sync::Mutex::new(wet_walls),
         caches: std::sync::Mutex::new(buried),
         smelting: std::sync::Mutex::new(smelting::Smelting::new()),
+        mortars: std::sync::Mutex::new(logic::mortars::Mortars::new()),
         #[cfg(feature = "mods")]
         mods: std::sync::Mutex::new(mods::ModHost::new()),
         rust: rustmod::ServerHooks::build(options.rust_mods.unwrap_or(rustmod::RustModSet::empty())),

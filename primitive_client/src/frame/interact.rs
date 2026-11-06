@@ -276,6 +276,17 @@ pub fn right_click_on_the_world(
 ) {
     let aimed = aimed_block(chunks, camera);
     let mut claim = use_gesture(aimed.map(|(_, block)| block), held);
+    // **A bowl of raw handfuls with an empty hand is the pestle's**, and the
+    // pestle is worked from the hands' frame while the button is held
+    // (`frame::hands`, `Hand::pound`): a click here would be a second stroke
+    // on top of the one the hands sent this frame. Crouched it is not -- the
+    // click takes the handfuls back out (`mortar::gesture`).
+    if held.is_none()
+        && !player.crouched
+        && aimed.is_some_and(|(_, block)| primitive_shared::mortar::contents(block).is_some_and(|c| !c.ground))
+    {
+        return;
+    }
     // **The cleaver into the butcher's table, and out of it: the modifier
     // and the click at the table** (`butchery::CLEAVER_IN`) -- with the
     // cleaver in hand at a table with none in it, or with anything at a

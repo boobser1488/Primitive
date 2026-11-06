@@ -14020,6 +14020,50 @@ pub const BLOCKS: &[BlockDef] = &[
         propped: true,
         ..COBBLE_ROW
     },
+    // **The mortar** (`mortar`): a hollowed stone and its pestle, drawn as a
+    // model (`mesh::mortar_block`), a whole cell to the collider for the
+    // cache's reason above. Broken by hand in a moment -- it is lifted, not
+    // quarried -- and heavy, because it is a stone: six kilograms is why it
+    // stays where the camp is. One to a slot for the same reason. The loaded
+    // one is the same stone with something in it, and gives the empty one
+    // back (its contents spill beside it, `mortar::spilled`).
+    BlockDef {
+        id: crate::mortar::BLOCK_MORTAR_BOWL,
+        name: "mortar_bowl",
+        thickness: LAYERS_PER_BLOCK,
+        opacity: 0,
+        hardness: Some(0.8),
+        needs: Tier::Hand,
+        work: Work::Any,
+        drop: Some(crate::mortar::BLOCK_MORTAR_BOWL),
+        weight: 6.0,
+        stack: ONE,
+        placeable: true,
+        propped: true,
+        ..COBBLE_ROW
+    },
+    BlockDef {
+        id: crate::mortar::BLOCK_MORTAR_LOADED,
+        name: "mortar_loaded",
+        thickness: LAYERS_PER_BLOCK,
+        opacity: 0,
+        hardness: Some(0.8),
+        needs: Tier::Hand,
+        work: Work::Any,
+        drop: Some(crate::mortar::BLOCK_MORTAR_BOWL),
+        weight: 6.0,
+        stack: ONE,
+        placeable: false,
+        propped: true,
+        ..COBBLE_ROW
+    },
+    // ...and the six dyes it pounds (`dye`): a bowlful of paste, light.
+    BlockDef { id: crate::mortar::BLOCK_DYE_OCHRE, name: "dye_ochre", drop: Some(crate::mortar::BLOCK_DYE_OCHRE), weight: 0.1, ..ITEM_ROW },
+    BlockDef { id: crate::mortar::BLOCK_DYE_BLACK, name: "dye_black", drop: Some(crate::mortar::BLOCK_DYE_BLACK), weight: 0.1, ..ITEM_ROW },
+    BlockDef { id: crate::mortar::BLOCK_DYE_BLUE, name: "dye_blue", drop: Some(crate::mortar::BLOCK_DYE_BLUE), weight: 0.1, ..ITEM_ROW },
+    BlockDef { id: crate::mortar::BLOCK_DYE_YELLOW, name: "dye_yellow", drop: Some(crate::mortar::BLOCK_DYE_YELLOW), weight: 0.1, ..ITEM_ROW },
+    BlockDef { id: crate::mortar::BLOCK_DYE_BROWN, name: "dye_brown", drop: Some(crate::mortar::BLOCK_DYE_BROWN), weight: 0.1, ..ITEM_ROW },
+    BlockDef { id: crate::mortar::BLOCK_DYE_RED, name: "dye_red", drop: Some(crate::mortar::BLOCK_DYE_RED), weight: 0.1, ..ITEM_ROW },
     BlockDef { id: BLOCK_PEMMICAN, name: "pemmican", drop: Some(BLOCK_PEMMICAN), weight: 0.15, ..ITEM_ROW },
     // The two barks and what the one is cooked into.
     BlockDef { id: BLOCK_BIRCH_BARK, name: "birch_bark", drop: Some(BLOCK_BIRCH_BARK), weight: 0.1, ..ITEM_ROW },

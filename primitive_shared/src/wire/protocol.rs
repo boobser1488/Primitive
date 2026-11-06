@@ -853,7 +853,17 @@ pub type PlayerId = u64;
 /// (`rack::HANGING`): a 91 client would draw a smokehouse's ridge hung with
 /// sods. No message changed shape. It was 91 on its own branch, built
 /// beside the dairy's 91; the dairy went in first and took that number.
-pub const PROTOCOL_VERSION: u32 = 92;
+///
+/// **93: the mortar and the dyes** -- `ClientMessage::Dye` appended (a paste
+/// dropped on a garment, two slots) and `ServerMessage::Pounded` appended (a
+/// stroke of the pestle counted at a mortar, sent to everybody near it), and
+/// five notices appended to `Notice` after the dairy's (`MortarWillNotGrind`
+/// to `MortarGround`). The mortar, its loaded kind and the six dyes are ids
+/// 958 to 965, and a wool or cloth garment's variant now carries its dye
+/// (`dye`), which a 92 server calls an invented id; a 92 client reads either
+/// message as a variant it has never heard of. It was 93 on its own branch
+/// from the start, beside the dairy's 91 and the smoke's 92.
+pub const PROTOCOL_VERSION: u32 = 93;
 
 /// The longest frame a server reads from a client once the line is sealed.
 ///
@@ -3056,6 +3066,18 @@ pub enum ClientMessage {
     Crouch {
         down: bool,
     },
+    /// **"Dye the garment in `garment` with the paste in `paste`"** -- a
+    /// paste dropped on a garment in the pack (`dye`). Appended on
+    /// ninety-three.
+    ///
+    /// Two slots and nothing else, on `SealJug`'s terms: which colour, how
+    /// many pastes it soaks up and whether the garment takes a dye at all are
+    /// read off the server's own copy of the pack (`dye::apply`), so a client
+    /// naming a colour could not dye leather or dye for nothing.
+    Dye {
+        paste: u8,
+        garment: u8,
+    },
 }
 
 /// Messages the server sends to the client.
@@ -4088,6 +4110,22 @@ pub enum ServerMessage {
         by: PlayerId,
         at: (f64, f64, f64),
     },
+    /// **A stroke of the pestle went home in the mortar at `at`**: `done`
+    /// strokes of the `of` the bowl wants (`mortar::Contents::strokes_needed`).
+    /// Sent to everybody who has the chunk, the one pounding included, on
+    /// every stroke the server counts. Appended on ninety-three.
+    ///
+    /// **Its own message because the strokes are not in the block**
+    /// (`mortar`'s module note: no bits left), and a client watching somebody
+    /// else pound has to see the pestle go round and the leaves go to pulp
+    /// in step with the work -- not a bowl of leaves that turns to paste all
+    /// at once on the last stroke. The client moves the pestle on it, throws
+    /// the crumbs and plays the knock (`logic::mortar`).
+    Pounded {
+        at: (i32, i32, i32),
+        done: u8,
+        of: u8,
+    },
 }
 
 impl ClientMessage {
@@ -4197,6 +4235,7 @@ impl ClientMessage {
             | ClientMessage::PickUp { .. }
             // Slots in the pack, not places in the world.
             | ClientMessage::SealJug { .. }
+            | ClientMessage::Dye { .. }
             | ClientMessage::BreakSeal { .. }
             | ClientMessage::ButcherInPack { .. }
             // The door and the server's windows: names, keys and fields.
@@ -4296,6 +4335,8 @@ impl ServerMessage {
                     near_block(&mut float.0, float.2);
                 }
             }
+            // A stroke at a mortar: where the pestle and the crumbs are.
+            ServerMessage::Pounded { at, .. } => near_block(&mut at.0, at.2),
             ServerMessage::Landmarks { spawn, bags } => {
                 near_block(&mut spawn.0, spawn.2);
                 for bag in bags {

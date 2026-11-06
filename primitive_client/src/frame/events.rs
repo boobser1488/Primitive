@@ -1933,6 +1933,7 @@ pub fn on_mouse_button(
                         from: from as u8,
                         jug: jug as u8,
                     },
+                    Intent::Dye { paste, garment } => ClientMessage::Dye { paste: paste as u8, garment: garment as u8 },
                     Intent::BreakSeal(slot) => ClientMessage::BreakSeal { slot: slot as u8 },
                     Intent::Butcher { carcass, blade } => ClientMessage::ButcherInPack {
                         carcass: carcass as u8,

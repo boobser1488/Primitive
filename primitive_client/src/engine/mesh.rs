@@ -2612,6 +2612,8 @@ pub(crate) fn drawn_as_model(id: BlockId) -> bool {
         // ...and a cache's bundle or pot, a model narrower than its cell
         // (`cache_block`): the walls of its hole show round it.
         || primitive_shared::cache::is_holder(id)
+        // ...and a mortar, a bowl narrower than its cell (`mortar_block`).
+        || primitive_shared::mortar::is_mortar(id)
         // ...and a campfire, a ring of stones with gaps between them
         // (`campfire_block`): a wall beside it shows between the stones,
         // and the slab it used to be hid the foot of that wall.
@@ -5087,6 +5089,19 @@ pub fn build_mesh(
                     // `ostrich_nest_block`.
                     if primitive_shared::types::block_kind(id) == primitive_shared::types::BLOCK_OSTRICH_NEST {
                         ostrich_nest_block(
+                            [x as f32, y as f32, z as f32],
+                            id,
+                            textures,
+                            model_light(cache, cell, y, cover_table),
+                            vertices,
+                            indices,
+                        );
+                        continue;
+                    }
+                    // ...and a mortar's bowl: see `mortar_block`. What is in
+                    // it and its pestle are the frame's (`mortar_moving`).
+                    if primitive_shared::mortar::is_mortar(id) {
+                        mortar_block(
                             [x as f32, y as f32, z as f32],
                             id,
                             textures,
@@ -8445,6 +8460,177 @@ pub(crate) fn cache_block(
             _ => side,
         };
         push_box(at, from, to, 0, layer, true, sky, block_light, vertices, indices);
+    }
+}
+
+/// **A stone mortar** (`mortar`): a foot, a thick floor, four walls round a
+/// hollow six sixteenths across and three deep, and the hollow's floor worn
+/// dark. The bowl only: what is in it and the pestle are the frame's
+/// ([`mortar_moving`]), because both move -- the pestle on every stroke, the
+/// contents sinking to paste as it goes -- and a chunk meshed again on every
+/// stroke is sixteen thousand cells to move four boxes (the chest lid's
+/// argument, `ChunkManager::advance_lids`).
+///
+/// On the texel grid. No turn: a bowl has no front.
+pub(crate) fn mortar_block(
+    at: [f32; 3],
+    block: BlockId,
+    textures: &crate::engine::texture::FaceLayers,
+    light: u8,
+    vertices: &mut Vec<Vertex>,
+    indices: &mut Vec<u32>,
+) {
+    let (sky, block_light) = (light & 0x0F, (light >> 4) & 0x0F);
+    let stone = textures.layer_for_face(block, crate::engine::texture::FACE_EAST);
+    let hollow = textures.layer_for_face(block, crate::engine::texture::FACE_BOTTOM);
+    const STONE: [([f32; 3], [f32; 3]); 6] = [
+        // The foot, narrower than the bowl, as a pecked stone stands.
+        ([4.0, 0.0, 4.0], [12.0, 1.0, 12.0]),
+        // The floor, the bowl's full width.
+        ([3.0, 1.0, 3.0], [13.0, 2.0, 13.0]),
+        // The four walls, four sixteenths over the floor: west and east the
+        // whole depth, north and south between them, so no two meet face to
+        // face. Low, because a mortar is a bowl and not a box -- the first
+        // one drawn was seven high and read as a cube with a hole in it.
+        ([3.0, 2.0, 3.0], [5.0, 6.0, 13.0]),
+        ([11.0, 2.0, 3.0], [13.0, 6.0, 13.0]),
+        ([5.0, 2.0, 3.0], [11.0, 6.0, 5.0]),
+        ([5.0, 2.0, 11.0], [11.0, 6.0, 13.0]),
+    ];
+    for (from, to) in STONE {
+        push_box(at, from, to, 0, stone, true, sky, block_light, vertices, indices);
+    }
+    // The hollow's floor, a texel of the darker stone the pounding wore
+    // into it: what a mortar looks like from above is that dark round.
+    push_box(at, [5.0, 2.0, 5.0], [11.0, 3.0, 11.0], 0, hollow, true, sky, block_light, vertices, indices);
+}
+
+/// Where the pestle is this frame: how far its foot has moved from where it
+/// rests, in cells, and how far it leans, in radians about the north-south
+/// axis (negative toward the east rim).
+/// See `logic::mortar::pestle_pose`, which eases it.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct PestlePose {
+    pub offset: [f32; 3],
+    pub lean: f32,
+}
+
+impl PestlePose {
+    /// Left in the bowl the way a pestle is left: its end on the floor of
+    /// the hollow, its shaft against the east rim a third of a right angle
+    /// off upright (0.58 rad, 33 degrees), the handle out over the rim.
+    pub const REST: PestlePose = PestlePose { offset: [0.0; 3], lean: -0.58 };
+}
+
+/// **What is in a mortar, and its pestle** (`mortar`), drawn by the frame
+/// over the bowl the chunk draws ([`mortar_block`]).
+///
+/// * **Raw handfuls** are a heap of what they are -- leaves for the herbs and
+///   the flowers, the rusty stone's own face, charcoal, bark -- higher for
+///   each handful, with the flowers' colour in a few petals on top.
+/// * **As it is pounded** (`ground`, 0 to 1, the strokes counted against
+///   those it wants) the heap sinks and the paste rises under it, in the
+///   paste's own picture -- so the colour comes up through the leaves the
+///   way it does in a real bowl, and the last stroke leaves paste alone.
+/// * **The pestle**, a head and a shaft of a paler stone, leaning on the
+///   rim at rest and going round and down on a stroke (`pose`). Its boxes
+///   are on the grid in its own frame; where its foot is and how far it
+///   leans are not, because a pestle that moved a texel at a time would
+///   stutter round the bowl.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn mortar_moving(
+    at: [f32; 3],
+    block: BlockId,
+    ground: f32,
+    pose: PestlePose,
+    textures: &crate::engine::texture::FaceLayers,
+    light: u8,
+    vertices: &mut Vec<Vertex>,
+    indices: &mut Vec<u32>,
+) {
+    use primitive_shared::mortar::{contents, GRINDS};
+    use primitive_shared::types as t;
+    let (sky, block_light) = (light & 0x0F, (light >> 4) & 0x0F);
+    // The floor the contents and the pestle stand on: the hollow's, three
+    // sixteenths up.
+    let mut floor = 3.0_f32;
+    if let Some(c) = contents(block) {
+        let grind = GRINDS[c.grind];
+        let ground = if c.ground { 1.0 } else { ground.clamp(0.0, 1.0) };
+        let count = c.count as f32;
+        // The paste: half a texel a handful and one more, as much of it as
+        // is pounded. A wet paste is lower than the heap it was.
+        let paste_top = floor + ((count * 0.5 + 1.0) * ground).round();
+        if paste_top > floor {
+            let paste = textures.layer_for_face(grind.paste, crate::engine::texture::FACE_TOP);
+            push_box(at, [5.0, floor, 5.0], [11.0, paste_top, 11.0], 0, paste, true, sky, block_light, vertices, indices);
+            floor = paste_top;
+        }
+        // The heap of what is still whole, sinking as it goes.
+        let heap = ((count * 0.75 + 1.0) * (1.0 - ground)).round();
+        if heap >= 1.0 {
+            let raw = match t::block_kind(grind.raw) {
+                t::BLOCK_RUSTY_STONE => textures.layer_for_face(t::BLOCK_RUSTY_STONE, crate::engine::texture::FACE_TOP),
+                t::BLOCK_COAL => textures.layer_for_face(t::BLOCK_CHARCOAL_PILE, crate::engine::texture::FACE_TOP),
+                t::BLOCK_WILLOW_BARK => textures.layer_for_face(t::BLOCK_LOG, crate::engine::texture::FACE_EAST),
+                // Leaves and petals: the green of cut stems, which the
+                // leaf litter (an autumn floor, brown) was not.
+                _ => textures.layer_for_face(t::BLOCK_GRASS, crate::engine::texture::FACE_TOP),
+            };
+            let base = (heap - 1.0).max(1.0);
+            push_box(at, [5.0, floor, 5.0], [11.0, floor + base, 11.0], 0, raw, true, sky, block_light, vertices, indices);
+            if heap > base {
+                push_box(at, [6.0, floor + base, 6.0], [10.0, floor + heap, 10.0], 0, raw, true, sky, block_light, vertices, indices);
+            }
+            // A flower's colour, in petals on the top of the heap, while there
+            // is a heap for them to be on.
+            let petals = matches!(
+                t::block_kind(grind.raw),
+                t::BLOCK_CORNFLOWER | t::BLOCK_POPPY | t::BLOCK_HEATHER
+            );
+            if petals && ground < 0.6 {
+                let petal = textures.layer_for_face(grind.paste, crate::engine::texture::FACE_TOP);
+                let top = floor + heap;
+                for (x, z) in [(6.0, 7.0), (8.0, 6.0), (8.0, 9.0)].into_iter().take(c.count as usize + 1) {
+                    push_box(at, [x, top, z], [x + 1.0, top + 1.0, z + 1.0], 0, petal, true, sky, block_light, vertices, indices);
+                }
+            }
+            floor += heap;
+        }
+    }
+    // **The pestle: a slim shaft and a thicker grinding end**, ten and a
+    // half sixteenths long -- a pestle's shape, not a club's. The end is
+    // three across and two and a half high on a rounded tip two across; the
+    // shaft two across above it. The first two drawn were a block as wide as
+    // the hollow on a post, standing in the middle of the bowl, and read as
+    // a bone or a little figure stood in it ("не пест"). Written standing on
+    // its foot at the middle of the cell and leaned about that foot.
+    //
+    // **Off the texel grid, on purpose** (`push_box_as_written`): a shaft two
+    // across and an end three across cannot share a middle on whole
+    // sixteenths, and a pestle whose shaft rose from one side of its end was
+    // the club again. It is a thing that moves and leans, so no face of it is
+    // on the grid in the world anyway.
+    //
+    // **Sandstone**, warm against the bowl's grey: a pestle of the same grey
+    // stone vanished into the bowl in every picture, and it is the thing
+    // that moves.
+    let pestle = textures.layer_for_face(t::BLOCK_SANDSTONE, crate::engine::texture::FACE_EAST);
+    // Its foot rests half a texel east of the middle, so leaning east its
+    // shaft lies against the east rim and its handle stands out over it.
+    let foot = [8.5 / 16.0 + pose.offset[0], floor / 16.0 + pose.offset[1], 8.0 / 16.0 + pose.offset[2]];
+    let swing = Swing { axis: 2, pivot: [8.0 / 16.0, 0.0, 8.0 / 16.0], angle: pose.lean };
+    let moved = [at[0] + foot[0] - 8.0 / 16.0, at[1] + foot[1], at[2] + foot[2] - 8.0 / 16.0];
+    const PESTLE: [([f32; 3], [f32; 3]); 3] = [
+        // The rounded tip that does the crushing...
+        ([7.0, 0.0, 7.0], [9.0, 0.5, 9.0]),
+        // ...the grinding end over it...
+        ([6.5, 0.5, 6.5], [9.5, 3.0, 9.5]),
+        // ...and the shaft, the hand's.
+        ([7.0, 3.0, 7.0], [9.0, 10.5, 9.0]),
+    ];
+    for (from, to) in PESTLE {
+        push_box_as_written(moved, from, to, 0, Some(swing), [pestle; 6], true, sky, block_light, 0, 0, vertices, indices);
     }
 }
 
@@ -12049,6 +12235,8 @@ pub(crate) fn has_carried_model(block: BlockId) -> bool {
         || t::is_step(block)
         // ...and a cache's bundle or pot (`cache_block`).
         || primitive_shared::cache::is_holder(block)
+        // ...and a mortar, its pestle leaning in it (`mortar_block`).
+        || primitive_shared::mortar::is_mortar(block)
         // ...and every torch, which is one head on two sticks (`torch_head`).
         || t::is_torch(block)
         || primitive_shared::wildfire::is_standing_torch(block)
@@ -12145,6 +12333,9 @@ pub(crate) fn carried_model(
         ostrich_nest_block([0.0; 3], block, textures, OPEN_SKY, vertices, indices);
     } else if primitive_shared::cache::is_holder(block) {
         cache_block([0.0; 3], block, textures, OPEN_SKY, vertices, indices);
+    } else if primitive_shared::mortar::is_mortar(block) {
+        mortar_block([0.0; 3], block, textures, OPEN_SKY, vertices, indices);
+        mortar_moving([0.0; 3], block, 0.0, PestlePose::REST, textures, OPEN_SKY, vertices, indices);
     } else if kind == t::BLOCK_CAIRN {
         cairn_block([0.0; 3], block, textures, OPEN_SKY, vertices, indices);
     } else if kind == t::BLOCK_STONE_CHIPS {

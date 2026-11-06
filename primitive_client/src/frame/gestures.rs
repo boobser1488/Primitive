@@ -304,6 +304,13 @@ pub(crate) fn use_gesture(aimed: Option<BlockId>, held: Option<BlockId>) -> UseG
         {
             return UseGesture::Butcher;
         }
+        // **A mortar takes the click, whatever is in the hand** -- a handful
+        // in, the paste out, or a word on why not (`mortar::gesture`): before
+        // placement for the chest's reason, or a flower in hand at a bowl
+        // would be planted on its rim. A `UseBlock`, the trap's message.
+        if primitive_shared::mortar::is_mortar(block) {
+            return UseGesture::Pick;
+        }
         // **A door swings, whatever is in the hand**, before placement for
         // the chest's reason: a player carrying boards home would otherwise
         // board their own door up.
