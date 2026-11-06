@@ -120,7 +120,7 @@ fn open(dir: &std::path::Path, label: &str) {
 /// the planet, its overview a batch of rows at a time (coarse rows first,
 /// as `reveal_order` has them), the great rivers, and the names.
 fn orbit() -> String {
-    use primitive_shared::worldgen::{Edition, WorldGen};
+    use primitive_shared::worldgen::{Edition, Forming, WorldGen};
     const COLUMNS: usize = 256;
     const ROWS: usize = 128;
     let started = Instant::now();
@@ -140,22 +140,33 @@ fn orbit() -> String {
     order.extend((0..ROWS).filter(|r| !order.contains(r)).collect::<Vec<_>>());
     let mut all = vec![None; COLUMNS * ROWS];
     let mut whole_planet = None;
-    for (n, batch) in order.chunks(8).enumerate() {
-        // `PRIMITIVE_LOADING_ORBIT=yield`: on one core, as the globe reads
-        // while a world is opened under it (`Orbit::yield_to_load`).
-        let threads = usize::from(std::env::var("PRIMITIVE_LOADING_ORBIT").is_ok_and(|v| v == "yield"));
-        let cells = gen.planet_overview_rows_on(COLUMNS, ROWS, batch, threads).expect("a planet");
-        let _ = gen.planet_great_river_rows(COLUMNS, ROWS, batch);
-        for (i, &row) in batch.iter().enumerate() {
-            for column in 0..COLUMNS {
-                all[row * COLUMNS + column] = Some(cells[i * COLUMNS + column]);
+    let mut settled = 0;
+    // `PRIMITIVE_LOADING_ORBIT=yield`: on one core, as the globe reads
+    // while a world is opened under it (`Orbit::yield_to_load`).
+    let threads = || usize::from(std::env::var("PRIMITIVE_LOADING_ORBIT").is_ok_and(|v| v == "yield"));
+    let formed = gen.planet_overview_forming(COLUMNS, ROWS, (&order, 8), threads, |formed| {
+        match formed {
+            Forming::Rows(batch, cells) => {
+                let _ = gen.planet_great_river_rows(COLUMNS, ROWS, &batch);
+                for (i, &row) in batch.iter().enumerate() {
+                    for column in 0..COLUMNS {
+                        all[row * COLUMNS + column] = Some(cells[i * COLUMNS + column]);
+                    }
+                }
+                // The first pass, every sixteenth row: the whole planet
+                // drawn coarse.
+                whole_planet.get_or_insert_with(|| started.elapsed());
+            }
+            Forming::Settled(cells) => {
+                settled += cells.len();
+                for (row, column, cell) in cells {
+                    all[row * COLUMNS + column] = Some(cell);
+                }
             }
         }
-        // The first pass, every sixteenth row: the whole planet drawn coarse.
-        if n == 0 {
-            whole_planet = Some(started.elapsed());
-        }
-    }
+        true
+    });
+    assert!(formed, "a planet");
     let rows_done = started.elapsed();
     let map = primitive_shared::worldgen::PlanetMap {
         columns: COLUMNS,
@@ -164,7 +175,7 @@ fn orbit() -> String {
     };
     let _ = primitive_shared::placenames::label_planet(seed(), &map);
     format!(
-        "[loading] orbit: the planet coarse {:.0} ms | every row {:.0} ms | names {:.0} ms",
+        "[loading] orbit: the planet coarse {:.0} ms | every row {:.0} ms ({settled} cells settled by a delta) | names {:.0} ms",
         ms(whole_planet.unwrap_or_default()),
         ms(rows_done),
         ms(started.elapsed() - rows_done),
