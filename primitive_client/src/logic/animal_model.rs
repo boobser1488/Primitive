@@ -1915,7 +1915,18 @@ pub(crate) fn arrow_in_drawn(
         let size = Vec3::from(part.size) + Vec3::splat(SEAM_BITE);
         o / size + Vec3::splat(0.5)
     };
-    let mut best: Option<((f32, f32), Part, f32, Pose, Vec3, Vec3)> = None;
+    // The deepest box found so far: how far outside it the tip is and how
+    // central (the score), the part as posed, and the tip's and the back's
+    // places in it.
+    struct Deepest {
+        score: (f32, f32),
+        part: Part,
+        swing: f32,
+        pose: Pose,
+        tip: Vec3,
+        back: Vec3,
+    }
+    let mut best: Option<Deepest> = None;
     walk_posed(model, species, motion, |drawn| {
         let Drawn::Part { index: Some(_), base, part, swing, pose, .. } = drawn else { return };
         let at = place(base, tip);
@@ -1927,11 +1938,11 @@ pub(crate) fn arrow_in_drawn(
         let outside = ((off - Vec3::splat(0.5)).max(Vec3::ZERO) * size).max_element();
         let central = (off * 2.0).max_element();
         let score = (outside, central);
-        if best.as_ref().is_none_or(|b| score < b.0) {
-            best = Some((score, *part, swing, pose, at, place(base, back)));
+        if best.as_ref().is_none_or(|b| score < b.score) {
+            best = Some(Deepest { score, part: *part, swing, pose, tip: at, back: place(base, back) });
         }
     });
-    let (_, part, swing, pose, tip, back) = best?;
+    let Deepest { part, swing, pose, tip, back, .. } = best?;
     let (sin, cos) = yaw.sin_cos();
     let world = |corner: Vec3| {
         let v = (posed_local_glancing(&part, corner.to_array(), swing, pose.roll, pose.pitch, (pose.glance, pose.neck, pose.going))
