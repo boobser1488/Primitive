@@ -3226,9 +3226,12 @@ fn water_frame_sky(dir: vec3<f32>) -> vec4<f32> {
 //
 // The steps backwards: the lift, the warmth (its weight taken from the
 // graded luma rather than the one it was computed from), the curve, which
-// is exact per channel, and the saturation about the luma it kept. The
-// foliage's own saturation and olive are left in -- they are a few levels
-// on a green, and inverting them wants the colour they were computed from.
+// is exact per channel, then the foliage's olive and the saturation about
+// the luma it kept. Those last two hang on how much of a leaf the colour
+// is, which `grade` read off the colour it started from: read here off the
+// colour as it comes back and read again, three times, which lands a leaf
+// within a level of where it began. Left out, a crown in the water came
+// back a dozen levels redder than the crown over it (the test below).
 //
 // Rejected: drawing the mirror ungraded. `grade` is the last line of every
 // terrain entry point, and the mirror draws through the terrain's own
@@ -3248,8 +3251,20 @@ fn ungrade(colour: vec3<f32>) -> vec3<f32> {
     let ceiling = (1.0 + GRADE_CURVE) * GRADE_GAIN;
     g = min(g, vec3<f32>(ceiling * 0.98));
     g = g * GRADE_CURVE / (vec3<f32>(ceiling) - g);
-    let luma = dot(g, GRADE_LUMA);
-    return max(vec3<f32>(luma) + (g - vec3<f32>(luma)) / GRADE_SATURATION, vec3<f32>(0.0));
+    var foliage = clamp((g.g - max(g.r, g.b)) / (g.g + 1e-4) * 2.5, 0.0, 1.0);
+    var back = g;
+    for (var i = 0; i < 3; i++) {
+        // The olive pushed red a share of the way toward green.
+        let push = foliage * GRADE_OLIVE;
+        var h = g;
+        if (h.g > h.r) {
+            h.r = (h.r - push * h.g) / (1.0 - push);
+        }
+        let luma = dot(h, GRADE_LUMA);
+        back = vec3<f32>(luma) + (h - vec3<f32>(luma)) / mix(GRADE_SATURATION, GRADE_FOLIAGE_SATURATION, foliage);
+        foliage = clamp((back.g - max(back.r, back.b)) / (back.g + 1e-4) * 2.5, 0.0, 1.0);
+    }
+    return max(back, vec3<f32>(0.0));
 }
 
 // **Where in the sky's picture a direction is** (`fs_sky_dome` in sky.wgsl,

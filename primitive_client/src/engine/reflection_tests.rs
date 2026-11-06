@@ -354,8 +354,9 @@ fn the_max_reflection_resolution_is_the_full_frame_and_reads_every_texel_at_its_
 ///
 /// Run through the shader's own two functions on the GPU, over colours a
 /// bank and a sky are made of: grade then ungrade must give back the light
-/// it started from, within two levels of 255 on the screen. Greens are
-/// held looser, by what the foliage's own saturation leaves in (see there).
+/// it started from, within two levels of 255 on the screen -- the leaves
+/// too, which came back 11.7 levels redder before `ungrade` took the
+/// foliage's own olive and saturation back out.
 #[test]
 fn what_the_water_mirrors_is_ungraded_before_the_lid_grades_it_again() {
     let Some((device, queue)) = crate::engine::test_gpu() else {
@@ -363,15 +364,16 @@ fn what_the_water_mirrors_is_ungraded_before_the_lid_grades_it_again() {
         return;
     };
     // (linear colour, how many screen levels it may come back off by)
-    let colours: [([f32; 3], f32); 8] = [
+    let colours: [([f32; 3], f32); 9] = [
         ([0.45, 0.60, 0.85], 2.0), // the sky overhead
         ([0.80, 0.82, 0.86], 2.0), // a cloud
         ([0.25, 0.17, 0.10], 2.0), // bark
         ([0.40, 0.38, 0.35], 2.0), // stone
         ([0.70, 0.62, 0.40], 2.0), // sand
         ([0.05, 0.05, 0.06], 2.0), // the dark under a crown
-        ([0.20, 0.35, 0.12], 6.0), // leaves
-        ([0.92, 0.90, 0.85], 3.0), // a sunlit cloud, near the curve's top
+        ([0.20, 0.35, 0.12], 2.0), // leaves
+        ([0.92, 0.90, 0.85], 2.0), // a sunlit cloud, near the curve's top
+        ([0.10, 0.30, 0.05], 2.0), // a dark crown
     ];
     let mut source = include_str!("shader.wgsl").to_string();
     let mut table = String::new();
