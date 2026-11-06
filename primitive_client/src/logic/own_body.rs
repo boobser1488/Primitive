@@ -766,10 +766,21 @@ fn throw_reach(motion: &crate::logic::hand::BodyMotion) -> Reach {
 /// out over whatever was aimed at, never to it. The figure's has been
 /// levelled by the thrust from the start (`held_sprite_transform_on`).
 fn spear_level(motion: &crate::logic::hand::BodyMotion) -> f32 {
-    // Drawn back and driven out alike: the thrust's clock is eased already
-    // (`Hand::lunge`), and a spear that rose as it was drawn back would dip
-    // its point the wrong way before the blow.
-    let driven = motion.thrust.abs().clamp(0.0, 1.0);
+    // **Levelled by the drive alone; drawn back, it goes with the arm** --
+    // which cocks its point three degrees up over the draw, smoothly, and
+    // brings it down through the drive. It was levelled by the draw too
+    // (`thrust.abs()`), so a spear
+    // drawn back a third of the way level had to come back up to its carry
+    // where the thrust passes rest -- two frames into the strike -- and go
+    // down again: the point flicked five degrees up and down at the start of
+    // every thrust (`the_spear_wound_up_frame_by_frame`), the "дёргается" of
+    // the wind-up. Rejected, the signed thrust: a spear that rose as it was
+    // drawn back would dip its point the wrong way before the blow. Rejected
+    // too, a lay of its own off the blow's clock rising through the draw: a
+    // field on `BodyMotion` for a third of a tenth of a second of levelling
+    // nobody misses -- the draw is a pull back along the carry, and the
+    // drive is where the point comes down to what it is aimed at.
+    let driven = motion.thrust.clamp(0.0, 1.0);
     driven.max(motion.wound).clamp(0.0, 1.0)
 }
 
@@ -815,6 +826,16 @@ const EQUIP_UP_SECONDS: f32 = 0.24;
 /// thing's deepest corner is kept.
 pub(crate) const HAND_LENGTH: f32 = 3.0 / 16.0;
 const SEAT_CLEAR: f32 = 0.01;
+/// **How deep in the forearm a line has to run before what lies on it is
+/// slid the whole way out**, in blocks from the middle of its chord to the
+/// nearest face: under this the slide is the share of it the depth is
+/// (`seat_out_of_the_arm`). A sixteenth and a half, of the 1.8 from the
+/// forearm's middle to its face (`SEAT_CLEAR` included): a haft through the
+/// sleeve is slid all the way, and one that only clips its edge is let clip
+/// it. Wider is a gentler slide as a haft turns into the sleeve and a deeper
+/// clip; at a sixteenth the spear drawn back to be thrown still went a
+/// tenth of a block in a frame.
+const SEAT_GRAZE: f32 = 1.5 / 16.0;
 
 /// **A drawn bow, laid out on the frame** ("лук натянутый"): where the
 /// left fist holds the grip, left of the crosshair and a little under it,
@@ -1463,8 +1484,39 @@ fn seat_out_of_the_arm(points: impl Iterator<Item = Vec3>, along: Vec3, arm: (Ma
             enter = enter.max(a.min(b));
             leave = leave.min(a.max(b));
         }
+        // **As much of the way out as the line is deep in the box**
+        // (`SEAT_GRAZE`): the whole of it for a haft running down the
+        // forearm, nothing for a line that only grazes an edge.
+        //
+        // "При замахе копья оно немного дёргается": every corner whose line
+        // crossed the box at all used to be slid the whole way out past it.
+        // The slide is a slide along the haft, and while the hold stays the
+        // hold that is one number every frame; but drawn back to be thrown,
+        // the spear turns against the forearm, and the moment the line from
+        // its butt began to clip a corner of the sleeve the whole spear went
+        // seven tenths of a block along its own length in one frame, eight
+        // tenths of a second into the hold, and came back as suddenly a
+        // seventh of a second later (`the_spear_wound_up_frame_by_frame`).
+        // How deep a line runs in a box grows from nothing as it starts to
+        // cross it, and falls to nothing as it leaves by a side, so the
+        // slide weighted by it does too. What it costs: a corner may sit in
+        // the sleeve's edge, never deeper than `SEAT_GRAZE`.
+        // Rejected: **easing the slide over time**, which turns the snap into
+        // a lurch a tenth of a second long and still slides a spear a block
+        // for a clipped edge; **sliding only corners inside the box**, which
+        // still jumps when a corner crosses into it through the face its way
+        // out is furthest from; and **the whole way for a corner inside, by
+        // depth for one outside** -- tried, and a corner leaving the sleeve
+        // by its side took the whole slide with it: 0.23 blocks for a
+        // quarter of a degree (`a_spear_turned_against_the_forearm_...`).
         if enter < leave && leave > 0.0 {
-            slide = slide.max(leave);
+            // How deep in the box the line runs, in blocks: from the middle
+            // of its chord through it to the nearest face. Nothing where it
+            // grazes or leaves by a side, half the forearm's thickness down
+            // its middle.
+            let middle = p + way * (0.5 * (enter.max(-1e3) + leave.min(1e3)));
+            let deep = ((middle - low).min(high - middle).min_element().max(0.0) * unit / SEAT_GRAZE).clamp(0.0, 1.0);
+            slide = slide.max(leave * deep * deep * (3.0 - 2.0 * deep));
         }
     }
     // `way` is one block of `along` in the arm's units, so the slide is

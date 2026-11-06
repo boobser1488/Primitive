@@ -13585,6 +13585,160 @@ fn what_gulls_and_the_small_life_look_like() {
     println!("gull and small-life pictures in {dir}");
 }
 
+/// **Fireflies along a brook at dusk, the player at two places thirty
+/// blocks apart**, through the real particle pipeline: from above the meadow,
+/// the player marked by a magenta post, and from the player's own eye along
+/// the brook -- each picture the brightest of two dozen frames over two and a half
+/// seconds, so every firefly that blinks in that time is in it.
+///
+/// ```text
+/// GPU_REPRO_DIR=C:/abs/shots/fireflies FIREFLY_TAG=before cargo test -p primitive_client --lib \
+///     where_the_fireflies_are_from_two_places -- --ignored --nocapture
+/// ```
+///
+/// Written for "светлячки появляются только возле игрока и это прям
+/// заметно": `FIREFLY_TAG` names the run, so a before built from one tree and
+/// an after from another sit side by side. Only the public face of the pool
+/// (`Critters::update`, `build_into`) is used, so the same tool photographs
+/// either.
+#[test]
+#[ignore = "a tool: needs a GPU; writes pictures of fireflies seen from two places to GPU_REPRO_DIR"]
+fn where_the_fireflies_are_from_two_places() {
+    use crate::engine::critters::{Critters, Surroundings};
+    use crate::logic::chunk_manager::ChunkManager;
+    use primitive_shared::lighting::LightMap;
+    use primitive_shared::types::{Chunk, ChunkPos, BLOCK_AIR, BLOCK_GRASS, BLOCK_REEDS, BLOCK_STONE, BLOCK_WATER, CHUNK_SIZE_X, CHUNK_SIZE_Z, CHUNK_VOLUME};
+    let Some((device, queue)) = gpu() else {
+        println!("no GPU adapter on this machine; skipping");
+        return;
+    };
+    let Ok(dir) = std::env::var("GPU_REPRO_DIR") else {
+        println!("set GPU_REPRO_DIR to keep the pictures");
+        return;
+    };
+    let tag = std::env::var("FIREFLY_TAG").unwrap_or_else(|_| "after".to_string());
+    let _ = std::fs::create_dir_all(&dir);
+    let assets = std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets"));
+    let textures = TextureManager::load(device, queue, assets, 16).expect("textures load");
+    let layers = textures.face_layers();
+    // Seven chunks by three of meadow with a brook along it, reeds here and
+    // there on its banks: the one place in it a firefly belongs (asked as
+    // plains, so the open grass is not firefly country and only the bank is).
+    // Long, so that a walk of thirty blocks along it is a walk past fireflies.
+    const LONG: i32 = 7;
+    let cell = |x: i32, y: usize, z: i32| {
+        let brook = (22..25).contains(&z);
+        let bank = (20..27).contains(&z);
+        match y {
+            0..=2 => BLOCK_STONE,
+            3 if brook => BLOCK_WATER,
+            3 => BLOCK_GRASS,
+            4 if !brook && bank && (x * 7 + z * 3).rem_euclid(5) == 0 => BLOCK_REEDS,
+            _ => BLOCK_AIR,
+        }
+    };
+    let mut chunks = ChunkManager::new(4);
+    for cx in 0..LONG {
+        for cz in 0..3 {
+            let mut blocks = vec![BLOCK_AIR; CHUNK_VOLUME];
+            for lz in 0..CHUNK_SIZE_Z {
+                for lx in 0..CHUNK_SIZE_X {
+                    for y in 0..12 {
+                        blocks[Chunk::index(lx, y, lz)] = cell(cx * CHUNK_SIZE_X as i32 + lx as i32, y, cz * CHUNK_SIZE_Z as i32 + lz as i32);
+                    }
+                }
+            }
+            chunks.insert(Chunk { pos: ChunkPos::new(cx, cz), blocks });
+        }
+    }
+    let mut light = LightMap::new();
+    for cx in 0..LONG {
+        for cz in 0..3 {
+            light.load_chunk(&chunks, ChunkPos::new(cx, cz));
+        }
+    }
+    let (mut vertices, mut indices) = (Vec::new(), Vec::new());
+    for cx in 0..LONG {
+        for cz in 0..3 {
+            let pos = ChunkPos::new(cx, cz);
+            let mut cache = crate::engine::mesh::Neighbourhood::default();
+            cache.fill(pos, &chunks, &light);
+            let mut mesh = crate::engine::mesh::MeshBuffers::default();
+            crate::engine::mesh::build_mesh(pos, &cache, &layers, &primitive_shared::worldgen::WorldGen::new(0), &mut mesh);
+            let base = vertices.len() as u32;
+            for mut vertex in mesh.vertices.iter().copied() {
+                vertex.position[0] += (cx * CHUNK_SIZE_X as i32) as f32;
+                vertex.position[2] += (cz * CHUNK_SIZE_Z as i32) as f32;
+                vertices.push(vertex);
+            }
+            indices.extend(mesh.indices.iter().map(|i| i + base));
+        }
+    }
+    let plains = |_: i32, _: i32, _: i32| (primitive_shared::worldgen::Biome::Plains, primitive_shared::worldgen::CLIMATE_FREEZING + 0.5, 1.0);
+    let hour = 0.86;
+    let time = primitive_shared::season::MIDSUMMER_DAY_OF_YEAR.floor() - primitive_shared::season::WORLD_OPENS_ON_DAY + hour;
+    let dusk = wgpu::Color { r: 0.10, g: 0.12, b: 0.22, a: 1.0 };
+    let unlit = LightMap::new();
+    // Thirty blocks apart, either side of the pond.
+    for (place, player) in [("west", Vec3::new(36.5, 4.0, 30.5)), ("east", Vec3::new(66.5, 4.0, 30.5))] {
+        let mut critters = Critters::new();
+        let step = |critters: &mut Critters, seconds: f32| {
+            for _ in 0..(seconds * 30.0).round() as usize {
+                let around = Surroundings { chunks: &chunks, player, world_time: time, wet: false, country: &plains, light: &unlit, lantern: false };
+                critters.update(&around, 1.0 / 30.0);
+            }
+        };
+        step(&mut critters, 40.0);
+        let views = [
+            ("above", Vec3::new(51.5, 34.0, 50.0), Vec3::new(51.5, 3.0, 22.0)),
+            ("eye", player + Vec3::new(0.0, 1.6, 0.0), player + Vec3::new(-6.0, 0.4, -14.0)),
+        ];
+        let mut brightest: Vec<Option<image::RgbaImage>> = vec![None, None];
+        for _ in 0..24 {
+            step(&mut critters, 0.1);
+            for (k, (_, eye, at)) in views.iter().enumerate() {
+                let forward = (*at - *eye).with_y(0.0).normalize_or(Vec3::X);
+                let right = Vec3::new(-forward.z, 0.0, forward.x);
+                let (mut v, mut i) = (Vec::new(), Vec::new());
+                critters.build_into(Vec3::ZERO, right, Vec3::Y, &layers, &unlit, &mut v, &mut i);
+                // The player, as a magenta post seen from above.
+                if k == 0 {
+                    let blob = layers.extra(crate::engine::texture::EXTRA_SNOW);
+                    for side in [Vec3::X, Vec3::Z] {
+                        let (a, b) = (side * 0.35, Vec3::Y * 1.8);
+                        crate::engine::critters::quad(
+                            &mut v,
+                            &mut i,
+                            [player - a, player + a, player + a + b, player - a + b],
+                            (0.45, 0.45, 0.55, 0.55),
+                            blob,
+                            crate::engine::mesh::pack_light(15, 15, 3, 0),
+                            [1.0, 0.1, 0.9, 1.0],
+                        );
+                    }
+                }
+                let picture = draw_with_particles(device, queue, &textures, &vertices, &indices, &v, &i, *eye, *at, dusk, Some(hour));
+                brightest[k] = Some(match brightest[k].take() {
+                    None => picture,
+                    Some(mut kept) => {
+                        for (a, b) in kept.pixels_mut().zip(picture.pixels()) {
+                            for c in 0..3 {
+                                a.0[c] = a.0[c].max(b.0[c]);
+                            }
+                        }
+                        kept
+                    }
+                });
+            }
+        }
+        for (k, (view, _, _)) in views.iter().enumerate() {
+            let path = format!("{dir}/{tag}-{place}-{view}.png");
+            brightest[k].as_ref().expect("a picture").save(&path).expect("write png");
+            println!("{path}");
+        }
+    }
+}
+
 /// **The four moments of a flight**, through the real shaders: a bird
 /// pushing off and beating hard, one banked round a circle, one gliding
 /// down on held wings, and one flaring onto a branch with its tail fanned

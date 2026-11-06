@@ -116,8 +116,82 @@ use crate::logic::chunk_manager::ChunkManager;
 /// flowers in it has at most three places to put one anyway.
 pub const MAX_BUTTERFLIES: usize = 8;
 
-/// The most fireflies. Thirty-six is a ditch lit up; each is two quads.
-pub const MAX_FIREFLIES: usize = 36;
+/// The most fireflies drawn at once: the glades nearest the player
+/// (`MAX_GLADES_LIT`, and the few the edge is easing past), each with at
+/// most `GLADE_FLIES.1`. Each is two quads.
+pub const MAX_FIREFLIES: usize = (MAX_GLADES_LIT + GLADE_EDGE_SLACK) * GLADE_FLIES.1 as usize;
+
+/// **Fireflies belong to places, not to the player.**
+///
+/// "светлячки появляются только возле игрока и это прям заметно": they used
+/// to be put down like the butterflies, a few at a time in a ring six to
+/// twenty-two blocks round wherever the player stood, and forgotten past
+/// thirty. Walking along a river at dusk, the lights walked with the walker
+/// -- a lit ring that kept its distance, empty ahead until it was nearly
+/// underfoot and empty behind as soon as it was passed; and the same bank
+/// had its fireflies in different places every time it was looked at.
+///
+/// Now the ground is cut into squares `GLADE_SIDE` across, and each square
+/// either is a glade or is not, by a hash of where it is and what is there
+/// (`survey`): a bank or a stand of reeds out of the dry belt, or a clearing
+/// in a wet wood. A glade's fireflies are a function of the glade and the
+/// clock (`glade_flies`) -- where each hangs, how it drifts, when it blinks
+/// and when in the evening it comes out -- so the same reeds light up every
+/// evening, walking past them moves none of them, and they are there from
+/// across the meadow as well as from the bank, fading in with distance
+/// (`GLADE_FULL` to `GLADE_REACH`) instead of starting at a ring.
+///
+/// Rejected: **the old spawner with a wider ring**, which moves the ring
+/// out without making a place of anything; and **fireflies as remembered
+/// critters seeded at their glade**, which would still need a mind and a
+/// pool slot each and still disperse differently on every visit, for no more
+/// than a drift that a sum of slow sines draws as well.
+const GLADE_SIDE: i32 = 8;
+/// Within this many blocks of the player a glade is surveyed and drawn, and
+/// within `GLADE_FULL` its fireflies are as bright as they will be. Between
+/// them they fade with distance: from the far side of a meadow a bank is a
+/// few faint sparks that come up as it is walked towards.
+const GLADE_REACH: f32 = 44.0;
+const GLADE_FULL: f32 = 28.0;
+/// How far the presence fades in over, in blocks, below the glade that is
+/// one too many (`MAX_GLADES_LIT`): the cap moves the edge in rather than
+/// cutting a glade off.
+const GLADE_FADE_SPAN: f32 = 12.0;
+/// The most glades drawn at once, nearest first -- give or take the few the
+/// edge is still easing past (`GLADE_EDGE_PACE`, `GLADE_EDGE_SLACK`).
+const MAX_GLADES_LIT: usize = 10;
+/// **How fast the cap's edge moves**, blocks a second, and how many glades
+/// past the cap may still be drawn while it does. The edge is where the
+/// first glade too many is; it moves no faster than a player runs, except
+/// when a square is surveyed or a glade comes out, and then it would jump --
+/// and every glade between where it was and where it went would go out on
+/// one frame. Eased, they fade.
+const GLADE_EDGE_PACE: f32 = 8.0;
+const GLADE_EDGE_SLACK: usize = 4;
+/// How long a glade takes to come up the first time it is seen, seconds:
+/// a square surveyed for the first time near the player -- arriving in a
+/// world, or the feet gone up a cliff (`GLADE_RESURVEY_CLIMB`) -- fades its
+/// fireflies in rather than lighting them on the frame it was read.
+const GLADE_FIRST_SEEN: f32 = 1.5;
+/// How many fireflies rise from a glade, at least and at most.
+const GLADE_FLIES: (u32, u32) = (3, 6);
+/// How many squares are surveyed a frame, nearest first. Sixty-four columns
+/// a square, each read from `GLADE_BAND` over the player's feet down to the
+/// first thing that is not air: a few thousand reads a frame, for about a
+/// second after arriving somewhere, and then nothing until a square comes
+/// into reach.
+const GLADE_SURVEYS_A_FRAME: usize = 2;
+/// How far above and below the player's feet a square's ground is looked
+/// for; and how far the feet go up or down before every square is surveyed
+/// again in the new band (a glade under a cliff the player has climbed is
+/// not a glade they can see).
+const GLADE_BAND: i32 = 24;
+const GLADE_RESURVEY_CLIMB: i32 = 12;
+/// The share of squares with a bank or reeds in them that are glades, and
+/// of squares of open wet wood: a pond has its lights on most evenings'
+/// walks, and a forest is not one lit carpet.
+const GLADE_BANK_CHANCE: f32 = 0.75;
+const GLADE_WOODS_CHANCE: f32 = 0.22;
 
 /// The most bees round one player, over every hive in reach.
 ///
@@ -403,6 +477,52 @@ pub struct Critters {
     bat_search_in: f32,
     /// Seconds until a cave mouth lets the next group out, at dusk.
     bat_stream_in: f32,
+    /// Every square within reach that has been surveyed, glade or not
+    /// (`survey`), and the height of the feet it was surveyed from.
+    glades: std::collections::HashMap<(i32, i32), Option<Glade>>,
+    glades_from_y: i32,
+    /// The square the player was in when every square round it had been
+    /// surveyed: nothing to look for until they leave it.
+    surveyed_round: Option<(i32, i32)>,
+    /// Seconds of the pool's life, the clock the fireflies drift and blink
+    /// by. Double, because a session is long and a sine of a large float
+    /// steps.
+    clock: f64,
+    /// How dry the evening is, eased: rain puts the fireflies out over a
+    /// second or two rather than at once.
+    firefly_air: f32,
+    /// The fireflies drawn this frame.
+    shown: Vec<Firefly>,
+    /// Where the presence of the glades reaches nothing, eased
+    /// (`GLADE_EDGE_PACE`).
+    glade_edge: f32,
+}
+
+/// **A glade**: where its fireflies rise from, the climate there, and how
+/// many. See `GLADE_SIDE`.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct Glade {
+    /// The middle of the top of the ground cell they rise from.
+    at: glam::DVec3,
+    /// The generator's climate there and its share of the year's swing:
+    /// how warm the glade is now is `warmth_now` of these.
+    climate: (f32, f32),
+    flies: u32,
+    /// Every firefly of it is drawn from this.
+    seed: u32,
+    /// The pool's clock when it was surveyed (`GLADE_FIRST_SEEN`).
+    seen_at: f64,
+}
+
+/// **A firefly, this frame**: which glade's and which of it, where, how much
+/// of it is there (`presence`: the evening, the weather, the warmth and the
+/// distance) and how lit it is in its blink.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct Firefly {
+    id: (u32, u32),
+    position: glam::DVec3,
+    presence: f32,
+    blink: f32,
 }
 
 impl Default for Critters {
@@ -426,19 +546,27 @@ impl Critters {
             hollows: Vec::new(),
             bat_search_in: 0.0,
             bat_stream_in: 0.0,
+            glades: std::collections::HashMap::new(),
+            glades_from_y: 0,
+            surveyed_round: None,
+            clock: 0.0,
+            firefly_air: 0.0,
+            shown: Vec::with_capacity(MAX_FIREFLIES),
+            glade_edge: GLADE_REACH,
         }
     }
 
-    /// How many are alive, for the F3 panel's sort of question.
+    /// How many are alive, for the F3 panel's sort of question: the pool's,
+    /// and the fireflies drawn.
     #[cfg_attr(not(test), allow(dead_code))]
     pub fn len(&self) -> usize {
-        self.live.len()
+        self.live.len() + self.shown.len()
     }
 
     /// Beside `len` because clippy asks for the pair, and read by nothing yet.
     #[allow(dead_code)]
     pub fn is_empty(&self) -> bool {
-        self.live.is_empty()
+        self.len() == 0
     }
 
     /// The country under the player and how warm the air is there now, in
@@ -516,6 +644,10 @@ impl Critters {
         self.bat_stream_in -= dt;
         self.rouse_bats(around, hour);
 
+        self.clock += f64::from(dt);
+        self.keep_glades(around);
+        self.light_glades(around, hour, dt);
+
         let wariness = if running { RUNNING_WARINESS } else { 1.0 };
         for index in 0..self.live.len() {
             let mut critter = self.live[index];
@@ -524,7 +656,8 @@ impl Critters {
             } else {
                 match critter.kind {
                     Kind::Butterfly => self.butterfly(&mut critter, around, hour, wariness, dt),
-                    Kind::Firefly => self.firefly(&mut critter, around, hour, dt),
+                    // Never in the pool: a glade's (`light_glades`).
+                    Kind::Firefly => false,
                     Kind::Bee => self.bee(&mut critter, around, hour, dt),
                     Kind::Bat => self.bat(&mut critter, around, hour, dt),
                 }
@@ -539,10 +672,141 @@ impl Critters {
     }
 
     fn count(&self, kind: Kind) -> usize {
+        if kind == Kind::Firefly {
+            return self.shown.len();
+        }
         self.live.iter().filter(|c| c.kind == kind).count()
     }
 
-    /// One column, and whatever it will hold.
+    /// **The squares round the player, surveyed nearest first**, a few a
+    /// frame (`GLADE_SURVEYS_A_FRAME`), and those out of reach forgotten.
+    /// A square in a chunk not loaded yet is left for a later frame rather
+    /// than remembered as nothing.
+    fn keep_glades(&mut self, around: &Surroundings<'_>) {
+        let feet_y = around.player.y.floor() as i32;
+        if (feet_y - self.glades_from_y).abs() > GLADE_RESURVEY_CLIMB {
+            self.glades.clear();
+            self.glades_from_y = feet_y;
+            self.surveyed_round = None;
+        }
+        let player = around.player.as_dvec3();
+        let square = glade_square(player);
+        let out = f64::from(GLADE_REACH) + f64::from(GLADE_SIDE);
+        self.glades.retain(|&at, _| glade_square_distance(at, player) <= out);
+        if self.surveyed_round == Some(square) {
+            return;
+        }
+        let reach = (GLADE_REACH / GLADE_SIDE as f32).ceil() as i32 + 1;
+        let mut wanted: Vec<(f64, (i32, i32))> = Vec::new();
+        for dz in -reach..=reach {
+            for dx in -reach..=reach {
+                let at = (square.0 + dx, square.1 + dz);
+                let distance = glade_square_distance(at, player);
+                if distance <= out && !self.glades.contains_key(&at) {
+                    wanted.push((distance, at));
+                }
+            }
+        }
+        wanted.sort_by(|a, b| a.0.total_cmp(&b.0));
+        // **Past the squares not loaded yet**, which are asked again next
+        // frame: the nearest unsurveyed squares of a player at the edge of
+        // what is loaded are the unloaded ones, and taken in order they held
+        // back every loaded square behind them. A square is half a chunk
+        // and never straddles two, so asking one that is not loaded costs a
+        // single chunk lookup.
+        let (mut surveyed, mut unknown) = (0, false);
+        for &(_, at) in &wanted {
+            if surveyed >= GLADE_SURVEYS_A_FRAME {
+                unknown = true;
+                break;
+            }
+            match survey(around.chunks, around.country, at, self.glades_from_y) {
+                Some(glade) => {
+                    let clock = self.clock;
+                    self.glades.insert(at, glade.map(|glade| Glade { seen_at: clock, ..glade }));
+                    surveyed += 1;
+                }
+                None => unknown = true,
+            }
+        }
+        if !unknown {
+            self.surveyed_round = Some(square);
+        }
+    }
+
+    /// **This frame's fireflies**, from the glades nearest the player: each
+    /// where its glade and the clock put it (`glade_flies`), as present as the
+    /// evening, the rain, the glade's warmth and its distance let it be.
+    fn light_glades(&mut self, around: &Surroundings<'_>, hour: f32, dt: f32) {
+        let wanted_air = if around.wet { 0.0 } else { 1.0 };
+        // Out in the rain as the old ones left (six tenths a second), back
+        // over a second.
+        let rate = if wanted_air < self.firefly_air { 0.6 } else { 1.0 };
+        self.firefly_air += (wanted_air - self.firefly_air).clamp(-rate * dt, rate * dt);
+        self.shown.clear();
+        if self.firefly_air <= 0.0 || !firefly_hour(hour) {
+            return;
+        }
+        let player = around.player.as_dvec3();
+        // The glades warm enough to have anything out, nearest first.
+        let mut lit: Vec<(f32, f32, Glade)> = self
+            .glades
+            .values()
+            .flatten()
+            .filter_map(|glade| {
+                let warm = warmth_now(glade.climate.0, around.world_time, glade.climate.1);
+                // A degree either side of the line, so a cooling night puts
+                // them out one by one rather than all on one frame.
+                let warmth = ((warm - FIREFLY_WARMTH_C + 1.0) / 2.0).clamp(0.0, 1.0);
+                let distance = (glade.at - player).with_y(0.0).length() as f32;
+                (warmth > 0.0 && distance < GLADE_REACH).then_some((distance, warmth, *glade))
+            })
+            .collect();
+        lit.sort_by(|a, b| a.0.total_cmp(&b.0));
+        // **The cap moves the edge in, it does not cut a glade off**: with
+        // more lit glades than are drawn, the first one left out is where
+        // the presence reaches nothing, so a glade crossing the cap's line
+        // is dark on both sides of it. Eased, because the line jumps when a
+        // square is surveyed (`GLADE_EDGE_PACE`).
+        let wanted_edge = lit.get(MAX_GLADES_LIT).map_or(GLADE_REACH, |&(distance, _, _)| distance.min(GLADE_REACH));
+        self.glade_edge += (wanted_edge - self.glade_edge).clamp(-GLADE_EDGE_PACE * dt, GLADE_EDGE_PACE * dt);
+        let edge = self.glade_edge;
+        let full = GLADE_FULL.min(edge - GLADE_FADE_SPAN).max(0.0);
+        for &(distance, warmth, glade) in lit.iter().take(MAX_GLADES_LIT + GLADE_EDGE_SLACK) {
+            let near = 1.0 - smoothstep(full, edge, distance);
+            let first_seen = ((self.clock - glade.seen_at) as f32 / GLADE_FIRST_SEEN).clamp(0.0, 1.0);
+            let presence = self.firefly_air * warmth * near * first_seen;
+            if presence <= 0.0 {
+                continue;
+            }
+            for fly in glade_flies(&glade, self.clock, hour) {
+                let presence = presence * fly.presence;
+                // Not asked whether it drifted into the bank: a speck a texel
+                // into a face is hidden by the face, and one taken away for
+                // it would be a light going out for no reason a player sees.
+                if presence <= 0.0 {
+                    continue;
+                }
+                // **Parted round the player**, as the drifting ones were pushed
+                // off: as far as the player is inside the room they keep, out
+                // along the line from the chest -- a displacement, not a
+                // push, so nothing is remembered and the fly is back where its
+                // glade has it the moment the player has gone by.
+                let chest = player + glam::DVec3::Y;
+                let off = fly.position - chest;
+                let apart = off.length();
+                let position = if apart < f64::from(FIREFLY_ROOM) {
+                    fly.position + off.normalize_or(glam::DVec3::Y) * (f64::from(FIREFLY_ROOM) - apart)
+                } else {
+                    fly.position
+                };
+                self.shown.push(Firefly { position, presence, ..fly });
+            }
+        }
+    }
+
+    /// One column, and the butterfly it will hold. (Fireflies were put down
+    /// here too, in the same ring; they are a glade's now: `GLADE_SIDE`.)
     fn look(&mut self, around: &Surroundings<'_>, hour: f32) {
         let angle = self.between(0.0, std::f32::consts::TAU);
         let distance = self.between(NEAREST, FURTHEST);
@@ -551,7 +815,7 @@ impl Critters {
         let Some(spot) = look_at(around.chunks, x, z, around.player.y.floor() as i32) else {
             return;
         };
-        let (biome, temperature, swing) = (around.country)(x, spot.ground_y, z);
+        let (_, temperature, swing) = (around.country)(x, spot.ground_y, z);
         let warm = warmth_now(temperature, around.world_time, swing);
         let top = Vec3::new(x as f32 + 0.5, spot.ground_y as f32 + 1.0, z as f32 + 0.5);
 
@@ -577,59 +841,6 @@ impl Critters {
                 fade: 0.0,
                 ..self.blank(flower)
             });
-            return;
-        }
-
-        // **Fireflies want warm, wet and still**: the swamp, the wood, the
-        // river bank, or reeds wherever they stand -- **but not in dry
-        // country, whatever water is in it.**
-        //
-        // "откуда светлячки в саванне?" The water and the reeds used to
-        // count anywhere, and a savanna has both: a river crosses it and a
-        // waterhole sits in it, and its bank is asked as savanna (a bank
-        // belongs to the country it runs through, `WorldGen::biome_from`) --
-        // so every warm night in the dry belt lit a ditch up like a marsh.
-        // A firefly is a creature of damp ground and leaf litter that stays
-        // wet all summer; a hole the herds drink from in a sea of straw
-        // grass is not that, and a sea shore is salt. So the dry belt
-        // (`Zone::DryBelt`: desert and savanna) and the coast get none, a
-        // pond in a meadow still does, and the wet woods do without water.
-        // Rejected: dropping water from the rule altogether, which empties
-        // the meadow pond and the river through a plain -- the one place a
-        // player walking home at dusk actually sees them.
-        let wet_woods = matches!(
-            biome,
-            Biome::Swamp | Biome::Bog | Biome::Forest | Biome::BirchForest | Biome::River
-        );
-        let dry_or_salt = matches!(biome, Biome::Desert | Biome::Savanna | Biome::Beach | Biome::Ocean);
-        let damp = spot.water.is_some() || spot.plant.is_some_and(|p| types::block_kind(p) == BLOCK_REEDS);
-        let firefly_country = wet_woods || (damp && !dry_or_salt);
-        if firefly_country
-            && firefly_hour(hour)
-            && !around.wet
-            && warm >= FIREFLY_WARMTH_C
-            && self.count(Kind::Firefly) < MAX_FIREFLIES
-        {
-            // A few at a time, as they rise out of the grass together.
-            let few = 1 + (self.random() * 3.0) as usize;
-            for _ in 0..few {
-                if self.count(Kind::Firefly) >= MAX_FIREFLIES {
-                    break;
-                }
-                let at = top + Vec3::new(self.between(-1.5, 1.5), self.between(0.4, 2.2), self.between(-1.5, 1.5));
-                let shade = (self.random() * 255.0) as u8;
-                let phase = self.between(0.0, 3.0);
-                self.add(Critter {
-                    kind: Kind::Firefly,
-                    position: at.as_dvec3(),
-                    home: at,
-                    state: State::Flying,
-                    shade,
-                    phase,
-                    fade: 0.0,
-                    ..self.blank(at)
-                });
-            }
         }
     }
 
@@ -793,34 +1004,6 @@ impl Critters {
                     c.facing = c.velocity.z.atan2(c.velocity.x);
                 }
             }
-        }
-        true
-    }
-
-    fn firefly(&mut self, c: &mut Critter, around: &Surroundings<'_>, hour: f32, dt: f32) -> bool {
-        if !firefly_hour(hour) || around.wet || self.warm_here < FIREFLY_WARMTH_C {
-            c.leaving = true;
-        }
-        if c.leaving {
-            c.fade -= dt * 0.6;
-            return c.fade > 0.0;
-        }
-        c.fade = (c.fade + dt).min(1.0);
-        let drift = Vec3::new(self.between(-1.0, 1.0), self.between(-1.0, 1.0), self.between(-1.0, 1.0));
-        c.velocity += drift * 0.9 * dt;
-        // Held loosely round the place it rose from, so a cloud of them
-        // stays over the ditch rather than dispersing into the night.
-        c.velocity += (c.home - c.position.as_vec3()) * 0.15 * dt;
-        let (distance, from) = nearest(c.position.as_vec3(), std::slice::from_ref(&around.player));
-        if distance < 1.6 {
-            c.velocity += (c.position.as_vec3() - from).normalize_or(Vec3::Y) * 1.5 * dt;
-        }
-        c.velocity = c.velocity.clamp_length_max(0.45);
-        let next = c.position + (c.velocity * dt).as_dvec3();
-        if solid(around.chunks, next.as_vec3()) {
-            c.velocity = -c.velocity;
-        } else {
-            c.position = next;
         }
         true
     }
@@ -1196,6 +1379,21 @@ impl Critters {
         let whole = (0.0, 0.0, 1.0, 1.0);
         // The solid middle of the flake: a flat colour, all of it tint.
         let flat = (7.5 / 16.0, 7.5 / 16.0, 8.5 / 16.0, 8.5 / 16.0);
+        for fly in &self.shown {
+            let glow = fly.blink * fly.presence;
+            if glow < 0.02 {
+                continue;
+            }
+            let at = (fly.position - origin.as_dvec3()).as_vec3();
+            // Lit by itself, like an ember: it is the light. The body a
+            // texel across; the halo round it is light, not a thing, and is
+            // as big as a glow is.
+            let own = pack_light(15, 15, 3, 0);
+            for (size, alpha) in [(0.5 * T, glow), (0.11, glow * 0.35)] {
+                let (a, b) = (right * size, up * size);
+                quad(vertices, indices, [at - a + b, at + a + b, at + a - b, at - a - b], whole, blob, own, [0.82, 1.0, 0.38, alpha]);
+            }
+        }
         for c in &self.live {
             let at = (c.position - origin.as_dvec3()).as_vec3();
             // **Lit by the cell it sits in, as a thrown chip or a drop of
@@ -1239,31 +1437,8 @@ impl Critters {
                         );
                     }
                 }
-                Kind::Firefly => {
-                    let period = 2.2 + c.shade as f32 / 128.0;
-                    let into = (c.phase / period).fract();
-                    let lit = if into < 0.18 { (into / 0.18 * std::f32::consts::PI).sin() } else { 0.0 };
-                    let glow = lit * c.fade.clamp(0.0, 1.0);
-                    if glow < 0.02 {
-                        continue;
-                    }
-                    // Lit by itself, like an ember: it is the light. The body a
-                    // texel across; the halo round it is light, not a thing,
-                    // and is as big as a glow is.
-                    let own = pack_light(15, 15, 3, 0);
-                    for (size, alpha) in [(0.5 * T, glow), (0.11, glow * 0.35)] {
-                        let (a, b) = (right * size, up * size);
-                        quad(
-                            vertices,
-                            indices,
-                            [at - a + b, at + a + b, at + a - b, at - a - b],
-                            whole,
-                            blob,
-                            own,
-                            [0.82, 1.0, 0.38, alpha],
-                        );
-                    }
-                }
+                // A glade's, drawn below; never in the pool.
+                Kind::Firefly => {}
                 Kind::Bee => {
                     let forward = Vec3::new(c.facing.cos(), 0.0, c.facing.sin());
                     let side = Vec3::new(-forward.z, 0.0, forward.x);
@@ -1477,6 +1652,147 @@ fn way_out(chunks: &ChunkManager, light: &LightMap, (x, y, z): (i32, i32, i32)) 
     None
 }
 
+/// How near a firefly lets the player's chest come, in blocks, before it is
+/// parted round it (`light_glades`).
+const FIREFLY_ROOM: f32 = 1.4;
+
+/// The square a point is in (`GLADE_SIDE`).
+fn glade_square(at: glam::DVec3) -> (i32, i32) {
+    ((at.x / f64::from(GLADE_SIDE)).floor() as i32, (at.z / f64::from(GLADE_SIDE)).floor() as i32)
+}
+
+/// How far across the ground from `from` the middle of a square is.
+fn glade_square_distance((sx, sz): (i32, i32), from: glam::DVec3) -> f64 {
+    let half = f64::from(GLADE_SIDE) * 0.5;
+    let middle = glam::DVec2::new(f64::from(sx * GLADE_SIDE) + half, f64::from(sz * GLADE_SIDE) + half);
+    (middle - glam::DVec2::new(from.x, from.z)).length()
+}
+
+fn smoothstep(low: f32, high: f32, x: f32) -> f32 {
+    if high <= low {
+        return if x < low { 0.0 } else { 1.0 };
+    }
+    let t = ((x - low) / (high - low)).clamp(0.0, 1.0);
+    t * t * (3.0 - 2.0 * t)
+}
+
+/// **A number that is a function of where, and of nothing else**: the same
+/// square gives the same number in every session and on every machine, which
+/// is what makes a glade the same glade every evening. (The pool's own
+/// `random` is a scatter nobody replays, and is the wrong tool for it.)
+fn place_hash(a: i32, b: i32, k: u32) -> u32 {
+    let mix = |mut h: u32| {
+        h ^= h >> 16;
+        h = h.wrapping_mul(0x7FEB_352D);
+        h ^= h >> 15;
+        h = h.wrapping_mul(0x846C_A68B);
+        h ^ (h >> 16)
+    };
+    mix(mix(mix(a as u32 ^ 0x9E37_79B9).wrapping_add(b as u32)) ^ k.wrapping_mul(0x85EB_CA6B))
+}
+
+/// A hash as a share, 0..1.
+fn unit(h: u32) -> f32 {
+    (h >> 8) as f32 / (1 << 24) as f32
+}
+
+/// **Whether a square is a glade, and where in it**, read off the ground as
+/// it is: `None` while any of it is in a chunk not loaded, `Some(None)` for a
+/// square with no firefly in it.
+///
+/// **Fireflies want warm, wet and still**: the swamp, the wood, the river
+/// bank, or reeds wherever they stand -- **but not in dry country, whatever
+/// water is in it.** "откуда светлячки в саванне?" The water and the reeds
+/// used to count anywhere, and a savanna has both: a river crosses it and a
+/// waterhole sits in it, and its bank is asked as savanna (a bank belongs to
+/// the country it runs through, `WorldGen::biome_from`) -- so every warm
+/// night in the dry belt lit a ditch up like a marsh. A firefly is a creature
+/// of damp ground and leaf litter that stays wet all summer; a hole the herds
+/// drink from in a sea of straw grass is not that, and a sea shore is salt.
+/// So the dry belt (`Zone::DryBelt`: desert and savanna) and the coast get
+/// none, a pond in a meadow still does, and the wet woods do without water.
+/// Rejected: dropping water from the rule altogether, which empties the
+/// meadow pond and the river through a plain -- the one place a player
+/// walking home at dusk actually sees them.
+///
+/// **Every column of the square, not one at random**: a pond's bank is a
+/// ring one column wide, and a square that sampled a few of its columns
+/// missed it as often as not. A wood's glade is a clearing -- a column
+/// under a canopy reads nothing (`look_between`) -- or its edge.
+fn survey(chunks: &ChunkManager, country: &dyn Fn(i32, i32, i32) -> (Biome, f32, f32), (sx, sz): (i32, i32), feet_y: i32) -> Option<Option<Glade>> {
+    let (x0, z0) = (sx * GLADE_SIDE, sz * GLADE_SIDE);
+    let (mut damp, mut ground) = (Vec::new(), Vec::new());
+    for z in z0..z0 + GLADE_SIDE {
+        for x in x0..x0 + GLADE_SIDE {
+            chunks.column(x, z)?;
+            // Solid at the top of the band is the inside of a hill, not its
+            // turf: nothing is known of where its top is.
+            let Some(spot) = look_between(chunks, x, z, feet_y + GLADE_BAND, feet_y - GLADE_BAND).filter(|spot| spot.ground_y < feet_y + GLADE_BAND) else {
+                continue;
+            };
+            let at = (x, spot.ground_y, z);
+            if spot.water.is_some() || spot.plant.is_some_and(|p| types::block_kind(p) == BLOCK_REEDS) {
+                damp.push(at);
+            }
+            ground.push(at);
+        }
+    }
+    // The country once a square, at its middle: a square is smaller than any
+    // country, and a closure call a column was sixty-four calls into the
+    // generator for one answer.
+    let middle = ground.get(ground.len() / 2).copied().unwrap_or((x0 + GLADE_SIDE / 2, feet_y, z0 + GLADE_SIDE / 2));
+    let (biome, temperature, swing) = country(middle.0, middle.1, middle.2);
+    let wet_woods = matches!(biome, Biome::Swamp | Biome::Bog | Biome::Forest | Biome::BirchForest | Biome::River);
+    let dry_or_salt = matches!(biome, Biome::Desert | Biome::Savanna | Biome::Beach | Biome::Ocean);
+    let roll = unit(place_hash(sx, sz, 1));
+    let (from, chance) = if !damp.is_empty() && !dry_or_salt {
+        (&damp, GLADE_BANK_CHANCE)
+    } else if wet_woods && !ground.is_empty() {
+        (&ground, GLADE_WOODS_CHANCE)
+    } else {
+        return Some(None);
+    };
+    if roll >= chance {
+        return Some(None);
+    }
+    let (x, y, z) = from[place_hash(sx, sz, 2) as usize % from.len()];
+    let seed = place_hash(sx, sz, 3);
+    let flies = GLADE_FLIES.0 + seed % (GLADE_FLIES.1 - GLADE_FLIES.0 + 1);
+    Some(Some(Glade { at: glam::DVec3::new(f64::from(x) + 0.5, f64::from(y) + 1.0, f64::from(z) + 0.5), climate: (temperature, swing), flies, seed, seen_at: 0.0 }))
+}
+
+/// **A glade's fireflies at a moment**: where each hangs over its glade,
+/// drifting on slow sines of the clock; how far into its own evening it is
+/// (each comes out at its own minute after dusk and goes in at its own
+/// before dawn); and where in its blink. A function of the glade, the clock
+/// and the hour only -- nothing about who is looking. Presence here is the
+/// evening's share; the distance and the weather are `light_glades`'s.
+fn glade_flies(glade: &Glade, clock: f64, hour: f32) -> impl Iterator<Item = Firefly> + '_ {
+    // Into the firefly night (`firefly_hour`): 0 at its start, 0.46 at its end.
+    let night = (hour - 0.74).rem_euclid(1.0);
+    (0..glade.flies).map(move |i| {
+        let h = |k: u32| unit(place_hash(glade.seed as i32, i as i32, k));
+        let home = glade.at + glam::DVec3::new(f64::from(h(1) * 3.0 - 1.5), f64::from(0.4 + h(2) * 1.8), f64::from(h(3) * 3.0 - 1.5));
+        // Slow and incommensurate, so the drift never visibly repeats: a
+        // fifth to a half of a radian a second, under a block either way.
+        let w = |k: u32| f64::from(0.2 + 0.3 * h(k));
+        let p = |k: u32| f64::from(h(k)) * std::f64::consts::TAU;
+        let drift = glam::DVec3::new(
+            0.7 * (w(4) * clock + p(5)).sin() + 0.2 * (2.3 * w(4) * clock + p(6)).sin(),
+            0.3 * (w(7) * clock + p(8)).sin(),
+            0.7 * (w(9) * clock + p(10)).cos() + 0.2 * (1.9 * w(9) * clock + p(11)).cos(),
+        );
+        let out_at = h(12) * 0.04;
+        let in_at = 0.42 + h(13) * 0.04;
+        let evening = smoothstep(out_at, out_at + 0.01, night) * (1.0 - smoothstep(in_at - 0.01, in_at, night));
+        // The blink as it always was: a short pulse in a period of its own.
+        let period = 2.2 + h(14) * 2.0;
+        let into = ((clock / f64::from(period) + f64::from(h(15))).fract()) as f32;
+        let blink = if into < 0.18 { (into / 0.18 * std::f32::consts::PI).sin() } else { 0.0 };
+        Firefly { id: (glade.seed, i), position: home + drift, presence: evening, blink }
+    })
+}
+
 /// The nearest of some points, and how far.
 fn nearest(at: Vec3, points: &[Vec3]) -> (f32, Vec3) {
     points
@@ -1508,8 +1824,13 @@ struct Spot {
 /// `None` for water, leaves, unloaded ground and nothing at all: none of
 /// the three lives on top of a lake or a canopy.
 fn look_at(chunks: &ChunkManager, x: i32, z: i32, from_y: i32) -> Option<Spot> {
+    look_between(chunks, x, z, from_y + PROBE_UP, from_y - PROBE_DOWN)
+}
+
+/// `look_at` between two heights, from `high` down to `low`.
+fn look_between(chunks: &ChunkManager, x: i32, z: i32, high: i32, low: i32) -> Option<Spot> {
     let mut plant = None;
-    for y in (from_y - PROBE_DOWN..=from_y + PROBE_UP).rev() {
+    for y in (low..=high).rev() {
         let block = chunks.block_at(x, y, z)?;
         if types::is_air(block) {
             continue;
