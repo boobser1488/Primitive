@@ -839,15 +839,30 @@ pub type PlayerId = u64;
 /// rigid box put it. An 89 client would read the option's byte as the next
 /// entity's id.
 ///
+/// **91: the dairy** -- six `Notice` codes appended (`MilkSetting` to
+/// `RennetWantsMilk`) and seven block ids (941 to 947: the jug of milk,
+/// rennet, bilberries and the barrel of milk, of setting milk, of curd and
+/// of whey; see `dairy`). A 90 client would print `???` for a dairy
+/// refusal and draw a barrel of milk, a jug of milk or a handful of
+/// bilberries as an id it has no row for.
+///
+/// **92: the smoke's larder** (`smoking`) -- four blocks a 91 client has
+/// never heard of (740..=743, smoked meat and fish, plain and salted), the
+/// mark of a bitter smoke in bit ten of those four, and two rows of the
+/// rack's hanging table that drew peat and draw the smoked pieces now
+/// (`rack::HANGING`): a 91 client would draw a smokehouse's ridge hung with
+/// sods. No message changed shape. It was 91 on its own branch, built
+/// beside the dairy's 91; the dairy went in first and took that number.
+///
 /// **93: the mortar and the dyes** -- `ClientMessage::Dye` appended (a paste
 /// dropped on a garment, two slots) and `ServerMessage::Pounded` appended (a
 /// stroke of the pestle counted at a mortar, sent to everybody near it), and
-/// five notices appended to `Notice` (`MortarWillNotGrind` to
-/// `MortarGround`). The mortar, its loaded kind and the six dyes are ids 958
-/// to 965, and a wool or cloth garment's variant now carries its dye
-/// (`dye`), which a 90 server calls an invented id. 91 and 92 are taken on
-/// the smoking's and the cheese's branches; whichever reaches the main line
-/// second takes the next number.
+/// five notices appended to `Notice` after the dairy's (`MortarWillNotGrind`
+/// to `MortarGround`). The mortar, its loaded kind and the six dyes are ids
+/// 958 to 965, and a wool or cloth garment's variant now carries its dye
+/// (`dye`), which a 92 server calls an invented id; a 92 client reads either
+/// message as a variant it has never heard of. It was 93 on its own branch
+/// from the start, beside the dairy's 91 and the smoke's 92.
 pub const PROTOCOL_VERSION: u32 = 93;
 
 /// The longest frame a server reads from a client once the line is sealed.

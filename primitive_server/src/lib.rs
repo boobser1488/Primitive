@@ -1599,7 +1599,6 @@ impl Server {
     pub fn kill_animal(&self, id: primitive_shared::protocol::EntityId) {
         let _ = self.ctx.animals.lock().unwrap_or_else(|e| e.into_inner()).hurt(id, f32::MAX);
     }
-
     /// What a horse wears and carries, as the server has it.
     pub fn horse_gear(&self, id: primitive_shared::protocol::EntityId) -> Option<primitive_shared::horse::Gear> {
         self.ctx.animals.lock().unwrap_or_else(|e| e.into_inner()).gear(id)
@@ -1735,6 +1734,54 @@ impl Server {
             }
             broadcast_changes(&self.ctx, changes);
         }
+    }
+
+    /// Runs the camp's fires, hearths and racks on by `seconds`, a second at
+    /// a time, through the tick's own three steps: the fire burns its loads
+    /// down, the hearth feeds itself from its fuel square (which is where a
+    /// green log makes it smoulder), and the racks dry, smoke or cook in
+    /// what that leaves them (`smoking`). `advance_growth`'s argument: the
+    /// days a haunch hangs in the smoke are not a thing a test waits for --
+    /// and what it sees at the end is what the tick would have made.
+    ///
+    /// The locks in the tick's order, fires before the wildfire, each let
+    /// go before the next step takes them again.
+    pub fn advance_camp(&self, seconds: u32) {
+        let ctx = &self.ctx;
+        let weather = ctx.sky.lock().unwrap_or_else(|e| e.into_inner()).weather();
+        let mut racks = std::collections::HashSet::new();
+        for _ in 0..seconds {
+            let out = {
+                let mut fires = ctx.fires.lock().unwrap_or_else(|e| e.into_inner());
+                fires.step(&*ctx.world, 1.0, simulation::DEFAULT_TICK_BUDGET)
+            };
+            broadcast_changes(ctx, out);
+            {
+                let mut fires = ctx.fires.lock().unwrap_or_else(|e| e.into_inner());
+                let mut chests = ctx.chests.lock().unwrap_or_else(|e| e.into_inner());
+                let mut smelting = ctx.smelting.lock().unwrap_or_else(|e| e.into_inner());
+                let world = Arc::clone(&ctx.world);
+                smelting.step(&mut fires, &mut chests, move |at| world.cached_block(at.0, at.1, at.2), &[], 1.0);
+            }
+            let stepped = {
+                let fires = ctx.fires.lock().unwrap_or_else(|e| e.into_inner());
+                let mut chests = ctx.chests.lock().unwrap_or_else(|e| e.into_inner());
+                let mut drying = ctx.drying.lock().unwrap_or_else(|e| e.into_inner());
+                let room_smoke = |at: drying::RackPos| ctx.wildfire.lock().unwrap_or_else(|e| e.into_inner()).smoke_at(at);
+                drying.step(&ctx.world, &fires, &mut chests, weather, ctx.clock.world_days(), 1.0, &room_smoke)
+            };
+            racks.extend(stepped.advanced);
+        }
+        for at in racks {
+            broadcast_chest_state(ctx, at);
+            refresh_rack_block(ctx, at);
+        }
+    }
+
+    /// Whether the fire at `at` is burning green or wet fuel: smouldering,
+    /// and so smoking whatever hangs over it (`smoking`).
+    pub fn fire_smoulders(&self, at: (i32, i32, i32)) -> bool {
+        self.ctx.fires.lock().unwrap_or_else(|e| e.into_inner()).smoke_of(at).is_some_and(|(smouldering, _)| smouldering)
     }
 
     /// A quake under a column: its rumble now and its shaking twelve seconds
@@ -1997,6 +2044,24 @@ impl Server {
             let air = logic::climate::Ambient { temperature_c, ..state.ambient };
             for step in 1..=steps {
                 logic::rot::Rot::cure_inventory(&mut state.inventory, step, &air);
+            }
+            state.inventory_dirty = true;
+        }
+        send_inventory(&handle);
+    }
+
+    /// `steps` of the rot clock's ageing over the one player's pack, from
+    /// step one, as the tick's rot pass ages it four times a day out of
+    /// doors (`rot::Rot::age_inventory`). `work_pack`'s argument: a fortnight
+    /// of a larder going off is not a thing a test waits for.
+    pub fn age_pack(&self, steps: u64) {
+        let Some(handle) = self.ctx.registry.handles().into_iter().next() else {
+            return;
+        };
+        {
+            let mut state = handle.state.lock().unwrap_or_else(|e| e.into_inner());
+            for step in 1..=steps {
+                logic::rot::Rot::age_inventory(&mut state.inventory, step);
             }
             state.inventory_dirty = true;
         }

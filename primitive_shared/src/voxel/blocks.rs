@@ -11435,6 +11435,124 @@ pub const BLOCKS: &[BlockDef] = &[
         turns: false,
         propped: false,
     },
+    // The smoke's larder (`smoking`): as light as the dried strips, because
+    // what the smoke takes out of a haunch is the water, as the wind does.
+    BlockDef {
+        id: BLOCK_SMOKED_MEAT,
+        name: "smoked_meat",
+        shape: Shape::Item,
+        thickness: LAYERS_PER_BLOCK,
+        matter: Matter::Solid,
+        opacity: 15,
+        emission: 0,
+        hardness: None,
+        felled: None,
+        needs: Tier::Hand,
+        work: Work::Any,
+        tool: None,
+        drop: Some(BLOCK_SMOKED_MEAT),
+        leaves_behind: None,
+        weight: 0.25,
+        stack: crate::inventory::MAX_STACK,
+        durability: None,
+        drag: 1.0,
+        grip: 1.0,
+        placeable: false,
+        foliage: false,
+        orientable: false,
+        faces: false,
+        falls: false,
+        container: false,
+        turns: false,
+        propped: false,
+    },
+    BlockDef {
+        id: BLOCK_SMOKED_FISH,
+        name: "smoked_fish",
+        shape: Shape::Item,
+        thickness: LAYERS_PER_BLOCK,
+        matter: Matter::Solid,
+        opacity: 15,
+        emission: 0,
+        hardness: None,
+        felled: None,
+        needs: Tier::Hand,
+        work: Work::Any,
+        tool: None,
+        drop: Some(BLOCK_SMOKED_FISH),
+        leaves_behind: None,
+        weight: 0.15,
+        stack: crate::inventory::MAX_STACK,
+        durability: None,
+        drag: 1.0,
+        grip: 1.0,
+        placeable: false,
+        foliage: false,
+        orientable: false,
+        faces: false,
+        falls: false,
+        container: false,
+        turns: false,
+        propped: false,
+    },
+    BlockDef {
+        id: BLOCK_SMOKED_SALTED_MEAT,
+        name: "smoked_salted_meat",
+        shape: Shape::Item,
+        thickness: LAYERS_PER_BLOCK,
+        matter: Matter::Solid,
+        opacity: 15,
+        emission: 0,
+        hardness: None,
+        felled: None,
+        needs: Tier::Hand,
+        work: Work::Any,
+        tool: None,
+        drop: Some(BLOCK_SMOKED_SALTED_MEAT),
+        leaves_behind: None,
+        weight: 0.25,
+        stack: crate::inventory::MAX_STACK,
+        durability: None,
+        drag: 1.0,
+        grip: 1.0,
+        placeable: false,
+        foliage: false,
+        orientable: false,
+        faces: false,
+        falls: false,
+        container: false,
+        turns: false,
+        propped: false,
+    },
+    BlockDef {
+        id: BLOCK_SMOKED_SALTED_FISH,
+        name: "smoked_salted_fish",
+        shape: Shape::Item,
+        thickness: LAYERS_PER_BLOCK,
+        matter: Matter::Solid,
+        opacity: 15,
+        emission: 0,
+        hardness: None,
+        felled: None,
+        needs: Tier::Hand,
+        work: Work::Any,
+        tool: None,
+        drop: Some(BLOCK_SMOKED_SALTED_FISH),
+        leaves_behind: None,
+        weight: 0.15,
+        stack: crate::inventory::MAX_STACK,
+        durability: None,
+        drag: 1.0,
+        grip: 1.0,
+        placeable: false,
+        foliage: false,
+        orientable: false,
+        faces: false,
+        falls: false,
+        container: false,
+        turns: false,
+        propped: false,
+    },
     // ---- what a wound is dressed with ----
     //
     // Items and nothing else: none of the three is a thing that stands in
@@ -12107,7 +12225,10 @@ pub const BLOCKS: &[BlockDef] = &[
         needs: Tier::Hand,
         work: Work::Plant,
         tool: None,
-        drop: Some(BLOCK_BERRIES),
+        // **Its own berries**, blue: it used to hand over the meadow bush's
+        // red ones, and a player who picked a blue bush and found red fruit
+        // in the pack was told the game did not know what it had drawn.
+        drop: Some(BLOCK_BILBERRIES),
         // Picked, not pulled up, as the bush is.
         leaves_behind: Some(BLOCK_BILBERRY_BARE),
         weight: 0.2,
@@ -13833,6 +13954,21 @@ pub const BLOCKS: &[BlockDef] = &[
     // in it.
     BlockDef { id: BLOCK_JUG_MUST, name: "jug_must", drop: Some(BLOCK_JUG_MUST), weight: 3.2, stack: ONE, ..ITEM_ROW },
     BlockDef { id: BLOCK_JUG_MEAD, name: "jug_mead", drop: Some(BLOCK_JUG_MEAD), weight: 3.2, stack: ONE, ..ITEM_ROW },
+    // ---- the dairy (`dairy`) ----
+    //
+    // A jug of milk weighs what a jug of water does, and is one to a slot as
+    // a jug is. Rennet is a dried stomach, light as a handful; bilberries are
+    // the cloudberry's handful.
+    BlockDef { id: BLOCK_JUG_MILK, name: "jug_milk", drop: Some(BLOCK_JUG_MILK), weight: 3.2, stack: ONE, ..ITEM_ROW },
+    BlockDef { id: BLOCK_RENNET, name: "rennet", drop: Some(BLOCK_RENNET), weight: 0.1, ..ITEM_ROW },
+    BlockDef { id: BLOCK_BILBERRIES, name: "bilberries", drop: Some(BLOCK_BILBERRIES), weight: 0.05, ..ITEM_ROW },
+    // The barrel in its four dairy states: the grain barrel's row, and like
+    // it written by the world, never put down, breaking into the empty
+    // barrel -- the milk, the curd and the whey go with the staves.
+    BlockDef { id: BLOCK_BARREL_MILK, name: "barrel_milk", ..DAIRY_BARREL_ROW },
+    BlockDef { id: BLOCK_BARREL_RENNET, name: "barrel_rennet", ..DAIRY_BARREL_ROW },
+    BlockDef { id: BLOCK_BARREL_CURD, name: "barrel_curd", ..DAIRY_BARREL_ROW },
+    BlockDef { id: BLOCK_BARREL_WHEY, name: "barrel_whey", ..DAIRY_BARREL_ROW },
     // **The three sealed jugs** (`seal`): the open jug's weight, one to a
     // slot as a jug is, and a seal's lump on top of it -- which weighs
     // nothing a pack would notice. Items, not placeable: a sealed jug is set
@@ -14246,6 +14382,38 @@ pub const BLOCKS: &[BlockDef] = &[
 /// item, in the pack or dropped, never in the world as a block.
 const ITEM_ROW: BlockDef =
     BlockDef { shape: Shape::Item, hardness: None, needs: Tier::Hand, work: Work::Any, placeable: false, weight: 0.2, ..COBBLE_ROW };
+
+/// The barrel of milk, curd or whey: the grain barrel's numbers
+/// (`BLOCK_BARREL_GRAIN`'s row), so the four cannot drift from it.
+const DAIRY_BARREL_ROW: BlockDef = BlockDef {
+    id: BLOCK_BARREL_MILK,
+    name: "barrel_milk",
+    shape: Shape::Cube,
+    thickness: 7,
+    matter: Matter::Solid,
+    opacity: 0,
+    emission: 0,
+    hardness: Some(1.4),
+    felled: None,
+    needs: Tier::Hand,
+    work: Work::Wood,
+    tool: None,
+    drop: Some(BLOCK_BARREL),
+    leaves_behind: None,
+    weight: 6.0,
+    stack: 4,
+    durability: None,
+    drag: 1.0,
+    grip: 1.0,
+    placeable: false,
+    foliage: false,
+    orientable: false,
+    faces: false,
+    falls: false,
+    container: false,
+    turns: false,
+    propped: true,
+};
 
 /// ...and what is set on the ground and left there: broken by hand, nothing
 /// in it a fire or a tool reads, placed only where its row says so.

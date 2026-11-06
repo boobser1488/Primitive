@@ -194,7 +194,16 @@ impl Animals {
                 None => Tended::Refused(Notice::FleeceNotGrown),
             };
         }
-        if block_kind(held) == BLOCK_BOWL {
+        // A bowl, or a jug to carry the milk to a barrel in (`dairy`): the
+        // ewe asks the same of both, and the pack decides what it became.
+        if block_kind(held) == BLOCK_BOWL || primitive_shared::dairy::milks_into(held) {
+            // A full jug is said before she is asked, so a full jug at her
+            // does not spend the day's milking on nothing.
+            if block_kind(held) != BLOCK_BOWL {
+                if let Err(why) = primitive_shared::dairy::jug_after_milking(held) {
+                    return Tended::Refused(why);
+                }
+            }
             if animal.species != Species::Sheep || youth::is_young(animal.growth) || !tame || !has_lamb {
                 return Tended::Refused(Notice::OnlyEweGivesMilk);
             }

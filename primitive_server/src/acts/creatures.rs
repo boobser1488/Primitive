@@ -311,6 +311,25 @@ pub(crate) fn tend_animal(
             Some(h) if block_kind(h) == BLOCK_BOWL => {
                 state.inventory.count_in(slot) == 1 || state.inventory.has_room_for(BLOCK_BOWL_MILK, 1)
             }
+            // **A jug with grain in it** is the same `BLOCK_JUG` id as an
+            // empty one (its goods are in its wear), so it is asked of the
+            // stack before the ewe is: asked after, a jug of seed held to her
+            // would spend the day's milking on nothing.
+            Some(h) if primitive_shared::dairy::milks_into(h) => {
+                let grain = state
+                    .inventory
+                    .slots()
+                    .get(slot)
+                    .copied()
+                    .flatten()
+                    .is_some_and(|stack| primitive_shared::inventory::jug_contents(&stack).is_some());
+                if grain {
+                    drop(state);
+                    handle.send(ServerMessage::Notice { what: primitive_shared::notice::Notice::JugNotEmpty });
+                    return;
+                }
+                true
+            }
             _ => true,
         };
         if !room {
@@ -348,6 +367,14 @@ pub(crate) fn tend_animal(
         animals::Tended::Shorn(wool) => {
             state.inventory.wear_tool(slot);
             state.inventory.add(BLOCK_WOOL, wool);
+        }
+        // **Into a jug**: the same jug one milking fuller, in its own slot (a
+        // jug is one to a slot). That it holds no grain was asked before
+        // the ewe was.
+        animals::Tended::Milked if held.is_some_and(primitive_shared::dairy::milks_into) => {
+            if let Some(Ok(fuller)) = held.map(primitive_shared::dairy::jug_after_milking) {
+                state.inventory.retype_slot(slot, fuller);
+            }
         }
         animals::Tended::Milked => {
             if state.inventory.count_in(slot) == 1 {

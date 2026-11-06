@@ -210,6 +210,7 @@ pub fn group(block: BlockId) -> Option<Group> {
         // Rose hips are fruit, whatever they keep like.
         crate::types::BLOCK_ROSEHIPS => Some(Group::Plant),
         crate::types::BLOCK_CLOUDBERRIES => Some(Group::Plant),
+        crate::types::BLOCK_BILBERRIES => Some(Group::Plant),
         // ...and the prickly pear's two: its fruit, and its pad off the fire.
         crate::types::BLOCK_PRICKLY_PEAR | crate::types::BLOCK_ROASTED_PAD => Some(Group::Plant),
         // ...and nuts, which are the forager's whether a hazel dropped them
@@ -258,7 +259,12 @@ pub fn group(block: BlockId) -> Option<Group> {
         | crate::types::BLOCK_SALTED_FISH
         | crate::types::BLOCK_DRIED_FISH
         | crate::types::BLOCK_DRIED_SALTED_MEAT
-        | crate::types::BLOCK_DRIED_SALTED_FISH => Some(Group::Meat),
+        | crate::types::BLOCK_DRIED_SALTED_FISH
+        // ...and smoked, the same.
+        | crate::types::BLOCK_SMOKED_MEAT
+        | crate::types::BLOCK_SMOKED_FISH
+        | crate::types::BLOCK_SMOKED_SALTED_MEAT
+        | crate::types::BLOCK_SMOKED_SALTED_FISH => Some(Group::Meat),
         crate::types::BLOCK_KELP_FROND | crate::types::BLOCK_DRIED_KELP => Some(Group::Plant),
         // Cheese is the milk it was, young or ripe; pemmican is the meat it
         // was pounded from -- the berry in it is a flavour, and one group a
@@ -326,6 +332,10 @@ pub fn nutrition(block: BlockId) -> Option<f32> {
         crate::types::BLOCK_ROSEHIPS => Some(1.5),
         // A cloudberry is a berry: the tundra's handful, the bush's worth.
         crate::types::BLOCK_CLOUDBERRIES => Some(2.0),
+        // **A bilberry is a smaller berry than the bush's**, and the forest
+        // floor is carpeted with them where the bush stands alone in the
+        // meadow: less a handful, more handfuls.
+        crate::types::BLOCK_BILBERRIES => Some(1.5),
         // **A tuna is a berry's worth of food and a mouthful of water**
         // (`water_in`): what it is for is the thirst, in the one place
         // there is no river. Fed like a fruit, not like a meal.
@@ -476,6 +486,14 @@ pub fn nutrition(block: BlockId) -> Option<f32> {
         // ...and salted first, the same meal: the salt was for the keeping.
         crate::types::BLOCK_DRIED_SALTED_MEAT => Some(7.0),
         crate::types::BLOCK_DRIED_SALTED_FISH => Some(6.0),
+        // **Smoked, nine tenths of the roast**, where dried is seven: the
+        // smoke takes the water out of the outside and leaves the middle a
+        // meal, where the wind takes it out of the whole strip. The better
+        // meal is what the shed, the roof and the green logs were for
+        // (`smoking`). Salted first, the same: the salt is for the keeping.
+        // Bitter smoke takes its share back at the end (`smoking::BITTER_WORTH`).
+        crate::types::BLOCK_SMOKED_MEAT | crate::types::BLOCK_SMOKED_SALTED_MEAT => Some(9.0),
+        crate::types::BLOCK_SMOKED_FISH | crate::types::BLOCK_SMOKED_SALTED_FISH => Some(7.0),
         // **A frond is a mouthful and a dried one is a snack that keeps.**
         // Both poor on purpose: kelp is what a shore gives to somebody who
         // brought nothing, and a kelp forest that fed a player the way a
@@ -505,7 +523,8 @@ pub fn nutrition(block: BlockId) -> Option<f32> {
         crate::types::BLOCK_JUG_MEAD => Some(4.0),
         _ => None,
     };
-    fresh.map(|worth| worth * freshness(block))
+    let bitter = if crate::smoking::is_bitter(block) { crate::smoking::BITTER_WORTH } else { 1.0 };
+    fresh.map(|worth| worth * freshness(block) * bitter)
 }
 
 // ---- going off ----
@@ -650,6 +669,7 @@ pub fn rot_per_step(block: BlockId) -> u8 {
         | crate::types::BLOCK_BOWL_MILK
         | BLOCK_BERRIES
         | crate::types::BLOCK_CLOUDBERRIES
+        | crate::types::BLOCK_BILBERRIES
         // ...and the prickly pear's fruit and its roast, picked fruit and a
         // roast as the rest are.
         | crate::types::BLOCK_PRICKLY_PEAR
@@ -683,6 +703,10 @@ pub fn rot_per_step(block: BlockId) -> u8 {
         | crate::types::BLOCK_DRIED_FISH
         | crate::types::BLOCK_DRIED_SALTED_MEAT
         | crate::types::BLOCK_DRIED_SALTED_FISH
+        | crate::types::BLOCK_SMOKED_MEAT
+        | crate::types::BLOCK_SMOKED_FISH
+        | crate::types::BLOCK_SMOKED_SALTED_MEAT
+        | crate::types::BLOCK_SMOKED_SALTED_FISH
         // A ripe cheese and pemmican are the larder too, and go off as it
         // does: slowly, a stage at a time (`rot_every`). The young cheese
         // and the must are not here -- they are still working, and what the
@@ -744,6 +768,14 @@ pub fn rot_every(block: BlockId) -> u32 {
         // ...and hips as the rack's meat does: eight days in the pack.
         crate::types::BLOCK_ROSEHIPS => 24,
         crate::types::BLOCK_DRIED_SALTED_MEAT | crate::types::BLOCK_DRIED_SALTED_FISH => 72,
+        // **Smoked keeps half as long again as dried, and salted then smoked
+        // longest of all** -- a third longer than salted then dried. The
+        // smoke is a preservative laid on the outside, which the wind is
+        // not; the salt under it is the inside. So the rung above the
+        // rack's best is the shed's, and it costs the salt *and* the logs
+        // (`smoking`).
+        crate::types::BLOCK_SMOKED_MEAT | crate::types::BLOCK_SMOKED_FISH => 36,
+        crate::types::BLOCK_SMOKED_SALTED_MEAT | crate::types::BLOCK_SMOKED_SALTED_FISH => 96,
         // **A cheese keeps as the rack's meat keeps**, eight days in the warm
         // and sixteen in the cellar it ripened in; pemmican as the salted and
         // dried haunch does, a month. Both are the promise the thing was made
@@ -802,11 +834,15 @@ pub fn with_rot_stage(block: BlockId, stage: u8) -> BlockId {
     // The water with it, which is asked of the whole id: a wet flour's age
     // is only an age while it is wet (`wet`, "flour comes back fresh").
     let wet = if crate::wet::is_wet(block) { crate::wet::WET } else { 0 };
+    // ...and the resin a smoked piece tastes of (`smoking::BITTER`): it
+    // used to be stripped with the rest of the bits above the kind, and a
+    // bitter haunch came out of its first night in the pack clean.
+    let bitter = if crate::smoking::is_bitter(block) { crate::smoking::BITTER } else { 0 };
     let kind = block_kind(block);
     if !is_perishable(kind | wet) {
         return kind;
     }
-    kind | wet | ((stage.min(LAST_ROT_STAGE) as BlockId) << VARIANT_SHIFT)
+    kind | wet | bitter | ((stage.min(LAST_ROT_STAGE) as BlockId) << VARIANT_SHIFT)
 }
 
 /// The same stack one step of the clock later: a stage or two older,

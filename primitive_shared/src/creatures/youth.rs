@@ -208,7 +208,22 @@ pub fn drops(species: Species, growth: f32) -> Vec<(BlockId, u32)> {
             out.push((block, 1));
         }
     }
+    // **A young ruminant's stomach is rennet** (`dairy`): the fourth
+    // stomach of a lamb, a fawn or a calf still on its mother's milk is what
+    // curdles milk. Only the young -- the heap is only ever a young one's
+    // (`leaves_carcass`) -- because a weaned stomach has stopped making it,
+    // and so a cheese costs a keeper a lamb or a hunter a fawn.
+    if suckles_rennet(species) {
+        out.push((crate::types::BLOCK_RENNET, 1));
+    }
     out
+}
+
+/// Does the young of this species carry rennet? The ruminants among the
+/// species that breed (`breeds`): the sheep, the deer, the elk and the
+/// antelope. Not the boar or the horse, whose one stomach makes none.
+pub fn suckles_rennet(species: Species) -> bool {
+    matches!(species, Species::Sheep | Species::Deer | Species::Elk | Species::Antelope)
 }
 
 /// Growth on the wire: one byte, 255 for grown.
@@ -308,5 +323,17 @@ mod tests {
         assert!(births_per_day(Season::Spring, false) > births_per_day(Season::Summer, true));
         assert_eq!(births_per_day(Season::Winter, true), 0.0);
         assert_eq!(births_per_day(Season::Autumn, false), 0.0, "a lone adult bred outside spring");
+    }
+
+    #[test]
+    fn a_lamb_or_a_fawn_killed_young_leaves_rennet_and_a_piglet_does_not() {
+        use crate::types::BLOCK_RENNET;
+        let rennet = |species| drops(species, 0.1).iter().any(|&(block, _)| block == BLOCK_RENNET);
+        for species in [Species::Sheep, Species::Deer, Species::Elk, Species::Antelope] {
+            assert!(rennet(species), "a young {species:?} left no rennet");
+        }
+        for species in [Species::Boar, Species::Horse, Species::Zebra] {
+            assert!(!rennet(species), "a young {species:?} left rennet from a stomach that makes none");
+        }
     }
 }

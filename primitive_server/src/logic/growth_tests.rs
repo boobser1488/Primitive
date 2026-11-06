@@ -36,6 +36,16 @@ fn everything_that_grows_back_and_is_not_a_crop_keeps_the_bushs_clock() {
             );
             continue;
         }
+        // **Milk setting in a barrel is not a thing growing back**: it is on
+        // the dairy's half a day (`dairy::SETS_IN_DAYS`), named so that it
+        // cannot fall to the crop's arm either.
+        if primitive_shared::types::block_kind(id) == primitive_shared::types::BLOCK_BARREL_RENNET {
+            assert_eq!(
+                ripening_seconds(id),
+                Some(primitive_shared::types::DEFAULT_DAY_SECONDS * primitive_shared::dairy::SETS_IN_DAYS)
+            );
+            continue;
+        }
         assert_eq!(
             ripening_seconds(id),
             Some(REGROW_SECONDS),
@@ -1717,4 +1727,24 @@ fn a_lifted_shrub_grows_slowly_into_a_grown_prickly_pear_tree_only_in_warm_air_a
         .filter(|&(dx, dy, dz)| block_kind(world.get(AT.0 + dx, AT.1 + dy, AT.2 + dz)) == primitive_shared::types::BLOCK_CACTUS)
         .count();
     assert_eq!(crown, 1, "a grown prickly pear with {crown} crowns: its crown is the one clump on its trunk");
+}
+
+#[test]
+fn milk_with_rennet_sets_into_curd_in_half_a_day_and_the_frost_holds_it() {
+    use primitive_shared::dairy;
+    use primitive_shared::types::{BLOCK_BARREL_CURD, BLOCK_BARREL_RENNET};
+    let half_a_day = primitive_shared::types::DEFAULT_DAY_SECONDS * dairy::SETS_IN_DAYS;
+    let world = TestWorld::default();
+    world.put(AT.0, AT.1 - 1, AT.2, BLOCK_STONE);
+    let setting = dairy::barrel(BLOCK_BARREL_RENNET, 6);
+    world.put(AT.0, AT.1, AT.2, setting);
+    let air = Air::at(-4.0);
+    let mut growth = Growth::seeded(77);
+    grow_for(&mut growth, &world, &air, half_a_day * 3.0);
+    assert_eq!(here(&world), setting, "milk set in the frost");
+    air.0.set(8.0);
+    grow_for(&mut growth, &world, &air, half_a_day * 0.6);
+    assert_eq!(here(&world), setting, "milk set well before half a day");
+    grow_for(&mut growth, &world, &air, half_a_day * 0.8);
+    assert_eq!(here(&world), dairy::barrel(BLOCK_BARREL_CURD, 6), "renneted milk never set");
 }

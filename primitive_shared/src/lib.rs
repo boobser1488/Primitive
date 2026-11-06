@@ -32,12 +32,12 @@
 //! | `voxel/`    | `types`, `blocks`, `packed`, `lighting`, `geometry`, `dig`, `weathering` |
 //! | `plants/`   | `plant_spot`, `plant_form`, `garden`, `wood`, `branch`, `palm`, `opuntia` |
 //! | `fire/`     | `hearth`, `pit`, `snag`, `wildfire` |
-//! | `craft/`    | `crafting`, `discovery`, `ladder`, `quality`, `minigame`, `tools`, `clay`, `ferment`, `seal`, `butchery`, `mortar`, `dye` |
+//! | `craft/`    | `crafting`, `discovery`, `ladder`, `quality`, `minigame`, `tools`, `clay`, `ferment`, `dairy`, `seal`, `butchery`, `mortar`, `dye` |
 //! | `creatures/` | `animals`, `youth`, `husbandry`, `horse`, `bees`, `vermin`, `snare`, `pitfall`, `fishing` |
 //! | `survival/` | `body`, `food`, `comfort`, `shelter`, `wet`, `injury`, `downed`, `load`, `haunt` |
 //! | `items/`    | `inventory`, `equipment`, `cache`, `trail` |
 //! | `fight/`    | `combat`, `hit`, `archery`, `arms`, `throwing` |
-//! | `building/` | `build`, `lean_to`, `rack`, `raft`, `spikes`, `saltpan` |
+//! | `building/` | `build`, `lean_to`, `rack`, `smoking`, `raft`, `spikes`, `saltpan` |
 //! | `wire/`     | `protocol`, `net`, `secure`, `notice`, `form`, `whistle` |
 //!
 //! ## Where a module's tests are
@@ -76,12 +76,12 @@ pub use world::{worldgen, ground, lode, fluid, dripstone, shore, placenames, wra
 pub use voxel::{types, blocks, packed, block_table, lighting, geometry, collider, dig, drift, weathering};
 pub use plants::{plant_spot, plant_form, garden, wood, branch, palm, opuntia, fall, hollow};
 pub use fire::{campfire, hearth, pit, snag, wildfire};
-pub use craft::{crafting, discovery, ladder, quality, minigame, tools, clay, ferment, seal, butchery, mortar, dye};
+pub use craft::{crafting, discovery, ladder, quality, minigame, tools, clay, ferment, dairy, seal, butchery, mortar, dye};
 pub use creatures::{animals, youth, husbandry, horse, bees, vermin, snare, pitfall, fishing, carcass, flesh};
 pub use survival::{body, breath, food, comfort, shelter, wet, injury, downed, load, haunt, corpse};
 pub use items::{inventory, equipment, cache, trail, landing};
 pub use fight::{combat, hit, archery, arms, throwing};
-pub use building::{build, lean_to, rack, raft, spikes, saltpan};
+pub use building::{build, lean_to, rack, smoking, raft, spikes, saltpan};
 pub use wire::{protocol, net, secure, notice, form, whistle};
 // `hook!` is the engine's now (`bad_engine_core::hook`) and is re-exported
 // where `#[macro_export]` used to put it, so `primitive_shared::hook!` -- the

@@ -242,6 +242,9 @@ fn rules_label(block: BlockId) -> Option<&'static str> {
         // ...and what a sealed jug is stopped with (`seal`), the one thing
         // its picture says and its name does not.
         .or_else(|| primitive_shared::seal::label(block))
+        // ...and the resin a smoked haunch tastes of (`smoking::BITTER`),
+        // which its picture does not show and its worth does.
+        .or_else(|| primitive_shared::smoking::label(block))
 }
 
 /// The tooltip's first line for a stack: name, condition, count, weight.
@@ -524,6 +527,10 @@ const CONDITIONS: &[Name] = &[
     Name { id: "bone-dry", en: "bone-dry", simple: "dry, ready to fire", ru: "сухо", pl: "sucho" },
     Name { id: "green", en: "green", simple: "fresh cut, wet", ru: "свежий спил", pl: "świeże drewno" },
     Name { id: "seasoning", en: "seasoning", simple: "drying out", ru: "подсыхает", pl: "schnie" },
+    // A smoked piece hung in the smoke of fir or pine (`smoking::label`). A
+    // verb in Russian and an adverb-like neuter in Polish, as "сыро" and
+    // "mokro" are, so the one word serves the meat and the fish alike.
+    Name { id: "bitter", en: "bitter", simple: "tastes of resin", ru: "горчит", pl: "gorzkawo" },
     // A young cheese and a jug of must, by how far along they are
     // (`ferment::label`). Both nouns are masculine in Russian and Polish
     // (сыр, кувшин; ser, dzban), which is what lets one word serve both.
@@ -706,6 +713,10 @@ pub const BLOCKS: &[Name] = &[
     Name { id: "dried_fish", en: "Dried fish", simple: "Dried fish", ru: "Вяленая рыба", pl: "Suszona ryba" },
     Name { id: "dried_salted_meat", en: "Salt-dried meat", simple: "Meat dried in salt", ru: "Вяленое солёное мясо", pl: "Suszone solone mięso" },
     Name { id: "dried_salted_fish", en: "Salt-dried fish", simple: "Fish dried in salt", ru: "Вяленая солёная рыба", pl: "Suszona solona ryba" },
+    Name { id: "smoked_meat", en: "Smoked meat", simple: "Meat kept in smoke", ru: "Копчёное мясо", pl: "Wędzone mięso" },
+    Name { id: "smoked_fish", en: "Smoked fish", simple: "Fish kept in smoke", ru: "Копчёная рыба", pl: "Wędzona ryba" },
+    Name { id: "smoked_salted_meat", en: "Salt-smoked meat", simple: "Meat salted and smoked", ru: "Солёное копчёное мясо", pl: "Solone wędzone mięso" },
+    Name { id: "smoked_salted_fish", en: "Salt-smoked fish", simple: "Fish salted and smoked", ru: "Солёная копчёная рыба", pl: "Solona wędzona ryba" },
     Name { id: "wool", en: "Wool", simple: "Wool", ru: "Шерсть", pl: "Wełna" },
     Name { id: "wool_cap", en: "Wool cap", simple: "Wool hat", ru: "Шерстяная шапка", pl: "Wełniana czapka" },
     Name { id: "wool_tunic", en: "Wool tunic", simple: "Wool shirt", ru: "Шерстяная рубаха", pl: "Wełniana tunika" },
@@ -862,6 +873,14 @@ pub const BLOCKS: &[Name] = &[
     Name { id: "barrel_salt", en: "Barrel of sea water", simple: "Barrel of salt water", ru: "Бочка морской воды", pl: "Beczka morskiej wody" },
     Name { id: "barrel_grain", en: "Barrel of grain", simple: "Barrel of grain", ru: "Бочка зерна", pl: "Beczka ziarna" },
     Name { id: "barrel_seeds", en: "Barrel of seed", simple: "Barrel of seeds", ru: "Бочка семян", pl: "Beczka nasion" },
+    // The dairy (`dairy`).
+    Name { id: "barrel_milk", en: "Barrel of milk", simple: "Barrel of milk", ru: "Бочка молока", pl: "Beczka mleka" },
+    Name { id: "barrel_rennet", en: "Barrel of milk, setting", simple: "Milk with rennet, turning to curd", ru: "Бочка молока с сычугом", pl: "Beczka mleka z podpuszczką" },
+    Name { id: "barrel_curd", en: "Barrel of curd", simple: "Barrel of set milk: take it out with salt", ru: "Бочка творожного сгустка", pl: "Beczka skrzepu" },
+    Name { id: "barrel_whey", en: "Barrel of whey", simple: "Barrel of whey: tip it out by hand", ru: "Бочка сыворотки", pl: "Beczka serwatki" },
+    Name { id: "jug_milk", en: "Jug of milk", simple: "Jug of milk, for the barrel", ru: "Кувшин молока", pl: "Dzban mleka" },
+    Name { id: "rennet", en: "Rennet", simple: "Young animal's stomach, turns milk to curd", ru: "Сычуг", pl: "Podpuszczka" },
+    Name { id: "bilberries", en: "Bilberries", simple: "Blue forest berries", ru: "Черника", pl: "Jagody czarne" },
     Name { id: "barrel_millet", en: "Barrel of millet", simple: "Barrel of millet", ru: "Бочка проса", pl: "Beczka prosa" },
     Name { id: "acacia_leaves", en: "Acacia leaves", simple: "Acacia leaves", ru: "Листва акации", pl: "Liście akacji" },
     Name { id: "poplar_leaves", en: "Desert poplar leaves", simple: "Poplar leaves", ru: "Листва туранги", pl: "Liście topoli eufratejskiej" },

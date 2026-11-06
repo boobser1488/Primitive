@@ -8,14 +8,15 @@
 //! eaten whenever. Both now have a second life that asks **where you keep
 //! it**, and the two answers are opposite on purpose:
 //!
-//! * **Cheese wants the cold.** Two bowls of milk and a handful of salt make
-//!   a young cheese (`BLOCK_CURD`), and a young cheese in the cool -- a
-//!   cellar, a northern summer, anywhere at all in the winter -- ripens in two
-//!   days into a cheese that keeps as dried meat does. In the warm it goes
-//!   off in one. So a household in the south drinks its milk, and a
-//!   household that dug a cellar has a larder of it. What it costs is the
-//!   salt the meat also wants, two bowls, and the walk to the cellar before
-//!   the day is out.
+//! * **Cheese wants the cold.** Milk set with rennet in a barrel and the
+//!   curd lifted out with salt make a young cheese (`BLOCK_CURD`, see
+//!   `dairy`), and a young cheese in the cool -- a cellar, a northern
+//!   summer, anywhere at all in the winter -- ripens in a week into a
+//!   cheese that keeps as dried meat does. In the warm it goes off in a
+//!   day. So a household in the south drinks its milk, and a household that
+//!   dug a cellar has a larder of it. What it costs is a lamb's rennet, the
+//!   salt the meat also wants, two bowls a cheese, and a week of the
+//!   cellar's shelf.
 //! * **Mead wants the warm.** Two combs stirred into a jug of fresh water
 //!   (`BLOCK_JUG_MUST`) work into mead in a day by a fire or in summer air,
 //!   and barely at all in a cold store. Mead is water, a little food and a
@@ -39,15 +40,17 @@
 //!
 //! ## Rejected
 //!
-//! * **Rennet.** Real cheese is curdled with a calf's stomach or a sour
-//!   plant, and a milk that needs a third ingredient no animal in this world
-//!   gives is a cheese nobody makes. Salt is already fetched from the coast
-//!   for the meat, and a cheese that competes with the haunch for the same
-//!   handful is the decision.
-//! * **A press, a barrel, a shelf.** Each is a block that exists to be stood
-//!   next to. The place a cheese ripens is the cellar the game already has,
-//!   and the place a must works is anywhere warm: the station is the
-//!   weather.
+//! * **Two days, and no rennet.** That was this module's first cheese: two
+//!   bowls and a handful of salt pressed by hand ("press cheese", retired),
+//!   ripe in two days, and rennet was rejected because no animal in the
+//!   world gave it. The young now do (`youth::drops`), and the owner asked
+//!   for cheese made as cheese is made -- milk carried, set in a barrel with
+//!   rennet, the curd salted, and a week in the cold. Two days made a cheese
+//!   a snack with a wait; a week makes it a larder that was planned.
+//! * **A press or a shelf.** Each is a block that exists to be stood next
+//!   to. The barrel is the vat (`dairy`), the place a cheese ripens is the
+//!   cellar the game already has, and the place a must works is anywhere
+//!   warm: the station is the weather.
 //! * **Mead that makes you drunk.** A swaying camera is a chore and a joke;
 //!   what alcohol is to somebody crossing snow is a warmth that is there at
 //!   once, and that is all this does.
@@ -79,6 +82,12 @@ pub const STILL_BELOW_C: f32 = 0.0;
 /// server that says the two agree: a cellar that kept meat and did not ripen
 /// cheese would be two cellars with one hole in the ground.
 pub const CELLAR_BELOW_C: f32 = 12.0;
+
+/// How many of the rot clock's steps a young cheese takes over each of its
+/// [`STAGES`] in a cellar's air: seven, so four stages are 28 steps and
+/// seven days at `food::ROT_STEPS_PER_DAY`. It was two (two days), which
+/// made a cheese a thing that kept by the end of the weekend.
+pub const CURD_STEPS_IN_A_CELLAR: u32 = 7;
 
 /// The air a thing is working in, by the two lines above.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -125,15 +134,17 @@ pub fn with_stage(block: BlockId, stage: u8) -> BlockId {
 /// On how many of the rot clock's steps this moves a stage, in this air, or
 /// `None` if it does not move at all.
 ///
-/// * **A young cheese**: every second step in a cellar's air, to ripen --
-///   two days; every step in the warm, to spoil -- one day. Frozen, it waits.
+/// * **A young cheese**: every seventh step in a cellar's air, to ripen --
+///   seven days, the middle of the six to eight a real young cheese wants
+///   before it keeps; every step in the warm, to spoil -- one day. Frozen,
+///   it waits.
 /// * **A must**: every step in the warm -- mead in a day; every fourth in a
 ///   cellar's air -- four days, the yeast asleep but not dead. Frozen, it
 ///   waits.
 pub fn steps_per_stage(block: BlockId, air: Air) -> Option<u32> {
     match (block_kind(block), air) {
         (_, Air::Frozen) => None,
-        (BLOCK_CURD, Air::Cellar) => Some(2),
+        (BLOCK_CURD, Air::Cellar) => Some(CURD_STEPS_IN_A_CELLAR),
         (BLOCK_CURD, Air::Warm) => Some(1),
         (BLOCK_JUG_MUST, Air::Warm) => Some(1),
         (BLOCK_JUG_MUST, Air::Cellar) => Some(4),
@@ -211,10 +222,11 @@ mod tests {
     }
 
     #[test]
-    fn a_young_cheese_ripens_in_a_cellar_in_two_days() {
+    fn a_young_cheese_ripens_in_a_cellar_in_a_week() {
         let (became, steps) = left_in(BLOCK_CURD, 8.0, 100);
         assert_eq!(became, BLOCK_CHEESE);
-        assert_eq!(steps, 8, "two days is eight steps of the rot clock");
+        let days = steps as f32 / crate::food::ROT_STEPS_PER_DAY as f32;
+        assert!((6.0..=8.0).contains(&days), "a young cheese ripened in {days} days");
     }
 
     #[test]
@@ -240,8 +252,9 @@ mod tests {
     #[test]
     fn a_curd_carried_into_the_cellar_on_its_last_warm_step_still_ripens() {
         let late = with_stage(BLOCK_CURD, STAGES - 1);
-        assert_eq!(worked(late, 2, 8.0), BLOCK_CHEESE);
-        assert_eq!(worked(late, 2, 25.0), BLOCK_ROTTEN);
+        let step = u64::from(CURD_STEPS_IN_A_CELLAR);
+        assert_eq!(worked(late, step, 8.0), BLOCK_CHEESE);
+        assert_eq!(worked(late, step, 25.0), BLOCK_ROTTEN);
     }
 
     #[test]

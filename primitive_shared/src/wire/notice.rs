@@ -341,6 +341,22 @@ pub enum Notice {
     BedUneven,
     /// Refused: the two columns of a drying rack would stand at two heights.
     RackUneven,
+    // ---- appended: the dairy (`dairy`) ----
+    /// Refused: the rennet is in and the milk is setting; nothing goes in or
+    /// comes out until it has.
+    MilkSetting,
+    /// Refused: the curd is lifted out with salt in the hand -- it is the
+    /// salt that makes it a cheese.
+    CurdWantsSalt,
+    /// Refused: the barrel holds milk, curd or whey, and the thing offered
+    /// is not for it.
+    BarrelHoldsMilk,
+    /// Refused: the jug already holds all the milk it can.
+    JugFullOfMilk,
+    /// Refused: whey in the barrel; tip it out with a bare hand first.
+    BarrelHoldsWhey,
+    /// Refused: rennet into a barrel with no milk in it.
+    RennetWantsMilk,
     // ---- appended: the mortar (`mortar`) ----
     /// Refused: what is in the hand is nothing a pestle makes anything of.
     MortarWillNotGrind,
@@ -533,6 +549,12 @@ impl Notice {
         Notice::AnimalTamed,
         Notice::BedUneven,
         Notice::RackUneven,
+        Notice::MilkSetting,
+        Notice::CurdWantsSalt,
+        Notice::BarrelHoldsMilk,
+        Notice::JugFullOfMilk,
+        Notice::BarrelHoldsWhey,
+        Notice::RennetWantsMilk,
         Notice::MortarWillNotGrind,
         Notice::MortarFull,
         Notice::MortarHoldsOther,
