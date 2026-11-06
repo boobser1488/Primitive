@@ -2125,8 +2125,11 @@ pub(super) struct PutOff {
     rows: Vec<usize>,
     threads: usize,
     cells: Vec<PlanetCell>,
-    asked: Vec<(i32, i32)>,
+    asked: Asked,
 }
+
+/// The planet columns a batch's cells asked `in_delta` about.
+type Asked = Vec<(i32, i32)>;
 
 impl PutOff {
     /// How many delta questions the batch put off.
@@ -2234,7 +2237,7 @@ impl WorldGen {
     /// without the deltas, and every column a cell asked about, for the
     /// batch to be settled once the great rivers are there
     /// (`settled_overview`).
-    fn overview_rows(&self, columns: usize, rows: usize, which: &[usize], threads: usize, put_off: bool) -> Option<(Vec<PlanetCell>, Vec<(i32, i32)>)> {
+    fn overview_rows(&self, columns: usize, rows: usize, which: &[usize], threads: usize, put_off: bool) -> Option<(Vec<PlanetCell>, Asked)> {
         let lap = self.lap()?;
         let (columns, rows) = (columns.max(1), rows.max(1));
         if which.is_empty() {
