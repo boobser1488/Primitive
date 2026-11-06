@@ -579,6 +579,19 @@ pub const EXTRA_TEXTURES: &[&str] = &[
     // now, and a new arrow head is not green. Found by name, so it has no
     // index constant to keep in step.
     "furniture/bronze.png",
+    // **The five metals as their models wear them** -- the ingots' own
+    // boxes and every head, blade and fitting cut out of a metal
+    // (`logic::item_parts`). They wore the ingot's icon, until the icon
+    // was redrawn as a bar lying on the tools' lean (2026-11-06) and the
+    // boxes' `uv`s, laid out against the old flat picture, landed on its
+    // transparent margin: the cast bar the models were tuned on is kept
+    // here under its own name, so an icon can change without moving a
+    // single face of a model. Found by name, as the bronze above.
+    "metal/copper_cast.png",
+    "metal/tin_cast.png",
+    "metal/bronze_cast.png",
+    "metal/iron_cast.png",
+    "metal/steel_cast.png",
     // **A lump of rubble in the pack, in the fourteen rocks past the common
     // stone** (`ground::ROCKS[1..]`, in that order; the common stone's is its
     // row's own picture): made at load from that picture and the rock's face

@@ -451,7 +451,7 @@
 		},
 		{
 			"path": "",
-			"name": "metal/iron_ingot.png",
+			"name": "metal/iron_cast.png",
 			"folder": "",
 			"namespace": "",
 			"id": "1",
@@ -473,7 +473,7 @@
 			"internal": false,
 			"saved": true,
 			"uuid": "00000000-0000-4000-8000-8d416a000009",
-			"relative_path": "../../textures/metal/iron_ingot.png"
+			"relative_path": "../../textures/metal/iron_cast.png"
 		}
 	]
 }

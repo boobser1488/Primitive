@@ -31,7 +31,7 @@
 //! ## What a file says, and nothing else
 //!
 //! * **A texture is a picture already in the atlas**, named by its path
-//!   under `assets/textures` (`furniture/post.png`, `metal/copper_ingot.png`)
+//!   under `assets/textures` (`furniture/post.png`, `metal/copper_cast.png`)
 //!   -- the same path its `relative_path` leads Blockbench to. A face wears
 //!   the piece of it its `uv` says, as Blockbench draws it. Nothing new is
 //!   drawn and no layer is spent: a picture not in the atlas is refused

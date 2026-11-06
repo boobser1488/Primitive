@@ -217,7 +217,7 @@
  "textures": [
   {
    "path": "",
-   "name": "metal/bronze_ingot.png",
+   "name": "metal/bronze_cast.png",
    "folder": "",
    "namespace": "",
    "id": "0",
@@ -239,7 +239,7 @@
    "internal": false,
    "saved": true,
    "uuid": "00000000-0000-4000-8000-9c99fc000006",
-   "relative_path": "../../textures/metal/bronze_ingot.png"
+   "relative_path": "../../textures/metal/bronze_cast.png"
   }
  ]
 }
