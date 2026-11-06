@@ -3997,18 +3997,6 @@ impl ShadowPass<'_> {
                 }
             }
         }
-        if std::env::var("TMP_CASTERS").is_ok() {
-            let (mut solid, mut leaf, mut sprite, mut shells) = (0u64, 0u64, 0u64, 0u64);
-            for (_, mesh, _) in &casters {
-                solid += u64::from(mesh.solid_indices);
-                leaf += u64::from(mesh.leaf_end.saturating_sub(mesh.solid_indices));
-                sprite += u64::from(mesh.sprite_end.saturating_sub(mesh.leaf_end));
-                if mesh.leaves_solid {
-                    shells += u64::from(mesh.leaf_end.saturating_sub(mesh.solid_indices));
-                }
-            }
-            eprintln!("[casters] near={near} whole={whole} chunks={} of {} solid_tri={} leaf_tri={} (shell {}) sprite_tri={}", casters.len(), self.chunks.len(), solid / 3, leaf / 3, shells / 3, sprite / 3);
-        }
         let offsets: Vec<[f32; 4]> = casters.iter().map(|(offset, _, _)| *offset).collect();
         if !offsets.is_empty() {
             self.queue.write_buffer(offsets_buffer, 0, bytemuck::cast_slice(&offsets));
@@ -5103,22 +5091,26 @@ impl GraphicsState {
                         own_figure_shift,
                         crate::engine::shadow::near_texel(self.shadow_radius, map.resolution),
                     );
-                let in_parts = patches_on && own_figure_boxes.is_some();
+                // The main picture's parts go in whenever there are parts at
+                // all; the figure's own only where its boxes are known -- a
+                // tool that does not say retakes the near picture whole for
+                // the figure, as before.
+                let figure_parts = own_figure_boxes.filter(|_| patches_on);
                 let plan = self.near_cache.plan(
                     light,
-                    shadow_whole || ((for_figure || shadow_drawn) && !in_parts),
+                    shadow_whole || (shadow_drawn && !patches_on) || (for_figure && figure_parts.is_none()),
                     camera_rel,
                     map.resolution,
                 );
-                if let (Some(near), Some(own)) = (plan.as_ref().filter(|near| !near.redraw), own_figure_boxes) {
-                    if in_parts && (for_figure || shadow_drawn) {
-                        let [scale, x, y, _] = near.uniform[0];
-                        near_patches.extend(
-                            shadow_patches
-                                .iter()
-                                .map(|p| [p[0] * scale + x, p[1] * scale + y, p[2] * scale + x, p[3] * scale + y])
-                                .filter(|p| crate::engine::shadow::patches_meet(*p, [-1.0, -1.0, 1.0, 1.0])),
-                        );
+                if let Some(near) = plan.as_ref().filter(|near| !near.redraw && patches_on && (for_figure || shadow_drawn)) {
+                    let [scale, x, y, _] = near.uniform[0];
+                    near_patches.extend(
+                        shadow_patches
+                            .iter()
+                            .map(|p| [p[0] * scale + x, p[1] * scale + y, p[2] * scale + x, p[3] * scale + y])
+                            .filter(|p| crate::engine::shadow::patches_meet(*p, [-1.0, -1.0, 1.0, 1.0])),
+                    );
+                    if let Some(own) = figure_parts {
                         let pad = 4.0 / crate::engine::shadow::near_resolution(map.resolution) as f32;
                         let at = origin.as_dvec3();
                         let was = self.own_figure_drawn.iter().map(|[low, high]| [(*low - at).as_vec3(), (*high - at).as_vec3()]);
@@ -5130,7 +5122,7 @@ impl GraphicsState {
                     }
                 }
                 if let (Some(near), Some(own)) = (&plan, own_figure_boxes) {
-                    if near.redraw || !near_patches.is_empty() {
+                    if near.redraw || (figure_parts.is_some() && !near_patches.is_empty()) {
                         let at = origin.as_dvec3();
                         self.own_figure_drawn.clear();
                         self.own_figure_drawn.extend(own.iter().map(|[low, high]| [low.as_dvec3() + at, high.as_dvec3() + at]));
