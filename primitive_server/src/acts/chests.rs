@@ -135,15 +135,19 @@ pub(crate) fn describe_container(
         // them the other way round would be the deadlock that only
         // happens on a busy server. Nothing here needs two at a time.
         let weather = ctx.sky.lock().unwrap_or_else(|e| e.into_inner()).weather();
-        let ambient = {
+        // The room's smoke first and on its own, for the reason above.
+        let room = ctx.wildfire.lock().unwrap_or_else(|e| e.into_inner()).smoke_at(at);
+        let (ambient, smoke) = {
             let fires = ctx.fires.lock().unwrap_or_else(|e| e.into_inner());
-            crate::climate::Ambient::of(
+            let ambient = crate::climate::Ambient::of(
                 &ctx.world,
                 &fires,
                 (at.0 as f32 + 0.5, at.1 as f32, at.2 as f32 + 0.5),
                 ctx.clock.world_days(),
                 weather,
-            )
+            );
+            let smoke = drying::Drying::smoke_at(&ctx.world, &fires, at, ambient.sheltered, room);
+            (ambient, smoke)
         };
         let progress = {
             let racks = ctx.drying.lock().unwrap_or_else(|e| e.into_inner());
@@ -166,7 +170,16 @@ pub(crate) fn describe_container(
             None,
             Some(RackState {
                 progress,
-                rate: drying::Drying::rate(&ambient, weather),
+                // **The pace the step will use**, smoke and all
+                // (`Drying::pace`), so the minutes under the bar are the
+                // smoke's minutes on a smoking rack and not the sun's.
+                rate: drying::Drying::pace(
+                    &ambient,
+                    weather,
+                    smoke,
+                    on_the_frame.unwrap_or(primitive_shared::types::BLOCK_AIR),
+                )
+                .rate,
                 wet: ambient.getting_wet || (weather.is_wet() && !ambient.sheltered),
                 near_fire: ambient.near_fire,
             }),

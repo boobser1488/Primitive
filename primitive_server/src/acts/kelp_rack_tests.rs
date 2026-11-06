@@ -94,7 +94,7 @@ fn kelp_hung_on_the_rack_dries_in_the_sun_and_comes_off_as_dried_kelp() {
         let stepped = {
             let mut chests = ctx.chests.lock().unwrap();
             let mut racks = ctx.drying.lock().unwrap();
-            racks.step(&ctx.world, &fires, &mut chests, primitive_shared::weather::Weather::Clear, 0.5, 1.0)
+            racks.step(&ctx.world, &fires, &mut chests, primitive_shared::weather::Weather::Clear, 0.5, 1.0, &|_| 0.0)
         };
         for &at in &stepped.finished {
             refresh_rack_block(&ctx, at);

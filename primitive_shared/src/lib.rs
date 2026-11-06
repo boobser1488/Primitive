@@ -37,7 +37,7 @@
 //! | `survival/` | `body`, `food`, `comfort`, `shelter`, `wet`, `injury`, `downed`, `load`, `haunt` |
 //! | `items/`    | `inventory`, `equipment`, `cache`, `trail` |
 //! | `fight/`    | `combat`, `hit`, `archery`, `arms`, `throwing` |
-//! | `building/` | `build`, `lean_to`, `rack`, `raft`, `spikes`, `saltpan` |
+//! | `building/` | `build`, `lean_to`, `rack`, `smoking`, `raft`, `spikes`, `saltpan` |
 //! | `wire/`     | `protocol`, `net`, `secure`, `notice`, `form`, `whistle` |
 //!
 //! ## Where a module's tests are
@@ -81,7 +81,7 @@ pub use creatures::{animals, youth, husbandry, horse, bees, vermin, snare, pitfa
 pub use survival::{body, breath, food, comfort, shelter, wet, injury, downed, load, haunt, corpse};
 pub use items::{inventory, equipment, cache, trail, landing};
 pub use fight::{combat, hit, archery, arms, throwing};
-pub use building::{build, lean_to, rack, raft, spikes, saltpan};
+pub use building::{build, lean_to, rack, smoking, raft, spikes, saltpan};
 pub use wire::{protocol, net, secure, notice, form, whistle};
 // `hook!` is the engine's now (`bad_engine_core::hook`) and is re-exported
 // where `#[macro_export]` used to put it, so `primitive_shared::hook!` -- the

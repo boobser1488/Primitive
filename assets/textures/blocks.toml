@@ -388,6 +388,10 @@ salted_fish = "food/salted_fish.png"
 dried_fish = "food/dried_fish.png"
 dried_salted_meat = "food/dried_salted_meat.png"
 dried_salted_fish = "food/dried_salted_fish.png"
+smoked_meat = "food/smoked_meat.png"
+smoked_fish = "food/smoked_fish.png"
+smoked_salted_meat = "food/smoked_salted_meat.png"
+smoked_salted_fish = "food/smoked_salted_fish.png"
 # A sheep at its hide stage wears this face, and the folded-hide icon
 # wrapped round a body read as a picture pasted on, the way raw meat's
 # icon did -- so the face is the stretched hide the rack already uses.

@@ -205,6 +205,11 @@ struct Fire {
     /// with the fire, second for second. Not saved: a restart forgets a
     /// minute of heavy smoke, which is the whole of what is lost.
     smouldering: f32,
+    /// Seconds of fir, pine or resin still burning in it
+    /// (`smoking::smokes_bitter`): what makes the smoke of a rack over it
+    /// bitter. Beside the loads for `smouldering`'s reason -- a pine log's
+    /// heat is an oak log's -- and burnt down and unsaved the same way.
+    resinous: f32,
 }
 
 impl Fire {
@@ -217,6 +222,7 @@ impl Fire {
             draught: 0.0,
             exposed: false,
             smouldering: 0.0,
+            resinous: 0.0,
         }
     }
 
@@ -441,6 +447,20 @@ impl Fires {
         if let Some(fire) = self.burning.get_mut(&at) {
             fire.smouldering = (fire.smouldering + seconds.max(0.0)).min(MAX_FUEL_SECONDS);
         }
+    }
+
+    /// Resinous fuel went on the fire at `at` -- fir, pine, resin -- `seconds`
+    /// of it. Called beside [`Fires::smoulder`], by whoever knows the fuel.
+    pub fn resin(&mut self, at: FirePos, seconds: f32) {
+        if let Some(fire) = self.burning.get_mut(&at) {
+            fire.resinous = (fire.resinous + seconds.max(0.0)).min(MAX_FUEL_SECONDS);
+        }
+    }
+
+    /// How the fire at `at` is burning, as a rack over it sees it: smouldering
+    /// and resinous. `None` for a cell that is not alight.
+    pub fn smoke_of(&self, at: FirePos) -> Option<(bool, bool)> {
+        self.burning.get(&at).map(|fire| (fire.smouldering > 0.0, fire.resinous > 0.0))
     }
 
     /// Every fire burning green or wet fuel now: the ones that smoke thick
@@ -707,6 +727,7 @@ impl Fires {
             let burnt = dt * if fire.exposed { weather_multiplier } else { 1.0 };
             fire.burn(burnt);
             fire.smouldering = (fire.smouldering - burnt).max(0.0);
+            fire.resinous = (fire.resinous - burnt).max(0.0);
             if fire.loads.is_empty() {
                 went_out.push((at, fire.degrees));
                 return false;

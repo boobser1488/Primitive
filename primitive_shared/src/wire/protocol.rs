@@ -838,7 +838,15 @@ pub type PlayerId = u64;
 /// -- grazing, lying, turning, falling dead -- rather than where the server's
 /// rigid box put it. An 89 client would read the option's byte as the next
 /// entity's id.
-pub const PROTOCOL_VERSION: u32 = 90;
+///
+/// **91: the smoke's larder** (`smoking`) -- four blocks a 90 client has
+/// never heard of (740..=743, smoked meat and fish, plain and salted), the
+/// mark of a bitter smoke in bit ten of those four, and two rows of the
+/// rack's hanging table that drew peat and draw the smoked pieces now
+/// (`rack::HANGING`): a 90 client would draw a smokehouse's ridge hung with
+/// sods. No message changed shape. It was 91 on its own branch; if another
+/// branch took 91 first, this one takes the next.
+pub const PROTOCOL_VERSION: u32 = 91;
 
 /// The longest frame a server reads from a client once the line is sealed.
 ///

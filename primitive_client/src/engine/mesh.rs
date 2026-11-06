@@ -10030,7 +10030,11 @@ fn hang_goods(
         t::BLOCK_RAW_MEAT
         | t::BLOCK_DRIED_MEAT
         | t::BLOCK_SALTED_MEAT
-        | t::BLOCK_DRIED_SALTED_MEAT => {
+        | t::BLOCK_DRIED_SALTED_MEAT
+        // ...and smoked, in the smoke's brown (`smoking`): strips hung over
+        // the pole as the dried ones are, so a smokehouse's ridge reads as a
+        // larder and not as something new.
+        | t::BLOCK_SMOKED_MEAT => {
             // Raw meat has a material with no holes -- the flesh a carcass
             // is cut open to -- and the cured kinds only their icons.
             let material = (t::block_kind(item) == t::BLOCK_RAW_MEAT).then_some((t::BLOCK_RAW_MEAT, true));

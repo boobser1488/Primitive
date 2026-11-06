@@ -2988,6 +2988,22 @@ pub const BLOCK_DRIED_SALTED_MEAT: BlockId = 644;
 /// A salted fish dried on the rack: stockfish's salted cousin.
 pub const BLOCK_DRIED_SALTED_FISH: BlockId = 645;
 
+// ---- the smoke ----
+//
+// What a larder rack makes in the smoke of a smouldering fire under a roof
+// (`smoking`). At 740 rather than the next free number, so a change adding
+// blocks beside this one does not take the same four.
+
+/// A haunch cold-smoked on the rack: keeps for weeks and is a better meal
+/// than the dried strip. See `smoking`.
+pub const BLOCK_SMOKED_MEAT: BlockId = 740;
+/// A fish cold-smoked on the rack.
+pub const BLOCK_SMOKED_FISH: BlockId = 741;
+/// A salted haunch cold-smoked: the longest-keeping food there is.
+pub const BLOCK_SMOKED_SALTED_MEAT: BlockId = 742;
+/// A salted fish cold-smoked.
+pub const BLOCK_SMOKED_SALTED_FISH: BlockId = 743;
+
 // ---- two racks, two jobs ----
 //
 // Ids at 670, clear of the 650s being handed out this month and of the
@@ -6006,6 +6022,10 @@ pub const ALL_BLOCK_IDS: &[(BlockId, &str)] = &[
     (BLOCK_DRIED_FISH, "dried_fish"),
     (BLOCK_DRIED_SALTED_MEAT, "dried_salted_meat"),
     (BLOCK_DRIED_SALTED_FISH, "dried_salted_fish"),
+    (BLOCK_SMOKED_MEAT, "smoked_meat"),
+    (BLOCK_SMOKED_FISH, "smoked_fish"),
+    (BLOCK_SMOKED_SALTED_MEAT, "smoked_salted_meat"),
+    (BLOCK_SMOKED_SALTED_FISH, "smoked_salted_fish"),
     // The hide frame back beside the rack of two by two, and the sod between
     // wet peat and a brick. See `BLOCK_HIDE_FRAME` and `BLOCK_DRYING_PEAT`.
     (BLOCK_HIDE_FRAME, "hide_frame"),
@@ -9434,6 +9454,10 @@ pub fn pours(block: BlockId) -> bool {
             | BLOCK_DRIED_FISH
             | BLOCK_DRIED_SALTED_MEAT
             | BLOCK_DRIED_SALTED_FISH
+            | BLOCK_SMOKED_MEAT
+            | BLOCK_SMOKED_FISH
+            | BLOCK_SMOKED_SALTED_MEAT
+            | BLOCK_SMOKED_SALTED_FISH
             // ...and what any of them becomes in one: a jug that went off is
             // a jug of rot, and it has to tip out like anything else.
             | BLOCK_ROTTEN
