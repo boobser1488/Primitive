@@ -631,3 +631,111 @@ fn an_old_settings_file_loads_with_the_mirror_at_half_and_every_resolution_survi
         assert_eq!(read.mirror_resolution, resolution, "{resolution:?} came back changed:\n{written}");
     }
 }
+
+// ---- the player's own buttons on the glass (`TouchLayout::custom`) ----
+
+/// One of the player's own, pressing a binding, at a place of its own.
+fn own(bind: crate::ui::keybinds::Action, inset: (f32, f32)) -> Placement {
+    Placement {
+        corner: Corner::BottomLeft,
+        inset,
+        width: 0.14,
+        height: 0.14,
+        shown: true,
+        emits: Emits::Bound(bind),
+        in_wheel: false,
+    }
+}
+
+/// **A file from before the player's own buttons loads as it did**, with
+/// none of them -- and a file written by a player who never added one has
+/// no `custom` in it, so it is the file they had.
+#[test]
+fn an_old_settings_file_has_no_buttons_of_the_players_own_and_writing_none_adds_no_row() {
+    let shipped = ClientSettings::default();
+    let written = toml::to_string(&shipped).expect("settings must serialise");
+    assert!(!written.contains("custom"), "a player with none of their own buttons has a `custom` row:\n{written}");
+    let read: ClientSettings = toml::from_str(&written).expect("and parse back");
+    assert_eq!(read.touch_layout.custom_count(), 0);
+    assert!(read.touch_layout.same_as(&shipped.touch_layout), "an untouched arrangement came back changed");
+    // A file written before this, moved buttons and all, says nothing of
+    // its own: it comes back with the shipped list laid over and none added.
+    let mut moved = ClientSettings::default();
+    moved.touch_layout.buttons[0].inset = (0.3, 0.4);
+    let written = toml::to_string(&moved).expect("settings must serialise");
+    let read: ClientSettings = toml::from_str(&written).expect("an old file parses");
+    assert_eq!(read.touch_layout.custom_count(), 0);
+    assert_eq!(read.touch_layout.buttons[0].inset, (0.3, 0.4), "the old file's arrangement was lost");
+}
+
+/// **The player's own buttons come back after the game is shut, each with
+/// its place and its binding** -- round-tripped through the file, because
+/// what breaks here breaks in `serde`, not in the struct.
+#[test]
+fn the_players_own_buttons_survive_being_written_down_with_their_bindings_and_places() {
+    use crate::ui::keybinds::Action as Bind;
+    let mut settings = ClientSettings::default();
+    let eat = settings.touch_layout.add_custom(own(Bind::Eat, (0.4, 0.5))).expect("room for one");
+    let crouch = settings.touch_layout.add_custom(own(Bind::Rein, (0.6, 0.5))).expect("room for two");
+    assert_eq!((eat, crouch), (TouchLayout::BUTTONS, TouchLayout::BUTTONS + 1), "not the first free slots after the shipped ones");
+    let written = toml::to_string(&settings).expect("settings must serialise");
+    assert!(written.contains("Bound = \"eat\""), "the binding is not written by its settings name:\n{written}");
+    let read: ClientSettings = toml::from_str(&written).expect("and parse back");
+    assert!(read.touch_layout.same_as(&settings.touch_layout), "the player's own buttons came back changed:\n{written}");
+    assert_eq!(read.touch_layout.placement(crouch).emits, Emits::Bound(Bind::Rein));
+}
+
+/// **A button for a binding that is gone costs that button and nothing
+/// else.** A settings file that does not parse is replaced by the defaults
+/// whole -- the language, the keys, the arrangement -- and a binding can be
+/// retired (`toggle_fog` and `throw` both were).
+#[test]
+fn a_button_for_a_retired_binding_is_passed_over_and_the_rest_of_the_file_kept() {
+    let text = r#"
+username = "Ada"
+
+[[touch_layout.custom]]
+corner = "BottomLeft"
+inset = [0.4, 0.5]
+width = 0.14
+height = 0.14
+shown = true
+emits = { Bound = "toggle_fog" }
+
+[[touch_layout.custom]]
+corner = "BottomLeft"
+inset = [0.6, 0.5]
+width = 0.14
+height = 0.14
+shown = true
+emits = { Bound = "whistle" }
+"#;
+    let read: ClientSettings = toml::from_str(text).expect("one unreadable button took the whole file down");
+    assert_eq!(read.username, "Ada", "the rest of the file was lost");
+    assert_eq!(read.touch_layout.custom_count(), 1, "the retired binding's button was kept, or the good one lost");
+    assert_eq!(read.touch_layout.custom[0].emits, Emits::Bound(crate::ui::keybinds::Action::Whistle));
+    assert_eq!(read.touch_layout.custom[0].inset, (0.6, 0.5));
+}
+
+/// **Eight and no more; a removed one frees its slot; a shipped button is
+/// never removed** -- those are switched off, which keeps their place.
+#[test]
+fn adding_stops_at_the_cap_and_removing_frees_a_slot_but_never_takes_a_shipped_button() {
+    use crate::ui::keybinds::Action as Bind;
+    let mut layout = TouchLayout::default();
+    for n in 0..TouchLayout::CUSTOM {
+        assert!(layout.add_custom(own(Bind::ALL[n], (0.1 * n as f32, 0.5))).is_some(), "button {n} had no slot");
+    }
+    assert_eq!(layout.custom_count(), TouchLayout::CUSTOM);
+    assert_eq!(layout.add_custom(own(Bind::Eat, (0.5, 0.5))), None, "a ninth button found a slot");
+    for slot in 0..TouchLayout::BUTTONS {
+        assert!(!layout.remove_custom(slot), "shipped slot {slot} was removed");
+        assert!(layout.placement(slot).same_as(&TouchLayout::default().buttons[slot]), "removing touched shipped slot {slot}");
+    }
+    let third = TouchLayout::BUTTONS + 2;
+    assert!(layout.remove_custom(third));
+    assert!(!layout.is_custom(third), "a removed button is still in use");
+    assert!(!layout.remove_custom(third), "a slot was removed twice");
+    assert_eq!(layout.add_custom(own(Bind::Eat, (0.5, 0.5))), Some(third), "the freed slot was not reused");
+    assert!(!layout.placement(third).in_wheel, "one of the player's own went into the wheel");
+}

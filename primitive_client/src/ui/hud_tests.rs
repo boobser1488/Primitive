@@ -2100,3 +2100,59 @@ fn a_state_holds_the_column_up_however_long_it_lasts() {
         }
     }
 }
+
+/// **The player's own buttons are pressed where they are drawn**, at every
+/// interface size and on phones of both shapes: the face `touch_controls`
+/// paints for each, taken back from interface units to the glass's pixels
+/// at its middle and near its four corners, is answered by
+/// `Layout::button_at` with that button and no other. Asked of the drawn
+/// quads, not of the layout twice: a button whose picture and whose
+/// hit-test came from two sums is the interface looking right and not
+/// responding where it is drawn (CLAUDE.md).
+#[test]
+fn a_players_own_button_is_pressed_where_it_is_drawn_at_every_interface_size() {
+    use crate::platform::touch::{room_for, Layout};
+    use crate::platform::Size;
+    use crate::settings::{Emits, TouchLayout};
+    use crate::ui::keybinds::Action as Bind;
+    for (w, h) in [(1280u32, 720u32), (2400, 1080), (2712, 1220), (1080, 2400)] {
+        for scale in [1.0f32, 1.25, 1.5, 2.0] {
+            let size = Size::new(w, h);
+            let mut arrangement = TouchLayout::default();
+            for bind in [Bind::Eat, Bind::Drop] {
+                let placement = room_for(&arrangement, size, scale, h as f32 / 3.0, Emits::Bound(bind)).expect("room for two");
+                arrangement.add_custom(placement).expect("a slot");
+            }
+            let layout = Layout::for_size(size, arrangement, scale, false);
+            let mut p = painter();
+            touch_controls(&mut p, &layout, |_| false, None, crate::ui::lang::Language::English);
+            let quads: Vec<Rect> = p
+                .vertices
+                .chunks(6)
+                .map(|q| {
+                    let (x0, x1) = q.iter().map(|v| v.position[0]).fold((f32::MAX, f32::MIN), |(a, b), x| (a.min(x), b.max(x)));
+                    let (y0, y1) = q.iter().map(|v| v.position[1]).fold((f32::MAX, f32::MIN), |(a, b), y| (a.min(y), b.max(y)));
+                    Rect::new(x0, y0, x1, y1)
+                })
+                .collect();
+            let to_ui = |p: (f32, f32)| crate::ui::widgets::cursor_to_ui((p.0 as f64, p.1 as f64), (w, h), 1.0);
+            let to_px = |p: (f32, f32)| crate::ui::widgets::ui_to_cursor(p, (w, h), 1.0);
+            for slot in TouchLayout::BUTTONS..TouchLayout::BUTTONS + 2 {
+                let placed = layout.buttons[slot];
+                let said = format!("{w}x{h} at {scale}, {:?}", placed.emits);
+                assert!(placed.shown, "{said}: not on the glass");
+                let (cx, cy) = to_ui(placed.centre);
+                let width = placed.half.0 * 4.0 / h as f32;
+                let face = quads
+                    .iter()
+                    .find(|q| ((q.x0 + q.x1) / 2.0 - cx).abs() < 1e-4 && ((q.y0 + q.y1) / 2.0 - cy).abs() < 1e-4 && (q.width() - width).abs() < 1e-4)
+                    .unwrap_or_else(|| panic!("{said}: no face drawn for it"));
+                for (fx, fy) in [(0.5, 0.5), (0.05, 0.05), (0.95, 0.05), (0.05, 0.95), (0.95, 0.95)] {
+                    let drawn = (face.x0 + face.width() * fx, face.y0 + face.height() * fy);
+                    let (px, py) = to_px(drawn);
+                    assert_eq!(layout.button_at(px, py), Some(slot), "{said}: drawn at {drawn:?} and not pressed there ({px}, {py})");
+                }
+            }
+        }
+    }
+}

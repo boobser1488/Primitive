@@ -94,8 +94,11 @@ pub struct Layout {
     /// The movement thumb: middle, and the half-extents a fully-pushed
     /// thumb is measured against.
     pub stick: Placed,
-    /// One per slot, in arrangement order.
-    pub buttons: [Placed; crate::settings::TouchLayout::BUTTONS],
+    /// One per slot, in arrangement order: the shipped buttons, then the
+    /// player's own (`settings::TouchLayout::placement`). An empty slot of
+    /// the player's is here too, switched off, so a slot number means the
+    /// same button in the arrangement and on the glass.
+    pub buttons: [Placed; crate::settings::TouchLayout::SLOTS],
     /// The arrangement these numbers were worked out from. Kept so
     /// `resize` can tell "same screen, same arrangement" -- which is
     /// every frame -- from "the player just moved a button", which the
@@ -514,6 +517,99 @@ pub fn clear_of_the_others(
     at
 }
 
+/// How big one of the player's own buttons is when it is added, as a
+/// fraction of the screen's shorter side.
+///
+/// **Between the modifier and a full button**: 0.14 across against SHIFT's
+/// 0.116 and JUMP's 0.18. Smaller than JUMP because it is an extra, and
+/// eight of them have to find room on a glass the shipped eleven already
+/// stand on (`settings::TouchLayout::CUSTOM`); bigger than SHIFT because it
+/// has no band to squeeze into and a short word to carry. Floored in dp
+/// like every other control (`half_px`), so on a dense small phone it
+/// grows to a finger rather than shrinking under one.
+pub const NEW_BUTTON_SIDE: f32 = 0.14;
+
+/// Where a new button of the player's own can stand: the placement for
+/// it, or `None` when there is nowhere on the glass it would not crowd
+/// something.
+///
+/// ## Why it is looked for, and not dropped in the middle
+///
+/// Dropped anywhere fixed, a second new button lands on the first, and
+/// two controls in one place is one control that can never be pressed
+/// ([`clear_of_the_others`] says why). Pushing it off with that rule was
+/// the other candidate, and it pushes by the nearest side -- which, from
+/// the middle of a crowded glass, can be under the title or across the
+/// hotbar. So the candidates are walked instead, nearest the middle of
+/// the glass first, and the first one where the button, *as the game
+/// will lay it out* (`Layout::for_arranging`, lift and all), crowds
+/// nothing is the answer.
+///
+/// `below` is how far down, in pixels, the button's drawn top must stay:
+/// the arrangement screen's title and its RESET, + BUTTON and DONE stand
+/// above it, and a control under DONE would be grabbed by the finger that
+/// meant to press DONE (`Menu::arranging_touch` asks the controls first).
+pub fn room_for(
+    arrangement: &crate::settings::TouchLayout,
+    size: Size,
+    ui_scale: f32,
+    below: f32,
+    emits: crate::settings::Emits,
+) -> Option<crate::settings::Placement> {
+    use crate::settings::{Corner, Placement};
+    let size = size.non_zero();
+    let (w, h) = (size.width as f32, size.height as f32);
+    let short = w.min(h);
+    let template = Placement {
+        corner: Corner::BottomRight,
+        inset: (0.5, 0.5),
+        width: NEW_BUTTON_SIDE,
+        height: NEW_BUTTON_SIDE,
+        shown: true,
+        emits,
+        in_wheel: false,
+    };
+    let mut trial = *arrangement;
+    let slot = trial.add_custom(template)?;
+    let (half_w, half_h) = half_px(&template, size);
+    let over = crate::ui::hud::frame_overhang(half_w.min(half_h));
+    // A grid a button and its air apart, over everything the button may
+    // stand on, tried nearest a point a little under the middle first: the
+    // middle of the glass is the one place no shipped control is, and a
+    // little under it is where a thumb reaching in from either edge lands.
+    let (step_x, step_y) = ((half_w + over) * 2.0 + short * CLEARANCE, (half_h + over) * 2.0 + short * CLEARANCE);
+    let top = (below + over + half_h).max(half_h);
+    let anchor = (w / 2.0, (h * 0.55).max(top));
+    let mut candidates = Vec::new();
+    let columns = (w / step_x * 0.5).ceil() as i32;
+    let rows = (h / step_y * 0.5).ceil() as i32 + 1;
+    for column in -columns..=columns {
+        for row in -rows..=rows {
+            let at = (anchor.0 + column as f32 * step_x, anchor.1 + row as f32 * step_y);
+            if at.1 >= top && at.1 <= h - half_h && at.0 >= half_w && at.0 <= w - half_w {
+                candidates.push(at);
+            }
+        }
+    }
+    candidates.sort_by(|a, b| {
+        let far = |p: &(f32, f32)| (p.0 - anchor.0).hypot(p.1 - anchor.1);
+        far(a).total_cmp(&far(b))
+    });
+    for at in candidates {
+        *trial.placement_mut(slot) = placement_for(at, size, template);
+        let laid = Layout::for_arranging(size, trial, ui_scale);
+        let placed = laid.buttons[slot];
+        // Where it *ends up*: the lift clear of the bar runs after the
+        // placement, and a button that would be lifted under the title is
+        // as much in the way as one put there.
+        let landed_below = placed.centre.1 - placed.half.1 - over >= below;
+        if placed.shown && landed_below && laid.others_than(slot).iter().all(|other| !crowds(other, &placed, short)) {
+            return Some(*trial.placement(slot));
+        }
+    }
+    None
+}
+
 /// Air between the wheel's hub and the ring of members around it, as a
 /// fraction of the screen's shorter side.
 ///
@@ -562,7 +658,7 @@ fn arrange_the_wheel(
         return;
     };
     let members: Vec<usize> = (0..buttons.len())
-        .filter(|slot| arrangement.buttons[*slot].in_wheel && buttons[*slot].shown)
+        .filter(|slot| arrangement.placement(*slot).in_wheel && buttons[*slot].shown)
         .collect();
     if members.is_empty() {
         return;
@@ -643,7 +739,7 @@ fn arrange_the_wheel(
     // Into the screen, away from whichever corner the hub is measured
     // from. Pixels run down the glass, so "counted from the top" and
     // "downward" are the same sign.
-    let corner = arrangement.buttons[hub].corner;
+    let corner = arrangement.placement(hub).corner;
     let inward_x = if corner.counts_from_left() { 1.0 } else { -1.0 };
     let inward_y = if corner.counts_from_top() { 1.0 } else { -1.0 };
 
@@ -695,14 +791,14 @@ fn yield_to_the_wheel(
     short: f32,
 ) {
     let members: Vec<Placed> = (0..buttons.len())
-        .filter(|slot| arrangement.buttons[*slot].in_wheel && buttons[*slot].shown)
+        .filter(|slot| arrangement.placement(*slot).in_wheel && buttons[*slot].shown)
         .map(|slot| buttons[slot])
         .collect();
     if members.is_empty() {
         return;
     }
     for (slot, button) in buttons.iter_mut().enumerate() {
-        if arrangement.buttons[slot].in_wheel || !button.shown {
+        if arrangement.placement(slot).in_wheel || !button.shown {
             continue;
         }
         if members.iter().any(|member| crowds(member, button, short)) {
@@ -749,8 +845,8 @@ impl Layout {
         wheel_open: bool,
         act: ActOnGlass,
     ) -> Self {
-        let mut buttons: [Placed; crate::settings::TouchLayout::BUTTONS] =
-            std::array::from_fn(|index| place_one(&arrangement.buttons[index], size));
+        let mut buttons: [Placed; crate::settings::TouchLayout::SLOTS] =
+            std::array::from_fn(|index| place_one(arrangement.placement(index), size));
         if act == ActOnGlass::Off {
             for button in buttons.iter_mut().filter(|b| matches!(b.emits, crate::settings::Emits::Act)) {
                 button.shown = false;
@@ -851,11 +947,16 @@ impl Layout {
     /// has to be recognised as the thing that closes the wheel when a
     /// finger comes off it.
     fn is_wheel_member(&self, slot: Slot) -> bool {
-        self.arrangement
-            .buttons
-            .get(slot)
-            .is_some_and(|placement| placement.in_wheel)
+        slot < crate::settings::TouchLayout::SLOTS
+            && self.arrangement.placement(slot).in_wheel
             && self.hub().is_some()
+    }
+
+    /// The arrangement these controls were laid out from -- what the
+    /// editor writes into when a control is dragged or one of the
+    /// player's own is added.
+    pub fn arrangement(&self) -> &crate::settings::TouchLayout {
+        &self.arrangement
     }
 
     /// The controls a dragged one has to stay clear of.

@@ -2026,3 +2026,82 @@ fn the_crouch_button_is_on_the_glass_on_foot_and_not_in_the_saddle() {
     touch.set_holding(Holding { riding: true, ..Holding::default() });
     assert!(!touch.layout.buttons[crouch].shown, "CROUCH is on the glass in the saddle");
 }
+
+// ---- the player's own buttons (`settings::TouchLayout::custom`) ----
+
+/// The shipped arrangement with as many of the player's own buttons as
+/// `room_for` finds room for, up to `n`, each added the way the editor
+/// adds one.
+fn with_own_buttons(size: Size, scale: f32, n: usize) -> crate::settings::TouchLayout {
+    use crate::settings::Emits;
+    use crate::ui::keybinds::Action as Bind;
+    let mut arrangement = crate::settings::TouchLayout::default();
+    for bind in Bind::ALL.into_iter().take(n) {
+        let Some(placement) = room_for(&arrangement, size, scale, size.height as f32 / 3.0, Emits::Bound(bind)) else {
+            break;
+        };
+        arrangement.add_custom(placement).expect("a slot under the cap");
+    }
+    arrangement
+}
+
+/// **A new button of the player's own is put where it crowds nothing, on
+/// every phone and at every interface size** -- all eight of them on the
+/// phones this game is played on held sideways, as the cap promises
+/// (`TouchLayout::CUSTOM`) -- and below the arrangement screen's own band,
+/// where a control would be grabbed by the finger that meant DONE.
+#[test]
+fn every_new_button_of_the_players_own_crowds_nothing_and_stays_below_the_editors_band() {
+    use crate::settings::TouchLayout;
+    for size in [Size::new(1280, 720), Size::new(2400, 1080), Size::new(2712, 1220), Size::new(1080, 2400), Size::new(1024, 768)] {
+        for scale in [1.0f32, 1.5, 2.0] {
+            let said = format!("{}x{} at {scale}", size.width, size.height);
+            let arrangement = with_own_buttons(size, scale, TouchLayout::CUSTOM);
+            // A phone held sideways is 16:9 or longer; 4:3 is a desktop
+            // window, where a mouse arranges and a keyboard has the keys.
+            let a_phone_sideways = size.width as f32 / size.height as f32 >= 1.7;
+            if a_phone_sideways && scale <= 1.5 {
+                assert_eq!(arrangement.custom_count(), TouchLayout::CUSTOM, "{said}: only {} of the eight found room", arrangement.custom_count());
+            }
+            assert!(arrangement.custom_count() >= 1, "{said}: not even one button found room");
+            let layout = Layout::for_arranging(size, arrangement, scale);
+            let short = size.width.min(size.height) as f32;
+            for slot in (TouchLayout::BUTTONS..TouchLayout::SLOTS).filter(|s| arrangement.is_custom(*s)) {
+                let mine = layout.buttons[slot];
+                assert!(mine.shown, "{said}: button {slot} is not on the glass");
+                assert!(mine.centre.1 - mine.half.1 >= size.height as f32 / 3.0, "{said}: button {slot} is up in the editor's band");
+                for other in layout.others_than(slot) {
+                    assert!(!crowds(&other, &mine, short), "{said}: button {slot} at {:?} crowds {:?} at {:?}", mine.centre, other.emits, other.centre);
+                }
+            }
+        }
+    }
+}
+
+/// **The player's own button is a key: down when the thumb lands, up when
+/// it lifts, and pressed over its whole face** -- through the same `Touch`
+/// every shipped button goes through, with no case of its own.
+#[test]
+fn a_players_own_button_is_held_while_the_thumb_is_on_it_and_let_go_when_it_lifts() {
+    use crate::settings::{Emits, TouchLayout};
+    use crate::ui::keybinds::Action as Bind;
+    let size = Size::new(2400, 1080);
+    let arrangement = with_own_buttons(size, 1.5, 2);
+    let mut touch = Touch::default();
+    touch.resize(size, arrangement, 1.5);
+    touch.set_holding(Holding::default());
+    for (slot, bind) in [(TouchLayout::BUTTONS, Bind::Forward), (TouchLayout::BUTTONS + 1, Bind::Back)] {
+        let button = touch.layout().buttons[slot];
+        assert_eq!(button.emits, Emits::Bound(bind));
+        assert!(button.shown, "{bind:?} is not on the glass in play");
+        let (x, y) = button.centre;
+        assert_eq!(touch.handle(7, TouchPhase::Started, x, y, moment(0)), Hit::Pressed(slot));
+        assert!(touch.is_held(slot), "{bind:?} is not held while the thumb is on it");
+        assert_eq!(touch.handle(7, TouchPhase::Ended, x, y, moment(400)), Hit::Released(slot));
+        assert!(!touch.is_held(slot), "{bind:?} stayed down after the thumb lifted");
+        for (fx, fy) in [(-0.9, -0.9), (0.9, -0.9), (-0.9, 0.9), (0.9, 0.9)] {
+            let at = (x + fx * button.half.0, y + fy * button.half.1);
+            assert_eq!(touch.layout().button_at(at.0, at.1), Some(slot), "a thumb at {at:?} on {bind:?}'s face presses something else");
+        }
+    }
+}

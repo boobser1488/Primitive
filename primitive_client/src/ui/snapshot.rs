@@ -4890,3 +4890,55 @@ fn globe_snapshot() {
     }
     let _ = std::fs::remove_dir_all(saves);
 }
+/// **The player's own buttons, in pictures**: the arrangement screen with
+/// the list a new button's binding is chosen from, the screen with two of
+/// them added (the last one chosen, so REMOVE is up and it is drawn
+/// pressed), and the glass in play with the two among the shipped ones.
+/// In English and Russian, each added the way a tap on the list adds it.
+///
+/// ```text
+/// UI_SNAPSHOT_SIZE=2400x1080 UI_SNAPSHOT_SCALE=1.5 PRIMITIVE_TOUCH_UI=1 \
+///   UI_SNAPSHOT_DIR=shots cargo test -p primitive_client --lib \
+///   players_own_buttons_snapshot -- --ignored
+/// ```
+#[test]
+#[ignore = "a tool: writes PNGs of the player's own buttons for a person to look at"]
+fn players_own_buttons_snapshot() {
+    use crate::platform::touch::Touch;
+    use crate::ui::keybinds::Action as Bind;
+    use crate::ui::menu::{Action, Menu, MenuContext, Screen, ServerList};
+    use crate::ui::widgets::Painter;
+    wear_the_skin();
+    let out = std::env::var("UI_SNAPSHOT_DIR").unwrap_or_else(|_| ".".to_string());
+    std::fs::create_dir_all(&out).expect("output directory");
+    let font = FontAtlas::for_size(32, 1_000);
+    let (_saves, worlds) = a_few_worlds();
+    let mut settings = crate::settings::ClientSettings { ui_scale: ui_scale(), ..Default::default() };
+    for (language, lang) in [(Language::English, "en"), (Language::Russian, "ru")] {
+        settings.language = language;
+        let mut menu = Menu::new(ServerList::default());
+        menu.set_screen_size(width(), height());
+        menu.begin_arranging(crate::settings::TouchLayout::default());
+        menu.screen = Screen::TouchControls;
+        let shot = |menu: &mut Menu, name: &str| {
+            let context = MenuContext { version: "1.5.2", font, settings: &settings, worlds: &worlds, background: backdrop(), layout: snapshot_layout() };
+            let mut vertices = Vec::new();
+            menu.build_into(&context, &mut vertices);
+            write(&format!("{out}/{name}_{lang}.png"), &vertices, font);
+        };
+        shot(&mut menu, "own_1_editor_before");
+        menu.apply(Action::OpenTouchKeyPicker);
+        shot(&mut menu, "own_2_picker");
+        menu.apply(Action::AddTouchButton(Bind::Eat));
+        menu.apply(Action::OpenTouchKeyPicker);
+        menu.apply(Action::AddTouchButton(Bind::Rein));
+        shot(&mut menu, "own_3_editor_two_added");
+
+        let mut touch = Touch::default();
+        touch.resize(crate::platform::Size::new(width(), height()), menu.arrangement(), ui_scale());
+        touch.set_holding(Default::default());
+        let mut painter = Painter::new(font);
+        crate::ui::hud::touch_controls(&mut painter, touch.layout(), |slot| touch.is_held(slot), None, language);
+        write(&format!("{out}/own_4_glass_{lang}.png"), &painter.into_vertices(), font);
+    }
+}

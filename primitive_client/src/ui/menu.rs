@@ -269,6 +269,15 @@ pub enum Screen {
     /// exactly where the key bindings are no use -- the two swap places
     /// in the settings footer.
     TouchControls,
+    /// The list a new button of the player's own is given its binding
+    /// from, reached by `+ BUTTON` on [`Screen::TouchControls`].
+    ///
+    /// **A list of the bindings by name, not "press the key"**, which is
+    /// how the controls screen rebinds: this screen exists for a phone, and
+    /// a phone has no keyboard to press the key on. Named as the controls
+    /// screen names them, with the key each is on now beside it, so the
+    /// player chooses what the button *does*.
+    PickTouchKey,
     /// Key bindings. Its own screen rather than more rows on Settings:
     /// eleven actions is already as long as that list, and rebinding
     /// swallows the next keypress, which the rest of the screen must
@@ -1888,6 +1897,12 @@ pub enum Action {
     OpenTouchControls,
     /// Put the thumb controls back where the game shipped them.
     ResetTouchControls,
+    /// Open the list a new button of the player's own is chosen from.
+    OpenTouchKeyPicker,
+    /// Add a button of the player's own that presses this binding's key.
+    AddTouchButton(crate::ui::keybinds::Action),
+    /// Take the chosen button of the player's own off the glass.
+    RemoveTouchButton,
     OpenCredits,
     /// Open the extensions screen, and ask the server for the list.
     /// The asking is `main.rs`'s -- the menu owns no socket.
@@ -2215,6 +2230,30 @@ pub struct Menu {
     /// move it, which is what stops a thumb resting anywhere else on
     /// the glass from teleporting the button somebody is aiming.
     drag_finger: Option<crate::platform::TouchId>,
+
+    /// The player's own button last taken hold of on the arrangement
+    /// screen, which REMOVE takes away.
+    ///
+    /// **Chosen by taking hold of it, not by a mode.** A REMOVE that waited
+    /// for a tap on the button to remove ("now tap the one to go") is a
+    /// state the screen is in that the player has to remember, and on glass
+    /// it is a drag waiting to happen: the tap that should remove a button
+    /// moves it instead. Taking hold of a button is already the one thing
+    /// anybody does to it here, so that is what chooses it, and it is drawn
+    /// pressed while chosen (`hud::touch_controls`' `held`) so the player
+    /// sees which one REMOVE means. A shipped button is never chosen: those
+    /// are switched off, never removed.
+    chosen_button: Option<usize>,
+
+    /// The interface size and the lowest edge, in pixels, of the
+    /// arrangement screen's title and buttons, as it was last drawn.
+    ///
+    /// Kept because a new button is placed by `apply` -- a tap on a row of
+    /// the list of bindings -- which is handed neither, and the place it is
+    /// given has to be clear of those buttons as they are drawn
+    /// (`touch::room_for`): a control under DONE is grabbed by the finger
+    /// that meant DONE.
+    arranging_drawn: (f32, f32),
 
     /// The action waiting for a key, if the player is rebinding one.
     /// While it is set the controls screen swallows the next keypress.
@@ -2740,6 +2779,11 @@ impl Menu {
             dragging: None,
             drag_scale: None,
             drag_finger: None,
+            chosen_button: None,
+            // Until the screen is drawn: its interface size unknown, and
+            // a third of the way down as the edge of its buttons, which
+            // is where they stand at INTERFACE SIZE 1.
+            arranging_drawn: (1.0, 720.0 / 3.0),
             rebinding: None,
             notice: None,
             cursor: None,
@@ -2967,7 +3011,7 @@ impl Menu {
             // backend turns into a wheel before it ever gets here (see
             // `touch::Gesture::Scrolled` in `lib.rs`). So a phone got a
             // scrollable bindings list without a control of its own.
-            Screen::Controls => self.scroll_controls(rows),
+            Screen::Controls | Screen::PickTouchKey => self.scroll_controls(rows),
             Screen::Servers => self.scroll_servers(rows),
             Screen::Extensions => self.scroll_extensions(rows),
             // A row of a server's window is a finger tall on a phone, so
@@ -3222,6 +3266,20 @@ impl Menu {
                 // never closes -- which is what the first version of
                 // this line did.
                 Key::Escape => Some(self.apply(Action::Back)),
+                _ => None,
+            },
+            // The bindings list's twin, with nothing listening for a key:
+            // Escape leaves, the arrows scroll.
+            Screen::PickTouchKey => match key {
+                Key::Escape => Some(self.apply(Action::Back)),
+                Key::Up => {
+                    self.scroll_controls(-1);
+                    None
+                }
+                Key::Down => {
+                    self.scroll_controls(1);
+                    None
+                }
                 _ => None,
             },
             Screen::Controls => match key {
@@ -3837,6 +3895,9 @@ impl Menu {
                     | Screen::ServerPassword { .. }
                     | Screen::KeyChanged { .. } => (*self.came_from).clone(),
                     Screen::TouchControls | Screen::Controls => Screen::Settings,
+                    // Back to the buttons it was opened over, with none
+                    // added: leaving the list is changing one's mind.
+                    Screen::PickTouchKey => Screen::TouchControls,
                     Screen::Extensions => (*self.came_from).clone(),
                     Screen::CreatingWorld
                     | Screen::RenamingWorld(_)
@@ -4111,12 +4172,47 @@ impl Menu {
                 // again. See `Menu::arranging_touch`.
                 self.release_control();
                 self.notice = None;
+                self.chosen_button = None;
             }
             Action::ResetTouchControls => {
                 // The whole point of `TouchLayout::default` being
                 // written out by hand rather than computed: RESET has
                 // somewhere to go back to.
                 self.arrangement = crate::settings::TouchLayout::default();
+                self.release_control();
+                // The player's own buttons go with RESET: it is "as the
+                // game shipped", and none shipped.
+                self.chosen_button = None;
+            }
+            Action::OpenTouchKeyPicker => {
+                self.notice = None;
+                self.release_control();
+                // From the top, like the bindings list it is the twin of.
+                self.controls_scroll = 0;
+                self.screen = Screen::PickTouchKey;
+            }
+            Action::AddTouchButton(bind) => {
+                self.screen = Screen::TouchControls;
+                let (ui_scale, below) = self.arranging_drawn;
+                let size = crate::platform::Size { width: self.window_px.0, height: self.window_px.1 };
+                let emits = crate::settings::Emits::Bound(*bind);
+                match crate::platform::touch::room_for(&self.arrangement, size, ui_scale, below, emits)
+                    .and_then(|placement| self.arrangement.add_custom(placement))
+                {
+                    // Chosen at once, so the button just made is the one
+                    // drawn pressed -- the player sees where it went -- and
+                    // REMOVE undoes a wrong choice without hunting for it.
+                    Some(slot) => {
+                        self.chosen_button = Some(slot);
+                        self.notice = None;
+                    }
+                    None => self.notice = Some((Notice::Translated(Msg::NoRoomForButton), false)),
+                }
+            }
+            Action::RemoveTouchButton => {
+                if let Some(slot) = self.chosen_button.take() {
+                    self.arrangement.remove_custom(slot);
+                }
                 self.release_control();
             }
             Action::OpenControls => {
@@ -4625,14 +4721,21 @@ impl Menu {
                 // has to be seen moving. Left out, the menu is rebuilt
                 // only when something else changes and the button
                 // appears to stick to the glass until it is let go.
+                //
+                // The player's own buttons with the rest, and what each
+                // presses: a button added or removed changes no shipped
+                // placement, and was drawn a frame late without them.
                 for placement in std::iter::once(&self.arrangement.stick)
                     .chain(self.arrangement.buttons.iter())
+                    .chain(self.arrangement.custom.iter())
                 {
                     placement.corner.hash(&mut h);
                     placement.inset.0.to_bits().hash(&mut h);
                     placement.inset.1.to_bits().hash(&mut h);
                     placement.shown.hash(&mut h);
+                    placement.emits.hash(&mut h);
                 }
+                self.chosen_button.hash(&mut h);
             }
             Screen::Connecting { label } => {
                 label.hash(&mut h);
@@ -4834,7 +4937,7 @@ impl Menu {
         // in the style sheet (`[material] system`), so they can be drawn in
         // a different material from the menu they are reached through.
         let surface = match self.screen {
-            Screen::Settings | Screen::Controls | Screen::TouchControls | Screen::Extensions => {
+            Screen::Settings | Screen::Controls | Screen::TouchControls | Screen::PickTouchKey | Screen::Extensions => {
                 crate::ui::style::Surface::System
             }
             // A server's window is a page to read, and wears the reading
@@ -4857,6 +4960,7 @@ impl Menu {
             Screen::Editing(existing) => self.build_form(&mut p, hover, ctx, existing.is_some()),
             Screen::Settings => self.build_settings(&mut p, hover, ctx),
             Screen::TouchControls => self.build_touch_controls(&mut p, ctx),
+            Screen::PickTouchKey => self.build_pick_touch_key(&mut p, hover, ctx),
             Screen::Controls => self.build_controls(&mut p, hover, ctx),
             Screen::Credits => self.build_credits(&mut p, hover, ctx),
             Screen::Extensions => self.build_extensions(&mut p, hover, ctx),
@@ -5511,6 +5615,12 @@ impl Menu {
         let Some((which, centre)) = found else {
             return false;
         };
+        // Taking hold of one of the player's own chooses it for REMOVE;
+        // taking hold of anything else chooses nothing (see the field).
+        self.chosen_button = match which {
+            ControlUnderHand::Button(slot) if self.arrangement.is_custom(slot) => Some(slot),
+            _ => None,
+        };
         // **Held where it was taken hold of, not by its middle.**
         // Without the offset a control snaps its centre under the
         // finger the instant it is touched, which reads as the button
@@ -5543,7 +5653,7 @@ impl Menu {
         let wanted = crate::platform::touch::clear_of_the_others(wanted, &mine, &others, size);
         let slot = match which {
             ControlUnderHand::Stick => &mut self.arrangement.stick,
-            ControlUnderHand::Button(index) => &mut self.arrangement.buttons[index],
+            ControlUnderHand::Button(index) => self.arrangement.placement_mut(index),
         };
         *slot = crate::platform::touch::placement_for(wanted, size, *slot);
     }
@@ -5661,7 +5771,10 @@ impl Menu {
         // Drawn by the call the HUD makes, from the layout the game
         // hit-tests. See `placed_controls`.
         let touch = self.placed_controls(ctx.settings.ui_scale);
-        crate::ui::hud::touch_controls(p, &touch, |_| false, None, ctx.settings.language);
+        // The chosen button of the player's own drawn pressed, so it is
+        // plain which one REMOVE means (see `chosen_button`).
+        let chosen = self.chosen_button;
+        crate::ui::hud::touch_controls(p, &touch, |slot| chosen == Some(slot), None, ctx.settings.language);
 
         self.title(p, layout, say(ctx, Msg::ArrangeControls));
         // One line, at the top where the controls are not. The bottom
@@ -5713,6 +5826,119 @@ impl Menu {
             true,
         );
         self.add_button(p, self.cursor, Rect::new(gap, y1 - height, width + gap, y1), say(ctx, Msg::Done), Action::Back, true);
+
+        // ## The player's own buttons: + BUTTON, and REMOVE while one is chosen
+        //
+        // **A row of their own under RESET and DONE**, rather than two
+        // more in that row: the row is fitted between the top corners'
+        // controls, and on a squarer window at a large size four buttons
+        // there came out narrower than their words. Fitted the same way
+        // against whatever stands level with *this* row, and with the
+        // line under it that says what happened (no room, or which button
+        // is chosen) -- so the band the editor keeps for itself is all of
+        // it, and a new button is put below the whole band (`room_for`).
+        let row_top = y1 - height - gap * 2.0;
+        let line_scale = wanted * 0.85;
+        let foot = row_top - height - gap - widgets::cell_height(line_scale);
+        let mut room_two = layout.edge();
+        for placed in touch.others_than_the_stick() {
+            let (cx, cy) = widgets::cursor_to_ui((placed.centre.0 as f64, placed.centre.1 as f64), size, 1.0);
+            let (hx, hy) = (to_len(placed.half.0), to_len(placed.half.1));
+            if cy + hy > foot && cy - hy < row_top {
+                room_two = room_two.min((cx.abs() - hx - 0.02).max(0.0));
+            }
+        }
+        let full = self.arrangement.custom_count() >= crate::settings::TouchLayout::CUSTOM;
+        let removing = self.chosen_button.filter(|slot| self.arrangement.is_custom(*slot)).is_some();
+        let add = say(ctx, Msg::AddThumbButton);
+        let remove = say(ctx, Msg::RemoveThumbButton);
+        let width_two = [add, remove]
+            .iter()
+            .map(|label| widgets::button_width_for(label, height))
+            .fold(layout.at(0.36), f32::max)
+            .min(room_two - layout.at(STEP));
+        // Alone in the middle while there is nothing to remove; beside
+        // REMOVE, on the left, once there is -- the same side as RESET,
+        // which is the other button here that takes something away.
+        let add_rect = if removing {
+            Rect::new(-width_two - gap, row_top - height, -gap, row_top)
+        } else {
+            Rect::new(-width_two / 2.0, row_top - height, width_two / 2.0, row_top)
+        };
+        // Greyed at the cap rather than gone: a button that disappears is
+        // a feature the player cannot find again, and a grey one says
+        // "not now" (see `TouchLayout::CUSTOM` for why there is a cap).
+        self.add_button(p, self.cursor, add_rect, add, Action::OpenTouchKeyPicker, !full);
+        if removing {
+            self.add_button(
+                p,
+                self.cursor,
+                Rect::new(gap, row_top - height, width_two + gap, row_top),
+                remove,
+                Action::RemoveTouchButton,
+                true,
+            );
+        }
+        let said = match &self.notice {
+            Some((Notice::Translated(msg), _)) => Some((say(ctx, *msg), widgets::ink::danger())),
+            _ if removing => Some((say(ctx, Msg::ChosenThumbButton), widgets::ink::faded())),
+            _ => None,
+        };
+        if let Some((text, ink)) = said {
+            let (line, scale) = widgets::fit_line(text, line_scale, room_two * 2.0);
+            p.text_centred(&line, 0.0, row_top - height - gap, scale, ink);
+        }
+        // Where the editor's own band ends, in the controls' pixels, for
+        // the next button `apply` places (see `arranging_drawn`).
+        let (_, foot_px) = widgets::ui_to_cursor((0.0, foot), self.window_px, 1.0);
+        self.arranging_drawn = (ctx.settings.ui_scale, foot_px);
+    }
+
+    /// The list a new button of the player's own takes its binding from:
+    /// every binding by the name the controls screen gives it, with the key
+    /// it is on now at the right, one tap a row.
+    ///
+    /// **`build_controls`' twin, row for row** -- the same `ListRows`, the
+    /// same scroll, the same finger floor -- because it is the same list
+    /// read for a different question, and a second way of laying out a
+    /// list of bindings would be a second set of sizes to keep at a
+    /// finger's height on a phone.
+    fn build_pick_touch_key(&mut self, p: &mut Painter, cursor: Option<(f32, f32)>, ctx: &MenuContext) {
+        use crate::ui::keybinds::Action as Bind;
+
+        let layout = ctx.layout;
+        self.backdrop(p, ctx);
+        let actions = [(say(ctx, Msg::Cancel), Action::Back, true)];
+        let help = say(ctx, Msg::PickThumbKeyHelp);
+        let frame = Frame::of(layout, layout.panel_half_width(1.05), &[actions[0].0], help, false);
+        self.title(p, layout, say(ctx, Msg::PickThumbKey));
+        let panel = frame.body;
+        p.panel(panel);
+
+        let rows = ListRows::plan(layout, panel);
+        let visible = rows.visible;
+        self.controls_visible = visible;
+        self.controls_scroll = self.clamp_controls_scroll(self.controls_scroll as i32);
+        let first = self.controls_scroll;
+        let count = Bind::ALL.len();
+        for (index, bind) in Bind::ALL.iter().copied().skip(first).take(visible).enumerate() {
+            // The whole row is the button: what is pressed is a choice of
+            // binding, and a row is the biggest target the list has.
+            let row = rows.row(panel, index);
+            let key = ctx.settings.keybinds.label(bind);
+            self.add_button(p, cursor, row, "", Action::AddTouchButton(bind), true);
+            // The key the button will press, at the right in the quiet ink;
+            // the name, at the left, gets the rest of the row.
+            let key_width = widgets::measure(key, layout.at(0.85)).min(row.width() * 0.3);
+            let (key_line, key_scale) = widgets::fit_line(key, layout.at(0.85), row.width() * 0.3);
+            let key_x = row.x1 - layout.at(0.025) - key_width;
+            p.label_left(Rect::new(key_x, row.y0, row.x1, row.y1), &key_line, 0.0, key_scale, widgets::ink::faded());
+            let room = key_x - row.x0 - layout.at(0.025) - layout.at(STEP);
+            let (name, scale) = widgets::fit_line(bind.label(ctx.settings.language), layout.at(0.95), room);
+            p.label_left(row, &name, layout.at(0.025), scale, widgets::ink::text());
+        }
+        p.scrollbar(rows.track(layout, panel), first, visible, count);
+        self.action_bar(p, cursor, ctx, &frame, actions.to_vec(), help, None);
     }
 
     fn build_controls(&mut self, p: &mut Painter, cursor: Option<(f32, f32)>, ctx: &MenuContext) {

@@ -761,6 +761,83 @@ pub struct TouchLayout {
     /// One entry per `touch::Control`, in `Control::ALL` order.
     #[serde(deserialize_with = "buttons_of_any_length")]
     pub buttons: [Placement; TouchLayout::BUTTONS],
+    /// **The player's own buttons**, each pressing the key of one of the
+    /// game's bindings ([`Emits::Bound`]): "свои кнопки, эмулирующие
+    /// клавиши ПК". A slot is in use while it is `shown`; an empty one is
+    /// `Placement::default()`, which is switched off. They are slots
+    /// `BUTTONS..SLOTS` of the glass (`TouchLayout::placement`).
+    ///
+    /// **Beside `buttons`, not more of them.** The shipped list is matched
+    /// by what each button does (`laid_over_the_shipped`), so that a file
+    /// from before a button was added still finds every button's place;
+    /// the player's own laid in there would be leftovers taken for a
+    /// renamed shipped button, and a shipped button added later would be
+    /// handed the place of the first of them. Kept apart, each list means
+    /// one thing.
+    ///
+    /// **A fixed array, not a `Vec`**, because the whole arrangement is
+    /// `Copy` and is copied every frame the editor is open and into every
+    /// `touch::Layout`: a `Vec` would make each of those a clone to
+    /// remember and an allocation in the frame. Written to the file as a
+    /// list of the ones in use, and left out while there are none, so a
+    /// player who never adds a button has the file they had.
+    #[serde(serialize_with = "custom_in_use", deserialize_with = "custom_of_any_length", skip_serializing_if = "no_custom")]
+    pub custom: [Placement; TouchLayout::CUSTOM],
+}
+
+/// Writes the player's own buttons as the list of those in use.
+fn custom_in_use<S>(custom: &[Placement; TouchLayout::CUSTOM], serializer: S) -> Result<S::Ok, S::Error>
+where
+    S: serde::Serializer,
+{
+    use serde::ser::SerializeSeq;
+    let mut seq = serializer.serialize_seq(None)?;
+    for placement in custom.iter().filter(|p| p.shown) {
+        seq.serialize_element(placement)?;
+    }
+    seq.end()
+}
+
+/// Whether there is nothing of the player's own to write.
+fn no_custom(custom: &[Placement; TouchLayout::CUSTOM]) -> bool {
+    custom.iter().all(|p| !p.shown)
+}
+
+/// Reads the player's own buttons, keeping every one that can be read.
+///
+/// **One button that cannot be read costs that button, not the file.** A
+/// button names a binding by its name in the settings file (`rein`,
+/// `eat`), and a binding can be retired -- `toggle_fog` and `throw` both
+/// were. Read strictly, a file with a button for a retired binding would
+/// not parse, and a settings file that does not parse is replaced by the
+/// defaults whole: the language, the keys and the arrangement with it. So
+/// each entry is tried on its own and one that does not read is passed
+/// over. More than [`TouchLayout::CUSTOM`] in a hand-edited file keeps the
+/// first ones.
+fn custom_of_any_length<'de, D>(deserializer: D) -> Result<[Placement; TouchLayout::CUSTOM], D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum Entry {
+        Read(Placement),
+        Unreadable(serde::de::IgnoredAny),
+    }
+    let listed: Vec<Entry> = Vec::deserialize(deserializer)?;
+    let mut custom = [Placement::default(); TouchLayout::CUSTOM];
+    let readable = listed.into_iter().filter_map(|entry| match entry {
+        Entry::Read(placement) => Some(placement),
+        Entry::Unreadable(_) => None,
+    });
+    for (slot, placement) in custom.iter_mut().zip(readable) {
+        // In use because it was written, and never in the wheel: the
+        // wheel's members are the shipped three, placed by the ring
+        // (`touch::arrange_the_wheel`), and a player's button dragged into
+        // it would be a button whose place nothing reads.
+        *slot = Placement { shown: true, in_wheel: false, ..placement };
+    }
+    Ok(custom)
 }
 
 /// Reads the buttons out of a file that has more or fewer of them.
@@ -998,6 +1075,29 @@ pub enum Emits {
     /// saved with one of them keeps its place (`buttons_of_any_length`).
     #[serde(alias = "Draw", alias = "Uproot")]
     Act,
+    /// **The key of one of the game's bindings, whatever key that is now**
+    /// -- what the player's own buttons press ([`TouchLayout::custom`]).
+    ///
+    /// Pressed when the thumb lands and released when it lifts, sent down
+    /// the very path a keyboard's key takes (`frame::events::
+    /// glass_button_event`): a held binding (sprint, free look) is held for
+    /// as long as the thumb is, a toggled one (the crouch, the stats)
+    /// toggles, and nothing about either is written a second time here.
+    ///
+    /// **The binding, not the key it had when the button was made**, for
+    /// [`Emits::Crouch`]'s reason: the button is chosen from a list of what
+    /// the game does and is labelled with it, so a button that said EAT and
+    /// went on pressing F after eating moved to another key would be a
+    /// label that lies. A shipped `Key` button is the other honest choice
+    /// -- it says the key it presses -- and stays as it was.
+    ///
+    /// Rejected: **a button per action, each doing its action itself**
+    /// (eat the selected slot, open the map). That is a second copy of
+    /// every rule the keyboard path already carries -- when eating is
+    /// allowed, what the drop key held does, which screen a key may open
+    /// over which -- and the copy is the one nobody plays on a desktop,
+    /// so it is the one that drifts. A key down and a key up cannot drift.
+    Bound(crate::ui::keybinds::Action),
 }
 
 impl Emits {
@@ -1048,6 +1148,7 @@ impl Emits {
             Emits::Guard => "SHIELD",
             Emits::Crouch => "CROUCH",
             Emits::Act => "BOW/DIG UP",
+            Emits::Bound(action) => action.short_label(crate::ui::lang::Language::English),
             Emits::Key(key) => crate::ui::keybinds::key_name(key),
         }
     }
@@ -1078,6 +1179,9 @@ impl Emits {
             Emits::Guard => Msg::ThumbGuard,
             Emits::Crouch => Msg::ThumbCrouch,
             Emits::Act => Msg::ThumbAct,
+            // The binding's short name in the player's language: a word
+            // for what it does, because the player chose it by that word.
+            Emits::Bound(action) => return action.short_label(language),
             _ => return self.label(),
         };
         language.text(msg)
@@ -1549,6 +1653,8 @@ impl Default for TouchLayout {
                 in_wheel: false,
             },
             buttons,
+            // None of the player's own: what ships is what shipped.
+            custom: [Placement::default(); Self::CUSTOM],
         }
     }
 }
@@ -1558,6 +1664,83 @@ impl TouchLayout {
     /// `Control::ALL`, which nothing in the type system enforces, so a
     /// test in `touch` checks the two agree.
     pub const BUTTONS: usize = 11;
+
+    /// How many buttons of their own a player may add.
+    ///
+    /// **Eight, because of the glass, not the list.** Every button is a
+    /// piece of the world the player cannot see past (the note on
+    /// `platform::touch::Slot`), and the shipped arrangement already has
+    /// eleven. Eight at their starting size (`touch::NEW_BUTTON_SIDE`) all
+    /// find room below the arrangement screen's own band on every phone
+    /// held sideways up to INTERFACE SIZE 1.5 -- a test says so
+    /// (`every_new_button_of_the_players_own_crowds_nothing_and_stays_below_the_editors_band`)
+    /// -- and every one of them is a hole in the look area, the middle of
+    /// the glass where they go. It is also enough for every binding a phone has no
+    /// other door to (eat, drop, pick up, whistle, free look, sprint, the
+    /// HUD, the give page) -- and a player who wants more than that is
+    /// building a keyboard, which a phone already has.
+    pub const CUSTOM: usize = 8;
+
+    /// Every slot on the glass: the shipped buttons, then the player's own.
+    pub const SLOTS: usize = Self::BUTTONS + Self::CUSTOM;
+
+    /// The placement in a slot, shipped or the player's own.
+    ///
+    /// **One way to look a slot up**, so a slot number from
+    /// `touch::Layout::button_at` -- which counts across both lists --
+    /// can never be read against the shipped list alone and land on the
+    /// wrong button, or off the end of it.
+    pub fn placement(&self, slot: usize) -> &Placement {
+        if slot < Self::BUTTONS {
+            &self.buttons[slot]
+        } else {
+            &self.custom[slot - Self::BUTTONS]
+        }
+    }
+
+    /// [`TouchLayout::placement`], to change.
+    pub fn placement_mut(&mut self, slot: usize) -> &mut Placement {
+        if slot < Self::BUTTONS {
+            &mut self.buttons[slot]
+        } else {
+            &mut self.custom[slot - Self::BUTTONS]
+        }
+    }
+
+    /// Whether a slot is one of the player's own buttons, in use.
+    pub fn is_custom(&self, slot: usize) -> bool {
+        (Self::BUTTONS..Self::SLOTS).contains(&slot) && self.placement(slot).shown
+    }
+
+    /// How many of the player's own buttons are in use.
+    pub fn custom_count(&self) -> usize {
+        self.custom.iter().filter(|p| p.shown).count()
+    }
+
+    /// Puts one of the player's own buttons into the first free slot,
+    /// answering which slot -- or `None` when all [`TouchLayout::CUSTOM`]
+    /// are taken. Where it stands is the caller's to choose
+    /// (`touch::room_for`): this is only the bookkeeping.
+    pub fn add_custom(&mut self, placement: Placement) -> Option<usize> {
+        let free = self.custom.iter().position(|p| !p.shown)?;
+        self.custom[free] = Placement { shown: true, in_wheel: false, ..placement };
+        Some(Self::BUTTONS + free)
+    }
+
+    /// Takes one of the player's own buttons off the glass for good.
+    ///
+    /// **Removed, not hidden** -- unlike a shipped button, whose `shown`
+    /// keeps its place for when it is switched back on. A button the
+    /// player made and then threw away has no place worth keeping, and a
+    /// hidden one would still take one of the eight slots. A shipped slot
+    /// is refused: those are switched off, never removed.
+    pub fn remove_custom(&mut self, slot: usize) -> bool {
+        if !self.is_custom(slot) {
+            return false;
+        }
+        *self.placement_mut(slot) = Placement::default();
+        true
+    }
 
     /// Whether two arrangements are the same one.
     ///
@@ -1574,6 +1757,11 @@ impl TouchLayout {
                 .buttons
                 .iter()
                 .zip(other.buttons.iter())
+                .all(|(a, b)| a.same_as(b))
+            && self
+                .custom
+                .iter()
+                .zip(other.custom.iter())
                 .all(|(a, b)| a.same_as(b))
     }
 
