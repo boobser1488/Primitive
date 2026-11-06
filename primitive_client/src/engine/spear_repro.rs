@@ -261,3 +261,101 @@ fn spear_throw_frame(
 fn throw_action() -> primitive_shared::protocol::Action {
     primitive_shared::protocol::Action::Throw
 }
+
+/// **The eye's spear through a wind-up, as numbers, frame by frame**: the
+/// real spear model in the real fist (`OwnBody::build_hands_into` with the
+/// atlas's models), its long axis and its middle in the eye's own space, for
+/// a throw held a second and a thrust, at sixty frames a second and at a
+/// frame rate that alternates a sixtieth and a thirtieth.
+///
+/// ```text
+/// GPU_REPRO_DIR=C:/abs/shots/spear SPEAR_TAG=before \
+///     cargo test -p primitive_client --lib the_spear_wound_up_frame_by_frame -- --ignored --nocapture
+/// ```
+///
+/// Written for "при замахе копья оно немного дёргается": one line a frame
+/// into `{tag}-windup.csv` -- the run, the time, the frame's length, how far
+/// the point is pitched up off the look and turned off it in degrees, and the
+/// middle of the spear -- which is what the before-and-after plot is drawn
+/// from. A GPU only for the atlas: nothing is drawn.
+#[test]
+#[ignore = "a tool: needs a GPU for the atlas's models; writes the spear's wind-up frame by frame to GPU_REPRO_DIR"]
+fn the_spear_wound_up_frame_by_frame() {
+    use primitive_shared::types::BLOCK_FLINT_SPEAR;
+    let Some((device, queue)) = crate::engine::test_gpu() else {
+        println!("no GPU adapter on this machine; skipping");
+        return;
+    };
+    let out = std::env::var("GPU_REPRO_DIR").unwrap_or_else(|_| ".".to_string());
+    let tag = std::env::var("SPEAR_TAG").unwrap_or_else(|_| "after".to_string());
+    std::fs::create_dir_all(&out).expect("output directory");
+    let textures = TextureManager::load(device, queue, assets(), 16).expect("textures load");
+    let world = world_with(device, queue, &textures, &spear_world());
+    let layers = textures.face_layers();
+    let spear = BLOCK_FLINT_SPEAR;
+    let fov = 95.0f32;
+    let mut csv = String::from("run,t,dt,pitch_deg,yaw_deg,mid_x,mid_y,mid_z\n");
+    let even: Vec<f32> = vec![1.0 / 60.0; 110];
+    let uneven: Vec<f32> = (0..110).map(|i| if i % 2 == 0 { 1.0 / 60.0 } else { 1.0 / 30.0 }).collect();
+    for (rate, dts) in [("even", &even), ("uneven", &uneven)] {
+        for what in ["throw", "thrust"] {
+            let run = format!("{what}-{rate}");
+            let mut body = OwnBody::new();
+            let mut hand = crate::logic::hand::Hand::new();
+            let own = me(Posture::Standing, dressed(spear), STAND, 0.0, false);
+            let eye = Resting::Standing.eye(STAND.as_dvec3()).as_vec3();
+            let look = Vec3::X;
+            let to_view = glam::Mat4::look_to_rh(eye - ORIGIN, look, Vec3::Y);
+            let (mut t, mut held) = (0.0f32, 0.0f32);
+            for (frame, &dt) in dts.iter().enumerate() {
+                t += dt;
+                // The hold from the sixth frame, as `frame::arms` winds it;
+                // the thrust a click on the sixth.
+                if what == "throw" {
+                    let charge = (frame >= 5).then(|| {
+                        held += dt;
+                        primitive_shared::throwing::charge(held)
+                    });
+                    hand.wind_throw(charge, dt);
+                } else if frame == 5 {
+                    hand.strike(Some(spear));
+                }
+                hand.update(dt, false, 0.0, true, Some(spear));
+                body.step(
+                    dt,
+                    &Moment {
+                        feet: STAND.as_dvec3(),
+                        look_yaw: 0.0,
+                        pitch: 0.0,
+                        on_ground: true,
+                        own: Some(&own),
+                        horse_yaw: None,
+                        oars_yaw: None,
+                        free_look: None,
+                        fov_y: fov.to_radians(),
+                    },
+                );
+                body.step_hands(dt, Some(spear), Some(&textures));
+                let mut hands = crate::logic::own_body::FirstPersonHands::default();
+                body.build_hands_into(ORIGIN, &world.light, to_view.inverse(), fov.to_radians(), hand.body_motion(Some(spear)), Some(spear), &layers, Some(&textures), &mut hands);
+                let points: Vec<Vec3> = hands.items.0.iter().map(|v| to_view.transform_point3(Vec3::from(v.position))).collect();
+                if points.is_empty() {
+                    continue;
+                }
+                let mid = points.iter().copied().sum::<Vec3>() / points.len() as f32;
+                // The long axis: the corner farthest from the middle, and the
+                // one farthest from that -- a spear is a line.
+                let far = |from: Vec3| points.iter().copied().max_by(|a, b| (*a - from).length_squared().total_cmp(&(*b - from).length_squared())).unwrap_or(from);
+                let (a, b) = (far(mid), far(far(mid)));
+                // Point first: the end further along the look (-z in view).
+                let axis = if a.z < b.z { a - b } else { b - a }.normalize_or_zero();
+                let pitch = axis.y.asin().to_degrees();
+                let yaw = axis.x.atan2(-axis.z).to_degrees();
+                csv += &format!("{run},{t:.4},{dt:.4},{pitch:.3},{yaw:.3},{:.4},{:.4},{:.4}\n", mid.x, mid.y, mid.z);
+            }
+        }
+    }
+    let path = format!("{out}/{tag}-windup.csv");
+    std::fs::write(&path, csv).expect("write csv");
+    println!("{path}");
+}
