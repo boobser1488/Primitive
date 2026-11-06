@@ -1430,6 +1430,21 @@ impl Server {
         self.ctx.animals.lock().unwrap_or_else(|e| e.into_inner()).hold_spawning();
     }
 
+    /// **The animals' dice and every connected player's throwing dice set
+    /// to streams that start at `seed`**, for a scenario whose answer hangs
+    /// on a roll: a stone at a monkey in a palm went in on some evenings and
+    /// not on others, because the stray (`throwing::scattered`) and the
+    /// monkey's climb were both rolled on dice seeded from the clock -- red
+    /// one run in several, never the same run. Players who join after this
+    /// still roll from the clock.
+    pub fn seed_dice(&self, seed: u64) {
+        self.ctx.animals.lock().unwrap_or_else(|e| e.into_inner()).reseed(seed);
+        for (n, handle) in self.ctx.registry.handles().into_iter().enumerate() {
+            let mut state = handle.state.lock().unwrap_or_else(|e| e.into_inner());
+            state.fight.seed_aim(seed ^ (n as u64 + 1).wrapping_mul(0x9E37_79B9_7F4A_7C15));
+        }
+    }
+
     /// Rigs the night's roll for finding a sleeper to `dice` (`None` rolls
     /// again): a scenario that has to know whether the night comes cannot
     /// roll for it. The bed's own odds still decide -- nought by a fire
