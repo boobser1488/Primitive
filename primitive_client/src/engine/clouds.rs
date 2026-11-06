@@ -160,6 +160,12 @@ pub const MARCH_SCALE: u32 = 4;
 /// 0.8-2.1 ms more, over it. The look was worth more than the
 /// resolution: the half with the even march was sharper and still a grey
 /// mass, the third with these is a cumulus.
+///
+/// **Its rims are not the third's.** Stretched, every edge was still a ramp
+/// a dozen pixels across (the owner: «края облаков размыты»), so at Высоко
+/// a pixel on a rim marches its own coverage at the frame's size
+/// (`CLOUD_RIM_STEP` in `sky.wgsl`, 0.45-0.58 ms on the sky pass looking
+/// out and up). The march itself stays a third.
 pub const HIGH_MARCH_SCALE: u32 = 3;
 
 /// The march's scale for a lighting step, unless the environment says
