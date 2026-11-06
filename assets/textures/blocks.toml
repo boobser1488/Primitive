@@ -293,7 +293,11 @@ stone_pickaxe = "tools/stone_pickaxe.png"
 # stripped read as the same plant rather than as a different one.
 berry_bush = "plants/berry_bush.png"
 bare_bush = "plants/bare_bush.png"
-mushroom = "food/mushroom.png"
+# Upright where it grows, leaned in the pack like every item: a cross
+# sprite stands on its bottom row, and the leaned icon has nothing there,
+# so the one picture for both floated a texel over its ground
+# (`a_mushroom_stands_on_the_ground_and_not_a_texel_over_it`).
+mushroom = { all = "plants/mushroom.png", item = "food/mushroom.png" }
 reeds = "plants/reeds.png"
 # A flower out of its season wears its leaves, the `side` (see below).
 flower = { top = "plants/flower.png", side = "plants/flower_leaves.png", item = "plants/flower.png" }
