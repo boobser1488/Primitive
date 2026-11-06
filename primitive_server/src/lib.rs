@@ -1596,7 +1596,6 @@ impl Server {
     pub fn kill_animal(&self, id: primitive_shared::protocol::EntityId) {
         let _ = self.ctx.animals.lock().unwrap_or_else(|e| e.into_inner()).hurt(id, f32::MAX);
     }
-
     /// What a horse wears and carries, as the server has it.
     pub fn horse_gear(&self, id: primitive_shared::protocol::EntityId) -> Option<primitive_shared::horse::Gear> {
         self.ctx.animals.lock().unwrap_or_else(|e| e.into_inner()).gear(id)

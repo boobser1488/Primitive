@@ -273,7 +273,7 @@ fn the_cellar_that_keeps_meat_is_the_cellar_that_ripens_cheese() {
 }
 
 #[test]
-fn a_young_cheese_in_a_cellar_chest_is_cheese_in_two_days_and_rot_in_a_warm_one() {
+fn a_young_cheese_in_a_cellar_chest_is_cheese_in_a_week_and_rot_in_a_warm_day() {
     use primitive_shared::types::{BLOCK_CHEESE, BLOCK_CURD};
     let after = |ambient: Ambient, days: u32| {
         let mut chest = Inventory::new();
@@ -285,7 +285,9 @@ fn a_young_cheese_in_a_cellar_chest_is_cheese_in_two_days_and_rot_in_a_warm_one(
         chest.block_in(2).expect("the cheeses")
     };
     let cellar = Ambient { temperature_c: 8.0, ..Ambient::default() };
-    assert_eq!(after(cellar, 2), BLOCK_CHEESE);
+    // A week (`ferment::CURD_STEPS_IN_A_CELLAR`), and still young a day short of it.
+    assert_eq!(block_kind(after(cellar, 6)), BLOCK_CURD, "a young cheese ripened in six days");
+    assert_eq!(after(cellar, 7), BLOCK_CHEESE);
     assert_eq!(after(mild(), 1), BLOCK_ROTTEN);
     assert_eq!(block_kind(after(freezing(), 9)), BLOCK_CURD, "a curd changed in the frost");
 }

@@ -285,6 +285,12 @@ fn every_ingredient_in_the_game_can_actually_be_got() {
     gettable.insert(crate::types::BLOCK_BOWL_MILK);
     gettable.insert(crate::types::BLOCK_CHEESE);
     gettable.insert(crate::types::BLOCK_JUG_MEAD);
+    // ...and the dairy's: a jug held under the ewe, rennet out of a young
+    // one's heap (`youth::drops`), the young cheese lifted out of a barrel
+    // with salt (`dairy`).
+    gettable.insert(crate::types::BLOCK_JUG_MILK);
+    gettable.insert(crate::types::BLOCK_RENNET);
+    gettable.insert(crate::types::BLOCK_CURD);
     for &(id, _) in crate::types::ALL_BLOCK_IDS {
         if let Some(ripe) = crate::types::ripens_into(id) {
             gettable.insert(block_kind(ripe));

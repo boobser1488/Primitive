@@ -873,6 +873,12 @@ impl Bait {
     /// still a scrap of meat to a pike. A fish does not read the variant.
     pub fn of_block(id: BlockId) -> Option<Bait> {
         let kind = crate::types::block_kind(id);
+        // **Bilberries are berries to a fish**: the hook does not care which
+        // bush, and a bait that only the red berry could be would make the
+        // forest's handful worthless on the bank.
+        if kind == crate::types::BLOCK_BILBERRIES {
+            return Some(Bait::Berry);
+        }
         Bait::ALL.into_iter().find(|bait| crate::types::block_kind(bait.block()) == kind)
     }
 

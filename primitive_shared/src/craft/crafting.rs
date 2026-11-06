@@ -480,6 +480,13 @@ const fn assemble<const N: usize>(stations: &[(Station, &[Row])]) -> [Recipe; N]
 // behind when "beam" and "thatch" went: the owner's ruling was that fibre
 // never becomes living grass and boards are never glued back into a log,
 // and a birch log out of birch boards is the oak's beam with another bark.
+// "press cheese" is retired for the stall's kind of reason: not a wrong
+// thing made, but a way of making it the owner replaced. A cheese is milk
+// set with rennet in a barrel and the curd salted (`dairy`), and two bowls
+// pressed in the hand on the spot would be a second, quicker road to the
+// same young cheese that made the barrel a detour. Its row stays for its
+// number (281), so a recipe book and a mod that counted to it still agree.
+//
 // Rejected: **keeping the woods' beams as "joinery"** -- six boards make a
 // log's worth of something, but that something is a frame or a chest, and
 // those rows exist; a beam that *is* a log is the one thing it cannot be.
@@ -499,6 +506,7 @@ const RETIRED: &[&str] = &[
     "saxaul beam",
     "pine beam",
     "willow beam",
+    "press cheese",
 ];
 
 /// Whether this row is one of the retired ones: kept for its index, never

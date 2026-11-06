@@ -826,7 +826,7 @@ pub(crate) fn spend_bait(
     cast: &crate::logic::fishing::Cast,
     line_parted: bool,
 ) {
-    let Some((_, bait)) = cast.bait else { return };
+    let Some((slot, bait)) = cast.bait else { return };
     // **The fly is the exception, and the broken line is the exception to
     // the exception.** A worm is eaten whether the fish is landed or lost;
     // a fly is taken apart by neither, and only goes when it goes into the
@@ -836,7 +836,14 @@ pub(crate) fn spend_bait(
     }
     let took = {
         let mut state = handle.state.lock().unwrap_or_else(|e| e.into_inner());
-        let took = state.inventory.take_one(bait.block());
+        // **From the slot it was found in while that slot still holds the
+        // same bait**, and only then by the bait's own item: one bait is
+        // several items now (bilberries are berries to a fish,
+        // `Bait::of_block`), and taking `bait.block()` alone left a hook
+        // baited with bilberries costing nothing when the pack held none of
+        // the red ones.
+        let same = state.inventory.block_in(slot).is_some_and(|b| primitive_shared::fishing::Bait::of_block(b) == Some(bait));
+        let took = if same { state.inventory.take_from(slot, 1) > 0 } else { state.inventory.take_one(bait.block()) };
         state.inventory_dirty |= took;
         took
     };

@@ -1381,6 +1381,18 @@ curd = "food/curd.png"
 cheese = "food/cheese.png"
 jug_must = "food/jug_must.png"
 jug_mead = "food/jug_mead.png"
+# The dairy (`dairy`): the jug of milk is the jug of water with milk at its
+# mouth; the barrels are the grain barrel's staves with milk, curd or whey
+# lying at the level instead of grain -- the renneted milk is milk to look
+# at, since nothing shows until it sets. Bilberries are the bilberry bush's
+# own blue fruit, drawn beside the cloudberries.
+jug_milk = "food/jug_milk.png"
+rennet = "food/rennet.png"
+bilberries = "food/bilberries.png"
+barrel_milk = { top = "terrain/barrel_hoop.png", side = "terrain/barrel_side.png", bottom = "food/barrel_milk.png", item = "terrain/barrel_item.png" }
+barrel_rennet = { top = "terrain/barrel_hoop.png", side = "terrain/barrel_side.png", bottom = "food/barrel_milk.png", item = "terrain/barrel_item.png" }
+barrel_curd = { top = "terrain/barrel_hoop.png", side = "terrain/barrel_side.png", bottom = "food/barrel_curd.png", item = "terrain/barrel_item.png" }
+barrel_whey = { top = "terrain/barrel_hoop.png", side = "terrain/barrel_side.png", bottom = "food/barrel_whey.png", item = "terrain/barrel_item.png" }
 # The sealed jugs (`seal`): one picture for the three kinds, because a seal
 # hides what is inside -- and the plug in it is drawn by what it is made of
 # (`texture::sealed_icon`, the six pictures in `EXTRA_TEXTURES`). This row is

@@ -129,7 +129,8 @@ pub fn ration(species: Species, food: BlockId) -> Option<Ration> {
         (Species::Horse, BLOCK_GRAIN | BLOCK_MILLET | BLOCK_APPLE) => Some(Ration::Rich),
         (Species::Sheep, BLOCK_FIBER | BLOCK_HAY) => Some(Ration::Fodder),
         (Species::Sheep, BLOCK_GRAIN | BLOCK_MILLET) => Some(Ration::Rich),
-        (Species::Boar, BLOCK_BERRIES | BLOCK_MUSHROOM) => Some(Ration::Fodder),
+        // A pig at a forest floor eats the bilberries with the rest.
+        (Species::Boar, BLOCK_BERRIES | BLOCK_MUSHROOM | crate::types::BLOCK_BILBERRIES) => Some(Ration::Fodder),
         (Species::Boar, BLOCK_ROOT | BLOCK_APPLE) => Some(Ration::Rich),
         _ => None,
     }
@@ -142,7 +143,7 @@ pub fn is_feed(held: BlockId) -> bool {
 }
 
 /// **Is this a thing a right click on an animal means something with?**
-/// Feed, a knife to shear with, an empty bowl to milk into.
+/// Feed, a knife to shear with, an empty bowl or a jug to milk into.
 ///
 /// Asked by the client before it turns a right click into
 /// `ClientMessage::TendAnimal`, so a player carrying a stack of planks past
@@ -151,6 +152,8 @@ pub fn is_tending_tool(held: BlockId) -> bool {
     is_feed(held)
         || crate::types::is_knife(held)
         || block_kind(held) == crate::types::BLOCK_BOWL
+        // ...and a jug to milk into, empty or of milk (`dairy`).
+        || crate::dairy::milks_into(held)
         // ...and a saddle or saddlebags, put on a horse with the same click.
         || crate::types::is_tack(held)
 }
