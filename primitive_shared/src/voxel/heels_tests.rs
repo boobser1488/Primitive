@@ -83,6 +83,17 @@ fn backing_toward_a_wall_stops_where_the_heels_meet_it() {
 }
 
 #[test]
+fn a_step_back_is_judged_against_the_look_and_a_strafe_is_never_one() {
+    let look = [1.0, 0.0];
+    assert!(backing(look, [-1.0, 0.0]));
+    assert!(backing(look, [-1.0, 0.9]), "S with A is still a step back");
+    assert!(!backing(look, [0.0, 1.0]), "a strafe");
+    assert!(!backing([(FRAC_PI_2 + 0.02).cos(), (FRAC_PI_2 + 0.02).sin()], [-1.0, 0.0]), "a strafe a hair behind square across");
+    assert!(!backing(look, [1.0, 0.0]));
+    assert!(!backing([0.0, 0.0], [-1.0, 0.0]), "no look, no back");
+}
+
+#[test]
 fn a_peg_already_in_a_wall_never_stops_a_slide_along_it() {
     // Turned with the back to the wall and not yet pushed out of it: the
     // pegs are in the stone. Sliding along the wall, and backing a hair at a
@@ -100,15 +111,24 @@ fn the_way_out_of_a_wall_behind_is_forward_by_as_much_as_the_heels_are_in_it() {
     let world = stone(&[(-1, -1), (-1, 0), (-1, 1)]);
     let feet = [0.31, 1.0, 0.5];
     let out = STANDING.way_out(&world, feet).expect("the heels are in the wall");
-    assert!((feet[0] + out - (HEELS_REACH + PEG_HALF)).abs() < 1e-3, "pushed to {}", feet[0] + out);
+    assert!((feet[0] + out[0] - (HEELS_REACH + PEG_HALF)).abs() < 1e-3 && out[1] == 0.0, "pushed by {out:?}");
     // Out of it, there is nothing to do.
-    assert_eq!(STANDING.way_out(&world, [feet[0] + out, 1.0, 0.5]), None);
-    // A corner, the back square into it: out along the facing.
+    assert_eq!(STANDING.way_out(&world, [feet[0] + out[0], 1.0, 0.5]), None);
+    // Turned at a slant to the wall: still out by the wall's side, straight
+    // off it, and not along the wall the way the body faces.
+    let slant = Heels { yaw: 1.0, crouched: false };
+    let out = slant.way_out(&world, feet).expect("the heels are in the wall");
+    assert!(out[0] > 0.0 && out[1] == 0.0, "pushed by {out:?}");
+    // A corner, the back square into it: out of both walls.
     let corner = stone(&[(-1, -1), (-1, 0), (-1, 1), (0, -1), (1, -1)]);
     let heels = Heels { yaw: FRAC_PI_4, crouched: false };
     let out = heels.way_out(&corner, [0.31, 1.0, 0.31]).expect("the heels are in the corner");
-    let at = [0.31 + out * FRAC_PI_4.cos(), 1.0, 0.31 + out * FRAC_PI_4.sin()];
+    let at = [0.31 + out[0], 1.0, 0.31 + out[1]];
     assert_eq!(heels.way_out(&corner, at), None, "still in the corner at {at:?}");
+    // The back square to a wall's side, the wall along the facing: no way out
+    // that is not a step aside, so none.
+    let along = Heels { yaw: FRAC_PI_2, crouched: false };
+    assert_eq!(along.way_out(&world, [0.1, 1.0, 0.5]), None);
 }
 
 #[test]
@@ -122,7 +142,7 @@ fn a_body_inside_something_deeper_than_its_heels_reach_is_no_back_against_a_wall
     for yaw in [0.0, FRAC_PI_2, PI, -FRAC_PI_2] {
         let heels = Heels { yaw, crouched: true };
         let out = heels.way_out(&world, [0.5, 1.0, 0.5]);
-        assert!(out.is_none_or(|out| out <= WAY_OUT_MOST), "{out:?}");
+        assert!(out.is_none_or(|out| out[0].hypot(out[1]) <= WAY_OUT_MOST), "{out:?}");
     }
     let buried = stone(&(-3..=3).flat_map(|x| (-3..=3).map(move |z| (x, z))).collect::<Vec<_>>());
     assert_eq!(STANDING.way_out(&buried, [0.5, 1.0, 0.5]), None);

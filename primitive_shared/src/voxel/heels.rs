@@ -15,8 +15,8 @@
 //!
 //! **The player is moved, not the body** ("просто передвигать игрока"):
 //! backing toward a wall stops where the figure's heels and back meet it, and
-//! a turn that would put them in it steps the player forward out of it, as
-//! any push out of a collision does. At a wall the eye then sees exactly what
+//! a turn that would put them in it steps the player out of it by the wall's
+//! side, never back, as any push out of a collision does. At a wall the eye then sees exactly what
 //! it sees in a field -- the same pose, stood back by as much, nothing moved
 //! against the eye -- from a little further off the wall. Weighed, in the
 //! order the owner turned them down:
@@ -45,8 +45,9 @@
 //! **What they do**, and the two rules that keep them from ever trapping a
 //! body:
 //!
-//! * They stop a move **backwards** -- a move on an axis against the way the
-//!   body faces on that axis ([`Heels::travel`]) -- and nothing else. A body
+//! * They stop a move **backwards** -- a step back against the look
+//!   ([`backing`]), on an axis against the way the figure faces on it
+//!   ([`Heels::travel`]) -- and nothing else. A body
 //!   walking forward into a doorway at a slant trails its heels across the
 //!   jamb's line; a body walking forward is never stopped by what is behind
 //!   it.
@@ -63,7 +64,9 @@
 //! **At one field, and on the client only.** The server never sweeps a
 //! player against blocks: it judges a move by its speed, its climb and which
 //! way it goes against the facing (`anticheat::check_transform`), and a step
-//! forward out of a wall is a short walk forward. So nothing here needs the
+//! out of a wall is a short walk at under half a walk's pace, inside every
+//! budget it has -- the backing one included, should the step go out at a
+//! slant past its sixty degrees. So nothing here needs the
 //! wire, and the server could ask the same answer of these numbers if it ever
 //! swept a body. The figure stands further back through a wider frame; the
 //! reach is measured at [`REFERENCE_FIELD`], which is also how far back it
@@ -89,6 +92,14 @@ pub const REFERENCE_FIELD: f32 = std::f32::consts::FRAC_PI_2;
 /// [`REFERENCE_FIELD`]: the back of its chest, and its heels with it, 0.532
 /// (`own_body`'s `the_heels_are_the_figure_s_own_back_at_the_reference_field`
 /// holds this to the figure). Stood back 0.407, and a quarter of a block deep.
+///
+/// **Not the pack.** A rucksack stands 0.19 further out of the back (0.72),
+/// at the chest's height, where the chest itself hides it from the eye at
+/// every look; what of it is in a wall is drawn over the wall as before
+/// (`OwnBody::build_buried_into`), behind the chest. Rejected: the reach
+/// with a pack on -- a player who carries one, which is every player past
+/// the first evening, kept a fifth of a block further off every wall for a
+/// thing they never see.
 pub const HEELS_REACH: f32 = 0.532;
 
 /// **...and crouched**: the thighs, folded back under the chest, 0.766 -- a
@@ -115,10 +126,45 @@ pub const HEELS_HIGH_CROUCHED: f32 = 1.07;
 /// figure's corners do.
 pub const PEG_HALF: f32 = 1.0 / 64.0;
 
+/// **How near straight back a move has to be to be a step back**
+/// ([`backing`]), as a cosine: sixty degrees either side of it.
+///
+/// Judged on the whole move and not axis by axis, and that is the point of
+/// it. Axis by axis, a strafe along a corridor with the look a degree off
+/// square across it went "back" on the corridor's axis by a hair, and the
+/// figure's heels, a twentieth too deep for a corridor a block wide, stopped
+/// the player at its mouth. A strafe is not a step back, and the figure that
+/// goes into a wall by it is stepped out of the way once in
+/// ([`Heels::way_out`]). Sixty and not ninety, so a strafe a few degrees
+/// behind square is a strafe too; backing off at a slant, S with A or D, is
+/// forty-five and is still a step back.
+pub const BACKING_ARC: f32 = 0.5;
+
+/// **Whether a move of `step` across the ground (`[x, z]`) is a step back**
+/// for a player looking along `look` (`[x, z]`, level): within
+/// [`BACKING_ARC`] of straight behind the look.
+///
+/// **The look's, not the figure's.** The keys move the player against the
+/// look, and the figure comes round behind it (`player_pose::TURN_FROM`): a
+/// player who turned the look forty degrees and pressed A was, against the
+/// figure's own facing, stepping back -- and where the figure's heels met a
+/// corridor's mouth the strafe stopped dead, and stayed stopped, because a
+/// body standing still does not bring its feet round under a look inside
+/// the neck's reach. A strafe is a strafe, whichever way the figure faces.
+/// Which pegs are in the way is still the figure's ([`Heels::travel`]).
+pub fn backing(look: [f32; 2], step: [f32; 2]) -> bool {
+    let length = look[0].hypot(look[1]);
+    if length < 1e-6 {
+        return false;
+    }
+    let along = (step[0] * look[0] + step[1] * look[1]) / length;
+    along < -BACKING_ARC * step[0].hypot(step[1])
+}
+
 /// How many pegs the back is kept by.
 pub const PEGS: usize = 5;
 
-/// **The most a body is ever stepped forward out of its heels' way**: the
+/// **The most a body is ever stepped out of its heels' way**: the
 /// reach crouched, less the collider's half, and a hair. Anything deeper is
 /// not a back against a wall but a body inside something, which is the
 /// escape's (`physics::escape_solids`).
@@ -173,12 +219,14 @@ impl Heels {
         })
     }
 
-    /// **How much of a move of `delta` along `axis` (0 or 2) the heels let
-    /// the feet at `feet` make**: all of it forwards, and backwards as far as
-    /// the first peg that is in nothing yet would go before something stops
-    /// it (the engine's sweep, `bad_engine_voxel::collide::sweep_axis`, over this
-    /// game's boxes). A move along the axis the body faces square across is
-    /// neither, and is let go.
+    /// **How much of a step back of `delta` along `axis` (0 or 2) the heels
+    /// let the feet at `feet` make** -- a move the caller has found to be a
+    /// step back ([`backing`]), the collider resolving its axes one at a
+    /// time: as far as the first peg that is in nothing yet would go before
+    /// something stops it (the engine's sweep,
+    /// `bad_engine_voxel::collide::sweep_axis`, over this game's boxes), on an
+    /// axis it goes back along against the way the figure faces; on the
+    /// other all of it.
     pub fn travel<C: Cells>(&self, cells: &C, feet: [f32; 3], delta: f32, axis: usize) -> f32 {
         let facing = self.facing()[if axis == 0 { 0 } else { 1 }];
         if delta == 0.0 || delta * facing >= 0.0 {
@@ -200,45 +248,77 @@ impl Heels {
         allowed
     }
 
-    /// **How far forward, along the way the body faces, the feet at `feet`
-    /// have to go for no peg to be in anything**, or nothing when none is --
-    /// or when it would take more than [`WAY_OUT_MOST`], which is not a back
-    /// against a wall. Asked again from where it says, a few times, so a peg
-    /// that leaves one box for another is followed out of both.
-    pub fn way_out<C: Cells>(&self, cells: &C, feet: [f32; 3]) -> Option<f32> {
-        let [fx, fz] = self.facing();
-        let mut out = 0.0f32;
+    /// **Which way, and how far, across the ground (`[x, z]`) the feet at
+    /// `feet` have to go for no peg to be in anything**: each box a peg is in
+    /// left by the shortest of its four sides that does not go back against
+    /// the way the body faces, as `physics::escape_solids` leaves a box by
+    /// its nearest side. Nothing when no peg is in anything; nothing too when
+    /// a box has no such side, when two boxes want opposite ways on one axis,
+    /// or when it would take more than [`WAY_OUT_MOST`] -- which is not a
+    /// back against a wall. Asked again from where it says, a few times, so a
+    /// peg that leaves one box for another is followed out of both.
+    ///
+    /// **Out by the wall's side, not along the facing.** Along the facing
+    /// was the first shape, and a turn on the spot slid the player along the
+    /// wall: the figure comes round behind the look (`player_pose::
+    /// TURN_FROM`), so for much of a half turn it faces the wall at a slant,
+    /// and a step out along a facing sixty degrees off the wall's normal is
+    /// a step twice as long, most of it along the wall -- a third of a block
+    /// sideways for every half turn, measured, where a quarter straight out
+    /// was all it needed.
+    pub fn way_out<C: Cells>(&self, cells: &C, feet: [f32; 3]) -> Option<[f32; 2]> {
+        let facing = self.facing();
+        let mut out = [0.0f32; 2];
         for _ in 0..4 {
-            let at = [feet[0] + fx * out, feet[1], feet[2] + fz * out];
-            let mut further = 0.0f32;
+            let at = [feet[0] + out[0], feet[1], feet[2] + out[1]];
+            let mut more = [0.0f32; 2];
+            let mut stuck = false;
             for (min, max) in self.pegs(at) {
                 for_each_overlap(cells, &BodyBoxes, min, max, std::iter::empty(), |bmin, bmax, _| {
-                    // The least of the two ways forward that clears this
-                    // box, along the facing.
-                    let clear = |d: f32, lo: f32, hi: f32, blo: f32, bhi: f32| {
-                        if d > 1e-4 {
-                            (bhi - lo + CONTACT_SKIN) / d
-                        } else if d < -1e-4 {
-                            (hi - blo + CONTACT_SKIN) / -d
-                        } else {
-                            f32::INFINITY
-                        }
+                    // Each side of the box across the ground: the axis
+                    // (0 x, 1 z), which way, and how far.
+                    let sides = [
+                        (0, 1.0, bmax[0] - min[0]),
+                        (0, -1.0, max[0] - bmin[0]),
+                        (1, 1.0, bmax[2] - min[2]),
+                        (1, -1.0, max[2] - bmin[2]),
+                    ];
+                    let nearest = sides
+                        .into_iter()
+                        .filter(|&(axis, sign, _)| sign * facing[axis] > FORWARD_ENOUGH)
+                        .min_by(|a, b| a.2.total_cmp(&b.2));
+                    let Some((axis, sign, distance)) = nearest else {
+                        stuck = true;
+                        return;
                     };
-                    let t = clear(fx, min[0], max[0], bmin[0], bmax[0]).min(clear(fz, min[2], max[2], bmin[2], bmax[2]));
-                    further = further.max(t);
+                    let wanted = sign * (distance + CONTACT_SKIN);
+                    if more[axis] == 0.0 || more[axis].signum() == sign {
+                        more[axis] = if more[axis].abs() > wanted.abs() { more[axis] } else { wanted };
+                    } else {
+                        stuck = true;
+                    }
                 });
             }
-            if further <= 0.0 {
-                return (out > 0.0).then_some(out);
+            if stuck {
+                return None;
             }
-            out += further;
-            if out > WAY_OUT_MOST {
+            if more == [0.0, 0.0] {
+                return (out != [0.0, 0.0]).then_some(out);
+            }
+            out = [out[0] + more[0], out[1] + more[1]];
+            if out[0].hypot(out[1]) > WAY_OUT_MOST {
                 return None;
             }
         }
         None
     }
 }
+
+/// How much of the way the body faces a side has to lie along to be a way
+/// out of a box ([`Heels::way_out`]): any at all, a hair over square across.
+/// A side square across the facing is a step aside, and a body is never
+/// stepped aside along a wall for its heels.
+const FORWARD_ENOUGH: f32 = 1e-3;
 
 #[cfg(test)]
 #[path = "heels_tests.rs"]

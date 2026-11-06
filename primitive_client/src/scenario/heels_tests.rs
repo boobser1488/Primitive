@@ -107,7 +107,7 @@ fn backing_into_a_wall_on_the_feet_or_crouched_stops_the_player_where_the_figure
     let g = GROUND;
     s.server().console_command("/time noon");
     s.stand_at(feet_on(x0 + 4, z));
-    s.fill((x0, g + 1, z - 8), (x0, g + 3, z + 8), t::BLOCK_STONE);
+    s.fill((x0, g + 1, z - 14), (x0, g + 3, z + 14), t::BLOCK_STONE);
     s.seconds(0.5);
     let face = f64::from(x0 + 1);
     let mut failures = Vec::new();
@@ -190,8 +190,16 @@ fn turning_round_with_the_back_to_a_wall_or_in_a_corner_steps_the_player_out_of_
     for crouched in [false, true] {
         let what = if crouched { "crouched" } else { "standing" };
         // The wall: facing it, pressed against it, then turned round.
-        s.stand_at((face + 0.31, f64::from(g + 1), f64::from(z + 3) + 0.5));
+        // The figure comes round to face the wall first (it turns on the
+        // spot at its own pace, `player_pose::TURN_RATE`), and the player is
+        // put back against the wall after it has.
+        let against = (face + 0.31, f64::from(g + 1), f64::from(z + 3) + 0.5);
+        s.stand_at(against);
+        s.face(PI);
         stance(&mut s, crouched);
+        s.seconds(1.0);
+        s.stand_at(against);
+        s.seconds(0.3);
         let before = s.feet();
         let (most, inside) = turn_round(&mut s, PI, 0.0);
         let off = (s.feet().x - face) as f32;
@@ -203,7 +211,11 @@ fn turning_round_with_the_back_to_a_wall_or_in_a_corner_steps_the_player_out_of_
         if most > shuffle || inside > 1e-3 {
             failures.push(format!("wall, {what}: moved {most:.4} in a frame, the collider {inside:.4} into something"));
         }
-        if ((s.feet().z - before.z).abs() > 1e-3) || (s.feet().y - before.y).abs() > 1e-3 {
+        // Out along the way the figure faces, and the figure comes round
+        // behind the look (`player_pose::TURN_FROM`): for part of the turn
+        // it faces the wall at a slant, and the step out of its way slants
+        // with it -- a few hundredths along the wall, never up it.
+        if (s.feet().z - before.z).abs() > 0.1 || (s.feet().y - before.y).abs() > 1e-3 {
             failures.push(format!("wall, {what}: moved along the wall or up it, {:?} from {before:?}", s.feet()));
         }
         // The corner: square into it, then out of it.
@@ -249,9 +261,9 @@ fn walk_through(s: &mut Scenario, start: (f64, f64, f64), yaw: f32, key: Action,
 /// sideways -- facing a side wall, the body's back to the other -- on the
 /// feet and crouched. And turning round in the corridor's middle: on the
 /// feet the figure fits across it (0.3 in front, 0.53 behind) and is
-/// stepped clear; crouched it does not (0.77 behind), and the player is
-/// left where they stood, as before there were heels, never pushed into
-/// the wall in front.
+/// stepped clear; crouched it does not (0.77 behind), and the player goes no
+/// further than the corridor's own room -- the heels left in the wall as
+/// before there were heels, the player never pushed into the wall in front.
 #[test]
 fn a_corridor_and_a_doorway_a_block_wide_are_walked_through_every_way_and_turned_round_in() {
     let mut s = Scenario::new();
@@ -303,8 +315,9 @@ fn a_corridor_and_a_doorway_a_block_wide_are_walked_through_every_way_and_turned
                 if (end - if axis == 0 { start.0 } else { start.2 }) > 0.0 { at > end } else { at < end }
             };
             // Forwards; backwards, facing the way back; sideways, facing the
-            // wall on the left of the way, the back to the one on the right.
-            for (how, yaw, key) in [("forwards", way, Action::Forward), ("backwards", way + PI, Action::Back), ("sideways", way + FRAC_PI_2, Action::Right)] {
+            // wall on the left of the way, the back to the one on the right, and
+            // stepping to the left of that facing.
+            for (how, yaw, key) in [("forwards", way, Action::Forward), ("backwards", way + PI, Action::Back), ("sideways", way + FRAC_PI_2, Action::Left)] {
                 let (through, inside) = walk_through(&mut s, start, yaw, key, seconds, ahead);
                 let what = format!("{name} {how}{}", if crouched { ", crouched" } else { "" });
                 println!("[heels] {what}: through {through}, collider in {inside:.4}, at {:?}", s.feet());
@@ -328,7 +341,11 @@ fn a_corridor_and_a_doorway_a_block_wide_are_walked_through_every_way_and_turned
         if !crouched && found != 0 {
             failures.push(format!("turned in the corridor on the feet: the figure is in the wall behind ({found:#x})"));
         }
-        if crouched && moved > 1e-3 {
+        // Crouched the figure does not fit square across the corridor, and
+        // there the step stops: it went as far as it went while the body was
+        // still coming round at a slant, where it does fit, and no further --
+        // never more than the room the collider has across the corridor.
+        if crouched && moved > f64::from(0.5 - PLAYER_HALF_WIDTH) + 1e-3 {
             failures.push(format!("turned in the corridor crouched, where the figure cannot fit: moved {moved:.3}"));
         }
     }
