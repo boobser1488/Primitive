@@ -1695,7 +1695,7 @@ impl Player {
 
         // ...and the heels out of what a turn put them in: see
         // `out_of_the_heels_way`.
-        self.out_of_the_heels_way(chunks, other_players, dt);
+        self.out_of_the_heels_way(chunks, other_players, wish_dir, dt);
 
         // A frame that moved the player no distance downward -- standing
         // still in water, or coming to rest exactly on a surface --
@@ -2576,7 +2576,16 @@ impl Player {
     ///
     /// **Swept, never set**: the way is walked by the collider's own sweep,
     /// so a post or another player between here and there stops it.
-    fn out_of_the_heels_way(&mut self, chunks: &impl Solids, other_players: &[Vec3], dt: f32) {
+    ///
+    /// **Never against the keys** (`wish`): a step out that goes back the way
+    /// the player is walking waits until they stop. The figure faces where
+    /// it faced a moment ago (`player_pose::TURN_FROM`), and a crouch
+    /// strafing into a corridor too narrow for it to stand across, its body
+    /// still half turned, had its heels in the corridor's end and a way out
+    /// back along the strafe at two blocks a second -- faster than a crouch
+    /// walks, so the player stood still at the corridor's mouth, holding the
+    /// key, for as long as they held it.
+    fn out_of_the_heels_way(&mut self, chunks: &impl Solids, other_players: &[Vec3], wish: Vec3, dt: f32) {
         let Some(heels) = self.heels_now() else {
             return;
         };
@@ -2584,6 +2593,9 @@ impl Player {
             return;
         };
         let way = Vec3::new(wx, 0.0, wz);
+        if way.dot(Vec3::new(wish.x, 0.0, wish.z)) < 0.0 {
+            return;
+        }
         let there = self.at + way;
         if overlaps_anything(chunks, other_players, there, self.span()) {
             return;
