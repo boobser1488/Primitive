@@ -2598,6 +2598,12 @@ pub use crate::seal::{BLOCK_JUG_MEAD_SEALED, BLOCK_JUG_SEALED, BLOCK_JUG_WATER_S
 // ...and what a cache is buried in: the hide bundle and the lidded pot
 // (`cache`), 903 and 904.
 pub use crate::cache::{BLOCK_CACHE_BUNDLE, BLOCK_CACHE_POT};
+// ...and the mortar, empty and loaded, and the six dyes pounded in it
+// (`mortar`, `dye`), 958 to 965.
+pub use crate::mortar::{
+    BLOCK_DYE_BLACK, BLOCK_DYE_BLUE, BLOCK_DYE_BROWN, BLOCK_DYE_OCHRE, BLOCK_DYE_RED, BLOCK_DYE_YELLOW, BLOCK_MORTAR_BOWL,
+    BLOCK_MORTAR_LOADED,
+};
 
 /// Every flower, the first and the four that came after it.
 ///
@@ -6051,6 +6057,15 @@ pub const ALL_BLOCK_IDS: &[(BlockId, &str)] = &[
     // What a cache is buried in (`cache`).
     (BLOCK_CACHE_BUNDLE, "cache_bundle"),
     (BLOCK_CACHE_POT, "cache_pot"),
+    // The mortar and what it makes (`mortar`, `dye`).
+    (BLOCK_MORTAR_BOWL, "mortar_bowl"),
+    (BLOCK_MORTAR_LOADED, "mortar_loaded"),
+    (BLOCK_DYE_OCHRE, "dye_ochre"),
+    (BLOCK_DYE_BLACK, "dye_black"),
+    (BLOCK_DYE_BLUE, "dye_blue"),
+    (BLOCK_DYE_YELLOW, "dye_yellow"),
+    (BLOCK_DYE_BROWN, "dye_brown"),
+    (BLOCK_DYE_RED, "dye_red"),
     (BLOCK_PEMMICAN, "pemmican"),
     (BLOCK_BIRCH_BARK, "birch_bark"),
     (BLOCK_TAR, "tar"),
@@ -6466,6 +6481,8 @@ pub const PLACEABLE_BLOCKS: &[BlockId] = &[
     // The butcher's table (`butchery`). Last, so the gallery the list lays
     // out keeps every other block where it stood.
     BLOCK_BUTCHER_TABLE,
+    // The mortar (`mortar`), after the table for the table's reason.
+    BLOCK_MORTAR_BOWL,
 ];
 
 // ---- what a block id carries besides its kind ----
@@ -9238,6 +9255,12 @@ pub fn garment_tint(id: BlockId) -> Option<[f32; 3]> {
     // cream.
     const CLOTH: [f32; 3] = [0.78, 0.76, 0.68];
 
+    // **A dyed garment is drawn in its dye** (`dye`), in place of its
+    // material's own off-white: the picture is the same grey shape, and the
+    // dye is what colours it, in the pack and in the hand.
+    if let Some(dye) = crate::dye::dye_of(id) {
+        return Some(dye.colour());
+    }
     match block_kind(id) {
         BLOCK_LEATHER_CAP | BLOCK_LEATHER_TUNIC | BLOCK_LEATHER_LEGGINGS
         | BLOCK_LEATHER_BOOTS => Some(LEATHER),
@@ -10600,6 +10623,18 @@ pub fn is_known_block(id: BlockId) -> bool {
     // sixteenth number is no part.
     if kind == BLOCK_LEAN_TO {
         return crate::lean_to::written_offset(id).is_some();
+    }
+    // **A loaded mortar spends the wood's three bits on what is in it and
+    // the variant on how much and whether it is paste** (`mortar`), and an
+    // empty one spends none. Asked before the wood, whose bits these are on
+    // furniture.
+    if crate::mortar::is_mortar(kind) {
+        return crate::mortar::is_valid(id);
+    }
+    // ...and **a garment of wool or cloth spends the variant on its dye**
+    // (`dye`): a garment is never put down, so the field had no facing in it.
+    if crate::dye::takes_dye(kind) && id & VARIANT_MASK != 0 {
+        return id & WOOD_MASK == 0 && crate::dye::is_valid(id);
     }
     // **A sealed jug spends the wood's two low bits on its seal** (`seal`),
     // and the jug inside it has to be a jug. Asked before the wood, whose

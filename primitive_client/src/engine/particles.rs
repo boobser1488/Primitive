@@ -890,6 +890,38 @@ impl Particles {
         }
     }
 
+    /// **Crumbs out of a mortar** (`logic::mortar`): the pestle pressing
+    /// down throws a few bits of what is in the bowl up over the rim, in its
+    /// own picture -- a fleck of leaf, a grain of ochre, a smear of paste --
+    /// which fall back into the bowl or just past it. `at` is the middle of
+    /// the bowl's hollow.
+    ///
+    /// Few and small, and short-lived: a stroke is most of a second and a
+    /// bowl is pounded for half a minute, so what one stroke throws has to be
+    /// gone before the next, or the bowl stands in a cloud of its own crumbs.
+    pub fn crumbs(&mut self, at: glam::DVec3, block: BlockId) {
+        for _ in 0..CRUMBS {
+            let spread = Vec3::new(self.between(-0.15, 0.15), 0.0, self.between(-0.15, 0.15));
+            let out = spread.normalize_or_zero();
+            let velocity = Vec3::new(out.x * self.between(0.4, 0.9), self.between(1.0, 1.7), out.z * self.between(0.4, 0.9));
+            let life = self.between(0.35, 0.6);
+            let size = self.between(0.018, 0.03);
+            let texel = ((self.random() * TEXTURE_GRID as f32) as u8, (self.random() * TEXTURE_GRID as f32) as u8);
+            self.emit(Particle {
+                position: at + spread.as_dvec3(),
+                velocity,
+                life,
+                total: life,
+                size,
+                look: Look::Chip(block),
+                texel,
+                gravity: 9.0,
+                drag: 0.6,
+                collides: true,
+            });
+        }
+    }
+
     /// **Dust off a sagging roof** (`upheaval::Stage::Warning` for a
     /// cave-in): a sift of the rock's own grit from the underside of the roof
     /// cell at `at`, drifting down through the gallery.
@@ -2078,6 +2110,10 @@ const GRASS_CUT_SIZE: (f32, f32) = (0.025, 0.045);
 /// (every few seconds while the warning stands): a trickle, a third of a
 /// broken block's chips.
 const PEBBLES: usize = 4;
+
+/// How many crumbs a pestle's press throws out of the bowl: a few, which
+/// is what pounding looks like from a stride away. See `Particles::crumbs`.
+const CRUMBS: usize = 5;
 
 /// How many grains of grit a sagging roof sifts each time: many and tiny,
 /// which is what reads as dust rather than as a block coming apart.

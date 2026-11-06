@@ -317,6 +317,13 @@ pub(crate) fn use_block(
         tend_snare(ctx, handle, at, block);
         return;
     }
+    // **A mortar**: a handful in, a stroke of the pestle with the empty hand
+    // that holds it, or the paste out (`use_mortar`). Up here with the other
+    // gestures an empty hand makes, for the reason the rack's leather is.
+    if primitive_shared::mortar::is_mortar(block) {
+        use_mortar(ctx, handle, at, block, held);
+        return;
+    }
     // **A salt pan**, filled from a jug of the sea or scraped: `tend_pan`.
     if primitive_shared::saltpan::is_pan(block) {
         tend_pan(ctx, handle, at, block);

@@ -475,6 +475,13 @@ pub(crate) fn drain_network(
                 remote_players.whistles.hear(audio, by, glam::DVec3::new(at.0, at.1, at.2), my_id);
             }
 
+            // A stroke of a pestle counted, here or at a bowl nearby: the
+            // pestle goes round and the bowl's contents with it
+            // (`logic::mortar`).
+            ServerMessage::Pounded { at, done, of } => {
+                chunks.mortars.heard(at, done, of);
+            }
+
             ServerMessage::InventoryState { inventory: mut state } => {
                 // Repaired before it is trusted: slot counts and stack
                 // limits change between versions, and this arrived over

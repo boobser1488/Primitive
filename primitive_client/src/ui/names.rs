@@ -124,8 +124,34 @@ fn or_readable(row: Option<&'static Name>, id: &str, language: Language) -> Cow<
 /// What `block` is called in `language`. Variants share their kind's
 /// name, as `types::block_name` has them.
 pub fn block(block: BlockId, language: Language) -> Cow<'static, str> {
-    identified(block_name(block), language)
+    let name = identified(block_name(block), language);
+    // **A dyed garment says its colour after its name** (`dye`): "Wool
+    // tunic (blue)". After and in brackets, not before as an adjective,
+    // because Russian and Polish would have to agree it with the garment's
+    // gender -- a table of every garment by every colour by every gender for
+    // one word in a tooltip.
+    match primitive_shared::dye::dye_of(block) {
+        Some(dye) => Cow::Owned(format!("{name} ({})", colour(dye, language))),
+        None => name,
+    }
 }
+
+/// What a dye's colour is called after a garment's name, in brackets. See
+/// [`block`].
+pub fn colour(dye: primitive_shared::dye::Dye, language: Language) -> &'static str {
+    COLOURS.iter().find(|row| row.id == dye.name()).map_or(dye.name(), |row| row.in_language(language))
+}
+
+/// The six colours, by `Dye::name`, as a dyed garment's name ends. A noun
+/// phrase in Russian and Polish ("цвет: синий") so it needs no gender.
+const COLOURS: &[Name] = &[
+    Name { id: "ochre", en: "ochre", simple: "red-brown", ru: "цвет: охра", pl: "kolor: ochra" },
+    Name { id: "black", en: "black", simple: "black", ru: "цвет: чёрный", pl: "kolor: czarny" },
+    Name { id: "blue", en: "blue", simple: "blue", ru: "цвет: синий", pl: "kolor: niebieski" },
+    Name { id: "yellow", en: "yellow", simple: "yellow", ru: "цвет: жёлтый", pl: "kolor: żółty" },
+    Name { id: "brown", en: "brown", simple: "brown", ru: "цвет: бурый", pl: "kolor: brązowy" },
+    Name { id: "red", en: "red", simple: "red", ru: "цвет: красный", pl: "kolor: czerwony" },
+];
 
 /// The same, from the identifier -- for the screens that hold a name
 /// rather than an id (the give menu's rows and its "given" line).
@@ -1126,6 +1152,15 @@ pub const BLOCKS: &[Name] = &[
     Name { id: "cracked_earth", en: "Cracked earth", simple: "Dry broken ground", ru: "Растрескавшаяся земля", pl: "Spękana ziemia" },
     Name { id: "cache_bundle", en: "Hide bundle", simple: "Hide tied up with cord (for a cache)", ru: "Свёрток из шкуры", pl: "Zawiniątko ze skóry" },
     Name { id: "cache_pot", en: "Lidded pot", simple: "Clay pot with a lid (for a cache)", ru: "Горшок с крышкой", pl: "Garnek z pokrywką" },
+    // The mortar and what it pounds (`mortar`, `dye`).
+    Name { id: "mortar_bowl", en: "Mortar and pestle", simple: "Stone bowl for pounding plants", ru: "Ступа с пестом", pl: "Moździerz z tłuczkiem" },
+    Name { id: "mortar_loaded", en: "Mortar and pestle", simple: "Stone bowl for pounding plants", ru: "Ступа с пестом", pl: "Moździerz z tłuczkiem" },
+    Name { id: "dye_ochre", en: "Red ochre", simple: "Red-brown dye", ru: "Красная охра", pl: "Czerwona ochra" },
+    Name { id: "dye_black", en: "Soot black", simple: "Black dye", ru: "Сажевая чернь", pl: "Czerń z sadzy" },
+    Name { id: "dye_blue", en: "Cornflower blue", simple: "Blue dye", ru: "Васильковая синь", pl: "Błękit z chabra" },
+    Name { id: "dye_yellow", en: "Heather yellow", simple: "Yellow dye", ru: "Вересковая желть", pl: "Żółcień z wrzosu" },
+    Name { id: "dye_brown", en: "Bark brown", simple: "Brown dye", ru: "Коричневая из коры", pl: "Brąz z kory" },
+    Name { id: "dye_red", en: "Poppy red", simple: "Red dye", ru: "Маковый кармин", pl: "Czerwień z maku" },
 ];
 
 /// Every recipe, by `Recipe::name`, in `crafting::RECIPES`'s order.
@@ -1416,6 +1451,7 @@ pub const RECIPES: &[Name] = &[
     Name { id: "burn starfish", en: "Burn starfish", simple: "Lime from starfish", ru: "Обжечь морских звёзд", pl: "Wypalić rozgwiazdy" },
     Name { id: "burn calcite", en: "Burn calcite", simple: "Lime from cave stone", ru: "Обжечь кальцит", pl: "Wypalić kalcyt" },
     Name { id: "burn tufa", en: "Burn travertine", simple: "Lime from spring stone", ru: "Обжечь травертин", pl: "Wypalić trawertyn" },
+    Name { id: "mortar and pestle", en: "Mortar and pestle", simple: "Stone bowl for pounding", ru: "Ступа с пестом", pl: "Moździerz z tłuczkiem" },
     // A coast's roof and bed. See `types::BLOCK_DRIED_SEAGRASS`.
     Name { id: "seagrass roof", en: "Seagrass roof", simple: "Roof from sea grass", ru: "Кровля из морской травы", pl: "Strzecha z trawy morskiej" },
     Name { id: "seagrass bed", en: "Seagrass bed", simple: "Bed from sea grass", ru: "Лежбище из морской травы", pl: "Posłanie z trawy morskiej" },

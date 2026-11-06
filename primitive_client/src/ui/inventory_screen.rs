@@ -239,6 +239,17 @@ fn seals_onto(inventory: &Inventory, from: usize, jug: usize) -> bool {
         .is_some_and(|seal| primitive_shared::seal::sealed_with(&vessel, seal).is_ok())
 }
 
+/// The client's copy of the rule `dye_garment` enforces: a paste dropped on a
+/// garment of wool or cloth that is not that colour already (`dye::apply`).
+/// Whether there are enough pastes in the stack is the server's to say, so a
+/// short stack still asks and is told.
+fn dyes_onto(inventory: &Inventory, paste: usize, garment: usize) -> bool {
+    match (inventory.block_in(paste), inventory.block_in(garment)) {
+        (Some(paste), Some(garment)) => primitive_shared::dye::apply(garment, paste).is_some(),
+        _ => false,
+    }
+}
+
 /// The client's copy of the rule `butcher_in_pack` enforces: a carcass carried
 /// whole in `carcass`, and in `blade` anything `animals::butcher` will cut it
 /// with -- a knife, or a blade that tears the skin. A fist, a stone or a
@@ -289,6 +300,9 @@ pub enum Intent {
     /// Stop the jug in `jug` with a lump of what is in `from`: wax, resin or
     /// clay (`seal`). The pour's gesture -- the lump dropped on the jug.
     SealJug { from: usize, jug: usize },
+    /// Work the dye paste in `paste` into the garment in `garment` (`dye`):
+    /// the pour's gesture again -- the paste dropped on the tunic.
+    Dye { paste: usize, garment: usize },
     /// Break the seal on the jug in this slot.
     BreakSeal(usize),
     /// The next cut off the carcass in `carcass` with the blade in `blade`:
@@ -1194,7 +1208,12 @@ impl InventoryScreen {
                 // bar says.
                 let count = inventory.count_in(from);
                 let part = self.portion.of(count);
-                if from != slot && part < count && !pours_into(inventory, from, slot) && !seals_onto(inventory, from, slot) {
+                if from != slot
+                    && part < count
+                    && !pours_into(inventory, from, slot)
+                    && !seals_onto(inventory, from, slot)
+                    && !dyes_onto(inventory, from, slot)
+                {
                     return Some(Intent::SplitSome { from, to: slot, count: part });
                 }
                 self.release();
@@ -1215,6 +1234,11 @@ impl InventoryScreen {
                     // pour's reason: it can only mean one thing, and the
                     // swap it takes the place of is one square away.
                     Some(Intent::SealJug { from, jug: slot })
+                } else if dyes_onto(inventory, from, slot) {
+                    // **...and a dye paste on a garment dyes it** (`dye`),
+                    // for the pour's reason: a paste on a tunic means one
+                    // thing, and the swap is a square away.
+                    Some(Intent::Dye { paste: from, garment: slot })
                 } else {
                     Some(Intent::Move { from, to: slot })
                 }

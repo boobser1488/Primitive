@@ -778,6 +778,9 @@ pub struct Hand {
     /// How long a bite of the block being dug takes, seconds, if one is:
     /// what the blows at it are fitted to (`Hand::set_dig_pace`).
     dig_pace: Option<f32>,
+    /// The pestle worked at a mortar: the bowl's cell and the seconds since
+    /// the last stroke went to the server. See [`Hand::pound`].
+    pounding: Option<((i32, i32, i32), f32)>,
     /// The bow: how far the string is drawn (eased), and the snap of a shot
     /// under way. See [`Hand::set_arms`].
     draw: f32,
@@ -1118,6 +1121,38 @@ impl Hand {
     /// Whether a blow is struck at all is [`Strikes`]'s question, and the
     /// frame loop calls this only when it says one starts -- so a click in
     /// the middle of a thrust has nowhere to go and queues nothing.
+    /// **The arm on a pestle**, one frame of it: the use button held at the
+    /// bowl at `at` (`None` when it is not, or the hand is not empty).
+    /// Answers whether a stroke is due now -- the first at once, then one
+    /// every `mortar::STROKE_SECONDS` for as long as the button stays down
+    /// at the same bowl.
+    ///
+    /// The rhythm is the arm's and not the server's, and the server counts a
+    /// stroke only if it came no sooner than its floor
+    /// (`mortar::STROKE_FLOOR_SECONDS`); this keeps to the slower rhythm, so
+    /// every stroke it sends is one the server counts.
+    pub fn pound(&mut self, at: Option<(i32, i32, i32)>, dt: f32) -> bool {
+        let Some(at) = at else {
+            self.pounding = None;
+            return false;
+        };
+        match &mut self.pounding {
+            Some((cell, since)) if *cell == at => {
+                *since += dt;
+                if *since >= primitive_shared::mortar::STROKE_SECONDS {
+                    *since = 0.0;
+                    true
+                } else {
+                    false
+                }
+            }
+            _ => {
+                self.pounding = Some((at, 0.0));
+                true
+            }
+        }
+    }
+
     pub fn strike(&mut self, held: Option<BlockId>) {
         if self.swing.is_none() {
             self.swing = Some(Blow::of(held));

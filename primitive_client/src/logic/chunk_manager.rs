@@ -222,6 +222,12 @@ pub struct ChunkManager {
     /// The version of each chunk whose mesh is on screen: what a felled
     /// tree's picture waits for before it lets go (`tree_fall::TreeFalls::step`).
     meshed: HashMap<ChunkPos, u64>,
+    /// **Every mortar, and the pounding at each** (`logic::mortar`): found as
+    /// a chunk comes in and kept true by every edit, as `bodies` is, because
+    /// what is in a bowl and its pestle are drawn by the frame
+    /// (`mesh::mortar_moving`) and the frame does not walk the world for
+    /// them.
+    pub mortars: crate::logic::mortar::Mortars,
 }
 
 /// A chest lid on its way up, standing open, or on its way down.
@@ -354,6 +360,7 @@ impl ChunkManager {
             lids: HashMap::new(),
             lid_handover: false,
             meshed: HashMap::new(),
+            mortars: crate::logic::mortar::Mortars::default(),
         }
     }
 
@@ -1034,6 +1041,9 @@ impl ChunkManager {
         let mut found = Vec::new();
         chunk.cells_where(primitive_shared::types::is_carcass, |x, y, z| found.push((x0 + x as i32, y as i32, z0 + z as i32)));
         self.carcasses.extend(found);
+        let mut found = Vec::new();
+        chunk.cells_where(primitive_shared::mortar::is_mortar, |x, y, z| found.push((x0 + x as i32, y as i32, z0 + z as i32)));
+        self.mortars.found_in(pos, found);
         self.trunks.insert(pos, trunks_in(&chunk));
         let shared = std::sync::Arc::new(chunk);
         self.loaded.insert(pos, std::sync::Arc::clone(&shared));
@@ -1061,6 +1071,7 @@ impl ChunkManager {
         // ...and here they go with it: the server sends them again behind
         // the chunk when it is asked for again.
         self.forget_bodies(pos, true);
+        self.mortars.forget(pos);
         self.loaded.remove(&pos);
         self.trunks.remove(&pos);
         self.held.remove(&pos);
@@ -1174,6 +1185,9 @@ impl ChunkManager {
         if near_wood(was) || near_wood(block_id) || (gy + 1 < CHUNK_SIZE_Y as i32 && near_wood(shared.get(lx, gy as usize + 1, lz))) {
             let found = trunks_in(shared);
             self.trunks.insert(pos, found);
+        }
+        if primitive_shared::mortar::is_mortar(block_id) || primitive_shared::mortar::is_mortar(was) {
+            self.mortars.changed((gx, gy, gz), was, block_id);
         }
         if primitive_shared::types::is_carcass(block_id) {
             self.carcasses.insert((gx, gy, gz));

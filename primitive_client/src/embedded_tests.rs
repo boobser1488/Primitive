@@ -91,6 +91,12 @@ fn the_whole_lot_stays_small_enough_to_be_worth_embedding() {
     // kilobytes and took the set past the half megabyte it had been held
     // under, against an executable of more than eight megabytes -- seven
     // per cent of it, which is still the price of the game being one file.
+    //
+    // **Six hundred and eighty since the mortar** (`mortar`, `dye`): its
+    // icon, seven pastes, six dyes and twelve dyed garment sheets came to
+    // thirty-three kilobytes on a set that stood at five hundred and
+    // ninety-nine of its six hundred -- a dyed tunic on the body is a real
+    // picture and not a tint, and that is what a picture costs.
     let total: usize = TEXTURES.iter().map(|(_, b)| b.len()).sum();
-    assert!(total < 600 * 1024, "embedded assets have grown to {total} bytes");
+    assert!(total < 680 * 1024, "embedded assets have grown to {total} bytes");
 }

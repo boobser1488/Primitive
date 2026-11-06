@@ -1178,7 +1178,10 @@ hanging_moss = "plants/hanging_moss.png"
 # pad of fungus half wrapped in a leaf. See `types::BLOCK_BANDAGE`.
 bandage = "medicine/bandage.png"
 splint = "medicine/splint.png"
-poultice = "medicine/poultice.png"
+# The poultice's faces are the herb paste a mortar pounds it from, which is
+# what the bowl shows while it is in there (`mesh::mortar_block`); its icon
+# is the dressing.
+poultice = { all = "food/paste_herb.png", item = "medicine/poultice.png" }
 
 # What is slung over the shoulders (`types::BLOCK_RUCKSACK`).
 #
@@ -1517,3 +1520,18 @@ club = "arms/club.png"
 # where a player standing on its crown is looking.
 cracked_turf = { top = "terrain/cracked_turf_top.png", side = "terrain/grass_side.png", bottom = "terrain/dirt.png" }
 cracked_earth = "terrain/cracked_earth.png"
+
+# ---- the mortar and the dyes (`mortar`, `dye`) ----
+#
+# The mortar's model wears the plain stone on its walls and its pestle and
+# the dark of a worn hollow inside (`mesh::mortar_block`); its icon is the
+# bowl with the pestle in it. A dye's faces are its paste as it lies in the
+# bowl, and its icon is the paste on the dock leaf it is carried in.
+mortar_bowl = { top = "terrain/stone.png", side = "terrain/stone.png", bottom = "terrain/basalt.png", item = "furniture/mortar_item.png" }
+mortar_loaded = { top = "terrain/stone.png", side = "terrain/stone.png", bottom = "terrain/basalt.png", item = "furniture/mortar_item.png" }
+dye_ochre = { all = "food/paste_ochre.png", item = "food/dye_ochre.png" }
+dye_black = { all = "food/paste_black.png", item = "food/dye_black.png" }
+dye_blue = { all = "food/paste_blue.png", item = "food/dye_blue.png" }
+dye_yellow = { all = "food/paste_yellow.png", item = "food/dye_yellow.png" }
+dye_brown = { all = "food/paste_brown.png", item = "food/dye_brown.png" }
+dye_red = { all = "food/paste_red.png", item = "food/dye_red.png" }

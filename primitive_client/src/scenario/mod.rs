@@ -168,6 +168,10 @@ mod globe_tests;
 // `cache_tests`.
 #[cfg(test)]
 mod cache_tests;
+// The mortar put down, loaded, pounded to paste and a tunic dyed with it.
+// See `mortar_tests`.
+#[cfg(test)]
+mod mortar_tests;
 // A hollow log in a wood: broken, carried, laid again, walked into. See
 // `hollow_tests`.
 #[cfg(test)]
@@ -2065,6 +2069,8 @@ impl Scenario {
     /// off the use button, and the float and the rod in the hand moved by
     /// what the server last said.
     fn step_line(&mut self) {
+        // The pestles, a frame on, by the game's own step (`logic::mortar`).
+        crate::logic::mortar::step(&mut self.chunks, FRAME, &mut self.particles, &self.audio);
         crate::frame::effects::line_frame(
             FRAME,
             &self.settings,
@@ -2346,6 +2352,11 @@ impl Scenario {
                 // own function (`ice_cracked`).
                 ServerMessage::Whistled { by, at } => {
                     self.remote.whistles.hear(&self.audio, *by, DVec3::new(at.0, at.1, at.2), self.welcome.your_id);
+                }
+                // A stroke at a mortar, by the game's own table
+                // (`logic::mortar`).
+                ServerMessage::Pounded { at, done, of } => {
+                    self.chunks.mortars.heard(*at, *done, *of);
                 }
                 ServerMessage::IceCracked { at } => {
                     crate::ice_cracked(&self.audio, at);

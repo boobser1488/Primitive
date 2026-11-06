@@ -25,6 +25,7 @@
 //! | `chests` | containers -- chests, trays, racks -- and every gesture inside one |
 //! | `burning` | wildfire, lightning, the pit kilns, the firepit |
 //! | `fishing` | the line, and the traps that fish while nobody watches |
+//! | `grinding` | the mortar: a handful in, a stroke of the pestle, the paste out; and a dye worked into a garment |
 //! | `corpses` | a death: the body, what it holds, and the bags shown on the way back |
 //! | `trail` | the road a player walked and the marks and blazes on it |
 //! | `sleep` | beds, the lean-to, sitting, doors, a structure's rest, and the night that passes |
@@ -43,6 +44,7 @@ pub(crate) mod corpses;
 pub(crate) mod crafting;
 pub(crate) mod creatures;
 pub(crate) mod fishing;
+pub(crate) mod grinding;
 pub(crate) mod hands;
 pub(crate) mod sleep;
 pub(crate) mod trail;
