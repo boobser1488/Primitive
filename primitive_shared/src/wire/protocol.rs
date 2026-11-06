@@ -845,7 +845,15 @@ pub type PlayerId = u64;
 /// of whey; see `dairy`). A 90 client would print `???` for a dairy
 /// refusal and draw a barrel of milk, a jug of milk or a handful of
 /// bilberries as an id it has no row for.
-pub const PROTOCOL_VERSION: u32 = 91;
+///
+/// **92: the smoke's larder** (`smoking`) -- four blocks a 91 client has
+/// never heard of (740..=743, smoked meat and fish, plain and salted), the
+/// mark of a bitter smoke in bit ten of those four, and two rows of the
+/// rack's hanging table that drew peat and draw the smoked pieces now
+/// (`rack::HANGING`): a 91 client would draw a smokehouse's ridge hung with
+/// sods. No message changed shape. It was 91 on its own branch, built
+/// beside the dairy's 91; the dairy went in first and took that number.
+pub const PROTOCOL_VERSION: u32 = 92;
 
 /// The longest frame a server reads from a client once the line is sealed.
 ///

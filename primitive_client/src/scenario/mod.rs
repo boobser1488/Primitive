@@ -168,6 +168,10 @@ mod globe_tests;
 // `cache_tests`.
 #[cfg(test)]
 mod cache_tests;
+// A smokehouse: raw meat on a rack under a roof over green oak, the days
+// passed, and the smoked haunch kept against a roast. See `smoking_tests`.
+#[cfg(test)]
+mod smoking_tests;
 // A hollow log in a wood: broken, carried, laid again, walked into. See
 // `hollow_tests`.
 #[cfg(test)]

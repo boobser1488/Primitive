@@ -125,7 +125,7 @@ fn a_frame_in_fair_weather_finishes_a_skin_and_starts_the_next() {
 
     let mut finished = Vec::new();
     for _ in 0..8 {
-        let stepped = drying.step(&world, &fires, &mut chests, Weather::Clear, 0.5, 1.0);
+        let stepped = drying.step(&world, &fires, &mut chests, Weather::Clear, 0.5, 1.0, &|_| 0.0);
         finished.extend(stepped.finished);
     }
     assert_eq!(finished, vec![AT], "the skin at the end of its cure never finished");
@@ -160,7 +160,7 @@ fn a_full_tray_holds_the_wait_rather_than_spending_it() {
     // is what stops a stalled server from curing a hide in one tick.
     let mut stepped = Stepped::default();
     for _ in 0..STEP_INTERVAL_SECS.ceil() as usize + 1 {
-        stepped = drying.step(&world, &fires, &mut chests, Weather::Clear, 0.5, 1.0);
+        stepped = drying.step(&world, &fires, &mut chests, Weather::Clear, 0.5, 1.0, &|_| 0.0);
         if !stepped.advanced.is_empty() {
             break;
         }
@@ -192,7 +192,7 @@ fn a_hide_frame_from_an_old_lone_rack_keeps_drying_its_hide() {
     );
     let fires = Fires::new();
     for _ in 0..STEP_INTERVAL_SECS.ceil() as usize + 1 {
-        drying.step(&world, &fires, &mut chests, Weather::Clear, 0.5, 1.0);
+        drying.step(&world, &fires, &mut chests, Weather::Clear, 0.5, 1.0, &|_| 0.0);
     }
     assert!(drying.progress_at(AT) > 0.3, "the frame stopped drying the hide: {}", drying.progress_at(AT));
     assert_eq!(chests.contents(AT).count_in(HIDE_SLOT), 1, "the hide left the frame");
@@ -216,7 +216,7 @@ fn a_file_written_by_a_meddler_is_repaired_rather_than_believed() {
     let dir = temp_dir("meddler");
     let bytes = bincode::serialize(&SaveFile {
         version: SAVE_FORMAT_VERSION,
-        racks: vec![(AT, f32::NAN, None), ((1, 1, 1), 40.0, None)],
+        racks: vec![(AT, f32::NAN, None, Earned::default()), ((1, 1, 1), 40.0, None, Earned { smoked: 9.0, hot: f32::NAN, bitter: -1.0 })],
     })
     .expect("serialise");
     std::fs::write(Drying::save_path(&dir), bytes).expect("write");
@@ -325,7 +325,7 @@ fn a_handful_of_grass_dried_most_of_the_way_does_not_cure_the_meat_hung_in_its_p
     let fires = Fires::new();
     let mut seconds = 0;
     while drying.progress_at(AT) < 0.9 {
-        drying.step(&world, &fires, &mut chests, Weather::Clear, 0.5, 1.0);
+        drying.step(&world, &fires, &mut chests, Weather::Clear, 0.5, 1.0, &|_| 0.0);
         seconds += 1;
         assert!(seconds < 3_600, "the grass never dried: {}", drying.progress_at(AT));
     }
@@ -336,7 +336,7 @@ fn a_handful_of_grass_dried_most_of_the_way_does_not_cure_the_meat_hung_in_its_p
         contents.put_in_slot(HIDE_SLOT, Stack::new(BLOCK_SALTED_MEAT, 1));
     });
     for _ in 0..STEP_INTERVAL_SECS.ceil() as usize {
-        drying.step(&world, &fires, &mut chests, Weather::Clear, 0.5, 1.0);
+        drying.step(&world, &fires, &mut chests, Weather::Clear, 0.5, 1.0, &|_| 0.0);
     }
 
     let meat = drying.progress_at(AT);
@@ -345,4 +345,142 @@ fn a_handful_of_grass_dried_most_of_the_way_does_not_cure_the_meat_hung_in_its_p
         cured == 0 && meat < 0.1,
         "the haunch hung a moment ago is {meat:.2} of the way cured ({cured} came off) after {seconds} s of grass"
     );
+}
+
+// ---- the smoke (`primitive_shared::smoking`) ----
+
+/// High enough in the test world to be in the open air.
+const HIGH: RackPos = (4, 100, -7);
+
+/// A larder rack at [`HIGH`] with two of `what` on its frame, a roof three
+/// cells over it if `roofed`, and a fire one cell under it, burning green
+/// wood if `green` and pine if `pine`.
+fn a_rack_over_a_fire(what: BlockId, roofed: bool, green: bool, pine: bool) -> (Arc<World>, Fires, Chests) {
+    let world = a_world_with_a_rack_at(HIGH);
+    if roofed {
+        world.set_block(HIGH.0, HIGH.1 + 3, HIGH.2, primitive_shared::types::BLOCK_STONE);
+    }
+    let mut fires = Fires::new();
+    let fire = (HIGH.0, HIGH.1 - 1, HIGH.2);
+    assert!(fires.light(fire));
+    if green {
+        fires.smoulder(fire, 10_000.0);
+    }
+    if pine {
+        fires.resin(fire, 10_000.0);
+    }
+    let mut chests = Chests::new();
+    chests.edit(HIGH, |contents| {
+        contents.put_in_slot(HIDE_SLOT, Stack::new(what, 2));
+    });
+    (world, fires, chests)
+}
+
+/// Steps the rack a second at a time until the first piece comes off, or
+/// `seconds` run out: what is in the tray, and how many seconds it took.
+fn smoke_until_done(world: &Arc<World>, fires: &Fires, chests: &mut Chests, room: f32, seconds: usize) -> (Option<BlockId>, usize) {
+    let mut drying = Drying::new();
+    for second in 0..seconds {
+        let stepped = drying.step(world, fires, chests, Weather::Clear, 0.5, 1.0, &|_| room);
+        if !stepped.finished.is_empty() {
+            return (chests.contents(HIGH).block_in(LEATHER_SLOT), second);
+        }
+    }
+    (None, seconds)
+}
+
+#[test]
+fn a_haunch_under_a_roof_over_green_wood_comes_off_smoked() {
+    let (world, fires, mut chests) = a_rack_over_a_fire(primitive_shared::types::BLOCK_RAW_MEAT, true, true, false);
+    let (product, took) = smoke_until_done(&world, &fires, &mut chests, 0.0, 4000);
+    assert_eq!(product, Some(primitive_shared::types::BLOCK_SMOKED_MEAT), "what came off a rack in the smoke");
+    // Under a roof alone, the smoke goes at the roof's share of the pace.
+    let expected = smoking::COLD_SMOKE_SECONDS * smoking::FULL_SMOKE / smoking::UNDER_A_ROOF;
+    assert!(
+        (took as f32 - expected).abs() < 0.05 * expected,
+        "a haunch under a roof took {took} s to smoke, not about {expected}"
+    );
+}
+
+#[test]
+fn an_open_rack_over_green_wood_only_dries() {
+    let (world, fires, mut chests) = a_rack_over_a_fire(primitive_shared::types::BLOCK_RAW_MEAT, false, true, false);
+    let (product, _) = smoke_until_done(&world, &fires, &mut chests, 0.0, 4000);
+    assert_eq!(product, Some(primitive_shared::types::BLOCK_DRIED_MEAT), "an open rack in the wind smoked a haunch");
+}
+
+#[test]
+fn a_shed_full_of_smoke_smokes_faster_than_a_roof() {
+    let (world, fires, mut chests) = a_rack_over_a_fire(primitive_shared::types::BLOCK_RAW_FISH, true, true, false);
+    let (product, took) = smoke_until_done(&world, &fires, &mut chests, 1.0, 4000);
+    assert_eq!(product, Some(primitive_shared::types::BLOCK_SMOKED_FISH));
+    assert!(
+        (took as f32) < smoking::COLD_SMOKE_SECONDS * 1.05,
+        "a shed full of smoke took {took} s, not the full pace's {}",
+        smoking::COLD_SMOKE_SECONDS
+    );
+}
+
+#[test]
+fn a_clean_fire_under_the_frame_cooks_the_meat_in_hours() {
+    let (world, fires, mut chests) = a_rack_over_a_fire(primitive_shared::types::BLOCK_RAW_MEAT, true, false, false);
+    let (product, took) = smoke_until_done(&world, &fires, &mut chests, 0.0, 4000);
+    assert_eq!(product, Some(primitive_shared::types::BLOCK_COOKED_MEAT), "a haunch over the coals");
+    assert!((took as f32) < smoking::HOT_SMOKE_SECONDS * 1.1, "hot smoking took {took} s");
+}
+
+#[test]
+fn pine_in_the_smouldering_fire_makes_a_bitter_haunch() {
+    let (world, fires, mut chests) = a_rack_over_a_fire(primitive_shared::types::BLOCK_SALTED_MEAT, true, true, true);
+    let (product, _) = smoke_until_done(&world, &fires, &mut chests, 0.0, 4000);
+    let product = product.expect("nothing came off");
+    assert_eq!(primitive_shared::types::block_kind(product), primitive_shared::types::BLOCK_SMOKED_SALTED_MEAT);
+    assert!(smoking::is_bitter(product), "pine smoke left no taste");
+}
+
+#[test]
+fn rain_on_an_open_rack_stops_the_smoke_and_a_roof_keeps_it_going() {
+    let smoke = Smoke { cold: 1.0, hot: false, bitter: false };
+    let raw = primitive_shared::types::BLOCK_RAW_MEAT;
+    let mut open = fair();
+    open.getting_wet = true;
+    assert_eq!(Drying::pace(&open, Weather::Rain, smoke, raw).rate, 0.0, "a rack in the rain went on smoking");
+    let mut roofed = fair();
+    roofed.sheltered = true;
+    let pace = Drying::pace(&roofed, Weather::Rain, smoke, raw);
+    assert!(pace.rate > 0.0 && pace.way == Way::Smoking, "a roof did not keep the smoke going: {pace:?}");
+    // ...and the frost does not stop a smoke: it is how the north kept fish.
+    let mut frozen = roofed;
+    frozen.temperature_c = -20.0;
+    assert_eq!(Drying::pace(&frozen, Weather::Clear, smoke, raw), pace, "the frost slowed a smoke");
+}
+
+#[test]
+fn a_rack_file_from_before_the_smoke_reads_as_all_drying() {
+    let dir = temp_dir("v3");
+    let bytes = bincode::serialize(&(3u32, vec![(AT, 0.6f32, Some(primitive_shared::types::BLOCK_RAW_MEAT))]))
+        .expect("serialise");
+    std::fs::write(Drying::save_path(&dir), bytes).expect("write");
+    let mut read = Drying::new();
+    read.load(&dir).expect("a v3 file was refused");
+    assert!((read.progress_at(AT) - 0.6).abs() < 1e-6, "the v3 progress was lost");
+    assert_eq!(read.earned_at(AT), Earned::default());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn the_smoke_a_haunch_has_had_survives_a_restart() {
+    let dir = temp_dir("v4");
+    let (world, fires, mut chests) = a_rack_over_a_fire(primitive_shared::types::BLOCK_RAW_MEAT, true, true, false);
+    let mut drying = Drying::new();
+    for _ in 0..100 {
+        drying.step(&world, &fires, &mut chests, Weather::Clear, 0.5, 1.0, &|_| 0.0);
+    }
+    let earned = drying.earned_at(HIGH);
+    assert!(earned.smoked > 0.0, "a hundred seconds in the smoke earned nothing");
+    drying.save(&dir).expect("save");
+    let mut read = Drying::new();
+    read.load(&dir).expect("load");
+    assert_eq!(read.earned_at(HIGH), earned, "a restart forgot the smoke");
+    let _ = std::fs::remove_dir_all(&dir);
 }

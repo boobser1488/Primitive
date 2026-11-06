@@ -193,8 +193,15 @@ pub const HANGING: [Option<BlockId>; 16] = [
     Some(crate::types::BLOCK_DRIED_SALTED_MEAT),
     Some(crate::types::BLOCK_SALTED_FISH),
     Some(crate::types::BLOCK_DRIED_SALTED_FISH),
-    Some(BLOCK_PEAT),
-    Some(BLOCK_DRIED_PEAT),
+    // **The smoke's two rows, where the peat's were.** Peat has been on no
+    // rack since it learnt to dry on the ground (`Trade::takes`), and the
+    // sods a save left on one are drawn as a bare ridge until they come off
+    // (`hanging_index`) -- a loss of a picture on a rack nobody can load
+    // again, against the one thing a smokehouse is looked at to find out:
+    // whether the meat has gone the smoke's brown yet (`smoking`). Salted
+    // and smoked hang as smoked: the salt is not seen through the smoke.
+    Some(crate::types::BLOCK_SMOKED_MEAT),
+    Some(crate::types::BLOCK_SMOKED_FISH),
     Some(crate::types::BLOCK_KELP_FROND),
     Some(crate::types::BLOCK_DRIED_KELP),
     // **The last of the sixteen, and one row for both.** Grass and hay
@@ -217,6 +224,8 @@ pub fn hanging_index(item: BlockId) -> u8 {
         // Grass on a ridge is drawn as the hay it is becoming: see the last
         // row of `HANGING`.
         crate::types::BLOCK_FIBER => crate::types::BLOCK_HAY,
+        crate::types::BLOCK_SMOKED_SALTED_MEAT => crate::types::BLOCK_SMOKED_MEAT,
+        crate::types::BLOCK_SMOKED_SALTED_FISH => crate::types::BLOCK_SMOKED_FISH,
         kind => kind,
     };
     HANGING.iter().position(|&row| row == Some(shown)).unwrap_or(0) as u8
@@ -381,6 +390,28 @@ pub fn curing(contents: &Inventory) -> Option<BlockId> {
     let mut trial = contents.clone();
     trial.take_from(HIDE_SLOT, 1);
     (trial.add_within(LEATHER_SLOT..LEATHER_SLOT + 1, cured, 1) == 0).then_some(cured)
+}
+
+/// Is there room in the tray for one `product`? The question [`curing`] asks
+/// for the dried thing, asked for whatever the smoke made instead
+/// (`smoking::finished`).
+pub fn has_room_for(contents: &Inventory, product: BlockId) -> bool {
+    if contents.block_in(HIDE_SLOT).is_none() {
+        return false;
+    }
+    let mut trial = contents.clone();
+    trial.take_from(HIDE_SLOT, 1);
+    trial.add_within(LEATHER_SLOT..LEATHER_SLOT + 1, product, 1) == 0
+}
+
+/// Takes one piece off the frame and puts `product` in the tray: [`complete`]
+/// for a piece the smoke made something else of. The same two refusals.
+pub fn complete_as(contents: &mut Inventory, product: BlockId) -> bool {
+    if !has_room_for(contents, product) || contents.take_from(HIDE_SLOT, 1) == 0 {
+        return false;
+    }
+    contents.add_within(LEATHER_SLOT..LEATHER_SLOT + 1, product, 1);
+    true
 }
 
 /// Takes one cured skin off the frame and puts the leather in the tray.

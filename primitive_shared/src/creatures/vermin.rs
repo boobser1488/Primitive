@@ -128,6 +128,8 @@ pub fn wants(block: BlockId) -> Wants {
         | BLOCK_SALTED_FISH
         | BLOCK_DRIED_SALTED_MEAT
         | BLOCK_DRIED_SALTED_FISH => Wants::Larder,
+        // The smoke's larder is the larder (`smoking`).
+        kind if crate::smoking::is_smoked(kind) => Wants::Larder,
         // Everything else that is food at all, and nothing that is not.
         // Read off `food` rather than listed here, so a new fruit is
         // something a rat eats on the day it exists -- the alternative is
@@ -165,6 +167,14 @@ pub fn spoiled(block: BlockId) -> Option<BlockId> {
         // into it.
         BLOCK_DRIED_MEAT | BLOCK_SALTED_MEAT => BLOCK_COOKED_MEAT,
         BLOCK_DRIED_FISH | BLOCK_SALTED_FISH => BLOCK_RAW_FISH,
+        // **Smoked, one rung down as dried is**: salted then smoked comes
+        // back salted, and smoked alone comes back as what it was before the
+        // smoke -- cooked meat for the haunch, for dried meat's reason, and
+        // the fish raw. The resin it may have tasted of goes with the smoke.
+        crate::types::BLOCK_SMOKED_SALTED_MEAT => BLOCK_SALTED_MEAT,
+        crate::types::BLOCK_SMOKED_SALTED_FISH => BLOCK_SALTED_FISH,
+        crate::types::BLOCK_SMOKED_MEAT => BLOCK_COOKED_MEAT,
+        crate::types::BLOCK_SMOKED_FISH => BLOCK_RAW_FISH,
         _ => return None,
     })
 }
