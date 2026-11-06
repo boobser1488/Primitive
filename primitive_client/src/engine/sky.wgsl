@@ -1233,6 +1233,67 @@ fn cloud_march(dir: vec3<f32>, pixel: vec2<f32>) -> vec4<f32> {
     return vec4<f32>(cloud * seen, seen);
 }
 
+// How much of the sky `cloud_march` would find hidden in `dir`, and
+// nothing else: the same steps, the same refinement inside a cloud, the
+// same fill and the same mean of a step's two ends -- the alpha to the
+// last bit -- without the three taps toward the sun each step inside a
+// cloud pays for its light. The rim's coverage at the frame's own size
+// (`fs_sky_volume`); its colour comes from the small picture.
+fn cloud_coverage_from(dir: vec3<f32>, jitter: f32) -> f32 {
+    let overcast = clamp(globals.sky_params.w, 0.0, 1.0);
+    let slab = cloud_slab(overcast);
+    let fade = cloud_edge_on(dir);
+    let eye = globals.camera_pos.xyz + globals.render_origin.xyz;
+    let span = slab_span(eye, dir, slab);
+    if (span.y <= span.x || fade <= 0.0) {
+        return 0.0;
+    }
+    let cut = cloud_cut(overcast);
+    let dt = (span.y - span.x) / f32(CLOUD_STEPS);
+    cloud_billow_weight = 1.0 - smoothstep(8.0, 28.0, dt * CLOUD_INSIDE);
+    var t = span.x + dt * jitter;
+    var through = 1.0;
+    var last = 0.0;
+    var step = dt;
+    var inside = false;
+    var entry = 0.0;
+    for (var i = 0; i < CLOUD_STEPS + CLOUD_INSIDE_EXTRA; i = i + 1) {
+        if (t > span.y) {
+            break;
+        }
+        let d = cloud_density(eye + dir * t, cut, slab, select(CLOUD_PUFFS, CLOUD_FINE, t < CLOUD_FINE_REACH));
+        if (CLOUD_REFINE == 1u && !inside && d > 0.002) {
+            inside = true;
+            entry = t;
+            let fine = max(dt * CLOUD_INSIDE, min(dt, CLOUD_INSIDE_LEAST));
+            if (fine < dt * 0.9) {
+                step = fine;
+                if (t - (dt - step) > span.x) {
+                    t = t - (dt - step);
+                    continue;
+                }
+            }
+        }
+        if (d > 0.002) {
+            through = through * exp(-min(0.5 * (d + last) * CLOUD_FILL, 1.0) * CLOUD_EXTINCTION * step);
+            if (through < 0.05) {
+                break;
+            }
+        }
+        if (inside && t > entry && d <= 0.002 && last <= 0.002) {
+            inside = false;
+            step = dt;
+        }
+        last = d;
+        t = t + step;
+    }
+    let alpha = 1.0 - through;
+    if (alpha < 0.002) {
+        return 0.0;
+    }
+    return alpha * fade * 0.96;
+}
+
 // How much of the sky the volume hides in direction `dir`: the march with
 // no light in it, on a dozen steps. The glare's corners ask it
 // (`cloud_cover`), five times a quad.
@@ -1834,6 +1895,64 @@ fn cloud_edge_sharpened(cloud: vec4<f32>, uv: vec2<f32>, half_texel: vec2<f32>) 
     return cloud * keep;
 }
 
+// **The rim of a cloud, marched again at the frame's own size**, at Высоко
+// (`fs_sky_volume`). The owner, twice: «края облаков размыты», «облака на
+// краях размыты и в низком качестве» -- and the water mirrors the frame's
+// sky now (`water_frame_sky`), so every lake showed the same soft rims.
+//
+// **The mechanism.** The march is a third of the frame each way and the
+// sky reads it through a tent two small texels wide (it has to: the tent
+// is what averages the march's 2x2 jitter, `ray_jitter`). A rim that is a
+// pixel thin in the volume reaches the screen as a ramp of coverage about
+// four small texels across -- a dozen pixels at Высоко, sixteen at the
+// quarter -- and `cloud_edge_sharpened` steepens the ramp but cannot put
+// back the rim's own shape: every edge was a smooth wave a texel coarse.
+//
+// **The fix.** Where the four taps of the tent disagree about the coverage
+// -- the rim, and nowhere else -- the pixel marches its own ray at the
+// frame's size and takes *its* coverage, with the colour the small picture
+// has there (`cloud_coverage_from`: the same steps, refinement, fill and
+// cap as the march, without the light). The rest of the sky is the stretch
+// it was. Priced on the GTX 1050 Ti at 1920x1080 (`what_the_clouds_cost`,
+// the horizon / thirty degrees up / overhead, 2026-11-06, two other builds
+// on the machine; see the CHANGELOG for the numbers of the final run):
+// the sky pass 0.45 / 0.58 / 0.07 ms more, the march unchanged.
+//
+// What was weighed:
+//
+// * **the full march per rim pixel, lit** (one ray at the pixel's own
+//   jitter): sharp, and the 2x2 jitter the tent used to average showed as
+//   a stipple of sky and cloud along every rim; 0.9-1.3 ms;
+// * **two lit rays a pixel, jitters half a step apart**: half the stipple,
+//   2.1-2.7 ms;
+// * **one lit ray at the middle of its step**: no stipple, the rims as
+//   sharp as the full-size march, 0.9-1.2 ms -- the light is three taps
+//   toward the sun every step inside a cloud, and a rim is inside one.
+//   This, without the light, is what was kept: the colour of a rim is the
+//   cloud's, which the small picture holds well; only its outline was lost;
+// * **a wider band** (from a spread of 0.15 rather than 0.25): the wisps a
+//   little sharper too, 0.53 / 0.69 / 0.11 ms, and a comb of one-pixel
+//   streaks wherever a wisp is thinner than a step, which the fixed middle
+//   of the step cannot dither away;
+// * **a march at a half for Высоко**: 0.7-1.5 ms more for the march, and
+//   the edge still a ramp eight pixels across -- softer than this and
+//   dearer;
+// * **the gather over sixteen frames** (`clouds::History`,
+//   `PRIMITIVE_OPT_CLOUD_TEMPORAL`): off for its own reasons, which still
+//   hold -- a 0.69-0.89 ms pass, a ghost a frame long where the sky
+//   clears, a picture sharp only while the camera is still, and the
+//   quarter's texels only;
+// * **at Средне (the quarter)**: the same rim costs 0.47-0.54 ms there,
+//   which is the step that promises the game's old price; it keeps the
+//   stretch. A phone draws the deck and never reaches this.
+//
+// The band: the spread of the tent's four coverages, from a quarter to a
+// half of the sky hidden -- the outline, not the wisps inside it (see the
+// wider band above).
+const CLOUD_RIM_STEP: u32 = 2u;
+const CLOUD_RIM_FROM: f32 = 0.25;
+const CLOUD_RIM_TO: f32 = 0.5;
+
 @fragment
 fn fs_sky_volume(in: SkyOut) -> @location(0) vec4<f32> {
     let dir = normalize(in.far_point.xyz / in.far_point.w - globals.camera_pos.xyz);
@@ -1843,12 +1962,33 @@ fn fs_sky_volume(in: SkyOut) -> @location(0) vec4<f32> {
     // One tap stretched the march's per-pixel jitter into a checker of
     // squares four screen pixels across; the tent averages the four rays
     // under it, which is the jitter doing its job (`ray_jitter`).
-    let half_texel = 0.5 / vec2<f32>(textureDimensions(cloud_picture));
-    let cloud = 0.25 * (textureSampleLevel(cloud_picture, cloud_picture_sampler, in.screen_uv + half_texel, 0.0)
-        + textureSampleLevel(cloud_picture, cloud_picture_sampler, in.screen_uv - half_texel, 0.0)
-        + textureSampleLevel(cloud_picture, cloud_picture_sampler, in.screen_uv + vec2<f32>(half_texel.x, -half_texel.y), 0.0)
-        + textureSampleLevel(cloud_picture, cloud_picture_sampler, in.screen_uv - vec2<f32>(half_texel.x, -half_texel.y), 0.0));
-    let sharp = cloud_edge_sharpened(cloud, in.screen_uv, half_texel);
+    let picture = vec2<f32>(textureDimensions(cloud_picture));
+    let half_texel = 0.5 / picture;
+    let a = textureSampleLevel(cloud_picture, cloud_picture_sampler, in.screen_uv + half_texel, 0.0);
+    let b = textureSampleLevel(cloud_picture, cloud_picture_sampler, in.screen_uv - half_texel, 0.0);
+    let c = textureSampleLevel(cloud_picture, cloud_picture_sampler, in.screen_uv + vec2<f32>(half_texel.x, -half_texel.y), 0.0);
+    let d = textureSampleLevel(cloud_picture, cloud_picture_sampler, in.screen_uv - vec2<f32>(half_texel.x, -half_texel.y), 0.0);
+    let cloud = 0.25 * (a + b + c + d);
+    var sharp = cloud_edge_sharpened(cloud, in.screen_uv, half_texel);
+    // Small texels a screen pixel: under one wherever the march is smaller
+    // than the frame, and not where `PRIMITIVE_OPT_CLOUD_SCALE=1` marched
+    // it whole already. Taken here, in uniform control flow.
+    let shrink = abs(dpdx(in.screen_uv.x)) * picture.x;
+    if (LIGHTING >= CLOUD_RIM_STEP && shrink < 0.75) {
+        let spread = max(max(a.a, b.a), max(c.a, d.a)) - min(min(a.a, b.a), min(c.a, d.a));
+        let rim = smoothstep(CLOUD_RIM_FROM, CLOUD_RIM_TO, spread);
+        if (rim > 0.0) {
+            // The colour is the tent's, coverage-weighted; where it holds
+            // almost nothing, the thickest tap's, so a rim the stretch had
+            // smeared to a few hundredths is not divided by nothing.
+            let thickest = select(select(d, c, c.a > d.a), select(b, a, a.a > b.a), max(a.a, b.a) > max(c.a, d.a));
+            let tone = select(thickest.rgb / max(thickest.a, 1e-4), cloud.rgb / cloud.a, cloud.a > 0.02);
+            // **The middle of the step, not the pixel's jitter**: one ray
+            // with the jitter is a stipple the tent is no longer there to
+            // average (see `CLOUD_RIM_STEP`).
+            sharp = mix(sharp, vec4<f32>(tone, 1.0) * cloud_coverage_from(dir, 0.5), rim);
+        }
+    }
     // Premultiplied: what the cloud hides of the sky, its stars first, and
     // its own light on top.
     var colour = (clear.colour - clear.stars * sharp.a) * (1.0 - sharp.a) + sharp.rgb;

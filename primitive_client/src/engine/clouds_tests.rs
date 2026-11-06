@@ -400,7 +400,7 @@ fn what_the_clouds_look_like() {
 #[test]
 #[ignore = "a tool: needs a GPU with timestamps; prices the clouds"]
 fn what_the_clouds_cost() {
-    let Some(rig) = rig(Quality::High) else {
+    let Some(rig) = rig(lighting_from_env()) else {
         println!("no GPU adapter on this machine; skipping");
         return;
     };
@@ -424,11 +424,14 @@ fn what_the_clouds_cost() {
         ("quarter", CloudPath::Volume, false, false, 4),
         ("third", CloudPath::Volume, false, false, 3),
         ("half", CloudPath::Volume, false, false, 2),
+        ("full", CloudPath::Volume, false, false, 1),
         ("gather", CloudPath::Volume, false, true, 4),
     ];
-    // The sky before, as a volume at the quarter it was marched at.
+    // The sky before, as a volume at the quarter and the third it was
+    // marched at.
     if before.is_some() {
-        kinds.insert(0, ("before", CloudPath::Volume, true, false, MARCH_SCALE));
+        kinds.insert(0, ("before3", CloudPath::Volume, true, false, HIGH_MARCH_SCALE));
+        kinds.insert(0, ("before4", CloudPath::Volume, true, false, MARCH_SCALE));
     }
     let only = std::env::var("CLOUDS_KINDS").unwrap_or_default();
     kinds.retain(|kind| only.is_empty() || only.split(',').any(|k| k == kind.0));
@@ -721,4 +724,148 @@ fn what_the_detailed_clouds_look_like() {
         }
         println!("{name}");
     }
+}
+
+/// **At Высоко a cloud's rim is the march at the frame's size, not the
+/// stretch of a third of it** (`CLOUD_RIM_STEP` in `sky.wgsl`). The owner
+/// saw every edge as a soft ramp a dozen pixels wide, in the sky and in
+/// every lake that mirrors it: the small picture read through the tent
+/// that averages its jitter. Held to the march at the frame's full size
+/// over the pixels where the stretch and that march part -- the rims --
+/// against the same sky with the rim pass compiled out. Measured at 9.65
+/// levels against 13.86 over 1522 rim pixels: not to nothing, because the
+/// full-size march is its own 2x2 jitter through the tent and the rim's ray
+/// stands at the middle of its step, and its colour is the small picture's.
+/// The stretch is 1.0 of itself; four fifths is the line.
+#[test]
+fn at_high_light_a_cloud_s_rim_is_marched_at_the_frame_s_size_and_not_stretched() {
+    let Some(rig) = rig(Quality::High) else {
+        println!("no GPU adapter on this machine; skipping");
+        return;
+    };
+    let line = "const CLOUD_RIM_STEP: u32 = 2u;";
+    assert_eq!(SKY.matches(line).count(), 1, "sky.wgsl no longer carries `{line}`");
+    let size = (512, 288);
+    let eye = DVec3::new(0.5, 90.0, 0.5);
+    let sky = Sky::new(0.5, 900.0);
+    let look = (30.0, 6.0);
+    let scale = march_scale_for(Quality::High);
+    let full = run(&rig, &sky, eye, &[look], size, false, 1).pop().unwrap();
+    let rimmed = run(&rig, &sky, eye, &[look], size, false, scale).pop().unwrap();
+    OFFSCREEN_SKY_SOURCE.with(|s| *s.borrow_mut() = Some(SKY.replacen(line, "const CLOUD_RIM_STEP: u32 = 3u;", 1)));
+    let stretched = run(&rig, &sky, eye, &[look], size, false, scale).pop().unwrap();
+    OFFSCREEN_SKY_SOURCE.with(|s| *s.borrow_mut() = None);
+    let (mut apart, mut left, mut rims) = (0.0f32, 0.0f32, 0usize);
+    for ((f, r), s) in full.pixels().zip(rimmed.pixels()).zip(stretched.pixels()) {
+        let soft = (luma(s) - luma(f)).abs();
+        if soft > 8.0 {
+            apart += soft;
+            left += (luma(r) - luma(f)).abs();
+            rims += 1;
+        }
+    }
+    assert!(rims > 200, "the seat has no rims to look at ({rims} pixels)");
+    let (apart, left) = (apart / rims as f32, left / rims as f32);
+    println!("over {rims} rim pixels: stretched {apart:.2} levels from the full march, with the rim pass {left:.2}");
+    assert!(left < apart * 0.8,"the rims are the stretch again: {left:.2} levels from the full-size march against {apart:.2} without the rim pass");
+}
+
+/// The lighting step a tool draws at: `CLOUDS_LIGHTING=balanced` (or
+/// `simple`) for the steps under Высоко, which is the default.
+fn lighting_from_env() -> Quality {
+    match std::env::var("CLOUDS_LIGHTING").as_deref() {
+        Ok("simple") => Quality::Simple,
+        Ok("balanced") => Quality::Balanced,
+        _ => Quality::High,
+    }
+}
+
+/// The corner of the `w` x `h` window, on a grid of half windows, where two
+/// pictures of one seat differ most: where a soft edge and a sharp one part.
+fn where_they_differ(a: &image::RgbaImage, b: &image::RgbaImage, (w, h): (u32, u32)) -> (u32, u32) {
+    let mut best = (0.0f32, (0, 0));
+    for y in (0..=a.height() - h).step_by(h as usize / 2) {
+        for x in (0..=a.width() - w).step_by(w as usize / 2) {
+            let mut sum = 0.0;
+            for j in y..y + h {
+                for i in x..x + w {
+                    sum += (luma(a.get_pixel(i, j)) - luma(b.get_pixel(i, j))).abs();
+                }
+            }
+            if sum > best.0 {
+                best = (sum, (x, y));
+            }
+        }
+    }
+    best.1
+}
+
+/// **The edges of the clouds, before and after, on one sheet**: noon thirty
+/// degrees up, noon toward the horizon and a sunset, at Высоко and at
+/// Средне, each a row of four-times crops -- before (the sky
+/// `CLOUDS_BEFORE_SKY` names), after (this one) and the march at the
+/// frame's full size, the reference neither can beat. The crop stands
+/// where before and the reference part most, which is a cloud's edge.
+/// Writes `edges_sheet.png` (rows in that order, Высоко's three first) and
+/// every picture whole.
+///
+/// ```text
+/// CLOUDS_BEFORE_SKY=<old sky.wgsl> GPU_REPRO_DIR=<absolute dir> \
+///     cargo test -p primitive_client --profile quick --lib \
+///     what_the_cloud_edges_look_like -- --ignored --nocapture
+/// ```
+#[test]
+#[ignore = "a tool: needs a GPU; writes the cloud edges' before-and-after sheet"]
+fn what_the_cloud_edges_look_like() {
+    let out = std::env::var("GPU_REPRO_DIR").unwrap_or_else(|_| ".".to_string());
+    std::fs::create_dir_all(&out).expect("output directory");
+    let before = before_sky();
+    let size = (1280, 720);
+    let eye = DVec3::new(0.5, 90.0, 0.5);
+    let window = (128, 72);
+    let zoom = 4;
+    let mut rows: Vec<Vec<image::RgbaImage>> = Vec::new();
+    for lighting in [Quality::High, Quality::Balanced] {
+        let Some(rig) = rig(lighting) else {
+            println!("no GPU adapter on this machine; skipping");
+            return;
+        };
+        let scale = march_scale_for(lighting);
+        for (name, hour, look) in [
+            ("noon_up30", 0.5f32, (30.0f32, 30.0f32)),
+            ("noon_horizon", 0.5, (30.0, 6.0)),
+            ("sunset_w_up20", 0.735, (180.0, 20.0)),
+        ] {
+            let sky = Sky::new(hour, 900.0);
+            let mut pictures = Vec::new();
+            if let Some(old) = &before {
+                OFFSCREEN_SKY_SOURCE.with(|s| *s.borrow_mut() = Some(old.clone()));
+                pictures.push(("before", run(&rig, &sky, eye, &[look], size, false, scale).pop().unwrap()));
+                OFFSCREEN_SKY_SOURCE.with(|s| *s.borrow_mut() = None);
+            }
+            pictures.push(("after", run(&rig, &sky, eye, &[look], size, false, scale).pop().unwrap()));
+            pictures.push(("full", run(&rig, &sky, eye, &[look], size, false, 1).pop().unwrap()));
+            let (soft, full) = (&pictures[0].1, &pictures[pictures.len() - 1].1);
+            let (x, y) = where_they_differ(soft, full, window);
+            let step = format!("{lighting:?}").to_lowercase();
+            let mut row = Vec::new();
+            for (kind, picture) in &pictures {
+                picture.save(format!("{out}/{step}_{name}_{kind}.png")).expect("png");
+                let part = image::imageops::crop_imm(picture, x, y, window.0, window.1).to_image();
+                row.push(image::imageops::resize(&part, window.0 * zoom, window.1 * zoom, image::imageops::FilterType::Nearest));
+            }
+            let (first, now) = (difference(soft, full), difference(&pictures[pictures.len() - 2].1, full));
+            println!("{step} {name}: crop at ({x}, {y}); from the full march, first {:.2} levels, after {:.2}", first.0, now.0);
+            rows.push(row);
+        }
+    }
+    let (cw, ch) = (window.0 * zoom, window.1 * zoom);
+    let columns = rows.iter().map(Vec::len).max().unwrap_or(0) as u32;
+    let mut sheet = image::RgbaImage::from_pixel(columns * (cw + 8), rows.len() as u32 * (ch + 8), image::Rgba([0, 0, 0, 255]));
+    for (j, row) in rows.iter().enumerate() {
+        for (i, crop) in row.iter().enumerate() {
+            image::imageops::replace(&mut sheet, crop, i64::from(i as u32 * (cw + 8)), i64::from(j as u32 * (ch + 8)));
+        }
+    }
+    sheet.save(format!("{out}/edges_sheet.png")).expect("png");
 }
