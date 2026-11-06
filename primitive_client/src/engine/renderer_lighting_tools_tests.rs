@@ -4428,3 +4428,81 @@ fn what_a_canopy_casts() {
     }
     println!("pictures in {out}");
 }
+
+/// **The night sky, drawn through the real pipeline: before and after.**
+///
+/// ```text
+/// GPU_REPRO_DIR=C:/absolute/dir NIGHT_TAG=after cargo test -p primitive_client --lib \
+///     what_the_night_sky_looks_like -- --ignored --nocapture
+/// ```
+///
+/// Written for the horizon extinction, the airglow and the moon's halo
+/// (`clear_sky`): a moonless night looking along the horizon and at the
+/// zenith, a full moon in view, and dusk. Each picture is
+/// `<NIGHT_TAG>_<seat>.png`, so a run before the change and a run after it
+/// sit side by side. The mean colour of each is printed: the moonless
+/// night's has to stay as dark as it was.
+#[test]
+#[ignore = "a tool: needs a GPU; writes the night sky's seats to GPU_REPRO_DIR"]
+fn what_the_night_sky_looks_like() {
+    let Some((device, queue)) = crate::engine::test_gpu() else {
+        println!("no GPU adapter on this machine; skipping");
+        return;
+    };
+    let out = std::env::var("GPU_REPRO_DIR").unwrap_or_else(|_| ".".to_string());
+    let tag = std::env::var("NIGHT_TAG").unwrap_or_else(|_| "night".to_string());
+    std::fs::create_dir_all(&out).expect("output directory");
+    let assets = std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets"));
+    let textures = TextureManager::load(device, queue, assets, 4).expect("textures load");
+    let rig = Rig::new(device, queue, &textures, 1280, 720, 1);
+    let scene = bare_sky(device);
+    rig.knobs.latitude.set(Some(45.0));
+    rig.knobs.cloudiness.set(Some(-1.0));
+    textures.clouds().paint_stars(queue, 1337);
+    let sky_at = |when: f32| {
+        let mut sky = crate::engine::sky::Sky::new(when.rem_euclid(1.0), 900.0);
+        sky.on_time_sync(when.rem_euclid(1.0), when);
+        sky
+    };
+    let mean = |shot: &image::RgbaImage| {
+        let n = f64::from(shot.width() * shot.height());
+        let sum = shot.pixels().fold([0.0f64; 3], |s, p| [s[0] + f64::from(p[0]), s[1] + f64::from(p[1]), s[2] + f64::from(p[2])]);
+        [sum[0] / n, sum[1] / n, sum[2] / n]
+    };
+    // (name, days, time of day, look, field of view)
+    let mut seats: Vec<(&str, f32, f32, Vec3, f32)> = Vec::new();
+    // Moonless: day 5 at midnight (the other tool's new moon).
+    seats.push(("moonless_horizon", 5.0, 0.0, Vec3::new(0.0, 0.09, -1.0).normalize(), 90.0));
+    seats.push(("moonless_zenith", 5.0, 0.0, Vec3::new(0.0, 1.0, -0.001).normalize(), 90.0));
+    // A full moon, at the moment of day 1 it stands highest in the dark.
+    let full_when = (0..400)
+        .map(|i| 0.5 + i as f32 / 400.0)
+        .filter(|&h| sky_at(h).sun_elevation() < -0.3)
+        .max_by(|&a, &b| (-sky_at(a).moon_direction().y).total_cmp(&-sky_at(b).moon_direction().y))
+        .unwrap_or(1.0);
+    let moon_dir = -sky_at(full_when).moon_direction();
+    println!("full moon at {full_when:.3}: moon y {:.2}, moonlight {:.2}", moon_dir.y, sky_at(full_when).moonlight());
+    seats.push(("full_moon", full_when, full_when.rem_euclid(1.0), moon_dir, 70.0));
+    // Dusk: the sun a few degrees down, looking toward where it set.
+    let dusk_when = (0..400)
+        .map(|i| 0.5 + i as f32 / 800.0)
+        .min_by(|&a, &b| (sky_at(a).sun_elevation() + 0.12).abs().total_cmp(&(sky_at(b).sun_elevation() + 0.12).abs()))
+        .unwrap_or(0.75);
+    let sun = sky_at(dusk_when).sun_direction();
+    println!("dusk at {dusk_when:.3}: sun elevation {:.3}", sky_at(dusk_when).sun_elevation());
+    seats.push(("dusk", dusk_when, dusk_when, Vec3::new(-sun.x, 0.12, -sun.z).normalize(), 90.0));
+    for (name, days, time, look, fov) in seats {
+        rig.knobs.fov_degrees.set(Some(fov));
+        rig.knobs.moon_days.set(Some(days));
+        rig.frame(Mode::Step(Quality::High, false), &scene, (Vec3::ZERO, look * 10.0), time);
+        let shot = rig.read();
+        shot.save(format!("{out}/{tag}_{name}.png")).expect("write png");
+        let m = mean(&shot);
+        println!("{tag} {name}: mean rgb {:.2} {:.2} {:.2}", m[0], m[1], m[2]);
+    }
+    rig.knobs.fov_degrees.set(None);
+    rig.knobs.latitude.set(None);
+    rig.knobs.cloudiness.set(None);
+    rig.knobs.moon_days.set(None);
+    println!("pictures in {out}");
+}

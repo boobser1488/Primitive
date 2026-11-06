@@ -597,6 +597,49 @@ fn meteor_light(dir: vec3<f32>, progress: f32, id: f32) -> vec3<f32> {
 // is the size a moon has to be on a screen to be a face rather than a dot.
 const MOON_RADIUS: f32 = 0.055;
 
+// The moon's halo: the strengths of a tight core (about eight degrees to
+// half), a middle skirt (about twenty) and a wide aureole (about thirty
+// five), each a power of the cosine to the moon, at a full moon high. The
+// core is the one that reads; the aureole is a lightening of the sky round
+// the moon that is felt rather than seen. Tuned against the pictures of
+// `what_the_night_sky_looks_like`: the core any brighter and a full moon
+// became a street lamp with a smear round it.
+const MOON_HALO: vec3<f32> = vec3<f32>(0.12, 0.030, 0.010);
+// A little cool of the moon's own light: it is the air scattering, and air
+// scatters blue.
+const MOON_HALO_COLOUR: vec3<f32> = vec3<f32>(0.80, 0.88, 1.0);
+
+// How much of a star's light each channel keeps for each *extra* airmass it
+// crosses (`air_passes`). Blue is scattered out most and red least -- the
+// reason a star on the horizon is amber -- but the numbers are gentler
+// than the real atmosphere's, because a sky shown at the size of a screen
+// shows the horizon's stars as a band of orange sand if they are not.
+const AIR_PER_AIRMASS: vec3<f32> = vec3<f32>(0.065, 0.115, 0.200);
+
+// How much of the light that left a point of the sky at height `up` (the
+// sine of its elevation) reaches the eye, per channel: 1 at the zenith.
+// The airmass is the rational `1.1 / (up + 0.1)`, the flat-slab airmass
+// with a floor so that it stays finite at the horizon instead of going to
+// infinity there; it is 11 at the horizon and 2 at thirty degrees. `exp`
+// of a vector, once a pixel, and only on a pixel with stars to dim.
+fn air_passes(up: f32) -> vec3<f32> {
+    let airmass = 1.1 / (max(up, 0.0) + 0.1);
+    return exp(-AIR_PER_AIRMASS * (airmass - 1.0));
+}
+
+// The faint green sky of a dark night: a band rising out of the horizon
+// (where the air has eaten it) and fading by forty degrees up. Barely above
+// the night's own colour -- it should be felt as a clear horizon lighter
+// than the sky over it, not seen as a coloured stripe -- and mostly green
+// with red and blue enough to keep it from being pure.
+fn airglow(up: f32) -> vec3<f32> {
+    let h = max(up, 0.0);
+    let rise = smoothstep(0.0, 0.10, h);
+    let fall = 1.0 / (1.0 + h * h * 28.0);
+    return AIRGLOW_COLOUR * (rise * fall * fall);
+}
+const AIRGLOW_COLOUR: vec3<f32> = vec3<f32>(0.0014, 0.0058, 0.0028);
+
 // The moon's face, sixteen pixels a row, two bits a pixel (0 the darkest
 // sea, 3 a bright crater), the leftmost pixel lowest. The picture, in a form
 // a person can read and redraw, is `engine::moon_face::PICTURE`, and
@@ -1546,7 +1589,12 @@ fn clear_sky(dir: vec3<f32>) -> ClearSky {
             let glow = textureSampleLevel(star_texture, cloud_sampler, band_uv, face + 6, 0.0);
             band = mix(BAND_LIGHT, BAND_WARM, glow.b) * glow.a * band_dark;
         }
-        stars = (star + band) * star_seen;
+        // **Through the air they cross** (`AIR_PER_AIRMASS`): a star at the
+        // zenith comes through whole, one a few degrees up has crossed ten
+        // times as much air, and loses its blue first. Without it the
+        // stars and the band ran undimmed to the very edge of the world and
+        // the horizon read as a painted backdrop pasted on the dark.
+        stars = (star + band) * air_passes(dir.y) * star_seen;
     }
 
     // ---- the moon ----
@@ -1621,6 +1669,43 @@ fn clear_sky(dir: vec3<f32>) -> ClearSky {
     // second or two of a night (`Sky::meteor`).
     if (globals.star_y.w > 0.0 && star_seen > 0.0) {
         stars = stars + meteor_light(dir, globals.star_y.w, globals.star_z.w) * star_seen;
+    }
+    // ---- airglow and the moon's halo ----
+    //
+    // Both go into `stars` and not into `colour`, for the reason the stars
+    // do: the deck is drawn over `stars` and takes them out from behind
+    // itself (`sky_in`), so a cloud that hides the stars hides these too,
+    // and `star_seen` has already taken the day, the ground and the weather
+    // out of them.
+    if (star_seen > 0.0) {
+        // The sky's own faint light, low down and gone under a moon, which
+        // outshines it long before it outshines the stars.
+        let glow_moon = clamp(1.0 - clamp(globals.star_x.w, 0.0, 1.0) * 3.0, 0.0, 1.0);
+        stars = stars + airglow(dir.y) * (glow_moon * glow_moon * star_seen);
+
+        // The halo is the sun's (`glow_over`) in the same make: powers of
+        // the cosine to the moon, a tight bright core and two wider skirts
+        // from squarings alone. It is the moon's *lit* share that scatters,
+        // so a crescent has a fraction of a full moon's, and a moon near
+        // the horizon, seen through more air, a lesser and a hazier one.
+        if (moon_cos > 0.2) {
+            let c = clamp(moon_cos, 0.0, 1.0);
+            let c2 = c * c;
+            let c4 = c2 * c2;
+            let c8 = c4 * c4;
+            let c16 = c8 * c8;
+            let c32 = c16 * c16;
+            let c64 = c32 * c32;
+            let c128 = c64 * c64;
+            let c256 = c128 * c128;
+            let lit_share = 0.5 - 0.5 * dot(to_moon, lit_from);
+            let moon_up = smoothstep(-0.12, 0.10, to_moon.y) * mix(0.55, 1.0, smoothstep(0.0, 0.6, to_moon.y));
+            // Squared: the weather takes a halo from its edge inward, and
+            // a storm's thin patch where the moon is has none of it.
+            let weather = through_cloud * through_cloud;
+            let halo = c256 * MOON_HALO.x + c64 * MOON_HALO.y + c8 * MOON_HALO.z;
+            stars = stars + MOON_HALO_COLOUR * (halo * lit_share * moon_up * weather * star_seen);
+        }
     }
     colour = colour + stars;
 
