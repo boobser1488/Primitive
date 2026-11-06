@@ -8,8 +8,9 @@
 //! drawn where the server's snapshot put it -- the server's middle of the
 //! animal and its facing, the point turned rigidly with them -- and the
 //! animal is drawn by this client, its facing eased, its head nodding,
-//! lying, rolling over as it dies. Measured here before the fix, on the
-//! same shot: see `the_arrows_in_a_deer_ride_its_body_running_falling_and_lying_dead`.
+//! lying, rolling over as it dies. The old drawing is measured beside the
+//! new on the same frames: see
+//! `the_arrows_in_a_deer_ride_its_body_running_falling_and_lying_dead`.
 
 use super::combat_tests::{aim_for, an_archer, lumps_of};
 use super::*;
@@ -79,33 +80,26 @@ fn theirs(s: &Scenario) -> Vec<crate::logic::entities::SeenArrow> {
 /// **The arrows in a deer stay in the body that is drawn**, from the frame
 /// they go in: while it bolts and turns with its head nodding, through every
 /// frame of its death fall, and in its carcass after -- never more than a
-/// texel off a drawn box. One shot into its head and neck, a second into its
-/// flank as it stands dazed, and a death once it has run.
+/// texel off a drawn box. One shot into its head, a second loosed at its
+/// flank as it goes (which may miss a running deer, or kill it), and a death
+/// three seconds on if the arrows have not done it.
 ///
-/// Before the fix the same shots measured, as the worst frame of each:
-/// running 0.36 of a block off the head, the fall 0.93 (the arrows standing
-/// where the deer had stood while it rolled away under them), and a jump
-/// of 0.8 into the carcass on the frame the block took over.
+/// The old drawing -- where the snapshot puts the arrow -- is measured on
+/// the same frames and printed beside the new (`Entities::arrows_as_sent`):
+/// on the run this was written from, an arrow in the head was 0.47 of a
+/// block off the drawn deer while it lived and 0.75 through its fall (the
+/// arrow standing where the deer had stood while the body rolled away from
+/// under it), against nought for the arrow put on its part.
 #[test]
 fn the_arrows_in_a_deer_ride_its_body_running_falling_and_lying_dead() {
     let mut s = Scenario::new();
     s.server().hold_wild_spawning();
     s.server().console_command("/weather clear");
-    an_archer(&mut s, arms::BLOCK_FLINT_ARROW, 3);
+    an_archer(&mut s, arms::BLOCK_FLINT_ARROW, 8);
     let (x0, z) = FIELD;
     s.face(0.0);
-    s.press_use(true);
-    s.seconds(1.0);
-    let deer = s
-        .server()
-        .spawn_animal(Species::Deer, (x0 as f32 + 6.5, GROUND as f32 + 1.0, z as f32 + 0.5))
-        .expect("a deer");
-    // Its right flank to the archer: the flank a carcass lies with up
-    // (`flesh::in_carcass`), so what goes in stays in.
-    s.server().face_animal(deer, std::f32::consts::FRAC_PI_2);
-    s.frames(2);
     let lumps = primitive_shared::flesh::lumps(Species::Deer).expect("a deer's body");
-    let lump_at = |s: &Scenario, pick: fn(&primitive_shared::flesh::Lump) -> f32| {
+    let lump_at = |s: &Scenario, deer, pick: fn(&primitive_shared::flesh::Lump) -> f32| {
         let pose = s.server().animal_pose(deer).expect("the deer stands");
         lumps_of(&pose)
             .into_iter()
@@ -114,25 +108,38 @@ fn the_arrows_in_a_deer_ride_its_body_running_falling_and_lying_dead() {
             .map(|((x, y, z), _)| DVec3::new(x, y, z))
             .expect("a deer with a body")
     };
-    // The foremost box: the head -- the part that nods, goes down to the
-    // grass, and is turned on the neck.
-    s.look_at(aim_for(&s, deer, lump_at(&s, |l| l.at[0])));
-    s.frame();
-    s.press_use(false);
-    s.frames(2);
-    let in_it = s.until(2.0, |s| !theirs(s).is_empty());
-    assert!(in_it, "the arrow at the deer's head never stopped in it");
-    // ...and the biggest: the body, while it stands dazed by the first.
-    s.press_use(true);
-    s.seconds(0.9);
-    if s.server().animal_pose(deer).is_some() {
-        s.look_at(aim_for(&s, deer, lump_at(&s, |l| l.half[0] * l.half[1] * l.half[2])));
+    // **A fresh deer for every arrow that breaks.** A flint head breaks in
+    // flesh on the server's own roll (`Arrows::breaks`), seeded from the
+    // clock, and a deer that took a broken arrow is running: one run in five
+    // ended here with nothing in the deer. A broken shot's deer is taken out
+    // of the way -- far off, and dead, so its flight raises nobody -- and
+    // the next stands where it stood.
+    let mut deer = None;
+    for _ in 0..4 {
+        s.press_use(true);
+        s.seconds(1.0);
+        let fresh = s
+            .server()
+            .spawn_animal(Species::Deer, (x0 as f32 + 6.5, GROUND as f32 + 1.0, z as f32 + 0.5))
+            .expect("a deer");
+        // Its right flank to the archer: the flank a carcass lies with up
+        // (`flesh::in_carcass`), so what goes in stays in.
+        s.server().face_animal(fresh, std::f32::consts::FRAC_PI_2);
+        s.frames(2);
+        // The foremost box: the head -- the part that nods, goes down to the
+        // grass, and is turned on the neck.
+        s.look_at(aim_for(&s, fresh, lump_at(&s, fresh, |l| l.at[0])));
         s.frame();
+        s.press_use(false);
+        s.frames(2);
+        if s.until(2.0, |s| !theirs(s).is_empty()) {
+            deer = Some(fresh);
+            break;
+        }
+        s.server().put_animal(fresh, (f64::from(x0) - 60.0, f64::from(GROUND) + 1.0, f64::from(z)));
+        s.server().kill_animal(fresh);
     }
-    s.press_use(false);
-    s.frames(2);
-    s.until(1.5, |s| theirs(s).len() >= 2);
-
+    let deer = deer.expect("four arrows at a deer's head and none stopped in it");
     let mut worst: Vec<(&str, f32, usize)> = Vec::new();
     // ...and the old drawing, the snapshot's place, on the same frames: not
     // held to anything, written out beside the new so the two are one run.
@@ -181,25 +188,30 @@ fn the_arrows_in_a_deer_ride_its_body_running_falling_and_lying_dead() {
         (s.camera.position, s.camera.yaw, s.camera.pitch) = (position, yaw, pitch);
     };
 
-    // Running, then falling: bolting, turning and nodding for up to two
-    // seconds -- the two arrows may already have killed it -- and then every
-    // frame of the fall, from the death to the block. Dead is when the
-    // server has no living deer and this client is still drawing one.
+    // Every frame from the first arrow in: dazed, then bolting, turning
+    // and nodding -- a second arrow drawn and loosed at its body on the way,
+    // which may kill it -- and, three seconds on, killed if it is not dead
+    // yet; then every frame of the fall, from the death to the block. Dead
+    // is when the server has no living deer and this client is still
+    // drawing one.
     let (mut ran, mut fell, mut cell) = (0, 0, None);
-    let mut killed = false;
-    for frame in 0..(120 + ((primitive_shared::protocol::DEATH_FALL_SECONDS + 1.0) * 60.0) as u32) {
-        if frame == 120 && !killed && s.server().animal_pose(deer).is_some() {
-            s.server().kill_animal(deer);
-            killed = true;
+    for frame in 0..(180 + ((primitive_shared::protocol::DEATH_FALL_SECONDS + 1.0) * 60.0) as u32) {
+        let alive = s.server().animal_pose(deer).is_some();
+        match frame {
+            0 => s.press_use(true),
+            54 if alive => s.look_at(aim_for(&s, deer, lump_at(&s, deer, |l| l.half[0] * l.half[1] * l.half[2]))),
+            55 => s.press_use(false),
+            180 if alive => s.server().kill_animal(deer),
+            _ => {}
         }
         s.frame();
         let dying = s.server().animal_pose(deer).is_none();
         match s.sim.animal_boxes(deer) {
             Some(boxes) if !dying => {
-                measure(&s, "running", &boxes);
+                measure(&s, "alive", &boxes);
                 ran += 1;
                 if ran % 15 == 1 {
-                    photograph(&mut s, &mut aim, &format!("stuck_arrows/running_{ran:03}"));
+                    photograph(&mut s, &mut aim, &format!("stuck_arrows/alive_{ran:03}"));
                 }
             }
             Some(boxes) => {
@@ -229,6 +241,7 @@ fn the_arrows_in_a_deer_ride_its_body_running_falling_and_lying_dead() {
     let arrows = theirs(&s).len();
     assert!(arrows >= 1, "no arrow went into the deer's carcass");
     assert!(fell > 20, "the deer's fall lasted {fell} frames");
+    assert!(ran > 20, "the deer was alive with an arrow in it for {ran} frames");
     let cell = cell.unwrap_or_else(|| panic!("the deer never became a carcass with an arrow in it: {:?}", s.server().arrows()));
     // Lying dead: a second of the carcass.
     for frame in 0..60 {
