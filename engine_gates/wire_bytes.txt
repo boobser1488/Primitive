@@ -3,7 +3,7 @@
 # engine_gates/tests/wire_bytes.rs, which says how the samples are made and
 # when this file may be written again (WIRE_BYTES_BLESS=1). A line here
 # changing is a client and a server that no longer understand each other.
-protocol 91
+protocol 92
 client 0 Hello 00000012000000000500000002000000000000007332
 client 1 RequestChunk 0000000c01000000fbfffffff6ffffff
 client 2 RequestChunks 00000014020000000100000000000000fbfffffff6ffffff
