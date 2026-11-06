@@ -1451,7 +1451,7 @@ pub const RECIPES: &[Name] = &[
     Name { id: "burn starfish", en: "Burn starfish", simple: "Lime from starfish", ru: "Обжечь морских звёзд", pl: "Wypalić rozgwiazdy" },
     Name { id: "burn calcite", en: "Burn calcite", simple: "Lime from cave stone", ru: "Обжечь кальцит", pl: "Wypalić kalcyt" },
     Name { id: "burn tufa", en: "Burn travertine", simple: "Lime from spring stone", ru: "Обжечь травертин", pl: "Wypalić trawertyn" },
-    Name { id: "mortar and pestle", en: "Mortar and pestle", simple: "Stone bowl for pounding", ru: "Ступа с пестом", pl: "Moździerz z tłuczkiem" },
+    Name { id: "stone mortar", en: "Stone mortar", simple: "Stone bowl for pounding", ru: "Ступа с пестом", pl: "Moździerz z tłuczkiem" },
     // A coast's roof and bed. See `types::BLOCK_DRIED_SEAGRASS`.
     Name { id: "seagrass roof", en: "Seagrass roof", simple: "Roof from sea grass", ru: "Кровля из морской травы", pl: "Strzecha z trawy morskiej" },
     Name { id: "seagrass bed", en: "Seagrass bed", simple: "Bed from sea grass", ru: "Лежбище из морской травы", pl: "Posłanie z trawy morskiej" },

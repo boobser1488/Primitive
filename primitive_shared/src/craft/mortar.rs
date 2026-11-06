@@ -113,6 +113,9 @@ pub const STROKE_SECONDS: f32 = 0.8;
 /// zero, because a client that sent a stroke every frame would otherwise
 /// grind four stones in a breath.
 pub const STROKE_FLOOR_SECONDS: f32 = 0.55;
+// The floor well under the rhythm, or a network's jitter refuses honest
+// strokes. Checked where the two numbers are, so the build says it.
+const _: () = assert!(STROKE_FLOOR_SECONDS < STROKE_SECONDS * 0.8);
 
 /// One thing a mortar pounds.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

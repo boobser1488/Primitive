@@ -93,8 +93,3 @@ fn every_grind_comes_out_as_something_the_game_knows() {
         assert!(is_known_block(g.raw) && is_known_block(g.paste), "{g:?}");
     }
 }
-
-#[test]
-fn the_strokes_floor_is_under_the_arms_rhythm() {
-    assert!(STROKE_FLOOR_SECONDS < STROKE_SECONDS * 0.8);
-}

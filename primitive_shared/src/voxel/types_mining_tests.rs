@@ -552,6 +552,11 @@ fn every_drop_is_something_you_can_put_back_or_use() {
             if crate::seal::is_sealed(drop) {
                 continue;
             }
+            // ...and a dye, which is worked into a garment in the pack rather
+            // than crafted with (`dye::apply`).
+            if crate::dye::Dye::of_paste(drop).is_some() {
+                continue;
+            }
             assert!(
                 crate::crafting::RECIPES
                     .iter()

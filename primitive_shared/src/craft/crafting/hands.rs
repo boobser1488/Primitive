@@ -1670,6 +1670,6 @@ pub(super) const ROWS: &[Row] = &[
     // hands, on the first day: the mortar's worth is in what it is near --
     // the meadow's herbs, the heath, the bog -- and a mortar that waited for
     // a workshop would wait for a camp that has already settled.
-    r(356, "mortar and pestle", &[(BLOCK_COBBLESTONE, 2), (BLOCK_PEBBLE, 2)], (crate::mortar::BLOCK_MORTAR_BOWL, 1))
+    r(356, "stone mortar", &[(BLOCK_COBBLESTONE, 2), (BLOCK_PEBBLE, 2)], (crate::mortar::BLOCK_MORTAR_BOWL, 1))
         .returns(&[(BLOCK_PEBBLE, 1)]),
 ];

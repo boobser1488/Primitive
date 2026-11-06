@@ -2920,3 +2920,26 @@ fn a_knife_dropped_on_a_carried_hare_cuts_it_and_stays_in_the_hand() {
     click_slot(&mut screen, &inventory, 11);
     assert_eq!(click_slot(&mut screen, &inventory, 10), Some(Intent::Move { from: 11, to: 10 }));
 }
+
+/// **A dye paste dropped on a wool tunic dyes it** (`dye`), with the pour's
+/// two taps; on leather it is the swap it looks like, because leather takes
+/// no dye and the server would refuse it.
+#[test]
+fn a_paste_dropped_on_a_wool_tunic_dyes_it_and_on_leather_only_swaps() {
+    use primitive_shared::inventory::Stack;
+    use primitive_shared::mortar::BLOCK_DYE_RED;
+    use primitive_shared::types::{BLOCK_LEATHER_TUNIC, BLOCK_WOOL_TUNIC};
+    widgets::with_touch(true, || {
+        let mut inventory = Inventory::new();
+        inventory.put_in_slot(0, Stack::new(BLOCK_DYE_RED, 4));
+        inventory.put_in_slot(1, Stack::new(BLOCK_WOOL_TUNIC, 1));
+        inventory.put_in_slot(2, Stack::new(BLOCK_LEATHER_TUNIC, 1));
+        let mut screen = InventoryScreen::new();
+        screen.set_touch(true);
+        screen.open = true;
+        tap(&mut screen, &inventory, slot_rect(0));
+        assert_eq!(tap(&mut screen, &inventory, slot_rect(1)), Some(Intent::Dye { paste: 0, garment: 1 }));
+        tap(&mut screen, &inventory, slot_rect(0));
+        assert_eq!(tap(&mut screen, &inventory, slot_rect(2)), Some(Intent::Move { from: 0, to: 2 }));
+    });
+}
