@@ -952,13 +952,6 @@ impl Layout {
             && self.hub().is_some()
     }
 
-    /// The arrangement these controls were laid out from -- what the
-    /// editor writes into when a control is dragged or one of the
-    /// player's own is added.
-    pub fn arrangement(&self) -> &crate::settings::TouchLayout {
-        &self.arrangement
-    }
-
     /// The controls a dragged one has to stay clear of.
     ///
     /// Everything on the glass except the one in the hand. A control
