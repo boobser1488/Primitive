@@ -299,12 +299,18 @@ impl Material {
             name,
             "planter" | "potted_plant" | "tile_roof" | "tile_slab" | "brick_courses" | "dry_bricks" | "ostrich_egg"
                 | "jug_must" | "salt_pan_brine"
+                // ...and the jugs the dairy and the mead are carried in,
+                // which came after this list and rang like rock.
+                | "jug_milk" | "jug_mead"
         ) {
             return Material::Ceramic;
         }
         // Bone and shell: dry, light, and they rattle -- the bank's
         // `Gravel`, as the skeleton below already is.
-        if name == "bone" || name.starts_with("bone_") || name == "turtle_shell" {
+        //
+        // ...and a dye, which is paste kept in a cockle's valve: what a
+        // hand or a tool meets is the shell. Fell through to rock.
+        if name == "bone" || name.starts_with("bone_") || name == "turtle_shell" || name.starts_with("dye_") {
             return Material::Gravel;
         }
         // Worn, woven, tied and living-and-soft: every one of these was
@@ -356,7 +362,9 @@ impl Material {
         // and everything taken off an animal, is the soft sound.
         if name.starts_with("carcass")
             || primitive_shared::food::group(kind).is_some()
-            || matches!(name, "pelt" | "bear_hide" | "wool" | "feather" | "sinew" | "fat" | "honey" | "beeswax")
+            || matches!(name, "pelt" | "bear_hide" | "wool" | "feather" | "sinew" | "fat" | "honey" | "beeswax"
+                // A lamb's stomach, cured for the cheese (`dairy`).
+                | "rennet")
         {
             return Material::Cloth;
         }
