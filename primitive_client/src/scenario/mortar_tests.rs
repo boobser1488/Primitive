@@ -177,7 +177,7 @@ fn the_pestle_goes_round_and_down_and_throws_crumbs_while_the_button_is_held() {
         crumbs = crumbs.max(s.specks_thrown());
         let ground = s.chunks.mortars.drawn_at(bowl);
         // Mid-stroke, the pestle well out on its round: a picture of it.
-        if !mid_shot && pose.is_some_and(|p| p.offset[0] > 1.5 / 16.0) {
+        if !mid_shot && pose.is_some_and(|p| p.offset[0] < -1.5 / 16.0) {
             photograph(&mut s, bowl, "mortar/mid_stroke");
             mid_shot = true;
         }

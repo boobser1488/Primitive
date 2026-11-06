@@ -8516,8 +8516,10 @@ pub struct PestlePose {
 }
 
 impl PestlePose {
-    /// Left in the bowl, its top against the east rim.
-    pub const REST: PestlePose = PestlePose { offset: [0.0; 3], lean: -0.55 };
+    /// Left in the bowl the way a pestle is left: its end on the floor of
+    /// the hollow, its shaft against the east rim a third of a right angle
+    /// off upright (0.58 rad, 33 degrees), the handle out over the rim.
+    pub const REST: PestlePose = PestlePose { offset: [0.0; 3], lean: -0.58 };
 }
 
 /// **What is in a mortar, and its pestle** (`mortar`), drawn by the frame
@@ -8596,22 +8598,39 @@ pub(crate) fn mortar_moving(
             floor += heap;
         }
     }
-    // The pestle: a head four across and two high, and a shaft two across
-    // and seven above it -- nine sixteenths, a hand's length to the bowl's
-    // width, where the first drawn was twelve and stood over the bowl like a
-    // post. Written standing on its foot at the middle of the bowl and
-    // leaned about that foot. **Sandstone**, warm against the bowl's grey:
-    // a pecked pestle of the same grey stone vanished into the bowl in every
-    // picture, and the pestle is the thing that moves.
+    // **The pestle: a slim shaft and a thicker grinding end**, ten and a
+    // half sixteenths long -- a pestle's shape, not a club's. The end is
+    // three across and two and a half high on a rounded tip two across; the
+    // shaft two across above it. The first two drawn were a block as wide as
+    // the hollow on a post, standing in the middle of the bowl, and read as
+    // a bone or a little figure stood in it ("не пест"). Written standing on
+    // its foot at the middle of the cell and leaned about that foot.
+    //
+    // **Off the texel grid, on purpose** (`push_box_as_written`): a shaft two
+    // across and an end three across cannot share a middle on whole
+    // sixteenths, and a pestle whose shaft rose from one side of its end was
+    // the club again. It is a thing that moves and leans, so no face of it is
+    // on the grid in the world anyway.
+    //
+    // **Sandstone**, warm against the bowl's grey: a pestle of the same grey
+    // stone vanished into the bowl in every picture, and it is the thing
+    // that moves.
     let pestle = textures.layer_for_face(t::BLOCK_SANDSTONE, crate::engine::texture::FACE_EAST);
-    // Its foot rests a texel west of the middle, so leaning east its top
-    // lies over the east rim.
-    let foot = [7.0 / 16.0 + pose.offset[0], floor / 16.0 + pose.offset[1], 8.0 / 16.0 + pose.offset[2]];
+    // Its foot rests half a texel east of the middle, so leaning east its
+    // shaft lies against the east rim and its handle stands out over it.
+    let foot = [8.5 / 16.0 + pose.offset[0], floor / 16.0 + pose.offset[1], 8.0 / 16.0 + pose.offset[2]];
     let swing = Swing { axis: 2, pivot: [8.0 / 16.0, 0.0, 8.0 / 16.0], angle: pose.lean };
     let moved = [at[0] + foot[0] - 8.0 / 16.0, at[1] + foot[1], at[2] + foot[2] - 8.0 / 16.0];
-    const PESTLE: [([f32; 3], [f32; 3]); 2] = [([6.0, 0.0, 6.0], [10.0, 2.0, 10.0]), ([7.0, 2.0, 7.0], [9.0, 9.0, 9.0])];
+    const PESTLE: [([f32; 3], [f32; 3]); 3] = [
+        // The rounded tip that does the crushing...
+        ([7.0, 0.0, 7.0], [9.0, 0.5, 9.0]),
+        // ...the grinding end over it...
+        ([6.5, 0.5, 6.5], [9.5, 3.0, 9.5]),
+        // ...and the shaft, the hand's.
+        ([7.0, 3.0, 7.0], [9.0, 10.5, 9.0]),
+    ];
     for (from, to) in PESTLE {
-        push_box_moved(moved, from, to, 0, Some(swing), [pestle; 6], true, sky, block_light, 0, 0, vertices, indices);
+        push_box_as_written(moved, from, to, 0, Some(swing), [pestle; 6], true, sky, block_light, 0, 0, vertices, indices);
     }
 }
 

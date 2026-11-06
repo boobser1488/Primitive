@@ -43,8 +43,9 @@ pub const STROKE_DRAWN_SECONDS: f32 = primitive_shared::mortar::STROKE_SECONDS *
 pub const PRESS_AT: f32 = 0.78;
 
 /// How far the foot goes out from where it rests, round the bowl, in cells:
-/// a texel, so the head, four across, never goes into the walls of a hollow
-/// six across.
+/// a texel. The round is to the west of where the end rests
+/// (it rests by the east rim the shaft leans on), so the end, three across,
+/// goes out into the middle of a hollow six across and never into a wall.
 const ROUND: f32 = 1.0 / 16.0;
 /// How high the pestle lifts on its way round, and how far it presses into
 /// what is under it at the end, in cells.
@@ -253,7 +254,7 @@ pub fn pestle_pose(phase: Option<f32>) -> PestlePose {
         -PRESS * (std::f32::consts::PI * (p - PRESS_AT) / (1.0 - PRESS_AT)).sin()
     };
     PestlePose {
-        offset: [ROUND * ease - ROUND * ease * round.cos(), lift * ease.sqrt(), ROUND * ease * round.sin()],
+        offset: [ROUND * ease * round.cos() - ROUND * ease, lift * ease.sqrt(), ROUND * ease * round.sin()],
         lean: PestlePose::REST.lean + (WORKING_LEAN - PestlePose::REST.lean) * ease,
     }
 }

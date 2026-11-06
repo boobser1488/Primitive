@@ -37,11 +37,11 @@ fn the_stroke_eases_in_and_out_rather_than_turning_a_corner() {
 #[test]
 fn the_pestle_goes_round_and_down_in_one_stroke() {
     let poses: Vec<PestlePose> = (0..=100).map(|i| pestle_pose(Some(i as f32 / 100.0))).collect();
-    let east = poses.iter().map(|p| p.offset[0]).fold(f32::MIN, f32::max);
+    let west = poses.iter().map(|p| p.offset[0]).fold(f32::MAX, f32::min);
     let north = poses.iter().map(|p| p.offset[2]).fold(f32::MAX, f32::min);
     let south = poses.iter().map(|p| p.offset[2]).fold(f32::MIN, f32::max);
     let low = poses.iter().map(|p| p.offset[1]).fold(f32::MAX, f32::min);
-    assert!(east > 1.0 / 16.0 && north < -0.5 / 16.0 && south > 0.5 / 16.0, "it did not go round");
+    assert!(west < -1.0 / 16.0 && north < -0.5 / 16.0 && south > 0.5 / 16.0, "it did not go round");
     assert!(low < 0.0, "it never pressed down");
 }
 
@@ -65,4 +65,14 @@ fn the_contents_go_to_paste_with_the_strokes_counted() {
     m.heard((1, 2, 3), 4, 8);
     let ground = m.drawn().next().map(|(_, g, _)| g);
     assert_eq!(ground, Some(0.5));
+}
+
+#[test]
+fn a_pestle_at_rest_leans_on_the_rim_and_stands_up_to_work() {
+    // Left as a pestle is left, a third of a right angle off upright; up off
+    // the rim at the top of a stroke.
+    let rest = PestlePose::REST.lean.abs();
+    assert!((0.5..0.62).contains(&rest), "at rest it leans {rest} rad");
+    let working = pestle_pose(Some(0.5)).lean.abs();
+    assert!(working < rest * 0.5, "it does not stand up to work: {working} rad");
 }
