@@ -3133,6 +3133,12 @@ fn fs_water(in: VertexOutput) -> @location(0) vec4<f32> {
         let level = length(mirrored.xz);
         let lifted = vec3<f32>(mirrored.x, mirrored.y + WATER_RIPPLE_LIFT * max(level, 1e-3), mirrored.z);
         water_sky_seen = textureSampleLevel(water_sky, water_linear, reflection_dome_uv(lifted), 0.0).rgb;
+        if (WATER_REFLECT >= 3u) {
+            // The Full step's sky is the frame's own, wherever the frame
+            // holds it: see `water_frame_sky`.
+            let framed = water_frame_sky(mirrored);
+            water_sky_seen = mix(water_sky_seen, ungrade(framed.rgb), framed.a);
+        }
         var found = false;
         if (WATER_REFLECT >= 3u && water_probe.plane.y > 0.5 && abs(surface.y - water_probe.plane.x) < MIRROR_SLACK) {
             // The mirrored frame was drawn with its picture turned left for
@@ -3143,7 +3149,8 @@ fn fs_water(in: VertexOutput) -> @location(0) vec4<f32> {
             // nothing at all, so a filtered edge between a trunk and the sky
             // is the trunk's colour at the share it covers. What it did not
             // cover is open sky, known -- not a bank to be guessed at.
-            water_world_seen = vec4<f32>(mirror.rgb / max(mirror.a, 1e-3), mirror.a);
+            // Taken back out of the grade it was drawn through: see `ungrade`.
+            water_world_seen = vec4<f32>(ungrade(mirror.rgb / max(mirror.a, 1e-3)), mirror.a);
             water_open = 1.0;
             found = true;
         }
@@ -3152,6 +3159,112 @@ fn fs_water(in: VertexOutput) -> @location(0) vec4<f32> {
         }
     }
     return cutout_shaded(in);
+}
+
+// **The sky in the mirrored direction as the frame itself drew it**, the
+// Full step's: rgb its colour, a how sure -- nought off the frame, behind
+// the eye, or where the frame shows the world rather than the sky there.
+//
+// The owner's "включил максимальные ... такая же мыльная каша": the mirrored
+// world was already the shore's own pixels (`MirrorResolution::Full`), and a
+// calm lake from a hill was still mush, because what most of a lake mirrors
+// is the sky, and the sky came from the dome (`reflection::DOME_SIZE`). That
+// picture is 512 texels round the compass -- seven tenths of a degree each,
+// four to six pixels of a frame at the player's fov, filtered -- and it is
+// drawn by `sky_in`, the flat deck, while the High sky over it is the marched
+// volume (`engine::clouds`): the clouds in the water were soft *and* other
+// clouds than the ones over them. A dome four times finer took the softness
+// and left the wrong clouds (`target/sharp_reflections`, the ablation).
+//
+// The sky is at infinity, so the frame's pixel in a direction is the sky in
+// that direction from any eye on the lake: a point at infinity projected
+// (`w` nought) is exact, and the copy the screen's ray reads (`water_scene`)
+// holds the sky drawn, volume and sun and all, with its distance past
+// `SCREEN_SKY`. Read by `textureLoad`, the nearest pixel: the mirror lands
+// on the frame at its own scale, and a filter would only soften it. A lake
+// looked down into mirrors the sky behind and above the eye, off the top of
+// the frame -- the case the dome exists for, and it is still read there,
+// faded into over `SCREEN_EDGE` so the seam is not a line on the water.
+//
+// The lift a wavelet gives the dome's lookup (`WATER_RIPPLE_LIFT`) is not
+// taken here: the Full step is the calm mirror, and the world over this sky
+// is mirrored without one (`water_mirror`), so a lifted sky stood its clouds
+// a few degrees off the trees they were behind.
+//
+// Rejected: the volume marched again from under the water into the dome.
+// The march is the frame's dearest pass after the terrain, at a quarter of
+// the frame (`clouds::MARCH_SCALE`), and the dome would still be a texel to
+// every few pixels -- a second march to arrive at a softer copy of what the
+// frame already holds.
+fn water_frame_sky(dir: vec3<f32>) -> vec4<f32> {
+    let clip = globals.view_proj * vec4<f32>(dir, 0.0);
+    if (clip.w <= 1e-4) {
+        return vec4<f32>(0.0);
+    }
+    let uv = vec2<f32>(clip.x / clip.w * 0.5 + 0.5, 0.5 - clip.y / clip.w * 0.5);
+    let edge = min(min(uv.x, 1.0 - uv.x), min(uv.y, 1.0 - uv.y));
+    if (edge <= 0.0) {
+        return vec4<f32>(0.0);
+    }
+    let size = vec2<f32>(textureDimensions(water_scene));
+    let shown = textureLoad(water_scene, vec2<i32>(min(uv * size, size - 1.0)), 0);
+    if (shown.a < SCREEN_SKY) {
+        return vec4<f32>(0.0);
+    }
+    return vec4<f32>(shown.rgb, smoothstep(0.0, SCREEN_EDGE, edge));
+}
+
+// **`grade` undone**, near enough, for a picture the water reads that was
+// drawn through it: the mirrored world (`fs_solid`, `fs_cutout`) and the
+// frame's own sky (`water_frame_sky`). The lid grades what it mirrors with
+// itself, so a graded picture mixed in was graded twice -- the second
+// pass took another tenth of the saturation and bent the top of the curve
+// again, and the trees in a still lake came out greyer and paler than the
+// trees over it, a milky film the eye reads as soft. The dome is drawn
+// ungraded for this very reason (`fs_sky_dome`); these two cannot be, as
+// they are the frame's own pipelines.
+//
+// The steps backwards: the lift, the warmth (its weight taken from the
+// graded luma rather than the one it was computed from), the curve, which
+// is exact per channel, then the foliage's olive and the saturation about
+// the luma it kept. Those last two hang on how much of a leaf the colour
+// is, which `grade` read off the colour it started from: read here off the
+// colour as it comes back and read again, three times, which lands a leaf
+// within a level of where it began. Left out, a crown in the water came
+// back a dozen levels redder than the crown over it (the test below).
+//
+// Rejected: drawing the mirror ungraded. `grade` is the last line of every
+// terrain entry point, and the mirror draws through the terrain's own
+// pipelines so that what it shows is what the bank looks like; a second
+// variant of `fs_solid` and `fs_cutout` for one switch at their end is two
+// more pipelines to keep in step for what this does in a dozen operations.
+fn ungrade(colour: vec3<f32>) -> vec3<f32> {
+    if (!GRADE) {
+        return colour;
+    }
+    var g = max((colour - GRADE_LIFT) / (vec3<f32>(1.0) - GRADE_LIFT), vec3<f32>(0.0));
+    let l = clamp(dot(g, GRADE_LUMA), 0.0, 1.0);
+    let rest = 1.0 - l;
+    g = g / (vec3<f32>(1.0) + GRADE_WARM * (6.75 * l * rest * rest));
+    // The curve's ceiling is its gain: a channel at it came from no finite
+    // light, so it is held a hair under.
+    let ceiling = (1.0 + GRADE_CURVE) * GRADE_GAIN;
+    g = min(g, vec3<f32>(ceiling * 0.98));
+    g = g * GRADE_CURVE / (vec3<f32>(ceiling) - g);
+    var foliage = clamp((g.g - max(g.r, g.b)) / (g.g + 1e-4) * 2.5, 0.0, 1.0);
+    var back = g;
+    for (var i = 0; i < 3; i++) {
+        // The olive pushed red a share of the way toward green.
+        let push = foliage * GRADE_OLIVE;
+        var h = g;
+        if (h.g > h.r) {
+            h.r = (h.r - push * h.g) / (1.0 - push);
+        }
+        let luma = dot(h, GRADE_LUMA);
+        back = vec3<f32>(luma) + (h - vec3<f32>(luma)) / mix(GRADE_SATURATION, GRADE_FOLIAGE_SATURATION, foliage);
+        foliage = clamp((back.g - max(back.r, back.b)) / (back.g + 1e-4) * 2.5, 0.0, 1.0);
+    }
+    return max(back, vec3<f32>(0.0));
 }
 
 // **Where in the sky's picture a direction is** (`fs_sky_dome` in sky.wgsl,

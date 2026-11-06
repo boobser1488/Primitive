@@ -1295,9 +1295,12 @@ const DOME_SIZE: vec2<f32> = vec2<f32>(512.0, 128.0);
 // mixed into -- graded here as well, the reflection was the sky's grade
 // twice over and a shade darker and greyer than the sky over it.
 //
-// Rejected: the screen's own sky (`sky target`). It holds only what the
-// camera looks at, and a lake looked down into mirrors the sky behind and
-// above the camera, which no pixel of the frame has drawn.
+// Rejected: the screen's own sky (`sky target`) *instead of* this. It holds
+// only what the camera looks at, and a lake looked down into mirrors the
+// sky behind and above the camera, which no pixel of the frame has drawn.
+// The Full step reads it *before* this, where it has the direction
+// (`water_frame_sky` in shader.wgsl): `sky_in` is the flat deck, and under
+// a marched sky the clouds in the water were other, softer clouds.
 // The dome's own vertex stage: the target covered, and nothing handed on --
 // `fs_sky_dome` works its direction out of the pixel, and a vertex output no
 // stage reads is a pipeline wgpu refuses.
