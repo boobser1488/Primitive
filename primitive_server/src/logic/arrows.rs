@@ -61,7 +61,7 @@
 
 use primitive_shared::archery::{Flight, Landed};
 use primitive_shared::arms;
-use primitive_shared::protocol::{entity_id, EntityId, EntityKind, EntitySource, EntityState, PlayerId};
+use primitive_shared::protocol::{entity_id, EntityId, EntityKind, EntitySource, EntityState, Lodged, PlayerId};
 use primitive_shared::types::BlockId;
 
 use crate::logic::animals::Animals;
@@ -137,10 +137,19 @@ impl Arrow {
     }
 
     pub fn state(&self) -> EntityState {
-        let (at, velocity, stuck) = match self.place {
-            Where::Flying(flight) => (flight.at, flight.velocity, false),
-            Where::Stuck { at, heading, .. } => (at, heading, true),
-            Where::InAnimal { at, world_heading, .. } => (at, world_heading, true),
+        let (at, velocity, stuck, lodged) = match self.place {
+            Where::Flying(flight) => (flight.at, flight.velocity, false, None),
+            Where::Stuck { at, heading, .. } => (at, heading, true, None),
+            // Where it is in the animal, for the client to put it on the
+            // part it went into as that part is drawn (`protocol::Lodged`);
+            // `at` stays the server's word, for a client that has not got
+            // the animal.
+            Where::InAnimal { animal, offset, heading, at, world_heading } => (
+                at,
+                world_heading,
+                true,
+                Some(Lodged { animal, offset: [offset.0, offset.1, offset.2], heading: [heading.0, heading.1, heading.2] }),
+            ),
         };
         EntityState {
             id: self.id,
@@ -149,6 +158,7 @@ impl Arrow {
                 velocity: [velocity.0, velocity.1, velocity.2],
                 stuck,
                 shooter: self.shooter,
+                lodged,
             },
             x: at.0,
             y: at.1,

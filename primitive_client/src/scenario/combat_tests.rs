@@ -65,7 +65,7 @@ fn flinches_seen(s: &Scenario, of: primitive_shared::protocol::PlayerId) -> Vec<
 }
 
 /// An archer on the field with a bow in hand and `arrows` of `arrow`.
-fn an_archer(s: &mut Scenario, arrow: t::BlockId, arrows: u32) {
+pub(super) fn an_archer(s: &mut Scenario, arrow: t::BlockId, arrows: u32) {
     let (x0, z) = FIELD;
     s.stand_at(feet_on(x0, z));
     s.give(arms::BLOCK_BOW, 1);
@@ -208,7 +208,7 @@ fn an_arrow_in_a_deers_leg_lames_it() {
 /// The middle of every box of a living animal's body (`flesh::lumps`), in
 /// the world, as the server stands it: its pose's middle, turned by its yaw,
 /// at its size.
-fn lumps_of(pose: &primitive_server::logic::animals::Pose) -> Vec<(f64, f64, f64)> {
+pub(super) fn lumps_of(pose: &primitive_server::logic::animals::Pose) -> Vec<(f64, f64, f64)> {
     let adult = pose.species.half_extents();
     let size = [pose.half.2 / adult.2, pose.half.1 / adult.1, pose.half.0 / adult.0];
     let (sin, cos) = pose.yaw.sin_cos();
@@ -252,7 +252,7 @@ fn in_the_body(pose: &primitive_server::logic::animals::Pose, point: (f64, f64, 
 /// guessed at the drop shot under a deer's belly at twenty blocks; one that
 /// took any lift that met the deer put a shot meant for its leg into its
 /// flank above it.
-fn aim_for(s: &Scenario, animal: primitive_shared::protocol::EntityId, target: DVec3) -> DVec3 {
+pub(super) fn aim_for(s: &Scenario, animal: primitive_shared::protocol::EntityId, target: DVec3) -> DVec3 {
     use primitive_shared::archery::{Flight, Landed};
     let pose = s.server().animal_pose(animal).expect("the animal stands");
     let speed = arms::bow(arms::BLOCK_BOW).expect("a bow").speed;

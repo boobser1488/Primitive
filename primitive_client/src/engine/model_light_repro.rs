@@ -2096,7 +2096,7 @@ fn what_the_shield_the_bow_and_the_arrows_look_like() {
         x: f64::from(at.x),
         y: f64::from(at.y),
         z: f64::from(at.z),
-        kind: EntityKind::Arrow { block, velocity, stuck, shooter: 1 },
+        kind: EntityKind::Arrow { block, velocity, stuck, shooter: 1, lodged: None },
     };
     let deer_at = Vec3::new(12.5, GROUND + Species::Deer.height() * 0.5, 9.5);
     let states = vec![
@@ -2282,7 +2282,7 @@ fn what_a_drawn_bow_and_a_loosed_arrow_look_like() {
         x: f64::from(at.x),
         y: f64::from(at.y),
         z: f64::from(at.z),
-        kind: EntityKind::Arrow { block, velocity, stuck, shooter: 1 },
+        kind: EntityKind::Arrow { block, velocity, stuck, shooter: 1, lodged: None },
     };
     let states = vec![
         arrow(61, Vec3::new(10.0, GROUND + 2.6, 9.5), [3.0, 30.0, 0.0], false, BLOCK_FLINT_ARROW),
@@ -2898,7 +2898,7 @@ fn what_an_arrow_looks_like_in_the_shade() {
         x: f64::from(at.x),
         y: f64::from(at.y),
         z: f64::from(at.z),
-        kind: EntityKind::Arrow { block: BLOCK_FLINT_ARROW, velocity, stuck, shooter: 1 },
+        kind: EntityKind::Arrow { block: BLOCK_FLINT_ARROW, velocity, stuck, shooter: 1, lodged: None },
     };
     let stick = |at: Vec3| EntityState {
         id: 61,

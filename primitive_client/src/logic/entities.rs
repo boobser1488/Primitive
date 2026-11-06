@@ -949,13 +949,20 @@ impl Entities {
             })
             .collect();
         for (id, entity) in &self.entities {
-            if let EntityKind::Arrow { block, velocity, stuck, .. } = entity.kind {
+            if let EntityKind::Arrow { block, velocity, stuck, lodged, .. } = entity.kind {
                 // A copy of a shot still drawn from its own flight.
                 if !stuck && self.copies.values().any(|copy| copy == id) {
                     continue;
                 }
-                let at = entity.drawn(now);
-                let velocity = Vec3::from_array(velocity);
+                // **In an animal: on the part it is in, as it is drawn**
+                // (`animal_model::arrow_in_drawn`) -- through its walk, its
+                // grazing, its turn and its death fall -- and where the
+                // snapshot says only while this client has no animal to put
+                // it on.
+                let (at, velocity) = match lodged.and_then(|l| self.in_animal_drawn(l, now)) {
+                    Some(drawn) => drawn,
+                    None => (entity.drawn(now), Vec3::from_array(velocity)),
+                };
                 seen.push(SeenArrow { at, velocity, block, stuck, own: false, turned: turned_over(block, at, velocity) });
             }
         }
@@ -982,6 +989,135 @@ impl Entities {
         let live: std::collections::HashSet<EntityId> = self.entities.keys().copied().collect();
         self.whistled.retain(|id| live.contains(id));
         passing
+    }
+
+    /// Where the arrow `lodged` in an animal is drawn this frame, point and
+    /// shaft: see `animal_model::arrow_in_drawn`. `None` if this client does
+    /// not have the animal.
+    fn in_animal_drawn(&self, lodged: primitive_shared::protocol::Lodged, now: Instant) -> Option<(DVec3, Vec3)> {
+        let entity = self.entities.get(&lodged.animal)?;
+        let EntityKind::Animal { species, .. } = entity.kind else { return None };
+        let (centre, yaw, motion) = self.animal_placed(lodged.animal, entity, now)?;
+        let (tip, shaft) = crate::logic::animal_model::arrow_in_drawn(
+            crate::logic::animal_model::parts(species),
+            species,
+            yaw,
+            motion,
+            lodged.offset,
+            lodged.heading,
+        )?;
+        Some((centre + tip.as_dvec3(), shaft))
+    }
+
+    /// The stuck arrows the snapshots sent, drawn where the snapshot puts
+    /// them -- the server's rigid place in the animal -- as every arrow in an
+    /// animal was drawn before `in_animal_drawn`: what a scenario measures
+    /// the old drawing by, beside the new, on the same frames.
+    #[cfg(test)]
+    pub(crate) fn arrows_as_sent(&self) -> Vec<SeenArrow> {
+        let now = self.now.unwrap_or_else(Instant::now);
+        self.entities
+            .values()
+            .filter_map(|entity| match entity.kind {
+                EntityKind::Arrow { block, velocity, stuck: true, .. } => {
+                    let (at, velocity) = (entity.drawn(now), Vec3::from_array(velocity));
+                    Some(SeenArrow { at, velocity, block, stuck: true, own: false, turned: 0.0 })
+                }
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// Every box of the animal `id` as this client draws it this frame, in
+    /// the world (`animal_model::drawn_boxes`): what a scenario holds an
+    /// arrow in it against.
+    #[cfg(test)]
+    pub(crate) fn animal_boxes(&self, id: EntityId) -> Option<Vec<[DVec3; 8]>> {
+        let entity = self.entities.get(&id)?;
+        let EntityKind::Animal { species, .. } = entity.kind else { return None };
+        let now = self.now.unwrap_or_else(Instant::now);
+        let (centre, yaw, motion) = self.animal_placed(id, entity, now)?;
+        let boxes = crate::logic::animal_model::drawn_boxes(crate::logic::animal_model::parts(species), species, yaw, motion);
+        Some(boxes.into_iter().map(|b| b.map(|v| centre + v.as_dvec3())).collect())
+    }
+
+    /// **Where an animal is drawn this frame, which way it faces and how it
+    /// moves**: what `build_meshes_as` hands the model, and what an arrow in
+    /// the animal is put on (`arrows_seen`) -- one answer for both, so the
+    /// arrow is on the body that is drawn and not on a second guess at it.
+    fn animal_placed(&self, id: EntityId, entity: &Entity, now: Instant) -> Option<(DVec3, f32, crate::logic::animal_model::Motion)> {
+        let EntityKind::Animal { species, growth, .. } = entity.kind else { return None };
+        let predicted = self.ridden.filter(|(ridden, _, _)| *ridden == id);
+        let centre = match predicted {
+            Some((_, feet, _)) => {
+                let size = primitive_shared::youth::size(primitive_shared::youth::from_wire(growth));
+                feet + DVec3::Y * f64::from(species.height() * size * 0.5)
+            }
+            None => entity.drawn(now),
+        };
+        // ...and its back held still under the eye that rides
+        // it (`animal_model::Motion::steady`).
+        let motion = match (predicted, self.ridden_gait) {
+            (Some(_), Some((_, _, speed))) => {
+                crate::logic::animal_model::Motion { steady: true, speed, ..entity.motion(now) }
+            }
+            (Some(_), None) => crate::logic::animal_model::Motion { steady: true, ..entity.motion(now) },
+            _ => entity.motion(now),
+        };
+        // **A body going down turns toward the carcass it is about
+        // to be.** The carcass is drawn in the middle of its cell,
+        // along the quarter its block lies on (`carcass`), and the
+        // body lies wherever and however it fell -- so
+        // without this the last frame of the fall and the first of
+        // the carcass were two animals, a hand's breadth and a
+        // quarter turn apart. Eased in with the roll, so it is part
+        // of going down rather than a jump at the end of it.
+        let (centre, yaw) = if motion.fallen > 0.0 {
+            let size = primitive_shared::youth::size(primitive_shared::youth::from_wire(growth));
+            let feet = centre.y - f64::from(species.height() * size * 0.5);
+            let cell = (centre.x.floor(), (feet + 0.01).floor(), centre.z.floor());
+            // ...along the quarter nearest the way it faced, which
+            // is where the server lays it unless a wall is in the
+            // way (`carcass::choose`): at most an eighth of a turn.
+            let yaw = entity.facing;
+            let lie = primitive_shared::carcass::lie_yaw(primitive_shared::carcass::nearest_quarter(yaw));
+            let turn = (lie - yaw + std::f32::consts::PI).rem_euclid(std::f32::consts::TAU) - std::f32::consts::PI;
+            let f = f64::from(motion.fallen);
+            (
+                DVec3::new(
+                    centre.x + (cell.0 + 0.5 - centre.x) * f,
+                    centre.y,
+                    centre.z + (cell.2 + 0.5 - centre.z) * f,
+                ),
+                yaw + turn * motion.fallen,
+            )
+        } else {
+            (centre, predicted.map_or(entity.facing, |(_, _, yaw)| yaw))
+        };
+        // **The flinch, where it was struck**: a head blow jerks
+        // the head side of the body round, a leg blow buckles it
+        // down, a blow on the body knocks it sideways. Moved
+        // here, as a whole, rather than in the model's joints:
+        // the models are being rebuilt voxel by voxel, and a
+        // jolt of the whole body reads at thirty blocks where a
+        // twitch of a leg would not.
+        let (centre, yaw) = match self.flinch_of(id, now) {
+            Some((part, t)) => {
+                use primitive_shared::injury::Part;
+                let k = (std::f32::consts::PI * t).sin();
+                let (sin, cos) = yaw.sin_cos();
+                let side = DVec3::new(f64::from(-sin), 0.0, f64::from(cos));
+                match part {
+                    Part::Head => (centre, yaw + 0.25 * k),
+                    Part::LeftLeg | Part::RightLeg | Part::LeftArm | Part::RightArm => {
+                        (centre - DVec3::Y * f64::from(0.08 * k), yaw)
+                    }
+                    Part::Torso => (centre + side * f64::from(0.07 * k), yaw),
+                }
+            }
+            None => (centre, yaw),
+        };
+        Some((centre, yaw, motion))
     }
 
     /// How far into its flinch an animal is, 0..1, and where it was struck.
@@ -1592,6 +1728,20 @@ impl Entities {
                     // have finished -- see `plays_from` -- and restarting
                     // from either end of it would be a jump.
                     e.previous = e.drawn(now);
+                    // **An arrow out of a dying animal and into its carcass
+                    // starts there**, not on a glide from where the server
+                    // last had it: the server holds an arrow still while
+                    // the body it is in falls (`arrows::Where::InAnimal`),
+                    // and it was drawn on the falling body, not there -- a
+                    // glide from the server's place was the arrow flying
+                    // back to where the animal had stood and down into the
+                    // carcass, in the tenth of a second the body is
+                    // replaced by the block.
+                    if matches!(e.kind, EntityKind::Arrow { lodged: Some(_), .. })
+                        && matches!(state.kind, EntityKind::Arrow { lodged: None, .. })
+                    {
+                        e.previous = current;
+                    }
                     // One interval of walking is finished, and the next
                     // one is however far this snapshot moves it.
                     // Horizontal only: falling is not walking, and a
@@ -2249,7 +2399,7 @@ impl Entities {
                         block_light,
                     );
                 }
-                EntityKind::Animal { species, growth, .. } => {
+                EntityKind::Animal { species, .. } => {
                     // Everything about the shape lives in a table -- see
                     // `logic::animal_model`, which is the one file to
                     // edit to change what an animal looks like. This arm
@@ -2261,77 +2411,8 @@ impl Entities {
                     // way the server places an animal by its middle. Its legs
                     // and head still run on the snapshots: they are how it
                     // moves, not where it is.
-                    let predicted = self.ridden.filter(|(ridden, _, _)| ridden == id);
-                    let centre = match predicted {
-                        Some((_, feet, _)) => {
-                            let size = primitive_shared::youth::size(primitive_shared::youth::from_wire(growth));
-                            feet + DVec3::Y * f64::from(species.height() * size * 0.5)
-                        }
-                        None => entity.drawn(now),
-                    };
+                    let Some((centre, yaw, motion)) = self.animal_placed(*id, entity, now) else { continue };
                     let (sky, block_light) = sampled_light(centre, light);
-                    // ...and its back held still under the eye that rides
-                    // it (`animal_model::Motion::steady`).
-                    let motion = match (predicted, self.ridden_gait) {
-                        (Some(_), Some((_, _, speed))) => {
-                            crate::logic::animal_model::Motion { steady: true, speed, ..entity.motion(now) }
-                        }
-                        (Some(_), None) => crate::logic::animal_model::Motion { steady: true, ..entity.motion(now) },
-                        _ => entity.motion(now),
-                    };
-                    // **A body going down turns toward the carcass it is about
-                    // to be.** The carcass is drawn in the middle of its cell,
-                    // along the quarter its block lies on (`carcass`), and the
-                    // body lies wherever and however it fell -- so
-                    // without this the last frame of the fall and the first of
-                    // the carcass were two animals, a hand's breadth and a
-                    // quarter turn apart. Eased in with the roll, so it is part
-                    // of going down rather than a jump at the end of it.
-                    let (centre, yaw) = if motion.fallen > 0.0 {
-                        let size = primitive_shared::youth::size(primitive_shared::youth::from_wire(growth));
-                        let feet = centre.y - f64::from(species.height() * size * 0.5);
-                        let cell = (centre.x.floor(), (feet + 0.01).floor(), centre.z.floor());
-                        // ...along the quarter nearest the way it faced, which
-                        // is where the server lays it unless a wall is in the
-                        // way (`carcass::choose`): at most an eighth of a turn.
-                        let yaw = entity.facing;
-                        let lie = primitive_shared::carcass::lie_yaw(primitive_shared::carcass::nearest_quarter(yaw));
-                        let turn = (lie - yaw + std::f32::consts::PI).rem_euclid(std::f32::consts::TAU) - std::f32::consts::PI;
-                        let f = f64::from(motion.fallen);
-                        (
-                            DVec3::new(
-                                centre.x + (cell.0 + 0.5 - centre.x) * f,
-                                centre.y,
-                                centre.z + (cell.2 + 0.5 - centre.z) * f,
-                            ),
-                            yaw + turn * motion.fallen,
-                        )
-                    } else {
-                        (centre, predicted.map_or(entity.facing, |(_, _, yaw)| yaw))
-                    };
-                    // **The flinch, where it was struck**: a head blow jerks
-                    // the head side of the body round, a leg blow buckles it
-                    // down, a blow on the body knocks it sideways. Moved
-                    // here, as a whole, rather than in the model's joints:
-                    // the models are being rebuilt voxel by voxel, and a
-                    // jolt of the whole body reads at thirty blocks where a
-                    // twitch of a leg would not.
-                    let (centre, yaw) = match self.flinch_of(*id, now) {
-                        Some((part, t)) => {
-                            use primitive_shared::injury::Part;
-                            let k = (std::f32::consts::PI * t).sin();
-                            let (sin, cos) = yaw.sin_cos();
-                            let side = DVec3::new(f64::from(-sin), 0.0, f64::from(cos));
-                            match part {
-                                Part::Head => (centre, yaw + 0.25 * k),
-                                Part::LeftLeg | Part::RightLeg | Part::LeftArm | Part::RightArm => {
-                                    (centre - DVec3::Y * f64::from(0.08 * k), yaw)
-                                }
-                                Part::Torso => (centre + side * f64::from(0.07 * k), yaw),
-                            }
-                        }
-                        None => (centre, yaw),
-                    };
                     crate::logic::animal_model::build(
                         species,
                         (centre - origin.as_dvec3()).as_vec3(),

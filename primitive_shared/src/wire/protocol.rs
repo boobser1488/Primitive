@@ -831,7 +831,14 @@ pub type PlayerId = u64;
 /// little differently -- and draw a raft's sea a ring out of step with
 /// the server's. An 88 client would read the seam's first byte as the end
 /// of the message.
-pub const PROTOCOL_VERSION: u32 = 89;
+///
+/// **90: where an arrow is in an animal** -- `EntityKind::Arrow::lodged`
+/// appended (`Lodged`): the animal and the point and shaft in its own frame,
+/// so the client draws the arrow on the part it is in as that part is drawn
+/// -- grazing, lying, turning, falling dead -- rather than where the server's
+/// rigid box put it. An 89 client would read the option's byte as the next
+/// entity's id.
+pub const PROTOCOL_VERSION: u32 = 90;
 
 /// The longest frame a server reads from a client once the line is sealed.
 ///
@@ -1945,15 +1952,50 @@ pub enum EntityKind {
     /// the fingers opened. `shooter` is so that client can recognise its own
     /// arrow when the server's copy arrives and let the server's take over.
     ///
-    /// `stuck` in an animal is the animal's id: the arrow is drawn where the
-    /// snapshot puts it, which the server keeps on the animal as it moves.
     /// Appended on fifty-eight.
+    ///
+    /// `lodged` is the animal it is in, and where in it (ninety): see
+    /// [`Lodged`]. `None` for an arrow in the air, in a block or in a
+    /// carcass.
     Arrow {
         block: BlockId,
         velocity: [f32; 3],
         stuck: bool,
         shooter: PlayerId,
+        lodged: Option<Lodged>,
     },
+}
+
+/// **An arrow in a living animal, in the animal's own frame**: which animal,
+/// where its point is from the animal's middle and which way its shaft
+/// points, both `(along, up, across)` in blocks with along toward the head --
+/// what the server keeps (`arrows::Where::InAnimal`), and never changes
+/// while the arrow is in it.
+///
+/// «Стрелы попадая в животное могут висеть в воздухе», and «когда животное
+/// со стрелой умирает ... стрелы телепортируются». The arrow used to be
+/// drawn where the snapshot put it: the server's middle of the animal and
+/// the server's facing, with the point turned rigidly with it. The animal
+/// is drawn by the client -- its facing eased, its head down to the grass,
+/// lying on its hip, a leg mid-stride, rolled onto its side as it dies --
+/// none of which the server knows, so an arrow in the head of a grazing
+/// deer stood in the air where the head would be if it were looking up,
+/// one in a resting deer a hand over its back, and through the whole death
+/// fall every arrow stayed where the animal had stood, to jump into the
+/// carcass when the block came. With the place in the animal on the wire,
+/// the client puts the arrow on the part it is in, as that part is drawn
+/// (`animal_model::ArrowAnchor`).
+///
+/// Rejected: **the client working the animal and the offset out** from the
+/// two positions it already has. An arrow a tick behind the animal it rides
+/// is a quarter of a block off at a run, two animals touching are two
+/// candidates, and a dying animal is not moved by the server at all -- the
+/// one thing every case needs is the one number the server already keeps.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct Lodged {
+    pub animal: EntityId,
+    pub offset: [f32; 3],
+    pub heading: [f32; 3],
 }
 
 /// One entity as sampled by the server on a given tick.

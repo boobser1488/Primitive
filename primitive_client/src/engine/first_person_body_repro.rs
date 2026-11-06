@@ -953,7 +953,7 @@ fn the_eye_s_hands_at_work() {
                         x: copy_at.x,
                         y: copy_at.y,
                         z: copy_at.z,
-                        kind: primitive_shared::protocol::EntityKind::Arrow { block: arrow, velocity: [v.0, v.1, v.2], stuck: false, shooter: 1 },
+                        kind: primitive_shared::protocol::EntityKind::Arrow { block: arrow, velocity: [v.0, v.1, v.2], stuck: false, shooter: 1, lodged: None },
                     };
                     entities.apply_snapshot(1, &[copy]);
                     entities.tick(0.0);

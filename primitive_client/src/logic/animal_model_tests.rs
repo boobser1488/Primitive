@@ -3191,3 +3191,84 @@ fn an_arrow_into_an_animal_stops_on_the_model_that_is_drawn_and_not_in_the_air_r
         );
     }
 }
+
+/// The rigid placement an arrow in an animal had before it was put on the
+/// part it is in: the point turned with the facing about the middle, as the
+/// server keeps it (`arrows::Where::InAnimal`).
+fn rigidly(offset: [f32; 3], yaw: f32) -> Vec3 {
+    let (sin, cos) = yaw.sin_cos();
+    Vec3::new(offset[0] * cos - offset[2] * sin, offset[1], offset[0] * sin + offset[2] * cos)
+}
+
+/// **An arrow in an animal is on the part it is in, in every pose the
+/// client draws.** «Стрелы попадая в животное могут висеть в воздухе.» An
+/// arrow in the middle of every box of every animal, put on the model
+/// standing, walking mid-stride, head down to the grass, lying, half way
+/// through its death fall and fallen: its point inside a drawn box each
+/// time. Standing, it is exactly where the server's rigid turn puts it, so
+/// the two frames agree; in every other pose that rigid turn is what left
+/// arrows in the air (counted here, and asserted to be most of them in the
+/// grazing head, so the test would notice if it stopped measuring anything).
+#[test]
+fn an_arrow_in_an_animal_rides_the_part_it_is_in_through_every_pose() {
+    let yaw = 0.7;
+    let mut rigid_off = 0;
+    let mut grazing_heads = (0, 0);
+    for &species in Species::ALL {
+        let Some(lumps) = primitive_shared::flesh::lumps(species) else { continue };
+        let poses = [
+            ("standing", Motion::default()),
+            ("walking", Motion { walked: 0.4, speed: species.walk_speed(), ..Motion::default() }),
+            ("grazing", Motion { head: head_carried(primitive_shared::protocol::Attitude::Feeding), ..Motion::default() }),
+            ("lying", Motion { lie: 1.0, ..Motion::default() }),
+            ("half fallen", Motion { fallen: 0.5, ..Motion::default() }),
+            ("fallen", Motion { fallen: 1.0, ..Motion::default() }),
+        ];
+        for (name, motion) in poses {
+            let boxes = drawn_boxes(parts(species), species, yaw, motion);
+            let outside = |p: Vec3| boxes.iter().map(|b| outside_box(b, p)).fold(f32::INFINITY, f32::min);
+            for lump in lumps {
+                let offset = lump.at.map(|v| v / 16.0);
+                let (tip, shaft) = arrow_in_drawn(parts(species), species, yaw, motion, offset, [0.0, 0.0, -1.0])
+                    .unwrap_or_else(|| panic!("a {} {name} has nothing to put an arrow on", species.name()));
+                assert!(
+                    outside(tip) < 0.01,
+                    "an arrow in a {} {name} at {offset:?} is drawn {:.3} off its body",
+                    species.name(),
+                    outside(tip)
+                );
+                assert!((shaft.length() - 1.0).abs() < 1e-3, "a shaft of length {}", shaft.length());
+                if name == "standing" {
+                    let rigid = rigidly(offset, yaw);
+                    assert!(
+                        tip.distance(rigid) < 0.02,
+                        "a standing {}'s arrow is at {tip} on the model and {rigid} by the server's turn",
+                        species.name()
+                    );
+                } else if outside(rigidly(offset, yaw)) > 1.0 / 16.0 {
+                    rigid_off += 1;
+                }
+                let head = parts(species).iter().any(|p| {
+                    p.gait == Gait::Head
+                        && (0..3).all(|i| {
+                            let model = [offset[2], offset[1], -offset[0]][i] / SCALE;
+                            (model - p.at[i]).abs() <= p.size[i] * 0.5
+                        })
+                });
+                if name == "grazing" && head {
+                    grazing_heads.0 += 1;
+                    if outside(rigidly(offset, yaw)) > 1.0 / 16.0 {
+                        grazing_heads.1 += 1;
+                    }
+                }
+            }
+        }
+    }
+    println!("[stuck arrows] placed rigidly, {rigid_off} arrows were off the body; in grazing heads {} of {}", grazing_heads.1, grazing_heads.0);
+    assert!(
+        grazing_heads.1 * 2 > grazing_heads.0,
+        "the rigid turn left only {} of {} arrows in grazing heads off the body: this test no longer measures the pose",
+        grazing_heads.1,
+        grazing_heads.0
+    );
+}
