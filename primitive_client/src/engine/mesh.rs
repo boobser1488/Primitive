@@ -8612,10 +8612,12 @@ pub(crate) fn mortar_moving(
     // the club again. It is a thing that moves and leans, so no face of it is
     // on the grid in the world anyway.
     //
-    // **Sandstone**, warm against the bowl's grey: a pestle of the same grey
-    // stone vanished into the bowl in every picture, and it is the thing
-    // that moves.
-    let pestle = textures.layer_for_face(t::BLOCK_SANDSTONE, crate::engine::texture::FACE_EAST);
+    // **Granite**, a stone with its own grain against the bowl's plain grey:
+    // a pestle of the bowl's own stone vanished into it in every picture, and
+    // it is the thing that moves. It was sandstone, warm and pale, and the
+    // owner read it as wood or bone ("пестик сделай из камня"); granite is
+    // what pestles were knocked out of, and it is stone at a glance.
+    let pestle = textures.layer_for_face(t::BLOCK_GRANITE, crate::engine::texture::FACE_EAST);
     // Its foot rests half a texel east of the middle, so leaning east its
     // shaft lies against the east rim and its handle stands out over it.
     let foot = [8.5 / 16.0 + pose.offset[0], floor / 16.0 + pose.offset[1], 8.0 / 16.0 + pose.offset[2]];

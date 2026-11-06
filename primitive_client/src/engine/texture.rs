@@ -584,14 +584,18 @@ pub const EXTRA_TEXTURES: &[&str] = &[
     // (`logic::item_parts`). They wore the ingot's icon, until the icon
     // was redrawn as a bar lying on the tools' lean (2026-11-06) and the
     // boxes' `uv`s, laid out against the old flat picture, landed on its
-    // transparent margin: the cast bar the models were tuned on is kept
-    // here under its own name, so an icon can change without moving a
+    // transparent margin. So each metal has a plate of itself to be cut
+    // from: every row of the flat bar the models were tuned on, carried out
+    // to both edges, so a face takes the colour it always took and no `uv`
+    // can land on air. It was the old bar itself, kept as `*_cast.png`, and
+    // the folder then showed every ingot twice, once upright ("белиберда");
+    // a plate is not an ingot, and an icon can change without moving a
     // single face of a model. Found by name, as the bronze above.
-    "metal/copper_cast.png",
-    "metal/tin_cast.png",
-    "metal/bronze_cast.png",
-    "metal/iron_cast.png",
-    "metal/steel_cast.png",
+    "metal/copper_metal.png",
+    "metal/tin_metal.png",
+    "metal/bronze_metal.png",
+    "metal/iron_metal.png",
+    "metal/steel_metal.png",
     // **A lump of rubble in the pack, in the fourteen rocks past the common
     // stone** (`ground::ROCKS[1..]`, in that order; the common stone's is its
     // row's own picture): made at load from that picture and the rock's face
