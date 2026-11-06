@@ -146,10 +146,37 @@ use std::cmp::Reverse;
 use std::collections::BinaryHeap;
 use std::sync::{Arc, Mutex, OnceLock};
 
-use super::catchments::{in_parallel, note_wait, Reach, Span, AROUND, JITTER, RIVER};
+use super::catchments::{in_parallel_on, note_wait, Reach, Span, AROUND, JITTER, RIVER};
 use super::valleys::{mid, reached, Piece, Valley};
 use super::scale::{Network, RiverOrder, EARTH_RIVERS};
 use super::{hash2, smoothstep, WorldGen, WorldKey, SEA_LEVEL};
+
+/// **How many threads a planet's great rivers are read on: every core.**
+///
+/// They were read on `catchments::build_threads` -- half the machine, the
+/// rest left to the chunk workers -- which is right for a drainage region,
+/// built while chunks of the regions already built are being made, and
+/// wrong here: the great rivers are a planet's, built once a process, and
+/// every chunk of it waits on them (`drainage`). A new world builds them
+/// with nothing else running, and a world reopened in a fresh game builds
+/// them under its first chunk, every chunk worker blocked on the answer.
+/// Measured on the Earth-sized globe, seed 4242, `--profile quick`, this
+/// four-core machine: see `CHANGELOG.md`, «Загрузка мира», for the before
+/// and after.
+fn great_river_threads() -> usize {
+    #[cfg(test)]
+    if let Some(threads) = GREAT_RIVER_THREADS.with(std::cell::Cell::get) {
+        return threads;
+    }
+    std::thread::available_parallelism().map_or(1, |n| n.get())
+}
+
+#[cfg(test)]
+thread_local! {
+    /// The threads `great_river_threads` answers on this thread, for the
+    /// test that holds one thread's rivers against every core's.
+    pub(super) static GREAT_RIVER_THREADS: std::cell::Cell<Option<usize>> = const { std::cell::Cell::new(None) };
+}
 
 /// The finest the great rivers' lattice is laid, in blocks: four of the
 /// networks' nodes, so a great river's link is never a link of theirs. And
@@ -443,7 +470,7 @@ impl WorldGen {
                 )
             })
             .collect();
-        let raw = in_parallel(&places, |&(x, z)| {
+        let raw = in_parallel_on(&places, great_river_threads(), |&(x, z)| {
             let gx = self.trunk_column(x, z);
             let gz = z.round() as i32;
             self.with_exact_slow_forgotten(gx, gz, || (self.broad_ground(gx, gz), self.polar_cap(gx, gz) >= ON_THE_CAP))
@@ -478,7 +505,7 @@ impl WorldGen {
                     .map(move |(d, next)| (index, d, next))
             })
             .collect();
-        let crossings = in_parallel(&pairs, |&(index, _, next)| {
+        let crossings = in_parallel_on(&pairs, great_river_threads(), |&(index, _, next)| {
             let ((ax, az), (bx, bz)) = (places[index], places[next]);
             let dx = (bx - ax + lapped / 2.0).rem_euclid(lapped) - lapped / 2.0;
             let s = 0.5 * (squash[index / columns as usize] + squash[next / columns as usize]);
@@ -689,7 +716,7 @@ impl WorldGen {
         let drawn: Vec<usize> = (0..nodes.len()).filter(|&i| nodes[i].drawn).collect();
         let wetness = {
             let nodes = &*nodes;
-            super::catchments::in_parallel(&drawn, |&i| {
+            super::catchments::in_parallel_on(&drawn, great_river_threads(), |&i| {
                 let n = nodes[i];
                 self.humidity(self.trunk_column(n.x, n.z), n.z.round() as i32)
             })

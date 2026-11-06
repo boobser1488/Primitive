@@ -1826,6 +1826,10 @@ impl primitive_shared::collider::Cells for World {
 #[path = "world_tests.rs"]
 mod tests;
 
+#[cfg(test)]
+#[path = "loading_tests.rs"]
+mod loading_tests;
+
 /// The file beside a planet world's save that holds where it is cut from
 /// the planet. See `laid_planet`.
 pub const ORIGIN_FILE: &str = "origin.txt";
