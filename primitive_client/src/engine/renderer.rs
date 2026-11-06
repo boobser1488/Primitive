@@ -3879,6 +3879,11 @@ impl ShadowPass<'_> {
     ///   on a stick.
     ///
     /// [`LightView::might_shade`]: crate::engine::shadow::LightView::might_shade
+    // Only the repro tools take a whole picture this way now: the frame
+    // draws through the patch forms, which take the whole picture
+    // themselves when there are no patches. Test-only, so the game
+    // build does not carry a method nothing in it calls.
+    #[cfg(test)]
     #[allow(clippy::too_many_arguments)]
     pub fn draw(
         &self,
@@ -3913,6 +3918,11 @@ impl ShadowPass<'_> {
     /// The same world into the near picture (`shadow::NearCache`), through
     /// `near_globals` -- the frame's globals with the near picture's camera
     /// in `shadow_view_proj`, which is all the casters read of them.
+    // Only the repro tools take a whole picture this way now: the frame
+    // draws through the patch forms, which take the whole picture
+    // themselves when there are no patches. Test-only, so the game
+    // build does not carry a method nothing in it calls.
+    #[cfg(test)]
     #[allow(clippy::too_many_arguments)]
     pub fn draw_near(
         &self,
