@@ -1377,6 +1377,40 @@ pub(crate) fn build_parts(
     vertices: &mut Vec<crate::engine::mesh::Vertex>,
     indices: &mut Vec<u32>,
 ) {
+    walk_posed(model, species, motion, |drawn| match drawn {
+        Drawn::Part { part, species, swing, pose, dressing, .. } => {
+            append_part_posed(part, species, centre, yaw, swing, pose, dressing, layers, light, vertices, indices);
+        }
+        Drawn::Tack { model, tack, grown_to, nod, pose } => {
+            append_tack(model, tack, grown_to, centre, yaw, nod, pose, layers, light, vertices, indices);
+        }
+    });
+}
+
+/// One thing `walk_posed` says is drawn: a box of the animal, swung and
+/// posed, or the tack on a horse.
+pub(crate) enum Drawn<'a> {
+    /// `index` is the part's place in the model the walk drew from (the
+    /// stallion's or the young one's, if it was one of those) -- `None` for
+    /// a box that is not the model's, the bird in a fox's jaws. `base` is
+    /// the box as the model has it and `part` as it is drawn: the same box
+    /// but for a shorn fleece, a fanned tail and a length of snake slid
+    /// across by its wave.
+    Part { index: Option<usize>, base: &'a Part, part: &'a Part, species: Species, swing: f32, pose: Pose, dressing: Dressing },
+    Tack { model: &'a [Part], tack: u8, grown_to: Option<f32>, nod: f32, pose: Pose },
+}
+
+/// **Every box of an animal as it is drawn this frame**, handed to `visit`
+/// in the order `build_parts` draws them: the one place a part's swing and
+/// the body's pose are worked out.
+///
+/// Its own function, and not `build_parts`, because an arrow in the animal
+/// has to be on the part it went into *as that part is drawn*
+/// (`arrow_in_drawn`): an arrow placed by a second copy of this arithmetic
+/// is an arrow in the head of a deer that a later change taught to graze
+/// differently, hanging where the head used to go. Generic over the visitor,
+/// so the drawing pays no call through a pointer for it.
+pub(crate) fn walk_posed(model: &[Part], species: Species, motion: Motion, mut visit: impl FnMut(Drawn<'_>)) {
     let Motion {
         walked,
         speed,
@@ -1663,7 +1697,8 @@ pub(crate) fn build_parts(
     // snake lying in the S it was drawn in -- and on the grid.
     let wave = |n: i8| SLITHER * pace * (walked * SLITHER_RATE - f32::from(n) * SLITHER_STEP).sin();
 
-    for part in model {
+    for (index, part) in model.iter().enumerate() {
+        let base = part;
         if !part.gait.shown_posed(wings_out, posed) {
             continue;
         }
@@ -1792,15 +1827,12 @@ pub(crate) fn build_parts(
             // nothing else does, and the files already say which is which.
             Gait::Still => secondary(part.name, age, phase, swing),
         };
-        append_part_posed(
-            part, species, centre, yaw, angle, pose, dressing, layers, light,
-            vertices, indices,
-        );
+        visit(Drawn::Part { index: Some(index), base, part, species, swing: angle, pose, dressing });
     }
 
     if tack &(TACK_SADDLE | TACK_BAGS | TACK_HALTER) != 0 {
         let grown_to = (youth > 0.0).then(|| primitive_shared::youth::size(1.0 - youth));
-        append_tack(model, tack, grown_to, centre, yaw, nod, pose, layers, light, vertices, indices);
+        visit(Drawn::Tack { model, tack, grown_to, nod, pose });
     }
 
     // **What a fox has in its jaws** (`horse::TACK_CARRYING`): a bundle of
@@ -1820,12 +1852,144 @@ pub(crate) fn build_parts(
                 pivot: muzzle.pivot,
                 ..PART
             };
-            append_part_posed(
-                &kill, Species::Fowl, centre, yaw, nod, pose, Dressing::Coat, layers, light,
-                vertices, indices,
-            );
+            visit(Drawn::Part { index: None, base: &kill, part: &kill, species: Species::Fowl, swing: nod, pose, dressing: Dressing::Coat });
         }
     }
+}
+
+/// How far back along its shaft the second point an arrow is turned by is,
+/// in blocks (`arrow_in_drawn`): far enough that a part's tuck, a fraction
+/// of a texel, cannot turn the shaft, and inside any arrow's length.
+const ARROW_BACK: f32 = 0.5;
+
+/// **Where an arrow in an animal is drawn, and which way its shaft points**:
+/// the point `offset` and the shaft's `heading` in the animal's frame
+/// (`protocol::Lodged`, `(along, up, across)` in blocks), put on the part
+/// they are in as that part is drawn this frame -- swung, nodded, turned on
+/// its neck, rolled over in the death fall -- and handed back about the
+/// animal's middle at `yaw`, in the world's axes.
+///
+/// **On the part, in the part's own frame.** The point is found in the box
+/// of the model it is in -- or, if it is in none, the box it is nearest --
+/// as a place in that box, its three corners' shares; the drawn box is then
+/// asked where that place went, by the same `posed_local_glancing` that put
+/// its corners there. A second point half a block back along the shaft goes
+/// the same way, and the line between them is the shaft: a leg that swings
+/// swings the arrow in it, and the head that goes down to the grass takes
+/// its arrow down with it.
+///
+/// Only the boxes drawn this frame are asked: an arrow in a gull's spread
+/// wing is in its folded wing once it has landed, not in the air where the
+/// spread one would be, and one in a sheep's fleece in its hide once it is
+/// shorn.
+///
+/// Rejected:
+/// * **The animal's middle and facing, the point turned rigidly with it**,
+///   which is what the server sends (`arrows::Where::InAnimal`): every pose
+///   the client draws and the server does not know -- the head down, a hip
+///   on the ground, the roll of the death fall -- left the arrow where the
+///   standing animal would have had it. «Стрелы висят в воздухе.»
+/// * **The server posing the arrow.** The stride, the nod, the eased head
+///   and the fall are the client's drawing, worked out from the snapshots;
+///   the server would need the whole of `walk_posed` and a clock per client
+///   to place a shaft a client already knows how to.
+pub(crate) fn arrow_in_drawn(
+    model: &[Part],
+    species: Species,
+    yaw: f32,
+    motion: Motion,
+    offset: [f32; 3],
+    heading: [f32; 3],
+) -> Option<(Vec3, Vec3)> {
+    // Into the model's frame and its sixteenths: x across, y up, and the
+    // model faces -Z, so z is minus along.
+    let to_model = |v: [f32; 3]| Vec3::new(v[2], v[1], -v[0]) / SCALE;
+    let tip = to_model(offset);
+    let back = tip - to_model(heading).normalize_or_zero() * (ARROW_BACK / SCALE);
+    // A point as a place in a box: the share of each side, nought to one
+    // inside it, the inverse of `posed_local_glancing`'s own turn (`Part::turn`).
+    let place = |part: &Part, p: Vec3| {
+        let d = p - Vec3::from(part.at);
+        let (sin, cos) = part.turn.sin_cos();
+        let o = Vec3::new(d.x * cos - d.z * sin, d.y, d.z * cos + d.x * sin);
+        let size = Vec3::from(part.size) + Vec3::splat(SEAM_BITE);
+        o / size + Vec3::splat(0.5)
+    };
+    // The deepest box found so far: how far outside it the tip is and how
+    // central (the score), the part as posed, and the tip's and the back's
+    // places in it.
+    struct Deepest {
+        score: (f32, f32),
+        part: Part,
+        swing: f32,
+        pose: Pose,
+        tip: Vec3,
+        back: Vec3,
+    }
+    let mut best: Option<Deepest> = None;
+    walk_posed(model, species, motion, |drawn| {
+        let Drawn::Part { index: Some(_), base, part, swing, pose, .. } = drawn else { return };
+        let at = place(base, tip);
+        // How far outside the box it is, in sixteenths, and how far from its
+        // middle as a share of the half-side: the box it is deepest in, of
+        // those it is in at all.
+        let size = Vec3::from(base.size);
+        let off = (at - Vec3::splat(0.5)).abs();
+        let outside = ((off - Vec3::splat(0.5)).max(Vec3::ZERO) * size).max_element();
+        let central = (off * 2.0).max_element();
+        let score = (outside, central);
+        if best.as_ref().is_none_or(|b| score < b.score) {
+            best = Some(Deepest { score, part: *part, swing, pose, tip: at, back: place(base, back) });
+        }
+    });
+    let Deepest { part, swing, pose, tip, back, .. } = best?;
+    let (sin, cos) = yaw.sin_cos();
+    let world = |corner: Vec3| {
+        let v = (posed_local_glancing(&part, corner.to_array(), swing, pose.roll, pose.pitch, (pose.glance, pose.neck, pose.going))
+            - pose.shift)
+            * pose.scale;
+        // The model's front (-Z) to the yaw's +X, as `push_posed_box` turns it.
+        let (fx, fz) = (-v.z, v.x);
+        Vec3::new(fx * cos - fz * sin, v.y, fx * sin + fz * cos)
+    };
+    let (tip, back) = (world(tip), world(back));
+    Some((tip, (tip - back).normalize_or_zero()))
+}
+
+/// **Every box of an animal as it is drawn**, its eight corners
+/// (`corner_bits`) about the animal's middle at `yaw`, in the world's axes:
+/// what a scenario measures an arrow against, from the walk that draws it.
+#[cfg(test)]
+pub(crate) fn drawn_boxes(model: &[Part], species: Species, yaw: f32, motion: Motion) -> Vec<[Vec3; 8]> {
+    let (sin, cos) = yaw.sin_cos();
+    let mut boxes = Vec::new();
+    walk_posed(model, species, motion, |drawn| {
+        if let Drawn::Part { part, swing, pose, .. } = drawn {
+            boxes.push(placed_corners(part, swing, pose).map(|v| {
+                let (fx, fz) = (-v.z, v.x);
+                Vec3::new(fx * cos - fz * sin, v.y, fx * sin + fz * cos)
+            }));
+        }
+    });
+    boxes
+}
+
+/// How far `point` is outside the box `corners` (`drawn_boxes`), in blocks:
+/// nought inside it. The box's three edges from its first corner are its
+/// axes -- a posed box is a turned one, and a tucked one is a hair short of
+/// square, which is far under anything this is asked to tell apart.
+#[cfg(test)]
+pub(crate) fn outside_box(corners: &[Vec3; 8], point: Vec3) -> f32 {
+    let o = corners[0];
+    let d = point - o;
+    let mut out = 0.0f32;
+    for edge in [corners[1] - o, corners[2] - o, corners[4] - o] {
+        let length = edge.length().max(1e-6);
+        let along = d.dot(edge) / length;
+        let past = (-along).max(along - length).max(0.0);
+        out = out.hypot(past);
+    }
+    out
 }
 
 /// A model at `size` of itself, every face on the texel grid.

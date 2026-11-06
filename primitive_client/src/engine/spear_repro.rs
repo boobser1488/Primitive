@@ -179,7 +179,7 @@ fn the_spear_held_thrown_and_stuck() {
         x: f64::from(at.x),
         y: f64::from(at.y),
         z: f64::from(at.z),
-        kind: EntityKind::Arrow { block, velocity, stuck, shooter: 2 },
+        kind: EntityKind::Arrow { block, velocity, stuck, shooter: 2, lodged: None },
     };
     let settle = |states: &[EntityState]| {
         let mut entities = Entities::default();

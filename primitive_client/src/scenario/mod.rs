@@ -152,6 +152,10 @@ mod tests;
 // server seeing the same blow. See `combat_tests`.
 #[cfg(test)]
 mod combat_tests;
+// Arrows in a deer carried on its drawn body while it runs, through its
+// death fall and into its carcass. See `stuck_arrow_tests`.
+#[cfg(test)]
+mod stuck_arrow_tests;
 // The planet's date line: a walk, a throw and a ride over it, and two
 // players either side of it. See `planet_tests`.
 #[cfg(test)]
