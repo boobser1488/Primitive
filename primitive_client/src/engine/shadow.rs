@@ -1204,7 +1204,7 @@ impl Spare {
     /// grown by the main picture's pad, which is more than the near one's.
     fn note(&mut self, rect: [f64; 4]) {
         if let Some(near) = &mut self.near {
-            if let Some(inner) = near.drawn.from_main(rect, self.drawn.resolution) {
+            if let Some(inner) = near.drawn.main_rect_in(rect, self.drawn.resolution) {
                 note_in_strips(&mut near.pieces, &mut near.dirty, inner);
             }
         }
@@ -1964,7 +1964,7 @@ impl NearDrawn {
 
     /// A clip rectangle of the main picture as one of this near picture,
     /// cut to it -- or `None` if none of it is in it.
-    fn from_main(&self, rect: [f64; 4], resolution: u32) -> Option<[f64; 4]> {
+    fn main_rect_in(&self, rect: [f64; 4], resolution: u32) -> Option<[f64; 4]> {
         let scale = self.scale(resolution);
         let [x0, y0, x1, y1] = [
             (rect[0] - self.centre[0]) * scale,
