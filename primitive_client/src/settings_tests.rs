@@ -333,6 +333,20 @@ fn every_preset_names_a_shadow_resolution_the_row_can_show() {
     }
 }
 
+/// **The shine is ULTRA's, and never a phone's** (`engine::shine`): the
+/// owner's line, and a file from before the row is the frame it drew.
+#[test]
+fn only_ultra_turns_the_block_shine_on_and_a_phone_never_does() {
+    use crate::settings::Preset;
+    for preset in Preset::CHOOSABLE {
+        let expected = preset == Preset::Ultra && !cfg!(target_os = "android");
+        assert_eq!(preset.graphics().block_shine, expected, "{preset:?}");
+    }
+    assert!(!ClientSettings::default().block_shine, "a fresh file shines");
+    let old: ClientSettings = toml::from_str("username = \"Ada\"").expect("a settings file from before the row");
+    assert!(!old.block_shine, "a file from before the row shines");
+}
+
 fn test_world() -> crate::logic::worlds::World {
     crate::logic::worlds::World {
         name: "Test".to_string(),

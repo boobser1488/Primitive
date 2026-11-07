@@ -43,7 +43,8 @@
 //! across the loaded world; `FRAME_BENCH_ANIMAL=1` has an animal moving in
 //! the world on every frame (`Scene::entities_moved`), which is what retakes
 //! the shadow picture for it. `[gpu] worst` is the slowest frame's GPU time,
-//! the one a player feels as the jump.
+//! the one a player feels as the jump. `FRAME_BENCH_SHINY=all` prices the
+//! block shine (`engine::shine`) at its dearest: every face shining.
 
 use super::*;
 use crate::engine::mesh::{build_mesh, MeshBuffers, Neighbourhood};
@@ -138,6 +139,9 @@ fn frame_bench() {
     graphics.set_fire_shadows(settings.fire_shadows);
     graphics.set_heat_haze(crate::engine::opt::heat_haze().map_or(settings.heat_haze, |strength| strength > 0.0));
     graphics.set_sun_effects(crate::engine::opt::sun_effects(settings.sun_effects));
+    // The row, or `PRIMITIVE_OPT_BLOCK_SHINE` over it (`opt::block_shine`):
+    // the shine's price is a run with it and a run without.
+    graphics.set_block_shine(settings.block_shine);
     for line in graphics.adapter_lines() {
         println!("[bench] {line}");
     }
@@ -192,7 +196,40 @@ fn frame_bench() {
         season: Some(primitive_shared::season::Season::at(world_days)),
         year: crate::engine::opt::seasons().then(|| crate::engine::year::YearKey::at(world_days)),
     };
-    let layers = graphics.textures.face_layers();
+    let mut layers = graphics.textures.face_layers();
+    // **`FRAME_BENCH_SHINY=grass|stone|all`: that block's faces shine as ice
+    // does** (`engine::shine`), for the shine's price where it is dearest --
+    // the ground of the whole loaded world drawn again and marched, where a
+    // real world shines on a frozen lake or a few plates. An upper bound, and
+    // named as one.
+    // `=all` is every terrain layer: every face of every chunk in reach
+    // marched, the ceiling no world can reach -- a meadow's tops wear the
+    // year's turn of the grass, not the grass's own layer, so `grass` alone
+    // prices less than it says.
+    if let Some(block) = std::env::var("FRAME_BENCH_SHINY").ok().and_then(|name| match name.trim() {
+        "grass" => Some(Some(primitive_shared::types::BLOCK_GRASS)),
+        "stone" => Some(Some(primitive_shared::types::BLOCK_STONE)),
+        "all" => Some(None),
+        _ => None,
+    }) {
+        let mut table = crate::engine::shine::published();
+        let wanted: Vec<u32> = match block {
+            Some(block) => [crate::engine::texture::FACE_TOP, crate::engine::texture::FACE_EAST]
+                .map(|face| layers.layer_for_face(block, face))
+                .to_vec(),
+            None => (1..crate::engine::mesh::MAX_TEXTURE_LAYERS).collect(),
+        };
+        for layer in wanted {
+            if !table.iter().any(|(at, _)| *at == layer) {
+                table.push((layer, crate::engine::shine::ICE));
+            }
+        }
+        let shiny: Vec<u32> = table.iter().map(|(layer, _)| *layer).collect();
+        crate::engine::shine::publish(table);
+        layers = layers.shining_for_test(&shiny);
+        graphics.rebuild_look();
+        println!("[bench] {block:?} shines as ice: {} layers", shiny.len());
+    }
     let mut cache = Neighbourhood::default();
     let (mut fill_ms, mut build_ms, mut upload_ms) = (Vec::new(), Vec::new(), Vec::new());
     let mut meshed = 0usize;
@@ -232,6 +269,11 @@ fn frame_bench() {
         upload_ms.push(started.elapsed().as_secs_f32() * 1000.0);
         meshed += 1;
     }
+    println!(
+        "[bench] block shine {}, {} chunks marked to shine",
+        if crate::engine::opt::block_shine_drawn() { "drawn" } else { "off" },
+        graphics.chunk_meshes.values().filter(|mesh| mesh.shines).count()
+    );
     println!(
         "[mesh] {meshed} chunks: fill {} ms, build {} ms, upload {} ms a chunk",
         summary(&mut fill_ms),

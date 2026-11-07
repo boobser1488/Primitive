@@ -88,6 +88,9 @@ pub struct GpuMesh {
     /// Whether the leaves go out with the solid pass rather than the
     /// cut-out one: `mesh::MeshBuffers::leaves_solid`, carried as built.
     pub leaves_solid: bool,
+    /// Whether the chunk is drawn again for the shine:
+    /// `mesh::MeshBuffers::shines`, carried as built.
+    pub shines: bool,
     /// The seven groups inside the solid range, by the direction they
     /// look -- `mesh::MeshBuffers::solid_groups`, so that
     /// `solid_ranges_facing` can leave out the ones the camera is
@@ -531,6 +534,10 @@ struct LookPipelines {
     /// The world mirrored in the water, solid and cut-out, from the
     /// terrain's module at one sample: at the Full step.
     mirror_pipelines: Option<(wgpu::RenderPipeline, wgpu::RenderPipeline)>,
+    /// Ice and worked metal mirroring the screen's copy (`engine::shine`),
+    /// from the terrain's module over the water's layout: only while the row
+    /// БЛЕСК БЛОКОВ is on and the water's step copies the screen.
+    shine_pipeline: Option<wgpu::RenderPipeline>,
     /// The clouds marched into their small picture (`engine::clouds`),
     /// from the sky's module: where the volume is drawn.
     cloud_march: Option<crate::engine::clouds::CloudPipelines>,
@@ -552,6 +559,7 @@ impl LookPipelines {
         clouds: Option<&crate::engine::clouds::CloudLayouts>,
     ) -> Self {
         let reflections = crate::engine::opt::water_reflections();
+        let shine = crate::engine::opt::block_shine_drawn();
         // Compiled for the step. At Simple `specialise` hands back the
         // file's own text, borrowed, so these are the modules the game
         // compiled before the setting existed.
@@ -561,9 +569,18 @@ impl LookPipelines {
             // back when it has nothing to change: the lighting step, the
             // atlas split, and the terrain's mip bias. At the defaults all
             // three borrow and this is the file's own text.
-            source: wgpu::ShaderSource::Wgsl(crate::engine::opt::specialise(
-                atlas.specialise(lighting.specialise(include_str!("shader.wgsl"))),
-            )),
+            //
+            // A fourth, before the split, when the shine is drawn: its entry
+            // point appended (`shine::specialise`), whose one fetch from the
+            // atlas the split then rewrites with every other. Off, it borrows
+            // too.
+            source: wgpu::ShaderSource::Wgsl(crate::engine::opt::specialise(atlas.specialise(
+                crate::engine::shine::specialise(
+                    lighting.specialise(include_str!("shader.wgsl")),
+                    shine,
+                    &crate::engine::shine::published(),
+                ),
+            ))),
         });
 
         // Terrain, with a fragment shader that cannot discard, so the
@@ -970,6 +987,8 @@ impl LookPipelines {
             .draws_the_mirror()
             .then(|| crate::engine::reflection::mirror_pipelines(device, &chunk_shader, chunk_pipeline_layout, config.format));
         let cloud_march = clouds.map(|layouts| layouts.pipelines(device, &sky_shader));
+        let shine_pipeline =
+            shine.then(|| crate::engine::shine::pipeline(device, &chunk_shader, water_layout, config.format, multisample));
 
         Self {
             chunk_pipeline,
@@ -987,6 +1006,7 @@ impl LookPipelines {
             outline,
             sky_dome_pipeline,
             mirror_pipelines,
+            shine_pipeline,
             cloud_march,
         }
     }
@@ -1718,6 +1738,8 @@ pub struct GraphicsState {
     /// See `LookPipelines::sky_dome_pipeline` and `mirror_pipelines`.
     sky_dome_pipeline: Option<wgpu::RenderPipeline>,
     mirror_pipelines: Option<(wgpu::RenderPipeline, wgpu::RenderPipeline)>,
+    /// See `LookPipelines::shine_pipeline`.
+    shine_pipeline: Option<wgpu::RenderPipeline>,
     /// The sun's shadow map and the pipelines that draw and read it, or
     /// `None` -- the default -- when the player has not asked for
     /// shadows. See `engine::shadow`.
@@ -3063,6 +3085,7 @@ impl GraphicsState {
             outline,
             sky_dome_pipeline,
             mirror_pipelines,
+            shine_pipeline,
             cloud_march: cloud_march_pipeline,
         } = LookPipelines::new(
             &device,
@@ -3279,6 +3302,7 @@ impl GraphicsState {
             reflection,
             sky_dome_pipeline,
             mirror_pipelines,
+            shine_pipeline,
             // Off until `set_shadows` says otherwise, which the frame
             // loop does from the settings straight after this returns.
             shadows: None,
@@ -3704,6 +3728,17 @@ impl GraphicsState {
         }
     }
 
+    /// Turns the shine of ice and worked metal on or off (`engine::shine`),
+    /// the same way: its entry point is in the shader only while it is on.
+    /// A water step that stops copying the screen takes it away too, through
+    /// `set_water_reflections`, which builds the look again and asks
+    /// `opt::block_shine_drawn` afresh.
+    pub fn set_block_shine(&mut self, on: bool) {
+        if crate::engine::opt::set_block_shine(on) {
+            self.rebuild_look();
+        }
+    }
+
     /// Sets what the water reflects (`water::Reflections`), the same way: a
     /// constant in the shader, so a step down is arithmetic taken out rather
     /// than skipped.
@@ -3780,6 +3815,7 @@ impl GraphicsState {
         self.cloud_march_pipeline = look.cloud_march;
         self.sky_dome_pipeline = look.sky_dome_pipeline;
         self.mirror_pipelines = look.mirror_pipelines;
+        self.shine_pipeline = look.shine_pipeline;
         self.chunk_pipeline = look.chunk_pipeline;
         self.transparent_pipeline = look.transparent_pipeline;
         self.crack_pipeline = look.crack_pipeline;
@@ -4780,6 +4816,7 @@ impl GraphicsState {
             sprite_end: buffers.sprite_end.min(count),
             twig_from: buffers.twig_from.min(count),
             leaves_solid: buffers.leaves_solid,
+            shines: buffers.shines,
             solid_groups: buffers.solid_groups.map(|end| end.min(count)),
             up_faces_from: buffers.up_faces_from,
             down_faces_to: buffers.down_faces_to,
@@ -6657,6 +6694,41 @@ impl GraphicsState {
                     timestamp_writes: None,
                     occlusion_query_set: None,
                 });
+
+                // --- the shine (`engine::shine`) ---
+                //
+                // Straight after the copy, so the ice and the metal mirror
+                // the world it holds and the water is blended over them as
+                // over the bed. The chunks that hold a shiny picture, near
+                // enough to show one (`shine::REACH`), over their own depth;
+                // every other face of them is thrown away in `fs_shine`'s
+                // first instructions. The solid range and the cut-out one
+                // after it, because ice is drawn with the leaves
+                // (`types::is_cutout`); whole, as the mirror draws it:
+                // the faces the eye's groups leave out are culled anyway, and
+                // the chunks are few.
+                if let Some(shine) = self.shine_pipeline.as_ref().filter(|_| !params.speck_hunt) {
+                    let reach = crate::engine::shine::REACH * crate::engine::shine::REACH;
+                    let mut bound = false;
+                    for (slot, (distance, _, mesh, _)) in draw_order.iter().enumerate() {
+                        let end = mesh.leaf_end;
+                        if !mesh.shines || end == 0 || *distance > reach {
+                            continue;
+                        }
+                        if !bound {
+                            pass.set_pipeline(shine);
+                            pass.set_bind_group(0, &self.globals_bind_group, &[]);
+                            pass.set_bind_group(1, &self.texture_bind_group, &[]);
+                            pass.set_bind_group(2, &self.reflection.bind_group, &[]);
+                            pass.set_vertex_buffer(0, self.arena.vertex_buffer.slice(..));
+                            pass.set_vertex_buffer(1, self.chunk_offsets.slice(..));
+                            pass.set_index_buffer(self.arena.index_buffer.slice(..), wgpu::IndexFormat::Uint32);
+                            bound = true;
+                        }
+                        pass.draw_indexed(mesh.indices(0, end), mesh.base_vertex(), instance(slot));
+                        draw_calls += 1;
+                    }
+                }
             }
 
             // --- transparent pass ---
@@ -8022,6 +8094,12 @@ mod resolution_scale;
 #[cfg(test)]
 #[path = "water_repro.rs"]
 pub(crate) mod water_repro;
+
+/// Ice, metal and a polished floor with the shine off and on, at noon and at
+/// sunset (`engine::shine`). A child for the reason `lod_repro` is.
+#[cfg(test)]
+#[path = "block_shine_repro.rs"]
+mod block_shine_repro;
 
 #[cfg(test)]
 #[path = "surfacing_repro.rs"]
