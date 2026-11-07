@@ -864,6 +864,7 @@ impl<'a> Rig<'a> {
                         redraw: true,
                         patches: Vec::new(),
                         swapped: false,
+                        near_swap: None,
                         spare: None,
                     }
                 }

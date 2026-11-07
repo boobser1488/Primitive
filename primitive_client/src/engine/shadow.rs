@@ -86,10 +86,11 @@ use glam::{DMat4, DVec3, Mat4, Vec3};
 /// this game runs on renders and compares.
 pub const FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
 
-/// What the sun's picture and its spare are made for: drawn into and read.
-/// **And copied out, in tests only**, so that a spare taken in strips can
-/// be held texel for texel against the picture taken whole
-/// (`the_next_step_taken_in_strips_is_the_picture_taken_whole`); the
+/// What the sun's pictures and their spares -- main and near -- are made
+/// for: drawn into and read. **And copied out, in tests only**, so that a
+/// spare taken in strips can be held texel for texel against the picture
+/// taken whole (`the_next_step_taken_in_strips_is_the_picture_taken_whole`,
+/// `the_next_step_s_near_picture_taken_in_strips_is_the_one_taken_whole`); the
 /// game's texture carries no usage it has no use for.
 const PICTURE_USAGE: wgpu::TextureUsages = if cfg!(test) {
     wgpu::TextureUsages::RENDER_ATTACHMENT.union(wgpu::TextureUsages::TEXTURE_BINDING).union(wgpu::TextureUsages::COPY_SRC)
@@ -1004,8 +1005,41 @@ impl LightView {
 /// pictures), and every moving caster where it stands now -- the strips
 /// are drawn **without** the moving casters, so a boar that crossed the
 /// picture while it was being assembled is not in it in three places.
-/// The near picture is placed in the main one's axes and is retaken whole
-/// on that frame, as on any step.
+///
+/// **The near picture, taken ahead** ([`set_near_spare`](Self::set_near_spare)).
+/// The near picture ([`NearCache`]) is placed in the main one's axes, so a
+/// new step is a new near picture too, and with the main one swapped in
+/// it was still retaken whole on the swap frame -- 10-12 ms at ULTRA in
+/// `frame_bench`'s wood, which made that frame the worst one left. So the
+/// near picture of the next step is taken ahead beside the main one: into
+/// a second near texture, in the same [`SPARE_PIECES`] strips on the same
+/// frames, through the spare's camera narrowed about the eye as
+/// `NearCache::plan` narrows the picture's (its centre in whole near
+/// texels of the spare's axes). On the swap the two near textures change
+/// places with the two main ones (`Plan::near_swap`,
+/// `ShadowMap::swap_near_spare`), the near cache adopts the spare's centre
+/// (`NearCache::adopt`), and the near picture is patched where the main
+/// one is -- every moving caster, the player's own figure among them, and
+/// the chunks that changed under strips already drawn -- plus the chunks
+/// that changed under its own strips, which the main spare's list need not
+/// hold (a near strip is not the main strip of the same number). Started
+/// again when the eye walks [`NEAR_RECENTRE`] from its centre while it is
+/// assembled, since the swap would refuse it; not finished by the swap, it
+/// is the whole near picture on that frame, as before.
+///
+/// Rejected for the near picture: **copying the near spare in** rather
+/// than swapping (64 MB read and written on the frame meant to be cheap,
+/// as for the main one); **drawing its strips on the frames between the
+/// main strips** (at sixty frames a second a step has fifteen frames and
+/// the main strips take eight of the first eleven -- there are not eight
+/// more, and the late quarter is kept for a slow frame); **holding the
+/// swap for an unfinished near spare** (the rest of its strips on the
+/// held frame is no cheaper than the whole near picture on the swap
+/// frame, and the sun a frame late besides); **one picture's worth of
+/// near casters patched in place on the swap**, the near picture kept in
+/// the old axes -- every receiver reads the near picture through the main
+/// one's clip coordinates (`near_place` in `shader.wgsl`), and a near
+/// picture in the old step's axes is every near shadow off by the step.
 ///
 /// What it does when it cannot help:
 ///
@@ -1055,6 +1089,9 @@ pub struct ShadowCache {
     spare_on: bool,
     /// The next step as far as it has been taken.
     spare: Option<Spare>,
+    /// Whether the map has a near spare beside the spare
+    /// ([`set_near_spare`](Self::set_near_spare)): off where nobody said.
+    near_spare_on: bool,
     /// Which way the sun's steps go, +1 or -1, learned from the last step it
     /// took one at a time; 0 until it has, and then there is no spare.
     heading: i64,
@@ -1094,6 +1131,14 @@ pub fn spare_wanted(resolution: u32) -> bool {
     !cfg!(target_os = "android") && resolution >= SPARE_FROM_RESOLUTION && crate::engine::opt::sun_spare()
 }
 
+/// Whether a map of `resolution` texels a side takes the near picture of
+/// the next step ahead too (`ShadowCache`, "The near picture, taken
+/// ahead"): wherever there is a main spare, unless
+/// `PRIMITIVE_OPT_NEAR_SPARE=0`. Another 64 MB at a near picture of 4096.
+pub fn near_spare_wanted(resolution: u32) -> bool {
+    spare_wanted(resolution) && crate::engine::opt::near_spare()
+}
+
 /// The next step's picture, as far as it has been taken.
 #[derive(Debug, Clone)]
 struct Spare {
@@ -1105,6 +1150,39 @@ struct Spare {
     /// What changed in strips already drawn, in its own clip rectangles:
     /// taken again on the frame it becomes the picture.
     dirty: Vec<[f64; 4]>,
+    /// Its near picture, as far as it has been taken: see `ShadowCache`,
+    /// "The near picture, taken ahead".
+    near: Option<NearSpare>,
+}
+
+/// The next step's near picture, as far as it has been taken.
+#[derive(Debug, Clone)]
+struct NearSpare {
+    /// Where it is in the spare's clip x and y, as `NearCache` keeps it.
+    drawn: NearDrawn,
+    /// The eye it was placed round, world coordinates: what its strips
+    /// cull the casters below the lowest receiver by -- one eye for every
+    /// strip, so the strips are one picture and not eight frames' worth.
+    eye: DVec3,
+    /// How many strips are in it, from the top, and what changed in them
+    /// since, in its own clip rectangles: as for [`Spare`].
+    pieces: u32,
+    dirty: Vec<[f64; 4]>,
+}
+
+/// Something changed under `rect` of a picture taken in strips, `pieces`
+/// of which are drawn: kept for the swap if a strip already drawn holds
+/// any of it, and too many start the strips again.
+fn note_in_strips(pieces: &mut u32, dirty: &mut Vec<[f64; 4]>, rect: [f64; 4]) {
+    let edge = 1.0 - 2.0 * f64::from(*pieces) / f64::from(SPARE_PIECES);
+    if rect[3] < edge {
+        return;
+    }
+    dirty.push([rect[0], rect[1].max(edge), rect[2], rect[3]]);
+    if dirty.len() > MAX_PATCHES {
+        *pieces = 0;
+        dirty.clear();
+    }
 }
 
 /// Strip `k` of the spare (of [`SPARE_PIECES`]), from the top, as a clip
@@ -1120,16 +1198,17 @@ impl Spare {
     /// Something changed under `rect` (its own clip): kept for the swap if
     /// a strip already drawn holds any of it. Too many, and the strips start
     /// again.
+    ///
+    /// Its near picture's too, where its own strips hold any of it: the
+    /// rectangle is the main spare's, scaled into the near one's clip --
+    /// grown by the main picture's pad, which is more than the near one's.
     fn note(&mut self, rect: [f64; 4]) {
-        let edge = 1.0 - 2.0 * f64::from(self.pieces) / f64::from(SPARE_PIECES);
-        if rect[3] < edge {
-            return;
+        if let Some(near) = &mut self.near {
+            if let Some(inner) = near.drawn.main_rect_in(rect, self.drawn.resolution) {
+                note_in_strips(&mut near.pieces, &mut near.dirty, inner);
+            }
         }
-        self.dirty.push([rect[0], rect[1].max(edge), rect[2], rect[3]]);
-        if self.dirty.len() > MAX_PATCHES {
-            self.pieces = 0;
-            self.dirty.clear();
-        }
+        note_in_strips(&mut self.pieces, &mut self.dirty, rect);
     }
 }
 
@@ -1139,11 +1218,39 @@ impl Spare {
 pub struct SparePlan {
     /// The next step's camera.
     pub view: LightView,
-    /// Its strips to draw, as clip rectangles of it.
+    /// Its strips to draw, as clip rectangles of it. Empty on a frame that
+    /// draws only strips of its near picture (`near`), which catches up
+    /// after it was started again.
     pub pieces: Vec<[f32; 4]>,
     /// Its centre, world coordinates: what the pass culls the casters
     /// below by, as the eye is for the picture itself.
     pub centre: DVec3,
+    /// The strips of its near picture this frame draws, if any.
+    pub near: Option<NearSparePlan>,
+}
+
+/// The strips of the next step's near picture this frame draws: see
+/// `ShadowCache`, "The near picture, taken ahead".
+#[derive(Debug, Clone)]
+pub struct NearSparePlan {
+    /// The near picture's camera: the spare's, narrowed about its centre.
+    pub view: LightView,
+    /// Its strips, as clip rectangles of it.
+    pub pieces: Vec<[f32; 4]>,
+    /// The eye it was placed round, world coordinates.
+    pub eye: DVec3,
+}
+
+/// **The near picture taken ahead, become the near picture**: what the
+/// near cache adopts on the swap frame (`NearCache::adopt`), and what is
+/// taken again in it that its strips did not hold -- the chunks that
+/// changed under strips already drawn, as clip rectangles of it. The
+/// moving casters are in the main picture's patches, which the near
+/// picture takes as it always does.
+#[derive(Debug, Clone)]
+pub struct NearSwap {
+    drawn: NearDrawn,
+    pub patches: Vec<[f32; 4]>,
 }
 
 /// **The most parts of the picture retaken alone in one frame**, and the
@@ -1259,8 +1366,12 @@ pub struct Plan {
     /// **The spare is the picture from this frame on**: the map's two
     /// textures change places before anything draws or reads
     /// (`ShadowMap::swap_spare`), and `patches` are then parts of the new
-    /// one. The near picture is retaken whole with it.
+    /// one. The near picture is retaken whole with it -- unless its own
+    /// spare comes in with it (`near_swap`).
     pub swapped: bool,
+    /// **The near picture taken ahead comes in with the spare**: only on a
+    /// frame that is `swapped`, and only if all its strips were drawn.
+    pub near_swap: Option<NearSwap>,
     /// The next step's strips to draw this frame, after the picture's own
     /// pass, into the spare texture.
     pub spare: Option<SparePlan>,
@@ -1337,15 +1448,15 @@ impl ShadowCache {
         let holding = sun != followed;
         let mut patches: Vec<[f32; 4]> = Vec::new();
         let mut swapped = false;
+        let mut near_swap = None;
         if let (Some(drawn), Some(spare)) = (self.drawn.filter(|_| swap), self.spare.take_if(|_| swap)) {
             // The new picture has no moving casters in it (the strips are
             // drawn without them), so each one goes in where it stands now,
             // and the changes that landed in strips already drawn go in
             // again. Too many of either, and it is the whole picture after
             // all, as it would have been without a spare.
-            let mut next = spare.drawn;
+            let Spare { drawn: mut next, dirty: mut rects, near, .. } = spare;
             next.at = now;
-            let mut rects = spare.dirty;
             if let Some(is) = &self.movers_now {
                 rects.extend(is.iter().filter_map(|[min, max]| next.rect(*min, *max)));
             }
@@ -1358,6 +1469,12 @@ impl ShadowCache {
                 self.movers_drawn.clone_from(&self.movers_now);
                 patches = rects.iter().map(|r| r.map(|v| v as f32)).collect();
                 swapped = true;
+                // Its near picture with it, if it is whole; the movers come
+                // in through `patches`, which the near picture takes too.
+                near_swap = near.filter(|near| near.pieces >= SPARE_PIECES).map(|near| NearSwap {
+                    drawn: near.drawn,
+                    patches: near.dirty.iter().map(|r| r.map(|v| v as f32)).collect(),
+                });
             }
         }
         let redraw = match self.drawn {
@@ -1417,6 +1534,7 @@ impl ShadowCache {
             redraw,
             patches,
             swapped,
+            near_swap,
             spare,
         }
     }
@@ -1453,9 +1571,12 @@ impl ShadowCache {
                 drawn: Drawn { sun: next, centre, half: drawn.half, resolution: drawn.resolution, at: now },
                 pieces: 0,
                 dirty: Vec::new(),
+                near: None,
             });
         }
+        let near_on = self.near_spare_on;
         let spare = self.spare.as_mut().expect("made just above");
+        let view = LightView::around(next.beam(), spare.drawn.centre, render_origin, radius, drawn.resolution, strength);
         // How far the sun has gone toward the next step since this one was
         // taken, in steps: 0 on the frame it was taken, 1 on the frame the
         // next is due.
@@ -1475,16 +1596,44 @@ impl ShadowCache {
             (due, spare.pieces + SPARE_PIECES_A_FRAME)
         };
         let to = due.min(most);
-        if to <= spare.pieces {
+        let pieces: Vec<[f32; 4]> = (spare.pieces..to.max(spare.pieces)).map(spare_strip).collect();
+        spare.pieces = spare.pieces.max(to);
+
+        // **Its near picture, on the same frames** (see the type's note):
+        // placed round the eye in the spare's axes, and placed again if the
+        // eye has walked as far from it as `NearCache::plan` would recentre
+        // for -- the swap would refuse it. Its strips are due as the main
+        // ones are, so the two go in step; one started again catches up two
+        // a frame, all of them while the step waits.
+        let eye_relative = (eye - render_origin.as_dvec3()).as_vec3();
+        let ratio = near_ratio(&view, drawn.resolution).filter(|_| near_on);
+        if ratio.is_none() {
+            spare.near = None;
+        }
+        let near = ratio.and_then(|ratio| {
+            let keep = |near: &NearSpare| near.drawn.ratio == ratio && near.drawn.off(&view, eye_relative) <= NEAR_RECENTRE;
+            if !spare.near.as_ref().is_some_and(keep) {
+                spare.near = Some(NearSpare {
+                    drawn: NearDrawn::round(&view, eye_relative, drawn.resolution, ratio),
+                    eye,
+                    pieces: 0,
+                    dirty: Vec::new(),
+                });
+            }
+            let near = spare.near.as_mut().expect("placed just above");
+            let most = if holding { SPARE_PIECES } else { near.pieces + SPARE_PIECES_A_FRAME };
+            let to = due.min(most);
+            if to <= near.pieces {
+                return None;
+            }
+            let pieces = (near.pieces..to).map(spare_strip).collect();
+            near.pieces = to;
+            Some(NearSparePlan { view: near.drawn.laid(&view, drawn.resolution).view, pieces, eye: near.eye })
+        });
+        if pieces.is_empty() && near.is_none() {
             return None;
         }
-        let pieces = (spare.pieces..to).map(spare_strip).collect();
-        spare.pieces = to;
-        Some(SparePlan {
-            view: LightView::around(next.beam(), spare.drawn.centre, render_origin, radius, drawn.resolution, strength),
-            pieces,
-            centre: spare.drawn.centre,
-        })
+        Some(SparePlan { view, pieces, centre: spare.drawn.centre, near })
     }
 
     /// Which way the sun steps, from a step it took: one step exactly, at
@@ -1505,6 +1654,17 @@ impl ShadowCache {
         self.spare_on = on;
         if !on {
             self.spare = None;
+        }
+    }
+
+    /// **Whether the map has a near spare** beside the spare
+    /// (`SparePicture::near`), told before `plan` as `set_spare` is. Off,
+    /// and the spare's near picture is dropped, and the near picture is
+    /// retaken whole on every swap as before.
+    pub fn set_near_spare(&mut self, on: bool) {
+        self.near_spare_on = on;
+        if let (false, Some(spare)) = (on, &mut self.spare) {
+            spare.near = None;
         }
     }
 
@@ -1769,6 +1929,80 @@ struct NearDrawn {
     ratio: u32,
 }
 
+/// How many near texels a main one is, for the main picture `main` of
+/// `resolution` texels -- or `None` where the main picture is already as
+/// dense as a near one would be, and there is no near picture.
+fn near_ratio(main: &LightView, resolution: u32) -> Option<u32> {
+    let main_half = f64::from(main.radius + MARGIN);
+    let ratio = (main_half * f64::from(near_resolution(resolution)) / (f64::from(resolution.max(1)) * NEAR_HALF)).round();
+    (ratio >= 2.0).then_some(ratio as u32)
+}
+
+impl NearDrawn {
+    /// A near picture round the eye, its centre in whole near texels of
+    /// the main picture's axes.
+    fn round(main: &LightView, eye_relative: Vec3, resolution: u32, ratio: u32) -> Self {
+        // Main clip units a near picture's texel is, and where the eye is in them.
+        let step = 2.0 / (f64::from(resolution) * f64::from(ratio));
+        let eye = main.project(eye_relative).as_dvec3();
+        let whole = |at: f64| (at / step).round() * step;
+        Self { centre: [whole(eye.x), whole(eye.y)], ratio }
+    }
+
+    /// How far the eye stands from the centre, in blocks, the way the
+    /// recentring measures it.
+    fn off(&self, main: &LightView, eye_relative: Vec3) -> f64 {
+        let eye = main.project(eye_relative).as_dvec3();
+        (eye.x - self.centre[0]).abs().max((eye.y - self.centre[1]).abs()) * f64::from(main.radius + MARGIN)
+    }
+
+    /// From the main picture's clip x and y to this one's: the scale, and
+    /// the offset.
+    fn scale(&self, resolution: u32) -> f64 {
+        f64::from(resolution) * f64::from(self.ratio) / f64::from(near_resolution(resolution))
+    }
+
+    /// A clip rectangle of the main picture as one of this near picture,
+    /// cut to it -- or `None` if none of it is in it.
+    fn main_rect_in(&self, rect: [f64; 4], resolution: u32) -> Option<[f64; 4]> {
+        let scale = self.scale(resolution);
+        let [x0, y0, x1, y1] = [
+            (rect[0] - self.centre[0]) * scale,
+            (rect[1] - self.centre[1]) * scale,
+            (rect[2] - self.centre[0]) * scale,
+            (rect[3] - self.centre[1]) * scale,
+        ];
+        (x1 >= -1.0 && x0 <= 1.0 && y1 >= -1.0 && y0 <= 1.0).then(|| [x0.max(-1.0), y0.max(-1.0), x1.min(1.0), y1.min(1.0)])
+    }
+
+    /// Its camera and its uniform, laid out in `main`'s axes; `redraw`
+    /// false, for the caller to say.
+    fn laid(&self, main: &LightView, resolution: u32) -> NearPlan {
+        let near_resolution = near_resolution(resolution);
+        let main_half = f64::from(main.radius + MARGIN);
+        let scale = self.scale(resolution);
+        let half = main_half / scale;
+        let offset = [-self.centre[0] * scale, -self.centre[1] * scale];
+        let narrow = DMat4::from_cols(
+            glam::DVec4::new(scale, 0.0, 0.0, 0.0),
+            glam::DVec4::new(0.0, scale, 0.0, 0.0),
+            glam::DVec4::new(0.0, 0.0, 1.0, 0.0),
+            glam::DVec4::new(offset[0], offset[1], 0.0, 1.0),
+        );
+        let view = LightView {
+            view_proj: (narrow * main.view_proj.as_dmat4()).as_mat4(),
+            texel: (2.0 * half / f64::from(near_resolution)) as f32,
+            radius: (half - f64::from(MARGIN)).max(1.0) as f32,
+            ..*main
+        };
+        let uniform = [
+            [scale as f32, offset[0] as f32, offset[1] as f32, 1.0],
+            [main.softness_texels / near_resolution as f32, (2.0 * half) as f32, 0.0, 0.0],
+        ];
+        NearPlan { view, redraw: false, uniform }
+    }
+}
+
 /// What [`NearCache::plan`] decided for this frame.
 #[derive(Debug, Clone, Copy)]
 pub struct NearPlan {
@@ -1792,46 +2026,25 @@ impl NearCache {
     /// has walked [`NEAR_RECENTRE`] from its centre. `None` when the main
     /// picture is already as dense as a near one would be.
     pub fn plan(&mut self, main: &LightView, main_redrawn: bool, eye_relative: Vec3, resolution: u32) -> Option<NearPlan> {
-        let near_resolution = near_resolution(resolution);
-        let main_half = f64::from(main.radius + MARGIN);
-        let ratio = (main_half * f64::from(near_resolution) / (f64::from(resolution.max(1)) * NEAR_HALF)).round();
-        if ratio < 2.0 {
+        let Some(ratio) = near_ratio(main, resolution) else {
             self.drawn = None;
             return None;
-        }
-        let ratio = ratio as u32;
-        // Main clip units a near picture's texel is, and where the eye is in them.
-        let step = 2.0 / (f64::from(resolution) * f64::from(ratio));
-        let eye = main.project(eye_relative).as_dvec3();
+        };
         let redraw = main_redrawn
-            || self.drawn.is_none_or(|drawn| {
-                drawn.ratio != ratio || (eye.x - drawn.centre[0]).abs().max((eye.y - drawn.centre[1]).abs()) * main_half > NEAR_RECENTRE
-            });
+            || self.drawn.is_none_or(|drawn| drawn.ratio != ratio || drawn.off(main, eye_relative) > NEAR_RECENTRE);
         if redraw {
-            let whole = |at: f64| (at / step).round() * step;
-            self.drawn = Some(NearDrawn { centre: [whole(eye.x), whole(eye.y)], ratio });
+            self.drawn = Some(NearDrawn::round(main, eye_relative, resolution, ratio));
         }
         let drawn = self.drawn.expect("planned just above if there was none");
-        let scale = f64::from(resolution) * f64::from(ratio) / f64::from(near_resolution);
-        let half = main_half / scale;
-        let offset = [-drawn.centre[0] * scale, -drawn.centre[1] * scale];
-        let narrow = DMat4::from_cols(
-            glam::DVec4::new(scale, 0.0, 0.0, 0.0),
-            glam::DVec4::new(0.0, scale, 0.0, 0.0),
-            glam::DVec4::new(0.0, 0.0, 1.0, 0.0),
-            glam::DVec4::new(offset[0], offset[1], 0.0, 1.0),
-        );
-        let view = LightView {
-            view_proj: (narrow * main.view_proj.as_dmat4()).as_mat4(),
-            texel: (2.0 * half / f64::from(near_resolution)) as f32,
-            radius: (half - f64::from(MARGIN)).max(1.0) as f32,
-            ..*main
-        };
-        let uniform = [
-            [scale as f32, offset[0] as f32, offset[1] as f32, 1.0],
-            [main.softness_texels / near_resolution as f32, (2.0 * half) as f32, 0.0, 0.0],
-        ];
-        Some(NearPlan { view, redraw, uniform })
+        Some(NearPlan { redraw, ..drawn.laid(main, resolution) })
+    }
+
+    /// **The near picture taken ahead becomes the near picture**
+    /// (`Plan::near_swap`): told on the swap frame, before `plan`, which
+    /// then lays it out in the new picture's axes and recentres it only if
+    /// the eye has walked off it since -- as for any near picture kept.
+    pub fn adopt(&mut self, swap: &NearSwap) {
+        self.drawn = Some(swap.drawn);
     }
 
     /// **Whether the near picture alone is to be retaken for the player's
@@ -2017,6 +2230,32 @@ pub struct SparePicture {
     /// Where each caster chunk of a strip is: `ShadowMap::offsets` for the
     /// spare.
     pub offsets: wgpu::Buffer,
+    /// The next step's near picture, where it is taken ahead too
+    /// ([`near_spare_wanted`]).
+    pub near: Option<NearSparePicture>,
+}
+
+/// The second near picture: see `ShadowCache`, "The near picture, taken
+/// ahead".
+///
+/// **Four bind groups between the two spares, not two.** Group 2 holds the
+/// main picture *and* the near one, and either pair can change places
+/// alone, so every pairing is made once: the map's own group is (picture,
+/// near), the spare's (spare, near), and here (picture, near spare) and
+/// (spare, near spare). A swap is then handles changing places, as it was
+/// with one spare; a bind group made on the swap frame was the other way,
+/// and is a driver allocation on the one frame this exists to keep cheap.
+pub struct NearSparePicture {
+    /// Kept alive for `view`.
+    _texture: wgpu::Texture,
+    pub view: wgpu::TextureView,
+    /// Its strips' caster offsets, because they are drawn in the frame the
+    /// near picture's own patches and the main spare's strips are.
+    pub offsets: wgpu::Buffer,
+    /// Group 2 with the sun's picture and this near one.
+    with_picture: wgpu::BindGroup,
+    /// ...and with the main spare and this near one.
+    with_spare: wgpu::BindGroup,
 }
 
 /// Which of the map's pictures a pass draws into.
@@ -2028,6 +2267,16 @@ pub enum Target {
     Near,
     /// The next step's, taken ahead ([`ShadowMap::spare`]).
     Spare,
+    /// The next step's near picture, taken ahead ([`SparePicture::near`]).
+    NearSpare,
+}
+
+impl Target {
+    /// Whether it is a near picture, drawn with the near casters and at the
+    /// near picture's size.
+    pub fn is_near(self) -> bool {
+        matches!(self, Self::Near | Self::NearSpare)
+    }
 }
 
 impl ShadowMap {
@@ -2084,7 +2333,7 @@ impl ShadowMap {
             sample_count: 1,
             dimension: wgpu::TextureDimension::D2,
             format: FORMAT,
-            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
+            usage: PICTURE_USAGE,
             view_formats: &[],
         });
         let near_view = near_texture.create_view(&wgpu::TextureViewDescriptor::default());
@@ -2205,7 +2454,7 @@ impl ShadowMap {
                 },
             ],
         });
-        let bind = |view: &wgpu::TextureView| device.create_bind_group(&wgpu::BindGroupDescriptor {
+        let bind = |view: &wgpu::TextureView, near_view: &wgpu::TextureView| device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("shadow bind group"),
             layout: &layout,
             entries: &[
@@ -2231,11 +2480,11 @@ impl ShadowMap {
                 },
                 wgpu::BindGroupEntry {
                     binding: 5,
-                    resource: wgpu::BindingResource::TextureView(&near_view),
+                    resource: wgpu::BindingResource::TextureView(near_view),
                 },
             ],
         });
-        let bind_group = bind(&view);
+        let bind_group = bind(&view, &near_view);
         // The next step's picture (`ShadowCache`, "The next step, taken
         // ahead"): the same texture again, its own bind group so that the
         // swap is two handles changing places, and its own caster offsets
@@ -2253,15 +2502,43 @@ impl ShadowMap {
                 usage: PICTURE_USAGE,
                 view_formats: &[],
             });
-            let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
-            let bind_group = bind(&view);
+            let spare_view = texture.create_view(&wgpu::TextureViewDescriptor::default());
+            let bind_group = bind(&spare_view, &near_view);
             let offsets = device.create_buffer(&wgpu::BufferDescriptor {
                 label: Some("shadow spare caster offsets"),
                 size: offsets_bytes,
                 usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
                 mapped_at_creation: false,
             });
-            SparePicture { _texture: texture, view, bind_group, offsets }
+            // Its near picture (`ShadowCache`, "The near picture, taken
+            // ahead"): the near texture again, and every pairing of it.
+            let near = near_spare_wanted(resolution).then(|| {
+                let texture = device.create_texture(&wgpu::TextureDescriptor {
+                    label: Some("near shadow map spare"),
+                    size: wgpu::Extent3d { width: near_resolution, height: near_resolution, depth_or_array_layers: 1 },
+                    mip_level_count: 1,
+                    sample_count: 1,
+                    dimension: wgpu::TextureDimension::D2,
+                    format: FORMAT,
+                    usage: PICTURE_USAGE,
+                    view_formats: &[],
+                });
+                let near_spare_view = texture.create_view(&wgpu::TextureViewDescriptor::default());
+                let offsets = device.create_buffer(&wgpu::BufferDescriptor {
+                    label: Some("near shadow spare caster offsets"),
+                    size: offsets_bytes,
+                    usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
+                    mapped_at_creation: false,
+                });
+                NearSparePicture {
+                    with_picture: bind(&view, &near_spare_view),
+                    with_spare: bind(&spare_view, &near_spare_view),
+                    _texture: texture,
+                    view: near_spare_view,
+                    offsets,
+                }
+            });
+            SparePicture { _texture: texture, view: spare_view, bind_group, offsets, near }
         });
 
         // **An older shader, for a before-and-after from one binary**: the
@@ -2593,7 +2870,32 @@ impl ShadowMap {
             std::mem::swap(&mut self._texture, &mut spare._texture);
             std::mem::swap(&mut self.view, &mut spare.view);
             std::mem::swap(&mut self.bind_group, &mut spare.bind_group);
+            // The near spare's two pairings follow the main pictures.
+            if let Some(near) = &mut spare.near {
+                std::mem::swap(&mut near.with_picture, &mut near.with_spare);
+            }
         }
+    }
+
+    /// **The near spare becomes the near picture** (`Plan::near_swap`),
+    /// after [`swap_spare`](Self::swap_spare) on the same frame: the two
+    /// near textures change places, and every bind group that held the old
+    /// near picture changes places with its twin holding the new one.
+    pub fn swap_near_spare(&mut self) {
+        if let Some(spare) = &mut self.spare {
+            if let Some(near) = &mut spare.near {
+                std::mem::swap(&mut self._near_texture, &mut near._texture);
+                std::mem::swap(&mut self.near_view, &mut near.view);
+                std::mem::swap(&mut self.bind_group, &mut near.with_picture);
+                std::mem::swap(&mut spare.bind_group, &mut near.with_spare);
+            }
+        }
+    }
+
+    /// The near picture's texture and its spare's, for a test to read back.
+    #[cfg(test)]
+    pub fn near_pictures(&self) -> (&wgpu::Texture, Option<&wgpu::Texture>) {
+        (&self._near_texture, self.spare.as_ref().and_then(|spare| spare.near.as_ref()).map(|near| &near._texture))
     }
 
     /// Puts a volume's cells into the texture the rays walk, and its columns'
@@ -2644,9 +2946,16 @@ impl ShadowMap {
         target: Target,
         whole: bool,
     ) -> wgpu::RenderPass<'a> {
-        let (label, view) = match (target, &self.spare) {
-            (Target::Near, _) => ("near shadow pass", &self.near_view),
-            (Target::Spare, Some(spare)) => ("spare shadow pass", &spare.view),
+        let near_spare = self.spare.as_ref().and_then(|spare| spare.near.as_ref());
+        let (label, view) = match (target, &self.spare, near_spare) {
+            (Target::Near, _, _) => ("near shadow pass", &self.near_view),
+            (Target::Spare, Some(spare), _) => ("spare shadow pass", &spare.view),
+            (Target::NearSpare, _, Some(near)) => ("near spare shadow pass", &near.view),
+            // Never asked for: the cache plans no near strips without one
+            // (`ShadowCache::set_near_spare`), and `draw_near_spare` draws
+            // nothing without one. A target of the near picture's size, so
+            // a scissor laid out for it is never outside the attachment.
+            (Target::NearSpare, _, None) => ("near shadow pass", &self.near_view),
             _ => ("shadow pass", &self.view),
         };
         encoder.begin_render_pass(&wgpu::RenderPassDescriptor {

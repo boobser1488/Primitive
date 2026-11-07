@@ -86,7 +86,10 @@ const SLOTS: usize = 3;
 /// its own into a texture nobody reads yet. Untimed it would be the clouds
 /// again -- work the GPU total leaves out, and a before-and-after that
 /// reads a ten-millisecond picture as having become free. Zero on a frame
-/// that drew no piece.
+/// that drew no piece. **Its near picture's pieces are in it too**: they
+/// are drawn straight after the main pieces into a second spare, and the
+/// renderer stamps the start on the first of the two passes and the end on
+/// the second rather than spend a stage on a pass that never runs alone.
 pub const STAGES: [&str; 10] = ["solid", "cutout", "sky", "actors", "water", "ui", "shadow", "clouds", "near", "spare"];
 
 /// How many of `STAGES` are marks inside the main pass.
