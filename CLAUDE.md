@@ -411,6 +411,10 @@ PRIMITIVE_OPT_SUN_SPARE=0         the sun's step retaken whole on the frame
                                   (`shadow::ShadowCache`) is for pictures
                                   of 4096 and up, never on Android, and
                                   costs a second picture (256 MB at 8192)
+PRIMITIVE_OPT_NEAR_SPARE=0        the near picture retaken whole on the
+                                  step's swap frame, with the main one's
+                                  spare still on: the two spares priced
+                                  apart from one binary (64 MB more)
 ```
 
 **With shadows on, the four `NO_` switches measure nothing.** The terrain is
