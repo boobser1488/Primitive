@@ -284,7 +284,7 @@ pub const NAMES: &[&str] = &[
     "ANISO", "BLOCK_SHADE", "CHEAP_LIGHT", "CLOUDS", "CLOUD_SCALE", "CLOUD_TEMPORAL", "CROWN_INSIDES", "CUTOUT_PREPASS", "DEPTH16", "DRIFT_LIT",
     "ENTITY_WATCH", "GRADE", "GROUND", "HAZE", "HOLLOW_ROCK", "LOD", "MIP_BIAS", "NO_FOG", "NO_LIGHT",
     "NO_MOTTLE", "NO_TEXTURE", "OWN_FIGURE_NEAR", "READOUT_EVERY_FRAME", "RESOLUTION", "SEASONS",
-    "SECTION_CULL", "SHADOW_PATCHES", "SHELL_SHADOWS", "SMOOTH_LEAF_SHADOW", "SNOWED_TURF", "SUN", "SUN_CURSOR", "SUN_FORCE", "TRILINEAR",
+    "SECTION_CULL", "SHADOW_PATCHES", "SHELL_SHADOWS", "SMOOTH_LEAF_SHADOW", "SNOWED_TURF", "SUN", "SUN_CURSOR", "SUN_FORCE", "SUN_SPARE", "TRILINEAR",
     "TURF_LIPS", "TWIGS", "VIEW", "WATER", "WATER_LOOK",
 ];
 
@@ -916,6 +916,17 @@ pub fn shadow_patches() -> bool {
     live_flag("SHADOW_PATCHES").unwrap_or_else(|| *ON.get_or_init(|| flag_or("PRIMITIVE_OPT_SHADOW_PATCHES", true)))
 }
 
+/// **Whether the sun's next step is taken into a spare picture in pieces**
+/// (`shadow::ShadowCache`, "The next step, taken ahead"), on the pictures
+/// big enough for it to pay: `PRIMITIVE_OPT_SUN_SPARE=0` is the whole
+/// picture retaken on the frame the sun steps, as before, and no spare
+/// texture made. Read once: it decides whether a texture of a quarter of a
+/// gigabyte exists, which a running game cannot be half of.
+pub fn sun_spare() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| flag_or("PRIMITIVE_OPT_SUN_SPARE", true))
+}
+
 /// **Whether a crown built as a shell casts as the solid it is drawn as**
 /// (`renderer::ShadowPass`): `PRIMITIVE_OPT_SHELL_SHADOWS=0` cuts its leaves
 /// out in the sun's picture as before, through its hollow inside.
@@ -1445,6 +1456,7 @@ pub fn announce() {
         (!own_figure_near(), "no-own-figure-near"),
         (!shadow_patches(), "no-shadow-patches"),
         (!shell_shadows(), "no-shell-shadows"),
+        (!sun_spare(), "no-sun-spare"),
         (hollow_rock(), "hollow-rock"),
         (smooth_leaf_shadow(), "smooth-leaf-shadow"),
         (near_raw_shadow(), "near-raw-shadow"),
