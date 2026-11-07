@@ -119,12 +119,21 @@ const VIVID: bool = false;
 // `what_the_lighting_looks_like` for what it does here.
 const VIVID_SHARPEN: f32 = 2.5;
 
-// **A plant's share of the sun under Vivid**: one number for every face.
-// A blade, a leaf or a crown is a set of crossed planes and cubes standing
-// for a mass of thin things lit from all round; sharpened like a wall,
-// half a tuft would go dark and half lit along the planes' own diagonal --
-// a pattern of the mesh, not of light. 0.84 is the share a face turned
-// half-way to the sun gets (`half_lambert` at a cosine of 0.75).
+// **A tuft's share of the sun under Vivid**: one number for every face.
+// A tuft, a stalk or the turf's own blades is a set of crossed planes
+// standing for a mass of thin things lit from all round; sharpened like a
+// wall, half a tuft would go dark and half lit along the planes' own
+// diagonal -- a pattern of the mesh, not of light. 0.84 is the share a face
+// turned half-way to the sun gets (`half_lambert` at a cosine of 0.75).
+//
+// **Only what is rooted in the ground (`ROOTED_UV_BIT`), not everything
+// that wears the climate's tint.** It was every tinted face at first, and
+// the first pictures (`what_high_looks_like`, forest at noon and sunset)
+// showed what that does: a crown is a stack of cubes, and lit flat it lost
+// its lit and shaded sides and read as a green smear; against the sun the
+// crowns facing the eye glowed as if the sun were behind the camera; and
+// the top of every turf, tinted too, stood a sixth under the sun it faces.
+// A cube is a wall to the light, whatever grows on it.
 const VIVID_THIN_LAMBERT: f32 = 0.84;
 
 // **The shade under Vivid is all sky.** Balanced hands seven tenths of the
@@ -2060,10 +2069,12 @@ fn terrain_vertex(in: VertexInput) -> VertexOutput {
     // why it has no direction at night.
     let normal = face_normal((light >> 10u) & 7u);
     out.lambert = half_lambert(normal);
-    // Vivid lights a plant flat: see `VIVID_THIN_LAMBERT`. Through the same
-    // night fade `half_lambert` ends in, so a meadow has no direction at
-    // night either.
-    if (VIVID && foliage) {
+    // Vivid lights a tuft flat: see `VIVID_THIN_LAMBERT`, and for why the
+    // bit is read only on a plain coordinate, the `mottled` word below.
+    // Through the same night fade `half_lambert` ends in, so a meadow has
+    // no direction at night either.
+    let rooted = foliage && (in.uv_cells & FINE_UV_BIT) == 0u && (in.uv_cells & ROOTED_UV_BIT) != 0u;
+    if (VIVID && rooted) {
         out.lambert = mix(VIVID_THIN_LAMBERT, LAMBERT_FLOOR, smoothstep(0.0, NIGHT_FLAT_BY, globals.sun.y));
     }
     // Under the speck hunt the flat slot carries the *face index*
@@ -4735,9 +4746,9 @@ fn sunlit_share(coord: vec3<f32>, view_distance: f32, open_sky: bool) -> f32 {
         return 1.0;
     }
     let near = near_place(coord);
-    // The Hard step reads every caster at the texel's middle, figures too:
-    // see `TEXEL_SHADOW_FROM`.
-    let hard = globals.shadow_bias.w > 0.5;
+    // The Hard step reads every caster at the texel's middle, figures too
+    // -- but not on a model: see `TEXEL_SHADOW_FROM`.
+    let hard = globals.shadow_bias.w > 0.5 && !on_a_model;
     var seen = 1.0;
     if (near.z > 0.0) {
         var near_uv = near.xy;
@@ -5059,6 +5070,11 @@ fn lamp_stops(cell: vec3<i32>) -> bool {
 // is at while it is over each one, and looks up only the rows under that
 // column's own height (`lamp_heights`); a column the ray is above costs one
 // lookup, and the walk ends as soon as the ray is above the whole volume.
+// Whether the receiver stands in a model's cell, as `sun_ray` found it:
+// read by `sunlit_share`, which on the Hard step reads every shadow at the
+// ground's texel except on a model. See `TEXEL_SHADOW_FROM`.
+var<private> on_a_model: bool = false;
+
 fn sun_ray(start: vec3<f32>) -> u32 {
     let side = i32(LAMP_SIDE);
     let origin = vec3<i32>(floor(start));
@@ -5071,6 +5087,7 @@ fn sun_ray(start: vec3<f32>) -> u32 {
     }
     let own = textureLoad(lamp_cells, origin, 0).r;
     if (own > MAP_STOPS && own <= SUN_STOPS) {
+        on_a_model = true;
         return 2u;
     }
     let from_caster = own > SUN_STOPS;
@@ -5385,6 +5402,16 @@ var<private> texel_lookup: vec4<f32> = vec4<f32>(0.0);
 // and it is what the step is now for. Soft (ULTRA's) keeps the line drawn
 // here and everything below, unchanged. It also skips the four probe
 // compares on Hard, which is the one place the step got cheaper.
+//
+// **Except on a model** (`on_a_model`: the walk found the receiver in a
+// model's cell). A table or a bench is meshed with the terrain and has a
+// texel like the ground's, and at first Hard cut on it too -- which drew
+// the edge a wall throws across a table top as a staircase again, 0.35 of
+// a near texel off its line against 0.18 before, the very "ступенчатые
+// тени на 3д моделях" `model_shadow_steps` holds the line against. A model
+// is looked at from a pace away and its own edges are not a block's; so on
+// a model Hard keeps what it had, the line below and the four lookups of
+// `NEAR_LEAST_SPREAD`, and the ground takes the cut alone.
 //
 // **On Soft, not every shadow, because a figure's is not.** "Резкие тени от модели
 // игрока ... превращаются в лесенку, а не чёткие векторные линии" is why the

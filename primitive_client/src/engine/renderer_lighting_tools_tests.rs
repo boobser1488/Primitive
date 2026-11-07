@@ -1240,24 +1240,29 @@ fn what_the_lighting_looks_like() {
     println!("pictures in {out}");
 }
 
-/// **HIGH's light and shadows at four hours, as they were and as they are.**
+/// **HIGH's light and shadows at five hours, as they were and as they are.**
 ///
 /// ```text
 /// HIGH_LIGHT_TAG=after GPU_REPRO_DIR=C:/absolute/dir \
-///     cargo test -p primitive_client --profile quick --lib what_high_looks_like -- --ignored --nocapture
+///     cargo test -p primitive_client --lib what_high_looks_like -- --ignored --nocapture
 /// ```
 ///
 /// The forest (crowns and their shadows) and the snow (the palest ground
-/// there is) at noon, late afternoon with the sun at the camera's back,
-/// sunset and midnight, and the campfire of `what_a_fire_casts_at_night`
-/// with a torch beside it at midnight -- all with the shadows on the Hard
-/// step, HIGH's, in Balanced light (HIGH's until Vivid) and in Vivid. Run
-/// on a build of the shader from before and on this one, with
-/// `HIGH_LIGHT_TAG` naming which: the old build's Balanced pictures are
-/// HIGH as it was, this build's Vivid ones HIGH as it is, and this build's
-/// Balanced ones the shadows' change alone.
+/// there is) at noon, an hour before sunset with the sun at the camera's
+/// back, sunset, dusk and midnight under a full moon, and the campfire of
+/// `what_a_fire_casts_at_night` with a torch beside it at midnight -- all
+/// with the shadows on the Hard step, HIGH's, in Balanced light (HIGH's
+/// until Vivid) and in Vivid. Run on a build with the shader from before
+/// put in place of this one and on this one, with `HIGH_LIGHT_TAG` naming
+/// which: the old build's Balanced pictures are HIGH as it was, this
+/// build's Vivid ones HIGH as it is, and this build's Balanced ones the
+/// shadows' change alone.
+///
+/// `HIGH_LIGHT_OTHERS` adds MEDIUM's frame (Simple, no shadows) and
+/// ULTRA's (High on the Soft step) at every hour: the two presets Vivid
+/// was not to touch, compared byte for byte between the two builds.
 #[test]
-#[ignore = "a tool: needs a GPU; photographs HIGH's light at four hours to GPU_REPRO_DIR"]
+#[ignore = "a tool: needs a GPU; photographs HIGH's light at five hours to GPU_REPRO_DIR"]
 fn what_high_looks_like() {
     use primitive_shared::types::{Chunk, BLOCK_CAMPFIRE_LIT, BLOCK_STONE, BLOCK_TORCH, CHUNK_VOLUME};
     let Some((device, queue)) = crate::engine::test_gpu() else {
@@ -1271,8 +1276,15 @@ fn what_high_looks_like() {
     let textures = TextureManager::load(device, queue, assets, 4).expect("textures load");
     let generator = WorldGen::new(1337);
     let rig = Rig::new(device, queue, &textures, 1280, 720, 4);
-    rig.knobs.hard_shadows.set(true);
-    let modes = [Mode::Step(Quality::Balanced, true), Mode::Step(Quality::Vivid, true)];
+    // The shadows' step goes with each mode: HIGH's is Hard, ULTRA's Soft.
+    let mut modes = vec![(Mode::Step(Quality::Balanced, true), true), (Mode::Step(Quality::Vivid, true), true)];
+    if std::env::var("HIGH_LIGHT_OTHERS").is_ok() {
+        modes.extend([(Mode::Step(Quality::Simple, false), false), (Mode::Step(Quality::High, true), false)]);
+    }
+    let label = |(mode, hard): (Mode, bool)| if hard { format!("{}-hard", mode.name()) } else { mode.name() };
+    // A full moon, so midnight has the moon's light to show and not only
+    // the floor under it.
+    rig.knobs.moon_days.set(Some(1.0));
     if std::env::var("LIGHTING_SCENES").is_err() {
         std::env::set_var("LIGHTING_SCENES", "forest,snow");
     }
@@ -1280,14 +1292,23 @@ fn what_high_looks_like() {
         let Some(scene) = build(device, queue, &textures, &generator, name, at) else {
             continue;
         };
-        for (when, t, west) in [("1_noon", 0.5f32, true), ("2_afternoon", 0.66, false), ("3_sunset", 0.745, true), ("4_night", 0.0, true)] {
+        let hours = [
+            ("1_noon", 0.5f32, true),
+            ("2_low_sun", 0.70, false),
+            ("3_sunset", 0.745, true),
+            ("4_dusk", 0.765, true),
+            ("5_night_moon", 0.0, true),
+        ];
+        for (when, t, west) in hours {
             let camera = if west { scene.west } else { scene.east };
-            for mode in modes {
+            for &(mode, hard) in &modes {
+                rig.knobs.hard_shadows.set(hard);
                 rig.frame(mode, &scene, camera, t);
                 let shot = rig.read();
                 let (luma, warmth) = tone(&shot);
-                println!("{tag} {} {when} {}: luma {luma:.1} warmth {warmth:+.1}", scene.name, mode.name());
-                shot.save(format!("{out}/{tag}_{}_{when}_{}.png", scene.name, mode.name())).expect("write png");
+                let name = label((mode, hard));
+                println!("{tag} {} {when} {name}: luma {luma:.1} warmth {warmth:+.1}", scene.name);
+                shot.save(format!("{out}/{tag}_{}_{when}_{name}.png", scene.name)).expect("write png");
             }
         }
     }
@@ -1331,13 +1352,17 @@ fn what_high_looks_like() {
         None => column.fill(BLOCK_AIR),
     });
     *rig.knobs.lamps.borrow_mut() = Some(volume);
-    for mode in modes {
+    for &(mode, hard) in &modes {
+        rig.knobs.hard_shadows.set(hard);
         rig.frame(mode, &scene, (eye, at), 0.0);
         let shot = rig.read();
         let (luma, warmth) = tone(&shot);
-        println!("{tag} campfire 4_night {}: luma {luma:.1} warmth {warmth:+.1}", mode.name());
-        shot.save(format!("{out}/{tag}_campfire_4_night_{}.png", mode.name())).expect("write png");
+        let name = label((mode, hard));
+        println!("{tag} campfire 5_night_torch {name}: luma {luma:.1} warmth {warmth:+.1}");
+        shot.save(format!("{out}/{tag}_campfire_5_night_torch_{name}.png")).expect("write png");
     }
+    rig.knobs.hard_shadows.set(false);
+    rig.knobs.moon_days.set(None);
     println!("pictures in {out}");
 }
 

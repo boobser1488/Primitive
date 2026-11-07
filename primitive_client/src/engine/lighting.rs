@@ -29,8 +29,8 @@
 //!   further as it sinks, the shade is the sky's blue and not only darker,
 //!   the moon's beam is dim and bluish, a pale picture (snow, sand, chalk)
 //!   is lifted less by the sun so it does not blow out, a face's share of
-//!   the sun is cut about two and a half times sharper while a plant is lit
-//!   flat, a torch's light goes from near-white at the flame through yellow
+//!   the sun is cut about two and a half times sharper while a tuft rooted
+//!   in the ground is lit flat (a crown is a cube and is not), a torch's light goes from near-white at the flame through yellow
 //!   to orange-red at its edge, and the fog stands closer at dawn and dusk.
 //!   All of it constants in the shader or colours worked out once a frame:
 //!   no binding, no texture unit, nothing a phone that picks it pays a
