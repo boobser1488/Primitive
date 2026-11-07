@@ -342,7 +342,6 @@ impl GpuTiming {
     ///
     /// ...and `near` for the near shadow picture, retaken on some frames only,
     /// and `spare` for a piece of the sun's spare picture, likewise.
-    #[allow(clippy::too_many_arguments)]
     pub fn resolve(&mut self, encoder: &mut wgpu::CommandEncoder, offscreen: bool, shadow: bool, clouds: bool, near: bool, spare: bool) {
         let Some(slot) = self.claimed else {
             return;

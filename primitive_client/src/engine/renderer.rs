@@ -3987,6 +3987,7 @@ impl ShadowPass<'_> {
     /// Never the whole spare: an empty list draws nothing, and so the
     /// indirect list -- written for whole pictures only, and shared with
     /// the main picture's -- is never touched from here.
+    #[allow(clippy::too_many_arguments)]
     pub fn draw_spare(
         &self,
         encoder: &mut wgpu::CommandEncoder,

@@ -1065,9 +1065,13 @@ pub struct ShadowCache {
 /// sun goes from where the last step was taken -- [`SUN_STEP_GIVE`] past
 /// halfway, a quarter-step short of the step's own key -- to where the
 /// next is, the last of them three quarters of the way, and the quarter
-/// left over is for a frame that came late. Eight, because at ULTRA a strip is then about a millisecond and a
-/// half and at sixty frames a second a step is fifteen frames: about one
-/// strip every other frame, never the whole picture on one.
+/// left over is for a frame that came late. Eight, because at sixty frames
+/// a second a step is fifteen frames: a strip on about every other frame,
+/// never two on one, and a strip costs about an eighth of the picture --
+/// measured at ULTRA on a GTX 1050 Ti in `frame_bench`'s wood, 3.3-4.1 ms a
+/// strip against 32-37 ms for the whole (CHANGELOG, "Шаг солнца
+/// снимается заранее"). Fewer, bigger strips would leave more frames
+/// untouched and make the ones they touch the spike again.
 pub const SPARE_PIECES: u32 = 8;
 const SPARE_FINISH: f64 = 0.75;
 
