@@ -315,7 +315,19 @@ pub(super) fn render_as(
                 let corner = glam::DVec3::new(f64::from(cell.0), f64::from(cell.1), f64::from(cell.2));
                 let (sky, block_light) = crate::logic::entities::sampled_light(corner + glam::DVec3::splat(0.5), &light);
                 let at = [(corner.x - ox) as f32, corner.y as f32, (corner.z - oz) as f32];
-                crate::logic::mortar::draw_moving(at, block, ground, phase, &layers, sky | (block_light << 4), &mut vertices, &mut indices);
+                let spin = scenario.chunks.mortars.spin_at(cell);
+                crate::logic::mortar::draw_moving(at, block, (ground, phase, spin), &layers, sky | (block_light << 4), &mut vertices, &mut indices);
+            }
+            // ...and every spit's pole and roast (`logic::spit`).
+            for (cell, sides, angle) in scenario.chunks.spits.drawn() {
+                if ChunkPos::from_world(cell.0, cell.2) != pos {
+                    continue;
+                }
+                let Some(block) = scenario.chunks.block_at(cell.0, cell.1, cell.2) else { continue };
+                let corner = glam::DVec3::new(f64::from(cell.0), f64::from(cell.1), f64::from(cell.2));
+                let (sky, block_light) = crate::logic::entities::sampled_light(corner + glam::DVec3::splat(0.5), &light);
+                let at = [(corner.x - ox) as f32, corner.y as f32, (corner.z - oz) as f32];
+                crate::engine::mesh::spit_moving(at, block, sides, angle, &layers, sky | (block_light << 4), &mut vertices, &mut indices);
             }
             if !vertices.is_empty() {
                 crate::engine::mesh::add_geometry(&mut buffers, &vertices, &indices);

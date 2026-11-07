@@ -394,8 +394,26 @@ pub fn build(
         crate::logic::mortar::draw_moving(
             [at.x, at.y, at.z],
             block,
-            ground,
-            phase,
+            (ground, phase, chunks.mortars.spin_at(cell)),
+            face_layers,
+            sky | (block_light << 4),
+            &mut dynamic.entity_vertices,
+            &mut dynamic.entity_indices,
+        );
+    }
+    // ...and every spit's pole and the roast on it, turned as far as its
+    // spring has come (`logic::spit`).
+    let spits: Vec<_> = chunks.spits.drawn().collect();
+    for (cell, sides, angle) in spits {
+        let Some(block) = chunks.block_at(cell.0, cell.1, cell.2) else { continue };
+        let corner = glam::DVec3::new(f64::from(cell.0), f64::from(cell.1), f64::from(cell.2));
+        let (sky, block_light) = entities::sampled_light(corner + glam::DVec3::new(0.5, 0.5, 0.5), light);
+        let at = (corner - render_origin.as_dvec3()).as_vec3();
+        engine::mesh::spit_moving(
+            [at.x, at.y, at.z],
+            block,
+            sides,
+            angle,
             face_layers,
             sky | (block_light << 4),
             &mut dynamic.entity_vertices,

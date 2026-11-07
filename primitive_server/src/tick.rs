@@ -951,6 +951,11 @@ pub(crate) async fn tick_loop(ctx: Arc<Context>) {
             // it existed. See `step_lightning`.
             step_lightning(&ctx, &where_everyone_is, dt);
 
+            // ...and the spits over the fires: the side down takes the heat
+            // (`step_spits`). After the fires, so a fire that went out this
+            // tick roasts nothing on it.
+            step_spits(&ctx, dt);
+
             // ...and what the lit ones are cooking. After the fires
             // rather than with them: a hearth that has just gone out
             // this tick should not also finish a batch on it.

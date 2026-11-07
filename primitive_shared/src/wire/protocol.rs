@@ -863,7 +863,16 @@ pub type PlayerId = u64;
 /// (`dye`), which a 92 server calls an invented id; a 92 client reads either
 /// message as a variant it has never heard of. It was 93 on its own branch
 /// from the start, beside the dairy's 91 and the smoke's 92.
-pub const PROTOCOL_VERSION: u32 = 93;
+///
+/// **94: the churn, the spit and the grindstone** -- `ServerMessage::Roasting`
+/// appended (how far each side of a piece on a spit is roasted, sent to
+/// everybody near), and fifteen notices appended after the mortar's
+/// (`ChurnWillNotTake` to `GrindstoneTemperLost`). Ids 990 to 996 are new
+/// (the churn empty and full, butter, a bowl of buttermilk, the spit bare
+/// and loaded, the grindstone); a 93 server calls them invented, and a 93
+/// client reads the message as a variant it has never heard of. The churn
+/// and the grindstone's strokes ride the mortar's `Pounded`, unchanged.
+pub const PROTOCOL_VERSION: u32 = 94;
 
 /// The longest frame a server reads from a client once the line is sealed.
 ///
@@ -4126,6 +4135,21 @@ pub enum ServerMessage {
         done: u8,
         of: u8,
     },
+    /// **How far each side of the piece on the spit at `at` is roasted**
+    /// (`spit`): side `k` -- the side that was down when the piece went
+    /// on, then a quarter on each -- as its share of the heat that chars
+    /// it, in 255ths. Sent to everybody who has the chunk when a piece goes
+    /// on, on every turn, and once a second while it roasts
+    /// (`logic::spits::TOLD_EVERY_SECONDS`). Appended on ninety-four.
+    ///
+    /// **Its own message because the heat is not in the block** (`spit`'s
+    /// module note), and the colour of every side -- raw, browned, done,
+    /// charred -- is the thing a cook at the spit watches. In 255ths of the
+    /// char so the client needs no table of pieces to colour a side.
+    Roasting {
+        at: (i32, i32, i32),
+        sides: [u8; 4],
+    },
 }
 
 impl ClientMessage {
@@ -4337,6 +4361,7 @@ impl ServerMessage {
             }
             // A stroke at a mortar: where the pestle and the crumbs are.
             ServerMessage::Pounded { at, .. } => near_block(&mut at.0, at.2),
+            ServerMessage::Roasting { at, .. } => near_block(&mut at.0, at.2),
             ServerMessage::Landmarks { spawn, bags } => {
                 near_block(&mut spawn.0, spawn.2);
                 for bag in bags {

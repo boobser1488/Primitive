@@ -185,6 +185,8 @@ fn every_field_of_the_server_is_in_the_list_of_stores_or_says_why_it_is_not() {
         caches,
         smelting,
         mortars,
+        spits,
+        dry_turns,
         #[cfg(feature = "mods")]
         mods,
         rust,
@@ -245,6 +247,8 @@ fn every_field_of_the_server_is_in_the_list_of_stores_or_says_why_it_is_not() {
         stored(caches, "caches.bin"),
         not_saved(smelting, "how far a burning hearth is: see `logic::smelting`"),
         not_saved(mortars, "the strokes a bowl has had: at most half a minute of pounding, and the handfuls are in the block (`logic::mortars`)"),
+        not_saved(spits, "how far each side of a roast is: a few minutes over a fire, and the piece is in the block (`logic::spits`)"),
+        not_saved(dry_turns, "the dry turns of a run at a grindstone: seconds long (`acts::sharpening`)"),
         #[cfg(feature = "mods")]
         stored(mods, "mods.bin"),
         not_saved(rust, "the Rust mods' chains: function pointers, built again from the libraries at every start"),

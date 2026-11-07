@@ -228,6 +228,9 @@ pub struct ChunkManager {
     /// (`mesh::mortar_moving`) and the frame does not walk the world for
     /// them.
     pub mortars: crate::logic::mortar::Mortars,
+    /// **Every spit, and the roast on each** (`logic::spit`), for the
+    /// mortars' reason: the pole and the piece are the frame's to draw.
+    pub spits: crate::logic::spit::Spits,
 }
 
 /// A chest lid on its way up, standing open, or on its way down.
@@ -361,6 +364,7 @@ impl ChunkManager {
             lid_handover: false,
             meshed: HashMap::new(),
             mortars: crate::logic::mortar::Mortars::default(),
+            spits: crate::logic::spit::Spits::default(),
         }
     }
 
@@ -1044,6 +1048,9 @@ impl ChunkManager {
         let mut found = Vec::new();
         chunk.cells_where(crate::logic::mortar::is_worked, |x, y, z| found.push((x0 + x as i32, y as i32, z0 + z as i32)));
         self.mortars.found_in(pos, found);
+        let mut found = Vec::new();
+        chunk.cells_where(primitive_shared::spit::is_spit, |x, y, z| found.push((x0 + x as i32, y as i32, z0 + z as i32)));
+        self.spits.found_in(pos, found);
         self.trunks.insert(pos, trunks_in(&chunk));
         let shared = std::sync::Arc::new(chunk);
         self.loaded.insert(pos, std::sync::Arc::clone(&shared));
@@ -1072,6 +1079,7 @@ impl ChunkManager {
         // the chunk when it is asked for again.
         self.forget_bodies(pos, true);
         self.mortars.forget(pos);
+        self.spits.forget(pos);
         self.loaded.remove(&pos);
         self.trunks.remove(&pos);
         self.held.remove(&pos);
@@ -1188,6 +1196,9 @@ impl ChunkManager {
         }
         if crate::logic::mortar::is_worked(block_id) || crate::logic::mortar::is_worked(was) {
             self.mortars.changed((gx, gy, gz), was, block_id);
+        }
+        if primitive_shared::spit::is_spit(block_id) || primitive_shared::spit::is_spit(was) {
+            self.spits.changed((gx, gy, gz), was, block_id);
         }
         if primitive_shared::types::is_carcass(block_id) {
             self.carcasses.insert((gx, gy, gz));

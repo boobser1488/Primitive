@@ -40,6 +40,19 @@ pub(super) fn every_model() -> Vec<(BlockId, String, Vec<Vertex>)> {
                 (v, i) = (Vec::new(), Vec::new());
                 mesh::mortar_block([0.0; 3], id, &layers, 0xFF, &mut v, &mut i);
             }
+            // **A spit is met at its pole**, for the same reason: the roast
+            // on it is the frame's and as big as the piece, and the forked
+            // sticks reach down into the fire's cell, where the fire is
+            // what a body meets.
+            // ...and a churn at its tub, the dasher let off as the pestle is.
+            if primitive_shared::churn::is_churn(id) {
+                (v, i) = (Vec::new(), Vec::new());
+                mesh::churn_block([0.0; 3], id, &layers, 0xFF, &mut v, &mut i);
+            }
+            if primitive_shared::spit::is_spit(id) {
+                (v, i) = (Vec::new(), Vec::new());
+                mesh::spit_moving([0.0; 3], primitive_shared::spit::BLOCK_SPIT, [0; 4], 0.0, &layers, 0xFF, &mut v, &mut i);
+            }
             out.push((id, format!("{} {facing:?}", primitive_shared::types::block_name(id)), v));
         }
     }

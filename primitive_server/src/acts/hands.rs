@@ -331,6 +331,17 @@ pub(crate) fn use_block(
         use_churn(ctx, handle, at, block, held);
         return;
     }
+    // **A spit** and **a grindstone**, the same arrangement: a piece on, a
+    // quarter turn, the piece off (`use_spit`); water in, a turn of the
+    // crank with an edge held to it (`use_grindstone`).
+    if primitive_shared::spit::is_spit(block) {
+        use_spit(ctx, handle, at, block, held);
+        return;
+    }
+    if primitive_shared::grindstone::is_grindstone(block) {
+        use_grindstone(ctx, handle, at, block, held);
+        return;
+    }
     // **A salt pan**, filled from a jug of the sea or scraped: `tend_pan`.
     if primitive_shared::saltpan::is_pan(block) {
         tend_pan(ctx, handle, at, block);

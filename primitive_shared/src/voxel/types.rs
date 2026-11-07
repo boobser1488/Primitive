@@ -2606,6 +2606,10 @@ pub use crate::mortar::{
 };
 // ...and the churn and what comes out of it (`churn`), 990 to 993.
 pub use crate::churn::{BLOCK_BOWL_BUTTERMILK, BLOCK_BUTTER, BLOCK_CHURN, BLOCK_CHURN_FULL};
+// ...and the spit over a fire (`spit`), 994 and 995, and the grindstone
+// (`grindstone`), 996.
+pub use crate::grindstone::BLOCK_GRINDSTONE;
+pub use crate::spit::{BLOCK_SPIT, BLOCK_SPIT_LOADED};
 
 /// Every flower, the first and the four that came after it.
 ///
@@ -6141,6 +6145,10 @@ pub const ALL_BLOCK_IDS: &[(BlockId, &str)] = &[
     (BLOCK_CHURN_FULL, "churn_full"),
     (BLOCK_BUTTER, "butter"),
     (BLOCK_BOWL_BUTTERMILK, "bowl_buttermilk"),
+    // The spit and the grindstone (`spit`, `grindstone`).
+    (BLOCK_SPIT, "spit"),
+    (BLOCK_SPIT_LOADED, "spit_loaded"),
+    (BLOCK_GRINDSTONE, "grindstone"),
     (BLOCK_PEMMICAN, "pemmican"),
     (BLOCK_BIRCH_BARK, "birch_bark"),
     (BLOCK_TAR, "tar"),
@@ -6560,6 +6568,9 @@ pub const PLACEABLE_BLOCKS: &[BlockId] = &[
     BLOCK_MORTAR_BOWL,
     // The churn (`churn`), after the mortar for the same reason.
     BLOCK_CHURN,
+    // ...and the spit and the grindstone (`spit`, `grindstone`), after it.
+    BLOCK_SPIT,
+    BLOCK_GRINDSTONE,
 ];
 
 // ---- what a block id carries besides its kind ----
@@ -8182,6 +8193,11 @@ pub fn has_full_top(id: BlockId) -> bool {
         // a bowl six sixteenths high to the collider (`geometry::model_top`):
         // a torch stood on it would stand on the air over the hollow.
         && !crate::mortar::is_mortar(id)
+        // ...and a churn, a spit and a grindstone, for the mortar's reason:
+        // a tub open at the top, a pole across the air, a wheel on a frame.
+        && !crate::churn::is_churn(id)
+        && !crate::spit::is_spit(id)
+        && !crate::grindstone::is_grindstone(id)
 }
 
 /// **The height a coating lying on this block rests at**, in the block's own
@@ -9952,6 +9968,12 @@ pub fn can_grow_on(plant: BlockId, ground: BlockId) -> bool {
     if is_loose_layer(plant) {
         return has_full_top(ground);
     }
+    // **A spit stands over a fire and nowhere else** (`spit::stands_over`):
+    // its two forked sticks are driven in either side of the ring, and a
+    // spit on the grass is two sticks and a pole over nothing.
+    if crate::spit::is_spit(plant) {
+        return crate::spit::stands_over(ground);
+    }
     // **Snow lies on a roof** (`drift`): the cover on a slab at its half and
     // on a step over its tread and its riser. Nothing else flat is held by
     // either, so the roof's snow is not a reason a knife may lie on a ridge.
@@ -10731,6 +10753,15 @@ pub fn is_known_block(id: BlockId) -> bool {
     // (`churn`), the mortar's arrangement.
     if crate::churn::is_churn(kind) {
         return crate::churn::is_valid(id);
+    }
+    // ...and a loaded spit spends the wood's on its piece and two of the
+    // variant's on the side down (`spit`), and a grindstone the variant on
+    // its trough (`grindstone`).
+    if crate::spit::is_spit(kind) {
+        return crate::spit::is_valid(id);
+    }
+    if crate::grindstone::is_grindstone(kind) {
+        return crate::grindstone::is_valid(id);
     }
     // ...and **a garment of wool or cloth spends the variant on its dye**
     // (`dye`): a garment is never put down, so the field had no facing in it.

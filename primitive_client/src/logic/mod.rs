@@ -54,6 +54,7 @@ pub mod map;
 pub mod menu_scene;
 pub mod mining;
 pub mod mortar;
+pub mod spit;
 #[cfg(test)]
 mod model_overlap;
 #[cfg(test)]

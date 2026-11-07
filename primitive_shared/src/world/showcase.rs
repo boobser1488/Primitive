@@ -1854,6 +1854,9 @@ fn ground_for(id: BlockId) -> BlockId {
         BLOCK_DIRT,
         BLOCK_PLANKS,
         BLOCK_COBBLESTONE,
+        // ...and a laid fire, last, for the spit, which stands over a fire
+        // and nothing else (`spit::stands_over`).
+        crate::types::BLOCK_CAMPFIRE,
     ]
         .into_iter()
         .find(|&ground| can_grow_on(id, ground))

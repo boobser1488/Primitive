@@ -678,6 +678,12 @@ pub const TEXTURES: &[(&str, &[u8])] = &[
     ("food/butter.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/food/butter.png"))),
     ("food/butter_cut.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/food/butter_cut.png"))),
     ("food/bowl_buttermilk.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/food/bowl_buttermilk.png"))),
+    // The spit's roast and the two icons (`spit`, `grindstone`).
+    ("food/roast_browned.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/food/roast_browned.png"))),
+    ("food/roast_done.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/food/roast_done.png"))),
+    ("food/roast_charred.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/food/roast_charred.png"))),
+    ("furniture/spit_item.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/furniture/spit_item.png"))),
+    ("furniture/grindstone_item.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/furniture/grindstone_item.png"))),
     ("pottery/jug_sealed_wax.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/pottery/jug_sealed_wax.png"))),
     ("pottery/jug_sealed_resin.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/pottery/jug_sealed_resin.png"))),
     ("pottery/jug_sealed_clay.png", include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures/pottery/jug_sealed_clay.png"))),

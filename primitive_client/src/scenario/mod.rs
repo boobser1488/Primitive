@@ -180,6 +180,16 @@ mod mortar_tests;
 // mouse and on the glass) and the buttermilk dipped. See `churn_tests`.
 #[cfg(test)]
 mod churn_tests;
+// A spit over a campfire: a fish turned on a held button until every side is
+// done, and a haunch left alone until its underside is black. See
+// `spit_tests`.
+#[cfg(test)]
+mod spit_tests;
+// The grindstone: a trough filled from a jug, a blunt axe ground sharp on a
+// held button, and a steeled axe ground dry losing its temper. See
+// `grindstone_tests`.
+#[cfg(test)]
+mod grindstone_tests;
 // A hollow log in a wood: broken, carried, laid again, walked into. See
 // `hollow_tests`.
 #[cfg(test)]
@@ -2090,6 +2100,7 @@ impl Scenario {
     fn step_line(&mut self) {
         // The pestles, a frame on, by the game's own step (`logic::mortar`).
         crate::logic::mortar::step(&mut self.chunks, FRAME, &mut self.particles, &self.audio);
+        crate::logic::spit::step(&mut self.chunks, FRAME, &mut self.particles, &self.audio);
         crate::frame::effects::line_frame(
             FRAME,
             &self.settings,
@@ -2376,6 +2387,9 @@ impl Scenario {
                 // (`logic::mortar`).
                 ServerMessage::Pounded { at, done, of } => {
                     self.chunks.mortars.heard(*at, *done, *of);
+                }
+                ServerMessage::Roasting { at, sides } => {
+                    self.chunks.spits.heard(*at, *sides);
                 }
                 ServerMessage::IceCracked { at } => {
                     crate::ice_cracked(&self.audio, at);

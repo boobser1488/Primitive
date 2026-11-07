@@ -14103,6 +14103,64 @@ pub const BLOCKS: &[BlockDef] = &[
         stack: crate::inventory::MAX_STACK,
         ..ITEM_ROW
     },
+    // **The spit** (`spit`): two forked sticks and a green pole, drawn as a
+    // model over the fire it stands on (`mesh::spit_block`), a whole cell to
+    // the mesher for the mortar's reason and collided as the pole across it
+    // (`geometry::model_footprint`). Propped: it stands only over a fire
+    // (`types::can_grow_on`), and goes when the fire under it is broken.
+    // Light, and a few to a slot -- it is sticks, and wood to the ear
+    // (`audio::bank`). The loaded one gives the
+    // bare spit back and the piece beside it (`spit::roasted`).
+    BlockDef {
+        id: crate::spit::BLOCK_SPIT,
+        name: "spit",
+        thickness: LAYERS_PER_BLOCK,
+        opacity: 0,
+        hardness: Some(0.4),
+        needs: Tier::Hand,
+        work: Work::Wood,
+        drop: Some(crate::spit::BLOCK_SPIT),
+        weight: 0.8,
+        stack: 4,
+        placeable: true,
+        propped: true,
+        ..COBBLE_ROW
+    },
+    BlockDef {
+        id: crate::spit::BLOCK_SPIT_LOADED,
+        name: "spit_loaded",
+        thickness: LAYERS_PER_BLOCK,
+        opacity: 0,
+        hardness: Some(0.4),
+        needs: Tier::Hand,
+        work: Work::Wood,
+        drop: Some(crate::spit::BLOCK_SPIT),
+        weight: 0.8,
+        stack: 4,
+        placeable: false,
+        propped: true,
+        ..COBBLE_ROW
+    },
+    // **The grindstone** (`grindstone`): a sandstone wheel a forearm across
+    // on a frame, its trough under it (`mesh::grindstone_block`). Heavy --
+    // the wheel alone is a sandstone slab -- so it stands where the yard
+    // is; lifted by hand, slowly, because it is a thing put down and not
+    // quarried. One to a slot.
+    BlockDef {
+        id: crate::grindstone::BLOCK_GRINDSTONE,
+        name: "grindstone",
+        thickness: LAYERS_PER_BLOCK,
+        opacity: 0,
+        hardness: Some(1.6),
+        needs: Tier::Hand,
+        work: Work::Any,
+        drop: Some(crate::grindstone::BLOCK_GRINDSTONE),
+        weight: 18.0,
+        stack: ONE,
+        placeable: true,
+        propped: true,
+        ..COBBLE_ROW
+    },
     BlockDef { id: BLOCK_PEMMICAN, name: "pemmican", drop: Some(BLOCK_PEMMICAN), weight: 0.15, ..ITEM_ROW },
     // The two barks and what the one is cooked into.
     BlockDef { id: BLOCK_BIRCH_BARK, name: "birch_bark", drop: Some(BLOCK_BIRCH_BARK), weight: 0.1, ..ITEM_ROW },
