@@ -36,6 +36,12 @@ pub struct InputState {
     /// left button, held, as one finger. Always false on a desktop, where the
     /// keys themselves are read.
     pub uprooting: bool,
+    /// **A thumb on the act button as WORK**, at something worked by holding
+    /// -- a pestle, a dasher (`platform::touch::Touch::is_working`). The use
+    /// button held, on glass, where a press is only ever a tap and `using`
+    /// is never set (`frame::events::use_button`). Always false on a
+    /// desktop, where the button itself is read.
+    pub working: bool,
     /// The rein key is down because a thumb is on the act button as the
     /// rein or the bags (`frame::events::act_on_the_glass`), and is let up
     /// when the thumb is (`frame::events::thumb_off_the_rein`). Never set on

@@ -2969,6 +2969,13 @@ pub(crate) fn run(
                         touch.set_cleaver_here(aimed_block(&chunks, &camera).is_some_and(|(_, block)| {
                             frame::interact::cleaver_at_table(block, inventory.block_in(input.hotbar_slot))
                         }));
+                        // ...and WORK, at a mortar, a churn: the same test
+                        // the hands make before they send a stroke, and the
+                        // held thumb is the held button (`frame::hands`).
+                        touch.set_work_here(aimed_block(&chunks, &camera).is_some_and(|(_, block)| {
+                            logic::mortar::worked_by_holding(block, inventory.block_in(input.hotbar_slot), player.crouched)
+                        }));
+                        input.working = touch.is_working();
                         // ...and the rein or the bags, with a horse at hand.
                         touch.set_horse_here(frame::interact::horse_at_hand(
                             entities.horseback.is_some(),

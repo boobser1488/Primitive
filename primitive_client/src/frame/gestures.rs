@@ -311,6 +311,12 @@ pub(crate) fn use_gesture(aimed: Option<BlockId>, held: Option<BlockId>) -> UseG
         if primitive_shared::mortar::is_mortar(block) {
             return UseGesture::Pick;
         }
+        // ...and so does a churn, for the same reason: a bowl of milk in the
+        // hand at a churn would otherwise be set down on its rim
+        // (`churn::gesture`).
+        if primitive_shared::churn::is_churn(block) {
+            return UseGesture::Pick;
+        }
         // **A door swings, whatever is in the hand**, before placement for
         // the chest's reason: a player carrying boards home would otherwise
         // board their own door up.

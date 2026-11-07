@@ -307,7 +307,7 @@ pub(super) fn render_as(
             // (`logic::mortar`), at the scenario's moment: the frame draws
             // them over the bowl the chunk draws, and so does this.
             let (mut vertices, mut indices) = (Vec::new(), Vec::new());
-            for (cell, ground, pose) in scenario.chunks.mortars.drawn() {
+            for (cell, ground, phase) in scenario.chunks.mortars.drawn() {
                 if ChunkPos::from_world(cell.0, cell.2) != pos {
                     continue;
                 }
@@ -315,7 +315,7 @@ pub(super) fn render_as(
                 let corner = glam::DVec3::new(f64::from(cell.0), f64::from(cell.1), f64::from(cell.2));
                 let (sky, block_light) = crate::logic::entities::sampled_light(corner + glam::DVec3::splat(0.5), &light);
                 let at = [(corner.x - ox) as f32, corner.y as f32, (corner.z - oz) as f32];
-                crate::engine::mesh::mortar_moving(at, block, ground, pose, &layers, sky | (block_light << 4), &mut vertices, &mut indices);
+                crate::logic::mortar::draw_moving(at, block, ground, phase, &layers, sky | (block_light << 4), &mut vertices, &mut indices);
             }
             if !vertices.is_empty() {
                 crate::engine::mesh::add_geometry(&mut buffers, &vertices, &indices);

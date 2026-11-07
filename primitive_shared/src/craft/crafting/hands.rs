@@ -1673,4 +1673,13 @@ pub(super) const ROWS: &[Row] = &[
     // a workshop would wait for a camp that has already settled.
     r(356, "stone mortar", &[(BLOCK_COBBLESTONE, 2), (BLOCK_PEBBLE, 2)], (crate::mortar::BLOCK_MORTAR_BOWL, 1))
         .returns(&[(BLOCK_PEBBLE, 1)]),
+
+    // ---- the churn ----
+    //
+    // **A barrel's staves and hoop, narrower and taller, and a dasher on a
+    // stick** (`churn`): four boards where the barrel is six, because the
+    // tub is a third of the barrel, a cord for the hoop, and the stick the
+    // dasher's cross is pegged to. In the hands, as the barrel is: a cooper
+    // works with a knife and a mallet, not at a bench.
+    r(357, "churn", &[(BLOCK_PLANKS, 4), (BLOCK_CORD, 1), (BLOCK_STICK, 1)], (crate::churn::BLOCK_CHURN, 1)),
 ];

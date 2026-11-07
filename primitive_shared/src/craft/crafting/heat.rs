@@ -184,6 +184,13 @@ pub(super) const ROWS: &[Row] = &[
     // than bread.
     r(188, "porridge", &[(BLOCK_MILLET, 3), (BLOCK_JUG_WATER, 1)], (BLOCK_MILLET_PORRIDGE, 2))
         .returns(&[(BLOCK_JUG, 1)]),
+    // **...and with a pat of butter stirred in, three bowls**: the butter is
+    // what a pot of grain is stretched with, as a root stretches the stew's
+    // haunch -- a third more out of the same three grains, and the pat is
+    // the price. What a churn is for at the fire, beside being eaten off the
+    // knife (`churn`).
+    r(358, "butter gruel", &[(BLOCK_MILLET, 3), (BLOCK_JUG_WATER, 1), (BLOCK_BUTTER, 1)], (BLOCK_MILLET_PORRIDGE, 3))
+        .returns(&[(BLOCK_JUG, 1)]),
     r(195, "pine charcoal", &[(BLOCK_PINE_LOG, 3)], (BLOCK_COAL, 1)),
     r(198, "willow coal", &[(BLOCK_WILLOW_LOG, 3)], (BLOCK_COAL, 1)),
 

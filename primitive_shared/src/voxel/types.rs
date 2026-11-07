@@ -2604,6 +2604,8 @@ pub use crate::mortar::{
     BLOCK_DYE_BLACK, BLOCK_DYE_BLUE, BLOCK_DYE_BROWN, BLOCK_DYE_OCHRE, BLOCK_DYE_RED, BLOCK_DYE_YELLOW, BLOCK_MORTAR_BOWL,
     BLOCK_MORTAR_LOADED,
 };
+// ...and the churn and what comes out of it (`churn`), 990 to 993.
+pub use crate::churn::{BLOCK_BOWL_BUTTERMILK, BLOCK_BUTTER, BLOCK_CHURN, BLOCK_CHURN_FULL};
 
 /// Every flower, the first and the four that came after it.
 ///
@@ -6134,6 +6136,11 @@ pub const ALL_BLOCK_IDS: &[(BlockId, &str)] = &[
     (BLOCK_DYE_YELLOW, "dye_yellow"),
     (BLOCK_DYE_BROWN, "dye_brown"),
     (BLOCK_DYE_RED, "dye_red"),
+    // The churn and what it makes (`churn`).
+    (BLOCK_CHURN, "churn"),
+    (BLOCK_CHURN_FULL, "churn_full"),
+    (BLOCK_BUTTER, "butter"),
+    (BLOCK_BOWL_BUTTERMILK, "bowl_buttermilk"),
     (BLOCK_PEMMICAN, "pemmican"),
     (BLOCK_BIRCH_BARK, "birch_bark"),
     (BLOCK_TAR, "tar"),
@@ -6551,6 +6558,8 @@ pub const PLACEABLE_BLOCKS: &[BlockId] = &[
     BLOCK_BUTCHER_TABLE,
     // The mortar (`mortar`), after the table for the table's reason.
     BLOCK_MORTAR_BOWL,
+    // The churn (`churn`), after the mortar for the same reason.
+    BLOCK_CHURN,
 ];
 
 // ---- what a block id carries besides its kind ----
@@ -10717,6 +10726,11 @@ pub fn is_known_block(id: BlockId) -> bool {
     // furniture.
     if crate::mortar::is_mortar(kind) {
         return crate::mortar::is_valid(id);
+    }
+    // ...and a full churn spends them on what is in it and how much
+    // (`churn`), the mortar's arrangement.
+    if crate::churn::is_churn(kind) {
+        return crate::churn::is_valid(id);
     }
     // ...and **a garment of wool or cloth spends the variant on its dye**
     // (`dye`): a garment is never put down, so the field had no facing in it.

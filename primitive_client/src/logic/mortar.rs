@@ -20,6 +20,21 @@
 //! one is still going waits for it to end (`queued`) instead of starting
 //! over from wherever the pestle is, which is where a snap would come from.
 //!
+//! ## The churn's dasher, in the same table
+//!
+//! A churn (`primitive_shared::churn`) is worked the way a mortar is: one
+//! arm's rhythm on one cell, counted by the server, told on each stroke in
+//! the same message. So its cells and its strokes are kept here beside the
+//! pestles', and only the drawing and the noise differ by block
+//! ([`is_worked`] says which blocks; `frame::scene` and [`step`] dispatch).
+//! The dasher's stroke is straight down and up again ([`dasher_drop`]),
+//! eased the pestle's way -- nought and still at both ends.
+//!
+//! Rejected: **a second table for the churn.** Its cells come and go with
+//! the chunks as the mortars' do, its strokes queue as theirs do, and two
+//! copies of that bookkeeping would be two places for a chunk forgotten in
+//! one of them to leave a dasher standing in the air.
+//!
 //! Rejected: **a pestle that follows the click.** The server's word is what
 //! moves it, for the player pounding as for anybody watching, so what is
 //! seen is what was counted -- a click the server refused (too soon after
@@ -79,7 +94,35 @@ impl Pounding {
     }
 }
 
-/// Every mortar in the loaded world, and the pounding at each.
+/// Is this a block worked by strokes -- a mortar or a churn -- whose cell
+/// this table keeps?
+pub fn is_worked(block: BlockId) -> bool {
+    primitive_shared::mortar::is_mortar(block) || primitive_shared::churn::is_churn(block)
+}
+
+/// **Is a use held at `block` with `held` in the hand the work itself** --
+/// the pestle at a bowl of raw handfuls, the dasher in a churn of milk --
+/// rather than a click? The one question the hands (`frame::hands`), the
+/// click (`interact::right_click_on_the_world`) and the glass's WORK button
+/// all ask, so the three can never disagree about what holding does.
+pub fn worked_by_holding(block: BlockId, held: Option<BlockId>, crouched: bool) -> bool {
+    let pestle = held.is_none() && !crouched && primitive_shared::mortar::contents(block).is_some_and(|c| !c.ground);
+    pestle || primitive_shared::churn::works_by_holding(block, held, crouched)
+}
+
+/// What keeps a count going across a change of the block: the same thing
+/// being worked. A handful more in a bowl is the same bowl being pounded,
+/// a milking more in a churn the same churning; paste, butter, an empty
+/// cell or another thing in it is not.
+fn work_of(block: BlockId) -> Option<(BlockId, usize)> {
+    use primitive_shared::{churn, mortar};
+    if let Some(c) = mortar::contents(block).filter(|c| !c.ground) {
+        return Some((mortar::BLOCK_MORTAR_LOADED, c.grind));
+    }
+    churn::contents(block).filter(|c| c.stage == churn::Stage::Milk).map(|_| (churn::BLOCK_CHURN_FULL, 0))
+}
+
+/// Every mortar and churn in the loaded world, and the strokes at each.
 #[derive(Default)]
 pub struct Mortars {
     /// Found as a chunk comes in (`PackedChunk::cells_where`) and kept true by
@@ -111,16 +154,15 @@ impl Mortars {
     /// A cell changed to `block`. A bowl emptied, ground or broken starts its
     /// count again: the strokes were for what was in it.
     pub fn changed(&mut self, cell: (i32, i32, i32), was: BlockId, block: BlockId) {
-        if primitive_shared::mortar::is_mortar(block) {
+        if is_worked(block) {
             self.cells.insert(cell);
         } else {
             self.cells.remove(&cell);
         }
-        let contents = primitive_shared::mortar::contents;
-        let still_raw = contents(block).is_some_and(|c| !c.ground);
-        // A handful more is the same bowl being worked; anything else is not.
-        let same_grind = contents(was).zip(contents(block)).is_some_and(|(a, b)| a.grind == b.grind && !b.ground);
-        if !(still_raw && same_grind) {
+        // A handful more is the same bowl being worked, a milking more the
+        // same churning; anything else is not (`work_of`).
+        let same_work = work_of(block).is_some() && work_of(was) == work_of(block);
+        if !same_work {
             if let Some(p) = self.pounding.get_mut(&cell) {
                 // Let the stroke being drawn finish; the count is over.
                 p.done = 0;
@@ -167,13 +209,14 @@ impl Mortars {
         pressed
     }
 
-    /// Every mortar, with how far it is pounded and where its pestle is.
-    pub fn drawn(&self) -> impl Iterator<Item = ((i32, i32, i32), f32, PestlePose)> + '_ {
+    /// Every mortar and churn, with how far it is worked (0 to 1) and how
+    /// far through a stroke it is (0 to 1, or `None` at rest). What a
+    /// stroke looks like is the block's: [`pestle_pose`], [`dasher_drop`].
+    pub fn drawn(&self) -> impl Iterator<Item = ((i32, i32, i32), f32, Option<f32>)> + '_ {
         self.cells.iter().map(|&cell| {
             let p = self.pounding.get(&cell);
             let ground = p.map_or(0.0, Pounding::ground);
-            let pose = pestle_pose(p.and_then(|p| p.stroke).map(|t| t / STROKE_DRAWN_SECONDS));
-            (cell, ground, pose)
+            (cell, ground, p.and_then(|p| p.stroke).map(|t| t / STROKE_DRAWN_SECONDS))
         })
     }
 
@@ -216,6 +259,11 @@ pub fn step(
     }
     for cell in chunks.mortars.advance(dt) {
         let Some(block) = chunks.block_at(cell.0, cell.1, cell.2) else { continue };
+        if primitive_shared::churn::is_churn(block) {
+            let worked = chunks.mortars.drawn_at(cell);
+            churned(cell, block, worked, particles, audio);
+            continue;
+        }
         let Some(c) = primitive_shared::mortar::contents(block) else {
             // An empty bowl struck: stone on stone and nothing else.
             audio.play_at_block(Sfx::WorkMason, cell, 0.45, 0.8);
@@ -234,6 +282,68 @@ pub fn step(
         };
         audio.play_at_block(Sfx::Crumble(crushed), cell, 0.3, 1.25);
     }
+}
+
+/// **What moves at a worked cell, drawn**: the pestle and the bowl's
+/// contents at a mortar, the dasher and the milk at a churn. The one
+/// dispatch the frame and the scenario's camera both call, so the two can
+/// never draw a churn differently.
+#[allow(clippy::too_many_arguments)]
+pub fn draw_moving(
+    at: [f32; 3],
+    block: BlockId,
+    worked: f32,
+    phase: Option<f32>,
+    layers: &crate::engine::texture::FaceLayers,
+    light: u8,
+    vertices: &mut Vec<crate::engine::mesh::Vertex>,
+    indices: &mut Vec<u32>,
+) {
+    if primitive_shared::churn::is_churn(block) {
+        crate::engine::mesh::churn_moving(at, block, worked, dasher_drop(phase), layers, light, vertices, indices);
+    } else {
+        crate::engine::mesh::mortar_moving(at, block, worked, pestle_pose(phase), layers, light, vertices, indices);
+    }
+}
+
+/// **The dasher at the bottom of its stroke**: milk thrown up out of the
+/// churn's mouth, and the sound of it.
+///
+/// **The slosh is the wade's drag through water and a wooden knock, played
+/// as one**, for the mortar's reason (sound is recordings,
+/// `audio::recorded`): a leg pushed through shallow water is a body of
+/// liquid shoved by something flat, which is what a dasher is, pitched up
+/// for a tub a knee high; and under it the dull knock of the dasher's cross
+/// meeting the floor of the tub. As the butter comes the slosh goes lower
+/// and the knock softer -- the milk thickening round the cross is what a
+/// churner listens for.
+fn churned(
+    cell: (i32, i32, i32),
+    block: BlockId,
+    worked: f32,
+    particles: &mut crate::engine::particles::Particles,
+    audio: &crate::audio::Audio,
+) {
+    use crate::audio::{Impact, Material, Sfx};
+    let mouth = glam::DVec3::new(f64::from(cell.0) + 0.5, f64::from(cell.1) + 0.8, f64::from(cell.2) + 0.5);
+    // Drops of what is in it -- the full churn's top is the milk -- and
+    // flecks of the butter as it gathers.
+    let thrown = if worked > 0.6 { primitive_shared::churn::BLOCK_BUTTER } else { block };
+    particles.crumbs(mouth, thrown);
+    audio.play_at_block(Sfx::Wade, cell, 0.5, 1.35 - 0.2 * worked);
+    audio.play_at_block(Sfx::Material(Impact::Step, Material::Wood), cell, 0.25 * (1.0 - 0.5 * worked), 0.8 - 0.15 * worked);
+}
+
+/// How far the dasher goes down on a stroke, in cells: most of the tub.
+pub const DASHER_TRAVEL: f32 = 7.0 / 16.0;
+
+/// **How far down the dasher is `phase` of the way through a stroke** (0
+/// to 1), in cells below where it rests: down to the churn's floor and up
+/// again, `sin^2`-eased so it leaves rest and comes back to it at speed
+/// nought, and two strokes in a row pass through the top without a corner.
+pub fn dasher_drop(phase: Option<f32>) -> f32 {
+    let Some(p) = phase else { return 0.0 };
+    DASHER_TRAVEL * (std::f32::consts::PI * p.clamp(0.0, 1.0)).sin().powi(2)
 }
 
 /// **The pestle `phase` of the way through a stroke** (0 to 1), or at rest.

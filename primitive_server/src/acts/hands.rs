@@ -324,6 +324,13 @@ pub(crate) fn use_block(
         use_mortar(ctx, handle, at, block, held);
         return;
     }
+    // **A churn**, the mortar's arrangement: milk in from a bowl or a jug,
+    // a stroke of the dasher with the empty hand, the butter lifted out
+    // (`use_churn`).
+    if primitive_shared::churn::is_churn(block) {
+        use_churn(ctx, handle, at, block, held);
+        return;
+    }
     // **A salt pan**, filled from a jug of the sea or scraped: `tend_pan`.
     if primitive_shared::saltpan::is_pan(block) {
         tend_pan(ctx, handle, at, block);
@@ -1324,7 +1331,7 @@ pub(crate) fn use_barrel(
 /// if the hand refuses** -- because a cell is one value to write back and a
 /// pack is not. `notify_mechanics` is what hands a renneted barrel to the
 /// growth machine that sets it (`types::ripens_into`).
-fn work_dairy(
+pub(crate) fn work_dairy(
     ctx: &Arc<Context>,
     handle: &Arc<players::PlayerHandle>,
     at: (i32, i32, i32),

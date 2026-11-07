@@ -1042,7 +1042,7 @@ impl ChunkManager {
         chunk.cells_where(primitive_shared::types::is_carcass, |x, y, z| found.push((x0 + x as i32, y as i32, z0 + z as i32)));
         self.carcasses.extend(found);
         let mut found = Vec::new();
-        chunk.cells_where(primitive_shared::mortar::is_mortar, |x, y, z| found.push((x0 + x as i32, y as i32, z0 + z as i32)));
+        chunk.cells_where(crate::logic::mortar::is_worked, |x, y, z| found.push((x0 + x as i32, y as i32, z0 + z as i32)));
         self.mortars.found_in(pos, found);
         self.trunks.insert(pos, trunks_in(&chunk));
         let shared = std::sync::Arc::new(chunk);
@@ -1186,7 +1186,7 @@ impl ChunkManager {
             let found = trunks_in(shared);
             self.trunks.insert(pos, found);
         }
-        if primitive_shared::mortar::is_mortar(block_id) || primitive_shared::mortar::is_mortar(was) {
+        if crate::logic::mortar::is_worked(block_id) || crate::logic::mortar::is_worked(was) {
             self.mortars.changed((gx, gy, gz), was, block_id);
         }
         if primitive_shared::types::is_carcass(block_id) {

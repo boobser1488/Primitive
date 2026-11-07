@@ -1180,6 +1180,11 @@ pub const BLOCKS: &[Name] = &[
     Name { id: "dye_yellow", en: "Heather yellow", simple: "Yellow dye", ru: "Вересковая желть", pl: "Żółcień z wrzosu" },
     Name { id: "dye_brown", en: "Bark brown", simple: "Brown dye", ru: "Коричневая из коры", pl: "Brąz z kory" },
     Name { id: "dye_red", en: "Poppy red", simple: "Red dye", ru: "Маковый кармин", pl: "Czerwień z maku" },
+    // The churn and what it makes (`churn`).
+    Name { id: "churn", en: "Butter churn", simple: "Tub for making butter", ru: "Маслобойка", pl: "Maślnica" },
+    Name { id: "churn_full", en: "Butter churn", simple: "Tub for making butter", ru: "Маслобойка", pl: "Maślnica" },
+    Name { id: "butter", en: "Butter", simple: "Butter", ru: "Сливочное масло", pl: "Masło" },
+    Name { id: "bowl_buttermilk", en: "Bowl of buttermilk", simple: "Thin sour milk", ru: "Миска пахты", pl: "Miska maślanki" },
 ];
 
 /// Every recipe, by `Recipe::name`, in `crafting::RECIPES`'s order.
@@ -1471,6 +1476,8 @@ pub const RECIPES: &[Name] = &[
     Name { id: "burn calcite", en: "Burn calcite", simple: "Lime from cave stone", ru: "Обжечь кальцит", pl: "Wypalić kalcyt" },
     Name { id: "burn tufa", en: "Burn travertine", simple: "Lime from spring stone", ru: "Обжечь травертин", pl: "Wypalić trawertyn" },
     Name { id: "stone mortar", en: "Stone mortar", simple: "Stone bowl for pounding", ru: "Ступа с пестом", pl: "Moździerz z tłuczkiem" },
+    Name { id: "churn", en: "Butter churn", simple: "Tub for making butter", ru: "Маслобойка", pl: "Maślnica" },
+    Name { id: "butter gruel", en: "Porridge with butter", simple: "Millet porridge with butter", ru: "Каша с маслом", pl: "Kasza z masłem" },
     // A coast's roof and bed. See `types::BLOCK_DRIED_SEAGRASS`.
     Name { id: "seagrass roof", en: "Seagrass roof", simple: "Roof from sea grass", ru: "Кровля из морской травы", pl: "Strzecha z trawy morskiej" },
     Name { id: "seagrass bed", en: "Seagrass bed", simple: "Bed from sea grass", ru: "Лежбище из морской травы", pl: "Posłanie z trawy morskiej" },

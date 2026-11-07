@@ -14065,6 +14065,44 @@ pub const BLOCKS: &[BlockDef] = &[
     BlockDef { id: crate::mortar::BLOCK_DYE_YELLOW, name: "dye_yellow", drop: Some(crate::mortar::BLOCK_DYE_YELLOW), weight: 0.1, ..ITEM_ROW },
     BlockDef { id: crate::mortar::BLOCK_DYE_BROWN, name: "dye_brown", drop: Some(crate::mortar::BLOCK_DYE_BROWN), weight: 0.1, ..ITEM_ROW },
     BlockDef { id: crate::mortar::BLOCK_DYE_RED, name: "dye_red", drop: Some(crate::mortar::BLOCK_DYE_RED), weight: 0.1, ..ITEM_ROW },
+    // **The churn** (`churn`): a staved tub and its dasher, drawn as a
+    // model (`mesh::churn_block`), the barrel's wood and the barrel's way of
+    // being broken -- by hand, it is lifted, not felled -- and a whole cell
+    // to the mesher for the mortar's reason, collided as the tub it is
+    // (`geometry::model_footprint`). One to a slot: it is as big as a
+    // child. The full one gives the empty one back; the milk in it runs
+    // into the ground.
+    BlockDef {
+        id: crate::churn::BLOCK_CHURN,
+        name: "churn",
+        thickness: LAYERS_PER_BLOCK,
+        drop: Some(crate::churn::BLOCK_CHURN),
+        weight: 5.0,
+        stack: ONE,
+        placeable: true,
+        ..DAIRY_BARREL_ROW
+    },
+    BlockDef {
+        id: crate::churn::BLOCK_CHURN_FULL,
+        name: "churn_full",
+        thickness: LAYERS_PER_BLOCK,
+        drop: Some(crate::churn::BLOCK_CHURN),
+        weight: 7.0,
+        stack: ONE,
+        placeable: false,
+        ..DAIRY_BARREL_ROW
+    },
+    // ...and what it makes: a pat of butter, light, and a bowl of
+    // buttermilk with the bowl of milk's weight.
+    BlockDef { id: crate::churn::BLOCK_BUTTER, name: "butter", drop: Some(crate::churn::BLOCK_BUTTER), weight: 0.15, ..ITEM_ROW },
+    BlockDef {
+        id: crate::churn::BLOCK_BOWL_BUTTERMILK,
+        name: "bowl_buttermilk",
+        drop: None,
+        weight: 0.9,
+        stack: crate::inventory::MAX_STACK,
+        ..ITEM_ROW
+    },
     BlockDef { id: BLOCK_PEMMICAN, name: "pemmican", drop: Some(BLOCK_PEMMICAN), weight: 0.15, ..ITEM_ROW },
     // The two barks and what the one is cooked into.
     BlockDef { id: BLOCK_BIRCH_BARK, name: "birch_bark", drop: Some(BLOCK_BIRCH_BARK), weight: 0.1, ..ITEM_ROW },

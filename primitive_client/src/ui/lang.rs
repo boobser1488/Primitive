@@ -1382,6 +1382,9 @@ pub enum Msg {
     /// The act button on the glass at a butcher's table the cleaver goes
     /// into or comes out of. See `platform::touch::ActOnGlass::Cleaver`.
     ThumbCleaver,
+    /// The act button on the glass at something worked by holding the use
+    /// button: a mortar, a churn. See `platform::touch::ActOnGlass::Work`.
+    ThumbWork,
     /// **The line under the crosshair on a thing a hand can take**: `{key}`
     /// is the pick-up key's name as the controls screen prints it. See
     /// `hud::pick_up_hint`.
@@ -2465,6 +2468,21 @@ pub const STRINGS: &[Line] = &[
     Line { msg: Msg::Notice(Notice::MortarHoldsOther), en: "something else is in the mortar: pound it or take it out (crouch) first", simple: "something else is in the mortar - take it out first", ru: "в ступе другое: дотолките его или выньте (присев)", pl: "w moździerzu jest coś innego: utłucz to albo wyjmij (w przysiadzie)" },
     Line { msg: Msg::Notice(Notice::MortarTakePasteFirst), en: "the paste is ready: take it out with an empty hand first", simple: "take the paste out first", ru: "паста готова: сначала выньте её пустой рукой", pl: "pasta gotowa: najpierw wyjmij ją pustą ręką" },
     Line { msg: Msg::Notice(Notice::MortarGround), en: "pounded to a paste", simple: "the paste is ready", ru: "истолчено в пасту", pl: "utłuczone na pastę" },
+    Line { msg: Msg::Notice(Notice::ChurnWillNotTake), en: "only milk goes in a churn: a bowl or a jug of it", simple: "only milk goes in the churn", ru: "в маслобойку льют только молоко - из миски или кувшина", pl: "do maślnicy leje się tylko mleko - z miski albo dzbana" },
+    Line { msg: Msg::Notice(Notice::ChurnFull), en: "the churn holds four milkings and has them", simple: "the churn is full", ru: "в маслобойке уже четыре удоя - больше не войдёт", pl: "w maślnicy są już cztery udoje - więcej się nie zmieści" },
+    Line { msg: Msg::Notice(Notice::ChurnEmptyItFirst), en: "there is butter or buttermilk in the churn: empty it first", simple: "empty the churn first", ru: "в маслобойке масло или пахта: сначала опустошите её", pl: "w maślnicy jest masło albo maślanka: najpierw ją opróżnij" },
+    Line { msg: Msg::Notice(Notice::ChurnLiftButterFirst), en: "the butter has come: lift it out with an empty hand first", simple: "take the butter out first", ru: "масло сбилось: сначала выньте его пустой рукой", pl: "masło się zebrało: najpierw wyjmij je pustą ręką" },
+    Line { msg: Msg::Notice(Notice::ChurnDipOrTip), en: "buttermilk: dip it with a bowl, or tip it out crouching", simple: "use a bowl, or crouch to pour it out", ru: "пахта: зачерпните миской или вылейте, присев", pl: "maślanka: zaczerpnij miską albo wylej w przysiadzie" },
+    Line { msg: Msg::Notice(Notice::ChurnButterCome), en: "the butter has come", simple: "the butter is ready", ru: "масло сбилось", pl: "masło się zebrało" },
+    Line { msg: Msg::Notice(Notice::SpitWantsFire), en: "a spit goes over a fire: on top of a campfire or a fire pit", simple: "put the spit over a fire", ru: "вертел ставят над огнём - на костёр или кострище", pl: "rożen stawia się nad ogniem - na ognisku albo palenisku" },
+    Line { msg: Msg::Notice(Notice::SpitWillNotTake), en: "a spit takes meat or a fish", simple: "only meat or fish goes on the spit", ru: "на вертел насаживают мясо или рыбу", pl: "na rożen nadziewa się mięso albo rybę" },
+    Line { msg: Msg::Notice(Notice::SpitHoldsMeat), en: "something is on the spit already", simple: "the spit is taken", ru: "на вертеле уже что-то есть", pl: "na rożnie już coś jest" },
+    Line { msg: Msg::Notice(Notice::SpitTurnOrTake), en: "turn the spit with an empty hand, or take the meat off crouching", simple: "turn it with an empty hand, crouch to take it off", ru: "вращайте вертел пустой рукой или снимите мясо, присев", pl: "obracaj rożen pustą ręką albo zdejmij mięso w przysiadzie" },
+    Line { msg: Msg::Notice(Notice::GrindstoneWantsEdge), en: "a grindstone sharpens a knife, an axe, a pick or a saw", simple: "only tools with an edge", ru: "на точиле точат нож, топор, кирку или пилу", pl: "na kamieniu szlifierskim ostrzy się nóż, siekierę, kilof albo piłę" },
+    Line { msg: Msg::Notice(Notice::GrindstoneTroughFull), en: "the trough is full", simple: "the trough is full", ru: "корыто уже полное", pl: "koryto jest pełne" },
+    Line { msg: Msg::Notice(Notice::GrindstoneSharp), en: "the edge is ground sharp", simple: "the tool is sharp", ru: "лезвие заточено", pl: "ostrze naostrzone" },
+    Line { msg: Msg::Notice(Notice::GrindstoneDry), en: "the stone is dry and the edge is getting hot: water in the trough", simple: "the stone is dry - pour water in the trough", ru: "камень сухой, лезвие греется: налейте воды в корыто", pl: "kamień jest suchy, ostrze się grzeje: nalej wody do koryta" },
+    Line { msg: Msg::Notice(Notice::GrindstoneTemperLost), en: "the edge went blue on the dry stone: the steel lost its temper", simple: "the steel got too hot and went soft", ru: "лезвие посинело на сухом камне: сталь отпустилась", pl: "ostrze zsiniało na suchym kamieniu: stal straciła hart" },
     Line { msg: Msg::Notice(Notice::DoorNeedsRoom), en: "a door needs a free cell over it for its top half", simple: "a door needs an empty space above it", ru: "двери нужна свободная клетка сверху для верхней половины", pl: "drzwi potrzebują wolnego pola nad sobą na górną połowę" },
     Line { msg: Msg::Notice(Notice::TorchNeedsRoom), en: "a standing torch needs a free cell over it for its flame", simple: "a standing torch needs an empty space above it", ru: "стоячему факелу нужна свободная клетка сверху для пламени", pl: "stojąca pochodnia potrzebuje wolnego pola nad sobą na płomień" },
     Line { msg: Msg::Notice(Notice::DoesNotGoThere), en: "that does not go there", simple: "that does not fit there", ru: "это сюда не ставится", pl: "to tu nie pasuje" },
@@ -2648,6 +2666,7 @@ pub const STRINGS: &[Line] = &[
     Line { msg: Msg::ThumbBags,    en: "BAGS",         simple: "BAGS",       ru: "СУМЫ",  pl: "JUKI" },
     Line { msg: Msg::ThumbPickUp,  en: "PICK UP",      simple: "TAKE",       ru: "ПОДНЯТЬ", pl: "PODNIEŚ" },
     Line { msg: Msg::ThumbCleaver, en: "CLEAVER",      simple: "CLEAVER",    ru: "ТЕСАК",   pl: "TASAK" },
+    Line { msg: Msg::ThumbWork,    en: "WORK",         simple: "WORK",       ru: "РАБОТАТЬ", pl: "PRACUJ" },
     // The owner's own words for it: «E — поднять». The key first, because
     // it is what the eye is looking for; the dash is in the font
     // (`font::ORDER`'s last row).

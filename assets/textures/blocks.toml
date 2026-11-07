@@ -1551,3 +1551,17 @@ dye_blue = { all = "food/paste_blue.png", item = "food/dye_blue.png" }
 dye_yellow = { all = "food/paste_yellow.png", item = "food/dye_yellow.png" }
 dye_brown = { all = "food/paste_brown.png", item = "food/dye_brown.png" }
 dye_red = { all = "food/paste_red.png", item = "food/dye_red.png" }
+
+# ---- the churn (`churn`) ----
+#
+# The churn's model wears the barrel's staves on its tub and the barrel's
+# hoop on its rim (`mesh::churn_block`); its icon is the tub with the
+# dasher's handle standing out of the lid. Butter's faces are its cut yellow,
+# which is what floats in the churn when it has come, and its icon is the
+# pat; buttermilk is the bowl of milk gone thin. A full churn's top is the
+# milk, which is what the drops a stroke throws out of it wear
+# (`Particles::crumbs`).
+churn = { top = "terrain/barrel_hoop.png", side = "terrain/barrel_side.png", bottom = "terrain/barrel_side.png", item = "furniture/churn_item.png" }
+churn_full = { top = "food/barrel_milk.png", side = "terrain/barrel_side.png", bottom = "terrain/barrel_hoop.png", item = "furniture/churn_item.png" }
+butter = { all = "food/butter_cut.png", item = "food/butter.png" }
+bowl_buttermilk = "food/bowl_buttermilk.png"

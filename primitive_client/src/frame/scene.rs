@@ -381,20 +381,21 @@ pub fn build(
             &mut dynamic.entity_indices,
         );
     }
-    // ...and what is in every mortar, and its pestle (`logic::mortar`): the
-    // chunk draws the bowl, and the frame what moves in it -- the lid's
-    // argument, and here the pestle moves for half a minute at a time.
-    let mortars: Vec<_> = chunks.mortars.drawn().collect();
-    for (cell, ground, pose) in mortars {
+    // ...and what is in every mortar and churn, and its pestle or dasher
+    // (`logic::mortar`): the chunk draws the bowl and the tub, and the frame
+    // what moves in them -- the lid's argument, and here the work goes on
+    // for half a minute at a time.
+    let worked: Vec<_> = chunks.mortars.drawn().collect();
+    for (cell, ground, phase) in worked {
         let Some(block) = chunks.block_at(cell.0, cell.1, cell.2) else { continue };
         let corner = glam::DVec3::new(f64::from(cell.0), f64::from(cell.1), f64::from(cell.2));
         let (sky, block_light) = entities::sampled_light(corner + glam::DVec3::new(0.5, 0.5, 0.5), light);
         let at = (corner - render_origin.as_dvec3()).as_vec3();
-        engine::mesh::mortar_moving(
+        crate::logic::mortar::draw_moving(
             [at.x, at.y, at.z],
             block,
             ground,
-            pose,
+            phase,
             face_layers,
             sky | (block_light << 4),
             &mut dynamic.entity_vertices,

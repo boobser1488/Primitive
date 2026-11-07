@@ -281,10 +281,7 @@ pub fn right_click_on_the_world(
     // (`frame::hands`, `Hand::pound`): a click here would be a second stroke
     // on top of the one the hands sent this frame. Crouched it is not -- the
     // click takes the handfuls back out (`mortar::gesture`).
-    if held.is_none()
-        && !player.crouched
-        && aimed.is_some_and(|(_, block)| primitive_shared::mortar::contents(block).is_some_and(|c| !c.ground))
-    {
+    if aimed.is_some_and(|(_, block)| crate::logic::mortar::worked_by_holding(block, held, player.crouched)) {
         return;
     }
     // **The cleaver into the butcher's table, and out of it: the modifier

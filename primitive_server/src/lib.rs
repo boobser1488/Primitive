@@ -100,7 +100,7 @@ pub(crate) use events::*;
 pub(crate) use saving::*;
 pub use tick::*;
 pub(crate) use acts::{
-    breaking::*, burning::*, calls::*, chests::*, corpses::*, creatures::*, fishing::*, grinding::*, hands::*, sleep::*,
+    breaking::*, burning::*, calls::*, chests::*, churning::*, corpses::*, creatures::*, fishing::*, grinding::*, hands::*, sleep::*,
     trail::*, vitals::*, wearing::*,
 };
 pub use acts::crafting::*;

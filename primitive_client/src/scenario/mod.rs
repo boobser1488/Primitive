@@ -176,6 +176,10 @@ mod smoking_tests;
 // See `mortar_tests`.
 #[cfg(test)]
 mod mortar_tests;
+// The churn put down, a jug of milk poured in, churned to butter (at the
+// mouse and on the glass) and the buttermilk dipped. See `churn_tests`.
+#[cfg(test)]
+mod churn_tests;
 // A hollow log in a wood: broken, carried, laid again, walked into. See
 // `hollow_tests`.
 #[cfg(test)]

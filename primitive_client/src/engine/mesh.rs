@@ -2624,6 +2624,8 @@ pub(crate) fn drawn_as_model(id: BlockId) -> bool {
         || primitive_shared::cache::is_holder(id)
         // ...and a mortar, a bowl narrower than its cell (`mortar_block`).
         || primitive_shared::mortar::is_mortar(id)
+        // ...and a churn, a tub narrower than its cell (`churn_block`).
+        || primitive_shared::churn::is_churn(id)
         // ...and a campfire, a ring of stones with gaps between them
         // (`campfire_block`): a wall beside it shows between the stones,
         // and the slab it used to be hid the foot of that wall.
@@ -5113,6 +5115,19 @@ pub fn build_mesh(
                     // it and its pestle are the frame's (`mortar_moving`).
                     if primitive_shared::mortar::is_mortar(id) {
                         mortar_block(
+                            [x as f32, y as f32, z as f32],
+                            id,
+                            textures,
+                            model_light(cache, cell, y, cover_table),
+                            vertices,
+                            indices,
+                        );
+                        continue;
+                    }
+                    // ...and a churn's tub: see `churn_block`. Its dasher and
+                    // what is in it are the frame's (`churn_moving`).
+                    if primitive_shared::churn::is_churn(id) {
+                        churn_block(
                             [x as f32, y as f32, z as f32],
                             id,
                             textures,
@@ -8521,6 +8536,137 @@ pub(crate) fn mortar_block(
     // The hollow's floor, a texel of the darker stone the pounding wore
     // into it: what a mortar looks like from above is that dark round.
     push_box(at, [5.0, 2.0, 5.0], [11.0, 3.0, 11.0], 0, hollow, true, sky, block_light, vertices, indices);
+}
+
+/// **A plunge churn** (`churn`): a tub of staves ten sixteenths across and
+/// twelve high, a floor a texel thick, and two hoops round it. The tub only:
+/// its dasher and what is in it are the frame's ([`churn_moving`]), for the
+/// mortar's reason -- the dasher moves on every stroke, and a chunk meshed
+/// again for it would be sixteen thousand cells to move five boxes.
+///
+/// **Open at the top**, where a real churn has a lid with a hole for the
+/// staff: what is in it is the thing a player watches change, milk going
+/// to butter, and a lid would have hidden the whole of it. The splash a
+/// lid is for is in the drops each stroke throws (`logic::mortar`).
+///
+/// The hoops are four boxes each round the outside, a texel proud, never
+/// one ring box: a ring would fill the inside of the tub at its height,
+/// and the milk would stand on a wooden floor halfway up.
+pub(crate) fn churn_block(
+    at: [f32; 3],
+    block: BlockId,
+    textures: &crate::engine::texture::FaceLayers,
+    light: u8,
+    vertices: &mut Vec<Vertex>,
+    indices: &mut Vec<u32>,
+) {
+    use primitive_shared::churn::BLOCK_CHURN;
+    let (sky, block_light) = (light & 0x0F, (light >> 4) & 0x0F);
+    let _ = block;
+    let staves = textures.layer_for_face(BLOCK_CHURN, crate::engine::texture::FACE_EAST);
+    let hoop = textures.layer_for_face(BLOCK_CHURN, crate::engine::texture::FACE_TOP);
+    const TUB: [([f32; 3], [f32; 3]); 5] = [
+        // The floor, between the walls.
+        ([4.0, 0.0, 4.0], [12.0, 1.0, 12.0]),
+        // West and east the whole depth, north and south between them, so
+        // no two meet face to face.
+        ([3.0, 0.0, 3.0], [4.0, 12.0, 13.0]),
+        ([12.0, 0.0, 3.0], [13.0, 12.0, 13.0]),
+        ([4.0, 0.0, 3.0], [12.0, 12.0, 4.0]),
+        ([4.0, 0.0, 12.0], [12.0, 12.0, 13.0]),
+    ];
+    for (from, to) in TUB {
+        push_box(at, from, to, 0, staves, true, sky, block_light, vertices, indices);
+    }
+    // Two hoops, a texel proud of the staves: low and high, where a cooper
+    // drives them.
+    for y in [2.0_f32, 9.0] {
+        let hoops: [([f32; 3], [f32; 3]); 4] = [
+            ([2.0, y, 2.0], [3.0, y + 1.0, 14.0]),
+            ([13.0, y, 2.0], [14.0, y + 1.0, 14.0]),
+            ([3.0, y, 2.0], [13.0, y + 1.0, 3.0]),
+            ([3.0, y, 13.0], [13.0, y + 1.0, 14.0]),
+        ];
+        for (from, to) in hoops {
+            push_box(at, from, to, 0, hoop, true, sky, block_light, vertices, indices);
+        }
+    }
+}
+
+/// **What is in a churn, and its dasher** (`churn`), drawn by the frame
+/// over the tub the chunk draws ([`churn_block`]).
+///
+/// * **Milk** stands two sixteenths a milking over the floor, white. As it
+///   is churned (`worked`, the strokes counted against those it wants)
+///   flecks of yellow gather on it, a fleck a quarter of the way, so the
+///   butter is seen coming before it has.
+/// * **Butter come**: the surface goes the thin grey-green of buttermilk
+///   and the butter floats on it in lumps, a lump a pat.
+/// * **Buttermilk** alone once the butter is lifted.
+/// * **The dasher**, a staff with a cross at its foot, standing in the
+///   middle with its handle eight sixteenths over the rim, `drop` cells
+///   down from there on a stroke (`logic::mortar::dasher_drop`). Its
+///   boxes are on the grid in its own frame and where it is is not, for
+///   the pestle's reason: a dasher that moved a texel at a time would
+///   judder down the tub.
+/// * **The surface heaves with the stroke**, half a texel at the bottom of
+///   it: the milk the cross shoves up round the staff.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn churn_moving(
+    at: [f32; 3],
+    block: BlockId,
+    worked: f32,
+    drop: f32,
+    textures: &crate::engine::texture::FaceLayers,
+    light: u8,
+    vertices: &mut Vec<Vertex>,
+    indices: &mut Vec<u32>,
+) {
+    use primitive_shared::churn::{contents, Stage, BLOCK_BUTTER, BLOCK_CHURN_FULL};
+    use primitive_shared::types as t;
+    let (sky, block_light) = (light & 0x0F, (light >> 4) & 0x0F);
+    let butter = textures.layer_for_face(BLOCK_BUTTER, crate::engine::texture::FACE_TOP);
+    if let Some(c) = contents(block) {
+        let level = 1.0 + 2.0 * f32::from(c.measures);
+        let surface = match c.stage {
+            Stage::Milk => textures.layer_for_face(BLOCK_CHURN_FULL, crate::engine::texture::FACE_TOP),
+            // The whey's thin green-white: buttermilk is what whey is to
+            // a cheese, the milk with its best taken out.
+            Stage::Come | Stage::Buttermilk => textures.layer_for_face(t::BLOCK_BARREL_WHEY, crate::engine::texture::FACE_BOTTOM),
+        };
+        let heave = 0.5 / 16.0 * (drop / crate::logic::mortar::DASHER_TRAVEL);
+        let lifted = [at[0], at[1] + heave, at[2]];
+        push_box(lifted, [4.0, 1.0, 4.0], [12.0, level, 12.0], 0, surface, true, sky, block_light, vertices, indices);
+        // Where the lumps float: round the staff, never on it.
+        const SPOTS: [(f32, f32); 4] = [(5.0, 5.0), (10.0, 6.0), (5.0, 10.0), (10.0, 10.0)];
+        let flecks = match c.stage {
+            Stage::Milk => (worked.clamp(0.0, 1.0) * 4.0).floor() as usize,
+            _ => 0,
+        };
+        for &(x, z) in SPOTS.iter().take(flecks) {
+            push_box(lifted, [x, level, z], [x + 1.0, level + 1.0, z + 1.0], 0, butter, true, sky, block_light, vertices, indices);
+        }
+        if c.stage == Stage::Come {
+            let pats = primitive_shared::churn::butter_from(c.measures) as usize;
+            for &(x, z) in SPOTS.iter().take(pats.max(1) * 2) {
+                push_box(lifted, [x, level, z], [x + 2.0, level + 1.0, z + 1.0], 0, butter, true, sky, block_light, vertices, indices);
+            }
+        }
+    }
+    // The dasher: a cross of two bars at its foot (one whole, the other in
+    // two halves either side of it, so no two tops lie in one plane) and a
+    // staff up out of the tub. Plain boards, as a dasher is whittled.
+    let wood = textures.layer_for_face(t::BLOCK_PLANKS, crate::engine::texture::FACE_TOP);
+    let moved = [at[0], at[1] + 8.0 / 16.0 - drop, at[2]];
+    const DASHER: [([f32; 3], [f32; 3]); 4] = [
+        ([5.0, 0.0, 7.0], [11.0, 1.0, 9.0]),
+        ([7.0, 0.0, 5.0], [9.0, 1.0, 7.0]),
+        ([7.0, 0.0, 9.0], [9.0, 1.0, 11.0]),
+        ([7.0, 1.0, 7.0], [9.0, 12.0, 9.0]),
+    ];
+    for (from, to) in DASHER {
+        push_box(moved, from, to, 0, wood, true, sky, block_light, vertices, indices);
+    }
 }
 
 /// Where the pestle is this frame: how far its foot has moved from where it
@@ -12257,6 +12403,8 @@ pub(crate) fn has_carried_model(block: BlockId) -> bool {
         || primitive_shared::cache::is_holder(block)
         // ...and a mortar, its pestle leaning in it (`mortar_block`).
         || primitive_shared::mortar::is_mortar(block)
+        // ...and a churn, its dasher standing in it (`churn_block`).
+        || primitive_shared::churn::is_churn(block)
         // ...and every torch, which is one head on two sticks (`torch_head`).
         || t::is_torch(block)
         || primitive_shared::wildfire::is_standing_torch(block)
@@ -12356,6 +12504,9 @@ pub(crate) fn carried_model(
     } else if primitive_shared::mortar::is_mortar(block) {
         mortar_block([0.0; 3], block, textures, OPEN_SKY, vertices, indices);
         mortar_moving([0.0; 3], block, 0.0, PestlePose::REST, textures, OPEN_SKY, vertices, indices);
+    } else if primitive_shared::churn::is_churn(block) {
+        churn_block([0.0; 3], block, textures, OPEN_SKY, vertices, indices);
+        churn_moving([0.0; 3], block, 0.0, 0.0, textures, OPEN_SKY, vertices, indices);
     } else if kind == t::BLOCK_CAIRN {
         cairn_block([0.0; 3], block, textures, OPEN_SKY, vertices, indices);
     } else if kind == t::BLOCK_STONE_CHIPS {
