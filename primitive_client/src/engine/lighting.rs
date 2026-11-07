@@ -22,10 +22,25 @@
 //!   moonlit blue floor while a cave keeps its own; fire is a deeper
 //!   orange; and a soft shoulder keeps a sunlit face from clipping its hue
 //!   away. Weather takes all of it back toward grey.
+//! * **Vivid** is Balanced with the light of the hour drawn harder -- the
+//!   step the HIGH preset row sets, asked for by the owner as "the look of
+//!   Miniature" (a Minecraft shader, MIT; its ideas, not its code -- see
+//!   `NOTICE`). The sunlit part of a face is warmed by a sun that reddens
+//!   further as it sinks, the shade is the sky's blue and not only darker,
+//!   the moon's beam is dim and bluish, a pale picture (snow, sand, chalk)
+//!   is lifted less by the sun so it does not blow out, a face's share of
+//!   the sun is cut about two and a half times sharper while a tuft rooted
+//!   in the ground is lit flat (a crown is a cube and is not), a torch's light goes from near-white at the flame through yellow
+//!   to orange-red at its edge, and the fog stands closer at dawn and dusk.
+//!   All of it constants in the shader or colours worked out once a frame:
+//!   no binding, no texture unit, nothing a phone that picks it pays a
+//!   slot for.
 //! * **High** is Balanced with the touches that are paid for per pixel
 //!   in every frame: a wide halo of scattered light around the sun that
 //!   also hazes the distance in that direction, and, when REALISTIC
 //!   SHADOWS is on, a softer shadow edge from twice the filter taps.
+//!   ULTRA's step, and it keeps the light it had: Vivid is not under it
+//!   and not over it, it is HIGH's look beside it (see `ALL`).
 //!
 //! What each step costs is measured in `renderer::lighting_tools`
 //! (`what_the_lighting_costs`), and what each looks like is photographed
@@ -76,6 +91,7 @@ use std::borrow::Cow;
 pub enum Quality {
     Simple,
     Balanced,
+    Vivid,
     High,
 }
 
@@ -86,19 +102,52 @@ pub enum Quality {
 /// instead of silently compiling every step as Simple.
 const SWITCH: &str = "const LIGHTING: u32 = 0u;";
 
+/// The second line `shader.wgsl` carries: whether the Vivid step's
+/// touches are compiled in. Matched whole for the same reason as
+/// [`SWITCH`]. Only the terrain shader has it -- the sky draws Vivid as
+/// Balanced, and the fog that comes closer at dawn is worked out on the
+/// CPU (`fog::Fog::for_frame`) -- so a source without it is handed back
+/// with only the level rewritten.
+const VIVID_SWITCH: &str = "const VIVID: bool = false;";
+
+/// **How Vivid was made a step of its own, and what was turned down.**
+///
+/// * **A level of `LIGHTING` past High** (3, branches on `>= 3u`) -- the
+///   one-line way, and wrong: every `>= 2u` branch would come with it,
+///   and those are ULTRA's halo and soft ring. HIGH would have paid for
+///   the halo it never had, and the step could not be "Balanced and
+///   this" without unpicking every comparison in two shaders.
+/// * **Changing what Balanced draws** -- HIGH's row already says
+///   Balanced, so this was the zero-row change. But a player who set the
+///   light to СРЕДНЕЕ by hand, on any preset, would have had the picture
+///   changed under them, and the owner's word was HIGH only.
+/// * **A uniform flag** -- the reasons the module note gives against a
+///   uniform for the whole setting, and a phone pays for the branch.
+///
+/// So Vivid is level 1, Balanced's, and a second constant on top of it.
+const VIVID_ON: &str = "const VIVID: bool = true;";
+
 impl Quality {
     /// Every step, worst to best -- the order the settings row walks, so
     /// that pressing *right* makes the picture better, as on every other
-    /// row.
-    pub const ALL: [Quality; 3] = [Quality::Simple, Quality::Balanced, Quality::High];
+    /// row. Vivid stands where its preset stands, between MEDIUM's light
+    /// and ULTRA's: pressing right from Balanced lands on HIGH's look and
+    /// once more on ULTRA's.
+    pub const ALL: [Quality; 4] = [Quality::Simple, Quality::Balanced, Quality::Vivid, Quality::High];
 
-    /// The number the shader's `LIGHTING` constant is set to.
+    /// The number the shader's `LIGHTING` constant is set to. Vivid's is
+    /// Balanced's: see [`VIVID_ON`] for why it is not a level of its own.
     pub fn level(self) -> u32 {
         match self {
             Quality::Simple => 0,
-            Quality::Balanced => 1,
+            Quality::Balanced | Quality::Vivid => 1,
             Quality::High => 2,
         }
+    }
+
+    /// Whether the shader's `VIVID` touches are compiled in.
+    pub fn is_vivid(self) -> bool {
+        self == Quality::Vivid
     }
 
     /// Whether anything past the old look is switched on.
@@ -115,11 +164,11 @@ impl Quality {
         if self.is_simple() {
             return Cow::Borrowed(source);
         }
-        Cow::Owned(source.replacen(
-            SWITCH,
-            &format!("const LIGHTING: u32 = {}u;", self.level()),
-            1,
-        ))
+        let levelled = source.replacen(SWITCH, &format!("const LIGHTING: u32 = {}u;", self.level()), 1);
+        if self.is_vivid() {
+            return Cow::Owned(levelled.replacen(VIVID_SWITCH, VIVID_ON, 1));
+        }
+        Cow::Owned(levelled)
     }
 }
 

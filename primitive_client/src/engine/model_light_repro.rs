@@ -3138,3 +3138,53 @@ mod boulder;
 /// The kiln and the bloomery, cold and alight. See `furnace_repro`.
 #[path = "furnace_repro.rs"]
 mod furnace;
+
+/// **A figure's shadow at its feet on HIGH, before and after «режь».**
+///
+/// ```text
+/// HIGH_LIGHT_TAG=after GPU_REPRO_DIR=C:/absolute/dir \
+///     cargo test -p primitive_client --profile quick --lib what_high_does_to_a_figures_shadow -- --ignored --nocapture
+/// ```
+///
+/// The other player stood on the lawn, the shadows on the Hard step, at
+/// noon and at golden hour, from two sides, in HIGH's light as it was
+/// (Balanced) and as it is (Vivid). Run once on a build of the shader from
+/// before the Hard step read every shadow at the ground's texel and once on
+/// this one, with `HIGH_LIGHT_TAG` naming which, and the pictures put side
+/// by side: the edge of the figure's shadow is smooth in the first and in
+/// the lawn's own pixels in the second.
+#[test]
+#[ignore = "a tool: needs a GPU; photographs a figure's shadow at its feet on the Hard step to GPU_REPRO_DIR"]
+fn what_high_does_to_a_figures_shadow() {
+    let Some((device, queue)) = crate::engine::test_gpu() else {
+        println!("no GPU adapter on this machine; skipping");
+        return;
+    };
+    let out = std::env::var("GPU_REPRO_DIR").unwrap_or_else(|_| ".".to_string());
+    let tag = std::env::var("HIGH_LIGHT_TAG").unwrap_or_else(|_| "this".to_string());
+    std::fs::create_dir_all(&out).expect("output directory");
+    std::env::set_var("PRIMITIVE_POSE_PLAYERS", "1");
+    let textures = TextureManager::load(device, queue, assets(), 16).expect("textures load");
+    let world = world(device, queue, &textures);
+    let entities = settled_entities();
+    let rig = Rig::new(device, queue, &textures, assets(), (1280, 720), 4);
+    rig.hard.set(true);
+    let feet = FIGURE + Vec3::new(0.5, 0.0, 0.0);
+    let views = [
+        ("feet_from_south", feet + Vec3::new(-1.8, 2.6, 3.2), feet + Vec3::new(0.4, 0.0, -0.6)),
+        ("feet_from_north", feet + Vec3::new(1.8, 2.6, -3.2), feet + Vec3::new(-0.4, 0.0, 0.6)),
+    ];
+    for (view, eye, at) in views {
+        let players = posed_player(eye);
+        let models = models(device, &geometry(&textures, &world, &entities, &players, eye, BLOCK_BARREL, true));
+        for (when, t) in [("noon", 0.5f32), ("golden", 0.70)] {
+            for quality in [Quality::Balanced, Quality::Vivid] {
+                rig.frame(Look::After, quality, true, &world, &models, (eye, at), t);
+                let name = format!("{out}/{tag}_figure_{view}_{when}_{}.png", format!("{quality:?}").to_lowercase());
+                rig.read().save(&name).expect("write png");
+            }
+        }
+    }
+    rig.hard.set(false);
+    println!("pictures in {out}");
+}

@@ -416,6 +416,10 @@ pub enum Msg {
     /// every other game's graphics menu reads.
     SkyQuality,
     QualityHigh,
+    /// The lighting step HIGH's row sets (`lighting::Quality::Vivid`): a
+    /// word for how it looks, since it is neither more nor less than the
+    /// steps either side of it.
+    QualityVivid,
     QualityMedium,
     QualityLow,
     TransparentLeaves,
@@ -1748,6 +1752,7 @@ pub const STRINGS: &[Line] = &[
     Line { msg: Msg::Anisotropy,   en: "ANISOTROPIC FILTERING", simple: "SHARPER GROUND TEXTURES", ru: "АНИЗОТРОПНАЯ ФИЛЬТРАЦИЯ", pl: "FILTROWANIE ANIZOTROPOWE" },
     Line { msg: Msg::SkyQuality,   en: "SKY QUALITY",  simple: "HOW SHARP THE SKY IS", ru: "КАЧЕСТВО НЕБА", pl: "JAKOŚĆ NIEBA" },
     Line { msg: Msg::QualityHigh,  en: "HIGH",         simple: "BEST",      ru: "ВЫСОКОЕ", pl: "WYSOKA" },
+    Line { msg: Msg::QualityVivid, en: "VIVID",        simple: "RICH COLOUR", ru: "ЖИВОЕ", pl: "ŻYWA" },
     Line { msg: Msg::QualityMedium, en: "MEDIUM",      simple: "MIDDLE",    ru: "СРЕДНЕЕ", pl: "ŚREDNIA" },
     Line { msg: Msg::QualityLow,   en: "LOW",          simple: "FASTEST",   ru: "НИЗКОЕ", pl: "NISKA" },
     Line { msg: Msg::TransparentLeaves, en: "TRANSPARENT LEAVES", simple: "SEE-THROUGH LEAVES", ru: "ПРОЗРАЧНАЯ ЛИСТВА", pl: "PRZEZROCZYSTE LIŚCIE" },
