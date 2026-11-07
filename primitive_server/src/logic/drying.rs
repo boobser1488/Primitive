@@ -54,6 +54,15 @@
 //! fourteen seconds and starting it again is nothing, and twelve minutes
 //! of drying thrown away by a server restart is an evening.
 //!
+//! ## The smoke
+//!
+//! A larder rack in the smoke of a smouldering fire -- under a roof, or in a
+//! shed the smoke fills -- does not dry what hangs on it: it smokes it, and
+//! a clean fire straight under the frame cooks it. The rules and the
+//! reasons are `primitive_shared::smoking`; what is here is the reading of
+//! the fires round a rack ([`Drying::smoke_at`]) and the shares of a
+//! piece's time each way (`Frame::earned`), which decide what comes off.
+//!
 //! ## Cost
 //!
 //! **Nothing per tick per rack.** Racks are stepped on an interval
@@ -71,6 +80,7 @@ use std::sync::Arc;
 use serde::{Deserialize, Serialize};
 
 use primitive_shared::rack::{self, CURE_SECONDS};
+use primitive_shared::smoking::{self, Earned, Smoke};
 use primitive_shared::types::BlockId;
 use primitive_shared::weather::Weather;
 
@@ -81,6 +91,31 @@ use crate::logic::world::World;
 
 /// Where a rack is, in global block coordinates.
 pub type RackPos = (i32, i32, i32);
+
+/// How far from a rack a fire smokes it, from the middle of each cell:
+/// three blocks and a half, which is the fire in the frame's legs, the fire
+/// dug in a pit beside it, and the hearth across a small shed -- and not
+/// the camp's cooking fire ten paces off.
+pub const SMOKE_REACH: f32 = 3.5;
+
+/// Which way a piece on the frame is going this step.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Way {
+    /// In the sun and the wind, as a rack always did.
+    Drying,
+    /// In cold smoke (`smoking::COLD_SMOKE_SECONDS`).
+    Smoking,
+    /// Over a clean fire under the frame (`smoking::HOT_SMOKE_SECONDS`).
+    Cooking,
+}
+
+/// One step's pace on a rack: how fast, in the frame's own units (a multiple
+/// of ideal drying, as `Drying::rate` has always answered), and which way.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Pace {
+    pub rate: f32,
+    pub way: Way,
+}
 
 pub use primitive_shared::rack::{cures_into, is_rack};
 
@@ -152,14 +187,29 @@ pub fn damp_share(humidity: f32) -> f32 {
 /// next (see [`Frame`]); a v2 file is read with the owner unknown, which
 /// is adopted by whatever is on the frame at the first step -- exactly
 /// what v2 believed, and no worse.
-const SAVE_FORMAT_VERSION: u32 = 3;
+///
+/// **v4 says how the time was spent** (`Frame::earned`): in the smoke,
+/// over the coals, in a resinous smoke. A haunch four days into a smoke
+/// that a restart handed back as four days of drying would come off as
+/// dried meat. A v3 file is read as all of it drying, which is what v3
+/// knew how to do.
+const SAVE_FORMAT_VERSION: u32 = 4;
 
 #[derive(Serialize, Deserialize)]
 struct SaveFile {
     version: u32,
-    /// How far along each rack is, 0..1, and the kind of thing it is that
-    /// far through (`None`: not known, see [`Frame::on`]). A rack with
-    /// nothing on it has no entry.
+    /// How far along each rack is, 0..1, the kind of thing it is that far
+    /// through (`None`: not known, see [`Frame::on`]), and how much of that
+    /// was smoke. A rack with nothing on it has no entry.
+    racks: Vec<(RackPos, f32, Option<BlockId>, Earned)>,
+}
+
+/// The file before the progress said how it was earned.
+#[derive(Deserialize)]
+struct SaveFileV3 {
+    /// Read past, as `SaveFileV1`'s is.
+    #[allow(dead_code)]
+    version: u32,
     racks: Vec<(RackPos, f32, Option<BlockId>)>,
 }
 
@@ -192,7 +242,7 @@ struct SaveFileV1 {
 }
 
 /// How far along each rack is, as it goes to and comes off the disk.
-type SavedProgress = Vec<(RackPos, f32, Option<BlockId>)>;
+type SavedProgress = Vec<(RackPos, f32, Option<BlockId>, Earned)>;
 /// The skins a rack file written before racks were containers had on
 /// its frames, and where they were. See [`Drying::load`].
 pub type SavedSkins = Vec<(RackPos, BlockId)>;
@@ -233,6 +283,10 @@ struct Frame {
     /// curing. `None` when nobody knows -- a v2 file, or `set_progress` --
     /// and then the first step adopts whatever is hanging there.
     on: Option<BlockId>,
+    /// How much of `progress` was made in the smoke, over the coals and in
+    /// a resinous smoke -- in the same units, so a share is this over the
+    /// progress. What decides what comes off (`smoking::finished`).
+    earned: Earned,
 }
 
 /// How far along every rack that is part way through a skin is.
@@ -291,8 +345,13 @@ impl Drying {
         } else {
             0.0
         };
-        self.progress.insert(at, Frame { progress, on: None });
+        self.progress.insert(at, Frame { progress, on: None, earned: Earned::default() });
         self.dirty = true;
+    }
+
+    /// How the time of the piece on the rack at `at` has been spent so far.
+    pub fn earned_at(&self, at: RackPos) -> Earned {
+        self.progress.get(&at).map_or(Earned::default(), |frame| frame.earned)
     }
 
     /// Forgets a rack, because the block holding it is gone.
@@ -347,6 +406,10 @@ impl Drying {
     /// the reason every periodic pass on this server does: a background
     /// step that could trigger terrain generation would be a way to make
     /// the server generate chunks by leaving something somewhere.
+    // The tick's own copies of what the locks hold, as `smelting::cook`
+    // argues; the room's smoke is a closure because it is the wildfire's,
+    // behind a lock this file never takes.
+    #[allow(clippy::too_many_arguments)]
     pub fn step(
         &mut self,
         world: &Arc<World>,
@@ -355,6 +418,7 @@ impl Drying {
         weather: Weather,
         time_of_day: f32,
         dt: f32,
+        room_smoke: &dyn Fn(RackPos) -> f32,
     ) -> Stepped {
         self.since_step += dt.clamp(0.0, 1.0);
         if self.since_step < STEP_INTERVAL_SECS {
@@ -398,18 +462,19 @@ impl Drying {
             // Before the full-tray check, so a swap made while the tray is
             // full is not carried over either.
             let kind = hanging.map(primitive_shared::types::block_kind);
-            let frame = self.progress.entry(at).or_insert(Frame { progress: 0.0, on: kind });
+            let frame = self.progress.entry(at).or_insert(Frame { progress: 0.0, on: kind, earned: Earned::default() });
             if frame.on != kind {
                 // An owner nobody knew is adopted rather than reset: that
                 // is a frame read off a v2 file, and what hangs on it is
                 // what hung on it when it was saved.
                 if frame.on.is_some() {
                     frame.progress = 0.0;
+                    frame.earned = Earned::default();
                 }
                 frame.on = kind;
                 self.dirty = true;
             }
-            if rack::curing(&contents).is_none() {
+            if !Self::tray_takes_something(&contents) {
                 // A skin on the frame and no room in the tray. **The
                 // progress is kept**, which is the whole difference
                 // between a rack that waits for you and a rack that
@@ -426,36 +491,56 @@ impl Drying {
                 time_of_day,
                 weather,
             );
-            let rate = Self::rate(&ambient, weather);
+            let raw = hanging.unwrap_or(primitive_shared::types::BLOCK_AIR);
+            let smoke = Self::smoke_at(world, fires, at, ambient.sheltered, room_smoke(at));
+            let pace = Self::pace(&ambient, weather, smoke, raw);
             // Reported whether it moved or not: "the rain has stopped
             // it" is news to a player standing at the screen, and a rack
             // that only spoke up when it was working would go quiet at
             // exactly the moment there was something to say.
             stepped.advanced.push(at);
-            let done = {
-                let progress = &mut self.progress.entry(at).or_insert(Frame { progress: 0.0, on: kind }).progress;
-                if rate > 0.0 {
+            let (done, earned) = {
+                let frame = self.progress.entry(at).or_insert(Frame { progress: 0.0, on: kind, earned: Earned::default() });
+                if pace.rate > 0.0 {
                     // Per thing on the frame: a bundle of grass is a
                     // minute and a skin is twelve (`rack::cure_seconds`).
+                    // The rate is in those units whichever way the piece is
+                    // going (`Pace`).
                     let seconds = contents
                         .block_in(rack::HIDE_SLOT)
                         .map_or(CURE_SECONDS, rack::cure_seconds);
-                    *progress = (*progress + rate * elapsed / seconds).min(1.0);
+                    let before = frame.progress;
+                    frame.progress = (frame.progress + pace.rate * elapsed / seconds).min(1.0);
+                    let gained = frame.progress - before;
+                    match pace.way {
+                        Way::Drying => {}
+                        Way::Smoking => frame.earned.smoked += gained,
+                        Way::Cooking => frame.earned.hot += gained,
+                    }
+                    if smoke.bitter && pace.way != Way::Drying {
+                        frame.earned.bitter += gained;
+                    }
                     self.dirty = true;
                 }
                 // Checked whatever the weather is: a skin that finished
                 // in the sun and then had rain fall on it is finished.
-                *progress >= 1.0
+                (frame.progress >= 1.0, frame.earned)
             };
             if !done {
                 continue;
             }
-            // Re-run inside the edit, because `curing` was asked of a
-            // copy and a player at the screen may have emptied the frame
-            // between then and now.
-            if chests.edit(at, rack::complete) {
+            // What it comes off as is decided by how its time was spent,
+            // not by this step's weather (`smoking::finished`). Done inside
+            // the edit, because the frame was read off a copy and a player
+            // at the screen may have emptied it between then and now; a
+            // tray with no room for *this* product keeps the frame waiting
+            // at the end, as a full tray always did.
+            let Some(product) = smoking::finished(raw, earned) else {
+                continue;
+            };
+            if chests.edit(at, |contents| rack::complete_as(contents, product)) {
                 self.cured += 1;
-                self.progress.insert(at, Frame { progress: 0.0, on: kind });
+                self.progress.insert(at, Frame { progress: 0.0, on: kind, earned: Earned::default() });
                 self.dirty = true;
                 stepped.finished.push(at);
             }
@@ -473,6 +558,85 @@ impl Drying {
         stepped
     }
 
+    /// Does the tray have room for anything the piece on the frame could
+    /// come off as -- dried, smoked or cooked?
+    ///
+    /// **Any of them, not the dried one alone.** The question used to be
+    /// `rack::curing`, which asks about dried meat: a tray holding the last
+    /// frame's smoked haunches had no room for dried meat, and the next
+    /// haunch in the smoke would have stood still for want of room it did
+    /// not need. What it does come off as is settled at the end, and if the
+    /// tray cannot take *that*, the frame waits there (`step`).
+    fn tray_takes_something(contents: &primitive_shared::inventory::Inventory) -> bool {
+        let Some(raw) = contents.block_in(rack::HIDE_SLOT) else {
+            return false;
+        };
+        [rack::cures_into(raw), smoking::smoked_from(raw), smoking::hot_smoked_from(raw)]
+            .into_iter()
+            .flatten()
+            .any(|product| {
+                rack::has_room_for(contents, product) || rack::has_room_for(contents, smoking::bittered(product))
+            })
+    }
+
+    /// The smoke round the rack at `at`: the fires within [`SMOKE_REACH`]
+    /// that are level with it or under it, whether it has a roof, and how
+    /// thick the smoke of the room it hangs in is (`Wildfire::smoke_at`).
+    ///
+    /// **Under it or level, never over it**: smoke rises, and a fire on the
+    /// floor above a rack smokes the floor above.
+    pub fn smoke_at(world: &Arc<World>, fires: &Fires, at: RackPos, roofed: bool, room: f32) -> Smoke {
+        // Only a larder smokes: a hide in the smoke is a hide drying by a
+        // fire, until the frame learns smoke tanning (`smoking`, "left for
+        // later").
+        let larder = world.cached_block(at.0, at.1, at.2).and_then(rack::Trade::of) == Some(rack::Trade::Larder);
+        if !larder {
+            return Smoke::default();
+        }
+        let centre = (at.0 as f32 + 0.5, at.1 as f32 + 0.5, at.2 as f32 + 0.5);
+        let near: Vec<smoking::Fire> = fires
+            .within(centre, SMOKE_REACH)
+            .filter(|fire| fire.1 <= at.1)
+            .filter_map(|fire| {
+                let (smouldering, resinous) = fires.smoke_of(fire)?;
+                // Straight under the frame: its own column or the one beside
+                // it (a rack of two by two is two cells wide), a cell or two
+                // down -- the fire in the frame's legs, or dug in under it.
+                let under = (1..=smoking::HOT_BELOW).contains(&(at.1 - fire.1))
+                    && (fire.0 - at.0).abs() <= 1
+                    && (fire.2 - at.2).abs() <= 1;
+                Some(smoking::Fire { smouldering, resinous, under })
+            })
+            .collect();
+        if near.is_empty() {
+            return Smoke::default();
+        }
+        Smoke::round(&near, roofed, room)
+    }
+
+    /// Which way the piece on a rack is going this step, and how fast.
+    ///
+    /// **Rain stops all three**: a rack the rain reaches has a wet haunch
+    /// and a drowned fire under it, smoke or none. Cold smoke is not slowed
+    /// by the frost or the damp -- it is how the north and the wet coasts
+    /// kept their fish -- and cooking by nothing but the rain.
+    pub fn pace(ambient: &Ambient, weather: Weather, smoke: Smoke, raw: BlockId) -> Pace {
+        let rained_on = ambient.getting_wet || (weather.is_wet() && !ambient.sheltered);
+        if rained_on {
+            return Pace { rate: 0.0, way: Way::Drying };
+        }
+        // In the frame's own seconds (`rack::cure_seconds`), so the screen
+        // turns it into minutes as it always did.
+        let in_frame_units = |seconds: f32| rack::cure_seconds(raw) / seconds;
+        if smoke.hot && smoking::hot_smoked_from(raw).is_some() {
+            return Pace { rate: in_frame_units(smoking::HOT_SMOKE_SECONDS), way: Way::Cooking };
+        }
+        if smoke.cold > 0.0 && smoking::smoked_from(raw).is_some() {
+            return Pace { rate: smoke.cold_pace() * in_frame_units(smoking::COLD_SMOKE_SECONDS), way: Way::Smoking };
+        }
+        Pace { rate: Self::rate(ambient, weather), way: Way::Drying }
+    }
+
     fn save_path(dir: &Path) -> PathBuf {
         dir.join("racks.bin")
     }
@@ -484,11 +648,11 @@ impl Drying {
         let mut racks: SavedProgress = self
             .progress
             .iter()
-            .map(|(&at, frame)| (at, frame.progress, frame.on))
+            .map(|(&at, frame)| (at, frame.progress, frame.on, frame.earned))
             .collect();
         // Stable bytes for the same world, so a save with nothing
         // changed produces an identical file.
-        racks.sort_by_key(|&(at, _, _)| at);
+        racks.sort_by_key(|&(at, _, _, _)| at);
         let count = racks.len();
         let bytes = bincode::serialize(&SaveFile {
             version: SAVE_FORMAT_VERSION,
@@ -525,10 +689,17 @@ impl Drying {
                     .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))?;
                 (save.racks, Vec::new())
             }
+            3 => {
+                let old: SaveFileV3 = bincode::deserialize(&bytes)
+                    .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))?;
+                let racks = old.racks.into_iter().map(|(at, progress, on)| (at, progress, on, Earned::default()));
+                (racks.collect(), Vec::new())
+            }
             2 => {
                 let old: SaveFileV2 = bincode::deserialize(&bytes)
                     .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))?;
-                (old.racks.into_iter().map(|(at, progress)| (at, progress, None)).collect(), Vec::new())
+                let racks = old.racks.into_iter().map(|(at, progress)| (at, progress, None, Earned::default()));
+                (racks.collect(), Vec::new())
             }
             1 => {
                 let old: SaveFileV1 = bincode::deserialize(&bytes)
@@ -539,7 +710,7 @@ impl Drying {
                     if cures_into(rack.raw).is_none() {
                         continue; // a stone on a rack; it was never drying
                     }
-                    racks.push((at, rack.progress, Some(primitive_shared::types::block_kind(rack.raw))));
+                    racks.push((at, rack.progress, Some(primitive_shared::types::block_kind(rack.raw)), Earned::default()));
                     skins.push((at, rack.raw));
                 }
                 (racks, skins)
@@ -554,7 +725,7 @@ impl Drying {
             }
         };
         self.progress.clear();
-        for (at, progress, on) in racks {
+        for (at, progress, on, earned) in racks {
             // Repaired rather than trusted: this comes off a file an
             // operator can edit, and a rack at a progress of NaN is a
             // rack that never finishes. The conservative reading costs a
@@ -565,7 +736,11 @@ impl Drying {
             } else {
                 0.0
             };
-            self.progress.insert(at, Frame { progress, on });
+            // The shares are repaired as the progress is, and never let past
+            // it: a share over the whole is a file somebody wrote by hand.
+            let share = |x: f32| if x.is_finite() { x.clamp(0.0, progress) } else { 0.0 };
+            let earned = Earned { smoked: share(earned.smoked), hot: share(earned.hot), bitter: share(earned.bitter) };
+            self.progress.insert(at, Frame { progress, on, earned });
         }
         // **A migrated file has to be written back.** Nothing else marks
         // this dirty at load, and a rack in an unloaded chunk is never

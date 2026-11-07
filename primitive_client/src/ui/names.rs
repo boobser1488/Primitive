@@ -124,8 +124,34 @@ fn or_readable(row: Option<&'static Name>, id: &str, language: Language) -> Cow<
 /// What `block` is called in `language`. Variants share their kind's
 /// name, as `types::block_name` has them.
 pub fn block(block: BlockId, language: Language) -> Cow<'static, str> {
-    identified(block_name(block), language)
+    let name = identified(block_name(block), language);
+    // **A dyed garment says its colour after its name** (`dye`): "Wool
+    // tunic (blue)". After and in brackets, not before as an adjective,
+    // because Russian and Polish would have to agree it with the garment's
+    // gender -- a table of every garment by every colour by every gender for
+    // one word in a tooltip.
+    match primitive_shared::dye::dye_of(block) {
+        Some(dye) => Cow::Owned(format!("{name} ({})", colour(dye, language))),
+        None => name,
+    }
 }
+
+/// What a dye's colour is called after a garment's name, in brackets. See
+/// [`block`].
+pub fn colour(dye: primitive_shared::dye::Dye, language: Language) -> &'static str {
+    COLOURS.iter().find(|row| row.id == dye.name()).map_or(dye.name(), |row| row.in_language(language))
+}
+
+/// The six colours, by `Dye::name`, as a dyed garment's name ends. A noun
+/// phrase in Russian and Polish ("цвет: синий") so it needs no gender.
+const COLOURS: &[Name] = &[
+    Name { id: "ochre", en: "ochre", simple: "red-brown", ru: "цвет: охра", pl: "kolor: ochra" },
+    Name { id: "black", en: "black", simple: "black", ru: "цвет: чёрный", pl: "kolor: czarny" },
+    Name { id: "blue", en: "blue", simple: "blue", ru: "цвет: синий", pl: "kolor: niebieski" },
+    Name { id: "yellow", en: "yellow", simple: "yellow", ru: "цвет: жёлтый", pl: "kolor: żółty" },
+    Name { id: "brown", en: "brown", simple: "brown", ru: "цвет: бурый", pl: "kolor: brązowy" },
+    Name { id: "red", en: "red", simple: "red", ru: "цвет: красный", pl: "kolor: czerwony" },
+];
 
 /// The same, from the identifier -- for the screens that hold a name
 /// rather than an id (the give menu's rows and its "given" line).
@@ -216,6 +242,9 @@ fn rules_label(block: BlockId) -> Option<&'static str> {
         // ...and what a sealed jug is stopped with (`seal`), the one thing
         // its picture says and its name does not.
         .or_else(|| primitive_shared::seal::label(block))
+        // ...and the resin a smoked haunch tastes of (`smoking::BITTER`),
+        // which its picture does not show and its worth does.
+        .or_else(|| primitive_shared::smoking::label(block))
 }
 
 /// The tooltip's first line for a stack: name, condition, count, weight.
@@ -498,6 +527,10 @@ const CONDITIONS: &[Name] = &[
     Name { id: "bone-dry", en: "bone-dry", simple: "dry, ready to fire", ru: "сухо", pl: "sucho" },
     Name { id: "green", en: "green", simple: "fresh cut, wet", ru: "свежий спил", pl: "świeże drewno" },
     Name { id: "seasoning", en: "seasoning", simple: "drying out", ru: "подсыхает", pl: "schnie" },
+    // A smoked piece hung in the smoke of fir or pine (`smoking::label`). A
+    // verb in Russian and an adverb-like neuter in Polish, as "сыро" and
+    // "mokro" are, so the one word serves the meat and the fish alike.
+    Name { id: "bitter", en: "bitter", simple: "tastes of resin", ru: "горчит", pl: "gorzkawo" },
     // A young cheese and a jug of must, by how far along they are
     // (`ferment::label`). Both nouns are masculine in Russian and Polish
     // (сыр, кувшин; ser, dzban), which is what lets one word serve both.
@@ -680,6 +713,10 @@ pub const BLOCKS: &[Name] = &[
     Name { id: "dried_fish", en: "Dried fish", simple: "Dried fish", ru: "Вяленая рыба", pl: "Suszona ryba" },
     Name { id: "dried_salted_meat", en: "Salt-dried meat", simple: "Meat dried in salt", ru: "Вяленое солёное мясо", pl: "Suszone solone mięso" },
     Name { id: "dried_salted_fish", en: "Salt-dried fish", simple: "Fish dried in salt", ru: "Вяленая солёная рыба", pl: "Suszona solona ryba" },
+    Name { id: "smoked_meat", en: "Smoked meat", simple: "Meat kept in smoke", ru: "Копчёное мясо", pl: "Wędzone mięso" },
+    Name { id: "smoked_fish", en: "Smoked fish", simple: "Fish kept in smoke", ru: "Копчёная рыба", pl: "Wędzona ryba" },
+    Name { id: "smoked_salted_meat", en: "Salt-smoked meat", simple: "Meat salted and smoked", ru: "Солёное копчёное мясо", pl: "Solone wędzone mięso" },
+    Name { id: "smoked_salted_fish", en: "Salt-smoked fish", simple: "Fish salted and smoked", ru: "Солёная копчёная рыба", pl: "Solona wędzona ryba" },
     Name { id: "wool", en: "Wool", simple: "Wool", ru: "Шерсть", pl: "Wełna" },
     Name { id: "wool_cap", en: "Wool cap", simple: "Wool hat", ru: "Шерстяная шапка", pl: "Wełniana czapka" },
     Name { id: "wool_tunic", en: "Wool tunic", simple: "Wool shirt", ru: "Шерстяная рубаха", pl: "Wełniana tunika" },
@@ -836,6 +873,14 @@ pub const BLOCKS: &[Name] = &[
     Name { id: "barrel_salt", en: "Barrel of sea water", simple: "Barrel of salt water", ru: "Бочка морской воды", pl: "Beczka morskiej wody" },
     Name { id: "barrel_grain", en: "Barrel of grain", simple: "Barrel of grain", ru: "Бочка зерна", pl: "Beczka ziarna" },
     Name { id: "barrel_seeds", en: "Barrel of seed", simple: "Barrel of seeds", ru: "Бочка семян", pl: "Beczka nasion" },
+    // The dairy (`dairy`).
+    Name { id: "barrel_milk", en: "Barrel of milk", simple: "Barrel of milk", ru: "Бочка молока", pl: "Beczka mleka" },
+    Name { id: "barrel_rennet", en: "Barrel of milk, setting", simple: "Milk with rennet, turning to curd", ru: "Бочка молока с сычугом", pl: "Beczka mleka z podpuszczką" },
+    Name { id: "barrel_curd", en: "Barrel of curd", simple: "Barrel of set milk: take it out with salt", ru: "Бочка творожного сгустка", pl: "Beczka skrzepu" },
+    Name { id: "barrel_whey", en: "Barrel of whey", simple: "Barrel of whey: tip it out by hand", ru: "Бочка сыворотки", pl: "Beczka serwatki" },
+    Name { id: "jug_milk", en: "Jug of milk", simple: "Jug of milk, for the barrel", ru: "Кувшин молока", pl: "Dzban mleka" },
+    Name { id: "rennet", en: "Rennet", simple: "Young animal's stomach, turns milk to curd", ru: "Сычуг", pl: "Podpuszczka" },
+    Name { id: "bilberries", en: "Bilberries", simple: "Blue forest berries", ru: "Черника", pl: "Jagody czarne" },
     Name { id: "barrel_millet", en: "Barrel of millet", simple: "Barrel of millet", ru: "Бочка проса", pl: "Beczka prosa" },
     Name { id: "acacia_leaves", en: "Acacia leaves", simple: "Acacia leaves", ru: "Листва акации", pl: "Liście akacji" },
     Name { id: "poplar_leaves", en: "Desert poplar leaves", simple: "Poplar leaves", ru: "Листва туранги", pl: "Liście topoli eufratejskiej" },
@@ -1126,6 +1171,15 @@ pub const BLOCKS: &[Name] = &[
     Name { id: "cracked_earth", en: "Cracked earth", simple: "Dry broken ground", ru: "Растрескавшаяся земля", pl: "Spękana ziemia" },
     Name { id: "cache_bundle", en: "Hide bundle", simple: "Hide tied up with cord (for a cache)", ru: "Свёрток из шкуры", pl: "Zawiniątko ze skóry" },
     Name { id: "cache_pot", en: "Lidded pot", simple: "Clay pot with a lid (for a cache)", ru: "Горшок с крышкой", pl: "Garnek z pokrywką" },
+    // The mortar and what it pounds (`mortar`, `dye`).
+    Name { id: "mortar_bowl", en: "Mortar and pestle", simple: "Stone bowl for pounding plants", ru: "Ступа с пестом", pl: "Moździerz z tłuczkiem" },
+    Name { id: "mortar_loaded", en: "Mortar and pestle", simple: "Stone bowl for pounding plants", ru: "Ступа с пестом", pl: "Moździerz z tłuczkiem" },
+    Name { id: "dye_ochre", en: "Red ochre", simple: "Red-brown dye", ru: "Красная охра", pl: "Czerwona ochra" },
+    Name { id: "dye_black", en: "Soot black", simple: "Black dye", ru: "Сажевая чернь", pl: "Czerń z sadzy" },
+    Name { id: "dye_blue", en: "Cornflower blue", simple: "Blue dye", ru: "Васильковая синь", pl: "Błękit z chabra" },
+    Name { id: "dye_yellow", en: "Heather yellow", simple: "Yellow dye", ru: "Вересковая желть", pl: "Żółcień z wrzosu" },
+    Name { id: "dye_brown", en: "Bark brown", simple: "Brown dye", ru: "Коричневая из коры", pl: "Brąz z kory" },
+    Name { id: "dye_red", en: "Poppy red", simple: "Red dye", ru: "Маковый кармин", pl: "Czerwień z maku" },
 ];
 
 /// Every recipe, by `Recipe::name`, in `crafting::RECIPES`'s order.
@@ -1416,6 +1470,7 @@ pub const RECIPES: &[Name] = &[
     Name { id: "burn starfish", en: "Burn starfish", simple: "Lime from starfish", ru: "Обжечь морских звёзд", pl: "Wypalić rozgwiazdy" },
     Name { id: "burn calcite", en: "Burn calcite", simple: "Lime from cave stone", ru: "Обжечь кальцит", pl: "Wypalić kalcyt" },
     Name { id: "burn tufa", en: "Burn travertine", simple: "Lime from spring stone", ru: "Обжечь травертин", pl: "Wypalić trawertyn" },
+    Name { id: "stone mortar", en: "Stone mortar", simple: "Stone bowl for pounding", ru: "Ступа с пестом", pl: "Moździerz z tłuczkiem" },
     // A coast's roof and bed. See `types::BLOCK_DRIED_SEAGRASS`.
     Name { id: "seagrass roof", en: "Seagrass roof", simple: "Roof from sea grass", ru: "Кровля из морской травы", pl: "Strzecha z trawy morskiej" },
     Name { id: "seagrass bed", en: "Seagrass bed", simple: "Bed from sea grass", ru: "Лежбище из морской травы", pl: "Posłanie z trawy morskiej" },

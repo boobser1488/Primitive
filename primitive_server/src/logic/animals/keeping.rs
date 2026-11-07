@@ -194,7 +194,16 @@ impl Animals {
                 None => Tended::Refused(Notice::FleeceNotGrown),
             };
         }
-        if block_kind(held) == BLOCK_BOWL {
+        // A bowl, or a jug to carry the milk to a barrel in (`dairy`): the
+        // ewe asks the same of both, and the pack decides what it became.
+        if block_kind(held) == BLOCK_BOWL || primitive_shared::dairy::milks_into(held) {
+            // A full jug is said before she is asked, so a full jug at her
+            // does not spend the day's milking on nothing.
+            if block_kind(held) != BLOCK_BOWL {
+                if let Err(why) = primitive_shared::dairy::jug_after_milking(held) {
+                    return Tended::Refused(why);
+                }
+            }
             if animal.species != Species::Sheep || youth::is_young(animal.growth) || !tame || !has_lamb {
                 return Tended::Refused(Notice::OnlyEweGivesMilk);
             }
@@ -917,6 +926,14 @@ impl Animals {
     pub fn hold_spawning(&mut self) {
         self.next_spawn = f32::INFINITY;
         self.births_held = true;
+    }
+
+    /// Every roll the animals make from now on -- where one wanders, which
+    /// way one bolts, how far up a monkey climbs -- taken from a stream that
+    /// starts at `seed`, as `seeded` makes one: for a scenario that has to
+    /// play the same way every run. See `Server::seed_dice`.
+    pub fn reseed(&mut self, seed: u64) {
+        self.rng = crate::logic::rng::Rng::seeded(seed);
     }
 
     /// Rigs `find_the_sleeper`'s roll to `dice` -- `None` rolls again. For

@@ -892,6 +892,14 @@ impl LightView {
     /// one direction that is safe -- a chunk whose corners straddle the map
     /// is kept -- and never keeps a chunk the GPU would clip in full.
     pub fn might_shade(&self, min: Vec3, max: Vec3) -> bool {
+        self.footprint(min, max).is_some()
+    }
+
+    /// Where a frame-relative box lands in the picture, as the clip
+    /// rectangle `[x0, y0, x1, y1]` round its corners, if it
+    /// [`might_shade`](Self::might_shade) at all: what a part of the picture
+    /// taken alone (`Plan::patches`) asks of each chunk.
+    pub fn footprint(&self, min: Vec3, max: Vec3) -> Option<[f32; 4]> {
         let mut low = Vec3::splat(f32::INFINITY);
         let mut high = Vec3::splat(f32::NEG_INFINITY);
         for corner in 0..8 {
@@ -904,7 +912,7 @@ impl LightView {
             low = low.min(at);
             high = high.max(at);
         }
-        high.x >= -1.0 && low.x <= 1.0 && high.y >= -1.0 && low.y <= 1.0 && low.z <= 1.0
+        (high.x >= -1.0 && low.x <= 1.0 && high.y >= -1.0 && low.y <= 1.0 && low.z <= 1.0).then_some([low.x, low.y, high.x, high.y])
     }
 
     /// The three `Globals` fields the shadowed entry points read:
@@ -963,9 +971,36 @@ impl LightView {
 #[derive(Debug, Default)]
 pub struct ShadowCache {
     drawn: Option<Drawn>,
-    /// Something that casts into the picture changed since it was taken.
+    /// Something that casts into the picture changed since it was taken,
+    /// over more of it than [`patches`](Plan::patches) would be worth.
     stale: bool,
+    /// The parts of the picture something changed in since it was taken,
+    /// as clip rectangles of it (`[x0, y0, x1, y1]`): a chunk's new mesh
+    /// ([`touch`](Self::touch)). Retaken on the next frame, alone.
+    dirty: Vec<[f64; 4]>,
+    /// Where the moving casters stand in the picture as it holds them, and
+    /// where they stand now ([`movers`](Self::movers)): the old place has
+    /// to be cleared of them as surely as the new one has to get them.
+    /// `None` until the renderer says, and then a moving caster retakes the
+    /// whole picture as it always did.
+    /// World boxes, because a picture taken whole moves the clip space.
+    movers_drawn: Option<Vec<[DVec3; 2]>>,
+    movers_now: Option<Vec<[DVec3; 2]>>,
 }
+
+/// **The most parts of the picture retaken alone in one frame**, and the
+/// most of its area they may cover between them: past either, the whole
+/// picture is retaken instead. A part costs the chunks under it once more
+/// each (`LightView::footprint`), so a few dozen small ones are still far
+/// cheaper than the picture; but at a quarter of the area the parts redraw
+/// most of the casters anyway, and one pass is the simpler frame.
+const MAX_PATCHES: usize = 32;
+const MAX_PATCH_SHARE: f64 = 0.25;
+
+/// How far round a caster's own box a part of the picture is taken, in
+/// texels: the rasteriser's rounding, and the leaves' sway, which moves a
+/// crown's shadow by less than a texel between two pictures.
+const PATCH_PAD_TEXELS: f64 = 2.0;
 
 /// The picture as it was taken.
 #[derive(Debug, Clone, Copy)]
@@ -992,13 +1027,65 @@ impl Drawn {
         let d = eye - self.centre;
         (d.x - sx * d.y).hypot(d.z - sz * d.y).max(d.y.abs())
     }
+
+    /// Where a world box lands in the picture, as a clip rectangle
+    /// `[x0, y0, x1, y1]` grown by [`PATCH_PAD_TEXELS`] and cut to the
+    /// picture -- or `None` if nothing in it could cast into the picture:
+    /// off its square, or wholly below the lowest receiver.
+    fn rect(&self, min: DVec3, max: DVec3) -> Option<[f64; 4]> {
+        let (sx, sz) = shear(self.sun.beam());
+        // Nothing under the lowest receiver shades one, and a chunk's box
+        // reaches down to the bottom of the world: at a low sun its foot
+        // alone would slide the rectangle half the picture across.
+        let min = DVec3::new(min.x, min.y.max(self.centre.y - self.half).min(max.y), min.z);
+        let mut low = DVec3::splat(f64::INFINITY);
+        let mut high = DVec3::splat(f64::NEG_INFINITY);
+        for corner in 0..8 {
+            let point = DVec3::new(
+                if corner & 1 == 0 { min.x } else { max.x },
+                if corner & 2 == 0 { min.y } else { max.y },
+                if corner & 4 == 0 { min.z } else { max.z },
+            );
+            let d = point - self.centre;
+            let at = DVec3::new(d.x - sx * d.y, d.z - sz * d.y, point.y);
+            low = low.min(at);
+            high = high.max(at);
+        }
+        let h = self.half;
+        let (bottom, top) = (self.centre.y - h, WORLD_TOP.max(self.centre.y + h));
+        let inside = high.x >= -h && low.x <= h && high.y >= -h && low.y <= h && high.z >= bottom && low.z <= top;
+        if !inside {
+            return None;
+        }
+        // Clip y is the picture's z negated (`LightView::around`).
+        let pad = PATCH_PAD_TEXELS * 2.0 / f64::from(self.resolution.max(1));
+        Some([
+            (low.x / h - pad).max(-1.0),
+            (-high.y / h - pad).max(-1.0),
+            (high.x / h + pad).min(1.0),
+            (-low.y / h + pad).min(1.0),
+        ])
+    }
 }
 
 /// One frame's shadow camera, and whether the pass has to run to fill it.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone)]
 pub struct Plan {
     pub view: LightView,
+    /// The whole picture is to be taken.
     pub redraw: bool,
+    /// **Or only these parts of it**, as clip rectangles `[x0, y0, x1, y1]`
+    /// of the picture (y up): where a chunk's mesh changed, and where a
+    /// moving caster was and is. Empty when `redraw` is set, and when
+    /// nothing is to be drawn. See [`ShadowCache::movers`].
+    pub patches: Vec<[f32; 4]>,
+}
+
+impl Plan {
+    /// Whether the shadow pass runs at all this frame, whole or in parts.
+    pub fn draws(&self) -> bool {
+        self.redraw || !self.patches.is_empty()
+    }
 }
 
 impl ShadowCache {
@@ -1029,10 +1116,11 @@ impl ShadowCache {
         // Which thirtieth of the clock a moment falls in. See
         // `MOVING_CASTERS_EVERY` for why a tick and not an interval.
         let tick = |seconds: f64| (seconds / MOVING_CASTERS_EVERY).floor();
+        let mut patches: Vec<[f32; 4]> = Vec::new();
         let redraw = match self.drawn {
             None => true,
             Some(drawn) => {
-                self.stale
+                let whole = self.stale
                     || drawn.sun != sun
                     || drawn.half != half
                     || drawn.resolution != resolution
@@ -1042,11 +1130,43 @@ impl ShadowCache {
                     // a ledge under a low sun had left the square long before
                     // they were eight blocks from its centre.
                     || drawn.slid(eye) > f64::from(MARGIN)
-                    || now < drawn.at
-                    || (moving_casters && tick(now) > tick(drawn.at))
+                    || now < drawn.at;
+                let movers_due = moving_casters && tick(now) > tick(drawn.at);
+                // **Where something changed, and only there.** A chunk's new
+                // mesh, or an animal that took a step, changes a few dozen
+                // texels of a picture sixty-seven million texels big, and
+                // the whole of it was taken again for them: on the owner's
+                // GTX 1050 Ti at ULTRA, in a swamp forest, 23.6 ms a picture,
+                // thirty pictures a second while anything walked -- "то 60,
+                // то 10-15". See `ShadowPass::draw` for how a part is taken.
+                let mut rects = std::mem::take(&mut self.dirty);
+                let mut movers_unknown = false;
+                if movers_due {
+                    match (&self.movers_drawn, &self.movers_now) {
+                        (Some(was), Some(is)) => {
+                            rects.extend(was.iter().chain(is).filter_map(|[min, max]| drawn.rect(*min, *max)));
+                        }
+                        _ => movers_unknown = true,
+                    }
+                }
+                let area: f64 = rects.iter().map(|r| (r[2] - r[0]) * (r[3] - r[1])).sum();
+                if whole || movers_unknown || rects.len() > MAX_PATCHES || area > MAX_PATCH_SHARE * 4.0 {
+                    true
+                } else {
+                    if movers_due {
+                        self.movers_drawn.clone_from(&self.movers_now);
+                        if let Some(drawn) = &mut self.drawn {
+                            drawn.at = now;
+                        }
+                    }
+                    patches = rects.iter().map(|r| r.map(|v| v as f32)).collect();
+                    false
+                }
             }
         };
         if redraw {
+            self.dirty.clear();
+            self.movers_drawn.clone_from(&self.movers_now);
             let (sx, sz) = shear(sun.beam());
             let texel = 2.0 * half / f64::from(resolution.max(1));
             let anchor = self.drawn.map_or(eye, |drawn| drawn.centre);
@@ -1069,7 +1189,20 @@ impl ShadowCache {
         Plan {
             view: LightView::around(drawn.sun.beam(), drawn.centre, render_origin, radius, resolution, strength),
             redraw,
+            patches,
         }
+    }
+
+    /// **Where everything that moves and casts stands this frame**, as world
+    /// boxes (`caster_boxes`): the animals, the falling blocks, the players.
+    /// Told before `plan` on every frame the renderer knows them. Once it
+    /// has been told, a moving caster retakes only the parts of the picture
+    /// it was in and is in (`Plan::patches`); a cache never told -- a tool,
+    /// a test -- retakes the whole picture for one, as before.
+    pub fn movers(&mut self, boxes: &[[DVec3; 2]]) {
+        let now = self.movers_now.get_or_insert_with(Vec::new);
+        now.clear();
+        now.extend_from_slice(boxes);
     }
 
     /// **Whether the main picture has to be retaken for the player's own
@@ -1109,24 +1242,15 @@ impl ShadowCache {
         }
         // Where the box's corners land in the picture's square, as `around`
         // lays it out, and whether any of the box is between the top of the
-        // world and the lowest receiver.
-        let (sx, sz) = shear(drawn.sun.beam());
-        let mut low = DVec3::splat(f64::INFINITY);
-        let mut high = DVec3::splat(f64::NEG_INFINITY);
-        for corner in 0..8 {
-            let point = DVec3::new(
-                if corner & 1 == 0 { min.x } else { max.x },
-                if corner & 2 == 0 { min.y } else { max.y },
-                if corner & 4 == 0 { min.z } else { max.z },
-            );
-            let d = point - drawn.centre;
-            let at = DVec3::new(d.x - sx * d.y, d.z - sz * d.y, point.y);
-            low = low.min(at);
-            high = high.max(at);
+        // world and the lowest receiver: that part, and no more, is taken
+        // again (`Plan::patches`).
+        if let Some(rect) = drawn.rect(min, max) {
+            self.dirty.push(rect);
+            if self.dirty.len() > MAX_PATCHES {
+                self.stale = true;
+                self.dirty.clear();
+            }
         }
-        let h = drawn.half;
-        let (bottom, top) = (drawn.centre.y - h, WORLD_TOP.max(drawn.centre.y + h));
-        self.stale = high.x >= -h && low.x <= h && high.y >= -h && low.y <= h && high.z >= bottom && low.z <= top;
     }
 
     /// Forgets the picture: the map it was in has been made again, or the
@@ -1135,6 +1259,60 @@ impl ShadowCache {
         *self = Self::default();
     }
 }
+
+/// [`ShadowMap::patch_clear`]'s shader: one triangle that covers the whole
+/// target, at the depth a cleared picture holds (1, nothing in the way).
+const PATCH_CLEAR_WGSL: &str = "
+@vertex
+fn vs_patch_clear(@builtin(vertex_index) index: u32) -> @builtin(position) vec4<f32> {
+    let x = f32((index << 1u) & 2u) * 2.0 - 1.0;
+    let y = f32(index & 2u) * 2.0 - 1.0;
+    return vec4<f32>(x, y, 1.0, 1.0);
+}
+";
+
+/// A clip rectangle of a picture (`Plan::patches`) as the texels of a
+/// target `resolution` a side that hold it -- `[x, y, width, height]`, y
+/// down as a render target lays them out -- or `None` if it holds none.
+pub fn patch_scissor(patch: [f32; 4], resolution: u32) -> Option<[u32; 4]> {
+    let side = resolution as f32;
+    let column = |clip: f32| ((clip + 1.0) * 0.5 * side).clamp(0.0, side);
+    let row = |clip: f32| ((1.0 - clip) * 0.5 * side).clamp(0.0, side);
+    let (x0, x1) = (column(patch[0]).floor() as u32, column(patch[2]).ceil() as u32);
+    let (y0, y1) = (row(patch[3]).floor() as u32, row(patch[1]).ceil() as u32);
+    (x1 > x0 && y1 > y0).then_some([x0, y0, x1 - x0, y1 - y0])
+}
+
+/// Whether two clip rectangles `[x0, y0, x1, y1]` overlap.
+pub fn patches_meet(a: [f32; 4], b: [f32; 4]) -> bool {
+    a[0] <= b[2] && b[0] <= a[2] && a[1] <= b[3] && b[1] <= a[3]
+}
+
+/// **Each thing that moves, as a box**, from the vertices of the mesh that
+/// draws them all (frame-relative, as built): what [`ShadowCache::movers`]
+/// is told.
+///
+/// The animals and the players are each built whole into one buffer one
+/// after another, so a run of vertices is one figure; a vertex further than
+/// [`MOVER_GAP`] from the box being grown starts the next. Two animals
+/// standing together come out as one box, which retakes the same texels
+/// either way.
+pub fn caster_boxes(positions: impl Iterator<Item = Vec3>, boxes: &mut Vec<[Vec3; 2]>) {
+    for at in positions {
+        match boxes.last_mut() {
+            Some([low, high]) if at.cmpge(*low - MOVER_GAP).all() && at.cmple(*high + MOVER_GAP).all() => {
+                *low = low.min(at);
+                *high = high.max(at);
+            }
+            _ => boxes.push([at, at]),
+        }
+    }
+}
+
+/// How far a vertex may stand from the figure being boxed and still be part
+/// of it, in blocks: more than a limb or a held pole reaches from the body,
+/// less than two animals standing apart.
+const MOVER_GAP: f32 = 2.0;
 
 /// The most texels a side the near picture has. Four thousand on a desktop
 /// -- 64 MB, against the 256 the player's own 8192 main picture already
@@ -1473,6 +1651,12 @@ pub struct ShadowMap {
     /// Grass, flowers, ferns and crops, when [`PlantShadows::All`] asks: see
     /// `vs_shadow_plant` for why not the leaves' pipeline.
     pub plant_caster: wgpu::RenderPipeline,
+    /// **A part of a picture put back to nothing** before it is taken again
+    /// alone (`Plan::patches`): one triangle over the whole picture at the
+    /// clear's own depth, written whatever was there, inside the scissor.
+    /// A render pass can only clear all of its target, and the point of a
+    /// part is not to.
+    pub patch_clear: wgpu::RenderPipeline,
     /// The terrain's own two pipelines, reading the shadow.
     pub solid: wgpu::RenderPipeline,
     pub cutout: wgpu::RenderPipeline,
@@ -1809,6 +1993,31 @@ impl ShadowMap {
             multisample: wgpu::MultisampleState::default(),
             multiview: None,
         });
+        // In a module of its own, not in `shader.wgsl`: it reads nothing the
+        // terrain declares, and the terrain's text is long enough already to
+        // have once been longer than a SPIR-V instruction (CLAUDE.md).
+        let clear_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("shadow patch clear"),
+            source: wgpu::ShaderSource::Wgsl(PATCH_CLEAR_WGSL.into()),
+        });
+        let clear_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("shadow patch clear layout"),
+            bind_group_layouts: &[],
+            push_constant_ranges: &[],
+        });
+        let patch_clear = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("shadow patch clear"),
+            layout: Some(&clear_layout),
+            vertex: wgpu::VertexState { module: &clear_shader, entry_point: "vs_patch_clear", buffers: &[] },
+            fragment: None,
+            primitive: caster_primitive(None),
+            depth_stencil: Some(wgpu::DepthStencilState {
+                depth_compare: wgpu::CompareFunction::Always,
+                ..caster_depth.clone()
+            }),
+            multisample: wgpu::MultisampleState::default(),
+            multiview: None,
+        });
         // The animals, from both sides: see `ENTITY_CASTER_CULL`.
         let entity_caster = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
             label: Some("shadow entity caster"),
@@ -1974,6 +2183,7 @@ impl ShadowMap {
             near_solid_caster,
             cutout_caster,
             whole_leaf_caster,
+            patch_clear,
             entity_caster,
             actor_caster,
             plant_caster,
@@ -2025,11 +2235,15 @@ impl ShadowMap {
 
     /// Opens the depth-only pass into the map -- the near one when `near`
     /// -- cleared to "nothing in the way".
+    /// The pass that takes a picture: cleared to nothing when it is taken
+    /// whole, and kept when only parts of it are (`whole` false), which
+    /// [`patch_clear`](Self::patch_clear) clears a part at a time.
     pub fn begin_pass<'a>(
         &'a self,
         encoder: &'a mut wgpu::CommandEncoder,
         timestamp_writes: Option<wgpu::RenderPassTimestampWrites<'a>>,
         near: bool,
+        whole: bool,
     ) -> wgpu::RenderPass<'a> {
         encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
             label: Some(if near { "near shadow pass" } else { "shadow pass" }),
@@ -2037,7 +2251,7 @@ impl ShadowMap {
             depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
                 view: if near { &self.near_view } else { &self.view },
                 depth_ops: Some(wgpu::Operations {
-                    load: wgpu::LoadOp::Clear(1.0),
+                    load: if whole { wgpu::LoadOp::Clear(1.0) } else { wgpu::LoadOp::Load },
                     store: wgpu::StoreOp::Store,
                 }),
                 stencil_ops: None,

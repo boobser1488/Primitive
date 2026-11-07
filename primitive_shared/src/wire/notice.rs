@@ -341,6 +341,35 @@ pub enum Notice {
     BedUneven,
     /// Refused: the two columns of a drying rack would stand at two heights.
     RackUneven,
+    // ---- appended: the dairy (`dairy`) ----
+    /// Refused: the rennet is in and the milk is setting; nothing goes in or
+    /// comes out until it has.
+    MilkSetting,
+    /// Refused: the curd is lifted out with salt in the hand -- it is the
+    /// salt that makes it a cheese.
+    CurdWantsSalt,
+    /// Refused: the barrel holds milk, curd or whey, and the thing offered
+    /// is not for it.
+    BarrelHoldsMilk,
+    /// Refused: the jug already holds all the milk it can.
+    JugFullOfMilk,
+    /// Refused: whey in the barrel; tip it out with a bare hand first.
+    BarrelHoldsWhey,
+    /// Refused: rennet into a barrel with no milk in it.
+    RennetWantsMilk,
+    // ---- appended: the mortar (`mortar`) ----
+    /// Refused: what is in the hand is nothing a pestle makes anything of.
+    MortarWillNotGrind,
+    /// Refused: four handfuls are in the bowl, which is all it holds.
+    MortarFull,
+    /// Refused: another thing is in the bowl, and two pounded together is
+    /// a mess nobody asked for.
+    MortarHoldsOther,
+    /// Refused: what is in the bowl is paste, and comes out before anything
+    /// goes in.
+    MortarTakePasteFirst,
+    /// News: the last stroke went home and the bowl is paste.
+    MortarGround,
 }
 
 impl Notice {
@@ -520,6 +549,17 @@ impl Notice {
         Notice::AnimalTamed,
         Notice::BedUneven,
         Notice::RackUneven,
+        Notice::MilkSetting,
+        Notice::CurdWantsSalt,
+        Notice::BarrelHoldsMilk,
+        Notice::JugFullOfMilk,
+        Notice::BarrelHoldsWhey,
+        Notice::RennetWantsMilk,
+        Notice::MortarWillNotGrind,
+        Notice::MortarFull,
+        Notice::MortarHoldsOther,
+        Notice::MortarTakePasteFirst,
+        Notice::MortarGround,
     ];
 
     /// Whether this is news rather than a refusal: said the same way, but
@@ -654,7 +694,7 @@ mod tests {
         // append one** -- that is the whole check, and a notice appended
         // to the enum and forgotten in `ALL` is a notice the client is
         // never asked to have words for.
-        assert_eq!(Notice::ALL.len(), Notice::RackUneven as usize + 1);
+        assert_eq!(Notice::ALL.len(), Notice::MortarGround as usize + 1);
         for (i, notice) in Notice::ALL.iter().enumerate() {
             assert_eq!(*notice as usize, i, "{notice:?} is out of place in `ALL`");
         }

@@ -516,6 +516,11 @@ fn every_drop_is_something_you_can_put_back_or_use() {
             if crate::fishing::Bait::of_block(drop).is_some() {
                 continue;
             }
+            // ...and the dairy's, which are spent at a barrel: a jug of
+            // milk poured into it, rennet put in it (`dairy::at_barrel`).
+            if matches!(block_kind(drop), crate::types::BLOCK_JUG_MILK | crate::types::BLOCK_RENNET) {
+                continue;
+            }
             // ...and an instrument, which is read in the hand
             // (`is_instrument`): a compass is spent on nothing.
             if is_instrument(drop) {
@@ -550,6 +555,11 @@ fn every_drop_is_something_you_can_put_back_or_use() {
             // ...and a sealed jug, which is opened rather than made into
             // anything: what comes out of it is the jug it was (`seal`).
             if crate::seal::is_sealed(drop) {
+                continue;
+            }
+            // ...and a dye, which is worked into a garment in the pack rather
+            // than crafted with (`dye::apply`).
+            if crate::dye::Dye::of_paste(drop).is_some() {
                 continue;
             }
             assert!(

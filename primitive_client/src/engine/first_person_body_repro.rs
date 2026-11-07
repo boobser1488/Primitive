@@ -953,7 +953,7 @@ fn the_eye_s_hands_at_work() {
                         x: copy_at.x,
                         y: copy_at.y,
                         z: copy_at.z,
-                        kind: primitive_shared::protocol::EntityKind::Arrow { block: arrow, velocity: [v.0, v.1, v.2], stuck: false, shooter: 1 },
+                        kind: primitive_shared::protocol::EntityKind::Arrow { block: arrow, velocity: [v.0, v.1, v.2], stuck: false, shooter: 1, lodged: None },
                     };
                     entities.apply_snapshot(1, &[copy]);
                     entities.tick(0.0);
@@ -3862,4 +3862,203 @@ fn the_body_looking_down_in_the_open_and_at_walls() {
             }
         }
     }
+}
+
+/// What `the_body_in_the_open_at_walls_and_in_bed` stands and lies in:
+/// `walls_round_world` with a plank bed and a straw pallet put down on the
+/// open grass, each with its foot at x = 20 and its head at x = 21 -- a bed
+/// facing west, whose head is the cell behind the way it faces
+/// (`types::bed_partner`).
+fn at_walls_and_in_bed_world() -> Vec<((i32, i32, i32), BlockId)> {
+    use primitive_shared::types::{bed_half_of, Facing, BLOCK_BED, BLOCK_STRAW_BED};
+    let mut placed = walls_round_world();
+    for (z, kind) in [(12, BLOCK_BED), (14, BLOCK_STRAW_BED)] {
+        placed.push(((20, 4, z), bed_half_of(kind, Facing::West, false)));
+        placed.push(((21, 4, z), bed_half_of(kind, Facing::West, true)));
+    }
+    placed
+}
+
+/// **Where the real collider stops a player backing into what is behind
+/// them**: put at `start` facing `yaw`, crouched or not, and walked
+/// backwards along `back` for two seconds and let settle -- the feet, less
+/// the step's trail. With the figure behind the eye given to the collider
+/// (`heels_of`), as `frame::body` gives it.
+fn backed_up(chunks: &crate::logic::chunk_manager::ChunkManager, start: Vec3, yaw: f32, back: Vec3, crouched: bool) -> Vec3 {
+    let mut player = crate::logic::physics::Player::new(start.as_dvec3(), crate::logic::physics::DEFAULT_MOVE_SPEED);
+    let facing = Vec3::new(yaw.cos(), 0.0, yaw.sin());
+    if crouched {
+        player.crouch_key(true, true);
+    }
+    heels_of(&mut player, yaw, crouched);
+    for frame in 0..(3.0 * FPS) as usize {
+        let wish = if frame < (2.0 * FPS) as usize { back.normalize() } else { Vec3::ZERO };
+        player.update(chunks, &[], wish, facing, false, false, false, 1.0 / FPS);
+    }
+    (player.position - glam::DVec3::Y * f64::from(player.view_step_lag())).as_vec3()
+}
+
+/// The figure behind the eye handed to the collider: what `frame::body`
+/// does, here for a player stood still facing `yaw`.
+fn heels_of(player: &mut crate::logic::physics::Player, yaw: f32, crouched: bool) {
+    player.heels = Some(primitive_shared::heels::Heels { yaw, crouched });
+}
+
+/// **"Лежа на кровати какой либо не видно тело"** and **"игрок будто висит
+/// в воздухе от первого лица когда стоит у стены или в углу ... сильнее
+/// заметно когда игрок приседает"**: the eye's own body as the frame draws
+/// it (`frame::scene`), at the owner's field of ninety-five and at the
+/// default seventy -- standing and crouched in the open, backed into a wall
+/// and backed into a corner by the real collider (`backed_up`), looking
+/// level, 45, 70 and 89.4 degrees down (the camera's limit); and lying in a
+/// plank bed, looking straight up, along the bed as the game lays the look
+/// down (`posture::LYING_PITCH`), down at the feet, left and right -- and on
+/// a straw pallet, which has no blanket, the same.
+///
+/// ```text
+/// GPU_REPRO_DIR=C:/Users/Admin/Downloads/flatcraft/target/own_body_v4/frames MOD_TAG=before \
+///     cargo test -p primitive_client --lib the_body_in_the_open_at_walls_and_in_bed -- --ignored --nocapture
+/// ```
+///
+/// `{tag}-{fov}-{case}.png` at full size; with both `before-` and `after-`
+/// there, `SHEET` (a path; `{dir}/sheet.png` without it) is the two side by
+/// side, and every `open` pair is compared byte for byte, the count of
+/// differing bytes printed -- and asserted nought with `OPEN_MUST_MATCH=1`,
+/// for a change that must not touch the open field. Each case prints where
+/// the collider stopped, how far the eye is from what is behind it, and
+/// which boxes of the figure were found in something
+/// (`OwnBody::leave_out_the_buried`): nought is a figure wholly in the room.
+#[test]
+#[ignore = "a tool: needs a GPU; photographs the eye's body in the open, at walls and in bed to GPU_REPRO_DIR"]
+fn the_body_in_the_open_at_walls_and_in_bed() {
+    use primitive_shared::types::{collision_height, BLOCK_AIR, BLOCK_BED, BLOCK_STRAW_BED};
+    use std::f32::consts::{FRAC_PI_2, FRAC_PI_4, PI};
+    let Some((device, queue)) = crate::engine::test_gpu() else {
+        println!("no GPU adapter on this machine; skipping");
+        return;
+    };
+    let out = std::env::var("GPU_REPRO_DIR").unwrap_or_else(|_| ".".to_string());
+    let tag = std::env::var("MOD_TAG").unwrap_or_else(|_| "after".to_string());
+    std::fs::create_dir_all(&out).expect("output directory");
+    let textures = TextureManager::load(device, queue, assets(), 16).expect("textures load");
+    let world = world_of(device, queue, &textures, &at_walls_and_in_bed_world(), &[]);
+    let rig = Rig::new(device, queue, &textures, assets(), (960, 540), 4);
+    let layers = textures.face_layers();
+    let dt = 1.0 / FPS;
+    // The wall behind is x = 7 (its face at x = 8); the corner's two walls
+    // are x = 7 and z = 25, so a back put into it faces out of it, between
+    // +X and -Z, and backs along (-1, 0, 1).
+    struct Place {
+        name: &'static str,
+        start: Vec3,
+        yaw: f32,
+        back: Option<Vec3>,
+    }
+    let places = [
+        Place { name: "open", start: Vec3::new(18.5, GROUND, 16.5), yaw: 0.0, back: None },
+        Place { name: "wall", start: Vec3::new(9.6, GROUND, 14.5), yaw: 0.0, back: Some(-Vec3::X) },
+        Place { name: "corner", start: Vec3::new(9.4, GROUND, 23.6), yaw: -FRAC_PI_4, back: Some(Vec3::new(-1.0, 0.0, 1.0)) },
+    ];
+    struct Case {
+        name: String,
+        posture: Posture,
+        feet: Vec3,
+        /// The snapshot's yaw: a sleeper's is the way the head lies.
+        yaw: f32,
+        look_yaw: f32,
+        pitch: f32,
+        eye: Vec3,
+        /// The frame's height, degrees.
+        fov: f32,
+    }
+    let mut cases = Vec::new();
+    for fov in [95.0f32, 70.0] {
+        for place in &places {
+            for (stance, posture, eye_up) in [("stand", Posture::Standing, primitive_shared::geometry::EYE_HEIGHT), ("crouch", Posture::Crouching, primitive_shared::geometry::CROUCH_EYE)] {
+                let crouched = posture == Posture::Crouching;
+                let feet = place.back.map_or(place.start, |back| backed_up(&world.chunks, place.start, place.yaw, back, crouched));
+                for down in [0.0f32, 45.0, 70.0, 89.4] {
+                    let name = format!("{fov:.0}-{}-{stance}-{:02.0}", place.name, down.floor());
+                    cases.push(Case { name, posture, feet, yaw: place.yaw, look_yaw: place.yaw, pitch: -down.to_radians(), eye: feet + Vec3::Y * eye_up, fov });
+                }
+            }
+        }
+        for (bed, z, kind) in [("bed", 12.5, BLOCK_BED), ("straw", 14.5, BLOCK_STRAW_BED)] {
+            // Where the server lays a sleeper (`acts::sleep::lying_place`): the
+            // middle of the two cells, on the bed's top, the head toward +X --
+            // so the feet are toward -X, a look yaw of a half turn.
+            let feet = Vec3::new(21.0, GROUND + collision_height(kind), z);
+            let eye = Resting::Lying { head_yaw: 0.0 }.eye(feet.as_dvec3()).as_vec3();
+            let looks: [(&str, f32, f32); 5] = [
+                ("up", PI, 89.4f32.to_radians()),
+                ("along", PI, crate::logic::posture::LYING_PITCH),
+                ("feet", PI, -35f32.to_radians()),
+                ("left", PI + FRAC_PI_2, -15f32.to_radians()),
+                ("right", PI - FRAC_PI_2, -15f32.to_radians()),
+            ];
+            for (look, look_yaw, pitch) in looks {
+                cases.push(Case { name: format!("{fov:.0}-{bed}-{look}"), posture: Posture::Lying, feet, yaw: 0.0, look_yaw, pitch, eye, fov });
+            }
+        }
+    }
+    for case in &cases {
+        let Case { posture, feet, yaw, look_yaw, pitch, eye, fov, .. } = *case;
+        rig.fov.set(fov);
+        let own = me(posture, dressed(BLOCK_AIR), feet, yaw, false);
+        let mut body = OwnBody::new();
+        let mut hand = crate::logic::hand::Hand::new();
+        // Settled, as `frame` steps it.
+        for _ in 0..90 {
+            body.step(dt, &Moment { feet: feet.as_dvec3(), look_yaw, pitch, on_ground: true, own: Some(&own), horse_yaw: None, oars_yaw: None, free_look: None, fov_y: fov.to_radians() });
+            body.leave_out_the_buried(dt, |corners| crate::logic::physics::box_in_solid(&world.chunks, feet.as_dvec3(), f64::from(feet.y), corners));
+            hand.update(dt, false, 0.0, true, None);
+            body.step_hands(dt, None, Some(&textures));
+            body.follow_hand(hand.body_motion(None).stroke);
+        }
+        let look = Vec3::new(look_yaw.cos() * pitch.cos(), pitch.sin(), look_yaw.sin() * pitch.cos());
+        let to_world = glam::Mat4::look_to_rh(eye - ORIGIN, look, Vec3::Y).inverse();
+        let mut g = Geometry::default();
+        body.build_into(ORIGIN, &world.light, &mut g.actor.0, &mut g.actor.1);
+        body.build_into(ORIGIN, &world.light, &mut g.trunk.0, &mut g.trunk.1);
+        body.build_shadow_into(ORIGIN, &mut g.figures.0, &mut g.figures.1);
+        g.own_figure = true;
+        hand.set_body_holds(true);
+        hand.build_into(!body.figure_arms(), None, &layers, Some(&textures), crate::logic::entities::sampled_light(eye.as_dvec3(), &world.light), None, &mut g.hand.0, &mut g.hand.1);
+        let mut hands = crate::logic::own_body::FirstPersonHands::default();
+        if body.screen_hands() {
+            body.build_hands_into(ORIGIN, &world.light, to_world, fov.to_radians(), hand.body_motion(None), None, &layers, Some(&textures), &mut hands);
+        }
+        body.build_arms_into(ORIGIN, &world.light, &mut hands.arms.0, &mut hands.arms.1);
+        body.build_buried_into(ORIGIN, &world.light, &mut hands.arms.0, &mut hands.arms.1);
+        body.build_held_into(ORIGIN, &layers, &world.light, Some(&textures), &mut hands.held.0, &mut hands.held.1, &mut hands.items.0, &mut hands.items.1);
+        g.arms = hands.arms;
+        g.held = hands.held;
+        g.held_items = hands.items;
+        let models = models(device, &g);
+        rig.frame(Look::After, Quality::Balanced, true, &world, &models, (eye, eye + look), 0.5);
+        let path = format!("{out}/{tag}-{}.png", case.name);
+        rig.read().save(&path).expect("write png");
+        // The wall behind is at x = 8, the corner's other at z = 25.
+        println!("{path}: feet ({:.3}, {:.3}, {:.3}), eye {:.3} off x = 8 and {:.3} off z = 25, left out {:#x}", feet.x, feet.y, feet.z, eye.x - 8.0, 25.0 - eye.z, body.left_out_for_test());
+    }
+    // The open field, byte for byte: the one frame nothing here may move.
+    let mut changed = Vec::new();
+    for case in cases.iter().filter(|case| case.name.contains("-open-")) {
+        let read = |tag: &str| image::open(format!("{out}/{tag}-{}.png", case.name)).ok().map(|p| p.to_rgba8().into_raw());
+        if let (Some(before), Some(after)) = (read("before"), read("after")) {
+            let differ = before.iter().zip(&after).filter(|(a, b)| a != b).count() + before.len().abs_diff(after.len());
+            println!("{}: {differ} bytes differ before and after", case.name);
+            if differ > 0 {
+                changed.push(case.name.clone());
+            }
+        }
+    }
+    let names: Vec<String> = cases.iter().map(|case| case.name.clone()).collect();
+    let rows: Vec<Vec<String>> = names.chunks(4).map(<[String]>::to_vec).collect();
+    if let Some(sheet) = compose_before_after(&out, &rows, None) {
+        let path = std::env::var("SHEET").unwrap_or_else(|_| format!("{out}/sheet.png"));
+        sheet.save(&path).expect("write the sheet");
+        println!("{path}");
+    }
+    assert!(changed.is_empty() || std::env::var_os("OPEN_MUST_MATCH").is_none(), "the open field changed: {changed:?}");
 }

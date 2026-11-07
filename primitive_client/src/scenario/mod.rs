@@ -152,6 +152,10 @@ mod tests;
 // server seeing the same blow. See `combat_tests`.
 #[cfg(test)]
 mod combat_tests;
+// Arrows in a deer carried on its drawn body while it runs, through its
+// death fall and into its carcass. See `stuck_arrow_tests`.
+#[cfg(test)]
+mod stuck_arrow_tests;
 // The planet's date line: a walk, a throw and a ride over it, and two
 // players either side of it. See `planet_tests`.
 #[cfg(test)]
@@ -164,6 +168,14 @@ mod globe_tests;
 // `cache_tests`.
 #[cfg(test)]
 mod cache_tests;
+// A smokehouse: raw meat on a rack under a roof over green oak, the days
+// passed, and the smoked haunch kept against a roast. See `smoking_tests`.
+#[cfg(test)]
+mod smoking_tests;
+// The mortar put down, loaded, pounded to paste and a tunic dyed with it.
+// See `mortar_tests`.
+#[cfg(test)]
+mod mortar_tests;
 // A hollow log in a wood: broken, carried, laid again, walked into. See
 // `hollow_tests`.
 #[cfg(test)]
@@ -302,6 +314,12 @@ mod newcomer_tests;
 // `backing_tests`.
 #[cfg(test)]
 mod backing_tests;
+// The figure behind the eye as part of the player: backing into a wall,
+// turning round at one and in a corner, a corridor and a doorway a block
+// wide every way, a ledge, and a staircase backed up and down. See
+// `heels_tests`.
+#[cfg(test)]
+mod heels_tests;
 // The Rust mods in `mods/`, compiled in from their own source and played on
 // both ends: the low jump, the column, the ping, the sepia, the door. See
 // `mods_tests`.
@@ -1944,6 +1962,11 @@ impl Scenario {
             && self.body.downed.is_none()
             && (self.jump_edge || self.input.action_pressed(&self.settings.keybinds, Action::Jump));
         let jump_held = !frozen && self.input.action_down(&self.settings.keybinds, Action::Jump);
+        // The figure behind the eye handed to the collider, as `run` hands
+        // it (`OwnBody::heels`) -- `PRIMITIVE_SCENARIO_NO_HEELS=1` leaves it
+        // out, the collider as it was before it had heels, for a "before"
+        // from the same binary.
+        self.player.heels = if std::env::var_os("PRIMITIVE_SCENARIO_NO_HEELS").is_some() { None } else { self.own_body.heels() };
         self.player.update(&self.chunks, &[], wish, self.camera.forward(), jump_pressed, jump_held, sprinting, FRAME);
         // Which deck the feet ended on, and everybody else put on the decks
         // as they are drawn, as `frame::body` puts them (`RemotePlayers::ride`).
@@ -2061,6 +2084,8 @@ impl Scenario {
     /// off the use button, and the float and the rod in the hand moved by
     /// what the server last said.
     fn step_line(&mut self) {
+        // The pestles, a frame on, by the game's own step (`logic::mortar`).
+        crate::logic::mortar::step(&mut self.chunks, FRAME, &mut self.particles, &self.audio);
         crate::frame::effects::line_frame(
             FRAME,
             &self.settings,
@@ -2342,6 +2367,11 @@ impl Scenario {
                 // own function (`ice_cracked`).
                 ServerMessage::Whistled { by, at } => {
                     self.remote.whistles.hear(&self.audio, *by, DVec3::new(at.0, at.1, at.2), self.welcome.your_id);
+                }
+                // A stroke at a mortar, by the game's own table
+                // (`logic::mortar`).
+                ServerMessage::Pounded { at, done, of } => {
+                    self.chunks.mortars.heard(*at, *done, *of);
                 }
                 ServerMessage::IceCracked { at } => {
                     crate::ice_cracked(&self.audio, at);

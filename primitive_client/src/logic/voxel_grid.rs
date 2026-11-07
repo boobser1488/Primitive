@@ -197,6 +197,21 @@ fn every_face_of_every_model_is_on_the_texel_grid_and_one_texel_to_a_sixteenth()
         if off_the_grid_by_choice.contains(&name) {
             continue;
         }
+        // **A mortar's pestle is off the grid on purpose** (`mesh::mortar_moving`:
+        // a shaft two across on an end three across cannot share a middle on
+        // whole sixteenths, and it leans and moves); its bowl is held to it.
+        if name == "mortar_bowl" || name == "mortar_loaded" {
+            let block = if name == "mortar_bowl" {
+                primitive_shared::mortar::BLOCK_MORTAR_BOWL
+            } else {
+                primitive_shared::mortar::BLOCK_MORTAR_LOADED
+            };
+            let (mut bowl, mut indices) = (Vec::new(), Vec::new());
+            let layers = crate::engine::texture::FaceLayers::empty_for_test();
+            crate::engine::mesh::mortar_block([0.0; 3], block, &layers, 0xFF, &mut bowl, &mut indices);
+            found.extend(off_the_grid(&name, &bowl, false));
+            continue;
+        }
         // An animal and a raft go anywhere, so their grid is their own; a
         // block's model stands in a cell, and its grid is the cell's.
         let animal = primitive_shared::animals::Species::ALL.iter().any(|s| name.starts_with(&format!("{} ", s.name())));

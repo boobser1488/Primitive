@@ -76,6 +76,11 @@ pub struct Dynamic {
     /// The same, for `entity_mesh` (`renderer::Scene::entities_moved`).
     pub entities_moved: bool,
     entity_watch: FigureWatch,
+    /// Where the animals, the falling blocks and every figure stand, a box
+    /// each (`renderer::Scene::mover_boxes`), and the player's own figure
+    /// alone (`renderer::Scene::own_figure_boxes`).
+    pub mover_boxes: Vec<[glam::Vec3; 2]>,
+    pub own_figure_boxes: Vec<[glam::Vec3; 2]>,
     pub break_mesh: DynamicMesh,
     /// The prints in the ground (`engine::tracks`), in their own format.
     pub track_mesh: DynamicMesh,
@@ -146,6 +151,8 @@ impl Dynamic {
             own_figure_shift_watch: FigureShift::default(),
             entities_moved: false,
             entity_watch: FigureWatch::default(),
+            mover_boxes: Vec::new(),
+            own_figure_boxes: Vec::new(),
             break_mesh: graphics.new_dynamic_mesh(),
             track_mesh: graphics.new_dynamic_mesh(),
             hand_mesh: graphics.new_dynamic_mesh(),
@@ -374,6 +381,26 @@ pub fn build(
             &mut dynamic.entity_indices,
         );
     }
+    // ...and what is in every mortar, and its pestle (`logic::mortar`): the
+    // chunk draws the bowl, and the frame what moves in it -- the lid's
+    // argument, and here the pestle moves for half a minute at a time.
+    let mortars: Vec<_> = chunks.mortars.drawn().collect();
+    for (cell, ground, pose) in mortars {
+        let Some(block) = chunks.block_at(cell.0, cell.1, cell.2) else { continue };
+        let corner = glam::DVec3::new(f64::from(cell.0), f64::from(cell.1), f64::from(cell.2));
+        let (sky, block_light) = entities::sampled_light(corner + glam::DVec3::new(0.5, 0.5, 0.5), light);
+        let at = (corner - render_origin.as_dvec3()).as_vec3();
+        engine::mesh::mortar_moving(
+            [at.x, at.y, at.z],
+            block,
+            ground,
+            pose,
+            face_layers,
+            sky | (block_light << 4),
+            &mut dynamic.entity_vertices,
+            &mut dynamic.entity_indices,
+        );
+    }
     dynamic.entities_moved = dynamic.entity_watch.moved(&dynamic.entity_vertices);
     graphics.write_dynamic_mesh(
         &mut dynamic.entity_mesh,
@@ -561,6 +588,19 @@ pub fn build(
     dynamic.own_figure_moved = dynamic.own_figure_watch.moved(own_figure);
     dynamic.own_figure_shift = dynamic.own_figure_shift_watch.moved_by(own_figure);
     dynamic.own_figure_casts = !own_figure.is_empty();
+    // A box round each thing that moves, for the shadow pictures to retake
+    // where it was and is rather than the whole of them
+    // (`shadow::ShadowCache::movers`). A few thousand corners, on a frame
+    // that has just copied them all.
+    dynamic.mover_boxes.clear();
+    crate::engine::shadow::caster_boxes(
+        dynamic.entity_vertices.iter().map(|v| glam::Vec3::from(v.position)),
+        &mut dynamic.mover_boxes,
+    );
+    crate::engine::shadow::caster_boxes(everybody_else.iter().map(|v| glam::Vec3::from(v.position)), &mut dynamic.mover_boxes);
+    dynamic.own_figure_boxes.clear();
+    crate::engine::shadow::caster_boxes(own_figure.iter().map(|v| glam::Vec3::from(v.position)), &mut dynamic.own_figure_boxes);
+    dynamic.mover_boxes.extend_from_slice(&dynamic.own_figure_boxes);
     graphics.write_dynamic_mesh(&mut dynamic.figure_shadow_mesh, &dynamic.figure_shadow_vertices, &dynamic.figure_shadow_indices);
     // The lid as the frame is drawing it, so the outline goes round the lid
     // where it is. See `mining::model_faces`.

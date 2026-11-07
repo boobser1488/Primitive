@@ -976,6 +976,11 @@ pub fn model_footprint(block: BlockId) -> Option<((f32, f32), (f32, f32))> {
         t::BLOCK_SAWHORSE => (1.0, 2.0, 15.0, 14.0),
         t::BLOCK_WORKBENCH => (0.0, 0.0, 16.0, 14.0),
         t::BLOCK_LEATHER_BENCH => (1.0, 1.0, 15.0, 14.0),
+        // The mortar's bowl (`mesh::mortar_block`), not its pestle, which
+        // leans out over the east rim and is let off as a chair's back is:
+        // it was a whole cell, and a body stood three sixteenths off the
+        // bowl on every side but the one the pestle hangs over.
+        crate::mortar::BLOCK_MORTAR_BOWL | crate::mortar::BLOCK_MORTAR_LOADED => (3.0, 3.0, 13.0, 13.0),
         _ => return None,
     };
     // Turned as the mesher turns the model: a quarter from north to east
@@ -1002,6 +1007,9 @@ pub fn model_top(block: BlockId) -> Option<f32> {
         t::BLOCK_NEST => 2.0,
         // The wheel, not the frame under it: thirteen sixteenths up.
         t::BLOCK_POTTERS_WHEEL => 13.0,
+        // A mortar's rim, six sixteenths up: what a foot meets of a bowl.
+        // The pestle standing over it is let off, as a chair's back is.
+        crate::mortar::BLOCK_MORTAR_BOWL | crate::mortar::BLOCK_MORTAR_LOADED => 6.0,
         _ => return None,
     };
     Some(sixteenths / 16.0)

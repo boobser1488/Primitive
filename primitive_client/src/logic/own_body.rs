@@ -90,7 +90,21 @@
 //!   back to a wall or in a shaft (`leave_out_the_buried`) -- and saw there
 //!   two arms with no body under them ("а возле стены части тела
 //!   исчезают"). It is drawn over the wall with the arms now
-//!   (`build_buried_into`).
+//!   (`build_buried_into`) -- and the boots with it, up the wall's face
+//!   over the floor's seam ("игрок будто висит в воздухе ... у стены или в
+//!   углу"). So now the player is kept off the wall instead, and not the
+//!   body: the figure's heels and back are part of the collider
+//!   (`primitive_shared::heels`, handed over by `OwnBody::heels`), backing
+//!   stops where they meet a wall and a turn steps the player out of their
+//!   way. At a wall the figure is the field's, under the eye as it is in a
+//!   field; nothing of it is moved.
+//!
+//! ## In bed
+//!
+//! **Drawn, where the mod draws none**: "лежа на кровати какой либо не
+//! видно тело". Laid where the chest is under the eye and the cut of the
+//! neck behind it, so no look a sleeper can take finds an open end
+//! (`lying_place`).
 //!
 //! ## What it is not drawn for
 //!
@@ -98,12 +112,7 @@
 //! placed eye (`PRIMITIVE_EYE`) -- and the switch, «ТЕЛО ОТ ПЕРВОГО ЛИЦА»
 //! (`ClientSettings::first_person_body`), with
 //! `PRIMITIVE_FIRST_PERSON_BODY=0/1` over it for a before-and-after taken
-//! without a menu. **Nor in bed**, as the mod draws none asleep: the eye is
-//! on the pillow, and the figure lying under it has its chest as high as
-//! the eye a sixth of a block down the bed -- a wall of shirt across the
-//! view, whatever it is stood back by. The game has no third-person camera,
-//! so there is no view in which this and a whole figure of the same player
-//! could both be drawn.
+//! without a menu.
 
 use std::f32::consts::PI;
 use std::sync::OnceLock;
@@ -253,6 +262,119 @@ const NARROWEST_FIELD: f32 = 90.0 * PI / 180.0;
 /// with the back a hand under it. The mod lies its own figure 0.5 to 0.6
 /// back (`SWIM_UP_BODY_OFFSET`, `SWIM_DOWN_BODY_OFFSET`).
 const PRONE_BACK: f32 = 0.7;
+
+/// **Where a sleeper's own figure is drawn, from where the server laid the
+/// feet** (`OwnBody::drawn_feet`), through a frame `fov_y` high: along the
+/// bed toward the pillow until the cut of the neck -- the top end of the
+/// chest, where the head is left out -- is `NECK_PAST_THE_EYE` beyond the
+/// eye, and down until no box of it is nearer the eye than the near plane
+/// reaches, by `LYING_CLEAR` (`lying_clear`). The eye is then over the
+/// chest, as a sleeper's chin is, looking down along the shirt, the belt,
+/// the legs and the boots; and the chest's top end, and the shoulders'
+/// beside it, face away from the eye, behind the shirt's front -- no look
+/// can find them, however the sleeper turns their head.
+///
+/// **No lower than that**: a plank bed's pillow and the turn of its
+/// blanket stand half a block up, an eighth over its mattress, and the
+/// chest laid any deeper under the eye had the pillow over it with the
+/// pack's straps and the arms standing up through it.
+///
+/// "Лежа на кровати какой либо не видно тело." It was not drawn in bed:
+/// the figure everybody else sees lies lifted until the back of its *head*
+/// is on the mattress (`player_pose::LYING_LIFT`), which puts the chest's
+/// front a tenth of a block *over* the eye on the pillow, and the eye a
+/// hair inside the top of the chest -- a wall of shirt, seen from inside.
+/// Weighed:
+///
+/// * *No body in bed* (what it was): the owner's report.
+/// * *The figure sunk under the eye where it lies* (tried on a branch and
+///   rejected, "вид тела сломан"): the cut of the neck stayed level with
+///   the eye, and the tops of the arms, swung a little by the breath, stood
+///   past it -- a look along the bed had the flat end of the chest and two
+///   slab ends of sleeve either side of the eye, big and brown.
+/// * *A blanket over the chest to hide the cut*: a thing nobody else sees,
+///   and nothing to hang it on -- a straw pallet has no blanket ("на
+///   соломенной кровати нету одеяла"), and the body has to be whole on it.
+/// * *The shoulders and the arms left out near the eye*: an arm left out
+///   leaves the chest's side and the sleeve's cut end beside it, the same
+///   slab from another side.
+/// * **Laid toward the pillow with the cut behind the eye** (chosen):
+///   nothing is left out and nothing is cut. Every face of a box is seen
+///   from its front or not at all, and a closed box's end facing away from
+///   the eye is behind its own front from wherever the eye is -- so this
+///   holds at every look, and the tests sweep them all anyway
+///   (`in_bed_no_look_finds_a_cut_end_and_no_box_comes_inside_the_near_plane`).
+///
+/// What it costs: the figure lies lower than everybody else's, its back a
+/// little into the mattress where nothing but the eye could see it, and a
+/// hand further up the bed; and through a wider frame it lies a little
+/// lower, as the near plane reaches further -- past a hundred and three
+/// degrees low enough, with a pack on, for a plank bed's pillow to come
+/// over the top of the chest. Bare-chested it clears the pillow at every
+/// field the slider gives.
+fn lying_place(pose: &Pose, rig: &Rig, fov_y: f32) -> Vec3 {
+    let torso = crate::logic::player_model::torso_corners(pose, rig, Vec3::ZERO);
+    // Bit 1 of a corner is up the body: toward the head, lying.
+    let end = |top: bool| torso.iter().enumerate().filter(|(i, _)| (i & 2 != 0) == top).map(|(_, c)| *c).sum::<Vec3>() * 0.25;
+    let head = (end(true) - end(false)).with_y(0.0).normalize_or_zero();
+    let eye = head * primitive_shared::geometry::LYING_HEAD_REACH + Vec3::Y * primitive_shared::geometry::LYING_EYE;
+    // The nearest corner of the neck's end, along the bed, and the
+    // highest of the chest's front.
+    let neck = torso.iter().enumerate().filter(|(i, _)| i & 2 != 0).map(|(_, c)| c.dot(head)).fold(f32::MAX, f32::min);
+    let top = torso.iter().map(|c| c.y).fold(f32::MIN, f32::max);
+    let along = head * (eye.dot(head) + NECK_PAST_THE_EYE - neck);
+    let (down, aside) = lying_clear(fov_y);
+    // The top of every box the near plane can reach across to -- the
+    // chest, and a pack's straps a sixteenth proud of it -- `down` under
+    // the eye: the near plane reaches no lower than that at any look.
+    let boxes = crate::logic::player_model::first_person_boxes(pose, rig, along);
+    let highest = boxes
+        .iter()
+        .filter(|(_, c)| {
+            let (low, high) = c.iter().fold((f32::MAX, f32::MIN), |(low, high), p| (low.min(p.y), high.max(p.y)));
+            distance_to_box(c, eye.with_y(eye.y.clamp(low, high))) < aside
+        })
+        .flat_map(|(_, c)| c.iter().map(|p| p.y))
+        .fold(top, f32::max);
+    along - Vec3::Y * (highest - (eye.y - down))
+}
+
+/// **How far under the eye, and out from it, a sleeper's figure is kept**
+/// (`lying_place`), blocks, through a frame `fov_y` high (`VIEW_ASPECT`
+/// wide): the near plane reaches no lower than `Camera::near_reach` under
+/// the eye at any look, nor further across than its corner; and
+/// `LYING_CLEAR` more of each. What is in neither is never cut open by it.
+fn lying_clear(fov_y: f32) -> (f32, f32) {
+    let half = (fov_y * 0.5).tan();
+    let down = NEAR_PLANE / (fov_y * 0.5).cos();
+    let across = NEAR_PLANE * (1.0 + half * half * (1.0 + VIEW_ASPECT * VIEW_ASPECT)).sqrt();
+    (down + LYING_CLEAR, across + LYING_CLEAR)
+}
+
+/// The camera's near plane, blocks (`Camera::z_near`).
+const NEAR_PLANE: f32 = 0.05;
+/// How much clear of the near plane's reach a sleeper's figure is laid
+/// (`lying_clear`), blocks: a hair, so a breath does not bring it in.
+const LYING_CLEAR: f32 = 0.012;
+
+/// How far `p` is from a box of the figure given by its eight corners (bit
+/// 0 across, 1 up, 2 along, as `player_model::first_person_boxes` gives
+/// them), nought inside it. The figure's boxes are square-edged: the
+/// nearest point is the clamp along each edge.
+fn distance_to_box(c: &[Vec3; 8], p: Vec3) -> f32 {
+    let mut nearest = c[0];
+    for e in [c[1] - c[0], c[2] - c[0], c[4] - c[0]] {
+        let length = e.length().max(1e-6);
+        nearest += e / length * (p - c[0]).dot(e / length).clamp(0.0, length);
+    }
+    (p - nearest).length()
+}
+
+/// How far up the bed past the eye the cut of the neck is laid
+/// (`lying_place`), blocks: more than the tops of the arms stand off the
+/// neck's plane when the breath swings them, and enough that a box end
+/// tilted by the arms' spread still faces away from the eye beside it.
+const NECK_PAST_THE_EYE: f32 = 0.1;
 
 /// **How the arms pass from the screen to the figure as the look goes
 /// down**, on the feet, in radians under the level: from fifteen degrees
@@ -766,10 +888,21 @@ fn throw_reach(motion: &crate::logic::hand::BodyMotion) -> Reach {
 /// out over whatever was aimed at, never to it. The figure's has been
 /// levelled by the thrust from the start (`held_sprite_transform_on`).
 fn spear_level(motion: &crate::logic::hand::BodyMotion) -> f32 {
-    // Drawn back and driven out alike: the thrust's clock is eased already
-    // (`Hand::lunge`), and a spear that rose as it was drawn back would dip
-    // its point the wrong way before the blow.
-    let driven = motion.thrust.abs().clamp(0.0, 1.0);
+    // **Levelled by the drive alone; drawn back, it goes with the arm** --
+    // which cocks its point three degrees up over the draw, smoothly, and
+    // brings it down through the drive. It was levelled by the draw too
+    // (`thrust.abs()`), so a spear
+    // drawn back a third of the way level had to come back up to its carry
+    // where the thrust passes rest -- two frames into the strike -- and go
+    // down again: the point flicked five degrees up and down at the start of
+    // every thrust (`the_spear_wound_up_frame_by_frame`), the "дёргается" of
+    // the wind-up. Rejected, the signed thrust: a spear that rose as it was
+    // drawn back would dip its point the wrong way before the blow. Rejected
+    // too, a lay of its own off the blow's clock rising through the draw: a
+    // field on `BodyMotion` for a third of a tenth of a second of levelling
+    // nobody misses -- the draw is a pull back along the carry, and the
+    // drive is where the point comes down to what it is aimed at.
+    let driven = motion.thrust.clamp(0.0, 1.0);
     driven.max(motion.wound).clamp(0.0, 1.0)
 }
 
@@ -815,6 +948,16 @@ const EQUIP_UP_SECONDS: f32 = 0.24;
 /// thing's deepest corner is kept.
 pub(crate) const HAND_LENGTH: f32 = 3.0 / 16.0;
 const SEAT_CLEAR: f32 = 0.01;
+/// **How deep in the forearm a line has to run before what lies on it is
+/// slid the whole way out**, in blocks from the middle of its chord to the
+/// nearest face: under this the slide is the share of it the depth is
+/// (`seat_out_of_the_arm`). A sixteenth and a half, of the 1.8 from the
+/// forearm's middle to its face (`SEAT_CLEAR` included): a haft through the
+/// sleeve is slid all the way, and one that only clips its edge is let clip
+/// it. Wider is a gentler slide as a haft turns into the sleeve and a deeper
+/// clip; at a sixteenth the spear drawn back to be thrown still went a
+/// tenth of a block in a frame.
+const SEAT_GRAZE: f32 = 1.5 / 16.0;
 
 /// **A drawn bow, laid out on the frame** ("лук натянутый"): where the
 /// left fist holds the grip, left of the crosshair and a little under it,
@@ -1122,7 +1265,7 @@ pub struct OwnBody {
     /// That trunk and those legs, eased frame to frame as `whole` is.
     still: Option<Rig>,
     /// The pose to draw, or nothing: before the server has said who this
-    /// player is, while they lie dead, and in bed.
+    /// player is, and while they lie dead.
     pose: Option<Pose>,
     last_feet: Option<DVec3>,
     /// Where the physics has the feet: the body is stood back from here
@@ -1463,8 +1606,39 @@ fn seat_out_of_the_arm(points: impl Iterator<Item = Vec3>, along: Vec3, arm: (Ma
             enter = enter.max(a.min(b));
             leave = leave.min(a.max(b));
         }
+        // **As much of the way out as the line is deep in the box**
+        // (`SEAT_GRAZE`): the whole of it for a haft running down the
+        // forearm, nothing for a line that only grazes an edge.
+        //
+        // "При замахе копья оно немного дёргается": every corner whose line
+        // crossed the box at all used to be slid the whole way out past it.
+        // The slide is a slide along the haft, and while the hold stays the
+        // hold that is one number every frame; but drawn back to be thrown,
+        // the spear turns against the forearm, and the moment the line from
+        // its butt began to clip a corner of the sleeve the whole spear went
+        // seven tenths of a block along its own length in one frame, eight
+        // tenths of a second into the hold, and came back as suddenly a
+        // seventh of a second later (`the_spear_wound_up_frame_by_frame`).
+        // How deep a line runs in a box grows from nothing as it starts to
+        // cross it, and falls to nothing as it leaves by a side, so the
+        // slide weighted by it does too. What it costs: a corner may sit in
+        // the sleeve's edge, never deeper than `SEAT_GRAZE`.
+        // Rejected: **easing the slide over time**, which turns the snap into
+        // a lurch a tenth of a second long and still slides a spear a block
+        // for a clipped edge; **sliding only corners inside the box**, which
+        // still jumps when a corner crosses into it through the face its way
+        // out is furthest from; and **the whole way for a corner inside, by
+        // depth for one outside** -- tried, and a corner leaving the sleeve
+        // by its side took the whole slide with it: 0.23 blocks for a
+        // quarter of a degree (`a_spear_turned_against_the_forearm_...`).
         if enter < leave && leave > 0.0 {
-            slide = slide.max(leave);
+            // How deep in the box the line runs, in blocks: from the middle
+            // of its chord through it to the nearest face. Nothing where it
+            // grazes or leaves by a side, half the forearm's thickness down
+            // its middle.
+            let middle = p + way * (0.5 * (enter.max(-1e3) + leave.min(1e3)));
+            let deep = ((middle - low).min(high - middle).min_element().max(0.0) * unit / SEAT_GRAZE).clamp(0.0, 1.0);
+            slide = slide.max(leave * deep * deep * (3.0 - 2.0 * deep));
         }
     }
     // `way` is one block of `along` in the arm's units, so the slide is
@@ -1700,9 +1874,10 @@ impl OwnBody {
     /// from rest.
     pub fn step(&mut self, dt: f32, moment: &Moment) {
         let dt = dt.max(0.0);
-        let Some(own) = moment.own.filter(|own| !matches!(own.posture, Posture::Fallen | Posture::Lying)) else {
-            // Dead, in bed or not yet anybody: nothing drawn, and the clocks
-            // start over, so the body that gets up is not easing out of it.
+        let Some(own) = moment.own.filter(|own| own.posture != Posture::Fallen) else {
+            // Dead or not yet anybody: nothing drawn, and the clocks start
+            // over, so the body that gets up is not easing out of it. In
+            // bed it is drawn (`lying_place`).
             *self = OwnBody::default();
             return;
         };
@@ -1726,6 +1901,11 @@ impl OwnBody {
         // which past the neck's reach carries the shoulders round with the
         // head ("тело крутится даже когда зажимаю alt").
         let (body_yaw, body_pitch) = moment.free_look.map_or((moment.look_yaw, moment.pitch), |about| (about.yaw, about.pitch));
+        // **A sleeper's body does not follow the look up or down**: it lies
+        // on its back, and a figure driven by a look sixty degrees down
+        // leaned its chest up toward the eye on the pillow until the cut
+        // of the neck was a tenth of a block from it (`lying_place`).
+        let body_pitch = if own.posture == Posture::Lying { 0.0 } else { body_pitch };
         let look_yaw = match own.posture {
             // A seat faces its own way (`players::snapshot`'s
             // `seat_facing`), and the body sits facing it whatever the eye
@@ -1828,12 +2008,45 @@ impl OwnBody {
     ///
     /// **...and never moved for what is behind it**: a wall the figure would
     /// stand in leaves the boxes in it out (`leave_out_the_buried`), and
-    /// moves none of it.
+    /// moves none of it: the player is kept off the wall instead
+    /// (`OwnBody::heels`).
+    ///
+    /// **In bed, toward the pillow and down** until the eye is over its
+    /// chest (`lying_place`).
     fn drawn_feet(&self) -> Option<DVec3> {
         let pose = self.pose.as_ref()?;
+        if pose.posture == Posture::Lying {
+            return Some(self.feet + lying_place(pose, &self.rig, self.fov_y).as_dvec3());
+        }
         let facing = Vec3::new(pose.yaw.cos(), 0.0, pose.yaw.sin());
         let back = self.stood_back(pose, &self.rig);
         Some(self.feet - facing.as_dvec3() * f64::from(back))
+    }
+
+    /// **The figure behind the eye, for the collider** (`physics::Player::
+    /// heels`): the way the drawn figure faces and whether it is crouched,
+    /// on its feet only -- or nothing, before there is a figure, in bed, on a
+    /// seat, astride and down on the ground, where it is not stood back
+    /// behind the eye on its feet.
+    ///
+    /// **The figure's way, not the look's.** The body lags a look turned on
+    /// the spot by up to fifty degrees before its feet follow
+    /// (`player_pose::TURN_FROM`), and with Alt held it faces the keys and
+    /// not the look at all (`LookingAbout`) -- and it is the figure's heels
+    /// that are in a wall or out of it. Rejected: the look's yaw, which the
+    /// collider has already and the server is sent -- a head turned forty
+    /// degrees along a wall swung the heels into it and stepped the player
+    /// off a wall no part of the drawn figure was touching. The server needs
+    /// neither: it never sweeps a player against blocks
+    /// (`primitive_shared::heels`).
+    pub fn heels(&self) -> Option<primitive_shared::heels::Heels> {
+        let pose = self.pose.as_ref()?;
+        let crouched = match pose.posture {
+            Posture::Standing => false,
+            Posture::Crouching => true,
+            _ => return None,
+        };
+        Some(primitive_shared::heels::Heels { yaw: pose.yaw, crouched })
     }
 
     /// The corners of the torso as `build_into` draws it, in world blocks --
@@ -1919,11 +2132,13 @@ impl OwnBody {
     /// (`build_buried_into`), whole, where it stands in a field.
     ///
     /// Not astride: the rider's legs are round the horse, and the horse is
-    /// a body of its own.
+    /// a body of its own. Nor in bed: what of a sleeper is under the
+    /// mattress's top is meant to be under it (`lying_place`), and drawn
+    /// over the world it would be drawn through the bed.
     pub fn leave_out_the_buried(&mut self, dt: f32, solid: impl Fn(&[Vec3; 8]) -> bool) {
         let dt = dt.max(0.0);
         let found = match (self.pose.as_ref(), self.drawn_feet()) {
-            (Some(pose), Some(feet)) if pose.posture != Posture::Mounted => {
+            (Some(pose), Some(feet)) if !matches!(pose.posture, Posture::Mounted | Posture::Lying) => {
                 let mut found = [false; BURIABLE];
                 let from = (feet - self.feet).as_vec3();
                 for (part, corners) in crate::logic::player_model::first_person_boxes(pose, &self.seen_rig(), from) {
@@ -2284,6 +2499,12 @@ impl OwnBody {
     /// A rig the eye's figure is carried in, its arms swung back for the
     /// look as `seen_rig` swings them.
     fn swung_back(&self, carry: Rig) -> Rig {
+        // Not a sleeper's: their arms lie at their sides whatever the look,
+        // and swung "back" on the back they would go down through the bed
+        // and up past the eye as the look went level.
+        if self.pose.as_ref().is_some_and(|pose| pose.posture == Posture::Lying) {
+            return carry;
+        }
         let down = self.hand_down().to_degrees();
         let back = (2.0 - down / FIGURE_ARMS_BACK_DEGREES).clamp(0.0, FIGURE_ARMS_BACK);
         let mut rig = carry;
@@ -2512,12 +2733,18 @@ impl OwnBody {
     /// the figure less its head, less its arms (`build_arms_into`) and less
     /// what of it is in a wall (`leave_out_the_buried`). The torso and the
     /// legs: what the world's depth decides about.
+    ///
+    /// **In bed, the arms too** (`lying_place`): a sleeper's arms lie at
+    /// their sides, their backs under the mattress's top with the chest's,
+    /// and drawn over the world as the arms are on the feet they would be
+    /// drawn whole through it.
     pub fn build_into(&self, origin: Vec3, light: &LightMap, vertices: &mut Vec<ActorVertex>, indices: &mut Vec<u32>) {
         let (Some(pose), Some(feet)) = (self.pose.as_ref(), self.drawn_feet()) else {
             return;
         };
         let first = vertices.len();
-        crate::logic::player_model::append_first_person(pose, &self.drawn_rig(), (feet - origin.as_dvec3()).as_vec3(), false, self.left_out(), vertices, indices);
+        let arms = pose.posture == Posture::Lying;
+        crate::logic::player_model::append_first_person(pose, &self.drawn_rig(), (feet - origin.as_dvec3()).as_vec3(), arms, self.left_out(), vertices, indices);
         self.light_the_figure(light, &mut vertices[first..]);
     }
 
@@ -2554,7 +2781,8 @@ impl OwnBody {
             return;
         };
         let (arms, left_out) = self.figure_arms_drawn();
-        if !arms {
+        // A sleeper's are the world's, with the chest (`build_into`).
+        if !arms || pose.posture == Posture::Lying {
             return;
         }
         // Everything but the arms left out, and of the arms what
@@ -2621,6 +2849,12 @@ impl OwnBody {
             return;
         };
         use crate::logic::player_model as model;
+        // In bed the fist is at the side, half under the mattress's top
+        // (`lying_place`), and what is drawn here is drawn over the world:
+        // a tool through the bed. A sleeper holds nothing the eye sees.
+        if pose.posture == Posture::Lying {
+            return;
+        }
         let drawn = self.figure_arms();
         // **Measured while it is being carried there, and not drawn**: the
         // figure takes the thing only where it will be seen

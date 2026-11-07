@@ -418,6 +418,13 @@ pub fn fruit_sets_above_c(block: BlockId) -> Option<f32> {
     if let Some(needs) = primitive_shared::opuntia::grows_above_c(block) {
         return Some(needs);
     }
+    // ...and milk setting in a barrel, which the frost holds and does not
+    // spoil (`dairy::SETS_ABOVE_C`). Here and not as a crop for the apple's
+    // reason: a crop is watered and killed by the frost, and a barrel of
+    // milk is neither.
+    if block_kind(block) == primitive_shared::types::BLOCK_BARREL_RENNET {
+        return Some(primitive_shared::dairy::SETS_ABOVE_C);
+    }
     (block == BLOCK_APPLE_LEAVES_PICKED).then_some(FRUIT_SET_C)
 }
 
@@ -567,6 +574,12 @@ fn ripening_seconds(block: BlockId) -> Option<f32> {
         // grown clump flowers and fruits in two more -- the same wait a bush
         // makes for its berries, on a plant that also has to be grown first.
         primitive_shared::types::BLOCK_CACTUS => REGROW_SECONDS,
+        // Milk with rennet in it, setting: half a day at the default day
+        // length (`dairy::SETS_IN_DAYS`), counted only above freezing
+        // (`fruit_sets_above_c`).
+        primitive_shared::types::BLOCK_BARREL_RENNET => {
+            primitive_shared::types::DEFAULT_DAY_SECONDS * primitive_shared::dairy::SETS_IN_DAYS
+        }
         // **Millet ripens in six tenths of wheat's time**, which is the
         // other half of its bargain: it wants warm air (`min_growing_c`),
         // and in warm air it is the quick crop. Not half -- a grain that

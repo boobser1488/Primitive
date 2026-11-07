@@ -160,6 +160,11 @@ const VOLCANOES_KEPT: usize = 64;
 thread_local! {
     static VOLCANOES: std::cell::RefCell<TileStore<Option<Volcano>>> =
         std::cell::RefCell::new(TileStore::<Option<Volcano>>::new(VOLCANOES_KEPT));
+    /// Where each cell's volcano would stand, before it is built
+    /// (`volcano_middle`): a few bytes a cell, so it keeps a wider band
+    /// than the volcanoes themselves.
+    static MIDDLES: std::cell::RefCell<TileStore<Option<(i32, i32)>>> =
+        std::cell::RefCell::new(TileStore::<Option<(i32, i32)>>::new(4 * VOLCANOES_KEPT));
 }
 
 /// A cinder cone: where, the ground it stands on, its reach and height.
@@ -254,11 +259,12 @@ impl WorldGen {
         VOLCANOES.with(|store| *store.borrow_mut().get_or_insert(key, || site))
     }
 
-    /// The uncached half of `volcano_site`.
-    fn place_volcano(&self, cell_x: i32, cell_z: i32) -> Option<Volcano> {
-        if !self.ice_and_fire() {
-            return None;
-        }
+    /// **Every place a cell's volcano may stand**, in the order they are
+    /// tried, from hashes alone; `None` for a cell the share refuses. The
+    /// volcano, if the cell has one, stands at exactly one of these
+    /// (`volcano_middle`), which is what lets `volcano_near` refuse a column
+    /// out of reach of all of them without asking the plates anything.
+    fn volcano_tries(&self, cell_x: i32, cell_z: i32) -> Option<[(i32, i32); VOLCANO_TRIES as usize]> {
         let cell = self.volcano_cell();
         let wrapped = self.wrap_cell(cell_x, cell);
         let salt = self.seed.wrapping_add(0x7011_CA70);
@@ -270,12 +276,39 @@ impl WorldGen {
         let play = (cell / pond - 2 * margin) as u32;
         // The middle of a pond cell, so a crater lake tried there fits its
         // own pond cell (`crater_lake_in_pond_cell`).
-        let (cx, cz) = (0..VOLCANO_TRIES).find_map(|try_| {
+        let mut tries = [(0, 0); VOLCANO_TRIES as usize];
+        for (try_, at) in (0..VOLCANO_TRIES).zip(tries.iter_mut()) {
             let roll = hash2(wrapped, cell_z, salt ^ (0x9E37_79B9u32.wrapping_mul(try_ + 1)));
             let px = (cell_x * cell / pond + margin + (roll % play) as i32) * pond + pond / 2;
             let pz = (cell_z * cell / pond + margin + ((roll >> 16) % play) as i32) * pond + pond / 2;
-            (self.margin_at(px, pz) > ARC_LINE && self.polar_cap(px, pz) <= 0.0).then_some((px, pz))
-        })?;
+            *at = (px, pz);
+        }
+        Some(tries)
+    }
+
+    /// **Where a cell's volcano stands, before it is built**: the first of
+    /// its tries well inside an active margin and off the polar cap, or
+    /// `None`; remembered per thread. The cone's height, its crater and its
+    /// cinder cones are `place_volcano`'s, which reads the laid ground at
+    /// eleven columns round this one.
+    fn volcano_middle(&self, cell_x: i32, cell_z: i32) -> Option<(i32, i32)> {
+        let key = (self.key(), cell_x, cell_z);
+        if let Some(middle) = MIDDLES.with(|store| store.borrow().tiles.get(&key).copied()) {
+            return middle;
+        }
+        let middle = self.volcano_tries(cell_x, cell_z).and_then(|tries| {
+            tries.into_iter().find(|&(px, pz)| self.margin_at(px, pz) > ARC_LINE && self.polar_cap(px, pz) <= 0.0)
+        });
+        MIDDLES.with(|store| *store.borrow_mut().get_or_insert(key, || middle))
+    }
+
+    /// The uncached half of `volcano_site`.
+    fn place_volcano(&self, cell_x: i32, cell_z: i32) -> Option<Volcano> {
+        if !self.ice_and_fire() {
+            return None;
+        }
+        let salt = self.seed.wrapping_add(0x7011_CA70);
+        let (cx, cz) = self.volcano_middle(cell_x, cell_z)?;
         let roll = hash2(cx, cz, salt ^ 0x51DE);
         let wanted = STRATO_HEIGHT.0 + (STRATO_HEIGHT.1 - STRATO_HEIGHT.0) * unit(roll);
         let radius = wanted * STRATO_SPREAD;
@@ -333,12 +366,37 @@ impl WorldGen {
     /// a compass circle, the first cones stood out of the country and the sea
     /// as discs, the one shape nothing else on the ground has. Not near the
     /// summit, whose crater stays round: a crater is.
+    ///
+    /// **A column out of reach is refused before the volcano is built**,
+    /// and before the plates are asked if it can be: the overview and the
+    /// seam's search ask one column in each of thousands of cells, and
+    /// building every cell's volcano to answer "nothing here" cost 0.36 ms
+    /// of the overview's cell and the island's shield another 0.5
+    /// (`what_volcanic_ground_costs_a_column_of_the_overview`). The
+    /// answer is the same to the bit: the distance is the one measured
+    /// below, from the same whole-block middle the built volcano has.
     pub(super) fn volcano_near(&self, gx: i32, gz: i32) -> Option<(Volcano, f64)> {
         if !self.ice_and_fire() {
             return None;
         }
         let cell = self.volcano_cell();
-        let volcano = self.volcano_site(gx.div_euclid(cell), gz.div_euclid(cell))?;
+        let (cell_x, cell_z) = (gx.div_euclid(cell), gz.div_euclid(cell));
+        let out_of_reach = |(x, z): (i32, i32)| (f64::from(gx) - f64::from(x)).hypot(f64::from(gz) - f64::from(z)) >= VOLCANO_REACH;
+        let built = VOLCANOES.with(|store| store.borrow().tiles.get(&(self.key(), cell_x, cell_z)).copied());
+        if built.is_none() {
+            // Out of reach of every place the volcano may stand: hashes and
+            // ten distances. Then of the one it does stand at: the plates.
+            if self.volcano_tries(cell_x, cell_z)?.into_iter().all(out_of_reach) {
+                return None;
+            }
+            if out_of_reach(self.volcano_middle(cell_x, cell_z)?) {
+                return None;
+            }
+        }
+        let volcano = match built {
+            Some(site) => site?,
+            None => self.volcano_site(cell_x, cell_z)?,
+        };
         let d = (f64::from(gx) - volcano.x).hypot(f64::from(gz) - volcano.z);
         if d >= VOLCANO_REACH {
             return None;
@@ -464,6 +522,18 @@ impl WorldGen {
         let cell = super::scale::ISLAND_CELL;
         let (cell_x, cell_z) = (gx.div_euclid(cell), gz.div_euclid(cell));
         let candidate = self.island_candidate(cell_x, cell_z)?;
+        // **Out of the group's reach, refused before the group is judged**,
+        // as `island_field` refuses it: judging it reads the open sea and
+        // the basin at its centre, kilometres from the column -- a tile of
+        // slow fields built for one answer -- and the overview and the
+        // seam's search ask a column in each of thousands of cells. Exact:
+        // an island stands within the spread of the centre, and its shield
+        // (`SHIELD_SPREAD`) reaches less far than its land and slope do.
+        let reach = super::scale::island_group_reach(candidate.2);
+        let (dx, dz) = (f64::from(gx - candidate.0), f64::from(gz - candidate.1));
+        if dx * dx + dz * dz > reach * reach {
+            return None;
+        }
         let group = self.island_group(cell_x, cell_z, candidate)?;
         group.islands[..group.count]
             .iter()

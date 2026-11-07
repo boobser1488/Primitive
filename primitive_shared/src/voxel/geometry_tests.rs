@@ -816,6 +816,11 @@ fn what_can_be_stepped_over_is_a_short_and_deliberate_list() {
             // mouth would be a door that could not be opened.
             "corpse",
             "remains",
+            // ...and a mortar, a stone bowl six sixteenths high
+            // (`geometry::model_top`): stepped onto like the stool, not
+            // a wall a whole cell high round a bowl that is knee high.
+            "mortar_bowl",
+            "mortar_loaded",
             // ...and a pit's cover, which has to be walked onto as if it
             // were the ground round it -- that is the trap (`pitfall`) --
             // and a salt pan, a tray on the shore stepped into to fill it.

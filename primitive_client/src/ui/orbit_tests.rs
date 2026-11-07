@@ -284,3 +284,62 @@ fn the_orbit_globe_picks_the_column_it_draws() {
         assert!(!cell.land || cell.biome == Biome::IceSheet, "the seam runs under land at {latitude},{longitude}: {:?}", cell.biome);
     }
 }
+
+/// **A kept overview reads back to the bit, and only for its own planet**:
+/// every cell and the great rivers' field as they were written, and nothing
+/// at all for another seed, a torn file or a file of another build -- which
+/// is a planet read again, never another planet's picture. See `kept`.
+#[test]
+fn a_kept_overview_reads_back_exactly_and_never_for_another_planet() {
+    let cells: Vec<PlanetCell> = (0..ROWS * COLUMNS)
+        .map(|i| PlanetCell {
+            latitude: 90.0 - ((i / COLUMNS) as f32 + 0.5) * 180.0 / ROWS as f32,
+            longitude: -180.0 + ((i % COLUMNS) as f32 + 0.5) * 360.0 / COLUMNS as f32,
+            height: (i % 300) as i32 - 40,
+            land: i % 3 == 0,
+            biome: Biome::ALL[i % Biome::ALL.len()],
+            temperature: (i % 101) as f32 / 100.0,
+            rainfall: (i % 37) as f32 / 36.0,
+            rocky: i % 7 == 0,
+        })
+        .collect();
+    let rivers: Vec<f32> = (0..ROWS * COLUMNS).map(|i| if i % 5 == 0 { f32::NAN } else { i as f32 * 1e-4 - 0.5 }).collect();
+    let key = kept::key(7, Preset::Normal, Zone::Temperate, PlanetSize::Small, Edition::Globe);
+    let bytes = kept::encode(&key, &kept::Kept { cells: cells.clone(), rivers: rivers.clone(), river_top: 23 });
+    let back = kept::decode(&bytes, &key).expect("the overview reads back");
+    assert_eq!(back.cells, cells);
+    assert_eq!(back.river_top, 23);
+    assert!(back.rivers.iter().zip(&rivers).all(|(a, b)| a.to_bits() == b.to_bits()), "the rivers' field moved");
+    let other = kept::key(8, Preset::Normal, Zone::Temperate, PlanetSize::Small, Edition::Globe);
+    assert!(kept::decode(&bytes, &other).is_none(), "another seed's planet was read from this file");
+    assert!(kept::decode(&bytes[..bytes.len() - 1], &key).is_none(), "a torn file was read");
+}
+
+/// **The view from orbit is read once and then read back**: a world's
+/// overview, read whole the first time, is in the world's folder after,
+/// and the next look at the planet forms from the file as the same planet.
+#[test]
+fn a_worlds_overview_is_kept_in_its_folder_and_read_back_the_same() {
+    let folder = std::env::temp_dir().join(format!("primitive-orbit-kept-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&folder);
+    std::fs::create_dir_all(&folder).unwrap();
+    let formed = |orbit: &mut Orbit| {
+        let started = std::time::Instant::now();
+        while !orbit.is_formed() {
+            assert!(started.elapsed() < std::time::Duration::from_secs(300), "the planet never formed");
+            orbit.tick(0.0);
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        started.elapsed()
+    };
+    let open = || Orbit::kept_in(0, 7, Preset::Normal, Zone::Temperate, PlanetSize::Small, Edition::Globe, Some(folder.clone()));
+    let mut first = open();
+    formed(&mut first);
+    assert!(folder.join(kept::FILE).is_file(), "the overview was not kept");
+    let mut again = open();
+    let read_back = formed(&mut again);
+    assert_eq!(again.cells, first.cells, "the kept planet is another planet");
+    assert_eq!(again.labels.len(), first.labels.len());
+    assert!(read_back < std::time::Duration::from_secs(10), "the kept overview was read again from the planet: {read_back:?}");
+    let _ = std::fs::remove_dir_all(&folder);
+}

@@ -416,7 +416,19 @@ fn a_mushroom_stands_on_the_ground_and_not_a_texel_over_it() {
     let mut asked = Vec::new();
     for line in crate::embedded::BLOCKS_TOML.lines() {
         let Some((name, file)) = line.split_once('=') else { continue };
-        let (name, file) = (name.trim(), file.trim().trim_matches('"'));
+        let (name, file) = (name.trim(), file.trim());
+        // A row with an icon of its own (`{ all = "...", item = "..." }`)
+        // is read for the picture that stands in the world, `all`: the
+        // mushroom's icon leans like every item and has nothing in its
+        // bottom row, which is why it has a picture of its own to grow by.
+        let file = match file.strip_prefix('{') {
+            Some(table) => match table.split(',').find_map(|kv| kv.trim().strip_prefix("all")) {
+                Some(rest) => rest.trim_start().trim_start_matches('=').trim(),
+                None => continue,
+            },
+            None => file,
+        };
+        let file = file.trim_matches('"');
         if !file.ends_with(".png") || name.contains(['.', '[']) {
             continue;
         }

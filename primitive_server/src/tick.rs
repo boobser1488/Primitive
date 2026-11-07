@@ -995,6 +995,14 @@ pub(crate) async fn tick_loop(ctx: Arc<Context>) {
                 let fires = ctx.fires.lock().unwrap_or_else(|e| e.into_inner());
                 let mut chests = ctx.chests.lock().unwrap_or_else(|e| e.into_inner());
                 let mut racks = ctx.drying.lock().unwrap_or_else(|e| e.into_inner());
+                // **The smoke of the room a rack hangs in** (`smoking`): the
+                // wildfire's, taken last -- after the fire map, as
+                // `burning::step_wildfire` orders the two -- and only when a
+                // rack asks, so a step with no rack in a smoky room costs
+                // nothing.
+                let room_smoke = |at: crate::drying::RackPos| {
+                    ctx.wildfire.lock().unwrap_or_else(|e| e.into_inner()).smoke_at(at)
+                };
                 racks.step(
                     &ctx.world,
                     &fires,
@@ -1002,6 +1010,7 @@ pub(crate) async fn tick_loop(ctx: Arc<Context>) {
                     weather,
                     ctx.clock.world_days(),
                     dt,
+                    &room_smoke,
                 )
             };
             // **The bar has to move on its own.** A rack's contents do

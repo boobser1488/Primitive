@@ -263,8 +263,8 @@ impl Fighter {
         (dice.next_f32(), dice.next_f32())
     }
 
-    /// The stray's dice set to a stream a test can repeat.
-    #[cfg(test)]
+    /// The stray's dice set to a stream a test can repeat -- a unit test
+    /// here, or a scenario through `Server::seed_dice`.
     pub fn seed_aim(&mut self, seed: u64) {
         self.dice = Some(crate::logic::rng::Rng::seeded(seed));
     }

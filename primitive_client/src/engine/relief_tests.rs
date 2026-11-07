@@ -479,7 +479,7 @@ fn every_good_a_rack_hangs_has_a_picture_with_a_swatch() {
     // one whose picture gave no outline would leave a cord tied to nothing.
     {
         use primitive_shared::types as t;
-        for item in [t::BLOCK_RAW_FISH, t::BLOCK_DRIED_FISH, t::BLOCK_SALTED_FISH, t::BLOCK_DRIED_SALTED_FISH] {
+        for item in [t::BLOCK_RAW_FISH, t::BLOCK_DRIED_FISH, t::BLOCK_SALTED_FISH, t::BLOCK_DRIED_SALTED_FISH, t::BLOCK_SMOKED_FISH] {
             let hung = layers.hung(item).expect("checked above");
             assert!(!hung.relief.drawn.is_empty(), "{}: no silhouette to hang", name(item));
         }
@@ -487,7 +487,9 @@ fn every_good_a_rack_hangs_has_a_picture_with_a_swatch() {
     // And the ones dressed in their swatch (`mesh::Dress`): a frond is
     // a stroke a texel wide and never wears one.
     use primitive_shared::types as t;
-    for item in [t::BLOCK_LEATHER, t::BLOCK_DRIED_MEAT, t::BLOCK_SALTED_MEAT, t::BLOCK_DRIED_SALTED_MEAT, t::BLOCK_DRIED_PEAT, t::BLOCK_CORD] {
+    // The smoked strip where the dried sod was: peat hangs on no rack now
+    // (`rack::HANGING`), and its picture is read for no ridge.
+    for item in [t::BLOCK_LEATHER, t::BLOCK_DRIED_MEAT, t::BLOCK_SALTED_MEAT, t::BLOCK_DRIED_SALTED_MEAT, t::BLOCK_SMOKED_MEAT, t::BLOCK_CORD] {
         let hung = layers.hung(item).expect("checked above");
         let [u0, v0, u1, v1] = hung.swatch.map(|c| c * GRID as f32);
         assert!(u1 - u0 >= 1.0 && v1 - v0 >= 1.0, "{}: swatch {:?} is under two texels a side", name(item), hung.swatch);

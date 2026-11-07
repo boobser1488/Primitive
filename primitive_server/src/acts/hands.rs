@@ -317,6 +317,13 @@ pub(crate) fn use_block(
         tend_snare(ctx, handle, at, block);
         return;
     }
+    // **A mortar**: a handful in, a stroke of the pestle with the empty hand
+    // that holds it, or the paste out (`use_mortar`). Up here with the other
+    // gestures an empty hand makes, for the reason the rack's leather is.
+    if primitive_shared::mortar::is_mortar(block) {
+        use_mortar(ctx, handle, at, block, held);
+        return;
+    }
     // **A salt pan**, filled from a jug of the sea or scraped: `tend_pan`.
     if primitive_shared::saltpan::is_pan(block) {
         tend_pan(ctx, handle, at, block);
@@ -1225,6 +1232,22 @@ pub(crate) fn use_barrel(
         barrel_after_dipping, barrel_after_pouring, block_kind, BLOCK_JUG, BLOCK_JUG_WATER,
     };
 
+    // **The dairy first** (`dairy::at_barrel`): a barrel of milk, curd or
+    // whey answers every gesture, and milk or rennet at any barrel is the
+    // dairy's to take or refuse. Asked before the water's rules because
+    // those read a barrel of milk as no water at all -- an empty barrel --
+    // and would pour a river over the milk.
+    let jug_is_empty = held.is_some_and(|h| block_kind(h) == BLOCK_JUG) && selected_jug_contents(handle).is_none();
+    if let Some(answer) = primitive_shared::dairy::at_barrel(barrel, held, jug_is_empty) {
+        match answer {
+            Ok(done) => work_dairy(ctx, handle, at, barrel, held, done),
+            Err(why) => {
+                handle.send(ServerMessage::Notice { what: why });
+            }
+        }
+        return;
+    }
+
     // **An empty hand drinks.** It used to be no gesture at all -- "the
     // water is reached with a jug, the way it is carried" -- and that made
     // the barrel the one body of water in the game a thirsty player could
@@ -1292,6 +1315,52 @@ pub(crate) fn use_barrel(
     send_inventory(handle);
     // Two litres more or less to carry.
     refresh_carried_weight(handle);
+}
+
+/// Does what `dairy::at_barrel` decided at a barrel: milk poured or dipped,
+/// rennet put in, a young cheese lifted out with salt, whey tipped out.
+///
+/// In `use_barrel`'s order and for its reason -- **the cell first, put back
+/// if the hand refuses** -- because a cell is one value to write back and a
+/// pack is not. `notify_mechanics` is what hands a renneted barrel to the
+/// growth machine that sets it (`types::ripens_into`).
+fn work_dairy(
+    ctx: &Arc<Context>,
+    handle: &Arc<players::PlayerHandle>,
+    at: (i32, i32, i32),
+    barrel: primitive_shared::types::BlockId,
+    held: Option<primitive_shared::types::BlockId>,
+    done: primitive_shared::dairy::Done,
+) {
+    use primitive_shared::dairy::Hand;
+    if !ctx.world.replace_block(at.0, at.1, at.2, barrel, done.barrel) {
+        return;
+    }
+    let held_ok = match (done.hand, held) {
+        (Hand::Kept, _) => true,
+        (Hand::Becomes(got) | Hand::SpentFor(got), Some(held)) => exchange_in_hand(handle, held, got),
+        (Hand::Spent, Some(held)) => {
+            let mut state = handle.state.lock().unwrap_or_else(|e| e.into_inner());
+            let slot = state.selected_slot;
+            let still = !state.vitals.is_dead() && state.inventory.block_in(slot) == Some(held);
+            let took = still && state.inventory.take_from(slot, 1) > 0;
+            state.inventory_dirty |= took;
+            took
+        }
+        (_, None) => false,
+    };
+    if !held_ok {
+        // Put back only over what this wrote, for `use_barrel`'s reason.
+        ctx.world.replace_block(at.0, at.1, at.2, done.barrel, barrel);
+        return;
+    }
+    ctx.metrics.block_edits.fetch_add(1, Ordering::Relaxed);
+    notify_mechanics(ctx, at.0, at.1, at.2);
+    broadcast_block(ctx, at, done.barrel);
+    if done.hand != Hand::Kept {
+        send_inventory(handle);
+        refresh_carried_weight(handle);
+    }
 }
 
 /// Tells a player why the barrel did nothing.

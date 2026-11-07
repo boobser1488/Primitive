@@ -131,7 +131,13 @@ pub const SKIN_FILES: [&str; SKINS] = [
 /// (`two_garments_worn_in_one_place_are_never_one_picture`). One sheet an
 /// item was weighed: thirty pictures, each four-fifths empty, for nothing a
 /// material's sheet does not already say.
-pub const GARMENTS: usize = 10;
+///
+/// **...and twelve more: wool and cloth in each of the six dyes** (`dye`),
+/// after the ten so every material keeps its layer. Recoloured from the
+/// undyed sheets by `tools/textures/draw_dyed_garments.py`, the six of wool
+/// and then the six of cloth, each in `Dye::ALL`'s order
+/// (`DYED_GARMENT_SHEET`).
+pub const GARMENTS: usize = 22;
 pub const GARMENT_FILES: [&str; GARMENTS] = [
     "players/garments/leather.png",
     "players/garments/wool.png",
@@ -143,7 +149,22 @@ pub const GARMENT_FILES: [&str; GARMENTS] = [
     "players/garments/tarred.png",
     "players/garments/rawhide.png",
     "players/garments/straw.png",
+    "players/garments/wool_ochre.png",
+    "players/garments/wool_black.png",
+    "players/garments/wool_blue.png",
+    "players/garments/wool_yellow.png",
+    "players/garments/wool_brown.png",
+    "players/garments/wool_red.png",
+    "players/garments/cloth_ochre.png",
+    "players/garments/cloth_black.png",
+    "players/garments/cloth_blue.png",
+    "players/garments/cloth_yellow.png",
+    "players/garments/cloth_brown.png",
+    "players/garments/cloth_red.png",
 ];
+
+/// Where the dyed sheets start in `GARMENT_FILES`.
+const DYED_GARMENT_SHEET: u32 = 10;
 pub const FIRST_GARMENT_LAYER: u32 = SKINS as u32;
 
 /// **Which picture a garment is drawn from**: its material's sheet. The
@@ -168,6 +189,13 @@ pub(crate) fn garment_layer(block: BlockId) -> u32 {
         // `two_garments_worn_in_one_place_are_never_one_picture` says so.
         _ => 0,
     };
+    // **A dyed garment wears its dye's sheet** (`dye`): wool's six, then
+    // cloth's.
+    if let Some(dye) = primitive_shared::dye::dye_of(block) {
+        let colour = primitive_shared::dye::Dye::ALL.iter().position(|&d| d == dye).unwrap_or(0) as u32;
+        let cloth = u32::from(sheet == 2);
+        return FIRST_GARMENT_LAYER + DYED_GARMENT_SHEET + cloth * 6 + colour;
+    }
     FIRST_GARMENT_LAYER + sheet
 }
 
@@ -1197,8 +1225,9 @@ pub fn append_first_person(
 
 /// **The eight corners of the torso, posed**, for a figure stood at `feet`:
 /// the one box no stride swings, which the tests hold still under the eye
-/// through a blow and against a wall (`own_body::OwnBody::drawn_torso`).
-#[cfg(test)]
+/// through a blow and against a wall (`own_body::OwnBody::drawn_torso`) --
+/// and the one a sleeper's own figure is laid in the bed by
+/// (`own_body::lying_place`).
 pub(crate) fn torso_corners(pose: &Pose, rig: &Rig, feet: Vec3) -> [Vec3; 8] {
     let torso = &PARTS[TORSO];
     let figure = Figure::new(pose, rig, feet);

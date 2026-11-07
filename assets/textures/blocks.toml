@@ -293,7 +293,11 @@ stone_pickaxe = "tools/stone_pickaxe.png"
 # stripped read as the same plant rather than as a different one.
 berry_bush = "plants/berry_bush.png"
 bare_bush = "plants/bare_bush.png"
-mushroom = "food/mushroom.png"
+# Upright where it grows, leaned in the pack like every item: a cross
+# sprite stands on its bottom row, and the leaned icon has nothing there,
+# so the one picture for both floated a texel over its ground
+# (`a_mushroom_stands_on_the_ground_and_not_a_texel_over_it`).
+mushroom = { all = "plants/mushroom.png", item = "food/mushroom.png" }
 reeds = "plants/reeds.png"
 # A flower out of its season wears its leaves, the `side` (see below).
 flower = { top = "plants/flower.png", side = "plants/flower_leaves.png", item = "plants/flower.png" }
@@ -384,6 +388,10 @@ salted_fish = "food/salted_fish.png"
 dried_fish = "food/dried_fish.png"
 dried_salted_meat = "food/dried_salted_meat.png"
 dried_salted_fish = "food/dried_salted_fish.png"
+smoked_meat = "food/smoked_meat.png"
+smoked_fish = "food/smoked_fish.png"
+smoked_salted_meat = "food/smoked_salted_meat.png"
+smoked_salted_fish = "food/smoked_salted_fish.png"
 # A sheep at its hide stage wears this face, and the folded-hide icon
 # wrapped round a body read as a picture pasted on, the way raw meat's
 # icon did -- so the face is the stretched hide the rack already uses.
@@ -1174,7 +1182,10 @@ hanging_moss = "plants/hanging_moss.png"
 # pad of fungus half wrapped in a leaf. See `types::BLOCK_BANDAGE`.
 bandage = "medicine/bandage.png"
 splint = "medicine/splint.png"
-poultice = "medicine/poultice.png"
+# The poultice's faces are the herb paste a mortar pounds it from, which is
+# what the bowl shows while it is in there (`mesh::mortar_block`); its icon
+# is the dressing.
+poultice = { all = "food/paste_herb.png", item = "medicine/poultice.png" }
 
 # What is slung over the shoulders (`types::BLOCK_RUCKSACK`).
 #
@@ -1377,6 +1388,18 @@ curd = "food/curd.png"
 cheese = "food/cheese.png"
 jug_must = "food/jug_must.png"
 jug_mead = "food/jug_mead.png"
+# The dairy (`dairy`): the jug of milk is the jug of water with milk at its
+# mouth; the barrels are the grain barrel's staves with milk, curd or whey
+# lying at the level instead of grain -- the renneted milk is milk to look
+# at, since nothing shows until it sets. Bilberries are the bilberry bush's
+# own blue fruit, drawn beside the cloudberries.
+jug_milk = "food/jug_milk.png"
+rennet = "food/rennet.png"
+bilberries = "food/bilberries.png"
+barrel_milk = { top = "terrain/barrel_hoop.png", side = "terrain/barrel_side.png", bottom = "food/barrel_milk.png", item = "terrain/barrel_item.png" }
+barrel_rennet = { top = "terrain/barrel_hoop.png", side = "terrain/barrel_side.png", bottom = "food/barrel_milk.png", item = "terrain/barrel_item.png" }
+barrel_curd = { top = "terrain/barrel_hoop.png", side = "terrain/barrel_side.png", bottom = "food/barrel_curd.png", item = "terrain/barrel_item.png" }
+barrel_whey = { top = "terrain/barrel_hoop.png", side = "terrain/barrel_side.png", bottom = "food/barrel_whey.png", item = "terrain/barrel_item.png" }
 # The sealed jugs (`seal`): one picture for the three kinds, because a seal
 # hides what is inside -- and the plug in it is drawn by what it is made of
 # (`texture::sealed_icon`, the six pictures in `EXTRA_TEXTURES`). This row is
@@ -1513,3 +1536,18 @@ club = "arms/club.png"
 # where a player standing on its crown is looking.
 cracked_turf = { top = "terrain/cracked_turf_top.png", side = "terrain/grass_side.png", bottom = "terrain/dirt.png" }
 cracked_earth = "terrain/cracked_earth.png"
+
+# ---- the mortar and the dyes (`mortar`, `dye`) ----
+#
+# The mortar's model wears the plain stone on its walls and its pestle and
+# the dark of a worn hollow inside (`mesh::mortar_block`); its icon is the
+# bowl with the pestle in it. A dye's faces are its paste as it lies in the
+# bowl, and its icon is the paste on the dock leaf it is carried in.
+mortar_bowl = { top = "terrain/stone.png", side = "terrain/stone.png", bottom = "terrain/basalt.png", item = "furniture/mortar_item.png" }
+mortar_loaded = { top = "terrain/stone.png", side = "terrain/stone.png", bottom = "terrain/basalt.png", item = "furniture/mortar_item.png" }
+dye_ochre = { all = "food/paste_ochre.png", item = "food/dye_ochre.png" }
+dye_black = { all = "food/paste_black.png", item = "food/dye_black.png" }
+dye_blue = { all = "food/paste_blue.png", item = "food/dye_blue.png" }
+dye_yellow = { all = "food/paste_yellow.png", item = "food/dye_yellow.png" }
+dye_brown = { all = "food/paste_brown.png", item = "food/dye_brown.png" }
+dye_red = { all = "food/paste_red.png", item = "food/dye_red.png" }

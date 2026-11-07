@@ -1774,7 +1774,13 @@ fn what_reflections_look_like() {
     let textures = TextureManager::load(device, queue, assets, settings.anisotropy).expect("textures load");
     let layers = textures.face_layers();
     let world = WorldGen::with_zone(seed(), Preset::Normal, Zone::Temperate);
-    let lit = settings.lighting.specialise(include_str!("shader.wgsl")).into_owned();
+    // `REFLECT_SHADER` names a `shader.wgsl` to draw in place of the one
+    // compiled in: an ablation of the water's read is a text edit and a
+    // run, not a rebuild of the crate.
+    let stock = std::env::var("REFLECT_SHADER")
+        .ok()
+        .map_or_else(|| include_str!("shader.wgsl").to_string(), |path| std::fs::read_to_string(path).expect("the shader"));
+    let lit = settings.lighting.specialise(&stock).into_owned();
     let before = std::env::var("REFLECT_BEFORE_SHADER")
         .ok()
         .map(|path| settings.lighting.specialise(&std::fs::read_to_string(path).expect("the before shader")).into_owned());
@@ -1826,11 +1832,16 @@ fn what_reflections_look_like() {
     }
     let lake_out = Vec3::new(lake_best.1.cos(), 0.0, lake_best.1.sin());
     let mut hill = Vec3::new(lx as f32 + 0.5, lake_surface + 12.0, lz as f32 + 0.5);
+    // **The owner's seat for "мыльная каша"**: stood on the bank at the
+    // waterline, looking across, where a calm lake shows its far shore and
+    // the near reeds -- the hill above mirrors only the sky.
+    let mut shore = Vec3::new(lx as f32 + 0.5, lake_surface + 1.62, lz as f32 + 0.5);
     for r in 0..40 {
         let at = Vec3::new(lx as f32 + 0.5, 0.0, lz as f32 + 0.5) - lake_out * r as f32;
         let ground = world.height_at(at.x.floor() as i32, at.z.floor() as i32);
         if ground >= ly {
             hill = Vec3::new(at.x, (ground as f32 + 1.62).max(lake_surface + 1.62) + 6.0, at.z);
+            shore = Vec3::new(at.x, (ground as f32 + 1.62).max(lake_surface + 1.62), at.z);
             break;
         }
     }
@@ -1850,6 +1861,8 @@ fn what_reflections_look_like() {
         ("marsh_standing", Vec3::new(bx, surface + 1.62, bz) + back * 3.0, yaw, -6.0, &noon, &marsh_meshes, surface),
         ("marsh_evening", Vec3::new(bx, surface + 0.35, bz) + back * 2.0, yaw, -1.0, &evening, &marsh_meshes, surface),
         ("lake_from_a_hill", hill, lake_best.1.to_degrees(), -11.0, &noon, &lake_meshes, lake_surface),
+        ("lake_shore", shore, lake_best.1.to_degrees(), -8.0, &noon, &lake_meshes, lake_surface),
+        ("marsh_shore", Vec3::new(bx, surface + 1.62, bz) + back * 3.0, yaw + 180.0, -8.0, &noon, &marsh_meshes, surface),
     ];
     use crate::engine::reflection::MirrorResolution;
     // (name, step, shader, the mirror's resolution): the top step once a

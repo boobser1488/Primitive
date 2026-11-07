@@ -247,6 +247,121 @@ fn fireflies_never_rise_over_a_savanna_waterhole_and_still_rise_over_a_meadow_po
     assert!(most(Biome::Plains) > 0, "no fireflies over a warm meadow pond at dusk");
 }
 
+/// One frame of the pool for a player at `player`, at a summer `hour`, in a
+/// warm swamp unless `country` says otherwise.
+fn dusk_frame(critters: &mut Critters, chunks: &ChunkManager, player: Vec3, hour: f32, country: &dyn Fn(i32, i32, i32) -> (Biome, f32, f32)) {
+    let around = Surroundings { chunks, player, world_time: summer(hour), wet: false, country, light: &LightMap::new(), lantern: false };
+    critters.update(&around, 1.0 / 30.0);
+}
+
+fn warm_swamp(_: i32, _: i32, _: i32) -> (Biome, f32, f32) {
+    (Biome::Swamp, warm(), 1.0)
+}
+
+/// **"Светлячки появляются только возле игрока и это прям заметно"**: a
+/// player walking thirty blocks across a warm swamp at dusk moves none of the
+/// fireflies -- every one this walker sees is, on every frame, exactly where
+/// the same firefly is for somebody who stood still the whole time at the
+/// start of the walk, short of the few parted round either of them.
+///
+/// They used to be put down in a ring round the player and forgotten behind
+/// them, so a walk along a ditch was a lit ring walking with the walker.
+#[test]
+fn walking_thirty_blocks_moves_none_of_the_fireflies() {
+    let world = meadow(true, false);
+    let start = Vec3::new(-10.0, 11.0, 8.0);
+    let (mut walker, mut stayer) = (Critters::new(), Critters::new());
+    let (mut compared, mut seen_by_walker) = (0usize, std::collections::HashSet::new());
+    // Ten seconds' walk at three blocks a second, after three standing.
+    for frame in 0..(13 * 30) {
+        let walked = ((frame as f32 / 30.0 - 3.0).max(0.0) * 3.0).min(30.0);
+        let here = start + Vec3::new(walked, 0.0, 0.0);
+        dusk_frame(&mut walker, &world, here, 0.85, &warm_swamp);
+        dusk_frame(&mut stayer, &world, start, 0.85, &warm_swamp);
+        let clear = |p: glam::DVec3| [here, start].iter().all(|player| (p - (*player + Vec3::Y).as_dvec3()).length() > f64::from(FIREFLY_ROOM) + 0.5);
+        for fly in walker.shown.iter().filter(|fly| clear(fly.position)) {
+            seen_by_walker.insert(fly.id);
+            if let Some(same) = stayer.shown.iter().find(|other| other.id == fly.id) {
+                assert!(
+                    (same.position - fly.position).length() < 1e-9,
+                    "{walked:.1} blocks into the walk a firefly is at {:?} for the walker and {:?} for one who stood still",
+                    fly.position,
+                    same.position
+                );
+                compared += 1;
+            }
+        }
+    }
+    assert!(compared > 1000, "only {compared} sightings of one firefly by both: the walk proves nothing");
+    assert!(seen_by_walker.len() > 10, "the walker saw only {} fireflies", seen_by_walker.len());
+}
+
+/// **A glade is where the ground puts it, whoever is looking**: two players
+/// thirty blocks apart in the same swamp find the same glades in every square
+/// both have surveyed -- the same place, the same number of fireflies -- and a
+/// third arriving on another evening finds them again. Where a glade is is a
+/// function of its square and the ground in it (`survey`), never of where the
+/// player stood when it was read.
+#[test]
+fn a_glade_is_where_the_ground_puts_it_whoever_looks_and_on_every_evening() {
+    let world = meadow(true, false);
+    let pool = |player: Vec3, hour: f32| {
+        let mut critters = Critters::new();
+        for _ in 0..(4 * 30) {
+            dusk_frame(&mut critters, &world, player, hour, &warm_swamp);
+        }
+        critters
+    };
+    let (west, east, next_evening) = (pool(Vec3::new(-12.0, 11.0, 8.0), 0.85), pool(Vec3::new(18.0, 11.0, 8.0), 0.85), pool(Vec3::new(4.0, 11.0, 20.0), 1.88));
+    let mut shared = 0;
+    for (square, glade) in &west.glades {
+        for other in [&east, &next_evening] {
+            if let Some(theirs) = other.glades.get(square) {
+                let place = |g: &Option<Glade>| g.map(|g| (g.at, g.flies, g.seed));
+                assert_eq!(place(glade), place(theirs), "square {square:?} is a different glade from two places");
+                shared += 1;
+            }
+        }
+    }
+    assert!(shared > 40, "only {shared} squares surveyed from both places");
+    assert!(west.glades.values().flatten().count() > 3, "a warm swamp with hardly a glade in it");
+}
+
+/// **Seen from across the meadow a glade's fireflies come up as it is
+/// walked towards, and never start at a ring round the player**: walking
+/// straight at the pond from sixty blocks off, every firefly is first drawn
+/// faint -- under a tenth of what it will be -- and grows by no more than a
+/// twentieth a frame. It used to appear whole, six to twenty-two blocks from
+/// the walker, wherever the walker happened to be.
+#[test]
+fn a_glade_s_fireflies_fade_in_with_distance_rather_than_appear_round_the_player() {
+    let world = meadow(true, false);
+    let plains = |_: i32, _: i32, _: i32| (Biome::Plains, warm(), 1.0);
+    let mut critters = Critters::new();
+    let mut last: std::collections::HashMap<(u32, u32), f32> = std::collections::HashMap::new();
+    let mut nearest_first = f32::MAX;
+    for frame in 0..(20 * 30) {
+        // Two seconds standing far off for the evening to come up, then
+        // walking at three blocks a second.
+        let walked = ((frame as f32 / 30.0 - 2.0).max(0.0) * 3.0).min(58.0);
+        let player = Vec3::new(62.0 - walked, 11.0, 2.0);
+        dusk_frame(&mut critters, &world, player, 0.85, &plains);
+        for fly in &critters.shown {
+            let before = last.get(&fly.id).copied();
+            match before {
+                None => {
+                    assert!(fly.presence < 0.1, "a firefly came into being at {:.2} of itself", fly.presence);
+                    nearest_first = nearest_first.min((fly.position - player.as_dvec3()).length() as f32);
+                }
+                Some(before) => assert!(fly.presence - before < 0.05, "a firefly brightened from {before:.2} to {:.2} in a frame", fly.presence),
+            }
+            last.insert(fly.id, fly.presence);
+        }
+    }
+    assert!(!last.is_empty(), "no fireflies at the pond at all");
+    assert!(nearest_first > GLADE_FULL, "a firefly first appeared {nearest_first:.1} blocks from the walker");
+}
+
 #[test]
 fn a_butterfly_in_a_dark_cell_is_drawn_dark_and_one_in_the_open_is_not() {
     // "лягушки игнорируют освещение": every critter was drawn with a

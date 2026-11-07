@@ -313,6 +313,11 @@ impl Smelting {
         if hearth::burns_green(fuel) {
             fires.smoulder(at, seconds);
         }
+        // ...and so is whether it was a needle tree's: the rack over it
+        // smokes bitter (`smoking::smokes_bitter`).
+        if primitive_shared::smoking::smokes_bitter(fuel) {
+            fires.resin(at, seconds);
+        }
         self.stepped.changed.push(at);
 
         let owed = self.ash_owed.entry(at).or_insert(0.0);

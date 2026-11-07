@@ -1118,14 +1118,20 @@ pub(crate) fn run(
                                 if world.scale == primitive_shared::worldgen::Scale::Planet
                                     && world.preset != primitive_shared::worldgen::Preset::Test
                                 {
-                                    let mut orbit = ui::orbit::Orbit::new(
+                                    // Read back from the world's folder, not
+                                    // from the planet, after the first time
+                                    // (`Orbit::kept_in`) -- and on one core
+                                    // while it is not (`yield_to_load`).
+                                    let mut orbit = ui::orbit::Orbit::kept_in(
                                         index,
                                         world.seed.unwrap_or(settings.singleplayer_seed),
                                         world.preset,
                                         world.zone,
                                         world.planet,
                                         crate::logic::worlds::edition_of(&world.directory),
+                                        Some(world.directory.clone()),
                                     );
+                                    orbit.yield_to_load();
                                     orbit.picked = world.landing.map(|(lat, lon)| (lat as f32, lon as f32));
                                     menu.orbit = Some(orbit);
                                 }
@@ -1154,6 +1160,11 @@ pub(crate) fn run(
                         }
                         if pending_connect.is_none() {
                             if let Some(world) = worlds.get(index).cloned() {
+                                // The globe still forming gives the server
+                                // the cores it is about to lay the world on.
+                                if let Some(orbit) = &menu.orbit {
+                                    orbit.yield_to_load();
+                                }
                                 menu.begin_connecting(world.name.clone());
                                 last_attempt = Attempt::Singleplayer(index);
                                 worlds.mark_played(index);
@@ -1218,13 +1229,14 @@ pub(crate) fn run(
                                 if menu.world_scale == primitive_shared::worldgen::Scale::Planet
                                     && menu.world_preset != primitive_shared::worldgen::Preset::Test
                                 {
-                                    menu.orbit = Some(ui::orbit::Orbit::new(
+                                    menu.orbit = Some(ui::orbit::Orbit::kept_in(
                                         index,
                                         seed,
                                         menu.world_preset,
                                         menu.world_zone,
                                         menu.world_planet,
                                         menu.new_world_edition,
+                                        worlds.get(index).map(|world| world.directory.clone()),
                                     ));
                                     menu.open(Screen::Orbit);
                                 }
@@ -3205,6 +3217,13 @@ pub(crate) fn run(
                     // whether the player is really running. See
                     // `frame::body`.
                     debug_stats.split(8);
+                    // The figure behind the eye is part of the player: its
+                    // heels and back are kept out of walls by the collider
+                    // (`primitive_shared::heels`), as the body was drawn
+                    // last frame -- and only where it is drawn at all.
+                    player.heels = logic::own_body::wanted(settings.first_person_body)
+                        .then(|| own_body.heels())
+                        .flatten();
                     let really_running = frame::body::step(
                         dt,
                         frame_time.as_secs_f32(),
@@ -3272,6 +3291,9 @@ pub(crate) fn run(
                         &mut bleed_in,
                         &mut debug_stats,
                     );
+                    // The pestles, a frame on: crumbs and a knock where one
+                    // pressed down (`logic::mortar::step`).
+                    logic::mortar::step(&mut chunks, dt, &mut particles, &audio);
                     debug_stats.split(10);
                     // The eye of a body that is sitting or lying is not at
                     // standing height: see `logic::posture`. Only the view
@@ -4066,7 +4088,11 @@ pub(crate) fn run(
                         // thirty a second tips in steps, and a picture let go
                         // on a frame that was not rebuilt stays a frame too
                         // long over the logs that replaced it.
-                        | entities.falls.step(now, |pos| chunks.mesh_on_screen(pos));
+                        | entities.falls.step(now, |pos| chunks.mesh_on_screen(pos))
+                        // ...and every frame a pestle is moving: a stroke
+                        // drawn at the clock's thirty a second goes round the
+                        // bowl in jerks (`logic::mortar`).
+                        | chunks.mortars.moving();
                     // How long the moving geometry has stood as it is. What a
                     // chest's lid swings by on the frame it is rebuilt: it is
                     // drawn on this clock, so it moves on this clock, and the
@@ -4236,6 +4262,8 @@ pub(crate) fn run(
                             own_figure_shift: dynamic.own_figure_shift,
                             own_figure_casts: dynamic.own_figure_casts,
                             entities_moved: dynamic.entities_moved,
+                            mover_boxes: Some(&dynamic.mover_boxes),
+                            own_figure_boxes: Some(&dynamic.own_figure_boxes),
                             entity_mesh: Some(&dynamic.entity_mesh),
                             item_mesh: Some(&dynamic.item_mesh),
                             break_mesh: Some(&dynamic.break_mesh),

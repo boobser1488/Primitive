@@ -3394,20 +3394,13 @@ fn snowshoes_cross_a_drift_far_faster_than_bare_feet() {
     no_corrections(&s);
 }
 
+// The cheese that was pressed here by hand is made in a barrel now, and is
+// played whole in `keeping_tests` (the ewe, the jug, the rennet, the cellar).
 #[test]
-fn milk_pressed_with_salt_ripens_to_cheese_in_a_cellar_and_mead_warms_a_cold_drinker() {
+fn mead_warms_a_cold_drinker_and_pemmican_is_pounded_by_hand() {
     let mut s = Scenario::new();
     let (x0, z) = FIELD;
     s.stand_at(feet_on(x0, z));
-    // Cheese: two bowls and a handful of salt, the bowls back.
-    s.give(t::BLOCK_BOWL_MILK, 2);
-    s.give(t::BLOCK_SALT, 1);
-    craft(&mut s, "press cheese");
-    assert!(s.until(3.0, |s| slot_of(s, t::BLOCK_CURD).is_some()), "no young cheese was pressed");
-    assert_eq!(s.inventory.count(t::BLOCK_BOWL), 2, "the bowls were not given back");
-    // Two days in a cellar's air.
-    s.server().work_pack(8, 8.0);
-    assert!(s.until(2.0, |s| s.inventory.count(t::BLOCK_CHEESE) == 1), "two days in the cellar did not ripen it");
     // Mead: two combs in a jug of the river, a day in the warm.
     s.give(t::BLOCK_HONEY, 2);
     s.give(t::jug_of(primitive_shared::body::Water::Fresh), 1);
@@ -4554,22 +4547,26 @@ fn a_player_who_has_just_woken_up_is_shown_three_things_to_do_and_then_left_alon
 
     // A flint off the gravel, knapped: a third of the strikes shatter the
     // nodule, so there are several of them, exactly as there would be on a
-    // riverbank.
-    let flints: Vec<_> = (0..6).map(|n| ((x0 + 3, g + 1, z + 1 + n), t::BLOCK_FLINT)).collect();
+    // riverbank. **Ten, not six.** The die is the server's, from the clock
+    // (`acts::crafting`), and with six laid and four or five of them
+    // coming up, every one shattering is a chance in seventy: "six nodules
+    // and not one flake" went red once in a full run and never alone. Ten
+    // is a chance in thirty thousand.
+    let flints: Vec<_> = (0..10).map(|n| ((x0 + 3, g + 1, z + 1 + n), t::BLOCK_FLINT)).collect();
     s.build(&flints);
     s.seconds(0.3);
     for &(cell, _) in &flints {
         take_by_hand(&mut s, cell);
     }
     assert!(s.until(3.0, |s| s.inventory.count(t::BLOCK_FLINT) >= 4), "the flint did not come up");
-    for _ in 0..6 {
-        if s.inventory.count(t::BLOCK_FLINT_FLAKE) > 0 {
+    for _ in 0..10 {
+        if s.inventory.count(t::BLOCK_FLINT_FLAKE) > 0 || s.inventory.count(t::BLOCK_FLINT) == 0 {
             break;
         }
         craft(&mut s, "flint flakes");
         s.seconds(0.4);
     }
-    assert!(s.inventory.count(t::BLOCK_FLINT_FLAKE) > 0, "six nodules and not one flake");
+    assert!(s.inventory.count(t::BLOCK_FLINT_FLAKE) > 0, "ten nodules and not one flake");
     assert!(
         s.until(3.0, |s| first_step(&knowledge(s)).is_none()),
         "all three were done and the game was still prompting: {:?}",

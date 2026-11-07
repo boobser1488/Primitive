@@ -1740,7 +1740,7 @@ fn our_arrow(id: EntityId, at: (f64, f64, f64), stuck: bool) -> EntityState {
         x: at.0,
         y: at.1,
         z: at.2,
-        kind: EntityKind::Arrow { block: primitive_shared::arms::BLOCK_FLINT_ARROW, velocity: [30.0, 0.0, 0.0], stuck, shooter: 7 },
+        kind: EntityKind::Arrow { block: primitive_shared::arms::BLOCK_FLINT_ARROW, velocity: [30.0, 0.0, 0.0], stuck, shooter: 7, lodged: None },
     }
 }
 

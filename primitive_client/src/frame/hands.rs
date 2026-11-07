@@ -403,6 +403,22 @@ pub fn step(
             }
         }
     }
+    // ...and the pestle, worked for as long as the use button is held at a
+    // bowl of raw handfuls with an empty hand (`logic::mortar`): a stroke now
+    // and one every `mortar::STROKE_SECONDS` after, each a `UseBlock` the
+    // server counts or refuses. Crouched, the same click takes the handfuls
+    // back out (`mortar::gesture`), which is the click's and not this.
+    let bowl = (can_mine && input.using && held_now.is_none() && !player.crouched)
+        .then(|| aimed_block(chunks, camera))
+        .flatten()
+        .filter(|&(_, block)| primitive_shared::mortar::contents(block).is_some_and(|c| !c.ground))
+        .map(|(cell, _)| cell);
+    if hand.pound(bowl, dt) {
+        if let Some(cell) = bowl {
+            net.send(ClientMessage::UseBlock { global_x: cell.0, global_y: cell.1, global_z: cell.2 });
+            debug_stats.network_messages_out_this_second += 1;
+        }
+    }
     // ...and the mouthful under way, sent when it is chewed.
     if let Some(taking) = *meal {
         match taking.due(inventory, Instant::now()) {

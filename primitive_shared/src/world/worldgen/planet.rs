@@ -2105,6 +2105,46 @@ impl PlanetCell {
     }
 }
 
+/// What `WorldGen::planet_overview_forming` hands on as it reads.
+#[derive(Debug)]
+pub enum Forming {
+    /// Rows of the overview, in the order read, and their cells row after
+    /// row. A cell read before the great rivers were there may be put off
+    /// and come again in `Settled`.
+    Rows(Vec<usize>, Vec<PlanetCell>),
+    /// Cells read again once the great rivers were there, because a delta
+    /// changed them: `(row, column, cell)`, each to replace the one its row
+    /// brought.
+    Settled(Vec<(usize, usize, PlanetCell)>),
+}
+
+/// A batch of overview rows read with its delta questions put off
+/// (`WorldGen::putting_off_deltas`): the rows and threads to read it again
+/// on, what it read, and every column a cell of it asked about.
+pub(super) struct PutOff {
+    rows: Vec<usize>,
+    threads: usize,
+    cells: Vec<PlanetCell>,
+    asked: Asked,
+}
+
+/// The planet columns a batch's cells asked `in_delta` about.
+type Asked = Vec<(i32, i32)>;
+
+impl PutOff {
+    /// How many delta questions the batch put off.
+    #[cfg(test)]
+    pub(super) fn asked(&self) -> usize {
+        self.asked.len()
+    }
+}
+
+/// The latitude and longitude, in degrees, at the middle of a cell of an
+/// overview's grid.
+fn grid_point(columns: usize, rows: usize, row: usize, column: usize) -> (f64, f64) {
+    (90.0 - (row as f64 + 0.5) * 180.0 / rows as f64, -180.0 + (column as f64 + 0.5) * 360.0 / columns as f64)
+}
+
 impl PlanetMap {
     /// The cell in a column (west to east) and a row (north to south).
     pub fn at(&self, column: usize, row: usize) -> &PlanetCell {
@@ -2181,28 +2221,185 @@ impl WorldGen {
     /// they are made. The threads share the batch out as `planet_overview`
     /// shares the rows.
     pub fn planet_overview_rows(&self, columns: usize, rows: usize, which: &[usize]) -> Option<Vec<PlanetCell>> {
+        self.planet_overview_rows_on(columns, rows, which, 0)
+    }
+
+    /// `planet_overview_rows` on at most `threads` threads, nought for one a
+    /// core: for the view from orbit while a world is opened under it, which
+    /// gives the server the rest (`Orbit::yield_to_load`). The cells are the
+    /// same on any number.
+    pub fn planet_overview_rows_on(&self, columns: usize, rows: usize, which: &[usize], threads: usize) -> Option<Vec<PlanetCell>> {
+        self.overview_rows(columns, rows, which, threads, false).map(|(cells, _)| cells)
+    }
+
+    /// `planet_overview_rows_on`, and with `put_off` every delta question
+    /// put off (`WorldGen::putting_off_deltas`): the cells as they are
+    /// without the deltas, and every column a cell asked about, for the
+    /// batch to be settled once the great rivers are there
+    /// (`settled_overview`).
+    fn overview_rows(&self, columns: usize, rows: usize, which: &[usize], threads: usize, put_off: bool) -> Option<(Vec<PlanetCell>, Asked)> {
         let lap = self.lap()?;
         let (columns, rows) = (columns.max(1), rows.max(1));
         if which.is_empty() {
-            return Some(Vec::new());
+            return Some((Vec::new(), Vec::new()));
         }
-        let threads = std::thread::available_parallelism().map_or(1, |n| n.get()).min(which.len());
+        let cores = std::thread::available_parallelism().map_or(1, |n| n.get());
+        let threads = if threads == 0 { cores } else { threads.min(cores) }.min(which.len());
         let band = which.len().div_ceil(threads);
         let mut cells = vec![None; columns * which.len()];
-        std::thread::scope(|scope| {
-            for (index, out) in cells.chunks_mut(band * columns).enumerate() {
-                scope.spawn(move || {
-                    for (at, slot) in out.iter_mut().enumerate() {
-                        let row = which[index * band + at / columns].min(rows - 1);
-                        let column = at % columns;
-                        let latitude = 90.0 - (row as f64 + 0.5) * 180.0 / rows as f64;
-                        let longitude = -180.0 + (column as f64 + 0.5) * 360.0 / columns as f64;
-                        *slot = Some(self.overview_cell(lap, latitude, longitude));
-                    }
-                });
-            }
+        let asked: Vec<(i32, i32)> = std::thread::scope(|scope| {
+            let parts: Vec<_> = cells
+                .chunks_mut(band * columns)
+                .enumerate()
+                .map(|(index, out)| {
+                    scope.spawn(move || {
+                        let mut asked = Vec::new();
+                        for (at, slot) in out.iter_mut().enumerate() {
+                            let row = which[index * band + at / columns].min(rows - 1);
+                            let column = at % columns;
+                            let (latitude, longitude) = grid_point(columns, rows, row, column);
+                            *slot = Some(if put_off {
+                                let (cell, columns_asked) = self.putting_off_deltas(|| self.overview_cell(lap, latitude, longitude));
+                                asked.extend(columns_asked);
+                                cell
+                            } else {
+                                self.overview_cell(lap, latitude, longitude)
+                            });
+                        }
+                        asked
+                    })
+                })
+                .collect();
+            parts.into_iter().flat_map(|part| part.join().expect("an overview thread")).collect()
         });
-        Some(cells.into_iter().map(|cell| cell.expect("every cell is filled")).collect())
+        Some((cells.into_iter().map(|cell| cell.expect("every cell is filled")).collect(), asked))
+    }
+
+    /// A batch of `planet_overview_rows_on` with its delta questions put off:
+    /// its cells, and what to settle it with (`settled_overview`).
+    pub(super) fn put_off_rows(&self, columns: usize, rows: usize, which: &[usize], threads: usize) -> Option<(Vec<PlanetCell>, PutOff)> {
+        let (cells, asked) = self.overview_rows(columns, rows, which, threads, true)?;
+        Some((cells.clone(), PutOff { rows: which.to_vec(), threads, cells, asked }))
+    }
+
+    /// **The cells of batches put off that a delta changes**, now the great
+    /// rivers are there: `(row, column, cell)`, each the cell
+    /// `planet_overview_rows_on` reads there in that batch. Waits for the
+    /// great rivers if they are still being built.
+    ///
+    /// A batch none of whose asked columns is a delta was already what it
+    /// would have been, and gives nothing: the questions only answered "no"
+    /// early. One with a delta in it is **read again as the batch it was** --
+    /// the same rows on the same threads -- and not cell by cell, because an
+    /// overview cell is not quite the same number read alone as read after
+    /// the cells before it on its thread: the per-thread tiles a cell leaves
+    /// behind move a neighbour's temperature and rain in the fifth decimal
+    /// (measured on the small globe, seed 1337: 30 cells of the 32 768 read
+    /// in the menu's batches differ so from `planet_overview`'s, with no
+    /// delta put off at all). Read again as its batch, a cell is the cell
+    /// the menu read before the rows stopped waiting for the rivers, to the
+    /// bit.
+    pub(super) fn settled_overview(&self, columns: usize, rows: usize, put_off: Vec<PutOff>) -> Vec<(usize, usize, PlanetCell)> {
+        let columns = columns.max(1);
+        let mut settled = Vec::new();
+        for batch in put_off {
+            if !batch.asked.iter().any(|&(gx, gz)| self.in_delta(gx, gz)) {
+                continue;
+            }
+            let Some((again, _)) = self.overview_rows(columns, rows, &batch.rows, batch.threads, false) else {
+                continue;
+            };
+            for (i, (cell, before)) in again.into_iter().zip(&batch.cells).enumerate() {
+                if cell != *before {
+                    settled.push((batch.rows[i / columns], i % columns, cell));
+                }
+            }
+        }
+        settled
+    }
+
+    /// **The overview as the view from orbit reads it while the planet
+    /// forms**: `order`'s rows `batch` at a time, each batch handed to
+    /// `take` as it is read, on `threads()` threads (nought for one a core,
+    /// asked afresh every batch), until `take` answers `false` -- the screen
+    /// is gone -- or every row is read. Answers whether every row was.
+    ///
+    /// **The planet's great rivers are built beside it, on a thread of their
+    /// own, and the rows do not wait for them.** A sea cell asks whether it
+    /// is a delta (`biome_from` -> `in_delta`), which needs the whole river
+    /// network, and the first sea cell of the first row used to build it:
+    /// measured on the Earth-sized globe, seed 4242, the first batch took
+    /// 4.4 s and every later one 70-100 ms -- the coarse planet, a sixteenth
+    /// of the rows, waited four seconds on rivers it cannot even show. Now
+    /// a batch read while the rivers are building has its delta questions
+    /// put off (`WorldGen::putting_off_deltas`), and settled once the rivers
+    /// are there (`Forming::Settled`): one look at the network clears a
+    /// batch none of whose cells is in a delta, and the few batches that
+    /// have one are read again, so **the finished overview is the one the
+    /// menu read before, cell for cell**
+    /// (`the_overview_formed_before_its_rivers_ends_as_the_overview_read_with_them`).
+    /// The rivers built here are the process's (`trunks::shared_drainage`):
+    /// a server laying a world on the same unlaid planet takes them, or
+    /// waits on this build rather than starting its own.
+    ///
+    /// Rejected: **only starting the rivers early**, with the creation
+    /// screen. The rows start with the screen too, so there was no idle time
+    /// to start them in: the first sea cell would still have waited on them.
+    /// And **drawing the coarse pass without deltas and re-reading every sea
+    /// cell after**: two thirds of the cells are sea, and every one of them
+    /// asks; read again whole they would have cost the overview most of
+    /// itself a second time, where one look at the network settles all but
+    /// the batches with a delta in them.
+    pub fn planet_overview_forming(
+        &self,
+        columns: usize,
+        rows: usize,
+        (order, batch): (&[usize], usize),
+        threads: impl Fn() -> usize,
+        mut take: impl FnMut(Forming) -> bool,
+    ) -> bool {
+        if self.lap().is_none() {
+            return false;
+        }
+        // Only a planet of the `Catchments` edition has a network a delta
+        // is read off; every other one answers "no delta" without it.
+        let rivers = self.catchments().then(|| {
+            let gen = self.clone();
+            std::thread::Builder::new()
+                .name("planet rivers".into())
+                .spawn(move || gen.lay_rivers())
+                .expect("a thread for the planet's rivers")
+        });
+        let mut put_off = Vec::new();
+        for rows_now in order.chunks(batch.max(1)) {
+            let built = rivers.as_ref().is_none_or(std::thread::JoinHandle::is_finished);
+            if built && !put_off.is_empty() {
+                let settled = self.settled_overview(columns, rows, std::mem::take(&mut put_off));
+                if !settled.is_empty() && !take(Forming::Settled(settled)) {
+                    return false;
+                }
+            }
+            let threads = threads();
+            let cells = if built {
+                self.planet_overview_rows_on(columns, rows, rows_now, threads)
+            } else {
+                self.put_off_rows(columns, rows, rows_now, threads).map(|(cells, batch)| {
+                    put_off.push(batch);
+                    cells
+                })
+            };
+            let Some(cells) = cells else {
+                return false;
+            };
+            if !take(Forming::Rows(rows_now.to_vec(), cells)) {
+                return false;
+            }
+        }
+        if let Some(rivers) = rivers {
+            let _ = rivers.join();
+        }
+        let settled = self.settled_overview(columns, rows, put_off);
+        settled.is_empty() || take(Forming::Settled(settled))
     }
 
     /// **The great rivers' field at some rows of the overview's grid**, in

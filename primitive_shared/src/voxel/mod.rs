@@ -10,6 +10,7 @@
 //! | `lighting`   | the engine's light, lit by this game's blocks |
 //! | `geometry`   | intersection tests both sides need to agree about |
 //! | `collider`   | this game's blocks as the boxes the engine's sweep walks into |
+//! | `heels`      | the figure behind the eye, kept out of walls as part of the player |
 //! | `dig`        | a rock taken apart a slice at a time: the bite, and where it is kept |
 //! | `drift`      | the snow a cell holds without its id saying so: round a thing, in a hollow |
 //! | `weathering` | boards left out in the rain: wet while it falls, dry again after |
@@ -21,6 +22,7 @@ pub mod block_table;
 pub mod lighting;
 pub mod geometry;
 pub mod collider;
+pub mod heels;
 pub mod dig;
 pub mod drift;
 pub mod weathering;

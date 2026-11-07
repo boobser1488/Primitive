@@ -78,7 +78,7 @@ fn every_face_of_a_hung_good_carries_the_direction_its_winding_points() {
     use primitive_shared::types::{self as t, rack_far_step, Facing};
     let silhouette = |goods: u8| {
         primitive_shared::rack::HANGING[goods as usize].is_some_and(|item| {
-            ![t::BLOCK_HIDE, t::BLOCK_LEATHER, t::BLOCK_RAW_MEAT, t::BLOCK_DRIED_MEAT, t::BLOCK_SALTED_MEAT, t::BLOCK_DRIED_SALTED_MEAT, t::BLOCK_PEAT, t::BLOCK_DRIED_PEAT, t::BLOCK_HAY]
+            ![t::BLOCK_HIDE, t::BLOCK_LEATHER, t::BLOCK_RAW_MEAT, t::BLOCK_DRIED_MEAT, t::BLOCK_SALTED_MEAT, t::BLOCK_DRIED_SALTED_MEAT, t::BLOCK_SMOKED_MEAT, t::BLOCK_PEAT, t::BLOCK_DRIED_PEAT, t::BLOCK_HAY]
                 .contains(&item)
         })
     };

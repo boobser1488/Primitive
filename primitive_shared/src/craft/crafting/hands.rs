@@ -1357,9 +1357,10 @@ pub(super) const ROWS: &[Row] = &[
     // Appended, at the end, for the saddle's reason. Each row's argument is
     // at the module it serves; what is here is what it costs.
     //
-    // **A young cheese**: two bowls of milk and a handful of salt, pressed by
-    // hand, the bowls back. The salt is the price that makes it a choice --
-    // the same handful salts two haunches (`ferment`).
+    // **A young cheese**, as it was first made: two bowls of milk and a
+    // handful of salt, pressed by hand. Retired (`crafting::RETIRED`): a
+    // cheese is set in a barrel with rennet now (`dairy`). Kept for its
+    // index.
     r(281, "press cheese", &[(BLOCK_BOWL_MILK, 2), (BLOCK_SALT, 1)], (BLOCK_CURD, 1))
         .returns(&[(BLOCK_BOWL, 2)]),
 
@@ -1659,4 +1660,17 @@ pub(super) const ROWS: &[Row] = &[
     r(351, "leather shoes", &[(BLOCK_HIDE, 2), (BLOCK_FIBER, 1)], (BLOCK_LEATHER_SHOES, 1)),
     r(352, "quilted jacket", &[(BLOCK_CLOTH, 4), (BLOCK_WOOL, 2), (BLOCK_FIBER, 2)], (BLOCK_QUILTED_JACKET, 1)),
     r(353, "fur mittens", &[(BLOCK_PELT, 1), (BLOCK_SINEW, 1)], (BLOCK_FUR_MITTENS, 1)),
+
+    // ---- the mortar ----
+    //
+    // **A stone pecked hollow with a pebble, and a second pebble for the
+    // pestle** (`mortar`): the first stone-age kitchen tool there is, older
+    // than the pot. Two cobbles because the hollow is pecked out of one and
+    // the other is spent as the hammerstone's anvil and its chips; the
+    // pecking pebble comes back, the pestle stays with the bowl. In the
+    // hands, on the first day: the mortar's worth is in what it is near --
+    // the meadow's herbs, the heath, the bog -- and a mortar that waited for
+    // a workshop would wait for a camp that has already settled.
+    r(356, "stone mortar", &[(BLOCK_COBBLESTONE, 2), (BLOCK_PEBBLE, 2)], (crate::mortar::BLOCK_MORTAR_BOWL, 1))
+        .returns(&[(BLOCK_PEBBLE, 1)]),
 ];

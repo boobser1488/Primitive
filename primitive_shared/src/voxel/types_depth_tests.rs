@@ -120,6 +120,12 @@ fn how_deep_a_block_is_comes_from_the_table_and_not_from_its_id() {
             // like any other skeleton.
             "corpse",
             "remains",
+            // ...and the dairy's four barrels, the water barrel's staves
+            // with milk, curd or whey in them (`dairy`).
+            "barrel_milk",
+            "barrel_rennet",
+            "barrel_curd",
+            "barrel_whey",
             // ...and a pit's cover, an eighth of leaves over a hole, and
             // the salt pan's three states, a tray two eighths deep.
             "pit_cover",

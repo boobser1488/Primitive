@@ -11,8 +11,11 @@
 //! | `tools`     | what a tool is like to use, as against what it can open |
 //! | `clay`      | raw pottery drying before it is fired |
 //! | `ferment`   | what works in a pot by itself: cheese ripening, must turning to wine |
+//! | `dairy`     | milk in a jug and a barrel, set with rennet, the curd salted into cheese |
 //! | `seal`      | a jug stopped with wax, resin or clay, and what the seal keeps |
 //! | `butchery`  | the butcher's table and the cleaver: what a carcass is worth cut on one |
+//! | `mortar`    | the mortar and pestle: what goes in, how many strokes, what comes out |
+//! | `dye`       | the six dyes the mortar makes, and the wool and cloth they colour |
 
 pub mod crafting;
 pub mod discovery;
@@ -22,8 +25,11 @@ pub mod minigame;
 pub mod tools;
 pub mod clay;
 pub mod ferment;
+pub mod dairy;
 pub mod seal;
 pub mod butchery;
+pub mod mortar;
+pub mod dye;
 /// The ladder from bare hands to steel, walked and totalled. Test-only: it is
 /// a measurement of the recipe table, not a part of the game.
 #[cfg(test)]

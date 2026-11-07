@@ -925,7 +925,7 @@ thread_local! {
 
 /// How far from its group's centre anything of a group can reach: the
 /// spread, and the largest island's land and slope past it.
-fn island_group_reach(archipelago: bool) -> f64 {
+pub(super) fn island_group_reach(archipelago: bool) -> f64 {
     let (spread, largest) = if archipelago { (ARCHIPELAGO_SPREAD, ARCHIPELAGO_RADII.1) } else { (0.0, LONE_RADII.1) };
     let land = largest * (1.0 + ISLAND_WOBBLE);
     spread + land + island_slope(largest) + 2.0
