@@ -616,7 +616,7 @@ pub struct ClientSettings {
     #[serde(default)]
     pub mirror_resolution: crate::engine::reflection::MirrorResolution,
     /// Whether ice and worked metal mirror the world (`engine::shine`): the
-    /// row БЛЕСК БЛОКОВ under the reflections. ULTRA's alone of the presets,
+    /// row БЛЕСК БЛОКОВ, last of LIGHT. ULTRA's alone of the presets,
     /// and drawn only at a water step that copies the screen, which the
     /// shine marches (`opt::block_shine_drawn`) -- so never on a phone,
     /// which is never offered that step. Off in a file written before the

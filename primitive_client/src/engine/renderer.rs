@@ -6589,12 +6589,12 @@ impl GraphicsState {
                 //
                 // Straight after the copy, so the ice and the metal mirror
                 // the world it holds and the water is blended over them as
-                // over the bed. The solid range of the chunks that hold a
-                // shiny picture, near enough to show one (`shine::REACH`),
-                // over their own depth; every other face of them is thrown
-                // away in `fs_shine`'s first instructions. The solid range
-                // and the cut-out one after it, because ice is drawn with the
-                // leaves (`types::is_cutout`); whole, as the mirror draws it:
+                // over the bed. The chunks that hold a shiny picture, near
+                // enough to show one (`shine::REACH`), over their own depth;
+                // every other face of them is thrown away in `fs_shine`'s
+                // first instructions. The solid range and the cut-out one
+                // after it, because ice is drawn with the leaves
+                // (`types::is_cutout`); whole, as the mirror draws it:
                 // the faces the eye's groups leave out are culled anyway, and
                 // the chunks are few.
                 if let Some(shine) = self.shine_pipeline.as_ref().filter(|_| !params.speck_hunt) {

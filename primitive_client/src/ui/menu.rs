@@ -962,9 +962,12 @@ pub enum Setting {
     /// phone is never offered the mirror (`Reflections::offered`).
     ReflectionResolution,
     /// Whether ice and worked metal mirror the world (`engine::shine`): on
-    /// or off. Under the reflections' two rows, since it marches the very
-    /// copy of the screen the water does -- and greyed, saying so, while the
-    /// water's step copies none (on a phone always).
+    /// or off. Last of LIGHT, under the sun: it was put under the water's
+    /// reflections first, which it shares a copy of the screen with, and
+    /// DETAIL then held twelve rows where a desktop shows eleven
+    /// (`every_page_fits_a_desktop_without_scrolling`). Greyed, and saying
+    /// it needs the reflections' SCREEN step, while the water's step copies
+    /// no screen (on a phone always).
     BlockShine,
     /// How much a planet's horizon bends for the eye (`engine::curvature`).
     /// With the distance rows below it, because the curve is a thing seen
@@ -1075,6 +1078,7 @@ impl Setting {
         Setting::PlantShadows,
         Setting::FireShadows,
         Setting::SunEffects,
+        Setting::BlockShine,
         // DETAIL
         Setting::TransparentLeaves,
         Setting::DetailDistance,
@@ -1084,7 +1088,6 @@ impl Setting {
         Setting::HeatHaze,
         Setting::WaterReflections,
         Setting::ReflectionResolution,
-        Setting::BlockShine,
         Setting::Curvature,
         Setting::LodDistance,
         Setting::LodQuality,
@@ -1810,13 +1813,17 @@ impl SettingsTab {
             // Nine: LIGHTING is the first row of LIGHT, not the last of
             // GRAPHICS -- the cut was one row late and showed it there.
             SettingsTab::Graphics => (11, 21),
-            SettingsTab::Light => (21, 28),
-            // Eleven, with the mirror's resolution under the reflections.
-            SettingsTab::Detail => (28, 39),
-            SettingsTab::Sound => (39, 41),
+            // Eight, the blocks' shine last.
+            SettingsTab::Light => (21, 29),
+            // Eleven, with the mirror's resolution under the reflections. A
+            // row added to `ALL` moves every cut after it: the shine's first
+            // build showed SIMPLIFICATION on the SOUND page and lost MUSIC
+            // off its end.
+            SettingsTab::Detail => (29, 40),
+            SettingsTab::Sound => (40, 42),
             // The developer console's row is the last of `ALL`, and a
             // phone stops one short of it: see `Setting::DevConsole`.
-            SettingsTab::Controls => (41, if crate::console::available() { 43 } else { 42 }),
+            SettingsTab::Controls => (42, if crate::console::available() { 44 } else { 43 }),
         };
         &Setting::ALL[from..to]
     }

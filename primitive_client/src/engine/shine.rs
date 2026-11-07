@@ -38,8 +38,25 @@
 //!   but a range is a split of the solid pass's sections and direction
 //!   groups (`solid_groups`, `engine::sections`), the densest bookkeeping
 //!   the mesher has, for faces a world has a handful of. Drawing the solid
-//!   range of the few chunks that hold one is the same picture at the price
-//!   of their vertices once more, and nothing else moves.
+//!   and cut-out ranges of the few chunks that hold one is the same picture
+//!   at the price of their vertices once more, and nothing else moves.
+//!
+//! **A frozen lake was missed at first**: the flag and the draw covered the
+//! solid range, and ice is drawn with the leaves (`types::is_cutout`, its
+//! opacity of two lets light through) -- the frozen pond of
+//! `a_chunk_with_ice_in_it_is_marked_to_shine_and_one_of_stone_is_not` came
+//! out unmarked. Both reach to `leaf_end` now.
+//!
+//! **Priced on the GTX 1050 Ti** (`frame_bench`, `FRAME_BENCH_PRESET=ultra`,
+//! 1920x1080, interleaved pairs with `PRIMITIVE_OPT_BLOCK_SHINE=0` and `=1`,
+//! 2026-11-07): with nothing shiny in view (the oak wood) the water stage,
+//! where the shine is drawn, read 0.391 and 0.392 ms -- nothing. With every
+//! terrain layer made to shine (`FRAME_BENCH_SHINY=all`, every face of every
+//! chunk in `REACH` marched, which no world can reach) it read 2.77 ms
+//! against 0.39, twice: **about 2.4 ms for a screen that is all mirror**,
+//! and a frozen lake costs its share of the screen of that. The march is
+//! the price, not the second draw of the chunks: the same chunks drawn with
+//! only a few faces shining cost a tenth of a millisecond.
 //!
 //! **Off costs nothing**: the shader is the file's own text, byte for byte
 //! (`specialise` hands it back borrowed), no pipeline is made and nothing is
@@ -199,7 +216,8 @@ pub const REACH: f32 = 96.0;
 /// **The shine's pipeline**: `vs_main` and `fs_shine` over the water's layout
 /// -- the terrain's globals, the atlas as the split lays it out, and the
 /// reflection's pictures -- blended over the face it shines on, testing
-/// `LessEqual` against the depth the solid pass laid and writing none.
+/// `LessEqual` against the depth the solid and cut-out passes laid and
+/// writing none.
 ///
 /// The water's layout and not one of its own: the shine reads the same
 /// three pictures the water does, and on GLES that is eight arrays of the

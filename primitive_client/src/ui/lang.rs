@@ -2617,9 +2617,9 @@ pub const STRINGS: &[Line] = &[
     Line { msg: Msg::MirrorHalf,    en: "HALF",    simple: "SOFT",     ru: "ПОЛОВИНА", pl: "POŁOWA" },
     Line { msg: Msg::MirrorFull,    en: "FULL",    simple: "SHARP",    ru: "ПОЛНОЕ",   pl: "PEŁNA" },
     Line { msg: Msg::BlockShine, en: "BLOCK SHINE", simple: "ICE AND METAL SHOW THE WORLD", ru: "БЛЕСК БЛОКОВ", pl: "POŁYSK BLOKÓW" },
-    // Short, because it stands where ON stands; SCREEN is the step of the
-    // reflections' row one up, named as that row names it.
-    Line { msg: Msg::BlockShineNeedsScreen, en: "NEEDS SCREEN", simple: "NEEDS SCREEN", ru: "НУЖЕН ЭКРАН", pl: "WYMAGA EKRANU" },
+    // Where ON stands, so short; but the row it waits on is on another page
+    // (DETAIL), so it names that row and its step, SCREEN, as they are named.
+    Line { msg: Msg::BlockShineNeedsScreen, en: "NEEDS REFLECTIONS: SCREEN", simple: "NEEDS WATER SHOWING THE SCREEN", ru: "НУЖНЫ ОТРАЖЕНИЯ: ЭКРАН", pl: "WYMAGA ODBIĆ: EKRAN" },
     Line { msg: Msg::WindGentle,   en: "GENTLE", simple: "A LITTLE",  ru: "СЛАБЫЙ",  pl: "SŁABY" },
     Line { msg: Msg::WindFull,     en: "FULL",   simple: "AS IT BLOWS", ru: "ПОЛНЫЙ", pl: "PEŁNY" },
     Line { msg: Msg::FishingStruckTooSoon, en: "too soon: it was only nibbling", simple: "too early - the fish was only nibbling", ru: "рано: рыба только трогала наживку", pl: "za wcześnie: ryba tylko skubała" },

@@ -43,8 +43,8 @@
 //! across the loaded world; `FRAME_BENCH_ANIMAL=1` has an animal moving in
 //! the world on every frame (`Scene::entities_moved`), which is what retakes
 //! the shadow picture for it. `[gpu] worst` is the slowest frame's GPU time,
-//! the one a player feels as the jump. `FRAME_BENCH_SHINY=grass` prices the
-//! block shine (`engine::shine`) at its dearest: every grass face shining.
+//! the one a player feels as the jump. `FRAME_BENCH_SHINY=all` prices the
+//! block shine (`engine::shine`) at its dearest: every face shining.
 
 use super::*;
 use crate::engine::mesh::{build_mesh, MeshBuffers, Neighbourhood};
@@ -197,19 +197,29 @@ fn frame_bench() {
         year: crate::engine::opt::seasons().then(|| crate::engine::year::YearKey::at(world_days)),
     };
     let mut layers = graphics.textures.face_layers();
-    // **`FRAME_BENCH_SHINY=grass|stone`: that block's faces shine as ice
+    // **`FRAME_BENCH_SHINY=grass|stone|all`: that block's faces shine as ice
     // does** (`engine::shine`), for the shine's price where it is dearest --
     // the ground of the whole loaded world drawn again and marched, where a
     // real world shines on a frozen lake or a few plates. An upper bound, and
     // named as one.
+    // `=all` is every terrain layer: every face of every chunk in reach
+    // marched, the ceiling no world can reach -- a meadow's tops wear the
+    // year's turn of the grass, not the grass's own layer, so `grass` alone
+    // prices less than it says.
     if let Some(block) = std::env::var("FRAME_BENCH_SHINY").ok().and_then(|name| match name.trim() {
-        "grass" => Some(primitive_shared::types::BLOCK_GRASS),
-        "stone" => Some(primitive_shared::types::BLOCK_STONE),
+        "grass" => Some(Some(primitive_shared::types::BLOCK_GRASS)),
+        "stone" => Some(Some(primitive_shared::types::BLOCK_STONE)),
+        "all" => Some(None),
         _ => None,
     }) {
         let mut table = crate::engine::shine::published();
-        for face in [crate::engine::texture::FACE_TOP, crate::engine::texture::FACE_EAST] {
-            let layer = layers.layer_for_face(block, face);
+        let wanted: Vec<u32> = match block {
+            Some(block) => [crate::engine::texture::FACE_TOP, crate::engine::texture::FACE_EAST]
+                .map(|face| layers.layer_for_face(block, face))
+                .to_vec(),
+            None => (1..crate::engine::mesh::MAX_TEXTURE_LAYERS).collect(),
+        };
+        for layer in wanted {
             if !table.iter().any(|(at, _)| *at == layer) {
                 table.push((layer, crate::engine::shine::ICE));
             }
@@ -218,7 +228,7 @@ fn frame_bench() {
         crate::engine::shine::publish(table);
         layers = layers.shining_for_test(&shiny);
         graphics.rebuild_look();
-        println!("[bench] {block} shines as ice: layers {shiny:?}");
+        println!("[bench] {block:?} shines as ice: {} layers", shiny.len());
     }
     let mut cache = Neighbourhood::default();
     let (mut fill_ms, mut build_ms, mut upload_ms) = (Vec::new(), Vec::new(), Vec::new());
