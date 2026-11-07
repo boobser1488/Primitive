@@ -1288,6 +1288,126 @@ fn a_cache_with_no_spare_texture_or_no_word_of_the_movers_plans_no_strips() {
     }
 }
 
+/// A cache with a near spare beside the spare, as `render` keeps it on
+/// ULTRA.
+fn near_spare_cache() -> ShadowCache {
+    let mut cache = spare_cache();
+    cache.set_near_spare(true);
+    cache
+}
+
+#[test]
+fn with_a_near_spare_every_swap_brings_the_near_picture_and_it_is_the_one_a_whole_retake_would_place() {
+    // **The near picture is no longer retaken whole on the swap frame**:
+    // "остался скачок ближней картины на кадре подмены" -- 10-12 ms, the
+    // worst frame left. Standing still, every swap brings its near picture,
+    // drawn a strip a frame in step with the main strips, and the near
+    // camera it gives is the one a whole retake would have laid out, to the
+    // bit.
+    let (origin, eye) = (Vec3::new(1_000_000.0, 0.0, 1_000_000.0), DVec3::new(1_000_008.5, 72.0, 1_000_008.5));
+    let eye_relative = (eye - origin.as_dvec3()).as_vec3();
+    let mut cache = near_spare_cache();
+    let (mut kept, mut retaken) = (NearCache::default(), NearCache::default());
+    let (mut swaps, mut brought, mut most) = (0, 0, 0);
+    for frame in 0..1200 {
+        let plan = cache.plan(sun_after(frame, 60.0), eye, origin, 192.0, 8192, 1.0, false, f64::from(frame) / 60.0);
+        if let Some(near) = plan.spare.as_ref().and_then(|spare| spare.near.as_ref()) {
+            most = most.max(near.pieces.len());
+        }
+        if let Some(swap) = &plan.near_swap {
+            kept.adopt(swap);
+            assert!(swap.patches.is_empty(), "frame {frame}: nothing changed, and the near swap patched {:?}", swap.patches);
+        }
+        let a = kept.plan(&plan.view, plan.redraw || (plan.swapped && plan.near_swap.is_none()), eye_relative, 8192).expect("a near picture");
+        let b = retaken.plan(&plan.view, plan.redraw || plan.swapped, eye_relative, 8192).expect("a near picture");
+        assert_eq!(a.view.view_proj, b.view.view_proj, "frame {frame}: the near spare's picture is not the whole retake's");
+        assert_eq!(a.uniform, b.uniform, "frame {frame}: the receivers would read the near spare elsewhere");
+        if plan.swapped {
+            swaps += 1;
+            brought += u32::from(plan.near_swap.is_some());
+            assert!(!a.redraw, "frame {frame}: the near picture was retaken whole on a swap that brought it");
+        }
+    }
+    assert!(swaps >= 75, "twenty seconds of sun swapped in {swaps} spares");
+    assert_eq!(brought, swaps, "only {brought} of {swaps} swaps brought their near picture");
+    assert_eq!(most, 1, "at sixty frames a second a frame drew {most} near strips");
+}
+
+#[test]
+fn a_chunk_changed_under_a_near_strip_already_drawn_comes_in_with_the_near_swap() {
+    // The main spare's list does not hold it: a near strip is not the main
+    // strip of the same number, and a chunk twenty blocks north of the eye
+    // is in the third near strip and the fourth main one.
+    let (origin, eye) = (Vec3::ZERO, DVec3::new(8.0, 70.0, 8.0));
+    let mut cache = near_spare_cache();
+    let mut frame = 0;
+    let plan_at = |cache: &mut ShadowCache, frame: u32| {
+        cache.plan(sun_after(frame, 60.0), eye, origin, 192.0, 8192, 1.0, false, f64::from(frame) / 60.0)
+    };
+    let near_pieces = |cache: &ShadowCache| cache.spare.as_ref().and_then(|spare| spare.near.as_ref()).map_or(0, |near| near.pieces);
+    while !(3..SPARE_PIECES).contains(&near_pieces(&cache)) {
+        plan_at(&mut cache, frame);
+        frame += 1;
+        assert!(frame < 600, "no near spare was ever part drawn");
+    }
+    let north = (DVec3::new(4.0, 68.0, -12.0), DVec3::new(6.0, 72.0, -10.0));
+    cache.touch(north.0, north.1);
+    loop {
+        let plan = plan_at(&mut cache, frame);
+        frame += 1;
+        assert!(!plan.redraw, "frame {frame}: one chunk retook the whole picture");
+        if plan.swapped {
+            assert!(plan.patches.is_empty(), "the main swap patched {:?}, from a chunk under none of its strips", plan.patches);
+            let swap = plan.near_swap.expect("the near picture came in with the swap");
+            assert_eq!(swap.patches.len(), 1, "the near swap patched {:?}", swap.patches);
+            // North of the eye is up in the picture.
+            assert!(swap.patches[0][1] > 0.25, "the near swap patched {:?}, south of the eye", swap.patches[0]);
+            break;
+        }
+        assert!(frame < 600, "the spare never came in");
+    }
+}
+
+#[test]
+fn a_near_spare_left_by_the_eye_is_placed_again_and_one_not_finished_is_no_swap_of_it() {
+    // Walking at a gallop -- fifteen blocks a second -- the eye leaves a
+    // near spare's centre before its strips are done. It is placed again
+    // round the eye, and a swap that finds it unfinished brings the main
+    // picture alone, which retakes the near one whole as before: never a
+    // near picture the eye is not inside.
+    let origin = Vec3::ZERO;
+    let mut cache = near_spare_cache();
+    let mut near = NearCache::default();
+    let (mut swaps, mut brought) = (0, 0);
+    for frame in 0..1200u32 {
+        let eye = DVec3::new(8.0 + 15.0 * f64::from(frame) / 60.0, 70.0, 8.0);
+        let eye_relative = (eye - origin.as_dvec3()).as_vec3();
+        let plan = cache.plan(sun_after(frame, 60.0), eye, origin, 192.0, 8192, 1.0, false, f64::from(frame) / 60.0);
+        if let Some(swap) = &plan.near_swap {
+            near.adopt(swap);
+        }
+        let main_redrawn = plan.redraw || (plan.swapped && plan.near_swap.is_none());
+        near.plan(&plan.view, main_redrawn, eye_relative, 8192).expect("a near picture");
+        let drawn = near.drawn.expect("a near picture");
+        assert!(drawn.off(&plan.view, eye_relative) <= NEAR_RECENTRE, "frame {frame}: the eye is off its near picture");
+        swaps += u32::from(plan.swapped);
+        brought += u32::from(plan.near_swap.is_some());
+    }
+    assert!(swaps >= 40, "twenty seconds of galloping swapped in only {swaps} spares");
+    assert!(brought * 2 >= swaps, "only {brought} of {swaps} swaps brought their near picture at a gallop");
+}
+
+#[test]
+fn a_cache_with_no_near_spare_texture_plans_no_near_strips_and_brings_no_near_picture() {
+    let (origin, eye) = (Vec3::ZERO, DVec3::new(8.0, 70.0, 8.0));
+    let mut cache = spare_cache();
+    for frame in 0..600 {
+        let plan = cache.plan(sun_after(frame, 60.0), eye, origin, 192.0, 8192, 1.0, false, f64::from(frame) / 60.0);
+        assert!(plan.near_swap.is_none(), "frame {frame}: a cache with no near spare brought one");
+        assert!(plan.spare.as_ref().is_none_or(|spare| spare.near.is_none()), "frame {frame}: and planned its strips");
+    }
+}
+
 #[test]
 fn the_spare_s_strips_cover_the_picture_row_for_row_with_no_gap_and_no_overlap() {
     for resolution in [4096, 8192] {

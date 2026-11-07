@@ -282,7 +282,7 @@ fn var(name: &str) -> Option<String> {
 /// restart" for by name rather than "no such switch".
 pub const NAMES: &[&str] = &[
     "ANISO", "BLOCK_SHADE", "CHEAP_LIGHT", "CLOUDS", "CLOUD_SCALE", "CLOUD_TEMPORAL", "CROWN_INSIDES", "CUTOUT_PREPASS", "DEPTH16", "DRIFT_LIT",
-    "ENTITY_WATCH", "GRADE", "GROUND", "HAZE", "HOLLOW_ROCK", "LOD", "MIP_BIAS", "NO_FOG", "NO_LIGHT",
+    "ENTITY_WATCH", "GRADE", "GROUND", "HAZE", "HOLLOW_ROCK", "LOD", "MIP_BIAS", "NEAR_SPARE", "NO_FOG", "NO_LIGHT",
     "NO_MOTTLE", "NO_TEXTURE", "OWN_FIGURE_NEAR", "READOUT_EVERY_FRAME", "RESOLUTION", "SEASONS",
     "SECTION_CULL", "SHADOW_PATCHES", "SHELL_SHADOWS", "SMOOTH_LEAF_SHADOW", "SNOWED_TURF", "SUN", "SUN_CURSOR", "SUN_FORCE", "SUN_SPARE", "TRILINEAR",
     "TURF_LIPS", "TWIGS", "VIEW", "WATER", "WATER_LOOK",
@@ -927,6 +927,22 @@ pub fn sun_spare() -> bool {
     *ON.get_or_init(|| flag_or("PRIMITIVE_OPT_SUN_SPARE", true))
 }
 
+/// **Whether the near picture of the sun's next step is taken ahead too**,
+/// into a spare of its own beside the main one's (`shadow::ShadowCache`,
+/// "The near picture, taken ahead"): `PRIMITIVE_OPT_NEAR_SPARE=0` is the
+/// near picture retaken whole on the frame the spare is swapped in, as the
+/// main spare first had it, and no second near texture made. Its own
+/// switch rather than a second meaning of `SUN_SPARE`, because the
+/// before-and-after it was measured by is *the main spare without the near
+/// one* against both -- from one binary, which `SUN_SPARE=0` cannot give.
+/// Nothing without `SUN_SPARE`: the near spare is placed in the main
+/// spare's axes and has nothing to be placed in otherwise. Read once, for
+/// the reason `sun_spare` is.
+pub fn near_spare() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| flag_or("PRIMITIVE_OPT_NEAR_SPARE", true))
+}
+
 /// **Whether a crown built as a shell casts as the solid it is drawn as**
 /// (`renderer::ShadowPass`): `PRIMITIVE_OPT_SHELL_SHADOWS=0` cuts its leaves
 /// out in the sun's picture as before, through its hollow inside.
@@ -1457,6 +1473,7 @@ pub fn announce() {
         (!shadow_patches(), "no-shadow-patches"),
         (!shell_shadows(), "no-shell-shadows"),
         (!sun_spare(), "no-sun-spare"),
+        (!near_spare(), "no-near-spare"),
         (hollow_rock(), "hollow-rock"),
         (smooth_leaf_shadow(), "smooth-leaf-shadow"),
         (near_raw_shadow(), "near-raw-shadow"),

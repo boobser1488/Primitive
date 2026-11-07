@@ -1743,6 +1743,11 @@ pub struct GraphicsState {
     /// in the frame the picture's own patches are, through another camera.
     spare_globals_buffer: wgpu::Buffer,
     spare_globals_bind_group: wgpu::BindGroup,
+    /// ...and for the strips of its near picture (`shadow::ShadowCache`,
+    /// "The near picture, taken ahead"), drawn in the same frame through
+    /// a third camera.
+    near_spare_globals_buffer: wgpu::Buffer,
+    near_spare_globals_bind_group: wgpu::BindGroup,
     /// Which shadows the player asked for. Off, Hard and Soft share one map
     /// and differ by a uniform, so only turning them on or off rebuilds
     /// anything. See `shadow::Mode`.
@@ -2865,6 +2870,17 @@ impl GraphicsState {
             layout: &globals_bind_group_layout,
             entries: &[wgpu::BindGroupEntry { binding: 0, resource: spare_globals_buffer.as_entire_binding() }],
         });
+        let near_spare_globals_buffer = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("near spare shadow globals"),
+            size: std::mem::size_of::<Globals>() as u64,
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        let near_spare_globals_bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("near spare shadow globals bind group"),
+            layout: &globals_bind_group_layout,
+            entries: &[wgpu::BindGroupEntry { binding: 0, resource: near_spare_globals_buffer.as_entire_binding() }],
+        });
 
         let textures = TextureManager::load(&device, &queue, assets_dir, anisotropy)?;
 
@@ -3274,6 +3290,8 @@ impl GraphicsState {
             near_globals_bind_group,
             spare_globals_buffer,
             spare_globals_bind_group,
+            near_spare_globals_buffer,
+            near_spare_globals_bind_group,
             shadow_mode: Default::default(),
             plant_shadows: Default::default(),
             shadow_radius: crate::engine::shadow::RADIUS,
@@ -4004,6 +4022,30 @@ impl ShadowPass<'_> {
         self.draw_into(encoder, spare, Target::Spare, Some(spare_globals), pieces, centre, origin, None, None, timestamps)
     }
 
+    /// **Strips of the next step's near picture**, into the near spare
+    /// (`shadow::ShadowCache`, "The near picture, taken ahead"), through
+    /// `near_globals` -- the frame's globals with its camera. Without the
+    /// moving casters, for the reason [`draw_spare`](Self::draw_spare)
+    /// gives; `eye` is the eye it was placed round, the same for every
+    /// strip, which the casters below the lowest receiver are culled by.
+    /// Never whole, so the near picture's indirect list is never touched.
+    #[allow(clippy::too_many_arguments)]
+    pub fn draw_near_spare(
+        &self,
+        encoder: &mut wgpu::CommandEncoder,
+        near: &crate::engine::shadow::LightView,
+        near_globals: &wgpu::BindGroup,
+        pieces: &[[f32; 4]],
+        eye: Vec3,
+        origin: Vec3,
+        timestamps: Option<wgpu::RenderPassTimestampWrites<'_>>,
+    ) -> u32 {
+        if pieces.is_empty() || self.map.spare.as_ref().is_none_or(|spare| spare.near.is_none()) {
+            return 0;
+        }
+        self.draw_into(encoder, near, Target::NearSpare, Some(near_globals), pieces, eye, origin, None, None, timestamps)
+    }
+
     #[allow(clippy::too_many_arguments)]
     fn draw_into(
         &self,
@@ -4020,13 +4062,17 @@ impl ShadowPass<'_> {
     ) -> u32 {
         use primitive_shared::types::{CHUNK_SIZE_X, CHUNK_SIZE_Z};
         let map = self.map;
-        let near = target == Target::Near;
+        let near = target.is_near();
         let globals = own_globals.unwrap_or(self.globals);
-        let (offsets_buffer, indirect_buffer) = match (target, &map.spare) {
-            (Target::Near, _) => (&map.near_offsets, &map.near_indirect),
-            // The spare is only ever drawn in strips (`draw_spare`), which
-            // draw a call at a time and never write the indirect list.
-            (Target::Spare, Some(spare)) => (&spare.offsets, &map.indirect),
+        let near_spare = map.spare.as_ref().and_then(|spare| spare.near.as_ref());
+        let (offsets_buffer, indirect_buffer) = match (target, &map.spare, near_spare) {
+            (Target::Near, _, _) => (&map.near_offsets, &map.near_indirect),
+            // The spares are only ever drawn in strips (`draw_spare`,
+            // `draw_near_spare`), which draw a call at a time and never
+            // write the indirect list.
+            (Target::Spare, Some(spare), _) => (&spare.offsets, &map.indirect),
+            (Target::NearSpare, _, Some(near)) => (&near.offsets, &map.near_indirect),
+            (Target::NearSpare, _, None) => (&map.near_offsets, &map.near_indirect),
             _ => (&map.offsets, &map.indirect),
         };
 
@@ -5089,6 +5135,9 @@ impl GraphicsState {
             self.shadow_cache.movers(&world);
         }
         self.shadow_cache.set_spare(self.shadows.as_ref().is_some_and(|map| map.spare.is_some()));
+        self.shadow_cache.set_near_spare(
+            self.shadows.as_ref().and_then(|map| map.spare.as_ref()).is_some_and(|spare| spare.near.is_some()),
+        );
         let shadow_plan = match resolution {
             Some(resolution) if strength > 0.0 => Some(self.shadow_cache.plan(
                 params.sun_direction,
@@ -5140,6 +5189,17 @@ impl GraphicsState {
         if let (true, Some(map)) = (shadow_swapped, self.shadows.as_mut()) {
             map.swap_spare();
         }
+        // ...and its near picture with it, where that was taken ahead too
+        // (`ShadowCache`, "The near picture, taken ahead"): the near cache
+        // takes the spare's centre, and is patched below where the main
+        // picture is. Only with the parts on -- the movers come into it as
+        // parts, and a near spare without them would have no animals.
+        let near_swap = shadow_plan.as_mut().and_then(|plan| plan.near_swap.take()).filter(|_| shadow_swapped && patches_on);
+        if let (Some(swap), Some(map)) = (&near_swap, self.shadows.as_mut()) {
+            map.swap_near_spare();
+            self.near_cache.adopt(swap);
+        }
+        let near_swapped = near_swap.is_some();
         let spare_plan = shadow_plan.as_mut().and_then(|plan| plan.spare.take());
         let light = shadow_plan.as_ref().map(|plan| plan.view);
         let shadow_whole = shadow_plan.as_ref().is_some_and(|plan| plan.redraw);
@@ -5173,12 +5233,20 @@ impl GraphicsState {
                 let plan = self.near_cache.plan(
                     light,
                     // A swapped-in picture is a new step, and the near
-                    // picture is laid out in its axes: whole, as on any step.
-                    shadow_whole || shadow_swapped || (shadow_drawn && !patches_on) || (for_figure && figure_parts.is_none()),
+                    // picture is laid out in its axes: whole, as on any step
+                    // -- unless its own spare came in with it.
+                    shadow_whole
+                        || (shadow_swapped && !near_swapped)
+                        || (shadow_drawn && !patches_on)
+                        || (for_figure && figure_parts.is_none()),
                     camera_rel,
                     map.resolution,
                 );
-                if let Some(near) = plan.as_ref().filter(|near| !near.redraw && patches_on && (for_figure || shadow_drawn)) {
+                if let Some(near) =
+                    plan.as_ref().filter(|near| !near.redraw && patches_on && (for_figure || shadow_drawn || near_swapped))
+                {
+                    // What changed under the near spare's own strips.
+                    near_patches.extend(near_swap.iter().flat_map(|swap| swap.patches.iter().copied()));
                     let [scale, x, y, _] = near.uniform[0];
                     near_patches.extend(
                         shadow_patches
@@ -5388,17 +5456,28 @@ impl GraphicsState {
         // A spare swapped in counts: it is a new picture of the sun, which
         // is what the count is asked about, though no one frame paid for it.
         self.shadow_pictures.0 += u32::from(shadow_whole || shadow_swapped);
-        self.shadow_pictures.1 += u32::from(near_plan.as_ref().is_some_and(|near| near.redraw));
+        self.shadow_pictures.1 += u32::from(near_swapped || near_plan.as_ref().is_some_and(|near| near.redraw));
         // The next step's strips read the same globals through its camera:
         // a copy, as for the near picture.
-        let spare_drawn = match (&spare_plan, self.shadows.is_some()) {
+        let (spare_strips, near_spare_strips) = match (&spare_plan, self.shadows.is_some()) {
             (Some(spare), true) => {
-                let spare_globals = Globals { shadow_view_proj: spare.view.view_proj.to_cols_array_2d(), ..globals };
-                self.queue.write_buffer(&self.spare_globals_buffer, 0, bytemuck::bytes_of(&spare_globals));
-                true
+                if !spare.pieces.is_empty() {
+                    let spare_globals = Globals { shadow_view_proj: spare.view.view_proj.to_cols_array_2d(), ..globals };
+                    self.queue.write_buffer(&self.spare_globals_buffer, 0, bytemuck::bytes_of(&spare_globals));
+                }
+                // Its near picture's, as the near picture's own are written.
+                let near = spare.near.as_ref().filter(|near| !near.pieces.is_empty());
+                if let Some(near) = near {
+                    let mut weather = globals.weather;
+                    weather[2] = crate::engine::shadow::leaf_shadow_uniform(near.view.texel, self.textures.resolution);
+                    let near_globals = Globals { shadow_view_proj: near.view.view_proj.to_cols_array_2d(), weather, ..globals };
+                    self.queue.write_buffer(&self.near_spare_globals_buffer, 0, bytemuck::bytes_of(&near_globals));
+                }
+                (!spare.pieces.is_empty(), near.is_some())
             }
-            _ => false,
+            _ => (false, false),
         };
+        let spare_drawn = spare_strips || near_spare_strips;
         let near_drawn = match (&near_plan, self.shadows.is_some()) {
             (Some(near), true) if near.redraw || !near_patches.is_empty() => {
                 let mut weather = globals.weather;
@@ -5559,6 +5638,26 @@ impl GraphicsState {
             );
         }
         if let (Some(spare), Some(map), true) = (&spare_plan, &self.shadows, spare_drawn) {
+            // **One `spare` stage for both spares' strips**: the main
+            // strips' pass stamps where it begins and the near strips' pass,
+            // encoded straight after it, where it ends -- or either stamps
+            // both when it is alone. A stage of its own for the near strips
+            // would be another pair of queries and another resolve group
+            // for a pass that only ever runs beside the main one; and left
+            // out of every stage, its time would be in no stage and not in
+            // the frame's total either (`gpu_timing::STAGES`, `spare`).
+            let (main_stamps, near_stamps) = match spare_timestamps {
+                Some(stamps) if spare_strips && near_spare_strips => (
+                    Some(wgpu::RenderPassTimestampWrites {
+                        query_set: stamps.query_set,
+                        beginning_of_pass_write_index: stamps.beginning_of_pass_write_index,
+                        end_of_pass_write_index: None,
+                    }),
+                    Some(wgpu::RenderPassTimestampWrites { beginning_of_pass_write_index: None, ..stamps }),
+                ),
+                Some(stamps) if spare_strips => (Some(stamps), None),
+                stamps => (None, stamps),
+            };
             let pass = ShadowPass {
                 queue: &self.queue,
                 map,
@@ -5579,8 +5678,19 @@ impl GraphicsState {
                 &spare.pieces,
                 spare.centre.as_vec3(),
                 origin,
-                spare_timestamps,
+                main_stamps,
             );
+            if let Some(near) = &spare.near {
+                draw_calls += pass.draw_near_spare(
+                    &mut encoder,
+                    &near.view,
+                    &self.near_spare_globals_bind_group,
+                    &near.pieces,
+                    near.eye.as_vec3(),
+                    origin,
+                    near_stamps,
+                );
+            }
         }
         if let (Some(near), Some(map)) = (&near_drawn, &self.shadows) {
             let pass = ShadowPass {
