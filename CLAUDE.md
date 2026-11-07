@@ -405,6 +405,11 @@ PRIMITIVE_OPT_MIRROR=full         the water's mirror at quarter, half or
                                   whatever the setting says: the mirror
                                   step of the reflections priced on a
                                   phone (`reflection::MirrorResolution`)
+PRIMITIVE_OPT_BLOCK_SHINE=1       ice and worked metal mirror the water's
+                                  copy of the screen whatever the row
+                                  БЛЕСК БЛОКОВ says (`=0` never); only at a
+                                  water step that copies the screen
+                                  (`engine::shine`)
 PRIMITIVE_OPT_SUN_SPARE=0         the sun's step retaken whole on the frame
                                   it comes, as before, and no spare texture
                                   made: the step taken ahead in strips

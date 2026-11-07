@@ -60,6 +60,7 @@
 //! | `PRIMITIVE_OPT_SNOWED_TURF=0` | a turf's side under snow, and an autumn or winter bank, as they were: the summer's green strands hanging from the cut and no cap of snow over the brow (`Turn::Snowed`, `FaceLayers::is_turned_cut`) |
 //! | `PRIMITIVE_OPT_DRIFT_LIT=0` | the snow in a plant's cell lit flat from the cell's own light with no corner occluded, as it was before it took the layer's light and occlusion (`mesh::lit_as_a_block_face`) -- the pale square under a tuft by a rise |
 //! | `PRIMITIVE_OPT_TURF_LIPS=1` | the mat of turf a sixteenth proud over every open cut and the strands a texel thick hanging from it, as before the owner asked for the small cubes along the edges of the blocks to go (`mesh::TurfLip`) |
+//! | `PRIMITIVE_OPT_BLOCK_SHINE=1` | ice and worked metal mirror the screen (`engine::shine`) whatever the row БЛЕСК БЛОКОВ says, or `=0` never -- only at a water step that copies the screen, which the shine marches |
 //! | `PRIMITIVE_OPT_WATER_LOOK=0` | water as it was before it was a surface over a volume: one window looked into and along, the sky at three tenths and nowhere in the alpha (the water lid in shader.wgsl, swapped for `water_before.wgsl`) |
 //! | `PRIMITIVE_OPT_SMOOTH_LEAF_SHADOW=1` | leaf shadows as they were: holes cut by a filtered fetch from the half-size picture, and far casters read where the fragment is rather than at its texel's middle -- the "before" of `shadow::leaf_shadow_level` and `texel_snapped`, the rippled smears under a palm and all |
 //! | `PRIMITIVE_OPT_NEAR_RAW_SHADOW=1` | the near shadow picture read as before: one bilinear compare at the Hard step and Soft's lookups a fifth of a texel apart (`NEAR_LEAST_SPREAD`) -- the stepped edges across the models |
@@ -281,7 +282,7 @@ fn var(name: &str) -> Option<String> {
 /// the developer console's `opt` knows, and what it answers "needs a
 /// restart" for by name rather than "no such switch".
 pub const NAMES: &[&str] = &[
-    "ANISO", "BLOCK_SHADE", "CHEAP_LIGHT", "CLOUDS", "CLOUD_SCALE", "CLOUD_TEMPORAL", "CROWN_INSIDES", "CUTOUT_PREPASS", "DEPTH16", "DRIFT_LIT",
+    "ANISO", "BLOCK_SHADE", "BLOCK_SHINE", "CHEAP_LIGHT", "CLOUDS", "CLOUD_SCALE", "CLOUD_TEMPORAL", "CROWN_INSIDES", "CUTOUT_PREPASS", "DEPTH16", "DRIFT_LIT",
     "ENTITY_WATCH", "GRADE", "GROUND", "HAZE", "HOLLOW_ROCK", "LOD", "MIP_BIAS", "NO_FOG", "NO_LIGHT",
     "NO_MOTTLE", "NO_TEXTURE", "OWN_FIGURE_NEAR", "READOUT_EVERY_FRAME", "RESOLUTION", "SEASONS",
     "SECTION_CULL", "SHADOW_PATCHES", "SHELL_SHADOWS", "SMOOTH_LEAF_SHADOW", "SNOWED_TURF", "SUN", "SUN_CURSOR", "SUN_FORCE", "SUN_SPARE", "TRILINEAR",
@@ -1304,6 +1305,43 @@ pub fn set_mirror_resolution(resolution: crate::engine::reflection::MirrorResolu
     mirror_resolution() != before
 }
 
+/// **Whether ice and worked metal shine** (`engine::shine`), the row БЛЕСК
+/// БЛОКОВ: the fifth thing in this module the player owns, handed over and
+/// held the way `ground_variation` is. `PRIMITIVE_OPT_BLOCK_SHINE=1` turns it
+/// on and `=0` off whatever the settings say -- an instrument, so the shine
+/// can be priced on a machine whose settings say otherwise.
+///
+/// This is what was *asked for*; what is drawn is [`block_shine_drawn`].
+pub fn block_shine() -> bool {
+    match *SHINE_OVERRIDE.get_or_init(|| tristate("PRIMITIVE_OPT_BLOCK_SHINE")) {
+        Some(forced) => forced,
+        None => SHINE.load(std::sync::atomic::Ordering::Relaxed),
+    }
+}
+
+/// **Whether the shine is drawn this frame**: asked for, and the water's
+/// step one that copies the screen (`Reflections::reads_the_screen`) --
+/// the shine marches that copy and has nothing to march without it. Not even
+/// the switch can draw it below the Screen step: there is no picture.
+pub fn block_shine_drawn() -> bool {
+    block_shine() && water_reflections().reads_the_screen()
+}
+
+/// What `PRIMITIVE_OPT_BLOCK_SHINE` says, if it says anything.
+static SHINE_OVERRIDE: OnceLock<Option<bool>> = OnceLock::new();
+
+/// What the settings say, until they say otherwise: off, which is the
+/// shader's own text (`shine::specialise`).
+static SHINE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Hands the setting over, and says whether the shader would come out
+/// different. See `set_block_shade`.
+pub fn set_block_shine(on: bool) -> bool {
+    let before = block_shine_drawn();
+    SHINE.store(on, std::sync::atomic::Ordering::Relaxed);
+    block_shine_drawn() != before
+}
+
 /// **A 16-bit depth buffer in place of the 32-bit float one.**
 ///
 /// Colour and depth are 8 bytes a pixel of tile memory on a tile-based
@@ -1487,6 +1525,8 @@ pub fn announce() {
         // Named only away from half, which is every stock run's mirror.
         (mirror_resolution() == crate::engine::reflection::MirrorResolution::Quarter, "mirror quarter"),
         (mirror_resolution() == crate::engine::reflection::MirrorResolution::Full, "mirror full"),
+        // Named when drawn: off is every stock run but ULTRA's.
+        (block_shine_drawn(), "block shine"),
     ] {
         if set {
             on.push(name.into());

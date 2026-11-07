@@ -11238,6 +11238,12 @@ pub(crate) fn draw_scene_in_water(
     } else {
         chunk_pipeline("fs_cutout", wgpu::BlendState::ALPHA_BLENDING, None, false)
     };
+    // **The shine as the frame draws it** (`engine::shine`), when the shader
+    // handed in carries it -- the tool's caller decides, with
+    // `shine::specialise`, as it decides the reflection step.
+    let shine_pipeline = chunk_source
+        .contains("fn fs_shine(")
+        .then(|| crate::engine::shine::pipeline(device, &chunk_shader, &water_layout, format, multisample));
     // `DRAW_SCENE_CUTOUT_PREPASS=1` draws the whole cut-out the way
     // `render` draws it inside `opt::cutout_prepass`'s line: its depth,
     // then its colour over it. The picture and the timing below both.
@@ -11326,6 +11332,8 @@ pub(crate) fn draw_scene_in_water(
         sprite_end: u32,
         /// As built: `mesh::MeshBuffers::leaves_solid`.
         leaves_solid: bool,
+        /// As built: `mesh::MeshBuffers::shines`.
+        shines: bool,
         total: u32,
     }
     let uploaded: Vec<Uploaded> = meshes
@@ -11364,6 +11372,7 @@ pub(crate) fn draw_scene_in_water(
             },
             sprite_end: mesh.sprite_end,
             leaves_solid: mesh.leaves_solid,
+            shines: mesh.shines,
             total: mesh.indices.len() as u32,
         })
         .collect();
@@ -11708,6 +11717,26 @@ pub(crate) fn draw_scene_in_water(
                     timestamp_writes: None,
                     occlusion_query_set: None,
                 });
+                // The shine, straight after the copy and before the water,
+                // as `render` draws it.
+                if let Some(shine) = &shine_pipeline {
+                    pass.set_pipeline(shine);
+                    pass.set_bind_group(0, &globals_bind, &[]);
+                    pass.set_bind_group(1, &texture_bind, &[]);
+                    pass.set_bind_group(2, &reflection.bind_group, &[]);
+                    let reach = crate::engine::shine::REACH * crate::engine::shine::REACH;
+                    for mesh in uploaded.iter().filter(|mesh| mesh.shines && mesh.distance_squared <= reach) {
+                        // The solid range and the cut-out one, where ice is.
+                        let range = 0..mesh.leaf_end;
+                        if range.is_empty() {
+                            continue;
+                        }
+                        pass.set_vertex_buffer(0, mesh.vertices.slice(..));
+                        pass.set_vertex_buffer(1, mesh.instance.slice(..));
+                        pass.set_index_buffer(mesh.indices.slice(..), wgpu::IndexFormat::Uint32);
+                        pass.draw_indexed(range, 0, 0..1);
+                    }
+                }
             }
             if stage == 1 {
                 if backdrop.is_some() {

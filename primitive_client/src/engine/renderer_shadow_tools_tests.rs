@@ -256,6 +256,7 @@ fn build_scene(
                     twig_from: buffers.twig_from.min(count),
                     sprite_end: buffers.sprite_end.min(count),
                     leaves_solid: buffers.leaves_solid,
+                    shines: buffers.shines,
                     solid_groups: buffers.solid_groups.map(|end| end.min(count)),
                     up_faces_from: buffers.up_faces_from,
                     down_faces_to: buffers.down_faces_to,

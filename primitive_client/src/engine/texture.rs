@@ -190,6 +190,19 @@ pub struct FaceLayers {
     /// one question of a face before it asks the year anything. See
     /// `turns`.
     turning: std::sync::Arc<[u64]>,
+    /// Which layers shine (`engine::shine`), a bit a layer. See `shines`.
+    shiny: std::sync::Arc<[u64]>,
+}
+
+/// A bit a layer, for the tables `FaceLayers` asks one layer of at a time.
+fn shiny_bits(layers: impl Iterator<Item = u32>) -> std::sync::Arc<[u64]> {
+    let mut bits = vec![0u64; crate::engine::mesh::MAX_TEXTURE_LAYERS.div_ceil(64) as usize];
+    for layer in layers {
+        if let Some(word) = bits.get_mut((layer / 64) as usize) {
+            *word |= 1 << (layer % 64);
+        }
+    }
+    std::sync::Arc::from(bits)
 }
 
 /// **The kinds whose top is open ground** -- what the large-scale variation
@@ -1294,6 +1307,7 @@ impl FaceLayers {
             year: std::sync::Arc::from(Vec::new()),
             tones: std::sync::Arc::from(Vec::new()),
             turning: std::sync::Arc::from(Vec::new()),
+            shiny: std::sync::Arc::from(Vec::new()),
         }
         .with_ground()
     }
@@ -1324,6 +1338,7 @@ impl FaceLayers {
             year: std::sync::Arc::from(Vec::new()),
             tones: std::sync::Arc::from(Vec::new()),
             turning: std::sync::Arc::from(Vec::new()),
+            shiny: std::sync::Arc::from(Vec::new()),
         }
         .with_ground()
     }
@@ -1358,6 +1373,7 @@ impl FaceLayers {
             year: std::sync::Arc::from(Vec::new()),
             tones: std::sync::Arc::from(Vec::new()),
             turning: std::sync::Arc::from(Vec::new()),
+            shiny: std::sync::Arc::from(Vec::new()),
         }
         .with_ground()
     }
@@ -1496,6 +1512,39 @@ impl FaceLayers {
             _ => return None,
         };
         Some(self.extra(index)).filter(|&layer| layer != 0)
+    }
+
+    /// **Whether a layer shines** (`engine::shine`): what the mesher asks of
+    /// every solid face to say whether a chunk is drawn again for the shine
+    /// (`MeshBuffers::shines`). Asked of the layer for `is_ground`'s reason.
+    #[inline]
+    pub fn shines(&self, layer: u32) -> bool {
+        let word = (layer / 64) as usize;
+        self.shiny.get(word).is_some_and(|bits| bits & (1 << (layer % 64)) != 0)
+    }
+
+    /// The same table with `layers` shining, for a mesh test that has no
+    /// atlas to find them in.
+    #[cfg(test)]
+    pub fn shining_for_test(mut self, layers: &[u32]) -> Self {
+        self.shiny = shiny_bits(layers.iter().copied());
+        self
+    }
+
+    /// The same table with every face of `block` wearing `layer`, for a tool
+    /// that photographs a picture on a cube no block wears it on -- a metal
+    /// plate as a wall (`block_shine_repro`).
+    #[cfg(test)]
+    pub fn wearing_for_test(mut self, block: BlockId, layer: u32) -> Self {
+        let mut layers = self.layers.to_vec();
+        let kind = primitive_shared::types::block_kind(block) as usize;
+        for face in 0..FACES {
+            if let Some(slot) = layers.get_mut(kind * SLOTS + face) {
+                *slot = layer;
+            }
+        }
+        self.layers = std::sync::Arc::from(layers);
+        self
     }
 
     /// **Whether a layer is the top of open ground**: a meadow, a beach,
@@ -1972,6 +2021,8 @@ pub struct TextureManager {
     /// One layer per block kind that can wear moss; zero for the rest. See
     /// `FaceLayers::mossy`.
     mossy_layers: Vec<u32>,
+    /// The layers that shine, and how (`engine::shine::PICTURES`).
+    shiny_layers: Vec<(u32, crate::engine::shine::Material)>,
 }
 
 impl TextureManager {
@@ -2402,6 +2453,25 @@ impl TextureManager {
         // instead.
         let terrain_layers = images.len() as u32;
         let tones: Vec<[u8; 3]> = images.iter().map(drawn_tone).collect();
+
+        // **Which layers shine** (`engine::shine`), found by the file each
+        // landed from -- under `blocks.toml`'s name or as one of the extras,
+        // which may be the same file in a second layer -- and published for
+        // every compile of the terrain shader that holds no texture manager.
+        let mut shiny_layers: Vec<(u32, crate::engine::shine::Material)> = Vec::new();
+        let named = layer_of_file.iter().map(|(file, &layer)| (file.as_str(), layer));
+        let extras = EXTRA_TEXTURES.iter().zip(&extra_layers).map(|(file, &layer)| (*file, layer));
+        for (file, layer) in named.chain(extras) {
+            if let Some(material) = crate::engine::shine::material_of(file) {
+                if !shiny_layers.iter().any(|(at, _)| *at == layer) {
+                    shiny_layers.push((layer, material));
+                }
+            }
+        }
+        // In layer order, so the generated shader is the same text from one
+        // run to the next whatever order the map walked in.
+        shiny_layers.sort_by_key(|(layer, _)| *layer);
+        crate::engine::shine::publish(shiny_layers.clone());
         anyhow::ensure!(
             terrain_layers <= crate::engine::mesh::MAX_TEXTURE_LAYERS,
             "{terrain_layers} block textures configured, but a block vertex can only \
@@ -2614,7 +2684,13 @@ impl TextureManager {
             mossy_layers,
             year_layers,
             tones,
+            shiny_layers,
         })
+    }
+
+    /// The layers that shine and how (`engine::shine`), in layer order.
+    pub fn shiny_layers(&self) -> &[(u32, crate::engine::shine::Material)] {
+        &self.shiny_layers
     }
 
     /// The picture the sky's cloud layer is drawn from.
@@ -2681,6 +2757,7 @@ impl TextureManager {
             year: self.year_layers.clone().into(),
             tones: self.tones.clone().into(),
             turning: std::sync::Arc::from(Vec::new()),
+            shiny: shiny_bits(self.shiny_layers.iter().map(|(layer, _)| *layer)),
         }
         .with_ground()
     }
