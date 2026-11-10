@@ -26,8 +26,11 @@ fn no_corrections(s: &Scenario) {
 /// A picture of the churn at `cell`, close and from above, the camera put
 /// back after.
 fn photograph(s: &mut Scenario, cell: (i32, i32, i32), name: &str) {
-    let at = DVec3::new(cell.0 as f64 + 0.5, cell.1 as f64 + 0.55, cell.2 as f64 + 0.5);
-    let from = at + DVec3::new(-0.95, 1.05, 0.65);
+    // Aimed at the lid, from far enough over it to look down the hole, where
+    // the milk and the butter are seen (the tub is a block and an eighth
+    // tall and its dasher's handle another half over that).
+    let at = DVec3::new(cell.0 as f64 + 0.5, cell.1 as f64 + 1.0, cell.2 as f64 + 0.5);
+    let from = at + DVec3::new(-0.55, 1.15, 0.8);
     let kept = (s.camera.position, s.camera.yaw, s.camera.pitch);
     let dir = (at - from).as_vec3().normalize();
     s.camera.position = from;

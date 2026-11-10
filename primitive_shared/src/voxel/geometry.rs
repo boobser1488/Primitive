@@ -981,9 +981,9 @@ pub fn model_footprint(block: BlockId) -> Option<((f32, f32), (f32, f32))> {
         // it was a whole cell, and a body stood three sixteenths off the
         // bowl on every side but the one the pestle hangs over.
         crate::mortar::BLOCK_MORTAR_BOWL | crate::mortar::BLOCK_MORTAR_LOADED => (3.0, 3.0, 13.0, 13.0),
-        // The churn's tub (`mesh::churn_block`); the dasher's handle over it
-        // is let off as the pestle is.
-        crate::churn::BLOCK_CHURN | crate::churn::BLOCK_CHURN_FULL => (3.0, 3.0, 13.0, 13.0),
+        // The churn's tub, six out at the foot (`mesh::churn_block`); the
+        // dasher's handle over it is let off as the pestle is.
+        crate::churn::BLOCK_CHURN | crate::churn::BLOCK_CHURN_FULL => (2.0, 2.0, 14.0, 14.0),
         // The spit's pole across the fire, east to west, and the two forked
         // sticks at its ends (`mesh::spit_block`): what a body walking over
         // the fire meets of it.
@@ -1017,10 +1017,11 @@ pub fn model_top(block: BlockId) -> Option<f32> {
         // A mortar's rim, six sixteenths up: what a foot meets of a bowl.
         // The pestle standing over it is let off, as a chair's back is.
         crate::mortar::BLOCK_MORTAR_BOWL | crate::mortar::BLOCK_MORTAR_LOADED => 6.0,
-        // The churn's rim, twelve sixteenths up (`mesh::churn_block`).
-        crate::churn::BLOCK_CHURN | crate::churn::BLOCK_CHURN_FULL => 12.0,
-        // The top of the spit's pole, eleven sixteenths up its cell.
-        crate::spit::BLOCK_SPIT | crate::spit::BLOCK_SPIT_LOADED => 11.0,
+        // The churn's lid, eighteen sixteenths up (`mesh::churn_block`): a
+        // tub a block and an eighth tall.
+        crate::churn::BLOCK_CHURN | crate::churn::BLOCK_CHURN_FULL => 18.0,
+        // The top of the spit's pole, seven sixteenths up its cell.
+        crate::spit::BLOCK_SPIT | crate::spit::BLOCK_SPIT_LOADED => 7.0,
         _ => return None,
     };
     Some(sixteenths / 16.0)

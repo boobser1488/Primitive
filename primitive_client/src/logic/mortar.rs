@@ -336,8 +336,10 @@ fn churned(
     audio.play_at_block(Sfx::Material(Impact::Step, Material::Wood), cell, 0.25 * (1.0 - 0.5 * worked), 0.8 - 0.15 * worked);
 }
 
-/// How far the dasher goes down on a stroke, in cells: most of the tub.
-pub const DASHER_TRAVEL: f32 = 7.0 / 16.0;
+/// How far the dasher goes down on a stroke, in cells: a quarter block,
+/// which is as far as its handle can go and still stand clear of the lid
+/// (`mesh::churn_moving`) -- the handle is seven over the lid at rest.
+pub const DASHER_TRAVEL: f32 = 4.0 / 16.0;
 
 /// **How far down the dasher is `phase` of the way through a stroke** (0
 /// to 1), in cells below where it rests: down to the churn's floor and up

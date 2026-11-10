@@ -23,8 +23,12 @@ fn no_corrections(s: &Scenario) {
 }
 
 fn photograph(s: &mut Scenario, cell: (i32, i32, i32), name: &str) {
-    let at = DVec3::new(cell.0 as f64 + 0.5, cell.1 as f64 + 0.4, cell.2 as f64 + 0.5);
-    let from = at + DVec3::new(-0.7, 0.75, 1.15);
+    // From the south, across the spit's axis, and low enough to have the
+    // fire under it in the picture: the roast is judged by whether the fire
+    // is under its middle, and from a corner the posts' feet and the fire
+    // are in each other's way.
+    let at = DVec3::new(cell.0 as f64 + 0.5, cell.1 as f64 + 0.05, cell.2 as f64 + 0.5);
+    let from = at + DVec3::new(0.0, 0.8, 1.7);
     let kept = (s.camera.position, s.camera.yaw, s.camera.pitch);
     let dir = (at - from).as_vec3().normalize();
     s.camera.position = from;
