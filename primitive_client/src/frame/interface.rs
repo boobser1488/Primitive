@@ -253,6 +253,10 @@ pub fn build(
     let ui_aspect = graphics.aspect();
     let ui_scale = graphics.ui_scale();
     let layout = widgets::Layout::for_screen(ui_aspect, ui_scale);
+    // Where the player put the gauges' panel, before anything asks where it
+    // is (`hud::published_arrangement`): the gauges, the chat and the belt
+    // are laid out from a window's shape alone.
+    hud::publish_arrangement(settings.touch_layout);
     if loading.is_none() {
         // The dark a sleeper's screen goes, first, so the
         // hotbar, the gauges and the thumb controls are all
@@ -512,6 +516,16 @@ pub fn build(
         // what a player is pressing while they turn toward it.
         ui::whistle::build_into(graphics.textures.font, &whistle_marks, ui_aspect, ui_vertices);
 
+        // **The centre dot, for a player who asked for one**
+        // (`hud::centre_dot`): after the HUD's mark, so Tab and an open
+        // screen take it away with the rest (`hud_from` below), and not
+        // under the pause menu, which is not aimed with.
+        if settings.centre_dot && !paused {
+            let mut painter = widgets::Painter::onto(graphics.textures.font, std::mem::take(ui_vertices));
+            hud::centre_dot(&mut painter, layout.physical());
+            *ui_vertices = painter.into_vertices();
+        }
+
         // The thumb controls, over the HUD and under
         // everything that can be opened: a player with
         // their pack open is not steering. Never drawn
@@ -535,9 +549,11 @@ pub fn build(
                 graphics.textures.font,
                 std::mem::take(ui_vertices),
             );
-            hud::touch_controls(&mut painter, touch.layout(), |control| {
+            // As see-through as the player asked (`ClientSettings::
+            // button_opacity`), and pressed where they are whatever that is.
+            hud::touch_controls_faded(&mut painter, touch.layout(), |control| {
                 touch.is_held(control)
-            }, touch.stick_thumb(), settings.language);
+            }, touch.stick_thumb(), settings.language, settings.button_opacity);
             // CHAT held past the whistle's half second says so
             // (`touch::WHISTLE_HOLD`): the word over the button, so a thumb
             // that meant to chat sees why the box did not open.

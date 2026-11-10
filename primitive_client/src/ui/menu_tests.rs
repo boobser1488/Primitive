@@ -537,8 +537,11 @@ fn a_control_dragged_across_the_glass_ends_up_where_it_was_dropped() {
     );
 
     // Carried a long way across the glass -- far enough to change
-    // which corner it is measured from, which is the seam.
-    let to_px = (2712.0 * 0.25, 1220.0 * 0.30);
+    // which corner it is measured from, which is the seam. Lower than the
+    // third of the way down it was dropped at once: the gauges' panel is an
+    // obstacle on this screen now, and its foot reaches there, so a drop
+    // there is a test of the push off the panel rather than of the drag.
+    let to_px = (2712.0 * 0.25, 1220.0 * 0.42);
     let to = widgets::cursor_to_ui((to_px.0 as f64, to_px.1 as f64), (2712, 1220), 1.0);
     menu.set_cursor(Some(to));
     menu.release_control();
@@ -4947,10 +4950,14 @@ fn every_menu_target_on_a_phone_is_at_least_a_finger_and_no_writing_is_under_the
     let mut wrong = Vec::new();
     // As the game is on a phone: a finger is the pointer (`tappable`).
     widgets::pretend_touch(Some(true));
-    for (width, height, density) in [(2712u32, 1220u32, 3.0f32), (1600, 720, 2.0)] {
+    // At the default and at the bottom of INTERFACE SIZE, which shrinks a
+    // phone's menus now (`widgets::phone_share`) and must not shrink a row
+    // under a finger or a word under the floor doing it.
+    let phones = [(2712u32, 1220u32, 3.0f32), (1600, 720, 2.0)];
+    for ((width, height, density), size) in phones.into_iter().flat_map(|phone| [widgets::PHONE_DEFAULT_SIZE, widgets::SMALLEST_SIZE].map(|size| (phone, size))) {
         widgets::pretend_display(density, height);
         let unit = widgets::unit_dp_of(density, height).expect("a density");
-        let layout = widgets::Layout::for_phone(width as f32 / height as f32, widgets::PHONE_DEFAULT_SIZE, unit);
+        let layout = widgets::Layout::for_phone(width as f32 / height as f32, size, unit);
         let mut pages: Vec<(String, Screen, Option<SettingsTab>)> = golden_screens()
             .into_iter()
             .map(|(name, screen)| (name.to_string(), screen, None))
@@ -4971,7 +4978,7 @@ fn every_menu_target_on_a_phone_is_at_least_a_finger_and_no_writing_is_under_the
             for (rect, action) in &menu.hot {
                 let side = layout.dp(rect.width().min(rect.height())).expect("dp");
                 if side + 0.5 < widgets::MIN_TARGET_DP {
-                    wrong.push(format!("{width}x{height}: {name}'s {action:?} is {side:.1} dp across"));
+                    wrong.push(format!("{width}x{height} at {size}: {name}'s {action:?} is {side:.1} dp across"));
                 }
             }
             // The writing on the screens a player opens from the world and
@@ -4982,7 +4989,7 @@ fn every_menu_target_on_a_phone_is_at_least_a_finger_and_no_writing_is_under_the
             let read = name == "main" || name == "paused" || name.starts_with("settings");
             if let Some((smallest, at)) = crate::ui::phone_size_tests::smallest_glyph(&out, font, layout).filter(|_| read) {
                 if smallest + 0.05 < widgets::MIN_CAP_DP {
-                    wrong.push(format!("{width}x{height}: {name} writes with capitals of {smallest:.2} dp at {at:?}"));
+                    wrong.push(format!("{width}x{height} at {size}: {name} writes with capitals of {smallest:.2} dp at {at:?}"));
                 }
             }
         }
@@ -4995,4 +5002,145 @@ fn every_menu_target_on_a_phone_is_at_least_a_finger_and_no_writing_is_under_the
         widgets::MIN_CAP_DP,
         wrong.join("\n")
     );
+}
+
+/// Whether two boxes on the glass, in pixels, are drawn through each other.
+fn boxes_meet(one: &crate::platform::touch::Placed, two: &crate::platform::touch::Placed) -> bool {
+    (one.centre.0 - two.centre.0).abs() < one.half.0 + two.half.0 && (one.centre.1 - two.centre.1).abs() < one.half.1 + two.half.1
+}
+
+/// **The gauges' panel is dragged like a button, and lands clear of every
+/// one**: taken by a thumb on the arrangement screen, carried across the
+/// glass and dropped on JUMP, it is pushed off JUMP rather than drawn under
+/// it -- and the game, reading the arrangement, puts the panel exactly where
+/// the screen showed it. RESET puts it back in its corner.
+#[test]
+fn the_gauges_panel_is_dragged_like_a_button_never_onto_one_and_reset_puts_it_back() {
+    use crate::platform::{TouchId, TouchPhase};
+    const THUMB: TouchId = 9;
+    let scale = 1.5;
+    let mut menu = arranging();
+    let before = menu.gauges_block(scale).expect("the panel is on the screen to move");
+    let controls = menu.placed_controls(scale);
+    let jump = controls
+        .buttons
+        .iter()
+        .position(|b| matches!(b.emits, crate::settings::Emits::Key(crate::platform::Key::Space)))
+        .expect("JUMP");
+    assert!(menu.arranging_touch(THUMB, TouchPhase::Started, on_glass(before.centre), scale), "the panel could not be taken hold of");
+    // Carried there as a finger carries it, a little a frame: the panel
+    // slides until it meets the controls and stays clear of them after.
+    let onto = controls.buttons[jump].centre;
+    for step in 1..=40 {
+        let t = step as f32 / 40.0;
+        let at = (before.centre.0 + (onto.0 - before.centre.0) * t, before.centre.1 + (onto.1 - before.centre.1) * t);
+        assert!(menu.arranging_touch(THUMB, TouchPhase::Moved, on_glass(at), scale));
+    }
+    menu.arranging_touch(THUMB, TouchPhase::Ended, on_glass(onto), scale);
+    assert!(menu.arrangement().gauges.is_some(), "the drag wrote nothing down");
+
+    let after = menu.gauges_block(scale).expect("still on the screen");
+    assert!((after.centre.0 - before.centre.0).abs() > 50.0, "the panel did not move: {:?}", after.centre);
+    let laid = menu.placed_controls(scale);
+    for (slot, button) in laid.buttons.iter().enumerate().filter(|(_, b)| b.shown) {
+        assert!(!boxes_meet(button, &after), "the panel was dropped on button {slot} ({:?})", button.emits);
+    }
+    // The game draws it where the screen did: one function for both.
+    crate::ui::hud::publish_arrangement(menu.arrangement());
+    let aspect = phone().0 as f32 / phone().1 as f32;
+    let drawn = crate::ui::hud::gauges_on_glass(aspect, scale, true).expect("drawn");
+    let (cx, cy) = on_glass(after.centre);
+    assert!((drawn.centre_x() - cx).abs() < 1e-3 && (drawn.centre_y() - cy).abs() < 1e-3, "the game draws the panel at {drawn:?}, the screen at {:?}", (cx, cy));
+    // ...and it is written to the file and read back.
+    let settings = ClientSettings { touch_layout: menu.arrangement(), ..ClientSettings::default() };
+    let read: ClientSettings = toml::from_str(&toml::to_string(&settings).expect("written")).expect("read");
+    assert!(read.touch_layout.same_as(&menu.arrangement()), "the panel's place did not survive the file");
+    crate::ui::hud::publish_arrangement(crate::settings::TouchLayout::default());
+
+    menu.apply(Action::ResetTouchControls);
+    assert_eq!(menu.arrangement().gauges, None, "RESET left the panel where it was dragged");
+}
+
+/// **RESET and DONE stay pressable where the gauges' panel reaches under
+/// them**: the panel in its shipped corner runs under the screen's own
+/// band, and the controls are asked before the buttons -- a thumb on RESET
+/// took hold of the gauges until the band was made to win.
+#[test]
+fn a_thumb_on_reset_over_the_gauges_panel_presses_reset_and_takes_hold_of_nothing() {
+    let fixture = Fixture::new();
+    let scale = 1.5;
+    let mut menu = arranging();
+    let settings = ClientSettings { ui_scale: scale, ..ClientSettings::default() };
+    let ctx = MenuContext { settings: &settings, ..fixture.ctx() };
+    let mut out = Vec::new();
+    menu.build_into(&ctx, &mut out);
+    for wanted in [Action::ResetTouchControls, Action::Back] {
+        let (rect, _) = menu.hot.iter().find(|(_, action)| *action == wanted).cloned().expect("on the screen");
+        assert!(!menu.grab_control((rect.centre_x(), rect.centre_y()), scale), "a thumb on {wanted:?} took hold of a control");
+    }
+}
+
+/// **A button the panel is in the way of is pushed off it**, the other way
+/// round: dragged onto the panel in its corner, a button lands beside it.
+#[test]
+fn a_button_dragged_onto_the_gauges_panel_lands_beside_it() {
+    use crate::platform::{TouchId, TouchPhase};
+    const THUMB: TouchId = 10;
+    let scale = 1.5;
+    let mut menu = arranging();
+    let panel = menu.gauges_block(scale).expect("the panel");
+    let slot = menu.placed_controls(scale).buttons.iter().position(|b| b.shown).expect("a button");
+    let from = menu.placed_controls(scale).buttons[slot].centre;
+    assert!(menu.arranging_touch(THUMB, TouchPhase::Started, on_glass(from), scale));
+    assert!(menu.arranging_touch(THUMB, TouchPhase::Moved, on_glass(panel.centre), scale));
+    menu.arranging_touch(THUMB, TouchPhase::Ended, on_glass(panel.centre), scale);
+    let button = menu.placed_controls(scale).buttons[slot];
+    assert!(!boxes_meet(&button, &menu.gauges_block(scale).expect("the panel")), "the button was dropped on the panel at {:?}", button.centre);
+}
+
+/// **A shipped button is chosen by taking hold of it, and SMALLER and
+/// BIGGER size it** -- the hit area growing with what is drawn, since both
+/// are one placement's -- and REMOVE stays away from it.
+#[test]
+fn a_chosen_button_is_made_bigger_and_smaller_and_a_shipped_one_is_never_removable() {
+    use crate::platform::{TouchId, TouchPhase};
+    const THUMB: TouchId = 11;
+    let scale = 1.5;
+    let fixture = Fixture::new();
+    let mut menu = arranging();
+    let jump = menu
+        .placed_controls(scale)
+        .buttons
+        .iter()
+        .position(|b| matches!(b.emits, crate::settings::Emits::Key(crate::platform::Key::Space)))
+        .expect("JUMP");
+    let at = menu.placed_controls(scale).buttons[jump].centre;
+    assert!(menu.arranging_touch(THUMB, TouchPhase::Started, on_glass(at), scale));
+    menu.arranging_touch(THUMB, TouchPhase::Ended, on_glass(at), scale);
+
+    let ctx = MenuContext { settings: &ClientSettings { ui_scale: scale, ..ClientSettings::default() }, ..fixture.ctx() };
+    let mut out = Vec::new();
+    menu.build_into(&ctx, &mut out);
+    let actions: Vec<Action> = menu.hot.iter().map(|(_, action)| action.clone()).collect();
+    assert!(actions.contains(&Action::TouchButtonBigger) && actions.contains(&Action::TouchButtonSmaller), "no size buttons for a chosen JUMP: {actions:?}");
+    assert!(!actions.contains(&Action::RemoveTouchButton), "REMOVE was offered for a shipped button");
+
+    let was = menu.placed_controls(scale).buttons[jump].half;
+    menu.apply(Action::TouchButtonSmaller);
+    let smaller = menu.placed_controls(scale).buttons[jump].half;
+    assert!(smaller.0 < was.0 && smaller.1 < was.1, "SMALLER left JUMP at {smaller:?} from {was:?}");
+    menu.apply(Action::TouchButtonBigger);
+    menu.apply(Action::TouchButtonBigger);
+    let bigger = menu.placed_controls(scale).buttons[jump];
+    assert!(bigger.half.0 > was.0, "BIGGER left JUMP at {:?} from {was:?}", bigger.half);
+    // ...pressed out to the edge it is drawn at, and no further than reach.
+    let touch = crate::platform::touch::Layout::for_size(crate::platform::Size::new(phone().0, phone().1), menu.arrangement(), scale, false);
+    let placed = touch.buttons[jump];
+    for (dx, dy) in [(-1.0, -1.0), (1.0, -1.0), (-1.0, 1.0), (1.0, 1.0)] {
+        let inside = (placed.centre.0 + dx * (placed.half.0 - 1.0), placed.centre.1 + dy * (placed.half.1 - 1.0));
+        assert_eq!(touch.button_at(inside.0, inside.1), Some(jump), "the corner {inside:?} of the bigger JUMP is not JUMP");
+    }
+    for other in touch.others_than(jump) {
+        assert!(!boxes_meet(&other, &placed), "the bigger JUMP is drawn over {:?}", other.emits);
+    }
 }

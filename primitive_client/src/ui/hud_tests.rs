@@ -553,7 +553,7 @@ fn the_gauge_panel_stands_in_the_right_corner_on_the_belt_s_floor_clear_of_it() 
         // Clear of the belt by more than a hairline even on the
         // narrowest desktop, at the largest INTERFACE SIZE -- the belt
         // grows about the bottom middle, the panel about its corner.
-        let drawn = GaugesDrawn { range: 0..0, anchor, left: Some(at.x0) };
+        let drawn = GaugesDrawn { range: 0..0, anchor, left: Some(at.x0), aspect };
         for &scale in &sizes {
             // The belt by what it is grown by, which gives way with the
             // panel on a narrow window (`belt_growth`).
@@ -1883,7 +1883,7 @@ fn on_shape<T>(touch: bool, body: impl FnOnce() -> T) -> T {
 #[test]
 fn a_row_on_a_1080_line_monitor_is_half_as_big_again_as_the_row_the_owner_called_thin_enough() {
     let (at, anchor) = gauge_panel(16.0 / 9.0, false);
-    let drawn = GaugesDrawn { range: 0..0, anchor, left: at.map(|at| at.x0) };
+    let drawn = GaugesDrawn { range: 0..0, anchor, left: at.map(|at| at.x0), aspect: 16.0 / 9.0 };
     let grown = drawn.growth(1.0);
     assert!((grown - 1.0).abs() < 1e-6, "the column is shrunk to {grown:.3} on a 16:9 monitor");
     let pixels = DESKTOP_ROW.height * grown * 540.0;
@@ -2151,6 +2151,86 @@ fn a_players_own_button_is_pressed_where_it_is_drawn_at_every_interface_size() {
                     let drawn = (face.x0 + face.width() * fx, face.y0 + face.height() * fy);
                     let (px, py) = to_px(drawn);
                     assert_eq!(layout.button_at(px, py), Some(slot), "{said}: drawn at {drawn:?} and not pressed there ({px}, {py})");
+                }
+            }
+        }
+    }
+}
+
+/// **The centre dot is a point in the middle of the view, not the cross
+/// that was taken away**: two squares, one inside the other, centred on the
+/// middle and a few pixels across -- on a desktop and at a phone's physical
+/// size alike.
+#[test]
+fn the_centre_dot_is_a_small_square_in_the_middle_not_a_cross() {
+    for physical in [1.0, 1.77, 2.0] {
+        let mut painter = Painter::new(crate::engine::texture::FontAtlas::for_test());
+        centre_dot(&mut painter, physical);
+        let v = painter.into_vertices();
+        assert_eq!(v.len(), 12, "the dot is more than a rim and a core: {} vertices", v.len());
+        for quad in v.chunks_exact(6) {
+            let xs = quad.iter().map(|v| v.position[0]);
+            let ys = quad.iter().map(|v| v.position[1]);
+            let (x0, x1) = (xs.clone().fold(f32::MAX, f32::min), xs.fold(f32::MIN, f32::max));
+            let (y0, y1) = (ys.clone().fold(f32::MAX, f32::min), ys.fold(f32::MIN, f32::max));
+            assert!((x0 + x1).abs() < 1e-6 && (y0 + y1).abs() < 1e-6, "a part of the dot is off the middle");
+            assert!((x1 - x0 - (y1 - y0)).abs() < 1e-6, "a part of the dot is a bar, not a square");
+            // Under an eightieth of the window's height, at every size: on
+            // a 1220-line phone, rim and all, about 11 pixels -- 4 dp.
+            assert!(y1 - y0 < 0.025, "the dot is {} of the window tall at {physical}", (y1 - y0) / 2.0);
+        }
+    }
+}
+
+/// **A see-through button is drawn fainter and pressed where it was**: the
+/// whole glass at 0.3 is the same quads at three tenths of their alpha,
+/// and the layout a finger is asked against is not handed the number at all.
+#[test]
+fn a_see_through_button_is_the_same_quads_fainter_and_pressed_where_it_was() {
+    let size = crate::platform::Size::new(2712, 1220);
+    let layout = crate::platform::touch::Layout::for_size(size, crate::settings::TouchLayout::default(), 1.5, false);
+    let font = crate::engine::texture::FontAtlas::for_test();
+    let draw = |opacity: f32| {
+        let mut painter = Painter::new(font);
+        touch_controls_faded(&mut painter, &layout, |_| false, None, crate::ui::lang::Language::English, opacity);
+        painter.into_vertices()
+    };
+    let (solid, faint) = (draw(1.0), draw(0.3));
+    assert_eq!(solid.len(), faint.len(), "fading changed what is drawn");
+    for (a, b) in solid.iter().zip(&faint) {
+        assert_eq!(a.position, b.position, "fading moved a vertex");
+        assert!((b.tint[3] - a.tint[3] * 0.3).abs() < 1e-5, "a vertex at {} alpha faded to {}", a.tint[3], b.tint[3]);
+    }
+    // ...and solid is the drawing as it always was.
+    let mut painter = Painter::new(font);
+    touch_controls(&mut painter, &layout, |_| false, None, crate::ui::lang::Language::English);
+    let before = painter.into_vertices();
+    assert!(before.iter().zip(&solid).all(|(a, b)| a.position == b.position && a.tint == b.tint), "the glass at full strength is not the glass it was");
+}
+
+/// **A gauges' panel the player moved is drawn where it was put**, about its
+/// own middle at every INTERFACE SIZE, on the glass and clear of every
+/// control of the arrangement it was put in -- and written down from the
+/// corner of the quarter it is in, so `panel_at` and `panel_centre` are one
+/// another's inverse.
+#[test]
+fn a_moved_gauges_panel_stays_where_it_was_put_on_the_glass_and_clear_of_the_thumbs() {
+    for (w, h) in [(2712u32, 1220u32), (1600, 720), (2400, 1080)] {
+        let aspect = w as f32 / h as f32;
+        for centre in [(0.0, -0.3), (-0.9, -0.2), (aspect - 0.6, 0.4), (0.4, 0.55)] {
+            let at = panel_at(aspect, centre);
+            let back = panel_centre(aspect, at);
+            assert!((back.0 - centre.0).abs() < 1e-5 && (back.1 - centre.1).abs() < 1e-5, "{w}x{h}: {centre:?} came back as {back:?}");
+            let arrangement = crate::settings::TouchLayout { gauges: Some(at), ..Default::default() };
+            for scale in [0.5, 1.0, 1.5, 2.5] {
+                let Some(panel) = gauges_on_glass_in(aspect, scale, true, &arrangement) else {
+                    panic!("{w}x{h}: the moved panel is not drawn");
+                };
+                assert!((panel.centre_x() - centre.0).abs() < 1e-4 && (panel.centre_y() - centre.1).abs() < 1e-4, "{w}x{h} at {scale}: grown off its middle to {panel:?}");
+                assert!(panel.x0 >= -aspect - 1e-4 && panel.x1 <= aspect + 1e-4 && panel.y0 >= -1.0 - 1e-4 && panel.y1 <= 1.0 + 1e-4, "{w}x{h} at {scale}: {panel:?} is off the glass");
+                for thumb in thumbs_on_glass_of(aspect, scale, arrangement) {
+                    let meet = thumb.x0 < panel.x1 && thumb.x1 > panel.x0 && thumb.y0 < panel.y1 && thumb.y1 > panel.y0;
+                    assert!(!meet, "{w}x{h} at {scale}: the panel at {centre:?} is drawn over a control at {thumb:?}");
                 }
             }
         }

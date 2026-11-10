@@ -62,6 +62,36 @@ pub struct ClientSettings {
     /// censored.
     #[serde(default = "default_censor_nudity")]
     pub censor_nudity: bool,
+    /// **A dot in the middle of the picture**, where the eye is pointing:
+    /// ТОЧКА В ЦЕНТРЕ. Off by default, everywhere.
+    ///
+    /// **It is the crosshair coming back, and only as a choice.** There was
+    /// a white cross with a dark rim there, and the owner had it taken away
+    /// («убери прицел»): what is aimed at is already drawn where it is --
+    /// the outline round the block, the crack on it -- and a mark on top
+    /// of the world said nothing the outline did not. A phone player then
+    /// asked for one, because with a thumb on the glass and nothing at the
+    /// middle, an animal or a block at the edge of reach has no outline to
+    /// find it by. So it is a dot, not the cross -- the least there can be
+    /// and still be seen -- and nobody sees it who did not turn it on.
+    /// `serde(default)` so a file from before it opens without one.
+    #[serde(default)]
+    pub centre_dot: bool,
+    /// **How much of each on-glass button is drawn**: ПРОЗРАЧНОСТЬ КНОПОК,
+    /// from a fifth to all of it (`BUTTON_OPACITY_RANGE`). One for every
+    /// control on the glass, the stick's ring with them.
+    ///
+    /// **The drawing only, never the pressing.** A faint button is pressed
+    /// exactly where a solid one is (`platform::touch::Layout::button_at`
+    /// reads nothing of this), so a player who turns them down to see the
+    /// world through them has not moved a single target. Rejected: one
+    /// opacity per button, beside the per-button size -- a second number
+    /// on every button is a second thing to set eleven times, and what a
+    /// player asks for is "the buttons are in the way of the view", which
+    /// is all of them at once. `serde(default = ..)` so a file from before
+    /// it opens with the buttons as they were, solid.
+    #[serde(default = "default_button_opacity")]
+    pub button_opacity: f32,
     /// **The player's own body under the eye** -- the torso and the legs
     /// another player would see, drawn for a look down (`logic::own_body`).
     /// On by default: it is what the owner asked for, and thirty-odd quads
@@ -791,6 +821,30 @@ pub struct TouchLayout {
     /// player who never adds a button has the file they had.
     #[serde(serialize_with = "custom_in_use", deserialize_with = "custom_of_any_length", skip_serializing_if = "no_custom")]
     pub custom: [Placement; TouchLayout::CUSTOM],
+    /// **Where the gauges' panel stands on a phone**, when the player has
+    /// moved it: `None` is the top-left corner it ships in
+    /// (`hud::gauge_panel`).
+    ///
+    /// **In the arrangement, not in the style sheet**, which also moves the
+    /// panel (`hud.gauges`) and which the interface editor writes: the sheet
+    /// is the game's look, one for every player of a build, and authored at
+    /// a desk; this is one player's hand, set on the glass among the thumbs
+    /// it has to stay clear of. Kept with them so RESET puts it back with
+    /// them, and so a phone turned round keeps it in its corner the way it
+    /// keeps the buttons in theirs. Left out of the file while it is where
+    /// it ships, so a player who never moves it has the file they had.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub gauges: Option<PanelAt>,
+}
+
+/// Where a panel that is not a button stands on the glass: its middle, in
+/// from a corner, in fractions of the shorter side -- a `Placement` with no
+/// size, because the panel's size is the HUD's to work out (it grows with
+/// INTERFACE SIZE, and a thumb control does not).
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct PanelAt {
+    pub corner: Corner,
+    pub inset: (f32, f32),
 }
 
 /// Writes the player's own buttons as the list of those in use.
@@ -1663,6 +1717,8 @@ impl Default for TouchLayout {
             buttons,
             // None of the player's own: what ships is what shipped.
             custom: [Placement::default(); Self::CUSTOM],
+            // The gauges where they ship (`hud::gauge_panel`).
+            gauges: None,
         }
     }
 }
@@ -1771,6 +1827,7 @@ impl TouchLayout {
                 .iter()
                 .zip(other.custom.iter())
                 .all(|(a, b)| a.same_as(b))
+            && self.gauges == other.gauges
     }
 
 }
@@ -2077,6 +2134,17 @@ fn default_first_person_body() -> bool {
 
 /// On, as in Rust: a game nobody has opened the settings of draws its
 /// naked bodies in a loincloth.
+/// The buttons as they were before they could be turned down: solid.
+fn default_button_opacity() -> f32 {
+    1.0
+}
+
+/// The least and the most of a button `button_opacity` draws. A fifth at
+/// the bottom, not nothing: a button the player cannot see is one they
+/// cannot find to press, and nothing at all is a control scheme of
+/// invisible targets.
+pub const BUTTON_OPACITY_RANGE: (f32, f32) = (0.2, 1.0);
+
 fn default_censor_nudity() -> bool {
     true
 }
@@ -2141,6 +2209,8 @@ impl Default for ClientSettings {
             fullscreen: false,
             detailed_numbers: false,
             censor_nudity: default_censor_nudity(),
+            centre_dot: false,
+            button_opacity: default_button_opacity(),
             planet_style: crate::ui::orbit::PlanetStyle::Chart,
             planet_style_chosen: false,
             first_person_body: default_first_person_body(),
@@ -3221,11 +3291,18 @@ impl ClientSettings {
         // times is one letter filling a phone. Outside that the player
         // cannot get back to the settings screen to undo it, which is
         // the only thing a clamp on a hand-editable file has to
-        // prevent.
+        // prevent. **Not lowered for a phone**: a phone's 0.5 was inert,
+        // not too high -- every step under its default was drawn as the
+        // default -- and it means something now (`widgets::phone_share`).
         self.ui_scale = if self.ui_scale.is_finite() {
-            self.ui_scale.clamp(0.5, 4.0)
+            self.ui_scale.clamp(crate::ui::widgets::SMALLEST_SIZE, 4.0)
         } else {
             1.0
+        };
+        self.button_opacity = if self.button_opacity.is_finite() {
+            self.button_opacity.clamp(BUTTON_OPACITY_RANGE.0, BUTTON_OPACITY_RANGE.1)
+        } else {
+            default_button_opacity()
         };
         self.mesh_budget_ms = self.mesh_budget_ms.clamp(0.5, 33.0);
         self.chunk_budget_ms = self.chunk_budget_ms.clamp(0.5, 33.0);

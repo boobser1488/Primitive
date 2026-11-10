@@ -316,3 +316,66 @@ fn the_gauges_on_a_phone_are_bands_with_pictures_not_hairlines() {
         assert!(mark >= picture, "{phone_size:?}: a meter's picture is {mark:.1} dp");
     }
 }
+
+/// **The bottom of INTERFACE SIZE draws a phone smaller than its
+/// default**, which it did not: every step under 1.5 was answered as 1.5
+/// (`widgets::phone_share`), and a player who found the interface too big
+/// at 0.5 was looking at the default. The menus' writing and the gauges
+/// shrink by about a fifth; the belt stays a finger, because that is what
+/// it is pressed with (the menus' rows are held to one at 0.5 in
+/// `every_menu_target_on_a_phone_is_at_least_a_finger_and_no_writing_is_under_the_floor`).
+#[test]
+fn the_bottom_of_interface_size_draws_a_phone_smaller_than_its_default_and_still_a_finger() {
+    let font = FontAtlas::for_size(32, 1_000);
+    for phone_size in PHONES {
+        let default = phone(phone_size.0, phone_size.1, phone_size.2);
+        let unit = default.unit_dp().expect("dp");
+        let smallest = Layout::for_phone(default.aspect(), widgets::SMALLEST_SIZE, unit);
+        assert!(
+            smallest.at(1.0) < default.at(1.0) * 0.85,
+            "{phone_size:?}: the menus at {} are drawn at {:.2} against {:.2} at the default",
+            widgets::SMALLEST_SIZE,
+            smallest.at(1.0),
+            default.at(1.0),
+        );
+        // ...and every step on the way down moves them: no dead band.
+        let mut last = default.at(1.0);
+        for step in 1..=20 {
+            let size = widgets::PHONE_DEFAULT_SIZE - step as f32 * 0.05;
+            let now = Layout::for_phone(default.aspect(), size, unit).at(1.0);
+            assert!(now < last, "{phone_size:?}: {size:.2} draws what {:.2} does", size + 0.05);
+            last = now;
+        }
+        // The gauges: thinner, never a hairline.
+        let gauges = |size: f32| {
+            let mut v = Vec::new();
+            let drawn = crate::ui::hud::build_into(
+                font,
+                0.3,
+                false,
+                0.4,
+                0.3,
+                crate::ui::hud::BodyGauges::default(),
+                &Inventory::new(),
+                0.0,
+                Language::English,
+                None,
+                &mut crate::ui::hud::Attention::default(),
+                std::time::Instant::now(),
+                default.aspect(),
+                &mut v,
+            );
+            default.dp(crate::ui::hud::PHONE_ROW.fill * drawn.growth(size)).expect("dp")
+        };
+        let (thick, thin) = (gauges(widgets::PHONE_DEFAULT_SIZE), gauges(widgets::SMALLEST_SIZE));
+        assert!(thin < thick * 0.85, "{phone_size:?}: a meter is {thin:.1} dp at the bottom against {thick:.1}");
+        assert!(thin >= 5.5, "{phone_size:?}: a meter at the bottom is a hairline, {thin:.1} dp");
+        // The belt: still a finger where it was one.
+        let belt = |size: f32| default.dp(crate::ui::hotbar::SLOT * crate::ui::hud::belt_growth(default.aspect(), size, true)).expect("dp");
+        assert!(
+            belt(widgets::SMALLEST_SIZE) + 0.5 >= belt(widgets::PHONE_DEFAULT_SIZE).min(widgets::MIN_TARGET_DP),
+            "{phone_size:?}: a square of the belt at the bottom is {:.1} dp",
+            belt(widgets::SMALLEST_SIZE),
+        );
+    }
+}

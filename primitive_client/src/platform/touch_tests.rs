@@ -2105,3 +2105,96 @@ fn a_players_own_button_is_held_while_the_thumb_is_on_it_and_let_go_when_it_lift
         }
     }
 }
+
+/// Every face a drawing of the glass paints, as boxes in pixels: the
+/// quads `hud::touch_controls` lays down, brought back from interface units
+/// the way the cursor comes.
+fn drawn_boxes(layout: &Layout) -> Vec<(f32, f32, f32, f32)> {
+    let font = crate::engine::texture::FontAtlas::for_test();
+    let mut painter = crate::ui::widgets::Painter::new(font);
+    crate::ui::hud::touch_controls(&mut painter, layout, |_| false, None, crate::ui::lang::Language::English);
+    let size = (layout.size.width, layout.size.height);
+    painter
+        .into_vertices()
+        .chunks_exact(6)
+        .map(|quad| {
+            let (lo, hi) = quad.iter().fold(((f32::MAX, f32::MAX), (f32::MIN, f32::MIN)), |(lo, hi), v| {
+                ((lo.0.min(v.position[0]), lo.1.min(v.position[1])), (hi.0.max(v.position[0]), hi.1.max(v.position[1])))
+            });
+            let (x0, y0) = crate::ui::widgets::ui_to_cursor((lo.0, hi.1), size, 1.0);
+            let (x1, y1) = crate::ui::widgets::ui_to_cursor((hi.0, lo.1), size, 1.0);
+            (x0, y0, x1, y1)
+        })
+        .collect()
+}
+
+/// **A button made bigger or smaller is pressed exactly where it is drawn**:
+/// its face is a quad of the very box `button_at` asks first, to the pixel,
+/// and a thumb on any corner of that face presses it -- at every step from
+/// the smallest a finger allows to the largest there is.
+#[test]
+fn a_resized_button_is_pressed_exactly_where_its_face_is_drawn_at_every_step() {
+    use crate::settings::{Emits, TouchLayout};
+    for (w, h, density) in [(2712u32, 1220u32, 3.0f32), (1600, 720, 2.0)] {
+        let size = Size::new(w, h);
+        crate::ui::widgets::as_a_display(density, h, || {
+            let mut arrangement = TouchLayout::default();
+            let jump = arrangement.buttons.iter().position(|b| b.emits == Emits::Key(crate::platform::Key::Space)).expect("JUMP");
+            // Down to the floor, then up to the top, checking each size.
+            for bigger in [false, true] {
+                for _ in 0..12 {
+                    let layout = Layout::for_size(size, arrangement, 1.5, false);
+                    let placed = layout.buttons[jump];
+                    let face = (placed.centre.0 - placed.half.0, placed.centre.1 - placed.half.1, placed.centre.0 + placed.half.0, placed.centre.1 + placed.half.1);
+                    let drawn = drawn_boxes(&layout).into_iter().any(|quad| {
+                        (quad.0 - face.0).abs() < 0.5 && (quad.1 - face.1).abs() < 0.5 && (quad.2 - face.2).abs() < 0.5 && (quad.3 - face.3).abs() < 0.5
+                    });
+                    assert!(drawn, "{w}x{h}: JUMP at {:?} is pressed in a box nothing is drawn as", placed.half);
+                    for (fx, fy) in [(-1.0, -1.0), (1.0, -1.0), (-1.0, 1.0), (1.0, 1.0)] {
+                        let at = (placed.centre.0 + fx * (placed.half.0 - 0.5), placed.centre.1 + fy * (placed.half.1 - 0.5));
+                        assert_eq!(layout.button_at(at.0, at.1), Some(jump), "{w}x{h}: a corner of JUMP's face at {:?} presses something else", placed.half);
+                    }
+                    if !resize_in(&mut arrangement, jump, bigger, size, 1.5, &[]) {
+                        break;
+                    }
+                }
+            }
+        });
+    }
+}
+
+/// **SMALLER stops at a finger and BIGGER at the stick's size**, and neither
+/// ever leaves the button drawn through another one.
+#[test]
+fn smaller_stops_at_a_finger_bigger_stops_at_the_stick_and_neither_crowds_a_neighbour() {
+    use crate::settings::TouchLayout;
+    for (w, h, density) in [(2712u32, 1220u32, 3.0f32), (1600, 720, 2.0)] {
+        let size = Size::new(w, h);
+        let short = w.min(h) as f32;
+        crate::ui::widgets::as_a_display(density, h, || {
+            for slot in 0..TouchLayout::BUTTONS {
+                let mut arrangement = TouchLayout::default();
+                if arrangement.buttons[slot].in_wheel {
+                    continue;
+                }
+                for bigger in [false, true] {
+                    for _ in 0..20 {
+                        if !resize_in(&mut arrangement, slot, bigger, size, 1.5, &[]) {
+                            break;
+                        }
+                        let placement = arrangement.placement(slot);
+                        assert!(placement.width.min(placement.height) + 1e-4 >= smallest_side(size), "{w}x{h}: slot {slot} shrank under a finger");
+                        assert!(placement.width.max(placement.height) <= LARGEST_BUTTON_SIDE + 1e-4, "{w}x{h}: slot {slot} grew past the stick");
+                        let layout = Layout::for_arranging(size, arrangement, 1.5);
+                        let mine = layout.buttons[slot];
+                        for other in layout.others_than(slot) {
+                            assert!(!crowds(&other, &mine, short), "{w}x{h}: slot {slot} grown to {:?} crowds {:?}", mine.half, other.emits);
+                        }
+                        // The dp floor holds whatever the share says.
+                        assert!(mine.radius() * 2.0 / density + 0.5 >= crate::ui::widgets::MIN_TARGET_DP, "{w}x{h}: slot {slot} is under a finger");
+                    }
+                }
+            }
+        });
+    }
+}

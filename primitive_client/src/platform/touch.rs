@@ -517,6 +517,15 @@ pub fn clear_of_the_others(
     at
 }
 
+/// Whether `moving`, put at `at`, is clear of every one of `others` by the
+/// rule [`clear_of_the_others`] pushes by: what a caller asks of the place
+/// that rule settled on, since after its four passes it may still be tight.
+pub fn clear_of_all(at: (f32, f32), moving: &Placed, others: &[Placed], size: Size) -> bool {
+    let short = size.non_zero().shorter() as f32;
+    let there = Placed { centre: at, ..*moving };
+    others.iter().filter(|other| other.shown).all(|other| !crowds(other, &there, short))
+}
+
 /// How big one of the player's own buttons is when it is added, as a
 /// fraction of the screen's shorter side.
 ///
@@ -555,6 +564,20 @@ pub fn room_for(
     ui_scale: f32,
     below: f32,
     emits: crate::settings::Emits,
+) -> Option<crate::settings::Placement> {
+    room_for_clear_of(arrangement, size, ui_scale, below, emits, &[])
+}
+
+/// [`room_for`], kept clear of `also` as well: the gauges' panel, which the
+/// arrangement screen lets the player put among the buttons and which is not
+/// one of them.
+pub fn room_for_clear_of(
+    arrangement: &crate::settings::TouchLayout,
+    size: Size,
+    ui_scale: f32,
+    below: f32,
+    emits: crate::settings::Emits,
+    also: &[Placed],
 ) -> Option<crate::settings::Placement> {
     use crate::settings::{Corner, Placement};
     let size = size.non_zero();
@@ -603,11 +626,126 @@ pub fn room_for(
         // placement, and a button that would be lifted under the title is
         // as much in the way as one put there.
         let landed_below = placed.centre.1 - placed.half.1 - over >= below;
-        if placed.shown && landed_below && laid.others_than(slot).iter().all(|other| !crowds(other, &placed, short)) {
+        if placed.shown && landed_below && laid.others_than(slot).iter().chain(also).all(|other| !crowds(other, &placed, short)) {
             return Some(*trial.placement(slot));
         }
     }
     None
+}
+
+/// The smallest a button may be made across, as a fraction of the shorter
+/// side, before the dp floor: a little under SHIFT's 0.116.
+///
+/// **The floor that binds is a finger, not this.** Every control is floored
+/// at `widgets::MIN_TARGET_DP` where it is drawn (`half_px`), so on most
+/// phones a button stops shrinking there first; this is for a glass that
+/// has not said what a dp is, where a share is all there is. The editor
+/// stops SMALLER at whichever is bigger ([`smallest_side`]), because a step
+/// the floor swallows is a press that does nothing the player can see.
+pub const SMALLEST_BUTTON_SIDE: f32 = 0.08;
+
+/// The biggest a button may be made across: the stick's ring, 0.32. A
+/// button bigger than the thing a whole thumb walks with is a piece of the
+/// world the size of a hand, and the eleven of them have to share a glass.
+pub const LARGEST_BUTTON_SIDE: f32 = 0.32;
+
+/// What one press of SMALLER or BIGGER multiplies a button's sides by:
+/// six steps from SHIFT's size to the stick's, about a millimetre a step
+/// on the owner's phone -- a size a player can stop at, not one between
+/// two that both are wrong.
+pub const BUTTON_SIZE_STEP: f32 = 1.15;
+
+/// The smallest side a button may be made on this glass, as a fraction of
+/// the shorter side: [`SMALLEST_BUTTON_SIDE`] or a finger, whichever is
+/// bigger.
+pub fn smallest_side(size: Size) -> f32 {
+    let size = size.non_zero();
+    let (w, h) = (size.width as f32, size.height as f32);
+    let finger = match crate::ui::widgets::display_unit_dp() {
+        Some(unit) if unit > 0.0 => crate::ui::widgets::MIN_TARGET_DP / (2.0f32.min(2.0 * w / h) * unit),
+        _ => 0.0,
+    };
+    SMALLEST_BUTTON_SIDE.max(finger)
+}
+
+/// Makes one button a step bigger or smaller, keeping it clear of every
+/// other control and of `also_clear_of` (the gauges' panel, on the
+/// arrangement screen): whether it changed.
+///
+/// ## Why the size is the arrangement's and not a setting
+///
+/// Because it is one button's: a player who wants JUMP bigger under the
+/// thumb that jumps does not want PACK bigger with it, and the one number
+/// INTERFACE SIZE already is does not reach the thumbs at all (see
+/// [`lift_clear_of_the_bar`]). `Placement` always had a width and a height
+/// -- the shipped buttons are not all one size -- and nothing wrote them.
+///
+/// **The hit area is the drawn area because both are the placement's
+/// size**: `place_one` makes one `Placed` out of it, the drawing frames
+/// exactly that box (`hud::touch_controls`) and `Layout::button_at` asks it
+/// with no slack first. Nothing here has a second idea of how big a button
+/// is.
+///
+/// ## Why it grows in place, then steps aside, then refuses
+///
+/// Grown about its middle it may reach a neighbour; pushed out by the rule
+/// a drag is (`clear_of_the_others`) it slides round it, which is what a
+/// player sees a dragged button do already. Where even that leaves it
+/// crowding something -- a full corner -- it stays the size it was: two
+/// controls drawn through each other are one control nobody can press.
+pub fn resize_in(
+    arrangement: &mut crate::settings::TouchLayout,
+    slot: Slot,
+    bigger: bool,
+    size: Size,
+    ui_scale: f32,
+    also_clear_of: &[Placed],
+) -> bool {
+    if slot >= crate::settings::TouchLayout::SLOTS {
+        return false;
+    }
+    let was = *arrangement.placement(slot);
+    let (low, high) = (smallest_side(size), LARGEST_BUTTON_SIDE);
+    let (narrow, wide) = (was.width.min(was.height), was.width.max(was.height));
+    if narrow <= 0.0 {
+        return false;
+    }
+    // One factor for both sides, so a wide button stays as wide a shape;
+    // held so its narrow side is never under the floor nor its wide one
+    // over the top.
+    let wanted = if bigger { BUTTON_SIZE_STEP } else { 1.0 / BUTTON_SIZE_STEP };
+    let (least, most) = (low / narrow, high / wide);
+    // A shape too long to fit between the two at all (a hand-edited file)
+    // is left alone rather than handed to a clamp with its ends crossed.
+    if least > most {
+        return false;
+    }
+    let factor = wanted.clamp(least, most);
+    // ...and a step only ever goes the way it was asked: SMALLER on a
+    // button already under the floor is not a press that grows it.
+    if (bigger && factor <= 1.0 + 1e-4) || (!bigger && factor >= 1.0 - 1e-4) {
+        return false;
+    }
+    let resized = crate::settings::Placement { width: was.width * factor, height: was.height * factor, ..was };
+    let short = size.non_zero().shorter() as f32;
+    let crowded = |arrangement: &crate::settings::TouchLayout| {
+        let laid = Layout::for_arranging(size, *arrangement, ui_scale);
+        let placed = laid.buttons[slot];
+        let others: Vec<Placed> = laid.others_than(slot).into_iter().chain(also_clear_of.iter().copied()).collect();
+        (placed, others.iter().any(|other| crowds(other, &placed, short)), others)
+    };
+    *arrangement.placement_mut(slot) = resized;
+    let (placed, crowding, others) = crowded(arrangement);
+    if !crowding {
+        return true;
+    }
+    let at = clear_of_the_others(placed.centre, &placed, &others, size);
+    *arrangement.placement_mut(slot) = placement_for(at, size, resized);
+    if !crowded(arrangement).1 {
+        return true;
+    }
+    *arrangement.placement_mut(slot) = was;
+    false
 }
 
 /// Air between the wheel's hub and the ring of members around it, as a

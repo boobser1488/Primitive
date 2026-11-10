@@ -753,3 +753,36 @@ fn adding_stops_at_the_cap_and_removing_frees_a_slot_but_never_takes_a_shipped_b
     assert_eq!(layout.add_custom(own(Bind::Eat, (0.5, 0.5))), Some(third), "the freed slot was not reused");
     assert!(!layout.placement(third).in_wheel, "one of the player's own went into the wheel");
 }
+
+/// **A file from before the centre dot, the buttons' transparency, their
+/// sizes and the movable gauges opens as the game shipped them**: no dot,
+/// solid buttons, every button its shipped size, the panel in its corner --
+/// and a file with all four set reads back exactly as it was written, with
+/// nothing about the panel written while it has not been moved.
+#[test]
+fn an_old_file_opens_with_no_dot_solid_buttons_and_the_gauges_in_their_corner_and_a_new_one_reads_back() {
+    let old: ClientSettings = toml::from_str("username = \"Ada\"").expect("a file from before the rows");
+    assert!(!old.centre_dot, "an old file opened with the centre dot on");
+    assert!((old.button_opacity - 1.0).abs() < 1e-6, "an old file opened with see-through buttons");
+    assert_eq!(old.touch_layout.gauges, None, "an old file opened with the gauges moved");
+    assert!(old.touch_layout.same_as(&TouchLayout::default()), "an old file opened with an arrangement it never had");
+    let shipped = toml::to_string(&ClientSettings::default()).expect("written");
+    assert!(!shipped.contains("gauges"), "the panel's place was written while it is where it ships:\n{shipped}");
+
+    let mut settings = ClientSettings { centre_dot: true, button_opacity: 0.4, ..ClientSettings::default() };
+    settings.touch_layout.buttons[2].width = 0.23;
+    settings.touch_layout.buttons[2].height = 0.23;
+    settings.touch_layout.gauges = Some(PanelAt { corner: Corner::BottomLeft, inset: (0.61, 0.52) });
+    let read: ClientSettings = toml::from_str(&toml::to_string(&settings).expect("written")).expect("read");
+    assert!(read.centre_dot, "the dot did not survive the file");
+    assert!((read.button_opacity - 0.4).abs() < 1e-6, "the transparency read back as {}", read.button_opacity);
+    assert!(read.touch_layout.same_as(&settings.touch_layout), "a size or the panel's place was lost in the file");
+
+    // ...and a hand-edited opacity off either end is held to the range.
+    let mut wild = ClientSettings { button_opacity: 0.0, ..ClientSettings::default() };
+    wild.sanitize();
+    assert!((wild.button_opacity - BUTTON_OPACITY_RANGE.0).abs() < 1e-6, "invisible buttons survived the clamp");
+    let mut wild = ClientSettings { button_opacity: f32::NAN, ..ClientSettings::default() };
+    wild.sanitize();
+    assert!((wild.button_opacity - 1.0).abs() < 1e-6, "a NaN transparency was kept");
+}
