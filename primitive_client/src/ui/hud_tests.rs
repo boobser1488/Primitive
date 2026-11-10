@@ -2223,7 +2223,7 @@ fn a_moved_gauges_panel_stays_where_it_was_put_on_the_glass_and_clear_of_the_thu
             assert!((back.0 - centre.0).abs() < 1e-5 && (back.1 - centre.1).abs() < 1e-5, "{w}x{h}: {centre:?} came back as {back:?}");
             let arrangement = crate::settings::TouchLayout { gauges: Some(at), ..Default::default() };
             for scale in [0.5, 1.0, 1.5, 2.5] {
-                let Some(panel) = gauges_on_glass_in(aspect, scale, true, &arrangement) else {
+                let Some(panel) = gauges_block_on_glass_in(aspect, scale, &arrangement) else {
                     panic!("{w}x{h}: the moved panel is not drawn");
                 };
                 assert!((panel.centre_x() - centre.0).abs() < 1e-4 && (panel.centre_y() - centre.1).abs() < 1e-4, "{w}x{h} at {scale}: grown off its middle to {panel:?}");

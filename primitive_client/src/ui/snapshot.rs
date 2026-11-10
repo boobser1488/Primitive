@@ -5033,7 +5033,7 @@ fn phone_ui_snapshot() {
     menu.apply(Action::TouchButtonBigger);
     menu.apply(Action::TouchButtonBigger);
     // The panel: from its corner to the left-hand side, over the stick.
-    let panel_from = crate::ui::hud::gauges_on_glass_in(aspect, scale, true, &menu.arrangement()).expect("a panel");
+    let panel_from = crate::ui::hud::gauges_block_on_glass_in(aspect, scale, &menu.arrangement()).expect("a panel");
     let panel_px = crate::ui::widgets::ui_to_cursor((panel_from.centre_x(), panel_from.centre_y()), (width(), height()), 1.0);
     let to = (width() as f32 * 0.42, height() as f32 * 0.62);
     menu.arranging_touch(2, crate::platform::TouchPhase::Started, on_glass(panel_px), scale);

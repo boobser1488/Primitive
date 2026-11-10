@@ -862,8 +862,13 @@ pub fn gauge_panel_in(aspect: f32, touch: bool, moved: Option<crate::settings::P
     let authored = column_panel(touch);
     let (w, h) = (authored.width(), authored.height());
     let (base, anchor) = if let (true, Some(at)) = (touch, moved) {
+        // The written-down middle is the middle of the *first* column, the
+        // one the meters stand in and the one the arrangement screen drags
+        // (`first_column`); the states' column, when there is one, hangs
+        // off its right as it does in the corner.
         let centre = panel_centre(aspect, at);
-        (Rect::centred(centre.0, centre.1, w, h), centre)
+        let x0 = centre.0 - PHONE_ROW.width / 2.0;
+        (Rect::new(x0, centre.1 - h / 2.0, x0 + w, centre.1 + h / 2.0), centre)
     } else if touch {
         let (x0, y1) = (-aspect + PHONE_CORNER, 1.0 - PHONE_CORNER);
         (Rect::new(x0, y1 - h, x0 + w, y1), (-aspect, 1.0))
@@ -2912,6 +2917,10 @@ fn phone_gauges_growth_in(aspect: f32, scale: f32, arrangement: &crate::settings
 /// and the interface editor takes two asks for two elements under one id).
 fn phone_growth_of(at: Rect, anchor: (f32, f32), aspect: f32, scale: f32, arrangement: &crate::settings::TouchLayout) -> f32 {
     let moved = arrangement.gauges.is_some();
+    // A moved panel is kept clear by its first column alone: that is what
+    // the arrangement screen shows and reserves (`first_column`). The one in
+    // its corner keeps clearing the whole of itself, as it always did.
+    let at = if moved { first_column(at) } else { at };
     let thumbs = if moved { thumbs_on_glass_of(aspect, scale, *arrangement) } else { thumbs_on_glass(aspect, scale) };
     // The thumbs where the setting puts them; the panel at its own phone
     // size (`gauge_scale`), which is in dp rather than a share of the glass.
@@ -3048,6 +3057,36 @@ pub fn gauges_on_glass_in(aspect: f32, scale: f32, touch: bool, arrangement: &cr
     let grow = |x: f32, y: f32| (anchor.0 + (x - anchor.0) * g, anchor.1 + (y - anchor.1) * g);
     let (x0, y0) = grow(at.x0, at.y0);
     let (x1, y1) = grow(at.x1, at.y1);
+    Some(Rect::new(x0.min(x1), y0.min(y1), x0.max(x1), y0.max(y1)))
+}
+
+/// The first column of a phone's panel as authored or placed: the six
+/// meters, without the states' column beside them.
+fn first_column(panel: Rect) -> Rect {
+    Rect::new(panel.x0, panel.y0, panel.x0 + PHONE_ROW.width, panel.y1)
+}
+
+/// **The gauges' panel as the arrangement screen shows it and reserves it**:
+/// its first column, grown as the game grows it for this arrangement -- the
+/// meters a player sees every minute, at the size and in the place they are
+/// drawn.
+///
+/// **One column, not the panel at its tallest.** The block was the panel's
+/// whole reservation once, two columns of six rows, and on the owner's
+/// phone that was half the glass: it lay under RESET, DONE and + BUTTON and
+/// read as a bar across the screen rather than as the four meters in the
+/// corner. The second column is only there while a state is (bleeding, a
+/// broken bone, a load), and a player arranging the glass is arranging
+/// where the meters go. What that costs: a state's row, when one comes, may
+/// stand beside a button the player put next to the meters.
+pub fn gauges_block_on_glass_in(aspect: f32, scale: f32, arrangement: &crate::settings::TouchLayout) -> Option<Rect> {
+    let (at, anchor) = gauge_panel_in(aspect, true, arrangement.gauges);
+    let at = at?;
+    let g = phone_growth_of(at, anchor, aspect, scale, arrangement);
+    let column = first_column(at);
+    let grow = |x: f32, y: f32| (anchor.0 + (x - anchor.0) * g, anchor.1 + (y - anchor.1) * g);
+    let (x0, y0) = grow(column.x0, column.y0);
+    let (x1, y1) = grow(column.x1, column.y1);
     Some(Rect::new(x0.min(x1), y0.min(y1), x0.max(x1), y0.max(y1)))
 }
 

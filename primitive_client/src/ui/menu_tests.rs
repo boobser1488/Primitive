@@ -3594,14 +3594,37 @@ fn confirming_returns_the_action_that_was_asked_about() {
 fn every_setting_is_on_exactly_one_page() {
     // The pages are runs of `ALL`; a run that overlapped another, or a
     // gap between two, is a row shown twice or a row nobody reaches.
-    let mut seen: Vec<Setting> = SettingsTab::ALL.iter().flat_map(|tab| tab.rows().iter().copied()).collect();
-    assert_eq!(seen, Setting::ALL.to_vec(), "the pages are not `ALL` cut in order");
-    seen.sort_by_key(|setting| format!("{setting:?}"));
-    seen.dedup();
-    assert_eq!(seen.len(), Setting::ALL.len(), "a setting is on two pages");
-    for setting in Setting::ALL {
-        assert!(SettingsTab::of(setting).rows().contains(&setting));
+    //
+    // ...less the rows a machine has nothing for: the buttons' transparency
+    // where no buttons are drawn on the glass, the developer console where
+    // there is none. Asked of a desktop and of a phone, since each drops a
+    // different one.
+    for touch in [false, true] {
+        widgets::with_touch(touch, || {
+            let offered: Vec<Setting> = Setting::ALL
+                .into_iter()
+                .filter(|s| touch || *s != Setting::ButtonOpacity)
+                .filter(|s| crate::console::available() || *s != Setting::DevConsole)
+                .collect();
+            let mut seen: Vec<Setting> = SettingsTab::ALL.iter().flat_map(|tab| tab.rows().iter().copied()).collect();
+            assert_eq!(seen, offered, "touch {touch}: the pages are not `ALL` cut in order");
+            seen.sort_by_key(|setting| format!("{setting:?}"));
+            seen.dedup();
+            assert_eq!(seen.len(), offered.len(), "touch {touch}: a setting is on two pages");
+            for setting in offered {
+                assert!(SettingsTab::of(setting).rows().contains(&setting));
+            }
+        });
     }
+}
+
+/// **The buttons' transparency is a row only where there are buttons on the
+/// glass**: on a phone's CONTROLS page, and not on a desktop's, where it
+/// would turn a knob on nothing.
+#[test]
+fn the_buttons_transparency_is_a_row_on_a_phone_and_not_on_a_desktop() {
+    assert!(widgets::with_touch(true, || SettingsTab::Controls.rows().contains(&Setting::ButtonOpacity)));
+    assert!(!widgets::with_touch(false, || SettingsTab::Controls.rows().contains(&Setting::ButtonOpacity)));
 }
 
 /// Each page begins where its heading in `Setting::ALL` says: the cut was
@@ -5045,12 +5068,13 @@ fn the_gauges_panel_is_dragged_like_a_button_never_onto_one_and_reset_puts_it_ba
     for (slot, button) in laid.buttons.iter().enumerate().filter(|(_, b)| b.shown) {
         assert!(!boxes_meet(button, &after), "the panel was dropped on button {slot} ({:?})", button.emits);
     }
-    // The game draws it where the screen did: one function for both.
+    // The game draws it where the screen did: the meters' column starts at
+    // the block's corner, the panel the game reserves round it.
     crate::ui::hud::publish_arrangement(menu.arrangement());
     let aspect = phone().0 as f32 / phone().1 as f32;
     let drawn = crate::ui::hud::gauges_on_glass(aspect, scale, true).expect("drawn");
-    let (cx, cy) = on_glass(after.centre);
-    assert!((drawn.centre_x() - cx).abs() < 1e-3 && (drawn.centre_y() - cy).abs() < 1e-3, "the game draws the panel at {drawn:?}, the screen at {:?}", (cx, cy));
+    let (left, top) = on_glass((after.centre.0 - after.half.0, after.centre.1 - after.half.1));
+    assert!((drawn.x0 - left).abs() < 1e-3 && (drawn.y1 - top).abs() < 1e-3, "the game draws the panel at {drawn:?}, the screen's block at {:?}", (left, top));
     // ...and it is written to the file and read back.
     let settings = ClientSettings { touch_layout: menu.arrangement(), ..ClientSettings::default() };
     let read: ClientSettings = toml::from_str(&toml::to_string(&settings).expect("written")).expect("read");
@@ -5077,6 +5101,68 @@ fn a_thumb_on_reset_over_the_gauges_panel_presses_reset_and_takes_hold_of_nothin
     for wanted in [Action::ResetTouchControls, Action::Back] {
         let (rect, _) = menu.hot.iter().find(|(_, action)| *action == wanted).cloned().expect("on the screen");
         assert!(!menu.grab_control((rect.centre_x(), rect.centre_y()), scale), "a thumb on {wanted:?} took hold of a control");
+    }
+}
+
+/// **Nothing of the arrangement screen's own is under the gauges' block**,
+/// in its shipped corner or dragged up across the top of the glass toward
+/// RESET -- on the owner's phone and on a 1280x720 one, with a button
+/// chosen so the band is at its tallest. The block was half the glass once
+/// and lay across RESET, DONE and + BUTTON.
+#[test]
+fn the_screens_own_buttons_are_never_under_the_gauges_block_in_its_corner_or_dragged() {
+    use crate::platform::{TouchId, TouchPhase};
+    const THUMB: TouchId = 12;
+    let fixture = Fixture::new();
+    let scale = 1.5;
+    for (w, h, density) in [(2712u32, 1220u32, 3.0f32), (1280, 720, 2.0)] {
+        widgets::as_a_display(density, h, || {
+            let mut menu = Menu::new(ServerList::default());
+            menu.set_screen_size(w, h);
+            menu.begin_arranging(crate::settings::TouchLayout::default());
+            menu.open(Screen::TouchControls);
+            let glass = |px: (f32, f32)| widgets::cursor_to_ui((px.0 as f64, px.1 as f64), (w, h), 1.0);
+            let settings = ClientSettings { ui_scale: scale, ..ClientSettings::default() };
+            let ctx = MenuContext { settings: &settings, ..fixture.ctx() };
+            let build = |menu: &mut Menu| {
+                let mut out = Vec::new();
+                menu.build_into(&ctx, &mut out);
+            };
+            // JUMP chosen, so SMALLER and BIGGER are up too.
+            let jump = menu
+                .placed_controls(scale)
+                .buttons
+                .iter()
+                .position(|b| matches!(b.emits, crate::settings::Emits::Key(crate::platform::Key::Space)))
+                .expect("JUMP");
+            let at = menu.placed_controls(scale).buttons[jump].centre;
+            menu.arranging_touch(THUMB, TouchPhase::Started, glass(at), scale);
+            menu.arranging_touch(THUMB, TouchPhase::Ended, glass(at), scale);
+            build(&mut menu);
+            let clear = |menu: &Menu, said: &str| {
+                let block = menu.gauges_block(scale).expect("the block");
+                let (cx, cy) = glass(block.centre);
+                let (hx, hy) = (block.half.0 * 2.0 / h as f32, block.half.1 * 2.0 / h as f32);
+                for (rect, action) in &menu.hot {
+                    let meet = rect.x0 < cx + hx && rect.x1 > cx - hx && rect.y0 < cy + hy && rect.y1 > cy - hy;
+                    assert!(!meet, "{w}x{h} {said}: {action:?} at {rect:?} is under the gauges' block");
+                }
+            };
+            clear(&menu, "in its corner");
+            // Dragged a little a frame from its corner toward RESET.
+            let reset = menu.hot.iter().find(|(_, a)| *a == Action::ResetTouchControls).map(|(r, _)| *r).expect("RESET");
+            let from = menu.gauges_block(scale).expect("the block").centre;
+            let to = widgets::ui_to_cursor((reset.centre_x(), reset.centre_y()), (w, h), 1.0);
+            assert!(menu.arranging_touch(THUMB, TouchPhase::Started, glass(from), scale), "{w}x{h}: the block could not be taken hold of");
+            for step in 1..=40 {
+                let t = step as f32 / 40.0;
+                menu.arranging_touch(THUMB, TouchPhase::Moved, glass((from.0 + (to.0 - from.0) * t, from.1 + (to.1 - from.1) * t)), scale);
+                build(&mut menu);
+            }
+            menu.arranging_touch(THUMB, TouchPhase::Ended, glass(to), scale);
+            build(&mut menu);
+            clear(&menu, "dragged toward RESET");
+        });
     }
 }
 
