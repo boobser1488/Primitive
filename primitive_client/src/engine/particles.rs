@@ -2111,6 +2111,31 @@ const GRASS_CUT_SIZE: (f32, f32) = (0.025, 0.045);
 /// broken block's chips.
 const PEBBLES: usize = 4;
 
+impl Particles {
+    /// **A drop of fat off a roast** (`logic::spit`): one chip of `block`'s
+    /// picture -- the fat's cream -- let go under the piece and falling
+    /// straight into the fire, where the spark it makes is the caller's.
+    pub fn drip(&mut self, at: glam::DVec3, block: BlockId) {
+        let life = self.between(0.3, 0.45);
+        let texel = ((self.random() * TEXTURE_GRID as f32) as u8, (self.random() * TEXTURE_GRID as f32) as u8);
+        let velocity = Vec3::new(self.between(-0.05, 0.05), -0.2, self.between(-0.05, 0.05));
+        let size = self.between(0.02, 0.03);
+        self.emit(Particle {
+            position: at,
+            velocity,
+            life,
+            total: life,
+            size,
+            look: Look::Chip(block),
+            texel,
+            gravity: 9.0,
+            drag: 0.2,
+            collides: true,
+        });
+    }
+
+}
+
 /// How many crumbs a pestle's press throws out of the bowl: a few, which
 /// is what pounding looks like from a stride away. See `Particles::crumbs`.
 const CRUMBS: usize = 5;

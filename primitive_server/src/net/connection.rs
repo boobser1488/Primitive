@@ -2501,6 +2501,12 @@ pub(crate) fn set_block_from_client(
     //
     // Checked before the item is spent, so a refusal costs
     // nothing.
+    // **A spit is set up over a fire**, and told so when it is not
+    // (`spit_wants_fire`) -- before the support rule below, which would
+    // refuse it as "needs solid ground", and the ground is not its want.
+    if crate::spit_wants_fire(ctx, handle, block_id, (global_x, global_y, global_z)) {
+        return true;
+    }
     if primitive_shared::types::needs_support(block_id) {
         // Not `y - 1`: a bracket fungus is held by the trunk
         // beside it. See `types::support_at`.

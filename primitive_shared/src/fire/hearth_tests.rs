@@ -236,6 +236,10 @@ fn the_only_recipes_that_shadow_each_other_are_the_ones_that_should() {
             // ladder, on purpose. See the "nails" row in `crafting`.
             "nails",
             "pick casting",
+            // **...and the porridge, by the porridge with butter in it**
+            // (`churn`): a tray with millet, a jug and a pat of butter in it
+            // meant the buttered pot. To boil it plain, leave the butter out.
+            "porridge",
             "roast a root",
             "shovel casting",
             // The steeled tools are a ladder of their own, the iron

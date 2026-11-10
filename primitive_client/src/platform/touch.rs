@@ -1557,6 +1557,11 @@ pub struct Touch {
     /// or come out of, as the game last said (`set_cleaver_here`), for the
     /// wheel's reason.
     cleaver_here: bool,
+    /// Whether the crosshair is on something worked by holding the use
+    /// button -- a pestle, a dasher, a spit -- with the
+    /// hands right for it, as the game last said (`set_work_here`), for the
+    /// wheel's reason.
+    work_here: bool,
     /// The finger on the act button and the role it pressed, held until it
     /// lifts. See [`Touch::act_now`].
     act_hold: Option<(TouchId, ActOnGlass)>,
@@ -1693,6 +1698,22 @@ pub enum ActOnGlass {
     /// thumb for both. The SHIFT button and a tap on the table do the same,
     /// and nothing on the glass said so.
     Cleaver,
+    /// **The crosshair on something worked by holding: WORK.** Held, it is
+    /// the use button held (`InputState::working`): the pestle pounds, the
+    /// dasher churns, for as long as the thumb stays.
+    ///
+    /// A phone had no way to hold the use button at all: a press on glass
+    /// is a tap and nothing else (`frame::events::use_button`), so a mortar
+    /// took its handfuls on a phone and was never pounded -- a tap at a bowl
+    /// of raw handfuls is the pestle's, and the pestle is the held button's.
+    /// Rejected: **a tap a stroke.** Forty taps for a churn of milk is the
+    /// chore the hold is there to spare a mouse hand, and a thumb tapping
+    /// the look area also turns the view a little each time.
+    ///
+    /// **Before everything but the bow and the horse**, for the cleaver's
+    /// reason: a churn or a mortar is a thing walked up to on purpose, and
+    /// nothing lies in its cell to be picked up.
+    Work,
 }
 
 /// Which of the horse's two roles the act button has, if either: the game's
@@ -1857,6 +1878,9 @@ impl Touch {
     pub fn act_now(&self) -> ActOnGlass {
         match self.act_hold {
             Some((_, role)) => role,
+            // WORK, ahead of the rest of `act_for_at`'s order and behind the
+            // bow and the horse (`ActOnGlass::Work`).
+            None if self.work_here && !self.holding.bow && self.horse_here == HorseAtHand::None => ActOnGlass::Work,
             None => act_for_at(
                 self.holding.bow,
                 self.horse_here,
@@ -1968,6 +1992,27 @@ impl Touch {
         }
         self.pick_up_here = here;
         self.relayout();
+    }
+
+    /// Tells the glass whether the crosshair is on something worked by
+    /// holding the use button, with the hands right for it
+    /// (`logic::mortar::worked_by_holding`), and re-lays the controls at once
+    /// if that changed, for `set_uproot_here`'s reason.
+    pub fn set_work_here(&mut self, here: bool) {
+        if self.work_here == here {
+            return;
+        }
+        self.work_here = here;
+        self.relayout();
+    }
+
+    /// Whether a thumb is holding the act button as WORK **and** the
+    /// crosshair is still on something it works -- `is_uprooting`'s
+    /// reason: the button outlives the churn of milk it was pressed at, and
+    /// the moment the butter has come the crosshair is on a churn a held
+    /// button must not go on sending strokes to.
+    pub fn is_working(&self) -> bool {
+        self.work_here && self.act_now() == ActOnGlass::Work && self.act_held()
     }
 
     /// Tells the glass whether the crosshair is on a butcher's table the

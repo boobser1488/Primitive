@@ -170,7 +170,7 @@ fn the_pestle_goes_round_and_down_and_throws_crumbs_while_the_button_is_held() {
     let needed = mortar::GRINDS[2].strokes * 4;
     for _ in 0..(needed as f32 * mortar::STROKE_SECONDS * 60.0 + 240.0) as usize {
         s.frame();
-        let pose = s.chunks.mortars.drawn().find(|(c, _, _)| *c == bowl).map(|(_, _, p)| p);
+        let pose = s.chunks.mortars.drawn().find(|(c, _, _)| *c == bowl).map(|(_, _, p)| crate::logic::mortar::pestle_pose(p));
         if pose.is_some_and(|p| p != rest) {
             poses_off_rest += 1;
         }

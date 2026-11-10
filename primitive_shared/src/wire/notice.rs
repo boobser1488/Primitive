@@ -370,6 +370,31 @@ pub enum Notice {
     MortarTakePasteFirst,
     /// News: the last stroke went home and the bowl is paste.
     MortarGround,
+    // ---- appended: the churn (`churn`) ----
+    /// Refused: only milk goes in a churn, and a bowl or a jug dips out.
+    ChurnWillNotTake,
+    /// Refused: four milkings are in the churn, which is all it holds.
+    ChurnFull,
+    /// Refused: milk poured onto butter or buttermilk; empty it first.
+    ChurnEmptyItFirst,
+    /// Refused: the butter floats over the buttermilk; lift it out (an
+    /// empty hand) before a bowl goes in.
+    ChurnLiftButterFirst,
+    /// Refused: buttermilk is dipped with a bowl, or tipped out crouched.
+    ChurnDipOrTip,
+    /// News: the last stroke went home and the butter has come.
+    ChurnButterCome,
+    // ---- appended: the spit (`spit`) ----
+    /// Refused: a spit goes over a fire, in the cell above a campfire or a
+    /// fire pit.
+    SpitWantsFire,
+    /// Refused: what is in the hand is not a piece of meat or a fish.
+    SpitWillNotTake,
+    /// Refused: something is on the spit already.
+    SpitHoldsMeat,
+    /// Refused: a loaded spit is turned with an empty hand, and the meat
+    /// taken off crouched.
+    SpitTurnOrTake,
 }
 
 impl Notice {
@@ -560,6 +585,16 @@ impl Notice {
         Notice::MortarHoldsOther,
         Notice::MortarTakePasteFirst,
         Notice::MortarGround,
+        Notice::ChurnWillNotTake,
+        Notice::ChurnFull,
+        Notice::ChurnEmptyItFirst,
+        Notice::ChurnLiftButterFirst,
+        Notice::ChurnDipOrTip,
+        Notice::ChurnButterCome,
+        Notice::SpitWantsFire,
+        Notice::SpitWillNotTake,
+        Notice::SpitHoldsMeat,
+        Notice::SpitTurnOrTake,
     ];
 
     /// Whether this is news rather than a refusal: said the same way, but
@@ -694,7 +729,7 @@ mod tests {
         // append one** -- that is the whole check, and a notice appended
         // to the enum and forgotten in `ALL` is a notice the client is
         // never asked to have words for.
-        assert_eq!(Notice::ALL.len(), Notice::MortarGround as usize + 1);
+        assert_eq!(Notice::ALL.len(), Notice::SpitTurnOrTake as usize + 1);
         for (i, notice) in Notice::ALL.iter().enumerate() {
             assert_eq!(*notice as usize, i, "{notice:?} is out of place in `ALL`");
         }

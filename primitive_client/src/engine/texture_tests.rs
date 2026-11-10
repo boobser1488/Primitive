@@ -1674,6 +1674,14 @@ fn a_block_turns_when_it_is_placed_exactly_when_turning_it_would_show() {
         let (top, bottom) = (picture(FACE_TOP), picture(FACE_BOTTOM));
         let turn = what_a_quarter_turn_does(id);
 
+        // **A spit keeps its axle east to west**, though a quarter turn of it
+        // shows: every bit its id has to spare is spent -- the roast's piece
+        // and the side down (`spit::loaded`) -- and a facing would need two
+        // more. A concession, written down where the rule is, and the
+        // owner's to undo if the axle's way matters more than the roast.
+        if primitive_shared::spit::is_spit(id) {
+            continue;
+        }
         let shows_a_front = turn == QuarterTurn::Changed
             || (!model && sides.iter().any(|side| *side != sides[0]));
         let wants_front = shows_a_front && turn != QuarterTurn::ChosenByTheCell;

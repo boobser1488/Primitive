@@ -1108,6 +1108,7 @@ impl Emits {
             (Emits::Act, ActOnGlass::Throw) => language.text(Msg::ThumbThrow),
             (Emits::Act, ActOnGlass::PickUp) => language.text(Msg::ThumbPickUp),
             (Emits::Act, ActOnGlass::Cleaver) => language.text(Msg::ThumbCleaver),
+            (Emits::Act, ActOnGlass::Work) => language.text(Msg::ThumbWork),
             _ => self.label_in(language),
         }
     }

@@ -203,6 +203,9 @@ fn kind_of(message: &ServerMessage) -> Kind {
         // ...and a stroke of a pestle heard late is a stroke already over:
         // the bowl's state is the block, which is resent on its own.
         | M::Pounded { .. }
+        // ...and a roast told late is a roast told again within the second
+        // (`logic::spits::TOLD_EVERY_SECONDS`).
+        | M::Roasting { .. }
         | M::Caught { .. }
         | M::RackRefused { .. }
         | M::Lightning { .. }

@@ -2624,6 +2624,10 @@ pub(crate) fn drawn_as_model(id: BlockId) -> bool {
         || primitive_shared::cache::is_holder(id)
         // ...and a mortar, a bowl narrower than its cell (`mortar_block`).
         || primitive_shared::mortar::is_mortar(id)
+        // ...and a churn, a tub narrower than its cell (`churn_block`).
+        || primitive_shared::churn::is_churn(id)
+        // ...and a spit, two sticks and a pole in the air (`spit_block`).
+        || primitive_shared::spit::is_spit(id)
         // ...and a campfire, a ring of stones with gaps between them
         // (`campfire_block`): a wall beside it shows between the stones,
         // and the slab it used to be hid the foot of that wall.
@@ -5120,6 +5124,25 @@ pub fn build_mesh(
                             vertices,
                             indices,
                         );
+                        continue;
+                    }
+                    // ...and a churn's tub: see `churn_block`. Its dasher and
+                    // what is in it are the frame's (`churn_moving`).
+                    if primitive_shared::churn::is_churn(id) {
+                        churn_block(
+                            [x as f32, y as f32, z as f32],
+                            id,
+                            textures,
+                            model_light(cache, cell, y, cover_table),
+                            vertices,
+                            indices,
+                        );
+                        continue;
+                    }
+                    // ...and a spit's forked sticks (`spit_block`): the pole
+                    // and its roast are the frame's (`spit_moving`).
+                    if primitive_shared::spit::is_spit(id) {
+                        spit_block([x as f32, y as f32, z as f32], textures, model_light(cache, cell, y, cover_table), vertices, indices);
                         continue;
                     }
                     // ...and a cache's bundle or pot standing in its hole:
@@ -8521,6 +8544,328 @@ pub(crate) fn mortar_block(
     // The hollow's floor, a texel of the darker stone the pounding wore
     // into it: what a mortar looks like from above is that dark round.
     push_box(at, [5.0, 2.0, 5.0], [11.0, 3.0, 11.0], 0, hollow, true, sky, block_light, vertices, indices);
+}
+
+/// The eight boxes of an octagonal ring `r` sixteenths from the middle of
+/// the cell to its outside, a texel thick, from `y0` to `y1`: four straight
+/// walls and four corner steps, each a texel off the next, which on a grid of
+/// sixteenths is as round as a tub gets. Turned a quarter, the set of boxes
+/// is the set it was (`a_block_turns_when_it_is_placed_exactly_when_turning_it_would_show`):
+/// a churn has no front, and a tub that a turn changed would be one the
+/// builder's position decided.
+///
+/// Boxes that touch and never overlap, for the reason the barrel's staves
+/// do: two boxes sharing a stretch of one plane is two faces fighting over
+/// it (`no_two_faces_of_a_block_model_a_raft_or_an_animal_fight_over_one_plane`).
+fn octagon_ring(r: f32, y0: f32, y1: f32) -> [([f32; 3], [f32; 3]); 8] {
+    let (c, a, b) = (8.0, r - 2.0, r - 1.0);
+    [
+        ([c - a, y0, c - r], [c + a, y1, c - b]),
+        ([c - a, y0, c + b], [c + a, y1, c + r]),
+        ([c - r, y0, c - a], [c - b, y1, c + a]),
+        ([c + b, y0, c - a], [c + r, y1, c + a]),
+        ([c - b, y0, c - b], [c - a, y1, c - a]),
+        ([c + a, y0, c - b], [c + b, y1, c - a]),
+        ([c - b, y0, c + a], [c - a, y1, c + b]),
+        ([c + a, y0, c + a], [c + b, y1, c + b]),
+    ]
+}
+
+/// **A plunge churn** (`churn`): a tall round tub, as a dairy's is -- an
+/// octagon of staves six sixteenths from the middle at the foot and five
+/// at the shoulder, so it narrows toward the top as a tub does, two dark
+/// hoops, and a lid with a hole in it for the dasher's staff. Eighteen
+/// sixteenths to the lid, an eighth over a block, with the dasher's handle
+/// standing another seven over it at rest. The tub only: the dasher and
+/// what is in it are the frame's ([`churn_moving`]), for the mortar's
+/// reason -- the dasher moves on every stroke, and a chunk meshed again
+/// for it would be sixteen thousand cells to move five boxes.
+///
+/// **Rejected: a square tub open at the top**, which is what it was: a
+/// box with a hole in it read as a crate and not as a churn, and a bowl
+/// of milk seen from above told nobody what the thing was for. **Rejected
+/// too: sixteen-sided rings**, twice the boxes for a roundness a texel
+/// grid cannot show. What is in the tub is seen through the lid's hole,
+/// which is how a churn is watched; the splash a lid is for is in the
+/// drops each stroke throws (`logic::mortar`).
+///
+/// **Taller than the collider** (`geometry::model_top`, twelve): the lid
+/// is not a thing to stand a torch on, and a body that cannot walk through
+/// the tub's lower half is as much as it asks.
+///
+/// Every ring is eight boxes round the outside ([`octagon_ring`]), never
+/// one solid octagon: the milk stands in the tub, and a solid body would
+/// have it standing in wood.
+pub(crate) fn churn_block(
+    at: [f32; 3],
+    block: BlockId,
+    textures: &crate::engine::texture::FaceLayers,
+    light: u8,
+    vertices: &mut Vec<Vertex>,
+    indices: &mut Vec<u32>,
+) {
+    use primitive_shared::churn::BLOCK_CHURN;
+    let (sky, block_light) = (light & 0x0F, (light >> 4) & 0x0F);
+    let _ = block;
+    let staves = textures.layer_for_face(BLOCK_CHURN, crate::engine::texture::FACE_EAST);
+    // Dark, as an iron or a charred-wood hoop is: in the staves' own brown
+    // the two rings could not be told from the tub (the first shot of them).
+    let hoop = textures.layer_for_face(primitive_shared::types::BLOCK_CHARRED_LOG, crate::engine::texture::FACE_EAST);
+    // The floor: an octagon six out, a square and four slabs, the same
+    // after a quarter turn.
+    const FLOOR: [([f32; 3], [f32; 3]); 5] = [
+        ([4.0, 0.0, 4.0], [12.0, 1.0, 12.0]),
+        ([4.0, 0.0, 2.0], [12.0, 1.0, 4.0]),
+        ([4.0, 0.0, 12.0], [12.0, 1.0, 14.0]),
+        ([2.0, 0.0, 4.0], [4.0, 1.0, 12.0]),
+        ([12.0, 0.0, 4.0], [14.0, 1.0, 12.0]),
+    ];
+    // The lid, an octagon five out with the staff's hole, four across, left
+    // in the middle: four slabs for the octagon's sides, and round the
+    // hole four strips laid as a pinwheel, each along the next one's end
+    // (`PINWHEEL`'s reason: a quarter turn carries each onto the next).
+    const LID: [([f32; 3], [f32; 3]); 8] = [
+        ([5.0, 17.0, 3.0], [11.0, 18.0, 5.0]),
+        ([5.0, 17.0, 11.0], [11.0, 18.0, 13.0]),
+        ([3.0, 17.0, 5.0], [5.0, 18.0, 11.0]),
+        ([11.0, 17.0, 5.0], [13.0, 18.0, 11.0]),
+        ([5.0, 17.0, 5.0], [10.0, 18.0, 6.0]),
+        ([10.0, 17.0, 5.0], [11.0, 18.0, 10.0]),
+        ([6.0, 17.0, 10.0], [11.0, 18.0, 11.0]),
+        ([5.0, 17.0, 6.0], [6.0, 18.0, 11.0]),
+    ];
+    // Stages: the foot, six out, and the shoulder, five out, then the lid.
+    let staved = FLOOR.into_iter().chain(octagon_ring(6.0, 1.0, 9.0)).chain(octagon_ring(5.0, 9.0, 17.0)).chain(LID);
+    for (from, to) in staved {
+        push_box(at, from, to, 0, staves, true, sky, block_light, vertices, indices);
+    }
+    // Two hoops, a texel proud of the staves: round the foot and round the
+    // shoulder, where a cooper drives them.
+    for (r, y) in [(7.0_f32, 2.0_f32), (6.0, 12.0)] {
+        for (from, to) in octagon_ring(r, y, y + 1.0) {
+            push_box(at, from, to, 0, hoop, true, sky, block_light, vertices, indices);
+        }
+    }
+}
+
+/// **What is in a churn, and its dasher** (`churn`), drawn by the frame
+/// over the tub the chunk draws ([`churn_block`]).
+///
+/// * **Milk** stands two sixteenths a milking over the floor, white. As it
+///   is churned (`worked`, the strokes counted against those it wants)
+///   flecks of yellow gather on it, a fleck a quarter of the way, so the
+///   butter is seen coming before it has.
+/// * **Butter come**: the surface goes the thin grey-green of buttermilk
+///   and the butter floats on it in lumps, a lump a pat.
+/// * **Buttermilk** alone once the butter is lifted.
+/// * **The dasher**, a staff with a cross at its foot, standing in the
+///   middle with its handle eight sixteenths over the rim, `drop` cells
+///   down from there on a stroke (`logic::mortar::dasher_drop`). Its
+///   boxes are on the grid in its own frame and where it is is not, for
+///   the pestle's reason: a dasher that moved a texel at a time would
+///   judder down the tub.
+/// * **The surface heaves with the stroke**, half a texel at the bottom of
+///   it: the milk the cross shoves up round the staff.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn churn_moving(
+    at: [f32; 3],
+    block: BlockId,
+    worked: f32,
+    drop: f32,
+    textures: &crate::engine::texture::FaceLayers,
+    light: u8,
+    vertices: &mut Vec<Vertex>,
+    indices: &mut Vec<u32>,
+) {
+    use primitive_shared::churn::{contents, Stage, BLOCK_BUTTER, BLOCK_CHURN_FULL};
+    use primitive_shared::types as t;
+    let (sky, block_light) = (light & 0x0F, (light >> 4) & 0x0F);
+    let butter = textures.layer_for_face(BLOCK_BUTTER, crate::engine::texture::FACE_TOP);
+    if let Some(c) = contents(block) {
+        // Eight over the old floor: the tub is seen through the lid's hole,
+        // and a surface at the bottom of a tub eighteen high is a hole in the
+        // dark. One milking stands ten up, four stand sixteen, a texel under
+        // the lid.
+        let level = 8.0 + 2.0 * f32::from(c.measures);
+        let surface = match c.stage {
+            Stage::Milk => textures.layer_for_face(BLOCK_CHURN_FULL, crate::engine::texture::FACE_TOP),
+            // The whey's thin green-white: buttermilk is what whey is to
+            // a cheese, the milk with its best taken out.
+            Stage::Come | Stage::Buttermilk => textures.layer_for_face(t::BLOCK_BARREL_WHEY, crate::engine::texture::FACE_BOTTOM),
+        };
+        let heave = 0.5 / 16.0 * (drop / crate::logic::mortar::DASHER_TRAVEL);
+        let lifted = [at[0], at[1] + heave, at[2]];
+        push_box(lifted, [5.0, 1.0, 5.0], [11.0, level, 11.0], 0, surface, true, sky, block_light, vertices, indices);
+        // Where the lumps float: round the staff, never on it, and in the
+        // lid's hole where they are seen.
+        const SPOTS: [(f32, f32); 4] = [(6.0, 6.0), (9.0, 6.0), (6.0, 9.0), (9.0, 9.0)];
+        let flecks = match c.stage {
+            Stage::Milk => (worked.clamp(0.0, 1.0) * 4.0).floor() as usize,
+            _ => 0,
+        };
+        for &(x, z) in SPOTS.iter().take(flecks) {
+            push_box(lifted, [x, level, z], [x + 1.0, level + 1.0, z + 1.0], 0, butter, true, sky, block_light, vertices, indices);
+        }
+        if c.stage == Stage::Come {
+            let pats = primitive_shared::churn::butter_from(c.measures) as usize;
+            for &(x, z) in SPOTS.iter().take(pats.max(1) * 2) {
+                push_box(lifted, [x, level, z], [x + 2.0, level + 1.0, z + 1.0], 0, butter, true, sky, block_light, vertices, indices);
+            }
+        }
+    }
+    // The dasher: a cross of two bars at its foot (one whole, the other in
+    // two halves either side of it, so no two tops lie in one plane), a
+    // staff up through the lid's hole, and a T of a handle on top of it --
+    // in two arms either side of the staff for the same reason. Plain
+    // boards, as a dasher is whittled. At rest the handle stands seven
+    // over the lid; at the bottom of a stroke (`DASHER_TRAVEL`) it is
+    // still a texel clear of it.
+    let wood = textures.layer_for_face(t::BLOCK_PLANKS, crate::engine::texture::FACE_TOP);
+    let moved = [at[0], at[1] + 8.0 / 16.0 - drop, at[2]];
+    const DASHER: [([f32; 3], [f32; 3]); 6] = [
+        ([6.0, 0.0, 7.0], [10.0, 1.0, 9.0]),
+        ([7.0, 0.0, 6.0], [9.0, 1.0, 7.0]),
+        ([7.0, 0.0, 9.0], [9.0, 1.0, 10.0]),
+        ([7.0, 1.0, 7.0], [9.0, 17.0, 9.0]),
+        ([5.0, 15.0, 7.0], [7.0, 17.0, 9.0]),
+        ([9.0, 15.0, 7.0], [11.0, 17.0, 9.0]),
+    ];
+    for (from, to) in DASHER {
+        push_box(moved, from, to, 0, wood, true, sky, block_light, vertices, indices);
+    }
+}
+
+/// **A spit's forked sticks** (`spit`): one each side of the fire, driven
+/// into the ground **outside the ring**, a fork of two prongs at the top of
+/// each that the pole rests in. The sticks only: the pole and the piece on
+/// it turn, and are the frame's ([`spit_moving`]).
+///
+/// **Overhanging the cell**, a texel and a half past its west and east
+/// sides (the churn's lid is the same arrangement upward): the sticks stand
+/// in the neighbouring cells' air, on the ground the fire's own cell
+/// stands on (sixteen down), with the pole across the middle of the fire
+/// between them. They were drawn at three and twelve sixteenths, then at
+/// one and fourteen, and both times the posts stood in the ring's stones and
+/// in the flames: "the legs are right in the fire". What a neighbour holds
+/// is the drawing's to overlap and nobody's to prevent -- a spit set up
+/// beside a wall has a post in the wall, as a torch's flame is drawn over a
+/// fence -- so placing one asks for no free cells beside the fire
+/// (`spit::stands_over`), and the collider stays inside the cell
+/// (`geometry::model_footprint`): nobody is stopped by a post they could
+/// walk round.
+///
+/// The fork is two prongs either side of the pole in the north-south
+/// direction, so the pole lies in the notch between them, and no face of
+/// the pole shares a plane with a face of a prong that looks the same way.
+pub(crate) fn spit_block(
+    at: [f32; 3],
+    textures: &crate::engine::texture::FaceLayers,
+    light: u8,
+    vertices: &mut Vec<Vertex>,
+    indices: &mut Vec<u32>,
+) {
+    use primitive_shared::types as t;
+    let (sky, block_light) = (light & 0x0F, (light >> 4) & 0x0F);
+    let bark = textures.layer_for_face(t::BLOCK_LOG, crate::engine::texture::FACE_EAST);
+    const STICKS: [([f32; 3], [f32; 3]); 6] = [
+        ([-3.0, -16.0, 7.0], [-1.0, 4.0, 9.0]),
+        ([-3.0, 4.0, 6.0], [-1.0, 9.0, 7.0]),
+        ([-3.0, 4.0, 9.0], [-1.0, 9.0, 10.0]),
+        ([17.0, -16.0, 7.0], [19.0, 4.0, 9.0]),
+        ([17.0, 4.0, 6.0], [19.0, 9.0, 7.0]),
+        ([17.0, 4.0, 9.0], [19.0, 9.0, 10.0]),
+    ];
+    for (from, to) in STICKS {
+        push_box(at, from, to, 0, bark, true, sky, block_light, vertices, indices);
+    }
+}
+
+/// The roast's picture for a side `heat` of the way to charred (in 255ths,
+/// as `ServerMessage::Roasting` carries it): raw under a quarter, browned
+/// to a half (done is half the char, `spit::CHAR_AT`), done to the char,
+/// and black at it. The four pictures ride on the spit's own faces
+/// (`blocks.toml`).
+fn roast_layer(heat: u8, textures: &crate::engine::texture::FaceLayers) -> u32 {
+    use crate::engine::texture::{FACE_BOTTOM, FACE_EAST, FACE_TOP};
+    use primitive_shared::spit::{BLOCK_SPIT, BLOCK_SPIT_LOADED};
+    match heat {
+        0..=63 => textures.layer_for_face(BLOCK_SPIT, FACE_TOP),
+        64..=127 => textures.layer_for_face(BLOCK_SPIT, FACE_EAST),
+        128..=254 => textures.layer_for_face(BLOCK_SPIT, FACE_BOTTOM),
+        255 => textures.layer_for_face(BLOCK_SPIT_LOADED, FACE_TOP),
+    }
+}
+
+/// **The spit's pole, and the piece on it, turned `angle` radians** about
+/// the pole (`logic::spit`), drawn by the frame over the sticks the chunk
+/// draws ([`spit_block`]).
+///
+/// **Each of the piece's four long faces is one side of the roast**, in the
+/// colour of the heat it has had (`sides`, as heard): the face that is down
+/// at no turn is side 0, and a quarter turn brings the next one down -- the
+/// south face, then the top, then the north -- so the side that was facing
+/// the fire is the side that browned, wherever it has been turned to since.
+/// The two ends are the roast's middling colour. A fish, a joint of fowl
+/// or of hare is a small piece; a haunch, a bear's haunch or a rack of ribs
+/// a big one.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn spit_moving(
+    at: [f32; 3],
+    block: BlockId,
+    sides: [u8; 4],
+    angle: f32,
+    textures: &crate::engine::texture::FaceLayers,
+    light: u8,
+    vertices: &mut Vec<Vertex>,
+    indices: &mut Vec<u32>,
+) {
+    use crate::engine::texture::{FACE_BOTTOM, FACE_EAST, FACE_NORTH, FACE_SOUTH, FACE_TOP, FACE_WEST};
+    use primitive_shared::types as t;
+    let (sky, block_light) = (light & 0x0F, (light >> 4) & 0x0F);
+    // The pole is two by two about its axis, six sixteenths up the cell,
+    // which the piece turns round: the middle of the fire's flames, a
+    // forearm over the ring.
+    let swing = Swing { axis: 0, pivot: [0.0, 6.0 / 16.0, 0.5], angle };
+    let bark = textures.layer_for_face(t::BLOCK_LOG, crate::engine::texture::FACE_EAST);
+    // The pole, peeled green wood, from fork to fork, its ends in the notches.
+    push_box_moved(at, [-2.0, 5.0, 7.0], [18.0, 7.0, 9.0], 0, Some(swing), [bark; 6], true, sky, block_light, 0, 0, vertices, indices);
+    let Some(piece) = primitive_shared::spit::piece(block) else { return };
+    let raw = primitive_shared::spit::PIECES[piece].raw;
+    let big = matches!(t::block_kind(raw), t::BLOCK_RAW_MEAT | t::BLOCK_BEAR_MEAT | t::BLOCK_WOLF_MEAT | t::BLOCK_RIBS);
+    // **The piece is shaped, not a brick**: a haunch is a spindle -- a
+    // knuckle, a fat belly, a shoulder, a shank -- and a fish a head, a deep
+    // body and a tail, each a box on the pole's axis. The haunch's
+    // silhouette swells and narrows along the pole and from above, so from
+    // no side is it one rectangle (the first one was eight by eight by six
+    // and read as a brick). Boxes touching on x and never overlapping, so
+    // the pole is the only thing through them, and none the pole's own size
+    // (a face in the pole's plane is a face fighting it). Every box wears
+    // the same four heats on the same four faces, so the turn of the piece
+    // is the turn of its sides.
+    const HAUNCH: [([f32; 3], [f32; 3]); 4] = [
+        ([5.0, 4.0, 6.0], [6.0, 8.0, 10.0]),
+        ([6.0, 2.0, 5.0], [9.0, 10.0, 11.0]),
+        ([9.0, 3.0, 4.0], [11.0, 9.0, 12.0]),
+        ([11.0, 4.0, 6.0], [13.0, 8.0, 10.0]),
+    ];
+    const FISH: [([f32; 3], [f32; 3]); 4] = [
+        ([5.0, 4.0, 6.0], [6.0, 8.0, 10.0]),
+        ([6.0, 3.0, 6.0], [9.0, 9.0, 10.0]),
+        ([9.0, 4.0, 6.0], [11.0, 8.0, 10.0]),
+        ([11.0, 3.0, 7.0], [12.0, 9.0, 9.0]),
+    ];
+    let boxes: &[([f32; 3], [f32; 3])] = if big { &HAUNCH } else { &FISH };
+    let middling = (sides.iter().map(|&s| u32::from(s)).sum::<u32>() / 4) as u8;
+    let mut layers = [0u32; 6];
+    layers[FACE_BOTTOM] = roast_layer(sides[0], textures);
+    layers[FACE_SOUTH] = roast_layer(sides[1], textures);
+    layers[FACE_TOP] = roast_layer(sides[2], textures);
+    layers[FACE_NORTH] = roast_layer(sides[3], textures);
+    layers[FACE_EAST] = roast_layer(middling, textures);
+    layers[FACE_WEST] = roast_layer(middling, textures);
+    for &(from, to) in boxes {
+        push_box_moved(at, from, to, 0, Some(swing), layers, true, sky, block_light, 0, 0, vertices, indices);
+    }
 }
 
 /// Where the pestle is this frame: how far its foot has moved from where it
@@ -12279,6 +12624,10 @@ pub(crate) fn has_carried_model(block: BlockId) -> bool {
         || primitive_shared::cache::is_holder(block)
         // ...and a mortar, its pestle leaning in it (`mortar_block`).
         || primitive_shared::mortar::is_mortar(block)
+        // ...and a churn, its dasher standing in it (`churn_block`).
+        || primitive_shared::churn::is_churn(block)
+        // ...and a spit (`spit_block`).
+        || primitive_shared::spit::is_spit(block)
         // ...and every torch, which is one head on two sticks (`torch_head`).
         || t::is_torch(block)
         || primitive_shared::wildfire::is_standing_torch(block)
@@ -12378,6 +12727,13 @@ pub(crate) fn carried_model(
     } else if primitive_shared::mortar::is_mortar(block) {
         mortar_block([0.0; 3], block, textures, OPEN_SKY, vertices, indices);
         mortar_moving([0.0; 3], block, 0.0, PestlePose::REST, textures, OPEN_SKY, vertices, indices);
+    } else if primitive_shared::churn::is_churn(block) {
+        churn_block([0.0; 3], block, textures, OPEN_SKY, vertices, indices);
+        churn_moving([0.0; 3], block, 0.0, 0.0, textures, OPEN_SKY, vertices, indices);
+    } else if primitive_shared::spit::is_spit(block) {
+        // Carried, the sticks would hang a cell under the hand: the pole
+        // alone, lifted to where the forks would hold it.
+        spit_moving([0.0; 3], block, [0; 4], 0.0, textures, OPEN_SKY, vertices, indices);
     } else if kind == t::BLOCK_CAIRN {
         cairn_block([0.0; 3], block, textures, OPEN_SKY, vertices, indices);
     } else if kind == t::BLOCK_STONE_CHIPS {

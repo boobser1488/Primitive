@@ -252,8 +252,11 @@ pub fn group(block: BlockId) -> Option<Group> {
         // A stew is the meat it was made to stretch; the root in it is what
         // stretched it, and one group a mouthful is the rule.
         crate::types::BLOCK_STEW => Some(Group::Meat),
-        // Milk is what an animal gives, as an egg is.
-        crate::types::BLOCK_BOWL_MILK => Some(Group::Meat),
+        // Milk is what an animal gives, as an egg is -- and the butter and
+        // the buttermilk churned out of it (`churn`) are the milk still.
+        crate::types::BLOCK_BOWL_MILK | crate::churn::BLOCK_BUTTER | crate::churn::BLOCK_BOWL_BUTTERMILK => {
+            Some(Group::Meat)
+        }
         // ...and salted or dried, a haunch and a fish are what they were.
         crate::types::BLOCK_SALTED_MEAT
         | crate::types::BLOCK_SALTED_FISH
@@ -444,6 +447,17 @@ pub fn nutrition(block: BlockId) -> Option<f32> {
         // not a meal. Worth more would make the ewe's lamb the wrong answer
         // every time; less, and nobody would carry the bowl to the pen.
         crate::types::BLOCK_BOWL_MILK => Some(5.0),
+        // **A pat of butter is most of a haunch**, and two bowls of milk
+        // went into it: the fat of the milk is nearly all of what it fed,
+        // and a pat is that fat without the water. Under the haunch because
+        // nobody makes a meal of butter alone; over the two bowls because
+        // the churn is the work that earns it -- and it keeps, where the
+        // bowls turn in a day (`rot_every`).
+        crate::churn::BLOCK_BUTTER => Some(8.0),
+        // **Buttermilk is milk with the fat taken out**: a drink, three where
+        // the bowl it was is five. What makes it worth dipping is that the
+        // bowl was going to be poured away otherwise.
+        crate::churn::BLOCK_BOWL_BUTTERMILK => Some(3.0),
         // **A fish is a hare's worth raw and most of a haunch cooked.**
         // Under the haunch, because the sea has no stamina bar in it: a
         // school is caught by swimming into it with a spear, not by a
@@ -667,6 +681,7 @@ pub fn rot_per_step(block: BlockId) -> u8 {
         | crate::types::BLOCK_MILLET_PORRIDGE
         | crate::types::BLOCK_STEW
         | crate::types::BLOCK_BOWL_MILK
+        | crate::churn::BLOCK_BOWL_BUTTERMILK
         | BLOCK_BERRIES
         | crate::types::BLOCK_CLOUDBERRIES
         | crate::types::BLOCK_BILBERRIES
@@ -713,6 +728,8 @@ pub fn rot_per_step(block: BlockId) -> u8 {
         // clock does to them is `ferment`'s.
         | crate::types::BLOCK_CHEESE
         | crate::types::BLOCK_PEMMICAN
+        // Butter is fat, and fat goes rancid slowly: the larder's pace.
+        | crate::churn::BLOCK_BUTTER
         // Rose hips dry on the bush: the larder's pace, not the berry's.
         | crate::types::BLOCK_ROSEHIPS => 1,
         _ => 0,
@@ -782,6 +799,12 @@ pub fn rot_every(block: BlockId) -> u32 {
         // for, and neither is for ever: a larder that never went off would
         // leave the salt and the cellar nothing to buy.
         crate::types::BLOCK_CHEESE => 24,
+        // **Butter keeps four times a roast**, a week or so in the warm and
+        // twice that in a cellar -- unsalted butter turns rancid in about
+        // that, and the cellar is where a dairy kept it. Under the cheese,
+        // which is the milk kept for the winter; butter is the milk kept
+        // for the fortnight.
+        crate::churn::BLOCK_BUTTER => 4,
         crate::types::BLOCK_PEMMICAN => 72,
         _ => 1,
     }
@@ -1015,7 +1038,9 @@ pub fn is_food(block: BlockId) -> bool {
 #[inline]
 pub fn served_in(block: BlockId) -> Option<BlockId> {
     match crate::types::block_kind(block) {
-        crate::types::BLOCK_STEW | crate::types::BLOCK_BOWL_MILK => Some(crate::types::BLOCK_BOWL),
+        crate::types::BLOCK_STEW | crate::types::BLOCK_BOWL_MILK | crate::churn::BLOCK_BOWL_BUTTERMILK => {
+            Some(crate::types::BLOCK_BOWL)
+        }
         // ...and the jug a mead was drunk out of, for the same reason.
         crate::types::BLOCK_JUG_MEAD => Some(crate::types::BLOCK_JUG),
         _ => None,

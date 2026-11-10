@@ -481,6 +481,10 @@ pub(crate) fn drain_network(
             ServerMessage::Pounded { at, done, of } => {
                 chunks.mortars.heard(at, done, of);
             }
+            // How far each side of a roast is (`logic::spit`).
+            ServerMessage::Roasting { at, sides } => {
+                chunks.spits.heard(at, sides);
+            }
 
             ServerMessage::InventoryState { inventory: mut state } => {
                 // Repaired before it is trusted: slot counts and stack

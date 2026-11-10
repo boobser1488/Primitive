@@ -2969,6 +2969,13 @@ pub(crate) fn run(
                         touch.set_cleaver_here(aimed_block(&chunks, &camera).is_some_and(|(_, block)| {
                             frame::interact::cleaver_at_table(block, inventory.block_in(input.hotbar_slot))
                         }));
+                        // ...and WORK, at a mortar, a churn: the same test
+                        // the hands make before they send a stroke, and the
+                        // held thumb is the held button (`frame::hands`).
+                        touch.set_work_here(aimed_block(&chunks, &camera).is_some_and(|(_, block)| {
+                            logic::mortar::worked_by_holding(block, inventory.block_in(input.hotbar_slot), player.crouched)
+                        }));
+                        input.working = touch.is_working();
                         // ...and the rein or the bags, with a horse at hand.
                         touch.set_horse_here(frame::interact::horse_at_hand(
                             entities.horseback.is_some(),
@@ -3294,6 +3301,9 @@ pub(crate) fn run(
                     // The pestles, a frame on: crumbs and a knock where one
                     // pressed down (`logic::mortar::step`).
                     logic::mortar::step(&mut chunks, dt, &mut particles, &audio);
+                    // ...and the spits: a turn eased round, fat dripping
+                    // into the fire (`logic::spit::step`).
+                    logic::spit::step(&mut chunks, dt, &mut particles, &audio);
                     debug_stats.split(10);
                     // The eye of a body that is sitting or lying is not at
                     // standing height: see `logic::posture`. Only the view
@@ -4092,7 +4102,12 @@ pub(crate) fn run(
                         // ...and every frame a pestle is moving: a stroke
                         // drawn at the clock's thirty a second goes round the
                         // bowl in jerks (`logic::mortar`).
-                        | chunks.mortars.moving();
+                        | chunks.mortars.moving()
+                        // ...and every frame a roast is coming round on its
+                        // spit (`logic::spit`).
+                        | chunks.spits.moving(|(x, y, z)| {
+                            chunks.block_at(x, y, z).filter(|&b| primitive_shared::spit::piece(b).is_some()).map(primitive_shared::spit::facing)
+                        });
                     // How long the moving geometry has stood as it is. What a
                     // chest's lid swings by on the frame it is rebuilt: it is
                     // drawn on this clock, so it moves on this clock, and the

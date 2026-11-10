@@ -14065,6 +14065,82 @@ pub const BLOCKS: &[BlockDef] = &[
     BlockDef { id: crate::mortar::BLOCK_DYE_YELLOW, name: "dye_yellow", drop: Some(crate::mortar::BLOCK_DYE_YELLOW), weight: 0.1, ..ITEM_ROW },
     BlockDef { id: crate::mortar::BLOCK_DYE_BROWN, name: "dye_brown", drop: Some(crate::mortar::BLOCK_DYE_BROWN), weight: 0.1, ..ITEM_ROW },
     BlockDef { id: crate::mortar::BLOCK_DYE_RED, name: "dye_red", drop: Some(crate::mortar::BLOCK_DYE_RED), weight: 0.1, ..ITEM_ROW },
+    // **The churn** (`churn`): a staved tub and its dasher, drawn as a
+    // model (`mesh::churn_block`), the barrel's wood and the barrel's way of
+    // being broken -- by hand, it is lifted, not felled -- and a whole cell
+    // to the mesher for the mortar's reason, collided as the tub it is
+    // (`geometry::model_footprint`). One to a slot: it is as big as a
+    // child. The full one gives the empty one back; the milk in it runs
+    // into the ground.
+    BlockDef {
+        id: crate::churn::BLOCK_CHURN,
+        name: "churn",
+        thickness: LAYERS_PER_BLOCK,
+        drop: Some(crate::churn::BLOCK_CHURN),
+        weight: 5.0,
+        stack: ONE,
+        placeable: true,
+        ..DAIRY_BARREL_ROW
+    },
+    BlockDef {
+        id: crate::churn::BLOCK_CHURN_FULL,
+        name: "churn_full",
+        thickness: LAYERS_PER_BLOCK,
+        drop: Some(crate::churn::BLOCK_CHURN),
+        weight: 7.0,
+        stack: ONE,
+        placeable: false,
+        ..DAIRY_BARREL_ROW
+    },
+    // ...and what it makes: a pat of butter, light, and a bowl of
+    // buttermilk with the bowl of milk's weight.
+    BlockDef { id: crate::churn::BLOCK_BUTTER, name: "butter", drop: Some(crate::churn::BLOCK_BUTTER), weight: 0.15, ..ITEM_ROW },
+    BlockDef {
+        id: crate::churn::BLOCK_BOWL_BUTTERMILK,
+        name: "bowl_buttermilk",
+        drop: None,
+        weight: 0.9,
+        stack: crate::inventory::MAX_STACK,
+        ..ITEM_ROW
+    },
+    // **The spit** (`spit`): two forked sticks and a green pole, drawn as a
+    // model over the fire it stands on (`mesh::spit_block`), a whole cell to
+    // the mesher for the mortar's reason and collided as the pole across it
+    // (`geometry::model_footprint`). Propped: it stands only over a fire
+    // (`types::can_grow_on`), and goes when the fire under it is broken.
+    // Light, and a few to a slot -- it is sticks, and wood to the ear
+    // (`audio::bank`). The loaded one gives the
+    // bare spit back and the piece beside it (`spit::roasted`).
+    BlockDef {
+        id: crate::spit::BLOCK_SPIT,
+        name: "spit",
+        thickness: LAYERS_PER_BLOCK,
+        opacity: 0,
+        hardness: Some(0.4),
+        needs: Tier::Hand,
+        work: Work::Wood,
+        drop: Some(crate::spit::BLOCK_SPIT),
+        weight: 0.8,
+        stack: 4,
+        placeable: true,
+        propped: true,
+        ..COBBLE_ROW
+    },
+    BlockDef {
+        id: crate::spit::BLOCK_SPIT_LOADED,
+        name: "spit_loaded",
+        thickness: LAYERS_PER_BLOCK,
+        opacity: 0,
+        hardness: Some(0.4),
+        needs: Tier::Hand,
+        work: Work::Wood,
+        drop: Some(crate::spit::BLOCK_SPIT),
+        weight: 0.8,
+        stack: 4,
+        placeable: false,
+        propped: true,
+        ..COBBLE_ROW
+    },
     BlockDef { id: BLOCK_PEMMICAN, name: "pemmican", drop: Some(BLOCK_PEMMICAN), weight: 0.15, ..ITEM_ROW },
     // The two barks and what the one is cooked into.
     BlockDef { id: BLOCK_BIRCH_BARK, name: "birch_bark", drop: Some(BLOCK_BIRCH_BARK), weight: 0.1, ..ITEM_ROW },

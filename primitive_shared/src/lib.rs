@@ -32,7 +32,7 @@
 //! | `voxel/`    | `types`, `blocks`, `packed`, `lighting`, `geometry`, `dig`, `weathering` |
 //! | `plants/`   | `plant_spot`, `plant_form`, `garden`, `wood`, `branch`, `palm`, `opuntia` |
 //! | `fire/`     | `hearth`, `pit`, `snag`, `wildfire` |
-//! | `craft/`    | `crafting`, `discovery`, `ladder`, `quality`, `minigame`, `tools`, `clay`, `ferment`, `dairy`, `seal`, `butchery`, `mortar`, `dye` |
+//! | `craft/`    | `crafting`, `discovery`, `ladder`, `quality`, `minigame`, `tools`, `clay`, `ferment`, `dairy`, `seal`, `butchery`, `mortar`, `dye`, `churn` |
 //! | `creatures/` | `animals`, `youth`, `husbandry`, `horse`, `bees`, `vermin`, `snare`, `pitfall`, `fishing` |
 //! | `survival/` | `body`, `food`, `comfort`, `shelter`, `wet`, `injury`, `downed`, `load`, `haunt` |
 //! | `items/`    | `inventory`, `equipment`, `cache`, `trail` |
@@ -75,8 +75,8 @@ pub mod rustmod;
 pub use world::{worldgen, ground, lode, fluid, dripstone, shore, placenames, wrap, season, ice, weather, moon, lightning, drought, upheaval, meadow, showcase, tracks, held};
 pub use voxel::{types, blocks, packed, block_table, lighting, geometry, collider, heels, dig, drift, weathering};
 pub use plants::{plant_spot, plant_form, garden, wood, branch, palm, opuntia, fall, hollow};
-pub use fire::{campfire, hearth, pit, snag, wildfire};
-pub use craft::{crafting, discovery, ladder, quality, minigame, tools, clay, ferment, dairy, seal, butchery, mortar, dye};
+pub use fire::{campfire, hearth, pit, snag, spit, wildfire};
+pub use craft::{crafting, discovery, ladder, quality, minigame, tools, clay, ferment, dairy, seal, butchery, mortar, dye, churn};
 pub use creatures::{animals, youth, husbandry, horse, bees, vermin, snare, pitfall, fishing, carcass, flesh};
 pub use survival::{body, breath, food, comfort, shelter, wet, injury, downed, load, haunt, corpse};
 pub use items::{inventory, equipment, cache, trail, landing};

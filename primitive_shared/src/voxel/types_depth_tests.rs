@@ -222,6 +222,13 @@ fn nothing_held_from_below_stands_on_a_top_that_is_not_whole() {
             if is_standing_model(id) && standing_drop(ground).is_some_and(|drop| drop > 0.0) {
                 continue;
             }
+            // ...and a spit over a fire: its forked sticks are driven into
+            // the ground either side of the ring, down through the fire's
+            // own cell (`mesh::spit_block`), so it stands on the ground and
+            // not on the low ring under it.
+            if crate::spit::is_spit(id) {
+                continue;
+            }
             if can_grow_on(id, ground) {
                 wrong.push(format!("{} ({id}) on {} ({ground})", block_name(id), block_name(ground)));
             }

@@ -407,11 +407,14 @@ pub fn step(
     // bowl of raw handfuls with an empty hand (`logic::mortar`): a stroke now
     // and one every `mortar::STROKE_SECONDS` after, each a `UseBlock` the
     // server counts or refuses. Crouched, the same click takes the handfuls
-    // back out (`mortar::gesture`), which is the click's and not this.
-    let bowl = (can_mine && input.using && held_now.is_none() && !player.crouched)
+    // back out (`mortar::gesture`), which is the click's and not this. The
+    // churn's dasher the same (`logic::mortar::worked_by_holding` says
+    // which), and on glass the act button held as WORK is the button held
+    // (`InputState::working`).
+    let bowl = (can_mine && (input.using || input.working))
         .then(|| aimed_block(chunks, camera))
         .flatten()
-        .filter(|&(_, block)| primitive_shared::mortar::contents(block).is_some_and(|c| !c.ground))
+        .filter(|&(_, block)| crate::logic::mortar::worked_by_holding(block, held_now, player.crouched))
         .map(|(cell, _)| cell);
     if hand.pound(bowl, dt) {
         if let Some(cell) = bowl {

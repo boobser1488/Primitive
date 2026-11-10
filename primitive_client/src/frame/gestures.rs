@@ -256,6 +256,13 @@ pub(crate) fn use_gesture(aimed: Option<BlockId>, held: Option<BlockId>) -> UseG
         if primitive_shared::pit::is_pit_kiln(block) || primitive_shared::pit::is_log_pile(block) {
             return UseGesture::Pit;
         }
+        // **A spit in the hand at a fire is set up over it** (`spit`), before
+        // the hearth's screen the same click would open -- a hearth is a
+        // container, and its fuel screen would have taken the click: the one
+        // thing a spit is for is to stand over that fire.
+        if held.is_some_and(primitive_shared::spit::is_spit) && primitive_shared::spit::stands_over(block) {
+            return UseGesture::Place;
+        }
         // **A thing set down is taken back, whatever is in the hand**, before
         // its store makes it a chest to open (`is_container`). The server's
         // `pick_up_set_down`.
@@ -309,6 +316,16 @@ pub(crate) fn use_gesture(aimed: Option<BlockId>, held: Option<BlockId>) -> UseG
         // placement for the chest's reason, or a flower in hand at a bowl
         // would be planted on its rim. A `UseBlock`, the trap's message.
         if primitive_shared::mortar::is_mortar(block) {
+            return UseGesture::Pick;
+        }
+        // ...and so does a churn, for the same reason: a bowl of milk in the
+        // hand at a churn would otherwise be set down on its rim
+        // (`churn::gesture`).
+        if primitive_shared::churn::is_churn(block) {
+            return UseGesture::Pick;
+        }
+        // ...and so does a spit: meat at a spit would be set down beside it.
+        if primitive_shared::spit::is_spit(block) {
             return UseGesture::Pick;
         }
         // **A door swings, whatever is in the hand**, before placement for
