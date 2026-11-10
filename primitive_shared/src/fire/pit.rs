@@ -138,8 +138,60 @@ use crate::types::{
     CHUNK_SIZE_Y, VARIANT_SHIFT,
 };
 
-/// How many pieces one pit holds. TerraFirmaCraft's four.
-pub const POTTERY_MAX: u8 = 4;
+/// How many pieces one pit holds: eight, in two tiers of four.
+///
+/// **It was TerraFirmaCraft's four, and four made the pit a toy.** A player
+/// wrote that the pit kiln was nice and useless, because the clay kiln fires
+/// a pot in a hundred and ten seconds and the pit took a quarter of an hour
+/// for four of them. The owner's answer was to split the work by what each
+/// is *for*, as it is in life:
+///
+/// * **The pit is a bonfire firing**: no structure, a whole load at once,
+///   cheap fuel (the same eight fibre and eight logs now fire eight pieces
+///   where they fired four, so a piece costs half the wood), and slow and
+///   open to the sky -- a quarter of an hour, and rain puts it out. It is
+///   what a player with a lot of clay and no kiln does, and what a player
+///   with a kiln still does when the load is a dozen pots and bricks and
+///   they would rather spend an evening of errands than an evening of logs.
+/// * **The kiln is controlled heat** (`hearth::CLAY_BATCH_SECONDS`): dry,
+///   steady, one pot at a time in a small chamber, four minutes a piece and
+///   a log in the fuel slot most of that time -- and the only thing that
+///   gets hot enough for metal. Firing a dozen pots in it is most of an
+///   hour at the fire; in a pit it is one load and a walk.
+///
+/// Rejected: twelve pieces, three tiers. The floor is sixteen sixteenths of
+/// a block and a pot is six wide, so a third tier is a stack of pots
+/// reaching the logs, and what would have to be drawn there is a heap a
+/// player cannot count from the rim. Two tiers of four read as two rows of
+/// pots; eight is also the fibre and the logs, so the three numbers on the
+/// kiln's recipe are one number.
+///
+/// Rejected: more breakage in the pit, to pay for the capacity. A piece's
+/// chance of cracking is already how wet it went in (`clay`), and the same
+/// roll in both kilns is what makes "dry your pots first" one lesson. A flat
+/// extra chance for the pit would be a roll a player cannot plan around.
+pub const POTTERY_MAX: u8 = 8;
+/// How many pieces stand on the floor of the pit, the lower tier. The rest
+/// are stacked on those, in the same four places, in the order they went in:
+/// the fifth on the first, the sixth on the second.
+pub const POTTERY_TIER: u8 = 4;
+/// **The second tier, in a spare bit of the id.** The variant field is
+/// three bits and had them spent as two for how many (one to four) and one
+/// for "fired"; eight pieces and fired or not is four bits. The bit above the
+/// kind is free on this kind -- bits ten and eleven are a furniture's wood
+/// and a hide frame, a rack and a log already borrow them for a state of
+/// their own (`types::HIDE_CURED`) -- so an id with this bit set is the same
+/// pit with four more pieces in it: `pieces - 1` is the variant's low two
+/// bits, and this bit is the fifth to eighth.
+///
+/// **Chosen so that every id there has been still means what it meant.** The
+/// first sketch put the count in all three variant bits and moved "fired" up
+/// here, which read an old save's fired pit of two as a raw pit of six.
+///
+/// Rejected: a new kind for the second tier. Two of the last free kinds
+/// (1006 and 1007, below the modders' 1008) would have gone to a flag, and a
+/// fourth picture row, a name and a block definition with it.
+pub const PIT_UPPER: BlockId = crate::types::HIDE_CURED;
 /// «8 сена», and then fibre in its place -- see the module note.
 pub const FIBRE_NEEDED: u8 = 8;
 /// «а сверху 8 брёвен».
@@ -264,7 +316,7 @@ pub fn is_fibre(block: BlockId) -> bool {
 /// Where a pit kiln is in being built and burnt.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Stage {
-    /// Pottery on the floor of the pit, one to four pieces, raw or fired.
+    /// Pottery on the floor of the pit, one to eight pieces, raw or fired.
     Pottery { pieces: u8, fired: bool },
     /// That much fibre over it, one to eight.
     Fibre(u8),
@@ -292,7 +344,7 @@ impl Stage {
         let v = variant(block);
         Some(match block_kind(block) {
             BLOCK_PIT_KILN => Stage::Pottery {
-                pieces: (v & 0b11) + 1,
+                pieces: (v & 0b11) + 1 + if block & PIT_UPPER != 0 { POTTERY_TIER } else { 0 },
                 fired: v & 0b100 != 0,
             },
             BLOCK_PIT_KILN_FIBRE => Stage::Fibre(v + 1),
@@ -303,14 +355,15 @@ impl Stage {
     }
 
     /// The id that draws this stage. Counts out of range are clamped
-    /// rather than wrapped: a pit asked to show five pots shows four, and
+    /// rather than wrapped: a pit asked to show nine pots shows eight, and
     /// never one.
     pub fn block(self) -> BlockId {
         match self {
-            Stage::Pottery { pieces, fired } => with_variant(
-                BLOCK_PIT_KILN,
-                (pieces.clamp(1, POTTERY_MAX) - 1) | if fired { 0b100 } else { 0 },
-            ),
+            Stage::Pottery { pieces, fired } => {
+                let held = pieces.clamp(1, POTTERY_MAX) - 1;
+                with_variant(BLOCK_PIT_KILN, (held % POTTERY_TIER) | if fired { 0b100 } else { 0 })
+                    | if held >= POTTERY_TIER { PIT_UPPER } else { 0 }
+            }
             Stage::Fibre(fibre) => with_variant(BLOCK_PIT_KILN_FIBRE, fibre.clamp(1, FIBRE_NEEDED) - 1),
             Stage::Logs(logs) => with_variant(BLOCK_PIT_KILN_LOGS, logs.clamp(1, LOGS_NEEDED) - 1),
             Stage::Burning => BLOCK_PIT_KILN_LIT,

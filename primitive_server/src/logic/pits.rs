@@ -286,7 +286,7 @@ impl Pits {
                     }
                     let kiln = self.kilns.entry(at).or_default();
                     if kiln.pottery.len() >= POTTERY_MAX as usize {
-                        return Outcome::say(Notice::PitHoldsFour);
+                        return Outcome::say(Notice::PitHoldsEight);
                     }
                     kiln.pottery.push(piece);
                     let count = kiln.pottery.len() as u8;

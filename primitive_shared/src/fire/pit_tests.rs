@@ -204,3 +204,46 @@ fn nothing_that_burns_is_a_wall() {
         assert!(!is_fireproof(block), "block {block} would hold a fire in");
     }
 }
+
+#[test]
+fn a_pit_holds_eight_pieces_in_two_tiers_and_an_id_says_how_many_and_whether_fired() {
+    assert_eq!(POTTERY_MAX, 2 * POTTERY_TIER, "the second tier is a second row of the same four places");
+    // Eight counts and two states are sixteen different ids, and the ids of
+    // one to four pieces are the ones saves already hold: variant two bits
+    // of the count and a third for fired, nothing above the kind.
+    for pieces in 1..=POTTERY_TIER {
+        assert_eq!(Stage::Pottery { pieces, fired: false }.block(), BLOCK_PIT_KILN | (BlockId::from(pieces - 1) << crate::types::VARIANT_SHIFT));
+        assert_eq!(
+            Stage::Pottery { pieces, fired: true }.block(),
+            BLOCK_PIT_KILN | (BlockId::from(pieces - 1 + 4) << crate::types::VARIANT_SHIFT)
+        );
+    }
+    let ids: std::collections::HashSet<_> = (1..=POTTERY_MAX)
+        .flat_map(|pieces| [false, true].map(move |fired| Stage::Pottery { pieces, fired }.block()))
+        .collect();
+    assert_eq!(ids.len(), 16);
+    assert_eq!(crate::types::block_kind(Stage::Pottery { pieces: 8, fired: true }.block()), BLOCK_PIT_KILN);
+    // A ninth is clamped, never wrapped round to one.
+    assert_eq!(Stage::of(Stage::Pottery { pieces: 9, fired: false }.block()), Some(Stage::Pottery { pieces: 8, fired: false }));
+}
+
+#[test]
+fn a_pit_fires_a_load_in_a_quarter_hour_that_the_kiln_takes_twice_as_long_over() {
+    use crate::hearth::{batch_seconds, Kind, CLAY_BATCH_SECONDS};
+    use crate::types::BLOCK_VESSEL;
+    let kiln_pot = crate::crafting::RECIPES
+        .iter()
+        .find(|r| r.station.is_hearth() && crate::types::block_kind(r.output.0) == BLOCK_VESSEL)
+        .expect("no row fires a vessel");
+    assert_eq!(batch_seconds(kiln_pot, Kind::Kiln), CLAY_BATCH_SECONDS);
+    // A whole pit is one quarter hour; the kiln, one piece at a time, takes
+    // far longer for the same eight pots -- or the pit is pointless.
+    let kiln_for_a_load = CLAY_BATCH_SECONDS * f32::from(POTTERY_MAX);
+    assert!(
+        kiln_for_a_load >= 2.0 * PIT_KILN_SECONDS as f32,
+        "eight pots take the kiln {kiln_for_a_load} s against the pit's {PIT_KILN_SECONDS}"
+    );
+    // ...and the fuel is the same sixteen armfuls whatever the load, so a
+    // piece costs the pit less the fuller it is.
+    assert_eq!(u32::from(FIBRE_NEEDED) + u32::from(LOGS_NEEDED), 16);
+}

@@ -660,3 +660,27 @@ fn a_smelt_leaves_its_slag_in_the_tray_and_a_melt_leaves_none() {
     ]);
     assert!(next_recipe(Kind::Campfire, &jammed).is_none(), "it smelted with nowhere for the slag");
 }
+
+#[test]
+fn a_kiln_takes_minutes_over_clay_and_metal_keeps_its_time() {
+    use crate::types::{BLOCK_BRICK, BLOCK_BRONZE_KNIFE, BLOCK_IRON_INGOT, BLOCK_JUG, BLOCK_MOULD, BLOCK_VESSEL};
+    for pot in [BLOCK_VESSEL, BLOCK_MOULD, BLOCK_JUG] {
+        let seconds = batch_seconds(a_row_making(pot), Kind::Kiln);
+        assert_eq!(seconds, CLAY_BATCH_SECONDS);
+        assert!((180.0..=300.0).contains(&seconds), "a pot is three to five minutes in a kiln, not {seconds} s");
+    }
+    assert_eq!(batch_seconds(a_row_making(BLOCK_BRICK), Kind::Kiln), BRICK_BATCH_SECONDS);
+    // Metalwork was not touched: the smith's times are the same as before.
+    assert_eq!(batch_seconds(a_row_making(BLOCK_IRON_INGOT), Kind::Bloomery), 120.0);
+    assert_eq!(batch_seconds(a_row_making(BLOCK_BRONZE_KNIFE), Kind::Kiln), 45.0);
+}
+
+#[test]
+fn a_kiln_burns_wood_for_every_second_of_a_pot_and_a_dozen_pots_are_most_of_an_hour() {
+    use crate::types::{BLOCK_LOG, BLOCK_VESSEL};
+    let pot = batch_seconds(a_row_making(BLOCK_VESSEL), Kind::Kiln);
+    let log = fuel_seconds(BLOCK_LOG).expect("a log burns");
+    let logs_for_a_dozen = 12.0 * pot / log;
+    assert!(12.0 * pot >= 2400.0, "a dozen pots take {} s", 12.0 * pot);
+    assert!(logs_for_a_dozen >= 12.0, "a dozen pots burn only {logs_for_a_dozen} logs");
+}

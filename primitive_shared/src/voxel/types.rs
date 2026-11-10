@@ -10768,6 +10768,11 @@ pub fn is_known_block(id: BlockId) -> bool {
     if id & WOOD_MASK != 0 {
         // ...and a hide frame one of them on its skin having dried
         // (`HIDE_CURED`), which is only ever said of a skin that is there.
+        // ...and a pit kiln on its upper tier of pots (`pit::PIT_UPPER`), the
+        // one of them that is bit ten.
+        if kind == BLOCK_PIT_KILN {
+            return id & WOOD_MASK == crate::pit::PIT_UPPER && is_known_block(id & !crate::pit::PIT_UPPER);
+        }
         if kind == BLOCK_HIDE_FRAME {
             return id & WOOD_MASK == HIDE_CURED && id & RACK_LOADED != 0 && is_known_block(id & !HIDE_CURED);
         }

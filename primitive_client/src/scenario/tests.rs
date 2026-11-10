@@ -4877,7 +4877,7 @@ pub(super) fn load_hearth(s: &mut Scenario, block: t::BlockId, slot: usize) {
 /// hand, because digging is a scenario of its own
 /// (`earth_dug_out_comes_as_four_handfuls_and_four_handfuls_heap_back_into_the_hole`)
 /// and a mine is a walk this harness cannot make in real time. The pot and
-/// the mould are given fired: a firing is 110 seconds of a hearth's clock
+/// the mould are given fired: a firing is four minutes of a hearth's clock
 /// each (`hearth::batch_seconds`), the smelt here runs the same batch code,
 /// and a scenario that took eight minutes would be one nobody runs.
 #[test]

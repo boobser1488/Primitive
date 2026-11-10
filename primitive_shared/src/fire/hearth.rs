@@ -603,6 +603,39 @@ pub fn needs_degrees(recipe: &Recipe) -> Option<f32> {
     })
 }
 
+/// How long a kiln takes to fire one pot, jug, mould or bowl, in seconds:
+/// four minutes, and a log or two in the fuel slot for the whole of it.
+///
+/// **It was a hundred and ten, and that made the pit kiln pointless.** A
+/// player wrote that the pit was cool and useless, because the kiln fired a
+/// pot in under two minutes and the pit took a quarter of an hour for four.
+/// The two are different tools and now cost differently
+/// (`pit::POTTERY_MAX`): the pit fires eight at once for sixteen armfuls of
+/// fuel and fifteen minutes, so a piece costs it two minutes of the clock
+/// and a quarter of the wood; the kiln is controlled heat, one piece in a
+/// small chamber, which is why it is steady and dry and why it is also the
+/// slow way to fire a *lot* -- twelve pots are most of an hour of a hot
+/// kiln, against a pit loaded once and left. Metal is untouched: nothing but
+/// a kiln gets hot enough for it, and that is the kiln's other reason.
+///
+/// Fuel needs no second number: a hearth burns what its slot holds for as
+/// long as it has a batch to run (`logic::smelting`), so a longer batch is
+/// more logs by itself. The rejected way to make the kiln cost more was an
+/// extra fuel ingredient on the clay rows -- it would have been counted by
+/// kind like any input, and charged a log that the fire's own burning
+/// already pays.
+///
+/// Rejected: a per-recipe field on `Recipe`, for the reason [`byproduct`]
+/// gives; this function already is the per-recipe table.
+pub const CLAY_BATCH_SECONDS: f32 = 240.0;
+/// ...and four bricks, one batch (`fire bricks` takes four at a time): eight
+/// minutes, a hundred and twenty seconds a brick. That is a little slower
+/// than a full pit's hundred and twelve a piece, which is the point: a wall's
+/// worth of bricks is the pit's job, and a kiln is for the pot wanted this
+/// evening. A brick shorter than that would have made the pit the slower
+/// way to the one clay item a player needs by the hundred.
+pub const BRICK_BATCH_SECONDS: f32 = 480.0;
+
 /// How long one batch of this recipe takes in this hearth, in seconds.
 ///
 /// **By recipe, and it was one number a hearth.** A campfire did everything
@@ -618,7 +651,8 @@ pub fn needs_degrees(recipe: &Recipe) -> Option<f32> {
 /// | work | in life | here |
 /// |---|---|---|
 /// | charring three logs in a fire | hours of smoulder | 75 s, two hours |
-/// | firing a pot or a brick | three to six hours | 110 s, three hours |
+/// | firing a pot in a kiln | three to six hours | 240 s, [`CLAY_BATCH_SECONDS`] |
+/// | firing four bricks in a kiln | the same, a bigger load | 480 s, [`BRICK_BATCH_SECONDS`] |
 /// | smelting ore in a crucible | one to two hours | 75 s |
 /// | melting what is already metal | under an hour | 40 s |
 /// | forging a tool, a point or a plate | an hour or two | 45 s |
@@ -638,7 +672,8 @@ pub fn batch_seconds(recipe: &Recipe, kind: Kind) -> f32 {
     });
     match block_kind(recipe.output.0) {
         BLOCK_COAL => 75.0,
-        BLOCK_BRICK | BLOCK_VESSEL | BLOCK_MOULD | BLOCK_JUG => 110.0,
+        BLOCK_BRICK => BRICK_BATCH_SECONDS,
+        BLOCK_VESSEL | BLOCK_MOULD | BLOCK_JUG | BLOCK_BOWL | BLOCK_TILE_SLAB => CLAY_BATCH_SECONDS,
         BLOCK_IRON_BLOOM | BLOCK_STEEL_INGOT => 300.0,
         BLOCK_IRON_INGOT => 120.0,
         BLOCK_COPPER_INGOT | BLOCK_TIN_INGOT if from_ore => 75.0,
