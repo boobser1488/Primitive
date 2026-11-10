@@ -3797,7 +3797,11 @@ fn every_setting_is_reachable_by_scrolling() {
             }
         }
     }
-    for setting in Setting::ALL {
+    // Every row this machine offers: the buttons' transparency is not one
+    // where no buttons are drawn on the glass (`Setting::ButtonOpacity`), and
+    // `every_setting_is_on_exactly_one_page` holds the pages to that.
+    let offered = Setting::ALL.into_iter().filter(|s| SettingsTab::ALL.iter().any(|tab| tab.rows().contains(s)));
+    for setting in offered {
         assert!(
             reachable.contains(&setting),
             "{:?} has no way to change it at any scroll position",

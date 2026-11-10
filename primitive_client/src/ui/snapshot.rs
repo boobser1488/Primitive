@@ -5043,6 +5043,10 @@ fn phone_ui_snapshot() {
         let t = step as f32 / 40.0;
         let at = (panel_px.0 + (to.0 - panel_px.0) * t, panel_px.1 + (to.1 - panel_px.1) * t);
         menu.arranging_touch(2, crate::platform::TouchPhase::Moved, on_glass(at), scale);
+        // ...drawn every frame, as the game draws it, so the band the
+        // block keeps off is the band as it stands.
+        let mut v = Vec::new();
+        menu.build_into(&context(font, &settings, &worlds), &mut v);
     }
     menu.arranging_touch(2, crate::platform::TouchPhase::Ended, on_glass(to), scale);
     // ...and JUMP chosen again, so the picture shows the size row.

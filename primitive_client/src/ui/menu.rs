@@ -2335,11 +2335,14 @@ pub struct Menu {
     /// that meant DONE.
     arranging_drawn: (f32, f32),
 
-    /// The arrangement screen's own band -- its hint, RESET and DONE, the
-    /// rows under them and the line under those -- as it was last drawn, in
-    /// the controls' pixels: what the gauges' block may not be dragged onto
-    /// (`drag_control`), so the screen's buttons are never under it.
-    arranging_band: Option<crate::platform::touch::Placed>,
+    /// The arrangement screen's own band -- its title, and its hint, RESET
+    /// and DONE, the rows under them and the line under those -- as it was
+    /// last drawn, in the controls' pixels: what the gauges' block may not be
+    /// dragged onto (`drag_control`), so the screen's words and buttons are
+    /// never under it. Two boxes, because the band can step down under the
+    /// block while the title stays at the top, and one box round both would
+    /// hold the block that is between them.
+    arranging_band: [Option<crate::platform::touch::Placed>; 2],
 
     /// The action waiting for a key, if the player is rebinding one.
     /// While it is set the controls screen swallows the next keypress.
@@ -2870,7 +2873,7 @@ impl Menu {
             // a third of the way down as the edge of its buttons, which
             // is where they stand at INTERFACE SIZE 1.
             arranging_drawn: (1.0, 720.0 / 3.0),
-            arranging_band: None,
+            arranging_band: [None; 2],
             rebinding: None,
             notice: None,
             cursor: None,
@@ -5809,7 +5812,7 @@ impl Menu {
                     .others_than_the_stick()
                     .into_iter()
                     .chain(std::iter::once(placed.stick).filter(|stick| stick.shown))
-                    .chain(self.arranging_band)
+                    .chain(self.arranging_band.into_iter().flatten())
                     .collect();
                 (panel, all)
             }
@@ -6025,12 +6028,16 @@ impl Menu {
             .map(|label| widgets::button_width_for(label, height))
             .fold(layout.at(0.36), f32::max)
             + gap;
+        // **At its tallest whether or not a button is chosen**: the size row
+        // comes and goes with a tap, and a band measured without it was
+        // judged clear of the block, then grew a row over it the moment JUMP
+        // was chosen -- and stepped down under the block and off the glass.
         let band_tall = widgets::cell_height(wanted)
             + layout.at(STEP * 2.0)
             + height
             + gap * 2.0
-            + height * rows_below
-            + gap * (2.0 * rows_below - 1.0)
+            + height * 2.0
+            + gap * 3.0
             + widgets::cell_height(line_scale);
         // **Under the gauges' block where the block stands in its way.** In
         // its shipped corner on a small phone the meters' column reaches in
@@ -6047,8 +6054,13 @@ impl Menu {
             let (hx, hy) = (to_len(block.half.0), to_len(block.half.1));
             let across = cx + hx > -row_half - 0.02 && cx - hx < row_half + 0.02;
             let level = cy - hy < top && cy + hy > top - band_tall;
-            if across && level {
-                top = top.min(cy - hy - layout.at(STEP));
+            // ...and only where the band then still ends on the glass. Where
+            // it would not, it stays at the top: the block cannot be dragged
+            // onto it (`arranging_band`), and a tap on one of its buttons is
+            // the button's whatever stands under it (`grab_control`).
+            let lowered = cy - hy - layout.at(STEP);
+            if across && level && lowered - band_tall > -1.0 {
+                top = top.min(lowered);
             }
         }
         let band = (top - widgets::cell_height(wanted), top);
@@ -6167,14 +6179,22 @@ impl Menu {
         // as it is drawn (the rows fitted between the controls), from the
         // hint's top to the foot of the line under the rows.
         let half = row_half.min(half_room.max(room_two));
-        let (x0, y0) = widgets::ui_to_cursor((-half, top), self.window_px, 1.0);
-        let (x1, y1) = widgets::ui_to_cursor((half, foot), self.window_px, 1.0);
-        self.arranging_band = Some(crate::platform::touch::Placed {
-            centre: ((x0 + x1) / 2.0, (y0 + y1) / 2.0),
-            half: ((x1 - x0).abs() / 2.0, (y1 - y0).abs() / 2.0),
-            shown: true,
-            emits: crate::settings::Emits::Mine,
-        });
+        let boxed = |(x0, y0): (f32, f32), (x1, y1): (f32, f32)| {
+            let (x0, y0) = widgets::ui_to_cursor((x0, y0), self.window_px, 1.0);
+            let (x1, y1) = widgets::ui_to_cursor((x1, y1), self.window_px, 1.0);
+            crate::platform::touch::Placed {
+                centre: ((x0 + x1) / 2.0, (y0 + y1) / 2.0),
+                half: ((x1 - x0).abs() / 2.0, (y1 - y0).abs() / 2.0),
+                shown: true,
+                emits: crate::settings::Emits::Mine,
+            }
+        };
+        // The title, from the top of the glass to its foot, as wide as its
+        // word: the block slid under it on a 1280x720 phone, the word written
+        // across the meters.
+        let title = say(ctx, Msg::ArrangeControls);
+        let title_half = widgets::ink_width(title, crate::ui::style::size(crate::ui::style::Text::Display)) / 2.0 + 0.02;
+        self.arranging_band = [Some(boxed((-title_half, 1.0), (title_half, title_foot))), Some(boxed((-half, top), (half, top - band_tall)))];
     }
 
     /// The list a new button of the player's own takes its binding from:
