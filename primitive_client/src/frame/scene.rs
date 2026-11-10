@@ -394,7 +394,7 @@ pub fn build(
         crate::logic::mortar::draw_moving(
             [at.x, at.y, at.z],
             block,
-            (ground, phase, chunks.mortars.spin_at(cell)),
+            (ground, phase),
             face_layers,
             sky | (block_light << 4),
             &mut dynamic.entity_vertices,

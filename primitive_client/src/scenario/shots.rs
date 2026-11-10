@@ -315,8 +315,7 @@ pub(super) fn render_as(
                 let corner = glam::DVec3::new(f64::from(cell.0), f64::from(cell.1), f64::from(cell.2));
                 let (sky, block_light) = crate::logic::entities::sampled_light(corner + glam::DVec3::splat(0.5), &light);
                 let at = [(corner.x - ox) as f32, corner.y as f32, (corner.z - oz) as f32];
-                let spin = scenario.chunks.mortars.spin_at(cell);
-                crate::logic::mortar::draw_moving(at, block, (ground, phase, spin), &layers, sky | (block_light << 4), &mut vertices, &mut indices);
+                crate::logic::mortar::draw_moving(at, block, (ground, phase), &layers, sky | (block_light << 4), &mut vertices, &mut indices);
             }
             // ...and every spit's pole and roast (`logic::spit`).
             for (cell, sides, angle) in scenario.chunks.spits.drawn() {

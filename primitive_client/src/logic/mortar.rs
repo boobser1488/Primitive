@@ -99,7 +99,6 @@ impl Pounding {
 pub fn is_worked(block: BlockId) -> bool {
     primitive_shared::mortar::is_mortar(block)
         || primitive_shared::churn::is_churn(block)
-        || primitive_shared::grindstone::is_grindstone(block)
 }
 
 /// **Is a use held at `block` with `held` in the hand the work itself** --
@@ -112,7 +111,6 @@ pub fn worked_by_holding(block: BlockId, held: Option<BlockId>, crouched: bool) 
     pestle
         || primitive_shared::churn::works_by_holding(block, held, crouched)
         || primitive_shared::spit::turns_by_holding(block, held, crouched)
-        || primitive_shared::grindstone::turns_by_holding(block, held)
 }
 
 /// What keeps a count going across a change of the block: the same thing
@@ -135,19 +133,7 @@ pub struct Mortars {
     /// draws each without walking the world for them.
     cells: BTreeSet<(i32, i32, i32)>,
     pounding: HashMap<(i32, i32, i32), Pounding>,
-    /// **Every grindstone's wheel: its angle and how fast it turns**, in
-    /// radians and turns a second. Kept apart from the strokes, which
-    /// come and go, because a wheel let go coasts to a stop and then stands
-    /// where it stopped -- a wheel snapped back to nought when its last
-    /// stroke was forgotten would jump a part of a turn.
-    spins: HashMap<(i32, i32, i32), (f32, f32)>,
 }
-
-/// How long a grindstone's wheel takes to come up to the crank's speed, or
-/// down from it, in seconds: the time constant of its ease. A heavy stone
-/// does not start or stop at once, and a quarter of a second is a wheel a
-/// hand can see gather speed and run down.
-pub const WHEEL_EASE_SECONDS: f32 = 0.35;
 
 /// What a stroke threw this frame: the cell, and whether the press landed
 /// this frame (crumbs and the knock).
@@ -166,7 +152,6 @@ impl Mortars {
         let inside = |&(x, _, z): &(i32, i32, i32)| x >= x0 && x < x0 + CHUNK_SIZE_X as i32 && z >= z0 && z < z0 + CHUNK_SIZE_Z as i32;
         self.cells.retain(|c| !inside(c));
         self.pounding.retain(|c, _| !inside(c));
-        self.spins.retain(|c, _| !inside(c));
     }
 
     /// A cell changed to `block`. A bowl emptied, ground or broken starts its
@@ -176,7 +161,6 @@ impl Mortars {
             self.cells.insert(cell);
         } else {
             self.cells.remove(&cell);
-            self.spins.remove(&cell);
         }
         // A handful more is the same bowl being worked, a milking more the
         // same churning; anything else is not (`work_of`).
@@ -225,34 +209,7 @@ impl Mortars {
         }
         // A bowl at rest with no count is nothing to keep.
         self.pounding.retain(|_, p| p.stroke.is_some() || p.of > 0);
-        // ...and every grindstone's wheel, eased toward a turn a stroke
-        // while a stroke is being drawn and toward rest when none is.
-        let ease = 1.0 - (-seconds / WHEEL_EASE_SECONDS).exp();
-        for (&cell, p) in &self.pounding {
-            if p.of == 0 && p.stroke.is_some() {
-                self.spins.entry(cell).or_insert((0.0, 0.0));
-            }
-        }
-        for (cell, (angle, speed)) in self.spins.iter_mut() {
-            let driven = self.pounding.get(cell).is_some_and(|p| p.stroke.is_some());
-            let target = if driven { 1.0 / primitive_shared::grindstone::TURN_SECONDS } else { 0.0 };
-            *speed += (target - *speed) * ease;
-            if *speed < 1e-3 && !driven {
-                *speed = 0.0;
-            }
-            *angle = (*angle + *speed * seconds * std::f32::consts::TAU).rem_euclid(std::f32::consts::TAU);
-        }
         pressed
-    }
-
-    /// The angle a grindstone's wheel stands at, in radians.
-    pub fn spin_at(&self, cell: (i32, i32, i32)) -> f32 {
-        self.spins.get(&cell).map_or(0.0, |&(angle, _)| angle)
-    }
-
-    /// How fast a grindstone's wheel turns, in turns a second.
-    pub fn spin_speed(&self, cell: (i32, i32, i32)) -> f32 {
-        self.spins.get(&cell).map_or(0.0, |&(_, speed)| speed)
     }
 
     /// Every mortar and churn, with how far it is worked (0 to 1) and how
@@ -269,7 +226,7 @@ impl Mortars {
     /// Whether any pestle is moving: the frame redraws its moving geometry
     /// on every frame while one is (`dynamic_rebuild_due`).
     pub fn moving(&self) -> bool {
-        self.pounding.values().any(|p| p.stroke.is_some()) || self.spins.values().any(|&(_, speed)| speed > 0.0)
+        self.pounding.values().any(|p| p.stroke.is_some())
     }
 
     pub fn is_empty(&self) -> bool {
@@ -310,10 +267,6 @@ pub fn step(
             churned(cell, block, worked, particles, audio);
             continue;
         }
-        if primitive_shared::grindstone::is_grindstone(block) {
-            ground_on(cell, block, particles, audio);
-            continue;
-        }
         let Some(c) = primitive_shared::mortar::contents(block) else {
             // An empty bowl struck: stone on stone and nothing else.
             audio.play_at_block(Sfx::WorkMason, cell, 0.45, 0.8);
@@ -342,15 +295,13 @@ pub fn step(
 pub fn draw_moving(
     at: [f32; 3],
     block: BlockId,
-    (worked, phase, spin): (f32, Option<f32>, f32),
+    (worked, phase): (f32, Option<f32>),
     layers: &crate::engine::texture::FaceLayers,
     light: u8,
     vertices: &mut Vec<crate::engine::mesh::Vertex>,
     indices: &mut Vec<u32>,
 ) {
-    if primitive_shared::grindstone::is_grindstone(block) {
-        crate::engine::mesh::grindstone_moving(at, spin, layers, light, vertices, indices);
-    } else if primitive_shared::churn::is_churn(block) {
+    if primitive_shared::churn::is_churn(block) {
         crate::engine::mesh::churn_moving(at, block, worked, dasher_drop(phase), layers, light, vertices, indices);
     } else {
         crate::engine::mesh::mortar_moving(at, block, worked, pestle_pose(phase), layers, light, vertices, indices);
@@ -383,34 +334,6 @@ fn churned(
     particles.crumbs(mouth, thrown);
     audio.play_at_block(Sfx::Wade, cell, 0.5, 1.35 - 0.2 * worked);
     audio.play_at_block(Sfx::Material(Impact::Step, Material::Wood), cell, 0.25 * (1.0 - 0.5 * worked), 0.8 - 0.15 * worked);
-}
-
-/// **An edge held to the grindstone on a turn of the crank**: sparks off the
-/// wheel where the edge meets it, and the scrape.
-///
-/// **The scrape is the potter's wheel's hum under gravel's grit, pitched
-/// up**, and on a wet stone the wade's drag over it, quiet -- the hiss of
-/// the water the wheel carries up -- for the mortar's reason (sound is
-/// recordings, `audio::recorded`). A dry stone is louder and brighter, which
-/// is the warning a grinder hears before the steel goes blue.
-fn ground_on(
-    cell: (i32, i32, i32),
-    block: BlockId,
-    particles: &mut crate::engine::particles::Particles,
-    audio: &crate::audio::Audio,
-) {
-    use crate::audio::{Material, Sfx};
-    let wet = primitive_shared::grindstone::water(block) > 0;
-    // Where an edge meets the wheel: its north face, a little over the
-    // axle, the side a grinder stands at (`mesh::grindstone_moving`). The
-    // rim there runs down and toward the grinder.
-    let at = glam::DVec3::new(f64::from(cell.0) + 0.5, f64::from(cell.1) + 11.0 / 16.0, f64::from(cell.2) + 3.0 / 16.0);
-    particles.sparks(at, glam::Vec3::new(0.0, -0.45, -1.0).normalize(), wet);
-    audio.play_at_block(Sfx::WorkWheel, cell, 0.35, 1.4);
-    audio.play_at_block(Sfx::Crumble(Material::Gravel), cell, if wet { 0.18 } else { 0.32 }, if wet { 1.6 } else { 1.9 });
-    if wet {
-        audio.play_at_block(Sfx::Wade, cell, 0.15, 1.7);
-    }
 }
 
 /// How far the dasher goes down on a stroke, in cells: most of the tub.

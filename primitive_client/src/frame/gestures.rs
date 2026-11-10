@@ -324,9 +324,8 @@ pub(crate) fn use_gesture(aimed: Option<BlockId>, held: Option<BlockId>) -> UseG
         if primitive_shared::churn::is_churn(block) {
             return UseGesture::Pick;
         }
-        // ...and so do a spit and a grindstone: meat at a spit would be set
-        // down beside it, a jug at a stone poured into the grass.
-        if primitive_shared::spit::is_spit(block) || primitive_shared::grindstone::is_grindstone(block) {
+        // ...and so does a spit: meat at a spit would be set down beside it.
+        if primitive_shared::spit::is_spit(block) {
             return UseGesture::Pick;
         }
         // **A door swings, whatever is in the hand**, before placement for

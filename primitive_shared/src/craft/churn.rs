@@ -73,9 +73,8 @@ use crate::types::{
 /// **The churn, empty**: a staved tub as high as a knee, its dasher
 /// standing in it. The item, and the block it is put down as.
 ///
-/// Ids 990 to 996 are the three contraptions' (`churn`, `spit`,
-/// `grindstone`): a run nobody was filling, at the top of the game's own
-/// kinds under the mods' 1008, away from the ranges handed to the branches
+/// Ids 990 to 995 are the two contraptions' (`churn`, `spit`): a run
+/// nobody was filling, at the top of the game's own kinds under the mods' 1008, away from the ranges handed to the branches
 /// beside this one (870-899 combat, 900-959 the seals, the cheese and the
 /// mortar).
 pub const BLOCK_CHURN: BlockId = 990;

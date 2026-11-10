@@ -28,7 +28,6 @@
 //! | `grinding` | the mortar: a handful in, a stroke of the pestle, the paste out; and a dye worked into a garment |
 //! | `churning` | the churn: milk in, a stroke of the dasher, the butter lifted and the buttermilk dipped |
 //! | `roasting` | the spit: a piece on, a quarter turn, the fire roasting the side down, the piece off |
-//! | `sharpening` | the grindstone: water in the trough, an edge ground back a turn of the crank at a time |
 //! | `corpses` | a death: the body, what it holds, and the bags shown on the way back |
 //! | `trail` | the road a player walked and the marks and blazes on it |
 //! | `sleep` | beds, the lean-to, sitting, doors, a structure's rest, and the night that passes |
@@ -51,7 +50,6 @@ pub(crate) mod fishing;
 pub(crate) mod grinding;
 pub(crate) mod hands;
 pub(crate) mod roasting;
-pub(crate) mod sharpening;
 pub(crate) mod sleep;
 pub(crate) mod trail;
 pub(crate) mod vitals;

@@ -101,7 +101,7 @@ pub(crate) use saving::*;
 pub use tick::*;
 pub(crate) use acts::{
     breaking::*, burning::*, calls::*, chests::*, churning::*, corpses::*, creatures::*, fishing::*, grinding::*, hands::*,
-    roasting::*, sharpening::*, sleep::*, trail::*, vitals::*, wearing::*,
+    roasting::*, sleep::*, trail::*, vitals::*, wearing::*,
 };
 pub use acts::crafting::*;
 
@@ -433,10 +433,6 @@ pub struct Context {
     /// How far each side of every piece on a spit is roasted. Not saved:
     /// see `logic::spits`.
     pub spits: std::sync::Mutex<logic::spits::Spits>,
-    /// The dry turns in a run at each grindstone whose trough is empty: what
-    /// draws a steeled edge's temper (`grindstone::DRY_TURNS_TO_SPOIL`).
-    /// Not saved, for the mortars' reason: a run is seconds long.
-    pub dry_turns: std::sync::Mutex<std::collections::HashMap<(i32, i32, i32), u32>>,
     /// Native mods. One mutex around the host for the reason the
     /// plugins have one: a hook is short, and two mods running
     /// concurrently would make every mod author reason about data races
@@ -3047,7 +3043,6 @@ fn build_context_keyed(
         smelting: std::sync::Mutex::new(smelting::Smelting::new()),
         mortars: std::sync::Mutex::new(logic::mortars::Mortars::new()),
         spits: std::sync::Mutex::new(logic::spits::Spits::new()),
-        dry_turns: std::sync::Mutex::new(std::collections::HashMap::new()),
         #[cfg(feature = "mods")]
         mods: std::sync::Mutex::new(mods::ModHost::new()),
         rust: rustmod::ServerHooks::build(options.rust_mods.unwrap_or(rustmod::RustModSet::empty())),

@@ -14141,26 +14141,6 @@ pub const BLOCKS: &[BlockDef] = &[
         propped: true,
         ..COBBLE_ROW
     },
-    // **The grindstone** (`grindstone`): a sandstone wheel a forearm across
-    // on a frame, its trough under it (`mesh::grindstone_block`). Heavy --
-    // the wheel alone is a sandstone slab -- so it stands where the yard
-    // is; lifted by hand, slowly, because it is a thing put down and not
-    // quarried. One to a slot.
-    BlockDef {
-        id: crate::grindstone::BLOCK_GRINDSTONE,
-        name: "grindstone",
-        thickness: LAYERS_PER_BLOCK,
-        opacity: 0,
-        hardness: Some(1.6),
-        needs: Tier::Hand,
-        work: Work::Any,
-        drop: Some(crate::grindstone::BLOCK_GRINDSTONE),
-        weight: 18.0,
-        stack: ONE,
-        placeable: true,
-        propped: true,
-        ..COBBLE_ROW
-    },
     BlockDef { id: BLOCK_PEMMICAN, name: "pemmican", drop: Some(BLOCK_PEMMICAN), weight: 0.15, ..ITEM_ROW },
     // The two barks and what the one is cooked into.
     BlockDef { id: BLOCK_BIRCH_BARK, name: "birch_bark", drop: Some(BLOCK_BIRCH_BARK), weight: 0.1, ..ITEM_ROW },

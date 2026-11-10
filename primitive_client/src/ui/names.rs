@@ -1185,10 +1185,9 @@ pub const BLOCKS: &[Name] = &[
     Name { id: "churn_full", en: "Butter churn", simple: "Tub for making butter", ru: "Маслобойка", pl: "Maślnica" },
     Name { id: "butter", en: "Butter", simple: "Butter", ru: "Сливочное масло", pl: "Masło" },
     Name { id: "bowl_buttermilk", en: "Bowl of buttermilk", simple: "Thin sour milk", ru: "Миска пахты", pl: "Miska maślanki" },
-    // The spit and the grindstone (`spit`, `grindstone`).
+    // The spit (`spit`).
     Name { id: "spit", en: "Spit", simple: "Stick for roasting over a fire", ru: "Вертел", pl: "Rożen" },
     Name { id: "spit_loaded", en: "Spit", simple: "Stick for roasting over a fire", ru: "Вертел", pl: "Rożen" },
-    Name { id: "grindstone", en: "Grindstone", simple: "Turning stone for sharpening", ru: "Точило", pl: "Kamień szlifierski" },
 ];
 
 /// Every recipe, by `Recipe::name`, in `crafting::RECIPES`'s order.
@@ -1483,7 +1482,6 @@ pub const RECIPES: &[Name] = &[
     Name { id: "churn", en: "Butter churn", simple: "Tub for making butter", ru: "Маслобойка", pl: "Maślnica" },
     Name { id: "butter gruel", en: "Porridge with butter", simple: "Millet porridge with butter", ru: "Каша с маслом", pl: "Kasza z masłem" },
     Name { id: "spit", en: "Spit", simple: "Stick for roasting over a fire", ru: "Вертел", pl: "Rożen" },
-    Name { id: "grindstone", en: "Grindstone", simple: "Turning stone for sharpening", ru: "Точило", pl: "Kamień szlifierski" },
     // A coast's roof and bed. See `types::BLOCK_DRIED_SEAGRASS`.
     Name { id: "seagrass roof", en: "Seagrass roof", simple: "Roof from sea grass", ru: "Кровля из морской травы", pl: "Strzecha z trawy morskiej" },
     Name { id: "seagrass bed", en: "Seagrass bed", simple: "Bed from sea grass", ru: "Лежбище из морской травы", pl: "Posłanie z trawy morskiej" },

@@ -1558,7 +1558,7 @@ pub struct Touch {
     /// wheel's reason.
     cleaver_here: bool,
     /// Whether the crosshair is on something worked by holding the use
-    /// button -- a pestle, a dasher, a spit, a grindstone's crank -- with the
+    /// button -- a pestle, a dasher, a spit -- with the
     /// hands right for it, as the game last said (`set_work_here`), for the
     /// wheel's reason.
     work_here: bool,

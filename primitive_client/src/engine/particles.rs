@@ -2134,38 +2134,7 @@ impl Particles {
         });
     }
 
-    /// **Sparks off a grindstone** (`logic::mortar`, a turn of the crank):
-    /// a spray of embers thrown off the wheel where the edge is held to it,
-    /// out along the way the rim is going -- toward the grinder and down --
-    /// and falling, as hot steel dust does, rather than rising as a fire's
-    /// sparks do. A wet stone throws fewer: the water quenches most of them
-    /// before they are seen. `out` is the way the rim runs at that point.
-    pub fn sparks(&mut self, at: glam::DVec3, out: Vec3, wet: bool) {
-        let count = if wet { SPARKS / 3 } else { SPARKS };
-        for _ in 0..count {
-            let spread = Vec3::new(self.between(-0.6, 0.6), self.between(-0.3, 0.5), self.between(-0.6, 0.6));
-            let velocity = (out * self.between(1.6, 3.0)) + spread;
-            let life = self.between(0.2, 0.45);
-            let size = self.between(0.012, 0.022);
-            self.emit(Particle {
-                position: at,
-                velocity,
-                life,
-                total: life,
-                size,
-                look: Look::Ember,
-                texel: (0, 0),
-                gravity: 7.0,
-                drag: 0.4,
-                collides: true,
-            });
-        }
-    }
 }
-
-/// How many sparks a dry turn of the grindstone throws: a sheaf, a
-/// dozen-odd, which is what steel on sandstone looks like at a stride.
-const SPARKS: usize = 14;
 
 /// How many crumbs a pestle's press throws out of the bowl: a few, which
 /// is what pounding looks like from a stride away. See `Particles::crumbs`.

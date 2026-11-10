@@ -864,14 +864,14 @@ pub type PlayerId = u64;
 /// message as a variant it has never heard of. It was 93 on its own branch
 /// from the start, beside the dairy's 91 and the smoke's 92.
 ///
-/// **94: the churn, the spit and the grindstone** -- `ServerMessage::Roasting`
+/// **94: the churn and the spit** -- `ServerMessage::Roasting`
 /// appended (how far each side of a piece on a spit is roasted, sent to
-/// everybody near), and fifteen notices appended after the mortar's
-/// (`ChurnWillNotTake` to `GrindstoneTemperLost`). Ids 990 to 996 are new
+/// everybody near), and ten notices appended after the mortar's
+/// (`ChurnWillNotTake` to `SpitTurnOrTake`). Ids 990 to 995 are new
 /// (the churn empty and full, butter, a bowl of buttermilk, the spit bare
-/// and loaded, the grindstone); a 93 server calls them invented, and a 93
-/// client reads the message as a variant it has never heard of. The churn
-/// and the grindstone's strokes ride the mortar's `Pounded`, unchanged.
+/// and loaded); a 93 server calls them invented, and a 93
+/// client reads the message as a variant it has never heard of. The churn's
+/// strokes ride the mortar's `Pounded`, unchanged.
 pub const PROTOCOL_VERSION: u32 = 94;
 
 /// The longest frame a server reads from a client once the line is sealed.

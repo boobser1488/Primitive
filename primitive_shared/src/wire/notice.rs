@@ -395,18 +395,6 @@ pub enum Notice {
     /// Refused: a loaded spit is turned with an empty hand, and the meat
     /// taken off crouched.
     SpitTurnOrTake,
-    // ---- appended: the grindstone (`grindstone`) ----
-    /// Refused: what is in the hand has no edge a stone can grind.
-    GrindstoneWantsEdge,
-    /// Refused: the trough is full of water already.
-    GrindstoneTroughFull,
-    /// News: the edge is ground sharp.
-    GrindstoneSharp,
-    /// News: the stone is running dry and the edge is getting hot.
-    GrindstoneDry,
-    /// News: a dry stone drew the temper out of a steeled edge: it is soft
-    /// iron now.
-    GrindstoneTemperLost,
 }
 
 impl Notice {
@@ -607,11 +595,6 @@ impl Notice {
         Notice::SpitWillNotTake,
         Notice::SpitHoldsMeat,
         Notice::SpitTurnOrTake,
-        Notice::GrindstoneWantsEdge,
-        Notice::GrindstoneTroughFull,
-        Notice::GrindstoneSharp,
-        Notice::GrindstoneDry,
-        Notice::GrindstoneTemperLost,
     ];
 
     /// Whether this is news rather than a refusal: said the same way, but
@@ -746,7 +729,7 @@ mod tests {
         // append one** -- that is the whole check, and a notice appended
         // to the enum and forgotten in `ALL` is a notice the client is
         // never asked to have words for.
-        assert_eq!(Notice::ALL.len(), Notice::GrindstoneTemperLost as usize + 1);
+        assert_eq!(Notice::ALL.len(), Notice::SpitTurnOrTake as usize + 1);
         for (i, notice) in Notice::ALL.iter().enumerate() {
             assert_eq!(*notice as usize, i, "{notice:?} is out of place in `ALL`");
         }

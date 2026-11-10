@@ -18,9 +18,6 @@ fn only_rock_and_what_is_cut_from_rock_sounds_like_rock() {
         // A mortar is a bowl pecked out of a boulder (`mortar`): rock, and
         // the pestle on it is the blow of stone on stone it should be.
         "mortar_bowl", "mortar_loaded",
-        // A grindstone is a sandstone wheel: what a blow at it meets is the
-        // stone, not the frame under it (`grindstone`).
-        "grindstone",
     ];
     let mut wrong = Vec::new();
     for kind in 0..1024u16 {

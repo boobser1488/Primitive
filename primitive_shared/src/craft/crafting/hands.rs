@@ -1690,16 +1690,4 @@ pub(super) const ROWS: &[Row] = &[
     // cheapest thing in the kitchen, and the first day's: the spit's price
     // is the standing at the fire, not the making.
     r(359, "spit", &[(BLOCK_STICK, 3)], (crate::spit::BLOCK_SPIT, 1)),
-
-    // ---- the grindstone ----
-    //
-    // **A sandstone pecked round, an axle and a crank of wood, and a frame
-    // and trough of boards** (`grindstone`): two sandstones because the
-    // round is cut from a slab and the waste is most of the second. In the
-    // hands, as the mortar is pecked: a workshop row would have needed a
-    // hand twin anyway (`a_workshop_row_is_a_cheaper_way_or_a_piece_of_the_house`),
-    // and a wheel is one thing made once, not a row a hammer cheapens.
-    r(360, "grindstone",
-        &[(BLOCK_SANDSTONE, 2), (BLOCK_PLANKS, 3), (BLOCK_STICK, 2)],
-        (crate::grindstone::BLOCK_GRINDSTONE, 1)),
 ];

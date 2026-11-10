@@ -2626,10 +2626,8 @@ pub(crate) fn drawn_as_model(id: BlockId) -> bool {
         || primitive_shared::mortar::is_mortar(id)
         // ...and a churn, a tub narrower than its cell (`churn_block`).
         || primitive_shared::churn::is_churn(id)
-        // ...and a spit, two sticks and a pole in the air (`spit_block`),
-        // and a grindstone, a wheel on a frame (`grindstone_block`).
+        // ...and a spit, two sticks and a pole in the air (`spit_block`).
         || primitive_shared::spit::is_spit(id)
-        || primitive_shared::grindstone::is_grindstone(id)
         // ...and a campfire, a ring of stones with gaps between them
         // (`campfire_block`): a wall beside it shows between the stones,
         // and the slab it used to be hid the foot of that wall.
@@ -5141,23 +5139,10 @@ pub fn build_mesh(
                         );
                         continue;
                     }
-                    // ...and a spit's forked sticks (`spit_block`) and a
-                    // grindstone's frame and trough (`grindstone_block`):
-                    // the pole and its roast, the wheel and its crank, are
-                    // the frame's (`spit_moving`, `grindstone_moving`).
+                    // ...and a spit's forked sticks (`spit_block`): the pole
+                    // and its roast are the frame's (`spit_moving`).
                     if primitive_shared::spit::is_spit(id) {
                         spit_block([x as f32, y as f32, z as f32], textures, model_light(cache, cell, y, cover_table), vertices, indices);
-                        continue;
-                    }
-                    if primitive_shared::grindstone::is_grindstone(id) {
-                        grindstone_block(
-                            [x as f32, y as f32, z as f32],
-                            id,
-                            textures,
-                            model_light(cache, cell, y, cover_table),
-                            vertices,
-                            indices,
-                        );
                         continue;
                     }
                     // ...and a cache's bundle or pot standing in its hole:
@@ -8783,84 +8768,6 @@ pub(crate) fn spit_moving(
     layers[FACE_EAST] = roast_layer(middling, textures);
     layers[FACE_WEST] = roast_layer(middling, textures);
     push_box_moved(at, from, to, 0, Some(swing), layers, true, sky, block_light, 0, 0, vertices, indices);
-}
-
-/// **A grindstone's frame and trough** (`grindstone`): two posts the axle
-/// lies on, and between them a trough of boards under the wheel with as
-/// much water in it as the block says. The wheel, its axle and its crank
-/// turn, and are the frame's ([`grindstone_moving`]).
-///
-/// The water is drawn here and not with the wheel: it changes only when
-/// the block does (a measure every few turns, `grindstone::TURNS_A_MEASURE`),
-/// which is a remesh the chunk does anyway.
-pub(crate) fn grindstone_block(
-    at: [f32; 3],
-    block: BlockId,
-    textures: &crate::engine::texture::FaceLayers,
-    light: u8,
-    vertices: &mut Vec<Vertex>,
-    indices: &mut Vec<u32>,
-) {
-    use primitive_shared::types as t;
-    let (sky, block_light) = (light & 0x0F, (light >> 4) & 0x0F);
-    let boards = textures.layer_for_face(t::BLOCK_PLANKS, crate::engine::texture::FACE_TOP);
-    const FRAME: [([f32; 3], [f32; 3]); 7] = [
-        // The two posts under the axle's ends.
-        ([2.0, 0.0, 6.0], [4.0, 9.0, 10.0]),
-        ([12.0, 0.0, 6.0], [14.0, 9.0, 10.0]),
-        // The trough: a floor and four walls, west and east the whole
-        // length, north and south between them.
-        ([4.0, 0.0, 2.0], [12.0, 1.0, 14.0]),
-        ([4.0, 1.0, 2.0], [5.0, 4.0, 14.0]),
-        ([11.0, 1.0, 2.0], [12.0, 4.0, 14.0]),
-        ([5.0, 1.0, 2.0], [11.0, 4.0, 3.0]),
-        ([5.0, 1.0, 13.0], [11.0, 4.0, 14.0]),
-    ];
-    for (from, to) in FRAME {
-        push_box(at, from, to, 0, boards, true, sky, block_light, vertices, indices);
-    }
-    let water = primitive_shared::grindstone::water(block);
-    if water > 0 {
-        let level = 1.0 + (f32::from(water) * 2.0 / f32::from(primitive_shared::grindstone::TROUGH_FULL)).ceil();
-        let surface = textures.layer_for_face(t::BLOCK_WATER, crate::engine::texture::FACE_TOP);
-        push_box(at, [5.0, 1.0, 3.0], [11.0, level, 13.0], 0, surface, true, sky, block_light, vertices, indices);
-    }
-}
-
-/// **A grindstone's wheel, axle and crank, turned `spin` radians** about the
-/// axle (`logic::mortar`), drawn by the frame over the frame the chunk
-/// draws ([`grindstone_block`]).
-///
-/// The wheel is two crossed slabs of sandstone -- a thick one and a thinner,
-/// taller-and-wider one -- which turning reads as a round stone with a
-/// hub; one slab turning reads as a turning box. The bottom of the wheel
-/// runs in the trough.
-#[allow(clippy::too_many_arguments)]
-pub(crate) fn grindstone_moving(
-    at: [f32; 3],
-    spin: f32,
-    textures: &crate::engine::texture::FaceLayers,
-    light: u8,
-    vertices: &mut Vec<Vertex>,
-    indices: &mut Vec<u32>,
-) {
-    use primitive_shared::types as t;
-    let (sky, block_light) = (light & 0x0F, (light >> 4) & 0x0F);
-    let swing = Swing { axis: 0, pivot: [0.0, 9.0 / 16.0, 0.5], angle: spin };
-    let stone = textures.layer_for_face(t::BLOCK_SANDSTONE, crate::engine::texture::FACE_EAST);
-    let bark = textures.layer_for_face(t::BLOCK_LOG, crate::engine::texture::FACE_EAST);
-    const WHEEL: [([f32; 3], [f32; 3]); 2] = [([6.0, 3.0, 5.0], [10.0, 15.0, 11.0]), ([7.0, 5.0, 3.0], [9.0, 13.0, 13.0])];
-    for (from, to) in WHEEL {
-        push_box_moved(at, from, to, 0, Some(swing), [stone; 6], true, sky, block_light, 0, 0, vertices, indices);
-    }
-    // The axle through it, its ends inside the posts (out to their faces it
-    // shared their planes), and the crank on its east end: an arm out from
-    // the axle and a handle off the arm.
-    const CRANK: [([f32; 3], [f32; 3]); 3] =
-        [([3.0, 8.0, 7.0], [13.0, 10.0, 9.0]), ([14.0, 8.0, 7.0], [15.0, 14.0, 9.0]), ([15.0, 12.0, 7.0], [16.0, 14.0, 9.0])];
-    for (from, to) in CRANK {
-        push_box_moved(at, from, to, 0, Some(swing), [bark; 6], true, sky, block_light, 0, 0, vertices, indices);
-    }
 }
 
 /// Where the pestle is this frame: how far its foot has moved from where it
@@ -12599,9 +12506,8 @@ pub(crate) fn has_carried_model(block: BlockId) -> bool {
         || primitive_shared::mortar::is_mortar(block)
         // ...and a churn, its dasher standing in it (`churn_block`).
         || primitive_shared::churn::is_churn(block)
-        // ...and a spit and a grindstone (`spit_block`, `grindstone_block`).
+        // ...and a spit (`spit_block`).
         || primitive_shared::spit::is_spit(block)
-        || primitive_shared::grindstone::is_grindstone(block)
         // ...and every torch, which is one head on two sticks (`torch_head`).
         || t::is_torch(block)
         || primitive_shared::wildfire::is_standing_torch(block)
@@ -12708,9 +12614,6 @@ pub(crate) fn carried_model(
         // Carried, the sticks would hang a cell under the hand: the pole
         // alone, lifted to where the forks would hold it.
         spit_moving([0.0; 3], block, [0; 4], 0.0, textures, OPEN_SKY, vertices, indices);
-    } else if primitive_shared::grindstone::is_grindstone(block) {
-        grindstone_block([0.0; 3], block, textures, OPEN_SKY, vertices, indices);
-        grindstone_moving([0.0; 3], 0.0, textures, OPEN_SKY, vertices, indices);
     } else if kind == t::BLOCK_CAIRN {
         cairn_block([0.0; 3], block, textures, OPEN_SKY, vertices, indices);
     } else if kind == t::BLOCK_STONE_CHIPS {

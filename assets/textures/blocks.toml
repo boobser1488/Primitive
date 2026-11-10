@@ -1566,14 +1566,11 @@ churn_full = { top = "food/barrel_milk.png", side = "terrain/barrel_side.png", b
 butter = { all = "food/butter_cut.png", item = "food/butter.png" }
 bowl_buttermilk = "food/bowl_buttermilk.png"
 
-# ---- the spit and the grindstone (`spit`, `grindstone`) ----
+# ---- the spit (`spit`) ----
 #
 # A roast's four colours ride on the spit's faces, because the frame draws
 # each side of the piece in the colour of its heat (`mesh::spit_moving`):
 # the bare spit's top is raw flesh, its sides browned and its bottom done,
 # and the loaded spit is the charred black. Its sticks wear the log's bark.
-# The grindstone's model is sandstone, boards and the river
-# (`mesh::grindstone_block`), and needs no face of its own beyond its icon.
 spit = { top = "food/flesh.png", side = "food/roast_browned.png", bottom = "food/roast_done.png", item = "furniture/spit_item.png" }
 spit_loaded = { all = "food/roast_charred.png", item = "furniture/spit_item.png" }
-grindstone = { all = "terrain/sandstone.png", item = "furniture/grindstone_item.png" }

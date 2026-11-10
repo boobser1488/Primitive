@@ -897,10 +897,8 @@ pub(crate) fn drop_block_items(ctx: &Arc<Context>, broken: u16, at: (i32, i32, i
     spill_mortar(ctx, broken, at);
     // ...and a churn's strokes are over (`forget_churn`).
     forget_churn(ctx, broken, at);
-    // ...and a spit its piece, as roasted as it was (`spill_spit`), and a
-    // grindstone its turns (`forget_grindstone`).
+    // ...and a spit its piece, as roasted as it was (`spill_spit`).
     spill_spit(ctx, broken, at);
-    forget_grindstone(ctx, broken, at);
     // **A thing set down drops the thing**, however the cell went: a
     // player's break has already spilled it, and the floor dug out from
     // under it (`collapse_unsupported`) comes only through here.

@@ -988,8 +988,6 @@ pub fn model_footprint(block: BlockId) -> Option<((f32, f32), (f32, f32))> {
         // sticks at its ends (`mesh::spit_block`): what a body walking over
         // the fire meets of it.
         crate::spit::BLOCK_SPIT | crate::spit::BLOCK_SPIT_LOADED => (0.0, 7.0, 16.0, 9.0),
-        // The grindstone's frame and trough (`mesh::grindstone_block`).
-        crate::grindstone::BLOCK_GRINDSTONE => (2.0, 2.0, 16.0, 14.0),
         _ => return None,
     };
     // Turned as the mesher turns the model: a quarter from north to east
@@ -1023,8 +1021,6 @@ pub fn model_top(block: BlockId) -> Option<f32> {
         crate::churn::BLOCK_CHURN | crate::churn::BLOCK_CHURN_FULL => 12.0,
         // The top of the spit's pole, eleven sixteenths up its cell.
         crate::spit::BLOCK_SPIT | crate::spit::BLOCK_SPIT_LOADED => 11.0,
-        // The top of the wheel.
-        crate::grindstone::BLOCK_GRINDSTONE => 15.0,
         _ => return None,
     };
     Some(sixteenths / 16.0)

@@ -1,10 +1,10 @@
-"""The spit's and the grindstone's pictures: a roast's three stages over the
-raw flesh it starts as, the spit's icon and the grindstone's icon.
+"""The spit's pictures: a roast's three stages over the raw flesh it
+starts as, and the spit's icon.
 
-Recoloured from the game's own flesh, sandstone and stick, never drawn
-from nothing. Run from the repository root:
+Recoloured from the game's own flesh, never drawn from nothing. Run from
+the repository root:
 
-    python -I tools/textures/draw_spit_grindstone.py
+    python -I tools/textures/draw_spit.py
 """
 import sys
 sys.path.insert(0, '.claude/skills/pixel-textures')
@@ -45,33 +45,3 @@ for y in range(16):
                 light *= 0.72
             icon.putpixel((x, y), tuple(clamp(c * light) for c in roast) + (255,))
 save(icon, 'furniture/spit_item.png')
-
-# ---- the grindstone's icon: a sandstone wheel on a frame ----
-stone = load('terrain/sandstone.png')
-planks = load('terrain/planks.png')
-wheel = Image.new('RGBA', (16, 16), (0, 0, 0, 0))
-cx, cy, r = 7.5, 6.5, 5.6
-for y in range(16):
-    for x in range(16):
-        d = ((x - cx) ** 2 + (y - cy) ** 2) ** 0.5
-        if d <= r:
-            p = stone.getpixel((x, y))
-            shade = 1.0 - 0.25 * max(0.0, (y - cy) / r) + 0.1 * max(0.0, (cx - x) / r)
-            if d > r - 1.0:
-                shade *= 0.8
-            wheel.putpixel((x, y), tuple(clamp(c * shade) for c in p[:3]) + (255,))
-# The hole for the axle, and the axle through it.
-for x in range(3, 13):
-    wheel.putpixel((x, 6), (96, 72, 46, 255))
-# Two legs splayed under it, and the trough between them.
-for y in range(9, 16):
-    for x in (2 + (y - 9) // 3, 12 - (y - 9) // 3):
-        p = planks.getpixel((x, y))
-        wheel.putpixel((x, y), p[:3] + (255,))
-for x in range(4, 12):
-    for y in (13, 14):
-        p = planks.getpixel((x, y))
-        wheel.putpixel((x, y), tuple(clamp(c * (0.8 if y == 14 else 1.0)) for c in p[:3]) + (255,))
-for x in range(5, 11):
-    wheel.putpixel((x, 12), (86, 118, 150, 255))
-save(wheel, 'furniture/grindstone_item.png')

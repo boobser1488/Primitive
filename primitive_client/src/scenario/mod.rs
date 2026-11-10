@@ -185,11 +185,6 @@ mod churn_tests;
 // `spit_tests`.
 #[cfg(test)]
 mod spit_tests;
-// The grindstone: a trough filled from a jug, a blunt axe ground sharp on a
-// held button, and a steeled axe ground dry losing its temper. See
-// `grindstone_tests`.
-#[cfg(test)]
-mod grindstone_tests;
 // A hollow log in a wood: broken, carried, laid again, walked into. See
 // `hollow_tests`.
 #[cfg(test)]
