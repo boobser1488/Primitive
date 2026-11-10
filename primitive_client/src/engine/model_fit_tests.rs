@@ -116,6 +116,11 @@ fn every_model_is_walked_into_where_it_is_drawn() {
         let Some((clo, chi)) = collided(id) else { continue };
         let (lo, hi) = mesh::extent(&model);
         let lo = lo.max(Vec3::ZERO);
+        // **A spit's pole runs on past its cell into its posts' cells**
+        // (`mesh::spit_block`): the collider is the part inside this one, as
+        // it is for whatever hangs over the west side, and nobody is stopped
+        // by a post they could walk round.
+        let hi = if primitive_shared::spit::is_spit(id) { hi.min(Vec3::new(1.0, f32::MAX, 1.0)) } else { hi };
         // Over the top, what stands above where a body stands is let off: a
         // chair's back over its seat, the flames of a fire, a sawhorse's legs
         // crossed over the beam, the tools on a bench.

@@ -25,10 +25,19 @@ fn no_corrections(s: &Scenario) {
 fn photograph(s: &mut Scenario, cell: (i32, i32, i32), name: &str) {
     // From the south, across the spit's axis, and low enough to have the
     // fire under it in the picture: the roast is judged by whether the fire
-    // is under its middle, and from a corner the posts' feet and the fire
-    // are in each other's way.
+    // is under its middle.
+    photograph_from(s, cell, name, DVec3::new(0.0, 0.8, 1.7));
+}
+
+/// The same from a corner, for the posts: their feet stand on the ground
+/// outside the ring, and from the front the ring hides where.
+fn photograph_diagonal(s: &mut Scenario, cell: (i32, i32, i32), name: &str) {
+    photograph_from(s, cell, name, DVec3::new(-1.5, 0.9, 1.4));
+}
+
+fn photograph_from(s: &mut Scenario, cell: (i32, i32, i32), name: &str, offset: DVec3) {
     let at = DVec3::new(cell.0 as f64 + 0.5, cell.1 as f64 + 0.05, cell.2 as f64 + 0.5);
-    let from = at + DVec3::new(0.0, 0.8, 1.7);
+    let from = at + offset;
     let kept = (s.camera.position, s.camera.yaw, s.camera.pitch);
     let dir = (at - from).as_vec3().normalize();
     s.camera.position = from;
@@ -132,6 +141,7 @@ fn a_fish_turned_on_a_held_button_roasts_on_every_side_and_comes_off_finer_than_
     photograph(&mut s, at, "spit/bare");
     put_on(&mut s, at, t::BLOCK_RAW_FISH);
     photograph(&mut s, at, "spit/raw");
+    photograph_diagonal(&mut s, at, "spit/raw_diagonal");
 
     // **Turned**: the use button held with an empty hand at the spit.
     empty_hand(&mut s);
@@ -168,6 +178,7 @@ fn a_fish_turned_on_a_held_button_roasts_on_every_side_and_comes_off_finer_than_
     assert!(caught, "the piece was never seen coming round");
     s.seconds(1.0);
     photograph(&mut s, at, "spit/done");
+    photograph_diagonal(&mut s, at, "spit/done_diagonal");
 
     let roast = take_off(&mut s, at, t::BLOCK_COOKED_FISH);
     assert!(

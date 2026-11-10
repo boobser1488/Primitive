@@ -8736,21 +8736,27 @@ pub(crate) fn churn_moving(
 }
 
 /// **A spit's forked sticks** (`spit`): one each side of the fire, driven
-/// down through the fire's own cell into the ground under it, a fork of
-/// two prongs at the top of each that the pole rests in. The sticks only:
-/// the pole and the piece on it turn, and are the frame's
-/// ([`spit_moving`]).
+/// into the ground **outside the ring**, a fork of two prongs at the top of
+/// each that the pole rests in. The sticks only: the pole and the piece on
+/// it turn, and are the frame's ([`spit_moving`]).
 ///
-/// **Either side of the fire, not at the edge of its cell**: the sticks
-/// stand at three and twelve sixteenths, a texel off the ring's west and
-/// east stones, so the pole crosses the middle of the fire (eight) and the
-/// fire is under the middle of the roast. At one and fourteen -- inside
-/// the stones, where they were -- the posts were drawn through the ring and
-/// from a corner the fire seemed to burn under one of them.
+/// **Overhanging the cell**, a texel and a half past its west and east
+/// sides (the churn's lid is the same arrangement upward): the sticks stand
+/// in the neighbouring cells' air, on the ground the fire's own cell
+/// stands on (sixteen down), with the pole across the middle of the fire
+/// between them. They were drawn at three and twelve sixteenths, then at
+/// one and fourteen, and both times the posts stood in the ring's stones and
+/// in the flames: "the legs are right in the fire". What a neighbour holds
+/// is the drawing's to overlap and nobody's to prevent -- a spit set up
+/// beside a wall has a post in the wall, as a torch's flame is drawn over a
+/// fence -- so placing one asks for no free cells beside the fire
+/// (`spit::stands_over`), and the collider stays inside the cell
+/// (`geometry::model_footprint`): nobody is stopped by a post they could
+/// walk round.
 ///
-/// The prongs are six sixteenths tall where the stick is a texel thick, and
-/// stand above the pole's floor, so the pole's ends lie inside them and no
-/// face of the pole shares a plane with a face of a prong.
+/// The fork is two prongs either side of the pole in the north-south
+/// direction, so the pole lies in the notch between them, and no face of
+/// the pole shares a plane with a face of a prong that looks the same way.
 pub(crate) fn spit_block(
     at: [f32; 3],
     textures: &crate::engine::texture::FaceLayers,
@@ -8762,12 +8768,12 @@ pub(crate) fn spit_block(
     let (sky, block_light) = (light & 0x0F, (light >> 4) & 0x0F);
     let bark = textures.layer_for_face(t::BLOCK_LOG, crate::engine::texture::FACE_EAST);
     const STICKS: [([f32; 3], [f32; 3]); 6] = [
-        ([3.0, -16.0, 7.0], [4.0, 4.0, 9.0]),
-        ([2.0, 3.0, 6.0], [3.0, 9.0, 10.0]),
-        ([4.0, 3.0, 6.0], [5.0, 9.0, 10.0]),
-        ([12.0, -16.0, 7.0], [13.0, 4.0, 9.0]),
-        ([11.0, 3.0, 6.0], [12.0, 9.0, 10.0]),
-        ([13.0, 3.0, 6.0], [14.0, 9.0, 10.0]),
+        ([-3.0, -16.0, 7.0], [-1.0, 4.0, 9.0]),
+        ([-3.0, 4.0, 6.0], [-1.0, 9.0, 7.0]),
+        ([-3.0, 4.0, 9.0], [-1.0, 9.0, 10.0]),
+        ([17.0, -16.0, 7.0], [19.0, 4.0, 9.0]),
+        ([17.0, 4.0, 6.0], [19.0, 9.0, 7.0]),
+        ([17.0, 4.0, 9.0], [19.0, 9.0, 10.0]),
     ];
     for (from, to) in STICKS {
         push_box(at, from, to, 0, bark, true, sky, block_light, vertices, indices);
@@ -8821,21 +8827,26 @@ pub(crate) fn spit_moving(
     // forearm over the ring.
     let swing = Swing { axis: 0, pivot: [0.0, 6.0 / 16.0, 0.5], angle };
     let bark = textures.layer_for_face(t::BLOCK_LOG, crate::engine::texture::FACE_EAST);
-    // The pole, peeled green wood, from fork to fork and a little over.
-    push_box_moved(at, [1.0, 5.0, 7.0], [15.0, 7.0, 9.0], 0, Some(swing), [bark; 6], true, sky, block_light, 0, 0, vertices, indices);
+    // The pole, peeled green wood, from fork to fork, its ends in the notches.
+    push_box_moved(at, [-2.0, 5.0, 7.0], [18.0, 7.0, 9.0], 0, Some(swing), [bark; 6], true, sky, block_light, 0, 0, vertices, indices);
     let Some(piece) = primitive_shared::spit::piece(block) else { return };
     let raw = primitive_shared::spit::PIECES[piece].raw;
     let big = matches!(t::block_kind(raw), t::BLOCK_RAW_MEAT | t::BLOCK_BEAR_MEAT | t::BLOCK_WOLF_MEAT | t::BLOCK_RIBS);
-    // **The piece is shaped, not a brick**: a haunch is a thick end tapering
-    // to a shank, and a fish a head, a deep body and a tail, each a box on
-    // the pole's axis (between the prongs, which stand at 2..5 and 11..14).
-    // Boxes touching on x and never overlapping, so the pole is the only
-    // thing through them. Every box wears the same four heats on the same
-    // four faces, so the turn of the piece is the turn of its sides.
-    const HAUNCH: [([f32; 3], [f32; 3]); 3] = [
-        ([5.0, 2.0, 4.0], [8.0, 10.0, 12.0]),
-        ([8.0, 3.0, 5.0], [10.0, 9.0, 11.0]),
-        ([10.0, 4.0, 6.0], [11.0, 8.0, 10.0]),
+    // **The piece is shaped, not a brick**: a haunch is a spindle -- a
+    // knuckle, a fat belly, a shoulder, a shank -- and a fish a head, a deep
+    // body and a tail, each a box on the pole's axis. The haunch's
+    // silhouette swells and narrows along the pole and from above, so from
+    // no side is it one rectangle (the first one was eight by eight by six
+    // and read as a brick). Boxes touching on x and never overlapping, so
+    // the pole is the only thing through them, and none the pole's own size
+    // (a face in the pole's plane is a face fighting it). Every box wears
+    // the same four heats on the same four faces, so the turn of the piece
+    // is the turn of its sides.
+    const HAUNCH: [([f32; 3], [f32; 3]); 4] = [
+        ([5.0, 4.0, 6.0], [6.0, 8.0, 10.0]),
+        ([6.0, 2.0, 5.0], [9.0, 10.0, 11.0]),
+        ([9.0, 3.0, 4.0], [11.0, 9.0, 12.0]),
+        ([11.0, 4.0, 6.0], [13.0, 8.0, 10.0]),
     ];
     const FISH: [([f32; 3], [f32; 3]); 4] = [
         ([5.0, 4.0, 6.0], [6.0, 8.0, 10.0]),
