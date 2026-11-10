@@ -157,8 +157,8 @@ pub(super) const ROWS: &[Row] = &[
     // way to say "this needs a hot fire". The fuel slot says that now
     // (`hearth::needs_degrees`), and a pot that ate a lump of charcoal
     // as if it were clay was an ingredient nobody could have put in a
-    // pot. What firing costs instead is three hours of the kiln
-    // (`hearth::batch_seconds`) and the wood that burns through them.
+    // pot. What firing costs instead is the kiln's time
+    // (`hearth::batch_seconds`, four minutes a piece now) and the wood that burns through them.
     r(99, "fire vessel", &[(BLOCK_VESSEL_RAW, 1)], (BLOCK_VESSEL, 1)),
     r(101, "fire mould", &[(BLOCK_MOULD_RAW, 1)], (BLOCK_MOULD, 1)),
     r(138, "fire jug", &[(BLOCK_JUG_RAW, 1)], (BLOCK_JUG, 1)),

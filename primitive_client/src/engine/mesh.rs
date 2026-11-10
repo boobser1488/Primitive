@@ -11236,6 +11236,27 @@ const PIT_FLAME_RISE: f32 = 0.7;
 /// floor, the first two diagonal so a pit of two reads as a pit of two.
 const PIT_POTS: [[f32; 2]; 4] = [[4.0, 4.0], [12.0, 12.0], [12.0, 4.0], [4.0, 12.0]];
 
+/// Where the pit's `index`th piece stands: its column on the floor and the
+/// height its feet are at, in sixteenths.
+///
+/// **The second tier stands on the first**, in the same four places and in
+/// the same order (the fifth on the first), and at the *top of whatever it
+/// stands on* rather than at one height for all. A flat second floor at the
+/// pots' height hung a pot over a brick two and a half sixteenths high in a
+/// gap of air; a pot set on a brick is a pot on a brick. A pot's mouth is
+/// narrower than its foot, so the upper one overhangs the lower a sixteenth
+/// each side -- which is how pots are nested in a real pit, and reads from
+/// the rim as a second row.
+fn pit_slot(index: usize, pieces: Option<&[BlockId]>, fired: bool) -> ([f32; 2], f32) {
+    let column = PIT_POTS[index % PIT_POTS.len()];
+    if index < PIT_POTS.len() {
+        return (column, 0.0);
+    }
+    let below = pieces.and_then(|known| known.get(index - PIT_POTS.len()).copied());
+    let top = pottery_boxes(below, fired).iter().map(|(_, to, _)| to[1]).fold(0.0, f32::max);
+    (column, top)
+}
+
 /// Where each armful of fibre lies: the corner of its quarter of the floor.
 const PIT_FIBRE: [[f32; 2]; 4] = [[0.0, 0.0], [8.0, 8.0], [8.0, 0.0], [0.0, 8.0]];
 
@@ -11281,12 +11302,13 @@ pub(crate) fn pit_kiln_block(
     };
     match stage {
         Stage::Pottery { pieces: count, fired } => {
-            for (index, [cx, cz]) in PIT_POTS.into_iter().take(count as usize).enumerate() {
+            for index in 0..count as usize {
+                let ([cx, cz], y) = pit_slot(index, pieces, fired);
                 let piece = pieces.and_then(|known| known.get(index).copied());
                 for (from, to, fired_clay) in pottery_boxes(piece, fired) {
                     // Raw clay off the row's side, fired clay off its top.
                     let clay = textures.layer_for_face(BLOCK_PIT_KILN, if fired_clay { 0 } else { 2 });
-                    boxed([cx + from[0], from[1], cz + from[2]], [cx + to[0], to[1], cz + to[2]], clay);
+                    boxed([cx + from[0], y + from[1], cz + from[2]], [cx + to[0], y + to[1], cz + to[2]], clay);
                 }
             }
         }
@@ -11299,11 +11321,11 @@ pub(crate) fn pit_kiln_block(
             // and a brick is gone under it; the second layer covers the
             // tallest. Drawn only when the server has said what is there:
             // this id does not carry how many pieces.
-            for (index, piece) in pieces.unwrap_or(&[]).iter().take(PIT_POTS.len()).enumerate() {
-                let [cx, cz] = PIT_POTS[index];
+            for (index, piece) in pieces.unwrap_or(&[]).iter().take(primitive_shared::pit::POTTERY_MAX as usize).enumerate() {
+                let ([cx, cz], y) = pit_slot(index, pieces, false);
                 for (from, to, fired_clay) in pottery_boxes(Some(*piece), false) {
                     let clay = textures.layer_for_face(BLOCK_PIT_KILN, if fired_clay { 0 } else { 2 });
-                    boxed([cx + from[0], from[1], cz + from[2]], [cx + to[0], to[1], cz + to[2]], clay);
+                    boxed([cx + from[0], y + from[1], cz + from[2]], [cx + to[0], y + to[1], cz + to[2]], clay);
                 }
             }
             let fibre = textures.layer_for_face(BLOCK_PIT_KILN_FIBRE, 0);

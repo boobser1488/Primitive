@@ -378,6 +378,10 @@ mod console_tests;
 // first minutes of a new world played by hand. See `grass_tests`.
 #[cfg(test)]
 mod grass_tests;
+// The pit kiln loaded to its eight and the clay kiln's minutes, side by
+// side: what each is for. See `kilns_tests`.
+#[cfg(test)]
+mod kilns_tests;
 
 /// One frame, as the game aims for it.
 pub const FRAME: f32 = 1.0 / 60.0;

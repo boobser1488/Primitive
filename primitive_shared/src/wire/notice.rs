@@ -213,7 +213,7 @@ pub enum Notice {
     PitOpenAtSide,
     PitSmothered,
     TakePotteryOut,
-    PitHoldsFour,
+    PitHoldsEight,
     /// `{0}` fibre, then `{1}` logs.
     PitFibreFirst,
     /// `{0}` logs.
@@ -503,7 +503,7 @@ impl Notice {
         Notice::PitOpenAtSide,
         Notice::PitSmothered,
         Notice::TakePotteryOut,
-        Notice::PitHoldsFour,
+        Notice::PitHoldsEight,
         Notice::PitFibreFirst,
         Notice::PitFibrePacked,
         Notice::PitFibreBeforeLogs,
