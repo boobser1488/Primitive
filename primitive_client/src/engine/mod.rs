@@ -106,6 +106,9 @@ pub mod reflection;
 pub mod relief;
 pub mod renderer;
 pub mod shadow;
+// Ice and worked metal mirroring the water's copy of the screen. See the
+// module.
+pub mod shine;
 pub mod sway;
 pub mod sky;
 pub mod sun_fx;

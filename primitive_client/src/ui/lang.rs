@@ -416,6 +416,10 @@ pub enum Msg {
     /// every other game's graphics menu reads.
     SkyQuality,
     QualityHigh,
+    /// The lighting step HIGH's row sets (`lighting::Quality::Vivid`): a
+    /// word for how it looks, since it is neither more nor less than the
+    /// steps either side of it.
+    QualityVivid,
     QualityMedium,
     QualityLow,
     TransparentLeaves,
@@ -1320,6 +1324,11 @@ pub enum Msg {
     MirrorQuarter,
     MirrorHalf,
     MirrorFull,
+    /// Whether ice and worked metal mirror the world, and what the row says
+    /// while the water's step copies no screen for it to mirror. See
+    /// `engine::shine`.
+    BlockShine,
+    BlockShineNeedsScreen,
     // ---- fishing, read off the float ----
     /// A strike while the float only trembled: the fish was nosing the
     /// bait and has gone, and the cast with it (`fishing::Bite`).
@@ -1775,6 +1784,7 @@ pub const STRINGS: &[Line] = &[
     Line { msg: Msg::Anisotropy,   en: "ANISOTROPIC FILTERING", simple: "SHARPER GROUND TEXTURES", ru: "АНИЗОТРОПНАЯ ФИЛЬТРАЦИЯ", pl: "FILTROWANIE ANIZOTROPOWE" },
     Line { msg: Msg::SkyQuality,   en: "SKY QUALITY",  simple: "HOW SHARP THE SKY IS", ru: "КАЧЕСТВО НЕБА", pl: "JAKOŚĆ NIEBA" },
     Line { msg: Msg::QualityHigh,  en: "HIGH",         simple: "BEST",      ru: "ВЫСОКОЕ", pl: "WYSOKA" },
+    Line { msg: Msg::QualityVivid, en: "VIVID",        simple: "RICH COLOUR", ru: "ЖИВОЕ", pl: "ŻYWA" },
     Line { msg: Msg::QualityMedium, en: "MEDIUM",      simple: "MIDDLE",    ru: "СРЕДНЕЕ", pl: "ŚREDNIA" },
     Line { msg: Msg::QualityLow,   en: "LOW",          simple: "FASTEST",   ru: "НИЗКОЕ", pl: "NISKA" },
     Line { msg: Msg::TransparentLeaves, en: "TRANSPARENT LEAVES", simple: "SEE-THROUGH LEAVES", ru: "ПРОЗРАЧНАЯ ЛИСТВА", pl: "PRZEZROCZYSTE LIŚCIE" },
@@ -2650,6 +2660,10 @@ pub const STRINGS: &[Line] = &[
     Line { msg: Msg::MirrorQuarter, en: "QUARTER", simple: "BLURRY",   ru: "ЧЕТВЕРТЬ", pl: "ĆWIERĆ" },
     Line { msg: Msg::MirrorHalf,    en: "HALF",    simple: "SOFT",     ru: "ПОЛОВИНА", pl: "POŁOWA" },
     Line { msg: Msg::MirrorFull,    en: "FULL",    simple: "SHARP",    ru: "ПОЛНОЕ",   pl: "PEŁNA" },
+    Line { msg: Msg::BlockShine, en: "BLOCK SHINE", simple: "ICE AND METAL SHOW THE WORLD", ru: "БЛЕСК БЛОКОВ", pl: "POŁYSK BLOKÓW" },
+    // Where ON stands, so short; but the row it waits on is on another page
+    // (DETAIL), so it names that row and its step, SCREEN, as they are named.
+    Line { msg: Msg::BlockShineNeedsScreen, en: "NEEDS REFLECTIONS: SCREEN", simple: "NEEDS WATER SHOWING THE SCREEN", ru: "НУЖНЫ ОТРАЖЕНИЯ: ЭКРАН", pl: "WYMAGA ODBIĆ: EKRAN" },
     Line { msg: Msg::WindGentle,   en: "GENTLE", simple: "A LITTLE",  ru: "СЛАБЫЙ",  pl: "SŁABY" },
     Line { msg: Msg::WindFull,     en: "FULL",   simple: "AS IT BLOWS", ru: "ПОЛНЫЙ", pl: "PEŁNY" },
     Line { msg: Msg::FishingStruckTooSoon, en: "too soon: it was only nibbling", simple: "too early - the fish was only nibbling", ru: "рано: рыба только трогала наживку", pl: "za wcześnie: ryba tylko skubała" },

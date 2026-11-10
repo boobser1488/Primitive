@@ -14021,8 +14021,9 @@ pub const BLOCKS: &[BlockDef] = &[
         ..COBBLE_ROW
     },
     // **The mortar** (`mortar`): a hollowed stone and its pestle, drawn as a
-    // model (`mesh::mortar_block`), a whole cell to the collider for the
-    // cache's reason above. Broken by hand in a moment -- it is lifted, not
+    // model (`mesh::mortar_block`), a whole cell to the mesher for the
+    // cache's reason above -- but collided as the bowl it is
+    // (`geometry::model_footprint`, `model_top`). Broken by hand in a moment -- it is lifted, not
     // quarried -- and heavy, because it is a stone: six kilograms is why it
     // stays where the camp is. One to a slot for the same reason. The loaded
     // one is the same stone with something in it, and gives the empty one

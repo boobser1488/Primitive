@@ -928,6 +928,14 @@ impl Animals {
         self.births_held = true;
     }
 
+    /// Every roll the animals make from now on -- where one wanders, which
+    /// way one bolts, how far up a monkey climbs -- taken from a stream that
+    /// starts at `seed`, as `seeded` makes one: for a scenario that has to
+    /// play the same way every run. See `Server::seed_dice`.
+    pub fn reseed(&mut self, seed: u64) {
+        self.rng = crate::logic::rng::Rng::seeded(seed);
+    }
+
     /// Rigs `find_the_sleeper`'s roll to `dice` -- `None` rolls again. For
     /// a scenario: see `sleeper_dice`.
     pub fn set_sleeper_dice(&mut self, dice: Option<f32>) {

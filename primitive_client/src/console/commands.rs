@@ -286,6 +286,7 @@ pub const CVARS: &[Cvar] = &[
         setting: Setting::ReflectionResolution,
         shape: Shape::Steps { read: |s| lower_debug(s.mirror_resolution) },
     },
+    Cvar { name: "shine", setting: Setting::BlockShine, shape: Shape::Steps { read: |s| on_off(s.block_shine) } },
     Cvar { name: "curvature", setting: Setting::Curvature, shape: Shape::Steps { read: |s| lower_debug(s.curvature) } },
     Cvar { name: "lod", setting: Setting::LodDistance, shape: Shape::Steps { read: |s| s.lod_distance_chunks.to_string() } },
     Cvar { name: "lod_quality", setting: Setting::LodQuality, shape: Shape::Steps { read: |s| lower_debug(s.lod_quality) } },

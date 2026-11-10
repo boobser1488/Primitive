@@ -15,12 +15,14 @@ fn simple_compiles_the_shader_it_always_compiled() {
 fn every_shader_carries_the_lighting_switch_exactly_once() {
     for (name, source) in [("shader.wgsl", include_str!("shader.wgsl")), ("sky.wgsl", include_str!("sky.wgsl"))] {
         assert_eq!(source.matches(SWITCH).count(), 1, "{name} does not carry `{SWITCH}` exactly once");
-        for quality in [Quality::Balanced, Quality::High] {
+        for quality in [Quality::Balanced, Quality::Vivid, Quality::High] {
             let compiled = quality.specialise(source);
             assert!(!compiled.contains(SWITCH), "{name} at {quality:?} still says Simple");
             let wanted = format!("const LIGHTING: u32 = {}u;", quality.level());
             assert_eq!(compiled.matches(wanted.as_str()).count(), 1, "{name} at {quality:?}");
-            assert_eq!(compiled.len(), source.len(), "{name} at {quality:?} changed more than one digit");
+            // Vivid also turns `false` into `true`, one letter shorter.
+            let vivid = if quality.is_vivid() && source.contains(VIVID_SWITCH) { VIVID_SWITCH.len() - VIVID_ON.len() } else { 0 };
+            assert_eq!(compiled.len() + vivid, source.len(), "{name} at {quality:?} changed more than its switches");
         }
     }
 }
@@ -107,7 +109,22 @@ fn the_blocks_own_shade_is_only_taken_where_a_block_is_bigger_than_a_pixel() {
 #[test]
 fn the_steps_run_worst_to_best_and_each_is_its_own_number() {
     let levels: Vec<u32> = Quality::ALL.iter().map(|q| q.level()).collect();
-    assert_eq!(levels, vec![0, 1, 2]);
+    assert_eq!(levels, vec![0, 1, 1, 2]);
+}
+
+/// Vivid is Balanced's level and its own constant on top; a reformatted
+/// `VIVID` line would compile HIGH's light as MEDIUM's with nothing red.
+#[test]
+fn only_the_vivid_step_compiles_the_vivid_touches_and_only_the_terrain_carries_them() {
+    let terrain = include_str!("shader.wgsl");
+    assert_eq!(terrain.matches(VIVID_SWITCH).count(), 1, "shader.wgsl does not carry `{VIVID_SWITCH}` exactly once");
+    for quality in Quality::ALL {
+        let compiled = quality.specialise(terrain);
+        assert_eq!(compiled.contains(VIVID_ON), quality.is_vivid(), "{quality:?}");
+    }
+    assert!(!include_str!("sky.wgsl").contains("const VIVID"), "the sky draws Vivid as Balanced");
+    let sky = Quality::Vivid.specialise(include_str!("sky.wgsl"));
+    assert!(sky.contains("const LIGHTING: u32 = 1u;"));
 }
 
 #[test]
@@ -121,5 +138,17 @@ fn a_step_is_written_to_the_file_by_name_and_read_back() {
         assert!(!text.contains(char::is_numeric), "the file says a number rather than a name: {text}");
         let back: Row = toml::from_str(&text).expect("parse");
         assert_eq!(back.lighting, quality);
+    }
+}
+
+/// The owner asked for Miniature's look on HIGH and for ULTRA to stay as
+/// it is: the two presets' light rows say so.
+#[test]
+fn the_high_preset_takes_the_vivid_light_and_ultra_keeps_its_own() {
+    use crate::settings::Preset;
+    assert_eq!(Preset::High.graphics().lighting, Quality::Vivid);
+    assert_eq!(Preset::Ultra.graphics().lighting, Quality::High);
+    for preset in [Preset::Potato, Preset::Low, Preset::Medium] {
+        assert_eq!(preset.graphics().lighting, Quality::Simple, "{preset:?}");
     }
 }

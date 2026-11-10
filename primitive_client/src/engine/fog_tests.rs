@@ -538,3 +538,25 @@ fn the_dawn_mist_closes_the_view_without_closing_it_to_a_room() {
     under.lie_as_mist(1.0);
     assert_eq!(under, water, "the mist got under the water");
 }
+
+/// Vivid brings the fog's start in under a low sun and leaves its end --
+/// where the terrain meets the sky -- where it was; every other step and
+/// every other hour is untouched.
+#[test]
+fn vivid_draws_the_fog_closer_at_dawn_and_dusk_and_nowhere_else() {
+    use crate::engine::lighting::Quality;
+    let fog = |quality, hour| {
+        let settings = ClientSettings { lighting: quality, ..ClientSettings::default() };
+        Fog::for_frame(&settings, &sky_at(hour), 12, true, None)
+    };
+    for hour in [0.0, 0.25, 0.5, 0.745, 0.76] {
+        for quality in [Quality::Simple, Quality::Balanced, Quality::High] {
+            assert_eq!(fog(quality, hour).start, fog(Quality::Balanced, 0.5).start, "{quality:?} moved the fog at {hour}");
+        }
+        assert_eq!(fog(Quality::Vivid, hour).end, fog(Quality::Balanced, hour).end, "Vivid moved the fog's end at {hour}");
+    }
+    assert_eq!(fog(Quality::Vivid, 0.5).start, fog(Quality::Balanced, 0.5).start, "Vivid moved noon's fog");
+    assert_eq!(fog(Quality::Vivid, 0.0).start, fog(Quality::Balanced, 0.0).start, "Vivid moved midnight's fog");
+    let sunset = fog(Quality::Vivid, 0.75).start;
+    assert!(sunset < fog(Quality::Balanced, 0.75).start * 0.7, "Vivid's sunset fog starts at {sunset}");
+}

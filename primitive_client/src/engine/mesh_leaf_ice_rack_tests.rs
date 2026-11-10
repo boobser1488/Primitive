@@ -272,3 +272,32 @@ fn what_hangs_on_a_rack_swings_on_its_hook_in_the_open_and_hangs_still_under_a_r
         }
     }
 }
+
+/// **A chunk is drawn again for the shine when ice is in its solid range,
+/// and not otherwise** (`MeshBuffers::shines`): the renderer draws no chunk
+/// twice that has nothing to shine, and misses none that has.
+#[test]
+fn a_chunk_with_ice_in_it_is_marked_to_shine_and_one_of_stone_is_not() {
+    use crate::engine::texture::FaceLayers;
+    let build = |fill: &dyn Fn(i32, i32, i32) -> BlockId| {
+        let layers = FaceLayers::by_kind_for_test();
+        let ice = layers.layer_for_face(BLOCK_ICE, 0);
+        let layers = layers.shining_for_test(&[ice]);
+        let mut out = MeshBuffers::default();
+        build_mesh(ChunkPos::new(0, 0), &cache_of(fill), &layers, &primitive_shared::worldgen::WorldGen::new(4321), &mut out);
+        out
+    };
+    let pond = build(&|x, y, z| match y {
+        5 if (7..=9).contains(&x) && (7..=9).contains(&z) => BLOCK_ICE,
+        0..=4 => BLOCK_STONE,
+        _ => BLOCK_AIR,
+    });
+    assert!(pond.shines, "a frozen pond's chunk is not drawn for the shine");
+    let quarry = build(&|_, y, _| if y <= 4 { BLOCK_STONE } else { BLOCK_AIR });
+    assert!(!quarry.shines, "a chunk of stone is drawn again for nothing");
+    // ...and the flag goes with the mesh it was found in: a mesh cleared for
+    // reuse by the next chunk says nothing of the last one.
+    let mut reused = pond;
+    reused.clear();
+    assert!(!reused.shines);
+}

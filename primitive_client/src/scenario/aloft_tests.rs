@@ -231,6 +231,13 @@ fn wait_for(s: &mut Scenario, id: primitive_shared::protocol::EntityId, up: f64,
 /// or as high as it climbs, if it never gets there.
 fn monkey_up_a_palm(s: &mut Scenario, along: i32) -> primitive_shared::protocol::EntityId {
     s.server().hold_wild_spawning();
+    // **The climb and the strays off the clock.** Both were rolled on dice
+    // seeded from it, and eight stones went in on most runs and none on
+    // some: red once in a full run, green alone. Seeded, 5 runs of 5 went
+    // in. Not proof that nothing else varies: the gull below was seeded
+    // the same way and still missed one run in five, so whatever else
+    // rolls for a bird on the wing is not these dice.
+    s.server().seed_dice(0x000A_10F7);
     s.server().console_command("/time noon");
     let (x0, z) = FIELD;
     s.stand_at(feet_on(x0, z));

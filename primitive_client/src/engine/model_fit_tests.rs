@@ -30,6 +30,16 @@ pub(super) fn every_model() -> Vec<(BlockId, String, Vec<Vertex>)> {
             if !mesh::carried_model(id, &layers, &mut v, &mut i) || v.is_empty() || v.len() % 4 != 0 {
                 continue;
             }
+            // **A mortar is met at its bowl.** Its pestle is drawn with it
+            // here, leaning out over the east rim, but it is the frame's
+            // moving part (`mesh::mortar_moving`) and stands over the bowl
+            // as a chair's back stands over its seat: the collider is the
+            // bowl's (`geometry::model_footprint`), so the bowl is what it
+            // is held to.
+            if primitive_shared::mortar::is_mortar(id) {
+                (v, i) = (Vec::new(), Vec::new());
+                mesh::mortar_block([0.0; 3], id, &layers, 0xFF, &mut v, &mut i);
+            }
             out.push((id, format!("{} {facing:?}", primitive_shared::types::block_name(id)), v));
         }
     }

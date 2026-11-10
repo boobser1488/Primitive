@@ -4862,6 +4862,30 @@ fn the_mirror_s_resolution_can_be_changed_only_while_the_mirror_is_drawn() {
     }
 }
 
+/// **The shine's row is greyed below the step that copies the screen, and
+/// says why** -- in its own value, where ON would be, rather than greyed at
+/// ON and looking broken. Stepped there, it still flips, so a player who
+/// sets it before raising the water's step finds it as they set it.
+#[test]
+fn the_shine_s_row_says_it_needs_the_screen_below_that_step() {
+    use crate::engine::water::Reflections;
+    for &language in Language::ALL {
+        let mut settings = ClientSettings { language, block_shine: true, ..ClientSettings::default() };
+        for step in Reflections::ALL {
+            settings.water_reflections = step;
+            let applies = Setting::BlockShine.applies(&settings);
+            assert_eq!(applies, step.reads_the_screen(), "{language:?} at {step:?}");
+            let value = Setting::BlockShine.value(&settings);
+            let needs = language.text(Msg::BlockShineNeedsScreen);
+            assert_eq!(value == needs, !applies, "{language:?} at {step:?} reads {value:?}");
+        }
+        Setting::BlockShine.step(&mut settings, 1);
+        assert!(!settings.block_shine, "the toggle does not flip");
+        Setting::BlockShine.step(&mut settings, -1);
+        assert!(settings.block_shine, "the toggle does not flip back");
+    }
+}
+
 #[test]
 fn the_background_scene_cycles_through_every_place_and_back_to_random() {
     let mut settings = ClientSettings::default();

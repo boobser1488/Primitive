@@ -217,6 +217,8 @@ fn the_split_shaders_compile_and_nothing_reads_one_array_by_name() {
         ("shader.wgsl", Quality::Simple.specialise(include_str!("shader.wgsl"))),
         ("shader.wgsl, Balanced", Quality::Balanced.specialise(include_str!("shader.wgsl"))),
         ("shader.wgsl, High", Quality::High.specialise(include_str!("shader.wgsl"))),
+        // HIGH's step, which a phone can choose: it has to compile split.
+        ("shader.wgsl, Vivid", Quality::Vivid.specialise(include_str!("shader.wgsl"))),
         ("hotbar.wgsl", std::borrow::Cow::Borrowed(include_str!("hotbar.wgsl"))),
         ("particles.wgsl", std::borrow::Cow::Borrowed(include_str!("particles.wgsl"))),
     ];

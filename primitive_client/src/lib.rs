@@ -744,6 +744,10 @@ fn apply_settings(
     // After the step: a step that draws no mirror makes no picture for the
     // resolution to resize.
     graphics.set_mirror_resolution(settings.mirror_resolution);
+    // After the step too: the shine is drawn only at a step that copies the
+    // screen (`opt::block_shine_drawn`), and a step change has already built
+    // the look again by the time this asks whether it must.
+    graphics.set_block_shine(settings.block_shine);
     graphics.set_shadow_resolution(settings.shadow_resolution);
     graphics.set_shadows(settings.shadows);
     graphics.set_shadow_distance(settings.shadow_distance);

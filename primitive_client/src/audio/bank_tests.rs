@@ -15,6 +15,9 @@ fn only_rock_and_what_is_cut_from_rock_sounds_like_rock() {
         "sandstone_bricks", "mason_block", "cobblestone_stairs", "dry_stone_wall", "stalagmite", "stalactite", "calcite", "travertine",
         "whetstone", "honing_stone", "slag", "stream_tin", "native_copper", "malachite", "gossan", "quicklime", "brain_coral",
         "fire_coral", "mussel_bed", "mussel_rock", "water_compass", "set_down",
+        // A mortar is a bowl pecked out of a boulder (`mortar`): rock, and
+        // the pestle on it is the blow of stone on stone it should be.
+        "mortar_bowl", "mortar_loaded",
     ];
     let mut wrong = Vec::new();
     for kind in 0..1024u16 {

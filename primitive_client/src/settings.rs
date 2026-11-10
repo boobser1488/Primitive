@@ -615,6 +615,14 @@ pub struct ClientSettings {
     /// sharpened it would find a preset change had blurred it again.
     #[serde(default)]
     pub mirror_resolution: crate::engine::reflection::MirrorResolution,
+    /// Whether ice and worked metal mirror the world (`engine::shine`): the
+    /// row БЛЕСК БЛОКОВ, last of LIGHT. ULTRA's alone of the presets,
+    /// and drawn only at a water step that copies the screen, which the
+    /// shine marches (`opt::block_shine_drawn`) -- so never on a phone,
+    /// which is never offered that step. Off in a file written before the
+    /// row, which is the frame that file drew.
+    #[serde(default)]
+    pub block_shine: bool,
     /// The sun in the eye (`engine::sun_fx`): the row СОЛНЦЕ -- off, the
     /// glare, the glare and the ghosts, or all of it with the shafts.
     ///
@@ -2220,6 +2228,7 @@ impl Default for ClientSettings {
             heat_haze: default_heat_haze(),
             water_reflections: default_water_reflections(),
             mirror_resolution: crate::engine::reflection::MirrorResolution::default(),
+            block_shine: false,
             sun_effects: default_sun_effects(),
             lod_quality: crate::engine::lod::Quality::default(),
             cloudiness: 0.45,
@@ -2450,6 +2459,7 @@ pub struct Graphics {
     pub ground_variation: bool,
     pub heat_haze: bool,
     pub water_reflections: crate::engine::water::Reflections,
+    pub block_shine: bool,
     pub sun_effects: crate::engine::sun_fx::SunEffects,
     pub sky_scale: u32,
     pub ambient_occlusion: f32,
@@ -2574,6 +2584,7 @@ impl Preset {
                 ground_variation: true,
                 heat_haze: true,
                 water_reflections: crate::engine::water::Reflections::Screen.offered_or_below(cfg!(target_os = "android")),
+                block_shine: false,
                 // The glare and nothing dearer: the owner's line is that the
                 // ghosts and the shafts start at HIGH.
                 sun_effects: crate::engine::sun_fx::SunEffects::Glare,
@@ -2610,6 +2621,7 @@ impl Preset {
                 ground_variation: false,
                 heat_haze: false,
                 water_reflections: crate::engine::water::Reflections::Sky,
+                block_shine: false,
                 // The phone's: nothing over the frame it has not measured.
                 sun_effects: crate::engine::sun_fx::SunEffects::Off,
                 sky_scale: 3,
@@ -2657,6 +2669,7 @@ impl Preset {
                 ground_variation: false,
                 heat_haze: false,
                 water_reflections: crate::engine::water::Reflections::Off,
+                block_shine: false,
                 sun_effects: crate::engine::sun_fx::SunEffects::Off,
                 sky_scale: 4,
                 ambient_occlusion: 0.0,
@@ -2673,7 +2686,13 @@ impl Preset {
             // Twice the world MEDIUM draws, with the hard shadows on. Hard
             // rather than Soft because it is the cheaper step and the one
             // whose edge is the edge of a block, which is the look this
-            // game's shadows were asked for.
+            // game's shadows were asked for -- and, since the owner said
+            // «режь», every shadow on it is drawn in the ground's own
+            // pixels (`texel_snapped`). The light is Vivid, the light of
+            // the hour drawn harder (`lighting::Quality::Vivid`); it was
+            // Balanced, and a file written then reads as СВОЙ until the
+            // preset row is pressed again: a file HIGH field for field but
+            // for the light cannot say whether the light was chosen.
             Preset::High => Graphics {
                 render_distance_chunks: 12,
                 resolution_scale: Some(1.0),
@@ -2684,11 +2703,12 @@ impl Preset {
                 shadow_resolution: crate::engine::shadow::RESOLUTION,
                 plant_shadows: PlantShadows::Trees,
                 fire_shadows: FireShadows::Few,
-                lighting: Light::Balanced,
+                lighting: Light::Vivid,
                 block_shade: true,
                 ground_variation: true,
                 heat_haze: true,
                 water_reflections: crate::engine::water::Reflections::Screen.offered_or_below(cfg!(target_os = "android")),
+                block_shine: false,
                 sun_effects: crate::engine::sun_fx::SunEffects::Rays,
                 sky_scale: 2,
                 ambient_occlusion: 0.45,
@@ -2732,6 +2752,9 @@ impl Preset {
                 ground_variation: true,
                 heat_haze: true,
                 water_reflections: crate::engine::water::Reflections::Full.offered_or_below(cfg!(target_os = "android")),
+                // The owner's line: the shine starts at ULTRA, and never on a
+                // phone, where the screen it marches is not copied.
+                block_shine: !cfg!(target_os = "android"),
                 sun_effects: crate::engine::sun_fx::SunEffects::Rays,
                 sky_scale: 1,
                 ambient_occlusion: 0.6,
@@ -2830,6 +2853,7 @@ impl ClientSettings {
             ground_variation: self.ground_variation,
             heat_haze: self.heat_haze,
             water_reflections: self.water_reflections,
+            block_shine: self.block_shine,
             sun_effects: self.sun_effects,
             sky_scale: self.sky_scale,
             ambient_occlusion: self.ambient_occlusion,
@@ -2869,6 +2893,7 @@ impl ClientSettings {
             ground_variation,
             heat_haze,
             water_reflections,
+            block_shine,
             sun_effects,
             sky_scale,
             ambient_occlusion,
@@ -2896,6 +2921,7 @@ impl ClientSettings {
         self.ground_variation = ground_variation;
         self.heat_haze = heat_haze;
         self.water_reflections = water_reflections;
+        self.block_shine = block_shine;
         self.sun_effects = sun_effects;
         self.sky_scale = sky_scale;
         self.ambient_occlusion = ambient_occlusion;

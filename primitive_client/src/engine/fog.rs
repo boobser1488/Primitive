@@ -367,7 +367,8 @@ impl Fog {
             let end = settings.underwater_fog_distance * underwater.map_or(1.0, |water| water.clarity());
             (end * UNDERWATER_START, end)
         } else {
-            settings.fog_range(render_distance_chunks)
+            let (start, end) = settings.fog_range(render_distance_chunks);
+            (start * Self::low_sun_start(sky, settings.lighting), end)
         };
 
         // Under water there is no horizon to glow: the colour is the
@@ -387,6 +388,31 @@ impl Fog {
             glow,
             haze,
         }
+    }
+
+    /// **Vivid draws the fog closer at dawn and dusk** (HIGH's step,
+    /// `lighting::Quality::Vivid`): what the start of the fade is scaled
+    /// by, one at every other step and at every other hour. A low sun
+    /// looks through the most air and lights it, so the haze of a morning
+    /// stands nearer than the haze of noon; brought in to two fifths of
+    /// where it starts at noon at the horizon, and back out by the time the
+    /// sun is a fifth of the way up or as far under. **The start only, never
+    /// the end**: the end is where the terrain meets the sky the sky shader
+    /// draws, and moving it would draw that meeting as a line.
+    ///
+    /// Rejected: doing it in the shader by the sun's height in the globals.
+    /// It is one number a frame, and the shader would work it out again on
+    /// every fragment; and the sky shader would have to agree, which it
+    /// does for free when the CPU hands both the same fog.
+    fn low_sun_start(sky: &Sky, lighting: crate::engine::lighting::Quality) -> f32 {
+        const NEAREST: f32 = 0.4;
+        if !lighting.is_vivid() {
+            return 1.0;
+        }
+        use crate::engine::sky::smoothstep;
+        let e = sky.sun_elevation();
+        let low = smoothstep(-0.20, -0.02, e) * (1.0 - smoothstep(0.04, 0.20, e));
+        1.0 - (1.0 - NEAREST) * low
     }
 
     /// **Darker the deeper the eye is**, `overhead` cells of water over it

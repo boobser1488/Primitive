@@ -970,6 +970,14 @@ pub enum Setting {
     /// greyed while that row draws no mirror -- on a phone always, since a
     /// phone is never offered the mirror (`Reflections::offered`).
     ReflectionResolution,
+    /// Whether ice and worked metal mirror the world (`engine::shine`): on
+    /// or off. Last of LIGHT, under the sun: it was put under the water's
+    /// reflections first, which it shares a copy of the screen with, and
+    /// DETAIL then held twelve rows where a desktop shows eleven
+    /// (`every_page_fits_a_desktop_without_scrolling`). Greyed, and saying
+    /// it needs the reflections' SCREEN step, while the water's step copies
+    /// no screen (on a phone always).
+    BlockShine,
     /// How much a planet's horizon bends for the eye (`engine::curvature`).
     /// With the distance rows below it, because the curve is a thing seen
     /// at a distance and nowhere else.
@@ -1047,7 +1055,7 @@ impl Setting {
     /// which is where every placement argument on the variants above
     /// still applies: the language first, the preset first of the
     /// graphics with the render distance under it, the volumes together.
-    pub const ALL: [Setting; 43] = [
+    pub const ALL: [Setting; 44] = [
         // GAME
         Setting::Language,
         Setting::Username,
@@ -1079,6 +1087,7 @@ impl Setting {
         Setting::PlantShadows,
         Setting::FireShadows,
         Setting::SunEffects,
+        Setting::BlockShine,
         // DETAIL
         Setting::TransparentLeaves,
         Setting::DetailDistance,
@@ -1144,6 +1153,7 @@ impl Setting {
             Setting::HeatHaze => Msg::HeatHaze,
             Setting::WaterReflections => Msg::WaterReflections,
             Setting::ReflectionResolution => Msg::ReflectionResolution,
+            Setting::BlockShine => Msg::BlockShine,
             Setting::Curvature => Msg::Curvature,
             Setting::LodDistance => Msg::LodDistance,
             Setting::LodQuality => Msg::LodQuality,
@@ -1253,6 +1263,10 @@ impl Setting {
                     })
                     .to_string()
             }
+            // **Says why it is off**, not only that it is: a row greyed at ON
+            // reads as a broken row, and the reason is one row up.
+            Setting::BlockShine if !self.applies(settings) => language.text(Msg::BlockShineNeedsScreen).to_string(),
+            Setting::BlockShine => on_off(settings.block_shine, language),
             Setting::AmbientOcclusion => format!("{:.0}%", settings.ambient_occlusion * 100.0),
             Setting::Anisotropy => {
                 if settings.anisotropy <= 1 {
@@ -1313,6 +1327,7 @@ impl Setting {
                 .text(match settings.lighting {
                     crate::engine::lighting::Quality::Simple => Msg::QualityLow,
                     crate::engine::lighting::Quality::Balanced => Msg::QualityMedium,
+                    crate::engine::lighting::Quality::Vivid => Msg::QualityVivid,
                     crate::engine::lighting::Quality::High => Msg::QualityHigh,
                 })
                 .to_string(),
@@ -1477,6 +1492,7 @@ impl Setting {
                 | Setting::MenuBackground
                 | Setting::Shadows
                 | Setting::HeatHaze
+                | Setting::BlockShine
         )
     }
 
@@ -1495,6 +1511,9 @@ impl Setting {
             Setting::ReflectionResolution => crate::engine::water::Reflections::offered()
                 .contains(&crate::engine::water::Reflections::Full)
                 && settings.water_reflections.draws_the_mirror(),
+            // The shine marches the water's copy of the screen
+            // (`opt::block_shine_drawn`): nothing to march below that step.
+            Setting::BlockShine => settings.water_reflections.reads_the_screen(),
             _ => true,
         }
     }
@@ -1652,6 +1671,8 @@ impl Setting {
             Setting::WaterReflections => settings.water_reflections = settings.water_reflections.step(delta),
             // Walked, not wrapped: see `MirrorResolution::step`.
             Setting::ReflectionResolution => settings.mirror_resolution = settings.mirror_resolution.step(delta),
+            // Two states, so any step flips it, as the haze's row does.
+            Setting::BlockShine => settings.block_shine = !settings.block_shine,
             // Walked, not wrapped: see `SunEffects::step`.
             Setting::SunEffects => settings.sun_effects = settings.sun_effects.step(delta),
             Setting::DetailDistance => settings.detail_distance += 0.1 * d,
@@ -1801,13 +1822,17 @@ impl SettingsTab {
             // Nine: LIGHTING is the first row of LIGHT, not the last of
             // GRAPHICS -- the cut was one row late and showed it there.
             SettingsTab::Graphics => (11, 21),
-            SettingsTab::Light => (21, 28),
-            // Eleven, with the mirror's resolution under the reflections.
-            SettingsTab::Detail => (28, 39),
-            SettingsTab::Sound => (39, 41),
+            // Eight, the blocks' shine last.
+            SettingsTab::Light => (21, 29),
+            // Eleven, with the mirror's resolution under the reflections. A
+            // row added to `ALL` moves every cut after it: the shine's first
+            // build showed SIMPLIFICATION on the SOUND page and lost MUSIC
+            // off its end.
+            SettingsTab::Detail => (29, 40),
+            SettingsTab::Sound => (40, 42),
             // The developer console's row is the last of `ALL`, and a
             // phone stops one short of it: see `Setting::DevConsole`.
-            SettingsTab::Controls => (41, if crate::console::available() { 43 } else { 42 }),
+            SettingsTab::Controls => (42, if crate::console::available() { 44 } else { 43 }),
         };
         &Setting::ALL[from..to]
     }

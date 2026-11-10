@@ -768,21 +768,31 @@ impl Sky {
         if quality.is_simple() {
             return self.sun_color();
         }
-        const EMBER: Vec3 = Vec3::new(1.00, 0.50, 0.22);
-        const GOLD: Vec3 = Vec3::new(1.00, 0.70, 0.36);
-        const HONEY: Vec3 = Vec3::new(1.00, 0.83, 0.56);
+        // **Vivid reddens further as the sun sinks, and its moon is
+        // bluer** (HIGH's step, `lighting::Quality::Vivid`). The same four
+        // stops at the same heights, each pulled toward red: an afternoon
+        // at twenty degrees is honey going to gold rather than honey, and
+        // the last stop before the horizon is a red ember, not an orange
+        // one. Noon is left where `the_noon_sun_is_warm_and_not_a_filter_at_every_step`
+        // holds it. The moon's beam is dimmed in the shader
+        // (`VIVID_MOON_BEAM`); here it is only its colour.
+        let vivid = quality.is_vivid();
+        let pick = |balanced: Vec3, vivid_stop: Vec3| if vivid { vivid_stop } else { balanced };
+        let ember = pick(Vec3::new(1.00, 0.50, 0.22), Vec3::new(1.00, 0.40, 0.17));
+        let gold = pick(Vec3::new(1.00, 0.70, 0.36), Vec3::new(1.00, 0.62, 0.30));
+        let honey = pick(Vec3::new(1.00, 0.83, 0.56), Vec3::new(1.00, 0.78, 0.50));
         const NOON: Vec3 = Vec3::new(1.00, 0.92, 0.78);
-        const MOON: Vec3 = Vec3::new(0.70, 0.80, 1.00);
+        let moon = pick(Vec3::new(0.70, 0.80, 1.00), Vec3::new(0.55, 0.70, 1.00));
 
         let e = self.sun_elevation();
         let colour = if e >= 0.45 {
-            HONEY.lerp(NOON, smoothstep(0.45, 0.80, e))
+            honey.lerp(NOON, smoothstep(0.45, 0.80, e))
         } else if e >= 0.18 {
-            GOLD.lerp(HONEY, smoothstep(0.18, 0.45, e))
+            gold.lerp(honey, smoothstep(0.18, 0.45, e))
         } else if e >= 0.0 {
-            EMBER.lerp(GOLD, smoothstep(0.0, 0.18, e))
+            ember.lerp(gold, smoothstep(0.0, 0.18, e))
         } else {
-            EMBER.lerp(MOON, smoothstep(0.0, -0.12, e))
+            ember.lerp(moon, smoothstep(0.0, -0.12, e))
         };
         normalised(colour.lerp(Vec3::splat(1.0), 1.0 - self.daylight_factor()))
     }
@@ -812,8 +822,17 @@ impl Sky {
             return self.fill_color();
         }
         const SATURATION: f32 = 0.55;
+        // **Vivid's shade is bluer**: four fifths of the sky's own colour
+        // rather than just over half. The teal the note above turned down
+        // was the whole sky at seven tenths of the floor; Vivid hands the
+        // sky all of the floor (`VIVID_SKY_OF_FLOOR`) and the sharper split
+        // leaves fewer faces half-way, so the shade reads as blue sky-light
+        // on the ground's own colour rather than a filter -- which is the
+        // look HIGH was asked for.
+        const VIVID_SATURATION: f32 = 0.8;
         const SUNSET_SHARE: f32 = 0.4;
-        let sky = Vec3::ONE.lerp(normalised(self.sky_color_for(quality)), SATURATION);
+        let saturation = if quality.is_vivid() { VIVID_SATURATION } else { SATURATION };
+        let sky = Vec3::ONE.lerp(normalised(self.sky_color_for(quality)), saturation);
         let glow = self.horizon_glow(quality);
         normalised(sky.lerp(normalised(glow.truncate()), glow.w * SUNSET_SHARE))
     }
@@ -958,7 +977,7 @@ fn normalised(colour: Vec3) -> Vec3 {
     }
 }
 
-fn smoothstep(edge0: f32, edge1: f32, x: f32) -> f32 {
+pub(crate) fn smoothstep(edge0: f32, edge1: f32, x: f32) -> f32 {
     let t = ((x - edge0) / (edge1 - edge0)).clamp(0.0, 1.0);
     t * t * (3.0 - 2.0 * t)
 }

@@ -8169,6 +8169,10 @@ pub fn has_full_top(id: BlockId) -> bool {
         // pads. What stands on a clump is another clump, and that is
         // `can_grow_on`'s to say.
         && block_kind(id) != BLOCK_CACTUS
+        // ...and a mortar, a whole cell to the mesher (`cache`'s reason) and
+        // a bowl six sixteenths high to the collider (`geometry::model_top`):
+        // a torch stood on it would stand on the air over the hollow.
+        && !crate::mortar::is_mortar(id)
 }
 
 /// **The height a coating lying on this block rests at**, in the block's own

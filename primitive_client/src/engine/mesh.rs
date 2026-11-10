@@ -1798,6 +1798,14 @@ pub struct MeshBuffers {
     /// so what is drawn can never disagree with what was built while a
     /// rebuilt chunk is still on its way.
     pub leaves_solid: bool,
+    /// **Whether any face of the solid or cut-out range wears a picture that
+    /// shines**
+    /// (`FaceLayers::shines`, `engine::shine`): the chunks the renderer draws
+    /// a second time for the shine, and the only ones. Found here, where
+    /// every solid vertex has just been written, on the worker -- not on the
+    /// main thread as the mesh is uploaded, which is the part of the frame
+    /// the streaming budget rations. Read by nothing while the row is off.
+    pub shines: bool,
     by_face: [Vec<u32>; 6],
     /// Faces held back for merging, and the scratch the greedy pass
     /// covers them with. Both live here rather than in `build_mesh` so
@@ -1835,6 +1843,7 @@ impl Default for MeshBuffers {
             down_faces_to: 0.0,
             top: 0.0,
             leaves_solid: false,
+            shines: false,
             by_face: Default::default(),
             mergeable: Vec::new(),
             covered: Vec::new(),
@@ -1868,6 +1877,7 @@ impl MeshBuffers {
         // Nothing, so nothing casts.
         self.top = f32::MIN;
         self.leaves_solid = false;
+        self.shines = false;
         for bucket in &mut self.by_face {
             bucket.clear();
         }
@@ -3866,6 +3876,7 @@ pub fn build_mesh(
         top,
         // Written before the destructure, above.
         leaves_solid: _,
+        shines,
         by_face,
         mergeable,
         covered,
@@ -6500,6 +6511,13 @@ pub fn build_mesh(
     *twig_from = indices.len() as u32;
     indices.extend_from_slice(twigs);
     *leaf_end = indices.len() as u32;
+    // **Whether anything here shines**, over the solid range *and* the
+    // cut-out one: ice is drawn with the leaves (`types::is_cutout`, its
+    // opacity of two), and a flag over the solid range alone missed every
+    // frozen lake there is. A vertex a face would do, but a face is four of
+    // six indices however its emitter wound it; every index is the question
+    // asked without knowing.
+    *shines = indices.iter().any(|&index| textures.shines(vertices[index as usize].tex_layer()));
 
     // The plants in the sprite bucket that wear the climate: see
     // `ROOTED_UV_BIT`. A flower's petals are not tinted and are not moved by

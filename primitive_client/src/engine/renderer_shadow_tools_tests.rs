@@ -256,6 +256,7 @@ fn build_scene(
                     twig_from: buffers.twig_from.min(count),
                     sprite_end: buffers.sprite_end.min(count),
                     leaves_solid: buffers.leaves_solid,
+                    shines: buffers.shines,
                     solid_groups: buffers.solid_groups.map(|end| end.min(count)),
                     up_faces_from: buffers.up_faces_from,
                     down_faces_to: buffers.down_faces_to,
@@ -358,6 +359,23 @@ impl<'a> Rig<'a> {
         // ring of taps. A tool pinned to Simple cannot photograph what
         // a player running High reports.
         quality: crate::engine::lighting::Quality,
+    ) -> Self {
+        Self::with_resolution(device, queue, world, width, height, samples, radius, quality, crate::engine::shadow::RESOLUTION)
+    }
+
+    /// [`Rig::new`] with a sun's picture of `resolution` texels a side:
+    /// 4096 and up has a spare (`shadow::spare_wanted`).
+    #[allow(clippy::too_many_arguments)]
+    fn with_resolution(
+        device: &'a wgpu::Device,
+        queue: &'a wgpu::Queue,
+        world: &'a World,
+        width: u32,
+        height: u32,
+        samples: u32,
+        radius: f32,
+        quality: crate::engine::lighting::Quality,
+        resolution: u32,
     ) -> Self {
         use wgpu::util::DeviceExt;
         let globals_buffer = device.create_buffer(&wgpu::BufferDescriptor {
@@ -483,7 +501,7 @@ impl<'a> Rig<'a> {
             FORMAT,
             depth_format(),
             samples,
-            crate::engine::shadow::RESOLUTION,
+            resolution,
             (MAX_CHUNK_DRAWS * std::mem::size_of::<[f32; 4]>()) as u64,
             (MAX_CHUNK_DRAWS * Ranges::MAX * std::mem::size_of::<IndirectDraw>()) as u64,
             quality,
@@ -1552,4 +1570,188 @@ fn what_litter_casts_in_the_sun() {
         }
     }
     println!("pictures in {out}");
+}
+
+/// A depth picture read back, a float a texel.
+fn read_depth(device: &wgpu::Device, queue: &wgpu::Queue, texture: &wgpu::Texture, side: u32) -> Vec<f32> {
+    let readback = device.create_buffer(&wgpu::BufferDescriptor {
+        label: Some("spare readback"),
+        size: u64::from(side) * u64::from(side) * 4,
+        usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+        mapped_at_creation: false,
+    });
+    let mut encoder = device.create_command_encoder(&Default::default());
+    encoder.copy_texture_to_buffer(
+        wgpu::ImageCopyTexture {
+            texture,
+            mip_level: 0,
+            origin: wgpu::Origin3d::ZERO,
+            aspect: wgpu::TextureAspect::DepthOnly,
+        },
+        wgpu::ImageCopyBuffer {
+            buffer: &readback,
+            layout: wgpu::ImageDataLayout { offset: 0, bytes_per_row: Some(side * 4), rows_per_image: Some(side) },
+        },
+        wgpu::Extent3d { width: side, height: side, depth_or_array_layers: 1 },
+    );
+    queue.submit(std::iter::once(encoder.finish()));
+    let slice = readback.slice(..);
+    let (tx, rx) = std::sync::mpsc::channel();
+    slice.map_async(wgpu::MapMode::Read, move |result| {
+        let _ = tx.send(result);
+    });
+    device.poll(wgpu::Maintain::Wait);
+    rx.recv().expect("map never completed").expect("map failed");
+    let depths = bytemuck::cast_slice::<u8, f32>(&slice.get_mapped_range()).to_vec();
+    readback.unmap();
+    depths
+}
+
+/// **The next step taken in strips is the picture taken whole**, texel for
+/// texel (`shadow::ShadowCache`, "The next step, taken ahead").
+///
+/// The same sun, the same centre, the same world: once into the picture in
+/// one pass, as a step used to be taken, and once into the spare in its
+/// eight strips over four submits -- the first in the same encoder as the
+/// whole picture, as a frame that patches the picture and draws strips
+/// does, so that the two sets of caster offsets are seen not to overwrite
+/// each other. A depth test does not care in what order, or in how many
+/// scissored passes, the same triangles arrive: the two must be equal to
+/// the bit, or a spare swapped in would be a different shadow from the one
+/// a whole retake would have drawn.
+#[test]
+fn the_next_step_taken_in_strips_is_the_picture_taken_whole() {
+    let Some((device, queue)) = crate::engine::test_gpu() else {
+        println!("no GPU adapter on this machine; skipping");
+        return;
+    };
+    let resolution = crate::engine::shadow::SPARE_FROM_RESOLUTION;
+    if !crate::engine::shadow::spare_wanted(resolution) {
+        println!("no spare at {resolution} here (PRIMITIVE_OPT_SUN_SPARE=0); nothing to compare");
+        return;
+    }
+    // The generator's own ground with nothing dug: a carve that writes
+    // nothing takes any dry land, where `build_world` asks for a savanna
+    // the seed may no longer have -- and whatever grows there casts,
+    // crowns and all.
+    let world = build_scene(device, queue, Some(&|_, _, _, _, _| {}), 4);
+    let rig = Rig::with_resolution(device, queue, &world, 64, 64, 1, 192.0, crate::engine::lighting::Quality::High, resolution);
+    let origin = world.origin;
+    let middle = world.size / 2;
+    let eye = Vec3::new(middle as f32 + 0.5, world.ground(middle, middle) as f32 + 1.62, middle as f32 + 0.5);
+    let eye_world = eye + origin;
+    for time_of_day in [0.5f32, 0.36] {
+        let sun = crate::engine::sky::Sky::new(time_of_day, 900.0).sun_direction();
+        let light = LightView::new(sun, eye_world, origin, rig.radius, resolution, 1.0);
+        let mut globals: Globals = bytemuck::Zeroable::zeroed();
+        (globals.shadow_view_proj, globals.shadow_params, globals.shadow_bias) = light.globals(resolution);
+        globals.texture_params = [world.textures.resolution as f32, 1.0, 0.0, 0.0];
+        globals.render_origin = [origin.x, origin.y, origin.z, 0.0];
+        queue.write_buffer(&rig.globals_buffer, 0, bytemuck::bytes_of(&globals));
+        let pass = ShadowPass {
+            queue,
+            map: &rig.map,
+            globals: &rig.globals_bind,
+            textures: &rig.texture_bind,
+            arena: &world.arena,
+            zero_offset: &rig.zero_offset,
+            multi_draw: device.features().contains(wgpu::Features::MULTI_DRAW_INDIRECT | wgpu::Features::INDIRECT_FIRST_INSTANCE),
+            chunks: &world.chunks,
+            mode: crate::engine::shadow::Mode::Soft,
+            cast_leaves: true,
+            plants: crate::engine::shadow::PlantShadows::All,
+        };
+        for first in (0..crate::engine::shadow::SPARE_PIECES).step_by(2) {
+            let mut encoder = device.create_command_encoder(&Default::default());
+            if first == 0 {
+                pass.draw(&mut encoder, &light, eye_world, origin, None, None, None);
+            }
+            let strips: Vec<[f32; 4]> = (first..first + 2).map(crate::engine::shadow::spare_strip).collect();
+            // The same camera, so the frame's globals serve for the spare's.
+            pass.draw_spare(&mut encoder, &light, &rig.globals_bind, &strips, eye_world, origin, None);
+            queue.submit(std::iter::once(encoder.finish()));
+        }
+        let (picture, spare) = rig.map.pictures();
+        let whole = read_depth(device, queue, picture, resolution);
+        let strips = read_depth(device, queue, spare.expect("a spare at this size"), resolution);
+        let cast = whole.iter().filter(|depth| **depth < 1.0).count();
+        let apart = whole.iter().zip(&strips).filter(|(a, b)| a.to_bits() != b.to_bits()).count();
+        println!("at {time_of_day}: {cast} texels of {} hold a caster, {apart} differ", whole.len());
+        assert!(cast > whole.len() / 20, "at {time_of_day} the picture holds almost nothing ({cast} texels): the test proves nothing");
+        assert_eq!(apart, 0, "at {time_of_day} the spare taken in strips differs from the whole picture in {apart} texels");
+    }
+}
+
+/// **The next step's near picture taken in strips is the near picture
+/// taken whole**, texel for texel (`shadow::ShadowCache`, "The near
+/// picture, taken ahead") -- the test above, for the near picture.
+///
+/// The same near camera, narrowed from the same sun about the same eye:
+/// once into the near picture in one pass, as the swap frame used to take
+/// it, and once into the near spare in its eight strips over four submits,
+/// the first in the same encoder as the whole picture -- a frame patches
+/// the near picture and draws near strips, and their caster offsets must
+/// not overwrite each other. The near casters are not the main ones (every
+/// solid face, the lit ones pushed behind themselves), so the main test
+/// passing says nothing about these.
+#[test]
+fn the_next_step_s_near_picture_taken_in_strips_is_the_one_taken_whole() {
+    let Some((device, queue)) = crate::engine::test_gpu() else {
+        println!("no GPU adapter on this machine; skipping");
+        return;
+    };
+    let resolution = crate::engine::shadow::SPARE_FROM_RESOLUTION;
+    if !crate::engine::shadow::near_spare_wanted(resolution) {
+        println!("no near spare at {resolution} here (PRIMITIVE_OPT_SUN_SPARE=0 or NEAR_SPARE=0); nothing to compare");
+        return;
+    }
+    let world = build_scene(device, queue, Some(&|_, _, _, _, _| {}), 4);
+    let rig = Rig::with_resolution(device, queue, &world, 64, 64, 1, 192.0, crate::engine::lighting::Quality::High, resolution);
+    let origin = world.origin;
+    let middle = world.size / 2;
+    let eye = Vec3::new(middle as f32 + 0.5, world.ground(middle, middle) as f32 + 1.62, middle as f32 + 0.5);
+    let eye_world = eye + origin;
+    let side = crate::engine::shadow::near_resolution(resolution);
+    for time_of_day in [0.5f32, 0.36] {
+        let sun = crate::engine::sky::Sky::new(time_of_day, 900.0).sun_direction();
+        let light = LightView::new(sun, eye_world, origin, rig.radius, resolution, 1.0);
+        let near = crate::engine::shadow::NearCache::default().plan(&light, true, eye, resolution).expect("a near picture at this size");
+        let mut globals: Globals = bytemuck::Zeroable::zeroed();
+        (globals.shadow_view_proj, globals.shadow_params, globals.shadow_bias) = light.globals(resolution);
+        globals.shadow_view_proj = near.view.view_proj.to_cols_array_2d();
+        globals.weather[2] = crate::engine::shadow::leaf_shadow_uniform(near.view.texel, world.textures.resolution);
+        globals.texture_params = [world.textures.resolution as f32, 1.0, 0.0, 0.0];
+        globals.render_origin = [origin.x, origin.y, origin.z, 0.0];
+        queue.write_buffer(&rig.globals_buffer, 0, bytemuck::bytes_of(&globals));
+        let pass = ShadowPass {
+            queue,
+            map: &rig.map,
+            globals: &rig.globals_bind,
+            textures: &rig.texture_bind,
+            arena: &world.arena,
+            zero_offset: &rig.zero_offset,
+            multi_draw: device.features().contains(wgpu::Features::MULTI_DRAW_INDIRECT | wgpu::Features::INDIRECT_FIRST_INSTANCE),
+            chunks: &world.chunks,
+            mode: crate::engine::shadow::Mode::Soft,
+            cast_leaves: true,
+            plants: crate::engine::shadow::PlantShadows::All,
+        };
+        for first in (0..crate::engine::shadow::SPARE_PIECES).step_by(2) {
+            let mut encoder = device.create_command_encoder(&Default::default());
+            if first == 0 {
+                pass.draw_near(&mut encoder, &near.view, &rig.globals_bind, eye_world, origin, None, None, None);
+            }
+            let strips: Vec<[f32; 4]> = (first..first + 2).map(crate::engine::shadow::spare_strip).collect();
+            pass.draw_near_spare(&mut encoder, &near.view, &rig.globals_bind, &strips, eye_world, origin, None);
+            queue.submit(std::iter::once(encoder.finish()));
+        }
+        let (picture, spare) = rig.map.near_pictures();
+        let whole = read_depth(device, queue, picture, side);
+        let strips = read_depth(device, queue, spare.expect("a near spare at this size"), side);
+        let cast = whole.iter().filter(|depth| **depth < 1.0).count();
+        let apart = whole.iter().zip(&strips).filter(|(a, b)| a.to_bits() != b.to_bits()).count();
+        println!("at {time_of_day}: {cast} near texels of {} hold a caster, {apart} differ", whole.len());
+        assert!(cast > whole.len() / 20, "at {time_of_day} the near picture holds almost nothing ({cast} texels): the test proves nothing");
+        assert_eq!(apart, 0, "at {time_of_day} the near spare taken in strips differs from the whole near picture in {apart} texels");
+    }
 }
