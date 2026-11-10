@@ -710,6 +710,58 @@ pub const AUTHORED_UNIT_DP: f32 = 360.0;
 /// means by "the physical size". See [`Layout::with_touch`].
 pub const PHONE_DEFAULT_SIZE: f32 = 1.5;
 
+/// The bottom of the interface-size setting, on every platform: what
+/// `ClientSettings::sanitize` and [`Layout::for_skin`] clamp to.
+pub const SMALLEST_SIZE: f32 = 0.5;
+
+/// How much of its physical size a phone's interface is drawn at with the
+/// setting at its bottom ([`SMALLEST_SIZE`]): a little over three quarters.
+///
+/// **The bottom third of the setting did nothing on a phone, and a player
+/// said so** («интерфейс слишком большой даже на самом маленьком размере»).
+/// Every step under the default was answered as the default
+/// ([`Layout::with_touch`] took `max(1.0)` of the share), so from 0.5 to
+/// 1.5 the reading moved and nothing on the glass did -- the setting was
+/// inert exactly where a player who finds it too big goes looking.
+///
+/// **0.78, because of the writing.** The words a player reads as language
+/// come out at about 11 dp of capitals at the physical size (see
+/// [`MIN_CAP_DP`]); at 0.78 they are 8.6, just over the floor the
+/// platforms' own smallest captions sit on. Lower, and the bottom of the
+/// setting is a screen of words nobody can read, which is no smaller a
+/// problem than words that are too big.
+///
+/// **What does not follow it, and why**: the things a finger presses keep
+/// their own floors in dp whatever this says -- a menu row is never under
+/// [`MIN_TARGET_DP`] ([`Layout::finger`]), nor a thumb control
+/// (`platform::touch::half_px`), nor a square of the belt or of the pack.
+/// So the bottom of the setting shrinks the writing, the panels, the air
+/// and the gauges, and a finger's targets stop at a finger.
+///
+/// Rejected: **a lower clamp on the setting** (0.25, say) with the old
+/// `max(1.0)` kept. The bottom of the range would still be dead, only
+/// longer; and a desktop's 0.5 already means half its authored size, which
+/// is as small as anything there can be read.
+pub const PHONE_SMALLEST: f32 = 0.78;
+
+/// How many times its physical size a phone draws the interface at when
+/// the setting is `asked`: one at the default, a step bigger for each step
+/// above it, and from the default down to the bottom of the setting an
+/// even walk to [`PHONE_SMALLEST`] -- so every step of the setting, on a
+/// phone, moves something.
+///
+/// The one answer for the menus ([`Layout::with_touch`]) and the HUD (the
+/// game's `hud::phone_growth`), which used to spell the same `max(1.0)`
+/// out twice.
+pub fn phone_share(asked: f32) -> f32 {
+    let asked = if asked.is_finite() { asked } else { PHONE_DEFAULT_SIZE };
+    if asked >= PHONE_DEFAULT_SIZE {
+        return asked / PHONE_DEFAULT_SIZE;
+    }
+    let below = ((PHONE_DEFAULT_SIZE - asked) / (PHONE_DEFAULT_SIZE - SMALLEST_SIZE)).clamp(0.0, 1.0);
+    1.0 - below * (1.0 - PHONE_SMALLEST)
+}
+
 /// What a dp is on this window: dp per interface unit, as bits, or zero
 /// for "the platform has not said".
 static UNIT_DP: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
@@ -1435,7 +1487,7 @@ impl Layout {
     /// `for_screen` asks, with the game's answer.
     pub fn for_skin(aspect: f32, requested: f32, skin: Skin) -> Self {
         let asked = if requested.is_finite() && requested > 0.0 {
-            requested.clamp(0.5, 4.0)
+            requested.clamp(SMALLEST_SIZE, 4.0)
         } else {
             1.0
         };
@@ -1473,6 +1525,15 @@ impl Layout {
     /// physical size the writing is under its floor and the squares under
     /// a finger, which is what "never smaller than authored" was for.
     ///
+    /// **...and then a step below it was made to mean something**
+    /// ([`phone_share`]): the bottom third of the setting was inert on a
+    /// phone, and a player who found the interface too big pushed it to
+    /// 0.5 and saw nothing move. Under the default it now walks down to
+    /// [`PHONE_SMALLEST`] of the physical size, which is as far as the
+    /// writing goes before it is under [`MIN_CAP_DP`]; the targets a finger
+    /// presses keep their dp floors on their own ([`Layout::finger`]), so
+    /// "never under a finger" still holds where it was ever true.
+    ///
     /// Rejected: a phone's default going to 1.0, with the setting a plain
     /// multiplier on the physical size. Every phone that has ever saved its
     /// settings saved 1.5, and it would open the next build at half again
@@ -1487,7 +1548,7 @@ impl Layout {
         let requested = if !touch {
             self.asked
         } else if probe.unit_dp.is_some() {
-            probe.physical() * (self.asked / PHONE_DEFAULT_SIZE).max(1.0)
+            probe.physical() * phone_share(self.asked)
         } else {
             self.asked.max(1.0)
         };

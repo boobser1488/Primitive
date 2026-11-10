@@ -230,3 +230,77 @@ fn a_friend_sees_a_crouched_player_crouched_and_walking_in_short_steps() {
     assert!(stood, "the friend never saw the crouched player stand up");
     assert!(a.corrections.is_empty(), "corrected: {:?}", a.corrections);
 }
+
+/// **The player's own CROUCH button on the glass is the C key, edge for
+/// edge** -- "свои кнопки, эмулирующие клавиши ПК". A button of the player's
+/// own for the crouch's binding (`settings::Emits::Bound`), found by the
+/// editor's own `room_for` on a 2400x1080 phone and pressed at its middle:
+/// what reaches the game is the very event a keyboard's C sends with no text
+/// (the frame's `glass_button_event`), and it is the shipped CROUCH button's
+/// event too. Played through the world's key door, the thumb crouches the
+/// player, the keyboard's C stands them up again -- one toggle, two hands --
+/// and the thumb crouches them once more, with the anticheat on and no
+/// correction. Rebound to X, the same button presses X.
+#[test]
+fn a_players_own_crouch_button_crouches_and_stands_exactly_as_the_c_key_does() {
+    use crate::platform::touch::{room_for, Hit, Touch};
+    use crate::platform::{Event, Key, Size, Text, TouchPhase};
+    use crate::settings::{Emits, TouchLayout};
+    use crate::ui::keybinds::Keybinds;
+    let mut s = Scenario::new();
+    let (x0, z) = FIELD;
+    s.stand_at(feet_on(x0, z));
+    s.seconds(1.0);
+    let keys = Keybinds::default();
+    let phone = Size::new(2400, 1080);
+    let mut arrangement = TouchLayout::default();
+    let placement = room_for(&arrangement, phone, 1.5, 360.0, Emits::Bound(Action::Rein)).expect("no room for one button");
+    let slot = arrangement.add_custom(placement).expect("a slot");
+    let mut touch = Touch::default();
+    touch.resize(phone, arrangement, 1.5);
+    touch.set_holding(Default::default());
+    let button = touch.layout().buttons[slot];
+    assert!(button.shown, "the player's own CROUCH is not on the glass");
+    let key_c = |pressed| Event::Keyboard { key: Some(Key::KeyC), text: Text::default(), pressed, repeat: false };
+
+    // The thumb, as the frame turns it into an event and hands it on.
+    let thumb = |s: &mut Scenario, touch: &mut Touch, phase: TouchPhase| {
+        let (slot, pressed) = match touch.handle(9, phase, button.centre.0, button.centre.1, std::time::Instant::now()) {
+            Hit::Pressed(slot) => (slot, true),
+            Hit::Released(slot) => (slot, false),
+            Hit::Nothing => panic!("the thumb on the player's own CROUCH pressed nothing"),
+        };
+        let event = crate::frame::events::glass_button_event(arrangement.placement(slot).emits, pressed, touch, &mut s.input, &keys)
+            .expect("the player's own CROUCH sent nothing");
+        assert_eq!(event, key_c(pressed), "the button sent something other than the C key");
+        let shipped = crate::frame::events::glass_button_event(Emits::Crouch, pressed, touch, &mut s.input, &keys);
+        assert_eq!(Some(event), shipped, "the player's own CROUCH and the shipped one sent different things");
+        let Event::Keyboard { key: Some(key), pressed, .. } = event else { unreachable!() };
+        s.key(key, pressed);
+        s.frame();
+    };
+
+    thumb(&mut s, &mut touch, TouchPhase::Started);
+    thumb(&mut s, &mut touch, TouchPhase::Ended);
+    s.seconds(0.5);
+    assert!(s.player.crouched, "the thumb on the player's own CROUCH did not crouch");
+
+    // The keyboard's C, the same toggle from the other hand.
+    s.key(Key::KeyC, true);
+    s.frame();
+    s.key(Key::KeyC, false);
+    s.seconds(0.5);
+    assert!(!s.player.crouched, "C did not stand up a body the thumb had crouched: two toggles, not one");
+
+    thumb(&mut s, &mut touch, TouchPhase::Started);
+    thumb(&mut s, &mut touch, TouchPhase::Ended);
+    s.seconds(0.5);
+    assert!(s.player.crouched, "the second thumb did not crouch again");
+    assert!(s.corrections.is_empty(), "the server corrected a crouch from the glass: {:?}", s.corrections);
+
+    // Rebound, the button follows the binding and not the key it was made on.
+    let mut moved = Keybinds::default();
+    moved.write(Action::Rein, Some(Key::KeyX));
+    let event = crate::frame::events::glass_button_event(Emits::Bound(Action::Rein), true, &touch, &mut s.input, &moved);
+    assert_eq!(event, Some(Event::Keyboard { key: Some(Key::KeyX), text: Text::default(), pressed: true, repeat: false }), "the button kept pressing C after the crouch moved to X");
+}

@@ -2990,7 +2990,7 @@ pub(crate) fn run(
                         let mining = touch.is_mining(Instant::now())
                             || input.uprooting
                             || touch.held_slots().any(|slot| {
-                                matches!(touch_layout.buttons[slot].emits, settings::Emits::Mine)
+                                matches!(touch_layout.placement(slot).emits, settings::Emits::Mine)
                             });
                         input.breaking = mining
                             && !paused

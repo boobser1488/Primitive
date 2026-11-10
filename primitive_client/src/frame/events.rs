@@ -432,7 +432,7 @@ pub fn touch_to_event(
             platform::touch::Hit::Released(slot) => (slot, false),
             platform::touch::Hit::Nothing => return None,
         };
-        glass_button_event(touch_layout.buttons[slot].emits, pressed, touch, input, keybinds)?
+        glass_button_event(touch_layout.placement(slot).emits, pressed, touch, input, keybinds)?
         }
         }
     };
@@ -491,6 +491,19 @@ pub fn glass_button_event(
                 // typed. Sending text as well would put a
                 // letter in whatever field had focus every
                 // time the player jumped.
+                text: platform::Text::default(),
+                pressed,
+                repeat: false,
+            },
+            // **The player's own button: whatever key its binding has
+            // now**, both edges, down this same arm's door -- so a held
+            // binding is held for as long as the thumb is and a toggled
+            // one toggles, by the rules `on_key` already keeps for the
+            // keyboard (`settings::Emits::Bound` says what was rejected).
+            // An unbound binding sends nothing, which is what being
+            // unbound means on a keyboard too.
+            settings::Emits::Bound(action) => platform::Event::Keyboard {
+                key: Some(keybinds.key(action)?),
                 text: platform::Text::default(),
                 pressed,
                 repeat: false,

@@ -739,6 +739,11 @@ pub enum Msg {
     /// "Цензура наготы": bodies in a loincloth, or as they are
     /// (`ClientSettings::censor_nudity`).
     CensorNudity,
+    /// The dot in the middle of the view (`ClientSettings::centre_dot`).
+    CentreDot,
+    /// How see-through the on-glass buttons are
+    /// (`ClientSettings::button_opacity`): read as transparency, 0% solid.
+    ButtonOpacity,
     /// The line under a torch in the pack: which wad it has. See
     /// `types::TARRED`.
     TorchFibre,
@@ -1373,6 +1378,40 @@ pub enum Msg {
     ThumbWhistle,
     /// The crouch's button on the glass (`settings::Emits::Crouch`).
     ThumbCrouch,
+    // ---- the player's own buttons on the glass (`settings::Emits::Bound`) ----
+    // Short names for the bindings whose controls-screen name is a line
+    // rather than a word; see `keybinds::Action::short_label`.
+    KeyForward,
+    KeyBack,
+    KeyLeft,
+    KeyRight,
+    KeyDrop,
+    KeyRespawn,
+    KeyStats,
+    KeyFullscreen,
+    KeyHud,
+    KeyLook,
+    KeyCommand,
+    /// The arrangement screen's button that adds one of the player's own.
+    AddThumbButton,
+    /// ...and the one that takes the chosen one off the glass.
+    RemoveThumbButton,
+    /// The title of the list a new button's binding is chosen from.
+    PickThumbKey,
+    /// The line under that list.
+    PickThumbKeyHelp,
+    /// Said when there is nowhere on the glass a new button would not be
+    /// on top of another.
+    NoRoomForButton,
+    /// Said under the arrangement while one of the player's own is chosen.
+    ChosenThumbButton,
+    /// ...and while one of the shipped ones is: it can be resized, not removed.
+    ChosenShippedButton,
+    /// The arrangement screen's two buttons that size the chosen button.
+    ThumbSmaller,
+    ThumbBigger,
+    /// The gauges' panel as a block on the arrangement screen.
+    GaugesBlock,
     /// The saddlebags' button on the glass, at a horse wearing them.
     ThumbBags,
     /// The act button on the glass with the crosshair on a thing lying on
@@ -1917,6 +1956,27 @@ pub const STRINGS: &[Line] = &[
     Line { msg: Msg::ThumbJump,    en: "JUMP",         simple: "JUMP",       ru: "ПРЫЖОК", pl: "SKOK" },
     Line { msg: Msg::ThumbWhistle, en: "WHISTLE",      simple: "WHISTLE",    ru: "СВИСТ", pl: "GWIZD" },
     Line { msg: Msg::ThumbCrouch,  en: "CROUCH",       simple: "BEND",       ru: "ПРИСЕД", pl: "KUCNIJ" },
+    Line { msg: Msg::KeyForward,   en: "FORWARD",      simple: "FORWARD",    ru: "ВПЕРЁД", pl: "NAPRZÓD" },
+    Line { msg: Msg::KeyBack,      en: "BACK",         simple: "BACK",       ru: "НАЗАД", pl: "W TYŁ" },
+    Line { msg: Msg::KeyLeft,      en: "LEFT",         simple: "LEFT",       ru: "ВЛЕВО", pl: "W LEWO" },
+    Line { msg: Msg::KeyRight,     en: "RIGHT",        simple: "RIGHT",      ru: "ВПРАВО", pl: "W PRAWO" },
+    Line { msg: Msg::KeyDrop,      en: "DROP",         simple: "DROP",       ru: "БРОСИТЬ", pl: "WYRZUĆ" },
+    Line { msg: Msg::KeyRespawn,   en: "RESPAWN",      simple: "AGAIN",      ru: "ЗАНОВО", pl: "ODRODZENIE" },
+    Line { msg: Msg::KeyStats,     en: "STATS",        simple: "NUMBERS",    ru: "СТАТЫ", pl: "STATY" },
+    Line { msg: Msg::KeyFullscreen, en: "FULL",        simple: "FULL",       ru: "ЭКРАН", pl: "EKRAN" },
+    Line { msg: Msg::KeyHud,       en: "HUD",          simple: "HIDE",       ru: "СКРЫТЬ", pl: "UKRYJ" },
+    Line { msg: Msg::KeyLook,      en: "LOOK",         simple: "LOOK",       ru: "ОБЗОР", pl: "ROZGLĄD" },
+    Line { msg: Msg::KeyCommand,   en: "COMMAND",      simple: "COMMAND",    ru: "КОМАНДА", pl: "KOMENDA" },
+    Line { msg: Msg::AddThumbButton, en: "+ BUTTON",   simple: "+ BUTTON",   ru: "+ КНОПКА", pl: "+ PRZYCISK" },
+    Line { msg: Msg::RemoveThumbButton, en: "REMOVE",  simple: "TAKE AWAY",  ru: "УБРАТЬ", pl: "USUŃ" },
+    Line { msg: Msg::PickThumbKey, en: "WHAT IT PRESSES", simple: "WHAT THE BUTTON DOES", ru: "ЧТО ОНА НАЖИМАЕТ", pl: "CO NACISKA" },
+    Line { msg: Msg::PickThumbKeyHelp, en: "the new button presses this key, as the keyboard does", simple: "the new button does what this key does", ru: "новая кнопка нажимает эту клавишу, как клавиатура", pl: "nowy przycisk naciska ten klawisz, jak klawiatura" },
+    Line { msg: Msg::NoRoomForButton, en: "no room left on the screen: move a button first", simple: "no room left: move a button first", ru: "на экране нет места: сначала подвиньте кнопку", pl: "brak miejsca na ekranie: najpierw przesuń przycisk" },
+    Line { msg: Msg::ChosenThumbButton, en: "your button is chosen: drag it, size it, or REMOVE", simple: "your button is picked: drag it, size it, or TAKE AWAY", ru: "ваша кнопка выбрана: тащите её, меняйте размер или УБРАТЬ", pl: "twój przycisk wybrany: przeciągnij, zmień rozmiar lub USUŃ" },
+    Line { msg: Msg::ChosenShippedButton, en: "button chosen: drag it or size it", simple: "button picked: drag it or make it bigger or smaller", ru: "кнопка выбрана: тащите её или меняйте размер", pl: "przycisk wybrany: przeciągnij lub zmień rozmiar" },
+    Line { msg: Msg::ThumbSmaller, en: "SMALLER", simple: "SMALLER", ru: "МЕНЬШЕ", pl: "MNIEJSZY" },
+    Line { msg: Msg::ThumbBigger,  en: "BIGGER",  simple: "BIGGER",  ru: "БОЛЬШЕ", pl: "WIĘKSZY" },
+    Line { msg: Msg::GaugesBlock,  en: "GAUGES",  simple: "BARS",    ru: "ПОЛОСКИ", pl: "PASKI" },
     Line { msg: Msg::ThumbPack,    en: "PACK",         simple: "BAG",        ru: "ВЕЩИ", pl: "TORBA" },
     Line { msg: Msg::ThumbMap,     en: "MAP",          simple: "MAP",        ru: "КАРТА", pl: "MAPA" },
     Line { msg: Msg::ThumbRecipes, en: "RECIPES",      simple: "RECIPES",    ru: "РЕЦЕПТЫ", pl: "PRZEPISY" },
@@ -2015,6 +2075,8 @@ pub const STRINGS: &[Line] = &[
     Line { msg: Msg::ChanceUnlikely, en: "unlikely", simple: "likely fails", ru: "вряд ли", pl: "raczej nie wyjdzie" },
     Line { msg: Msg::DetailedNumbers, en: "DETAILED NUMBERS", simple: "SHOW NUMBERS", ru: "ПОДРОБНЫЕ ЦИФРЫ", pl: "DOKŁADNE LICZBY" },
     Line { msg: Msg::CensorNudity, en: "CENSOR NUDITY", simple: "HIDE NUDITY", ru: "ЦЕНЗУРА НАГОТЫ", pl: "CENZURA NAGOŚCI" },
+    Line { msg: Msg::CentreDot, en: "CENTRE DOT", simple: "DOT IN THE MIDDLE", ru: "ТОЧКА В ЦЕНТРЕ", pl: "KROPKA NA ŚRODKU" },
+    Line { msg: Msg::ButtonOpacity, en: "BUTTON TRANSPARENCY", simple: "SEE-THROUGH BUTTONS", ru: "ПРОЗРАЧНОСТЬ КНОПОК", pl: "PRZEZROCZYSTOŚĆ PRZYCISKÓW" },
     Line { msg: Msg::TorchFibre, en: "a twist of grass: two minutes, dim, drowns in rain", simple: "grass wad: burns a short time, rain puts it out", ru: "пучок травы: пара минут, тускло, гаснет под дождём", pl: "wiecheć trawy: dwie minuty, słabo, gaśnie w deszczu" },
     Line { msg: Msg::TorchTarred, en: "tarred: burns an evening, sheds rain, hangs on a wall", simple: "fat or tar wad: burns long, can go on a wall", ru: "просмолён: горит весь вечер, не боится дождя, вешается на стену", pl: "smołowana: płonie cały wieczór, nie boi się deszczu, wisi na ścianie" },
     Line { msg: Msg::VitalHealth,  en: "health",       simple: "how hurt",   ru: "здоровье", pl: "zdrowie" },

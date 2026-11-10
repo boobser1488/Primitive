@@ -7253,6 +7253,12 @@ fn overlay_into(v: &mut Vec<OverlayVertex>, loading: Option<f32>, aspect: f32, h
     // the world that said nothing the outline did not. It was white with a
     // dark rim and a hole in the middle; if it ever comes back, it goes
     // *over* the vignette, which must never hide it.
+    //
+    // **It came back as a choice, and not here**: a dot, off unless the
+    // player turns ТОЧКА В ЦЕНТРЕ on (`ClientSettings::centre_dot`), drawn
+    // with the HUD (`hud::centre_dot`) -- whose pass comes after this one,
+    // so the vignette is under it -- and taken away with the HUD by Tab and
+    // by an open screen, which an overlay mark here could not have been.
     vignette(v, aspect, hurt);
 }
 

@@ -237,25 +237,41 @@ const PHONE_SLOT_DP: f32 = 46.0;
 /// the published glass, with the setting multiplied on top the way
 /// `widgets::Layout::with_touch` multiplies it -- or `scale` itself,
 /// where the glass has not said what a dp is or a mouse is the pointer.
+///
+/// **Under the default it shrinks with the setting** (`widgets::phone_share`),
+/// where it used to take `max(1.0)` and stand still: the bottom third of
+/// INTERFACE SIZE moved nothing on a phone's HUD, and a player who found
+/// the belt and the gauges too big had no way to say so.
 fn phone_growth(scale: f32, touch: bool, authored: f32, dp: f32) -> f32 {
     match widgets::display_unit_dp() {
-        Some(unit) if touch && unit > 0.0 => {
-            dp / (authored * unit) * (scale / widgets::PHONE_DEFAULT_SIZE).max(1.0)
-        }
+        Some(unit) if touch && unit > 0.0 => dp / (authored * unit) * widgets::phone_share(scale),
         _ => scale,
     }
 }
 
 /// What the gauges' column is grown by at interface size `scale`, before
-/// it gives way to anything: on a phone, a fill [`PHONE_STRIP_DP`] thick.
+/// it gives way to anything: on a phone, a fill [`PHONE_STRIP_DP`] thick
+/// at the default, and as thin as `widgets::PHONE_SMALLEST` of that at the
+/// bottom of the setting -- 5.9 dp, with 12.5 dp marks. Nothing in the
+/// column is pressed, so the only floor it answers to is being read, and
+/// that is the owner's «нужно вглядываться» at 4 dp: under it, not near it.
 pub fn gauge_scale(scale: f32, touch: bool) -> f32 {
     phone_growth(scale, touch, PHONE_ROW.fill, PHONE_STRIP_DP)
 }
 
 /// What the belt is grown by at interface size `scale`, before it gives
-/// way to anything: on a phone, a square [`PHONE_SLOT_DP`] across.
+/// way to anything: on a phone, a square [`PHONE_SLOT_DP`] across at the
+/// default -- and **never under `widgets::MIN_TARGET_DP`**, however low the
+/// setting goes, because a square of the belt is what a finger presses to
+/// choose what is in hand. That leaves the belt little to give (46 dp to
+/// 44): the setting shrinks the gauges and the menus' writing a fifth, and
+/// the belt by what a finger allows.
 pub fn belt_scale(scale: f32, touch: bool) -> f32 {
-    phone_growth(scale, touch, crate::ui::hotbar::SLOT, PHONE_SLOT_DP)
+    let wanted = phone_growth(scale, touch, crate::ui::hotbar::SLOT, PHONE_SLOT_DP);
+    match widgets::display_unit_dp() {
+        Some(unit) if touch && unit > 0.0 => wanted.max(widgets::MIN_TARGET_DP / (crate::ui::hotbar::SLOT * unit)),
+        _ => wanted,
+    }
 }
 
 /// The most rows the column ever holds: six meters and three states. A
@@ -832,10 +848,28 @@ const DESKTOP_CORNER: f32 = 0.04;
 /// where it is outlined. **Nothing in the column is pressed or clicked**,
 /// so the outline is the only thing that has to answer where it is drawn,
 /// and it is this rectangle, the one the drawing is moved by (`build_into`).
+///
+/// **...and on a phone, wherever the player dragged it** among the thumbs
+/// (`settings::TouchLayout::gauges`), grown about its own middle so that
+/// the place it was put is the place it stays at every INTERFACE SIZE.
 pub fn gauge_panel(aspect: f32, touch: bool) -> (Option<Rect>, (f32, f32)) {
+    gauge_panel_in(aspect, touch, published_arrangement().gauges)
+}
+
+/// [`gauge_panel`] for an arrangement in hand rather than the one in
+/// force: what the arrangement screen asks while the panel is being moved.
+pub fn gauge_panel_in(aspect: f32, touch: bool, moved: Option<crate::settings::PanelAt>) -> (Option<Rect>, (f32, f32)) {
     let authored = column_panel(touch);
     let (w, h) = (authored.width(), authored.height());
-    let (base, anchor) = if touch {
+    let (base, anchor) = if let (true, Some(at)) = (touch, moved) {
+        // The written-down middle is the middle of the *first* column, the
+        // one the meters stand in and the one the arrangement screen drags
+        // (`first_column`); the states' column, when there is one, hangs
+        // off its right as it does in the corner.
+        let centre = panel_centre(aspect, at);
+        let x0 = centre.0 - PHONE_ROW.width / 2.0;
+        (Rect::new(x0, centre.1 - h / 2.0, x0 + w, centre.1 + h / 2.0), centre)
+    } else if touch {
         let (x0, y1) = (-aspect + PHONE_CORNER, 1.0 - PHONE_CORNER);
         (Rect::new(x0, y1 - h, x0 + w, y1), (-aspect, 1.0))
     } else {
@@ -846,6 +880,74 @@ pub fn gauge_panel(aspect: f32, touch: bool) -> (Option<Rect>, (f32, f32)) {
     let at = crate::ui::style::place("gauges", base);
     crate::ui::style::set_scope("");
     (at, anchor)
+}
+
+/// The middle of a moved panel in the interface's units: its inset counts
+/// in from its corner in fractions of the shorter side, the way a thumb
+/// control's does (`platform::touch::place_one`), which in these units is
+/// two tall or `2 * aspect` wide, whichever is shorter.
+pub fn panel_centre(aspect: f32, at: crate::settings::PanelAt) -> (f32, f32) {
+    let short = 2.0f32.min(2.0 * aspect);
+    let x = if at.corner.counts_from_left() { -aspect + at.inset.0 * short } else { aspect - at.inset.0 * short };
+    let y = if at.corner.counts_from_top() { 1.0 - at.inset.1 * short } else { -1.0 + at.inset.1 * short };
+    (x, y)
+}
+
+/// The exact inverse of [`panel_centre`]: how to write down a panel
+/// dragged to this middle. The corner is the quarter it landed in, as a
+/// thumb control's is (`platform::touch::placement_for`), so a panel put on
+/// the right stays on the right when the phone is turned.
+pub fn panel_at(aspect: f32, centre: (f32, f32)) -> crate::settings::PanelAt {
+    use crate::settings::Corner;
+    let short = 2.0f32.min(2.0 * aspect);
+    let corner = match (centre.0 <= 0.0, centre.1 >= 0.0) {
+        (true, true) => Corner::TopLeft,
+        (false, true) => Corner::TopRight,
+        (true, false) => Corner::BottomLeft,
+        (false, false) => Corner::BottomRight,
+    };
+    let x = if corner.counts_from_left() { centre.0 + aspect } else { aspect - centre.0 };
+    let y = if corner.counts_from_top() { 1.0 - centre.1 } else { centre.1 + 1.0 };
+    crate::settings::PanelAt { corner, inset: (x / short, y / short) }
+}
+
+/// The arrangement in force, as the frame last said it
+/// ([`publish_arrangement`]): where a moved gauges' panel stands, and the
+/// controls it keeps clear of there.
+///
+/// **A published value, like the style sheet and the glass's dp**, because
+/// what asks -- the gauges' own drawing, the chat keeping clear of them,
+/// the frame growing them -- is called with a window's shape and nothing
+/// else, and threading the settings into each is how one of them ends up
+/// asked with a stale copy. In a test binary it is the thread's own, for
+/// `widgets::pretend_touch`'s reason: one test's moved panel must not
+/// answer another's question.
+#[cfg(not(test))]
+static ARRANGEMENT: std::sync::Mutex<Option<crate::settings::TouchLayout>> = std::sync::Mutex::new(None);
+
+#[cfg(test)]
+thread_local! {
+    static ARRANGEMENT: std::cell::Cell<Option<crate::settings::TouchLayout>> = const { std::cell::Cell::new(None) };
+}
+
+/// Says what the thumb arrangement is: called by the frame before the
+/// interface is laid out.
+pub fn publish_arrangement(arrangement: crate::settings::TouchLayout) {
+    #[cfg(not(test))]
+    if let Ok(mut slot) = ARRANGEMENT.lock() {
+        *slot = Some(arrangement);
+    }
+    #[cfg(test)]
+    ARRANGEMENT.with(|cell| cell.set(Some(arrangement)));
+}
+
+/// The arrangement [`publish_arrangement`] last said, or the one that ships.
+pub fn published_arrangement() -> crate::settings::TouchLayout {
+    #[cfg(not(test))]
+    let published = ARRANGEMENT.lock().ok().and_then(|slot| *slot);
+    #[cfg(test)]
+    let published = ARRANGEMENT.with(std::cell::Cell::get);
+    published.unwrap_or_default()
 }
 
 /// Where the column's pixels are on a screen of `width` x `height` at
@@ -2194,6 +2296,43 @@ const PICK_UP_HINT_SCALE: f32 = 0.7;
 /// Never on a phone: there the act button is PICK UP itself
 /// (`touch::ActOnGlass::PickUp`), and a line naming a key under it would
 /// be an instruction for hardware the player has not got.
+/// Half the side of the centre dot's light core, in interface units at the
+/// physical size: about four pixels across on a 1080-line desktop and
+/// four dp on a phone -- a point the eye finds, not a mark it reads.
+const CENTRE_DOT_HALF: f32 = 0.0036;
+/// ...and the dark rim round it, which is what keeps it seen over snow
+/// and over a bright sky alike.
+const CENTRE_DOT_RIM: f32 = 0.0016;
+
+/// **The dot in the middle of the view**, for a player who turned it on
+/// (`ClientSettings::centre_dot`).
+///
+/// ## Why a dot, and why only on request
+///
+/// There was a crosshair -- a white cross with a dark rim and a hole in the
+/// middle -- and it was taken out at the owner's word («убери прицел»):
+/// what is aimed at is already drawn where it is, the outline round the
+/// block and the crack on it, and a cross over the world said nothing the
+/// outline did not (`renderer::overlay_into` keeps that note). It comes
+/// back for the player who asked for it on a phone, where the aim is the
+/// middle of the glass as much as on a desktop -- a thumb in the look area
+/// acts on the block *in the middle*, never the one under the finger
+/// (`platform::touch::Gesture`) -- and where a deer at the edge of reach
+/// has no outline to be found by. As the least that can be seen: one
+/// square, light on a dark rim, at the size of a point. Nobody sees it who
+/// did not turn it on.
+///
+/// **Not grown with INTERFACE SIZE**: it marks a point, and a bigger point
+/// is the cross coming back by another road. `physical` is the glass's
+/// physical size (`widgets::Layout::physical`), so it is the same few dp
+/// on every phone.
+pub fn centre_dot(painter: &mut Painter, physical: f32) {
+    let grow = if physical.is_finite() && physical > 0.0 { physical } else { 1.0 };
+    let (core, rim) = (CENTRE_DOT_HALF * grow, (CENTRE_DOT_HALF + CENTRE_DOT_RIM) * grow);
+    painter.quad(Rect::new(-rim, -rim, rim, rim), [0.02, 0.02, 0.03, 0.55]);
+    painter.quad(Rect::new(-core, -core, core, core), [0.95, 0.95, 0.92, 0.85]);
+}
+
 pub fn pick_up_hint(painter: &mut Painter, text: &str) {
     // Never under a pixel a font pixel, for the first minute's reason.
     let scale = painter.legible(PICK_UP_HINT_SCALE);
@@ -2207,6 +2346,62 @@ pub fn touch_controls(
     thumb: Option<crate::platform::touch::StickThumb>,
     language: crate::ui::lang::Language,
 ) {
+    touch_controls_faded(painter, layout, held, thumb, language, 1.0);
+}
+
+/// [`touch_controls`], drawn at `opacity` of themselves
+/// (`ClientSettings::button_opacity`): every face, frame and word of every
+/// control multiplied by it, the stick's ring with them.
+///
+/// **Only the drawing.** Nothing here is asked where a finger lands --
+/// `platform::touch::Layout::button_at` is -- so a button turned down to a
+/// fifth is pressed exactly where it was at all of it. One number for every
+/// control rather than the caller fading a run of vertices afterwards,
+/// because the arrangement screen draws into a painter it does not own the
+/// vertices of, and two ways of fading the glass would be two answers to
+/// how faint a button is.
+/// The gauges' panel as the arrangement screen shows it: a framed block
+/// the size and in the place the panel will be drawn, with its name in it
+/// (`Menu::gauges_block` says where). Drawn like a control, pressed while
+/// it is held, because it is dragged like one -- and from the same pixels
+/// to interface units as the controls, so it is grabbed where it is drawn.
+/// What share of the gauges' block's height its word is fitted to: a
+/// quarter, about a button's word.
+const GAUGES_BLOCK_WORDS: f32 = 0.25;
+
+pub fn gauges_block(
+    painter: &mut Painter,
+    layout: &crate::platform::touch::Layout,
+    block: &crate::platform::touch::Placed,
+    held: bool,
+    label: &str,
+) {
+    let size = (layout.size.width, layout.size.height);
+    let (cx, cy) = crate::ui::widgets::cursor_to_ui((block.centre.0 as f64, block.centre.1 as f64), size, 1.0);
+    let to_len = |pixels: f32| pixels * 2.0 / size.1.max(1) as f32;
+    let rect = Rect::centred(cx, cy, to_len(block.half.0) * 2.0, to_len(block.half.1) * 2.0);
+    painter.quad(rect, if held { CONTROL_FACE_DOWN } else { CONTROL_FACE });
+    painter.hairline_frame(rect, to_len(block.radius()) * FRAME_THICKNESS, EDGE_DARK, if held { EDGE_PRESSED } else { EDGE_IDLE });
+    // The word no bigger than a button's: fitted to a panel half the glass
+    // wide it came out a hand tall, and read as the screen's title.
+    // In the left of the block, where the meters themselves stand: the
+    // right half is the second column the states take when there are any,
+    // and in the shipped corner the screen's own band covers its middle.
+    let words = Rect::centred(rect.x0 + rect.width() * 0.25, cy, rect.width() * 0.45, rect.height() * GAUGES_BLOCK_WORDS);
+    let scale = crate::ui::widgets::scale_to_fit(words, label, 0.6);
+    painter.label_in_two_tones(words, label, scale, EDGE_DARK, if held { CONTROL_INK_DOWN } else { CONTROL_INK });
+}
+
+pub fn touch_controls_faded(
+    painter: &mut Painter,
+    layout: &crate::platform::touch::Layout,
+    held: impl Fn(crate::platform::touch::Slot) -> bool,
+    thumb: Option<crate::platform::touch::StickThumb>,
+    language: crate::ui::lang::Language,
+    opacity: f32,
+) {
+    let opacity = if opacity.is_finite() { opacity.clamp(0.0, 1.0) } else { 1.0 };
+    let fade = |c: [f32; 4]| [c[0], c[1], c[2], c[3] * opacity];
 
     // Pixels to the space the interface is authored in. The same
     // conversion the cursor goes through, so a button drawn here is
@@ -2261,12 +2456,12 @@ pub fn touch_controls(
         let stroke = to_len(layout.stick.radius()) * 0.05;
         // The recess a thumb is meant to land in: a faint flat face. See
         // `CONTROL_FACE`.
-        painter.quad(ring, if thumb.is_some() { CONTROL_FACE_DOWN } else { CONTROL_FACE });
+        painter.quad(ring, fade(if thumb.is_some() { CONTROL_FACE_DOWN } else { CONTROL_FACE }));
         painter.hairline_frame(
             ring,
             stroke,
-            EDGE_DARK,
-            if thumb.is_some() { EDGE_PRESSED } else { EDGE_IDLE },
+            fade(EDGE_DARK),
+            fade(if thumb.is_some() { EDGE_PRESSED } else { EDGE_IDLE }),
         );
         if let Some(thumb) = thumb {
             // The knob, held to the rim the way the push is: a thumb
@@ -2283,8 +2478,8 @@ pub fn touch_controls(
                 ..layout.stick
             };
             let knob = box_of(&knob, to_ui, to_len);
-            painter.quad(knob, CONTROL_FACE_DOWN);
-            painter.hairline_frame(knob, stroke, EDGE_DARK, EDGE_PRESSED);
+            painter.quad(knob, fade(CONTROL_FACE_DOWN));
+            painter.hairline_frame(knob, stroke, fade(EDGE_DARK), fade(EDGE_PRESSED));
         }
     }
 
@@ -2301,14 +2496,14 @@ pub fn touch_controls(
         // of a control is a pixel of the world a player cannot see past
         // -- and stronger while held, because the only feedback a finger
         // gets is from the part of the button it is not covering.
-        painter.quad(rect, if down { CONTROL_FACE_DOWN } else { CONTROL_FACE });
+        painter.quad(rect, fade(if down { CONTROL_FACE_DOWN } else { CONTROL_FACE }));
         // The hairline over it: it is what a control is found by at a
         // glance, and it is the whole of one where there is no skin.
         painter.hairline_frame(
             rect,
             to_len(placed.radius()) * FRAME_THICKNESS,
-            EDGE_DARK,
-            if down { EDGE_PRESSED } else { EDGE_IDLE },
+            fade(EDGE_DARK),
+            fade(if down { EDGE_PRESSED } else { EDGE_IDLE }),
         );
         // **The key's own name, not a picture of what it does.** A
         // button carries a key now, and a key can be any of fifty --
@@ -2331,8 +2526,8 @@ pub fn touch_controls(
             rect,
             label,
             scale,
-            EDGE_DARK,
-            if down { CONTROL_INK_DOWN } else { CONTROL_INK },
+            fade(EDGE_DARK),
+            fade(if down { CONTROL_INK_DOWN } else { CONTROL_INK }),
         );
     }
 }
@@ -2638,7 +2833,7 @@ pub fn build_into(
     }
     // On a desktop the panel's left edge, for `GaugesDrawn::growth`.
     let left = (!touch).then_some(placed.map(|at| at.x0)).flatten();
-    GaugesDrawn { range: from..out.len(), anchor, left }
+    GaugesDrawn { range: from..out.len(), anchor, left, aspect }
 }
 
 /// The gauges' run of vertices at the end of what [`build_into`] wrote, and
@@ -2651,6 +2846,11 @@ pub struct GaugesDrawn {
     /// The panel's left edge before growing, on a desktop, where it stands
     /// in the corner the belt grows toward. `None` on a phone.
     pub left: Option<f32>,
+    /// Half the window's width in interface units: what a phone's panel is
+    /// kept on the glass and clear of the thumbs against. It used to be read
+    /// off the anchor, which was the top-left corner; a panel the player
+    /// moved is grown about its own middle, and the corner says nothing.
+    pub aspect: f32,
 }
 
 impl GaugesDrawn {
@@ -2679,7 +2879,7 @@ impl GaugesDrawn {
                 let most = (self.anchor.0 - crate::ui::hotbar::RIGHT * belt - PANEL_GAP) / room;
                 scale.min(most)
             }
-            None => phone_gauges_growth(-self.anchor.0, scale),
+            None => phone_gauges_growth(self.aspect, scale),
         }
     }
 }
@@ -2692,11 +2892,36 @@ impl GaugesDrawn {
 /// panel covered half the glass and SHIFT with it. Narrowed until it is
 /// clear of every control, which on the phones this was cut for is about
 /// size two.
+///
+/// **A panel the player moved keeps clear of the player's controls**, and
+/// of the edges of the glass, which the one in its corner never had to ask:
+/// it was put where the *arrangement* has room, and the controls the
+/// default arrangement has there are not the ones standing round it. At
+/// the size it was arranged at it is already clear (the arrangement screen
+/// pushes it out, `touch::clear_of_the_others`); at a bigger size it gives
+/// way here rather than grow over a button.
 fn phone_gauges_growth(aspect: f32, scale: f32) -> f32 {
-    let (Some(at), anchor) = gauge_panel(aspect, true) else {
+    phone_gauges_growth_in(aspect, scale, &published_arrangement())
+}
+
+/// [`phone_gauges_growth`] for an arrangement in hand.
+fn phone_gauges_growth_in(aspect: f32, scale: f32, arrangement: &crate::settings::TouchLayout) -> f32 {
+    let (Some(at), anchor) = gauge_panel_in(aspect, true, arrangement.gauges) else {
         return scale;
     };
-    let thumbs = thumbs_on_glass(aspect, scale);
+    phone_growth_of(at, anchor, aspect, scale, arrangement)
+}
+
+/// [`phone_gauges_growth_in`] for a panel already placed: the panel is
+/// asked of the style sheet once a build (`style::place` records every ask,
+/// and the interface editor takes two asks for two elements under one id).
+fn phone_growth_of(at: Rect, anchor: (f32, f32), aspect: f32, scale: f32, arrangement: &crate::settings::TouchLayout) -> f32 {
+    let moved = arrangement.gauges.is_some();
+    // A moved panel is kept clear by its first column alone: that is what
+    // the arrangement screen shows and reserves (`first_column`). The one in
+    // its corner keeps clearing the whole of itself, as it always did.
+    let at = if moved { first_column(at) } else { at };
+    let thumbs = if moved { thumbs_on_glass_of(aspect, scale, *arrangement) } else { thumbs_on_glass(aspect, scale) };
     // The thumbs where the setting puts them; the panel at its own phone
     // size (`gauge_scale`), which is in dp rather than a share of the glass.
     let mut grown = gauge_scale(scale, true);
@@ -2706,7 +2931,8 @@ fn phone_gauges_growth(aspect: f32, scale: f32) -> f32 {
         let clear = thumbs
             .iter()
             .all(|t| !(t.x0 < x1 + PANEL_GAP && t.x1 > x0 - PANEL_GAP && t.y0 < y1 + PANEL_GAP && t.y1 > y0 - PANEL_GAP));
-        if clear {
+        let on_the_glass = !moved || (x0 >= -aspect && x1 <= aspect && y0 >= -1.0 && y1 <= 1.0);
+        if clear && on_the_glass {
             break;
         }
         // In steps of two percent: at six, a phone's meters came out up to
@@ -2784,10 +3010,17 @@ pub const CENTRE_TOP: f32 = FIRST_MINUTE_TOP + 0.012;
 /// And it is one answer for the drawing and the hit-test, because both
 /// ask it rather than each reading the settings.
 pub fn thumbs_on_glass(aspect: f32, scale: f32) -> Vec<Rect> {
+    thumbs_on_glass_of(aspect, scale, crate::settings::TouchLayout::default())
+}
+
+/// [`thumbs_on_glass`] for an arrangement in hand: what a moved gauges'
+/// panel keeps clear of (`phone_gauges_growth`), which is the player's
+/// controls and not the default's.
+pub fn thumbs_on_glass_of(aspect: f32, scale: f32, arrangement: crate::settings::TouchLayout) -> Vec<Rect> {
     let height = 1000u32;
     let width = (aspect * height as f32).round().max(1.0) as u32;
     let size = crate::platform::Size { width, height };
-    let layout = crate::platform::touch::Layout::for_arranging(size, crate::settings::TouchLayout::default(), scale);
+    let layout = crate::platform::touch::Layout::for_arranging(size, arrangement, scale);
     let to_len = |pixels: f32| pixels * 2.0 / height as f32;
     layout
         .others_than_the_stick()
@@ -2806,13 +3039,54 @@ pub fn thumbs_on_glass(aspect: f32, scale: f32) -> Vec<Rect> {
 /// `scale`, grown the way the frame grows it -- for the chat, which has
 /// to keep clear of it (`chat::placement`). `None` when the sheet hides it.
 pub fn gauges_on_glass(aspect: f32, scale: f32, touch: bool) -> Option<Rect> {
-    let (at, anchor) = gauge_panel(aspect, touch);
+    gauges_on_glass_in(aspect, scale, touch, &published_arrangement())
+}
+
+/// [`gauges_on_glass`] for an arrangement in hand: the block the
+/// arrangement screen draws and drags, which is exactly the panel the game
+/// will draw for that arrangement -- the one function, so the two are one
+/// rectangle.
+pub fn gauges_on_glass_in(aspect: f32, scale: f32, touch: bool, arrangement: &crate::settings::TouchLayout) -> Option<Rect> {
+    let (at, anchor) = gauge_panel_in(aspect, touch, arrangement.gauges);
     let at = at?;
-    let drawn = GaugesDrawn { range: 0..0, anchor, left: (!touch).then_some(at.x0) };
-    let g = drawn.growth(scale);
+    let g = if touch {
+        phone_growth_of(at, anchor, aspect, scale, arrangement)
+    } else {
+        GaugesDrawn { range: 0..0, anchor, left: Some(at.x0), aspect }.growth(scale)
+    };
     let grow = |x: f32, y: f32| (anchor.0 + (x - anchor.0) * g, anchor.1 + (y - anchor.1) * g);
     let (x0, y0) = grow(at.x0, at.y0);
     let (x1, y1) = grow(at.x1, at.y1);
+    Some(Rect::new(x0.min(x1), y0.min(y1), x0.max(x1), y0.max(y1)))
+}
+
+/// The first column of a phone's panel as authored or placed: the six
+/// meters, without the states' column beside them.
+fn first_column(panel: Rect) -> Rect {
+    Rect::new(panel.x0, panel.y0, panel.x0 + PHONE_ROW.width, panel.y1)
+}
+
+/// **The gauges' panel as the arrangement screen shows it and reserves it**:
+/// its first column, grown as the game grows it for this arrangement -- the
+/// meters a player sees every minute, at the size and in the place they are
+/// drawn.
+///
+/// **One column, not the panel at its tallest.** The block was the panel's
+/// whole reservation once, two columns of six rows, and on the owner's
+/// phone that was half the glass: it lay under RESET, DONE and + BUTTON and
+/// read as a bar across the screen rather than as the four meters in the
+/// corner. The second column is only there while a state is (bleeding, a
+/// broken bone, a load), and a player arranging the glass is arranging
+/// where the meters go. What that costs: a state's row, when one comes, may
+/// stand beside a button the player put next to the meters.
+pub fn gauges_block_on_glass_in(aspect: f32, scale: f32, arrangement: &crate::settings::TouchLayout) -> Option<Rect> {
+    let (at, anchor) = gauge_panel_in(aspect, true, arrangement.gauges);
+    let at = at?;
+    let g = phone_growth_of(at, anchor, aspect, scale, arrangement);
+    let column = first_column(at);
+    let grow = |x: f32, y: f32| (anchor.0 + (x - anchor.0) * g, anchor.1 + (y - anchor.1) * g);
+    let (x0, y0) = grow(column.x0, column.y0);
+    let (x1, y1) = grow(column.x1, column.y1);
     Some(Rect::new(x0.min(x1), y0.min(y1), x0.max(x1), y0.max(y1)))
 }
 
@@ -2967,7 +3241,7 @@ pub fn phone_sizes_line(aspect: f32, scale: f32) -> String {
     let belt = dp(crate::ui::hotbar::SLOT * belt_growth(aspect, scale, layout.is_touch()));
     let strip = match gauge_panel(aspect, layout.is_touch()) {
         (Some(at), anchor) => {
-            let drawn = GaugesDrawn { range: 0..0, anchor, left: (!layout.is_touch()).then_some(at.x0) };
+            let drawn = GaugesDrawn { range: 0..0, anchor, left: (!layout.is_touch()).then_some(at.x0), aspect };
             dp(row_shape_for(layout.is_touch()).fill * drawn.growth(scale))
         }
         (None, _) => f32::NAN,

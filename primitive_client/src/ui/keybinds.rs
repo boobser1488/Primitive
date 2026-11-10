@@ -24,7 +24,12 @@ use crate::ui::lang::{Language, Msg};
 pub type Keybinds = Bindings<Action>;
 
 /// Something the player can bind a key to.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+///
+/// `Hash` and the serde pair because a button on the glass can carry one
+/// (`settings::Emits::Bound`), and that is written into the settings file
+/// by the same name the binding is (`setting_name`) -- one spelling for
+/// one action, so a hand-edited file says `eat` in both places.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Action {
     Forward,
     Back,
@@ -197,6 +202,55 @@ impl Action {
         }
     }
 
+    /// What a button on the glass that presses this action's key says
+    /// (`settings::Emits::Bound`), in the player's language.
+    ///
+    /// **Short, and its own rows where the list's name is long.** The
+    /// controls screen's name is a line of a list, written for a row as
+    /// wide as the panel -- `CROUCH / HORSE: WALK, OFF` -- and a label on
+    /// the glass is fitted to its button (`widgets::scale_to_fit`), so a
+    /// long one comes out in letters too small to read under a thumb.
+    /// Where the glass already has a word for the thing (JUMP, PACK,
+    /// CROUCH, SHIELD, CHAT) it is that word, so the player's own button
+    /// for the crouch reads like the shipped one.
+    pub fn short_label(self, language: Language) -> &'static str {
+        language.text(self.short_msg())
+    }
+
+    /// The row [`Action::short_label`] reads.
+    fn short_msg(self) -> Msg {
+        match self {
+            Action::Forward => Msg::KeyForward,
+            Action::Back => Msg::KeyBack,
+            Action::Left => Msg::KeyLeft,
+            Action::Right => Msg::KeyRight,
+            Action::Jump => Msg::ThumbJump,
+            Action::Sprint => Msg::Sprint,
+            Action::Rein => Msg::ThumbCrouch,
+            Action::Inventory => Msg::ThumbPack,
+            Action::Drop => Msg::KeyDrop,
+            Action::Eat => Msg::Eat,
+            Action::PickUp => Msg::ThumbPickUp,
+            Action::Respawn => Msg::KeyRespawn,
+            Action::ToggleStats => Msg::KeyStats,
+            Action::ToggleFullscreen => Msg::KeyFullscreen,
+            Action::Map => Msg::MapTab,
+            Action::Recipes => Msg::ThumbRecipes,
+            Action::Give => Msg::GiveTab,
+            Action::ToggleHud => Msg::KeyHud,
+            Action::Guard => Msg::ThumbGuard,
+            Action::FreeLook => Msg::KeyLook,
+            Action::Chat => Msg::ThumbChat,
+            Action::Whistle => Msg::ThumbWhistle,
+            Action::Command => Msg::KeyCommand,
+        }
+    }
+
+    /// The action a settings-file name stands for, if any.
+    pub fn named(name: &str) -> Option<Action> {
+        Action::ALL.into_iter().find(|action| action.key() == name)
+    }
+
     /// The field name used in the settings file.
     fn key(self) -> &'static str {
         match self {
@@ -296,6 +350,24 @@ impl Bindable for Action {
             let taken = Action::ALL.iter().any(|&other| other != Action::Eat && binds.key(other) == Some(moved));
             binds.write(Action::Eat, if taken { None } else { Some(moved) });
         }
+    }
+}
+
+impl serde::Serialize for Action {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_str(self.key())
+    }
+}
+
+impl<'de> serde::Deserialize<'de> for Action {
+    /// **An unknown name is an error here, and only here.** The one
+    /// reader of it -- the player's own buttons, `settings::
+    /// custom_of_any_length` -- tries each button on its own and passes
+    /// over one it cannot read, so a retired binding costs its button and
+    /// nothing else.
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let name = String::deserialize(deserializer)?;
+        Action::named(&name).ok_or_else(|| serde::de::Error::custom(format!("no binding is called {name:?}")))
     }
 }
 

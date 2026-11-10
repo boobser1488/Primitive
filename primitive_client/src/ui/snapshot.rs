@@ -4890,3 +4890,191 @@ fn globe_snapshot() {
     }
     let _ = std::fs::remove_dir_all(saves);
 }
+/// **The player's own buttons, in pictures**: the arrangement screen with
+/// the list a new button's binding is chosen from, the screen with two of
+/// them added (the last one chosen, so REMOVE is up and it is drawn
+/// pressed), and the glass in play with the two among the shipped ones.
+/// In English and Russian, each added the way a tap on the list adds it.
+///
+/// ```text
+/// UI_SNAPSHOT_SIZE=2400x1080 UI_SNAPSHOT_SCALE=1.5 PRIMITIVE_TOUCH_UI=1 \
+///   UI_SNAPSHOT_DIR=shots cargo test -p primitive_client --lib \
+///   players_own_buttons_snapshot -- --ignored
+/// ```
+#[test]
+#[ignore = "a tool: writes PNGs of the player's own buttons for a person to look at"]
+fn players_own_buttons_snapshot() {
+    use crate::platform::touch::Touch;
+    use crate::ui::keybinds::Action as Bind;
+    use crate::ui::menu::{Action, Menu, MenuContext, Screen, ServerList};
+    use crate::ui::widgets::Painter;
+    wear_the_skin();
+    let out = std::env::var("UI_SNAPSHOT_DIR").unwrap_or_else(|_| ".".to_string());
+    std::fs::create_dir_all(&out).expect("output directory");
+    let font = FontAtlas::for_size(32, 1_000);
+    let (_saves, worlds) = a_few_worlds();
+    let mut settings = crate::settings::ClientSettings { ui_scale: ui_scale(), ..Default::default() };
+    for (language, lang) in [(Language::English, "en"), (Language::Russian, "ru")] {
+        settings.language = language;
+        let mut menu = Menu::new(ServerList::default());
+        menu.set_screen_size(width(), height());
+        menu.begin_arranging(crate::settings::TouchLayout::default());
+        menu.screen = Screen::TouchControls;
+        let shot = |menu: &mut Menu, name: &str| {
+            let context = MenuContext { version: "1.5.2", font, settings: &settings, worlds: &worlds, background: backdrop(), layout: snapshot_layout() };
+            let mut vertices = Vec::new();
+            menu.build_into(&context, &mut vertices);
+            write(&format!("{out}/{name}_{lang}.png"), &vertices, font);
+        };
+        shot(&mut menu, "own_1_editor_before");
+        menu.apply(Action::OpenTouchKeyPicker);
+        shot(&mut menu, "own_2_picker");
+        menu.apply(Action::AddTouchButton(Bind::Eat));
+        menu.apply(Action::OpenTouchKeyPicker);
+        menu.apply(Action::AddTouchButton(Bind::Rein));
+        shot(&mut menu, "own_3_editor_two_added");
+
+        let mut touch = Touch::default();
+        touch.resize(crate::platform::Size::new(width(), height()), menu.arrangement(), ui_scale());
+        touch.set_holding(Default::default());
+        let mut painter = Painter::new(font);
+        crate::ui::hud::touch_controls(&mut painter, touch.layout(), |slot| touch.is_held(slot), None, language);
+        write(&format!("{out}/own_4_glass_{lang}.png"), &painter.into_vertices(), font);
+    }
+}
+
+/// **A phone player's four asks, in pictures**: the HUD -- belt, gauges and
+/// the glass -- at INTERFACE SIZE 1.5, 1.0 and 0.5 (the bottom of it shrinks
+/// a phone now, `widgets::phone_share`), with the centre dot on in the last;
+/// the arrangement screen with JUMP made two steps bigger and chosen (so
+/// SMALLER and BIGGER are up), the gauges' panel dragged down beside the
+/// stick, and the buttons at 60% transparency; the glass in play from that
+/// arrangement; and the GRAPHICS and CONTROLS pages with their new rows.
+///
+/// ```text
+/// UI_SNAPSHOT_SIZE=2712x1220 UI_SNAPSHOT_DENSITY=3.0 PRIMITIVE_TOUCH_UI=1 \
+///   UI_SNAPSHOT_TAG=after UI_SNAPSHOT_DIR=shots cargo test -p primitive_client --lib \
+///   phone_ui_snapshot -- --ignored
+/// ```
+#[test]
+#[ignore = "a tool: writes PNGs of the phone's HUD sizes, the centre dot and the arranged glass"]
+fn phone_ui_snapshot() {
+    use crate::platform::touch::Touch;
+    use crate::ui::hud::{Attention, BodyGauges};
+    use crate::ui::menu::{Action, Menu, MenuContext, Screen, ServerList, SettingsTab};
+    use crate::ui::widgets::{anchor, scale_about, Painter};
+    wear_the_skin();
+    let out = std::env::var("UI_SNAPSHOT_DIR").unwrap_or_else(|_| ".".to_string());
+    let tag = std::env::var("UI_SNAPSHOT_TAG").unwrap_or_else(|_| "now".to_string());
+    std::fs::create_dir_all(&out).expect("output directory");
+    let font = FontAtlas::for_size(32, 1_000);
+    let size = crate::platform::Size::new(width(), height());
+    let aspect = width() as f32 / height() as f32;
+    let touch_ui = crate::ui::widgets::touch_layout();
+    let pack = a_playing_pack();
+    let body = BodyGauges { hydration: 0.4, fatigue: 0.6, ..BodyGauges::default() };
+
+    // The HUD at three sizes, the glass over it, the dot on at the bottom.
+    let hud = |scale: f32, arrangement: crate::settings::TouchLayout, opacity: f32, dot: bool| {
+        crate::ui::hud::publish_arrangement(arrangement);
+        let mut v = belt_stand_in(font, 2);
+        let gauges = crate::ui::hud::build_into(
+            font, 0.7, false, 1.0, 0.45, body, &pack, 18.0, Language::English, None, &mut Attention::default(), std::time::Instant::now(), aspect, &mut v,
+        );
+        let belt = crate::ui::hud::belt_growth(aspect, scale, touch_ui);
+        scale_about(&mut v[..gauges.range.start], anchor::BOTTOM(aspect), belt);
+        scale_about(&mut v[gauges.range.clone()], gauges.anchor, gauges.growth(scale));
+        let mut touch = Touch::default();
+        touch.resize(size, arrangement, scale);
+        touch.set_holding(Default::default());
+        let mut painter = Painter::onto(font, v);
+        if touch_ui {
+            crate::ui::hud::touch_controls_faded(&mut painter, touch.layout(), |_| false, None, Language::English, opacity);
+        }
+        if dot {
+            let layout = crate::ui::widgets::Layout::for_screen(aspect, scale);
+            crate::ui::hud::centre_dot(&mut painter, layout.physical());
+        }
+        let mut caption = Painter::new(font);
+        caption.text(&format!("{tag}: INTERFACE SIZE {scale:.2}"), -aspect + 0.6, 0.97, 1.6, [1.0, 0.9, 0.3, 1.0]);
+        let mut v = painter.into_vertices();
+        v.extend(caption.into_vertices());
+        v
+    };
+    let shipped = crate::settings::TouchLayout::default();
+    for scale in [1.5, 1.0, 0.5] {
+        write(&format!("{out}/phone_hud_{tag}_{:03}.png", (scale * 100.0) as u32), &hud(scale, shipped, 1.0, scale < 0.75), font);
+    }
+
+    // The arrangement screen: JUMP two steps bigger, chosen; the panel
+    // dragged down beside the stick; the glass at 60% transparency.
+    let (_saves, worlds) = a_few_worlds();
+    let scale = ui_scale();
+    let settings = crate::settings::ClientSettings { ui_scale: scale, button_opacity: 0.4, centre_dot: true, ..Default::default() };
+    let mut menu = Menu::new(ServerList::default());
+    menu.set_screen_size(width(), height());
+    menu.begin_arranging(shipped);
+    menu.screen = Screen::TouchControls;
+    fn context<'a>(font: FontAtlas, settings: &'a crate::settings::ClientSettings, worlds: &'a crate::logic::worlds::Worlds) -> MenuContext<'a> {
+        MenuContext { version: "1.5.2", font, settings, worlds, background: backdrop(), layout: snapshot_layout() }
+    }
+    {
+        let mut v = Vec::new();
+        menu.build_into(&context(font, &settings, &worlds), &mut v);
+    }
+    let on_glass = |px: (f32, f32)| crate::ui::widgets::cursor_to_ui((px.0 as f64, px.1 as f64), (width(), height()), 1.0);
+    let laid = crate::platform::touch::Layout::for_arranging(size, shipped, scale);
+    let jump = (0..crate::settings::TouchLayout::BUTTONS)
+        .find(|&s| shipped.buttons[s].emits == crate::settings::Emits::Key(crate::platform::Key::Space))
+        .expect("JUMP");
+    let at = laid.buttons[jump].centre;
+    menu.arranging_touch(1, crate::platform::TouchPhase::Started, on_glass(at), scale);
+    menu.arranging_touch(1, crate::platform::TouchPhase::Ended, on_glass(at), scale);
+    menu.apply(Action::TouchButtonBigger);
+    menu.apply(Action::TouchButtonBigger);
+    // The panel: from its corner to the left-hand side, over the stick.
+    let panel_from = crate::ui::hud::gauges_block_on_glass_in(aspect, scale, &menu.arrangement()).expect("a panel");
+    let panel_px = crate::ui::widgets::ui_to_cursor((panel_from.centre_x(), panel_from.centre_y()), (width(), height()), 1.0);
+    let to = (width() as f32 * 0.42, height() as f32 * 0.62);
+    menu.arranging_touch(2, crate::platform::TouchPhase::Started, on_glass(panel_px), scale);
+    // A little a frame, as a finger carries it: the panel slides until it
+    // meets a control and stays clear of it (`Menu::drag_control`).
+    for step in 1..=40 {
+        let t = step as f32 / 40.0;
+        let at = (panel_px.0 + (to.0 - panel_px.0) * t, panel_px.1 + (to.1 - panel_px.1) * t);
+        menu.arranging_touch(2, crate::platform::TouchPhase::Moved, on_glass(at), scale);
+        // ...drawn every frame, as the game draws it, so the band the
+        // block keeps off is the band as it stands.
+        let mut v = Vec::new();
+        menu.build_into(&context(font, &settings, &worlds), &mut v);
+    }
+    menu.arranging_touch(2, crate::platform::TouchPhase::Ended, on_glass(to), scale);
+    // ...and JUMP chosen again, so the picture shows the size row.
+    let at = crate::platform::touch::Layout::for_arranging(size, menu.arrangement(), scale).buttons[jump].centre;
+    menu.arranging_touch(3, crate::platform::TouchPhase::Started, on_glass(at), scale);
+    menu.arranging_touch(3, crate::platform::TouchPhase::Ended, on_glass(at), scale);
+    for (language, lang) in [(Language::English, "en"), (Language::Russian, "ru")] {
+        let settings = crate::settings::ClientSettings { language, ..settings.clone() };
+        let mut v = Vec::new();
+        menu.build_into(&context(font, &settings, &worlds), &mut v);
+        write(&format!("{out}/phone_editor_{tag}_{lang}.png"), &v, font);
+    }
+    // The glass in play from that arrangement, the dot on.
+    write(&format!("{out}/phone_glass_{tag}.png"), &hud(scale, menu.arrangement(), settings.button_opacity, true), font);
+    crate::ui::hud::publish_arrangement(shipped);
+
+    // The two pages with the new rows.
+    for (language, lang) in [(Language::English, "en"), (Language::Russian, "ru")] {
+        let settings = crate::settings::ClientSettings { language, ..settings.clone() };
+        for (tab, name) in [(SettingsTab::Graphics, "graphics"), (SettingsTab::Controls, "controls")] {
+            let mut menu = Menu::new(ServerList::default());
+            menu.set_screen_size(width(), height());
+            menu.screen = Screen::Settings;
+            menu.show_settings_tab(tab);
+            let mut v = Vec::new();
+            menu.build_into(&context(font, &settings, &worlds), &mut v);
+            write(&format!("{out}/phone_settings_{name}_{tag}_{lang}.png"), &v, font);
+        }
+    }
+    println!("wrote the phone's pictures to {out}");
+}

@@ -122,6 +122,9 @@ const fn veil_for(place: Place) -> [f32; 4] {
 enum ControlUnderHand {
     Stick,
     Button(usize),
+    /// The gauges' panel, which is not a control and is arranged like one:
+    /// `settings::TouchLayout::gauges`.
+    Gauges,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -269,6 +272,15 @@ pub enum Screen {
     /// exactly where the key bindings are no use -- the two swap places
     /// in the settings footer.
     TouchControls,
+    /// The list a new button of the player's own is given its binding
+    /// from, reached by `+ BUTTON` on [`Screen::TouchControls`].
+    ///
+    /// **A list of the bindings by name, not "press the key"**, which is
+    /// how the controls screen rebinds: this screen exists for a phone, and
+    /// a phone has no keyboard to press the key on. Named as the controls
+    /// screen names them, with the key each is on now beside it, so the
+    /// player chooses what the button *does*.
+    PickTouchKey,
     /// Key bindings. Its own screen rather than more rows on Settings:
     /// eleven actions is already as long as that list, and rebinding
     /// swallows the next keypress, which the rest of the screen must
@@ -1005,6 +1017,29 @@ pub enum Setting {
     /// what is drawn, and the GAME page is full -- a twelfth row there was
     /// the scroll the pages were cut to end.
     CensorNudity,
+    /// The dot in the middle of the view (`ClientSettings::centre_dot`),
+    /// off by default. On GRAPHICS under the nudity row, as the other
+    /// question of what is drawn over the world: the GAME page is full, and
+    /// a twelfth row there is the scroll its pages were cut to end.
+    CentreDot,
+    /// How see-through the on-glass buttons are
+    /// (`ClientSettings::button_opacity`). The first row of CONTROLS, above
+    /// the look sensitivity, the other row about the thumbs.
+    ///
+    /// **Only where there are buttons on the glass** (`widgets::touch_layout`:
+    /// a phone, or a desktop told a finger points). It was on a desktop's
+    /// page too, on the `Console` row's argument that the pages are one set;
+    /// but that row does something on some desktop, and this one does
+    /// nothing on any machine with a mouse -- a knob for buttons that are
+    /// never drawn is a row a desktop player turns and sees nothing change,
+    /// and decides is broken. Simply not there, like `DevConsole` on a
+    /// phone.
+    ///
+    /// **First rather than under the sensitivity** because a page is a run
+    /// of `ALL` (`SettingsTab::rows`): a phone drops the console off the
+    /// end and a desktop drops this off the front, and a row in the middle
+    /// could not be dropped by either without cutting the run in two.
+    ButtonOpacity,
     /// The clock in front of each open chat line
     /// (`ClientSettings::chat_timestamps`). On the GAME page under the
     /// detailed numbers: another "what the game tells you" row.
@@ -1046,7 +1081,7 @@ impl Setting {
     /// which is where every placement argument on the variants above
     /// still applies: the language first, the preset first of the
     /// graphics with the render distance under it, the volumes together.
-    pub const ALL: [Setting; 44] = [
+    pub const ALL: [Setting; 46] = [
         // GAME
         Setting::Language,
         Setting::Username,
@@ -1070,6 +1105,7 @@ impl Setting {
         Setting::SkyQuality,
         Setting::Cloudiness,
         Setting::CensorNudity,
+        Setting::CentreDot,
         // LIGHT
         Setting::Lighting,
         Setting::Shadows,
@@ -1095,6 +1131,7 @@ impl Setting {
         Setting::MasterVolume,
         Setting::MusicVolume,
         // CONTROLS
+        Setting::ButtonOpacity,
         Setting::Sensitivity,
         Setting::DevConsole,
     ];
@@ -1120,6 +1157,8 @@ impl Setting {
             Setting::Vsync => Msg::Vsync,
             Setting::DetailedNumbers => Msg::DetailedNumbers,
             Setting::CensorNudity => Msg::CensorNudity,
+            Setting::CentreDot => Msg::CentreDot,
+            Setting::ButtonOpacity => Msg::ButtonOpacity,
             Setting::ChatTimestamps => Msg::ChatTimestamps,
             Setting::Console => Msg::Console,
             Setting::DevConsole => Msg::DevConsole,
@@ -1208,6 +1247,12 @@ impl Setting {
             Setting::Vsync => on_off(settings.vsync, language),
             Setting::DetailedNumbers => on_off(settings.detailed_numbers, language),
             Setting::CensorNudity => on_off(settings.censor_nudity, language),
+            Setting::CentreDot => on_off(settings.centre_dot, language),
+            // As transparency, which is what the row is called: 0% is a
+            // button as solid as it ever was, and the number goes up as it
+            // fades. Stored the other way round, as how much is drawn,
+            // because that is what multiplies a colour.
+            Setting::ButtonOpacity => format!("{:.0}%", (1.0 - settings.button_opacity) * 100.0),
             Setting::ChatTimestamps => on_off(settings.chat_timestamps, language),
             Setting::Console => on_off(settings.console, language),
             Setting::DevConsole => on_off(settings.dev_console, language),
@@ -1476,6 +1521,7 @@ impl Setting {
             Setting::Vsync
                 | Setting::DetailedNumbers
                 | Setting::CensorNudity
+                | Setting::CentreDot
                 | Setting::ChatTimestamps
                 | Setting::Console
                 | Setting::DevConsole
@@ -1549,6 +1595,10 @@ impl Setting {
             Setting::Vsync => settings.vsync = !settings.vsync,
             Setting::DetailedNumbers => settings.detailed_numbers = !settings.detailed_numbers,
             Setting::CensorNudity => settings.censor_nudity = !settings.censor_nudity,
+            Setting::CentreDot => settings.centre_dot = !settings.centre_dot,
+            // A tenth at a time, and minus: the row reads transparency, so
+            // + is more see-through, which is less drawn.
+            Setting::ButtonOpacity => settings.button_opacity -= 0.1 * d,
             Setting::ChatTimestamps => settings.chat_timestamps = !settings.chat_timestamps,
             Setting::Console => settings.console = !settings.console,
             Setting::DevConsole => settings.dev_console = !settings.dev_console,
@@ -1812,18 +1862,25 @@ impl SettingsTab {
             SettingsTab::Game => (0, 11),
             // Nine: LIGHTING is the first row of LIGHT, not the last of
             // GRAPHICS -- the cut was one row late and showed it there.
-            SettingsTab::Graphics => (11, 21),
+            // Eleven since the centre dot came back as a row.
+            SettingsTab::Graphics => (11, 22),
             // Eight, the blocks' shine last.
-            SettingsTab::Light => (21, 29),
+            SettingsTab::Light => (22, 30),
             // Eleven, with the mirror's resolution under the reflections. A
             // row added to `ALL` moves every cut after it: the shine's first
             // build showed SIMPLIFICATION on the SOUND page and lost MUSIC
             // off its end.
-            SettingsTab::Detail => (29, 40),
-            SettingsTab::Sound => (40, 42),
+            SettingsTab::Detail => (30, 41),
+            SettingsTab::Sound => (41, 43),
             // The developer console's row is the last of `ALL`, and a
-            // phone stops one short of it: see `Setting::DevConsole`.
-            SettingsTab::Controls => (42, if crate::console::available() { 44 } else { 43 }),
+            // phone stops one short of it: see `Setting::DevConsole`. The
+            // buttons' transparency is the first, and a machine with no
+            // buttons on the glass starts one past it: see
+            // `Setting::ButtonOpacity`.
+            SettingsTab::Controls => (
+                if crate::ui::widgets::touch_layout() { 43 } else { 44 },
+                if crate::console::available() { 46 } else { 45 },
+            ),
         };
         &Setting::ALL[from..to]
     }
@@ -1913,6 +1970,16 @@ pub enum Action {
     OpenTouchControls,
     /// Put the thumb controls back where the game shipped them.
     ResetTouchControls,
+    /// Open the list a new button of the player's own is chosen from.
+    OpenTouchKeyPicker,
+    /// Add a button of the player's own that presses this binding's key.
+    AddTouchButton(crate::ui::keybinds::Action),
+    /// Take the chosen button of the player's own off the glass.
+    RemoveTouchButton,
+    /// Make the chosen button a step smaller or bigger
+    /// (`touch::resize_in`), shipped or the player's own.
+    TouchButtonSmaller,
+    TouchButtonBigger,
     OpenCredits,
     /// Open the extensions screen, and ask the server for the list.
     /// The asking is `main.rs`'s -- the menu owns no socket.
@@ -2240,6 +2307,42 @@ pub struct Menu {
     /// move it, which is what stops a thumb resting anywhere else on
     /// the glass from teleporting the button somebody is aiming.
     drag_finger: Option<crate::platform::TouchId>,
+
+    /// The button last taken hold of on the arrangement screen: the one
+    /// SMALLER and BIGGER size, and -- if it is one of the player's own --
+    /// the one REMOVE takes away.
+    ///
+    /// **Chosen by taking hold of it, not by a mode.** A REMOVE that waited
+    /// for a tap on the button to remove ("now tap the one to go") is a
+    /// state the screen is in that the player has to remember, and on glass
+    /// it is a drag waiting to happen: the tap that should remove a button
+    /// moves it instead. Taking hold of a button is already the one thing
+    /// anybody does to it here, so that is what chooses it, and it is drawn
+    /// pressed while chosen (`hud::touch_controls`' `held`) so the player
+    /// sees which one REMOVE means. **A shipped button is chosen too, now
+    /// that a button has a size the player can set** -- for SMALLER and
+    /// BIGGER, never for REMOVE: those are switched off, never removed, and
+    /// REMOVE is not drawn while one of them is chosen.
+    chosen_button: Option<usize>,
+
+    /// The interface size and the lowest edge, in pixels, of the
+    /// arrangement screen's title and buttons, as it was last drawn.
+    ///
+    /// Kept because a new button is placed by `apply` -- a tap on a row of
+    /// the list of bindings -- which is handed neither, and the place it is
+    /// given has to be clear of those buttons as they are drawn
+    /// (`touch::room_for`): a control under DONE is grabbed by the finger
+    /// that meant DONE.
+    arranging_drawn: (f32, f32),
+
+    /// The arrangement screen's own band -- its title, and its hint, RESET
+    /// and DONE, the rows under them and the line under those -- as it was
+    /// last drawn, in the controls' pixels: what the gauges' block may not be
+    /// dragged onto (`drag_control`), so the screen's words and buttons are
+    /// never under it. Two boxes, because the band can step down under the
+    /// block while the title stays at the top, and one box round both would
+    /// hold the block that is between them.
+    arranging_band: [Option<crate::platform::touch::Placed>; 2],
 
     /// The action waiting for a key, if the player is rebinding one.
     /// While it is set the controls screen swallows the next keypress.
@@ -2765,6 +2868,12 @@ impl Menu {
             dragging: None,
             drag_scale: None,
             drag_finger: None,
+            chosen_button: None,
+            // Until the screen is drawn: its interface size unknown, and
+            // a third of the way down as the edge of its buttons, which
+            // is where they stand at INTERFACE SIZE 1.
+            arranging_drawn: (1.0, 720.0 / 3.0),
+            arranging_band: [None; 2],
             rebinding: None,
             notice: None,
             cursor: None,
@@ -2992,7 +3101,7 @@ impl Menu {
             // backend turns into a wheel before it ever gets here (see
             // `touch::Gesture::Scrolled` in `lib.rs`). So a phone got a
             // scrollable bindings list without a control of its own.
-            Screen::Controls => self.scroll_controls(rows),
+            Screen::Controls | Screen::PickTouchKey => self.scroll_controls(rows),
             Screen::Servers => self.scroll_servers(rows),
             Screen::Extensions => self.scroll_extensions(rows),
             // A row of a server's window is a finger tall on a phone, so
@@ -3247,6 +3356,20 @@ impl Menu {
                 // never closes -- which is what the first version of
                 // this line did.
                 Key::Escape => Some(self.apply(Action::Back)),
+                _ => None,
+            },
+            // The bindings list's twin, with nothing listening for a key:
+            // Escape leaves, the arrows scroll.
+            Screen::PickTouchKey => match key {
+                Key::Escape => Some(self.apply(Action::Back)),
+                Key::Up => {
+                    self.scroll_controls(-1);
+                    None
+                }
+                Key::Down => {
+                    self.scroll_controls(1);
+                    None
+                }
                 _ => None,
             },
             Screen::Controls => match key {
@@ -3862,6 +3985,9 @@ impl Menu {
                     | Screen::ServerPassword { .. }
                     | Screen::KeyChanged { .. } => (*self.came_from).clone(),
                     Screen::TouchControls | Screen::Controls => Screen::Settings,
+                    // Back to the buttons it was opened over, with none
+                    // added: leaving the list is changing one's mind.
+                    Screen::PickTouchKey => Screen::TouchControls,
                     Screen::Extensions => (*self.came_from).clone(),
                     Screen::CreatingWorld
                     | Screen::RenamingWorld(_)
@@ -4136,6 +4262,7 @@ impl Menu {
                 // again. See `Menu::arranging_touch`.
                 self.release_control();
                 self.notice = None;
+                self.chosen_button = None;
             }
             Action::ResetTouchControls => {
                 // The whole point of `TouchLayout::default` being
@@ -4143,6 +4270,64 @@ impl Menu {
                 // somewhere to go back to.
                 self.arrangement = crate::settings::TouchLayout::default();
                 self.release_control();
+                // The player's own buttons go with RESET: it is "as the
+                // game shipped", and none shipped.
+                self.chosen_button = None;
+            }
+            Action::OpenTouchKeyPicker => {
+                self.notice = None;
+                self.release_control();
+                // From the top, like the bindings list it is the twin of.
+                self.controls_scroll = 0;
+                self.screen = Screen::PickTouchKey;
+            }
+            Action::AddTouchButton(bind) => {
+                self.screen = Screen::TouchControls;
+                let (ui_scale, below) = self.arranging_drawn;
+                let size = crate::platform::Size { width: self.window_px.0, height: self.window_px.1 };
+                let emits = crate::settings::Emits::Bound(*bind);
+                let gauges: Vec<_> = self.gauges_block(ui_scale).into_iter().collect();
+                match crate::platform::touch::room_for_clear_of(&self.arrangement, size, ui_scale, below, emits, &gauges)
+                    .and_then(|placement| self.arrangement.add_custom(placement))
+                {
+                    // Chosen at once, so the button just made is the one
+                    // drawn pressed -- the player sees where it went -- and
+                    // REMOVE undoes a wrong choice without hunting for it.
+                    Some(slot) => {
+                        self.chosen_button = Some(slot);
+                        self.notice = None;
+                    }
+                    None => self.notice = Some((Notice::Translated(Msg::NoRoomForButton), false)),
+                }
+            }
+            Action::RemoveTouchButton => {
+                if let Some(slot) = self.chosen_button.take() {
+                    self.arrangement.remove_custom(slot);
+                }
+                self.release_control();
+            }
+            Action::TouchButtonSmaller | Action::TouchButtonBigger => {
+                let bigger = matches!(action, Action::TouchButtonBigger);
+                let (ui_scale, _) = self.arranging_drawn;
+                let size = crate::platform::Size { width: self.window_px.0, height: self.window_px.1 };
+                let gauges: Vec<_> = self.gauges_block(ui_scale).into_iter().collect();
+                if let Some(slot) = self.chosen_button {
+                    // Refused only where even stepping aside leaves it on a
+                    // neighbour, and then said, the way a new button with
+                    // nowhere to go is: a press that does nothing silently
+                    // is a button the player decides is broken.
+                    let changed = crate::platform::touch::resize_in(&mut self.arrangement, slot, bigger, size, ui_scale, &gauges);
+                    let at_the_end = {
+                        let p = self.arrangement.placement(slot);
+                        let (narrow, wide) = (p.width.min(p.height), p.width.max(p.height));
+                        if bigger {
+                            wide * crate::platform::touch::BUTTON_SIZE_STEP > crate::platform::touch::LARGEST_BUTTON_SIDE + 1e-4
+                        } else {
+                            narrow / crate::platform::touch::BUTTON_SIZE_STEP < crate::platform::touch::smallest_side(size) - 1e-4
+                        }
+                    };
+                    self.notice = (!changed && !at_the_end).then_some((Notice::Translated(Msg::NoRoomForButton), false));
+                }
             }
             Action::OpenControls => {
                 self.notice = None;
@@ -4650,14 +4835,31 @@ impl Menu {
                 // has to be seen moving. Left out, the menu is rebuilt
                 // only when something else changes and the button
                 // appears to stick to the glass until it is let go.
+                //
+                // The player's own buttons with the rest, and what each
+                // presses: a button added or removed changes no shipped
+                // placement, and was drawn a frame late without them.
                 for placement in std::iter::once(&self.arrangement.stick)
                     .chain(self.arrangement.buttons.iter())
+                    .chain(self.arrangement.custom.iter())
                 {
                     placement.corner.hash(&mut h);
                     placement.inset.0.to_bits().hash(&mut h);
                     placement.inset.1.to_bits().hash(&mut h);
+                    // ...and how big each is, now SMALLER and BIGGER
+                    // change it: a resized button was drawn a frame late.
+                    placement.width.to_bits().hash(&mut h);
+                    placement.height.to_bits().hash(&mut h);
                     placement.shown.hash(&mut h);
+                    placement.emits.hash(&mut h);
                 }
+                // ...and the gauges' block, which is dragged like them.
+                if let Some(at) = self.arrangement.gauges {
+                    at.corner.hash(&mut h);
+                    at.inset.0.to_bits().hash(&mut h);
+                    at.inset.1.to_bits().hash(&mut h);
+                }
+                self.chosen_button.hash(&mut h);
             }
             Screen::Connecting { label } => {
                 label.hash(&mut h);
@@ -4859,7 +5061,7 @@ impl Menu {
         // in the style sheet (`[material] system`), so they can be drawn in
         // a different material from the menu they are reached through.
         let surface = match self.screen {
-            Screen::Settings | Screen::Controls | Screen::TouchControls | Screen::Extensions => {
+            Screen::Settings | Screen::Controls | Screen::TouchControls | Screen::PickTouchKey | Screen::Extensions => {
                 crate::ui::style::Surface::System
             }
             // A server's window is a page to read, and wears the reading
@@ -4882,6 +5084,7 @@ impl Menu {
             Screen::Editing(existing) => self.build_form(&mut p, hover, ctx, existing.is_some()),
             Screen::Settings => self.build_settings(&mut p, hover, ctx),
             Screen::TouchControls => self.build_touch_controls(&mut p, ctx),
+            Screen::PickTouchKey => self.build_pick_touch_key(&mut p, hover, ctx),
             Screen::Controls => self.build_controls(&mut p, hover, ctx),
             Screen::Credits => self.build_credits(&mut p, hover, ctx),
             Screen::Extensions => self.build_extensions(&mut p, hover, ctx),
@@ -5397,7 +5600,15 @@ impl Menu {
                     &setting.value(ctx.settings),
                     enabled,
                     widgets::RowStyle {
-                        value: if setting.is_toggle() { TOGGLE_TEXT_SCALE } else { 1.0 },
+                        // The notch down never under what a phone can read
+                        // (`Layout::smallest_writing`): at the bottom of
+                        // INTERFACE SIZE, which shrinks a phone's menus now,
+                        // ON and OFF came to capitals of 7.7 dp.
+                        value: if setting.is_toggle() {
+                            TOGGLE_TEXT_SCALE.max(layout.smallest_writing() / layout.content().max(1e-4))
+                        } else {
+                            1.0
+                        },
                         ..style
                     },
                 );
@@ -5533,8 +5744,31 @@ impl Menu {
         if found.is_none() && touch.stick.contains(px, py, 0.0) {
             found = Some((ControlUnderHand::Stick, touch.stick.centre));
         }
+        // The gauges' block last: it never stands on a control (it is kept
+        // clear of them both ways), so the order only matters for a
+        // hand-edited file, and there a button is what a thumb wants.
+        //
+        // **...and never under one of the screen's own buttons.** The panel
+        // in its shipped corner reaches under RESET and DONE, and the
+        // controls are asked before the buttons (`arranging_touch`): a thumb
+        // pressing RESET took hold of the gauges instead. The thumb
+        // controls are kept out of that band by `room_for`; the panel is
+        // where the HUD puts it, so the band wins where they meet.
+        let on_a_button = self.hot.iter().any(|(rect, _)| rect.contains(at.0, at.1));
+        if found.is_none() && !on_a_button {
+            if let Some(panel) = self.gauges_block(ui_scale).filter(|panel| panel.contains(px, py, 0.0)) {
+                found = Some((ControlUnderHand::Gauges, panel.centre));
+            }
+        }
         let Some((which, centre)) = found else {
             return false;
+        };
+        // Taking hold of a button chooses it, for SMALLER and BIGGER and,
+        // if it is the player's own, REMOVE; taking hold of anything else
+        // chooses nothing (see the field).
+        self.chosen_button = match which {
+            ControlUnderHand::Button(slot) => Some(slot),
+            _ => None,
         };
         // **Held where it was taken hold of, not by its middle.**
         // Without the offset a control snaps its centre under the
@@ -5561,16 +5795,74 @@ impl Menu {
         // `touch::clear_of_the_others` for why it pushes rather than
         // refuses.
         let placed = self.placed_controls(ui_scale);
-        let (mine, others) = match which {
-            ControlUnderHand::Stick => (placed.stick, placed.others_than_the_stick()),
-            ControlUnderHand::Button(index) => (placed.buttons[index], placed.others_than(index)),
+        // The gauges' block is an obstacle to every control, and every
+        // control to it: "must not be covered by buttons" is both ways
+        // round, or a button dropped on the panel covers it.
+        let gauges = self.gauges_block(ui_scale);
+        let (mine, others): (_, Vec<crate::platform::touch::Placed>) = match which {
+            ControlUnderHand::Stick => (placed.stick, placed.others_than_the_stick().into_iter().chain(gauges).collect()),
+            ControlUnderHand::Button(index) => (placed.buttons[index], placed.others_than(index).into_iter().chain(gauges).collect()),
+            ControlUnderHand::Gauges => {
+                let Some(panel) = gauges else {
+                    return;
+                };
+                // ...and the screen's own band: a panel dragged onto RESET is
+                // a RESET under the panel (see `arranging_band`).
+                let all: Vec<_> = placed
+                    .others_than_the_stick()
+                    .into_iter()
+                    .chain(std::iter::once(placed.stick).filter(|stick| stick.shown))
+                    .chain(self.arranging_band.into_iter().flatten())
+                    .collect();
+                (panel, all)
+            }
         };
         let wanted = crate::platform::touch::clear_of_the_others(wanted, &mine, &others, size);
         let slot = match which {
             ControlUnderHand::Stick => &mut self.arrangement.stick,
-            ControlUnderHand::Button(index) => &mut self.arrangement.buttons[index],
+            ControlUnderHand::Button(index) => self.arrangement.placement_mut(index),
+            ControlUnderHand::Gauges => {
+                // **Stuck rather than dropped on a button.** The panel is far
+                // bigger than a control, and among a column of them four
+                // pushes can leave it still on one -- measured, dropped on
+                // JUMP it came to rest on the act button. A button there is
+                // a crowded but pressable arrangement; a panel there is one
+                // that gives way by shrinking about its middle, which sits on
+                // the button, so it would shrink to nothing. So where the
+                // push leaves it crowding, it stays where it last stood clear
+                // and the finger slides on without it.
+                if !crate::platform::touch::clear_of_all(wanted, &mine, &others, size) {
+                    return;
+                }
+                // Into the interface's units the panel is laid out in, and
+                // written down from its corner (`hud::panel_at`), so the
+                // game draws it with its middle under the finger's.
+                let (x, y) = widgets::cursor_to_ui((wanted.0 as f64, wanted.1 as f64), self.window_px, 1.0);
+                let aspect = self.window_px.0 as f32 / self.window_px.1.max(1) as f32;
+                self.arrangement.gauges = Some(crate::ui::hud::panel_at(aspect, (x, y)));
+                return;
+            }
         };
         *slot = crate::platform::touch::placement_for(wanted, size, *slot);
+    }
+
+    /// The gauges' panel on the arrangement screen, as the box a control
+    /// is, in the controls' pixels: the meters' column exactly as the game
+    /// will draw it for this arrangement at this size
+    /// (`hud::gauges_block_on_glass_in`), so what is dragged is what is drawn
+    /// and where the game draws it. `None` where the style sheet hides the
+    /// panel.
+    fn gauges_block(&self, ui_scale: f32) -> Option<crate::platform::touch::Placed> {
+        let aspect = self.window_px.0 as f32 / self.window_px.1.max(1) as f32;
+        let panel = crate::ui::hud::gauges_block_on_glass_in(aspect, ui_scale, &self.arrangement)?;
+        let (x0, y0) = widgets::ui_to_cursor((panel.x0, panel.y1), self.window_px, 1.0);
+        let (x1, y1) = widgets::ui_to_cursor((panel.x1, panel.y0), self.window_px, 1.0);
+        Some(crate::platform::touch::Placed {
+            centre: ((x0 + x1) / 2.0, (y0 + y1) / 2.0),
+            half: ((x1 - x0).abs() / 2.0, (y1 - y0).abs() / 2.0),
+            shown: true,
+            emits: crate::settings::Emits::Mine,
+        })
     }
 
     /// The finger has come off.
@@ -5686,7 +5978,23 @@ impl Menu {
         // Drawn by the call the HUD makes, from the layout the game
         // hit-tests. See `placed_controls`.
         let touch = self.placed_controls(ctx.settings.ui_scale);
-        crate::ui::hud::touch_controls(p, &touch, |_| false, None, ctx.settings.language);
+        // **The gauges' panel, as a block to drag** (`gauges_block`): the
+        // size and place the game will draw it at, framed like a control and
+        // named, under the controls so a control is never drawn under it.
+        // The rows themselves are not drawn here -- the arrangement is of
+        // where things stand, and six meters over the backdrop would be a
+        // HUD with no game under it.
+        let gauges_held = matches!(self.dragging, Some((ControlUnderHand::Gauges, _)));
+        let block = self.gauges_block(ctx.settings.ui_scale);
+        if let Some(block) = &block {
+            crate::ui::hud::gauges_block(p, &touch, block, gauges_held, say(ctx, Msg::GaugesBlock));
+        }
+        // The chosen button drawn pressed, so it is plain which one SMALLER,
+        // BIGGER and REMOVE mean (see `chosen_button`) -- and every control
+        // as see-through as the game will draw it, so the player sees what
+        // the setting does while arranging.
+        let chosen = self.chosen_button;
+        crate::ui::hud::touch_controls_faded(p, &touch, |slot| chosen == Some(slot), None, ctx.settings.language, ctx.settings.button_opacity);
 
         self.title(p, layout, say(ctx, Msg::ArrangeControls));
         // One line, at the top where the controls are not. The bottom
@@ -5698,14 +6006,66 @@ impl Menu {
         // were written across it. The room is the gap the nearest one
         // leaves either side of the middle.
         let title_foot = TITLE_TOP - widgets::cell_height(crate::ui::style::size(crate::ui::style::Text::Display));
-        let (top, wanted) = (title_foot - STEP, layout.content() * 0.9);
-        let band = (top - widgets::cell_height(wanted), top);
-        let mut half_room = layout.edge();
+        let (mut top, wanted) = (title_foot - STEP, layout.content() * 0.9);
         // The controls are placed in pixels (`hud::touch_controls` says
         // why); brought into the interface's units the way it draws them.
         let size = (touch.size.width, touch.size.height);
         let to_len = |pixels: f32| pixels * 2.0 / size.1.max(1) as f32;
-        for placed in touch.others_than_the_stick() {
+        let height = button_height(layout);
+        let gap = layout.at(STEP) / 2.0;
+        let line_scale = wanted * 0.85;
+        // A third row while a button is chosen: SMALLER and BIGGER. Its own
+        // row rather than beside + BUTTON and REMOVE, for the reason those
+        // two have theirs -- four in a row came out narrower than their
+        // words on a squarer window.
+        let sizing = self.chosen_button.filter(|slot| self.arrangement.placement(*slot).shown).is_some();
+        let rows_below = if sizing { 2.0 } else { 1.0 };
+        // How much of the glass the band wants, before anything squeezes it:
+        // RESET and DONE side by side at the width their words ask, and the
+        // rows and the line under them.
+        let row_half = [say(ctx, Msg::ResetControls), say(ctx, Msg::Done), say(ctx, Msg::AddThumbButton), say(ctx, Msg::ThumbSmaller), say(ctx, Msg::ThumbBigger)]
+            .iter()
+            .map(|label| widgets::button_width_for(label, height))
+            .fold(layout.at(0.36), f32::max)
+            + gap;
+        // **At its tallest whether or not a button is chosen**: the size row
+        // comes and goes with a tap, and a band measured without it was
+        // judged clear of the block, then grew a row over it the moment JUMP
+        // was chosen -- and stepped down under the block and off the glass.
+        let band_tall = widgets::cell_height(wanted)
+            + layout.at(STEP * 2.0)
+            + height
+            + gap * 2.0
+            + height * 2.0
+            + gap * 3.0
+            + widgets::cell_height(line_scale);
+        // **Under the gauges' block where the block stands in its way.** In
+        // its shipped corner on a small phone the meters' column reaches in
+        // past the middle's left edge (to x = -0.47 at 1280x720 and two
+        // pixels a dp), and the band fitted between it and its mirror was
+        // RESET and DONE too narrow for their words -- and before the block
+        // was one column it lay right across them, and a thumb on RESET took
+        // hold of the gauges. So the hint and everything under it step down
+        // below the block; the title stays, centred and narrower than any of
+        // it. Rejected: the band shifted sideways off the block, which puts
+        // RESET under a thumb control on the other side as often as not.
+        if let Some(block) = &block {
+            let (cx, cy) = widgets::cursor_to_ui((block.centre.0 as f64, block.centre.1 as f64), size, 1.0);
+            let (hx, hy) = (to_len(block.half.0), to_len(block.half.1));
+            let across = cx + hx > -row_half - 0.02 && cx - hx < row_half + 0.02;
+            let level = cy - hy < top && cy + hy > top - band_tall;
+            // ...and only where the band then still ends on the glass. Where
+            // it would not, it stays at the top: the block cannot be dragged
+            // onto it (`arranging_band`), and a tap on one of its buttons is
+            // the button's whatever stands under it (`grab_control`).
+            let lowered = cy - hy - layout.at(STEP);
+            if across && level && lowered - band_tall > -1.0 {
+                top = top.min(lowered);
+            }
+        }
+        let band = (top - widgets::cell_height(wanted), top);
+        let mut half_room = layout.edge();
+        for placed in touch.others_than_the_stick().into_iter().chain(block) {
             let (cx, cy) = widgets::cursor_to_ui((placed.centre.0 as f64, placed.centre.1 as f64), size, 1.0);
             let (hx, hy) = (to_len(placed.half.0), to_len(placed.half.1));
             if cy + hy > band.0 && cy - hy < band.1 {
@@ -5721,14 +6081,12 @@ impl Menu {
         // at a large size and BOW/DIG UP was written across DONE. This
         // screen is the one exception to the bar in the bottom-right
         // corner (`Frame`), because that corner is a thumb's.
-        let height = button_height(layout);
         let width = [say(ctx, Msg::ResetControls), say(ctx, Msg::Done)]
             .iter()
             .map(|label| widgets::button_width_for(label, height))
             .fold(layout.at(0.36), f32::max)
             .min(half_room - layout.at(STEP));
         let y1 = band.0 - layout.at(STEP * 2.0);
-        let gap = layout.at(STEP) / 2.0;
         self.add_button(
             p,
             self.cursor,
@@ -5738,6 +6096,152 @@ impl Menu {
             true,
         );
         self.add_button(p, self.cursor, Rect::new(gap, y1 - height, width + gap, y1), say(ctx, Msg::Done), Action::Back, true);
+
+        // ## The player's own buttons: + BUTTON, and REMOVE while one is chosen
+        //
+        // **A row of their own under RESET and DONE**, rather than two
+        // more in that row: the row is fitted between the top corners'
+        // controls, and on a squarer window at a large size four buttons
+        // there came out narrower than their words. Fitted the same way
+        // against whatever stands level with *this* row, and with the
+        // line under it that says what happened (no room, or which button
+        // is chosen) -- so the band the editor keeps for itself is all of
+        // it, and a new button is put below the whole band (`room_for`).
+        let row_top = y1 - height - gap * 2.0;
+        let foot = row_top - height * rows_below - gap * (2.0 * rows_below - 1.0) - widgets::cell_height(line_scale);
+        let mut room_two = layout.edge();
+        for placed in touch.others_than_the_stick().into_iter().chain(block) {
+            let (cx, cy) = widgets::cursor_to_ui((placed.centre.0 as f64, placed.centre.1 as f64), size, 1.0);
+            let (hx, hy) = (to_len(placed.half.0), to_len(placed.half.1));
+            if cy + hy > foot && cy - hy < row_top {
+                room_two = room_two.min((cx.abs() - hx - 0.02).max(0.0));
+            }
+        }
+        let full = self.arrangement.custom_count() >= crate::settings::TouchLayout::CUSTOM;
+        let removing = self.chosen_button.filter(|slot| self.arrangement.is_custom(*slot)).is_some();
+        let add = say(ctx, Msg::AddThumbButton);
+        let remove = say(ctx, Msg::RemoveThumbButton);
+        let width_two = [add, remove]
+            .iter()
+            .map(|label| widgets::button_width_for(label, height))
+            .fold(layout.at(0.36), f32::max)
+            .min(room_two - layout.at(STEP));
+        // Alone in the middle while there is nothing to remove; beside
+        // REMOVE, on the left, once there is -- the same side as RESET,
+        // which is the other button here that takes something away.
+        let add_rect = if removing {
+            Rect::new(-width_two - gap, row_top - height, -gap, row_top)
+        } else {
+            Rect::new(-width_two / 2.0, row_top - height, width_two / 2.0, row_top)
+        };
+        // Greyed at the cap rather than gone: a button that disappears is
+        // a feature the player cannot find again, and a grey one says
+        // "not now" (see `TouchLayout::CUSTOM` for why there is a cap).
+        self.add_button(p, self.cursor, add_rect, add, Action::OpenTouchKeyPicker, !full);
+        if removing {
+            self.add_button(
+                p,
+                self.cursor,
+                Rect::new(gap, row_top - height, width_two + gap, row_top),
+                remove,
+                Action::RemoveTouchButton,
+                true,
+            );
+        }
+        let mut line_top = row_top - height - gap;
+        if sizing {
+            let top = line_top - gap;
+            let (smaller, bigger) = (say(ctx, Msg::ThumbSmaller), say(ctx, Msg::ThumbBigger));
+            let width_three = [smaller, bigger]
+                .iter()
+                .map(|label| widgets::button_width_for(label, height))
+                .fold(layout.at(0.36), f32::max)
+                .min(room_two - layout.at(STEP));
+            self.add_button(p, self.cursor, Rect::new(-width_three - gap, top - height, -gap, top), smaller, Action::TouchButtonSmaller, true);
+            self.add_button(p, self.cursor, Rect::new(gap, top - height, width_three + gap, top), bigger, Action::TouchButtonBigger, true);
+            line_top = top - height - gap;
+        }
+        let said = match &self.notice {
+            Some((Notice::Translated(msg), _)) => Some((say(ctx, *msg), widgets::ink::danger())),
+            _ if removing => Some((say(ctx, Msg::ChosenThumbButton), widgets::ink::faded())),
+            _ if sizing => Some((say(ctx, Msg::ChosenShippedButton), widgets::ink::faded())),
+            _ => None,
+        };
+        if let Some((text, ink)) = said {
+            let (line, scale) = widgets::fit_line(text, line_scale, room_two * 2.0);
+            p.text_centred(&line, 0.0, line_top, scale, ink);
+        }
+        // Where the editor's own band ends, in the controls' pixels, for
+        // the next button `apply` places (see `arranging_drawn`).
+        let (_, foot_px) = widgets::ui_to_cursor((0.0, foot), self.window_px, 1.0);
+        self.arranging_drawn = (ctx.settings.ui_scale, foot_px);
+        // ...and the band itself, for the gauges' block to keep off: as wide
+        // as it is drawn (the rows fitted between the controls), from the
+        // hint's top to the foot of the line under the rows.
+        let half = row_half.min(half_room.max(room_two));
+        let boxed = |(x0, y0): (f32, f32), (x1, y1): (f32, f32)| {
+            let (x0, y0) = widgets::ui_to_cursor((x0, y0), self.window_px, 1.0);
+            let (x1, y1) = widgets::ui_to_cursor((x1, y1), self.window_px, 1.0);
+            crate::platform::touch::Placed {
+                centre: ((x0 + x1) / 2.0, (y0 + y1) / 2.0),
+                half: ((x1 - x0).abs() / 2.0, (y1 - y0).abs() / 2.0),
+                shown: true,
+                emits: crate::settings::Emits::Mine,
+            }
+        };
+        // The title, from the top of the glass to its foot, as wide as its
+        // word: the block slid under it on a 1280x720 phone, the word written
+        // across the meters.
+        let title = say(ctx, Msg::ArrangeControls);
+        let title_half = widgets::ink_width(title, crate::ui::style::size(crate::ui::style::Text::Display)) / 2.0 + 0.02;
+        self.arranging_band = [Some(boxed((-title_half, 1.0), (title_half, title_foot))), Some(boxed((-half, top), (half, top - band_tall)))];
+    }
+
+    /// The list a new button of the player's own takes its binding from:
+    /// every binding by the name the controls screen gives it, with the key
+    /// it is on now at the right, one tap a row.
+    ///
+    /// **`build_controls`' twin, row for row** -- the same `ListRows`, the
+    /// same scroll, the same finger floor -- because it is the same list
+    /// read for a different question, and a second way of laying out a
+    /// list of bindings would be a second set of sizes to keep at a
+    /// finger's height on a phone.
+    fn build_pick_touch_key(&mut self, p: &mut Painter, cursor: Option<(f32, f32)>, ctx: &MenuContext) {
+        use crate::ui::keybinds::Action as Bind;
+
+        let layout = ctx.layout;
+        self.backdrop(p, ctx);
+        let actions = [(say(ctx, Msg::Cancel), Action::Back, true)];
+        let help = say(ctx, Msg::PickThumbKeyHelp);
+        let frame = Frame::of(layout, layout.panel_half_width(1.05), &[actions[0].0], help, false);
+        self.title(p, layout, say(ctx, Msg::PickThumbKey));
+        let panel = frame.body;
+        p.panel(panel);
+
+        let rows = ListRows::plan(layout, panel);
+        let visible = rows.visible;
+        self.controls_visible = visible;
+        self.controls_scroll = self.clamp_controls_scroll(self.controls_scroll as i32);
+        let first = self.controls_scroll;
+        let count = Bind::ALL.len();
+        for (index, bind) in Bind::ALL.iter().copied().skip(first).take(visible).enumerate() {
+            // The whole row is the button: what is pressed is a choice of
+            // binding, and a row is the biggest target the list has.
+            let row = rows.row(panel, index);
+            let key = ctx.settings.keybinds.label(bind);
+            self.add_button(p, cursor, row, "", Action::AddTouchButton(bind), true);
+            // The key the button will press, at the right in the quiet ink;
+            // the name, at the left, gets the rest of the row.
+            let key_width = widgets::measure(key, layout.at(0.85)).min(row.width() * 0.3);
+            let (key_line, key_scale) = widgets::fit_line(key, layout.at(0.85), row.width() * 0.3);
+            let key_x = row.x1 - layout.at(0.025) - key_width;
+            p.label_left(Rect::new(key_x, row.y0, row.x1, row.y1), &key_line, 0.0, key_scale, widgets::ink::faded());
+            let room = key_x - row.x0 - layout.at(0.025) - layout.at(STEP);
+            let (name, scale) = widgets::fit_line(bind.label(ctx.settings.language), layout.at(0.95), room);
+            p.label_left(row, &name, layout.at(0.025), scale, widgets::ink::text());
+        }
+        p.scrollbar(rows.track(layout, panel), first, visible, count);
+        self.action_bar(p, cursor, ctx, &frame, actions.to_vec(), help, None);
     }
 
     fn build_controls(&mut self, p: &mut Painter, cursor: Option<(f32, f32)>, ctx: &MenuContext) {
@@ -6353,7 +6857,17 @@ impl Menu {
         if text.is_empty() || room.width() <= 0.0 {
             return;
         }
-        let (line, scale) = widgets::fit_line(&text, frame.layout.at(widgets::size::note()), room.width());
+        let (mut line, mut scale) = widgets::fit_line(&text, frame.layout.at(widgets::size::note()), room.width());
+        // **Never under what a phone can read** (`Layout::smallest_writing`),
+        // shortened with `..` instead: at the bottom of INTERFACE SIZE, which
+        // shrinks a phone's menus now (`widgets::phone_share`), the help
+        // line under the settings came to capitals of 6.9 dp. Nothing on a
+        // desktop, where the floor is zero.
+        let floor = frame.layout.smallest_writing();
+        if scale < floor {
+            scale = floor;
+            line = widgets::fit(&text, floor, room.width());
+        }
         p.label_left(room, &line, 0.0, scale, colour);
     }
 
