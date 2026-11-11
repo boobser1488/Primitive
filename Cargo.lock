@@ -209,6 +209,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "bad_engine_net"
+version = "0.1.0"
+dependencies = [
+ "bad_engine_core",
+ "blake2",
+ "getrandom 0.3.4",
+ "serde",
+ "snow",
+ "tokio",
+ "toml",
+]
+
+[[package]]
 name = "bad_engine_platform"
 version = "0.1.0"
 dependencies = [
@@ -237,8 +250,13 @@ dependencies = [
 name = "bad_engine_server"
 version = "0.1.0"
 dependencies = [
+ "argon2",
  "bad_engine_core",
+ "bad_engine_net",
+ "blake2",
+ "serde",
  "tokio",
+ "toml",
 ]
 
 [[package]]
@@ -2284,6 +2302,7 @@ version = "1.5.2"
 dependencies = [
  "anyhow",
  "bad_engine_audio",
+ "bad_engine_net",
  "bad_engine_platform",
  "bad_engine_render",
  "bad_engine_ui",
@@ -2314,12 +2333,10 @@ name = "primitive_server"
 version = "1.5.2"
 dependencies = [
  "anyhow",
- "argon2",
  "bad_engine_core",
  "bad_engine_server",
  "bincode",
  "blake2",
- "getrandom 0.3.4",
  "image",
  "libloading 0.8.9",
  "primitive_modapi",
@@ -2336,14 +2353,12 @@ name = "primitive_shared"
 version = "1.5.2"
 dependencies = [
  "bad_engine_core",
+ "bad_engine_net",
  "bad_engine_voxel",
  "bincode",
- "blake2",
- "getrandom 0.3.4",
  "image",
  "noise",
  "serde",
- "snow",
  "tokio",
 ]
 

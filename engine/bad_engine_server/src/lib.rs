@@ -7,14 +7,17 @@
 //! | `schedule` | when the next tick is due: a grid, caught up when late, forgiven past a pause |
 //! | `pacer`    | a tick loop that runs when a harness asks and not a tick more |
 //! | `chunkgen` | the queue and pool of threads terrain is made on, nearest first and once |
+//! | `credentials` | players' passwords (argon2id), their devices' keys, and the waits after wrong guesses |
 //!
 //! What a tick *does*, what a chunk is generated *from* and what the clock
 //! is *told* to a client are the game's: the pool makes chunks through a
 //! [`chunkgen::WorldCache`] the game implements, and the clock hands out
-//! numbers, not a message.
+//! numbers, not a message. The password table files names under the
+//! game's ids and writes through the game's disk ([`credentials::Keeping`]).
 
 pub mod chunkgen;
 pub mod clock;
+pub mod credentials;
 pub mod pacer;
 pub mod schedule;
 

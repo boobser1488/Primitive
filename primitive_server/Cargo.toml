@@ -55,9 +55,10 @@ serde = { workspace = true }
 bincode = { workspace = true }
 anyhow = { workspace = true }
 toml = { workspace = true }
-argon2 = { workspace = true }
+# A player's id from their name (`profiles::Uuid`). `argon2` and
+# `getrandom` went with the password table to `bad_engine_server` (step
+# 10a-ii); the table's file is still this crate's, filed under these ids.
 blake2 = { workspace = true }
-getrandom = { workspace = true }
 rhai = { version = "1.16", features = ["sync"], optional = true }
 libloading = { workspace = true, optional = true }
 # A Rust mod's `rustmod.ron` (`rustmod::loader`), read with what the C

@@ -51,9 +51,13 @@ use crate::types::BlockId;
 /// shares with the game and leave this crate's own hash where it was. The
 /// stamp still carries one number for this crate (`STAMP_LAYOUT` did not
 /// move); that number now answers for the engine core too -- and, since
-/// step 6, for the engine's light (`LightMap`), folded after the core.
-pub const FINGERPRINT: u64 =
-    fold(fold(hex(env!("PRIMITIVE_ABI_FINGERPRINT")), bad_engine_core::FINGERPRINT), bad_engine_voxel::FINGERPRINT);
+/// step 6, for the engine's light (`LightMap`), folded after the core; and
+/// since step 10a-ii for the door (`bad_engine_net`), whose `ServerKey`
+/// and sealed halves this crate's `secure` hands out under its own names.
+pub const FINGERPRINT: u64 = fold(
+    fold(fold(hex(env!("PRIMITIVE_ABI_FINGERPRINT")), bad_engine_core::FINGERPRINT), bad_engine_voxel::FINGERPRINT),
+    bad_engine_net::FINGERPRINT,
+);
 
 /// The compiler that built this copy: `release commit-hash`.
 pub const RUSTC: &str = env!("PRIMITIVE_ABI_RUSTC");

@@ -19,8 +19,15 @@ terrain, and decide nothing about the game.
   moving a chunk up and a forgotten one never made -- over a `WorldCache`
   the game implements (what is made, how to make one, where to publish it).
 
-What a tick does, what a clock reading is sent as, and the world a chunk
-is generated from are the game's.
+- `credentials`: who may play as whom -- players' passwords (argon2id,
+  at most three runs at once in the process), the keys their devices were
+  given (kept as hashes), and the waits after wrong guesses, counted per
+  network and per name so a stranger guessing at a name cannot shut its
+  owner out. What a name is filed under and how a file reaches the disk
+  are handed in by the game (`Keeping`).
+
+What a tick does, what a clock reading is sent as, the world a chunk is
+generated from, and the ids players are filed under are the game's.
 
 **This crate was written by an AI (Claude, by Anthropic) at its author's
 direction.** No human has independently reviewed the code. It runs a game
