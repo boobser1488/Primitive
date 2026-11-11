@@ -153,89 +153,23 @@ fn glow_over(base: vec3<f32>, dir: vec3<f32>) -> vec3<f32> {
 
 // ---- the grade, shared with sky.wgsl and particles.wgsl ----
 //
-// **The last thing every lit colour in the world goes through**: the
-// terrain, the water, the models, the hand, the outline, the particles and
-// the sky. One function, carried character for character by the three
-// shaders that write the world's pixels, and
-// `every_shader_that_writes_the_world_grades_it_the_same_way` in
-// `engine::grade` compares the copies -- the sky and the terrain have to
-// meet at the fog's end, and two grades would draw that meeting as a line.
-// `engine::grade` also carries the same arithmetic in Rust, which is what
-// its tests hold to the numbers.
+// **The grade's place, and no grade in it.** A game's shaders that write
+// the world end in one colour grade, the same text in each (`grade.rs`
+// reads its numbers back off the block); a game hands its block in and
+// `sky_shader::SkyLook::wgsl` puts it here in place of this one, so the sky
+// meets the game's fog in the same colours as its terrain. The numbers of a
+// grade are a game's look, and this file carries none: without a game's
+// block the sky is drawn ungraded.
 //
-// Written for "сделай нормальную цветокоррекцию, игра слишком резкая", with
-// Vintage Story and TerraFirmaCraft as the reference; what was taken from
-// them is in `engine::grade`. In short: their greens lean olive and are
-// never the green of a traffic light, their shadows are never black ink,
-// their brightest surfaces do not clip to paper, and the light in their
-// middle tones is a shade to the warm side.
-//
-// `GRADE` is a switch (`engine::opt::grade`, `PRIMITIVE_OPT_GRADE=0`), a
-// constant compiled in so that a build without it is the shader that was
-// there before, branch and all folded away.
-const GRADE: bool = true;
+// **A block handed in has to declare three names**, because the sky reads
+// them outside it: `grade`, `GRADE` (the clear sky's overhead blue is
+// chosen by it) and `GRADE_LUMA` (how bright the air is, for the cloud's
+// night dimming). The luma is Rec. 709's, which is not a look.
+const GRADE: bool = false;
 const GRADE_LUMA: vec3<f32> = vec3<f32>(0.2126, 0.7152, 0.0722);
-// How much of its saturation everything keeps. Not the place the colour
-// went wrong -- that is the greens, below -- but a whole picture at full
-// chroma was part of "резкая": every block edge a step in hue as well as
-// in light. A tenth, and no more: at 0.88 the meadow already read as a
-// print left in the sun.
-const GRADE_SATURATION: f32 = 0.90;
-// ...and how much a colour that is *mostly green* keeps. The turf at noon
-// came out about (0.16, 0.42, 0.05) linear: green leading red by two and a
-// half times, a hue no meadow has. Weighted by how far the green channel
-// leads the other two, so stone, sand, skin and the sky pay only the plain
-// number above.
-//
-// **Only a little more than everything else, on purpose.** Taking a green
-// toward its own grey *adds blue* to it -- its blue is the channel furthest
-// under the grey -- and the first try, at 0.74, turned the meadow mint
-// rather than olive. The greens' softening is done by `GRADE_OLIVE`
-// instead, which takes the lead away by raising red and leaves blue low.
-const GRADE_FOLIAGE_SATURATION: f32 = 0.85;
-// How far a leading green turns toward yellow: this share of its lead over
-// red is given to red. The olive of a VS meadow and the sage of a TFC
-// spruce wood, and it is the difference between grass and a green-painted
-// floor: the turf's hue goes from about 102 degrees to about 86.
-const GRADE_OLIVE: f32 = 0.28;
-// The tone curve, `x (1 + k) / (x + k)` per channel and then `GRADE_GAIN`.
-// One at one, a slope of `(1 + k) / k` at nought: the shadows come up a
-// little, the middle a little and the top is eased -- a softer picture,
-// with no `pow` in it. Five is about nine per cent more light at mid grey
-// once the gain has taken its share back. Three was the first try and it
-// was a washed print: every dark crown in a forest went grey.
-const GRADE_CURVE: f32 = 5.0;
-// What white comes out as. Under one so the brightest surface in a noon
-// savanna stops a little short of paper -- the "too sharp" the owner named
-// was as much the sand and the clouds clipping as anything.
-const GRADE_GAIN: f32 = 0.94;
-// The floor, in linear light: about five levels of 255 once the screen
-// has encoded it, faintly warm. Black stays nearly black -- a cave is still
-// a cave -- but the darkest pixel of a shaded face is not ink any more.
-// Seven levels was tried and greyed the shade under every crown.
-const GRADE_LIFT: vec3<f32> = vec3<f32>(0.0016, 0.0014, 0.0012);
-// The warmth in the middle tones, as a share per channel at the peak of
-// the middle. Peaks a third of the way up in linear light (two thirds on
-// the screen) and is gone at both ends, so a white stays white and a
-// night sky does not go brown.
-const GRADE_WARM: vec3<f32> = vec3<f32>(0.04, 0.008, -0.035);
 
 fn grade(colour: vec3<f32>) -> vec3<f32> {
-    if (!GRADE) {
-        return colour;
-    }
-    let c = max(colour, vec3<f32>(0.0));
-    let luma = dot(c, GRADE_LUMA);
-    let lead = c.g - max(c.r, c.b);
-    let foliage = clamp(lead / (c.g + 1e-4) * 2.5, 0.0, 1.0);
-    var g = mix(vec3<f32>(luma), c, mix(GRADE_SATURATION, GRADE_FOLIAGE_SATURATION, foliage));
-    g.r = g.r + foliage * GRADE_OLIVE * max(g.g - g.r, 0.0);
-    g = g * ((1.0 + GRADE_CURVE) * GRADE_GAIN) / (g + vec3<f32>(GRADE_CURVE));
-    let l = clamp(dot(g, GRADE_LUMA), 0.0, 1.0);
-    let rest = 1.0 - l;
-    let middle = 6.75 * l * rest * rest;
-    g = g * (vec3<f32>(1.0) + GRADE_WARM * middle);
-    return GRADE_LIFT + g * (vec3<f32>(1.0) - GRADE_LIFT);
+    return colour;
 }
 // ---- end of the shared grade ----
 
@@ -641,14 +575,16 @@ fn airglow(up: f32) -> vec3<f32> {
 const AIRGLOW_COLOUR: vec3<f32> = vec3<f32>(0.0014, 0.0058, 0.0028);
 
 // The moon's face, sixteen pixels a row, two bits a pixel (0 the darkest
-// sea, 3 a bright crater), the leftmost pixel lowest. The picture, in a form
-// a person can read and redraw, is `engine::moon_face::PICTURE`, and
-// `the_shader_carries_this_picture` holds these words to it.
+// sea, 3 a bright crater), the leftmost pixel lowest. **A picture is art,
+// and this file ships none**: these sixteen words are a plain disc, every
+// pixel the same middle tone, and a game hands its own face in
+// (`sky_shader::SkyLook::moon_rows`), which `SkyLook::wgsl` writes over
+// this line.
 //
 // A private array rather than a texture: sixteen words cost nothing, and a
 // binding for a sixteen-pixel picture is a texture unit the phone path
 // counts (CLAUDE.md, "Hard limits").
-var<private> MOON_ROWS: array<u32, 16> = array<u32, 16>(0xaaaaaaaau, 0xaaa556aau, 0xaa4a006au, 0xaa020016u, 0xa1080006u, 0x880a4006u, 0xa801a402u, 0xa406b902u, 0x9066a402u, 0xa06aa40au, 0xa4a4681au, 0xaa90681au, 0xaaaaa96au, 0xaaaaeaaau, 0xaaaaaaaau, 0xaaaaaaaau);
+var<private> MOON_ROWS: array<u32, 16> = array<u32, 16>(0xaaaaaaaau, 0xaaaaaaaau, 0xaaaaaaaau, 0xaaaaaaaau, 0xaaaaaaaau, 0xaaaaaaaau, 0xaaaaaaaau, 0xaaaaaaaau, 0xaaaaaaaau, 0xaaaaaaaau, 0xaaaaaaaau, 0xaaaaaaaau, 0xaaaaaaaau, 0xaaaaaaaau, 0xaaaaaaaau, 0xaaaaaaaau);
 
 // The moon's lit colour, a little warm of white, and the earthshine's, a
 // little blue of grey: the dark part of a crescent moon is lit by the Earth,
@@ -1602,7 +1538,7 @@ fn clear_sky(dir: vec3<f32>) -> ClearSky {
     // **Where the moon really is, lit from where the sun really is.** It used
     // to stand opposite the sun every night with its "phase" a second disc
     // swung across it on the hour. It is placed by its month now
-    // (`Sky::moon_direction`, `primitive_shared::moon`): full opposite the
+    // (`Sky::moon_direction`, the game's calendar of the moon): full opposite the
     // sun, new beside it, rising later every night.
     //
     // **And it is a picture now** (`engine::moon_face`): sixteen pixels
@@ -2023,7 +1959,7 @@ fn cloud_edge_sharpened(cloud: vec4<f32>, uv: vec2<f32>, half_texel: vec2<f32>) 
 //   the edge still a ramp eight pixels across -- softer than this and
 //   dearer;
 // * **the gather over sixteen frames** (`clouds::History`,
-//   `PRIMITIVE_OPT_CLOUD_TEMPORAL`): off for its own reasons, which still
+//   the game's temporal switch): off for its own reasons, which still
 //   hold -- a 0.69-0.89 ms pass, a ghost a frame long where the sky
 //   clears, a picture sharp only while the camera is still, and the
 //   quarter's texels only;
@@ -2056,7 +1992,7 @@ fn fs_sky_volume(in: SkyOut) -> @location(0) vec4<f32> {
     let cloud = 0.25 * (a + b + c + d);
     var sharp = cloud_edge_sharpened(cloud, in.screen_uv, half_texel);
     // Small texels a screen pixel: under one wherever the march is smaller
-    // than the frame, and not where `PRIMITIVE_OPT_CLOUD_SCALE=1` marched
+    // than the frame, and not where a march scale of one (a switch) marched
     // it whole already. Taken here, in uniform control flow.
     let shrink = abs(dpdx(in.screen_uv.x)) * picture.x;
     if (LIGHTING >= CLOUD_RIM_STEP && shrink < 0.75) {

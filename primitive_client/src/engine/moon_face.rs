@@ -16,7 +16,8 @@
 //! a module compiled for the tests only, because nothing at run time reads
 //! it. The
 //! shader carries it packed, two bits a pixel and one `u32` a row
-//! (`MOON_ROWS` in `sky.wgsl`), because sixteen numbers in a shader cost
+//! (`engine::sky::MOON_ROWS`, written over the engine's plain disc in
+//! `sky.wgsl` by `engine::sky::wgsl`), because sixteen numbers in a shader cost
 //! nothing and a texture binding for a sixteen-pixel picture costs a slot
 //! the phone path counts. `the_shader_carries_this_picture` holds the two
 //! copies together.

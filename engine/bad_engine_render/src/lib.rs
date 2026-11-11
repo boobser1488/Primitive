@@ -20,6 +20,9 @@
 //! | `targets`    | the images a frame is drawn into: the swapchain's size, the share of it drawn, the sample count, the multisampled, scene and small-sky textures |
 //! | `vertex`     | the vertex formats of a figure, the view model and the overlay, with the overlay's shader |
 //! | `grade`      | the colour grade on the CPU, read off a shader's shared block |
+//! | `sky_shader` | the sky's WGSL -- gradient, sun, moon, stars, deck and volume -- and the look a game writes into it |
+//! | `globals`    | the frame's one uniform block, which every pass reads |
+//! | `wgsl`       | a shader specialised by text: a block between markers swapped, a named value written over |
 //!
 //! ## What a game brings
 //!
@@ -57,17 +60,20 @@ pub mod camera;
 pub mod capture;
 pub mod device;
 pub mod frustum;
+pub mod globals;
 pub mod gpu_timing;
 pub mod grade;
 pub mod haze;
 pub mod mod_pass;
 pub mod sections;
 pub mod sky;
+pub mod sky_shader;
 pub mod stars;
 pub mod sun_fx;
 pub mod switch;
 pub mod targets;
 pub mod vertex;
+pub mod wgsl;
 
 /// This crate's fingerprint, as compiled into whoever links it: a hash of
 /// its own source, features, target and compiler, worked out by the build

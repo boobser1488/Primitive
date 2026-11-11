@@ -54,7 +54,10 @@
 //! a frame is drawn into (`bad_engine_render::targets`, with
 //! `sky_blit.wgsl`), two of the device's optional features, and the
 //! grade's arithmetic (`grade` here keeps the numbers' argument and reads
-//! them off `shader.wgsl`). The
+//! them off `shader.wgsl`). Step 8b-2b took the sky's shader
+//! (`bad_engine_render::sky_shader`, `sky.wgsl` with a plain moon and no
+//! grade: this game writes its moon and its grade in, `sky::wgsl`) and the
+//! frame's uniform block (`bad_engine_render::globals::Globals`). The
 //! renderer, the shaders, the pictures and every switch that names what
 //! the game draws are still here (`docs/engine/bad_engine_plan.md`, step 5).
 //!
@@ -127,7 +130,8 @@ pub mod sway;
 pub mod sky;
 pub mod sun_fx;
 // The moon's picture and the shader's arithmetic again, for the tests: the
-// shader carries the picture packed (`MOON_ROWS` in sky.wgsl), so nothing
+// shader carries the picture packed (`sky::MOON_ROWS`, written into the
+// engine's sky.wgsl), so nothing
 // outside a test has to read it. See the module.
 #[cfg(test)]
 pub mod moon_face;

@@ -35,7 +35,7 @@ fn sun_dir(hour: f32) -> Vec3 {
 fn the_sky_shader_compiles_for_a_phone() {
     use naga::back::glsl;
     use naga::valid::{Capabilities, ValidationFlags, Validator};
-    let source = include_str!("sky.wgsl");
+    let source = crate::engine::sky::wgsl();
     for step in 0..3u32 {
         let text = source.replacen("const LIGHTING: u32 = 0u;", &format!("const LIGHTING: u32 = {step}u;"), 1);
         let module = naga::front::wgsl::parse_str(&text).unwrap_or_else(|e| panic!("sky.wgsl failed to parse:
@@ -57,7 +57,7 @@ fn the_sky_shader_compiles_for_a_phone() {
 
 #[test]
 fn the_star_grid_is_the_shader_s_grid() {
-    let source = include_str!("sky.wgsl");
+    let source = crate::engine::sky::wgsl();
     let grid: f32 = source
         .split("const STAR_GRID: f32 = ")
         .nth(1)

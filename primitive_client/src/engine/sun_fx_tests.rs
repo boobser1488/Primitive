@@ -84,7 +84,7 @@ fn a_file_from_before_the_row_keeps_its_preset() {
 
 #[test]
 fn the_ghost_count_is_the_shader_s() {
-    let source = include_str!("sky.wgsl");
+    let source = crate::engine::sky::wgsl();
     let count: u32 = source
         .split("const SUN_GHOSTS: u32 = ")
         .nth(1)
@@ -107,7 +107,7 @@ fn sun_block(name: &str, source: &str) -> String {
 /// bug that compiles and draws the shafts with the glare's colour.
 #[test]
 fn the_two_shaders_read_the_same_sun_block() {
-    let sky = sun_block("sky.wgsl", include_str!("sky.wgsl"));
+    let sky = sun_block("sky.wgsl", crate::engine::sky::wgsl());
     let rays = sun_block("sun_rays.wgsl", SUN_RAYS_WGSL);
     assert_eq!(sky, rays, "sky.wgsl and sun_rays.wgsl declare SunFx differently");
     let fields = sky.lines().filter(|line| line.trim_end().ends_with("vec4<f32>,")).count();
@@ -119,7 +119,7 @@ fn the_two_shaders_read_the_same_sun_block() {
 /// clouds would leave the flare shining through the new ones.
 #[test]
 fn the_sky_and_the_glare_find_the_cloud_in_one_function() {
-    let source = include_str!("sky.wgsl").replace("\r\n", "\n");
+    let source = crate::engine::sky::wgsl().replace("\r\n", "\n");
     // The sky's body is `sky_in` now: `fs_sky` and the water's picture of
     // the sky (`fs_sky_dome`) both draw through it.
     let fs_sky = source.split("fn sky_in(").nth(1).expect("sky_in").split("\n}\n").next().unwrap();
@@ -144,7 +144,7 @@ fn the_sun_shaders_compile_for_a_phone() {
     let files: [(&str, &str, Entries); 2] = [
         (
             "sky.wgsl",
-            include_str!("sky.wgsl"),
+            crate::engine::sky::wgsl(),
             &[
                 (naga::ShaderStage::Vertex, "vs_sky"),
                 (naga::ShaderStage::Fragment, "fs_sky"),

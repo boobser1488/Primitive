@@ -185,7 +185,7 @@ fn an_empty_group_between_two_drawn_ones_does_not_split_the_draw() {
 /// corner.*
 #[test]
 fn every_star_s_disc_fits_in_the_cells_painted_round_it() {
-    let source = include_str!("sky.wgsl");
+    let source = crate::engine::sky::wgsl();
     let grid: f32 = source
         .split("const STAR_GRID: f32 = ")
         .nth(1)
