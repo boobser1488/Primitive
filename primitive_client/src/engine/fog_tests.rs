@@ -558,5 +558,5 @@ fn vivid_draws_the_fog_closer_at_dawn_and_dusk_and_nowhere_else() {
     assert_eq!(fog(Quality::Vivid, 0.5).start, fog(Quality::Balanced, 0.5).start, "Vivid moved noon's fog");
     assert_eq!(fog(Quality::Vivid, 0.0).start, fog(Quality::Balanced, 0.0).start, "Vivid moved midnight's fog");
     let sunset = fog(Quality::Vivid, 0.75).start;
-    assert!(sunset < fog(Quality::Balanced, 0.75).start * 0.7, "Vivid's sunset fog starts at {sunset}");
+    assert!(sunset < fog(Quality::Balanced, 0.75).start * 0.8, "Vivid's sunset fog starts at {sunset}");
 }

@@ -394,18 +394,23 @@ impl Fog {
     /// `lighting::Quality::Vivid`): what the start of the fade is scaled
     /// by, one at every other step and at every other hour. A low sun
     /// looks through the most air and lights it, so the haze of a morning
-    /// stands nearer than the haze of noon; brought in to two fifths of
+    /// stands nearer than the haze of noon; brought in to three fifths of
     /// where it starts at noon at the horizon, and back out by the time the
     /// sun is a fifth of the way up or as far under. **The start only, never
     /// the end**: the end is where the terrain meets the sky the sky shader
     /// draws, and moving it would draw that meeting as a line.
+    ///
+    /// **Three fifths, not two.** At two fifths the forest's middle
+    /// distance went milky at sunset -- the crowns a field away stood in a
+    /// pale wash with no shape left in them -- and the owner asked for it a
+    /// little weaker: the haze is still there, the crowns are read through it.
     ///
     /// Rejected: doing it in the shader by the sun's height in the globals.
     /// It is one number a frame, and the shader would work it out again on
     /// every fragment; and the sky shader would have to agree, which it
     /// does for free when the CPU hands both the same fog.
     fn low_sun_start(sky: &Sky, lighting: crate::engine::lighting::Quality) -> f32 {
-        const NEAREST: f32 = 0.4;
+        const NEAREST: f32 = 0.6;
         if !lighting.is_vivid() {
             return 1.0;
         }

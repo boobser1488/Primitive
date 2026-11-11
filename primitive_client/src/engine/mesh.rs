@@ -8716,11 +8716,14 @@ pub(crate) fn churn_moving(
     // The dasher: a cross of two bars at its foot (one whole, the other in
     // two halves either side of it, so no two tops lie in one plane), a
     // staff up through the lid's hole, and a T of a handle on top of it --
-    // in two arms either side of the staff for the same reason. Plain
-    // boards, as a dasher is whittled. At rest the handle stands seven
-    // over the lid; at the bottom of a stroke (`DASHER_TRAVEL`) it is
-    // still a texel clear of it.
-    let wood = textures.layer_for_face(t::BLOCK_PLANKS, crate::engine::texture::FACE_TOP);
+    // in two arms either side of the staff for the same reason. Peeled
+    // wood, as a dasher is whittled from a pole. It was the planks' top
+    // once, and at two texels a side what a staff showed of it was the dark
+    // seam between boards: the handle came out black-edged, like a charred
+    // stick (the owner: "another texture on the handle"). At rest the handle
+    // stands seven over the lid; at the bottom of a stroke
+    // (`DASHER_TRAVEL`) it is still a texel clear of it.
+    let wood = textures.layer_for_face(t::BLOCK_STRIPPED_LOG, crate::engine::texture::FACE_EAST);
     let moved = [at[0], at[1] + 8.0 / 16.0 - drop, at[2]];
     const DASHER: [([f32; 3], [f32; 3]); 6] = [
         ([6.0, 0.0, 7.0], [10.0, 1.0, 9.0]),
@@ -8841,12 +8844,20 @@ pub(crate) fn spit_moving(
     // the pole is the only thing through them, and none the pole's own size
     // (a face in the pole's plane is a face fighting it). Every box wears
     // the same four heats on the same four faces, so the turn of the piece
-    // is the turn of its sides.
+    // is the turn of its sides. **A haunch fills the span between the
+    // posts**: eight long and eight round it looked a scrap of meat once the
+    // posts stood outside the ring, twenty apart (the owner: "the haunch
+    // bigger"); eleven long and twelve round filled the whole span and was
+    // a lump ("a little smaller"), so it is ten long and nine to ten round,
+    // its ends a texel and a half thinner than the old ones. Half texels on
+    // the round so the knuckle and the shank stand centred on the pole
+    // without a face in the pole's planes (five and seven up, seven and
+    // nine across).
     const HAUNCH: [([f32; 3], [f32; 3]); 4] = [
-        ([5.0, 4.0, 6.0], [6.0, 8.0, 10.0]),
-        ([6.0, 2.0, 5.0], [9.0, 10.0, 11.0]),
-        ([9.0, 3.0, 4.0], [11.0, 9.0, 12.0]),
-        ([11.0, 4.0, 6.0], [13.0, 8.0, 10.0]),
+        ([4.0, 3.5, 5.5], [6.0, 8.5, 10.5]),
+        ([6.0, 1.5, 3.5], [9.0, 10.5, 12.5]),
+        ([9.0, 2.5, 3.0], [12.0, 9.5, 13.0]),
+        ([12.0, 3.5, 5.5], [14.0, 8.5, 10.5]),
     ];
     const FISH: [([f32; 3], [f32; 3]); 4] = [
         ([5.0, 4.0, 6.0], [6.0, 8.0, 10.0]),
