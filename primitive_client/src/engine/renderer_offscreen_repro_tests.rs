@@ -11571,6 +11571,8 @@ pub(crate) fn draw_scene_in_water(
             depth: Some(&crate::engine::renderer::depth_read_view(&depth)),
             globals_layout: &globals_layout,
             layout: &reflection_layout,
+            depth_format: crate::engine::opt::depth_format(),
+            mirror: crate::engine::opt::mirror_resolution(),
         },
     );
     let dome_pipeline = reflections

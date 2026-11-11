@@ -2823,6 +2823,8 @@ impl GraphicsState {
                 depth: Some(&depth_view.read),
                 globals_layout: &globals_bind_group_layout,
                 layout: &reflection_layout,
+                depth_format: crate::engine::opt::depth_format(),
+                mirror: crate::engine::opt::mirror_resolution(),
             },
         );
         // The terrain and the sky, compiled for the player's lighting
@@ -3533,6 +3535,8 @@ impl GraphicsState {
                 depth: Some(&self.depth_view.read),
                 globals_layout: &self.globals_bind_group_layout,
                 layout: &self.reflection_layout,
+                depth_format: crate::engine::opt::depth_format(),
+                mirror: crate::engine::opt::mirror_resolution(),
             },
         );
     }
@@ -7150,11 +7154,6 @@ fn create_depth_view(
     DepthViews { attachment: texture.create_view(&wgpu::TextureViewDescriptor::default()), read: depth_read_view(&texture) }
 }
 
-/// The size of the terrain's globals block, for the mirror's own copy of it
-/// (`reflection::Targets`).
-pub(crate) fn globals_size() -> u64 {
-    std::mem::size_of::<Globals>() as u64
-}
 
 #[cfg(test)]
 #[path = "renderer_tests.rs"]
