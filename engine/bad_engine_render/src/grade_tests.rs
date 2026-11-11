@@ -5,7 +5,7 @@ use super::*;
 /// other constants around it that are not the grade's.
 fn shader(lift: &str, saturation: &str) -> String {
     format!(
-        "const NOT_THE_GRADE: f32 = 9.0;\r\n{BLOCK_FROM}\r\n\
+        "const NOT_THE_GRADE: f32 = 9.0;\r\n{GRADE_FROM}\r\n\
          const GRADE_LUMA: vec3<f32> = vec3<f32>(0.2126, 0.7152, 0.0722);\r\n\
          const GRADE_SATURATION: f32 = {saturation};\r\n\
          const GRADE_FOLIAGE_SATURATION: f32 = 0.5;\r\n\
@@ -15,7 +15,7 @@ fn shader(lift: &str, saturation: &str) -> String {
          const GRADE_LIFT: vec3<f32> = {lift};\r\n\
          const GRADE_WARM: vec3<f32> = vec3<f32>(0.03, 0.01, -0.02);\r\n\
          fn grade(c: vec3<f32>) -> vec3<f32> {{ return c; }}\r\n\
-         {BLOCK_TO}\r\nconst GRADE_SATURATION_ELSEWHERE: f32 = 7.0;\r\n"
+         {GRADE_TO}\r\nconst GRADE_SATURATION_ELSEWHERE: f32 = 7.0;\r\n"
     )
 }
 

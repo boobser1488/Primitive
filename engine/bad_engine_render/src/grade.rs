@@ -13,7 +13,7 @@
 //! ## Read off the shader, not written down twice
 //!
 //! A game's shaders carry the function and its constants in a block
-//! between two marker lines ([`BLOCK_FROM`], [`BLOCK_TO`]), the same text
+//! between two marker lines ([`GRADE_FROM`], [`GRADE_TO`]), the same text
 //! in every shader that grades. [`Grade::read`] takes the numbers out of
 //! that block, so the CPU's copy of the grade cannot be changed in one
 //! place and not the other. Weighed against:
@@ -33,15 +33,15 @@ use glam::Vec3;
 ///
 /// The marker names the game's three grading shaders because it is their
 /// text; a shader that grades carries this line exactly.
-pub const BLOCK_FROM: &str = "// ---- the grade, shared with sky.wgsl and particles.wgsl ----";
+pub const GRADE_FROM: &str = "// ---- the grade, shared with sky.wgsl and particles.wgsl ----";
 /// The line the shared grade block ends at.
-pub const BLOCK_TO: &str = "// ---- end of the shared grade ----";
+pub const GRADE_TO: &str = "// ---- end of the shared grade ----";
 
 /// The shared grade block of `source`, line endings made one. `name` is
 /// the shader's, for the panic.
 pub fn shared_block(name: &str, source: &str) -> String {
-    let start = source.find(BLOCK_FROM).unwrap_or_else(|| panic!("{name} has no shared grade"));
-    let end = source[start..].find(BLOCK_TO).unwrap_or_else(|| panic!("{name}'s shared grade never ends")) + start;
+    let start = source.find(GRADE_FROM).unwrap_or_else(|| panic!("{name} has no shared grade"));
+    let end = source[start..].find(GRADE_TO).unwrap_or_else(|| panic!("{name}'s shared grade never ends")) + start;
     source[start..end].replace("\r\n", "\n")
 }
 
