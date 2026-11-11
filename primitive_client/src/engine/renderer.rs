@@ -29,6 +29,21 @@ use crate::engine::shadow::Target;
 use crate::ui::hotbar::{HotbarVertex, MAX_HOTBAR_VERTICES};
 use crate::engine::mesh::Vertex;
 use crate::engine::texture::TextureManager;
+// The vertex formats this file draws that are not the terrain's, and the
+// images a frame is drawn into: Bad Engine's since step 8b-2a (coupling i,
+// and the targets cut out of the bottom of this file). The names are the
+// ones this file always used; `depth_read_view` keeps its old path for the
+// offscreen tests, which name it through `renderer`.
+use bad_engine_render::device::{format_feature_features, multi_draw_features};
+use bad_engine_render::targets::{
+    choose_present_mode, create_msaa_view, create_scene_target, create_sky_target, render_size, surface_config,
+    DepthViews, ResolvedUnder, SampleSupport,
+};
+pub(crate) use bad_engine_render::targets::depth_read_view;
+// The resolution tests hold the game's rows to it (`renderer_resolution_scale_tests`).
+#[cfg(test)]
+use bad_engine_render::targets::scene_target_needed;
+use bad_engine_render::vertex::{ActorVertex, HandVertex, OverlayVertex, OVERLAY_ATTRS};
 
 /// Geometry that is rewritten every frame into buffers that persist.
 ///
@@ -949,7 +964,7 @@ impl LookPipelines {
             chunk_pipeline_layout,
             &chunk_shader,
             ("vs_actor", "fs_actor"),
-            crate::net::remote_players::ActorVertex::layout(),
+            ActorVertex::layout(),
             Some(wgpu::Face::Back),
             config.format,
             multisample,
@@ -960,7 +975,7 @@ impl LookPipelines {
             chunk_pipeline_layout,
             &chunk_shader,
             ("vs_held", "fs_held"),
-            crate::logic::hand::HandVertex::layout(),
+            HandVertex::layout(),
             None,
             config.format,
             multisample,
@@ -1406,7 +1421,7 @@ pub(crate) fn own_trunk_depth_pipeline(
         layout,
         module,
         ("vs_actor", "fs_actor"),
-        crate::net::remote_players::ActorVertex::layout(),
+        ActorVertex::layout(),
         Some(wgpu::Face::Back),
         format,
         multisample,
@@ -1529,13 +1544,13 @@ impl ModelReceivers {
             actor: make(
                 "shadowed actor pipeline",
                 ("vs_actor", "fs_actor_shadowed"),
-                crate::net::remote_players::ActorVertex::layout(),
+                ActorVertex::layout(),
                 Some(wgpu::Face::Back),
             ),
             hand: make(
                 "shadowed hand pipeline",
                 ("vs_held", "fs_held_shadowed"),
-                crate::logic::hand::HandVertex::layout(),
+                HandVertex::layout(),
                 None,
             ),
         }
@@ -2287,63 +2302,10 @@ pub(crate) fn solid_ranges_facing_within(
     ranges
 }
 
-/// **One call for a thousand chunks, if the machine allows it.**
-///
-/// The terrain is already in one arena with one bind, so the only thing
-/// left costing per chunk is the call itself -- and at a render distance
-/// of twenty-four that is thirteen hundred of them per frame. Handing
-/// the driver a buffer of sub-draws instead is one call per pass and the
-/// same triangles.
-///
-/// **On this desktop it bought nothing, and that is written down rather
-/// than deleted.** Benchmarked on a GTX 1050 Ti at that distance, the
-/// solid pass going from six hundred and twelve calls to one moved the
-/// GPU from 1.97 ms to 1.98 and the pass itself from 1.33 ms to 1.32 --
-/// noise. The call overhead a driver charges on a desktop is simply not
-/// where this frame goes; the fragments are. It is kept because the
-/// same six hundred calls on a phone are charged by a different driver
-/// at a different price, and because it costs one upload of a list that
-/// was already being walked.
-///
-/// Both features or neither. `MULTI_DRAW_INDIRECT` without
-/// `INDIRECT_FIRST_INSTANCE` cannot set the instance a sub-draw starts
-/// at, and this renderer needs exactly that; asking for the pair and
-/// falling back to the loop when they are missing is simpler than a
-/// half-way path nobody can test.
-fn multi_draw_features(adapter: &wgpu::Adapter) -> wgpu::Features {
-    let wanted = wgpu::Features::MULTI_DRAW_INDIRECT | wgpu::Features::INDIRECT_FIRST_INSTANCE;
-    if adapter.features().contains(wanted) {
-        wanted
-    } else {
-        wgpu::Features::empty()
-    }
-}
-
 // The limits the device is made with, and the larger-of rule under them,
 // are the engine's (`bad_engine_render::device`): a test device and the
 // game's have to ask for the same, and the engine makes the test one.
 pub(crate) use bad_engine_render::device::terrain_limits;
-
-/// The feature that makes the adapter's *reported* sample counts the
-/// ones a texture may actually be created at.
-///
-/// Without it wgpu holds the device to the WebGPU guarantee -- one and
-/// four samples, nothing else -- whatever `get_texture_format_features`
-/// says the card can do. `msaa = 2` on a GTX 1050 Ti was exactly that:
-/// the flags promised 2 and 8, the sample count was chosen from the
-/// flags, and the depth texture failed validation before the first
-/// frame ("Sample count 2 is not supported by format Depth32Float on
-/// this device"), taking the game down with the settings file already
-/// saying 2. Asked for where it exists; where it does not,
-/// `choose_sample_count` is told so and stays within the guarantee.
-fn format_feature_features(adapter: &wgpu::Adapter) -> wgpu::Features {
-    let wanted = wgpu::Features::TEXTURE_ADAPTER_SPECIFIC_FORMAT_FEATURES;
-    if adapter.features().contains(wanted) {
-        wanted
-    } else {
-        wgpu::Features::empty()
-    }
-}
 
 /// The slice of the depth buffer the first-person hand is drawn into.
 ///
@@ -2930,7 +2892,7 @@ impl GraphicsState {
 
         let overlay_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("overlay shader"),
-            source: wgpu::ShaderSource::Wgsl(include_str!("overlay.wgsl").into()),
+            source: wgpu::ShaderSource::Wgsl(bad_engine_render::vertex::OVERLAY_WGSL.into()),
         });
 
         let chunk_pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
@@ -3101,7 +3063,7 @@ impl GraphicsState {
 
         let sky_blit_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("sky blit shader"),
-            source: wgpu::ShaderSource::Wgsl(include_str!("sky_blit.wgsl").into()),
+            source: wgpu::ShaderSource::Wgsl(bad_engine_render::targets::SKY_BLIT_WGSL.into()),
         });
         let sky_blit_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("sky blit bind group layout"),
@@ -3471,11 +3433,11 @@ impl GraphicsState {
             &self.sky_blit_layout,
             &self.device.create_shader_module(wgpu::ShaderModuleDescriptor {
                 label: Some("sky blit shader"),
-                source: wgpu::ShaderSource::Wgsl(include_str!("sky_blit.wgsl").into()),
+                source: wgpu::ShaderSource::Wgsl(bad_engine_render::targets::SKY_BLIT_WGSL.into()),
             }),
             &self.device.create_shader_module(wgpu::ShaderModuleDescriptor {
                 label: Some("overlay shader"),
-                source: wgpu::ShaderSource::Wgsl(include_str!("overlay.wgsl").into()),
+                source: wgpu::ShaderSource::Wgsl(bad_engine_render::vertex::OVERLAY_WGSL.into()),
             }),
             wgpu::MultisampleState { count, mask: !0, alpha_to_coverage_enabled: false },
             self.textures.split,
@@ -7160,18 +7122,6 @@ impl GraphicsState {
 pub(crate) const HOTBAR_ATTRS: [wgpu::VertexAttribute; 4] =
     wgpu::vertex_attr_array![0 => Float32x2, 1 => Float32x2, 2 => Uint32, 3 => Float32x4];
 
-const OVERLAY_ATTRS: [wgpu::VertexAttribute; 2] =
-    wgpu::vertex_attr_array![0 => Float32x2, 1 => Float32x4];
-
-/// Screen-space overlay geometry: the crosshair, and the loading bar
-/// shown while the world under the player streams in.
-#[repr(C)]
-#[derive(Copy, Clone, bytemuck::Pod, bytemuck::Zeroable)]
-pub struct OverlayVertex {
-    pub position: [f32; 2],
-    pub color: [f32; 4],
-}
-
 /// Half the diagonal of a chunk's footprint, in blocks.
 ///
 /// What has to be added to any distance test done against a chunk's
@@ -7334,176 +7284,6 @@ fn vignette(v: &mut Vec<OverlayVertex>, aspect: f32, hurt: f32) {
     }
 }
 
-/// Which presentation mode to ask the surface for.
-///
-/// `AutoNoVsync` takes whatever the backend offers first, which need not
-/// be the mode "vsync off" actually means: Mailbox still queues finished
-/// frames and hands them on in order, where Immediate sends each one
-/// straight out. Asking for Immediate by name says what is wanted rather
-/// than hoping the automatic choice agrees.
-///
-/// **Measured neutral.** This was tried against the half of a frame that
-/// goes into submit-and-present, on the theory that the queueing was
-/// what cost it; present came out at 0.256-0.285 ms either way, against
-/// 0.258-0.284 before. The fixed cost is the submission itself, not the
-/// policy for handing frames to the compositor. Kept because it is the
-/// more honest request, not because it made anything faster.
-///
-/// Falls back through Mailbox to whatever the surface will take.
-fn choose_present_mode(vsync: bool, available: &[wgpu::PresentMode]) -> wgpu::PresentMode {
-    let supports = |mode| available.contains(&mode);
-    if vsync {
-        return wgpu::PresentMode::AutoVsync;
-    }
-    for mode in [wgpu::PresentMode::Immediate, wgpu::PresentMode::Mailbox] {
-        if supports(mode) {
-            return mode;
-        }
-    }
-    wgpu::PresentMode::AutoNoVsync
-}
-
-/// The small texture the sky is drawn into, and the bind group that
-/// reads it back. `None` at full scale, where the sky goes straight
-/// into the frame as it always did.
-///
-/// See `sky_blit.wgsl` for why this exists at all.
-fn create_sky_target(
-    device: &wgpu::Device,
-    config: &wgpu::SurfaceConfiguration,
-    layout: &wgpu::BindGroupLayout,
-    sampler: &wgpu::Sampler,
-    scale: u32,
-) -> Option<(wgpu::TextureView, wgpu::BindGroup)> {
-    if scale <= 1 {
-        return None;
-    }
-    let texture = device.create_texture(&wgpu::TextureDescriptor {
-        label: Some("sky target"),
-        size: wgpu::Extent3d {
-            // At least one pixel each way: a window dragged to nothing
-            // must not ask for a zero-sized texture.
-            width: (config.width / scale).max(1),
-            height: (config.height / scale).max(1),
-            depth_or_array_layers: 1,
-        },
-        mip_level_count: 1,
-        sample_count: 1,
-        dimension: wgpu::TextureDimension::D2,
-        format: config.format,
-        usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
-        view_formats: &[],
-    });
-    let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
-    let bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
-        label: Some("sky blit bind group"),
-        layout,
-        entries: &[
-            wgpu::BindGroupEntry {
-                binding: 0,
-                resource: wgpu::BindingResource::TextureView(&view),
-            },
-            wgpu::BindGroupEntry {
-                binding: 1,
-                resource: wgpu::BindingResource::Sampler(sampler),
-            },
-        ],
-    });
-    Some((view, bind_group))
-}
-
-/// Whether a frame of `frame` pixels shown in a window of `window`
-/// needs a texture of its own to be drawn into.
-///
-/// Only when it is actually smaller. **The equal case is the one that
-/// matters**: it is every desktop, and answering it `true` would add a
-/// full-screen read and write to a frame that had nothing to gain from
-/// one, in the name of a setting the player left alone.
-fn scene_target_needed(frame: crate::platform::Size, window: crate::platform::Size) -> bool {
-    let window = window.non_zero();
-    frame.width < window.width || frame.height < window.height
-}
-
-/// The texture the frame is drawn into when it is smaller than the
-/// window, and the bind group the blit reads it through.
-///
-/// `None` when the frame is the window, which is every desktop at the
-/// default: then the passes draw into the swapchain directly and there
-/// is no copy at all.
-///
-/// `COPY_SRC` as well as the two it obviously needs, because
-/// `PRIMITIVE_SHOT` reads the frame back -- and on a phone, where this
-/// is the path that runs, a screenshot is the only way to see anything
-/// at all.
-fn create_scene_target(
-    device: &wgpu::Device,
-    config: &wgpu::SurfaceConfiguration,
-    window: crate::platform::Size,
-    layout: &wgpu::BindGroupLayout,
-    sampler: &wgpu::Sampler,
-) -> Option<(wgpu::TextureView, wgpu::BindGroup)> {
-    let frame = crate::platform::Size::new(config.width, config.height);
-    if !scene_target_needed(frame, window) {
-        return None;
-    }
-    let texture = device.create_texture(&wgpu::TextureDescriptor {
-        label: Some("scene target"),
-        size: wgpu::Extent3d {
-            width: config.width.max(1),
-            height: config.height.max(1),
-            depth_or_array_layers: 1,
-        },
-        mip_level_count: 1,
-        // One. When the main pass multisamples it resolves *into* this
-        // texture, exactly as it resolves into the swapchain at full
-        // size -- see the `resolve_target` in `render`.
-        sample_count: 1,
-        dimension: wgpu::TextureDimension::D2,
-        format: config.format,
-        usage: wgpu::TextureUsages::RENDER_ATTACHMENT
-            | wgpu::TextureUsages::TEXTURE_BINDING
-            | wgpu::TextureUsages::COPY_SRC,
-        view_formats: &[],
-    });
-    let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
-    let bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
-        label: Some("scene blit bind group"),
-        layout,
-        entries: &[
-            wgpu::BindGroupEntry {
-                binding: 0,
-                resource: wgpu::BindingResource::TextureView(&view),
-            },
-            wgpu::BindGroupEntry {
-                binding: 1,
-                resource: wgpu::BindingResource::Sampler(sampler),
-            },
-        ],
-    });
-    Some((view, bind_group))
-}
-
-/// What sample counts this machine will really render at.
-///
-/// **The adapter's answers, kept rather than the answer.** The sample
-/// count used to be decided once, in `GraphicsState::new`, with the
-/// adapter still in hand; now the settings row can ask for another one
-/// at any point in the session and the adapter is long gone. Three
-/// small copied values are what stands in for it -- see
-/// `choose_sample_count`, which is still where the decision is made.
-#[derive(Clone, Copy)]
-struct SampleSupport {
-    colour: wgpu::TextureFormatFeatureFlags,
-    depth: wgpu::TextureFormatFeatureFlags,
-    adapter_specific: bool,
-}
-
-impl SampleSupport {
-    fn count_for(&self, requested: u32) -> u32 {
-        choose_sample_count(requested, self.colour, self.depth, self.adapter_specific)
-    }
-}
-
 /// Samples a pixel in the main pass, as the renderer actually settled
 /// it -- 0 while no renderer has said, which is every test and every
 /// headless tool.
@@ -7533,172 +7313,6 @@ fn set_samples_in_force(count: u32) {
     SAMPLES_IN_FORCE.store(count, std::sync::atomic::Ordering::Relaxed);
 }
 
-/// The sample count the main pass will actually use.
-///
-/// `requested` is the setting; the two flag sets are what the adapter
-/// reports for the swapchain format and for the depth format. The answer
-/// is the largest power of two not above the request that *both*
-/// formats can be rendered at and that the colour format can be
-/// resolved from -- one attachment at a count the other lacks is a
-/// pass that fails validation, and a colour target with no resolve is
-/// a frame nobody can present.
-///
-/// Falls *down*, never up, and never below one: one sample is plain
-/// rendering and needs no flag, so a machine with no multisampling at
-/// all still gets a frame. A count above eight is treated as eight --
-/// no desktop driver this has been tried on offers sixteen for a depth
-/// format, and the setting's own clamp already stops there.
-///
-/// `adapter_specific` says whether the device was created with
-/// `TEXTURE_ADAPTER_SPECIFIC_FORMAT_FEATURES` (see
-/// `format_feature_features`). Without it the flags are a promise the
-/// device will not keep: only one and four are creatable, and 2 or 8
-/// chosen from the flags is a validation panic at the depth texture.
-fn choose_sample_count(
-    requested: u32,
-    colour: wgpu::TextureFormatFeatureFlags,
-    depth: wgpu::TextureFormatFeatureFlags,
-    adapter_specific: bool,
-) -> u32 {
-    let resolvable = colour.contains(wgpu::TextureFormatFeatureFlags::MULTISAMPLE_RESOLVE);
-    [8, 4, 2]
-        .into_iter()
-        .find(|&count| {
-            count <= requested
-                && resolvable
-                && (adapter_specific || count == 4)
-                && colour.sample_count_supported(count)
-                && depth.sample_count_supported(count)
-        })
-        .unwrap_or(1)
-}
-
-/// The sample count each image the main pass *resolves into* was made
-/// under: the scene target, and -- when there is no scene target and the
-/// pass resolves straight into the window -- the swapchain's images.
-///
-/// **An image that has taken one multisampled count's resolves is not
-/// handed to another's.** On an Adreno 710 (Vulkan, the owner's phone)
-/// that is the whole of the anti-aliasing bug: stepping the row 2x to 4x,
-/// or 4x to 2x, tore every frame after it into striped tiles -- the
-/// interface with it, since it is drawn in the same pass -- and 4x to 2x
-/// put the wrong colours in them as well. Starting at either count was
-/// clean, 1x to either was clean, and so was everything the frame's own
-/// state could be suspected of: waiting for the GPU to go idle before the
-/// old targets were let go, never letting go of them at all (so no
-/// memory could be reused), storing the sample buffer instead of
-/// discarding it. Each of those was put on the device behind a switch and
-/// each tore the same. Making the *resolve target* again was the one
-/// thing that cleared it, at 70% (the scene target) and at 100% (the
-/// swapchain), so the driver keeps something about an image from the
-/// first count that resolved into it and the image cannot be trusted
-/// with a second. Nothing in the API says that, which is why it is
-/// written down here.
-///
-/// Rejected: always resolving into a texture of our own and blitting it
-/// to the window, which would have made the scene target the only
-/// resolve target there is and needed no second half -- but it is a
-/// whole-screen copy on every frame of every machine at full size, to
-/// spare a swapchain rebuild on the frame somebody presses a row.
-/// Rejected too: refusing to step between two multisampled counts on
-/// this GPU, which is the bug declared a setting.
-///
-/// The heat haze's texture is the third image the pass can resolve into
-/// and needs no entry: it is already rebuilt whenever its count differs
-/// (`HeatHaze::samples`).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-struct ResolvedUnder {
-    scene: u32,
-    swapchain: u32,
-}
-
-impl ResolvedUnder {
-    /// Whether the scene target has to be made again before the pass
-    /// draws at `count`. Any change, 1x included: the scene target is
-    /// the pass's colour attachment at one sample and its resolve target
-    /// at more, and one fresh texture on a row press costs nothing worth
-    /// telling the two apart for.
-    fn scene_is_stale(self, count: u32) -> bool {
-        self.scene != count
-    }
-
-    /// Whether the swapchain has to be configured again before the pass
-    /// draws at `count`. Only where it is a resolve target at all --
-    /// with a scene target the swapchain only ever takes the blit, and a
-    /// reconfigure is a blink of the window for nothing.
-    fn swapchain_is_stale(self, count: u32, has_scene_target: bool) -> bool {
-        !has_scene_target && self.swapchain != count
-    }
-}
-
-/// The multisampled colour target, or `None` at one sample, where the
-/// pass draws straight into the swapchain and needs no second texture.
-///
-/// The swapchain's own format, so the resolve is a plain average and
-/// not a conversion; sized off the config like the depth buffer, and
-/// rebuilt wherever it is.
-fn create_msaa_view(
-    device: &wgpu::Device,
-    config: &wgpu::SurfaceConfiguration,
-    sample_count: u32,
-) -> Option<wgpu::TextureView> {
-    if sample_count <= 1 {
-        return None;
-    }
-    let texture = device.create_texture(&wgpu::TextureDescriptor {
-        label: Some("msaa colour target"),
-        size: wgpu::Extent3d {
-            width: config.width.max(1),
-            height: config.height.max(1),
-            depth_or_array_layers: 1,
-        },
-        mip_level_count: 1,
-        sample_count,
-        dimension: wgpu::TextureDimension::D2,
-        format: config.format,
-        usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
-        view_formats: &[],
-    });
-    Some(texture.create_view(&wgpu::TextureViewDescriptor::default()))
-}
-
-/// The frame's configuration as the *swapchain* wants it: everything
-/// the frame is drawn with, at the size of the window.
-///
-/// **The swapchain is always the window, whatever the game draws at**,
-/// and that was not the first attempt. Configuring the swapchain itself
-/// smaller and letting the display stretch it is the trick that costs
-/// nothing when it works -- no extra pass, no extra texture, the
-/// compositor was going to scale something anyway. It was measured, in
-/// a 1600x900 window on a GTX 1050 Ti, against the same scene drawn at
-/// a real 1120x630 window:
-///
-/// ```text
-///                              gpu     solid  cutout  sky     fps
-/// 1120x630 window              0.407   0.159  0.169   0.037  1187
-/// 1120x630 swapchain in a
-///   1600x900 window            1.939   0.704  0.884   0.204   102
-/// ```
-///
-/// Three times *worse* than drawing every pixel, and the giveaway is
-/// that every pass inflated by the same factor, sky and interface
-/// included: the mismatched swapchain takes a present path that stalls
-/// about seven milliseconds a frame, the card idles, it clocks down,
-/// and everything it does afterwards is slow. Whether a phone's
-/// compositor would do better is exactly the kind of thing that cannot
-/// be checked without a phone on the desk, so it is not what ships.
-fn surface_config(
-    config: &wgpu::SurfaceConfiguration,
-    window: crate::platform::Size,
-) -> wgpu::SurfaceConfiguration {
-    let window = window.non_zero();
-    wgpu::SurfaceConfiguration {
-        width: window.width,
-        height: window.height,
-        ..config.clone()
-    }
-}
-
 /// The share of a window's pixels to draw, for a setting and the window
 /// it is being applied to.
 ///
@@ -7711,38 +7325,6 @@ fn scale_for(setting: Option<f32>, window: crate::platform::Size) -> f32 {
     setting.unwrap_or_else(|| {
         crate::settings::auto_resolution_scale(window.width.saturating_mul(window.height))
     })
-}
-
-/// How big the frame is actually drawn, for a window of `window` and a
-/// resolution scale of `scale`.
-///
-/// **Each axis rounded to the nearest whole pixel, and nothing else.**
-/// The first version of this rounded both axes down to an even number,
-/// on the theory that even extents divide nicely and scale cleanly; the
-/// test below measured what that theory cost and it was the wrong
-/// trade. 1220x2712 at 0.75 came out 914x2034 -- an aspect of 0.44936
-/// against the window's 0.44985, out by more than a pixel in a thousand
-/// -- and the divisibility it was buying was imaginary, because the sky
-/// is drawn at a *third* of the frame (`sky_scale`) and an even number
-/// is not divisible by three either.
-///
-/// Rounding to nearest leaves the aspect out by at most half a pixel
-/// on one axis. The camera and the interface are laid out against the
-/// *window's* aspect (`GraphicsState::aspect`), so what is left of that
-/// shift stretches the finished frame by a fraction of a pixel on its
-/// way to the glass, and what it does not do is move a button away from
-/// the thumb aiming at where it is drawn.
-pub(crate) fn render_size(window: crate::platform::Size, scale: f32) -> crate::platform::Size {
-    let window = window.non_zero();
-    // A scale that is not a number at all cannot reach here through the
-    // settings (see `ClientSettings::clamp`), and this is the line that
-    // would configure a swapchain with the result if one ever did.
-    if !scale.is_finite() || scale >= 1.0 {
-        return window;
-    }
-    let scale = scale.max(0.1);
-    let side = |value: u32| ((value as f32 * scale).round() as u32).max(1);
-    crate::platform::Size::new(side(window.width), side(window.height))
 }
 
 /// The main pass's depth buffer, at the pass's sample count: a
@@ -7770,21 +7352,6 @@ fn create_depth_view(
         view_formats: &[],
     });
     DepthViews { attachment: texture.create_view(&wgpu::TextureViewDescriptor::default()), read: depth_read_view(&texture) }
-}
-
-/// The main pass's depth buffer, as the pass and as the water's copy see it.
-pub(crate) struct DepthViews {
-    /// Depth and stencil, for the attachment.
-    pub attachment: wgpu::TextureView,
-    /// Depth alone, for a shader to read (`reflection::Targets`).
-    pub read: wgpu::TextureView,
-}
-
-/// A view of a depth buffer a shader can read: its depth aspect alone. A
-/// `texture_depth_2d` cannot be bound to a view of depth and stencil both,
-/// and the frame's buffer has a stencil since the outline (`opt::depth_format`).
-pub(crate) fn depth_read_view(texture: &wgpu::Texture) -> wgpu::TextureView {
-    texture.create_view(&wgpu::TextureViewDescriptor { aspect: wgpu::TextureAspect::DepthOnly, ..Default::default() })
 }
 
 /// The size of the terrain's globals block, for the mirror's own copy of it

@@ -7,64 +7,6 @@ const CHUNK: [f32; 3] = [32.0, 0.0, 48.0];
 /// tests were written against.
 const WHOLE_COLUMN: (f32, f32) = (0.0, primitive_shared::types::CHUNK_SIZE_Y as f32);
 
-/// The flags a format reports when it can be drawn at these counts
-/// and, for a colour format, resolved.
-fn multisampled(counts: &[u32], resolve: bool) -> wgpu::TextureFormatFeatureFlags {
-    use wgpu::TextureFormatFeatureFlags as F;
-    let mut flags = F::empty();
-    for &count in counts {
-        flags |= match count {
-            2 => F::MULTISAMPLE_X2,
-            4 => F::MULTISAMPLE_X4,
-            8 => F::MULTISAMPLE_X8,
-            16 => F::MULTISAMPLE_X16,
-            _ => F::empty(),
-        };
-    }
-    if resolve {
-        flags |= F::MULTISAMPLE_RESOLVE;
-    }
-    flags
-}
-
-#[test]
-fn an_unsupported_sample_count_falls_back_to_the_largest_the_adapter_has_and_one_is_always_allowed() {
-    // A card with 2 and 4 on both formats: 8 is asked for, 4 is
-    // what it gets; 4 and 2 are given as asked.
-    let both = multisampled(&[2, 4], true);
-    assert_eq!(choose_sample_count(8, both, both, true), 4);
-    assert_eq!(choose_sample_count(4, both, both, true), 4);
-    assert_eq!(choose_sample_count(2, both, both, true), 2);
-    assert_eq!(choose_sample_count(1, both, both, true), 1);
-    // No multisampling at all: one, whatever was asked, and no
-    // panic -- one sample needs no flag.
-    let none = wgpu::TextureFormatFeatureFlags::empty();
-    assert_eq!(choose_sample_count(8, none, none, true), 1);
-    assert_eq!(choose_sample_count(1, none, none, true), 1);
-    // A count the colour format has and the depth format lacks is
-    // no use: the pass needs both attachments at the same count.
-    let colour = multisampled(&[2, 4, 8], true);
-    let depth = multisampled(&[4], false);
-    assert_eq!(choose_sample_count(8, colour, depth, true), 4);
-    // ...and a colour format that cannot be *resolved* from cannot
-    // be multisampled at all, however many counts it renders at.
-    let unresolvable = multisampled(&[2, 4, 8], false);
-    assert_eq!(choose_sample_count(8, unresolvable, colour, true), 1);
-    // Never up: a request of 3 is not rounded to 4 here, since the
-    // setting already normalised it and 4 was not asked for.
-    assert_eq!(choose_sample_count(3, both, both, true), 2);
-    // Never past eight, even where the adapter offers sixteen.
-    let wide = multisampled(&[2, 4, 8, 16], true);
-    assert_eq!(choose_sample_count(16, wide, wide, true), 8);
-    // Without the adapter-specific feature the flags are not to be
-    // believed: the device creates textures at one and four only,
-    // so 8 becomes 4 and 2 becomes 1 -- the crash the 1050 Ti had
-    // at `msaa = 2`.
-    assert_eq!(choose_sample_count(8, wide, wide, false), 4);
-    assert_eq!(choose_sample_count(2, wide, wide, false), 1);
-    assert_eq!(choose_sample_count(4, wide, wide, false), 4);
-}
-
 #[test]
 fn leaves_built_solid_leave_nothing_in_the_cut_out_pass_and_see_through_ones_lose_nothing() {
     // A chunk's indices: solid to 100, leaves to 160 (no planes among
@@ -385,54 +327,6 @@ fn progress_outside_zero_to_one_does_not_overflow_the_bar() {
     let clamped = overlay_vertices(Some(5.0), 1.78, 0.0);
     let full = overlay_vertices(Some(1.0), 1.78, 0.0);
     assert_eq!(clamped.len(), full.len());
-}
-
-/// The Adreno 710 case, where the bug was: a pass drawing at one
-/// multisampled count must never resolve into an image made under
-/// another. Walks the row the way a player steps it -- through every
-/// pair of counts, both directions -- doing what `set_msaa` and
-/// `acquire` do with the answers, and checks the frame after each step.
-#[test]
-fn an_image_resolved_into_at_one_sample_count_is_made_again_before_another_count_resolves_into_it() {
-    for has_scene_target in [true, false] {
-        let mut made = ResolvedUnder { scene: 1, swapchain: 1 };
-        for count in [2, 4, 2, 8, 4, 1, 4, 4, 8, 2] {
-            // `set_msaa`.
-            if made.scene_is_stale(count) {
-                made.scene = count;
-            }
-            // The next `acquire`.
-            if made.swapchain_is_stale(count, has_scene_target) {
-                made.swapchain = count;
-            }
-            if has_scene_target {
-                assert_eq!(made.scene, count, "the scene target took {count}x resolves while made under another count");
-            } else {
-                assert_eq!(made.swapchain, count, "the swapchain took {count}x resolves while made under another count");
-            }
-        }
-    }
-    // The two steps the phone tore on, named, so a change that keeps the
-    // walk green by some other route still has to answer for them.
-    let at = |count| ResolvedUnder { scene: count, swapchain: count };
-    assert!(at(2).scene_is_stale(4) && at(4).scene_is_stale(2));
-    assert!(at(2).swapchain_is_stale(4, false) && at(4).swapchain_is_stale(2, false));
-}
-
-/// What the rule does not cost: a row applied without a change rebuilds
-/// nothing, and with a scene target the window's swapchain -- which then
-/// only ever takes the blit -- is left alone, since configuring it again
-/// blinks the window.
-#[test]
-fn a_sample_count_that_did_not_change_rebuilds_nothing_and_a_blit_only_swapchain_is_never_rebuilt() {
-    for count in [1, 2, 4, 8] {
-        let made = ResolvedUnder { scene: count, swapchain: count };
-        assert!(!made.scene_is_stale(count));
-        assert!(!made.swapchain_is_stale(count, false));
-        for other in [1, 2, 4, 8] {
-            assert!(!made.swapchain_is_stale(other, true));
-        }
-    }
 }
 
 /// **The terrain shader's source never rides in its SPIR-V**, in any build:

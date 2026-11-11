@@ -48,7 +48,7 @@ fn sky_shader_compiles() {
 
 #[test]
 fn sky_blit_shader_compiles() {
-    validate("sky_blit.wgsl", include_str!("../src/engine/sky_blit.wgsl"));
+    validate("sky_blit.wgsl", bad_engine_render::targets::SKY_BLIT_WGSL);
 }
 
 /// The sky pass has no vertex buffer: its triangle is three points
@@ -106,7 +106,7 @@ fn the_hand_reads_its_own_projection_where_the_renderer_writes_it() {
 
 #[test]
 fn overlay_shader_compiles() {
-    validate("overlay.wgsl", include_str!("../src/engine/overlay.wgsl"));
+    validate("overlay.wgsl", bad_engine_render::vertex::OVERLAY_WGSL);
 }
 
 /// The body of a `struct` in WGSL source, from its opening brace to its

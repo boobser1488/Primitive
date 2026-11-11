@@ -28,7 +28,6 @@
 use std::collections::{HashMap, VecDeque};
 use std::time::{Duration, Instant};
 
-use bytemuck::{Pod, Zeroable};
 use glam::Vec3;
 
 use primitive_shared::lighting::LightMap;
@@ -39,84 +38,19 @@ use crate::engine::mesh::Vertex;
 use crate::engine::texture::FaceLayers;
 use crate::logic::player_model::WALKING;
 
-#[repr(C)]
-#[derive(Copy, Clone, Debug, Pod, Zeroable)]
-pub struct ActorVertex {
-    pub position: [f32; 3],
-    pub color: [f32; 3],
-    /// Face normal, so actors can be lit by the same sun as the terrain
-    /// instead of being flat-shaded slabs.
-    pub normal: [f32; 3],
-    /// Where on the player skin this corner reads, or `UNTEXTURED`.
-    ///
-    /// **Two kinds of geometry ride this pipeline**: a player, who wears
-    /// a picture, and the block outline and its cracks, which are lit
-    /// lines with no picture anywhere (see `logic::mining`). Rather than
-    /// a second pipeline for sixty triangles, a coordinate outside the
-    /// sheet means "no texture, use the colour" -- the branch is on a
-    /// value that is uniform across any one draw's worth of triangles
-    /// and costs nothing measurable.
-    pub uv: [f32; 2],
-    /// The light where this figure stands, as the terrain's light word
-    /// (`mesh::pack_light`): sky and block light at the player's chest.
-    ///
-    /// **It was not here, and a player was lit as though standing in the
-    /// open** -- `actor.wgsl` said so in as many words and added a quarter
-    /// of full brightness so nobody went black in a cave. A figure is lit by
-    /// the ground's own `shade_lit` now (`vs_actor` in shader.wgsl), and that
-    /// needs what the ground has: a mine has no sky and a camp has a fire,
-    /// and without this somebody standing in either glowed like noon.
-    pub light: u32,
-}
-
-/// The texture coordinate that means "this triangle has no picture".
-///
-/// Negative rather than, say, a fourth component or a flag byte: the
-/// sampler's coordinates are a fraction of the sheet and can never be
-/// negative honestly, so there is no value this can collide with.
-pub const UNTEXTURED: [f32; 2] = [-1.0, -1.0];
-
-/// The light word of something standing under open sky with no fire near:
-/// `pack_light(15, 0, 3, 0)`, written out because a `const` cannot call it.
-///
-/// What a figure's vertices carry until `build_actor_mesh_into` says where
-/// the figure is, and what the block outline carries for good -- the outline
-/// is not lit by it (see `outline_colour` in shader.wgsl).
-pub const OPEN_AIR: u32 = 15 | (3 << 8);
+// **The figure's vertex is Bad Engine's** (`bad_engine_render::vertex`,
+// plan step 8b-2a, coupling i): the renderer draws it, and a renderer that
+// imported its vertex from the game's network module could not leave the
+// game. The names are the ones this module always exported, so every
+// builder of a figure -- here, `player_model`, `own_body`, `mining` -- fills
+// the same struct through the same path.
+pub use bad_engine_render::vertex::{ActorVertex, ACTOR_UNTEXTURED as UNTEXTURED, OPEN_AIR};
 
 /// The bits of `ActorVertex::light` above the light word, which carry the
-/// skin's layer (`player_model::SKIN_LAYER_SHIFT`).
+/// skin's layer (`player_model::SKIN_LAYER_SHIFT`). The game's, not the
+/// engine's: which pictures a figure can wear, and how many, is the game's
+/// table (`player_model::SKIN_FILES`).
 pub(crate) const SKIN_BITS: u32 = !((1 << crate::logic::player_model::SKIN_LAYER_SHIFT) - 1);
-
-impl ActorVertex {
-    /// One corner of something that carries no picture: an outline, a
-    /// crack, anything `logic::mining` draws.
-    pub fn flat(position: [f32; 3], color: [f32; 3], normal: [f32; 3]) -> Self {
-        ActorVertex {
-            position,
-            color,
-            normal,
-            uv: UNTEXTURED,
-            light: OPEN_AIR,
-        }
-    }
-
-    pub const ATTRS: [wgpu::VertexAttribute; 5] = wgpu::vertex_attr_array![
-        0 => Float32x3,
-        1 => Float32x3,
-        2 => Float32x3,
-        3 => Float32x2,
-        4 => Uint32,
-    ];
-
-    pub fn layout() -> wgpu::VertexBufferLayout<'static> {
-        wgpu::VertexBufferLayout {
-            array_stride: std::mem::size_of::<ActorVertex>() as wgpu::BufferAddress,
-            step_mode: wgpu::VertexStepMode::Vertex,
-            attributes: &Self::ATTRS,
-        }
-    }
-}
 
 /// How quickly a rider's place on a deck chases the latest snapshot: see
 /// `ride`, the one thing here still eased this way.

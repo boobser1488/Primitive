@@ -20,10 +20,10 @@
 //! This module reads an inventory slot, a mining state and a texture
 //! pack, and writes vertices. That is the same shape as
 //! [`crate::logic::entities`] -- game state in, geometry out -- so it
-//! sits beside it, and the vertex format travels with the code that
-//! fills it. See the note on seams in [`crate::engine`]: the hotbar's
-//! vertex lives in `ui`, the remote player's in `net`, and the hand's
-//! here, each next to its only builder.
+//! sits beside it. The vertex format it fills used to travel with it;
+//! since Bad Engine step 8b-2a it is the engine's (`HandVertex`, below),
+//! because the pipeline that reads it is the renderer's and the renderer
+//! is leaving the game.
 //!
 //! ## The space it is built in
 //!
@@ -64,53 +64,12 @@ use crate::engine::item_model::{nearest_face, ItemVertex};
 use crate::engine::mesh::{face_uv, faces, pack_light};
 use crate::engine::texture::{FaceLayers, TextureManager};
 
-/// One vertex of the view model.
-///
-/// Its own format, and the reason is the arm. Everything else the game
-/// draws is either textured (terrain, items) or flat-coloured (remote
-/// players), and the two live in different pipelines; the hand is both
-/// at once -- a bare forearm in skin colour holding a textured tool --
-/// and splitting it into two draws to avoid one `vec4` per vertex would
-/// be two pipelines and two buffers for sixty quads.
-///
-/// `position` is in view space; see the module note.
-#[repr(C)]
-#[derive(Copy, Clone, Debug, bytemuck::Pod, bytemuck::Zeroable)]
-pub struct HandVertex {
-    pub position: [f32; 3],
-    pub uv: [f32; 2],
-    /// Texture layer in the top half, the terrain's light word in the
-    /// bottom -- the same arrangement `ItemVertex` uses, so the shader
-    /// unpacks it the same way. A layer of [`UNTEXTURED`] means the
-    /// vertex is drawn in its own colour and samples nothing.
-    pub packed: u32,
-    pub tint: [f32; 4],
-}
-
-impl HandVertex {
-    pub const ATTRS: [wgpu::VertexAttribute; 4] = wgpu::vertex_attr_array![
-        0 => Float32x3,
-        1 => Float32x2,
-        2 => Uint32,
-        3 => Float32x4,
-    ];
-
-    pub fn layout() -> wgpu::VertexBufferLayout<'static> {
-        wgpu::VertexBufferLayout {
-            array_stride: std::mem::size_of::<HandVertex>() as wgpu::BufferAddress,
-            step_mode: wgpu::VertexStepMode::Vertex,
-            attributes: &Self::ATTRS,
-        }
-    }
-}
-
-/// Layer value meaning "no texture, use the vertex colour". Must match
-/// `HELD_UNTEXTURED` in shader.wgsl.
-///
-/// A sentinel rather than a flag of its own, for the same reason the
-/// hotbar has one: the layer field is sixteen bits and the atlas will
-/// never have sixty-five thousand pictures in it.
-pub const UNTEXTURED: u32 = 0xFFFF;
+// **The view model's vertex is Bad Engine's** (`bad_engine_render::vertex`,
+// plan step 8b-2a, coupling i): the renderer's hand pipeline reads it, and
+// the arm, the tool and the sentinel that says "no picture" (`HELD_UNTEXTURED`
+// in shader.wgsl) are one contract with that pipeline. What goes into it --
+// where the parts sit, how they swing -- is all still here.
+pub use bad_engine_render::vertex::{HandVertex, HELD_UNTEXTURED as UNTEXTURED};
 
 // --- where the parts sit, at rest, in view space ---
 //

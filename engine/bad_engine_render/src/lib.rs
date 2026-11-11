@@ -16,7 +16,10 @@
 //! | `sky`        | the hour a networked world is at and how a client keeps it, where the sun and the moon stand, how a cover of cloud eases toward its weather -- no colour in it |
 //! | `sun_fx`     | the sun in the eye: glare, ghosts and shafts, the walk that says whether the sun is covered |
 //! | `switch`     | switches in the environment, under the game's prefix and the engine's |
-//! | `device`     | the instance's flags, the device's limits, and one test device a binary |
+//! | `device`     | the instance's flags, the device's limits and optional features, and one test device a binary |
+//! | `targets`    | the images a frame is drawn into: the swapchain's size, the share of it drawn, the sample count, the multisampled, scene and small-sky textures |
+//! | `vertex`     | the vertex formats of a figure, the view model and the overlay, with the overlay's shader |
+//! | `grade`      | the colour grade on the CPU, read off a shader's shared block |
 //!
 //! ## What a game brings
 //!
@@ -31,7 +34,9 @@
 //! server's sync period in seconds and the moon's phase as a share of a
 //! turn; `sun_fx` takes the share of each cell's light a block lets
 //! through, as a closure, and the sky's own WGSL as text (the glare is two
-//! entry points in it).
+//! entry points in it). The grade takes the shader its numbers are read
+//! from (`grade::Grade::read`); the frame's targets take the window's size
+//! and the share of it the game's resolution setting settled on.
 //!
 //! Where a moved file's comments name something in backticks that is not
 //! in this crate (`Renderer::render`, `campfire::Flame::heat`), it is the
@@ -53,6 +58,7 @@ pub mod capture;
 pub mod device;
 pub mod frustum;
 pub mod gpu_timing;
+pub mod grade;
 pub mod haze;
 pub mod mod_pass;
 pub mod sections;
@@ -60,6 +66,8 @@ pub mod sky;
 pub mod stars;
 pub mod sun_fx;
 pub mod switch;
+pub mod targets;
+pub mod vertex;
 
 /// This crate's fingerprint, as compiled into whoever links it: a hash of
 /// its own source, features, target and compiler, worked out by the build
