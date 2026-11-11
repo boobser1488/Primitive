@@ -65,7 +65,10 @@
 //! until step 9a). Step 8b-2c-ii took the fires' shadows' volume and
 //! uniform (`lamp_shadow` here re-exports `bad_engine_render::lamp_shadow`
 //! and keeps what each block is to the light, handed over as a classifier).
-//! The
+//! Step 8b-2d-i took the lighting step (`lighting`), the cloud volume
+//! (`clouds`, its switches handed over as values) and the skins' array
+//! (`bad_engine_render::skins`; `renderer::player_skin` reads this game's
+//! files and hands the pictures over). The
 //! renderer, the shaders, the pictures and every switch that names what
 //! the game draws are still here (`docs/engine/bad_engine_plan.md`, step 5).
 //!
@@ -86,8 +89,10 @@
 //! both go when the renderer's constructor moves: the hotbar buffer's
 //! first size (`ui::hotbar::MAX_HOTBAR_VERTICES`, a starting capacity that
 //! grows) and the list of pictures a figure can wear
-//! (`player_model::SKIN_FILES` and the garments', read in `player_skin`),
-//! which becomes a constructor argument.
+//! (`player_model::SKIN_FILES` and the garments', read in `player_skin`).
+//! Since 8b-2d-i the second is only a list `player_skin` reads before it
+//! hands the pictures to `bad_engine_render::skins`; it stays beside the
+//! renderer's constructor until that moves (8b-2d-iv).
 
 pub use bad_engine_render::arena;
 /// What a real world asks of the arena, measured without a GPU: the

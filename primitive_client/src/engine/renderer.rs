@@ -2304,39 +2304,11 @@ pub(crate) fn hand_reads_the_sun(own_figure_casts: bool) -> bool {
 /// player whatever they have the slider on.
 pub(crate) const HAND_FOV_Y: f32 = 70.0 * std::f32::consts::PI / 180.0;
 
-/// The picture other players wear, as a bind group ready for the actor
-/// pass.
-///
-/// ## Why this is not in the block atlas
-///
-/// The block array is capped at 256 layers by the oldest card this game
-/// supports, and a terrain vertex addresses a layer in eight bits. A
-/// player needs a *face*: eyes on the front of the head, hair on the
-/// sides and the back, a tunic on the chest and bare skin on the
-/// forearms. On the terrain path that is one whole picture per face --
-/// ten layers of a budget with sixty left in it -- and it still could
-/// not put an eye anywhere but in the middle of a face, because a
-/// terrain vertex carries its texture coordinate in two bits.
-///
-/// One sheet with real UVs costs zero atlas layers and one binding, and
-/// the actor pass already had a shader of its own. What it costs is a
-/// second texture path, which is why it is one small function and not a
-/// system: load a picture, make its mips, hand it over.
-///
-/// ## Mips are made here, on the processor
-///
-/// A skin seen from thirty metres is a dozen pixels tall, and without a
-/// mip chain that is a field of sparkling noise -- the same shimmer
-/// `crisp_uv` and the anisotropic sampler exist to remove from terrain.
-/// Built with a box filter on the CPU because there are eleven of them
-/// at 64x32 and doing it on the GPU would mean a blit pipeline and a
-/// pass, for a picture that is loaded once.
-///
-/// The cost is that a deep mip blends across the boundaries between the
-/// rectangles of the net -- the arm's front bleeds into its side. That
-/// only happens at the levels where the whole figure is a few pixels
-/// across, where the alternative is the sparkle, and it is the same
-/// trade every atlas in the game makes.
+/// The pictures other players wear, as a bind group ready for the actor
+/// pass: this game's files, read here, handed to Bad Engine's
+/// `skins::bind_group` (since step 8b-2d-i), which fits them to one size,
+/// makes their mips and binds them beside the atlas -- see it for why a
+/// figure is not in the block atlas and why the mips are made on the CPU.
 fn player_skin(
     device: &wgpu::Device,
     queue: &wgpu::Queue,
@@ -2372,78 +2344,7 @@ fn player_skin(
                 })
         })
         .collect();
-    // One size for the array: the first picture's, and any other drawn to
-    // another size by a resource pack is fitted to it rather than refused.
-    let (width, height) = (pictures[0].width().max(1), pictures[0].height().max(1));
-    let pictures: Vec<image::RgbaImage> = pictures
-        .into_iter()
-        .map(|picture| {
-            if picture.dimensions() == (width, height) {
-                picture
-            } else {
-                image::imageops::resize(&picture, width, height, image::imageops::FilterType::Nearest)
-            }
-        })
-        .collect();
-    let mip_level_count = 32 - width.max(height).leading_zeros();
-    let texture = device.create_texture(&wgpu::TextureDescriptor {
-        label: Some("player skins"),
-        size: wgpu::Extent3d { width, height, depth_or_array_layers: pictures.len() as u32 },
-        mip_level_count,
-        sample_count: 1,
-        dimension: wgpu::TextureDimension::D2,
-        format: wgpu::TextureFormat::Rgba8UnormSrgb,
-        usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
-        view_formats: &[],
-    });
-
-    for (layer, picture) in pictures.into_iter().enumerate() {
-        let mut level = picture;
-        for mip in 0..mip_level_count {
-            queue.write_texture(
-                wgpu::ImageCopyTexture {
-                    texture: &texture,
-                    mip_level: mip,
-                    origin: wgpu::Origin3d { x: 0, y: 0, z: layer as u32 },
-                    aspect: wgpu::TextureAspect::All,
-                },
-                &level,
-                wgpu::ImageDataLayout {
-                    offset: 0,
-                    bytes_per_row: Some(level.width() * 4),
-                    rows_per_image: Some(level.height()),
-                },
-                wgpu::Extent3d { width: level.width(), height: level.height(), depth_or_array_layers: 1 },
-            );
-            if mip + 1 < mip_level_count {
-                level = image::imageops::resize(
-                    &level,
-                    (level.width() / 2).max(1),
-                    (level.height() / 2).max(1),
-                    image::imageops::FilterType::Triangle,
-                );
-            }
-        }
-    }
-
-    let view = texture.create_view(&wgpu::TextureViewDescriptor {
-        label: Some("player skin view"),
-        // Arrayed, with one layer, so this can share the chunk pass's
-        // bind group layout -- and so a second skin is a layer rather
-        // than a second binding.
-        dimension: Some(wgpu::TextureViewDimension::D2Array),
-        ..Default::default()
-    });
-
-    // The skins in every one of the atlas's slots when the atlas is split:
-    // the layout is shared, so the group has to fill it, and a skin is read
-    // at a layer under nine, which is always in the first array.
-    let views = vec![&view; atlas.arrays as usize];
-    device.create_bind_group(&wgpu::BindGroupDescriptor {
-        label: Some("player skin bind group"),
-        layout,
-        entries: &atlas.bind_entries(&views, sampler),
-    })
+    bad_engine_render::skins::bind_group(device, queue, pictures, sampler, layout, atlas)
 }
 
 impl GraphicsState {
@@ -2924,11 +2825,11 @@ impl GraphicsState {
         let cloud_layouts = crate::engine::clouds::CloudLayouts::new(&device, &globals_bind_group_layout, &cloud_layout);
         let volume = crate::engine::clouds::path_for(lighting, backend) == crate::engine::clouds::CloudPath::Volume;
         let cloud_volume = volume.then(|| {
-            crate::engine::clouds::CloudVolume::new(
+            crate::engine::clouds::volume(
                 &device,
                 &cloud_layouts,
                 (config.width, config.height),
-                crate::engine::clouds::CloudVolume::gathers(),
+                crate::engine::clouds::gathers(),
                 lighting,
             )
         });
@@ -4560,11 +4461,11 @@ impl GraphicsState {
     fn rebuild_cloud_volume(&mut self) {
         let volume = self.cloud_path() == crate::engine::clouds::CloudPath::Volume;
         self.cloud_volume = volume.then(|| {
-            crate::engine::clouds::CloudVolume::new(
+            crate::engine::clouds::volume(
                 &self.device,
                 &self.cloud_layouts,
                 (self.config.width, self.config.height),
-                crate::engine::clouds::CloudVolume::gathers(),
+                crate::engine::clouds::gathers(),
                 self.lighting,
             )
         });
