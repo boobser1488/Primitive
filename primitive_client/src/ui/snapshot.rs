@@ -3019,7 +3019,7 @@ fn through_the_card(
     });
     // The map's array, which the shader declares whether or not anything
     // on this screen samples it.
-    let map_paper = crate::engine::map_paper::MapPaper::new(device, queue);
+    let map_paper = crate::engine::map_paper::paper(device, queue);
     let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
         label: None,
         bind_group_layouts: &[&globals_layout, &texture_layout, &map_paper.layout],

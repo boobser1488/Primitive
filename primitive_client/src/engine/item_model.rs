@@ -97,39 +97,11 @@ pub fn spear_scale(model: &ItemModel) -> f32 {
 /// cutoff the shader uses, so what is modelled and what is drawn agree.
 const ALPHA_CUTOFF: u8 = 128;
 
-/// One vertex of an item model.
-///
-/// Its own format rather than the terrain's, because the terrain vertex
-/// packs its texture coordinates into two bits -- block faces are mapped
-/// corner to corner, so they only ever need zero and one. A sprite quad
-/// covers some arbitrary rectangle of its texture and needs the real
-/// numbers.
-#[repr(C)]
-#[derive(Copy, Clone, Debug, bytemuck::Pod, bytemuck::Zeroable)]
-pub struct ItemVertex {
-    pub position: [f32; 3],
-    pub uv: [f32; 2],
-    /// Texture layer in the top half, the light word in the bottom --
-    /// the same light word the terrain uses, so `shade` in the shader
-    /// needs no second version.
-    pub packed: u32,
-}
-
-impl ItemVertex {
-    pub const ATTRS: [wgpu::VertexAttribute; 3] = wgpu::vertex_attr_array![
-        0 => Float32x3,
-        1 => Float32x2,
-        2 => Uint32,
-    ];
-
-    pub fn layout() -> wgpu::VertexBufferLayout<'static> {
-        wgpu::VertexBufferLayout {
-            array_stride: std::mem::size_of::<ItemVertex>() as wgpu::BufferAddress,
-            step_mode: wgpu::VertexStepMode::Vertex,
-            attributes: &Self::ATTRS,
-        }
-    }
-}
+// **The item model's vertex is Bad Engine's** (`bad_engine_render::vertex`,
+// plan step 8b-2d-ii): the renderer's item pipelines read it, the way the
+// figure's and the hand's are the engine's. The models that fill it -- a
+// picture given thickness, a bow taken apart -- are all still here.
+pub use bad_engine_render::vertex::ItemVertex;
 
 /// **A bow taken apart, so its string can be drawn back.**
 ///

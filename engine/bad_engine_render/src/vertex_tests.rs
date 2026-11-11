@@ -24,6 +24,7 @@ fn every_format_s_attributes_tile_its_struct_without_a_gap_or_an_overlap() {
     tiles("ActorVertex", &ActorVertex::ATTRS, std::mem::size_of::<ActorVertex>());
     tiles("HandVertex", &HandVertex::ATTRS, std::mem::size_of::<HandVertex>());
     tiles("OverlayVertex", &OVERLAY_ATTRS, std::mem::size_of::<OverlayVertex>());
+    tiles("ItemVertex", &ItemVertex::ATTRS, std::mem::size_of::<ItemVertex>());
     assert_eq!(ActorVertex::layout().array_stride, std::mem::size_of::<ActorVertex>() as u64);
     assert_eq!(HandVertex::layout().array_stride, std::mem::size_of::<HandVertex>() as u64);
 }

@@ -25,6 +25,10 @@
 //! | `lighting`   | the lighting step a frame's shaders are compiled at, and the rewrite of their switch lines |
 //! | `clouds`     | the cloud layer marched as a volume, its noise, its pipelines and the picture laid over the sky |
 //! | `skins`      | the pictures a figure can wear, as one mip-mapped texture array |
+//! | `dynamic_mesh` | geometry rewritten every frame into buffers that persist |
+//! | `outline`    | one thin line round the silhouette of what the crosshair is on, by the stencil |
+//! | `shine`      | ice and worked metal mirroring the water's copy of the screen, by Fresnel |
+//! | `map_paper`  | a map's paper, ink and tiles as one array with its two samplers |
 //! | `shadow`     | the sun's shadow picture as numbers: where it stands, how it steps with the sun, when and where it is retaken, the near picture |
 //! | `globals`    | the frame's one uniform block, which every pass reads |
 //! | `wgsl`       | a shader specialised by text: a block between markers swapped, a named value written over |
@@ -65,6 +69,7 @@ pub mod camera;
 pub mod capture;
 pub mod clouds;
 pub mod device;
+pub mod dynamic_mesh;
 pub mod frustum;
 pub mod globals;
 pub mod gpu_timing;
@@ -72,9 +77,12 @@ pub mod grade;
 pub mod haze;
 pub mod lamp_shadow;
 pub mod lighting;
+pub mod map_paper;
 pub mod mod_pass;
+pub mod outline;
 pub mod sections;
 pub mod shadow;
+pub mod shine;
 pub mod sky;
 pub mod sky_shader;
 pub mod skins;
