@@ -26,8 +26,17 @@ terrain, and decide nothing about the game.
   owner out. What a name is filed under and how a file reaches the disk
   are handed in by the game (`Keeping`).
 
+- `store`: the authority's chunks -- a cache over 32 shards with an LRU,
+  the edits kept apart from the generated terrain (so an evicted chunk is
+  made again byte for byte, and a save is the edits alone), a journal that
+  tells a cache worked out from the blocks whether it is stale, and one
+  door every write comes through: a cell compared and written under one
+  lock, several cells all or nothing. Beside each chunk it keeps whatever
+  the game hands it; it never generates a chunk itself.
+
 What a tick does, what a clock reading is sent as, the world a chunk is
-generated from, and the ids players are filed under are the game's.
+generated from, what a block means, and the ids players are filed under
+are the game's.
 
 **This crate was written by an AI (Claude, by Anthropic) at its author's
 direction.** No human has independently reviewed the code. It runs a game
