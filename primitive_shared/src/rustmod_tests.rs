@@ -232,12 +232,15 @@ fn the_mods_range_is_past_every_block_the_game_has() {
 /// Engine step 4 and `LightMap` in `bad_engine_voxel` since step 6, and the
 /// build script hashes only this crate's `src/`: unfolded, a field added to
 /// a chunk or a light map would leave the number a mod is checked by where
-/// it was. The core first and the light after it, in the order they moved.
+/// it was. The core first and the light after it, in the order they moved,
+/// and the door (`bad_engine_net`, step 10a-ii) after them: `secure`'s
+/// `ServerKey` and sealed halves are handed out under this crate's names.
 #[test]
 fn the_shared_fingerprint_folds_in_the_engine_core() {
     assert_ne!(FINGERPRINT, hex(env!("PRIMITIVE_ABI_FINGERPRINT")), "the engine core was not folded in");
     let with_core = fold(hex(env!("PRIMITIVE_ABI_FINGERPRINT")), bad_engine_core::FINGERPRINT);
-    assert_eq!(FINGERPRINT, fold(with_core, bad_engine_voxel::FINGERPRINT));
+    let with_light = fold(with_core, bad_engine_voxel::FINGERPRINT);
+    assert_eq!(FINGERPRINT, fold(with_light, bad_engine_net::FINGERPRINT));
     assert_eq!(STAMP_LAYOUT, 1, "the stamp's own layout is frozen; folding is how it carries more");
 }
 
