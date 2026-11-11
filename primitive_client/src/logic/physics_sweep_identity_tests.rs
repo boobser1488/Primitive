@@ -81,6 +81,18 @@ fn partial_blocks() -> Vec<primitive_shared::types::BlockId> {
         // ...and every garment in a dye (`dye`): six new ids a woollen or
         // cloth garment, each set down as the undyed one already here.
         .filter(|&id| primitive_shared::dye::dye_of(id).is_none())
+        // ...and the churn, the spit and what they make (ids 990 to 995,
+        // `churn`, `spit`), and a pit kiln's second tier of pottery
+        // (`pit::PIT_UPPER`, the pieces five to eight): the same reason
+        // again -- new ids strewed a different world and moved all three
+        // numbers with nothing in the collider moved. The churn and the
+        // spit are held to their drawings by
+        // `every_model_is_walked_into_where_it_is_drawn`.
+        .filter(|&id| {
+            use primitive_shared::types as t;
+            !(990..=995).contains(&t::block_kind(id))
+                && !(t::block_kind(id) == t::BLOCK_PIT_KILN && id & primitive_shared::pit::PIT_UPPER != 0)
+        })
         .filter(|&id| {
             use primitive_shared::mortar as m;
             use primitive_shared::types as t;

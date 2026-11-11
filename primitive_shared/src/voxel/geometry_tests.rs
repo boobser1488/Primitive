@@ -821,6 +821,14 @@ fn what_can_be_stepped_over_is_a_short_and_deliberate_list() {
             // a wall a whole cell high round a bowl that is knee high.
             "mortar_bowl",
             "mortar_loaded",
+            // ...and a spit, which stands in a campfire's own cell and is
+            // the campfire's step and no higher: its pole lies seven
+            // sixteenths up (`geometry::model_top`), its forked sticks
+            // outside the ring and not solid (`mesh::spit_block`). A fire
+            // with a spit over it walling a player in where the bare fire
+            // is stepped over would be the hearth turned into a fence.
+            "spit",
+            "spit_loaded",
             // ...and a pit's cover, which has to be walked onto as if it
             // were the ground round it -- that is the trap (`pitfall`) --
             // and a salt pan, a tray on the shore stepped into to fill it.
