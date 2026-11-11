@@ -654,7 +654,7 @@ impl<'a> Rig<'a> {
                 quality,
                 look: pipelines(
                     device,
-                    (&quality.specialise(include_str!("shader.wgsl")), &quality.specialise(include_str!("sky.wgsl"))),
+                    (&quality.specialise(include_str!("shader.wgsl")), &quality.specialise(crate::engine::sky::wgsl())),
                     (&terrain_layout, &sky_layout),
                     samples,
                 ),
@@ -693,7 +693,7 @@ impl<'a> Rig<'a> {
                 .map(|&(name, file, from, to)| {
                     let mut sources = [
                         Quality::Balanced.specialise(include_str!("shader.wgsl")).replace("\r\n", "\n"),
-                        Quality::Balanced.specialise(include_str!("sky.wgsl")).replace("\r\n", "\n"),
+                        Quality::Balanced.specialise(crate::engine::sky::wgsl()).replace("\r\n", "\n"),
                     ];
                     assert!(sources[file].contains(from), "{name}: `{from}` is no longer in the shader");
                     sources[file] = if from == crate::engine::opt::WATER_LID_START {

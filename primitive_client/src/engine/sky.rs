@@ -12,8 +12,15 @@
 //! onto a clock somebody set, and the sun's and the moon's circle). What is
 //! here is what has a colour, a weather or a calendar in it: this game's
 //! blues and oranges, how dark a storm is, how the moon's phase lights the
-//! night, the bolt, the cloud deck's drift with the raft's wind -- and the
-//! sky's WGSL, which is a look.
+//! night, the bolt, the cloud deck's drift with the raft's wind -- and what
+//! this game writes into the sky's WGSL ([`wgsl`]).
+//!
+//! **The sky's shader is the engine's** since step 8b-2b
+//! (`bad_engine_render::sky_shader`, `sky.wgsl` moved there with `git mv`).
+//! It ships a plain-disc moon and no grade; this game hands it its moon's
+//! face ([`MOON_ROWS`], art) and its colour grade (the block of
+//! `shader.wgsl`), and the text that comes back differs from the file this
+//! game used to keep only in comments -- checked line by line when it moved.
 //!
 //! Only the sun *direction* and *strength* change here. The per-block
 //! light levels baked into the chunk meshes never move, so a full
@@ -21,6 +28,37 @@
 //! `max(skylight × daylight, blocklight)` per fragment.
 
 use glam::Vec3;
+use std::sync::OnceLock;
+
+/// The moon's face, sixteen pixels a row, two bits a pixel (0 the darkest
+/// sea, 3 a bright crater), the leftmost pixel lowest. The picture, in a
+/// form a person can read and redraw, is `engine::moon_face::PICTURE`, and
+/// `the_shader_carries_this_picture` holds these words to it -- through
+/// [`wgsl`], so what is held is what the sky draws.
+///
+/// Packed here rather than read off the picture at startup, as it was
+/// packed into the shader before: sixteen words that never change, and
+/// the picture module is a test's.
+pub const MOON_ROWS: [u32; 16] = [
+    0xaaaaaaaa, 0xaaa556aa, 0xaa4a006a, 0xaa020016, 0xa1080006, 0x880a4006, 0xa801a402, 0xa406b902, 0x9066a402, 0xa06aa40a,
+    0xa4a4681a, 0xaa90681a, 0xaaaaa96a, 0xaaaaeaaa, 0xaaaaaaaa, 0xaaaaaaaa,
+];
+
+/// **The sky's WGSL as this game draws it**: the engine's `sky.wgsl` with
+/// this game's moon and grade written in. Every pipeline over the sky, and
+/// every test that reads the sky's text, takes it from here -- one text, so
+/// a test cannot pass on a sky the game does not draw.
+///
+/// Built once: a splice and a line rewritten over 115 kilobytes, at the
+/// first call; the lighting step and the switches are rewritten on top of
+/// it where each pipeline is made, as they were over the file.
+pub fn wgsl() -> &'static str {
+    static TEXT: OnceLock<String> = OnceLock::new();
+    TEXT.get_or_init(|| {
+        let grade = bad_engine_render::grade::shared_block("shader.wgsl", include_str!("shader.wgsl"));
+        bad_engine_render::sky_shader::SkyLook { grade: Some(&grade), moon_rows: Some(MOON_ROWS) }.wgsl()
+    })
+}
 
 /// How much light there is with the sun below the horizon.
 ///

@@ -400,89 +400,11 @@ impl Default for FrameParams {
     }
 }
 
-#[repr(C)]
-#[derive(Copy, Clone, bytemuck::Pod, bytemuck::Zeroable)]
-struct Globals {
-    view_proj: [[f32; 4]; 4],
-    camera_pos: [f32; 4],
-    sun: [f32; 4],
-    fog_color: [f32; 4],
-    fog_params: [f32; 4],
-    extra: [f32; 4],
-    /// x: texture resolution in texels. The terrain shader needs it to
-    /// snap UVs to texel centres -- see `crisp_uv` in shader.wgsl.
-    texture_params: [f32; 4],
-    /// Turns a clip-space point back into a world-space direction. The
-    /// sky pass rests on it entirely: it draws one triangle over the
-    /// screen and has to ask, per pixel, which way that pixel looks.
-    inv_view_proj: [[f32; 4]; 4],
-    /// x: time of day 0..1, y: how cloudy, z: seconds since start,
-    /// w: how overcast the weather has made it.
-    sky_params: [f32; 4],
-    /// Where the frame's origin is in the world. See
-    /// `FrameParams::render_origin`.
-    ///
-    /// Only the cloud layer reads it, and it has to: everything else is
-    /// happier not knowing where it is, but a cloud has to stay over the
-    /// same field as the origin moves under it, and that means adding
-    /// the two back together.
-    render_origin: [f32; 4],
-    /// View space straight to clip space, for the first-person hand --
-    /// which is the one thing in the frame that is not in the world and
-    /// so has no business going through `view_proj`. See `vs_held` in
-    /// shader.wgsl.
-    hand_view_proj: [[f32; 4]; 4],
-    /// The one animated run in the texture array: x = its first layer,
-    /// y = frames per sheet, z = frames per second, w = how many layers
-    /// the whole run is.
-    ///
-    /// **Appended at the end on purpose.** A uniform block is an offset
-    /// table, so a field added in the middle moves everything after it
-    /// in every shader that declares one -- which is a bug that compiles
-    /// and draws nonsense. See the `every_shader_reads_the_same_globals`
-    /// test, which exists because that happened.
-    anim: [f32; 4],
-    /// The colour of the direct light, and of the sky that fills its
-    /// shadows. Appended at the end, for the reason `anim` above says.
-    sun_color: [f32; 4],
-    fill_color: [f32; 4],
-    /// The sun's shadow map, as `engine::shadow::LightView::globals`
-    /// hands it over, or zeroes on a frame that drew none -- which no
-    /// shader reads, because the entry points that would are not bound
-    /// on such a frame. Appended, for the reason `anim` gives.
-    shadow_view_proj: [[f32; 4]; 4],
-    shadow_params: [f32; 4],
-    shadow_bias: [f32; 4],
-    /// The sunset toward the sun and the halo round it, as
-    /// `FrameParams::horizon_glow` and `sun_haze` carry them. Zero on a
-    /// Simple frame, where no shader that reads them is compiled in.
-    /// Appended, for the reason `anim` gives.
-    horizon_glow: [f32; 4],
-    sun_haze: [f32; 4],
-    /// The sun's compass bearing, flat and unit length -- see `glow_dir`.
-    ///
-    /// **y and w carry the cloud deck's drift** (`FrameParams::cloud_drift`),
-    /// because a bearing on the ground has no height and no fourth part, and
-    /// the two slots were zeroes nothing read. Rejected: a new field at the
-    /// end, which is a line in every shader that declares the block (see
-    /// `anim`) for two numbers only the sky pass wants.
-    glow_dir: [f32; 4],
-    /// The moon, as `FrameParams::moon` carries it. Appended, for the reason
-    /// `anim` gives.
-    moon: [f32; 4],
-    /// x: how much of the weather's rain has reached the ground, 0..1
-    /// (`FrameParams::rain`); y: the curve of a planet's horizon
-    /// (`FrameParams::curvature`); z..w spare. Appended, for the reason
-    /// `anim` gives.
-    weather: [f32; 4],
-    /// The wind in the grass and the edge of the turf's blades, two rows:
-    /// see `sway::Breeze::uniform`. Appended, for the reason `anim` gives.
-    breeze: [[f32; 4]; 2],
-    /// The night sky, as `FrameParams::stars` carries it: three rows that
-    /// turn a direction into the sky's frame, and the moon's light. Only
-    /// the sky pass reads it. Appended, for the reason `anim` gives.
-    stars: [[f32; 4]; 4],
-}
+// The frame's one uniform block is Bad Engine's since step 8b-2b
+// (`bad_engine_render::globals`): its WGSL twin is in the engine's
+// `sky.wgsl`, and a block and its twin belong in one crate. This file
+// fills it, as it always did.
+use bad_engine_render::globals::Globals;
 
 /// The sun's compass bearing for `glow_lobe`: toward the sun, flattened
 /// onto the ground and made unit length, in `x` and `z`.
@@ -851,7 +773,7 @@ impl LookPipelines {
         // The sky. Only the globals bind group -- it samples nothing.
         let sky_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("sky shader"),
-            source: wgpu::ShaderSource::Wgsl(crate::engine::opt::graded(lighting.specialise(include_str!("sky.wgsl")))),
+            source: wgpu::ShaderSource::Wgsl(crate::engine::opt::graded(lighting.specialise(crate::engine::sky::wgsl()))),
         });
         // The deck inside the sky's own pass, or the clear sky with the
         // volume's picture laid over it. One entry point a path, so the

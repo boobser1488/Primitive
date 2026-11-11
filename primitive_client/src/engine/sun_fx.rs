@@ -104,7 +104,7 @@ impl SunFxGpu {
             globals,
             clouds,
             level,
-            &crate::engine::clouds::specialise(include_str!("sky.wgsl"), cloud_path),
+            &crate::engine::clouds::specialise(crate::engine::sky::wgsl(), cloud_path),
         ))
     }
 }

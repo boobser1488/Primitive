@@ -7,7 +7,7 @@ use glam::Vec3;
 fn every_shader_that_writes_the_world_grades_it_the_same_way() {
     let terrain = block("shader.wgsl", include_str!("shader.wgsl"));
     assert!(terrain.contains("fn grade("), "the shared block lost its function");
-    assert_eq!(terrain, block("sky.wgsl", include_str!("sky.wgsl")), "the sky grades differently from the terrain");
+    assert_eq!(terrain, block("sky.wgsl", crate::engine::sky::wgsl()), "the sky grades differently from the terrain");
     assert_eq!(
         terrain,
         block("particles.wgsl", include_str!("particles.wgsl")),
@@ -33,7 +33,7 @@ fn the_world_s_colour_is_graded_as_it_leaves_each_shader_and_nowhere_else() {
     );
     assert_eq!(lit.matches("grade(").count(), 1, "the terrain grades twice");
     assert!(body(&terrain, "fn outline_colour(").contains("grade(lit)"), "the outline is not graded");
-    let sky = include_str!("sky.wgsl").replace("\r\n", "\n");
+    let sky = crate::engine::sky::wgsl().replace("\r\n", "\n");
     assert!(body(&sky, "fn fs_sky(").trim_end().ends_with("return vec4<f32>(grade(sky_in(dir)), 1.0);"));
     // The sky's colour itself is ungraded, and so is the water's picture of
     // it (`fs_sky_dome`): the terrain grades the lid that mirrors it, and a

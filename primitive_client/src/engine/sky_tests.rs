@@ -680,7 +680,7 @@ fn the_clouds_run_with_the_wind_and_faster_in_a_storm_than_on_a_fair_day() {
 /// does not run in CI. `sky_repro` has the pictures.
 #[test]
 fn rain_clouds_are_darker_and_cover_more_of_the_sky_than_fair_ones() {
-    let source = include_str!("sky.wgsl").replace("\r\n", "\n");
+    let source = crate::engine::sky::wgsl().replace("\r\n", "\n");
     let luma = |v: &str| {
         let parts: Vec<f32> = v.split(',').map(|p| p.trim().parse::<f32>().expect("a number")).collect();
         0.2126 * parts[0] + 0.7152 * parts[1] + 0.0722 * parts[2]
@@ -790,7 +790,7 @@ fn the_small_sky_is_enlarged_in_flat_squares_and_not_in_ramps() {
 /// source so the two cannot drift apart.
 #[test]
 fn a_night_cloud_is_a_little_lighter_than_the_night_sky() {
-    let source = include_str!("sky.wgsl").replace("\r\n", "\n");
+    let source = crate::engine::sky::wgsl().replace("\r\n", "\n");
     assert!(
         source.contains("cloud = cloud * min(air / CLOUD_DARK_BELOW, 1.0);"),
         "the cloud no longer dims with the air after dark"

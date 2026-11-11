@@ -43,7 +43,7 @@ fn chunk_shader_compiles_at_every_lighting_step() {
 
 #[test]
 fn sky_shader_compiles() {
-    validate("sky.wgsl", include_str!("../src/engine/sky.wgsl"));
+    validate("sky.wgsl", primitive::engine::sky::wgsl());
 }
 
 #[test]
@@ -56,7 +56,7 @@ fn sky_blit_shader_compiles() {
 /// would mean it had grown one without anyone saying so.
 #[test]
 fn the_sky_needs_no_vertex_buffer() {
-    let source = include_str!("../src/engine/sky.wgsl");
+    let source = primitive::engine::sky::wgsl();
     let module = naga::front::wgsl::parse_str(source).expect("sky shader should parse");
     let vertex = module
         .entry_points
@@ -380,7 +380,7 @@ fn every_shader_reads_the_same_globals() {
     // now and read its block.
     let sources: Vec<(&str, &str)> = vec![
         ("shader.wgsl", include_str!("../src/engine/shader.wgsl")),
-        ("sky.wgsl", include_str!("../src/engine/sky.wgsl")),
+        ("sky.wgsl", primitive::engine::sky::wgsl()),
     ];
 
     // The longest declaration is the reference: it is the only one that

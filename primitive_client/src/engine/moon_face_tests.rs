@@ -10,7 +10,7 @@ fn every_row_of_the_picture_is_sixteen_pixels() {
 
 #[test]
 fn the_shader_carries_this_picture() {
-    let source = include_str!("sky.wgsl");
+    let source = crate::engine::sky::wgsl();
     let list = source
         .split("MOON_ROWS: array<u32, 16> = array<u32, 16>(")
         .nth(1)
@@ -26,14 +26,14 @@ fn the_shader_carries_this_picture() {
     assert_eq!(
         shader,
         wanted.to_vec(),
-        "the shader's moon is not the picture; paste these in:\n{}",
-        wanted.iter().map(|r| format!("0x{r:08x}u")).collect::<Vec<_>>().join(", ")
+        "the shader's moon is not the picture; paste these into `engine::sky::MOON_ROWS`:\n{}",
+        wanted.iter().map(|r| format!("0x{r:08x}")).collect::<Vec<_>>().join(", ")
     );
 }
 
 #[test]
 fn the_shader_shades_the_face_with_these_numbers() {
-    let source = include_str!("sky.wgsl");
+    let source = crate::engine::sky::wgsl();
     for line in [
         format!("const MOON_TERMINATOR: f32 = {TERMINATOR:?};"),
         format!("const MOON_EDGE: f32 = {EDGE:?};"),

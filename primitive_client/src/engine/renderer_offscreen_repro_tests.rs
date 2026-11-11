@@ -11128,7 +11128,7 @@ pub(crate) fn draw_scene_in_water(
                 .ok()
                 .map(|path| std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("DRAW_SCENE_SKY_FROM={path}: {e}")))
         })
-        .unwrap_or_else(|| include_str!("sky.wgsl").to_string());
+        .unwrap_or_else(|| crate::engine::sky::wgsl().to_string());
     // A sky from before the volume has no volume to draw.
     let cloud_path = if sky_text.contains("fn fs_sky_volume(") {
         use crate::engine::clouds::CloudPath;

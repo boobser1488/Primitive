@@ -10,7 +10,11 @@ use crate::engine::texture::TextureManager;
 use crate::settings::ClientSettings;
 use glam::DVec3;
 
-const SKY: &str = include_str!("sky.wgsl");
+// The sky as the game draws it: the engine's `sky.wgsl` with this game's
+// look written in (`engine::sky::wgsl`).
+fn sky_text() -> &'static str {
+    crate::engine::sky::wgsl()
+}
 
 fn body<'a>(source: &'a str, head: &str) -> &'a str {
     source.split(head).nth(1).unwrap_or_else(|| panic!("sky.wgsl has no `{head}`")).split("\n}\n").next().unwrap()
@@ -71,10 +75,10 @@ fn high_marches_the_clouds_at_a_third_and_the_steps_under_it_at_a_quarter() {
 /// deck does not have still hides the flare.
 #[test]
 fn the_sky_and_the_glare_march_the_same_cloud() {
-    assert_eq!(specialise(SKY, CloudPath::Flat), SKY);
-    let volume = specialise(SKY, CloudPath::Volume);
+    assert_eq!(specialise(sky_text(), CloudPath::Flat), sky_text());
+    let volume = specialise(sky_text(), CloudPath::Volume);
     assert!(volume.contains("const CLOUD_VOLUME: u32 = 1u;"));
-    let source = SKY.replace("\r\n", "\n");
+    let source = sky_text().replace("\r\n", "\n");
     assert!(body(&source, "fn cloud_cover(").contains("volume_cover(dir)"), "the glare no longer asks the volume");
     assert!(body(&source, "fn volume_cover(").contains("cloud_density("), "the glare's volume is not the sky's");
     assert!(body(&source, "fn cloud_march(").contains("cloud_density("), "the sky's march is not through cloud_density");
@@ -90,7 +94,7 @@ fn the_sky_and_the_glare_march_the_same_cloud() {
 /// back without this going red.
 #[test]
 fn the_deck_is_drawn_from_a_smooth_field_and_not_a_grid() {
-    let source = SKY.replace("\r\n", "\n");
+    let source = sky_text().replace("\r\n", "\n");
     assert!(!source.contains("CLOUD_PIXEL"), "the cloud grid is back");
     assert!(!source.contains("floor(shadow * 3.0"), "the deck's shade is rounded to tones again");
     assert!(!source.contains("cloud_field(at * 2.1"), "the deck is warped again");
@@ -744,7 +748,7 @@ fn at_high_light_a_cloud_s_rim_is_marched_at_the_frame_s_size_and_not_stretched(
         return;
     };
     let line = "const CLOUD_RIM_STEP: u32 = 2u;";
-    assert_eq!(SKY.matches(line).count(), 1, "sky.wgsl no longer carries `{line}`");
+    assert_eq!(sky_text().matches(line).count(), 1, "sky.wgsl no longer carries `{line}`");
     let size = (512, 288);
     let eye = DVec3::new(0.5, 90.0, 0.5);
     let sky = Sky::new(0.5, 900.0);
@@ -752,7 +756,7 @@ fn at_high_light_a_cloud_s_rim_is_marched_at_the_frame_s_size_and_not_stretched(
     let scale = march_scale_for(Quality::High);
     let full = run(&rig, &sky, eye, &[look], size, false, 1).pop().unwrap();
     let rimmed = run(&rig, &sky, eye, &[look], size, false, scale).pop().unwrap();
-    OFFSCREEN_SKY_SOURCE.with(|s| *s.borrow_mut() = Some(SKY.replacen(line, "const CLOUD_RIM_STEP: u32 = 3u;", 1)));
+    OFFSCREEN_SKY_SOURCE.with(|s| *s.borrow_mut() = Some(sky_text().replacen(line, "const CLOUD_RIM_STEP: u32 = 3u;", 1)));
     let stretched = run(&rig, &sky, eye, &[look], size, false, scale).pop().unwrap();
     OFFSCREEN_SKY_SOURCE.with(|s| *s.borrow_mut() = None);
     let (mut apart, mut left, mut rims) = (0.0f32, 0.0f32, 0usize);

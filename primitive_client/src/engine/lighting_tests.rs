@@ -13,7 +13,7 @@ fn simple_compiles_the_shader_it_always_compiled() {
 /// the setting would still move, and nothing would change.
 #[test]
 fn every_shader_carries_the_lighting_switch_exactly_once() {
-    for (name, source) in [("shader.wgsl", include_str!("shader.wgsl")), ("sky.wgsl", include_str!("sky.wgsl"))] {
+    for (name, source) in [("shader.wgsl", include_str!("shader.wgsl")), ("sky.wgsl", crate::engine::sky::wgsl())] {
         assert_eq!(source.matches(SWITCH).count(), 1, "{name} does not carry `{SWITCH}` exactly once");
         for quality in [Quality::Balanced, Quality::Vivid, Quality::High] {
             let compiled = quality.specialise(source);
@@ -40,7 +40,7 @@ fn the_sky_and_the_terrain_draw_the_same_horizon() {
         source[start..end].replace("\r\n", "\n")
     };
     let terrain = block("shader.wgsl", include_str!("shader.wgsl"));
-    let sky = block("sky.wgsl", include_str!("sky.wgsl"));
+    let sky = block("sky.wgsl", crate::engine::sky::wgsl());
     assert!(terrain.contains("fn glow_over("), "the shared block lost its function");
     assert_eq!(terrain, sky, "the sky and the terrain disagree about the horizon");
 }
@@ -122,8 +122,8 @@ fn only_the_vivid_step_compiles_the_vivid_touches_and_only_the_terrain_carries_t
         let compiled = quality.specialise(terrain);
         assert_eq!(compiled.contains(VIVID_ON), quality.is_vivid(), "{quality:?}");
     }
-    assert!(!include_str!("sky.wgsl").contains("const VIVID"), "the sky draws Vivid as Balanced");
-    let sky = Quality::Vivid.specialise(include_str!("sky.wgsl"));
+    assert!(!crate::engine::sky::wgsl().contains("const VIVID"), "the sky draws Vivid as Balanced");
+    let sky = Quality::Vivid.specialise(crate::engine::sky::wgsl());
     assert!(sky.contains("const LIGHTING: u32 = 1u;"));
 }
 

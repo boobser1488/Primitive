@@ -17,7 +17,7 @@ fn the_sky_picture_is_the_size_the_sky_shader_draws_it_at() {
     // and a picture of another size would be the sky squeezed round the
     // compass -- a cloud mirrored a quarter turn from where it is.
     let wanted = format!("vec2<f32>({:.1}, {:.1})", DOME_SIZE.0 as f32, DOME_SIZE.1 as f32);
-    assert_eq!(constant(include_str!("sky.wgsl"), "const DOME_SIZE"), wanted);
+    assert_eq!(constant(crate::engine::sky::wgsl(), "const DOME_SIZE"), wanted);
 }
 
 #[test]
