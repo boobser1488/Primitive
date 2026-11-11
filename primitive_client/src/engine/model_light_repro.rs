@@ -840,8 +840,8 @@ impl<'a> Rig<'a> {
         }
         let fires = self.fires.get();
         let mut lamps: crate::engine::lamp_shadow::LampUniform = if (light.is_some() && self.hard.get()) || (shadows && fires.is_some()) {
-            use crate::engine::lamp_shadow::{corner_for, FireShadows, Volume};
-            let volume = Volume::gather_for(corner_for(eye.as_dvec3()), self.plants.get(), |gx, gz, y0, column| {
+            use crate::engine::lamp_shadow::{corner_for, FireShadows};
+            let volume = crate::engine::lamp_shadow::gather_for(corner_for(eye.as_dvec3()), self.plants.get(), |gx, gz, y0, column| {
                 match world.chunks.column(gx, gz) {
                     Some(cells) => {
                         for (dy, slot) in column.iter_mut().enumerate() {

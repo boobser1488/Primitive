@@ -525,10 +525,10 @@ fn moving_casters_retake_the_picture_thirty_times_a_second_whatever_the_frame_ra
 /// to do as well.
 #[test]
 fn a_crown_stops_the_sun_whole_in_the_picture_wherever_it_does_in_the_volume() {
-    use crate::engine::lamp_shadow::{SunRay, Volume};
+    use crate::engine::lamp_shadow::SunRay;
     use primitive_shared::types::{BLOCK_AIR, BLOCK_LEAVES};
     // One layer of leaves across the volume, and a ray from under it.
-    let volume = Volume::gather([0, 0, 0], |_, _, y0, column| {
+    let volume = crate::engine::lamp_shadow::gather([0, 0, 0], |_, _, y0, column| {
         for (dy, slot) in column.iter_mut().enumerate() {
             *slot = if y0 + dy as i32 == 20 { BLOCK_LEAVES } else { BLOCK_AIR };
         }

@@ -12,7 +12,7 @@ fn a_fire() -> BlockId {
 
 /// A volume at the world's corner made from `block_at`.
 fn volume_of(block_at: impl Fn(i32, i32, i32) -> BlockId) -> Volume {
-    Volume::gather([0, 0, 0], |x, z, y0, out| {
+    crate::engine::lamp_shadow::gather([0, 0, 0], |x, z, y0, out| {
         for (dy, slot) in out.iter_mut().enumerate() {
             *slot = block_at(x, y0 + dy as i32, z);
         }
@@ -294,7 +294,7 @@ fn a_ray_past_a_workbench_is_handed_to_the_map_and_one_past_nothing_is_not() {
         faced(BLOCK_DRYING_RACK, Facing::East),
         faced(BLOCK_DOOR, Facing::West),
     ] {
-        let volume = Volume::gather([0, 0, 0], |x, z, _, column| {
+        let volume = crate::engine::lamp_shadow::gather([0, 0, 0], |x, z, _, column| {
             for (y, slot) in column.iter_mut().enumerate() {
                 *slot = match (x, y, z) {
                     (_, 0, _) => BLOCK_STONE,
@@ -372,7 +372,7 @@ fn the_walk_leaves_out_the_plants_the_map_leaves_out() {
         (PlantShadows::Trees, SunRay::Blocked, SunRay::OpenSky),
         (PlantShadows::All, SunRay::Blocked, SunRay::Unknown),
     ] {
-        let volume = Volume::gather_for([0, 0, 0], plants, |x, z, _, column| world(x, z, column));
+        let volume = crate::engine::lamp_shadow::gather_for([0, 0, 0], plants, |x, z, _, column| world(x, z, column));
         assert_eq!(volume.sun_ray(under_crown, up), crown, "{plants:?}: under a crown");
         assert_eq!(volume.sun_ray(under_tuft, up), tuft, "{plants:?}: under a tuft");
     }
@@ -437,7 +437,7 @@ fn every_cell_that_casts_stands_between_its_columns_floor_and_its_roof() {
     // A meadow with a crown floating ten blocks over it and a pillar
     // beside it: a column with a gap in the middle, which is the shape
     // the floor and the roof have to bracket.
-    let volume = Volume::gather([0, 0, 0], |gx, gz, y0, column| {
+    let volume = crate::engine::lamp_shadow::gather([0, 0, 0], |gx, gz, y0, column| {
         for (dy, slot) in column.iter_mut().enumerate() {
             let y = y0 + dy as i32;
             let crown = (20..=24).contains(&gx) && (20..=24).contains(&gz) && (14..=16).contains(&y);
@@ -498,7 +498,7 @@ fn what_a_volume_costs_to_fill() {
     let started = std::time::Instant::now();
     let rounds = 20;
     for _ in 0..rounds {
-        let volume = Volume::gather(min, |gx, gz, y0, out| match chunks.column(gx, gz) {
+        let volume = crate::engine::lamp_shadow::gather(min, |gx, gz, y0, out| match chunks.column(gx, gz) {
             Some(column) => {
                 for (dy, slot) in out.iter_mut().enumerate() {
                     *slot = column.block(y0 + dy as i32);

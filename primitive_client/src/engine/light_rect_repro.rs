@@ -235,14 +235,14 @@ fn a_step_with_a_fire_under_its_top_is_not_lit_along_its_edge() {
 #[test]
 #[ignore = "a tool: prints the fires' walk over the owner's snowfield"]
 fn the_walk_over_the_owners_snowfield() {
-    use crate::engine::lamp_shadow::{corner_for, Volume};
+    use crate::engine::lamp_shadow::corner_for;
     use primitive_shared::types::{block_layers, block_name, LAYERS_PER_BLOCK};
     let generator = owners_world();
     let centre = ChunkPos::from_global(FEET.0.floor() as i32, FEET.2.floor() as i32).0;
     let chunks = owners_chunks(&generator, centre, 3, false);
     let eye = glam::DVec3::new(f64::from(FEET.0), f64::from(FEET.1 + primitive_shared::geometry::EYE_HEIGHT), f64::from(FEET.2));
     let min = corner_for(eye);
-    let volume = Volume::gather_for(min, crate::engine::shadow::PlantShadows::Trees, |gx, gz, y0, column| match chunks.column(gx, gz) {
+    let volume = crate::engine::lamp_shadow::gather_for(min, crate::engine::shadow::PlantShadows::Trees, |gx, gz, y0, column| match chunks.column(gx, gz) {
         Some(cells) => {
             for (dy, slot) in column.iter_mut().enumerate() {
                 *slot = cells.block(y0 + dy as i32);

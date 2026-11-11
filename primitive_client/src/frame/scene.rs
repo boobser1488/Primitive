@@ -741,7 +741,7 @@ pub fn build(
     if let Some(min) = graphics.lamp_volume_wanted(camera.position) {
         // The plants as the player asked for their shadows,
         // so the walk and the map agree about a crown.
-        let volume = engine::lamp_shadow::Volume::gather_for(min, graphics.plant_shadows(), |gx, gz, y0, out| {
+        let volume = engine::lamp_shadow::gather_for(min, graphics.plant_shadows(), |gx, gz, y0, out| {
             match chunks.column(gx, gz) {
                 Some(column) => {
                     for (dy, slot) in out.iter_mut().enumerate() {

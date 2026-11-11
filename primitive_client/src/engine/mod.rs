@@ -62,7 +62,10 @@
 //! `bad_engine_render::shadow` and keeps the pictures, their caster
 //! pipelines and the switches) and the terrain vertex's layout
 //! (`bad_engine_render::vertex::TERRAIN_*`; `mesh::Vertex` and its bits stay
-//! until step 9a). The
+//! until step 9a). Step 8b-2c-ii took the fires' shadows' volume and
+//! uniform (`lamp_shadow` here re-exports `bad_engine_render::lamp_shadow`
+//! and keeps what each block is to the light, handed over as a classifier).
+//! The
 //! renderer, the shaders, the pictures and every switch that names what
 //! the game draws are still here (`docs/engine/bad_engine_plan.md`, step 5).
 //!
