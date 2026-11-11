@@ -21,6 +21,7 @@
 //! | `vertex`     | the vertex formats of a figure, the view model and the overlay, with the overlay's shader |
 //! | `grade`      | the colour grade on the CPU, read off a shader's shared block |
 //! | `sky_shader` | the sky's WGSL -- gradient, sun, moon, stars, deck and volume -- and the look a game writes into it |
+//! | `shadow`     | the sun's shadow picture as numbers: where it stands, how it steps with the sun, when and where it is retaken, the near picture |
 //! | `globals`    | the frame's one uniform block, which every pass reads |
 //! | `wgsl`       | a shader specialised by text: a block between markers swapped, a named value written over |
 //!
@@ -66,6 +67,7 @@ pub mod grade;
 pub mod haze;
 pub mod mod_pass;
 pub mod sections;
+pub mod shadow;
 pub mod sky;
 pub mod sky_shader;
 pub mod stars;

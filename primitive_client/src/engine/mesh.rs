@@ -889,16 +889,18 @@ pub fn pack_tint(temperature: f32, humidity: f32) -> u32 {
 // that crop taught still stands in `with_fine_uv`'s callers: a material is
 // cut and a picture with a feature in it is not (`animal_model::Skin::tiles`).
 
+// **The layout is Bad Engine's** (`bad_engine_render::vertex::TERRAIN_*`,
+// step 8b-2c): a pipeline over the terrain needs the stride and the
+// attributes, not what the bits mean, and the shadow's casters and the
+// mirror are built in the engine's half. This struct is the one that fills
+// it, and it may not grow or shrink without the engine's layout knowing.
+const _: () = assert!(std::mem::size_of::<Vertex>() as u64 == bad_engine_render::vertex::TERRAIN_STRIDE);
+
 impl Vertex {
     /// Location 2 is the per-draw chunk offset and belongs to the
     /// instance buffer, which is why the coordinate is location 3 rather
-    /// than filling the gap. Renumbering would have meant editing every
-    /// shader that reads the instance attribute for no gain.
-    pub const ATTRS: [wgpu::VertexAttribute; 3] = wgpu::vertex_attr_array![
-        0 => Float32x3,
-        1 => Uint32,
-        3 => Uint32,
-    ];
+    /// than filling the gap -- the engine's `TERRAIN_ATTRS`, which says why.
+    pub const ATTRS: [wgpu::VertexAttribute; 3] = bad_engine_render::vertex::TERRAIN_ATTRS;
 
     /// Builds a vertex from the four things the mesher actually knows.
     ///
@@ -1085,39 +1087,16 @@ impl Vertex {
     }
 
     pub fn layout() -> wgpu::VertexBufferLayout<'static> {
-        wgpu::VertexBufferLayout {
-            array_stride: std::mem::size_of::<Vertex>() as wgpu::BufferAddress,
-            step_mode: wgpu::VertexStepMode::Vertex,
-            attributes: &Self::ATTRS,
-        }
+        bad_engine_render::vertex::terrain_layout()
     }
 
     /// Where the chunk this vertex belongs to actually is, as one value
-    /// per draw rather than one per vertex.
-    ///
-    /// **This is what makes a vertex position a small number.** A vertex
-    /// used to carry its absolute place in the world, and an `f32` a
-    /// million blocks from the origin has about six centimetres between
-    /// one representable value and the next -- so out where players
-    /// actually go the mesh itself was quantised, block faces no longer
-    /// met, and the whole world shimmered as the camera moved. Now a
-    /// vertex says where it is *inside its chunk*, which is a number
-    /// between -1 and 17, and this says where the chunk is relative to
-    /// the camera. Both stay small, and small is exact.
-    ///
-    /// An instance attribute rather than a uniform because the terrain
-    /// is already one `draw_indexed` per chunk out of shared buffers:
-    /// the draw call selects the instance, so the offset costs one
-    /// buffer bind for the whole world and no extra state per chunk.
-    pub const INSTANCE_ATTRS: [wgpu::VertexAttribute; 1] =
-        wgpu::vertex_attr_array![2 => Float32x4];
+    /// per draw -- the engine's `TERRAIN_INSTANCE_ATTRS`, which says why
+    /// that is what keeps a vertex position a small, exact number.
+    pub const INSTANCE_ATTRS: [wgpu::VertexAttribute; 1] = bad_engine_render::vertex::TERRAIN_INSTANCE_ATTRS;
 
     pub fn instance_layout() -> wgpu::VertexBufferLayout<'static> {
-        wgpu::VertexBufferLayout {
-            array_stride: std::mem::size_of::<[f32; 4]>() as wgpu::BufferAddress,
-            step_mode: wgpu::VertexStepMode::Instance,
-            attributes: &Self::INSTANCE_ATTRS,
-        }
+        bad_engine_render::vertex::terrain_instance_layout()
     }
 }
 

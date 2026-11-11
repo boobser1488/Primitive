@@ -28,6 +28,17 @@ fn every_format_s_attributes_tile_its_struct_without_a_gap_or_an_overlap() {
     assert_eq!(HandVertex::layout().array_stride, std::mem::size_of::<HandVertex>() as u64);
 }
 
+/// The terrain's three attributes fill its twenty bytes without a gap, and
+/// skip location 2, which is the instance's chunk offset.
+#[test]
+fn the_terrain_vertex_is_twenty_bytes_and_leaves_location_two_to_the_chunk_offset() {
+    tiles("terrain", &TERRAIN_ATTRS, TERRAIN_STRIDE as usize);
+    assert_eq!(terrain_layout().array_stride, 20);
+    let locations: Vec<u32> = TERRAIN_ATTRS.iter().chain(TERRAIN_INSTANCE_ATTRS.iter()).map(|a| a.shader_location).collect();
+    assert_eq!(locations, [0, 1, 3, 2]);
+    assert_eq!(terrain_instance_layout().step_mode, wgpu::VertexStepMode::Instance);
+}
+
 /// **A corner with no picture can never be mistaken for one with a
 /// picture**: the figure's sentinel is outside the sheet (the hand's is
 /// held above every layer an atlas can have at compile time, beside it).
