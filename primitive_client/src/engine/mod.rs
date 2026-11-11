@@ -57,7 +57,12 @@
 //! them off `shader.wgsl`). Step 8b-2b took the sky's shader
 //! (`bad_engine_render::sky_shader`, `sky.wgsl` with a plain moon and no
 //! grade: this game writes its moon and its grade in, `sky::wgsl`) and the
-//! frame's uniform block (`bad_engine_render::globals::Globals`). The
+//! frame's uniform block (`bad_engine_render::globals::Globals`). Step
+//! 8b-2c took the sun's shadow as numbers (`shadow` here re-exports
+//! `bad_engine_render::shadow` and keeps the pictures, their caster
+//! pipelines and the switches) and the terrain vertex's layout
+//! (`bad_engine_render::vertex::TERRAIN_*`; `mesh::Vertex` and its bits stay
+//! until step 9a). The
 //! renderer, the shaders, the pictures and every switch that names what
 //! the game draws are still here (`docs/engine/bad_engine_plan.md`, step 5).
 //!

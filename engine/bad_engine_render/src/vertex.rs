@@ -185,6 +185,69 @@ pub struct OverlayVertex {
     pub color: [f32; 4],
 }
 
+/// **The terrain's vertex as the card reads it**: twenty bytes -- the
+/// position inside its chunk (three `f32`s), one packed word (light,
+/// occlusion, face, layer, tint) and one texture word (cells, flags, the
+/// layer's top bits). Since step 8b-2c the engine knows this *layout*, which
+/// is what a pipeline over the terrain needs (the shadow's casters, the
+/// mirror, the passes); what the bits inside the two words mean is the
+/// mesher's, a game's until plan step 9a, and the game's struct is held to
+/// this stride by a compile-time assert.
+///
+/// Rejected: moving the struct itself now. Its thirty-odd methods pack the
+/// game's bits (`with_fine_uv`, `liquid`, `swaying`...), and a type's
+/// methods have to live in its crate -- the struct would drag the whole
+/// bit layout across a step early, or every caller would import a trait.
+pub const TERRAIN_STRIDE: u64 = 20;
+
+/// The terrain vertex's three attributes. Location 2 is the per-draw chunk
+/// offset and belongs to the instance buffer ([`TERRAIN_INSTANCE_ATTRS`]),
+/// which is why the texture word is location 3 rather than filling the
+/// gap: renumbering would have meant editing every shader that reads the
+/// instance attribute for no gain.
+pub const TERRAIN_ATTRS: [wgpu::VertexAttribute; 3] = wgpu::vertex_attr_array![
+    0 => Float32x3,
+    1 => Uint32,
+    3 => Uint32,
+];
+
+/// Where the chunk a terrain vertex belongs to actually is, as one value
+/// per draw rather than one per vertex.
+///
+/// **This is what makes a vertex position a small number.** A vertex
+/// used to carry its absolute place in the world, and an `f32` a
+/// million blocks from the origin has about six centimetres between
+/// one representable value and the next -- so out where players
+/// actually go the mesh itself was quantised, block faces no longer
+/// met, and the whole world shimmered as the camera moved. Now a
+/// vertex says where it is *inside its chunk*, which is a number
+/// between -1 and 17, and this says where the chunk is relative to
+/// the camera. Both stay small, and small is exact.
+///
+/// An instance attribute rather than a uniform because the terrain
+/// is already one `draw_indexed` per chunk out of shared buffers:
+/// the draw call selects the instance, so the offset costs one
+/// buffer bind for the whole world and no extra state per chunk.
+pub const TERRAIN_INSTANCE_ATTRS: [wgpu::VertexAttribute; 1] = wgpu::vertex_attr_array![2 => Float32x4];
+
+/// The terrain vertex buffer's layout.
+pub fn terrain_layout() -> wgpu::VertexBufferLayout<'static> {
+    wgpu::VertexBufferLayout {
+        array_stride: TERRAIN_STRIDE,
+        step_mode: wgpu::VertexStepMode::Vertex,
+        attributes: &TERRAIN_ATTRS,
+    }
+}
+
+/// The per-draw chunk offset's layout: one `vec4<f32>` an instance.
+pub fn terrain_instance_layout() -> wgpu::VertexBufferLayout<'static> {
+    wgpu::VertexBufferLayout {
+        array_stride: std::mem::size_of::<[f32; 4]>() as wgpu::BufferAddress,
+        step_mode: wgpu::VertexStepMode::Instance,
+        attributes: &TERRAIN_INSTANCE_ATTRS,
+    }
+}
+
 #[cfg(test)]
 #[path = "vertex_tests.rs"]
 mod tests;
