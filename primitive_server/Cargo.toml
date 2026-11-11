@@ -44,6 +44,12 @@ unbranded = []
 
 [dependencies]
 primitive_shared = { path = "../primitive_shared" }
+# Bad Engine's authority (step 10a): the clock, the tick's schedule and
+# pacer, the terrain pool. And the core by name for `rng`, which moved
+# there; the rest of the core still arrives through `primitive_shared`'s
+# re-exports, as it did.
+bad_engine_server = { path = "../engine/bad_engine_server" }
+bad_engine_core = { path = "../engine/bad_engine_core" }
 tokio = { workspace = true }
 serde = { workspace = true }
 bincode = { workspace = true }

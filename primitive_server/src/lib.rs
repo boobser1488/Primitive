@@ -126,55 +126,38 @@ use world::World;
 /// direction, sky colour and skylight strength from this, so everyone
 /// sees the same sky at the same moment -- lighting is server-synced
 /// state, not a local animation.
-pub struct WorldClock {
-    /// The tick the clock was last set at, and what it read then -- in
-    /// *days*, whole days included, never wrapped. `/time` rebases both
-    /// rather than nudging a running counter, so the clock keeps advancing
-    /// smoothly from wherever it was set to. The wrap happens in
-    /// `time_of_day`, at the last moment, because the seasons
-    /// (`primitive_shared::season`) are a function of the day count and
-    /// a clock that forgot its days at midnight left every world on day
-    /// zero for ever: the seasonal offset climbed through each day and
-    /// fell back at midnight, so mornings were colder than evenings by a
-    /// few degrees and winter never came. `f64` because a day is 900
-    /// seconds and a world can run for years of them.
-    ///
-    /// **Counted in ticks, and it was counted by the wall.** The origin was
-    /// an `Instant`, so the hour went on moving whatever the tick loop did:
-    /// through a held world (`Server::set_paused` says "no clock", and the
-    /// clock ran), through a scenario whose ticks are its frames
-    /// (`RunOptions::ticks_by_hand`), and on a server too slow for its own
-    /// tick rate. Hunger, growth, fires and the weather are all billed by
-    /// the tick; the sun was the one thing that was not, so a phone taken
-    /// out of a pocket after ten minutes found the same food in the belly
-    /// and a third of a day gone from the sky. A tick is the world's unit
-    /// of time, and the hour is now one more thing it moves.
-    origin: std::sync::Mutex<(u64, f64)>,
-    day_length_seconds: f32,
-    /// One tick, in days: the length of a tick over the length of a day.
-    days_per_tick: f64,
-    tick: AtomicU64,
-    /// How many times the clock has been *set* rather than run -- `/time`,
-    /// a night slept through, a mod, a scenario's calendar. Sent with every
-    /// `TimeSync` (`ServerMessage::TimeSync::jumps`) so a client can tell a
-    /// hand on the clock from its own drift: the one is taken at once, the
-    /// other eased. See `Sky::on_time_sync` on the client.
-    jumps: std::sync::atomic::AtomicU32,
+///
+/// **The clock is Bad Engine's** (`bad_engine_server::clock`, step 10a):
+/// the hour, the calendar, the tick count and the jumps, with the
+/// reasoning for counting by the tick and not the wall. What is left
+/// here is the one thing that is the game's -- how a reading is *sent*,
+/// as a [`ServerMessage::TimeSync`] -- and the reasons that name this
+/// game's files: `stores::clock` writes `world_days`, the seasons
+/// (`primitive_shared::season::Season::at`) and `Animals::calendar` read
+/// it, `/time` and a night slept through set it, a scenario's calendar
+/// (`Server::set_world_days`) moves it, and `Sky::on_time_sync` on the
+/// client tells a jump from drift by `jumps`.
+///
+/// A newtype over the engine's, read through `Deref`, rather than
+/// either of the other two ways a method can be added to a foreign type:
+/// an extension trait would have every one of the five files that call
+/// `clock.sync()` import it, and a free function `sync(&clock)` would
+/// change all six call sites for a move that changes nothing. `Deref`
+/// keeps `ctx.clock.advance()`, `ctx.clock.time_of_day()` and the rest
+/// exactly as they were spelled.
+pub struct WorldClock(bad_engine_server::clock::WorldClock);
+
+impl std::ops::Deref for WorldClock {
+    type Target = bad_engine_server::clock::WorldClock;
+
+    fn deref(&self) -> &Self::Target {
+        &self.0
+    }
 }
 
 impl WorldClock {
-    /// `start_world_days` is the world's age in days with the hour in
-    /// the fraction -- what `stores::clock` wrote -- and a plain
-    /// hour-of-day from an older save reads as day zero, which is what it
-    /// always was.
     fn new(start_world_days: f32, day_length_seconds: f32, tick_rate_hz: f32) -> Self {
-        Self {
-            origin: std::sync::Mutex::new((0, f64::from(start_world_days))),
-            day_length_seconds,
-            days_per_tick: 1.0 / (f64::from(tick_rate_hz.max(1e-3)) * f64::from(day_length_seconds.max(1e-3))),
-            tick: AtomicU64::new(0),
-            jumps: std::sync::atomic::AtomicU32::new(0),
-        }
+        Self(bad_engine_server::clock::WorldClock::new(start_world_days, day_length_seconds, tick_rate_hz))
     }
 
     /// What the clock reads, for every client at once: the hour, the
@@ -188,63 +171,6 @@ impl WorldClock {
             world_days: self.world_days(),
             jumps: self.jumps(),
         }
-    }
-
-    /// How many times the clock has been set rather than run. See `jumps`.
-    pub fn jumps(&self) -> u32 {
-        self.jumps.load(Ordering::Acquire)
-    }
-
-    /// 0.0 = midnight, 0.5 = noon.
-    pub fn time_of_day(&self) -> f32 {
-        self.world_days_f64().rem_euclid(1.0) as f32
-    }
-
-    /// The world's age in days, with the hour of the day in the fraction:
-    /// what the seasons read (`primitive_shared::season::Season::at`).
-    pub fn world_days(&self) -> f32 {
-        self.world_days_f64() as f32
-    }
-
-    fn world_days_f64(&self) -> f64 {
-        let origin = *self.origin.lock().unwrap_or_else(|e| e.into_inner());
-        self.days_from(origin)
-    }
-
-    fn days_from(&self, (set_at, base): (u64, f64)) -> f64 {
-        base + self.tick().saturating_sub(set_at) as f64 * self.days_per_tick
-    }
-
-    /// Jumps the world clock (the `/time` command).
-    /// Sets the hour and keeps the day: `/time night` is a change of
-    /// hour, not a journey through the calendar.
-    pub fn set_time_of_day(&self, time_of_day: f32) {
-        let mut origin = self.origin.lock().unwrap_or_else(|e| e.into_inner());
-        let days = self.days_from(*origin);
-        *origin = (self.tick(), days.floor() + f64::from(time_of_day.rem_euclid(1.0)));
-        self.jumps.fetch_add(1, Ordering::AcqRel);
-    }
-
-    /// Moves the calendar to `world_days`, the hour in the fraction: a
-    /// scenario's way to a winter, and to the week after it, without living
-    /// through them. Every system that reads the days (`Animals::calendar`,
-    /// the seasons) sees the jump as days that went by, the way a night
-    /// slept through is.
-    pub fn set_world_days(&self, world_days: f32) {
-        *self.origin.lock().unwrap_or_else(|e| e.into_inner()) = (self.tick(), f64::from(world_days));
-        self.jumps.fetch_add(1, Ordering::AcqRel);
-    }
-
-    pub fn day_length_seconds(&self) -> f32 {
-        self.day_length_seconds
-    }
-
-    pub fn tick(&self) -> u64 {
-        self.tick.load(Ordering::Relaxed)
-    }
-
-    fn advance(&self) -> u64 {
-        self.tick.fetch_add(1, Ordering::Relaxed) + 1
     }
 }
 
@@ -524,74 +450,15 @@ pub struct Context {
     pacer: Option<TickPacer>,
 }
 
-/// **The tick loop's clock, taken out of the wall and given to the
-/// caller.** With one of these installed the loop runs a tick when it is
-/// asked for one and not a tick more; without it, nothing changes and
-/// the interval is still the wall's.
-///
-/// Why it exists: a scenario (`primitive_client::scenario`) is a real
-/// client playing a real server, and it counts its own time in frames.
-/// Left to the wall, the two clocks are the same only on an idle
-/// machine: put half a dozen builds beside it and the client's sixty
-/// frames take three seconds of wall while the server ticks sixty times
-/// into them, so the world ages three times as fast as the player does.
-/// What that looked like was a handful of scenarios out of seventy going
-/// red per run, never the same ones -- a downed player who "died before
-/// the clock ran out", a horse that threw its rider before the rider had
-/// finished getting on. Tied to the frames instead, the simulation is
-/// the same length on a free machine and a loaded one, and only the wall
-/// time the whole run takes differs.
-///
-/// Rejected: making the scenario's own waits longer. A timeout raised
-/// until it is never hit is not a fixed test, it is a slower flaky one --
-/// and it does nothing at all about the *other* direction, a world that
-/// has aged further than the player by the time the assertion is read.
-///
-/// Rejected: a virtual clock inside the server, with every `Instant::now`
-/// behind it. That is the pure answer and it is the whole server: the
-/// anticheat, the item despawns, the keepalives and every mod's idea of
-/// time. This moves one number -- how often the tick body runs -- and
-/// the tick body already steps by `tick_duration` and not by what the
-/// wall says passed.
-struct TickPacer {
-    /// Ticks asked for and not yet run. A semaphore because the tick
-    /// loop waits for one *asynchronously*: a condvar here would park a
-    /// runtime worker thread between ticks.
-    asked: tokio::sync::Semaphore,
-    /// Ticks the loop has finished, and a way for a caller on an
-    /// ordinary thread to wait for the number to reach what it asked
-    /// for. A condvar here for the mirror image of the reason above: the
-    /// waiter is `Scenario::frame`, which is not async at all.
-    done: std::sync::Mutex<u64>,
-    grew: std::sync::Condvar,
-}
-
-impl TickPacer {
-    fn new() -> Self {
-        Self {
-            asked: tokio::sync::Semaphore::new(0),
-            done: std::sync::Mutex::new(0),
-            grew: std::sync::Condvar::new(),
-        }
-    }
-
-    fn finished_one(&self) {
-        *self.done.lock().unwrap_or_else(|e| e.into_inner()) += 1;
-        self.grew.notify_all();
-    }
-}
-
-/// Counts the tick as run however the loop's iteration ends -- including
-/// the `continue` a paused server takes. A tick that was asked for and
-/// silently not counted is a caller waiting for a number that will never
-/// come, which is a hang rather than a failure.
-struct TickFinish<'a>(&'a TickPacer);
-
-impl Drop for TickFinish<'_> {
-    fn drop(&mut self) {
-        self.0.finished_one();
-    }
-}
+// **The tick loop's clock, taken out of the wall and given to the
+// caller**: Bad Engine's since step 10a (`bad_engine_server::pacer`,
+// where the argument for it -- the scenarios whose world aged three times
+// as fast as their player on a loaded machine -- and the two rejected
+// answers are written). The caller here is `primitive_client::scenario`
+// (`Scenario::frame` waits on the count), the switch is
+// [`RunOptions::ticks_by_hand`], and the asks come through
+// [`Server::ask_for_ticks`].
+pub(crate) use bad_engine_server::pacer::{TickFinish, TickPacer};
 
 impl Context {
     /// Asks everything watching to wind up. Idempotent.
@@ -1018,7 +885,7 @@ impl Server {
     #[doc(hidden)]
     pub fn ask_for_ticks(&self, n: u32) {
         if let Some(pacer) = &self.ctx.pacer {
-            pacer.asked.add_permits(n as usize);
+            pacer.ask(n);
         }
     }
 
@@ -1036,19 +903,7 @@ impl Server {
         let Some(pacer) = &self.ctx.pacer else {
             return true;
         };
-        let deadline = Instant::now() + cap;
-        let mut done = pacer.done.lock().unwrap_or_else(|e| e.into_inner());
-        while *done < n {
-            let Some(left) = deadline.checked_duration_since(Instant::now()) else {
-                return false;
-            };
-            let (guard, _) = pacer
-                .grew
-                .wait_timeout(done, left)
-                .unwrap_or_else(|e| e.into_inner());
-            done = guard;
-        }
-        true
+        pacer.wait_for(n, cap)
     }
 
     /// **Freezes the tick loop's thread for `how_long`**, the way a
@@ -3058,7 +2913,7 @@ fn build_context_keyed(
         still: stores::Still::default(),
         stall: std::sync::Mutex::new(None),
         late_wake_us: AtomicU64::new(0),
-        pacer:options.ticks_by_hand.then(TickPacer::new),
+        pacer: options.ticks_by_hand.then(TickPacer::new),
     });
 
     // The terrain through the mods' chain, when one wraps it. Before
@@ -3271,7 +3126,14 @@ fn ask_for_a_finer_timer() {}
 /// up, a pause longer than it is not -- the world clock counts ticks, not
 /// the wall, so a night asleep is one tick late and not a day of
 /// simulation.
-const PAUSE_GAP: Duration = Duration::from_secs(2);
+///
+/// **The number is the schedule's, and so Bad Engine's** since step 10a
+/// (`bad_engine_server::schedule::PAUSE_GAP`): one line for the timeout
+/// and the schedule, by construction rather than by two constants kept
+/// equal, because a gap the timeout forgave and the schedule caught up --
+/// or the other way round -- is a night asleep billed in one place and
+/// forgiven in the other.
+const PAUSE_GAP: Duration = bad_engine_server::schedule::PAUSE_GAP;
 
 /// **The stats line**: what the server did between two snapshots of its
 /// counters, `seconds` apart. One function for the loop and for `/stats`, so

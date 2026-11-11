@@ -3,7 +3,7 @@
 //! ## Why not a crate
 //!
 //! `rand` is the obvious answer and it is a dozen transitive
-//! dependencies for what three of the mechanics here actually need:
+//! dependencies for what a game's mechanics actually need of it:
 //! "pick one of these", "roll a chance", "a number in this range". None
 //! of them is cryptography, none of them is a simulation whose results
 //! anyone will publish, and none of them is on a hot path -- an animal
@@ -11,11 +11,19 @@
 //!
 //! ## Why not the world generator's hash
 //!
-//! `worldgen::hash2` is deterministic *by position*, which is exactly
+//! A terrain hash is deterministic *by position*, which is exactly
 //! what terrain needs and exactly wrong here: two deer standing in the
 //! same cell would make the same decision forever, and a bush picked
 //! twice would regrow at the same instant both times. What these want is
 //! a stream, not a field.
+//!
+//! ## Why in the core
+//!
+//! It came out of the server (Bad Engine step 10a), where every mechanic
+//! that rolls a die took one; but nothing in it is the server's -- no
+//! clock but the seed's, no world, no player -- and a client that wants
+//! a stream (a particle's scatter, a sound's pick) should not link the
+//! authority to get one.
 //!
 //! ## What this is
 //!

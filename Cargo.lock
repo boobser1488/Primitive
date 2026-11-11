@@ -234,6 +234,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "bad_engine_server"
+version = "0.1.0"
+dependencies = [
+ "bad_engine_core",
+ "tokio",
+]
+
+[[package]]
 name = "bad_engine_ui"
 version = "0.1.0"
 dependencies = [
@@ -2307,6 +2315,8 @@ version = "1.5.2"
 dependencies = [
  "anyhow",
  "argon2",
+ "bad_engine_core",
+ "bad_engine_server",
  "bincode",
  "blake2",
  "getrandom 0.3.4",

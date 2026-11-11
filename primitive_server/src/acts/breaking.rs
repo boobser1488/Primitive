@@ -465,7 +465,7 @@ pub(crate) fn quake_at(ctx: &Arc<Context>, epicentre: (i32, i32), strength: f32)
         epicentre,
         strength,
         ctx.clock.world_days(),
-        ctx.clock.day_length_seconds,
+        ctx.clock.day_length_seconds(),
     );
     announce_upheaval(ctx, &handles, outcome);
 }
@@ -507,7 +507,7 @@ pub(crate) fn step_upheaval(ctx: &Arc<Context>, handles: &[Arc<players::PlayerHa
             ctx.settings.view_distance_chunks,
             ctx.clock.world_days(),
             weather,
-            ctx.clock.day_length_seconds,
+            ctx.clock.day_length_seconds(),
             seconds,
         )
     };
