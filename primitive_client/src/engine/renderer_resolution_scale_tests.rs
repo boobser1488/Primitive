@@ -9,23 +9,6 @@ const PHONE: Size = Size {
 };
 
 #[test]
-fn a_frame_drawn_at_seven_tenths_of_a_phone_has_about_half_the_pixels() {
-    let drawn = render_size(PHONE, 0.7);
-    let window = PHONE.width as f32 * PHONE.height as f32;
-    let frame = drawn.width as f32 * drawn.height as f32;
-    // 0.7 each way is 0.49 of the area: this is the whole reason
-    // the setting exists, and the arithmetic is worth pinning
-    // because "seven tenths" reads like seven tenths of the cost.
-    assert!(
-        (frame / window - 0.49).abs() < 0.01,
-        "{}x{} is {:.3} of the window's pixels",
-        drawn.width,
-        drawn.height,
-        frame / window,
-    );
-}
-
-#[test]
 fn a_scaled_frame_keeps_the_shape_of_the_window_to_within_a_pixel_in_a_thousand() {
     // The interface is hit-tested against the window's aspect and
     // drawn into this one. They are not the same number -- an
@@ -45,28 +28,6 @@ fn a_scaled_frame_keeps_the_shape_of_the_window_to_within_a_pixel_in_a_thousand(
                 drawn.width,
                 drawn.height,
             );
-        }
-    }
-}
-
-#[test]
-fn a_full_scale_frame_is_the_window_itself_and_not_a_rounding_of_it() {
-    // Every desktop runs this path, and an odd-sized window rounded
-    // down to an even one would be a desktop quietly losing a row
-    // of pixels to a setting it never turned on.
-    for window in [Size::new(1921, 1081), Size::new(1280, 720), Size::new(3, 7)] {
-        assert_eq!(render_size(window, 1.0), window.non_zero());
-    }
-}
-
-#[test]
-fn a_window_dragged_to_nothing_still_asks_for_a_frame_the_gpu_will_accept() {
-    // A zero-sized swapchain is a validation error on every
-    // backend, and a window being dragged shut reports zeroes.
-    for scale in [0.6, 0.75, 1.0] {
-        for window in [Size::new(0, 0), Size::new(1, 1), Size::new(2, 1)] {
-            let drawn = render_size(window, scale);
-            assert!(drawn.width >= 1 && drawn.height >= 1, "{drawn:?} at {scale}");
         }
     }
 }

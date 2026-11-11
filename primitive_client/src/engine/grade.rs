@@ -96,62 +96,23 @@
 use glam::Vec3;
 use std::sync::OnceLock;
 
-const BLOCK_FROM: &str = "// ---- the grade, shared with sky.wgsl and particles.wgsl ----";
-const BLOCK_TO: &str = "// ---- end of the shared grade ----";
-
-/// The shared block of `source`, line endings made one.
-fn block(name: &str, source: &str) -> String {
-    let start = source.find(BLOCK_FROM).unwrap_or_else(|| panic!("{name} has no shared grade"));
-    let end = source[start..].find(BLOCK_TO).unwrap_or_else(|| panic!("{name}'s shared grade never ends")) + start;
-    source[start..end].replace("\r\n", "\n")
-}
-
-/// A constant of the shared block, read off the shader.
-fn wgsl(source: &str, name: &str) -> Vec<f32> {
-    let line = source
-        .lines()
-        .find(|l| l.starts_with(&format!("const {name}:")))
-        .unwrap_or_else(|| panic!("the grade has no {name}"));
-    let value = line.split('=').nth(1).expect("a value").trim().trim_end_matches(';');
-    let inner = value.strip_prefix("vec3<f32>(").map_or(value, |v| v.trim_end_matches(')'));
-    inner.split(',').map(|n| n.trim().parse::<f32>().expect("a number")).collect()
-}
-
-/// The grade's numbers, as the shader has them.
-struct Numbers {
-    luma: Vec3,
-    saturation: f32,
-    foliage_saturation: f32,
-    olive: f32,
-    curve: f32,
-    gain: f32,
-    lift: Vec3,
-    warm: Vec3,
-}
+use bad_engine_render::grade::Grade;
+// The tests read the shared block of each of this game's shaders through
+// the engine's reader, under the name they always used.
+#[cfg(test)]
+use bad_engine_render::grade::shared_block as block;
 
 /// **Read off `shader.wgsl` once, not written down twice.** The CPU needs
 /// the grade for one colour a frame -- the clear behind everything, which
 /// has to be what the sky and the fog are once graded -- and a second copy
 /// of eight numbers is a second place for one of them to be changed and
 /// not the other. Parsing the shipped text at the first call costs a
-/// microsecond once.
-fn numbers() -> &'static Numbers {
-    static NUMBERS: OnceLock<Numbers> = OnceLock::new();
-    NUMBERS.get_or_init(|| {
-        let source = block("shader.wgsl", include_str!("shader.wgsl"));
-        let one = |name: &str| wgsl(&source, name)[0];
-        let three = |name: &str| Vec3::from_slice(&wgsl(&source, name));
-        Numbers {
-            luma: three("GRADE_LUMA"),
-            saturation: one("GRADE_SATURATION"),
-            foliage_saturation: one("GRADE_FOLIAGE_SATURATION"),
-            olive: one("GRADE_OLIVE"),
-            curve: one("GRADE_CURVE"),
-            gain: one("GRADE_GAIN"),
-            lift: three("GRADE_LIFT"),
-            warm: three("GRADE_WARM"),
-        }
-    })
+/// microsecond once. The reading and the arithmetic are Bad Engine's since
+/// step 8b-2a (`bad_engine_render::grade`); the numbers, the shader they
+/// are read from and the switch that compiles them out are this game's.
+fn numbers() -> &'static Grade {
+    static NUMBERS: OnceLock<Grade> = OnceLock::new();
+    NUMBERS.get_or_init(|| Grade::read("shader.wgsl", include_str!("shader.wgsl")))
 }
 
 /// `grade` in shader.wgsl, line for line, on the shader's own numbers --
@@ -161,19 +122,7 @@ pub fn grade(c: Vec3) -> Vec3 {
     if !crate::engine::opt::grade() {
         return c;
     }
-    let n = numbers();
-    let c = c.max(Vec3::ZERO);
-    let luma = c.dot(n.luma);
-    let lead = c.y - c.x.max(c.z);
-    let foliage = (lead / (c.y + 1e-4) * 2.5).clamp(0.0, 1.0);
-    let keep = n.saturation + (n.foliage_saturation - n.saturation) * foliage;
-    let mut g = Vec3::splat(luma).lerp(c, keep);
-    g.x += foliage * n.olive * (g.y - g.x).max(0.0);
-    g = g * ((1.0 + n.curve) * n.gain) / (g + Vec3::splat(n.curve));
-    let l = g.dot(n.luma).clamp(0.0, 1.0);
-    let middle = 6.75 * l * (1.0 - l) * (1.0 - l);
-    g *= Vec3::ONE + n.warm * middle;
-    n.lift + g * (Vec3::ONE - n.lift)
+    numbers().apply(c)
 }
 
 #[cfg(test)]

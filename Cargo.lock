@@ -223,6 +223,7 @@ name = "bad_engine_render"
 version = "0.1.0"
 dependencies = [
  "bad_engine_core",
+ "bad_engine_platform",
  "bytemuck",
  "glam",
  "image",

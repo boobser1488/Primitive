@@ -2697,7 +2697,7 @@ impl ShadowMap {
             vertex: wgpu::VertexState {
                 module: &shader,
                 entry_point: "vs_shadow_actor",
-                buffers: &[crate::net::remote_players::ActorVertex::layout()],
+                buffers: &[bad_engine_render::vertex::ActorVertex::layout()],
             },
             fragment: None,
             primitive: caster_primitive(ENTITY_CASTER_CULL),

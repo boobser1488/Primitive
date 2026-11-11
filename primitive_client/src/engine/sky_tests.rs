@@ -750,7 +750,7 @@ fn a_bolt_lights_the_world_for_an_instant_and_then_leaves_it_as_dark_as_it_was()
 /// Read as source as well, so the bare fetch cannot come back unnoticed.
 #[test]
 fn the_small_sky_is_enlarged_in_flat_squares_and_not_in_ramps() {
-    let source = include_str!("sky_blit.wgsl").replace("\r\n", "\n");
+    let source = bad_engine_render::targets::SKY_BLIT_WGSL.replace("\r\n", "\n");
     assert!(
         !source.contains("textureSample(sky_texture, sky_sampler, in.uv)"),
         "the sky is stretched with a bare linear fetch again"

@@ -43,7 +43,7 @@ fn the_world_s_colour_is_graded_as_it_leaves_each_shader_and_nowhere_else() {
     let particles = include_str!("particles.wgsl").replace("\r\n", "\n");
     assert!(body(&particles, "fn fs_main(").contains("grade(colour.rgb)"));
     // The hotbar and the overlay are the interface: never graded.
-    for (name, source) in [("hotbar.wgsl", include_str!("hotbar.wgsl")), ("overlay.wgsl", include_str!("overlay.wgsl"))] {
+    for (name, source) in [("hotbar.wgsl", include_str!("hotbar.wgsl")), ("overlay.wgsl", bad_engine_render::vertex::OVERLAY_WGSL)] {
         assert!(!source.contains("grade("), "{name} grades the interface");
     }
 }

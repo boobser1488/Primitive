@@ -1,6 +1,8 @@
-//! **The device**: the flags an instance is made with, the limits a device
-//! is asked for, and -- for tests -- the one device a whole test binary
-//! shares.
+//! **The device**: the flags an instance is made with, the limits and the
+//! optional features a device is asked for (the indirect pair, and the
+//! adapter's own sample counts -- both moved out of the game's
+//! `renderer.rs` at step 8b-2a), and -- for tests -- the one device a whole
+//! test binary shares.
 //!
 //! A game makes its own device for its window, and its tests make theirs
 //! here; both have to ask for exactly the same, or a test passes on a
@@ -189,6 +191,59 @@ pub fn terrain_limits(adapter: &wgpu::Adapter) -> wgpu::Limits {
 /// asking for more than the adapter has fails device creation outright.
 pub fn buffer_ceiling(adapter_max: u64, default_max: u64) -> u64 {
     adapter_max.max(default_max)
+}
+
+/// **One call for a thousand chunks, if the machine allows it.**
+///
+/// The terrain is already in one arena with one bind, so the only thing
+/// left costing per chunk is the call itself -- and at a render distance
+/// of twenty-four that is thirteen hundred of them per frame. Handing
+/// the driver a buffer of sub-draws instead is one call per pass and the
+/// same triangles.
+///
+/// **On this desktop it bought nothing, and that is written down rather
+/// than deleted.** Benchmarked on a GTX 1050 Ti at that distance, the
+/// solid pass going from six hundred and twelve calls to one moved the
+/// GPU from 1.97 ms to 1.98 and the pass itself from 1.33 ms to 1.32 --
+/// noise. The call overhead a driver charges on a desktop is simply not
+/// where this frame goes; the fragments are. It is kept because the
+/// same six hundred calls on a phone are charged by a different driver
+/// at a different price, and because it costs one upload of a list that
+/// was already being walked.
+///
+/// Both features or neither. `MULTI_DRAW_INDIRECT` without
+/// `INDIRECT_FIRST_INSTANCE` cannot set the instance a sub-draw starts
+/// at, and this renderer needs exactly that; asking for the pair and
+/// falling back to the loop when they are missing is simpler than a
+/// half-way path nobody can test.
+pub fn multi_draw_features(adapter: &wgpu::Adapter) -> wgpu::Features {
+    let wanted = wgpu::Features::MULTI_DRAW_INDIRECT | wgpu::Features::INDIRECT_FIRST_INSTANCE;
+    if adapter.features().contains(wanted) {
+        wanted
+    } else {
+        wgpu::Features::empty()
+    }
+}
+
+/// The feature that makes the adapter's *reported* sample counts the
+/// ones a texture may actually be created at.
+///
+/// Without it wgpu holds the device to the WebGPU guarantee -- one and
+/// four samples, nothing else -- whatever `get_texture_format_features`
+/// says the card can do. `msaa = 2` on a GTX 1050 Ti was exactly that:
+/// the flags promised 2 and 8, the sample count was chosen from the
+/// flags, and the depth texture failed validation before the first
+/// frame ("Sample count 2 is not supported by format Depth32Float on
+/// this device"), taking the game down with the settings file already
+/// saying 2. Asked for where it exists; where it does not,
+/// `choose_sample_count` is told so and stays within the guarantee.
+pub fn format_feature_features(adapter: &wgpu::Adapter) -> wgpu::Features {
+    let wanted = wgpu::Features::TEXTURE_ADAPTER_SPECIFIC_FORMAT_FEATURES;
+    if adapter.features().contains(wanted) {
+        wanted
+    } else {
+        wgpu::Features::empty()
+    }
 }
 
 #[cfg(test)]

@@ -5,7 +5,7 @@ name = "bad_engine_render"
 version = "0.1.0"
 edition.workspace = true
 license = "MIT"
-description = "Bad Engine's rendering infrastructure: the camera, the frustum and section culling, the vertex arena, GPU timing, frame capture, a texture atlas split across arrays for GLES phones, a full-screen pass over the frame, heat haze, a seeded night sky, environment switches under a game's prefix, and one test device per binary -- written by AI, review before serious use"
+description = "Bad Engine's rendering infrastructure: the camera, the frustum and section culling, the vertex arena, GPU timing, frame capture, a texture atlas split across arrays for GLES phones, a full-screen pass over the frame, the images a frame is drawn into, the vertex formats of figures and the overlay, a colour grade read off a shader, heat haze, a seeded night sky, environment switches under a game's prefix, and one test device per binary -- written by AI, review before serious use"
 readme = "README.md"
 publish = false
 
@@ -16,6 +16,11 @@ path = "src/lib.rs"
 [dependencies]
 # Where a chunk is and how tall its sections are (`frustum`, `sections`).
 bad_engine_core = { path = "../bad_engine_core" }
+# A window's size in pixels (`targets`): the frame's images are sized off
+# the window the platform reports, and a second `Size` here would be two
+# types for one pair of numbers at every call. The plan draws this edge
+# (platform <- render); the platform names winit, nothing here does.
+bad_engine_platform = { path = "../bad_engine_platform" }
 # The version the game's renderer is written against, because a device made
 # here is handed to it: two wgpus in one graph would be two device types
 # that cannot be passed to each other.

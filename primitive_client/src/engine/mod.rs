@@ -49,20 +49,34 @@
 //! this game's `sky.wgsl`. The sky's clock (`sky::Sky` holds a
 //! `bad_engine_render::sky::SkyClock`) and the circle the sun and the moon
 //! ride moved with it; the colours, the weather and the sky's WGSL did
-//! not. The
+//! not. Step 8b-2a took the renderer's vertex formats that are not the
+//! terrain's (`bad_engine_render::vertex`, with `overlay.wgsl`), the images
+//! a frame is drawn into (`bad_engine_render::targets`, with
+//! `sky_blit.wgsl`), two of the device's optional features, and the
+//! grade's arithmetic (`grade` here keeps the numbers' argument and reads
+//! them off `shader.wgsl`). The
 //! renderer, the shaders, the pictures and every switch that names what
 //! the game draws are still here (`docs/engine/bad_engine_plan.md`, step 5).
 //!
-//! ## The three seams that go the other way
+//! ## The seams that went the other way, and the two that still do
 //!
-//! `renderer` imports the vertex layouts of the hotbar, the remote
+//! `renderer` used to import the vertex layouts of the hotbar, the remote
 //! players and the first-person hand from [`crate::ui`], [`crate::net`]
-//! and [`crate::logic`]. Those are GPU vertex formats living beside the
-//! code that fills them, which is the useful place for them; the
-//! alternative -- moving three `#[repr(C)]` structs in here and leaving
-//! their builders outside -- would split each of them from its only
-//! caller to satisfy the diagram. Noted rather than hidden: they are the
-//! only upward references in this layer, and they carry no behaviour.
+//! and [`crate::logic`], each living beside the code that fills it. That
+//! was argued for here once -- moving the structs would split each from
+//! its only caller -- and it stopped being right when the renderer had to
+//! leave the game (plan coupling **i**): a renderer that names the game's
+//! `net` to learn the shape of what it draws cannot be a crate the game
+//! depends on. Since step 8b-2a the figure's and the hand's vertices are
+//! `bad_engine_render::vertex` (the hotbar's was already `bad_engine_ui`'s
+//! `UiVertex`), re-exported where their builders always found them.
+//!
+//! Two upward references are left, both values rather than layouts, and
+//! both go when the renderer's constructor moves: the hotbar buffer's
+//! first size (`ui::hotbar::MAX_HOTBAR_VERTICES`, a starting capacity that
+//! grows) and the list of pictures a figure can wear
+//! (`player_model::SKIN_FILES` and the garments', read in `player_skin`),
+//! which becomes a constructor argument.
 
 pub use bad_engine_render::arena;
 /// What a real world asks of the arena, measured without a GPU: the
