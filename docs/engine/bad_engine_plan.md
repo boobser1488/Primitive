@@ -291,7 +291,7 @@ Each step is one branch merged into `content-1.5` only when: clippy silent; `car
 - `vertex::ItemVertex`: the item model's vertex, beside the figure's and the hand's; `item_model` re-exports it and keeps every model that fills it.
 - **What did not move in this slice, and why**: `reflection` with `water`'s tint (1,460 lines between them, reading the game's fluid levels, the mesh's water bits and the renderer's `globals_size`), and `tracks`' pipeline (the module is the game's prints -- their shapes, their ages, the ground they press into -- and reads the game's face table, `texture::FaceLayers`). They are **8b-2d-ii-b**, ahead of the atlas builder (8b-2d-iii).
 - Tests: new in the engine, one assertion more in the vertex formats' test (`ItemVertex` tiles its struct); the game's outline, shine and map tests stay where they are.
-- Gates: GATES_8B2D2
+- Gates: clippy silent; `#[test]` count 7367 before and after (no test added or removed: one assertion more in the vertex formats' test); render crate 110 passed. Full `cargo test --workspace` on the final state: 7024 passed, 489 ignored, one red under load -- `the_arrows_in_a_deer_ride_its_body_running_falling_and_lying_dead` (an arrow 8.4 blocks off the drawn deer: the scenario's wall-clock floor), green alone. `tests/shaders_compile.rs` 13/13, boundary and wire bytes green. Golden frames in quick: 832 of 834, the two others the `gpu/prints_*` pair a worktree always differs on (the owner's uncommitted `bronze.png`); every outline, every map page and every shining face among the 832 is the same picture. Wire bytes unchanged. Android cdylib not checked (no NDK on this shell's `PATH`; no new dependency edge).
 
 ## 5. Risks — do not
 
