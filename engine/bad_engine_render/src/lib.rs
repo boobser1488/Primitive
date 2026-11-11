@@ -22,6 +22,9 @@
 //! | `grade`      | the colour grade on the CPU, read off a shader's shared block |
 //! | `sky_shader` | the sky's WGSL -- gradient, sun, moon, stars, deck and volume -- and the look a game writes into it |
 //! | `lamp_shadow` | the blocks round the player as a small volume a fire's light and the sun walk through, and the fires a frame hands the shader |
+//! | `lighting`   | the lighting step a frame's shaders are compiled at, and the rewrite of their switch lines |
+//! | `clouds`     | the cloud layer marched as a volume, its noise, its pipelines and the picture laid over the sky |
+//! | `skins`      | the pictures a figure can wear, as one mip-mapped texture array |
 //! | `shadow`     | the sun's shadow picture as numbers: where it stands, how it steps with the sun, when and where it is retaken, the near picture |
 //! | `globals`    | the frame's one uniform block, which every pass reads |
 //! | `wgsl`       | a shader specialised by text: a block between markers swapped, a named value written over |
@@ -60,6 +63,7 @@ pub mod arena;
 pub mod atlas;
 pub mod camera;
 pub mod capture;
+pub mod clouds;
 pub mod device;
 pub mod frustum;
 pub mod globals;
@@ -67,11 +71,13 @@ pub mod gpu_timing;
 pub mod grade;
 pub mod haze;
 pub mod lamp_shadow;
+pub mod lighting;
 pub mod mod_pass;
 pub mod sections;
 pub mod shadow;
 pub mod sky;
 pub mod sky_shader;
+pub mod skins;
 pub mod stars;
 pub mod sun_fx;
 pub mod switch;
