@@ -10,21 +10,26 @@
 //! `server.key`, say -- or a different computer answering at that address
 //! and pretending. The game cannot tell which, so it does not guess: it
 //! stops, shows both fingerprints, and connects only if the player says to
-//! (`ConnectError::KeyChanged`, `ui::menu::Screen::KeyChanged`). **Nothing
-//! secret goes out before that check**: the remembered server password and
-//! the device key travel in `Login`, which is sent after the key has been
-//! compared, so a server that is not the one remembered never sees either.
+//! -- which is the game's screen to draw; [`Keyring::known_key`] is the
+//! question it asks. **Nothing secret goes out before that check**: the
+//! remembered server password and the device key travel in the login,
+//! which a game sends after the key has been compared, so a server that is
+//! not the one remembered never sees either.
 //!
 //! ## Where it is kept, and what that protects
 //!
-//! In `keyring.toml`, beside the game's other files and **not** in
-//! `client_settings.toml` or `servers.toml`. Those two are the files a
+//! In `keyring.toml` ([`KEYRING_PATH`]), beside a game's other files and
+//! **not** in its settings or its list of servers. Those are the files a
 //! player copies into a bug report, pastes into a chat to show a setting,
 //! or carries to another machine; a password in either would travel with
 //! them. This one has no reason to be shown to anybody. On a phone it sits
 //! in the app's private folder, which no other app can read; on a desktop
 //! it is in the player's own folder, and on Unix it is written readable by
 //! its owner only.
+//!
+//! This was the game's client's own (`net/trust.rs`) until Bad Engine step
+//! 10a-ii; it reads nothing of the game but the hex helpers beside it in
+//! [`crate::secure`].
 //!
 //! Rejected: **scrambling it** with a key the game carries. Anybody who can
 //! read the file can read the game, so it would hide the password from the
@@ -44,10 +49,12 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
-use primitive_shared::secure::{key_from_hex, to_hex};
+use crate::secure::{key_from_hex, to_hex};
 use serde::{Deserialize, Serialize};
 
-const KEYRING_PATH: &str = "keyring.toml";
+/// Where [`Keyring::load`] keeps it: relative, beside the game's other
+/// files in whatever folder it runs from.
+pub const KEYRING_PATH: &str = "keyring.toml";
 
 /// One server, by address.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -94,8 +101,8 @@ impl Keyring {
         Self { path: Some(path.to_path_buf()), file }
     }
 
-    /// One that is never written, for a test.
-    #[cfg(test)]
+    /// One that is never written, for a test. Not behind `cfg(test)`,
+    /// which is this crate's own tests and not a game's.
     pub fn in_memory() -> Self {
         Self { path: None, file: KeyringFile::default() }
     }
@@ -169,7 +176,7 @@ impl Keyring {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use primitive_shared::secure::{random_bytes, ServerKey};
+    use crate::secure::{random_bytes, ServerKey};
 
     #[test]
     fn a_server_is_remembered_by_its_key_and_a_new_key_is_noticed() {
@@ -198,9 +205,9 @@ mod tests {
     }
 
     #[test]
-    fn the_keyring_survives_being_written_and_read_and_is_not_the_settings_file() {
+    fn the_keyring_survives_being_written_and_read() {
         let dir = std::env::temp_dir().join(format!(
-            "primitive-keyring-{}-{}",
+            "bad-engine-keyring-{}-{}",
             std::process::id(),
             to_hex(&random_bytes::<6>())
         ));
@@ -216,8 +223,6 @@ mod tests {
         let back = Keyring::at(&path);
         assert_eq!(back.known_key("h:1"), Some(key.public));
         assert_eq!(back.password("h:1"), password);
-        assert_ne!(KEYRING_PATH, "client_settings.toml");
-        assert_ne!(KEYRING_PATH, "servers.toml");
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

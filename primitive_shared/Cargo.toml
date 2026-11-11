@@ -21,13 +21,14 @@ bad_engine_core = { path = "../engine/bad_engine_core" }
 # fills (`block_table`). Re-exported as `lighting`, so nothing that lights
 # a chunk changed.
 bad_engine_voxel = { path = "../engine/bad_engine_voxel" }
+# Bad Engine's door (step 10a-ii): the Noise handshake and the sealed
+# records, spoken in this crate's messages (`secure::Door`). `snow`,
+# `blake2` and `getrandom`, which only `secure` used, went with it.
+bad_engine_net = { path = "../engine/bad_engine_net" }
 tokio = { workspace = true }
 serde = { workspace = true }
 bincode = { workspace = true }
 noise = { workspace = true }
-snow = { workspace = true }
-blake2 = { workspace = true }
-getrandom = { workspace = true }
 
 # Tests only, and only one of them: `worldgen`'s map dump writes a
 # picture of the world so terrain can be *looked* at. Nothing a check

@@ -19,5 +19,16 @@ bad_engine_core = { path = "../bad_engine_core" }
 # The pacer's semaphore (`pacer`): the tick loop waits for an asked tick
 # asynchronously. The workspace's tokio, for the reason the core gives --
 # a second spelling would be a second set of features to keep in step;
-# this crate reaches for `sync` alone.
+# this crate reaches for `sync` alone -- and `rt`, for the blocking
+# thread an argon2 run is handed (`credentials::off_the_runtime`).
 tokio = { workspace = true }
+# The door's helpers (`credentials`): fresh bytes for salts and device
+# keys, and hex to write them in.
+bad_engine_net = { path = "../bad_engine_net" }
+# Passwords, hashed with argon2id; a device key's stored hash, BLAKE2s.
+# Why each, in `credentials`' doc.
+argon2 = { workspace = true }
+blake2 = { workspace = true }
+# The table's file.
+serde = { workspace = true }
+toml = { workspace = true }
