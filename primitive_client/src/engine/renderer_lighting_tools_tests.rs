@@ -35,7 +35,7 @@ struct Scene {
     underground: f32,
     /// The blocks the meshes were built from, kept so a shadowed frame can
     /// take the volume the Hard step walks round its own eye, as the game
-    /// does (`lamp_shadow::Volume::gather`). `None` for a scene that hands
+    /// does (`lamp_shadow::gather`). `None` for a scene that hands
     /// the rig a volume of its own through `Knobs::lamps`.
     ///
     /// **Kept because the tools lied without it**: a frame with no volume
@@ -881,7 +881,7 @@ impl<'a> Rig<'a> {
         // no volume -- so every other tool's shadowed frame is drawn with no
         // fire casting, as it was before there were fires to cast.
         let lamps_lit = matches!(mode, Mode::Step(_, true)) && {
-            use crate::engine::lamp_shadow::{corner_for, Volume};
+            use crate::engine::lamp_shadow::corner_for;
             let knob = self.knobs.lamps.borrow();
             let mut gathered = self.lamp_cache.borrow_mut();
             // A scene that kept its blocks gets the volume round this eye,
@@ -889,7 +889,7 @@ impl<'a> Rig<'a> {
             if let (None, Some(chunks)) = (knob.as_ref(), scene.chunks.as_ref()) {
                 let corner = corner_for((eye + origin).as_dvec3());
                 if gathered.as_ref().map(|(name, volume)| (*name, volume.min)) != Some((scene.name, corner)) {
-                    let volume = Volume::gather_for(corner, plant_shadows_from_env(), |gx, gz, y0, column| match chunks.column(gx, gz) {
+                    let volume = crate::engine::lamp_shadow::gather_for(corner, plant_shadows_from_env(), |gx, gz, y0, column| match chunks.column(gx, gz) {
                         Some(cells) => {
                             for (dy, slot) in column.iter_mut().enumerate() {
                                 *slot = cells.block(y0 + dy as i32);
@@ -1347,7 +1347,7 @@ fn what_high_looks_like() {
     let scene = Scene { name: "campfire", arena, meshes, origin: Vec3::ZERO, west: (Vec3::ZERO, Vec3::X), east: (Vec3::ZERO, Vec3::X), underground: 0.0, chunks: None };
     let (eye, at) = (Vec3::new(23.5, 70.0, 31.5), Vec3::new(24.5, 64.0, 22.5));
     let corner = crate::engine::lamp_shadow::corner_for(eye.as_dvec3());
-    let volume = crate::engine::lamp_shadow::Volume::gather(corner, |gx, gz, y0, column| match chunks.column(gx, gz) {
+    let volume = crate::engine::lamp_shadow::gather(corner, |gx, gz, y0, column| match chunks.column(gx, gz) {
         Some(cells) => {
             for (dy, slot) in column.iter_mut().enumerate() {
                 *slot = cells.block(y0 + dy as i32);
@@ -2056,7 +2056,7 @@ fn what_a_fire_casts_at_night() {
     // South of the fire and above it, looking down across it to the pillar
     // and the wall.
     let (eye, at) = (Vec3::new(23.5, 70.0, 31.5), Vec3::new(24.5, 64.0, 22.5));
-    let volume = lamp_shadow::Volume::gather(lamp_shadow::corner_for(eye.as_dvec3()), |gx, gz, y0, column| match chunks.column(gx, gz) {
+    let volume = lamp_shadow::gather(lamp_shadow::corner_for(eye.as_dvec3()), |gx, gz, y0, column| match chunks.column(gx, gz) {
         Some(cells) => {
             for (dy, slot) in column.iter_mut().enumerate() {
                 *slot = cells.block(y0 + dy as i32);
@@ -2212,7 +2212,7 @@ fn what_the_fires_shadows_cost() {
     let (arena, meshes) = upload_scene(device, queue, &textures, &generator, &chunks, &positions);
     let scene = Scene { name: "camp", arena, meshes, origin: Vec3::ZERO, west: (Vec3::ZERO, Vec3::X), east: (Vec3::ZERO, Vec3::X), underground: 0.0, chunks: None };
     let (eye, at) = (Vec3::new(25.5, 66.0, 34.0), Vec3::new(25.5, 64.5, 18.0));
-    let volume = lamp_shadow::Volume::gather(lamp_shadow::corner_for(eye.as_dvec3()), |gx, gz, y0, column| match chunks.column(gx, gz) {
+    let volume = lamp_shadow::gather(lamp_shadow::corner_for(eye.as_dvec3()), |gx, gz, y0, column| match chunks.column(gx, gz) {
         Some(cells) => {
             for (dy, slot) in column.iter_mut().enumerate() {
                 *slot = cells.block(y0 + dy as i32);
