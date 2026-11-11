@@ -7,6 +7,7 @@
 //! | `block_table` | what the engine knows about each id, as a row the game fills |
 //! | `packed`      | how a chunk and its light are kept in memory, a section at a time |
 //! | `wrap`        | a world closed east to west: one number and the range x is kept in |
+//! | `rng`         | a small seedable stream of random numbers, for whatever wanders and rolls |
 //! | `net`         | length-prefixed framing over a stream                   |
 //! | `hook`        | `hook!`: a function a mod may wrap, ending in the game's own |
 //! | `adopt`       | a process-wide static a loaded mod shares with its host |
@@ -33,6 +34,7 @@ pub mod fingerprint;
 pub mod hook;
 pub mod net;
 pub mod packed;
+pub mod rng;
 pub mod wrap;
 
 pub use chunk::{BlockId, Chunk, ChunkPos, AIR, CHUNK_SIZE_X, CHUNK_SIZE_Y, CHUNK_SIZE_Z, CHUNK_VOLUME};

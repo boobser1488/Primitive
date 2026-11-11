@@ -14,71 +14,12 @@
 
 use crate::*;
 
-/// When the next tick is due, kept on a grid of `period`s rather than
-/// counted from whenever the last one happened to run.
-///
-/// **A dedicated server on a busy machine ran the world at three quarters
-/// speed and said it was fine.** The night check put a compile on every
-/// core and watched the server report 12.5 to 17 ticks a second with
-/// `busy 0.0-0.3 ms` and `overruns 0` -- the same server on High priority
-/// held 20. The work was never late; the *wake* was. The tick loop was a
-/// `tokio::time::interval` with `MissedTickBehavior::Delay`, and Delay
-/// treats a wake more than five milliseconds late as a missed tick and
-/// starts the next period from *now*: every late wake was lost for good,
-/// and a scheduler that hands the thread back 15 ms late every time turns
-/// 50 ms ticks into 65 ms ones. The world is stepped by `tick_duration`
-/// whatever the wall says, so growth, fire and animals all ran slow, and
-/// snapshots reached clients at 15 Hz against the 20 promised in `Welcome`
-/// -- which a client sees as every animal stuttering (the second symptom
-/// `ask_for_a_finer_timer` describes, with a different cause).
-///
-/// So a late tick moves the *next* due time by one period from where it was
-/// due, not from when it ran: a wake 15 ms late is followed by a tick 35 ms
-/// later, and a hitch of half a second is followed by the ten ticks it
-/// owed, back to back. **Up to `PAUSE_GAP` and no further**: a debt past it
-/// is not a slow machine but a stopped process -- a laptop asleep, a phone
-/// in a pocket, a debugger -- and is dropped, the grid starting again from
-/// now. Catching up a night would be a day of simulation in a burst with
-/// nobody there to see it.
-///
-/// Rejected, the two other behaviours tokio offers:
-///
-/// * **`Burst`** catches up everything, the night included, unless the
-///   loop notices the gap and resets the interval -- the policy then lives
-///   half in tokio and half here, and tokio's own five-millisecond "not
-///   really late" allowance is a third rule nobody can see.
-/// * **`Skip`** keeps the grid and so fixes small late wakes, but drops
-///   every tick a hitch longer than a period swallowed: a machine that
-///   stalls the server 120 ms twice a second is back at 16 Hz.
-///
-/// Written as a plain struct over `Instant`s so the arithmetic is tested
-/// without a runtime or a wall (`tick_schedule_tests`).
-#[derive(Clone, Copy, Debug)]
-pub(crate) struct TickSchedule {
-    due: Instant,
-    period: Duration,
-}
-
-impl TickSchedule {
-    pub(crate) fn new(now: Instant, period: Duration) -> Self {
-        Self { due: now + period, period }
-    }
-
-    /// When the next tick should run. In the past while there is a debt.
-    pub(crate) fn due(&self) -> Instant {
-        self.due
-    }
-
-    /// A tick was woken for at `now`: the next one is a period after this
-    /// one was *due* -- or, if the loop is further behind than a pause,
-    /// a period from now with the debt forgiven.
-    pub(crate) fn woke(&mut self, now: Instant) {
-        self.due += self.period;
-        if now.saturating_duration_since(self.due) > PAUSE_GAP {
-            self.due = now + self.period;
-        }
-    }
-}
+// When the next tick is due, kept on a grid of `period`s rather than
+// counted from whenever the last one happened to run: Bad Engine's since
+// step 10a (`bad_engine_server::schedule`), with the story of the
+// dedicated server that ran the world at three quarters speed on a busy
+// machine and the two tokio behaviours rejected for it.
+use bad_engine_server::schedule::TickSchedule;
 
 /// **A dedicated server asks for a little more of the processor than a
 /// program the player started by hand.**
@@ -263,12 +204,10 @@ pub(crate) async fn tick_loop(ctx: Arc<Context>) {
                 }
             }
             Some(pacer) => tokio::select! {
-                permit = pacer.asked.acquire() => match permit {
-                    // Taken for good: the count of ticks run is the
-                    // answer, and handing the permit back would let the
-                    // same ask be spent twice.
-                    Ok(permit) => permit.forget(),
-                    Err(_) => break,
+                // The ask is taken for good (`TickPacer::next`): the count
+                // of ticks run is the answer.
+                asked = pacer.next() => if !asked {
+                    break;
                 },
                 _ = ctx.shutdown_requested() => break,
             },
@@ -645,7 +584,7 @@ pub(crate) async fn tick_loop(ctx: Arc<Context>) {
                     )
                 })
                 .collect();
-            let changes = weathering.pass(&*ctx.world, &around, ctx.clock.day_length_seconds);
+            let changes = weathering.pass(&*ctx.world, &around, ctx.clock.day_length_seconds());
             for change in &changes {
                 notify_mechanics(&ctx, change.global_x, change.global_y, change.global_z);
             }
@@ -2762,70 +2701,6 @@ pub(crate) fn step_cells(ctx: &Arc<Context>, tick: u64, dt: f32) {
 #[cfg(test)]
 #[path = "tick_water_tests.rs"]
 mod water_tests;
-
-#[cfg(test)]
-mod tick_schedule_tests {
-    use super::*;
-
-    const PERIOD: Duration = Duration::from_millis(50);
-
-    /// Runs the loop's arithmetic for `seconds` of wall, every wake coming
-    /// `late(i)` after it was asked for and every tick costing a third of a
-    /// millisecond, and counts the ticks.
-    fn ticks_in(seconds: u64, late: impl Fn(usize) -> Duration) -> usize {
-        let start = Instant::now();
-        let end = start + Duration::from_secs(seconds);
-        let mut schedule = TickSchedule::new(start, PERIOD);
-        let mut now = start;
-        let mut ran = 0;
-        loop {
-            // The loop asks to wake at `due`; a wake asked for in the past
-            // is immediate, and either way the scheduler adds its lateness.
-            now = now.max(schedule.due()) + late(ran);
-            if now > end {
-                return ran;
-            }
-            schedule.woke(now);
-            ran += 1;
-            now += Duration::from_micros(300);
-        }
-    }
-
-    #[test]
-    fn a_server_whose_every_wake_is_a_few_milliseconds_late_still_runs_twenty_ticks_a_second() {
-        // The night check's machine: the thread handed back 3 to 15 ms late,
-        // every time. Delay made that 12.5-17 ticks a second.
-        let pattern = [3, 8, 15, 12, 5, 9, 15, 4];
-        let ran = ticks_in(60, |i| Duration::from_millis(pattern[i % pattern.len()]));
-        assert!((1190..=1200).contains(&ran), "{ran} ticks in a minute of late wakes, not 1200");
-    }
-
-    #[test]
-    fn a_hitch_shorter_than_a_pause_is_made_up_and_does_not_shift_the_grid() {
-        // Half a second lost once a second -- a machine paging, a burst of
-        // somebody else's work -- and still twenty a second over a minute.
-        let ran = ticks_in(60, |i| if i % 20 == 0 { Duration::from_millis(500) } else { Duration::ZERO });
-        assert!((1190..=1200).contains(&ran), "{ran} ticks in a minute with a hitch a second, not 1200");
-        let start = Instant::now();
-        let mut schedule = TickSchedule::new(start, PERIOD);
-        schedule.woke(start + PERIOD + Duration::from_millis(500));
-        assert_eq!(schedule.due(), start + 2 * PERIOD, "a late tick moved the grid instead of being caught up");
-    }
-
-    #[test]
-    fn a_night_asleep_is_not_caught_up_in_a_burst_of_ticks() {
-        let start = Instant::now();
-        let mut schedule = TickSchedule::new(start, PERIOD);
-        let morning = start + Duration::from_secs(8 * 3600);
-        schedule.woke(morning);
-        assert_eq!(schedule.due(), morning + PERIOD, "the night was owed as ticks");
-        // ...and a stall just past the pause line is the same.
-        let mut schedule = TickSchedule::new(start, PERIOD);
-        let after = start + PERIOD + PAUSE_GAP + PERIOD + Duration::from_millis(1);
-        schedule.woke(after);
-        assert_eq!(schedule.due(), after + PERIOD);
-    }
-}
 
 /// What a whole tick costs, measured by running the real loop.
 ///

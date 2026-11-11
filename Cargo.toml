@@ -88,6 +88,11 @@ members = [
     # it instead of the predicates (`bad_engine_voxel`). Which blocks hold
     # light, and every exception the predicates argue, stayed in the game.
     "engine/bad_engine_voxel",
+    # Step 10a: the authority's time and terrain -- the world's clock
+    # counted in ticks, the tick's grid and its pacer, and the pool terrain
+    # is made on, over a world the game implements. What a tick does, the
+    # message a clock reading is sent as, and the world itself stayed.
+    "engine/bad_engine_server",
 ]
 
 [workspace.package]

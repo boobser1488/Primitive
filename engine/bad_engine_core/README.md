@@ -4,7 +4,8 @@ The facts every other part of a voxel game has to agree on: a block id
 (sixteen bits), a chunk's size and position, its blocks as one y-major
 array that travels as runs (`Chunk`, `ChunkPos`); the same chunk and its
 light kept in memory a section at a time with a palette (`packed`); a
-world closed east to west, and the range every x is kept in (`wrap`);
+world closed east to west, and the range every x is kept in (`wrap`); a
+small seedable stream of random numbers (`rng`, xorshift64*);
 length-prefixed framing over an async stream (`net`); chains a native mod
 wraps a function of the game with (`hook!`), a static a loaded mod shares
 with its host (`adopt`), and the fingerprint a mod's layout is checked by

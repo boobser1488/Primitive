@@ -459,24 +459,22 @@ mod loader {
 }
 
 /// This crate's fingerprint, as compiled into whoever links it.
-pub const FINGERPRINT: u64 = {
-    const fn hex(text: &str) -> u64 {
-        let bytes = text.as_bytes();
-        let mut value = 0u64;
-        let mut i = 0;
-        while i < bytes.len() {
-            let digit = match bytes[i] {
-                b'0'..=b'9' => bytes[i] - b'0',
-                b'a'..=b'f' => bytes[i] - b'a' + 10,
-                _ => 0,
-            };
-            value = value << 4 | digit as u64;
-            i += 1;
-        }
-        value
-    }
-    hex(env!("PRIMITIVE_ABI_FINGERPRINT"))
-};
+///
+/// **This crate's own hash with Bad Engine's server folded in** (step 10a),
+/// for the reason `primitive_shared::rustmod::FINGERPRINT` folds the core:
+/// the build script hashes this crate's `src/` and nothing else, and the
+/// clock, the terrain pool and the tick pacer are fields of `crate::Context`
+/// whose types now live in `bad_engine_server` -- a
+/// field added there would move the context's layout under every mod and
+/// leave this crate's own hash where it was. `rng`, which went to the core,
+/// is answered for by the shared crate's number, which folds the core. The
+/// stamp still carries one number for this crate; `STAMP_LAYOUT` did not
+/// move. The local `hex` this used to carry is the engine's, character
+/// for character (`bad_engine_core::fingerprint::hex`).
+pub const FINGERPRINT: u64 = bad_engine_core::fingerprint::fold(
+    bad_engine_core::fingerprint::hex(env!("PRIMITIVE_ABI_FINGERPRINT")),
+    bad_engine_server::FINGERPRINT,
+);
 
 /// Declares a **server-only** Rust mod: its stamp and its entry points.
 /// A mod with a client half uses `primitive::rust_mod!` instead, which

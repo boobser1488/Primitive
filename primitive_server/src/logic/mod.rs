@@ -3,7 +3,7 @@
 //! | module      | what it decides                                      |
 //! |-------------|------------------------------------------------------|
 //! | `world`     | what block is where, generation, saving and loading   |
-//! | `chunkgen`  | the queue and thread pool that terrain is made on     |
+//! | `chunkgen`  | the queue and thread pool that terrain is made on (Bad Engine's, over this world) |
 //! | `climate`   | how cold it is where a particular player is standing  |
 //! | `shelters`  | which room a player is in, and the warmth it holds    |
 //! | `drying`    | hides on racks, and the weather they cure in          |
@@ -77,7 +77,11 @@ pub mod plugins;
 pub mod profiles;
 pub mod rafts;
 pub mod horses;
-pub mod rng;
+// **The dice every mechanic here rolls**, Bad Engine's since step 10a: the
+// stream knows nothing of the server, so it went to the core both halves
+// link. Re-exported under the old name, so `crate::rng::Rng` and
+// `logic::rng::Rng` are where they were.
+pub use bad_engine_core::rng;
 pub mod shelters;
 pub mod rot;
 pub mod seals;
