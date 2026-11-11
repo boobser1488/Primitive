@@ -166,6 +166,40 @@ pub const HELD_UNTEXTURED: u32 = 0xFFFF;
 // sentinel has to stay above it whatever either becomes.
 const _: () = assert!(HELD_UNTEXTURED > crate::atlas::MAX_LAYERS);
 
+/// One vertex of an item model: a picture given thickness, held or lying
+/// in the world.
+///
+/// Its own format rather than the terrain's, because the terrain vertex
+/// counts its texture coordinate in whole cells -- block faces are mapped
+/// corner to corner. A sprite quad covers some arbitrary rectangle of its
+/// texture and needs the real numbers.
+#[repr(C)]
+#[derive(Copy, Clone, Debug, Pod, Zeroable)]
+pub struct ItemVertex {
+    pub position: [f32; 3],
+    pub uv: [f32; 2],
+    /// Texture layer in the top half, the light word in the bottom --
+    /// the same light word the terrain uses, so `shade` in the shader
+    /// needs no second version.
+    pub packed: u32,
+}
+
+impl ItemVertex {
+    pub const ATTRS: [wgpu::VertexAttribute; 3] = wgpu::vertex_attr_array![
+        0 => Float32x3,
+        1 => Float32x2,
+        2 => Uint32,
+    ];
+
+    pub fn layout() -> wgpu::VertexBufferLayout<'static> {
+        wgpu::VertexBufferLayout {
+            array_stride: std::mem::size_of::<ItemVertex>() as wgpu::BufferAddress,
+            step_mode: wgpu::VertexStepMode::Vertex,
+            attributes: &Self::ATTRS,
+        }
+    }
+}
+
 /// The overlay's shader: flat colours over the finished frame, drawn with
 /// no depth test. Its `Globals` is a copy of the terrain's block, of which
 /// it reads one number (the aspect, in `fog_params.w`); see the file.

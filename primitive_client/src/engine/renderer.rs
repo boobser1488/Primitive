@@ -45,38 +45,11 @@ pub(crate) use bad_engine_render::targets::depth_read_view;
 use bad_engine_render::targets::scene_target_needed;
 use bad_engine_render::vertex::{ActorVertex, HandVertex, OverlayVertex, OVERLAY_ATTRS};
 
-/// Geometry that is rewritten every frame into buffers that persist.
-///
-/// See `GraphicsState::write_dynamic_mesh` for why this exists rather
-/// than a fresh `GpuMesh` per frame.
-pub struct DynamicMesh {
-    vertex_buffer: wgpu::Buffer,
-    index_buffer: wgpu::Buffer,
-    /// Bytes the buffers can hold, which is at least what they were last
-    /// asked to hold.
-    vertex_capacity: usize,
-    index_capacity: usize,
-    index_count: u32,
-}
-
-impl DynamicMesh {
-    /// Nothing to draw this frame.
-    pub fn is_empty(&self) -> bool {
-        self.index_count == 0
-    }
-
-    pub(crate) fn vertex_buffer(&self) -> &wgpu::Buffer {
-        &self.vertex_buffer
-    }
-
-    pub(crate) fn index_buffer(&self) -> &wgpu::Buffer {
-        &self.index_buffer
-    }
-
-    pub(crate) fn index_count(&self) -> u32 {
-        self.index_count
-    }
-}
+// Geometry rewritten every frame into buffers that persist is Bad Engine's
+// since step 8b-2d-ii (`bad_engine_render::dynamic_mesh`): the outline the
+// engine draws takes one. `write_dynamic_mesh` and `new_dynamic_mesh` below
+// still make and fill it, under the names every caller used.
+pub use bad_engine_render::dynamic_mesh::DynamicMesh;
 
 /// One chunk's geometry, as a pair of ranges inside the shared arena.
 ///
@@ -2711,7 +2684,7 @@ impl GraphicsState {
             layout: &texture_bind_group_layout,
             entries: &textures.bind_entries(&textures.ui_sampler),
         });
-        let map_paper = crate::engine::map_paper::MapPaper::new(&device, &queue);
+        let map_paper = crate::engine::map_paper::paper(&device, &queue);
 
         let overlay_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("overlay shader"),

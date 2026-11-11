@@ -68,7 +68,10 @@
 //! Step 8b-2d-i took the lighting step (`lighting`), the cloud volume
 //! (`clouds`, its switches handed over as values) and the skins' array
 //! (`bad_engine_render::skins`; `renderer::player_skin` reads this game's
-//! files and hands the pictures over). The
+//! files and hands the pictures over). Step 8b-2d-ii took the outline,
+//! the shine's mechanism (its materials and table of pictures stay here),
+//! the map's array (`map_paper::paper` lays this game's paper on it),
+//! `DynamicMesh` and the item model's vertex. The
 //! renderer, the shaders, the pictures and every switch that names what
 //! the game draws are still here (`docs/engine/bad_engine_plan.md`, step 5).
 //!
