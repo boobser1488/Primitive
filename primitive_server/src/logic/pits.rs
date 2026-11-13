@@ -214,7 +214,7 @@ impl Pits {
     }
 
     /// Puts pottery into a kiln from outside the gestures: the test world's
-    /// stock. Refuses what is not pottery and anything past four.
+    /// stock. Refuses what is not pottery and anything past `POTTERY_MAX`.
     pub fn stock_kiln(&mut self, at: PitPos, pottery: &[BlockId]) {
         let kiln = self.kilns.entry(at).or_default();
         for &piece in pottery {
