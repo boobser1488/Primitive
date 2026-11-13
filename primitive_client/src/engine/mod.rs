@@ -71,7 +71,11 @@
 //! files and hands the pictures over). Step 8b-2d-ii took the outline,
 //! the shine's mechanism (its materials and table of pictures stay here),
 //! the map's array (`map_paper::paper` lays this game's paper on it),
-//! `DynamicMesh` and the item model's vertex. The
+//! `DynamicMesh` and the item model's vertex. Step 8b-2d-ii-b took the
+//! water's reflections with their row (`reflection` keeps this game's
+//! `plane_for` over its fluid and the depth format filled in; `water` keeps
+//! the water's colour) and the prints' decal pipeline (`tracks` keeps the
+//! prints). The
 //! renderer, the shaders, the pictures and every switch that names what
 //! the game draws are still here (`docs/engine/bad_engine_plan.md`, step 5).
 //!

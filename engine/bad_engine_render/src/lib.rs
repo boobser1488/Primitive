@@ -29,6 +29,8 @@
 //! | `outline`    | one thin line round the silhouette of what the crosshair is on, by the stencil |
 //! | `shine`      | ice and worked metal mirroring the water's copy of the screen, by Fresnel |
 //! | `map_paper`  | a map's paper, ink and tiles as one array with its two samplers |
+//! | `reflection` | what water mirrors past one colour: the sky's picture, the screen's copy, the mirrored world, and the row of steps |
+//! | `decal`      | a quad that multiplies the ground already drawn -- a print, lit as the ground is |
 //! | `shadow`     | the sun's shadow picture as numbers: where it stands, how it steps with the sun, when and where it is retaken, the near picture |
 //! | `globals`    | the frame's one uniform block, which every pass reads |
 //! | `wgsl`       | a shader specialised by text: a block between markers swapped, a named value written over |
@@ -68,6 +70,7 @@ pub mod atlas;
 pub mod camera;
 pub mod capture;
 pub mod clouds;
+pub mod decal;
 pub mod device;
 pub mod dynamic_mesh;
 pub mod frustum;
@@ -80,6 +83,7 @@ pub mod lighting;
 pub mod map_paper;
 pub mod mod_pass;
 pub mod outline;
+pub mod reflection;
 pub mod sections;
 pub mod shadow;
 pub mod shine;

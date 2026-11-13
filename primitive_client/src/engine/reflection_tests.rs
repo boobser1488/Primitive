@@ -22,7 +22,7 @@ fn the_sky_picture_is_the_size_the_sky_shader_draws_it_at() {
 
 #[test]
 fn the_copy_writes_the_sky_further_off_than_the_ray_takes_for_the_sky() {
-    let copied: f32 = constant(include_str!("reflection.wgsl"), "const SKY_DISTANCE").parse().unwrap();
+    let copied: f32 = constant(bad_engine_render::reflection::REFLECTION_WGSL, "const SKY_DISTANCE").parse().unwrap();
     let taken: f32 = constant(include_str!("shader.wgsl"), "const SCREEN_SKY").parse().unwrap();
     assert_eq!(copied, SKY_DISTANCE, "reflection.wgsl and reflection.rs disagree about the sky's distance");
     assert!(taken < copied, "the ray would never know a pixel of sky for one");
@@ -200,6 +200,8 @@ fn the_screen_and_full_pipelines_are_built_through_the_atlas_split() {
                     depth: Some(&depth),
                     globals_layout: &globals_layout,
                     layout: &reflection_layout,
+                    depth_format: crate::engine::opt::depth_format(),
+                    mirror: crate::engine::opt::mirror_resolution(),
                 },
             );
             assert!(targets.breaks_the_pass(), "{step:?} reads the screen");
