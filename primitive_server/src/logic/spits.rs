@@ -35,6 +35,11 @@ struct Roast {
     sides: Sides,
     /// Seconds since the heat was last told.
     untold: f32,
+    /// How old the piece was when it went on (`food::rot_stage`), so that
+    /// one taken off raw is that old still (`spit::off_the_spit`). `None`
+    /// for a spit this table met only at a turn -- loaded before a restart
+    /// -- whose age only the id's `spit::STALE` can speak for.
+    stage: Option<u8>,
 }
 
 impl Spits {
@@ -47,6 +52,17 @@ impl Spits {
     /// just put on).
     pub fn start(&mut self, at: Cell) {
         self.roasts.entry(at).or_default();
+    }
+
+    /// A piece `stage` old went on the spit at `at`: roasting from nothing.
+    pub fn put(&mut self, at: Cell, stage: u8) {
+        self.roasts.insert(at, Roast { stage: Some(stage), ..Roast::default() });
+    }
+
+    /// How old the piece at `at` was when it went on, if this table saw it go
+    /// on.
+    pub fn stage(&self, at: Cell) -> Option<u8> {
+        self.roasts.get(&at).and_then(|r| r.stage)
     }
 
     /// The piece came off or the spit is gone.

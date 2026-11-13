@@ -39,6 +39,32 @@ fn every_loaded_spit_reads_back_its_piece_and_the_side_down() {
 }
 
 #[test]
+fn a_stale_piece_stays_stale_on_the_spit_through_every_turn_and_a_restart() {
+    use crate::food::{rot_stage, with_rot_stage, LAST_ROT_STAGE};
+    let Gesture::Put(on) = gesture(BLOCK_SPIT, Some(with_rot_stage(BLOCK_RAW_MEAT, 3)), false) else {
+        panic!("a stale steak was not put on")
+    };
+    assert!(is_valid(on) && is_known_block(on), "a stale piece on the spit is an id the game writes");
+    let mut id = on;
+    for _ in 0..4 {
+        id = turned(id);
+        assert!(is_valid(id) && id & STALE != 0, "a turn forgot the piece was stale");
+    }
+    let raw = [0.0; 4];
+    let (known, _) = off_the_spit(id, &raw, Some(3)).unwrap();
+    assert_eq!((block_kind(known), rot_stage(known)), (BLOCK_RAW_MEAT, 3), "taken off raw, it lost its age");
+    // A restart forgets the exact age: the bit says it was old, and it comes
+    // off as old as it could have been rather than younger than it was.
+    let (forgotten, _) = off_the_spit(id, &raw, None).unwrap();
+    assert_eq!(rot_stage(forgotten), LAST_ROT_STAGE);
+    // A fresh one is fresh both ways, and a roast is as young as its cooking.
+    let Gesture::Put(fresh) = gesture(BLOCK_SPIT, Some(BLOCK_RAW_MEAT), false) else { panic!() };
+    assert_eq!(off_the_spit(fresh, &raw, None).unwrap().0, BLOCK_RAW_MEAT);
+    let done = [PIECES[0].done * 1.2; 4];
+    assert_eq!(off_the_spit(id, &done, Some(3)).unwrap().0, BLOCK_COOKED_MEAT);
+}
+
+#[test]
 fn a_quarter_turn_four_times_comes_back_round() {
     let mut id = loaded(0, 0);
     for want in [1, 2, 3, 0] {

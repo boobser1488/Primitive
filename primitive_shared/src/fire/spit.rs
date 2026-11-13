@@ -175,6 +175,24 @@ pub fn piece_of(raw: BlockId) -> Option<usize> {
 
 const FACING_MASK: BlockId = 0b11 << VARIANT_SHIFT;
 
+/// **The piece went on not fresh**: the variant's third bit, the one the
+/// side down leaves free.
+///
+/// A piece taken off still raw comes off as old as it went on
+/// ([`off_the_spit`]). It used to come off as its bare kind -- fresh -- so a
+/// steak a day from rotting, put on and taken straight off with a crouch,
+/// was a new steak: the spit was a way round the whole of the larder. The
+/// exact age is the server's, beside the heat (`logic::spits`), because
+/// eight stages do not fit in one bit; this bit is what is left of it
+/// after a restart, when the table is empty and the only honest answer is
+/// "it was old" -- the oldest it could have been, so that no restart makes
+/// meat younger.
+///
+/// Rejected: refusing a stale piece at the spit. A steak gone a stage is
+/// still a steak to roast, and the cooking is what was always meant to
+/// forgive its age (as the fire's screen does).
+pub const STALE: BlockId = 0b100 << VARIANT_SHIFT;
+
 /// The spit with the piece of row `piece` on it, side `facing` down.
 pub fn loaded(piece: usize, facing: u8) -> BlockId {
     debug_assert!(piece < PIECES.len());
@@ -202,7 +220,7 @@ pub fn facing(id: BlockId) -> u8 {
 /// The spit a quarter turn on.
 pub fn turned(id: BlockId) -> BlockId {
     match piece(id) {
-        Some(p) => loaded(p, (facing(id) + 1) % 4),
+        Some(p) => loaded(p, (facing(id) + 1) % 4) | (id & STALE),
         None => id,
     }
 }
@@ -212,7 +230,7 @@ pub fn is_valid(id: BlockId) -> bool {
     match block_kind(id) {
         BLOCK_SPIT => id == BLOCK_SPIT,
         BLOCK_SPIT_LOADED => {
-            let rest = id & !KIND_MASK & !WOOD_MASK & !FACING_MASK;
+            let rest = id & !KIND_MASK & !WOOD_MASK & !FACING_MASK & !STALE;
             rest == 0 && piece(id).is_some()
         }
         _ => false,
@@ -288,6 +306,21 @@ pub fn roasted(piece: usize, sides: &Sides) -> (BlockId, crate::quality::Quality
     (p.roast, Quality::from_byte(byte.round() as u8))
 }
 
+/// **What comes off the spit `block`, as old as it went on**: [`roasted`],
+/// and a piece that comes off raw keeps its age -- `stage` if the server
+/// knew it (`logic::spits`), and otherwise the oldest it could have been if
+/// the spit says it went on [`STALE`]. A roast is as young as the cooking,
+/// as it is out of the fire's screen.
+pub fn off_the_spit(block: BlockId, sides: &Sides, stage: Option<u8>) -> Option<(BlockId, crate::quality::Quality)> {
+    let piece = piece(block)?;
+    let (item, quality) = roasted(piece, sides);
+    if item != PIECES[piece].raw {
+        return Some((item, quality));
+    }
+    let stage = stage.unwrap_or(if block & STALE != 0 { crate::food::LAST_ROT_STAGE } else { 0 });
+    Some((crate::food::with_rot_stage(item, stage), quality))
+}
+
 /// The quality byte of a roast every side of which came off at the same
 /// heat; one that only just made it with a side at each edge of the window
 /// comes off at [`DONE_QUALITY`].
@@ -327,7 +360,10 @@ pub fn gesture(block: BlockId, held: Option<BlockId>, crouching: bool) -> Gestur
     let on = piece(block);
     match (on, held) {
         (None, Some(held)) => match piece_of(held) {
-            Some(p) => Gesture::Put(loaded(p, 0)),
+            Some(p) => {
+                let stale = if crate::food::rot_stage(held) > 0 { STALE } else { 0 };
+                Gesture::Put(loaded(p, 0) | stale)
+            }
             None => Gesture::Refused(Notice::SpitWillNotTake),
         },
         (None, None) => Gesture::Nothing,

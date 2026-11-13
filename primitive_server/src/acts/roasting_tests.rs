@@ -68,6 +68,29 @@ fn a_turn_every_frame_turns_the_spit_no_faster_than_an_arm() {
     assert_eq!(facing(spit_now(&ctx)), 1, "twenty turns in one instant turned it more than a quarter");
 }
 
+/// The bug this pins: a steak a day from rotting, put on the spit and taken
+/// straight off with a crouch, came off as a fresh steak.
+#[test]
+fn a_stale_steak_put_on_the_spit_and_taken_off_raw_is_as_old_as_it_went_on() {
+    use primitive_shared::food::{rot_stage, with_rot_stage};
+    let (ctx, handle, _rx) = a_hunter();
+    a_spit_over_a_fire(&ctx);
+    let stale = with_rot_stage(BLOCK_RAW_MEAT, 5);
+    hold(&handle, Some(Stack::new(stale, 1)));
+    use_block(&ctx, &handle, SPIT);
+    assert_eq!(piece(spit_now(&ctx)), Some(0), "the steak did not go on");
+    hold(&handle, None);
+    handle.state.lock().unwrap().crouching = true;
+    use_block(&ctx, &handle, SPIT);
+    assert_eq!(spit_now(&ctx), BLOCK_SPIT, "the steak stayed on the spit");
+    let state = handle.state.lock().unwrap();
+    let back = (0..primitive_shared::inventory::SLOTS)
+        .filter_map(|s| state.inventory.block_in(s))
+        .find(|&b| primitive_shared::types::block_kind(b) == BLOCK_RAW_MEAT)
+        .expect("no steak in the pack");
+    assert_eq!(rot_stage(back), 5, "the spit made a stale steak fresh");
+}
+
 #[test]
 fn a_spit_is_refused_anywhere_but_over_a_fire() {
     let (ctx, handle, _rx) = a_hunter();

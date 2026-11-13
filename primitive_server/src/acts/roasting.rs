@@ -55,7 +55,8 @@ pub(crate) fn use_spit(
             held_slot_changed(ctx, handle.id, slot, left);
             send_inventory(handle);
             refresh_carried_weight(handle);
-            ctx.spits.lock().unwrap_or_else(|e| e.into_inner()).start(at);
+            let stage = held.map_or(0, primitive_shared::food::rot_stage);
+            ctx.spits.lock().unwrap_or_else(|e| e.into_inner()).put(at, stage);
             if let Some(piece) = spit::piece(now) {
                 tell(ctx, at, piece, &[0.0; 4]);
             }
@@ -92,15 +93,16 @@ fn turn(ctx: &Arc<Context>, at: (i32, i32, i32), block: BlockId) {
 /// The piece off the spit at `at` and into the pack, as roasted as its
 /// sides say (`spit::roasted`).
 fn take_off(ctx: &Arc<Context>, handle: &Arc<players::PlayerHandle>, at: (i32, i32, i32), block: BlockId) {
-    let Some(piece) = spit::piece(block) else { return };
+    if spit::piece(block).is_none() {
+        return;
+    }
     if !ctx.world.replace_block(at.0, at.1, at.2, block, spit::BLOCK_SPIT) {
         return;
     }
     ctx.metrics.block_edits.fetch_add(1, Ordering::Relaxed);
     broadcast_block(ctx, at, spit::BLOCK_SPIT);
-    let sides = ctx.spits.lock().unwrap_or_else(|e| e.into_inner()).forget(at).unwrap_or([0.0; 4]);
-    ctx.mortars.lock().unwrap_or_else(|e| e.into_inner()).forget(at);
-    let (item, quality) = spit::roasted(piece, &sides);
+    let (sides, stage) = forget_roast(ctx, at);
+    let Some((item, quality)) = spit::off_the_spit(block, &sides, stage) else { return };
     let damage = u32::from(quality.byte()) << primitive_shared::quality::QUALITY_SHIFT;
     let (spare, feet) = {
         let mut state = handle.state.lock().unwrap_or_else(|e| e.into_inner());
@@ -169,10 +171,8 @@ pub(crate) fn spill_spit(ctx: &Arc<Context>, broken: BlockId, at: (i32, i32, i32
     if !spit::is_spit(broken) {
         return;
     }
-    let sides = ctx.spits.lock().unwrap_or_else(|e| e.into_inner()).forget(at).unwrap_or([0.0; 4]);
-    ctx.mortars.lock().unwrap_or_else(|e| e.into_inner()).forget(at);
-    let Some(piece) = spit::piece(broken) else { return };
-    let (item, quality) = spit::roasted(piece, &sides);
+    let (sides, stage) = forget_roast(ctx, at);
+    let Some((item, quality)) = spit::off_the_spit(broken, &sides, stage) else { return };
     let centre = (at.0 as f32 + 0.5, at.1 as f32 + 0.5, at.2 as f32 + 0.5);
     ctx.items.lock().unwrap_or_else(|e| e.into_inner()).spawn_kept(
         item,
@@ -182,6 +182,17 @@ pub(crate) fn spill_spit(ctx: &Arc<Context>, broken: BlockId, at: (i32, i32, i32
         (0.0, 0.0, 0.0),
         Instant::now(),
     );
+}
+
+/// The spit at `at` out of both tables: the heat its sides had and how old
+/// the piece was when it went on, if that was seen.
+fn forget_roast(ctx: &Arc<Context>, at: (i32, i32, i32)) -> (primitive_shared::spit::Sides, Option<u8>) {
+    let mut spits = ctx.spits.lock().unwrap_or_else(|e| e.into_inner());
+    let stage = spits.stage(at);
+    let sides = spits.forget(at).unwrap_or([0.0; 4]);
+    drop(spits);
+    ctx.mortars.lock().unwrap_or_else(|e| e.into_inner()).forget(at);
+    (sides, stage)
 }
 
 /// Refused before the item is spent: a spit set up anywhere but over a
