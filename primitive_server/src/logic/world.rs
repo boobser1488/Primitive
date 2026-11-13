@@ -25,24 +25,33 @@
 //!    synchronous and short. Chunk generation (the genuinely expensive
 //!    part) happens outside every lock, on a blocking worker thread; see
 //!    `connection::chunk_pump`.
+//!
+//! **The three are Bad Engine's since step 10b-i**
+//! (`bad_engine_server::store::ChunkStore`): the shards and their LRU, the
+//! overlay, the journal, the arrivals, the counters and the write path with
+//! its compare-and-swap and its shard order, with the reasons above written
+//! where the code is. What stayed here is what a block *means* in this
+//! world: the generator (and the mods' chain and decorator over it), the
+//! planet's wrap a write is taken into, the snow a thing leaves, the water
+//! a holder keeps beside its block (`held`, kept beside each cached chunk
+//! as the store's `X`), the climate, the drought, the spawn, and the save
+//! files' formats.
 
 use std::collections::HashMap;
 use primitive_shared::wrap::Row;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, RwLock};
-use std::time::Instant;
+
+use bad_engine_server::store::{ChunkStore, Write};
 
 use serde::{Deserialize, Serialize};
 
 use primitive_shared::packed::PackedChunk;
 use primitive_shared::types::{
-    is_collidable, BlockId, Chunk, ChunkPos, BLOCK_AIR, CHUNK_SIZE_X, CHUNK_SIZE_Y, CHUNK_SIZE_Z, CHUNK_VOLUME,
+    is_collidable, BlockId, Chunk, ChunkPos, BLOCK_AIR, CHUNK_SIZE_X, CHUNK_SIZE_Y, CHUNK_SIZE_Z,
 };
 use primitive_shared::worldgen::WorldGen;
-
-/// Number of independent lock shards. Powers of two only (we mask).
-const SHARD_COUNT: usize = 32;
 
 /// How many whole cells of clear air a standing player needs.
 ///
@@ -62,56 +71,10 @@ const PLAYER_CELLS: i32 = 2;
 const SPAWN_CLEARANCE: f32 = 0.1;
 const SAVE_FORMAT_VERSION: u32 = 1;
 
-struct CachedChunk {
-    /// Kept packed, a section at a time (`primitive_shared::packed`).
-    ///
-    /// A flat chunk is 131 KB at the world's height of 256 and the cache
-    /// holds up to `max_cached_chunks` of them. Measured flat: 224 MB for
-    /// the 1793 chunks one player at render distance 24 is sent, and a
-    /// gigabyte for a full default cache -- which in singleplayer is the
-    /// same process as the client and its own copy of the same world. See
-    /// `tests/chunk_cache_memory.rs`.
-    chunk: Arc<PackedChunk>,
-    /// The water its cells hold beside their blocks (`primitive_shared::held`):
-    /// what generation gave, with the overlay (`World::held`) over it.
-    held: primitive_shared::held::HeldCells,
-    /// When this chunk was last read, as milliseconds since the world
-    /// was created.
-    ///
-    /// **Atomic so that reading a block is a read lock.** Touching an
-    /// `Instant` field means taking the shard's *write* lock, which is
-    /// to say that every block lookup on the server serialised against
-    /// every other lookup in the same shard -- for the sake of an LRU
-    /// timestamp nobody reads until the shard is full. That was a
-    /// slow-burning cost with only players walking about; it stops being
-    /// one the moment a mechanic reads the world (see `logic::water`,
-    /// which asks about six cells per queued cell, hundreds of cells a
-    /// second, from the tick loop).
-    ///
-    /// Milliseconds rather than an `Instant` because there is no atomic
-    /// `Instant`, and millisecond resolution is far finer than an
-    /// eviction policy that measures ages in minutes.
-    last_access: AtomicU64,
-}
-
-#[derive(Default)]
-struct Shard {
-    chunks: HashMap<ChunkPos, CachedChunk>,
-}
-
-/// One cell of a write, worked out before any lock is taken
-/// (`World::prepare_write`): where it is, already in the range, and what is
-/// really written there.
-#[derive(Clone, Copy)]
-struct CellWrite {
-    at: (i32, i32, i32),
-    pos: ChunkPos,
-    lx: usize,
-    lz: usize,
-    index: u32,
-    expected: Option<BlockId>,
-    block: BlockId,
-}
+/// What this world keeps beside each cached chunk in the store: the water
+/// its cells hold beside their blocks (`primitive_shared::held`) -- what
+/// generation gave, with the overlay (`World::held`) over it.
+type Kept = primitive_shared::held::HeldCells;
 
 #[derive(Serialize, Deserialize)]
 struct SaveFile {
@@ -137,32 +100,18 @@ pub type Decorator = Box<dyn Fn(ChunkPos, u32, &mut [BlockId]) + Send + Sync>;
 const CLIMATE_NOT_HELD: u64 = u64::MAX;
 
 pub struct World {
-    shards: Vec<RwLock<Shard>>,
-    /// Sparse player edits, applied on top of generated terrain.
-    edits: RwLock<HashMap<ChunkPos, HashMap<u32, BlockId>>>,
+    /// The cache, the edit overlay, the journal and the write path: Bad
+    /// Engine's (step 10b-i). See the module note.
+    store: ChunkStore<Kept>,
     gen: WorldGen,
     /// Where players are put down. Not the origin: with real oceans, a
     /// good share of seeds have deep water there. See
     /// `WorldGen::spawn_column`.
     spawn_column: (i32, i32),
-    max_cached_chunks: usize,
-    dirty: AtomicU64,
-    generated_total: AtomicU64,
-    evicted_total: AtomicU64,
     /// The climate field held over the whole world for a scenario
     /// ([`World::hold_climate`]): two `f32`s in one word, or
     /// [`CLIMATE_NOT_HELD`].
     climate_held: AtomicU64,
-    /// What `CachedChunk::last_access` counts from.
-    epoch: Instant,
-    /// `stamp()` as of the last `refresh_clock` call. `cached()` is the
-    /// funnel for every block read the tick loop does -- item physics,
-    /// falling sand, anticheat ground checks -- tens of thousands of
-    /// calls a tick, and a clock read per call is measurable where a
-    /// relaxed atomic load is not. The tick loop refreshes this once per
-    /// tick, which is fifty times finer than an eviction policy that
-    /// measures ages in minutes needs.
-    coarse_now: AtomicU64,
     /// Installed once, after the mods have loaded, and read on every
     /// generation from whatever thread is doing it.
     ///
@@ -179,27 +128,6 @@ pub struct World {
     /// because a world is made per server and this is never set twice --
     /// and an empty cell is the game's own generator, one load a chunk.
     generator: std::sync::OnceLock<crate::rustmod::generate_chunk::Hook>,
-    /// How many edits there have ever been, and where the last
-    /// [`RECENT_EDITS`] of them were: what a cache of something worked out
-    /// *from* the blocks asks to find out whether it is stale
-    /// ([`World::edited_since`]).
-    ///
-    /// **Here, at the one door every edit comes through**, and not a
-    /// notification each mechanic that edits has to remember to send. The
-    /// rooms (`logic::shelters`) were the first such cache, and the edits
-    /// that change a room come from a player, a fire burning a wall
-    /// through, a door swung, sand falling -- a cache invalidated by the
-    /// paths that remember to invalidate it is a hut that stays sealed
-    /// after the fire has eaten its wall.
-    edit_serial: AtomicU64,
-    recent_edits: std::sync::Mutex<std::collections::VecDeque<Edit>>,
-    /// Chunks with player edits in them that have come into the cache since
-    /// the tick last asked ([`World::take_arrivals`]): what a list of cells
-    /// that must match the blocks -- the wet walls (`logic::walls`) -- reads
-    /// to find what a crash left it without. Only chunks with edits, because
-    /// only an edit can be one of those cells, and capped so a world nobody
-    /// ticks (a test) cannot grow it without end.
-    arrivals: std::sync::Mutex<Vec<ChunkPos>>,
     /// **The world's day, as the tick last said, and an operator's drought**
     /// (`drought::Drought`), as `f32` bits: what `drought_at` answers from.
     ///
@@ -238,28 +166,11 @@ struct HeldFile {
     held: Vec<(ChunkPos, Vec<(u32, u8)>)>,
 }
 
-/// The most chunk arrivals kept between two ticks. A tick drains them all;
-/// past this a burst is dropped rather than held, and what it held is found
-/// the next time the chunk comes in.
-const MAX_ARRIVALS: usize = 4096;
+/// How many edits [`World::edited_since`] can look back over: the store's.
+pub use bad_engine_server::store::RECENT_EDITS;
 
-/// How many edits [`World::edited_since`] can look back over. Past it, a
-/// cache older than the oldest is told it is stale, which is always safe:
-/// the cost of a wrong "stale" is one recomputation.
-pub const RECENT_EDITS: usize = 1024;
-
-/// One entry of the journal: the edit's serial and its cell.
-type Edit = (u64, (i32, i32, i32));
-
-#[derive(Debug, Clone, Copy)]
-pub struct WorldStats {
-    pub cached_chunks: usize,
-    pub edited_chunks: usize,
-    pub edited_blocks: usize,
-    pub generated_total: u64,
-    pub evicted_total: u64,
-    pub unsaved_edits: u64,
-}
+/// What the world holds, counted: the store's numbers.
+pub type WorldStats = bad_engine_server::store::StoreStats;
 
 impl World {
     pub fn new(seed: u32, max_cached_chunks: usize) -> Self {
@@ -365,27 +276,13 @@ impl World {
     }
 
     pub(crate) fn from_generator(gen: WorldGen, spawn_column: (i32, i32), max_cached_chunks: usize) -> Self {
-        let mut shards = Vec::with_capacity(SHARD_COUNT);
-        for _ in 0..SHARD_COUNT {
-            shards.push(RwLock::new(Shard::default()));
-        }
         Self {
-            shards,
-            edits: RwLock::new(HashMap::new()),
+            store: ChunkStore::new(max_cached_chunks),
             spawn_column,
             gen,
-            max_cached_chunks,
-            dirty: AtomicU64::new(0),
-            generated_total: AtomicU64::new(0),
-            evicted_total: AtomicU64::new(0),
             climate_held: AtomicU64::new(CLIMATE_NOT_HELD),
-            epoch: Instant::now(),
-            coarse_now: AtomicU64::new(0),
             decorator: RwLock::new(None),
             generator: std::sync::OnceLock::new(),
-            edit_serial: AtomicU64::new(0),
-            recent_edits: std::sync::Mutex::new(std::collections::VecDeque::with_capacity(RECENT_EDITS)),
-            arrivals: std::sync::Mutex::new(Vec::new()),
             drought_day: AtomicU32::new(0.0f32.to_bits()),
             drought_held: AtomicU32::new(f32::NAN.to_bits()),
             held: RwLock::new(HashMap::new()),
@@ -443,57 +340,31 @@ impl World {
 
     /// Every edited chunk that has arrived in the cache since the last call.
     pub fn take_arrivals(&self) -> Vec<ChunkPos> {
-        std::mem::take(&mut *self.arrivals.lock().unwrap_or_else(|e| e.into_inner()))
+        self.store.take_arrivals()
     }
 
     /// Every chunk the overlay holds an edit in.
     pub fn edited_chunks(&self) -> Vec<ChunkPos> {
-        self.edits.read().unwrap_or_else(|e| e.into_inner()).keys().copied().collect()
+        self.store.edited_chunks()
     }
 
     /// The player edits in one chunk, as global cells and what is in them.
     pub fn edits_in(&self, pos: ChunkPos) -> Vec<((i32, i32, i32), BlockId)> {
-        let edits = self.edits.read().unwrap_or_else(|e| e.into_inner());
-        let Some(chunk) = edits.get(&pos) else {
-            return Vec::new();
-        };
-        chunk
-            .iter()
-            .filter(|&(&index, _)| (index as usize) < CHUNK_VOLUME)
-            .map(|(&index, &block)| {
-                let index = index as usize;
-                // `Chunk::index` undone, as `insert` undoes it.
-                let (x, z, y) = (index % CHUNK_SIZE_X, index / CHUNK_SIZE_X % CHUNK_SIZE_Z, index / (CHUNK_SIZE_X * CHUNK_SIZE_Z));
-                let (gx, gz) = (pos.x * CHUNK_SIZE_X as i32 + x as i32, pos.z * CHUNK_SIZE_Z as i32 + z as i32);
-                ((gx, y as i32, gz), block)
-            })
-            .collect()
+        self.store.edits_in(pos)
     }
 
     /// The count of every edit so far: take it with a computed answer, and
     /// hand it back to [`World::edited_since`] to ask whether the answer
     /// still holds.
     pub fn edit_serial(&self) -> u64 {
-        self.edit_serial.load(Ordering::Acquire)
+        self.store.edit_serial()
     }
 
     /// Has any cell from `low` to `high` (corners inclusive) been written
-    /// since `serial`? `true` too when the answer is no longer known -- the
-    /// edits since then have run off the end of [`RECENT_EDITS`].
-    ///
-    /// Nothing but an atomic load when nothing has been written, which on
-    /// a quiet server is almost every time it is asked.
+    /// since `serial`? `true` too when the answer is no longer known. See
+    /// `ChunkStore::edited_since`.
     pub fn edited_since(&self, serial: u64, low: (i32, i32, i32), high: (i32, i32, i32)) -> bool {
-        if self.edit_serial() == serial {
-            return false;
-        }
-        let recent = self.recent_edits.lock().unwrap_or_else(|e| e.into_inner());
-        if recent.front().is_none_or(|&(oldest, _)| oldest > serial + 1) {
-            return true;
-        }
-        recent.iter().rev().take_while(|&&(at, _)| at > serial).any(|&(_, (x, y, z))| {
-            (low.0..=high.0).contains(&x) && (low.1..=high.1).contains(&y) && (low.2..=high.2).contains(&z)
-        })
+        self.store.edited_since(serial, low, high)
     }
 
     /// Hands terrain to something else before the edits go back on.
@@ -522,13 +393,7 @@ impl World {
     /// once per tick; cheap enough to call anywhere else that wants
     /// fresher eviction stamps.
     pub fn refresh_clock(&self) {
-        self.coarse_now.store(self.stamp(), Ordering::Relaxed);
-    }
-
-    /// Now, in the units `CachedChunk::last_access` is kept in.
-    #[inline]
-    fn stamp(&self) -> u64 {
-        self.epoch.elapsed().as_millis() as u64
+        self.store.refresh_clock();
     }
 
     pub fn seed(&self) -> u32 {
@@ -865,28 +730,12 @@ impl World {
         chunk.get(lx, gy as usize, lz)
     }
 
-    #[inline]
-    fn shard_index(pos: ChunkPos) -> usize {
-        // Cheap spatial hash. Mixing both axes matters: `x % N` alone
-        // would put a whole north-south corridor of chunks -- exactly what
-        // one player walking in a straight line touches -- into one shard.
-        let h = (pos.x as u32).wrapping_mul(0x9E37_79B1)
-            ^ (pos.z as u32).wrapping_mul(0x85EB_CA6B);
-        (h as usize) % SHARD_COUNT
-    }
-
     /// Cached lookup only -- never generates. Used on the hot path and by
     /// the anti-cheat's ground check (which must not be able to trigger
     /// terrain generation, or a malicious client could make the server
     /// generate chunks at will).
     pub fn cached(&self, pos: ChunkPos) -> Option<Arc<PackedChunk>> {
-        let shard = &self.shards[Self::shard_index(pos)];
-        let guard = shard.read().unwrap_or_else(|e| e.into_inner());
-        let entry = guard.chunks.get(&pos)?;
-        entry
-            .last_access
-            .store(self.coarse_now.load(Ordering::Relaxed), Ordering::Relaxed);
-        Some(Arc::clone(&entry.chunk))
+        self.store.cached(pos)
     }
 
     /// Generates a chunk *without touching any lock* except a brief read
@@ -916,15 +765,7 @@ impl World {
                 decorate(pos, self.gen.seed(), &mut chunk.blocks);
             }
         }
-        let edits = self.edits.read().unwrap_or_else(|e| e.into_inner());
-        if let Some(chunk_edits) = edits.get(&pos) {
-            for (&index, &block) in chunk_edits {
-                if (index as usize) < CHUNK_VOLUME {
-                    chunk.blocks[index as usize] = block;
-                }
-            }
-        }
-        self.generated_total.fetch_add(1, Ordering::Relaxed);
+        self.store.overlay_onto(&mut chunk);
         chunk
     }
 
@@ -932,101 +773,31 @@ impl World {
     /// same chunk concurrently, that one wins -- generation is
     /// deterministic and the overlay is applied to both, so they're
     /// identical anyway, and keeping the existing `Arc` avoids
-    /// invalidating handles other tasks are already holding.
+    /// invalidating handles other tasks are already holding. The overlay
+    /// is read again under the shard's lock (`ChunkStore::insert`).
     pub fn insert(&self, chunk: Chunk) -> Arc<PackedChunk> {
         let pos = chunk.pos;
-        // Packed before the shard lock is taken, not under it. Packing
-        // walks every cell of the chunk, and this is the lock every block
-        // read in the shard waits on -- item physics, water, the
-        // anticheat. When another task published the same chunk first
-        // the packing is thrown away, which is the rare race and a
-        // fraction of a millisecond.
-        let packed = PackedChunk::pack(&chunk);
-        drop(chunk);
-        let shard = &self.shards[Self::shard_index(pos)];
-        let mut guard = shard.write().unwrap_or_else(|e| e.into_inner());
-        if let Some(existing) = guard.chunks.get(&pos) {
-            existing.last_access.store(self.stamp(), Ordering::Relaxed);
-            return Arc::clone(&existing.chunk);
-        }
-        // **The overlay again, under the shard's lock.** `generate` read it
-        // before this chunk existed anywhere, and an edit that landed in
-        // between -- overlay written, then no cached chunk for `set_block`
-        // to update -- was lost from the cache: the chunk went in as the
-        // generator drew it, and every read said grass where water had been
-        // placed. A scenario that filled a river on a field hit it in one full
-        // run of two. Read here, a `set_block` is either already in the
-        // overlay or takes this lock after us and finds the chunk cached.
-        let mut packed = packed;
-        {
-            let edits = self.edits.read().unwrap_or_else(|e| e.into_inner());
-            if let Some(chunk_edits) = edits.get(&pos).filter(|edits| !edits.is_empty()) {
-                let mut arrivals = self.arrivals.lock().unwrap_or_else(|e| e.into_inner());
-                if arrivals.len() < MAX_ARRIVALS {
-                    arrivals.push(pos);
+        self.store.insert(chunk, |packed| {
+            // **The water its holders hold**: what generation gives them, read
+            // off the blocks as they now stand (`held::generated`), and every
+            // level written since over it. A palette check per section finds
+            // the holders, so a chunk with none costs a few dozen lookups.
+            let mut held = primitive_shared::held::HeldCells::new();
+            packed.cells_where(primitive_shared::held::holds, |x, y, z| {
+                if primitive_shared::held::generated_at(x, y, z, |x, y, z| packed.get(x, y, z)) {
+                    // Full to the holder's own capacity: a lip at a lake's brim
+                    // holds the eighths over its top, not eight (`held::generated`).
+                    held.push((Chunk::index(x, y, z) as u32, primitive_shared::held::capacity(packed.get(x, y, z))));
                 }
-                drop(arrivals);
-                for (&index, &block) in chunk_edits {
-                    let index = index as usize;
-                    if index < CHUNK_VOLUME {
-                        // `Chunk::index` undone: x fastest, then z, then y.
-                        let (x, z, y) = (index % CHUNK_SIZE_X, index / CHUNK_SIZE_X % CHUNK_SIZE_Z, index / (CHUNK_SIZE_X * CHUNK_SIZE_Z));
-                        if packed.get(x, y, z) != block {
-                            packed.set(x, y, z, block);
-                        }
-                    }
+            });
+            held.sort_unstable();
+            if let Some(written) = self.held.read().unwrap_or_else(|e| e.into_inner()).get(&pos) {
+                for (&index, &depth) in written {
+                    primitive_shared::held::set_level(&mut held, index, depth);
                 }
             }
-        }
-        // **The water its holders hold**: what generation gives them, read off
-        // the blocks as they now stand (`held::generated`), and every level
-        // written since over it. A palette check per section finds the
-        // holders, so a chunk with none costs a few dozen lookups.
-        let mut held = primitive_shared::held::HeldCells::new();
-        packed.cells_where(primitive_shared::held::holds, |x, y, z| {
-            if primitive_shared::held::generated_at(x, y, z, |x, y, z| packed.get(x, y, z)) {
-                // Full to the holder's own capacity: a lip at a lake's brim
-                // holds the eighths over its top, not eight (`held::generated`).
-                held.push((Chunk::index(x, y, z) as u32, primitive_shared::held::capacity(packed.get(x, y, z))));
-            }
-        });
-        held.sort_unstable();
-        if let Some(written) = self.held.read().unwrap_or_else(|e| e.into_inner()).get(&pos) {
-            for (&index, &depth) in written {
-                primitive_shared::held::set_level(&mut held, index, depth);
-            }
-        }
-        let arc = Arc::new(packed);
-        guard.chunks.insert(
-            pos,
-            CachedChunk {
-                chunk: Arc::clone(&arc),
-                held,
-                last_access: AtomicU64::new(self.stamp()),
-            },
-        );
-        self.evict_if_needed(&mut guard);
-        arc
-    }
-
-    /// LRU eviction, per shard. Evicting is safe precisely because of the
-    /// overlay: the chunk can be rebuilt on demand, edits and all.
-    fn evict_if_needed(&self, shard: &mut Shard) {
-        let per_shard_cap = (self.max_cached_chunks / SHARD_COUNT).max(8);
-        if shard.chunks.len() <= per_shard_cap {
-            return;
-        }
-        let overflow = shard.chunks.len() - per_shard_cap;
-        let mut by_age: Vec<(ChunkPos, u64)> = shard
-            .chunks
-            .iter()
-            .map(|(&pos, entry)| (pos, entry.last_access.load(Ordering::Relaxed)))
-            .collect();
-        by_age.sort_by_key(|&(_, t)| t);
-        for (pos, _) in by_age.into_iter().take(overflow) {
-            shard.chunks.remove(&pos);
-            self.evicted_total.fetch_add(1, Ordering::Relaxed);
-        }
+            held
+        })
     }
 
     /// Applies an authoritative block change. Returns false if the
@@ -1108,45 +879,18 @@ impl World {
     /// the block before either write, and the second write would win.
     pub fn replace_blocks(&self, cells: &[((i32, i32, i32), BlockId, BlockId)]) -> bool {
         let mut writes = Vec::with_capacity(cells.len());
-        let mut kept = Vec::with_capacity(cells.len());
         for &((gx, gy, gz), expected, block) in cells {
             match self.prepare_write(gx, gy, gz, Some(expected), block) {
-                Some(write) => {
-                    writes.push(write);
-                    kept.push(block == expected);
-                }
+                Some(write) => writes.push(write),
                 None => return false,
             }
         }
-        debug_assert!(
-            writes.iter().enumerate().all(|(i, a)| writes[..i].iter().all(|b| (a.pos, a.index) != (b.pos, b.index))),
-            "replace_blocks was given one cell twice"
-        );
-        let mut order: Vec<usize> = writes.iter().map(|write| Self::shard_index(write.pos)).collect();
-        order.sort_unstable();
-        order.dedup();
-        let mut guards: Vec<(usize, std::sync::RwLockWriteGuard<'_, Shard>)> = order
-            .into_iter()
-            .map(|shard| (shard, self.shards[shard].write().unwrap_or_else(|e| e.into_inner())))
-            .collect();
-        let guard_for = |pos: ChunkPos| {
-            let shard = Self::shard_index(pos);
-            guards.iter().position(|(held, _)| *held == shard).expect("every shard was locked above")
-        };
-        let at: Vec<usize> = writes.iter().map(|write| guard_for(write.pos)).collect();
-        if !writes.iter().zip(&at).all(|(write, &g)| Self::holds_expected(&guards[g].1, write)) {
+        let Some(spilled) = self.store.write_all(&writes, spill_held) else {
             return false;
-        }
-        let spilled: Vec<Option<bool>> = writes
-            .iter()
-            .zip(&at)
-            .zip(&kept)
-            .map(|((write, &g), &kept)| (!kept).then(|| self.write_locked(&mut guards[g].1, write)))
-            .collect();
-        drop(guards);
+        };
         for (write, spilled) in writes.iter().zip(spilled) {
-            if let Some(spilled) = spilled {
-                self.written(write, spilled);
+            if spilled {
+                self.write_held(write.pos, write.index, write.at, 0);
             }
         }
         true
@@ -1156,21 +900,14 @@ impl World {
         let Some(write) = self.prepare_write(gx, gy, gz, expected, block) else {
             return false;
         };
-        // **The overlay and the cached chunk are written under one hold of the
-        // shard's lock**, and the comparison is made under it too. They used
-        // to be written one after the other under separate locks, so two
-        // writes to one cell could land in the overlay in one order and in the
-        // cache in the other -- the cell served one block until the chunk was
-        // evicted and another after. Shard, then overlay, is the order
-        // `insert` already takes them in, so no new lock order is made.
-        let shard = &self.shards[Self::shard_index(write.pos)];
-        let mut guard = shard.write().unwrap_or_else(|e| e.into_inner());
-        if !Self::holds_expected(&guard, &write) {
+        // The overlay and the cached chunk under one hold of the shard's
+        // lock, the comparison too (`ChunkStore::write`).
+        let Some(spilled) = self.store.write(&write, spill_held) else {
             return false;
+        };
+        if spilled {
+            self.write_held(write.pos, write.index, write.at, 0);
         }
-        let spilled = self.write_locked(&mut guard, &write);
-        drop(guard);
-        self.written(&write, spilled);
         true
     }
 
@@ -1178,7 +915,7 @@ impl World {
     /// into the range, what it really writes, and -- for a comparison -- the
     /// chunk generated, so there is a cell to compare. `None` past the
     /// world's height.
-    fn prepare_write(&self, gx: i32, gy: i32, gz: i32, expected: Option<BlockId>, block: BlockId) -> Option<CellWrite> {
+    fn prepare_write(&self, gx: i32, gy: i32, gz: i32, expected: Option<BlockId>, block: BlockId) -> Option<Write> {
         if gy < 0 || gy as usize >= CHUNK_SIZE_Y {
             return None;
         }
@@ -1191,80 +928,18 @@ impl World {
         // cached there, would be a second copy of the block the rest of the
         // world never sees. The identity on a plane.
         let gx = self.gen.wrap().wrap_block(gx, Row::of_block(gz));
-        let block = self.left_in_the_snow(gx, gy, gz, block);
-        let (pos, lx, lz) = ChunkPos::from_global(gx, gz);
-        let index = Chunk::index(lx, gy as usize, lz) as u32;
+        // **Compared and not written** is decided on what the caller asked
+        // for, before the snow is worked out: a caller who expects the block
+        // it names is saying "this cell must still be what I read".
+        let mut write = Write::new((gx, gy, gz), expected, block)?;
+        write.block = self.left_in_the_snow(gx, gy, gz, block);
         // The comparison needs the cell the world serves, which is the cached
         // chunk's: generated here, outside every lock, as `block_or_generate`
         // does.
-        if expected.is_some() && self.cached(pos).is_none() {
-            self.insert(self.generate(pos));
+        if expected.is_some() && self.cached(write.pos).is_none() {
+            self.insert(self.generate(write.pos));
         }
-        Some(CellWrite { at: (gx, gy, gz), pos, lx, lz, index, expected, block })
-    }
-
-    /// Under the shard's lock: whether the cell still holds what the write
-    /// expects. Always for a plain overwrite; never for a chunk evicted since
-    /// `prepare_write` cached it (see `replace_block`).
-    fn holds_expected(shard: &Shard, write: &CellWrite) -> bool {
-        let Some(expected) = write.expected else {
-            return true;
-        };
-        shard.chunks.get(&write.pos).is_some_and(|entry| entry.chunk.get(write.lx, write.at.1 as usize, write.lz) == expected)
-    }
-
-    /// Under the shard's lock: the overlay and the cached chunk written.
-    /// Answers whether the cell's held water was let go with its holder.
-    ///
-    /// `Arc::make_mut` clones only when another task is mid-send with the
-    /// old version, which is exactly the behaviour we want: no reader ever
-    /// sees a chunk mutate underneath it.
-    fn write_locked(&self, shard: &mut Shard, write: &CellWrite) -> bool {
-        let CellWrite { pos, lx, lz, index, block, at, .. } = *write;
-        {
-            let mut edits = self.edits.write().unwrap_or_else(|e| e.into_inner());
-            edits.entry(pos).or_default().insert(index, block);
-        }
-        self.dirty.fetch_add(1, Ordering::Relaxed);
-        let mut spilled = false;
-        if let Some(entry) = shard.chunks.get_mut(&pos) {
-            Arc::make_mut(&mut entry.chunk).set(lx, at.1 as usize, lz, block);
-            *entry.last_access.get_mut() = self.stamp();
-            // **Held water is the holder's**: a cell whose holder is gone holds
-            // none. What the holder held is the writer's to put back as water
-            // (`held::left_behind`); this only makes sure the layer never
-            // keeps a level for a block that cannot hold it.
-            if !primitive_shared::held::holds(block) && primitive_shared::held::level_at(&entry.held, index) > 0 {
-                primitive_shared::held::set_level(&mut entry.held, index, 0);
-                spilled = true;
-            }
-        }
-        spilled
-    }
-
-    /// After the shard's lock is let go: the journal, and the held water a
-    /// holder took with it.
-    fn written(&self, write: &CellWrite, spilled: bool) {
-        {
-            // **The journal after the cache, not before it.** A reader takes
-            // a serial, reads blocks, and later asks `edited_since` whether
-            // its answer still holds. Journalled before the cache was
-            // written, an edit could carry a serial the reader had already
-            // taken while the reader still read the old block -- and then
-            // nothing after that serial said the answer was stale.
-            //
-            // Under the journal's lock, so a serial and the entry that
-            // carries it are never seen apart.
-            let mut recent = self.recent_edits.lock().unwrap_or_else(|e| e.into_inner());
-            let serial = self.edit_serial.fetch_add(1, Ordering::AcqRel) + 1;
-            if recent.len() == RECENT_EDITS {
-                recent.pop_front();
-            }
-            recent.push_back((serial, write.at));
-        }
-        if spilled {
-            self.write_held(write.pos, write.index, write.at, 0);
-        }
+        Some(write)
     }
 
     /// **How much water a cell holds beside its block** (`primitive_shared::held`),
@@ -1276,10 +951,8 @@ impl World {
         }
         let gx = self.gen.wrap().wrap_block(gx, Row::of_block(gz));
         let (pos, lx, lz) = ChunkPos::from_global(gx, gz);
-        let shard = &self.shards[Self::shard_index(pos)];
-        let guard = shard.read().unwrap_or_else(|e| e.into_inner());
-        let entry = guard.chunks.get(&pos)?;
-        Some(primitive_shared::held::level_at(&entry.held, Chunk::index(lx, gy as usize, lz) as u32))
+        let index = Chunk::index(lx, gy as usize, lz) as u32;
+        self.store.with_extra(pos, |held| primitive_shared::held::level_at(held, index))
     }
 
     /// **The cell as a body in it meets it** (`held::as_water`): the cached
@@ -1310,13 +983,7 @@ impl World {
         let depth = depth.min(primitive_shared::held::capacity(holder));
         let (pos, lx, lz) = ChunkPos::from_global(gx, gz);
         let index = Chunk::index(lx, gy as usize, lz) as u32;
-        {
-            let shard = &self.shards[Self::shard_index(pos)];
-            let mut guard = shard.write().unwrap_or_else(|e| e.into_inner());
-            if let Some(entry) = guard.chunks.get_mut(&pos) {
-                primitive_shared::held::set_level(&mut entry.held, index, depth);
-            }
-        }
+        self.store.with_extra_mut(pos, |held| primitive_shared::held::set_level(held, index, depth));
         self.write_held(pos, index, (gx, gy, gz), depth);
         true
     }
@@ -1326,16 +993,14 @@ impl World {
     fn write_held(&self, pos: ChunkPos, index: u32, at: (i32, i32, i32), depth: u8) {
         self.held.write().unwrap_or_else(|e| e.into_inner()).entry(pos).or_default().insert(index, depth);
         self.held_changes.lock().unwrap_or_else(|e| e.into_inner()).push((at, depth));
-        self.dirty.fetch_add(1, Ordering::Relaxed);
+        self.store.mark_dirty();
     }
 
     /// Every cell of a cached chunk that holds water, for the message that
     /// follows the chunk to a client (`ServerMessage::HeldWater`). Empty for a
     /// chunk that is not cached or holds none.
     pub fn held_in(&self, pos: ChunkPos) -> primitive_shared::held::HeldCells {
-        let shard = &self.shards[Self::shard_index(pos)];
-        let guard = shard.read().unwrap_or_else(|e| e.into_inner());
-        guard.chunks.get(&pos).map(|entry| entry.held.clone()).unwrap_or_default()
+        self.store.with_extra(pos, Clone::clone).unwrap_or_default()
     }
 
     /// The held levels written since the last call, for the tick to send.
@@ -1394,9 +1059,7 @@ impl World {
             return false;
         }
         let (pos, lx, lz) = ChunkPos::from_global(self.gen.wrap().wrap_block(gx, Row::of_block(gz)), gz);
-        let index = Chunk::index(lx, gy as usize, lz) as u32;
-        let edits = self.edits.read().unwrap_or_else(|e| e.into_inner());
-        edits.get(&pos).is_some_and(|chunk| chunk.contains_key(&index))
+        self.store.is_edited(pos, Chunk::index(lx, gy as usize, lz) as u32)
     }
 
     /// The generator this world's terrain comes from, for a question
@@ -1424,24 +1087,11 @@ impl World {
     }
 
     pub fn stats(&self) -> WorldStats {
-        let cached_chunks = self
-            .shards
-            .iter()
-            .map(|s| s.read().unwrap_or_else(|e| e.into_inner()).chunks.len())
-            .sum();
-        let edits = self.edits.read().unwrap_or_else(|e| e.into_inner());
-        WorldStats {
-            cached_chunks,
-            edited_chunks: edits.len(),
-            edited_blocks: edits.values().map(|m| m.len()).sum(),
-            generated_total: self.generated_total.load(Ordering::Relaxed),
-            evicted_total: self.evicted_total.load(Ordering::Relaxed),
-            unsaved_edits: self.dirty.load(Ordering::Relaxed),
-        }
+        self.store.stats()
     }
 
     pub fn has_unsaved_changes(&self) -> bool {
-        self.dirty.load(Ordering::Relaxed) > 0
+        self.store.has_unsaved_changes()
     }
 
     fn save_path(dir: &Path) -> PathBuf {
@@ -1458,16 +1108,15 @@ impl World {
         // world of two hundred thousand edits the sort and the bincode were
         // nine tenths of that pause. The copy is the picture; the rest can
         // happen once the game is moving again.
-        let mut payload = {
-            let edits = self.edits.read().unwrap_or_else(|e| e.into_inner());
-            SaveFile {
-                version: SAVE_FORMAT_VERSION,
-                seed: self.gen.seed(),
-                edits: edits
+        let mut payload = SaveFile {
+            version: SAVE_FORMAT_VERSION,
+            seed: self.gen.seed(),
+            edits: self.store.with_edits(|edits| {
+                edits
                     .iter()
                     .map(|(&pos, blocks)| (pos, blocks.iter().map(|(&i, &b)| (i, b)).collect::<Vec<(u32, BlockId)>>()))
-                    .collect(),
-            }
+                    .collect()
+            }),
         };
         let block_count: usize = payload.edits.iter().map(|(_, v)| v.len()).sum();
 
@@ -1499,7 +1148,7 @@ impl World {
         let held_path = dir.join(HELD_FILE);
         crate::stores::put(&held_path, &bytes)?;
 
-        self.dirty.store(0, Ordering::Relaxed);
+        self.store.mark_saved();
         Ok(block_count)
     }
 
@@ -1555,17 +1204,7 @@ impl World {
         }
 
         self.load_held(dir)?;
-        let mut count = 0;
-        {
-            let mut edits = self.edits.write().unwrap_or_else(|e| e.into_inner());
-            for (pos, blocks) in save.edits {
-                let entry = edits.entry(pos).or_default();
-                for (index, block) in blocks {
-                    entry.insert(index, block);
-                    count += 1;
-                }
-            }
-        }
+        let count = self.store.load_edits(save.edits);
         let framed = self.frame_lone_racks();
         if framed > 0 {
             println!("[world] {framed} lone drying rack(s) from an older save are hide frames now");
@@ -1596,8 +1235,7 @@ impl World {
     /// `blocks`, which draws as nothing anybody made and breaks into nothing.
     fn replace_retired_blocks(&self) -> usize {
         let mut old = Vec::new();
-        {
-            let edits = self.edits.read().unwrap_or_else(|e| e.into_inner());
+        self.store.with_edits(|edits| {
             for (pos, cells) in edits.iter() {
                 for (&index, &block) in cells {
                     let Some(now) = primitive_shared::types::retired_as(block) else {
@@ -1611,7 +1249,7 @@ impl World {
                     old.push((at, now));
                 }
             }
-        }
+        });
         for &((x, y, z), now) in &old {
             self.set_block(x, y, z, now);
         }
@@ -1631,8 +1269,7 @@ impl World {
     fn clear_old_lean_tos(&self) -> usize {
         use primitive_shared::lean_to;
         let mut old = Vec::new();
-        {
-            let edits = self.edits.read().unwrap_or_else(|e| e.into_inner());
+        self.store.with_edits(|edits| {
             let at_of = |pos: &ChunkPos, index: u32| {
                 let index = index as usize;
                 let x = index % CHUNK_SIZE_X;
@@ -1655,7 +1292,7 @@ impl World {
                     }
                 }
             }
-        }
+        });
         for &(x, y, z) in &old {
             self.set_block(x, y, z, primitive_shared::types::BLOCK_AIR);
         }
@@ -1694,8 +1331,7 @@ impl World {
         // on the way is a cache, not a result.
         let terrain: std::cell::RefCell<HashMap<ChunkPos, Chunk>> = std::cell::RefCell::new(HashMap::new());
         let mut lone = Vec::new();
-        {
-            let edits = self.edits.read().unwrap_or_else(|e| e.into_inner());
+        self.store.with_edits(|edits| {
             let racks: Vec<((i32, i32, i32), BlockId)> = edits
                 .iter()
                 .flat_map(|(pos, cells)| {
@@ -1731,7 +1367,7 @@ impl World {
                     lone.push((at, block));
                 }
             }
-        }
+        });
         for &(at, block) in &lone {
             // The kind swapped and every bit above it kept: the facing and
             // the skin. `RACK_FAR` and the goods bits are never set on a
@@ -1740,6 +1376,23 @@ impl World {
         }
         lone.len()
     }
+}
+
+/// **What the store hands this world on every write**, under the shard's
+/// lock: the water the chunk's cells hold. Answers whether the cell's held
+/// water was let go with its holder -- the caller writes the nought into the
+/// overlay after the lock (`World::write_held`).
+///
+/// **Held water is the holder's**: a cell whose holder is gone holds none.
+/// What the holder held is the writer's to put back as water
+/// (`held::left_behind`); this only makes sure the layer never keeps a level
+/// for a block that cannot hold it.
+fn spill_held(held: &mut Kept, write: &Write) -> bool {
+    if !primitive_shared::held::holds(write.block) && primitive_shared::held::level_at(held, write.index) > 0 {
+        primitive_shared::held::set_level(held, write.index, 0);
+        return true;
+    }
+    false
 }
 
 /// Lets the falling-block simulation read and write the world without

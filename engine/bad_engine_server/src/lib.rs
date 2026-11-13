@@ -8,6 +8,7 @@
 //! | `pacer`    | a tick loop that runs when a harness asks and not a tick more |
 //! | `chunkgen` | the queue and pool of threads terrain is made on, nearest first and once |
 //! | `credentials` | players' passwords (argon2id), their devices' keys, and the waits after wrong guesses |
+//! | `store`    | the authority's chunks: a sharded cache, the edits kept apart from the terrain, the one door every write comes through |
 //!
 //! What a tick *does*, what a chunk is generated *from* and what the clock
 //! is *told* to a client are the game's: the pool makes chunks through a
@@ -18,6 +19,7 @@
 pub mod chunkgen;
 pub mod clock;
 pub mod credentials;
+pub mod store;
 pub mod pacer;
 pub mod schedule;
 
