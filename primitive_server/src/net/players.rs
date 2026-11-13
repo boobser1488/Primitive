@@ -17,7 +17,7 @@
 //!   a map is a completely different number.
 
 use std::collections::{HashMap, HashSet};
-use std::net::{IpAddr, SocketAddr};
+use std::net::SocketAddr;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 use std::time::Instant;
@@ -1016,39 +1016,20 @@ fn outfit_of(state: &PlayerRuntime) -> primitive_shared::protocol::Outfit {
     outfit
 }
 
-#[derive(Debug)]
-pub enum AdmissionError {
-    ServerFull,
-    TooManyConnectionsFromIp,
-    /// Too many connections, from everywhere together, that have knocked
-    /// and are not yet players. See `ServerSettings::max_pending_connections`.
-    TooManyAtTheDoor,
-}
-
-/// What a connection is counted against: its address, or for IPv6 the
-/// /64 it is in -- one subscriber's worth of addresses, all of them theirs
-/// to connect from, so a count per address was no count there. An IPv4
-/// address in IPv6 dress (`::ffff:a.b.c.d`) is its IPv4 self.
-pub(crate) fn admission_key(ip: IpAddr) -> IpAddr {
-    match ip.to_canonical() {
-        IpAddr::V6(v6) => IpAddr::V6(std::net::Ipv6Addr::from(u128::from(v6) & !((1u128 << 64) - 1))),
-        v4 => v4,
-    }
-}
+// **Who may knock, and who has which chunk**: Bad Engine's since step 10b-ii
+// (`bad_engine_server::admission`), with the reasons -- the half-open flood,
+// the /64 that is one subscriber, the door counted as a whole, the reverse
+// index that made a broadcast O(players who can see it). The registry below
+// holds one of each beside the players, who are this game's.
+pub use bad_engine_server::admission::{admission_key, AdmissionError};
 
 pub struct Registry {
     players: RwLock<HashMap<PlayerId, Arc<PlayerHandle>>>,
     /// chunk -> everyone who currently has it loaded.
-    subscriptions: RwLock<HashMap<ChunkPos, HashSet<PlayerId>>>,
-    ip_counts: Mutex<HashMap<IpAddr, u32>>,
-    /// Every connection admitted and not yet released. Changed only under
-    /// `ip_counts`' lock, so the two always agree.
-    admitted: std::sync::atomic::AtomicUsize,
+    subscriptions: bad_engine_server::admission::Subscriptions<PlayerId>,
+    /// Connections let in to knock, per address and at the door.
+    admission: bad_engine_server::admission::Admission,
     next_id: AtomicU64,
-    max_players: usize,
-    max_per_ip: u32,
-    /// The most connections admitted and not players at once.
-    max_pending: usize,
     peak_players: AtomicU64,
 }
 
@@ -1056,20 +1037,16 @@ impl Registry {
     pub fn new(max_players: usize, max_per_ip: u32) -> Self {
         Self {
             players: RwLock::new(HashMap::new()),
-            subscriptions: RwLock::new(HashMap::new()),
-            ip_counts: Mutex::new(HashMap::new()),
-            admitted: std::sync::atomic::AtomicUsize::new(0),
+            subscriptions: Default::default(),
+            admission: bad_engine_server::admission::Admission::new(max_players, max_per_ip),
             next_id: AtomicU64::new(1),
-            max_players,
-            max_per_ip,
-            max_pending: usize::MAX,
             peak_players: AtomicU64::new(0),
         }
     }
 
     /// The same, with a cap on connections waiting to become players.
     pub fn with_max_pending(self, max_pending: usize) -> Self {
-        Self { max_pending, ..self }
+        Self { admission: self.admission.with_max_pending(max_pending), ..self }
     }
 
     pub fn allocate_id(&self) -> PlayerId {
@@ -1079,38 +1056,11 @@ impl Registry {
     /// Reserves a connection slot *before* the handshake, so a flood of
     /// half-open connections from one address can't fill the server.
     pub fn admit(&self, addr: SocketAddr) -> Result<(), AdmissionError> {
-        if self.len() >= self.max_players {
-            return Err(AdmissionError::ServerFull);
-        }
-        let mut counts = self.ip_counts.lock().unwrap_or_else(|e| e.into_inner());
-        // **The door as a whole, and not only each address at it.** The
-        // per-address count stopped one machine holding every handshake
-        // open; a few hundred machines, each politely inside it, still
-        // could, and every one of those is a socket, a task and a
-        // handshake timer. Players already in are not counted here.
-        let admitted = self.admitted.load(Ordering::Relaxed);
-        if admitted.saturating_sub(self.len()) >= self.max_pending {
-            return Err(AdmissionError::TooManyAtTheDoor);
-        }
-        let entry = counts.entry(admission_key(addr.ip())).or_insert(0);
-        if *entry >= self.max_per_ip {
-            return Err(AdmissionError::TooManyConnectionsFromIp);
-        }
-        *entry += 1;
-        self.admitted.fetch_add(1, Ordering::Relaxed);
-        Ok(())
+        self.admission.admit(addr, || self.len())
     }
 
     pub fn release(&self, addr: SocketAddr) {
-        let mut counts = self.ip_counts.lock().unwrap_or_else(|e| e.into_inner());
-        let key = admission_key(addr.ip());
-        if let Some(entry) = counts.get_mut(&key) {
-            *entry = entry.saturating_sub(1);
-            self.admitted.fetch_sub(1, Ordering::Relaxed);
-            if *entry == 0 {
-                counts.remove(&key);
-            }
-        }
+        self.admission.release(addr);
     }
 
     /// Puts a handle in, unless whoever it belongs to is already here.
@@ -1192,15 +1142,7 @@ impl Registry {
                 let state = handle.state.lock().unwrap_or_else(|e| e.into_inner());
                 state.loaded_chunks.iter().copied().collect()
             };
-            let mut subs = self.subscriptions.write().unwrap_or_else(|e| e.into_inner());
-            for pos in loaded {
-                if let Some(set) = subs.get_mut(&pos) {
-                    set.remove(&id);
-                    if set.is_empty() {
-                        subs.remove(&pos);
-                    }
-                }
-            }
+            self.subscriptions.unsubscribe_all(id, loaded);
         }
         handle
     }
@@ -1241,29 +1183,19 @@ impl Registry {
     }
 
     pub fn subscribe(&self, id: PlayerId, pos: ChunkPos) {
-        let mut subs = self.subscriptions.write().unwrap_or_else(|e| e.into_inner());
-        subs.entry(pos).or_default().insert(id);
+        self.subscriptions.subscribe(id, pos);
     }
 
     pub fn unsubscribe(&self, id: PlayerId, pos: ChunkPos) {
-        let mut subs = self.subscriptions.write().unwrap_or_else(|e| e.into_inner());
-        if let Some(set) = subs.get_mut(&pos) {
-            set.remove(&id);
-            if set.is_empty() {
-                subs.remove(&pos);
-            }
-        }
+        self.subscriptions.unsubscribe(id, pos);
     }
 
     /// Everyone who should hear about a change in this chunk.
     pub fn subscribers(&self, pos: ChunkPos) -> Vec<Arc<PlayerHandle>> {
-        let ids: Vec<PlayerId> = {
-            let subs = self.subscriptions.read().unwrap_or_else(|e| e.into_inner());
-            match subs.get(&pos) {
-                Some(set) => set.iter().copied().collect(),
-                None => return Vec::new(),
-            }
-        };
+        let ids = self.subscriptions.ids(pos);
+        if ids.is_empty() {
+            return Vec::new();
+        }
         let players = self.players.read().unwrap_or_else(|e| e.into_inner());
         ids.iter().filter_map(|id| players.get(id).cloned()).collect()
     }
@@ -1312,10 +1244,7 @@ impl Registry {
     }
 
     pub fn subscription_count(&self) -> usize {
-        self.subscriptions
-            .read()
-            .unwrap_or_else(|e| e.into_inner())
-            .len()
+        self.subscriptions.count()
     }
 }
 
@@ -1343,140 +1272,41 @@ pub fn nearby_states(
     out
 }
 
+/// The difference first, in `f64`, and only then narrowed: see
+/// `PROTOCOL_VERSION`'s fifty-seven. The engine's, which the grids measure
+/// with too, so the scan and the grid agree to the bit.
 #[inline]
 fn distance_sq(state: &PlayerState, origin: (f64, f64, f64)) -> f32 {
-    // The difference first, in `f64`, and only then narrowed: see
-    // `PROTOCOL_VERSION`'s fifty-seven.
-    let dx = (state.x - origin.0) as f32;
-    let dy = (state.y - origin.1) as f32;
-    let dz = (state.z - origin.2) as f32;
-    dx * dx + dy * dy + dz * dz
+    bad_engine_server::interest::distance_sq((state.x, state.y, state.z), origin)
 }
 
-/// A uniform grid over one tick's player positions.
+/// One tick's player positions, bucketed: who is near whom.
 ///
-/// ## Why
-///
-/// Building snapshots was the one thing in the server that grew with the
-/// square of the player count: every player was compared against every
-/// other, every tick. The distance check is three subtractions and a dot
-/// product, so it stayed cheap for a while and then stopped -- at 256
-/// players that is 65,000 comparisons twenty times a second, and all but
-/// a handful of them are between players who are nowhere near each other.
-///
-/// The grid buckets by x/z at the interest radius, so a query reads the
-/// 3x3 block of cells around the asker and nothing else. Cost becomes
-/// proportional to how many players are actually nearby, which is what
-/// the interest radius was always meant to buy.
-///
-/// ## What it deliberately doesn't do
-///
-/// It doesn't bucket by y. The world is 64 blocks tall and the interest
-/// radius is 160, so a vertical axis would put every player in one layer
-/// and cost a dimension of bookkeeping for nothing. The distance test is
-/// still fully 3D -- the grid only decides which players are worth
-/// testing.
-///
-/// It is rebuilt from scratch every tick rather than maintained
-/// incrementally. Players move constantly, so an incremental version
-/// would be doing the same work in a harder-to-follow way.
-pub struct InterestGrid {
-    states: Vec<(PlayerId, PlayerState)>,
-    cells: HashMap<(i32, i32), Vec<u32>>,
-    cell_size: f32,
-    /// How the world closes east to west. See `each_lap`.
-    wrap: primitive_shared::wrap::Wrap,
-}
-
-/// The copies of an origin a grid query has to look round on a planet, as
-/// `look(offset, ring)`: the origin itself, and the origin a lap east and a
-/// lap west. `ring`, where it is `Some`, is the only ring a thing found
-/// round that copy may be on to count.
-///
-/// **Every position the server keeps is in one range** (`primitive_shared::
-/// wrap`), so two players a stride apart over the date line are a lap apart
-/// in the numbers, and a grid asked only round one of them never finds the
-/// other -- they stood face to face and neither was in the other's snapshot.
-/// Asking round the two copies of the origin a lap away finds them, and
-/// costs eighteen more cell look-ups on a planet and none on a plane. The
-/// cells need not tile the lap: a copy of the origin carries its own cells
-/// with it.
-///
-/// **On a globe a lap is a row's** (`Wrap::ring`), and the rows within
-/// `radius` of the origin are rings of different lengths: a player two rows
-/// north and over the date line stands a ring of *their* row away in the
-/// numbers, not one of the origin's. So the copies are one pair for every
-/// ring among those rows, each counting only what stands on that ring --
-/// without the check, a player on the origin's own row would also be found
-/// beside a copy a neighbouring ring away, a few blocks from where they
-/// stand. A ring met twice (the rows either side of the equator) is looked
-/// round once, or what is found there would be told twice. On a cylinder,
-/// exactly the three copies and the arithmetic it always had.
-fn each_lap(wrap: primitive_shared::wrap::Wrap, origin_z: f64, radius: f32, mut look: impl FnMut(f64, Option<i32>)) {
-    use primitive_shared::wrap::Row;
-    let Some(lap) = wrap.circumference() else {
-        look(0.0, None);
-        return;
-    };
-    if !wrap.is_globe() {
-        for laps in [0.0, 1.0, -1.0] {
-            look(laps * f64::from(lap), None);
-        }
-        return;
-    }
-    look(0.0, None);
-    let reach = f64::from(radius);
-    let (first, last) = (Row::of(origin_z - reach).0, Row::of(origin_z + reach).0);
-    for row in first..=last {
-        let ring = wrap.ring(Row(row)).unwrap_or(lap);
-        if (first..row).any(|earlier| wrap.ring(Row(earlier)) == Some(ring)) {
-            continue;
-        }
-        for sign in [1.0, -1.0] {
-            look(sign * f64::from(ring), Some(ring));
-        }
-    }
-}
-
-/// Whether a thing at `z`, found round a copy of an origin that counts only
-/// `ring`, stands on that ring (`each_lap`).
-fn on_ring(wrap: primitive_shared::wrap::Wrap, z: f64, ring: Option<i32>) -> bool {
-    ring.is_none_or(|ring| wrap.ring(primitive_shared::wrap::Row::of(z)) == Some(ring))
-}
+/// **Bad Engine's grid** (`bad_engine_server::interest::Grid`, step 10b-ii),
+/// where the argument is -- the snapshots that grew with the square of the
+/// player count, why no y axis, why rebuilt every tick, the copies of the
+/// origin a planet's date line needs. What is this game's is the item (a
+/// player's id and the state a snapshot carries) and the one thing a query
+/// does here that the engine's does not: it leaves the asker out of their
+/// own snapshot.
+pub struct InterestGrid(bad_engine_server::interest::Grid<(PlayerId, PlayerState)>);
 
 impl InterestGrid {
     pub fn build(states: Vec<(PlayerId, PlayerState)>, radius: f32) -> Self {
-        // One cell per interest radius: a query then covers 3x3 cells,
-        // which is the smallest grid that can answer without either
-        // scanning more cells or missing a player at the edge.
-        let cell_size = radius.max(1.0);
-        let mut cells: HashMap<(i32, i32), Vec<u32>> = HashMap::new();
-        for (index, (_, state)) in states.iter().enumerate() {
-            cells
-                .entry(cell_of(state.x, state.z, cell_size))
-                .or_default()
-                .push(index as u32);
-        }
-        Self {
-            states,
-            cells,
-            cell_size,
-            wrap: primitive_shared::wrap::Wrap::PLANE,
-        }
+        Self(bad_engine_server::interest::Grid::build(states, radius, |(_, state)| (state.x, state.y, state.z)))
     }
 
-    /// The same grid over a world that closes round a lap. See `each_lap`.
-    pub fn with_wrap(mut self, wrap: primitive_shared::wrap::Wrap) -> Self {
-        self.wrap = wrap;
-        self
+    /// The same grid over a world that closes round a lap.
+    pub fn with_wrap(self, wrap: primitive_shared::wrap::Wrap) -> Self {
+        Self(self.0.with_wrap(wrap))
     }
 
     pub fn len(&self) -> usize {
-        self.states.len()
+        self.0.len()
     }
 
     pub fn is_empty(&self) -> bool {
-        self.states.is_empty()
+        self.0.is_empty()
     }
 
     /// Everyone within `radius` of `origin`, excluding one id.
@@ -1492,119 +1322,40 @@ impl InterestGrid {
         out: &mut Vec<PlayerState>,
     ) {
         out.clear();
-        let radius_sq = radius * radius;
-        each_lap(self.wrap, origin.2, radius, |offset, ring| {
-            let origin = (origin.0 + offset, origin.1, origin.2);
-            let (cx, cz) = cell_of(origin.0, origin.2, self.cell_size);
-            // 3x3 is exact as long as the cell is at least the radius: a
-            // player further than one cell away is further than the radius.
-            for dz in -1..=1 {
-                for dx in -1..=1 {
-                    let Some(bucket) = self.cells.get(&(cx + dx, cz + dz)) else {
-                        continue;
-                    };
-                    for index in bucket {
-                        let (id, state) = &self.states[*index as usize];
-                        if *id == exclude {
-                            continue;
-                        }
-                        if distance_sq(state, origin) <= radius_sq && on_ring(self.wrap, state.z, ring) {
-                            out.push(*state);
-                        }
-                    }
-                }
+        self.0.each_near(origin, radius, |(id, state)| {
+            if *id != exclude {
+                out.push(*state);
             }
         });
     }
 }
 
-/// `InterestGrid`'s shape, over entities instead of players.
-///
-/// Falling blocks and dropped items go through the same interest
-/// filtering as players, and they had the same problem: every entity was
-/// distance-tested against every player, every tick, which is O(players
-/// x entities) for a test that nearly always says no. Same cure -- bucket
-/// by x/z at the interest radius, rebuilt each tick, query the 3x3
-/// neighbourhood -- and the same deliberate omissions: no y axis in the
-/// grid (the world is far shorter than the radius) while the distance
-/// test itself stays fully 3D.
-///
-/// A separate type rather than a generic one because the two differ in
-/// exactly one way that matters: entities have no id to exclude, so the
-/// query is simpler, not parameterised.
-pub struct EntityGrid {
-    states: Vec<EntityState>,
-    cells: HashMap<(i32, i32), Vec<u32>>,
-    cell_size: f32,
-    /// How the world closes east to west. See `each_lap`.
-    wrap: primitive_shared::wrap::Wrap,
-}
+/// `InterestGrid`, over entities instead of players: falling blocks and
+/// dropped items go through the same interest filtering, and had the same
+/// problem -- every entity tested against every player, every tick. The
+/// engine's grid again, with nobody to leave out.
+pub struct EntityGrid(bad_engine_server::interest::Grid<EntityState>);
 
 impl EntityGrid {
     pub fn build(states: Vec<EntityState>, radius: f32) -> Self {
-        let cell_size = radius.max(1.0);
-        let mut cells: HashMap<(i32, i32), Vec<u32>> = HashMap::new();
-        for (index, state) in states.iter().enumerate() {
-            cells
-                .entry(cell_of(state.x, state.z, cell_size))
-                .or_default()
-                .push(index as u32);
-        }
-        Self {
-            states,
-            cells,
-            cell_size,
-            wrap: primitive_shared::wrap::Wrap::PLANE,
-        }
+        Self(bad_engine_server::interest::Grid::build(states, radius, |state| (state.x, state.y, state.z)))
     }
 
-    /// The same grid over a world that closes round a lap. See `each_lap`.
-    pub fn with_wrap(mut self, wrap: primitive_shared::wrap::Wrap) -> Self {
-        self.wrap = wrap;
-        self
+    /// The same grid over a world that closes round a lap.
+    pub fn with_wrap(self, wrap: primitive_shared::wrap::Wrap) -> Self {
+        Self(self.0.with_wrap(wrap))
     }
 
     pub fn is_empty(&self) -> bool {
-        self.states.is_empty()
+        self.0.is_empty()
     }
 
     /// Every entity within `radius` of `origin`, into a reused buffer --
     /// same allocation-free contract as `InterestGrid::nearby`.
     pub fn nearby(&self, origin: (f64, f64, f64), radius: f32, out: &mut Vec<EntityState>) {
         out.clear();
-        let radius_sq = radius * radius;
-        each_lap(self.wrap, origin.2, radius, |offset, ring| {
-            let origin = (origin.0 + offset, origin.1, origin.2);
-            let (cx, cz) = cell_of(origin.0, origin.2, self.cell_size);
-            for dz in -1..=1 {
-                for dx in -1..=1 {
-                    let Some(bucket) = self.cells.get(&(cx + dx, cz + dz)) else {
-                        continue;
-                    };
-                    for index in bucket {
-                        let state = &self.states[*index as usize];
-                        let (dx, dy, dz) = (
-                            (state.x - origin.0) as f32,
-                            (state.y - origin.1) as f32,
-                            (state.z - origin.2) as f32,
-                        );
-                        if dx * dx + dy * dy + dz * dz <= radius_sq && on_ring(self.wrap, state.z, ring) {
-                            out.push(*state);
-                        }
-                    }
-                }
-            }
-        });
+        self.0.each_near(origin, radius, |state| out.push(*state));
     }
-
-}
-
-#[inline]
-fn cell_of(x: f64, z: f64, cell_size: f32) -> (i32, i32) {
-    (
-        (x / f64::from(cell_size)).floor() as i32,
-        (z / f64::from(cell_size)).floor() as i32,
-    )
 }
 
 #[cfg(test)]

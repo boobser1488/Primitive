@@ -34,6 +34,13 @@ terrain, and decide nothing about the game.
   lock, several cells all or nothing. Beside each chunk it keeps whatever
   the game hands it; it never generates a chunk itself.
 
+- `interest`: who is near whom this tick -- a grid at the interest radius,
+  nine cells a query, closed round a planet's date line, over any item
+  whose place the game reads once when the grid is built.
+- `admission`: connections counted before their handshake, per address
+  (an IPv6 /64 as one) and at the door as a whole; and which chunk each
+  player has loaded, so a block change goes only to those who can see it.
+
 What a tick does, what a clock reading is sent as, the world a chunk is
 generated from, what a block means, and the ids players are filed under
 are the game's.
