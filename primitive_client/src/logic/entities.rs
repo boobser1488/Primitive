@@ -2367,6 +2367,23 @@ impl Entities {
                     continue;
                 }
             }
+            // **A tumbleweed flies as the ball it rolls as**, turning over
+            // along its way: «если кинуть с замахом перекати-поле, оно станет
+            // 2D-текстурой на время полёта» -- it took the arm below, which
+            // cuts a flat picture from its icon for a thrown stone or stick.
+            if seen.is_thrown() && primitive_shared::types::block_kind(seen.block) == primitive_shared::types::BLOCK_TUMBLEWEED {
+                let along = Vec3::new(seen.velocity.x, 0.0, seen.velocity.z).try_normalize().unwrap_or(Vec3::X);
+                let across = Vec3::Y.cross(along);
+                crate::logic::tumbleweed_model::append(
+                    (seen.at - origin.as_dvec3()).as_vec3(),
+                    glam::Quat::from_axis_angle(across, -seen.turned),
+                    layers.layer_for_face(seen.block, 0),
+                    sampled_light(seen.at, light),
+                    vertices,
+                    indices,
+                );
+                continue;
+            }
             if seen.is_thrown() {
                 match models.and_then(|m| m.item_model(seen.block)) {
                     Some(model) => append_thrown(model, &seen, origin, layers, light, item_vertices, item_indices),

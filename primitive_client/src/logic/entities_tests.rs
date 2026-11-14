@@ -1896,3 +1896,26 @@ fn a_dropped_plate_lies_flat_while_it_falls_and_from_the_first_frame_it_is_seen(
     let pose = entities.item_pose(6, entity, BLOCK_SAND, &model, entities.now.expect("ticked"));
     assert_eq!(pose.tip, 1.0, "a falling plate was drawn standing");
 }
+
+/// **A thrown tumbleweed flies as the ball it rolls as**: «если кинуть с
+/// замахом перекати-поле, оно станет 2D-текстурой на время полёта». It took
+/// the arm for a thrown stone, which draws a flat picture cut from the icon.
+#[test]
+fn a_thrown_tumbleweed_flies_as_its_ball_and_not_as_a_flat_picture() {
+    use primitive_shared::types::BLOCK_TUMBLEWEED;
+    let mut entities = Entities::default();
+    let thrown = EntityState {
+        id: 41,
+        x: 2.0,
+        y: 30.0,
+        z: 0.5,
+        kind: EntityKind::Arrow { block: BLOCK_TUMBLEWEED, velocity: [8.0, 2.0, 0.0], stuck: false, shooter: 9, lodged: None },
+    };
+    entities.apply_snapshot(1, &[thrown]);
+    entities.tick(0.016);
+    let layers = FaceLayers::empty_for_test();
+    let (vertices, _) = entities.build_mesh(&layers, &LightMap::new());
+    let (mut ball, mut ball_indices): (Vec<crate::engine::mesh::Vertex>, Vec<u32>) = (Vec::new(), Vec::new());
+    crate::logic::tumbleweed_model::append(Vec3::ZERO, glam::Quat::IDENTITY, 0, (15, 0), &mut ball, &mut ball_indices);
+    assert_eq!(vertices.len(), ball.len(), "a thrown tumbleweed was not drawn as its ball");
+}

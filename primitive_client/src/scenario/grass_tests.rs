@@ -296,7 +296,7 @@ fn clicking_at_the_turf_with_a_spear_or_a_pick_does_not_jerk_the_tool() {
         s.look_at(DVec3::new(f64::from(x0) + 1.5, f64::from(GROUND) + 1.0, f64::from(z) + 0.5));
         s.frames(30);
         s.input.mouse_grabbed = true;
-        let (mut worst, mut last) = (0.0f32, None);
+        let (mut worst, mut last): (f32, Option<(f32, f32)>) = (0.0, None);
         for _ in 0..4 {
             for f in 0..24 {
                 s.input.breaking = f < 6;
@@ -304,7 +304,7 @@ fn clicking_at_the_turf_with_a_spear_or_a_pick_does_not_jerk_the_tool() {
                 let held = s.inventory.block_in(s.input.hotbar_slot);
                 let now = (s.hand.swing(), s.hand.body_motion(held).thrust);
                 if let Some((swing, thrust)) = last {
-                    worst = worst.max((now.0 - swing as f32).abs()).max((now.1 - thrust as f32).abs());
+                    worst = worst.max((now.0 - swing).abs()).max((now.1 - thrust).abs());
                 }
                 last = Some(now);
             }
