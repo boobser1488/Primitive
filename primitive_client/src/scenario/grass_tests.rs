@@ -313,3 +313,43 @@ fn clicking_at_the_turf_with_a_spear_or_a_pick_does_not_jerk_the_tool() {
         assert!(worst < 0.2, "a click at the turf with {} moved the arm {worst:.3} of its travel in one frame", t::block_name(tool));
     }
 }
+
+/// **A prickly pear's cutting is walked through and a clump is walked
+/// into**: «если идти в росток опунции, то будет так же дёргать». One pad a
+/// hand high was a box under the step height, so a walker holding nothing
+/// but forward was lifted half a block onto it and dropped off the far side.
+/// The feet stay on the sand now, the server agrees with every stride, and
+/// the cutting is still under the crosshair for a hand to pull.
+#[test]
+fn a_cactus_cutting_is_walked_through_without_a_lurch_and_a_clump_still_stops_the_walker() {
+    use primitive_shared::opuntia::{at_stage, Stage};
+    for stage in [Stage::Cutting, Stage::Pair] {
+        let mut s = Scenario::new();
+        s.server().hold_wild_spawning();
+        let (x0, z) = FIELD;
+        s.stand_at(feet_on(x0, z));
+        s.face(0.0);
+        s.seconds(0.5);
+        let cell = (x0 + 3, GROUND + 1, z);
+        s.build(&[(cell, at_stage(stage))]);
+        s.look_at(DVec3::new(f64::from(cell.0) + 0.5, f64::from(cell.1) + 0.15, f64::from(cell.2) + 0.5));
+        assert_eq!(s.aimed().map(|(c, _)| c), Some(cell), "a {stage:?} is not under the crosshair");
+        s.face(0.0);
+        s.hold(crate::ui::keybinds::Action::Forward);
+        let mut highest = 0.0f64;
+        for _ in 0..120 {
+            s.frames(1);
+            highest = highest.max(s.feet().y - f64::from(GROUND + 1));
+        }
+        s.release(crate::ui::keybinds::Action::Forward);
+        let gone = s.feet().x - f64::from(x0);
+        println!("[cactus] {stage:?}: the feet rose {highest:.3} and got {gone:.2} blocks");
+        assert!(highest < 0.01, "walking at a {stage:?} lifted the feet {highest:.3}");
+        if stage == Stage::Cutting {
+            assert!(gone > 5.0, "a cutting stopped the walker {gone:.2} blocks out");
+        } else {
+            assert!(gone < 3.5, "the walker went through a clump of two pads: {gone:.2} blocks");
+        }
+        no_corrections(&s);
+    }
+}

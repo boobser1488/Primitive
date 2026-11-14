@@ -100,6 +100,18 @@ pub fn for_each_block_box(
             return;
         }
     }
+    // **A cutting is walked through, as the grass beside it is.** «Если идти
+    // в росток опунции, то будет так же дёргать»: one pad a hand high was a
+    // box under the step height, so a walker was lifted onto it and dropped
+    // off its far side -- half a block up and down in a stride, with nobody
+    // having jumped. A clump of two pads and up is still walked into. The
+    // crosshair still finds the cutting (`block_box_for_aim_near` asks
+    // `opuntia::body` itself). Rejected: **a cutting that stops a body** --
+    // a wall a hand high in the sand, which is the invisible metre of air
+    // `opuntia::body` was written to be rid of, made visible.
+    if crate::opuntia::stage(block) == Some(crate::opuntia::Stage::Cutting) {
+        return;
+    }
     if block_kind(block) == BLOCK_PALM_TRUNK {
         let (x, y, z) = (bx as f32, by as f32, bz as f32);
         for slice in crate::palm::trunk_slices(block, near) {
