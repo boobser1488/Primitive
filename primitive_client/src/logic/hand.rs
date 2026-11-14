@@ -650,6 +650,21 @@ pub fn dig_blow_seconds(held: Option<BlockId>, bite: Option<f32>) -> f32 {
     }
 }
 
+/// The least of the arm's travel a quick blow makes: a quarter-second mow
+/// is a flick of the wrist, not a whole blow played four times as fast.
+///
+/// **A short blow is a short movement.** «Если так стоять и кликать по траве,
+/// то копьё или другой инструмент дрожит»: a click at the turf is a mow, a
+/// bite of a quarter of a second, and the blow fitted to it
+/// (`dig_blow_seconds`) played the arm's *whole* travel in that time -- a
+/// spear drawn back a third of its reach and driven out to full length in
+/// four frames, and back. Clicked again and again it was a tremble. Measured
+/// by playing the click (`grass_tests`): the point went from -0.30 to +0.23
+/// of the reach between two frames. Scaled by how much shorter than its own
+/// rhythm the blow is, the same mow is a small poke. Rejected: **a longer
+/// least blow** -- every mow held back for the head, a meadow cut slower for
+/// the sake of a picture.
+const QUICK_BLOW_REACH: f32 = 0.3;
 /// The quickest a blow at a block is let be, in seconds: a quarter of one,
 /// still a blow drawn back and brought down and not a twitch.
 const DIG_BLOW_LEAST: f32 = 0.25;
@@ -670,6 +685,10 @@ struct Blow {
     /// same reason `length` is. See [`impact_at`] and [`heft`].
     impact: f32,
     heft: f32,
+    /// How much of the arm's whole travel this blow makes, 0..1: all of it
+    /// for a blow of its own length, less for one squeezed short to a quick
+    /// bite (`Blow::digging`). See [`Hand::swing`].
+    reach: f32,
     /// What the blow is going to meet, as far as the crosshair said up to
     /// the head's arrival: what was under it then, by the work it takes
     /// (`Hand::aim`), or nothing for a blow into the air. Past the
@@ -686,6 +705,7 @@ impl Blow {
             length: blow_seconds(held),
             impact: impact_at(held),
             heft: heft(held),
+            reach: 1.0,
             target: None,
         }
     }
@@ -695,7 +715,8 @@ impl Blow {
     /// a rock face chops at a pick's pace rather than jabbing once a second.
     /// See `Hand::update`.
     fn digging(held: Option<BlockId>, bite: Option<f32>) -> Blow {
-        Blow { length: dig_blow_seconds(held, bite), ..Blow::of(held) }
+        let length = dig_blow_seconds(held, bite);
+        Blow { length, reach: (length / dig_seconds(held)).clamp(QUICK_BLOW_REACH, 1.0), ..Blow::of(held) }
     }
 
     /// 0 at the start of the blow and 1 at its end.
@@ -1373,7 +1394,7 @@ impl Hand {
         // photograph of a thrust is a phase of the spear's second; at
         // rest, the quick blow's. The pose reads only the fraction, so
         // either is the same picture.
-        let held = self.swing.unwrap_or(Blow { elapsed: 0.0, length: SWING_SECONDS, impact: IMPACT, heft: 0.0, target: self.aim });
+        let held = self.swing.unwrap_or(Blow { elapsed: 0.0, length: SWING_SECONDS, impact: IMPACT, heft: 0.0, reach: 1.0, target: self.aim });
         self.swing = Some(Blow { elapsed: phase.clamp(0.0, 1.0) * held.length, ..held });
         // A photograph of a blow is of an arm already up for it.
         self.ready = 1.0;
@@ -1512,7 +1533,7 @@ impl Hand {
     /// of impact.
     pub fn swing(&self) -> f32 {
         match self.swing {
-            Some(blow) => swing_curve(blow.phase(), blow.impact),
+            Some(blow) => swing_curve(blow.phase(), blow.impact) * blow.reach,
             None => 0.0,
         }
     }
@@ -1559,7 +1580,7 @@ impl Hand {
     /// cannot come apart.
     pub fn lunge(&self) -> f32 {
         match self.swing {
-            Some(blow) => lunge_curve(blow.phase()),
+            Some(blow) => lunge_curve(blow.phase()) * blow.reach,
             None => 0.0,
         }
     }

@@ -275,3 +275,41 @@ fn a_tree_felled_into_tall_plants_lies_with_no_half_plant_standing_on_it_for_eit
     );
     no_corrections(&s);
 }
+
+/// **A click at the turf is a small poke, not a tremble**: «если так стоять
+/// и кликать по траве, то копьё или другой инструмент дрожит». A click at the
+/// grass is a mow, a quarter-second bite, and the blow fitted to it played the
+/// arm's whole travel in that time -- the spear's point went from a third of
+/// its reach drawn back to a quarter out between two frames, every click
+/// (`hand::QUICK_BLOW_REACH`). Played as a player clicks: the button down six
+/// frames in every twenty-four, four times, with a spear and with a pick.
+#[test]
+fn clicking_at_the_turf_with_a_spear_or_a_pick_does_not_jerk_the_tool() {
+    for tool in [t::BLOCK_FLINT_SPEAR, t::BLOCK_STONE_PICKAXE] {
+        let mut s = Scenario::new();
+        s.server().hold_wild_spawning();
+        s.server().console_command("/time noon");
+        let (x0, z) = FIELD;
+        s.stand_at(feet_on(x0, z));
+        s.give(tool, 1);
+        s.select(tool);
+        s.look_at(DVec3::new(f64::from(x0) + 1.5, f64::from(GROUND) + 1.0, f64::from(z) + 0.5));
+        s.frames(30);
+        s.input.mouse_grabbed = true;
+        let (mut worst, mut last) = (0.0f32, None);
+        for _ in 0..4 {
+            for f in 0..24 {
+                s.input.breaking = f < 6;
+                s.frames(1);
+                let held = s.inventory.block_in(s.input.hotbar_slot);
+                let now = (s.hand.swing(), s.hand.body_motion(held).thrust);
+                if let Some((swing, thrust)) = last {
+                    worst = worst.max((now.0 - swing as f32).abs()).max((now.1 - thrust as f32).abs());
+                }
+                last = Some(now);
+            }
+        }
+        println!("[click] {}: the largest step of the arm between two frames, {worst:.3}", t::block_name(tool));
+        assert!(worst < 0.2, "a click at the turf with {} moved the arm {worst:.3} of its travel in one frame", t::block_name(tool));
+    }
+}
