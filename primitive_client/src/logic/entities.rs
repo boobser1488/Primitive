@@ -652,6 +652,12 @@ pub struct Saddled {
 #[derive(Default)]
 pub struct Entities {
     entities: HashMap<EntityId, Entity>,
+    /// **The shapes dropped things are drawn as**, the texture manager's own
+    /// table shared (`TextureManager::item_models_shared`): what the reaching
+    /// hand aims at (`aimed_pickup`). Empty where nothing has drawn a picture
+    /// -- a scenario without a GPU -- and there a drop is reached by the box
+    /// it was reached by before it had a shape.
+    item_shapes: std::sync::Arc<HashMap<BlockId, crate::engine::item_model::ItemModel>>,
     /// **The prints in the ground** the server has sent (`logic::tracks`):
     /// here because this is where everything the server says about the
     /// world that is not a block lives, and the frame already hands this to
@@ -1142,6 +1148,107 @@ impl Entities {
         (id as f32 * 0.7 + self.age(at)) * ITEM_SPIN
     }
 
+    /// Where and how a dropped thing with a model of its own is drawn: the
+    /// one answer the picture (`build_meshes_as`) and the hand reaching for
+    /// it (`aimed_pickup`) both read, so what is clicked is what is seen.
+    fn item_pose(&self, id: u64, entity: &Entity, block: BlockId, model: &crate::engine::item_model::ItemModel, now: Instant) -> ItemPose {
+        let phase = id as f32 * 0.7 + self.age(now);
+        // **It lies as soon as it is down, and it falls lying.** A plate
+        // used to be drawn upright while it moved and to tip over a quarter
+        // second after the server parked it (`tipped_over`) -- so every
+        // knife thrown down stood up on its point first and then fell flat,
+        // and every drop that came into view did the same, because a drop
+        // first heard of has not been seen to stop yet. «Предметы сначала
+        // встают, а потом ложатся.» A thing let go of does not stand up on
+        // the way down. Rejected: **easing the stand-up away only for drops
+        // first heard of** -- a dropped knife still stood on landing. A pot
+        // still stands on its foot (`ItemModel::stands`).
+        let tip = if model.stands { 0.0 } else { 1.0 };
+        // The hover goes as it comes to rest: a thing on its side resting a
+        // finger's width above the ground is the fault `item_bob` was
+        // written to prevent, wearing a different hat.
+        let bob = item_bob(phase) * (1.0 - tipped_over(entity, now));
+        let scale = if primitive_shared::types::is_weapon(block) {
+            // Two metres of it on the grass, as in the hand.
+            crate::engine::item_model::spear_scale(model)
+        } else {
+            dropped_scale(model) * dropped_boost(block)
+        };
+        // **Standing on the box, not centred in it.** The server's position
+        // is the middle of the collision cube, and its bottom face is the
+        // surface the item came to rest on; where the drawing sits inside
+        // its own frame is a margin the artist chose. Putting the frame's
+        // middle at the box's middle therefore let the margin decide how the
+        // thing met the ground: ash, drawn to the bottom edge of its tile,
+        // stood five centimetres inside the floor, and a flint pick head,
+        // drawn in the middle of its tile, hovered two thirds of its own
+        // height above it. Both were photographed. Lifting by the model's
+        // own foot puts the lowest drawn texel on the resting surface for
+        // every picture, whatever its margins.
+        //
+        // **The lift is the pose's.** `dropped_lift` raises the drawing until
+        // its lowest *upright* texel sits on the box's floor; tipped flat,
+        // that height is gone and the lift with it, or the thing hovers --
+        // which is what a player reported. Lying, the plate sits on the floor
+        // of the box by its back (`lying_lift`).
+        let lift = dropped_lift(model, scale) * (1.0 - tip) + lying_lift(model, scale) * tip;
+        ItemPose {
+            centre: entity.drawn(now) + DVec3::new(0.0, f64::from(lift + bob), 0.0),
+            scale,
+            yaw: self.item_yaw(id, entity, now),
+            tip,
+        }
+    }
+
+    /// A dropped block with a model of its own, built into `mesh` as it is
+    /// drawn, and the transform that stands it on the ground, measured from
+    /// `from`: the picture's (`build_meshes_as`) and the reaching hand's
+    /// (`aimed_pickup`), for the reason `item_pose` gives.
+    #[allow(clippy::too_many_arguments)]
+    fn carried_placed(
+        &self,
+        id: u64,
+        entity: &Entity,
+        block: BlockId,
+        now: Instant,
+        layers: &FaceLayers,
+        mesh: &mut (Vec<Vertex>, Vec<u32>),
+        from: DVec3,
+    ) -> glam::Mat4 {
+        mesh.0.clear();
+        mesh.1.clear();
+        // A lump of rubble lies as the shape its own id picks
+        // (`mesh::dropped_lump_shape`), not the one a hand holds its rock
+        // in: a dig's four lumps are four stones.
+        if primitive_shared::types::block_kind(block) == primitive_shared::types::BLOCK_STONE_CHIPS {
+            let shape = crate::engine::mesh::dropped_lump_shape(id);
+            crate::engine::mesh::lump_block([0.0; 3], block, shape, layers, 0x0F, &mut mesh.0, &mut mesh.1);
+        } else {
+            crate::engine::mesh::carried_model(block, layers, &mut mesh.0, &mut mesh.1);
+        }
+        // A torch lies on its side (`mesh::lies_down_when_dropped`).
+        let laid = if crate::engine::mesh::lies_down_when_dropped(block) {
+            glam::Mat4::from_rotation_z(std::f32::consts::FRAC_PI_2)
+        } else {
+            glam::Mat4::IDENTITY
+        };
+        let (low, high) = crate::engine::mesh::extent_through(&mesh.0, laid);
+        let phase = id as f32 * 0.7 + self.age(now);
+        // It stands and does not tip over: a barrel has a floor to stand on,
+        // which a plate does not. The hover goes as it comes to rest, over
+        // the quarter second a cube takes.
+        let bob = item_bob(phase) * (1.0 - tipped_over(entity, now));
+        let scale = MODEL_DRAWN / (high - low).max_element().max(1.0 / 16.0);
+        // **On its foot, on the floor of the box the server moves** -- the
+        // rule `dropped_lift` keeps for a sprite, for the reason given there.
+        let floor = (entity.drawn(now) - from).as_vec3() + Vec3::new(0.0, -ITEM_SCALE * 0.5 + bob, 0.0);
+        glam::Mat4::from_translation(floor)
+            * glam::Mat4::from_rotation_y(-self.item_yaw(id, entity, now))
+            * glam::Mat4::from_scale(Vec3::splat(scale))
+            * glam::Mat4::from_translation(-Vec3::new((low.x + high.x) * 0.5, low.y, (low.z + high.z) * 0.5))
+            * laid
+    }
+
     fn age(&self, now: Instant) -> f32 {
         match self.started {
             Some(started) => now.duration_since(started).as_secs_f32(),
@@ -1424,7 +1531,20 @@ impl Entities {
                     EntityKind::Item { block, .. } if primitive_shared::types::block_kind(block) == primitive_shared::types::BLOCK_TUMBLEWEED => {
                         (entity.drawn(now), Vec3::splat(crate::logic::tumbleweed_model::RADIUS))
                     }
-                    EntityKind::Item { .. } => (entity.drawn(now), Vec3::new(ITEM_DRAWN * 0.5, ITEM_SCALE * 0.5, ITEM_DRAWN * 0.5)),
+                    // **A drop by the shape it is drawn as**, wherever it has
+                    // one (`drawn_item_hit`): «при попытке поднять предмет
+                    // нужно навестись на центр, а не на модель». The box that
+                    // was here was the middle of the collision cube, a
+                    // forearm wide and a hand high, the same for everything:
+                    // a spear two metres long on the grass took a click only
+                    // at its middle, a barrel only at its foot, and a plate
+                    // drawn off the middle of its own tile not where it lay.
+                    EntityKind::Item { block, .. } => {
+                        if let Some(hit) = self.drawn_item_hit(id, entity, block, now, eye, dir, range) {
+                            return hit.map(|distance| (id, distance));
+                        }
+                        (entity.drawn(now), Vec3::new(ITEM_DRAWN * 0.5, ITEM_SCALE * 0.5, ITEM_DRAWN * 0.5))
+                    }
                     EntityKind::Arrow { stuck: true, velocity, block, .. } if primitive_shared::arms::is_arrow(block) => {
                         let heading = Vec3::from_array(velocity).normalize_or_zero();
                         (entity.drawn(now) - (heading * ARROW_LENGTH * 0.5).as_dvec3(), Vec3::splat(ARROW_LENGTH * 0.25))
@@ -1451,6 +1571,32 @@ impl Entities {
                 ray_hits_box(Vec3::ZERO, dir, centre, half, range).map(|distance| (id, distance))
             })
             .min_by(|a, b| a.1.total_cmp(&b.1))
+    }
+
+    /// Where a look ray meets a drop drawn as a model, as it is drawn
+    /// (`build_meshes_as`): `None` for one drawn as a cube, or as a picture
+    /// whose shape this side has not been given (`know_item_shapes`) -- the
+    /// caller's box is the answer there.
+    #[allow(clippy::too_many_arguments)]
+    fn drawn_item_hit(&self, id: u64, entity: &Entity, block: BlockId, now: Instant, eye: DVec3, dir: Vec3, range: f32) -> Option<Option<f32>> {
+        if crate::engine::mesh::has_carried_model(block) {
+            // A barrel or a bed: its own mesh, stood where it is drawn, by
+            // the box round what it is drawn with -- it is a block's shape,
+            // which fills its box.
+            let mut mesh = (Vec::new(), Vec::new());
+            let placed = self.carried_placed(id, entity, block, now, carried_shape_layers(), &mut mesh, eye);
+            let (low, high) = crate::engine::mesh::extent_through(&mesh.0, placed);
+            let slack = Vec3::splat(PICK_SLACK * MODEL_DRAWN);
+            return Some(ray_hits_box(Vec3::ZERO, dir, (low + high) * 0.5, (high - low) * 0.5 + slack, range));
+        }
+        let model = self.item_shapes.get(&primitive_shared::types::block_kind(block))?;
+        Some(ray_hits_model(model, &self.item_pose(id, entity, block, model, now), eye, dir, range))
+    }
+
+    /// Hands this side the shapes dropped things are drawn as, for the hand
+    /// that reaches for them: see `Entities::item_shapes`.
+    pub fn know_item_shapes(&mut self, shapes: std::sync::Arc<HashMap<BlockId, crate::engine::item_model::ItemModel>>) {
+        self.item_shapes = shapes;
     }
 
     /// The raft a look ray meets first, and how far off it is: what a right
@@ -2273,46 +2419,12 @@ impl Entities {
                 // the animals do: the ground's light at every step, the
                 // shadows when they are on, and a shadow of its own.
                 EntityKind::Item { block, .. } if carried_models && crate::engine::mesh::has_carried_model(block) => {
-                    model.0.clear();
-                    model.1.clear();
-                    // A lump of rubble lies as the shape its own id picks
-                    // (`mesh::dropped_lump_shape`), not the one a hand holds
-                    // its rock in: a dig's four lumps are four stones.
-                    if primitive_shared::types::block_kind(block) == primitive_shared::types::BLOCK_STONE_CHIPS {
-                        let shape = crate::engine::mesh::dropped_lump_shape(*id);
-                        crate::engine::mesh::lump_block([0.0; 3], block, shape, layers, 0x0F, &mut model.0, &mut model.1);
-                    } else {
-                        crate::engine::mesh::carried_model(block, layers, &mut model.0, &mut model.1);
-                    }
-                    // A torch lies on its side (`mesh::lies_down_when_dropped`).
-                    let laid = if crate::engine::mesh::lies_down_when_dropped(block) {
-                        glam::Mat4::from_rotation_z(std::f32::consts::FRAC_PI_2)
-                    } else {
-                        glam::Mat4::IDENTITY
-                    };
-                    let (low, high) = crate::engine::mesh::extent_through(&model.0, laid);
-                    let phase = *id as f32 * 0.7 + self.age(now);
-                    // It stands and does not tip over: a barrel has a floor to
-                    // stand on, which a plate does not. The hover goes as it
-                    // comes to rest, over the quarter second a cube takes.
-                    let bob = item_bob(phase) * (1.0 - tipped_over(entity, now));
-                    let yaw = self.item_yaw(*id, entity, now);
-                    let scale = MODEL_DRAWN / (high - low).max_element().max(1.0 / 16.0);
-                    let resting = entity.drawn(now);
-                    // **On its foot, on the floor of the box the server
-                    // moves** -- the rule `dropped_lift` keeps for a sprite,
-                    // for the reason given there.
-                    let floor = (resting - origin.as_dvec3()).as_vec3() + Vec3::new(0.0, -ITEM_SCALE * 0.5 + bob, 0.0);
-                    let transform = glam::Mat4::from_translation(floor)
-                        * glam::Mat4::from_rotation_y(-yaw)
-                        * glam::Mat4::from_scale(Vec3::splat(scale))
-                        * glam::Mat4::from_translation(-Vec3::new((low.x + high.x) * 0.5, low.y, (low.z + high.z) * 0.5))
-                        * laid;
+                    let transform = self.carried_placed(*id, entity, block, now, layers, &mut model, origin.as_dvec3());
                     crate::engine::mesh::place_carried(
                         &model.0,
                         &model.1,
                         transform,
-                        sampled_light(resting, light),
+                        sampled_light(entity.drawn(now), light),
                         vertices,
                         indices,
                     );
@@ -2325,66 +2437,16 @@ impl Entities {
                     // comes out of the texture.
                     let textures = models.expect("guarded by the match");
                     let model = textures.item_model(block).expect("guarded by the match");
-                    let phase = *id as f32 * 0.7 + self.age(now);
-                    // **A thing that has landed lies still.** The hover
-                    // and the turn are what a falling item does; once
-                    // the server has parked it, it is an object on the
-                    // ground and it behaves like one -- see
-                    // `Entity::lying`.
-                    // How far it has come to rest, and how far that has
-                    // laid it down: the same for a plate, nothing for a
-                    // pot, which settles on its foot (`ItemModel::stands`).
-                    let rest = tipped_over(entity, now);
-                    let tip = if model.stands { 0.0 } else { rest };
-                    // The hover goes as it tips: an item on its side
-                    // resting a finger's width above the ground is the
-                    // fault `item_bob` was written to prevent, wearing a
-                    // different hat.
-                    let bob = item_bob(phase) * (1.0 - rest);
-                    let scale = if primitive_shared::types::is_weapon(block) {
-                        // Two metres of it on the grass, as in the hand.
-                        crate::engine::item_model::spear_scale(model)
-                    } else {
-                        dropped_scale(model) * dropped_boost(block)
-                    };
-                    // **Standing on the box, not centred in it.** The
-                    // server's position is the middle of the collision
-                    // cube, and its bottom face is the surface the item
-                    // came to rest on; where the drawing sits inside its
-                    // own frame is a margin the artist chose. Putting
-                    // the frame's middle at the box's middle therefore
-                    // let the margin decide how the thing met the
-                    // ground: ash, drawn to the bottom edge of its tile,
-                    // stood five centimetres inside the floor, and a
-                    // flint pick head, drawn in the middle of its tile,
-                    // hovered two thirds of its own height above it.
-                    // Both were photographed. Lifting by the model's own
-                    // foot puts the lowest drawn texel on the resting
-                    // surface for every picture, whatever its margins --
-                    // which is the invariant `item_bob` was written to
-                    // protect and could not protect on its own.
-                    // **The lift is the pose's, and this is what put
-                    // every settled item in the air.** `dropped_lift`
-                    // raises the drawing until its lowest *upright*
-                    // texel sits on the box's floor -- a pick head drawn
-                    // in the middle of its tile is lifted most of its
-                    // own height. Tipped flat, that height is gone and
-                    // the lift is not: the thing hovers, which is
-                    // exactly what a player reported. Lying, the plate
-                    // has no height to speak of, so it sits on the floor
-                    // of the box and nothing else.
-                    let lift = dropped_lift(model, scale) * (1.0 - tip)
-                        + lying_lift(model, scale) * tip;
-                    let centre = entity.drawn(now) + DVec3::new(0.0, f64::from(lift + bob), 0.0);
-                    let (sky, block_light) = sampled_light(centre, light);
-                    let at = (centre - origin.as_dvec3()).as_vec3();
+                    let pose = self.item_pose(*id, entity, block, model, now);
+                    let (sky, block_light) = sampled_light(pose.centre, light);
+                    let at = (pose.centre - origin.as_dvec3()).as_vec3();
                     model.append_tipped(
                         item_vertices,
                         item_indices,
                         [at.x, at.y, at.z],
-                        scale,
-                        self.item_yaw(*id, entity, now),
-                        tip,
+                        pose.scale,
+                        pose.yaw,
+                        pose.tip,
                         // The *carried* picture where a block has one,
                         // and the face only as a fallback -- because
                         // that is the picture the silhouette was cut
@@ -2494,6 +2556,63 @@ impl Entities {
     }
 }
 
+/// How a dropped thing with a model is drawn: see `Entities::item_pose`.
+#[derive(Debug, Clone, Copy)]
+struct ItemPose {
+    /// The middle of the model's frame, in the world.
+    centre: DVec3,
+    scale: f32,
+    yaw: f32,
+    /// 0 upright, 1 on its back (`ItemModel::append_tipped`).
+    tip: f32,
+}
+
+impl ItemPose {
+    /// What `ItemModel::append_tipped` does to a point of the model's own
+    /// frame, measured from `from` rather than from the render origin.
+    fn transform(&self, from: DVec3) -> glam::Mat4 {
+        glam::Mat4::from_translation((self.centre - from).as_vec3())
+            * glam::Mat4::from_rotation_y(-self.yaw)
+            * glam::Mat4::from_rotation_x(-std::f32::consts::FRAC_PI_2 * self.tip.clamp(0.0, 1.0))
+            * glam::Mat4::from_scale(Vec3::splat(self.scale))
+    }
+}
+
+/// How far past its drawn edge a dropped picture still takes a click, in
+/// the units of its own frame: a texel of a sixteen-texel picture. A spear's
+/// haft is one texel across, and a ray that has to land inside a line that
+/// thin is a haft nobody picks up.
+const PICK_SLACK: f32 = 1.0 / 16.0;
+
+/// Where a look ray meets the drawn model of a drop, if it does: the ray
+/// taken into the model's own frame and asked of every face it is drawn
+/// with, each grown by `PICK_SLACK`. The parameter along the ray is the
+/// same in both frames, since the map between them is linear, so the
+/// distance comes back in blocks.
+fn ray_hits_model(model: &crate::engine::item_model::ItemModel, pose: &ItemPose, eye: DVec3, dir: Vec3, range: f32) -> Option<f32> {
+    let into = pose.transform(eye).inverse();
+    let (from, along) = (into.transform_point3(Vec3::ZERO), into.transform_vector3(dir));
+    model
+        .quads
+        .iter()
+        .filter_map(|quad| {
+            let (low, high) = quad.corners.iter().fold((Vec3::splat(f32::MAX), Vec3::splat(f32::MIN)), |(low, high), corner| {
+                let corner = Vec3::from_array(*corner);
+                (low.min(corner), high.max(corner))
+            });
+            ray_hits_box(from, along, (low + high) * 0.5, (high - low) * 0.5 + Vec3::splat(PICK_SLACK), range)
+        })
+        .min_by(|a, b| a.total_cmp(b))
+}
+
+/// The picture table a carried model is asked for its shape with when only
+/// the shape is wanted: the empty one, whose layers no vertex position reads
+/// (`mining::model_layers` does the same for the outline).
+fn carried_shape_layers() -> &'static FaceLayers {
+    static LAYERS: std::sync::OnceLock<FaceLayers> = std::sync::OnceLock::new();
+    LAYERS.get_or_init(FaceLayers::empty_for_test)
+}
+
 /// Side of a dropped item, as a fraction of a block. Must match
 /// `primitive_server::items::ITEM_SIZE`, which is what collides.
 const ITEM_SCALE: f32 = 0.3;
@@ -2537,7 +2656,10 @@ const ITEM_SPIN: f32 = 1.1;
 const STILL_ENOUGH: f32 = 1e-6;
 
 
-/// How far over a settled item has tipped, 0 (upright) to 1 (flat).
+/// How far a drop has come to rest, 0 (moving) to 1 (still): what stills
+/// its hover. It also tipped a plate over once, upright to flat; a plate
+/// lies flat from the start now (`Entities::item_pose`), and what is said
+/// below is about the hover, which still goes this way.
 ///
 /// **A quarter of a second of falling over, not a switch.** The first
 /// version chose the pose from the stop alone, and the pose changed

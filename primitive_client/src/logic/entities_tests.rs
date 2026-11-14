@@ -1829,3 +1829,70 @@ fn a_flying_spear_is_drawn_along_its_flight_with_its_point_where_the_flight_is()
         assert!((length - primitive_shared::throwing::SPEAR_LENGTH).abs() < 0.08, "a spear in the air is {length} blocks long");
     }
 }
+
+
+/// A spear's picture: a haft a texel wide from the bottom left corner of
+/// its tile to the top right, the way every haft in the pack is drawn.
+fn a_haft() -> crate::engine::item_model::ItemModel {
+    let rows: Vec<String> = (0..16).map(|y| (0..16).map(|x| if x + y == 15 { '#' } else { '.' }).collect()).collect();
+    let rows: Vec<&str> = rows.iter().map(String::as_str).collect();
+    sprite(&rows)
+}
+
+/// **The reaching hand aims at what is drawn.** «При попытке поднять
+/// предмет нужно навестись на центр, а не на модель»: a drop was reached by
+/// a box a forearm wide round the middle of its collision cube, whatever it
+/// was drawn as, so a spear two metres long on the grass took a click at its
+/// middle and nowhere else. A look at the haft near its end reaches it now,
+/// and a look at the empty corner of its tile beside the haft does not.
+#[test]
+fn a_spear_on_the_grass_is_picked_up_by_its_haft_and_not_by_the_grass_beside_it() {
+    use primitive_shared::types::BLOCK_FLINT_SPEAR;
+    let lying = || EntityState { id: 5, kind: EntityKind::Item { block: BLOCK_FLINT_SPEAR, count: 1 }, x: 0.5, y: 20.15, z: 0.5 };
+    let mut entities = Entities::default();
+    entities.know_item_shapes(std::sync::Arc::new(HashMap::from([(BLOCK_FLINT_SPEAR, a_haft())])));
+    entities.apply_snapshot(1, &[lying()]);
+    entities.apply_snapshot(2, &[lying()]);
+    entities.tick(0.016);
+    let now = entities.now.expect("ticked");
+    let entity = entities.entities.get(&5).expect("the spear is here");
+    let model = a_haft();
+    let pose = entities.item_pose(5, entity, BLOCK_FLINT_SPEAR, &model, now);
+    let to_world = pose.transform(DVec3::ZERO);
+    // A point a tenth in from the haft's end, and one in the empty corner
+    // of the tile across from it, looked at from a stride up and back.
+    let end = to_world.transform_point3(Vec3::new(0.4, 0.4, 0.0)).as_dvec3();
+    let corner = to_world.transform_point3(Vec3::new(0.4, -0.4, 0.0)).as_dvec3();
+    let eye = DVec3::new(0.5, 21.8, -1.0);
+    let at = |point: DVec3| entities.aimed_pickup(eye, (point - eye).as_vec3().normalize(), 4.5);
+    assert!(
+        (end - entity.drawn(now)).length() > 0.5,
+        "the end of the haft is {} from the middle: not a spear's end",
+        (end - entity.drawn(now)).length()
+    );
+    assert_eq!(at(end).map(|hit| hit.0), Some(5), "a look at the end of the haft did not reach the spear");
+    assert_eq!(at(corner), None, "a look at the grass beside the haft picked the spear up");
+}
+
+/// **A dropped plate lies flat from the moment it is seen**, and does not
+/// stand up first: «предметы сначала встают, а потом ложатся». It was drawn
+/// upright until two snapshots had it in one place and then tipped over a
+/// quarter second, so every drop thrown down -- and every one that came
+/// into view already lying -- stood up and fell over.
+#[test]
+fn a_dropped_plate_lies_flat_while_it_falls_and_from_the_first_frame_it_is_seen() {
+    let falling = |y: f64| EntityState { id: 6, kind: EntityKind::Item { block: BLOCK_SAND, count: 1 }, x: 0.5, y, z: 0.5 };
+    let mut entities = Entities::default();
+    entities.know_item_shapes(std::sync::Arc::new(HashMap::from([(BLOCK_SAND, a_haft())])));
+    entities.apply_snapshot(1, &[falling(22.0)]);
+    entities.tick(0.016);
+    let model = a_haft();
+    let entity = entities.entities.get(&6).expect("the drop is here");
+    let pose = entities.item_pose(6, entity, BLOCK_SAND, &model, entities.now.expect("ticked"));
+    assert_eq!(pose.tip, 1.0, "a plate first seen in the air was drawn standing");
+    entities.apply_snapshot(2, &[falling(21.5)]);
+    entities.tick(0.016);
+    let entity = entities.entities.get(&6).expect("the drop is here");
+    let pose = entities.item_pose(6, entity, BLOCK_SAND, &model, entities.now.expect("ticked"));
+    assert_eq!(pose.tip, 1.0, "a falling plate was drawn standing");
+}

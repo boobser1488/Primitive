@@ -258,6 +258,8 @@ pub(crate) fn run(
 
     let mut remote_players = RemotePlayers::default();
     let mut entities = entities::Entities::default();
+    // What a reaching hand aims at is what a drop is drawn as.
+    entities.know_item_shapes(graphics.textures.item_models_shared());
     let face_layers = graphics.textures.face_layers();
     let mut my_id: PlayerId = 0;
     let mut world_seed: u32 = 0;
@@ -2138,6 +2140,7 @@ pub(crate) fn run(
                                     lod_scanned_from = None;
                                     remote_players = RemotePlayers::default();
                                     entities = entities::Entities::default();
+                                    entities.know_item_shapes(graphics.textures.item_models_shared());
                                     // How long a server tick is, which is
                                     // what animals and other players are
                                     // played back in -- see

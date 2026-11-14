@@ -2006,7 +2006,7 @@ pub struct TextureManager {
     /// One row of `SHEET_SLOTS` per animal. See `FaceLayers::animal`.
     animal_layers: Vec<u32>,
     /// Shapes for the blocks that are not cubes, by block kind.
-    item_models: HashMap<BlockId, ItemModel>,
+    item_models: std::sync::Arc<HashMap<BlockId, ItemModel>>,
     /// The bows, taken apart so their strings can be drawn back
     /// (`item_model::BowParts`), by block kind.
     bow_parts: HashMap<BlockId, crate::engine::item_model::BowParts>,
@@ -2677,7 +2677,7 @@ impl TextureManager {
             break_layers,
             extra_layers,
             animal_layers,
-            item_models,
+            item_models: std::sync::Arc::new(item_models),
             bow_parts,
             reliefs: std::sync::Arc::from(reliefs),
             hung: std::sync::Arc::from(hung),
@@ -2702,6 +2702,13 @@ impl TextureManager {
     pub fn item_model(&self, block: BlockId) -> Option<&ItemModel> {
         self.item_models
             .get(&primitive_shared::types::block_kind(block))
+    }
+
+    /// The whole table of shapes, shared: what `logic::entities` aims a
+    /// reaching hand at (`Entities::know_item_shapes`), the same shapes the
+    /// drops are drawn as.
+    pub fn item_models_shared(&self) -> std::sync::Arc<HashMap<BlockId, ItemModel>> {
+        std::sync::Arc::clone(&self.item_models)
     }
 
     /// A bow's stave and string apart, if `block` is a bow.
