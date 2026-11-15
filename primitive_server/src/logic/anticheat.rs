@@ -335,11 +335,27 @@ pub fn ground_seen_at(world: &crate::logic::world::World, pos: (f64, f64, f64), 
     ground_under(world, pos.0, pos.1, pos.2, half)
 }
 
+/// Whether a body is stopped by anything in this cell, as the collision
+/// both sides share gathers it (`geometry::for_each_block_box`): for what
+/// the cell's own id does not say -- see `ground_under`.
+fn stands_in_its_cell(world: &crate::logic::world::World, block: primitive_shared::types::BlockId, cell: (i32, i32, i32)) -> bool {
+    let mut any = false;
+    primitive_shared::geometry::for_each_block_box(
+        block,
+        cell.0,
+        cell.1,
+        cell.2,
+        |dx, dy, dz| world.cached_block(cell.0 + dx, cell.1 + dy, cell.2 + dz).unwrap_or(primitive_shared::types::BLOCK_AIR),
+        |_, _| any = true,
+    );
+    any
+}
 fn ground_under(world: &crate::logic::world::World, x: f64, y: f64, z: f64, half: f32) -> Option<bool> {
     let foot = (y - 0.1).floor() as i32;
     let mut known = false;
     for (dx, dz) in [(-half, -half), (half, -half), (-half, half), (half, half)] {
-        match world.cached_block((x + f64::from(dx)).floor() as i32, foot, (z + f64::from(dz)).floor() as i32) {
+        let cell = ((x + f64::from(dx)).floor() as i32, foot, (z + f64::from(dz)).floor() as i32);
+        match world.cached_block(cell.0, cell.1, cell.2) {
             // Anything solid under any corner is ground. A player with
             // one foot on a ledge is standing on it.
             //
@@ -359,6 +375,19 @@ fn ground_under(world: &crate::logic::world::World, x: f64, y: f64, z: f64, half
             {
                 return Some(true)
             }
+            // **...and whatever a body is stopped by in that cell without
+            // its id saying so**: the snow a tuft, a stool or a fence stands
+            // in, which is read off the snow round it (`drift::drift_in`),
+            // and the snow in a lip's hollow (`drift::fill_from`). "При
+            // попытке зайти на слой снега всё дёргается и меня кикает": the
+            // client walks on that snow and so does this server's own
+            // collision (`geometry::for_each_block_box`), but this probe
+            // asked the id alone, saw a tuft of grass, and called every step
+            // up onto a snowed meadow a flight -- a rubber band a step,
+            // eleven in half a minute where seven cells in ten hold a plant.
+            // Asked of the same boxes the body is, so the two cannot
+            // disagree about what is stood on.
+            Some(block) if stands_in_its_cell(world, block, cell) => return Some(true),
             Some(_) => known = true,
             None => {}
         }

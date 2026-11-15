@@ -594,3 +594,43 @@ fn three_minutes_in_dry_snow_at_eight_below_leave_a_player_dry_and_wet_snow_by_a
     assert!(snow_ticks > rain_ticks, "wet snow soaked the player in {snow_ticks} ticks, rain in {rain_ticks}");
     s.server().hold_climate(None);
 }
+
+
+/// **A meadow under snow is walked without the server objecting**: «при
+/// попытке зайти на слой снега всё дёргается и меня кикает». The snow in a
+/// tuft's cell is not in the cell's id -- it is read off the snow round it
+/// (`drift::drift_in`) -- and a body walks on it on both sides of the wire
+/// (`geometry::for_each_block_box`). The flight check asked the cell's id
+/// alone (`anticheat::ground_under`), saw a tuft of grass, and called every
+/// step up onto such snow "ground contact while ascending over air": a
+/// rubber band a step, eleven in half a minute on the owner's hill meadow,
+/// where seven cells in ten hold a plant. Here: off bare ground, over tufts
+/// at the snow's edge that stand in half the field's depth, and on across a
+/// field with tufts in it.
+#[test]
+fn a_meadow_of_tufts_under_snow_is_walked_without_the_server_objecting() {
+    let mut s = Scenario::new();
+    let (x0, z0) = FIELD;
+    s.server().console_command("/weather rain");
+    s.stand_at(feet_on(x0, z0));
+    s.face(0.0);
+    s.seconds(0.5);
+    let mut cells = Vec::new();
+    for dx in 3..=14 {
+        for dz in -3..=3 {
+            // Tufts along the snow's edge and scattered through the field.
+            let tuft = dx == 3 || dx == 4 || (dx + dz + 9) % 3 == 0;
+            let depth = if dx < 8 { 3 } else { 4 };
+            cells.push(((x0 + dx, GROUND + 1, z0 + dz), if tuft { t::BLOCK_TALL_GRASS } else { snow_layer(depth) }));
+        }
+    }
+    lay(&mut s, &cells);
+    s.hold(Action::Forward);
+    let crossed = s.until(8.0, |s| s.feet().x > f64::from(x0 + 12));
+    s.release(Action::Forward);
+    let rose = s.feet().y - f64::from(GROUND + 1);
+    println!("[meadow] crossed {crossed}, feet {rose:.3} over the turf, corrections {}", s.corrections.len());
+    assert!(crossed, "the walker never crossed the snowed meadow: feet at {:?}, corrections {:#?}", s.feet(), s.corrections);
+    assert!(rose > 0.2, "the walker is not standing on the snow: {rose:.3} over the turf");
+    no_corrections(&s);
+}
