@@ -100,7 +100,9 @@ fn dry_grass_grows_on_the_savannas_dry_ground_and_nowhere_else() {
                     }
                     // Both of the savanna's dry grounds: the bare sandy
                     // soil and the dry turf round it.
-                    let under = chunk.get(lx, y - 1, lz);
+                    // ...whole or cut to a lip up a slope, which holds a
+                    // tuft as the whole block does (`types::can_grow_on`).
+                    let under = crate::dig::whole(chunk.get(lx, y - 1, lz));
                     assert!(
                         under == crate::types::BLOCK_SANDY_SOIL || under == crate::types::BLOCK_DRY_TURF,
                         "dry grass at ({lx},{y},{lz}) on block {under}, not on dry ground"

@@ -205,6 +205,14 @@ fn nothing_held_from_below_stands_on_a_top_that_is_not_whole() {
             if is_flat(id) && rest_drop(id, ground) > 0.0 {
                 continue;
             }
+            // ...and a plant on a top dug down, which is drawn on that top
+            // too (`stand_drop`): a tuft on a turf lip always, and a bush on
+            // a lip of sand or dry turf since a desert's plants stopped
+            // keeping a step each (`can_grow_on`). Kelp is not lowered and
+            // is not let off.
+            if is_cross(id) && matches!(crate::dig::bite(ground), Some((crate::dig::Side::PosY, _))) && stand_drop(id, ground, BLOCK_AIR) > 0.0 {
+                continue;
+            }
             // ...and the snow on a step, which is drawn on the tread and the
             // riser's top (`drift::on_the_tread`, `mesh::step_cover`), not
             // from its own cell's floor: a roof of steps under snow.

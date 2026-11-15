@@ -234,7 +234,12 @@ const FIRST_EDITION_PRINTS: [u64; 6] = [
     0x0e9b_4791_6f43_268d,
     0x47d3_aa08_a44d_f335,
     0xadd1_c781_cda2_0cf1,
-    0x402d_5e45_38a4_27b5,
+    // Taken again when a lip of any ground was let hold what roots in it
+    // (`types::can_grow_on`): this chunk is dry country, and its bushes
+    // stood on a whole block each beside the sand's lips. A content change
+    // every edition takes, as the cave forms are; the other five did not
+    // move.
+    0x1c29_7b82_d10a_f1dd,
     0xa49a_5da2_b570_eb04,
 ];
 
@@ -263,7 +268,9 @@ const CATCHMENTS_EDITION_PRINTS: [u64; 6] = [
     0x0e9b_4791_6f43_268d,
     0xfe6c_bb06_5913_bbe6,
     0xadd1_c781_cda2_0cf1,
-    0x1f9a_200b_7bbb_58ce,
+    // Taken again with the first edition's fifth, for the plants on lips of
+    // dry ground (`types::can_grow_on`): the same chunk, the same bushes.
+    0x87eb_4783_59ac_3c6e,
     0xa49a_5da2_b570_eb04,
 ];
 

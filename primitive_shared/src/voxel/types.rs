@@ -9999,8 +9999,25 @@ pub fn can_grow_on(plant: BlockId, ground: BlockId) -> bool {
     // stones of a scree and the sticks of a wood kept the whole block under
     // them on every sand, gravel and earth lip the generator laid, a step
     // left standing round each (`worldgen::lips`).
+    // ...and **a lip of any ground is a floor for what roots in that
+    // ground**, not only a turf one. "Всякие растения, например в пустыне, не
+    // растут на плавных переходах песка": the lips the generator lays up a
+    // dune or a dry hillside are sand, dry turf and sandy soil, this said no
+    // to every one of them, and the generator keeps the whole block under a
+    // plant its lip would not hold (`worldgen::lips`) -- so every bush in a
+    // desert stood on a step of its own with the ramp going past it. Counted
+    // over 120 chunks of the globe: 176 plants on whole sand and none on 330
+    // sand lips, 91 on whole dry turf and none on 70 lips, while on turf two
+    // lips in three grew something. Which plant takes which ground is still
+    // asked below, of the ground the lip is cut from; a plant is drawn on a
+    // lip's real top whatever it is made of (`stand_drop`).
     let full_floor = has_full_top(ground)
         || crate::dig::is_turf_lip(ground)
+        // Not kelp, which is not lowered onto a lip (`stand_drop`): a ribbon
+        // drawn from its own floor would hang a quarter over the sand.
+        || (is_cross(plant)
+            && !matches!(block_kind(plant), BLOCK_KELP | BLOCK_KELP_TOP)
+            && matches!(crate::dig::bite(ground), Some((crate::dig::Side::PosY, _))))
         || (is_flat(plant) && coating_rests_at(ground).is_some());
     // The whole id, for the one rule that asks what exactly is underneath:
     // the upper half of a tall plant stands on its own grown lower half.
