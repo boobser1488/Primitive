@@ -48,6 +48,8 @@
 //! server had grown one.
 
 use std::collections::{BTreeMap, VecDeque};
+use std::fs::{File, OpenOptions};
+use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
@@ -289,6 +291,16 @@ pub struct LogLine {
 /// is the last half hour or so of one, at a few hundred kilobytes.
 pub const LOG_LINES: usize = 4000;
 
+/// At this size the log file is moved aside to `.old` when the server starts.
+pub const LOG_FILE_MAX_BYTES: u64 = 5 * 1024 * 1024;
+
+/// The file a [`Log`] appends to, and whether its first failure has been
+/// said in the window.
+struct FileSink {
+    file: File,
+    warned: bool,
+}
+
 /// **The server's log, kept**: the last [`LOG_LINES`] lines it printed,
 /// numbered, for anyone who asks.
 ///
@@ -302,11 +314,17 @@ pub struct Log {
     lines: Mutex<VecDeque<LogLine>>,
     next: AtomicU64,
     started: Instant,
+    file: Mutex<Option<FileSink>>,
 }
 
 impl Default for Log {
     fn default() -> Self {
-        Self { lines: Mutex::new(VecDeque::new()), next: AtomicU64::new(0), started: Instant::now() }
+        Self {
+            lines: Mutex::new(VecDeque::new()),
+            next: AtomicU64::new(0),
+            started: Instant::now(),
+            file: Mutex::new(None),
+        }
     }
 }
 
@@ -322,7 +340,46 @@ impl Log {
             Stream::Out => println!("{painted}"),
             Stream::Err => eprintln!("{painted}"),
         }
+        self.write_to_file(&text);
         self.keep(level, kind, text);
+    }
+
+    /// **Writes every line `say!` prints to `path` as well**, appended and
+    /// flushed at once, so the last line before a crash is on disk.
+    ///
+    /// Asked for by the standalone binary alone
+    /// (`RunOptions::also_logging_to`, called from `main.rs`): a test run
+    /// or the game's embedded server leaves no file behind. It is a switch
+    /// somebody turns on, not a guess at whether the process is a test.
+    ///
+    /// A file over [`LOG_FILE_MAX_BYTES`] is renamed to `path.old` first.
+    /// Neither a file that will not open nor a write that fails takes the
+    /// server down: one line says so in the window, and then the file is
+    /// silent rather than complaining once per line.
+    pub fn also_write_to(&self, path: impl AsRef<Path>) {
+        let path = path.as_ref();
+        match open_log_file(path) {
+            Ok(file) => {
+                *self.file.lock().unwrap_or_else(|e| e.into_inner()) =
+                    Some(FileSink { file, warned: false });
+            }
+            Err(e) => eprintln!("[log] could not open {}: {e}", path.display()),
+        }
+    }
+
+    /// Appends one printed line to the file, if there is one. **A failure is
+    /// said once and then swallowed**: a full disk would otherwise print a
+    /// complaint for every line the server says, and reading the window is
+    /// how an operator sees the one real error.
+    fn write_to_file(&self, text: &str) {
+        let mut file = self.file.lock().unwrap_or_else(|e| e.into_inner());
+        let Some(sink) = file.as_mut() else { return };
+        if let Err(e) = writeln!(sink.file, "{text}").and_then(|()| sink.file.flush()) {
+            if !sink.warned {
+                sink.warned = true;
+                eprintln!("[log] could not write the log file: {e}");
+            }
+        }
     }
 
     /// Keeps a line printed to `stream`, without printing it: for a line the
@@ -358,6 +415,23 @@ impl Log {
     pub fn next_seq(&self) -> u64 {
         self.next.load(Ordering::Relaxed)
     }
+}
+
+/// Opens `path` for appending, first moving a file over the size limit aside
+/// to `path.old`.
+fn open_log_file(path: &Path) -> std::io::Result<File> {
+    if let Ok(meta) = path.metadata() {
+        if meta.len() > LOG_FILE_MAX_BYTES {
+            let mut name = path.as_os_str().to_os_string();
+            name.push(".old");
+            let old = PathBuf::from(name);
+            // Windows will not rename onto an existing file, and the
+            // previous `.old` is exactly the one being replaced.
+            let _ = std::fs::remove_file(&old);
+            std::fs::rename(path, &old)?;
+        }
+    }
+    OpenOptions::new().create(true).append(true).open(path)
 }
 
 // ------------------------------------------------------------- the console

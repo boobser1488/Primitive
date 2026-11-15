@@ -19,5 +19,9 @@ async fn main() -> anyhow::Result<()> {
     // as a server that hung. Here and not in the library: the game's own
     // server, inside the client, has a screen for this instead.
     primitive_shared::worldgen::making::listen(|stage| println!("[world] making a new world: {}...", stage.name()));
-    primitive_server::run(settings, RunOptions::standalone()).await
+    // **The window is not a record**: an operator who catches a bug on the
+    // screen has to photograph it. The same lines go to server.log here,
+    // and only this binary asks for that -- a test run or the game's own
+    // server must not leave a file behind.
+    primitive_server::run(settings, RunOptions::standalone().also_logging_to("server.log")).await
 }

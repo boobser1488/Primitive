@@ -342,3 +342,29 @@ fn the_stats_line_is_not_printed_unasked_and_stats_prints_it_once() {
     assert!(said[0].contains("tps=") && said[0].contains("cached_chunks="), "{said:?}");
     assert_eq!(said.iter().filter(|l| l.starts_with("[stats]")).count(), 1);
 }
+
+#[test]
+fn a_log_file_gets_the_printed_lines_in_order_and_a_log_without_one_writes_nothing() {
+    let dir = TempDir::new("log-file");
+    let path = dir.0.join("server.log");
+    let log = Log::default();
+    log.also_write_to(&path);
+    log.say(Stream::Out, "[server] listening".to_string());
+    log.say(Stream::Out, "[net] bob connected".to_string());
+    log.say(Stream::Err, "[world] save failed".to_string());
+    assert_eq!(
+        std::fs::read_to_string(&path).unwrap(),
+        "[server] listening\n[net] bob connected\n[world] save failed\n",
+        "the file holds the lines the window showed, in the order it showed them"
+    );
+    let quiet = Log::default();
+    quiet.say(Stream::Out, "[server] nobody asked for a file".to_string());
+    let mut names: Vec<std::ffi::OsString> =
+        std::fs::read_dir(&dir.0).unwrap().map(|entry| entry.unwrap().file_name()).collect();
+    names.sort();
+    assert_eq!(
+        names,
+        vec![std::ffi::OsString::from("server.log")],
+        "a log with no file asked for creates none"
+    );
+}

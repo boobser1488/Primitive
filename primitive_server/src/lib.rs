@@ -547,6 +547,13 @@ pub struct RunOptions {
     /// A `&'static` because a mod set is never unloaded (see
     /// `rustmod::RustModSet`), and because it keeps this struct `Copy`.
     pub rust_mods: Option<&'static rustmod::RustModSet>,
+    /// **The file every line this server prints goes to as well**
+    /// (`admin::Log::also_write_to`), or `None`.
+    ///
+    /// Set only by the standalone binary (`also_logging_to`, called from
+    /// `main.rs`): a test run and the world the game embeds must leave no
+    /// `server.log` in the source tree.
+    pub log_file: Option<&'static str>,
 }
 
 impl RunOptions {
@@ -564,6 +571,7 @@ impl RunOptions {
             logging: true,
             ticks_by_hand: false,
             rust_mods: None,
+            log_file: None,
         }
     }
 
@@ -580,6 +588,7 @@ impl RunOptions {
             logging: false,
             ticks_by_hand: false,
             rust_mods: None,
+            log_file: None,
         }
     }
 
@@ -589,6 +598,13 @@ impl RunOptions {
     #[doc(hidden)]
     pub fn ticks_by_hand(self) -> Self {
         Self { ticks_by_hand: true, ..self }
+    }
+
+    /// **Writes every line this server prints to `path` as well** -- the
+    /// standalone server's `server.log`, asked for by `main.rs` and by
+    /// nothing else. See `admin::Log::also_write_to`.
+    pub fn also_logging_to(self, path: &'static str) -> Self {
+        Self { log_file: Some(path), ..self }
     }
 }
 
@@ -2029,6 +2045,10 @@ pub async fn start(settings: ServerSettings, options: RunOptions) -> anyhow::Res
     }
 
     let ctx = build_context(settings, options)?;
+
+    if let Some(path) = options.log_file {
+        ctx.admin.log.also_write_to(path);
+    }
 
     if options.logging {
         let spawn = ctx.world.spawn_point();
