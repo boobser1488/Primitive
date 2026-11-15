@@ -1486,6 +1486,57 @@ mod loading_tests;
 /// The file beside a planet world's save that holds where it is cut from
 /// the planet. See `laid_planet`.
 pub const ORIGIN_FILE: &str = "origin.txt";
+/// ...and the one that holds the seed the world was made with. See
+/// [`kept_seed`].
+pub const SEED_FILE: &str = "seed.txt";
+
+/// **A world keeps the seed it was made with**, whatever the settings say
+/// afterwards: the seed to open `dir` with, and a line for the log when the
+/// settings asked for another.
+///
+/// "Я зашёл на сервер с миром 1337 и поменял сид на нём на 4646, по итогу
+/// появился в океане с искажениями и летающим льдом с чайками." The seed was
+/// read from the settings at every start and from nowhere else, while
+/// everything else about a world is beside its save: where it is cut from
+/// the planet and where a player wakes (`origin.txt`, `spawn.txt`, both
+/// searched for on the old seed's ground), and every block the world itself
+/// changed -- the ice on its lakes, its snow. A new seed put new ground
+/// under all of it: the old lakes' ice hung in the air and the old spawn was
+/// over a sea.
+///
+/// The first start writes the seed beside the save; every later one reads
+/// it, and a different number in the settings is said and not obeyed. A
+/// world from before this file is taken at the settings' word, once -- there
+/// is nothing else to ask. Weighed:
+///
+/// * *Refuse to start*: a server that will not open over a number in a file
+///   is an afternoon for whoever changed it by accident.
+/// * *Obey the settings and warn*: the warning scrolls past and the world is
+///   already wrong; it is saved wrong at the first autosave.
+/// * **The world's own seed wins, and the log says how to make a new world**
+///   (chosen): nothing is lost, and what the owner wanted -- other ground --
+///   is one folder away.
+pub fn kept_seed(dir: &std::path::Path, wanted: u32) -> (u32, Option<String>) {
+    let path = dir.join(SEED_FILE);
+    match std::fs::read_to_string(&path).ok().and_then(|text| text.trim().parse::<u32>().ok()) {
+        Some(kept) if kept != wanted => (
+            kept,
+            Some(format!(
+                "[world] this world was made with seed {kept}; world_seed = {wanted} in the settings is not used. \
+                 For a world on seed {wanted}, point world_dir at a new folder or move this one away."
+            )),
+        ),
+        Some(kept) => (kept, None),
+        None => {
+            // Written only into a folder that is there or can be made: a
+            // world nobody saves has nothing to disagree with.
+            if std::fs::create_dir_all(dir).is_ok() {
+                let _ = std::fs::write(&path, format!("{wanted}\n"));
+            }
+            (wanted, None)
+        }
+    }
+}
 /// ...and the one that holds where a player without a bed wakes.
 pub const SPAWN_FILE: &str = "spawn.txt";
 

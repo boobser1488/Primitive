@@ -202,3 +202,22 @@ fn how_long_a_planet_world_takes_to_make_and_to_open() {
         eprintln!("{} (alongside)", job.join().unwrap());
     }
 }
+
+
+/// **A world opened under another seed in the settings is still the world it
+/// was**: "поменял сид на нём на 4646, по итогу появился в океане с
+/// искажениями и летающим льдом". The first start writes the seed beside the
+/// save, a later start with another number keeps the first and says so, and
+/// the same number says nothing.
+#[test]
+fn a_world_keeps_the_seed_it_was_made_with_whatever_the_settings_say_later() {
+    let dir = std::env::temp_dir().join(format!("primitive-kept-seed-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    assert_eq!(kept_seed(&dir, 1337), (1337, None), "a new world did not take the seed it was asked for");
+    let (seed, said) = kept_seed(&dir, 4646);
+    assert_eq!(seed, 1337, "a new number in the settings moved the ground under a saved world");
+    let said = said.expect("the settings' seed was ignored and nobody was told");
+    assert!(said.contains("1337") && said.contains("4646"), "the line names neither seed: {said}");
+    assert_eq!(kept_seed(&dir, 1337), (1337, None), "the world's own seed was remarked on");
+    let _ = std::fs::remove_dir_all(&dir);
+}

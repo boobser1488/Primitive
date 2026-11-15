@@ -2372,6 +2372,17 @@ fn build_context_keyed(
     if let Some(dir) = &world_dir {
         stores::recover(dir);
     }
+    // **The seed the world was made with, not the one the settings hold
+    // today** (`world::kept_seed`): before anything is made from it -- the
+    // ground, the weather, the upheavals below all read `settings`.
+    let mut settings = settings;
+    if let Some(dir) = world_dir.as_deref().filter(|_| keep_key) {
+        let (seed, said) = crate::logic::world::kept_seed(dir, settings.world_seed);
+        settings.world_seed = seed;
+        if let Some(line) = said {
+            say!(admin.log, "{line}");
+        }
+    }
     // The planet's cut and the spawn, read from beside the save or found
     // once and kept there: see `world::laid_planet`. Not for a test
     // context, whose default `world_dir` is a folder in the source tree.
