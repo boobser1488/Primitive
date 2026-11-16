@@ -664,9 +664,13 @@ impl Mining {
 
     /// Where a model's faces are asked for: the target's cell from the
     /// frame's origin, lowered as the cracks lower it
-    /// (`build_break_mesh_into`) for a body, which lies on the lip under it.
+    /// (`build_break_mesh_into`) for a body, and for a flat thing by the
+    /// same `rest_drop` the mesher draws it with. «обводка у камней на
+    /// плавных переходах рисуется на уровне полного блока»: the stones of a
+    /// pebble sunk a quarter into a lip were outlined at the floor of the
+    /// cell, a quarter of a block over the stone.
     fn outline_at(&self, origin: glam::Vec3, cell: (i32, i32, i32), block: BlockId) -> [f32; 3] {
-        let drop = if primitive_shared::types::is_corpse(block) {
+        let drop = if primitive_shared::types::is_flat(block) || primitive_shared::types::is_corpse(block) {
             self.target_box(cell, block).map_or(0.0, |(min, _)| (cell.1 as f32 - min[1]).max(0.0))
         } else {
             0.0

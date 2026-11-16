@@ -955,3 +955,36 @@ fn every_cell_of_a_big_rack_is_outlined_as_the_whole_rack() {
     let (lo, hi) = extent(v.iter().map(|vertex| vertex.position));
     assert!((0..3).all(|a| hi[a] - lo[a] < 1.2), "a lone rack was outlined {lo:?}..{hi:?}");
 }
+
+/// «обводка у камней на плавных переходах рисуется на уровне полного блока»:
+/// a pebble lies a quarter into the lip it rests on, but its outline was the
+/// stones the mesher draws with no drop at all, standing at the floor of the
+/// cell over it. The outline and the cracks both take their drop from the
+/// fitted aim box (`target_box`); this holds the outline to the same place.
+#[test]
+fn a_pebble_on_a_lip_is_outlined_on_the_lip_and_not_at_the_floor_of_its_cell() {
+    use primitive_shared::dig::{next_bite, Side};
+    use primitive_shared::types::{rest_drop, BLOCK_AIR, BLOCK_DIRT, BLOCK_PEBBLE};
+    let lip = next_bite(BLOCK_DIRT, Side::PosY).expect("dirt bites");
+    let drop = rest_drop(BLOCK_PEBBLE, lip);
+    assert!(drop > 0.0, "a pebble on a lip should rest below its cell's floor");
+
+    let floor_of = |ground| {
+        let mut mining = Mining::new();
+        mining.update(Some((CELL, BLOCK_PEBBLE)), true, 0.0, None, Quality::PLAIN);
+        mining.fit_outline(|cell, block| {
+            primitive_shared::geometry::block_box_for_aim_near(block, cell.0, cell.1, cell.2, false, |dx, dy, dz| {
+                if (dx, dy, dz) == (0, -1, 0) { ground } else { BLOCK_AIR }
+            })
+        });
+        let (v, _) = outline_faces(&mining);
+        extent(v.iter().map(|vertex| vertex.position)).0[1]
+    };
+    let on_whole_ground = floor_of(BLOCK_DIRT);
+    let on_a_lip = floor_of(lip);
+    assert!(
+        (on_whole_ground - on_a_lip - drop).abs() < 1e-4,
+        "the pebble is drawn {drop} into the lip, but its outline moved {:.4}",
+        on_whole_ground - on_a_lip
+    );
+}
