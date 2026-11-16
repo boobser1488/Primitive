@@ -359,7 +359,17 @@ impl Log {
     pub fn also_write_to(&self, path: impl AsRef<Path>) {
         let path = path.as_ref();
         match open_log_file(path) {
-            Ok(file) => {
+            Ok(mut file) => {
+                // **When this run began, by the wall**: the lines under it
+                // carry the time since the start, as the panel's do, and a
+                // file that outlives the run needs one line that says which
+                // evening that was. Seconds since 1970, because the server
+                // has no calendar and a number a reader can convert beats a
+                // date this got wrong.
+                let unix = std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map_or(0, |since| since.as_secs());
+                let _ = writeln!(file, "---- server started, unix time {unix} ----");
                 *self.file.lock().unwrap_or_else(|e| e.into_inner()) =
                     Some(FileSink { file, warned: false });
             }
@@ -374,7 +384,11 @@ impl Log {
     fn write_to_file(&self, text: &str) {
         let mut file = self.file.lock().unwrap_or_else(|e| e.into_inner());
         let Some(sink) = file.as_mut() else { return };
-        if let Err(e) = writeln!(sink.file, "{text}").and_then(|()| sink.file.flush()) {
+        // The time since the start in front, as the panel shows it: a line
+        // nobody can place in the evening is half a record.
+        let secs = self.started.elapsed().as_secs();
+        let stamped = format!("{:02}:{:02}:{:02}  {text}", secs / 3600, secs / 60 % 60, secs % 60);
+        if let Err(e) = writeln!(sink.file, "{stamped}").and_then(|()| sink.file.flush()) {
             if !sink.warned {
                 sink.warned = true;
                 eprintln!("[log] could not write the log file: {e}");

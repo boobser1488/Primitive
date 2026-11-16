@@ -1174,6 +1174,17 @@ impl World {
         Ok(())
     }
 
+    /// The seed the save in `dir` was written under, read off the front of
+    /// the file without the edits behind it: `None` with no save, or one of
+    /// another format, whose first bytes are not known to be these.
+    pub fn saved_seed(dir: &Path) -> Option<u32> {
+        use std::io::Read;
+        let mut front = [0u8; 8];
+        std::fs::File::open(Self::save_path(dir)).ok()?.read_exact(&mut front).ok()?;
+        let (version, seed): (u32, u32) = bincode::deserialize(&front).ok()?;
+        (version == SAVE_FORMAT_VERSION).then_some(seed)
+    }
+
     /// Loads a previously saved overlay. A missing file is not an error
     /// (that's just a brand new world).
     pub fn load(&self, dir: &Path) -> std::io::Result<usize> {
@@ -1506,8 +1517,8 @@ pub const SEED_FILE: &str = "seed.txt";
 ///
 /// The first start writes the seed beside the save; every later one reads
 /// it, and a different number in the settings is said and not obeyed. A
-/// world from before this file is taken at the settings' word, once -- there
-/// is nothing else to ask. Weighed:
+/// world from before this file is asked of its save (`World::saved_seed`),
+/// and only one with no save at all is taken at the settings' word. Weighed:
 ///
 /// * *Refuse to start*: a server that will not open over a number in a file
 ///   is an afternoon for whoever changed it by accident.
@@ -1518,7 +1529,18 @@ pub const SEED_FILE: &str = "seed.txt";
 ///   is one folder away.
 pub fn kept_seed(dir: &std::path::Path, wanted: u32) -> (u32, Option<String>) {
     let path = dir.join(SEED_FILE);
-    match std::fs::read_to_string(&path).ok().and_then(|text| text.trim().parse::<u32>().ok()) {
+    let kept = std::fs::read_to_string(&path).ok().and_then(|text| text.trim().parse::<u32>().ok()).or_else(|| {
+        // **A world from before this file is asked of its save**, which has
+        // carried the seed it was written under all along (`SaveFile`) and
+        // only ever warned with it. So the first start after this change
+        // does not take a seed somebody has already changed for the world's
+        // own: the owner's world, changed to 4646, would have been written
+        // down as a 4646 world for good.
+        let saved = World::saved_seed(dir)?;
+        let _ = std::fs::write(&path, format!("{saved}\n"));
+        Some(saved)
+    });
+    match kept {
         Some(kept) if kept != wanted => (
             kept,
             Some(format!(

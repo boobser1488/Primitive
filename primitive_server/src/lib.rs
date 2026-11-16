@@ -2046,10 +2046,6 @@ pub async fn start(settings: ServerSettings, options: RunOptions) -> anyhow::Res
 
     let ctx = build_context(settings, options)?;
 
-    if let Some(path) = options.log_file {
-        ctx.admin.log.also_write_to(path);
-    }
-
     if options.logging {
         let spawn = ctx.world.spawn_point();
         say!(ctx.admin.log, 
@@ -2377,6 +2373,13 @@ fn build_context_keyed(
     };
     // Made first, so what the start says is in the log a panel reads.
     let admin = admin::Admin::default();
+    // ...and in the file, from the first line: asked for after the world was
+    // built, the file missed everything said while it was -- a restore done,
+    // a save a crash cut short, a seed the settings no longer agree with
+    // (`world::kept_seed`), which are the lines a record is most wanted for.
+    if let Some(path) = options.log_file {
+        admin.log.also_write_to(path);
+    }
     // **A restore asked for while the world was running, done before
     // anything reads it** (`admin::schedule_restore` says why not then).
     // Before `recover`, which then finishes or forgets whatever half-written

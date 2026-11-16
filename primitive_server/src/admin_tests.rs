@@ -352,9 +352,23 @@ fn a_log_file_gets_the_printed_lines_in_order_and_a_log_without_one_writes_nothi
     log.say(Stream::Out, "[server] listening".to_string());
     log.say(Stream::Out, "[net] bob connected".to_string());
     log.say(Stream::Err, "[world] save failed".to_string());
+    let written = std::fs::read_to_string(&path).unwrap();
+    let mut lines = written.lines();
+    assert!(
+        lines.next().is_some_and(|first| first.starts_with("---- server started, unix time ")),
+        "the file does not begin by saying when the run began: {written:?}"
+    );
+    // Each line behind the time since the start, `HH:MM:SS` and two spaces.
+    let said: Vec<&str> = lines
+        .map(|line| {
+            let (time, text) = line.split_at(10);
+            assert!(time.as_bytes()[2] == b':' && time.as_bytes()[5] == b':' && time.ends_with("  "), "no time on {line:?}");
+            text
+        })
+        .collect();
     assert_eq!(
-        std::fs::read_to_string(&path).unwrap(),
-        "[server] listening\n[net] bob connected\n[world] save failed\n",
+        said,
+        ["[server] listening", "[net] bob connected", "[world] save failed"],
         "the file holds the lines the window showed, in the order it showed them"
     );
     let quiet = Log::default();

@@ -219,5 +219,16 @@ fn a_world_keeps_the_seed_it_was_made_with_whatever_the_settings_say_later() {
     let said = said.expect("the settings' seed was ignored and nobody was told");
     assert!(said.contains("1337") && said.contains("4646"), "the line names neither seed: {said}");
     assert_eq!(kept_seed(&dir, 1337), (1337, None), "the world's own seed was remarked on");
+    // ...and a world saved before the file existed is asked of its save: the
+    // seed the edits were written under, not the one in the settings today.
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let save = SaveFile { version: SAVE_FORMAT_VERSION, seed: 1337, edits: Vec::new() };
+    std::fs::write(dir.join("edits.bin"), bincode::serialize(&save).unwrap()).unwrap();
+    assert_eq!(World::saved_seed(&dir), Some(1337));
+    let (seed, said) = kept_seed(&dir, 4646);
+    assert_eq!(seed, 1337, "an older world's save was not asked what it was made with");
+    assert!(said.is_some(), "an older world's seed was kept and nobody was told");
+    assert_eq!(std::fs::read_to_string(dir.join(SEED_FILE)).unwrap().trim(), "1337");
     let _ = std::fs::remove_dir_all(&dir);
 }
