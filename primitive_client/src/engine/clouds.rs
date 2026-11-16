@@ -12,9 +12,10 @@
 pub use bad_engine_render::clouds::*;
 
 /// The path for a lighting step on a backend, unless
-/// `PRIMITIVE_OPT_CLOUDS` says otherwise.
+/// `PRIMITIVE_OPT_CLOUDS` says otherwise. An Android build is a phone's
+/// GPU whatever it speaks (`default_path_on` has the measurement).
 pub fn path_for(lighting: crate::engine::lighting::Quality, backend: wgpu::Backend) -> CloudPath {
-    bad_engine_render::clouds::path_for(lighting, backend, crate::engine::opt::clouds())
+    bad_engine_render::clouds::path_for(lighting, backend, cfg!(target_os = "android"), crate::engine::opt::clouds())
 }
 
 /// How much smaller than the frame the march is, at a lighting step, unless

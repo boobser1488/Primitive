@@ -86,22 +86,47 @@ pub enum CloudPath {
 /// The path for a lighting step on a backend, unless `forced` says
 /// otherwise (a game's switch, for a measurement).
 ///
-/// **GLES is the line, not the vendor, nor the lighting step.** The phone
-/// this game is played on first reaches wgpu through GLES, which is also
-/// where the atlas splits and every pass is priced hardest; a Vulkan phone
-/// would get the volume, and that is a measurement nobody has taken, so it
-/// is the switch's to ask. The step does not decide it: see the module.
-pub fn path_for(lighting: crate::lighting::Quality, backend: wgpu::Backend, forced: Option<CloudPath>) -> CloudPath {
-    forced.unwrap_or_else(|| default_path(lighting, backend))
+/// **GLES is one line and a phone is the other.** A GLES device draws the
+/// deck at every step: it is where the atlas splits and every pass is priced
+/// hardest. A desktop on Vulkan or D3D12 draws the volume at every step (the
+/// module says what it costs there). `phone` is a device whose GPU is a
+/// phone's whatever it speaks -- see [`default_path_on`].
+pub fn path_for(lighting: crate::lighting::Quality, backend: wgpu::Backend, phone: bool, forced: Option<CloudPath>) -> CloudPath {
+    forced.unwrap_or_else(|| default_path_on(lighting, backend, phone))
 }
 
-// The lighting step is kept in the signature though nothing reads it now:
-// it is the one thing that would take the volume away again on a device
-// that cannot pay for it, and every caller already has it to hand.
+/// [`path_for`] on a desktop without the environment, which a test can hold
+/// to.
+pub fn default_path(lighting: crate::lighting::Quality, backend: wgpu::Backend) -> CloudPath {
+    default_path_on(lighting, backend, false)
+}
 
-/// [`path_for`] without the environment, which a test can hold to.
-pub fn default_path(_lighting: crate::lighting::Quality, backend: wgpu::Backend) -> CloudPath {
-    if backend == wgpu::Backend::Gl {
+/// [`path_for`] without the environment, on a phone or not.
+///
+/// **A Vulkan phone draws the deck at the two lower steps, and that is a
+/// measurement now.** "A Vulkan phone would get the volume, and that is a
+/// measurement nobody has taken" stood here, and the phone the game is
+/// played on most speaks Vulkan: on its Adreno 710, at the settings it
+/// ships with (Simple, 1898x854, the player standing in the test world),
+/// the march was **7.0 ms of a 14.1 ms frame -- 41 frames a second against
+/// 52 with the deck** (`PRIMITIVE_OPT_CLOUDS=flat`, same build, same world,
+/// one run after the other, 2026-11-16). Half the GPU's frame, for the one
+/// thing on the screen a phone player looks at least. The desktop's price
+/// was a quarter of a millisecond; a tile-based GPU pays for a second
+/// full-screen pass and its blend as it pays for nothing else.
+///
+/// So the lighting step decides it there, which is what the step was kept
+/// in the signature for: Simple and Balanced draw the deck, and a player
+/// who turns the lighting up to Vivid or High on a phone has asked for
+/// what those cost. Rejected: **the deck on every phone at every step** --
+/// the volume is the look the owner asked for, and a phone that can pay
+/// should be let; **the march at an eighth of the frame instead** -- still
+/// a second pass, and the clouds' edges are already the complaint at a
+/// quarter.
+pub fn default_path_on(lighting: crate::lighting::Quality, backend: wgpu::Backend, phone: bool) -> CloudPath {
+    use crate::lighting::Quality;
+    let low = matches!(lighting, Quality::Simple | Quality::Balanced);
+    if backend == wgpu::Backend::Gl || (phone && low) {
         CloudPath::Flat
     } else {
         CloudPath::Volume

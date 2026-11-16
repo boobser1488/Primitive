@@ -58,6 +58,24 @@ fn a_phone_draws_the_deck_and_every_desktop_step_the_volume() {
     }
 }
 
+/// **A phone on Vulkan draws the deck at the two lower steps**, and the
+/// volume only where its player turned the lighting up for it. Measured on
+/// the Adreno 710 the game is played on most: the march was half the GPU's
+/// frame at Simple, 41 frames a second against 52 (`default_path_on`). A
+/// desktop is not moved by it, and a GLES phone has the deck at every step.
+#[test]
+fn a_vulkan_phone_draws_the_deck_until_its_player_turns_the_lighting_up() {
+    for (quality, on_a_phone) in
+        [(Quality::Simple, CloudPath::Flat), (Quality::Balanced, CloudPath::Flat), (Quality::Vivid, CloudPath::Volume), (Quality::High, CloudPath::Volume)]
+    {
+        assert_eq!(default_path_on(quality, wgpu::Backend::Vulkan, true), on_a_phone, "{quality:?} on a Vulkan phone");
+        assert_eq!(default_path_on(quality, wgpu::Backend::Vulkan, false), CloudPath::Volume, "{quality:?} on a desktop");
+        assert_eq!(default_path_on(quality, wgpu::Backend::Gl, true), CloudPath::Flat, "{quality:?} on a GLES phone");
+    }
+    // ...and the switch still asks for either, on any of them.
+    assert_eq!(path_for(Quality::Simple, wgpu::Backend::Vulkan), default_path_on(Quality::Simple, wgpu::Backend::Vulkan, cfg!(target_os = "android")));
+}
+
 /// **Высоко marches the clouds at a third, the two steps under it at a
 /// quarter**: Simple and Medium promise the game's old cost, and the third
 /// is what the owner's «размыты» at Высоко bought (`HIGH_MARCH_SCALE`).
