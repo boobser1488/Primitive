@@ -531,7 +531,15 @@ fn nothing_of_the_outline_lies_inside_the_silhouette_and_all_of_it_runs_along_it
     let floor = (STONE_AT.0 + 2, 3, STONE_AT.2 + 3);
     let mut placed = scene();
     placed.push((occluder, BLOCK_COBBLESTONE));
-    placed.push((floor, primitive_shared::types::BLOCK_GRASS));
+    // **A cell of sand in the turf's floor, not a cell of the turf.** The
+    // silhouette is read off pictures with the cell and without it, and
+    // without it the hole shows the turf's cut all round -- whose brow is
+    // the turf's own green since the cut got its fringe back
+    // (`draw_turf_edge.py`). A hole in a meadow edged in the meadow's colour
+    // is not a silhouette a threshold can find, and the line round a sound
+    // outline read as lying off it. Sand is a floor cell all the same, and
+    // differs from everything round it.
+    placed.push((floor, primitive_shared::types::BLOCK_SAND));
     let centre_of = |cell: (i32, i32, i32), up: f32| Vec3::new(cell.0 as f32 + 0.5, cell.1 as f32 + up, cell.2 as f32 + 0.5);
     let chair = (6, 4, 14);
     let barrel = (15, 4, 14);

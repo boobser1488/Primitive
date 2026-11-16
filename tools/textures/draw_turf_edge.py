@@ -144,16 +144,40 @@ def straw(c):
     return c[0] > 120
 
 
-def draw_cut(top_name, out_name, band, humus_from, thatch_share, root_colour):
-    """The open side of a turf: thatch along the top row, `band` rows of
-    humus under it (the soil palette's darkest, from `humus_from` up), roots
-    through it, and the dirt's own rows below, shaded a little where the
-    band ends."""
+def draw_cut(top_name, out_name, band, humus_from, is_blade, root_colour):
+    """The open side of a turf: the mat's own edge along the top row and a
+    short fringe of its blades over the next two, `band` rows of humus under
+    the edge (the soil palette's darker colours, from `humus_from` up), roots
+    through it, and the dirt's own rows below, shaded a little where the band
+    ends.
+
+    **The fringe came back, a little of it.** The cut was a row of dead
+    thatch over a band of humus in the soil's three darkest colours, which
+    from a player's eye was a near-black stripe under every brow: "измени
+    эту текстуру и добавь немного бахромы из травы соответствующего цвета".
+    So the top row is the living mat in the top's own colours, blades hang
+    one texel in most columns and two in a few, and the humus starts a
+    colour up from the darkest. Still not the fringe that dripped half way
+    down the face (the module note): two rows at the most, and the shader
+    takes blades away again per column of the world (`cut_fringe`), so a
+    bank is not one fringe stamped along it. The top's own colours, so the
+    climate's tint and the seasons' pictures (`draw_seasons.py`) carry the
+    fringe with the meadow."""
     top = Image.open(os.path.join(TERRAIN, top_name)).convert("RGBA")
     dirt = Image.open(os.path.join(TERRAIN, "dirt.png")).convert("RGBA")
-    blades = palette(top, range(N), lambda c: True)
+    blades = palette(top, range(N), is_blade)
     soil = palette(dirt, range(N), lambda c: True)
     rng = random.Random(out_name)
+    # How far the mat's blades hang in each column: one texel in seven
+    # columns of ten, two in a third of those, in runs rather than as teeth
+    # -- a column takes its neighbour's length half the time.
+    hang = []
+    for x in range(N):
+        if x and rng.random() < 0.5:
+            hang.append(hang[-1])
+        else:
+            roll = rng.random()
+            hang.append(0 if roll < 0.3 else 2 if roll > 0.77 else 1)
     # **The band is level, rows 1..band, in every column.** Its ragged
     # lower edge and the strands hanging from it are the shader's, per
     # texel column of the world (`cut_fringe` in shader.wgsl), so that no
@@ -180,13 +204,13 @@ def draw_cut(top_name, out_name, band, humus_from, thatch_share, root_colour):
         for y in range(N):
             under = dirt.getpixel((x, y))[:3]
             if y == 0:
-                # The thatch: the dead bases of the blades where the mat is
-                # cut, never a living blade -- a dark olive at most.
-                if rng.random() < thatch_share:
-                    colour = blades[rng.choice([0, 0, 1])]
-                    colour = tuple(int(c * 0.55 + s * 0.45) for c, s in zip(colour, soil[1]))
-                else:
-                    colour = soil[rng.choice([0, 1])]
+                # The mat's edge: the top's own colours, the lighter half,
+                # as the brow of the meadow seen from the side.
+                colour = blades[rng.randrange(len(blades) // 2, len(blades))]
+            elif y <= hang[x]:
+                # A blade over the brow, in the shade of the mat: the top's
+                # darker half, the darkest at its tip.
+                colour = blades[rng.randrange(0, max(1, len(blades) // 2 - (y - 1) * 2))]
             elif y <= depth[x]:
                 # Humus: the soil's own darkest colours, ranked by the
                 # dirt's light under it so the grain of the dirt carries
@@ -210,5 +234,5 @@ draw("grass_top.png", "dirt.png", "grass_edge.png", green)
 draw("dry_turf_top.png", "dirt.png", "dry_turf_edge.png", straw)
 # The cuts: the meadow's humus is the soil's three darkest colours, the dry
 # country's paler; both three rows, and `cut_fringe` reaches a fourth.
-draw_cut("grass_top.png", "grass_side.png", band=3, humus_from=0, thatch_share=0.55, root_colour=(92, 72, 50))
-draw_cut("dry_turf_top.png", "dry_turf_side.png", band=3, humus_from=2, thatch_share=0.0, root_colour=(100, 80, 56))
+draw_cut("grass_top.png", "grass_side.png", band=3, humus_from=1, is_blade=green, root_colour=(92, 72, 50))
+draw_cut("dry_turf_top.png", "dry_turf_side.png", band=3, humus_from=2, is_blade=straw, root_colour=(100, 80, 56))

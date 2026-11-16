@@ -286,10 +286,17 @@ fn this_builds_hash() -> (u64, u64, u64) {
 /// trusts this walk (it checks a player with tolerances), so the property
 /// kept here is "nothing moved on this platform", and each platform keeps
 /// its own number for the walk while the boxes and sweeps stay one.
+///
+/// **The boxes were taken again when a prickly pear's cutting stopped being
+/// something a body meets** (`geometry::for_each_block_box`, "если идти в
+/// росток опунции, то будет так же дёргать"): the strewn terrain has
+/// cuttings in it, each is one box fewer, and the walk and the sweeps --
+/// which pass none of them -- are the numbers they were. On Linux the
+/// same change moves the same hash; the walk there is that platform's own.
 #[cfg(not(target_os = "linux"))]
-const BEFORE_STEP_7: (u64, u64, u64) = (0xe0e4_e3f6_abc6_5780, 0x5acf_86cc_d5a7_e629, 0x15b1_c859_dbd1_9234);
+const BEFORE_STEP_7: (u64, u64, u64) = (0xe0e4_e3f6_abc6_5780, 0xc244_50bc_77e6_b995, 0x15b1_c859_dbd1_9234);
 #[cfg(target_os = "linux")]
-const BEFORE_STEP_7: (u64, u64, u64) = (0x40d8_1650_fc0b_a1aa, 0x5acf_86cc_d5a7_e629, 0x15b1_c859_dbd1_9234);
+const BEFORE_STEP_7: (u64, u64, u64) = (0x40d8_1650_fc0b_a1aa, 0xc244_50bc_77e6_b995, 0x15b1_c859_dbd1_9234);
 
 #[test]
 fn a_fixed_walk_through_terrain_strewn_with_partial_blocks_lands_where_it_did_before_the_collider_moved() {

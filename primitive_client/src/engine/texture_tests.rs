@@ -1422,37 +1422,52 @@ fn a_tuft_of_tall_grass_is_the_same_green_as_the_turf_it_grows_out_of() {
     );
 }
 
-/// **The cut of the turf has no grass on it.** "Все называют её клоном
-/// Minecraft", and the first of the two signs named was the block of
-/// grass -- a green top over an earth side with a green fringe dripping
-/// down it. The side picture of each turf is now its cut: the mat's
-/// thatch along the top row, humus and roots, then the soil
-/// (`tools/textures/draw_turf_edge.py`), and the blades are left to the short
-/// risers of a hillside (`ground::turf_riser`).
+/// **The cut of the turf wears a short fringe of its own grass, and none
+/// further down.** "Все называют её клоном Minecraft", and the first sign
+/// named was the block of grass -- a green top over an earth side with a
+/// green fringe dripping half way down it. So the side became a bare cut:
+/// dead thatch along the top row, then a band of humus, which from a
+/// player's eye was a near-black stripe under every brow, and the owner
+/// asked for the grass back in a small measure: "измени эту текстуру и
+/// добавь немного бахромы из травы соответствующего цвета". The rule now:
+/// the top row is the mat's living edge, blades may hang over the two rows
+/// under it and in fewer than two thirds of their texels, and from the
+/// fourth row down nothing is green -- the drip stays gone
+/// (`tools/textures/draw_turf_edge.py`; the shader thins the blades again
+/// per column of the world, `cut_fringe`).
 ///
-/// Read the way the shader reads it: a texel is tinted by the climate
-/// in proportion to how much greener it is than its red and blue
-/// (`greenness` in shader.wgsl), so a texel with greenness is a texel
-/// that turns into grass on screen. None may have any below the top row,
-/// and the top row is the thatch -- dark, whatever it is tinted.
+/// Read the way the shader reads it: a texel is tinted by the climate in
+/// proportion to how much greener it is than its red and blue (`greenness`
+/// in shader.wgsl), so a texel with greenness is one that turns into grass
+/// on screen. The dry turf's fringe is straw and has none: it is held by
+/// its brightness instead.
 #[test]
-fn the_cut_of_the_turf_has_no_grass_down_its_side() {
+fn the_cut_of_the_turf_wears_a_short_fringe_of_its_grass_and_none_further_down() {
     let assets = Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/textures"));
-    for name in ["terrain/grass_side.png", "terrain/dry_turf_side.png"] {
+    for (name, green) in [("terrain/grass_side.png", true), ("terrain/dry_turf_side.png", false)] {
         let Ok(picture) = image::open(assets.join(name)) else {
             return;
         };
         let picture = picture.to_rgba8();
+        let mut hanging = 0;
         for (x, y, texel) in picture.enumerate_pixels() {
             let [r, g, b, _] = texel.0.map(|c| f32::from(c) / 255.0);
             let greenness = ((g - r.max(b)) * 4.0).clamp(0.0, 1.0);
-            if y == 0 {
-                let luma = 0.2126 * r + 0.7152 * g + 0.0722 * b;
-                assert!(luma < 0.3, "{name}: the thatch at ({x}, 0) is {luma:.2} bright -- a living blade, not the mat's edge");
-            } else {
-                assert!(greenness < 0.05, "{name}: ({x}, {y}) is green ({greenness:.2}) -- grass down the side of a cut");
+            let luma = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+            // A blade: green on the meadow, straw-bright on the dry turf.
+            let blade = if green { greenness > 0.3 } else { luma > 0.5 };
+            match y {
+                0 => assert!(blade, "{name}: the mat's edge at ({x}, 0) is not its grass ({greenness:.2} green, {luma:.2} bright)"),
+                1 | 2 => hanging += u32::from(blade),
+                _ => assert!(
+                    greenness < 0.05 && (green || luma < 0.5),
+                    "{name}: ({x}, {y}) is grass ({greenness:.2} green, {luma:.2} bright) -- the fringe drips down the side of the cut"
+                ),
             }
         }
+        let room = picture.width() * 2;
+        assert!(hanging > 0, "{name}: no blade hangs over the brow at all");
+        assert!(hanging * 3 < room * 2, "{name}: {hanging} of {room} texels under the brow are blades -- a band of grass, not a fringe");
     }
 }
 

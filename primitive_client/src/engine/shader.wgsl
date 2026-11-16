@@ -2417,6 +2417,9 @@ fn ground_tone(look: vec4<f32>) -> vec4<f32> {
 // The first row under the picture's band of humus, which a column's band
 // reaches into or not.
 const CUT_BAND: f32 = 4.0;
+// The first row the mat's blades never reach: they hang over rows one and
+// two of the picture at the most.
+const CUT_BLADES_TO: f32 = 3.0;
 // Texels to the pixel over which the painted strands fade into the picture.
 const CUT_FADE_FROM: f32 = 0.6;
 const CUT_FADE_TO: f32 = 1.2;
@@ -2433,7 +2436,8 @@ const CUT_STRAW: vec3<f32> = vec3<f32>(0.36, 0.28, 0.12);
 fn cut_fringe(in: VertexOutput, colour: vec3<f32>, cell_px: f32) -> vec3<f32> {
     let seen = 1.0 - smoothstep(CUT_FADE_FROM, CUT_FADE_TO, cell_px * 16.0);
     let row = floor(clamp(in.uv.y, 0.0, 0.999) * 16.0);
-    if (seen <= 0.0 || row < CUT_BAND || row > CUT_BAND + 8.0) {
+    // Row nought is the mat's own edge and is the picture's, always.
+    if (seen <= 0.0 || row < 1.0 || row > CUT_BAND + 8.0) {
         return colour;
     }
     let origin = vec3<i32>(globals.render_origin.xyz) & vec3<i32>(GROUND_PERIOD - 1);
@@ -2446,6 +2450,25 @@ fn cut_fringe(in: VertexOutput, colour: vec3<f32>, cell_px: f32) -> vec3<f32> {
     let here = ground_hash(at + vec2<f32>(0.0, 517.0));
     let reach = ground_hash(at + vec2<f32>(0.0, 1031.0));
     let kind = ground_hash(at + vec2<f32>(0.0, 2053.0));
+    // **The blades the mat hangs over its brow** are the picture's, rows one
+    // and two, in the turf's own colours so the climate and the season carry
+    // them (`draw_turf_edge.py`); what this does is take some of them away
+    // again, per column of the world, so a bank is not one fringe stamped
+    // sixteen texels wide along it. A blade is told from the humus and the
+    // roots by being green: an autumn's or a winter's picture has none that
+    // are, and keeps the fringe it was drawn.
+    if (row < CUT_BLADES_TO) {
+        let hangs = ground_hash(at + vec2<f32>(0.0, 4099.0));
+        let length = select(select(2.0, 1.0, hangs < 0.9), 0.0, hangs < 0.35);
+        let blade = colour.g > max(colour.r, colour.b) * 1.5;
+        if (blade && row > length) {
+            return mix(colour, CUT_HUMUS * (1.1 + 0.4 * kind), seen);
+        }
+        return colour;
+    }
+    if (row < CUT_BAND) {
+        return colour;
+    }
     // The band reaches one row further down in about half the columns.
     let band_end = CUT_BAND + select(0.0, 1.0, band < 0.5);
     if (row < band_end) {
