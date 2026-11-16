@@ -700,6 +700,13 @@ fn ui_snapshot() {
     // layout has only ever been checked against the shortest words it
     // will ever hold.
     let mut settings = crate::settings::ClientSettings::default();
+    // `UI_SNAPSHOT_NO_SCENE=1`: the menus as a player with the backdrop
+    // switched off has them (`menu_background`), which is another layout
+    // of the same screens and was never photographed -- "если выключить
+    // фон, то будет какой-то старый интерфейс с ошибками".
+    if std::env::var("UI_SNAPSHOT_NO_SCENE").as_deref() == Ok("1") {
+        settings.menu_background = false;
+    }
     // **Worlds made for the picture, not whatever is in `saves/`.** This
     // read the developer's own folder, so the picture of the screen
     // everybody touches was empty on a fresh checkout and different on

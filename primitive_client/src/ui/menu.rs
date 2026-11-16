@@ -6949,35 +6949,32 @@ impl Menu {
         // world clear on the right** -- see `MenuColumn` for why, and for
         // what was tried instead.
         let layout = ctx.layout;
-        // **Where the column stands depends on whether a scene is wanted,
-        // not on whether one has arrived.** With the backdrop switched on
-        // the column keeps to the left so the world on the right is the
-        // other half of the composition (`MenuColumn`). With it switched
-        // off there is nothing on the right ever to balance it, and a
-        // column against the left edge of an empty glass was three
-        // quarters of a screen of nothing -- so the whole menu stands in
-        // the middle, the buttons on a panel of their own.
-        //
-        // Asked of the setting rather than of `ctx.background` because the
-        // scene is built on another thread and arrives a moment after the
-        // menu does: keyed to its arrival, the menu would open centred and
-        // then jump to the left under the player's pointer.
-        let beside_a_scene = ctx.settings.menu_background;
-        let column = if beside_a_scene { MenuColumn::of(layout) } else { MenuColumn::centred(layout) };
+        // **One main menu, whether or not a world stands behind it.** With
+        // the backdrop switched off (`menu_background`) this used to be
+        // another screen: the column moved to the middle of the glass and
+        // stood on a framed panel, because a column at the left of an empty
+        // glass was thought three quarters of a screen of nothing. What a
+        // player met was "какой-то старый интерфейс": «в главном меню
+        // кнопки переходят на центр экрана и теряют обводку» -- a switch
+        // about what is *behind* the menu had redrawn the menu, and the
+        // second drawing was nobody's: never photographed, never styled in
+        // the editor, its entries off the band whose edge frames them.
+        // Rejected, then: **the centred panel**, and with it a second
+        // layout to keep in step with the first. The dark on the right is
+        // what the backdrop being off means.
+        let column = MenuColumn::of(layout);
         match ctx.background {
             // The scene is the one thing behind this screen worth seeing,
             // so it is left alone right of the column, and the column
             // stands on a solid slab of the menu's own panel -- see
             // `MenuColumn::band` for why it is not a veil any more.
             Backdrop::Scene(_) => column.band(p),
-            // No scene: the flat dark the menu has always been -- and, while
-            // a scene is still being built, the band it will stand on, so
-            // nothing moves when the world appears behind it.
+            // No scene, yet or ever: the flat dark the menu has always
+            // been, and the band on it, so nothing moves when a world
+            // appears behind it and nothing differs when none will.
             Backdrop::Bare => {
                 p.scrim(MENU_SCRIM);
-                if beside_a_scene {
-                    column.band(p);
-                }
+                column.band(p);
             }
         }
         // The game's name, or "VOXEL GAME" in the build without one
@@ -6996,13 +6993,9 @@ impl Menu {
         // Where the version line is written, and the air kept over it.
         const VERSION_TOP: f32 = -0.82;
         // As much as two buttons stand apart and more: at the gap alone a
-        // phone's panel read as sitting on the version line.
+        // phone's last button read as sitting on the version line.
         const VERSION_AIR: f32 = 0.06;
-        // In the middle the buttons stand on a panel, and its pad comes out
-        // of the room: measured to the buttons alone, a phone's
-        // finger-high column put the panel's foot on the version line.
-        let panel_pad = if beside_a_scene { 0.0 } else { layout.at(0.03) + widgets::PANEL_BORDER };
-        let content = layout.within(0.2525 - DROP + 0.75 - panel_pad, STACK);
+        let content = layout.within(0.2525 - DROP + 0.75, STACK);
         let width = column.width;
         let height = content.at(0.105).max(content.finger());
         let pitch = height + content.at(0.03);
@@ -7015,7 +7008,7 @@ impl Menu {
         // gaps are taller than the room: the last button was drawn over the
         // version, and a tenth lower it would have been at the foot of the
         // glass. Never so far the title leaves the top of it.
-        let foot = 0.2525 - DROP - stack - panel_pad;
+        let foot = 0.2525 - DROP - stack;
         let lift = (VERSION_TOP + VERSION_AIR - foot).clamp(0.0, 0.95 - (0.62 - DROP));
         let shift = lift - DROP;
         self.title_at(p, crate::brand::TITLE, column.centre, 0.62 + shift, layout.edge() * 2.0);
@@ -7035,20 +7028,8 @@ impl Menu {
         // between them the subtitle read as the first button's caption.
         // Two thirds of the column wide, so it marks the middle without
         // reaching for the edges the buttons already draw.
-        // Only on the band: in the middle the buttons stand on a panel,
-        // whose own edge is that line.
         let subtitle_foot = 0.44 + shift - widgets::cell_height(heading);
-        if beside_a_scene {
-            p.rule(column.centre - width / 3.0, column.centre + width / 3.0, (subtitle_foot + top) / 2.0, p.theme().dark);
-        } else {
-            // The buttons on a panel, standing in the middle: what makes a
-            // column in the middle of the glass a menu rather than five
-            // tiles floating in the dark. Its pad is the gap between two
-            // buttons plus the frame, so the buttons stand off the frame
-            // the way they stand off each other.
-            let pad = panel_pad;
-            p.panel(Rect::new(column.centre - width / 2.0 - pad, top - stack - pad, column.centre + width / 2.0 + pad, top + pad));
-        }
+        p.rule(column.centre - width / 3.0, column.centre + width / 3.0, (subtitle_foot + top) / 2.0, p.theme().dark);
         // Measured from the top of the first button rather than from its
         // centre, so a taller column grows downward into the air it has
         // rather than up through the subtitle.
@@ -7737,15 +7718,6 @@ impl MenuColumn {
         let width = (layout.panel_half_width(0.45) * 2.0).min(room);
         let left = -layout.aspect() + margin;
         Self { centre: left + width / 2.0, width, edge: left + width + Self::PAD, glass_left: -layout.aspect() }
-    }
-
-    /// The same column in the middle of the glass, for a menu with no
-    /// scene to stand beside (`menu_background` off): as wide as the left
-    /// one, so switching the backdrop moves the menu and does not resize
-    /// it. It has no band, so `edge` is only its right side.
-    fn centred(layout: widgets::Layout) -> Self {
-        let left = Self::of(layout);
-        Self { centre: 0.0, width: left.width, edge: left.width / 2.0, glass_left: -layout.aspect() }
     }
 
     /// The slab behind the column: the menu's own panel, solid, from off

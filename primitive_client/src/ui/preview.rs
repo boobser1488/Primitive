@@ -285,9 +285,10 @@ thread_local! {
 }
 
 /// Builds the rest of `body` with the menu's backdrop switched off in the
-/// settings, which is what puts the main menu in the middle of the glass
-/// rather than at the left beside a scene (`menu::MenuColumn::centred`).
-/// For the layout sheets, which picture both.
+/// settings. It used to put the main menu in the middle of the glass on a
+/// panel of its own; the menu is one menu now, at the left on its band
+/// either way (`Menu::build_main`), and the layout sheets that picture
+/// both hold that the two are the same picture.
 pub fn without_scene<T>(body: impl FnOnce() -> T) -> T {
     let before = NO_SCENE.with(|cell| cell.replace(true));
     let answer = body();

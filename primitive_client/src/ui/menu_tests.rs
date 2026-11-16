@@ -4548,13 +4548,14 @@ fn the_main_menu_stands_at_the_left_and_leaves_the_scene_clear_on_the_right() {
     }
 }
 
+/// **Switching the backdrop off does not redraw the menu.** «В главном меню
+/// кнопки переходят на центр экрана и теряют обводку»: with `menu_background`
+/// off the main menu was another screen, a panel in the middle of the glass.
+/// It is the one menu now -- the same quads, the same hit rectangles as the
+/// menu standing on its band while a scene is still on its way -- on a
+/// desk and on a phone, and each entry is pressed where it is drawn.
 #[test]
-fn with_no_scene_coming_the_main_menu_stands_in_the_middle_clear_of_its_version_line() {
-    // The backdrop switched off: nothing will ever stand on the right, so
-    // the column stands in the middle (`MenuColumn::centred`) -- every
-    // button centred on the glass, finger-sized, pressed where it is
-    // drawn, and nothing it draws down as far as the version line under
-    // it, at the top of the interface-size range on a phone as well.
+fn with_the_backdrop_switched_off_the_main_menu_is_the_same_menu_on_the_same_band() {
     for layout in [
         widgets::Layout::desktop(),
         widgets::Layout::for_screen(16.0 / 9.0, 2.0),
@@ -4563,31 +4564,29 @@ fn with_no_scene_coming_the_main_menu_stands_in_the_middle_clear_of_its_version_
         widgets::Layout::touch_for_screen(PHONE, 2.0),
     ] {
         let fixture = Fixture::new();
+        let drawn = |background: bool| {
+            let settings = ClientSettings { menu_background: background, ..ClientSettings::default() };
+            let ctx = MenuContext { layout, settings: &settings, ..fixture.ctx() };
+            let mut menu = Menu::new(ServerList::default());
+            let mut out = Vec::new();
+            menu.build_into(&ctx, &mut out);
+            let quads: Vec<([f32; 2], u32)> = out.iter().map(|v| (v.position, v.tex_layer)).collect();
+            (quads, menu.hot.clone())
+        };
+        let (off, hot) = drawn(false);
+        let (on, hot_on) = drawn(true);
+        assert!(!hot.is_empty());
+        assert_eq!(off, on, "the backdrop switched off drew another main menu");
+        assert_eq!(hot, hot_on, "the backdrop switched off moved what is pressed");
         let settings = ClientSettings { menu_background: false, ..ClientSettings::default() };
         let ctx = MenuContext { layout, settings: &settings, ..fixture.ctx() };
-        let mut menu = Menu::new(ServerList::default());
-        let mut out = Vec::new();
-        menu.build_into(&ctx, &mut out);
-        assert!(!menu.hot.is_empty());
-        for (rect, action) in menu.hot.clone() {
-            assert!(rect.centre_x().abs() < 1e-4, "{action:?} is off the middle at {rect:?}");
-            assert!(rect.height() + 1e-4 >= layout.finger(), "{action:?} is shorter than a finger");
+        for (rect, action) in hot {
+            assert!(rect.centre_x() < 0.0, "{action:?} left the column for the middle of the glass: {rect:?}");
             let mut fresh = Menu::new(ServerList::default());
             fresh.build_into(&ctx, &mut Vec::new());
             fresh.cursor = Some((rect.centre_x(), rect.centre_y()));
             assert_eq!(fresh.click(), Some(action.clone()), "{action:?} is not pressed where it is drawn");
         }
-        // The version line's top is -0.82. The panel and its shadow are
-        // the untextured quads under the buttons (the letters are glyphs,
-        // and the scrim runs off the glass).
-        let lowest_button = menu.hot.iter().map(|(r, _)| r.y0).fold(f32::MAX, f32::min);
-        let panel_foot = out
-            .iter()
-            .filter(|v| v.tex_layer == crate::ui::hotbar::UNTEXTURED)
-            .map(|v| v.position[1])
-            .filter(|&y| y > -0.99 && y < lowest_button)
-            .fold(f32::MAX, f32::min);
-        assert!(panel_foot > -0.82 + 1e-4, "the panel under the buttons reaches the version line at {panel_foot}");
     }
 }
 
