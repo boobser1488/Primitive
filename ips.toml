@@ -1,0 +1,3 @@
+# The dedicated server refreshes this HTTPS endpoint from the main branch.
+[analytics]
+url = "https://198.245.56.236:18787/analytics"
